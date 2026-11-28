@@ -73,6 +73,15 @@ Three conventions follow from how this repo works, and all are visible below:
 * Read the left-for blocker line under Original request, and make the steps after the ready gate agree ([#6378](https://github.com/thn-inc/claude-tweaks/issues/6378)) ([efb21a0](https://github.com/thn-inc/claude-tweaks/commit/efb21a0268e037cae4a38235594c5c4e9e70fed2)), closes [#6374](https://github.com/thn-inc/claude-tweaks/issues/6374)
 * Windows regression: 1 test file(s) newly failing after… ([#6332](https://github.com/thn-inc/claude-tweaks/issues/6332)) ([e62d71c](https://github.com/thn-inc/claude-tweaks/commit/e62d71c7b0de9263c230013f5da4cf71b609b68b))
 
+### Highlights
+* A shaped design part that waits on another repository's part no longer comes out ready, and bare drain no longer re-shapes it on every run.
+* A design part that waits on another repository's part can no longer be marked ready, counted unblocked or dispatched before that part is filed.
+* `/claude-tweaks:design` now ends by listing the parts of an order with an estimate, taking approval, and filing the parts as written. `/claude-tweaks:specify` files an approved parts list without deriving its own.
+* Stop a dispatch retry from adopting the branch of a pull request you closed yourself — it now stops and asks instead of building on rejected work.
+* New skill `/claude-tweaks:design`: a design session that gathers evidence first, tests a cheap picture of the result against five fresh readers, and ends with a pre-mortem and a builder check.
+* The model resolver has one named exception that lets the design skill's readers use the top model tier, with a limit of its own.
+* Every pipeline run now records the model and reasoning effort each of its roles actually ran at in its run manifest.
+
 ## [6.180.0](https://github.com/thn-inc/claude-tweaks/compare/v6.179.0...v6.180.0) (2026-11-26)
 
 
