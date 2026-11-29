@@ -2,8 +2,8 @@
 // The engine's process data (#6382): its validator and the fit rule (AC6.1, AC2.1).
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs');
 const path = require('node:path');
+const { readText } = require(path.join(__dirname, '..', '..', 'helpers', 'read-skill'));
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
   validateProcess, loadProcess, checkFit, tokensFor, workerSteps, knownSteps, BRIEFS_DIR,
@@ -99,12 +99,13 @@ test('AC6.1: a missing or non-integer version fails, a larger one passes', () =>
 });
 
 test('checkFit rounds each character count up separately', () => {
+  // Two 1-character materials cost 1 token each (2 in all); rounding their summed 2 characters once would cost 1.
   const proc = {
     fit: { fixedLoad: 10, charsPerToken: 3, briefs: { b: 5 } },
     handoffCard: 7,
-    stations: { s: [{ step: 'w', by: 'worker', brief: 'b', context: 100, material: { a: 4, c: 3 } }] },
+    stations: { s: [{ step: 'w', by: 'worker', brief: 'b', context: 100, material: { a: 1, c: 1 } }] },
   };
-  assert.deepStrictEqual(checkFit(proc), [{ step: 's.w', sum: 21, limit: 50, ok: true }]);
+  assert.deepStrictEqual(checkFit(proc), [{ step: 's.w', sum: 20, limit: 50, ok: true }]);
 });
 
 test('AC2.1: the shipped numbers fit under half of every worker step\'s context', () => {
@@ -116,7 +117,7 @@ test('AC2.1: the shipped numbers fit under half of every worker step\'s context'
 test('AC2.1: raising one material limit past half the context ceiling goes red', () => {
   const p = copy(loadProcess());
   p.stations.build[0].material['failing-output'] = 200000;
-  assert.throws(() => assertFits(p));
+  assert.throws(() => assertFits(p), /build\.implement: \d+ tokens is not under 60000/);
 });
 
 test('pinned brief sizes are never smaller than a written brief', () => {
@@ -126,8 +127,14 @@ test('pinned brief sizes are never smaller than a written brief', () => {
   for (const brief of briefNames) {
     const file = path.join(BRIEFS_DIR, brief + '.md');
     const pinned = proc.fit.briefs[brief];
-    if (fs.existsSync(file)) {
-      const text = fs.readFileSync(file, 'utf8');
+    let text = null;
+    try {
+      text = readText(file);
+    } catch (err) {
+      // The briefs are written by a later part; until a brief exists only its pin's shape is checked.
+      if (err.code !== 'ENOENT') throw err;
+    }
+    if (text !== null) {
       assert.ok(pinned >= tokensFor(text.length, proc.fit.charsPerToken), brief);
     } else {
       assert.ok(Number.isInteger(pinned) && pinned > 0, brief);
@@ -138,5 +145,5 @@ test('pinned brief sizes are never smaller than a written brief', () => {
 test('the pinned-brief check goes red on a brief larger than its pin', () => {
   const entries = checkFit(copy(loadProcess()), { measuredBriefs: { implement: 50000 } });
   assert.strictEqual(entries.find((e) => e.step === 'build.implement').ok, false);
-  assert.throws(() => assertFits(loadProcess(), { measuredBriefs: { implement: 50000 } }));
+  assert.throws(() => assertFits(loadProcess(), { measuredBriefs: { implement: 50000 } }), /build\.implement: \d+ tokens is not under 60000/);
 });

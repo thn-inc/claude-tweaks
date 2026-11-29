@@ -161,7 +161,7 @@ test('the pin goes red when a kind or field drifts', () => {
   };
   for (const [name, mutated] of Object.entries(mutations)) {
     assert.notStrictEqual(mutated, text, `${name}: the mutation changed the text`);
-    assert.throws(() => assertDocMatchesCode(mutated), `${name} must fail the pin`);
+    assert.throws(() => assertDocMatchesCode(mutated), assert.AssertionError, `${name} must fail the pin`);
   }
 });
 

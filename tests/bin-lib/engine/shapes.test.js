@@ -209,6 +209,14 @@ test('a worker step\'s finished event needs its worker block', () => {
   delete code.worker;
   assert.strictEqual(validateEvent(code).ok, true);
 
+  // A known code step that carries a worker block: the block is checked, but rewritten is not required on it.
+  const codeWithWorker = { ...copy(impl), station: 'schedule', step: 'workspace' };
+  delete codeWithWorker.worker.rewritten;
+  assert.deepStrictEqual(validateEvent(codeWithWorker), { ok: true, errors: [] });
+  const codeBadWorker = { ...copy(impl), station: 'schedule', step: 'workspace' };
+  delete codeBadWorker.worker.model;
+  assert.strictEqual(validateEvent(codeBadWorker).ok, false);
+
   // events.jsonl outlives process versions: a step the process data does not know passes without a worker block,
   // and a worker block it carries is still validated.
   const unknown = { ...copy(impl), station: 'test', step: 'full' };
@@ -276,6 +284,21 @@ test('validateEvent takes an explicit process over the shipped one', () => {
   const workerProc = { stations: { build: [{ step: 'implement', by: 'worker' }] } };
   assert.strictEqual(validateEvent(noWorker, { process: workerProc }).ok, false);
   assert.strictEqual(validateEvent(impl).ok, true);
+});
+
+test('validateEvent reports unreadable injected process data instead of throwing', () => {
+  const impl = lineOf('finished', 'build', 'implement');
+  const unreadable = [
+    { stations: { build: [{ step: 'implement', by: 'worker' }, { step: 'implement', by: 'worker' }] } },
+    { stations: { build: 'implement' } },
+    { stations: { build: [null] } },
+    null,
+  ];
+  for (const proc of unreadable) {
+    const r = validateEvent(impl, { process: proc });
+    assert.strictEqual(r.ok, false, JSON.stringify(proc));
+    assert.ok(r.errors.some((m) => m.startsWith('process data cannot be read: ')), r.errors.join('; '));
+  }
 });
 
 test('the Review step\'s readings are checked when present', () => {
@@ -586,22 +609,38 @@ test('parseProjectCard keeps a # inside quotes and fails loudly on unsupported Y
 });
 
 test('validateProjectCard enforces a field later added to FIELD_TYPES.projectCard', () => {
-  // FIELD_TYPES is frozen, so load a copy of the module whose projectCard pin has one more field.
+  // FIELD_TYPES is frozen, so load a copy of the module whose projectCard pin has one more field. The probe goes in
+  // right after the table's opening, so a reformat of the existing fields does not break the patch.
   const Module = require('node:module');
   const file = path.join(LIB, 'engine', 'shapes.js');
-  const pinned = 'guarded: [\'array\'], conventions: [\'array\'], screens: [\'array\'],';
+  const opening = 'projectCard: Object.freeze({';
   const source = readText(file);
-  assert.ok(source.includes(pinned));
+  assert.strictEqual(source.split(opening).length, 2, 'the projectCard table opens exactly once');
   const patched = new Module(file, module);
   patched.filename = file;
   patched.paths = Module._nodeModulePaths(path.dirname(file));
-  patched._compile(source.replace(pinned, `${pinned} probe: ['string'],`), file);
+  patched._compile(source.replace(opening, `${opening} probe: ['string'],`), file);
   const { validateProjectCard: validate } = patched.exports;
   const bad = validate({ ...copy(PROJECT_CARD), probe: 1 });
   assert.strictEqual(bad.ok, false);
   assert.ok(bad.errors.some((m) => m.startsWith('probe must be')), bad.errors.join('; '));
   assert.strictEqual(validate({ ...copy(PROJECT_CARD), probe: 'x' }).ok, true);
   assert.strictEqual(validate(copy(PROJECT_CARD)).ok, true);
+});
+
+test('a __proto__ key in a project card is an own key, not the prototype', () => {
+  const card = parseProjectCard('__proto__: x\nother: 1\n');
+  assert.strictEqual(Object.getPrototypeOf(card), Object.prototype);
+  assert.deepStrictEqual(Object.keys(card), ['__proto__', 'other']);
+  assert.strictEqual(Object.getOwnPropertyDescriptor(card, '__proto__').value, 'x');
+  assert.throws(() => parseProjectCard('__proto__: x\n__proto__: y\n'), /line 2/);
+});
+
+test('a project card value with a long run of blanks inside it reads in linear time', { timeout: 5000 }, () => {
+  // A trailing-blank regex retried from every start in the run would take tens of seconds at this length.
+  const blanks = ' '.repeat(200000);
+  assert.strictEqual(parseProjectCard(`k: a${blanks}b\n`).k, `a${blanks}b`);
+  assert.strictEqual(parseProjectCard(`k: a${blanks}\n`).k, 'a');
 });
 
 test('a project card with engine true or a bad date fails', () => {

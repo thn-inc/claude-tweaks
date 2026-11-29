@@ -149,7 +149,9 @@ function stepsWhere(proc, keep) {
   const out = new Map();
   const seen = new Set();
   for (const [station, steps] of Object.entries(proc.stations)) {
+    if (!Array.isArray(steps)) throw new Error(`station ${station} is not a list of steps`);
     for (const step of steps) {
+      if (!isObject(step)) throw new Error(`station ${station} has a step that is not an object`);
       const key = `${station}.${step.step}`;
       if (seen.has(key)) throw new Error(`duplicate step ${key} in process data`);
       seen.add(key);
@@ -166,6 +168,11 @@ const knownSteps = (proc) => new Set(stepsWhere(proc, () => true).keys());
 
 const tokensFor = (chars, charsPerToken) => Math.ceil(chars / charsPerToken);
 
+// A worker step fits when its fixed load, brief, a full handoff card and the largest allowed material of every
+// kind, each counted at fit.charsPerToken characters to a token and rounded up on its own, stay strictly under half
+// the step's context ceiling: the other half is the worker's room to read and reply. A brief counts at the larger
+// of its pinned size and its measured size, so a brief written longer than its pin fails the fit instead of hiding
+// behind the pin.
 function checkFit(proc, { measuredBriefs = {} } = {}) {
   const { fixedLoad, charsPerToken, briefs } = proc.fit;
   const cardTokens = tokensFor(proc.handoffCard, charsPerToken);
@@ -248,7 +255,8 @@ const FIELD_TYPES = Object.freeze({
     last: ['object'], roundTrips: ['integer'], restarts: ['object'], worker: ['null', 'object'],
     pr: ['null', 'integer'],
   }),
-  // The worker block's own fields; workerErrors reads this.
+  // The worker block's own fields; workerErrors reads this. Every integer here is a count, so workerErrors also
+  // rejects a negative one; a later integer field that may be negative needs its own rule there.
   worker: Object.freeze({
     model: ['string'], effort: ['string'], turns: ['integer'], firstTurn: ['integer'], rewritten: ['integer'],
     tokens: ['object'],
@@ -332,6 +340,16 @@ function workerErrors(worker, required) {
 
 let shippedProcess = null;
 const shippedProcessOnce = () => (shippedProcess ??= loadProcess());
+// The step index of the process data a finished event is checked against. A caller may inject process data that
+// was never validated (only its stations are read), so a duplicate step or a malformed station comes back as an
+// error in the result, the same as a bad event, never as a throw.
+function stepIndex(proc) {
+  try {
+    return { worker: workerSteps(proc), known: knownSteps(proc) };
+  } catch (err) {
+    return { error: `process data cannot be read: ${err.message}` };
+  }
+}
 
 function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   if (!isObject(event)) return result(['event must be an object']);
@@ -364,11 +382,14 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     // events.jsonl outlives process versions: a step this process data does not know passes on its common and
     // kind fields, and a worker block it carries is still validated. Only a known worker step must carry one.
     const name = `${event.station}.${event.step}`;
-    if (workerSteps(proc).has(name)) {
+    const steps = stepIndex(proc);
+    if (steps.error) {
+      errors.push(steps.error);
+    } else if (steps.worker.has(name)) {
       if (!('worker' in event)) errors.push(`worker is required on a finished ${name} event`);
       else errors.push(...workerErrors(event.worker, [...WORKER_REQUIRED, ...FINISHED_WORKER_REQUIRED]));
     } else if ('worker' in event) {
-      const required = knownSteps(proc).has(name) ? WORKER_REQUIRED : [...WORKER_REQUIRED, ...FINISHED_WORKER_REQUIRED];
+      const required = steps.known.has(name) ? WORKER_REQUIRED : [...WORKER_REQUIRED, ...FINISHED_WORKER_REQUIRED];
       errors.push(...workerErrors(event.worker, required));
     }
   } else if ('worker' in event) {
@@ -567,7 +588,7 @@ function cardScalar(text, line) {
   if (q === '|' || q === '>') cardFail(line, 'a block scalar is not supported');
   if ('&*!@%`]}?,'.includes(q)) cardFail(line, `a value cannot start with ${q}`);
   const cut = / #|\t#/.exec(text);
-  const body = (cut ? text.slice(0, cut.index) : text).replace(/[ \t]+$/, '');
+  const body = trimSpaceTabEnd(cut ? text.slice(0, cut.index) : text);
   if (q === '[') {
     if (body !== '[]') cardFail(line, 'only [] is supported as a list value');
     return [];
@@ -577,6 +598,16 @@ function cardScalar(text, line) {
   return /^-?\d+$/.test(body) ? Number(body) : body;
 }
 
+// A card comes from a repository the engine may not own, so trailing blanks are trimmed by a scan: the regex
+// /[ \t]+$/ retries from every start inside a long blank run and takes time quadratic in its length.
+function trimSpaceTabEnd(s) {
+  let end = s.length;
+  while (end > 0 && (s[end - 1] === ' ' || s[end - 1] === '\t')) end--;
+  return s.slice(0, end);
+}
+
+// defineProperty, not assignment: `obj[key] = value` with the key `__proto__` would set the object's prototype
+// instead of an own key, and the hasOwn duplicate check would never see it.
 function setCardKey(obj, entry) {
   if (hasOwn(obj, entry.key)) cardFail(entry.line, `duplicate key ${entry.key}`);
   Object.defineProperty(obj, entry.key, { value: entry.value, enumerable: true, writable: true, configurable: true });

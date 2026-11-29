@@ -1,11 +1,11 @@
 ---
 files:
   - plugin/bin/lib/engine/shapes.js
-  - plugin/engine/examples/
+  - plugin/engine/examples/*
   - docs/engine-files.md
   - tests/bin-lib/engine/release-compat.test.js
   - tests/bin-lib/engine/engine-files-doc.test.js
-  - tests/fixtures/engine/release-1/
+  - tests/fixtures/engine/release-1/*
 ---
 
 # Change an Engine File Shape Without Breaking an Older Reader
