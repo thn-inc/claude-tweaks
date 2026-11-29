@@ -14,6 +14,8 @@ const isInt = (v) => Number.isInteger(v);
 const isPosInt = (v) => isInt(v) && v >= 1;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNonEmptyString = (v) => typeof v === 'string' && v.length > 0;
+// A UTF-8 byte-order mark some editors put at the start of a text file; the line readers drop it.
+const BOM = /^﻿/;
 
 function checkVersion(value, key) {
   return isPosInt(value) ? [] : [`${key} must be an integer >= 1`];
@@ -227,6 +229,11 @@ const FIELD_TYPES = Object.freeze({
     last: ['object'], roundTrips: ['integer'], restarts: ['object'], worker: ['null', 'object'],
     pr: ['null', 'integer'],
   }),
+  // The worker block's own fields; workerErrors reads this.
+  worker: Object.freeze({
+    model: ['string'], effort: ['string'], turns: ['integer'], firstTurn: ['integer'], rewritten: ['integer'],
+    tokens: ['object'],
+  }),
   findings: Object.freeze({ v: ['integer'], readings: ['object'], findings: ['array'] }),
   // A weights file pins only its reserved fields; the models validated are WEIGHT_MODELS, any other key passes unvalidated.
   weights: Object.freeze({ v: ['integer'], measured: ['string'], unit: ['string'] }),
@@ -287,21 +294,17 @@ function workerErrors(worker, required) {
   for (const key of required) {
     if (!(key in worker)) errors.push(`worker.${key} is required`);
   }
-  for (const key of ['model', 'effort']) {
-    if (key in worker && typeof worker[key] !== 'string') errors.push(`worker.${key} must be a string`);
-  }
-  for (const key of ['turns', 'firstTurn', 'rewritten']) {
-    if (key in worker && !(isInt(worker[key]) && worker[key] >= 0)) {
-      errors.push(`worker.${key} must be a non-negative integer`);
+  for (const [key, allowed] of Object.entries(FIELD_TYPES.worker)) {
+    if (!(key in worker)) continue;
+    const label = allowed[0] === 'integer' ? 'a non-negative integer' : `${allowed[0] === 'object' ? 'an' : 'a'} ${allowed[0]}`;
+    if (!hasType(worker[key], allowed) || (allowed[0] === 'integer' && worker[key] < 0)) {
+      errors.push(`worker.${key} must be ${label}`);
     }
   }
-  if ('tokens' in worker) {
-    if (!isObject(worker.tokens)) errors.push('worker.tokens must be an object');
-    else {
-      for (const key of TOKEN_KINDS) {
-        if (!(isInt(worker.tokens[key]) && worker.tokens[key] >= 0)) {
-          errors.push(`worker.tokens.${key} must be a non-negative integer`);
-        }
+  if (isObject(worker.tokens)) {
+    for (const key of TOKEN_KINDS) {
+      if (!(isInt(worker.tokens[key]) && worker.tokens[key] >= 0)) {
+        errors.push(`worker.tokens.${key} must be a non-negative integer`);
       }
     }
   }
@@ -327,12 +330,16 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   }
   errors.push(...typeErrors('event', event));
   if (event.kind === 'finished' && typeof event.station === 'string' && typeof event.step === 'string') {
+    // events.jsonl outlives process versions: a step this process data does not know passes on its common and
+    // kind fields, and a worker block it carries is still validated. Only a known worker step must carry one.
     const name = `${event.station}.${event.step}`;
-    if (!knownSteps(proc).has(name)) errors.push(`finished event names unknown step ${name}`);
-    else if (workerSteps(proc).has(name)) {
+    if (workerSteps(proc).has(name)) {
       if (!('worker' in event)) errors.push(`worker is required on a finished ${name} event`);
       else errors.push(...workerErrors(event.worker, [...WORKER_REQUIRED, ...FINISHED_WORKER_REQUIRED]));
-    } else if ('worker' in event) errors.push(...workerErrors(event.worker, WORKER_REQUIRED));
+    } else if ('worker' in event) {
+      const required = knownSteps(proc).has(name) ? WORKER_REQUIRED : [...WORKER_REQUIRED, ...FINISHED_WORKER_REQUIRED];
+      errors.push(...workerErrors(event.worker, required));
+    }
   } else if ('worker' in event) {
     errors.push(...workerErrors(event.worker, WORKER_REQUIRED));
   }
@@ -362,7 +369,7 @@ function validateCheckpoint(checkpoint) {
 
 function parseEventLines(text) {
   const out = [];
-  text.split(/\r?\n/).forEach((raw, i) => {
+  text.replace(BOM, '').split(/\r?\n/).forEach((raw, i) => {
     if (raw.trim() === '') return;
     const line = i + 1;
     try {
@@ -383,7 +390,7 @@ const CARD_STATUSES = Object.freeze(['done', 'partial', 'gap']);
 // with \r\n normalised to \n, so a Windows checkout does not push a card over it.
 function validateHandoffCard(text, { limit = shippedProcessOnce().handoffCard } = {}) {
   if (typeof text !== 'string') return result(['handoff card must be a string']);
-  const norm = text.replace(/\r\n/g, '\n');
+  const norm = text.replace(BOM, '').replace(/\r\n/g, '\n');
   const lines = norm.split('\n');
   const errors = [];
   const first = /^CARD (\d+)$/.exec(lines[0]);
@@ -495,6 +502,7 @@ function validateAllowance(obj) {
 const PROJECT_CARD_REQUIRED = Object.freeze(['card', 'engine', 'merge-grants-from', 'tests', 'ci', 'guarded', 'screens']);
 const PROJECT_CARD_SECTIONS = Object.freeze({ tests: ['affected', 'full'], ci: ['workflow', 'job', 'starts-on'] });
 const CONVENTION_REQUIRED = Object.freeze(['paths', 'read']);
+const ENGINE_VALUES = Object.freeze(['on', 'off']);
 
 const cardFail = (line, message) => { throw new Error(`project card line ${line}: ${message}`); };
 const CARD_KEY = /^([A-Za-z0-9_][A-Za-z0-9_.-]*):(?: +|$)/;
@@ -547,7 +555,7 @@ function setCardKey(obj, entry) {
 // number on anything else, never a silently wrong object.
 function parseProjectCard(text) {
   const entries = [];
-  text.split(/\r?\n/).forEach((raw, i) => {
+  text.replace(BOM, '').split(/\r?\n/).forEach((raw, i) => {
     const line = i + 1;
     if (/^[ \t]*(#|$)/.test(raw)) return;
     const indent = /^ */.exec(raw)[0].length;
@@ -622,7 +630,7 @@ function validateProjectCard(card) {
   }
   if ('card' in card) errors.push(...checkVersion(card.card, 'card'));
   errors.push(...typeErrors('projectCard', card));
-  if ('engine' in card && card.engine !== 'on' && card.engine !== 'off') errors.push('engine must be "on" or "off"');
+  if ('engine' in card && !ENGINE_VALUES.includes(card.engine)) errors.push('engine must be "on" or "off"');
   if ('merge-grants-from' in card && !isDay(card['merge-grants-from'])) {
     errors.push('merge-grants-from must be a YYYY-MM-DD date');
   }
@@ -663,5 +671,5 @@ module.exports = {
   CARD_LABELS, CARD_STATUSES, validateHandoffCard,
   FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
-  PROJECT_CARD_REQUIRED, parseProjectCard, validateProjectCard,
+  PROJECT_CARD_REQUIRED, PROJECT_CARD_SECTIONS, CONVENTION_REQUIRED, ENGINE_VALUES, parseProjectCard, validateProjectCard,
 };

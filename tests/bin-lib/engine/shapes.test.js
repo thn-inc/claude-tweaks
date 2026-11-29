@@ -119,10 +119,24 @@ test('a worker step\'s finished event needs its worker block', () => {
   delete code.worker;
   assert.strictEqual(validateEvent(code).ok, true);
 
-  const unknown = { ...copy(impl), station: 'nowhere', step: 'nothing' };
-  const r2 = validateEvent(unknown);
-  assert.strictEqual(r2.ok, false);
-  assert.ok(r2.errors.some((m) => m.includes('nowhere.nothing')));
+  // events.jsonl outlives process versions: a step the process data does not know passes without a worker block,
+  // and a worker block it carries is still validated.
+  const unknown = { ...copy(impl), station: 'test', step: 'full' };
+  delete unknown.worker;
+  assert.deepStrictEqual(validateEvent(unknown), { ok: true, errors: [] });
+  const withWorker = { ...copy(impl), station: 'test', step: 'full' };
+  assert.deepStrictEqual(validateEvent(withWorker), { ok: true, errors: [] });
+  for (const drop of [(w) => delete w.rewritten, (w) => delete w.tokens.cacheRead, (w) => delete w.model]) {
+    const c = { ...copy(impl), station: 'test', step: 'full' };
+    drop(c.worker);
+    assert.strictEqual(validateEvent(c).ok, false);
+  }
+  const badType = { ...copy(impl), station: 'test', step: 'full' };
+  badType.worker.turns = 'many';
+  assert.strictEqual(validateEvent(badType).ok, false);
+  const noKindField = { ...copy(unknown) };
+  delete noKindField.outcome;
+  assert.strictEqual(validateEvent(noKindField).ok, false);
 
   for (const drop of [(w) => delete w.rewritten, (w) => delete w.tokens.cacheRead]) {
     const c = copy(impl);
@@ -158,9 +172,19 @@ test('a worker block\'s other fields are typed when present', () => {
 
 test('validateEvent takes an explicit process over the shipped one', () => {
   const impl = lineOf('finished', 'build', 'implement');
-  const other = validateEvent(impl, { process: { stations: { build: [{ step: 'other', by: 'code' }] } } });
-  assert.strictEqual(other.ok, false);
-  assert.ok(other.errors.includes('finished event names unknown step build.implement'), other.errors.join('; '));
+  const proc = { stations: { build: [{ step: 'other', by: 'code' }] } };
+  // build.implement is unknown to this process, so its worker block is validated but not required.
+  assert.deepStrictEqual(validateEvent(impl, { process: proc }), { ok: true, errors: [] });
+  const noWorker = copy(impl);
+  delete noWorker.worker;
+  assert.deepStrictEqual(validateEvent(noWorker, { process: proc }), { ok: true, errors: [] });
+  assert.strictEqual(validateEvent(noWorker).ok, false);
+  const broken = copy(impl);
+  delete broken.worker.tokens;
+  assert.strictEqual(validateEvent(broken, { process: proc }).ok, false);
+  // The same step as a worker step in the explicit process makes the block required.
+  const workerProc = { stations: { build: [{ step: 'implement', by: 'worker' }] } };
+  assert.strictEqual(validateEvent(noWorker, { process: workerProc }).ok, false);
   assert.strictEqual(validateEvent(impl).ok, true);
 });
 
@@ -262,7 +286,8 @@ const EXAMPLE_TABLE = [
 const withoutLine = (text, label) => text.split('\n').filter((l) => !l.startsWith(label)).join('\n');
 
 test('AC1.1: every example file validates against its shape\'s validator', () => {
-  assert.deepStrictEqual(fs.readdirSync(EXAMPLES_DIR).sort(), EXAMPLE_TABLE.map(([file]) => file).sort());
+  // A dotfile (a stray .DS_Store) is not an example.
+  assert.deepStrictEqual(fs.readdirSync(EXAMPLES_DIR).filter((f) => !f.startsWith('.')).sort(), EXAMPLE_TABLE.map(([file]) => file).sort());
   for (const [file, validate] of EXAMPLE_TABLE) {
     assert.deepStrictEqual(validate(readExample(file)), { ok: true, errors: [] }, file);
   }
@@ -351,6 +376,15 @@ test('the handoff card checks its labels, status and limit', () => {
   assert.strictEqual(validateHandoffCard(cardOfLength(4000)).ok, true);
   assert.strictEqual(validateHandoffCard(cardOfLength(4001)).ok, false);
   assert.strictEqual(validateHandoffCard(cardOfLength(4001), { limit: 4001 }).ok, true);
+});
+
+test('a UTF-8 byte-order mark at the start of a text file is dropped', () => {
+  const bom = '﻿';
+  assert.deepStrictEqual(parseEventLines(bom + eventsText), parseEventLines(eventsText));
+  assert.strictEqual(validateEvent(parseEventLines(bom + eventsText)[0].event).ok, true);
+  assert.deepStrictEqual(parseProjectCard(bom + PROJECT_CARD_TEXT), PROJECT_CARD);
+  assert.deepStrictEqual(validateHandoffCard(bom + CARD_TEXT), { ok: true, errors: [] });
+  assert.strictEqual(validateHandoffCard(bom + cardOfLength(4000)).ok, true);
 });
 
 test('the handoff card and project card validate with CRLF line endings', () => {

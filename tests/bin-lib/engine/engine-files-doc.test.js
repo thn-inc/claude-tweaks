@@ -27,10 +27,14 @@ const SHAPE_ROWS = {
   allowance: { list: S.ALLOWANCE_REQUIRED, version: 'v' },
   'allowance.reserve': { list: S.RESERVE_REQUIRED, version: '—' },
   'project card': { list: S.PROJECT_CARD_REQUIRED, version: 'card' },
+  'project card tests': { list: S.PROJECT_CARD_SECTIONS.tests, version: '—' },
+  'project card ci': { list: S.PROJECT_CARD_SECTIONS.ci, version: '—' },
+  convention: { list: S.CONVENTION_REQUIRED, version: '—' },
   'process data': { list: S.PROCESS_REQUIRED, version: 'version' },
   'worker step': { list: S.WORKER_STEP_REQUIRED, version: '—' },
 };
 
+const PROJECT_CARD_SECTIONS_KEYS = () => Object.keys(S.PROJECT_CARD_SECTIONS).sort();
 const unescapedCells = (row) => row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split(/(?<!\\)\|/).map((c) => c.trim());
 const strip = (cell) => cell.replace(/`/g, '').trim();
 const ticked = (cell) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
@@ -78,9 +82,21 @@ function assertDocMatchesCode(text) {
     assert.strictEqual(strip(row[1]), version, `version key of ${name}`);
   }
   assert.deepStrictEqual(lineNames(text, 'Required fields', 'Weight models:'), [...S.WEIGHT_MODELS], 'weight models');
+  assert.deepStrictEqual(PROJECT_CARD_SECTIONS_KEYS(), ['ci', 'tests'], 'project card sections are the two the doc rows name');
+  assert.deepStrictEqual(lineNames(text, 'Required fields', 'Token kinds:'), [...S.TOKEN_KINDS], 'token kinds');
+  assert.deepStrictEqual(lineNames(text, 'Required fields', 'Finding states:'), [...S.FINDING_STATES, 'filed #N'], 'finding states');
+  assert.deepStrictEqual(lineNames(text, 'Required fields', 'Card statuses:'), [...S.CARD_STATUSES], 'card statuses');
+  assert.deepStrictEqual(lineNames(text, 'Required fields', 'Engine values:'), [...S.ENGINE_VALUES], 'engine values');
+  const fields = section(text, 'Required fields').join('\n');
+  assert.ok(fields.includes('merge-grants-from is a YYYY-MM-DD date'), 'the document states the merge-grants-from format');
+  assert.ok(fields.includes('conventions list is optional'), 'the document states that conventions is optional');
   const weightsLine = section(text, 'Required fields').find((l) => l.startsWith('Weight models:'));
   assert.ok(weightsLine.includes(`at least one of ${S.WEIGHT_MODELS.join(', ')} is required`), 'the weights line states the at-least-one rule');
 
+  assert.ok(
+    section(text, 'Versions and change').join('\n').includes('a `finished` event for a step the process data does not know passes'),
+    'the document states the unknown-step rule',
+  );
   const versions = section(text, 'Versions and change').find((l) => l.startsWith('Example versions:'));
   assert.ok(versions, 'the Versions section has no "Example versions:" line');
   const found = {};
@@ -113,6 +129,11 @@ test('the pin goes red when a kind or field drifts', () => {
     'a paused row added': text.replace(/(\| `stopped` \|[^\n]*\n)/, '$1| `paused` | — |\n'),
     'reserve removed from the allowance row': text.split('\n')
       .map((l) => (l.startsWith('| `allowance` |') ? l.replace('`reserve`', '') : l)).join('\n'),
+    'starts-on removed from the project card ci row': text.split('\n')
+      .map((l) => (l.startsWith('| `project card ci` |') ? l.replace(', `starts-on`', '') : l)).join('\n'),
+    'cacheRead removed from the token kinds': text.replace('`cacheWrite`, `cacheRead`\n', '`cacheWrite`\n'),
+    'the filed state removed': text.replace(', `filed #N`', ''),
+    'the optional-conventions sentence removed': text.replace('conventions list is optional', 'conventions list is required'),
   };
   for (const [name, mutated] of Object.entries(mutations)) {
     assert.notStrictEqual(mutated, text, `${name}: the mutation changed the text`);

@@ -1,0 +1,4 @@
+{"v":1,"item":"thn-inc/claude-tweaks#7001","process":"build-an-item@1","route":"small","card":"3fa9c02","branch":"item/7001-1",
+ "models":{"implement":"sonnet/medium","read":"opus/medium"},
+ "commit":"4f2c9d1","pushed":true,"last":{"station":"build","step":"commit","try":1},
+ "roundTrips":0,"restarts":{},"worker":null,"pr":null,"at":"2026-12-09T09:14:09.003Z"}

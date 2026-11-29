@@ -128,7 +128,7 @@ test('pinned brief sizes are never smaller than a written brief', () => {
     const pinned = proc.fit.briefs[brief];
     if (fs.existsSync(file)) {
       const text = fs.readFileSync(file, 'utf8');
-      assert.ok(pinned >= tokensFor(text.length, 3), brief);
+      assert.ok(pinned >= tokensFor(text.length, proc.fit.charsPerToken), brief);
     } else {
       assert.ok(Number.isInteger(pinned) && pinned > 0, brief);
     }

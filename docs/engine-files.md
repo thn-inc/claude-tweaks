@@ -56,10 +56,29 @@ A worker block requires: `model`, `effort`, `turns`, `firstTurn`, `tokens`.
 | `allowance` | `v` | `v`, `account`, `weeklyLeft`, `fiveHourLeft`, `reserve`, `readAt` |
 | `allowance.reserve` | — | `weekly`, `fiveHour` |
 | `project card` | `card` | `card`, `engine`, `merge-grants-from`, `tests`, `ci`, `guarded`, `screens` |
+| `project card tests` | — | `affected`, `full` |
+| `project card ci` | — | `workflow`, `job`, `starts-on` |
+| `convention` | — | `paths`, `read` |
 | `process data` | `version` | `process`, `version`, `routes`, `roundTrips`, `waitingForYou`, `worker`, `stations`, `handoffCard`, `fit` |
 | `worker step` | — | `brief`, `tier`, `tools`, `turns`, `context`, `tries`, `due` |
 
 The finished worker block's `rewritten` is in addition to the worker block's fields. The handoff card's labels each start a line, in this order, once.
+
+Token kinds: `input`, `output`, `cacheWrite`, `cacheRead`
+
+A worker block's tokens carry each kind as a non-negative integer.
+
+Finding states: `listed`, `open`, `fixed`, `filed #N`
+
+In `filed #N`, N is an issue number.
+
+Card statuses: `done`, `partial`, `gap`
+
+A handoff card's STATUS line holds one of them.
+
+Engine values: `on`, `off`
+
+The project card's merge-grants-from is a YYYY-MM-DD date. Its conventions list is optional; each entry is a convention.
 
 Weight models: `sonnet`, `opus`. Validator rule: at least one of sonnet, opus is required; each one present is checked for the four model-weight fields, and every other key passes unvalidated.
 
@@ -72,6 +91,7 @@ Weight models: `sonnet`, `opus`. Validator rule: at least one of sonnet, opus is
 - Findings, weights and allowance carry a `v` the storyboard did not write; the project card keeps its `card` key and the process data its `version`.
 - `sent-back` and `interrupted` are kinds of their own. The storyboard wrote both as outcomes of a `finished` event; `sent-back` requires `to` and `reason`.
 - `rewritten` is required only on a `finished` worker block, and is optional on an interrupted worker block.
+- `events.jsonl` is append-only history that outlives process versions, so a `finished` event for a step the process data does not know passes on its common and kind fields. A worker block it carries is still validated, including `rewritten`; only a step the process data knows as a worker step must carry one.
 - The reviewer's `readings` ride on the `finished` event of the Review step's read step, and are validated when present.
 - Text read from a file is split on `\r?\n`, so a Windows checkout with CRLF line endings reads the same as an LF one.
 - A release that changes an example says so in its release note. The other two repositories, `thn-inc/terminal-config` and `thn-inc/dispatch`, copy the examples from a named release.
@@ -81,6 +101,8 @@ Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `wei
 ## Where the shapes live
 
 - `plugin/engine/process.json` — the process data: stations, steps, limits, material kinds and the fit numbers.
+- `plugin/engine/briefs/{brief}.md` — where a later part puts the worker briefs; the fit test measures each against its pinned size in `fit.briefs`.
 - `plugin/engine/examples/` — one versioned example per shared file shape.
+- `tests/fixtures/engine/release-1/` — the first release's examples, frozen. A later release adds a `release-2/` beside it, and `tests/bin-lib/engine/release-compat.test.js` checks every release against the current validators.
 - `plugin/bin/lib/engine/shapes.js` — one validator per shape, the project-card reader and the fit check.
 - `tests/bin-lib/engine/shapes.test.js` and `tests/bin-lib/engine/process-fit.test.js` — the examples pass, broken ones fail, extra fields are tolerated, and the fit rule holds.
