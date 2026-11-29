@@ -1,0 +1,56 @@
+---
+files:
+  - plugin/bin/lib/engine/shapes.js
+  - plugin/engine/examples/
+  - docs/engine-files.md
+  - tests/bin-lib/engine/release-compat.test.js
+  - tests/bin-lib/engine/engine-files-doc.test.js
+  - tests/fixtures/engine/release-1/
+---
+
+# Change an Engine File Shape Without Breaking an Older Reader
+
+**Persona:** A claude-tweaks maintainer building a later engine part. That part needs one more piece of information in a shared engine file, such as a new field on an event or a new waiting reason. They edit `plugin/bin/lib/engine/shapes.js` and an example under `plugin/engine/examples/`.
+**Goal:** Add what the part needs so that a reader built for an earlier release still reads every file the new release writes.
+**Entry point:** `npm test` reports `not ok` in `tests/bin-lib/engine/release-compat.test.js` or `tests/bin-lib/engine/engine-files-doc.test.js`, or the maintainer opens `docs/engine-files.md` before editing.
+**Success state:** The new field is optional and typed in `FIELD_TYPES`, every value it may take is listed, the release-1 examples still validate, and `docs/engine-files.md` names the change in the table or line the doc test reads. Both suites pass.
+
+## Steps
+
+### 1. Read the rule before editing
+- **URL:** `docs/engine-files.md` (Event kinds, Required fields, Versions).
+- **Action:** Find the shape being changed and its version key (`v`, or `card` for the project card and handoff card).
+- **Should feel:** Settled. A shape only gains fields, nothing is renamed, and every validator accepts unknown extra fields.
+- **Should understand:**
+  - A field that a release-1 file lacks can never become required. Release-1 files would then fail.
+  - Closed value sets, such as event kinds, refused reasons and waiting reasons, may gain a value but never lose one.
+  - A known field's type never changes.
+- **Red flags:**
+  - Bumping `v` to "allow" a new required field. An older reader still meets files without it.
+  - Editing the frozen `tests/fixtures/engine/release-1/` copies so the test passes.
+
+### 2. Read a red compatibility test
+- **URL:** the failing assertion in `tests/bin-lib/engine/release-compat.test.js`.
+- **Action:** Match the message to the rule it enforces:
+  - `{LIST} gained required field {field}`: a field was made required.
+  - `FIELD_TYPES.{shape}.{field} changed`: a known field's type changed.
+  - `{SET} lost value {value}`: a value was removed from a closed set.
+  - `the closed set of kinds is unchanged`: an event kind was added or removed.
+  - A release-1 file name with a `{ ok: false, errors: [...] }` diff: an old example no longer validates.
+- **Should feel:** Pinpointed. Each message names the list, shape or set and the field or value.
+- **Should understand:** The event kinds are a closed set of twelve. A new kind is a contract change: it needs a release note, and a copy of the validator in another repository rejects it until that copy is updated. A later release adds its own `release-2/` fixture directory beside `release-1/`; it never edits the release-1 snapshot.
+- **Red flags:**
+  - A message with no field or value named.
+  - Widening a frozen literal in the test (`REQUIRED_1`, `FIELD_TYPES_1`, `VALUE_SETS_1`) to match the new code.
+
+### 3. Bring the document in line
+- **URL:** the failing assertion in `tests/bin-lib/engine/engine-files-doc.test.js`.
+- **Action:** Add the new value or field to the table row or line the message names (for example `required fields of {kind}`, `waiting reasons` or `example versions`). Re-run both suites.
+- **Should feel:** Mechanical. The doc tables are parsed and compared with the exported constants, so the message says which row disagrees.
+- **Should understand:** The document and `shapes.js` are one contract written twice. The test exists so that neither one changes alone.
+- **Red flags:**
+  - Rewording the null-rule sentences the test quotes. They are pinned verbatim, so the test goes red even though nothing in the rule changed.
+  - A new constant exported from `shapes.js` that the document never names.
+
+## Origin
+- Created during the build of #6382, which added the engine's shared file shapes as tested examples, validators, the `docs/engine-files.md` path and shape list, and the frozen release-1 fixture with its compatibility test.
