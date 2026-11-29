@@ -1,6 +1,8 @@
 'use strict';
-// Release compatibility (#6382): a reader of release N reads every later release. The frozen release-1 examples
-// still validate, no required list gained a field, no known field changed type, and the event kinds are unchanged.
+// Release compatibility (#6382): a copy from an older release still validates against a newer validator. The frozen
+// release-1 examples still validate, no required list gained a field, no known field changed type, and the event kinds
+// are unchanged. The other direction is not checked: a validator copied from an older release rejects a newer file
+// that uses a new set value or drops a field it requires, so a release that does either says so in its release note.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');

@@ -8,10 +8,10 @@ files:
   - tests/fixtures/engine/release-1/*
 ---
 
-# Change an Engine File Shape Without Breaking an Older Reader
+# Change an Engine File Shape Without Breaking an Older Release's Files
 
 **Persona:** A claude-tweaks maintainer building a later engine part. That part needs one more piece of information in a shared engine file, such as a new field on an event or a new waiting reason. They edit `plugin/bin/lib/engine/shapes.js` and an example under `plugin/engine/examples/`.
-**Goal:** Add what the part needs so that a reader built for an earlier release still reads every file the new release writes.
+**Goal:** Add what the part needs so that every earlier release's files still validate against the new validators. A validator another repository copied from an earlier release can still reject a new file that uses a new value, so the release note names that change.
 **Entry point:** `npm test` reports `not ok` in `tests/bin-lib/engine/release-compat.test.js` or `tests/bin-lib/engine/engine-files-doc.test.js`, or the maintainer opens `docs/engine-files.md` before editing.
 **Success state:** The new field is optional and typed in `FIELD_TYPES`, every value it may take is listed, the release-1 examples still validate, and `docs/engine-files.md` names the change in the table or line the doc test reads. Both suites pass.
 
