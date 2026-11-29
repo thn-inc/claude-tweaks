@@ -79,6 +79,9 @@ function assertDocMatchesCode(text) {
   const kindsText = section(text, 'Event kinds').join('\n');
   assert.ok(kindsText.includes('`item` is null for an event about a repository'), 'the document states the null-item rule');
   assert.ok(kindsText.includes('`repo` and `item` are both null for an event about the machine'), 'the document states the machine rule');
+  assert.ok(kindsText.includes('A null `repo` with an `item` fails.'), 'the document states that a null repo with an item fails');
+  assert.ok(kindsText.includes('A `refused` event is about one item, so its `repo` and `item` must not be null.'), 'the document states the refused rule');
+  assert.ok(kindsText.includes('This supersedes the earlier rule that `repo` and `item` are never null.'), 'the document states the supersession');
 
   const shapeRows = tableRows(text, 'Required fields');
   assert.deepStrictEqual(shapeRows.map((r) => strip(r[0])).sort(), Object.keys(SHAPE_ROWS).sort(), 'shape rows');
@@ -104,9 +107,10 @@ function assertDocMatchesCode(text) {
     section(text, 'Versions and change').join('\n').includes('a `finished` event for a step the process data does not know passes'),
     'the document states the unknown-step rule',
   );
+  const COUNT_WORDS = { 9: 'nine', 10: 'ten', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 14: 'fourteen' };
   assert.ok(
-    section(text, 'Versions and change').join('\n').includes(`closed set of twelve kinds`) && S.EVENT_KINDS.length === 12,
-    'the document states the closed set is twelve kinds',
+    section(text, 'Versions and change').join('\n').includes(`closed set of ${COUNT_WORDS[S.EVENT_KINDS.length]} kinds`),
+    `the document states the closed set is ${S.EVENT_KINDS.length} kinds (${COUNT_WORDS[S.EVENT_KINDS.length]})`,
   );
   const versions = section(text, 'Versions and change').find((l) => l.startsWith('Example versions:'));
   assert.ok(versions, 'the Versions section has no "Example versions:" line');
@@ -142,6 +146,10 @@ test('the pin goes red when a kind or field drifts', () => {
     'a refused reason removed': text.replace(', `not-granted`', ''),
     'a waiting reason added': text.replace('`questions`, `setup`', '`questions`, `setup`, `sleepy`'),
     'the pause-by line changed': text.replace('Pause by: `maintainer`, `engine`', 'Pause by: `maintainer`'),
+    'the refused rule removed': text.replace('A `refused` event is about one item', 'A `refused` event is about an item'),
+    'the supersedes sentence removed': text.replace('This supersedes', 'This replaces'),
+    'the null-repo rule removed': text.replace('A null `repo` with an `item` fails.', ''),
+    'the kind count changed': text.replace('are a closed set of twelve kinds', 'are a closed set of nine kinds'),
     'the machine rule removed': text.replace('`repo` and `item` are both null for an event about the machine', 'x'),
     'reserve removed from the allowance row': text.split('\n')
       .map((l) => (l.startsWith('| `allowance` |') ? l.replace('`reserve`', '') : l)).join('\n'),

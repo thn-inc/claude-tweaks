@@ -185,6 +185,12 @@ test('repo and item may be null; a null repo with an item fails', () => {
   assert.strictEqual(validateEvent({ ...base, item: '7' }).ok, false);
   assert.strictEqual(validateEvent({ ...base, item: 1.5 }).ok, false);
   assert.strictEqual(validateEvent({ ...base, text: 5 }).ok, false);
+  // A refusal is about one item: a refused event with a null repo or item fails, with the exact message.
+  const refusedMessage = ['refused event requires a non-null repo and item'];
+  assert.deepStrictEqual(validateEvent(refusedLine()), { ok: true, errors: [] });
+  assert.deepStrictEqual(validateEvent({ ...copy(refusedLine()), item: null }).errors, refusedMessage);
+  assert.deepStrictEqual(validateEvent({ ...copy(refusedLine()), repo: null, item: null }).errors, refusedMessage);
+  assert.deepStrictEqual(validateEvent({ ...copy(refusedLine()), repo: null }).errors.includes(refusedMessage[0]), true);
   assert.deepStrictEqual([FIELD_TYPES.event.repo, FIELD_TYPES.event.item], [['null', 'string'], ['null', 'integer']]);
   // The waiting examples cover the repository and the machine.
   assert.deepStrictEqual(waitingLines().map((e) => [e.repo === null, e.item === null]), [[false, false], [false, true], [true, true]]);

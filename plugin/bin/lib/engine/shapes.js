@@ -344,6 +344,10 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   // `repo` and `item` are present on every event but may be null: a null item is an event about a repository, and
   // a null repo is one about the machine, which has no item either.
   if (event.repo === null && event.item !== null && 'item' in event) errors.push('item must be null when repo is null');
+  // A refusal is about one item, so a refused event names both.
+  if (event.kind === 'refused' && 'repo' in event && 'item' in event && (event.repo === null || event.item === null)) {
+    errors.push('refused event requires a non-null repo and item');
+  }
   const vocabulary = {
     refused: { reason: REFUSED_REASONS },
     waiting: { reason: WAITING_REASONS },

@@ -40,7 +40,7 @@ The closed set of twelve kinds. A line of `events.jsonl` is one JSON object with
 
 Every event requires: `v`, `key`, `at`, `repo`, `item`, `order`, `account`, `kind`.
 
-`repo` and `item` are present on every event but may be null: `item` is null for an event about a repository, and `repo` and `item` are both null for an event about the machine. A null `repo` with an `item` fails. This supersedes the earlier rule that `repo` and `item` are never null. `order` is null or an integer, as before.
+`repo` and `item` are present on every event but may be null: `item` is null for an event about a repository, and `repo` and `item` are both null for an event about the machine. A null `repo` with an `item` fails. A `refused` event is about one item, so its `repo` and `item` must not be null. This supersedes the earlier rule that `repo` and `item` are never null. `order` is null or an integer, as before.
 
 A worker block requires: `model`, `effort`, `turns`, `firstTurn`, `tokens`.
 
