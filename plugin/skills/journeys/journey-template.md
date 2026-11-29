@@ -13,7 +13,7 @@ The literal journey template lives in `skills/_shared/diataxis-genre-templates.m
 ## Key Principles
 
 - **"Should feel" is the most important field.** It's what visual review tests against. Be specific — "low commitment" not "good."
-- **`files:` enables regression detection.** List the key source files that implement this journey's functionality — components, API routes, pages, services. `/review` uses this to detect when a future build changes files that an existing journey depends on. Don't list every file — just the ones whose changes would affect the journey's behavior.
+- **`files:` enables regression detection.** List the key source files that implement this journey's functionality — components, API routes, pages, services. `/review` uses this to detect when a future build changes files that an existing journey depends on. Don't list every file — just the ones whose changes would affect the journey's behavior. Each entry is a file path from the repository root, or a one-level glob such as `dir/*.json`. A bare directory matches nothing, so the journey's regression check never fires for it.
 - **One journey per goal**, not per feature. A journey may span features from multiple specs.
 - **Include the entry point and success state.** These bookend the journey and define what "complete" means.
 - **Personas are specific people**, not roles. "Developer who just joined the team and is setting up for the first time" not "developer."

@@ -103,7 +103,7 @@ Weight models: `sonnet`, `opus`. Validator rule: at least one of sonnet, opus is
 - A shape only gains fields: the new goes beside the old, nothing is renamed, and every validator accepts unknown extra fields. A known field keeps its type and meaning.
 - The event kinds are a closed set of twelve kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies.
 - The handoff card's first line is `CARD {n}`; a bare `CARD` fails. The card's limit counts the text with `\r\n` read as `\n`.
-- Findings, weights and allowance carry a `v` the storyboard did not write; the project card keeps its `card` key and the process data its `version`.
+- Findings, weights and allowance carry a `v` the storyboard (the design's filled-in examples these shapes were copied from, `docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/storyboard.md`) did not write; the project card keeps its `card` key and the process data its `version`.
 - `sent-back` and `interrupted` are kinds of their own. The storyboard wrote both as outcomes of a `finished` event; `sent-back` requires `to` and `reason`.
 - `rewritten` is required only on a `finished` worker block, and is optional on an interrupted worker block.
 - `events.jsonl` is append-only history that outlives process versions, so a `finished` event for a step the process data does not know passes on its common and kind fields. A worker block it carries is still validated, including `rewritten`; only a step the process data knows as a worker step must carry one.

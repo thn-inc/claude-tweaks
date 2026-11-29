@@ -19,11 +19,11 @@ files:
 
 ### 1. Read the rule before editing
 - **URL:** `docs/engine-files.md` (Event kinds, Required fields, Versions).
-- **Action:** Find the shape being changed and its version key (`v`, or `card` for the project card and handoff card).
+- **Action:** Find the shape being changed and its version key in the Required fields table's Version column (`v`; `card` for the project card; the `CARD {n}` first line for the handoff card; `version` for the process data).
 - **Should feel:** Settled. A shape only gains fields, nothing is renamed, and every validator accepts unknown extra fields.
 - **Should understand:**
   - A field that a release-1 file lacks can never become required. Release-1 files would then fail.
-  - Closed value sets, such as event kinds, refused reasons and waiting reasons, may gain a value but never lose one.
+  - Closed value sets, such as refused reasons and waiting reasons, may gain a value but never lose one. The event kinds are the exception: adding or removing a kind turns the compatibility test red, because a new kind is a contract change.
   - A known field's type never changes.
 - **Red flags:**
   - Bumping `v` to "allow" a new required field. An older reader still meets files without it.
