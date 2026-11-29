@@ -134,6 +134,7 @@ Run the perf suite: `npm run test:perf`.
 - `perf/driver-normalize-title-linearity.test.js`, `perf/driver-review-event-text-linearity.test.js`
 - `perf/cross-repo-dependency-linearity.test.js`, `perf/ledger-row-linearity.test.js`, `perf/process-kill-linearity.test.js`
 - `perf/workflow-shape-linearity.test.js`
+- `perf/project-card-linearity.test.js` (#6382's `parseProjectCard` trailing-blank trim, the `[ \t]+$` edge shape)
 - `perf/review-replay-branch-linearity.test.js`, `perf/review-replay-rewrite-linearity.test.js` (`tools/review-replay/`)
 - `plugin/bin/lib/console/finding-path.js`, `plugin/bin/lib/log-decision/aggregate-reproduction.js`
 - Domain detail stays in `code-health-focus-vertical` (item 6, generators) and `shell-scanner-bash-differential` (the write gate's caps)
