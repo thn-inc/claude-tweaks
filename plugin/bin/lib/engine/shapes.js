@@ -14,6 +14,7 @@ const isInt = (v) => Number.isInteger(v);
 const isPosInt = (v) => isInt(v) && v >= 1;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNonEmptyString = (v) => typeof v === 'string' && v.length > 0;
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 // A UTF-8 byte-order mark some editors put at the start of a text file; the line readers drop it.
 const BOM = /^\uFEFF/;
 
@@ -78,7 +79,7 @@ function validateProcess(proc) {
       for (const [route, list] of Object.entries(proc.routes)) {
         if (!Array.isArray(list)) { errors.push(`routes.${route} must be an array`); continue; }
         for (const s of list) {
-          if (!stations || !Object.prototype.hasOwnProperty.call(stations, s)) {
+          if (!stations || !hasOwn(stations, s)) {
             errors.push(`routes.${route} names unknown station ${JSON.stringify(s)}`);
           }
         }
@@ -109,7 +110,7 @@ function validateStep(station, step, stations, briefs) {
   const name = isNonEmptyString(step.step) ? `${station}.${step.step}` : `${station}.?`;
   const errors = [];
   if (!isNonEmptyString(step.step)) errors.push(`${name}: step must be a non-empty string`);
-  if ('back-to' in step && !Object.prototype.hasOwnProperty.call(stations, step['back-to'])) {
+  if ('back-to' in step && !hasOwn(stations, step['back-to'])) {
     errors.push(`${name}: back-to names unknown station ${JSON.stringify(step['back-to'])}`);
   }
   if (step.by === 'code') {
@@ -120,7 +121,7 @@ function validateStep(station, step, stations, briefs) {
     for (const key of WORKER_STEP_REQUIRED) {
       if (!(key in step)) errors.push(`${name}: a worker step requires ${key}`);
     }
-    if ('brief' in step && !(isNonEmptyString(step.brief) && Object.prototype.hasOwnProperty.call(briefs, step.brief))) {
+    if ('brief' in step && !(isNonEmptyString(step.brief) && hasOwn(briefs, step.brief))) {
       errors.push(`${name}: brief must be a key of fit.briefs`);
     }
     if ('tier' in step && !isNonEmptyString(step.tier)) errors.push(`${name}: tier must be a string`);
@@ -215,6 +216,12 @@ const REFUSED_REASONS = Object.freeze([
 const WAITING_REASONS = Object.freeze(['tokens', 'no-allowance', 'questions', 'setup']);
 const PAUSE_BY = Object.freeze(['maintainer', 'engine']);
 const PAUSE_REASONS = Object.freeze(['silence', 'restart']);
+const EVENT_VOCABULARY = Object.freeze({
+  refused: { reason: REFUSED_REASONS },
+  waiting: { reason: WAITING_REASONS },
+  paused: { by: PAUSE_BY, reason: PAUSE_REASONS },
+  resumed: { by: PAUSE_BY },
+});
 const WORKER_REQUIRED = Object.freeze(['model', 'effort', 'turns', 'firstTurn', 'tokens']);
 const FINISHED_WORKER_REQUIRED = Object.freeze(['rewritten']);
 const TOKEN_KINDS = Object.freeze(['input', 'output', 'cacheWrite', 'cacheRead']);
@@ -348,13 +355,7 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   if (event.kind === 'refused' && 'repo' in event && 'item' in event && (event.repo === null || event.item === null)) {
     errors.push('refused event requires a non-null repo and item');
   }
-  const vocabulary = {
-    refused: { reason: REFUSED_REASONS },
-    waiting: { reason: WAITING_REASONS },
-    paused: { by: PAUSE_BY, reason: PAUSE_REASONS },
-    resumed: { by: PAUSE_BY },
-  }[event.kind] || {};
-  for (const [field, list] of Object.entries(vocabulary)) {
+  for (const [field, list] of Object.entries(EVENT_VOCABULARY[event.kind] || {})) {
     if (typeof event[field] === 'string' && !list.includes(event[field])) {
       errors.push(`${field} ${JSON.stringify(event[field])} is not one of ${list.join(', ')}`);
     }
@@ -577,7 +578,7 @@ function cardScalar(text, line) {
 }
 
 function setCardKey(obj, entry) {
-  if (Object.prototype.hasOwnProperty.call(obj, entry.key)) cardFail(entry.line, `duplicate key ${entry.key}`);
+  if (hasOwn(obj, entry.key)) cardFail(entry.line, `duplicate key ${entry.key}`);
   Object.defineProperty(obj, entry.key, { value: entry.value, enumerable: true, writable: true, configurable: true });
 }
 
