@@ -197,7 +197,7 @@ test('every example field has the frozen type', () => {
   check('findings', FINDINGS, 'findings');
   check('allowance', ALLOWANCE, 'allowance');
   check('projectCard', PROJECT_CARD, 'project card');
-  // A weights file's model keys are open; only its three reserved fields are pinned.
+  // A weights file pins only its three reserved fields; the validated models are WEIGHT_MODELS, any other key passes unvalidated.
   assert.deepStrictEqual(typeErrors('weights', WEIGHTS), []);
   for (const field of ['v', 'measured', 'unit']) assert.ok(field in FIELD_TYPES.weights, field);
 });
@@ -457,6 +457,7 @@ test('parseProjectCard keeps a # inside quotes and fails loudly on unsupported Y
   assert.deepStrictEqual(parseProjectCard('a: "x # y"'), { a: 'x # y' });
   assert.deepStrictEqual(parseProjectCard('a: \'x # y\' # tail'), { a: 'x # y' });
   assert.deepStrictEqual(parseProjectCard('a: "say \\"hi\\""'), { a: 'say "hi"' });
+  assert.deepStrictEqual(parseProjectCard('a: "x"\t# y\nb: \'z\' \t #w'), { a: 'x', b: 'z' });
   assert.deepStrictEqual(parseProjectCard('a: x#y # tail\nb: -3\nc: 1.5\nd: on\ne: []\nf: ""\n# top\n\n'), { a: 'x#y', b: -3, c: '1.5', d: 'on', e: [], f: '' });
   assert.deepStrictEqual(parseProjectCard('a:\n  - x\n  - k: v\n    j: 2\n  - "y"\n'), { a: ['x', { k: 'v', j: 2 }, 'y'] });
   const bad = [
@@ -467,6 +468,25 @@ test('parseProjectCard keeps a # inside quotes and fails loudly on unsupported Y
   for (const [text, line] of bad) {
     assert.throws(() => parseProjectCard(text), (err) => err instanceof Error && err.message.includes(`line ${line}`), JSON.stringify(text));
   }
+});
+
+test('validateProjectCard enforces a field later added to FIELD_TYPES.projectCard', () => {
+  // FIELD_TYPES is frozen, so load a copy of the module whose projectCard pin has one more field.
+  const Module = require('node:module');
+  const file = path.join(LIB, 'engine', 'shapes.js');
+  const pinned = 'guarded: [\'array\'], conventions: [\'array\'], screens: [\'array\'],';
+  const source = fs.readFileSync(file, 'utf8');
+  assert.ok(source.includes(pinned));
+  const patched = new Module(file, module);
+  patched.filename = file;
+  patched.paths = Module._nodeModulePaths(path.dirname(file));
+  patched._compile(source.replace(pinned, `${pinned} probe: ['string'],`), file);
+  const { validateProjectCard: validate } = patched.exports;
+  const bad = validate({ ...copy(PROJECT_CARD), probe: 1 });
+  assert.strictEqual(bad.ok, false);
+  assert.ok(bad.errors.some((m) => m.startsWith('probe must be')), bad.errors.join('; '));
+  assert.strictEqual(validate({ ...copy(PROJECT_CARD), probe: 'x' }).ok, true);
+  assert.strictEqual(validate(copy(PROJECT_CARD)).ok, true);
 });
 
 test('a project card with engine true or a bad date fails', () => {

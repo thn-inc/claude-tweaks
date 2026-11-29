@@ -228,7 +228,7 @@ const FIELD_TYPES = Object.freeze({
     pr: ['null', 'integer'],
   }),
   findings: Object.freeze({ v: ['integer'], readings: ['object'], findings: ['array'] }),
-  // A weights file's model keys are open (any model name); only its reserved fields are pinned.
+  // A weights file pins only its reserved fields; the models validated are WEIGHT_MODELS, any other key passes unvalidated.
   weights: Object.freeze({ v: ['integer'], measured: ['string'], unit: ['string'] }),
   allowance: Object.freeze({
     v: ['integer'], account: ['string'], weeklyLeft: ['number'], fiveHourLeft: ['number'],
@@ -521,7 +521,7 @@ function cardScalar(text, line) {
       } else out += c;
     }
     if (!closed) cardFail(line, 'unterminated quoted value');
-    if (!/^(?: *| +#.*)$/.test(text.slice(i + 1))) cardFail(line, 'unexpected text after a quoted value');
+    if (!/^(?:[ \t]*|[ \t]+#.*)$/.test(text.slice(i + 1))) cardFail(line, 'unexpected text after a quoted value');
     return out;
   }
   if (q === '{') cardFail(line, 'a flow map is not supported');
