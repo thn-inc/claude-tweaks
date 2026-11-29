@@ -45,7 +45,7 @@ test('AC3.2: an event or checkpoint missing a required field fails', () => {
       delete c[field];
       const r = validateEvent(c);
       assert.strictEqual(r.ok, false, `${e.kind} without ${field}`);
-      assert.ok(r.errors.some((m) => m.includes(field)), `${e.kind} without ${field}`);
+      assert.ok(r.errors.some((m) => m === `${field} is required` || m === `${e.kind} event requires ${field}`), `${e.kind} without ${field}: ${r.errors}`);
     }
   }
   for (const field of CHECKPOINT_REQUIRED) {
@@ -53,14 +53,14 @@ test('AC3.2: an event or checkpoint missing a required field fails', () => {
     delete c[field];
     const r = validateCheckpoint(c);
     assert.strictEqual(r.ok, false, field);
-    assert.ok(r.errors.some((m) => m.includes(field)), field);
+    assert.ok(r.errors.includes(`${field} is required`), `${field}: ${r.errors}`);
   }
   for (const field of ['station', 'step', 'try']) {
     const c = copy(CHECKPOINT);
     delete c.last[field];
     const r = validateCheckpoint(c);
     assert.strictEqual(r.ok, false, `last.${field}`);
-    assert.ok(r.errors.some((m) => m.includes(`last.${field}`)), `last.${field}`);
+    assert.ok(r.errors.includes(`last.${field} is required`), `last.${field}: ${r.errors}`);
   }
 });
 
@@ -123,6 +123,27 @@ test('a worker step\'s finished event needs its worker block', () => {
   assert.strictEqual(validateEvent(badToken).ok, false);
 });
 
+test('a worker block\'s other fields are typed when present', () => {
+  const impl = lineOf('finished', 'build', 'implement');
+  for (const [key, bad] of [['model', 3], ['effort', 3], ['turns', 'x'], ['firstTurn', -1], ['rewritten', 1.5]]) {
+    const c = copy(impl);
+    c.worker[key] = bad;
+    const r = validateEvent(c);
+    assert.strictEqual(r.ok, false, key);
+    assert.ok(r.errors.some((m) => m.startsWith(`worker.${key} must be`)), key);
+  }
+  const zero = copy(impl);
+  zero.worker.turns = 0;
+  zero.worker.rewritten = 0;
+  assert.strictEqual(validateEvent(zero).ok, true);
+});
+
+test('validateEvent takes an explicit process over the shipped one', () => {
+  const impl = lineOf('finished', 'build', 'implement');
+  assert.strictEqual(validateEvent(impl, { process: { stations: { build: [{ step: 'other', by: 'code' }] } } }).ok, false);
+  assert.strictEqual(validateEvent(impl).ok, true);
+});
+
 test('the Review step\'s readings are checked when present', () => {
   const review = EVENTS.find((e) => e.readings);
   assert.ok(review);
@@ -169,6 +190,11 @@ test('events and the checkpoint validate with CRLF line endings', () => {
   const crlf = parseEventLines(eventsText.replace(/\n/g, '\r\n'));
   assert.deepStrictEqual(crlf, parseEventLines(eventsText));
   for (const p of crlf) assert.strictEqual(validateEvent(p.event).ok, true);
+  // Documentation, not a discriminator: JSON.parse and trim() tolerate a trailing \r, so a split on '\n'
+  // alone is observably identical (checked in a scratch copy); this pins the CRLF line numbers only.
+  const bad = parseEventLines('{"a":1}\r\n\r\n{bad\r\n');
+  assert.deepStrictEqual(bad.map((p) => p.line), [1, 3]);
+  assert.match(bad[1].error, /line 3/);
   const cp = JSON.parse(fs.readFileSync(path.join(EXAMPLES_DIR, 'checkpoint.json'), 'utf8').replace(/\n/g, '\r\n'));
   assert.deepStrictEqual(cp, CHECKPOINT);
 });

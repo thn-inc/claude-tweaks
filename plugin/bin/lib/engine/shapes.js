@@ -276,6 +276,14 @@ function workerErrors(worker, required) {
   for (const key of required) {
     if (!(key in worker)) errors.push(`worker.${key} is required`);
   }
+  for (const key of ['model', 'effort']) {
+    if (key in worker && typeof worker[key] !== 'string') errors.push(`worker.${key} must be a string`);
+  }
+  for (const key of ['turns', 'firstTurn', 'rewritten']) {
+    if (key in worker && !(isInt(worker[key]) && worker[key] >= 0)) {
+      errors.push(`worker.${key} must be a non-negative integer`);
+    }
+  }
   if ('tokens' in worker) {
     if (!isObject(worker.tokens)) errors.push('worker.tokens must be an object');
     else {
@@ -289,7 +297,10 @@ function workerErrors(worker, required) {
   return errors;
 }
 
-function validateEvent(event, { process = loadProcess() } = {}) {
+let shippedProcess = null;
+const shippedProcessOnce = () => (shippedProcess ??= loadProcess());
+
+function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   if (!isObject(event)) return result(['event must be an object']);
   const errors = [];
   for (const key of EVENT_REQUIRED) {
@@ -306,8 +317,8 @@ function validateEvent(event, { process = loadProcess() } = {}) {
   errors.push(...typeErrors('event', event));
   if (event.kind === 'finished' && typeof event.station === 'string' && typeof event.step === 'string') {
     const name = `${event.station}.${event.step}`;
-    if (!knownSteps(process).has(name)) errors.push(`finished event names unknown step ${name}`);
-    else if (workerSteps(process).has(name)) {
+    if (!knownSteps(proc).has(name)) errors.push(`finished event names unknown step ${name}`);
+    else if (workerSteps(proc).has(name)) {
       if (!('worker' in event)) errors.push(`worker is required on a finished ${name} event`);
       else errors.push(...workerErrors(event.worker, [...WORKER_REQUIRED, ...FINISHED_WORKER_REQUIRED]));
     } else if ('worker' in event) errors.push(...workerErrors(event.worker, WORKER_REQUIRED));
