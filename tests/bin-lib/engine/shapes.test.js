@@ -13,11 +13,13 @@ const {
   validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
+const { readText } = require(path.join(__dirname, '..', '..', 'helpers', 'read-skill'));
+
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const eventsText = fs.readFileSync(path.join(EXAMPLES_DIR, 'events.jsonl'), 'utf8');
 const EVENTS = parseEventLines(eventsText).map((e) => e.event);
 const CHECKPOINT = JSON.parse(fs.readFileSync(path.join(EXAMPLES_DIR, 'checkpoint.json'), 'utf8'));
-const readExample = (file) => fs.readFileSync(path.join(EXAMPLES_DIR, file), 'utf8');
+const readExample = (file) => readText(path.join(EXAMPLES_DIR, file));
 const CARD_TEXT = readExample('handoff-card.txt');
 const FINDINGS = JSON.parse(readExample('findings.json'));
 const WEIGHTS = JSON.parse(readExample('weights.json'));
@@ -475,7 +477,7 @@ test('validateProjectCard enforces a field later added to FIELD_TYPES.projectCar
   const Module = require('node:module');
   const file = path.join(LIB, 'engine', 'shapes.js');
   const pinned = 'guarded: [\'array\'], conventions: [\'array\'], screens: [\'array\'],';
-  const source = fs.readFileSync(file, 'utf8');
+  const source = readText(file);
   assert.ok(source.includes(pinned));
   const patched = new Module(file, module);
   patched.filename = file;

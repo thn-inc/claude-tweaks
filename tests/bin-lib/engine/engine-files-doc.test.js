@@ -78,6 +78,8 @@ function assertDocMatchesCode(text) {
     assert.strictEqual(strip(row[1]), version, `version key of ${name}`);
   }
   assert.deepStrictEqual(lineNames(text, 'Required fields', 'Weight models:'), [...S.WEIGHT_MODELS], 'weight models');
+  const weightsLine = section(text, 'Required fields').find((l) => l.startsWith('Weight models:'));
+  assert.ok(weightsLine.includes(`at least one of ${S.WEIGHT_MODELS.join(', ')} is required`), 'the weights line states the at-least-one rule');
 
   const versions = section(text, 'Versions and change').find((l) => l.startsWith('Example versions:'));
   assert.ok(versions, 'the Versions section has no "Example versions:" line');
@@ -88,13 +90,13 @@ function assertDocMatchesCode(text) {
 
 test('AC5.1: the document names every decided shared-file path', () => {
   assert.ok(fs.existsSync(DOC), 'docs/engine-files.md exists');
-  const text = docText();
+  const paths = section(docText(), 'Paths').join('\n');
   for (const p of [
     '.claude-tweaks/project-card.yml', '~/.claude-tweaks/engine/', 'events.jsonl', 'allowance.json', 'weights.json',
     'baseline.json', '`lock`', 'items/{repository name}-{issue number}/', 'checkpoint.json', 'handoff-card.txt',
     'findings.json', 'workers/',
   ]) {
-    assert.ok(text.includes(p), `names ${p}`);
+    assert.ok(paths.includes(p), `the Paths section names ${p}`);
   }
 });
 

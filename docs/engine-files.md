@@ -61,7 +61,7 @@ A worker block requires: `model`, `effort`, `turns`, `firstTurn`, `tokens`.
 
 The finished worker block's `rewritten` is in addition to the worker block's fields. The handoff card's labels each start a line, in this order, once.
 
-Weight models: `sonnet`, `opus`. A weights file needs at least one of them, each one present is checked for the four model-weight fields, and every other key passes unvalidated.
+Weight models: `sonnet`, `opus`. Validator rule: at least one of sonnet, opus is required; each one present is checked for the four model-weight fields, and every other key passes unvalidated.
 
 ## Versions and change
 
