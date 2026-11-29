@@ -144,9 +144,13 @@ function validateStep(station, step, stations, briefs) {
 
 function stepsWhere(proc, keep) {
   const out = new Map();
+  const seen = new Set();
   for (const [station, steps] of Object.entries(proc.stations)) {
     for (const step of steps) {
-      if (keep(step)) out.set(`${station}.${step.step}`, step);
+      const key = `${station}.${step.step}`;
+      if (seen.has(key)) throw new Error(`duplicate step ${key} in process data`);
+      seen.add(key);
+      if (keep(step)) out.set(key, step);
     }
   }
   return out;
@@ -176,9 +180,184 @@ function checkFit(proc, { measuredBriefs = {} } = {}) {
   return out;
 }
 
+// ---- event lines and the checkpoint ----
+
+const EXAMPLES_DIR = path.join(ENGINE_DIR, 'examples');
+// The version each shape's examples carry (a validator accepts any integer >= 1).
+const VERSIONS = { event: 2, checkpoint: 1 };
+
+const EVENT_KINDS = Object.freeze([
+  'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
+]);
+const EVENT_REQUIRED = Object.freeze(['v', 'key', 'at', 'repo', 'item', 'order', 'account', 'kind']);
+const EVENT_KIND_REQUIRED = Object.freeze({
+  planned: Object.freeze(['process', 'route', 'stations', 'card', 'models', 'mode']),
+  started: Object.freeze(['station', 'step', 'try', 'due']),
+  finished: Object.freeze(['station', 'step', 'try', 'outcome']),
+  'sent-back': Object.freeze(['to', 'reason']),
+  interrupted: Object.freeze([]),
+  waiting: Object.freeze(['reason']),
+  decided: Object.freeze(['decision', 'by']),
+  held: Object.freeze(['text']),
+  stopped: Object.freeze([]),
+});
+const WORKER_REQUIRED = Object.freeze(['model', 'effort', 'turns', 'firstTurn', 'tokens']);
+const FINISHED_WORKER_REQUIRED = Object.freeze(['rewritten']);
+const TOKEN_KINDS = Object.freeze(['input', 'output', 'cacheWrite', 'cacheRead']);
+const READINGS_REQUIRED = Object.freeze(['instruction', 'sensitive', 'asked']);
+const CHECKPOINT_REQUIRED = Object.freeze([
+  'v', 'item', 'process', 'route', 'card', 'branch', 'models', 'commit', 'pushed', 'last',
+  'roundTrips', 'restarts', 'worker', 'pr', 'at',
+]);
+const LAST_REQUIRED = Object.freeze(['station', 'step', 'try']);
+
+// Allowed types per known field; a known field's types are frozen.
+const FIELD_TYPES = Object.freeze({
+  event: Object.freeze({
+    v: ['integer'], key: ['string'], at: ['string'], repo: ['string'], item: ['integer'],
+    order: ['null', 'integer'], account: ['string'], kind: ['string'], station: ['string'],
+    step: ['string'], try: ['integer'], due: ['string'], outcome: ['string'], ms: ['integer'],
+    to: ['string'], reason: ['string'], text: ['string'], decision: ['string'], by: ['string'],
+    process: ['string'], route: ['string'], stations: ['array'], card: ['string'], models: ['object'],
+    mode: ['string'], worker: ['object'], readings: ['object'],
+  }),
+  checkpoint: Object.freeze({
+    v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
+    branch: ['string'], commit: ['string'], at: ['string'], models: ['object'], pushed: ['boolean'],
+    last: ['object'], roundTrips: ['integer'], restarts: ['object'], worker: ['null', 'object'],
+    pr: ['null', 'integer'],
+  }),
+});
+
+const typeOf = (value) => {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  if (isInt(value)) return 'integer';
+  return typeof value;
+};
+const hasType = (value, allowed) => {
+  const t = typeOf(value);
+  return allowed.includes(t) || (t === 'integer' && allowed.includes('number'));
+};
+
+function typeErrors(shape, obj) {
+  const types = FIELD_TYPES[shape] || {};
+  const errors = [];
+  for (const [field, allowed] of Object.entries(types)) {
+    if (field in obj && !hasType(obj[field], allowed)) {
+      errors.push(`${field} must be ${allowed.join(' or ')}`);
+    }
+  }
+  return errors;
+}
+
+function validateReadings(readings) {
+  if (!isObject(readings)) return ['readings must be an object'];
+  const errors = [];
+  for (const key of READINGS_REQUIRED) {
+    if (!(key in readings)) errors.push(`readings.${key} is required`);
+  }
+  for (const key of ['instruction', 'sensitive']) {
+    if (!(key in readings)) continue;
+    const r = readings[key];
+    if (!isObject(r)) errors.push(`readings.${key} must be an object`);
+    else {
+      if (typeof r.yes !== 'boolean') errors.push(`readings.${key}.yes must be a boolean`);
+      if (typeof r.why !== 'string') errors.push(`readings.${key}.why must be a string`);
+    }
+  }
+  if ('asked' in readings && typeof readings.asked !== 'string') errors.push('readings.asked must be a string');
+  return errors;
+}
+
+function workerErrors(worker, required) {
+  if (!isObject(worker)) return ['worker must be an object'];
+  const errors = [];
+  for (const key of required) {
+    if (!(key in worker)) errors.push(`worker.${key} is required`);
+  }
+  if ('tokens' in worker) {
+    if (!isObject(worker.tokens)) errors.push('worker.tokens must be an object');
+    else {
+      for (const key of TOKEN_KINDS) {
+        if (!(isInt(worker.tokens[key]) && worker.tokens[key] >= 0)) {
+          errors.push(`worker.tokens.${key} must be a non-negative integer`);
+        }
+      }
+    }
+  }
+  return errors;
+}
+
+function validateEvent(event, { process = loadProcess() } = {}) {
+  if (!isObject(event)) return result(['event must be an object']);
+  const errors = [];
+  for (const key of EVENT_REQUIRED) {
+    if (!(key in event)) errors.push(`${key} is required`);
+  }
+  if ('v' in event) errors.push(...checkVersion(event.v, 'v'));
+  const known = EVENT_KINDS.includes(event.kind);
+  if ('kind' in event && !known) errors.push(`kind ${JSON.stringify(event.kind)} is not one of ${EVENT_KINDS.join(', ')}`);
+  if (known) {
+    for (const key of EVENT_KIND_REQUIRED[event.kind]) {
+      if (!(key in event)) errors.push(`${event.kind} event requires ${key}`);
+    }
+  }
+  errors.push(...typeErrors('event', event));
+  if (event.kind === 'finished' && typeof event.station === 'string' && typeof event.step === 'string') {
+    const name = `${event.station}.${event.step}`;
+    if (!knownSteps(process).has(name)) errors.push(`finished event names unknown step ${name}`);
+    else if (workerSteps(process).has(name)) {
+      if (!('worker' in event)) errors.push(`worker is required on a finished ${name} event`);
+      else errors.push(...workerErrors(event.worker, [...WORKER_REQUIRED, ...FINISHED_WORKER_REQUIRED]));
+    } else if ('worker' in event) errors.push(...workerErrors(event.worker, WORKER_REQUIRED));
+  } else if ('worker' in event) {
+    errors.push(...workerErrors(event.worker, WORKER_REQUIRED));
+  }
+  if ('readings' in event) errors.push(...validateReadings(event.readings));
+  return result(errors);
+}
+
+function validateCheckpoint(checkpoint) {
+  if (!isObject(checkpoint)) return result(['checkpoint must be an object']);
+  const errors = [];
+  for (const key of CHECKPOINT_REQUIRED) {
+    if (!(key in checkpoint)) errors.push(`${key} is required`);
+  }
+  if ('v' in checkpoint) errors.push(...checkVersion(checkpoint.v, 'v'));
+  if (isObject(checkpoint.last)) {
+    for (const key of LAST_REQUIRED) {
+      if (!(key in checkpoint.last)) errors.push(`last.${key} is required`);
+    }
+    for (const key of ['station', 'step']) {
+      if (key in checkpoint.last && typeof checkpoint.last[key] !== 'string') errors.push(`last.${key} must be a string`);
+    }
+    if ('try' in checkpoint.last && !isInt(checkpoint.last.try)) errors.push('last.try must be an integer');
+  }
+  errors.push(...typeErrors('checkpoint', checkpoint));
+  return result(errors);
+}
+
+function parseEventLines(text) {
+  const out = [];
+  text.split(/\r?\n/).forEach((raw, i) => {
+    if (raw.trim() === '') return;
+    const line = i + 1;
+    try {
+      out.push({ line, event: JSON.parse(raw) });
+    } catch (err) {
+      out.push({ line, error: `line ${line} is not JSON: ${err.message}` });
+    }
+  });
+  return out;
+}
+
 module.exports = {
   result, checkVersion,
   PROCESS_PATH, BRIEFS_DIR, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
   loadProcess, validateProcess, workerSteps, knownSteps,
   tokensFor, checkFit,
+  EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
+  FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, FIELD_TYPES,
+  typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
 };

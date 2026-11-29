@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
-  validateProcess, loadProcess, checkFit, tokensFor, workerSteps, BRIEFS_DIR,
+  validateProcess, loadProcess, checkFit, tokensFor, workerSteps, knownSteps, BRIEFS_DIR,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
@@ -66,6 +66,14 @@ test('checkFit throws a clear error for a worker step whose brief has no pinned 
   assert.throws(() => checkFit(p), /build\.implement.*implement.*fit\.briefs/);
 });
 
+test('workerSteps, knownSteps and checkFit throw on a duplicate step key instead of dropping one', () => {
+  const p = copy(loadProcess());
+  p.stations.build.push(copy(p.stations.build[0]));
+  for (const fn of [workerSteps, knownSteps, checkFit]) {
+    assert.throws(() => fn(p), /duplicate step.*build\.implement/);
+  }
+});
+
 test('AC6.1: back-to and route stations must name a station', () => {
   const a = copy(loadProcess());
   a.stations.test[0]['back-to'] = 'nowhere';
@@ -115,14 +123,14 @@ test('pinned brief sizes are never smaller than a written brief', () => {
   const proc = loadProcess();
   const briefNames = [...workerSteps(proc).values()].map((s) => s.brief);
   assert.ok(briefNames.length > 0);
-  for (const step of briefNames) {
-    const file = path.join(BRIEFS_DIR, step + '.md');
-    const pinned = proc.fit.briefs[step];
+  for (const brief of briefNames) {
+    const file = path.join(BRIEFS_DIR, brief + '.md');
+    const pinned = proc.fit.briefs[brief];
     if (fs.existsSync(file)) {
       const text = fs.readFileSync(file, 'utf8');
-      assert.ok(pinned >= tokensFor(text.length, 3), step);
+      assert.ok(pinned >= tokensFor(text.length, 3), brief);
     } else {
-      assert.ok(Number.isInteger(pinned) && pinned > 0, step);
+      assert.ok(Number.isInteger(pinned) && pinned > 0, brief);
     }
   }
 });
