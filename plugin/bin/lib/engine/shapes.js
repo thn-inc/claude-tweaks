@@ -184,7 +184,7 @@ function checkFit(proc, { measuredBriefs = {} } = {}) {
 
 const EXAMPLES_DIR = path.join(ENGINE_DIR, 'examples');
 // The version each shape's examples carry (a validator accepts any integer >= 1).
-const VERSIONS = { event: 2, checkpoint: 1 };
+const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1 };
 
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
@@ -226,6 +226,17 @@ const FIELD_TYPES = Object.freeze({
     branch: ['string'], commit: ['string'], at: ['string'], models: ['object'], pushed: ['boolean'],
     last: ['object'], roundTrips: ['integer'], restarts: ['object'], worker: ['null', 'object'],
     pr: ['null', 'integer'],
+  }),
+  findings: Object.freeze({ v: ['integer'], readings: ['object'], findings: ['array'] }),
+  // A weights file's model keys are open (any model name); only its reserved fields are pinned.
+  weights: Object.freeze({ v: ['integer'], measured: ['string'], unit: ['string'] }),
+  allowance: Object.freeze({
+    v: ['integer'], account: ['string'], weeklyLeft: ['number'], fiveHourLeft: ['number'],
+    reserve: ['object'], readAt: ['string'],
+  }),
+  projectCard: Object.freeze({
+    card: ['integer'], engine: ['string'], 'merge-grants-from': ['string'], tests: ['object'], ci: ['object'],
+    guarded: ['array'], conventions: ['array'], screens: ['array'],
   }),
 });
 
@@ -363,6 +374,279 @@ function parseEventLines(text) {
   return out;
 }
 
+// ---- the handoff card ----
+
+const CARD_LABELS = Object.freeze(['Item:', 'Did:', 'Changed:', 'Decided:', 'For the next step:', 'Open:', 'STATUS:']);
+const CARD_STATUSES = Object.freeze(['done', 'partial', 'gap']);
+
+// The first line is `CARD {n}`; each label starts a line, in order, at most once. The limit counts the text
+// with \r\n normalised to \n, so a Windows checkout does not push a card over it.
+function validateHandoffCard(text, { limit = shippedProcessOnce().handoffCard } = {}) {
+  if (typeof text !== 'string') return result(['handoff card must be a string']);
+  const norm = text.replace(/\r\n/g, '\n');
+  const lines = norm.split('\n');
+  const errors = [];
+  const first = /^CARD (\d+)$/.exec(lines[0]);
+  if (!first) errors.push('first line must be "CARD {n}"');
+  else errors.push(...checkVersion(Number(first[1]), 'CARD'));
+  let last = -1;
+  for (const label of CARD_LABELS) {
+    const at = [];
+    lines.forEach((l, i) => { if (l.startsWith(label)) at.push(i); });
+    if (at.length === 0) { errors.push(`${label} is required`); continue; }
+    if (at.length > 1) errors.push(`${label} appears more than once`);
+    if (at[0] < last) errors.push(`${label} is out of order`);
+    else last = at[0];
+    if (label === 'STATUS:') {
+      const status = lines[at[0]].slice(label.length).trim();
+      if (!CARD_STATUSES.includes(status)) errors.push(`STATUS must be one of ${CARD_STATUSES.join(', ')}`);
+    }
+  }
+  if (norm.length > limit) errors.push(`card is ${norm.length} characters; the limit is ${limit}`);
+  return result(errors);
+}
+
+// ---- findings, weights and allowance ----
+
+const FINDING_STATES = Object.freeze(['listed', 'open', 'fixed']);
+const FINDINGS_REQUIRED = Object.freeze(['v', 'readings', 'findings']);
+const FINDING_REQUIRED = Object.freeze(['id', 'inside', 'ship', 'where', 'text', 'state']);
+const WEIGHTS_REQUIRED = Object.freeze(['v', 'measured', 'unit']);
+const MODEL_WEIGHT_REQUIRED = Object.freeze(['input', 'output', 'cacheWrite', 'cacheRead']);
+const ALLOWANCE_REQUIRED = Object.freeze(['v', 'account', 'weeklyLeft', 'fiveHourLeft', 'reserve', 'readAt']);
+const RESERVE_REQUIRED = Object.freeze(['weekly', 'fiveHour']);
+
+const isFindingState = (s) => typeof s === 'string' && (FINDING_STATES.includes(s) || /^filed #\d+$/.test(s));
+
+function validateFindings(obj) {
+  if (!isObject(obj)) return result(['findings file must be an object']);
+  const errors = [];
+  for (const key of FINDINGS_REQUIRED) {
+    if (!(key in obj)) errors.push(`${key} is required`);
+  }
+  if ('v' in obj) errors.push(...checkVersion(obj.v, 'v'));
+  errors.push(...typeErrors('findings', obj));
+  if (isObject(obj.readings)) errors.push(...validateReadings(obj.readings));
+  if (Array.isArray(obj.findings)) {
+    obj.findings.forEach((f, i) => {
+      const at = `findings[${i}]`;
+      if (!isObject(f)) { errors.push(`${at} must be an object`); return; }
+      for (const key of FINDING_REQUIRED) {
+        if (!(key in f)) errors.push(`${at}.${key} is required`);
+      }
+      for (const key of ['id', 'where', 'text']) {
+        if (key in f && typeof f[key] !== 'string') errors.push(`${at}.${key} must be a string`);
+      }
+      for (const key of ['inside', 'ship']) {
+        if (key in f && typeof f[key] !== 'boolean') errors.push(`${at}.${key} must be a boolean`);
+      }
+      if ('state' in f && !isFindingState(f.state)) {
+        errors.push(`${at}.state must be one of ${FINDING_STATES.join(', ')} or "filed #N"`);
+      }
+    });
+  }
+  return result(errors);
+}
+
+const isWeight = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+
+function validateWeights(obj) {
+  if (!isObject(obj)) return result(['weights file must be an object']);
+  const errors = [];
+  for (const key of WEIGHTS_REQUIRED) {
+    if (!(key in obj)) errors.push(`${key} is required`);
+  }
+  if ('v' in obj) errors.push(...checkVersion(obj.v, 'v'));
+  errors.push(...typeErrors('weights', obj));
+  const models = Object.entries(obj).filter(([key, value]) => !WEIGHTS_REQUIRED.includes(key) && isObject(value));
+  if (models.length === 0) errors.push('at least one model with token weights is required');
+  for (const [model, weights] of models) {
+    for (const kind of MODEL_WEIGHT_REQUIRED) {
+      if (!(kind in weights)) errors.push(`${model}.${kind} is required`);
+      else if (!isWeight(weights[kind])) errors.push(`${model}.${kind} must be a non-negative number`);
+    }
+  }
+  return result(errors);
+}
+
+function validateAllowance(obj) {
+  if (!isObject(obj)) return result(['allowance file must be an object']);
+  const errors = [];
+  for (const key of ALLOWANCE_REQUIRED) {
+    if (!(key in obj)) errors.push(`${key} is required`);
+  }
+  if ('v' in obj) errors.push(...checkVersion(obj.v, 'v'));
+  errors.push(...typeErrors('allowance', obj));
+  if (isObject(obj.reserve)) {
+    for (const key of RESERVE_REQUIRED) {
+      if (!(key in obj.reserve)) errors.push(`reserve.${key} is required`);
+      else if (typeof obj.reserve[key] !== 'number') errors.push(`reserve.${key} must be a number`);
+    }
+  }
+  return result(errors);
+}
+
+// ---- the project card ----
+
+const PROJECT_CARD_REQUIRED = Object.freeze(['card', 'engine', 'merge-grants-from', 'tests', 'ci', 'guarded', 'screens']);
+const PROJECT_CARD_SECTIONS = Object.freeze({ tests: ['affected', 'full'], ci: ['workflow', 'job', 'starts-on'] });
+const CONVENTION_REQUIRED = Object.freeze(['paths', 'read']);
+
+const cardFail = (line, message) => { throw new Error(`project card line ${line}: ${message}`); };
+const CARD_KEY = /^([A-Za-z0-9_][A-Za-z0-9_.-]*):(?: +|$)/;
+
+// The value after `key:` or `- `: quoted, `[]`, or bare; undefined when empty (a nested block follows).
+function cardScalar(text, line) {
+  if (text === '' || text.startsWith('#')) return undefined;
+  const q = text[0];
+  if (q === '"' || q === '\'') {
+    let out = '';
+    let i = 1;
+    let closed = false;
+    for (; i < text.length; i++) {
+      const c = text[i];
+      if (q === '"' && c === '\\') {
+        const n = text[i + 1];
+        if (n !== '"' && n !== '\\') cardFail(line, `unsupported escape \\${n ?? ''} in a double-quoted value`);
+        out += n;
+        i++;
+      } else if (c === q) {
+        if (q === '\'' && text[i + 1] === '\'') { out += '\''; i++; continue; }
+        closed = true;
+        break;
+      } else out += c;
+    }
+    if (!closed) cardFail(line, 'unterminated quoted value');
+    if (!/^ *(#.*)?$/.test(text.slice(i + 1))) cardFail(line, 'unexpected text after a quoted value');
+    return out;
+  }
+  if (q === '{') cardFail(line, 'a flow map is not supported');
+  if (q === '|' || q === '>') cardFail(line, 'a block scalar is not supported');
+  if ('&*!@%`'.includes(q)) cardFail(line, `a value cannot start with ${q}`);
+  const cut = / #|\t#/.exec(text);
+  const body = (cut ? text.slice(0, cut.index) : text).replace(/[ \t]+$/, '');
+  if (q === '[') {
+    if (body !== '[]') cardFail(line, 'only [] is supported as a list value');
+    return [];
+  }
+  if (/^-( |$)/.test(body)) cardFail(line, 'a value cannot start with "- "');
+  if (/: |:$/.test(body)) cardFail(line, 'a bare value cannot contain ": "; quote it');
+  return /^-?\d+$/.test(body) ? Number(body) : body;
+}
+
+function setCardKey(obj, entry) {
+  if (Object.prototype.hasOwnProperty.call(obj, entry.key)) cardFail(entry.line, `duplicate key ${entry.key}`);
+  Object.defineProperty(obj, entry.key, { value: entry.value, enumerable: true, writable: true, configurable: true });
+}
+
+// The minimal reader for the project card: the subset the card uses, and a thrown error with a 1-based line
+// number on anything else, never a silently wrong object.
+function parseProjectCard(text) {
+  const entries = [];
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const line = i + 1;
+    if (/^[ \t]*(#|$)/.test(raw)) return;
+    const indent = /^ */.exec(raw)[0].length;
+    if (raw[indent] === '\t') cardFail(line, 'a tab in indentation is not supported');
+    if (indent % 2 !== 0 || indent > 4) cardFail(line, `unsupported indentation of ${indent} spaces`);
+    let rest = raw.slice(indent);
+    const dash = rest === '-' || rest.startsWith('- ');
+    if (dash) {
+      rest = rest.slice(2);
+      if (rest === '' || rest.startsWith(' ')) cardFail(line, 'a list item needs exactly one space after "-" and a value');
+    }
+    const m = CARD_KEY.exec(rest);
+    if (m) {
+      entries.push({ line, indent, dash, key: m[1], value: cardScalar(rest.slice(m[0].length), line) });
+    } else if (dash) {
+      const value = cardScalar(rest, line);
+      if (value === undefined) cardFail(line, 'an empty list item');
+      entries.push({ line, indent, dash, key: undefined, value });
+    } else cardFail(line, 'expected "key: value"');
+  });
+
+  const out = {};
+  let i = 0;
+  while (i < entries.length) {
+    const e = entries[i++];
+    if (e.indent !== 0) cardFail(e.line, 'unexpected indentation');
+    if (e.dash) cardFail(e.line, 'a list item at the top level is not supported');
+    if (e.value !== undefined) { setCardKey(out, e); continue; }
+    const next = entries[i];
+    if (!next || next.indent !== 2) cardFail(e.line, `${e.key} has no value`);
+    let block;
+    if (next.dash) {
+      block = [];
+      while (i < entries.length && entries[i].indent === 2 && entries[i].dash) {
+        const item = entries[i++];
+        if (item.key === undefined) { block.push(item.value); continue; }
+        if (item.value === undefined) cardFail(item.line, `${item.key} has no value`);
+        const map = {};
+        setCardKey(map, item);
+        while (i < entries.length && entries[i].indent === 4) {
+          const c = entries[i++];
+          if (c.dash || c.value === undefined) cardFail(c.line, 'unsupported nesting in a list item');
+          setCardKey(map, c);
+        }
+        block.push(map);
+      }
+    } else {
+      block = {};
+      while (i < entries.length && entries[i].indent === 2 && !entries[i].dash) {
+        const c = entries[i++];
+        if (c.value === undefined) cardFail(c.line, `${c.key}: nesting below the second level is not supported`);
+        setCardKey(block, c);
+      }
+    }
+    setCardKey(out, { line: e.line, key: e.key, value: block });
+  }
+  return out;
+}
+
+const isDay = (s) => {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const t = Date.parse(`${s}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === s;
+};
+const isStringArray = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
+
+function validateProjectCard(card) {
+  if (!isObject(card)) return result(['project card must be an object']);
+  const errors = [];
+  for (const key of PROJECT_CARD_REQUIRED) {
+    if (!(key in card)) errors.push(`${key} is required`);
+  }
+  if ('card' in card) errors.push(...checkVersion(card.card, 'card'));
+  if ('engine' in card && card.engine !== 'on' && card.engine !== 'off') errors.push('engine must be "on" or "off"');
+  if ('merge-grants-from' in card && !isDay(card['merge-grants-from'])) {
+    errors.push('merge-grants-from must be a YYYY-MM-DD date');
+  }
+  for (const [section, keys] of Object.entries(PROJECT_CARD_SECTIONS)) {
+    if (!(section in card)) continue;
+    if (!isObject(card[section])) { errors.push(`${section} must be an object`); continue; }
+    for (const key of keys) {
+      if (!(key in card[section])) errors.push(`${section}.${key} is required`);
+      else if (typeof card[section][key] !== 'string') errors.push(`${section}.${key} must be a string`);
+    }
+  }
+  for (const key of ['guarded', 'screens']) {
+    if (key in card && !isStringArray(card[key])) errors.push(`${key} must be an array of strings`);
+  }
+  if ('conventions' in card) {
+    if (!Array.isArray(card.conventions)) errors.push('conventions must be an array');
+    else {
+      card.conventions.forEach((c, i) => {
+        if (!isObject(c)) { errors.push(`conventions[${i}] must be an object`); return; }
+        for (const key of CONVENTION_REQUIRED) {
+          if (!(key in c)) errors.push(`conventions[${i}].${key} is required`);
+          else if (typeof c[key] !== 'string') errors.push(`conventions[${i}].${key} must be a string`);
+        }
+      });
+    }
+  }
+  return result(errors);
+}
+
 module.exports = {
   result, checkVersion,
   PROCESS_PATH, BRIEFS_DIR, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
@@ -371,4 +655,8 @@ module.exports = {
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, FIELD_TYPES,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
+  CARD_LABELS, CARD_STATUSES, validateHandoffCard,
+  FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
+  ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
+  PROJECT_CARD_REQUIRED, parseProjectCard, validateProjectCard,
 };

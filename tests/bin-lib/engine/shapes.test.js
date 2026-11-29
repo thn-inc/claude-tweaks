@@ -8,12 +8,28 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, CHECKPOINT_REQUIRED, FIELD_TYPES, typeErrors,
   validateEvent, validateCheckpoint, parseEventLines,
+  CARD_LABELS, CARD_STATUSES, FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
+  ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
+  validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const eventsText = fs.readFileSync(path.join(EXAMPLES_DIR, 'events.jsonl'), 'utf8');
 const EVENTS = parseEventLines(eventsText).map((e) => e.event);
 const CHECKPOINT = JSON.parse(fs.readFileSync(path.join(EXAMPLES_DIR, 'checkpoint.json'), 'utf8'));
+const readExample = (file) => fs.readFileSync(path.join(EXAMPLES_DIR, file), 'utf8');
+const CARD_TEXT = readExample('handoff-card.txt');
+const FINDINGS = JSON.parse(readExample('findings.json'));
+const WEIGHTS = JSON.parse(readExample('weights.json'));
+const ALLOWANCE = JSON.parse(readExample('allowance.json'));
+const PROJECT_CARD_TEXT = readExample('project-card.yml');
+const PROJECT_CARD = parseProjectCard(PROJECT_CARD_TEXT);
+const crlf = (text) => text.replace(/\n/g, '\r\n');
+// The example card padded (on its Open line) to exactly n characters.
+const cardOfLength = (n) => {
+  const pad = n - CARD_TEXT.length + 'nothing.'.length;
+  return CARD_TEXT.replace('nothing.', 'x'.repeat(pad));
+};
 const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!station || (e.station === station && e.step === step)));
 
 test('AC1.1: every event line in the example validates', () => {
@@ -178,6 +194,12 @@ test('every example field has the frozen type', () => {
   };
   for (const e of EVENTS) check('event', e, e.kind);
   check('checkpoint', CHECKPOINT, 'checkpoint');
+  check('findings', FINDINGS, 'findings');
+  check('allowance', ALLOWANCE, 'allowance');
+  check('projectCard', PROJECT_CARD, 'project card');
+  // A weights file's model keys are open; only its three reserved fields are pinned.
+  assert.deepStrictEqual(typeErrors('weights', WEIGHTS), []);
+  for (const field of ['v', 'measured', 'unit']) assert.ok(field in FIELD_TYPES.weights, field);
 });
 
 test('parseEventLines skips blank lines and names a malformed line', () => {
@@ -198,4 +220,263 @@ test('events and the checkpoint validate with CRLF line endings', () => {
   assert.doesNotMatch(bad[1].error, /\r/);
   const cp = JSON.parse(fs.readFileSync(path.join(EXAMPLES_DIR, 'checkpoint.json'), 'utf8').replace(/\n/g, '\r\n'));
   assert.deepStrictEqual(cp, CHECKPOINT);
+});
+
+// ---- the handoff card, findings, weights, allowance and project card ----
+
+const DISPATCH_CARD = `card: 1
+engine: on
+merge-grants-from: 2027-01-05
+tests:
+  affected: pnpm test:affected     # its own command; the engine only runs it
+  full: ci
+ci:
+  workflow: ci.yml
+  job: test
+  starts-on: pull-request
+guarded:
+  - .github/**
+  - .claude-tweaks/**
+  - CLAUDE.md
+  - .claude/**
+  - "**/migrations/**"             # a database change is held for the maintainer
+screens:                           # no screen route yet: an item that touches these is not built
+  - web/**                         # example paths
+  - ui/**
+`;
+
+const EXAMPLE_TABLE = [
+  ['allowance.json', (t) => validateAllowance(JSON.parse(t))],
+  ['checkpoint.json', (t) => validateCheckpoint(JSON.parse(t))],
+  ['events.jsonl', (t) => {
+    const errors = parseEventLines(t).flatMap((p) => (p.error ? [p.error] : validateEvent(p.event).errors));
+    return { ok: errors.length === 0, errors };
+  }],
+  ['findings.json', (t) => validateFindings(JSON.parse(t))],
+  ['handoff-card.txt', (t) => validateHandoffCard(t)],
+  ['project-card.yml', (t) => validateProjectCard(parseProjectCard(t))],
+  ['weights.json', (t) => validateWeights(JSON.parse(t))],
+];
+const withoutLine = (text, label) => text.split('\n').filter((l) => !l.startsWith(label)).join('\n');
+
+test('AC1.1: every example file validates against its shape\'s validator', () => {
+  assert.deepStrictEqual(fs.readdirSync(EXAMPLES_DIR).sort(), EXAMPLE_TABLE.map(([file]) => file).sort());
+  for (const [file, validate] of EXAMPLE_TABLE) {
+    assert.deepStrictEqual(validate(readExample(file)), { ok: true, errors: [] }, file);
+  }
+});
+
+test('AC3.1: findings, weights, allowance and the project card accept an unknown extra field', () => {
+  const extra = { extra: { anything: true } };
+  assert.strictEqual(validateFindings({ ...copy(FINDINGS), ...extra }).ok, true);
+  // In a weights file an extra object-valued key is a model, so an extra field there is a scalar or a model.
+  assert.strictEqual(validateWeights({ ...copy(WEIGHTS), note: 'x', haiku: { input: 1, output: 1, cacheWrite: 1, cacheRead: 1 } }).ok, true);
+  assert.strictEqual(validateAllowance({ ...copy(ALLOWANCE), ...extra }).ok, true);
+  assert.strictEqual(validateProjectCard({ ...copy(PROJECT_CARD), ...extra }).ok, true);
+  const f = copy(FINDINGS);
+  f.findings[0].extra = 1;
+  f.readings.extra = 1;
+  assert.strictEqual(validateFindings(f).ok, true);
+  assert.strictEqual(validateHandoffCard(CARD_TEXT.replace('STATUS: done', 'Extra: x\nSTATUS: done')).ok, true);
+});
+
+test('AC3.2: a missing required field fails, named exactly', () => {
+  const cases = [
+    [FINDINGS_REQUIRED, FINDINGS, validateFindings, (c, k) => delete c[k], (k) => `${k} is required`],
+    [FINDING_REQUIRED, FINDINGS, validateFindings, (c, k) => delete c.findings[0][k], (k) => `findings[0].${k} is required`],
+    [WEIGHTS_REQUIRED, WEIGHTS, validateWeights, (c, k) => delete c[k], (k) => `${k} is required`],
+    [MODEL_WEIGHT_REQUIRED, WEIGHTS, validateWeights, (c, k) => delete c.opus[k], (k) => `opus.${k} is required`],
+    [ALLOWANCE_REQUIRED, ALLOWANCE, validateAllowance, (c, k) => delete c[k], (k) => `${k} is required`],
+    [RESERVE_REQUIRED, ALLOWANCE, validateAllowance, (c, k) => delete c.reserve[k], (k) => `reserve.${k} is required`],
+    [PROJECT_CARD_REQUIRED, PROJECT_CARD, validateProjectCard, (c, k) => delete c[k], (k) => `${k} is required`],
+  ];
+  for (const [list, example, validate, drop, message] of cases) {
+    assert.ok(list.length > 0);
+    for (const key of list) {
+      const c = copy(example);
+      drop(c, key);
+      const r = validate(c);
+      assert.strictEqual(r.ok, false, key);
+      assert.ok(r.errors.includes(message(key)), `${key}: ${r.errors}`);
+    }
+  }
+});
+
+test('AC4.1: every new example carries its version and the validators reject a missing or non-integer one', () => {
+  const versioned = [
+    ['findings', FINDINGS, validateFindings, 'v'], ['weights', WEIGHTS, validateWeights, 'v'],
+    ['allowance', ALLOWANCE, validateAllowance, 'v'], ['projectCard', PROJECT_CARD, validateProjectCard, 'card'],
+  ];
+  for (const [shape, example, validate, key] of versioned) {
+    assert.strictEqual(example[key], VERSIONS[shape], shape);
+    for (const v of [undefined, '1', 1.5, 0]) {
+      const c = copy(example);
+      if (v === undefined) delete c[key]; else c[key] = v;
+      assert.strictEqual(validate(c).ok, false, `${shape} ${key}=${String(v)}`);
+    }
+    assert.strictEqual(validate({ ...copy(example), [key]: 2 }).ok, true, shape);
+  }
+  assert.strictEqual(validateProjectCard(parseProjectCard(PROJECT_CARD_TEXT.replace('card: 1', 'card: "1"'))).ok, false);
+  assert.strictEqual(validateProjectCard(parseProjectCard(PROJECT_CARD_TEXT.replace('card: 1', 'card: 1.5'))).ok, false);
+  assert.strictEqual(validateProjectCard(parseProjectCard(PROJECT_CARD_TEXT.replace('card: 1', 'card: 2'))).ok, true);
+
+  assert.strictEqual(CARD_TEXT.split('\n')[0], `CARD ${VERSIONS.handoffCard}`);
+  for (const first of ['CARD', 'CARD 0', 'CARD 1.5', 'CARD "1"', 'CARD one', 'Card 1', '']) {
+    const r = validateHandoffCard(CARD_TEXT.replace('CARD 1', first));
+    assert.strictEqual(r.ok, false, JSON.stringify(first));
+  }
+  assert.strictEqual(validateHandoffCard(CARD_TEXT.replace('CARD 1', 'CARD 2')).ok, true);
+  assert.strictEqual(validateHandoffCard(CARD_TEXT.replace('CARD 1\n', '')).ok, false);
+});
+
+test('the handoff card checks its labels, status and limit', () => {
+  assert.deepStrictEqual(CARD_LABELS, ['Item:', 'Did:', 'Changed:', 'Decided:', 'For the next step:', 'Open:', 'STATUS:']);
+  assert.deepStrictEqual(CARD_STATUSES, ['done', 'partial', 'gap']);
+  for (const label of CARD_LABELS) {
+    const r = validateHandoffCard(withoutLine(CARD_TEXT, label));
+    assert.strictEqual(r.ok, false, label);
+    assert.ok(r.errors.includes(`${label} is required`), `${label}: ${r.errors}`);
+  }
+  const lines = CARD_TEXT.split('\n');
+  const swapped = [...lines];
+  [swapped[4], swapped[6]] = [lines[6], lines[4]];
+  const r = validateHandoffCard(swapped.join('\n'));
+  assert.strictEqual(r.ok, false);
+  assert.ok(r.errors.some((m) => m.includes('order')), r.errors.join('; '));
+  assert.strictEqual(validateHandoffCard(CARD_TEXT.replace('Did:', 'Did: a\nDid:')).ok, false);
+  for (const status of CARD_STATUSES) assert.strictEqual(validateHandoffCard(CARD_TEXT.replace('STATUS: done', `STATUS: ${status}`)).ok, true, status);
+  for (const status of ['finished', '', 'Done']) assert.strictEqual(validateHandoffCard(CARD_TEXT.replace('STATUS: done', `STATUS: ${status}`)).ok, false, status);
+  assert.strictEqual(cardOfLength(4000).length, 4000);
+  assert.strictEqual(validateHandoffCard(cardOfLength(4000)).ok, true);
+  assert.strictEqual(validateHandoffCard(cardOfLength(4001)).ok, false);
+  assert.strictEqual(validateHandoffCard(cardOfLength(4001), { limit: 4001 }).ok, true);
+});
+
+test('the handoff card and project card validate with CRLF line endings', () => {
+  assert.notStrictEqual(crlf(CARD_TEXT), CARD_TEXT);
+  assert.deepStrictEqual(validateHandoffCard(crlf(CARD_TEXT)), { ok: true, errors: [] });
+  // The limit counts the text with \r\n normalised to \n, so 4,000 LF characters stay in limit as CRLF.
+  assert.ok(crlf(cardOfLength(4000)).length > 4000);
+  assert.strictEqual(validateHandoffCard(crlf(cardOfLength(4000))).ok, true);
+  assert.strictEqual(validateHandoffCard(crlf(cardOfLength(4001))).ok, false);
+  assert.strictEqual(validateHandoffCard(crlf(CARD_TEXT.replace('STATUS: done', 'STATUS: finished'))).ok, false);
+
+  assert.notStrictEqual(crlf(PROJECT_CARD_TEXT), PROJECT_CARD_TEXT);
+  assert.deepStrictEqual(parseProjectCard(crlf(PROJECT_CARD_TEXT)), PROJECT_CARD);
+  assert.deepStrictEqual(validateProjectCard(parseProjectCard(crlf(PROJECT_CARD_TEXT))), { ok: true, errors: [] });
+  assert.deepStrictEqual(parseProjectCard(crlf(DISPATCH_CARD)), parseProjectCard(DISPATCH_CARD));
+  assert.throws(() => parseProjectCard(crlf('a: 1\nb: |\n')), /line 2/);
+});
+
+test('the findings file routes only known states', () => {
+  assert.deepStrictEqual(FINDING_STATES, ['listed', 'open', 'fixed']);
+  const withState = (state) => {
+    const c = copy(FINDINGS);
+    c.findings[1].state = state;
+    return validateFindings(c);
+  };
+  for (const state of ['listed', 'open', 'fixed', 'filed #7044', 'filed #1']) assert.strictEqual(withState(state).ok, true, state);
+  for (const state of ['filed', 'closed', 'filed #', 'filed #7044 ', 'filed #x', 7, null]) assert.strictEqual(withState(state).ok, false, String(state));
+  const bad = copy(FINDINGS);
+  bad.readings.sensitive.yes = 'no';
+  assert.strictEqual(validateFindings(bad).ok, false);
+  const noReadings = copy(FINDINGS);
+  delete noReadings.readings;
+  assert.strictEqual(validateFindings(noReadings).ok, false);
+  for (const [key, value] of [['inside', 'yes'], ['ship', 1], ['where', 3], ['text', null], ['id', 1]]) {
+    const c = copy(FINDINGS);
+    c.findings[0][key] = value;
+    assert.strictEqual(validateFindings(c).ok, false, key);
+  }
+  assert.strictEqual(validateFindings({ ...copy(FINDINGS), findings: 'none' }).ok, false);
+  assert.strictEqual(validateFindings({ ...copy(FINDINGS), findings: [] }).ok, true);
+});
+
+test('an allowance file with no reserve fails', () => {
+  const noReserve = copy(ALLOWANCE);
+  delete noReserve.reserve;
+  assert.strictEqual(validateAllowance(noReserve).ok, false);
+  const noFive = copy(ALLOWANCE);
+  delete noFive.reserve.fiveHour;
+  assert.strictEqual(validateAllowance(noFive).ok, false);
+  for (const [key, value] of [['account', 1], ['weeklyLeft', '41'], ['fiveHourLeft', null], ['readAt', 5], ['reserve', 'none']]) {
+    assert.strictEqual(validateAllowance({ ...copy(ALLOWANCE), [key]: value }).ok, false, key);
+  }
+  const textReserve = copy(ALLOWANCE);
+  textReserve.reserve.weekly = '15';
+  assert.strictEqual(validateAllowance(textReserve).ok, false);
+});
+
+test('the weights file needs four token kinds per model', () => {
+  const noCacheRead = copy(WEIGHTS);
+  delete noCacheRead.opus.cacheRead;
+  assert.strictEqual(validateWeights(noCacheRead).ok, false);
+  const negative = copy(WEIGHTS);
+  negative.sonnet.input = -0.1;
+  assert.strictEqual(validateWeights(negative).ok, false);
+  const text = copy(WEIGHTS);
+  text.sonnet.output = '0.8';
+  assert.strictEqual(validateWeights(text).ok, false);
+  const r = validateWeights({ v: 1, measured: '2026-11-28', unit: 'x' });
+  assert.strictEqual(r.ok, false);
+  assert.ok(r.errors.some((m) => m.includes('model')), r.errors.join('; '));
+  assert.strictEqual(validateWeights({ ...copy(WEIGHTS), measured: 20261128 }).ok, false);
+});
+
+test('parseProjectCard reads the example and the second repository\'s card', () => {
+  assert.deepStrictEqual(PROJECT_CARD, {
+    card: 1,
+    engine: 'on',
+    'merge-grants-from': '2026-12-15',
+    tests: { affected: 'npm test', full: 'ci' },
+    ci: { workflow: 'test.yml', job: 'test', 'starts-on': 'pull-request' },
+    guarded: [
+      '.github/**', '.claude-tweaks/policy.yml', '.claude-tweaks/project-card.yml', 'CLAUDE.md', '.claude/**',
+      'plugin/bin/engine.js', 'plugin/bin/lib/engine/**', 'plugin/engine/**', 'docs/workers/**',
+    ],
+    conventions: [
+      { paths: 'plugin/skills/**', read: 'docs/workers/skill-text.md' },
+      { paths: 'plugin/bin/lib/hooks/**', read: 'docs/workers/hooks.md' },
+    ],
+    screens: [],
+  });
+  const second = parseProjectCard(DISPATCH_CARD);
+  assert.ok(second.guarded.includes('**/migrations/**'));
+  assert.deepStrictEqual(second.screens, ['web/**', 'ui/**']);
+  assert.strictEqual('conventions' in second, false);
+  assert.strictEqual(second['merge-grants-from'], '2027-01-05');
+  assert.strictEqual(second.tests.affected, 'pnpm test:affected');
+  assert.deepStrictEqual(validateProjectCard(second), { ok: true, errors: [] });
+});
+
+test('parseProjectCard keeps a # inside quotes and fails loudly on unsupported YAML', () => {
+  assert.deepStrictEqual(parseProjectCard('a: "x # y"'), { a: 'x # y' });
+  assert.deepStrictEqual(parseProjectCard('a: \'x # y\' # tail'), { a: 'x # y' });
+  assert.deepStrictEqual(parseProjectCard('a: "say \\"hi\\""'), { a: 'say "hi"' });
+  assert.deepStrictEqual(parseProjectCard('a: x#y # tail\nb: -3\nc: 1.5\nd: on\ne: []\nf: ""\n# top\n\n'), { a: 'x#y', b: -3, c: '1.5', d: 'on', e: [], f: '' });
+  assert.deepStrictEqual(parseProjectCard('a:\n  - x\n  - k: v\n    j: 2\n  - "y"\n'), { a: ['x', { k: 'v', j: 2 }, 'y'] });
+  const bad = [
+    ['a:\n\tb: 1', 2], ['a:\n \tb: 1', 2], ['a: |', 1], ['a: >', 1], ['x: 1\na: {b: 1}', 2], ['a: [x]', 1], ['a: 1\nb: 2\na: 3', 3],
+    ['a:\n   b: 1', 2], ['a:\n  b:\n    c: 1', 2], ['a:\n  b: 1\n  b: 2', 3], ['a:\n  - k: 1\n    k: 2', 3], ['a: "open', 1],
+    ['a: "x" y', 1], ['a: b: c', 1], ['- x', 1], ['a:', 1], ['a: 1\n  b: 2', 2], ['a:\n  - x\n  y: 1', 3], ['a: *x', 1], ['just text', 1],
+  ];
+  for (const [text, line] of bad) {
+    assert.throws(() => parseProjectCard(text), (err) => err instanceof Error && err.message.includes(`line ${line}`), JSON.stringify(text));
+  }
+});
+
+test('a project card with engine true or a bad date fails', () => {
+  const card = (patch) => ({ ...copy(PROJECT_CARD), ...patch });
+  for (const engine of ['yes', 'true', 'On', true, 1]) assert.strictEqual(validateProjectCard(card({ engine })).ok, false, String(engine));
+  assert.strictEqual(validateProjectCard(card({ engine: 'off' })).ok, true);
+  for (const date of ['15-12-2026', '2026-13-01', '2026-02-30', 20261215, '2026-12-15T00:00:00Z']) {
+    assert.strictEqual(validateProjectCard(card({ 'merge-grants-from': date })).ok, false, String(date));
+  }
+  assert.strictEqual(validateProjectCard(card({ tests: { affected: 'npm test' } })).ok, false);
+  assert.strictEqual(validateProjectCard(card({ ci: { workflow: 'a', job: 'b' } })).ok, false);
+  assert.strictEqual(validateProjectCard(card({ guarded: ['a', 1] })).ok, false);
+  assert.strictEqual(validateProjectCard(card({ screens: 'web/**' })).ok, false);
+  assert.strictEqual(validateProjectCard(card({ conventions: [{ paths: 'a' }] })).ok, false);
+  assert.strictEqual(validateProjectCard(card({ conventions: 'x' })).ok, false);
+  assert.strictEqual(validateProjectCard(card({ guarded: [], screens: [] })).ok, true);
 });
