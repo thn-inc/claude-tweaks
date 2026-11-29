@@ -1,0 +1,133 @@
+'use strict';
+// The engine's shared-files document (#6382): AC5.1 and AC7.1, and the pin that keeps its tables equal to shapes.js.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const ROOT = path.join(__dirname, '..', '..', '..');
+const { readText } = require(path.join(ROOT, 'tests', 'helpers', 'read-skill'));
+const { listTestFiles } = require(path.join(ROOT, 'tools', 'run-tests'));
+const S = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'shapes'));
+
+const DOC = path.join(ROOT, 'docs', 'engine-files.md');
+const docText = () => readText(DOC);
+
+// Each `## Required fields` row name -> the exported list it restates, and the version key it carries.
+const SHAPE_ROWS = {
+  checkpoint: { list: S.CHECKPOINT_REQUIRED, version: 'v' },
+  'checkpoint.last': { list: S.LAST_REQUIRED, version: '—' },
+  'worker block': { list: S.WORKER_REQUIRED, version: '—' },
+  'finished worker block': { list: S.FINISHED_WORKER_REQUIRED, version: '—' },
+  readings: { list: S.READINGS_REQUIRED, version: '—' },
+  'handoff card': { list: S.CARD_LABELS, version: 'CARD {n}' },
+  findings: { list: S.FINDINGS_REQUIRED, version: 'v' },
+  finding: { list: S.FINDING_REQUIRED, version: '—' },
+  weights: { list: S.WEIGHTS_REQUIRED, version: 'v' },
+  'model weights': { list: S.MODEL_WEIGHT_REQUIRED, version: '—' },
+  allowance: { list: S.ALLOWANCE_REQUIRED, version: 'v' },
+  'allowance.reserve': { list: S.RESERVE_REQUIRED, version: '—' },
+  'project card': { list: S.PROJECT_CARD_REQUIRED, version: 'card' },
+  'process data': { list: S.PROCESS_REQUIRED, version: 'version' },
+  'worker step': { list: S.WORKER_STEP_REQUIRED, version: '—' },
+};
+
+const unescapedCells = (row) => row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split(/(?<!\\)\|/).map((c) => c.trim());
+const strip = (cell) => cell.replace(/`/g, '').trim();
+const ticked = (cell) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+
+function section(text, heading) {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((l) => l === `## ${heading}`);
+  assert.ok(start >= 0, `the document has no "## ${heading}" section`);
+  const end = lines.findIndex((l, i) => i > start && l.startsWith('## '));
+  return lines.slice(start + 1, end < 0 ? lines.length : end);
+}
+
+// The data rows of the section's first table, as arrays of cells.
+function tableRows(text, heading) {
+  const rows = section(text, heading).filter((l) => l.trim().startsWith('|')).map(unescapedCells);
+  assert.ok(rows.length >= 2, `the "${heading}" table is missing`);
+  return rows.slice(2);
+}
+
+// The backticked names on the section's line that starts with `prefix`.
+function lineNames(text, heading, prefix) {
+  const line = section(text, heading).find((l) => l.startsWith(prefix));
+  assert.ok(line, `the "${heading}" section has no line starting "${prefix}"`);
+  return ticked(line.slice(prefix.length));
+}
+
+function assertDocMatchesCode(text) {
+  const kindRows = tableRows(text, 'Event kinds');
+  const kinds = kindRows.map((r) => strip(r[0]));
+  assert.deepStrictEqual([...kinds].sort(), [...S.EVENT_KINDS].sort(), 'event kinds');
+  for (const row of kindRows) {
+    const kind = strip(row[0]);
+    const fields = strip(row[1]) === '—' ? [] : ticked(row[1]);
+    assert.deepStrictEqual(fields, [...S.EVENT_KIND_REQUIRED[kind]], `required fields of ${kind}`);
+  }
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Every event requires:'), [...S.EVENT_REQUIRED], 'common fields');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'A worker block requires:'), [...S.WORKER_REQUIRED], 'worker block');
+
+  const shapeRows = tableRows(text, 'Required fields');
+  assert.deepStrictEqual(shapeRows.map((r) => strip(r[0])).sort(), Object.keys(SHAPE_ROWS).sort(), 'shape rows');
+  for (const row of shapeRows) {
+    const name = strip(row[0]);
+    const { list, version } = SHAPE_ROWS[name];
+    assert.deepStrictEqual(ticked(row[2]), [...list], `required fields of ${name}`);
+    assert.strictEqual(strip(row[1]), version, `version key of ${name}`);
+  }
+  assert.deepStrictEqual(lineNames(text, 'Required fields', 'Weight models:'), [...S.WEIGHT_MODELS], 'weight models');
+
+  const versions = section(text, 'Versions and change').find((l) => l.startsWith('Example versions:'));
+  assert.ok(versions, 'the Versions section has no "Example versions:" line');
+  const found = {};
+  for (const m of versions.matchAll(/`(\w+)` (\d+)/g)) found[m[1]] = Number(m[2]);
+  assert.deepStrictEqual(found, S.VERSIONS, 'example versions');
+}
+
+test('AC5.1: the document names every decided shared-file path', () => {
+  assert.ok(fs.existsSync(DOC), 'docs/engine-files.md exists');
+  const text = docText();
+  for (const p of [
+    '.claude-tweaks/project-card.yml', '~/.claude-tweaks/engine/', 'events.jsonl', 'allowance.json', 'weights.json',
+    'baseline.json', '`lock`', 'items/{repository name}-{issue number}/', 'checkpoint.json', 'handoff-card.txt',
+    'findings.json', 'workers/',
+  ]) {
+    assert.ok(text.includes(p), `names ${p}`);
+  }
+});
+
+test('the event-kind and required-field tables equal the code', () => {
+  assertDocMatchesCode(docText());
+});
+
+test('the pin goes red when a kind or field drifts', () => {
+  const text = docText();
+  const mutations = {
+    'the held row deleted': text.split('\n').filter((l) => !l.startsWith('| `held` |')).join('\n'),
+    'reason removed from the waiting row': text.split('\n')
+      .map((l) => (l.startsWith('| `waiting` |') ? l.replace('`reason`', '') : l)).join('\n'),
+    'a paused row added': text.replace(/(\| `stopped` \|[^\n]*\n)/, '$1| `paused` | — |\n'),
+    'reserve removed from the allowance row': text.split('\n')
+      .map((l) => (l.startsWith('| `allowance` |') ? l.replace('`reserve`', '') : l)).join('\n'),
+  };
+  for (const [name, mutated] of Object.entries(mutations)) {
+    assert.notStrictEqual(mutated, text, `${name}: the mutation changed the text`);
+    assert.throws(() => assertDocMatchesCode(mutated), `${name} must fail the pin`);
+  }
+});
+
+test('the pin reads a CRLF copy of the document', () => {
+  assert.doesNotThrow(() => assertDocMatchesCode(docText().replace(/\n/g, '\r\n')));
+});
+
+test('AC7.1: plugin-structure names the new directories and npm test finds the new tests', () => {
+  const structure = readText(path.join(ROOT, 'docs', 'plugin-structure.md'));
+  assert.ok(structure.includes('plugin/engine/'));
+  assert.ok(structure.includes('plugin/bin/lib/engine/'));
+  const found = listTestFiles(ROOT, ['tests']).map((f) => path.relative(ROOT, f).split(path.sep).join('/'));
+  for (const f of ['process-fit', 'shapes', 'engine-files-doc']) {
+    assert.ok(found.includes(`tests/bin-lib/engine/${f}.test.js`), `${f}.test.js is discovered`);
+  }
+});

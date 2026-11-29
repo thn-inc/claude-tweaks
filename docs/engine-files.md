@@ -1,0 +1,86 @@
+# The engine's shared files
+
+The engine, cc-router's agent and the hub run in separate repositories and meet through files. This document names those files, says who writes and reads each, and lists the required fields of every shape. The shapes are decided; the values in the example files are only picture. The vocabularies below are pinned equal to the validators in `plugin/bin/lib/engine/shapes.js` by a test, so a change to one without the other fails.
+
+## Paths
+
+| File | Where | Written by | Read by |
+|---|---|---|---|
+| `.claude-tweaks/project-card.yml` | In a repository, on main | the maintainer | the engine |
+| `~/.claude-tweaks/engine/` | The engine's folder on a machine | the engine | the engine |
+| `events.jsonl` | In the engine's folder, one per machine | the engine | cc-router's agent, which carries it |
+| `allowance.json` | In the engine's folder | cc-router's agent | the engine; a file with no `reserve` fails its validator, while the engine's reader treats an invalid or missing file as no file |
+| `weights.json` | In the engine's folder | the maintainer | `engine report` only |
+| `baseline.json` | In the engine's folder | setup, once | `engine report` |
+| `lock` | In the engine's folder | the engine process that holds it | every `engine` command |
+| `items/{repository name}-{issue number}/` | In the engine's folder, one per item; `{repository name}` is the bare repository name, without the owner | the engine | the engine |
+| `checkpoint.json` | In the item's folder | the engine | the engine |
+| `handoff-card.txt` | In the item's folder | the engine | the engine |
+| `findings.json` | In the item's folder; the text is the reviewer's, written by the engine | the engine | the engine |
+| `workers/` | In the item's folder; the workers' output | the engine | the engine |
+
+## Event kinds
+
+The closed set of nine kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
+
+| Kind | Required fields |
+|---|---|
+| `planned` | `process`, `route`, `stations`, `card`, `models`, `mode` |
+| `started` | `station`, `step`, `try`, `due` |
+| `finished` | `station`, `step`, `try`, `outcome` |
+| `sent-back` | `to`, `reason` |
+| `interrupted` | — |
+| `waiting` | `reason` |
+| `decided` | `decision`, `by` |
+| `held` | `text` |
+| `stopped` | — |
+
+Every event requires: `v`, `key`, `at`, `repo`, `item`, `order`, `account`, `kind`.
+
+A worker block requires: `model`, `effort`, `turns`, `firstTurn`, `tokens`.
+
+## Required fields
+
+| Shape | Version | Required fields |
+|---|---|---|
+| `checkpoint` | `v` | `v`, `item`, `process`, `route`, `card`, `branch`, `models`, `commit`, `pushed`, `last`, `roundTrips`, `restarts`, `worker`, `pr`, `at` |
+| `checkpoint.last` | — | `station`, `step`, `try` |
+| `worker block` | — | `model`, `effort`, `turns`, `firstTurn`, `tokens` |
+| `finished worker block` | — | `rewritten` |
+| `readings` | — | `instruction`, `sensitive`, `asked` |
+| `handoff card` | `CARD {n}` | `Item:`, `Did:`, `Changed:`, `Decided:`, `For the next step:`, `Open:`, `STATUS:` |
+| `findings` | `v` | `v`, `readings`, `findings` |
+| `finding` | — | `id`, `inside`, `ship`, `where`, `text`, `state` |
+| `weights` | `v` | `v`, `measured`, `unit` |
+| `model weights` | — | `input`, `output`, `cacheWrite`, `cacheRead` |
+| `allowance` | `v` | `v`, `account`, `weeklyLeft`, `fiveHourLeft`, `reserve`, `readAt` |
+| `allowance.reserve` | — | `weekly`, `fiveHour` |
+| `project card` | `card` | `card`, `engine`, `merge-grants-from`, `tests`, `ci`, `guarded`, `screens` |
+| `process data` | `version` | `process`, `version`, `routes`, `roundTrips`, `waitingForYou`, `worker`, `stations`, `handoffCard`, `fit` |
+| `worker step` | — | `brief`, `tier`, `tools`, `turns`, `context`, `tries`, `due` |
+
+The finished worker block's `rewritten` is in addition to the worker block's fields. The handoff card's labels each start a line, in this order, once.
+
+Weight models: `sonnet`, `opus`. A weights file needs at least one of them, each one present is checked for the four model-weight fields, and every other key passes unvalidated.
+
+## Versions and change
+
+- Every version is an integer of at least 1. A reader accepts any such integer, including one larger than it knows, and rejects a missing, fractional, zero or string version.
+- A shape only gains fields: the new goes beside the old, nothing is renamed, and every validator accepts unknown extra fields. A known field keeps its type and meaning.
+- The event kinds are a closed set of nine. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies.
+- The handoff card's first line is `CARD {n}`; a bare `CARD` fails. The card's limit counts the text with `\r\n` read as `\n`.
+- Findings, weights and allowance carry a `v` the storyboard did not write; the project card keeps its `card` key and the process data its `version`.
+- `sent-back` and `interrupted` are kinds of their own. The storyboard wrote both as outcomes of a `finished` event; `sent-back` requires `to` and `reason`.
+- `rewritten` is required only on a `finished` worker block, and is optional on an interrupted worker block.
+- The reviewer's `readings` ride on the `finished` event of the Review step's read step, and are validated when present.
+- Text read from a file is split on `\r?\n`, so a Windows checkout with CRLF line endings reads the same as an LF one.
+- A release that changes an example says so in its release note. The other two repositories, `thn-inc/terminal-config` and `thn-inc/dispatch`, copy the examples from a named release.
+
+Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `weights` 1, `allowance` 1, `projectCard` 1.
+
+## Where the shapes live
+
+- `plugin/engine/process.json` — the process data: stations, steps, limits, material kinds and the fit numbers.
+- `plugin/engine/examples/` — one versioned example per shared file shape.
+- `plugin/bin/lib/engine/shapes.js` — one validator per shape, the project-card reader and the fit check.
+- `tests/bin-lib/engine/shapes.test.js` and `tests/bin-lib/engine/process-fit.test.js` — the examples pass, broken ones fail, extra fields are tolerated, and the fit rule holds.
