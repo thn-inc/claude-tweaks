@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
-  validateProcess, loadProcess, checkFit, tokensFor, BRIEFS_DIR,
+  validateProcess, loadProcess, checkFit, tokensFor, workerSteps, BRIEFS_DIR,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
@@ -49,16 +49,34 @@ test('AC6.1: a code step carrying a worker-only key fails', () => {
   p.stations.schedule[0].tier = 'standard';
   const r = validateProcess(p);
   assert.strictEqual(r.ok, false);
-  assert.ok(r.errors.some((e) => e.includes('schedule.admit')));
+  assert.ok(r.errors.some((e) => e.includes('schedule.admit') && e.includes('tier')));
+});
+
+test('AC6.1: two steps with one name in one station fail, naming the step', () => {
+  const p = copy(loadProcess());
+  p.stations.build.push(copy(p.stations.build[0]));
+  const r = validateProcess(p);
+  assert.strictEqual(r.ok, false);
+  assert.ok(r.errors.some((e) => e.includes('build.implement') && e.includes('duplicate')));
+});
+
+test('checkFit throws a clear error for a worker step whose brief has no pinned size', () => {
+  const p = copy(loadProcess());
+  delete p.fit.briefs.implement;
+  assert.throws(() => checkFit(p), /build\.implement.*implement.*fit\.briefs/);
 });
 
 test('AC6.1: back-to and route stations must name a station', () => {
   const a = copy(loadProcess());
   a.stations.test[0]['back-to'] = 'nowhere';
-  assert.strictEqual(validateProcess(a).ok, false);
+  const ra = validateProcess(a);
+  assert.strictEqual(ra.ok, false);
+  assert.ok(ra.errors.some((e) => e.includes('test.affected') && e.includes('nowhere')));
   const b = copy(loadProcess());
   b.routes.small.push('nowhere');
-  assert.strictEqual(validateProcess(b).ok, false);
+  const rb = validateProcess(b);
+  assert.strictEqual(rb.ok, false);
+  assert.ok(rb.errors.some((e) => e.includes('routes.small') && e.includes('nowhere')));
 });
 
 test('AC6.1: a missing or non-integer version fails, a larger one passes', () => {
@@ -95,7 +113,9 @@ test('AC2.1: raising one material limit past half the context ceiling goes red',
 
 test('pinned brief sizes are never smaller than a written brief', () => {
   const proc = loadProcess();
-  for (const step of ['implement', 'review']) {
+  const briefNames = [...workerSteps(proc).values()].map((s) => s.brief);
+  assert.ok(briefNames.length > 0);
+  for (const step of briefNames) {
     const file = path.join(BRIEFS_DIR, step + '.md');
     const pinned = proc.fit.briefs[step];
     if (fs.existsSync(file)) {

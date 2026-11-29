@@ -10,7 +10,7 @@ const ENGINE_DIR = path.join(__dirname, '..', '..', '..', 'engine');
 
 const result = (errors) => ({ ok: errors.length === 0, errors });
 
-const isInt = (v) => typeof v === 'number' && Number.isInteger(v);
+const isInt = (v) => Number.isInteger(v);
 const isPosInt = (v) => isInt(v) && v >= 1;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNonEmptyString = (v) => typeof v === 'string' && v.length > 0;
@@ -89,7 +89,14 @@ function validateProcess(proc) {
         errors.push(`stations.${station} must be a non-empty array`);
         continue;
       }
-      for (const step of steps) errors.push(...validateStep(station, step, stations, briefs));
+      const seen = new Set();
+      for (const step of steps) {
+        errors.push(...validateStep(station, step, stations, briefs));
+        if (isObject(step) && isNonEmptyString(step.step)) {
+          if (seen.has(step.step)) errors.push(`${station}.${step.step}: duplicate step name in one station`);
+          seen.add(step.step);
+        }
+      }
     }
   }
   return result(errors);
@@ -157,6 +164,9 @@ function checkFit(proc, { measuredBriefs = {} } = {}) {
   const cardTokens = tokensFor(proc.handoffCard, charsPerToken);
   const out = [];
   for (const [name, step] of workerSteps(proc)) {
+    if (!isPosInt(briefs[step.brief])) {
+      throw new Error(`${name}: brief ${JSON.stringify(step.brief)} has no pinned size in fit.briefs`);
+    }
     const briefTokens = Math.max(briefs[step.brief], measuredBriefs[step.brief] ?? 0);
     let sum = fixedLoad + briefTokens + cardTokens;
     for (const chars of Object.values(step.material || {})) sum += tokensFor(chars, charsPerToken);
