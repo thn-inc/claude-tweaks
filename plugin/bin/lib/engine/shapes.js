@@ -413,6 +413,8 @@ const FINDINGS_REQUIRED = Object.freeze(['v', 'readings', 'findings']);
 const FINDING_REQUIRED = Object.freeze(['id', 'inside', 'ship', 'where', 'text', 'state']);
 const WEIGHTS_REQUIRED = Object.freeze(['v', 'measured', 'unit']);
 const MODEL_WEIGHT_REQUIRED = Object.freeze(['input', 'output', 'cacheWrite', 'cacheRead']);
+// The models a weights file names; each present one is checked, any other key passes unvalidated.
+const WEIGHT_MODELS = Object.freeze(['sonnet', 'opus']);
 const ALLOWANCE_REQUIRED = Object.freeze(['v', 'account', 'weeklyLeft', 'fiveHourLeft', 'reserve', 'readAt']);
 const RESERVE_REQUIRED = Object.freeze(['weekly', 'fiveHour']);
 
@@ -458,9 +460,11 @@ function validateWeights(obj) {
   }
   if ('v' in obj) errors.push(...checkVersion(obj.v, 'v'));
   errors.push(...typeErrors('weights', obj));
-  const models = Object.entries(obj).filter(([key, value]) => !WEIGHTS_REQUIRED.includes(key) && isObject(value));
-  if (models.length === 0) errors.push('at least one model with token weights is required');
-  for (const [model, weights] of models) {
+  const present = WEIGHT_MODELS.filter((model) => model in obj);
+  if (present.length === 0) errors.push(`at least one of ${WEIGHT_MODELS.join(', ')} is required`);
+  for (const model of present) {
+    const weights = obj[model];
+    if (!isObject(weights)) { errors.push(`${model} must be an object`); continue; }
     for (const kind of MODEL_WEIGHT_REQUIRED) {
       if (!(kind in weights)) errors.push(`${model}.${kind} is required`);
       else if (!isWeight(weights[kind])) errors.push(`${model}.${kind} must be a non-negative number`);
@@ -517,12 +521,12 @@ function cardScalar(text, line) {
       } else out += c;
     }
     if (!closed) cardFail(line, 'unterminated quoted value');
-    if (!/^ *(#.*)?$/.test(text.slice(i + 1))) cardFail(line, 'unexpected text after a quoted value');
+    if (!/^(?: *| +#.*)$/.test(text.slice(i + 1))) cardFail(line, 'unexpected text after a quoted value');
     return out;
   }
   if (q === '{') cardFail(line, 'a flow map is not supported');
   if (q === '|' || q === '>') cardFail(line, 'a block scalar is not supported');
-  if ('&*!@%`'.includes(q)) cardFail(line, `a value cannot start with ${q}`);
+  if ('&*!@%`]}?,'.includes(q)) cardFail(line, `a value cannot start with ${q}`);
   const cut = / #|\t#/.exec(text);
   const body = (cut ? text.slice(0, cut.index) : text).replace(/[ \t]+$/, '');
   if (q === '[') {
@@ -617,6 +621,7 @@ function validateProjectCard(card) {
     if (!(key in card)) errors.push(`${key} is required`);
   }
   if ('card' in card) errors.push(...checkVersion(card.card, 'card'));
+  errors.push(...typeErrors('projectCard', card));
   if ('engine' in card && card.engine !== 'on' && card.engine !== 'off') errors.push('engine must be "on" or "off"');
   if ('merge-grants-from' in card && !isDay(card['merge-grants-from'])) {
     errors.push('merge-grants-from must be a YYYY-MM-DD date');
@@ -657,6 +662,6 @@ module.exports = {
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, validateHandoffCard,
   FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
-  ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
+  WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
   PROJECT_CARD_REQUIRED, parseProjectCard, validateProjectCard,
 };

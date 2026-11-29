@@ -9,7 +9,7 @@ const {
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, CHECKPOINT_REQUIRED, FIELD_TYPES, typeErrors,
   validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
-  ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
+  WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
   validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
@@ -269,8 +269,7 @@ test('AC1.1: every example file validates against its shape\'s validator', () =>
 test('AC3.1: findings, weights, allowance and the project card accept an unknown extra field', () => {
   const extra = { extra: { anything: true } };
   assert.strictEqual(validateFindings({ ...copy(FINDINGS), ...extra }).ok, true);
-  // In a weights file an extra object-valued key is a model, so an extra field there is a scalar or a model.
-  assert.strictEqual(validateWeights({ ...copy(WEIGHTS), note: 'x', haiku: { input: 1, output: 1, cacheWrite: 1, cacheRead: 1 } }).ok, true);
+  assert.strictEqual(validateWeights({ ...copy(WEIGHTS), ...extra, note: 'x', source: { from: 'replay' } }).ok, true);
   assert.strictEqual(validateAllowance({ ...copy(ALLOWANCE), ...extra }).ok, true);
   assert.strictEqual(validateProjectCard({ ...copy(PROJECT_CARD), ...extra }).ok, true);
   const f = copy(FINDINGS);
@@ -417,9 +416,14 @@ test('the weights file needs four token kinds per model', () => {
   const text = copy(WEIGHTS);
   text.sonnet.output = '0.8';
   assert.strictEqual(validateWeights(text).ok, false);
-  const r = validateWeights({ v: 1, measured: '2026-11-28', unit: 'x' });
+  assert.deepStrictEqual(WEIGHT_MODELS, ['sonnet', 'opus']);
+  const r = validateWeights({ v: 1, measured: '2026-11-28', unit: 'x', source: { from: 'replay' } });
   assert.strictEqual(r.ok, false);
-  assert.ok(r.errors.some((m) => m.includes('model')), r.errors.join('; '));
+  assert.ok(r.errors.some((m) => m.includes('sonnet, opus')), r.errors.join('; '));
+  const onlyOpus = copy(WEIGHTS);
+  delete onlyOpus.sonnet;
+  assert.strictEqual(validateWeights(onlyOpus).ok, true);
+  assert.strictEqual(validateWeights({ ...copy(WEIGHTS), opus: 3 }).ok, false);
   assert.strictEqual(validateWeights({ ...copy(WEIGHTS), measured: 20261128 }).ok, false);
 });
 
@@ -458,7 +462,7 @@ test('parseProjectCard keeps a # inside quotes and fails loudly on unsupported Y
   const bad = [
     ['a:\n\tb: 1', 2], ['a:\n \tb: 1', 2], ['a: |', 1], ['a: >', 1], ['x: 1\na: {b: 1}', 2], ['a: [x]', 1], ['a: 1\nb: 2\na: 3', 3],
     ['a:\n   b: 1', 2], ['a:\n  b:\n    c: 1', 2], ['a:\n  b: 1\n  b: 2', 3], ['a:\n  - k: 1\n    k: 2', 3], ['a: "open', 1],
-    ['a: "x" y', 1], ['a: b: c', 1], ['- x', 1], ['a:', 1], ['a: 1\n  b: 2', 2], ['a:\n  - x\n  y: 1', 3], ['a: *x', 1], ['just text', 1],
+    ['a: "x" y', 1], ['a: "x"#y', 1], ['a: \'x\'#y', 1], ['a: ]x', 1], ['a: }x', 1], ['a: ?x', 1], ['a: ,x', 1], ['a: b: c', 1], ['- x', 1], ['a:', 1], ['a: 1\n  b: 2', 2], ['a:\n  - x\n  y: 1', 3], ['a: *x', 1], ['just text', 1],
   ];
   for (const [text, line] of bad) {
     assert.throws(() => parseProjectCard(text), (err) => err instanceof Error && err.message.includes(`line ${line}`), JSON.stringify(text));
