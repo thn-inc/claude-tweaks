@@ -11,19 +11,8 @@ const { readText } = require(path.join(ROOT, 'tests', 'helpers', 'read-skill'));
 
 const RELEASE_1 = path.join(ROOT, 'tests', 'fixtures', 'engine', 'release-1');
 
-// The same table as AC1.1 in shapes.test.js: example file -> its validator.
-const EXAMPLE_TABLE = [
-  ['allowance.json', (t) => S.validateAllowance(JSON.parse(t))],
-  ['checkpoint.json', (t) => S.validateCheckpoint(JSON.parse(t))],
-  ['events.jsonl', (t) => {
-    const errors = S.parseEventLines(t).flatMap((p) => (p.error ? [p.error] : S.validateEvent(p.event).errors));
-    return { ok: errors.length === 0, errors };
-  }],
-  ['findings.json', (t) => S.validateFindings(JSON.parse(t))],
-  ['handoff-card.txt', (t) => S.validateHandoffCard(t)],
-  ['project-card.yml', (t) => S.validateProjectCard(S.parseProjectCard(t))],
-  ['weights.json', (t) => S.validateWeights(JSON.parse(t))],
-];
+// The same table as AC1.1 in shapes.test.js, shared: example file -> its validator.
+const { EXAMPLE_TABLE } = require('./example-table');
 
 // Release 1's required lists, frozen as literals. A current list may only lose fields, never gain one.
 const REQUIRED_1 = {
@@ -57,14 +46,35 @@ const EVENT_KIND_REQUIRED_1 = {
   decided: ['decision', 'by'],
   held: ['text'],
   stopped: [],
+  refused: ['reason'],
+  paused: ['by', 'text'],
+  resumed: ['by', 'text'],
 };
 const PROJECT_CARD_SECTIONS_1 = { tests: ['affected', 'full'], ci: ['workflow', 'job', 'starts-on'] };
-const EVENT_KINDS_1 = ['planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped'];
+// Release 1 is the first release and has not shipped, so the three later kinds are part of it.
+const EVENT_KINDS_1 = [
+  'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
+  'refused', 'paused', 'resumed',
+];
+// Release 1's closed value sets, frozen as literals. A current set may gain a value, never lose one.
+const VALUE_SETS_1 = {
+  FINDING_STATES: ['listed', 'open', 'fixed'],
+  CARD_STATUSES: ['done', 'partial', 'gap'],
+  ENGINE_VALUES: ['on', 'off'],
+  TOKEN_KINDS: ['input', 'output', 'cacheWrite', 'cacheRead'],
+  REFUSED_REASONS: [
+    'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
+    'not-ready', 'not-granted',
+  ],
+  WAITING_REASONS: ['tokens', 'no-allowance', 'questions', 'setup'],
+  PAUSE_BY: ['maintainer', 'engine'],
+  PAUSE_REASONS: ['silence', 'restart'],
+};
 
 // Release 1's FIELD_TYPES, frozen as literals. Types never change; new fields may be added.
 const FIELD_TYPES_1 = {
   event: {
-    v: ['integer'], key: ['string'], at: ['string'], repo: ['string'], item: ['integer'],
+    v: ['integer'], key: ['string'], at: ['string'], repo: ['null', 'string'], item: ['null', 'integer'],
     order: ['null', 'integer'], account: ['string'], kind: ['string'], station: ['string'],
     step: ['string'], try: ['integer'], due: ['string'], outcome: ['string'], ms: ['integer'],
     to: ['string'], reason: ['string'], text: ['string'], decision: ['string'], by: ['string'],
@@ -111,6 +121,14 @@ function assertTypesUnchanged(current, snapshot) {
   }
 }
 
+// Every release-1 value is still in the current set: a closed set may grow, never shrink.
+function assertValueSetsKept(current, snapshot) {
+  for (const [name, old] of Object.entries(snapshot)) {
+    assert.ok(Array.isArray(current[name]), `${name} is still exported`);
+    for (const value of old) assert.ok(current[name].includes(value), `${name} lost value ${value}`);
+  }
+}
+
 const visibleFiles = (dir) => fs.readdirSync(dir).filter((f) => !f.startsWith('.')).sort();
 
 test('every release-1 example still validates against the current validators', () => {
@@ -134,6 +152,10 @@ test('no known field changed type since release 1', () => {
   assertTypesUnchanged(S.FIELD_TYPES, FIELD_TYPES_1);
 });
 
+test('no closed value set lost a value since release 1', () => {
+  assertValueSetsKept(S, VALUE_SETS_1);
+});
+
 test('the compatibility pins go red on a gained field, a changed type and a removed shape', () => {
   assert.throws(() => assertListsOnlyShrink({ ...S, EVENT_REQUIRED: [...S.EVENT_REQUIRED, 'extra'] }, REQUIRED_1), /gained required field extra/);
   assert.throws(() => assertListsOnlyShrink({ ...S, WORKER_STEP_REQUIRED: undefined }, REQUIRED_1), /still exported/);
@@ -142,4 +164,6 @@ test('the compatibility pins go red on a gained field, a changed type and a remo
   ), /gained required field more/);
   assert.throws(() => assertTypesUnchanged({ ...S.FIELD_TYPES, event: { ...S.FIELD_TYPES.event, item: ['string'] } }, FIELD_TYPES_1), /item changed/);
   assert.throws(() => assertTypesUnchanged({ ...S.FIELD_TYPES, worker: undefined }, FIELD_TYPES_1), /worker still exists/);
+  assert.throws(() => assertValueSetsKept({ ...S, PAUSE_BY: ['maintainer'] }, VALUE_SETS_1), /PAUSE_BY lost value engine/);
+  assert.throws(() => assertValueSetsKept({ ...S, TOKEN_KINDS: undefined }, VALUE_SETS_1), /TOKEN_KINDS is still exported/);
 });

@@ -72,6 +72,13 @@ function assertDocMatchesCode(text) {
   }
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Every event requires:'), [...S.EVENT_REQUIRED], 'common fields');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'A worker block requires:'), [...S.WORKER_REQUIRED], 'worker block');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Refused reasons:'), [...S.REFUSED_REASONS], 'refused reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting reasons:'), [...S.WAITING_REASONS], 'waiting reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause by:'), [...S.PAUSE_BY], 'pause by');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause reasons:'), [...S.PAUSE_REASONS], 'pause reasons');
+  const kindsText = section(text, 'Event kinds').join('\n');
+  assert.ok(kindsText.includes('`item` is null for an event about a repository'), 'the document states the null-item rule');
+  assert.ok(kindsText.includes('`repo` and `item` are both null for an event about the machine'), 'the document states the machine rule');
 
   const shapeRows = tableRows(text, 'Required fields');
   assert.deepStrictEqual(shapeRows.map((r) => strip(r[0])).sort(), Object.keys(SHAPE_ROWS).sort(), 'shape rows');
@@ -96,6 +103,10 @@ function assertDocMatchesCode(text) {
   assert.ok(
     section(text, 'Versions and change').join('\n').includes('a `finished` event for a step the process data does not know passes'),
     'the document states the unknown-step rule',
+  );
+  assert.ok(
+    section(text, 'Versions and change').join('\n').includes(`closed set of twelve kinds`) && S.EVENT_KINDS.length === 12,
+    'the document states the closed set is twelve kinds',
   );
   const versions = section(text, 'Versions and change').find((l) => l.startsWith('Example versions:'));
   assert.ok(versions, 'the Versions section has no "Example versions:" line');
@@ -126,7 +137,12 @@ test('the pin goes red when a kind or field drifts', () => {
     'the held row deleted': text.split('\n').filter((l) => !l.startsWith('| `held` |')).join('\n'),
     'reason removed from the waiting row': text.split('\n')
       .map((l) => (l.startsWith('| `waiting` |') ? l.replace('`reason`', '') : l)).join('\n'),
-    'a paused row added': text.replace(/(\| `stopped` \|[^\n]*\n)/, '$1| `paused` | — |\n'),
+    'a new kind row added': text.replace(/(\| `stopped` \|[^\n]*\n)/, '$1| `frozen` | — |\n'),
+    'the resumed row deleted': text.split('\n').filter((l) => !l.startsWith('| `resumed` |')).join('\n'),
+    'a refused reason removed': text.replace(', `not-granted`', ''),
+    'a waiting reason added': text.replace('`questions`, `setup`', '`questions`, `setup`, `sleepy`'),
+    'the pause-by line changed': text.replace('Pause by: `maintainer`, `engine`', 'Pause by: `maintainer`'),
+    'the machine rule removed': text.replace('`repo` and `item` are both null for an event about the machine', 'x'),
     'reserve removed from the allowance row': text.split('\n')
       .map((l) => (l.startsWith('| `allowance` |') ? l.replace('`reserve`', '') : l)).join('\n'),
     'starts-on removed from the project card ci row': text.split('\n')

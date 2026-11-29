@@ -15,7 +15,7 @@ const isPosInt = (v) => isInt(v) && v >= 1;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNonEmptyString = (v) => typeof v === 'string' && v.length > 0;
 // A UTF-8 byte-order mark some editors put at the start of a text file; the line readers drop it.
-const BOM = /^﻿/;
+const BOM = /^\uFEFF/;
 
 function checkVersion(value, key) {
   return isPosInt(value) ? [] : [`${key} must be an integer >= 1`];
@@ -190,6 +190,7 @@ const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights
 
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
+  'refused', 'paused', 'resumed',
 ]);
 const EVENT_REQUIRED = Object.freeze(['v', 'key', 'at', 'repo', 'item', 'order', 'account', 'kind']);
 const EVENT_KIND_REQUIRED = Object.freeze({
@@ -202,7 +203,18 @@ const EVENT_KIND_REQUIRED = Object.freeze({
   decided: Object.freeze(['decision', 'by']),
   held: Object.freeze(['text']),
   stopped: Object.freeze([]),
+  refused: Object.freeze(['reason']),
+  paused: Object.freeze(['by', 'text']),
+  resumed: Object.freeze(['by', 'text']),
 });
+// Closed vocabularies for the reasons and actors the engine writes. `held` and `sent-back` reasons stay free text.
+const REFUSED_REASONS = Object.freeze([
+  'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
+  'not-ready', 'not-granted',
+]);
+const WAITING_REASONS = Object.freeze(['tokens', 'no-allowance', 'questions', 'setup']);
+const PAUSE_BY = Object.freeze(['maintainer', 'engine']);
+const PAUSE_REASONS = Object.freeze(['silence', 'restart']);
 const WORKER_REQUIRED = Object.freeze(['model', 'effort', 'turns', 'firstTurn', 'tokens']);
 const FINISHED_WORKER_REQUIRED = Object.freeze(['rewritten']);
 const TOKEN_KINDS = Object.freeze(['input', 'output', 'cacheWrite', 'cacheRead']);
@@ -216,7 +228,7 @@ const LAST_REQUIRED = Object.freeze(['station', 'step', 'try']);
 // Allowed types per known field; a known field's types are frozen.
 const FIELD_TYPES = Object.freeze({
   event: Object.freeze({
-    v: ['integer'], key: ['string'], at: ['string'], repo: ['string'], item: ['integer'],
+    v: ['integer'], key: ['string'], at: ['string'], repo: ['null', 'string'], item: ['null', 'integer'],
     order: ['null', 'integer'], account: ['string'], kind: ['string'], station: ['string'],
     step: ['string'], try: ['integer'], due: ['string'], outcome: ['string'], ms: ['integer'],
     to: ['string'], reason: ['string'], text: ['string'], decision: ['string'], by: ['string'],
@@ -329,6 +341,20 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     }
   }
   errors.push(...typeErrors('event', event));
+  // `repo` and `item` are present on every event but may be null: a null item is an event about a repository, and
+  // a null repo is one about the machine, which has no item either.
+  if (event.repo === null && event.item !== null && 'item' in event) errors.push('item must be null when repo is null');
+  const vocabulary = {
+    refused: { reason: REFUSED_REASONS },
+    waiting: { reason: WAITING_REASONS },
+    paused: { by: PAUSE_BY, reason: PAUSE_REASONS },
+    resumed: { by: PAUSE_BY },
+  }[event.kind] || {};
+  for (const [field, list] of Object.entries(vocabulary)) {
+    if (typeof event[field] === 'string' && !list.includes(event[field])) {
+      errors.push(`${field} ${JSON.stringify(event[field])} is not one of ${list.join(', ')}`);
+    }
+  }
   if (event.kind === 'finished' && typeof event.station === 'string' && typeof event.step === 'string') {
     // events.jsonl outlives process versions: a step this process data does not know passes on its common and
     // kind fields, and a worker block it carries is still validated. Only a known worker step must carry one.
@@ -630,7 +656,7 @@ function validateProjectCard(card) {
   }
   if ('card' in card) errors.push(...checkVersion(card.card, 'card'));
   errors.push(...typeErrors('projectCard', card));
-  if ('engine' in card && !ENGINE_VALUES.includes(card.engine)) errors.push('engine must be "on" or "off"');
+  if ('engine' in card && !ENGINE_VALUES.includes(card.engine)) errors.push(`engine must be ${ENGINE_VALUES.map((v) => JSON.stringify(v)).join(' or ')}`);
   if ('merge-grants-from' in card && !isDay(card['merge-grants-from'])) {
     errors.push('merge-grants-from must be a YYYY-MM-DD date');
   }
@@ -666,6 +692,7 @@ module.exports = {
   loadProcess, validateProcess, workerSteps, knownSteps,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
+  REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, validateHandoffCard,

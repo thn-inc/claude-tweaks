@@ -7,6 +7,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, CHECKPOINT_REQUIRED, FIELD_TYPES, typeErrors,
+  REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS,
   validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
@@ -36,7 +37,7 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 10);
+  assert.strictEqual(parsed.length, 15);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -102,9 +103,92 @@ test('AC4.1: every example event and the checkpoint carry their version, and a m
 });
 
 test('an unknown event kind fails', () => {
-  const r = validateEvent({ ...copy(EVENTS[0]), kind: 'paused' });
+  const r = validateEvent({ ...copy(EVENTS[0]), kind: 'frozen' });
   assert.strictEqual(r.ok, false);
-  assert.ok(r.errors.some((m) => m.includes('paused')));
+  assert.ok(r.errors.some((m) => m.includes('frozen')));
+  assert.strictEqual(EVENT_KINDS.length, 12);
+});
+
+const refusedLine = () => EVENTS.find((e) => e.kind === 'refused');
+const pausedLine = () => EVENTS.find((e) => e.kind === 'paused');
+const resumedLine = () => EVENTS.find((e) => e.kind === 'resumed');
+const waitingLines = () => EVENTS.filter((e) => e.kind === 'waiting');
+const notOneOf = (field, value, list) => `${field} ${JSON.stringify(value)} is not one of ${list.join(', ')}`;
+
+test('the refused, paused and resumed kinds require their fields and pass as the examples', () => {
+  assert.deepStrictEqual(EVENT_KIND_REQUIRED.refused, ['reason']);
+  assert.deepStrictEqual(EVENT_KIND_REQUIRED.paused, ['by', 'text']);
+  assert.deepStrictEqual(EVENT_KIND_REQUIRED.resumed, ['by', 'text']);
+  for (const kind of ['refused', 'paused', 'resumed']) {
+    const e = EVENTS.find((x) => x.kind === kind);
+    assert.ok(e, kind);
+    assert.deepStrictEqual(validateEvent(e), { ok: true, errors: [] }, kind);
+    for (const field of EVENT_KIND_REQUIRED[kind]) {
+      const c = copy(e);
+      delete c[field];
+      assert.deepStrictEqual(validateEvent(c).errors, [`${kind} event requires ${field}`], `${kind} without ${field}`);
+    }
+  }
+  assert.strictEqual(refusedLine().item, 7003);
+  assert.strictEqual(refusedLine().reason, 'not-small');
+  assert.deepStrictEqual([pausedLine().repo, pausedLine().item, pausedLine().order], [null, null, null]);
+  assert.deepStrictEqual([resumedLine().repo, resumedLine().item, resumedLine().by], [null, null, 'maintainer']);
+});
+
+test('the closed reason and by vocabularies are enforced', () => {
+  assert.deepStrictEqual(REFUSED_REASONS, [
+    'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
+    'not-ready', 'not-granted',
+  ]);
+  assert.deepStrictEqual(WAITING_REASONS, ['tokens', 'no-allowance', 'questions', 'setup']);
+  assert.deepStrictEqual(PAUSE_BY, ['maintainer', 'engine']);
+  assert.deepStrictEqual(PAUSE_REASONS, ['silence', 'restart']);
+  const withField = (e, field, value) => ({ ...copy(e), [field]: value });
+  for (const reason of REFUSED_REASONS) assert.strictEqual(validateEvent(withField(refusedLine(), 'reason', reason)).ok, true, reason);
+  assert.deepStrictEqual(
+    validateEvent(withField(refusedLine(), 'reason', 'too-big')).errors, [notOneOf('reason', 'too-big', REFUSED_REASONS)],
+  );
+  for (const reason of WAITING_REASONS) assert.strictEqual(validateEvent(withField(waitingLines()[0], 'reason', reason)).ok, true, reason);
+  assert.deepStrictEqual(
+    validateEvent(withField(waitingLines()[0], 'reason', 'sleepy')).errors, [notOneOf('reason', 'sleepy', WAITING_REASONS)],
+  );
+  for (const kind of [pausedLine(), resumedLine()]) {
+    for (const by of PAUSE_BY) assert.strictEqual(validateEvent(withField(kind, 'by', by)).ok, true, by);
+    assert.deepStrictEqual(validateEvent(withField(kind, 'by', 'cron')).errors, [notOneOf('by', 'cron', PAUSE_BY)]);
+  }
+  for (const reason of PAUSE_REASONS) assert.strictEqual(validateEvent(withField(pausedLine(), 'reason', reason)).ok, true, reason);
+  assert.deepStrictEqual(
+    validateEvent(withField(pausedLine(), 'reason', 'boredom')).errors, [notOneOf('reason', 'boredom', PAUSE_REASONS)],
+  );
+  const noReason = copy(pausedLine());
+  delete noReason.reason;
+  assert.strictEqual(validateEvent(noReason).ok, true);
+  // Held and sent-back reasons, and a decided event's by, stay free text: a later part owns them.
+  assert.strictEqual(validateEvent(withField(lineOf('sent-back'), 'reason', 'anything')).ok, true);
+  assert.strictEqual(validateEvent(withField(lineOf('decided'), 'by', 'anyone')).ok, true);
+  assert.strictEqual(validateEvent(withField(lineOf('stopped'), 'reason', 'anything')).ok, true);
+});
+
+test('repo and item may be null; a null repo with an item fails', () => {
+  const base = copy(lineOf('held'));
+  assert.strictEqual(validateEvent({ ...base, item: null }).ok, true, 'a repository event');
+  assert.strictEqual(validateEvent({ ...base, repo: null, item: null }).ok, true, 'a machine event');
+  const r = validateEvent({ ...base, repo: null, item: 7 });
+  assert.strictEqual(r.ok, false);
+  assert.deepStrictEqual(r.errors, ['item must be null when repo is null']);
+  for (const field of ['repo', 'item']) {
+    const c = copy(base);
+    delete c[field];
+    assert.deepStrictEqual(validateEvent(c).errors, [`${field} is required`], field);
+  }
+  assert.strictEqual(validateEvent({ ...base, repo: 5 }).ok, false);
+  assert.strictEqual(validateEvent({ ...base, item: '7' }).ok, false);
+  assert.strictEqual(validateEvent({ ...base, item: 1.5 }).ok, false);
+  assert.strictEqual(validateEvent({ ...base, text: 5 }).ok, false);
+  assert.deepStrictEqual([FIELD_TYPES.event.repo, FIELD_TYPES.event.item], [['null', 'string'], ['null', 'integer']]);
+  // The waiting examples cover the repository and the machine.
+  assert.deepStrictEqual(waitingLines().map((e) => [e.repo === null, e.item === null]), [[false, false], [false, true], [true, true]]);
+  for (const e of waitingLines()) assert.strictEqual(validateEvent(e).ok, true);
 });
 
 test('a worker step\'s finished event needs its worker block', () => {
@@ -271,18 +355,7 @@ screens:                           # no screen route yet: an item that touches t
   - ui/**
 `;
 
-const EXAMPLE_TABLE = [
-  ['allowance.json', (t) => validateAllowance(JSON.parse(t))],
-  ['checkpoint.json', (t) => validateCheckpoint(JSON.parse(t))],
-  ['events.jsonl', (t) => {
-    const errors = parseEventLines(t).flatMap((p) => (p.error ? [p.error] : validateEvent(p.event).errors));
-    return { ok: errors.length === 0, errors };
-  }],
-  ['findings.json', (t) => validateFindings(JSON.parse(t))],
-  ['handoff-card.txt', (t) => validateHandoffCard(t)],
-  ['project-card.yml', (t) => validateProjectCard(parseProjectCard(t))],
-  ['weights.json', (t) => validateWeights(JSON.parse(t))],
-];
+const { EXAMPLE_TABLE } = require('./example-table');
 const withoutLine = (text, label) => text.split('\n').filter((l) => !l.startsWith(label)).join('\n');
 
 test('AC1.1: every example file validates against its shape\'s validator', () => {
@@ -379,7 +452,7 @@ test('the handoff card checks its labels, status and limit', () => {
 });
 
 test('a UTF-8 byte-order mark at the start of a text file is dropped', () => {
-  const bom = '﻿';
+  const bom = '\uFEFF';
   assert.deepStrictEqual(parseEventLines(bom + eventsText), parseEventLines(eventsText));
   assert.strictEqual(validateEvent(parseEventLines(bom + eventsText)[0].event).ok, true);
   assert.deepStrictEqual(parseProjectCard(bom + PROJECT_CARD_TEXT), PROJECT_CARD);
@@ -529,6 +602,7 @@ test('a project card with engine true or a bad date fails', () => {
   const card = (patch) => ({ ...copy(PROJECT_CARD), ...patch });
   for (const engine of ['yes', 'true', 'On', true, 1]) assert.strictEqual(validateProjectCard(card({ engine })).ok, false, String(engine));
   assert.strictEqual(validateProjectCard(card({ engine: 'off' })).ok, true);
+  assert.deepStrictEqual(validateProjectCard(card({ engine: 'yes' })).errors, ['engine must be "on" or "off"']);
   for (const date of ['15-12-2026', '2026-13-01', '2026-02-30', 20261215, '2026-12-15T00:00:00Z']) {
     assert.strictEqual(validateProjectCard(card({ 'merge-grants-from': date })).ok, false, String(date));
   }

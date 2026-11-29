@@ -21,7 +21,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 
 ## Event kinds
 
-The closed set of nine kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
+The closed set of twelve kinds. A line of `events.jsonl` is one JSON object with one of these kinds.
 
 | Kind | Required fields |
 |---|---|
@@ -34,10 +34,25 @@ The closed set of nine kinds. A line of `events.jsonl` is one JSON object with o
 | `decided` | `decision`, `by` |
 | `held` | `text` |
 | `stopped` | — |
+| `refused` | `reason` |
+| `paused` | `by`, `text` |
+| `resumed` | `by`, `text` |
 
 Every event requires: `v`, `key`, `at`, `repo`, `item`, `order`, `account`, `kind`.
 
+`repo` and `item` are present on every event but may be null: `item` is null for an event about a repository, and `repo` and `item` are both null for an event about the machine. A null `repo` with an `item` fails. This supersedes the earlier rule that `repo` and `item` are never null. `order` is null or an integer, as before.
+
 A worker block requires: `model`, `effort`, `turns`, `firstTurn`, `tokens`.
+
+Refused reasons: `body-too-long`, `screen-path`, `blocked`, `part-of-an-order`, `conventions-too-long`, `claimed`, `not-small`, `not-ready`, `not-granted`
+
+Waiting reasons: `tokens`, `no-allowance`, `questions`, `setup`
+
+Pause by: `maintainer`, `engine`
+
+Pause reasons: `silence`, `restart`
+
+A `refused` or `waiting` event's `reason` must be one of its list, `paused` and `resumed` carry `by` from Pause by, and a `paused` event's `reason`, when present, is one of Pause reasons. The reasons of `held` and `sent-back` events are free text until a later part closes them.
 
 ## Required fields
 
@@ -86,7 +101,7 @@ Weight models: `sonnet`, `opus`. Validator rule: at least one of sonnet, opus is
 
 - Every version is an integer of at least 1. A reader accepts any such integer, including one larger than it knows, and rejects a missing, fractional, zero or string version.
 - A shape only gains fields: the new goes beside the old, nothing is renamed, and every validator accepts unknown extra fields. A known field keeps its type and meaning.
-- The event kinds are a closed set of nine. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies.
+- The event kinds are a closed set of twelve kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies.
 - The handoff card's first line is `CARD {n}`; a bare `CARD` fails. The card's limit counts the text with `\r\n` read as `\n`.
 - Findings, weights and allowance carry a `v` the storyboard did not write; the project card keeps its `card` key and the process data its `version`.
 - `sent-back` and `interrupted` are kinds of their own. The storyboard wrote both as outcomes of a `finished` event; `sent-back` requires `to` and `reason`.
