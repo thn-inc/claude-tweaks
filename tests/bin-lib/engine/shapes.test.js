@@ -636,15 +636,10 @@ test('a __proto__ key in a project card is an own key, not the prototype', () =>
   assert.throws(() => parseProjectCard('__proto__: x\n__proto__: y\n'), /line 2/);
 });
 
-test('a project card value with a long run of blanks inside it reads in linear time', () => {
-  // A trailing-blank regex retried from every start in the run takes tens of seconds at this length; a scan takes
-  // about a millisecond. The read is synchronous, so a test timeout cannot cut it short: the elapsed time is checked.
-  const blanks = ' '.repeat(200000);
-  const started = process.hrtime.bigint();
-  assert.strictEqual(parseProjectCard(`k: a${blanks}b\n`).k, `a${blanks}b`);
-  assert.strictEqual(parseProjectCard(`k: a${blanks}\n`).k, 'a');
-  const ms = Number(process.hrtime.bigint() - started) / 1e6;
-  assert.ok(ms < 2000, `reading took ${Math.round(ms)} ms`);
+test('a project card value keeps inner blanks and drops trailing ones', () => {
+  // The linearity of the trim on a long blank run is pinned in perf/project-card-linearity.test.js.
+  assert.strictEqual(parseProjectCard('k: a  \t b \t \n').k, 'a  \t b');
+  assert.strictEqual(parseProjectCard('k: a   # note\n').k, 'a');
 });
 
 test('a project card with engine true or a bad date fails', () => {
