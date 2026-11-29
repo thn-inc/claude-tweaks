@@ -289,15 +289,15 @@ test('validateEvent takes an explicit process over the shipped one', () => {
 test('validateEvent reports unreadable injected process data instead of throwing', () => {
   const impl = lineOf('finished', 'build', 'implement');
   const unreadable = [
-    { stations: { build: [{ step: 'implement', by: 'worker' }, { step: 'implement', by: 'worker' }] } },
-    { stations: { build: 'implement' } },
-    { stations: { build: [null] } },
-    null,
+    [{ stations: { build: [{ step: 'implement', by: 'worker' }, { step: 'implement', by: 'worker' }] } }, 'duplicate step build.implement'],
+    [{ stations: { build: 'implement' } }, 'station build is not a list of steps'],
+    [{ stations: { build: [null] } }, 'station build has a step that is not an object'],
+    [null, ''],
   ];
-  for (const proc of unreadable) {
+  for (const [proc, reason] of unreadable) {
     const r = validateEvent(impl, { process: proc });
     assert.strictEqual(r.ok, false, JSON.stringify(proc));
-    assert.ok(r.errors.some((m) => m.startsWith('process data cannot be read: ')), r.errors.join('; '));
+    assert.ok(r.errors.some((m) => m.startsWith(`process data cannot be read: ${reason}`)), r.errors.join('; '));
   }
 });
 
@@ -636,11 +636,15 @@ test('a __proto__ key in a project card is an own key, not the prototype', () =>
   assert.throws(() => parseProjectCard('__proto__: x\n__proto__: y\n'), /line 2/);
 });
 
-test('a project card value with a long run of blanks inside it reads in linear time', { timeout: 5000 }, () => {
-  // A trailing-blank regex retried from every start in the run would take tens of seconds at this length.
+test('a project card value with a long run of blanks inside it reads in linear time', () => {
+  // A trailing-blank regex retried from every start in the run takes tens of seconds at this length; a scan takes
+  // about a millisecond. The read is synchronous, so a test timeout cannot cut it short: the elapsed time is checked.
   const blanks = ' '.repeat(200000);
+  const started = process.hrtime.bigint();
   assert.strictEqual(parseProjectCard(`k: a${blanks}b\n`).k, `a${blanks}b`);
   assert.strictEqual(parseProjectCard(`k: a${blanks}\n`).k, 'a');
+  const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(ms < 2000, `reading took ${Math.round(ms)} ms`);
 });
 
 test('a project card with engine true or a bad date fails', () => {
