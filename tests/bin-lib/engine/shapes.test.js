@@ -140,7 +140,9 @@ test('a worker block\'s other fields are typed when present', () => {
 
 test('validateEvent takes an explicit process over the shipped one', () => {
   const impl = lineOf('finished', 'build', 'implement');
-  assert.strictEqual(validateEvent(impl, { process: { stations: { build: [{ step: 'other', by: 'code' }] } } }).ok, false);
+  const other = validateEvent(impl, { process: { stations: { build: [{ step: 'other', by: 'code' }] } } });
+  assert.strictEqual(other.ok, false);
+  assert.ok(other.errors.includes('finished event names unknown step build.implement'), other.errors.join('; '));
   assert.strictEqual(validateEvent(impl).ok, true);
 });
 
@@ -190,11 +192,10 @@ test('events and the checkpoint validate with CRLF line endings', () => {
   const crlf = parseEventLines(eventsText.replace(/\n/g, '\r\n'));
   assert.deepStrictEqual(crlf, parseEventLines(eventsText));
   for (const p of crlf) assert.strictEqual(validateEvent(p.event).ok, true);
-  // Documentation, not a discriminator: JSON.parse and trim() tolerate a trailing \r, so a split on '\n'
-  // alone is observably identical (checked in a scratch copy); this pins the CRLF line numbers only.
-  const bad = parseEventLines('{"a":1}\r\n\r\n{bad\r\n');
-  assert.deepStrictEqual(bad.map((p) => p.line), [1, 3]);
-  assert.match(bad[1].error, /line 3/);
+  // Node 20's JSON.parse message does not quote the source, so this discriminates only on Node >= 21.
+  const bad = parseEventLines('{"a":1}\r\n\r\nnope\r\n');
+  assert.deepStrictEqual(bad, parseEventLines('{"a":1}\n\nnope\n'));
+  assert.doesNotMatch(bad[1].error, /\r/);
   const cp = JSON.parse(fs.readFileSync(path.join(EXAMPLES_DIR, 'checkpoint.json'), 'utf8').replace(/\n/g, '\r\n'));
   assert.deepStrictEqual(cp, CHECKPOINT);
 });
