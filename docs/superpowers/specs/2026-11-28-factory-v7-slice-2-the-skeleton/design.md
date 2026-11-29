@@ -183,6 +183,10 @@ What each part holds, by storyboard section:
 Status: done
 Approved: 2026-11-29 — digest sha256:608d456766d70393cc4ce3a40c1fa4dfe4faa57866cab50bf1097b3ac7f2ea3a
 
+## Filing
+Status: done
+Parent: thn-inc/claude-tweaks#6381
+
 ## Decisions
 
 - 2026-11-28 — This order owns the path of the engine's events to the hub: its first part fixes the event line as one example file that the engine, cc-router's agent and the hub all test against; the engine writes the file to disk, the agent carries it, the hub ingests it. The hub side's open question of how a machine's floor events arrive is settled as "the agent sends them", not left for a later phase of the hub's own plan. The floor view is the order's last part — by: maintainer
@@ -214,3 +218,5 @@ Approved: 2026-11-29 — digest sha256:608d456766d70393cc4ce3a40c1fa4dfe4faa5786
 - 2026-11-29 — parts: twenty, thirteen in thn-inc/claude-tweaks, three in thn-inc/terminal-config (the allowance file; carrying the event file and the launcher; starting and watching the engine) and four in thn-inc/dispatch (taking in the event file; its project card; the item card and questions on the hub, which is the last part). The allowance file is the only part of another repository that the loop waits for. The maintainer has not read the table; it was not put to them — by: model, under the maintainer's standing instruction
 - 2026-11-29 — the frame, approach A, the twenty parts and the estimate approved for filing, under the standing instruction given this day to go with the model's recommendation on every remaining decision and not stop; the approval question was not put to the maintainer, who can change any of it afterwards through the approval rule — by: maintainer
 - 2026-11-29 — before filing, checked and not asked: release 6.181.0 of the plugin is published and is the installed version this session runs, it carries the design skill and the filing of approved parts, and its own approval check passes on this folder with the same digest — by: model, under the maintainer's standing instruction
+- 2026-11-29 — filed in thn-inc/claude-tweaks: parent #6381 and the fourteen parts as #6382 to #6395, with the approved names, sizes and blockers; the six parts of the other two repositories are marked as left for them, and #6392 stays without `ready` until the allowance part is filed there. No existing record was edited. File overlaps between parts that the approved blockers do not order were left unlinked, as approved — by: model
+- 2026-11-29 — six findings of the filing's review were settled in the issues and not put to the maintainer: the example files ship in the plugin and the other repositories keep a copy from a named release (#6382); the take-out runs in a fixed order recorded on the checkpoint, and a red revert run asks again (#6387); v6's verdict is read from the labels `accept:approved` and `accept:changes-requested` (#6387); `engine check` reads the label history of the items granted to merge and still no issue body (#6388); the driver's two-release deletion has a written and tested condition, and `keep` is carried out only on a recorded comparison of the two admissions (#6395) — by: model, under the maintainer's standing instruction
