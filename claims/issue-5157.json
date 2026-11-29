@@ -1,7 +1,6 @@
 {
+  "released": true,
   "runId": "2026-11-29T210219-sweep-standalone",
-  "sessionId": "a54ff9d0-067f-40b4-bce8-ca6177b18f8c",
-  "claimedAt": "2026-11-29T22:21:19.300Z",
-  "ttlHours": 72,
-  "host": "Thomass-MacBook-Pro-3376.local"
+  "reason": "shaped: #5157",
+  "releasedAt": "2026-11-29T22:22:48.347Z"
 }
