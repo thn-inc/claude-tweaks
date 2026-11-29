@@ -41,6 +41,7 @@ Scope keywords: plugin/engine, bin/lib/engine, engine-files
 ### Task 1: Process data, its validator, and the fit test
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/engine/process.json`
@@ -54,6 +55,7 @@ Scope keywords: plugin/engine, bin/lib/engine, engine-files
   - `PROCESS_PATH: string` — absolute path of `plugin/engine/process.json` (resolved from `__dirname`).
   - `BRIEFS_DIR: string` — absolute path of `plugin/engine/briefs/` (does not exist yet).
   - `loadProcess(file = PROCESS_PATH) -> object` — `JSON.parse` of the file.
+  - `PROCESS_REQUIRED: readonly string[]` — `process, version, routes, roundTrips, waitingForYou, worker, stations, handoffCard, fit`; `WORKER_STEP_REQUIRED: readonly string[]` — `brief, tier, tools, turns, context, tries, due`. `validateProcess` reads both lists (Task 4 pins them against the doc).
   - `validateProcess(process: object) -> { ok, errors }`.
   - `workerSteps(process: object) -> Map<string, object>` — key `"{station}.{step}"`, value the step object, for every step with `by: "worker"`.
   - `knownSteps(process: object) -> Set<string>` — every `"{station}.{step}"`.
@@ -120,9 +122,10 @@ git commit -m "Add the engine's process data and fit test — validateProcess, c
   - `EVENT_KINDS: readonly string[]` — exactly `planned, started, finished, sent-back, interrupted, waiting, held, decided, stopped`.
   - `EVENT_REQUIRED: readonly string[]` — `v, key, at, repo, item, order, account, kind`.
   - `EVENT_KIND_REQUIRED: Readonly<Record<kind, string[]>>` — `planned: process, route, stations, card, models, mode`; `started: station, step, try, due`; `finished: station, step, try, outcome`; `sent-back: to, reason`; `waiting: reason`; `decided: decision, by`; `held: text`; `interrupted: []`; `stopped: []`.
-  - `WORKER_REQUIRED: readonly string[]` — `model, effort, turns, firstTurn, rewritten, tokens`; `TOKEN_KINDS` — `input, output, cacheWrite, cacheRead`.
+  - `WORKER_REQUIRED: readonly string[]` — `model, effort, turns, firstTurn, tokens`; `FINISHED_WORKER_REQUIRED: readonly string[]` — `rewritten`, required in addition on a `finished` event's worker block only (an `interrupted` worker block may omit it — Planning Decisions); `TOKEN_KINDS` — `input, output, cacheWrite, cacheRead`.
+  - `READINGS_REQUIRED: readonly string[]` — `instruction, sensitive, asked`; `validateReadings(readings: object) -> string[]` — `instruction` and `sensitive` each `{ yes: boolean, why: string }`, `asked` a string; returns errors. Used for an event's optional `readings` field (the Review step's `finished` event) and by Task 3's `validateFindings`.
   - `CHECKPOINT_REQUIRED: readonly string[]` — `v, item, process, route, card, branch, models, commit, pushed, last, roundTrips, restarts, worker, pr, at`; `last` requires `station, step, try`.
-  - `FIELD_TYPES: Record<shape, Record<field, string[]>>` — allowed types per known field, from `'string' | 'integer' | 'number' | 'boolean' | 'null' | 'object' | 'array'` (`integer` means `Number.isInteger`). Event: `v` integer, `key` string, `at` string, `repo` string, `item` integer, `order` null or integer, `account` string, `kind` string, `station` string, `step` string, `try` integer, `due` string, `outcome` string, `ms` integer, `to` string, `reason` string, `text` string, `decision` string, `by` string, `process` string, `route` string, `stations` array, `card` string, `models` object, `mode` string, `worker` object. Checkpoint: `v` integer, `item` string, `process`, `route`, `card`, `branch`, `commit`, `at` string, `models` object, `pushed` boolean, `last` object, `roundTrips` integer, `restarts` object, `worker` null or object, `pr` null or integer.
+  - `FIELD_TYPES: Record<shape, Record<field, string[]>>` — allowed types per known field, from `'string' | 'integer' | 'number' | 'boolean' | 'null' | 'object' | 'array'` (`integer` means `Number.isInteger`). Event: `v` integer, `key` string, `at` string, `repo` string, `item` integer, `order` null or integer, `account` string, `kind` string, `station` string, `step` string, `try` integer, `due` string, `outcome` string, `ms` integer, `to` string, `reason` string, `text` string, `decision` string, `by` string, `process` string, `route` string, `stations` array, `card` string, `models` object, `mode` string, `worker` object, `readings` object. Checkpoint: `v` integer, `item` string, `process`, `route`, `card`, `branch`, `commit`, `at` string, `models` object, `pushed` boolean, `last` object, `roundTrips` integer, `restarts` object, `worker` null or object, `pr` null or integer.
   - `typeErrors(shape: string, obj: object) -> string[]` — checks every present field that `FIELD_TYPES[shape]` knows; unknown fields pass.
   - `validateEvent(event: object, { process = loadProcess() } = {}) -> { ok, errors }`.
   - `validateCheckpoint(checkpoint: object) -> { ok, errors }`.
@@ -130,13 +133,14 @@ git commit -m "Add the engine's process data and fit test — validateProcess, c
 
 - [ ] **Step 1: Write the failing tests** in `tests/bin-lib/engine/shapes.test.js`
 
-- `AC1.1: every event line in the example validates` — `parseEventLines` over `events.jsonl`; no entry has `error`; every event passes `validateEvent`; the set of kinds equals `EVENT_KINDS` (one line per kind, nine lines).
+- `AC1.1: every event line in the example validates` — `parseEventLines` over `events.jsonl`; no entry has `error`; every event passes `validateEvent`; the set of kinds equals `EVENT_KINDS`; ten lines (one per kind, plus a second `finished` line for `review.read` carrying `readings`).
 - `AC1.1: the example checkpoint validates`.
 - `AC3.1: an event and a checkpoint with an unknown extra field still validate` — add `extra: { anything: true }` to a copy of each example event and of the checkpoint.
 - `AC3.2: an event or checkpoint missing a required field fails` — for every field of `EVENT_REQUIRED` and of the event's `EVENT_KIND_REQUIRED[kind]`, delete it from a copy of the example line of that kind, assert `ok === false` and an error names the field; the same for every `CHECKPOINT_REQUIRED` field and for `last.step`.
 - `AC4.1: every example event and the checkpoint carry their version, and a missing or non-integer one fails` — each example's `v` equals `VERSIONS.event` / `VERSIONS.checkpoint`; copies with `v` deleted, `"2"`, `2.5` and `0` fail; a copy with `v: 3` passes.
 - `an unknown event kind fails` — `kind: 'paused'` fails.
-- `a worker step's finished event needs its worker block` — the example `finished` line for `build.implement` with `worker` deleted fails; a `finished` line for `schedule.workspace` without `worker` passes; a `finished` line whose `station.step` is not in `knownSteps` fails with an error naming it; the worker block missing `rewritten` or `tokens.cacheRead` fails.
+- `a worker step's finished event needs its worker block` — the example `finished` line for `build.implement` with `worker` deleted fails; a `finished` line for `schedule.workspace` without `worker` passes; a `finished` line whose `station.step` is not in `knownSteps` fails with an error naming it; the `finished` worker block missing `rewritten` or `tokens.cacheRead` fails; the example `interrupted` line (no `rewritten`) passes, and with `tokens` deleted fails.
+- `the Review step's readings are checked when present` — the `review.read` finished example passes; a copy with `readings.sensitive.yes: 'no'` fails; a copy with `readings.asked` deleted fails; a `finished` line with no `readings` passes.
 - `a changed field type fails` — `item: '7001'` on an event fails; `pushed: 'yes'` on the checkpoint fails; `order: 12` passes.
 - `every example field has the frozen type` — for each example event and the checkpoint, every top-level field that `FIELD_TYPES` knows passes `typeErrors`, and every field the examples carry is known to `FIELD_TYPES` (so a new field must be pinned when it is added).
 - `parseEventLines skips blank lines and names a malformed line` — `'{"a":1}\n\n{bad\n'` gives two entries, the second `{ line: 3, error: /line 3/ }`.
@@ -147,12 +151,13 @@ git commit -m "Add the engine's process data and fit test — validateProcess, c
 Run: `node --test tests/bin-lib/engine/shapes.test.js`
 Expected: FAIL with `ENOENT` for `plugin/engine/examples/events.jsonl` (or `validateEvent is not a function`)
 
-- [ ] **Step 3: Write `plugin/engine/examples/events.jsonl`** — nine lines, one per kind, `v: 2`, picture values from the storyboard:
+- [ ] **Step 3: Write `plugin/engine/examples/events.jsonl`** — ten lines, one per kind plus a second `finished`, `v: 2`, picture values from the storyboard:
 - `planned` — storyboard 3's first line, verbatim.
 - `started` — storyboard 4's `started` line, verbatim.
 - `finished` — storyboard 4's `finished` line for `build.implement`, verbatim (carries `worker` with `firstTurn` and `rewritten`).
 - `sent-back` — storyboard 5's line with `kind: "sent-back"` and without `outcome` (`station: test`, `step: affected`, `try: 1`, `to: build`, `reason: tests-failed`, `ms`).
-- `interrupted` — storyboard 6's first line with `kind: "interrupted"`, without `outcome`, `reason: "engine-restart"`, and its `worker` block gaining `"rewritten": 0`.
+- `finished` for `review.read` — item 7001, `try: 2`, `outcome: "passed"`, a `worker` block (`opus`/`medium`, with `firstTurn`, `rewritten` and four token kinds) and `readings` copied from storyboard 7's findings file (`instruction`, `sensitive`, `asked`).
+- `interrupted` — storyboard 6's first line with `kind: "interrupted"`, without `outcome`, `reason: "engine-restart"`, its `worker` block as the storyboard shows it (no `rewritten`).
 - `waiting` — storyboard 12's line, verbatim.
 - `held` — item 7002, `station: merge`, `step: facts`, `text` = storyboard 11's question block as one string with `\n` line breaks.
 - `decided` — storyboard 9's line, verbatim.
@@ -162,7 +167,7 @@ Expected: FAIL with `ENOENT` for `plugin/engine/examples/events.jsonl` (or `vali
 
 - [ ] **Step 5: Implement the Task 2 exports in `shapes.js`**
 
-`validateEvent` checks, in order: `EVENT_REQUIRED` present (`order` may be `null`); `checkVersion(v)`; `kind` in `EVENT_KINDS`; the kind's `EVENT_KIND_REQUIRED` present; `typeErrors('event', …)`; for `finished`: `"{station}.{step}"` must be in `knownSteps(process)` and, when it is in `workerSteps(process)`, `worker` must be present with `WORKER_REQUIRED` and every `TOKEN_KINDS` key a non-negative integer; a `worker` block present on any other kind is checked the same way. `validateCheckpoint` checks `CHECKPOINT_REQUIRED`, `checkVersion(v)`, `last`'s three fields, and `typeErrors('checkpoint', …)`.
+`validateEvent` checks, in order: `EVENT_REQUIRED` present (`order` may be `null`); `checkVersion(v)`; `kind` in `EVENT_KINDS`; the kind's `EVENT_KIND_REQUIRED` present; `typeErrors('event', …)`; for `finished`: `"{station}.{step}"` must be in `knownSteps(process)` and, when it is in `workerSteps(process)`, `worker` must be present with `WORKER_REQUIRED` plus `FINISHED_WORKER_REQUIRED` and every `TOKEN_KINDS` key a non-negative integer; a `worker` block present on any other kind is checked against `WORKER_REQUIRED` and `TOKEN_KINDS` only; a present `readings` field is checked with `validateReadings`. `validateCheckpoint` checks `CHECKPOINT_REQUIRED`, `checkVersion(v)`, `last`'s three fields, and `typeErrors('checkpoint', …)`.
 
 - [ ] **Step 6: Run test to verify it passes**
 
@@ -191,14 +196,15 @@ git commit -m "Add the engine's event and checkpoint shapes — examples and val
 - Test: `tests/bin-lib/engine/shapes.test.js` (extends Task 2's file)
 
 **Interfaces:**
-- Consumes: `result`, `checkVersion`, `loadProcess`, `EXAMPLES_DIR`, `VERSIONS`, `FIELD_TYPES`, `typeErrors` from Tasks 1-2.
+- Consumes: `result`, `checkVersion`, `loadProcess`, `EXAMPLES_DIR`, `VERSIONS`, `FIELD_TYPES`, `typeErrors`, `validateReadings` from Tasks 1-2.
 - Produces (in `shapes.js`):
   - `VERSIONS` gains `handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1`.
   - `CARD_LABELS: readonly string[]` — `Item:, Did:, Changed:, Decided:, For the next step:, Open:, STATUS:`, in this order, after the first line `CARD {n}`.
   - `CARD_STATUSES: readonly string[]` — `done, partial, gap`.
   - `validateHandoffCard(text: string, { limit = loadProcess().handoffCard } = {}) -> { ok, errors }` — normalises `\r\n` to `\n`; first line matches `/^CARD (\d+)$/` with the integer checked by `checkVersion`; each label of `CARD_LABELS` starts a line, in order, at most once; the `STATUS:` value is in `CARD_STATUSES`; the normalised length is ≤ `limit`.
   - `FINDING_STATES` — `listed, open, fixed`, plus `/^filed #\d+$/`.
-  - `validateFindings(obj) -> { ok, errors }` — `v`; `readings.instruction` and `readings.sensitive` each `{ yes: boolean, why: string }`; `readings.asked` string; `findings` an array of `{ id: string, inside: boolean, ship: boolean, where: string, text: string, state }` with `state` in `FINDING_STATES`.
+  - `FINDINGS_REQUIRED` — `v, readings, findings`; `FINDING_REQUIRED` — `id, inside, ship, where, text, state`; `WEIGHTS_REQUIRED` — `v, measured, unit`; `MODEL_WEIGHT_REQUIRED` — `input, output, cacheWrite, cacheRead`; `ALLOWANCE_REQUIRED` — `v, account, weeklyLeft, fiveHourLeft, reserve, readAt`; `RESERVE_REQUIRED` — `weekly, fiveHour`; `PROJECT_CARD_REQUIRED` — `card, engine, merge-grants-from, tests, ci, guarded, screens`. Each validator reads its list (Task 4 pins every list against the doc).
+  - `validateFindings(obj) -> { ok, errors }` — `v`; `readings` via `validateReadings`; `findings` an array of `{ id: string, inside: boolean, ship: boolean, where: string, text: string, state }` with `state` in `FINDING_STATES`.
   - `validateWeights(obj) -> { ok, errors }` — `v`; `measured` string; `unit` string; at least one model key whose value has `input, output, cacheWrite, cacheRead` as non-negative numbers, and every non-reserved key (anything but `v, measured, unit`) whose value is an object is checked the same way.
   - `validateAllowance(obj) -> { ok, errors }` — `v`; `account` string; `weeklyLeft`, `fiveHourLeft` numbers; `reserve` an object with `weekly`, `fiveHour` numbers (a file with no `reserve` fails); `readAt` string.
   - `parseProjectCard(text: string) -> object` — the minimal reader; throws `Error` with a 1-based line number on anything outside the subset.
@@ -260,19 +266,19 @@ Proof(public-contract): `tests/bin-lib/engine/shapes.test.js` validates every ex
 - Test: `tests/bin-lib/engine/engine-files-doc.test.js`
 
 **Interfaces:**
-- Consumes: `EVENT_KINDS`, `EVENT_REQUIRED`, `EVENT_KIND_REQUIRED`, `CHECKPOINT_REQUIRED`, `WORKER_REQUIRED`, `VERSIONS`, `CARD_LABELS` from Tasks 2-3.
+- Consumes: `EVENT_KINDS`, `EVENT_REQUIRED`, `EVENT_KIND_REQUIRED`, `CHECKPOINT_REQUIRED`, `WORKER_REQUIRED`, `FINISHED_WORKER_REQUIRED`, `READINGS_REQUIRED`, `PROCESS_REQUIRED`, `WORKER_STEP_REQUIRED`, `FINDINGS_REQUIRED`, `FINDING_REQUIRED`, `WEIGHTS_REQUIRED`, `MODEL_WEIGHT_REQUIRED`, `ALLOWANCE_REQUIRED`, `RESERVE_REQUIRED`, `PROJECT_CARD_REQUIRED`, `VERSIONS`, `CARD_LABELS` from Tasks 1-3.
 - Produces: `docs/engine-files.md` with these sections, in order:
   1. `## Paths` — a table `| File | Where | Written by | Read by |` naming, each in backticks: `.claude-tweaks/project-card.yml` (in a repository, on main; the maintainer; the engine); `~/.claude-tweaks/engine/` (the engine's folder on a machine); `events.jsonl` (the engine; cc-router's agent, which carries it); `allowance.json` (cc-router's agent; the engine — states that a file with no `reserve` fails its validator while the engine's reader treats an invalid or missing file as no file); `weights.json` (the maintainer; `engine report` only); `baseline.json` (setup, once; `engine report`); `lock` (the engine process that holds it; every `engine` command); `items/{repository name}-{issue number}/` (`{repository name}` is the bare repository name); and inside it `checkpoint.json`, `handoff-card.txt`, `findings.json` (the reviewer's text, written by the engine) and `workers/` (the workers' output) — each the engine's to write and read.
   2. `## Event kinds` — a table `| Kind | Required fields |`, one row per kind, required fields as comma-separated backticked names (`—` for none), plus one line naming the fields every event requires and one naming the worker block's fields.
-  3. `## Required fields` — a table `| Shape | Version | Required fields |` for `checkpoint`, `handoff card` (its labels), `findings`, `weights`, `allowance`, `project card`, `process data`.
-  4. `## Versions and change` — the integer ≥ 1 rule, "a shape only gains fields", the handoff card's `CARD {n}` first line, the `v` added to findings/weights/allowance beside the storyboard's keys, the `rewritten` added to the interrupted example's worker block, and "a release that changes an example says so in its release note"; the other two repositories (thn-inc/terminal-config, thn-inc/dispatch) copy the examples from a named release.
+  3. `## Required fields` — a table `| Shape | Version | Required fields |`, one row per exported list: `checkpoint`, `checkpoint.last`, `worker block`, `finished worker block` (the extra `rewritten`), `readings`, `handoff card` (its labels), `findings`, `finding`, `weights`, `model weights`, `allowance`, `allowance.reserve`, `project card`, `process data`, `worker step`.
+  4. `## Versions and change` — the integer ≥ 1 rule, "a shape only gains fields", the closed nine-kind set (a new kind is a contract change that needs a release note, and a copy in another repository rejects it until it re-copies), the handoff card's `CARD {n}` first line, the `v` added to findings/weights/allowance beside the storyboard's keys, `sent-back` and `interrupted` as kinds of their own where the storyboard wrote them as `finished` outcomes, `rewritten` required only on a `finished` worker block, `readings` on the Review step's `finished` event, and "a release that changes an example says so in its release note"; the other two repositories (thn-inc/terminal-config, thn-inc/dispatch) copy the examples from a named release.
   5. `## Where the shapes live` — `plugin/engine/process.json`, `plugin/engine/examples/`, `plugin/bin/lib/engine/shapes.js`, the two test files.
 
 - [ ] **Step 1: Write the failing test** `tests/bin-lib/engine/engine-files-doc.test.js`
 
 - `AC5.1: the document names every decided shared-file path` — `docs/engine-files.md` exists and contains each of `.claude-tweaks/project-card.yml`, `~/.claude-tweaks/engine/`, `events.jsonl`, `allowance.json`, `weights.json`, `baseline.json`, `` `lock` ``, `items/{repository name}-{issue number}/`, `checkpoint.json`, `handoff-card.txt`, `findings.json`, `workers/`.
-- `the event-kind table equals the code` — `assertDocMatchesCode(docText)` parses the `## Event kinds` table rows (split cells on unescaped `|`, strip backticks) and asserts `deepStrictEqual` of the kinds (sorted) with `EVENT_KINDS` and of each row's fields with `EVENT_KIND_REQUIRED[kind]`; it also parses the `## Required fields` row for `checkpoint` against `CHECKPOINT_REQUIRED` and the common-fields line against `EVENT_REQUIRED`. Read the doc through `tests/helpers/read-skill.js`'s `readText()`.
-- `the pin goes red when a kind or field drifts` — `assert.throws(() => assertDocMatchesCode(mutated))` for three mutations of the real doc text: the `held` row deleted; `` `reason` `` removed from the `waiting` row; a `` | `paused` | — | `` row added.
+- `the event-kind table equals the code` — `assertDocMatchesCode(docText)` parses the `## Event kinds` table rows (split cells on unescaped `|`, strip backticks) and asserts `deepStrictEqual` of the kinds (sorted) with `EVENT_KINDS` and of each row's fields with `EVENT_KIND_REQUIRED[kind]`; it also parses every `## Required fields` row against its exported list (a fixed map from row name to constant: `checkpoint` → `CHECKPOINT_REQUIRED`, `readings` → `READINGS_REQUIRED`, `process data` → `PROCESS_REQUIRED`, … one entry per row in Produces item 3), asserts the table's row names equal the map's keys, and checks the common-fields line against `EVENT_REQUIRED` and the worker line against `WORKER_REQUIRED`. Read the doc through `tests/helpers/read-skill.js`'s `readText()`.
+- `the pin goes red when a kind or field drifts` — `assert.throws(() => assertDocMatchesCode(mutated))` for three mutations of the real doc text: the `held` row deleted; `` `reason` `` removed from the `waiting` row; a `` | `paused` | — | `` row added; `` `reserve` `` removed from the `allowance` row of `## Required fields`.
 - `the pin reads a CRLF copy of the document` — `assertDocMatchesCode(docText.replace(/\n/g, '\r\n'))` does not throw.
 - `AC7.1: plugin-structure names the new directories and npm test finds the new tests` — `docs/plugin-structure.md` contains `plugin/engine/` and `plugin/bin/lib/engine/`; and `tools/run-tests.js`'s discovery (the exported file-walk, or `find tests -name '*.test.js'` equivalent through `fs.readdirSync` recursion if no export exists) lists `tests/bin-lib/engine/process-fit.test.js`, `tests/bin-lib/engine/shapes.test.js` and this file.
 
