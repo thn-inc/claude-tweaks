@@ -192,7 +192,7 @@ test('events and the checkpoint validate with CRLF line endings', () => {
   const crlf = parseEventLines(eventsText.replace(/\n/g, '\r\n'));
   assert.deepStrictEqual(crlf, parseEventLines(eventsText));
   for (const p of crlf) assert.strictEqual(validateEvent(p.event).ok, true);
-  // Node 20's JSON.parse message does not quote the source, so this discriminates only on Node >= 21.
+  // Discriminates because JSON.parse quotes the offending line in its error, so a stray \r would show (Node 20 and 26).
   const bad = parseEventLines('{"a":1}\r\n\r\nnope\r\n');
   assert.deepStrictEqual(bad, parseEventLines('{"a":1}\n\nnope\n'));
   assert.doesNotMatch(bad[1].error, /\r/);
