@@ -6,9 +6,9 @@
 // Pure: no fs.
 //
 // - A path ending in "/" is ignored everywhere. "Shared" = same path in both
-//   parts. "Names a file" = the full path or base name is a substring of the text.
+//   parts. "Names a file" = the full path or base name appears in the text, token-bounded.
 // - Rows match units by the unordered name pair; a row with an undrafted part is
-//   listed in `unmatched` and not counted. A unit with no key files is listed in
+//   listed in `unmatched` and not counted. A unit with no key files (directories and empty paths dropped) is listed in
 //   `noKeyFiles`; its rows raise no file-based flag.
 // - collide: Blocks no, and a shared file Needs does not name, or one part
 //   modifies a path the other creates.
@@ -20,9 +20,11 @@
 const FLAGS = ['collide', 'maybe-code', 'maybe-loose', 'no-overlap', 'high-risk-beside'];
 
 const isDir = (p) => p.endsWith('/');
-const entries = (u) => (u.keyFiles || []).filter((f) => !isDir(f.path));
+const entries = (u) => (u.keyFiles || []).filter((f) => f.path && !isDir(f.path));
 const base = (p) => p.split('/').pop();
-const names = (text, path) => text.includes(path) || text.includes(base(path));
+const PATH_CHAR = 'A-Za-z0-9._/-';
+const bounded = (text, s) => new RegExp(`(^|[^${PATH_CHAR}])${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![${PATH_CHAR}])`).test(text);
+const names = (text, path) => bounded(text, path) || bounded(text, base(path));
 const byPath = (u) => new Map(entries(u).map((f) => [f.path, f.change]));
 
 function shared(a, b) {
@@ -52,7 +54,7 @@ function rowFlags(row, later, earlier) {
   const add = (flag, evidence) => out.push({
     part: row.part, other: row.other, kind: row.kind, blocks: row.blocks, flag, evidence,
   });
-  const noFiles = !(later.keyFiles || []).length || !(earlier.keyFiles || []).length;
+  const noFiles = !entries(later).length || !entries(earlier).length;
   if (!noFiles) {
     const sh = shared(later, earlier);
     const lm = byPath(later);
@@ -85,12 +87,12 @@ function rowFlags(row, later, earlier) {
     const hi = [later, earlier].filter((u) => u.risk === 'high').map((u) => u.name);
     add('high-risk-beside', `Blocks: no beside high risk: ${hi.join(', ')}`);
   }
-  return out.sort((x, y) => FLAGS.indexOf(x.flag) - FLAGS.indexOf(y.flag));
+  return out;
 }
 
 function checkBlockers({ rows, units }) {
   const byName = new Map(units.map((u) => [u.name, u]));
-  const noKeyFiles = units.filter((u) => !(u.keyFiles || []).length).map((u) => u.name);
+  const noKeyFiles = units.filter((u) => !entries(u).length).map((u) => u.name);
   const flags = [];
   const unmatched = [];
   let checked = 0;

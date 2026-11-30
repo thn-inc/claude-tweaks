@@ -72,9 +72,45 @@ test('AC3.1: a Blocks: no row with a risk high part is listed as high-risk-besid
   assert.equal(flags[0].flag, 'high-risk-beside');
 });
 test('directory entries are ignored', () => {
-  const units = [unit('A', [['plugin/skills/']]), unit('B', [['plugin/skills/']])];
+  const units = [unit('A', [['plugin/skills/'], [`${P}a.js`]]), unit('B', [['plugin/skills/'], [`${P}b.js`]])];
   assert.equal(flagsOf([row('B', 'A', 'overlap', 'yes')], units, 'no-overlap').length, 1);
   assert.deepEqual(uncarriedPairs(units, []), []);
+});
+test('a unit whose only key file is a directory counts as having no key files', () => {
+  const units = [unit('A', [[`${P}a.js`]]), unit('B', [['plugin/skills/']])];
+  const r = checkBlockers({ rows: [row('B', 'A', 'overlap', 'yes')], units });
+  assert.deepEqual(r.noKeyFiles, ['B']);
+  assert.deepEqual(r.flags, []);
+});
+test('a base name only counts when token-bounded: data.js does not name a.js', () => {
+  const units = [unit('A', [[`${P}a.js`]]), unit('B', [[`${P}a.js`]])];
+  assert.equal(flagsOf([row('B', 'A', 'overlap', 'no', 'data.js')], units, 'collide').length, 1);
+  assert.equal(flagsOf([row('B', 'A', 'overlap', 'no', '`a.js`')], units, 'collide').length, 0);
+});
+test('flag fields carry the row and evidence names the shared file', () => {
+  const units = [unit('A', [[`${P}a.js`]]), unit('B', [[`${P}a.js`]])];
+  const [f] = checkBlockers({ rows: [row('B', 'A', 'overlap', 'no')], units }).flags;
+  assert.equal(f.part, 'B');
+  assert.equal(f.other, 'A');
+  assert.equal(f.kind, 'overlap');
+  assert.equal(f.blocks, 'no');
+  assert.ok(f.evidence.includes(`${P}a.js`));
+});
+test('maybe-loose is not raised when the later key-file path names the earlier file', () => {
+  const units = [unit('A', [[`${P}a.js`]]), unit('B', [[`${P}a.js`]], { body: 'nothing' })];
+  assert.equal(flagsOf([row('B', 'A', 'code', 'yes')], units, 'maybe-loose').length, 0);
+});
+test('maybe-code needs an interface row with Blocks: yes', () => {
+  const units = [unit('A', [[`${P}a.js`, 'new']]), unit('B', [[`${P}a.js`, 'modify']])];
+  assert.equal(flagsOf([row('B', 'A', 'interface', 'no', 'a.js')], units, 'maybe-code').length, 0);
+  assert.equal(flagsOf([row('B', 'A', 'code', 'yes')], units, 'maybe-code').length, 0);
+});
+test('high-risk-beside is not raised on a Blocks: yes row', () => {
+  const units = [unit('A', [[`${P}a.js`]], { risk: 'high' }), unit('B', [[`${P}b.js`]])];
+  assert.equal(flagsOf([row('B', 'A', 'overlap', 'yes')], units, 'high-risk-beside').length, 0);
+});
+test('FLAGS is the ordered list', () => {
+  assert.deepStrictEqual(FLAGS, ['collide', 'maybe-code', 'maybe-loose', 'no-overlap', 'high-risk-beside']);
 });
 test('a row naming an undrafted part is skipped and named', () => {
   const r = checkBlockers({ rows: [row('Z', 'A', 'overlap', 'no')], units: [unit('A', [[`${P}a.js`]])] });
@@ -97,7 +133,6 @@ test('one row raises several flags, each listed', () => {
   assert.deepEqual(r.flags.map((f) => f.flag), ['collide', 'high-risk-beside']);
   assert.equal(r.flagged, 1);
   assert.equal(r.checked, 1);
-  assert.deepEqual(FLAGS.length, 5);
 });
 test('AC8.1: uncarriedPairs drops a pair a row carries and keeps one no row carries', () => {
   const units = [unit('A', [[`${P}a.js`]]), unit('B', [[`${P}a.js`], [`${P}b.js`]]), unit('C', [[`${P}b.js`]])];
