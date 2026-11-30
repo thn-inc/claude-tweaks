@@ -292,6 +292,12 @@ function stageTree({ exec = defaultRun, github, workDir }) {
   return gc.out(['write-tree']);
 }
 
+// The tree the index holds now, as it is: nothing is staged first, so a file the working copy gained or changed is not in it.
+function indexTree({ exec = defaultRun, github, workDir }) {
+  assertNoNestedRepo({ exec, github, workDir });
+  return gitIn(workDir, exec, github).out(['write-tree']);
+}
+
 // Is `file` (a name at the working copy's root, taken literally, letter case ignored: a case-insensitive file system
 // deletes by either spelling) in the index? Reads the index only.
 function isTracked({ exec = defaultRun, github, workDir, file }) {
@@ -490,6 +496,6 @@ function remove(itemDir) {
 }
 
 module.exports = {
-  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, stageTree,
+  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, stageTree, indexTree,
   commitAndPush, push, finishCommit, headAt, isTracked, restoreTree, restoreTo, remove,
 };
