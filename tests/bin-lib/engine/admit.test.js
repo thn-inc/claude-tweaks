@@ -1,0 +1,367 @@
+'use strict';
+// The engine's admit step (#6384): each condition isolated on a fully admissible item with exactly one thing changed.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
+const { admit, plannedFields, plannedEvent } = require(path.join(LIB, 'engine', 'admit'));
+const { GithubError } = require(path.join(LIB, 'engine', 'claim'));
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+const events = require(path.join(LIB, 'engine', 'events'));
+const { resolve } = require(path.join(LIB, 'model-profiles', 'profiles'));
+
+const proc = shapes.loadProcess();
+const MATERIAL = shapes.workerSteps(proc).get('build.implement').material;
+const NOW = new Date('2026-11-30T10:00:00.000Z');
+const SLUG = 'acme/widgets';
+const HOST = 'machine-a';
+const CARD = fs.readFileSync(path.join(ENGINE, 'examples', 'project-card.yml'), 'utf8');
+const ACCOUNT = { name: 'primary', source: 'default' };
+const dirs = [];
+test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
+
+const goodIssue = (extra = {}) => ({
+  number: 7, title: 'Do a thing', body: 'A body.\n\n### Key Files\n\n- `src/a.js`\n', state: 'OPEN',
+  labels: ['ready', 'size:small', 'auto:build'], parent: null, subIssues: 0, blockedBy: { nodes: [], totalCount: 0 }, ...extra,
+});
+
+// A fake GitHub behind the `github` surface admit takes: issues, files on main, claim blobs, foreign issue states.
+function world(opts = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-admit-'));
+  dirs.push(dir);
+  const w = {
+    dir, issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: CARD, sha7: '3fa9c02' }]]),
+    claims: new Map(), states: new Map(), apiCalls: [], reads: [], ...opts,
+  };
+  fs.writeFileSync(path.join(dir, 'allowance.json'), JSON.stringify({ v: 1, account: 'primary', weeklyLeft: 50, fiveHourLeft: 40, reserve: { weekly: 10, fiveHour: 10 }, readAt: new Date(NOW.getTime() - 60000).toISOString() }));
+  w.github = {
+    host: 'github.com',
+    issue: (slug, n) => {
+      w.reads.push(`issue ${slug}#${n}`);
+      const i = w.issues.get(n);
+      if (!i) throw new GithubError(`issue ${slug}#${n}`, 'GitHub has no such issue', { status: 404 });
+      if (i instanceof Error) throw i;
+      return i;
+    },
+    fileAtMain: (slug, p) => { w.reads.push(`file ${p}`); return w.files.get(p) || null; },
+    api: (args) => {
+      w.apiCalls.push(args);
+      const claim = /^repos\/[^/]+\/[^/]+\/contents\/claims\/issue-(\d+)\.json/.exec(args[0]);
+      if (claim) {
+        const blob = w.claims.get(Number(claim[1]));
+        if (blob === 'down') return { stdout: null, failure: 'network-failure', status: null };
+        return blob ? { stdout: JSON.stringify({ content: JSON.stringify(blob), sha: 'abc' }), failure: null, status: null } : { stdout: null, failure: null, status: 404 };
+      }
+      const st = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(args[0]);
+      if (st) {
+        const s = w.states.get(`${st[1]}#${st[2]}`);
+        return s === undefined ? { stdout: null, failure: 'network-failure', status: null } : { stdout: `${s}\n`, failure: null, status: null };
+      }
+      throw new Error(`unexpected api call ${args.join(' ')}`);
+    },
+  };
+  return w;
+}
+const run = (w, extra = {}) => admit({ github: w.github, slug: SLUG, number: 7, host: HOST, dir: w.dir, process: proc, account: ACCOUNT, now: () => NOW, policy: {}, named: true, ...extra });
+const withIssue = (w, extra) => { w.issues.set(7, goodIssue(extra)); return w; };
+const eventLines = (w) => { try { return fs.readFileSync(path.join(w.dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+const refusedOf = (r) => [r.ok, r.refused];
+const liveClaim = (runId = '2026-11-30T090000-fix-engine-12', host = 'other-host') => ({ runId, claimedAt: new Date(NOW.getTime() - 3600e3).toISOString(), ttlHours: 8760, host });
+
+test('a fully admissible item is admitted with its plan, and nothing is written', () => {
+  const w = world();
+  const r = run(w);
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(Object.keys(r.plan), ['process', 'route', 'stations', 'card', 'projectCard', 'models', 'issue', 'keyFiles', 'conventions', 'mode']);
+  assert.strictEqual(r.plan.process, 'build-an-item@1');
+  assert.strictEqual(r.plan.route, 'small');
+  assert.deepStrictEqual(r.plan.stations, proc.routes.small);
+  assert.deepStrictEqual(r.plan.keyFiles, ['src/a.js']);
+  assert.deepStrictEqual(r.plan.issue, { title: 'Do a thing', body: goodIssue().body });
+  assert.strictEqual(r.plan.mode, 'named');
+  assert.strictEqual(run(world(), { named: false }).plan.mode, 'loop');
+  assert.deepStrictEqual(eventLines(w), []);
+  assert.deepStrictEqual(w.apiCalls.filter((a) => /\/(labels|comments)|--method/.test(a.join(' '))), []); // no claim, no label
+});
+
+test('plan round-trips through writeAdmit and readAdmit', () => {
+  const w = world();
+  const { plan } = run(w);
+  const item = checkpoint.itemDir(w.dir, 'widgets', 7);
+  fs.mkdirSync(item, { recursive: true });
+  checkpoint.writeAdmit(item, plan);
+  assert.deepStrictEqual(checkpoint.readAdmit(item), plan);
+});
+
+test('a condition that is not met refuses with its reason and writes one event that validates', () => {
+  const cases = [
+    ['not-small', { labels: ['ready', 'auto:build', 'size:medium'] }],
+    ['not-ready', { labels: ['size:small', 'auto:build'] }],
+    ['not-granted', { labels: ['ready', 'size:small'] }],
+    ['part-of-an-order', { parent: 3 }],
+    ['part-of-an-order', { subIssues: 2 }],
+  ];
+  for (const [reason, extra] of cases) {
+    const w = withIssue(world(), extra);
+    const r = run(w);
+    assert.deepStrictEqual(refusedOf(r), [false, reason], JSON.stringify(extra));
+    assert.ok(r.text.includes('acme/widgets#7'), r.text);
+    const ev = eventLines(w);
+    assert.strictEqual(ev.length, 1);
+    assert.deepStrictEqual([ev[0].kind, ev[0].repo, ev[0].item, ev[0].reason, ev[0].account], ['refused', SLUG, 7, reason, 'primary']);
+    assert.deepStrictEqual(shapes.validateEvent(ev[0]), { ok: true, errors: [] });
+  }
+});
+
+test('a label that refuses leaves no read beyond the issue, and a repeat of a refusal writes no second event', () => {
+  const w = withIssue(world(), { labels: ['ready', 'size:medium', 'auto:build'] });
+  run(w); run(w); run(w);
+  assert.deepStrictEqual(w.reads, ['issue acme/widgets#7', 'issue acme/widgets#7', 'issue acme/widgets#7']);
+  assert.deepStrictEqual(w.apiCalls, []);
+  assert.strictEqual(eventLines(w).length, 1);
+  // another reason is its own event; an unreadable line in the log does not hide the earlier one
+  fs.appendFileSync(path.join(w.dir, 'events.jsonl'), '{ cut off\n');
+  run(w);
+  assert.strictEqual(fs.readFileSync(path.join(w.dir, 'events.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"refused"')).length, 1);
+  w.issues.set(7, goodIssue({ labels: ['ready', 'size:small'] }));
+  assert.strictEqual(run(w).refused, 'not-granted');
+  assert.strictEqual(fs.readFileSync(path.join(w.dir, 'events.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"refused"')).length, 2);
+});
+
+test('body-too-long names the limit from the process data and the size', () => {
+  const body = 'x'.repeat(MATERIAL.issue + 1);
+  const r = run(withIssue(world(), { body }));
+  assert.deepStrictEqual(refusedOf(r), [false, 'body-too-long']);
+  assert.ok(r.text.includes(String(MATERIAL.issue)) && r.text.includes(String(MATERIAL.issue + 1)), r.text);
+  assert.strictEqual(run(withIssue(world(), { body: 'x'.repeat(MATERIAL.issue) })).ok, true); // exactly the limit passes
+});
+
+test('blocked: each of the three Blocked by forms, a native blocker, and a state that cannot be read', () => {
+  const body = (line) => `${line}\n\n### Key Files\n\n- \`src/a.js\`\n`;
+  const blocked = (w) => { const r = run(w); return [r.refused, r.text]; };
+  let w = withIssue(world(), { body: body('Blocked by #5') });
+  w.issues.set(5, goodIssue({ number: 5, state: 'OPEN' }));
+  assert.deepStrictEqual(blocked(w)[0], 'blocked');
+  assert.match(blocked(w)[1], /#5/);
+  w = withIssue(world(), { body: body('Blocked by other/repo#9') });
+  w.states.set('other/repo#9', 'open');
+  assert.match(blocked(w)[1], /other\/repo#9/);
+  w = withIssue(world(), { body: body('Blocked by: the second half (left for other/repo)') });
+  assert.match(blocked(w)[1], /the second half \(left for other\/repo\)/);
+  w = withIssue(world(), { blockedBy: { totalCount: 1, nodes: [{ number: 4, state: 'OPEN', repository: { nameWithOwner: SLUG } }] } });
+  assert.match(blocked(w)[1], /#4/);
+  w = withIssue(world(), { blockedBy: { totalCount: 1, nodes: [{ number: 4, state: 'OPEN', repository: { nameWithOwner: 'other/repo' } }] } });
+  assert.match(blocked(w)[1], /other\/repo#4/);
+  // unreadable: a foreign state the read could not answer, a local blocker that cannot be read, a partial native list
+  w = withIssue(world(), { body: body('Blocked by other/repo#9') });
+  assert.match(blocked(w)[1], /other\/repo#9 \(state unreadable\)/);
+  w = withIssue(world(), { body: body('Blocked by #5') });
+  assert.match(blocked(w)[1], /#5/);
+  w = withIssue(world(), { blockedBy: { totalCount: 3, nodes: [] } });
+  assert.match(blocked(w)[1], /native blockers \(state unreadable\)/);
+  // closed blockers release the item
+  w = withIssue(world(), { body: body('Blocked by #5\nBlocked by other/repo#9'), blockedBy: { totalCount: 1, nodes: [{ number: 4, state: 'CLOSED', repository: { nameWithOwner: SLUG } }] } });
+  w.issues.set(5, goodIssue({ number: 5, state: 'CLOSED' }));
+  w.states.set('other/repo#9', 'closed');
+  assert.strictEqual(run(w).ok, true);
+  assert.deepStrictEqual(w.apiCalls.filter((a) => /^repos\/other\/repo\/issues\/9$/.test(a[0])).length, 1);
+});
+
+test('screen-path: a key file under a card screens glob', () => {
+  const w = world();
+  w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('screens: []', 'screens:\n  - src/**'), sha7: '3fa9c02' });
+  const r = run(w);
+  assert.deepStrictEqual(refusedOf(r), [false, 'screen-path']);
+  assert.ok(r.text.includes('src/a.js'), r.text);
+  const ok = world();
+  ok.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('screens: []', 'screens:\n  - ui/**'), sha7: '3fa9c02' });
+  assert.strictEqual(run(ok).ok, true);
+  const dotted = withIssue(world(), { body: '### Key Files\n\n- `./src/../src/a.js`\n' }); // matched in canonical form
+  dotted.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('screens: []', 'screens:\n  - src/**'), sha7: '3fa9c02' });
+  assert.strictEqual(run(dotted).refused, 'screen-path');
+});
+
+test('conventions: matching documents are read from main; their total over the limit refuses', () => {
+  const body = '### Key Files\n\n- `plugin/skills/x/SKILL.md`\n- `plugin/bin/lib/hooks/h.js`\n';
+  const half = Math.floor(MATERIAL.convention / 2);
+  const w = withIssue(world(), { body });
+  w.files.set('docs/workers/skill-text.md', { text: 'a'.repeat(half), sha7: '1111111' });
+  w.files.set('docs/workers/hooks.md', { text: 'b'.repeat(half), sha7: '2222222' });
+  const r = run(w);
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(r.plan.conventions.map((c) => [c.read, c.text.length]), [['docs/workers/skill-text.md', half], ['docs/workers/hooks.md', half]]);
+  w.files.set('docs/workers/hooks.md', { text: 'b'.repeat(half + 2), sha7: '2222222' });
+  const over = run(w);
+  assert.deepStrictEqual(refusedOf(over), [false, 'conventions-too-long']);
+  assert.ok(over.text.includes(String(MATERIAL.convention)) && over.text.includes(String(2 * half + 2)), over.text);
+  // a document the card names but main lacks is the repository's setup, not a refusal
+  w.files.delete('docs/workers/hooks.md');
+  assert.deepStrictEqual([run(w).ok, run(w).waiting], [false, 'setup']);
+});
+
+test('claimed: a live foreign claim refuses; an own claim and no claim go on; an unreadable claim is a GithubError', () => {
+  let w = world();
+  w.claims.set(7, liveClaim());
+  assert.deepStrictEqual(refusedOf(run(w)), [false, 'claimed']);
+  assert.strictEqual(eventLines(w).length, 1);
+  w = world();
+  w.claims.set(7, liveClaim('2026-11-29T090000-engine-7', HOST));
+  assert.strictEqual(run(w).ok, true);
+  assert.strictEqual(run(world()).ok, true);
+  w = world();
+  w.claims.set(7, 'down');
+  assert.throws(() => run(w), (e) => e instanceof GithubError && /claim of acme\/widgets#7/.test(e.message));
+  assert.deepStrictEqual(eventLines(w), []);
+});
+
+test('an issue that is closed, missing or a pull request is gone: no event, no claim; any other GithubError propagates', () => {
+  let w = withIssue(world(), { state: 'CLOSED' });
+  assert.deepStrictEqual([run(w).ok, run(w).gone], [false, true]);
+  w = world();
+  w.issues.delete(7);
+  const r = run(w);
+  assert.deepStrictEqual([r.ok, r.gone, typeof r.text], [false, true, 'string']);
+  assert.deepStrictEqual(eventLines(w), []);
+  w = world();
+  w.issues.set(7, new GithubError('issue', 'HTTP 502', { failure: 'network-failure' }));
+  assert.throws(() => run(w), GithubError);
+});
+
+function seedItem(w, number, patch = {}, repo = SLUG) {
+  const example = JSON.parse(fs.readFileSync(path.join(ENGINE, 'examples', 'checkpoint.json'), 'utf8'));
+  const item = checkpoint.itemDir(w.dir, repo.split('/')[1], number);
+  fs.mkdirSync(item, { recursive: true });
+  checkpoint.writeCheckpoint(item, { ...example, item: `${repo}#${number}`, ...patch }, NOW);
+}
+const heldQ = { reason: 'gap', text: 'a question', question: 'which?' };
+
+test('questions: five held checkpoints in the repository wait; four do not; another repository does not count', () => {
+  const w = world();
+  for (let n = 100; n < 104; n++) seedItem(w, n, { held: heldQ, tested: true });
+  assert.strictEqual(run(w).ok, true);
+  seedItem(w, 104, { held: heldQ, tested: true });
+  const r = run(w);
+  assert.deepStrictEqual([r.ok, r.waiting], [false, 'questions']);
+  assert.match(r.text, /5 questions/);
+  assert.deepStrictEqual(eventLines(w), []); // admit writes no waiting event
+  const other = world();
+  for (let n = 100; n < 105; n++) seedItem(other, n, { held: heldQ }, 'acme/gadgets');
+  assert.strictEqual(run(other).ok, true);
+});
+
+test('queued: another item in the repository that is neither held nor tested; no event', () => {
+  const w = world();
+  seedItem(w, 50, { held: heldQ });
+  seedItem(w, 51, { tested: true });
+  assert.strictEqual(run(w).ok, true);
+  seedItem(w, 52, {});
+  const r = run(w);
+  assert.deepStrictEqual([r.ok, r.queued], [false, true]);
+  assert.match(r.text, /acme\/widgets#52/);
+  assert.deepStrictEqual(eventLines(w), []);
+});
+
+test('allowance: no-allowance for a missing, stale or other-account file; tokens when short of the reserve; --unchecked overrides only the no-file reasons', () => {
+  const file = (w, extra) => fs.writeFileSync(path.join(w.dir, 'allowance.json'), JSON.stringify({ v: 1, account: 'primary', weeklyLeft: 50, fiveHourLeft: 40, reserve: { weekly: 10, fiveHour: 10 }, readAt: new Date(NOW.getTime() - 60000).toISOString(), ...extra }));
+  let w = world();
+  fs.rmSync(path.join(w.dir, 'allowance.json'));
+  let r = run(w);
+  assert.deepStrictEqual([r.ok, r.waiting], [false, 'no-allowance']);
+  assert.match(r.text, /no allowance file/);
+  assert.strictEqual(run(w, { unchecked: true }).ok, true);
+  w = world(); file(w, { readAt: new Date(NOW.getTime() - 30 * 60000).toISOString() });
+  assert.strictEqual(run(w, { unchecked: true }).waiting, 'no-allowance'); // stale is not "no file"
+  w = world(); file(w, { account: 'someone-else' });
+  assert.strictEqual(run(w, { unchecked: true }).waiting, 'no-allowance');
+  w = world(); file(w, { weeklyLeft: 10 });
+  r = run(w);
+  assert.deepStrictEqual([r.waiting], ['tokens']);
+  assert.match(r.text, /weekly/);
+  assert.strictEqual(run(w, { unchecked: true }).waiting, 'tokens'); // a valid file's reserve always applies
+  w = world(); file(w, { fiveHourLeft: 10 });
+  assert.match(run(w).text, /five-hour/);
+  assert.deepStrictEqual(eventLines(w), []);
+});
+
+test('setup: a missing card, a card that does not parse or validate, and a tests.affected outside the allowed characters wait; none is claimed or written', () => {
+  const cardWith = (text) => { const w = world(); w.files.set('.claude-tweaks/project-card.yml', { text, sha7: '3fa9c02' }); return w; };
+  const missing = world();
+  missing.files.delete('.claude-tweaks/project-card.yml');
+  const bad = [
+    ['missing', missing],
+    ['no parse', cardWith('card: 1\n  engine: on\n')],
+    ['invalid', cardWith(CARD.replace('engine: on', 'engine: maybe'))],
+    ['quote', cardWith(CARD.replace('affected: npm test', 'affected: "npm test \'x\'"'))],
+    ['&&', cardWith(CARD.replace('affected: npm test', 'affected: "npm test && ls"'))],
+    ['star', cardWith(CARD.replace('affected: npm test', 'affected: "npm test *"'))],
+    ['two spaces', cardWith(CARD.replace('affected: npm test', 'affected: "npm  test"'))],
+  ];
+  for (const [what, w] of bad) {
+    const r = run(w);
+    assert.deepStrictEqual([r.ok, r.waiting], [false, 'setup'], what);
+    assert.deepStrictEqual(eventLines(w), [], what);
+    assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|labels|comments/.test(a.join(' '))), [], what);
+  }
+  for (const affected of ['node --test tests/a.test.js', 'npm test']) {
+    assert.strictEqual(run(cardWith(CARD.replace('affected: npm test', `affected: ${affected}`))).ok, true, affected);
+  }
+  // engine: off takes only what the maintainer names
+  const off = cardWith(CARD.replace('engine: on', 'engine: off'));
+  assert.strictEqual(run(off, { named: false }).waiting, 'setup');
+  assert.strictEqual(run(off, { named: true }).ok, true);
+});
+
+test('the card id is the 7-character blob id of the card read now, unchanged when only an unrelated file changes', () => {
+  const w = world();
+  w.files.set('.claude-tweaks/project-card.yml', { text: CARD, sha7: 'abcdef0' });
+  assert.strictEqual(run(w).plan.card, 'abcdef0');
+  w.files.set('README.md', { text: 'changed', sha7: '9999999' });
+  assert.strictEqual(run(w).plan.card, 'abcdef0');
+  w.files.set('.claude-tweaks/project-card.yml', { text: `${CARD}# edited\n`, sha7: '1234567' });
+  assert.strictEqual(run(w).plan.card, '1234567');
+});
+
+test('models are resolved from the process tiers with the plugin\'s resolver, policy included', () => {
+  const r = run(world());
+  const want = (tier, policy) => { const x = resolve(tier, { policy }); return `${x.model}/${x.effort}`; };
+  assert.deepStrictEqual(r.plan.models, { implement: want('standard', {}), read: want('capable', {}) });
+  assert.deepStrictEqual(r.plan.models, { implement: 'sonnet/high', read: 'opus/high' }); // the resolver's table today
+  // the economy stance steps each effort down one: the sonnet/medium and opus/medium of the example files
+  const policy = { 'model-stance': 'economy' };
+  const eco = run(world(), { policy }).plan.models;
+  assert.deepStrictEqual(eco, { implement: want('standard', policy), read: want('capable', policy) });
+  assert.deepStrictEqual(eco, { implement: 'sonnet/medium', read: 'opus/medium' });
+});
+
+test('the planned event built from the plan validates', () => {
+  const w = world();
+  const { plan } = run(w);
+  const ev = events.completeEvent({ event: plannedEvent({ plan, slug: SLUG, number: 7 }), now: NOW, account: 'primary' });
+  assert.deepStrictEqual(shapes.validateEvent(ev), { ok: true, errors: [] });
+  assert.strictEqual(ev.mode, 'named');
+  assert.deepStrictEqual(Object.keys(plannedFields(plan)), ['process', 'route', 'stations', 'card', 'models', 'mode']);
+  // the fields are copies: changing them leaves the plan alone
+  plannedFields(plan).stations.push('x');
+  assert.deepStrictEqual(plan.stations, proc.routes.small);
+  const item = checkpoint.itemDir(w.dir, 'widgets', 7);
+  fs.mkdirSync(item, { recursive: true });
+  const moved = checkpoint.move({ dir: w.dir, itemDir: item, checkpoint: { ...JSON.parse(fs.readFileSync(path.join(ENGINE, 'examples', 'checkpoint.json'), 'utf8')), item: `${SLUG}#7` }, event: plannedEvent({ plan, slug: SLUG, number: 7 }), now: NOW, account: 'primary' });
+  assert.strictEqual(moved.written, true);
+});
+
+test('no ambient process is started: the foreign reads go through github.api', () => {
+  const cp = require('node:child_process');
+  const names = ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork'];
+  const saved = names.map((n) => cp[n]);
+  names.forEach((n) => { cp[n] = () => { throw new Error(`admit started ${n}`); }; });
+  try {
+    const w = withIssue(world(), { body: 'Blocked by other/repo#9\n' });
+    w.states.set('other/repo#9', 'closed');
+    assert.strictEqual(run(w).ok, true);
+    assert.strictEqual(run(withIssue(world(), { body: 'Blocked by other/repo#9\n' })).refused, 'blocked');
+  } finally { names.forEach((n, i) => { cp[n] = saved[i]; }); }
+});
