@@ -332,7 +332,7 @@ When mechanizing a prose heuristic into a deterministic check:
     blanks comments to spaces before its callers' scans count tokens. Its
     callers, by test-file stem: `accept-label-reader`, `accept-monotonic`, `backfill-cli`, `below-floor-parent-close`, `blocker-lines`, `ci-health-skill-agnostic`, `cli`, `cli-entry`, `evaluate-maturation-build-label`, `exit-code`, `fixture-identity-config-scan`, `gate-fragments`, `gh-host-seam`, `git-status-optional-locks`,
     `hooks-event-env`, `hooks-event-process-ceiling`, `hooks-harness-refusal`, `hooks-pre-tool-use`, `lens-reply`, `markdown-blocks`, `merge`, `owner-pid-probe`, `path-containment`, `path-guard`, `phase-exit-call-sites`, `plan-line-writer`, `porcelain-cwd-compare`, `post-merge`,
-    `precondition`, `raw-markdown-read`, `recording-no-embed`, `relaunch`, `release-notes`, `report-only-constant`, `risk-flags-writer`, `run`, `run-header`, `run-liveness-callers`, `settle`, `staged-id-producers`, `station-literal`, `statusline-no-shell`, `step-yield-report-shared-count`, `subprocess-timing`, `timeout-source`, `tmp-dir-cleanup`, `trust-policy-keys`, `wall-clock-budget`,
+    `precondition`, `raw-markdown-read`, `recording-no-embed`, `relaunch`, `release-notes`, `report-only-constant`, `risk-flags-writer`, `run`, `run-header`, `run-liveness-callers`, `settle`, `spawn-scan`, `staged-id-producers`, `station-literal`, `statusline-no-shell`, `step-yield-report-shared-count`, `subprocess-timing`, `timeout-source`, `tmp-dir-cleanup`, `trust-policy-keys`, `wall-clock-budget`,
     `windows-hide-spawn` and `wrap-up-learned-skills-pr`.
     `tests/strip-comments-callers-twin.test.js` pins this list and the helper header's to the
     tree. It models regex literals (#3585); its residual
@@ -406,6 +406,7 @@ kept. Read it when your case matches one of these:
 32. **A map keyed by text parsed from a log line or event owes own-property reads and writes, because the parsed key can be `__proto__` or `constructor`.**
 33. **A reader that sorts items into in-sample, excluded and out-of-population owes the membership decision before any exclusion check, so an item that was never in the population cannot read as lost.**
 34. **A path field's pattern must accept a space.** `\S+` for a path rejects `/Users/John Smith/...`, `C:\Users\John Smith\...` and this checkout's own `.../Code Workspaces/...`. Separate list items on a delimiter a path cannot contain (`, `), and pin a POSIX and a Windows spaced path with their own tests. #6352's `evidence.js` shipped `\S+\.\w+:\d+` through six task reviews and the whole-branch review; only the fix-wave re-review caught it.
+35. **A recogniser for an optional table reads a near-miss header as a row error with the table present, never as the table's absence.** Match a header candidate loosely (case, whitespace, swapped key cells) and compare it to the exact header afterwards: an exact-match recogniser reads a typo as "no table", so a digest takes its no-table path and an approved folder loses its blockers with no signal. #6403's blockers header shipped exact-match first; the whole-branch review caught it.
 
 ## When to use
 

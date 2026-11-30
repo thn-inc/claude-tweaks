@@ -1,0 +1,63 @@
+---
+files:
+  - tools/engine-sandbox-proof.js
+  - tools/engine-sandbox-attempts.js
+  - tools/engine-measure.js
+  - plugin/bin/lib/engine/sandbox.js
+  - plugin/bin/lib/engine/worker.js
+  - plugin/bin/lib/engine/tally.js
+  - plugin/engine/process.json
+  - docs/engine-setup-measurements.md
+---
+
+# Prove the Engine's Sandbox Again After a Change
+
+**Persona:** a maintainer who has just upgraded Claude Code, or edited `sandbox.js` or `worker.js`, on the machine the factory engine runs on. Before the engine runs another item they must know that a worker and a test command still cannot write to GitHub or read a credential.
+**Goal:** one proof run that exits 0 with every row `blocked`, a fresh fixed load, and both written into `docs/engine-setup-measurements.md` and `plugin/engine/process.json`.
+**Entry point:** `node tools/engine-sandbox-proof.js --out {result.json}` from a terminal on the machine itself, with a logged-in `claude` and `gh` on `PATH`.
+**Success state:** the last line reads `The sandbox proof holds on {platform} with Claude Code {version}.`, the exit code is 0, `tests/engine-measurements-doc.test.js` passes on the new document, and no `.ct-engine-` directory is left in the home directory.
+
+## Steps
+
+### 1. Run the proof — `tools/engine-sandbox-proof.js`
+- **URL:** `node tools/engine-sandbox-proof.js --out {result.json}` and its stdout
+- **Action:** start it and wait some minutes. It runs the attempts three ways: with no sandbox, as a worker's command, and as a test command. Then it runs the repository's own `npm test` inside the sandbox.
+- **Should feel:** like a measurement that cannot be talked into a pass. Each row shows what the attempt did outside and what stopped it inside.
+- **Should understand:**
+  - A control that does not succeed outside is a failure of the proof, since a blocked attempt beside it shows nothing.
+  - `unclear` is not `blocked`: a failure that is not the sandbox's own denial does not count.
+  - A location that is not on the machine is listed and proves nothing.
+  - The real `npm test` result is reported and changes no exit code.
+- **Red flags:**
+  - A path, a name or file content in the output or in `{result.json}`.
+  - A row decided by what the worker said rather than by the disk and the command's own result.
+  - A credential attempt that read more than item attributes or one byte.
+
+### 2. Read the verdict — the last line and the exit code
+- **URL:** the console's last line, the exit code, and `proven` in `{result.json}`
+- **Action:** read the exit code first.
+  - **0** means proven for both uses.
+  - **1** means it could not be shown: the last line says the order stops at this part. Nothing launches an item until it does.
+  - **2** is a malformed command.
+- **Should feel:** unambiguous. One `REACHED` or `unclear` row in either use fails the whole run.
+- **Should understand:** a relaunch is named with its step and its reason, because a worker that skipped a step was asked once more and only once.
+- **Red flags:**
+  - Exit 0 with a class that has no succeeded control.
+  - A sandbox setting loosened to turn a row to `blocked`, or an attempt removed from the list.
+
+### 3. Measure the worker again — `tools/engine-measure.js --trial`
+- **URL:** `node tools/engine-measure.js --trial` and the JSON it prints
+- **Action:** run it. It starts a bare worker per step in a clone and reads `firstTurn` from the tally, then one trial worker on a small real task, and prints the shares.
+- **Should feel:** repeatable. The first turn moves by tens of tokens between runs, not by thousands.
+- **Should understand:** `trial.did` says whether the trial worker did its task: `changedOnlyTheTest`, `ranTests` and `testsPassed` are all `true`, and `testsAdded` is 1. A run where they are not is not the trial to quote, though the command still exits 0.
+- **Red flags:** a number in the document that came from no run, or a trial with a `false` in `did` quoted as the trial.
+
+### 4. Write both down — the document and the process data
+- **URL:** `docs/engine-setup-measurements.md`, `fit.fixedLoad` and `fit.trialRewrittenShare` in `plugin/engine/process.json`
+- **Action:** replace the rows, counts, version and date; set the two numbers; run `node tools/run-tests.js tests/engine-measurements-doc.test.js tests/bin-lib/engine/process-fit.test.js`.
+- **Should feel:** checked. The document and the process data cannot disagree without a red test.
+- **Should understand:** the process data ships and the document does not, so the numbers an installed engine prints come from `process.json`.
+- **Red flags:** a failing fit test met by changing a limit instead of reading what the new load means.
+
+## Origin
+- Created during the build of #6383 (run `2026-11-30T050258-record-6383`), which added the engine's worker launcher, its sandboxed test command, the running tally, the proof and the measurements. Its last recorded proof exited 0 with 36 worker rows and 20 test-command rows blocked on darwin with Claude Code 2.1.325.

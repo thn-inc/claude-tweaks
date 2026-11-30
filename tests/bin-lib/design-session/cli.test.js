@@ -518,3 +518,76 @@ test('status: a gated or absent origin on a complete session prints unresolvedLe
   const plain = call(['status', '--folder', session(t)], '/', withRemote(new Error('no origin')));
   assert.ok(!('unresolvedLeftFor' in JSON.parse(plain.stdout)));
 });
+
+// --- the blockers table in the parts and check-approval verbs ---
+const { BLOCKERS_HEADER } = require('../../../plugin/bin/lib/design-session/parts');
+const blockersLines = (rows) => ['', `| ${BLOCKERS_HEADER.join(' | ')} |`, `|${BLOCKERS_HEADER.map(() => '---').join('|')}|`, ...rows];
+const brow = (part, other, kind, blocks, why = '', needs = '') => `| ${part} | ${other} | ${kind} | ${blocks} | ${why} | ${needs} |`;
+function blockersDesign(partRows, rows, approval) {
+  return orderDesign(approval).replace(FOUR_ROWS.join('\n'), [...partRows, ...blockersLines(rows)].join('\n'));
+}
+const AC9_PART_ROWS = [
+  partRow(1, 'Parser', 'size:low', '—'),
+  partRow(2, 'Decomposition branch', 'size:medium', 'Parser'),
+  partRow(3, 'Skill steps', 'size:medium', 'Parser'),
+  partRow(4, 'Docs and help', 'size:low', 'Decomposition branch'),
+];
+const AC9_BROWS = [
+  brow('Decomposition branch', 'Parser', 'code', 'yes', 'calls the parser'),
+  brow('Skill steps', 'Parser', 'code', 'yes', 'reads parsed parts'),
+  brow('Docs and help', 'Decomposition branch', 'code', 'yes', 'documents it'),
+  brow('Docs and help', 'Skill steps', 'overlap', 'no', '', 'adds a section beside it'),
+];
+
+test('AC1.2: parts exits 1 on a blockers mismatch and the error names the row and the part', (t) => {
+  const text = blockersDesign(FOUR_ROWS, [
+    brow('Decomposition branch', 'Parser', 'code', 'yes', 'why'),
+    brow('Skill steps', 'Parser', 'code', 'yes', 'why'),
+    brow('Docs and help', 'Decomposition branch', 'code', 'yes', 'why'),
+  ]);
+  const r = call(['parts', '--folder', orderFolder(t, text)], '/');
+  assert.strictEqual(r.code, 1);
+  const out = JSON.parse(r.stdout);
+  assert.ok(out.errors.some((e) => e.includes('row 4') && e.includes("'Skill steps'")), out.errors.join('\n'));
+});
+
+test('AC3.2: parts on a design with no blockers table exits 0 and prints the order lines', (t) => {
+  const r = call(['parts', '--folder', orderFolder(t)], '/');
+  assert.strictEqual(r.code, 0);
+  const out = JSON.parse(r.stdout);
+  assert.deepStrictEqual(out.errors, []);
+  assert.strictEqual(out.blockers.present, false);
+  assert.ok(out.lines.chain.startsWith('Longest chain: '), out.lines.chain);
+  for (const k of ['chain', 'waves', 'waitsForInAll', 'loosenable', 'sideBySide', 'blockers', 'estimate']) assert.ok(k in out, k);
+});
+
+test('parts prints the order of the recut fixture', (t) => {
+  const fixture = readText(path.resolve(__dirname, '..', '..', 'fixtures', 'design-session', 'order-6381-recut.md'));
+  const r = call(['parts', '--folder', orderFolder(t, fixture)], '/');
+  assert.strictEqual(r.code, 0, r.stdout);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.chain.length, 6);
+  assert.strictEqual(out.lines.waves, 'Waves: 6 waves of 1, 5, 3, 5, 3, 3 parts');
+  assert.strictEqual(out.sideBySide.length, 3);
+});
+
+test('parts on an empty blockers table does not throw', (t) => {
+  const r = call(['parts', '--folder', orderFolder(t, blockersDesign(FOUR_ROWS, []))], '/');
+  assert.strictEqual(r.code, 1, r.stdout);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.blockers.present, true);
+  assert.ok(out.errors.some((x) => /has no blockers row with Blocks: yes/.test(x)), out.errors.join('\n'));
+});
+
+test('AC9.2: check-approval hands filing the rows, and blockers stay from Waits for', (t) => {
+  const unapproved = blockersDesign(AC9_PART_ROWS, AC9_BROWS, null);
+  const approved = blockersDesign(AC9_PART_ROWS, AC9_BROWS, approvalLine('2026-11-28', partsDigest(unapproved)));
+  const r = call(['check-approval', '--folder', orderFolder(t, approved), '--repository', REPO], '/');
+  assert.strictEqual(r.code, 0, r.stdout);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.approved, true);
+  const docs = out.filing.file.find((e) => e.name === 'Docs and help');
+  assert.deepStrictEqual(docs.rows.map((x) => [x.blocks, x.otherPart]), [['yes', 'Decomposition branch'], ['no', 'Skill steps']]);
+  assert.deepStrictEqual(docs.blockers, [{ kind: 'sibling', ref: 'Decomposition branch' }]);
+  assert.deepStrictEqual(out.filing.file.find((e) => e.name === 'Parser').rows, []);
+});

@@ -1,13 +1,13 @@
 ---
 name: headless-worker-launch
-description: Use when changing what a headless `claude -p` worker launched by `plugin/bin/lib/driver/` may do — adding a role or a tool, widening or narrowing an allow or deny rule, changing a sandbox key or a launch flag, supporting a new platform — or when writing the code that consumes the worker envelope. Covers probing what each allowed command can write or start (not only that denied commands are denied), re-probing per platform and CLI version, recording results in the module header, and the consumer's obligations. Keywords - driver, worker, roles.js, worker.js, claude -p, --restricted, --safe-mode, allow list, deny list, sandbox, autoAllowBashIfSandboxed, SANDBOX_PROBED_PLATFORMS, permission denial, envelope, live smoke test.
+description: Use when changing what a headless `claude -p` worker launched by `plugin/bin/lib/driver/` or `plugin/bin/lib/engine/`, or a test command the engine runs, may do — adding a role or a tool, widening or narrowing an allow or deny rule, changing a sandbox key or a launch flag, supporting a new platform — or when writing the code that consumes the worker envelope. Covers probing what each allowed command can write or start (not only that denied commands are denied), re-probing per platform and CLI version, recording results in the module header, and the consumer's obligations. Keywords - driver, engine, worker, roles.js, worker.js, sandbox.js, Seatbelt, seatbeltProfile, denyWrite, runTestCommand, claude -p, --restricted, --safe-mode, allow list, deny list, sandbox, autoAllowBashIfSandboxed, SANDBOX_PROBED_PLATFORMS, permission denial, envelope, live smoke test.
 ---
 
 # Headless worker launch
 
 ## Overview
 
-`plugin/bin/lib/driver/roles.js` holds the per-role tool lists, the argument list for a headless `claude -p` launch and the implementer's generated settings; `plugin/bin/lib/driver/worker.js`'s `launchWorker` writes the per-launch files, enforces the ceilings and returns one envelope. Every right a worker has rests on a probe recorded in those two headers, with its CLI version, platform, login kind and TTY state. This skill is the method for changing those rights without reopening a hole; the facts themselves stay in the headers, which are the one place they are kept.
+`plugin/bin/lib/driver/roles.js` holds the per-role tool lists, the argument list for a headless `claude -p` launch and the implementer's generated settings; `plugin/bin/lib/driver/worker.js`'s `launchWorker` writes the per-launch files, enforces the ceilings and returns one envelope. Every right a worker has rests on a probe recorded in those two headers (and, for the engine's copy, in `plugin/bin/lib/engine/sandbox.js`'s), with its CLI version, platform, login kind and TTY state. This skill is the method for changing those rights without reopening a hole; the facts themselves stay in the headers, which are the one place they are kept.
 
 ## Key Patterns
 

@@ -26,6 +26,35 @@
 //     falls outside planFiling.
 // The part that makes the order visible to a user is the last row.
 //
+// The blockers table sits in `## Parts` after the parts table, with at least
+// one non-table line between the two (a header directly under the parts rows
+// is a row error). Its header row is exactly BLOCKERS_HEADER, followed by a
+// separator row; its rows run until the first non-`|` line. A
+// header candidate (first two cells `Part` and `Other part`, in either order, any case,
+// whitespace collapsed) that is not that exact header is a row error naming
+// the line, never "table absent". One row for every pair of parts that depend
+// on each other or touch the same files: `Part` is the later row's name and
+// `Other part` the earlier row's (names are the parts table's, whatever their
+// repository). `Kind` is one of KINDS:
+//   - code: the later part changes or calls code the earlier part writes,
+//     beyond a fixed shape or a small stated interface; always `Blocks: yes`.
+//   - interface: the later part needs only a shape or a small interface; it
+//     waits for the earliest part that fixes that shape and is built beside the
+//     part it was first drawn behind.
+//   - overlap: both edit the same files; `yes` unless the edits only add, in
+//     which case `no`, and `Needs` says how the part built second merges.
+// `Blocks` is `yes` or `no`; `Why` and `Needs` accept `—` for none. A `Why` or
+// `Needs` holding `|` splits the row and is a row error. Agreement rules, each
+// a row error: both names are parts of the table and `Part` is the later row;
+// `Kind` and `Blocks` hold one of their values; no pair has two rows (either
+// orientation); a code row is never `no`; a `yes` row has a non-empty `Why`; a
+// `no` row has a non-empty `Needs`; every `Waits for` entry naming a part has
+// exactly one `yes` row; every `yes` row has its `Waits for` entry; no `no` row
+// has one. An entry naming `#N` or `owner/name#N` needs no row, and a `## Parts`
+// section with no blockers table has no agreement errors. `Waits for` is the
+// authority; `Blocks` is a checked second copy of it. A `no` row's `Needs` is
+// approved text: it is in the digest and written into the body of each of the two parts, from its own rows.
+//
 // `## Approval` holds a `Status:` line and exactly one status line
 //   `Approved: {YYYY-MM-DD} — digest sha256:{64 lowercase hex}`   (approvalLine)
 // outside a fence; none, or more than one, is not approved.
@@ -35,7 +64,11 @@
 // approval, so including them would invalidate every approval) and `## Parts`
 // (its heading line, then each data row's first five cells, trimmed, joined
 // with ` | `); every line is right-trimmed. Issue marks and the Estimate line
-// are outside it, so filing never invalidates it.
+// are outside it, so filing never invalidates it. When a blockers header is found
+// (even a malformed one, or one directly under the parts rows) the input gains a
+// further `### Blockers` line, then each row's six cells as written (trimmed, never
+// none-normalised), joined with ` | `, in table order; a design with no blockers
+// header keeps today's digest, byte for byte (legacyPartsDigest is that algorithm).
 //
 // The worth-it measure is `## Frame`'s first `Measure:` line outside a fence, read verbatim; the
 // parent issue carries it under a `## Worth-it measure` heading. `## Filing`
@@ -62,6 +95,10 @@ const MEASURE_KEY = 'Measure';
 const TABLE_HEADER = ['#', 'Part', 'Size', 'Repository', 'Waits for', 'Issue'];
 const SIZES = ['size:low', 'size:medium', 'size:high'];
 const ISSUE_COL = TABLE_HEADER.indexOf('Issue');
+const BLOCKERS_HEADER = ['Part', 'Other part', 'Kind', 'Blocks', 'Why', 'Needs'];
+const BLOCKERS_LABEL = '### Blockers';
+const KINDS = ['code', 'interface', 'overlap'];
+const BLOCKERS_HEADER_LINE = `| ${BLOCKERS_HEADER.join(' | ')} |`;
 const ESTIMATE_BASIS = 'v6 records no per-size token use in its timing or model-profile data.';
 
 // REPO (the owner/name pattern source) is imported from blocker-lines.js: one definition.
@@ -123,10 +160,133 @@ function locateTable(designText) {
   for (const i of indices) {
     if (header === null) {
       if (isRow(i)) header = i;
-    } else if (isRow(i)) rows.push(i);
-    else break;
+    } else if (isRow(i)) {
+      if (isBlockersHeader(lines[i])) break;
+      rows.push(i);
+    } else break;
   }
   return { lines, present: true, header, rows };
+}
+
+// A header candidate: first two cells are `Part` and `Other part` in either order,
+// compared case-insensitively with whitespace collapsed. Whether it is exactly
+// BLOCKERS_HEADER is locateBlockers' `exact`.
+function isBlockersHeader(line) {
+  if (!line.trim().startsWith('|')) return false;
+  const [a, b] = cellsOf(line).map((x) => x.toLowerCase().replace(/\s+/g, ' '));
+  const [p, o] = BLOCKERS_HEADER.map((x) => x.toLowerCase());
+  return (a === p && b === o) || (a === o && b === p);
+}
+
+// Line indices of every blockers-header-shaped line in `## Parts` outside a fence.
+function blockersHeaderLines(designText) {
+  const s = sectionIndices(designText, PARTS_HEADING);
+  if (!s) return [];
+  return s.indices.filter((i) => !s.fenced[i] && isBlockersHeader(s.lines[i]));
+}
+
+// -> { present, header: index|null, inPartsRun, exact, rows: [line index] } for
+// the blockers table in the full text: the first header-shaped line in `## Parts`
+// outside a fence. `rows` are the `|` lines after its separator row, up to the
+// first non-`|` line; empty when inPartsRun, not exact, or no separator follows.
+function locateBlockers(designText) {
+  const none = { present: false, header: null, inPartsRun: false, exact: false, rows: [] };
+  const s = sectionIndices(designText, PARTS_HEADING);
+  if (!s) return none;
+  const { lines, indices, fenced } = s;
+  const isRow = (i) => !fenced[i] && lines[i].trim().startsWith('|');
+  const header = indices.find((i) => isRow(i) && isBlockersHeader(lines[i]));
+  if (header === undefined) return none;
+  const exact = cellsOf(lines[header]).join('\u0000') === BLOCKERS_HEADER.join('\u0000');
+  // The parts table's own run: consecutive `|` lines from its first one.
+  const inSection = new Set(indices);
+  const first = indices.find(isRow);
+  let end = first;
+  while (inSection.has(end + 1) && isRow(end + 1)) end++;
+  const inPartsRun = first !== undefined && header >= first && header <= end;
+  const rows = [];
+  if (exact && !inPartsRun && header + 1 < lines.length && isRow(header + 1)
+    && SEPARATOR_RE.test(lines[header + 1].trim())) {
+    for (let i = header + 2; inSection.has(i) && isRow(i); i++) rows.push(i);
+  }
+  return { present: true, header, inPartsRun, exact, rows };
+}
+
+// -> { present, rows: Row[], errors: string[] }; Row = { part, other, kind, blocks,
+// why, needs }. `parts` is parseParts' parts list. Agreement errors need the table.
+function parseBlockers(designText, parts) {
+  const loc = locateBlockers(designText);
+  if (!loc.present) return { present: false, rows: [], errors: [] };
+  if (loc.inPartsRun) return { present: true, rows: [], errors: [] };
+  const lines = splitLines(designText);
+  const errors = [];
+  if (!loc.exact) {
+    errors.push(`blockers header '${lines[loc.header].trim()}' is not '${BLOCKERS_HEADER_LINE}'`);
+    return { present: true, rows: [], errors };
+  }
+  if (blockersHeaderLines(designText).length > 1) errors.push('a second blockers table');
+  const next = lines[loc.header + 1];
+  if (next === undefined || !SEPARATOR_RE.test(next.trim())) {
+    errors.push('blockers header: not followed by a separator row');
+    return { present: true, rows: [], errors };
+  }
+  const byName = new Map(parts.map((p) => [p.name, p]));
+  const rows = [];
+  const numbers = new Map();
+  const pairs = new Set();
+  loc.rows.forEach((lineIdx, k) => {
+    const at = `blockers row ${k + 1}`;
+    const cells = cellsOf(lines[lineIdx]);
+    if (cells.length !== BLOCKERS_HEADER.length) {
+      errors.push(`${at}: expected ${BLOCKERS_HEADER.length} cells, found ${cells.length} — a '|' inside Why or Needs splits the row`);
+      return;
+    }
+    const [part, other, kind, blocks, why, needs] = cells;
+    const row = { part, other, kind, blocks, why: noneValue(why) ? '' : why, needs: noneValue(needs) ? '' : needs };
+    rows.push(row);
+    numbers.set(row, k + 1);
+    const a = byName.get(part);
+    const b = byName.get(other);
+    if (!a) errors.push(`${at}: Part names unknown part '${part}'`);
+    if (!b) errors.push(`${at}: Other part names unknown part '${other}'`);
+    if (a && b) {
+      if (a.n === b.n) errors.push(`${at}: Part and Other part name the same part '${part}'`);
+      else {
+        if (a.n < b.n) errors.push(`${at}: '${part}' is the earlier row; Part must be the later row`);
+        const [later, earlier] = a.n > b.n ? [part, other] : [other, part];
+        const pair = `${later}\u0000${earlier}`;
+        if (pairs.has(pair)) errors.push(`${at}: a second row for the pair '${later}' and '${earlier}'`);
+        pairs.add(pair);
+      }
+    }
+    if (!KINDS.includes(kind)) errors.push(`${at}: Kind '${kind}' is not one of ${KINDS.join(', ')}`);
+    if (blocks !== 'yes' && blocks !== 'no') errors.push(`${at}: Blocks '${blocks}' is not yes or no`);
+    if (kind === 'code' && blocks === 'no') errors.push(`${at}: a code row is always Blocks: yes`);
+    if (blocks === 'no' && !row.needs) errors.push(`${at}: Blocks: no needs a non-empty Needs`);
+    if (blocks === 'yes' && !row.why) errors.push(`${at}: Blocks: yes needs a non-empty Why`);
+  });
+  // Agreement with Waits for, over rows whose two names are parts in the right order.
+  const ordered = (r) => {
+    const a = byName.get(r.part);
+    const b = byName.get(r.other);
+    return a && b && a.n > b.n;
+  };
+  const rowAt = (r) => `blockers row ${numbers.get(r)}`;
+  for (const p of parts) {
+    for (const w of p.waitsFor) {
+      if (EXTERNAL_RE.test(w) || !byName.has(w)) continue;
+      const yes = rows.filter((r) => r.part === p.name && r.other === w && r.blocks === 'yes');
+      if (yes.length === 0) errors.push(`row ${p.n}: Waits for entry '${w}' has no blockers row with Blocks: yes`);
+      else if (yes.length > 1) errors.push(`row ${p.n}: Waits for entry '${w}' has ${yes.length} blockers rows with Blocks: yes`);
+    }
+  }
+  for (const r of rows) {
+    if (!ordered(r)) continue;
+    const waits = byName.get(r.part).waitsFor.includes(r.other);
+    if (r.blocks === 'yes' && !waits) errors.push(`${rowAt(r)}: Blocks: yes but '${r.part}' does not wait for '${r.other}'`);
+    if (r.blocks === 'no' && waits) errors.push(`${rowAt(r)}: Blocks: no but '${r.part}' waits for '${r.other}'`);
+  }
+  return { present: true, rows, errors };
 }
 
 // Why an Issue cell is malformed for a row of `repository`, or null when it is fine.
@@ -154,20 +314,23 @@ function noneValue(cell) {
   return NONE_VALUES.includes(cell);
 }
 
-// -> { present, parts: Part[], errors: string[] }
+const NO_BLOCKERS = () => ({ present: false, rows: [], errors: [] });
+
+// -> { present, parts: Part[], errors: string[], blockers: { present, rows, errors } };
+// errors holds the part-row errors, then blockers.errors.
 function parseParts(designText) {
   const { lines, present, header, rows } = locateTable(designText);
-  if (!present) return { present, parts: [], errors: [] };
-  if (header === null) return { present, parts: [], errors: ['no parts table in ## Parts'] };
+  if (!present) return { present, parts: [], errors: [], blockers: NO_BLOCKERS() };
+  if (header === null) return { present, parts: [], errors: ['no parts table in ## Parts'], blockers: NO_BLOCKERS() };
   const headerCells = cellsOf(lines[header]);
   if (headerCells.join('\u0000') !== TABLE_HEADER.join('\u0000')) {
-    return { present, parts: [], errors: [`header row: expected '| ${TABLE_HEADER.join(' | ')} |'`] };
+    return { present, parts: [], errors: [`header row: expected '| ${TABLE_HEADER.join(' | ')} |'`], blockers: NO_BLOCKERS() };
   }
   if (!rows.length || !SEPARATOR_RE.test(lines[rows[0]].trim())) {
-    return { present, parts: [], errors: ['header row: not followed by a separator row'] };
+    return { present, parts: [], errors: ['header row: not followed by a separator row'], blockers: NO_BLOCKERS() };
   }
   const dataRows = rows.slice(1);
-  if (!dataRows.length) return { present, parts: [], errors: ['no part rows in the parts table'] };
+  if (!dataRows.length) return { present, parts: [], errors: ['no part rows in the parts table'], blockers: NO_BLOCKERS() };
 
   const names = dataRows.map((i) => cellsOf(lines[i])[1] || '');
   const slugs = new Map();
@@ -205,7 +368,11 @@ function parseParts(designText) {
     if (why.length) errors.push(`row ${n}: ${why.join('; ')}`);
     parts.push({ n, name, slug, size, repository, waitsFor, issue: noneValue(issue) ? null : issue });
   });
-  return { present, parts, errors };
+  if (locateBlockers(designText).inPartsRun) {
+    errors.push(`row ${dataRows.length + 1}: the blockers table header sits directly under the parts table — keep a non-table line between them`);
+  }
+  const blockers = parseBlockers(designText, parts);
+  return { present, parts, errors: [...errors, ...blockers.errors], blockers };
 }
 
 function block(heading, bodyLines) {
@@ -213,8 +380,9 @@ function block(heading, bodyLines) {
 }
 
 // 64-char lowercase hex sha256 of the approval's input; null when Frame,
-// Approaches or Parts is missing.
-function partsDigest(designText) {
+// Approaches or Parts is missing. The input lines are the legacy ones, then
+// BLOCKERS_LABEL and each blockers row's six raw cells when a blockers header is found.
+function digestOf(designText, withBlockers) {
   const frame = sectionLines(designText, FRAME_HEADING);
   const approaches = sectionLines(designText, APPROACHES_HEADING);
   const { lines, present, rows } = locateTable(designText);
@@ -225,9 +393,20 @@ function partsDigest(designText) {
     ...block(FRAME_HEADING, frame.filter(notStatus)),
     ...block(APPROACHES_HEADING, approaches.filter(notStatus)),
     ...block(PARTS_HEADING, rowText),
-  ].join('\n');
-  return crypto.createHash('sha256').update(input, 'utf8').digest('hex');
+  ];
+  const blockers = withBlockers ? locateBlockers(designText) : { present: false, rows: [] };
+  if (blockers.present) {
+    input.push(BLOCKERS_LABEL, ...blockers.rows.map((i) => cellsOf(lines[i]).join(' | ')));
+  }
+  return crypto.createHash('sha256').update(input.join('\n'), 'utf8').digest('hex');
 }
+
+// The pre-change algorithm (the blockers table is not an input) over this release's
+// table locator. For a design with the blockers header directly under the parts
+// rows, locateTable now stops at that header, where the previous release read those
+// lines as part rows, so the two digests differ for that shape.
+const legacyPartsDigest = (designText) => digestOf(designText, false);
+const partsDigest = (designText) => digestOf(designText, true);
 
 function approvalLine(date, digest) {
   return `Approved: ${date} — digest sha256:${digest}`;
@@ -243,10 +422,10 @@ function measure(designText) {
 
 // reason precedence: no-parts -> invalid-parts -> not-approved -> digest-mismatch -> approved.
 function checkApproval(designText) {
-  const { present, parts, errors: parseErrors } = parseParts(designText);
+  const { present, parts, errors: parseErrors, blockers } = parseParts(designText);
   const digest = partsDigest(designText);
   const out = (reason, errors) => ({
-    approved: reason === 'approved', reason, parts, errors, measure: measure(designText), digest,
+    approved: reason === 'approved', reason, parts, errors, measure: measure(designText), digest, blockers,
   });
   if (!present) return out('no-parts', []);
   const errors = [...parseErrors];
@@ -319,7 +498,11 @@ const symbolicRef = (name, repository) => symbolicBlockerRef({ part: name, repos
 // What one filing run from `thisRepository` does with the parts table. Takes
 // parts from a parse with no errors; a Waits for name matching no part, or a
 // this-repository part that is neither fileable nor filed, throws.
-function planFiling(parts, thisRepository) {
+// `rows` (the blockers table's rows, none by default) is additive: each `file`
+// entry gains the `Blocks: yes` rows it is the later part of, then the `Blocks: no`
+// rows it is on either side of, each naming the other part and its Repository
+// cell. `blockers` is still built from Waits for alone.
+function planFiling(parts, thisRepository, rows = []) {
   const filed = (p) => p.issue !== null && FILED_RE.test(p.issue) && sameRepository(markRepository(p.issue), p.repository);
   const file = parts.filter((p) => sameRepository(p.repository, thisRepository)
     && (p.issue === null || (LEFT_RE.test(p.issue) && sameRepository(markRepository(p.issue), thisRepository))));
@@ -345,8 +528,19 @@ function planFiling(parts, thisRepository) {
       if (fileNames.has(w)) writeBack.push({ issue: p.issue, waitsOn: w, line: `Blocked by: ${symbolicRef(w, byName.get(w).repository)}` });
     }
   }
+  const rowsOf = (p) => {
+    const carried = [
+      ...rows.filter((r) => r.blocks === 'yes' && r.part === p.name),
+      ...rows.filter((r) => r.blocks === 'no' && (r.part === p.name || r.other === p.name)),
+    ];
+    return carried.map((r) => {
+      const otherPart = r.part === p.name ? r.other : r.part;
+      const other = byName.get(otherPart);
+      return { ...r, otherPart, otherRepository: other ? other.repository : null };
+    });
+  };
   return {
-    file: file.map((p) => ({ ...p, blockers: p.waitsFor.map(blocker) })),
+    file: file.map((p) => ({ ...p, blockers: p.waitsFor.map(blocker), rows: rowsOf(p) })),
     skipped: parts.filter(filed).map((p) => p.name),
     leftFor: parts.filter((p) => !sameRepository(p.repository, thisRepository) && !filed(p))
       .map((p) => ({ name: p.name, repository: p.repository })),
@@ -354,9 +548,105 @@ function planFiling(parts, thisRepository) {
   };
 }
 
+// Order functions. Pure; they read part names only. An entry naming `#N` or
+// `owner/name#N`, an unknown name, or a part that is not an earlier row is
+// ignored, so a malformed table never throws here.
+function directWaits(parts) {
+  const index = new Map(parts.map((p, i) => [p.name, i]));
+  return parts.map((p, i) => [...new Set((p.waitsFor || []).map((w) => index.get(w))
+    .filter((j) => j !== undefined && j < i))]);
+}
+
+// Every part each part waits for, directly or not, as names in table order.
+function waitsForInAll(parts) {
+  const direct = directWaits(parts);
+  const all = [];
+  const out = {};
+  parts.forEach((p, i) => {
+    const set = new Set();
+    for (const j of direct[i]) { set.add(j); for (const k of all[j]) set.add(k); }
+    all.push(set);
+    out[p.name] = [...set].sort((a, b) => a - b).map((j) => parts[j].name);
+  });
+  return out;
+}
+
+// Wave 1 holds the parts waiting for no part; a part's wave is 1 + its blockers' highest.
+function waves(parts) {
+  const direct = directWaits(parts);
+  const wave = [];
+  const out = [];
+  parts.forEach((p, i) => {
+    wave[i] = 1 + Math.max(0, ...direct[i].map((j) => wave[j]));
+    (out[wave[i] - 1] = out[wave[i] - 1] || []).push(p.name);
+  });
+  return out;
+}
+
+// Length of the longest run starting at each part and going on to its dependents.
+function chainLengths(parts, direct) {
+  const dependents = parts.map(() => []);
+  direct.forEach((ds, i) => { for (const j of ds) dependents[j].push(i); });
+  const len = [];
+  for (let i = parts.length - 1; i >= 0; i--) len[i] = 1 + Math.max(0, ...dependents[i].map((d) => len[d]));
+  return { len, dependents };
+}
+
+// The longest chain, blocker first. Ties: the earliest start, then at each step
+// the earliest next part in table order.
+function longestChain(parts) {
+  const { len, dependents } = chainLengths(parts, directWaits(parts));
+  const bySize = { 'size:low': 0, 'size:medium': 0, 'size:high': 0 };
+  const length = parts.length ? Math.max(...len) : 0;
+  const chain = [];
+  let cur = length ? len.indexOf(length) : -1;
+  while (cur !== -1) {
+    chain.push(cur);
+    cur = dependents[cur].find((d) => len[d] === len[cur] - 1) ?? -1;
+  }
+  for (const i of chain) if (parts[i].size in bySize) bySize[parts[i].size]++;
+  return { parts: chain.map((i) => parts[i].name), length, bySize };
+}
+
+// Every longest chain holding a consecutive pair `other → part` whose row is
+// `Blocks: yes` with a Kind other than `code`, each whole, in table order.
+function loosenable(parts, rows) {
+  const { len, dependents } = chainLengths(parts, directWaits(parts));
+  const max = parts.length ? Math.max(...len) : 0;
+  const loose = new Set(rows.filter((r) => r.blocks === 'yes' && r.kind !== 'code').map((r) => `${r.other}\u0000${r.part}`));
+  const found = [];
+  const walk = (chain) => {
+    const cur = chain[chain.length - 1];
+    if (len[cur] === 1) {
+      const names = chain.map((i) => parts[i].name);
+      if (names.some((n, k) => k > 0 && loose.has(`${names[k - 1]}\u0000${n}`))) found.push(names);
+      return;
+    }
+    for (const d of dependents[cur]) if (len[d] === len[cur] - 1) walk([...chain, d]);
+  };
+  parts.forEach((p, i) => { if (len[i] === max && max) walk([i]); });
+  return found;
+}
+
+const sideBySide = (rows) => rows.filter((r) => r.blocks === 'no');
+
+function orderLines(chain, waveList) {
+  const n = chain.length;
+  const b = chain.bySize;
+  const head = n === 0
+    ? 'Longest chain: 0 parts.'
+    : `Longest chain: ${n} ${n === 1 ? 'part' : 'parts'} — ${b['size:low']} size:low, ${b['size:medium']} size:medium, ${b['size:high']} size:high: ${chain.parts.join(' → ')}`;
+  const w = waveList.length;
+  return {
+    chain: head,
+    waves: w === 0 ? 'Waves: none.' : `Waves: ${w} ${w === 1 ? 'wave' : 'waves'} of ${waveList.map((x) => x.length).join(', ')} parts`,
+  };
+}
+
 module.exports = {
+  waitsForInAll, waves, longestChain, loosenable, sideBySide, orderLines,
   PARTS_HEADING, APPROVAL_HEADING, FILING_HEADING, FRAME_HEADING, APPROACHES_HEADING, WORTH_IT_HEADING,
-  MEASURE_KEY, TABLE_HEADER, SIZES, REPO_RE, sameRepository,
-  markRepository, leftForRepository, parseParts, partsDigest, approvalLine, checkApproval, estimate, measure, unitSlug, designSlug, markFiled,
+  MEASURE_KEY, TABLE_HEADER, BLOCKERS_HEADER, KINDS, SIZES, REPO_RE, locateBlockers, parseBlockers, sameRepository,
+  markRepository, leftForRepository, parseParts, partsDigest, legacyPartsDigest, approvalLine, checkApproval, estimate, measure, unitSlug, designSlug, markFiled,
   planFiling,
 };
