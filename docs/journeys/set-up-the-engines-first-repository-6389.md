@@ -16,17 +16,20 @@ files:
 **Goal:** an identity with write access and nothing more, a `weights.json` and a `baseline.json` in the engine's folder, then the card switched on through a pull request that a human merges.
 **Entry point:** `docs/engine-setup.md`, read top to bottom.
 **Success state:**
-- The identity's collaborator permission reads `write`.
+- The identity's collaborator role reads `write` (or, for a GitHub App, its installation is limited to the one repository with no Administration permission).
 - `node tools/engine-baseline.js` prints `baseline: {median} over {N} records[, thin] -> {engine dir}/baseline.json` and exits 0.
 - A merged pull request sets `engine: on` and `merge-grants-from: {that day}` on the card.
 
 ## Steps
 
 ### 1. Give the engine its own identity — `docs/engine-setup.md`, "The engine's GitHub identity"
-- **URL:** the repository's collaborator settings, then `gh api repos/{owner}/{repo}/collaborators/{identity}/permission --jq .permission`
+- **URL:** the repository's collaborator settings, then `gh api repos/{owner}/{repo}/collaborators/{identity}/permission --jq .role_name`
 - **Action:** create the bot account or app, grant it write on the one repository, and store its credential in the keychain. Then run the permission check.
 - **Should feel:** checkable, not trusted. One command answers whether the grant is right.
-- **Should understand:** any answer other than `write` (`admin`, `maintain`, `read`, `triage`) is a wrong grant. Fix it before going on.
+- **Should understand:**
+  - Any answer other than `write` (`admin`, `maintain`, `read`, `triage`) is a wrong grant. Fix it before going on.
+  - The check reads `.role_name`, not `.permission`: the older field folds `maintain` into `write`, so it cannot catch a maintain grant.
+  - A GitHub App is not a collaborator, so the command does not apply. Check in the app's settings instead that its installation covers the one repository, with Contents and Pull requests write and no Administration permission.
 - **Red flags:**
   - The credential written to a file in a repository, in `.claude-tweaks/` or in a committed shell profile.
   - An organisation-level role or token scope.
@@ -42,12 +45,12 @@ files:
 
 ### 3. Compute the baseline — `node tools/engine-baseline.js`
 - **URL:** the command's one-line stdout, its exit code, and `{engine dir}/baseline.json`
-- **Action:** run it from the main checkout or any worktree of it. Add `--config-dir {dir}` once for each account's Claude config folder whose transcripts hold v6 sessions.
+- **Action:** run it from the main checkout or any worktree of it (`--help` prints the usage line and exits 0). Add `--config-dir {dir}` once for each account's Claude config folder whose transcripts hold v6 sessions.
 - **Should feel:** honest about how much it had to go on. The line says `thin` when fewer than ten records counted, and the file lists every left-out run with its reason.
 - **Should understand:**
   - Exit 1 means one of these:
     - `weights.json` is missing; the message names `docs/engine-setup.md`.
-    - `weights.json` is invalid; the message says it "is not valid".
+    - `weights.json` cannot be read, is not a regular file, is not valid JSON, or does not match the weights shape; the message names the problem.
     - The archive or the main checkout was not found.
   - From a linked worktree, it reads the main checkout's archive, never a copy.
   - `baseline.json` stays on the machine and is never committed.
