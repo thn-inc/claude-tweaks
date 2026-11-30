@@ -11,6 +11,7 @@ const { resolveBlastRadiusConfig } = require('../../../plugin/bin/lib/blast-radi
 const { isSensitivePath } = require('../../../plugin/bin/lib/issues/blast-radius.js');
 
 const ROOT = path.join(__dirname, '..', '..', '..');
+const { readText } = require(path.join(ROOT, 'tests', 'helpers', 'read-skill'));
 const CARD = path.join(ROOT, '.claude-tweaks', 'project-card.yml');
 const POLICY = path.join(ROOT, '.claude-tweaks', 'policy.yml');
 const WORKFLOW = path.join(ROOT, '.github', 'workflows', 'test.yml');
@@ -43,7 +44,7 @@ function readSensitive() {
   try {
     return resolveBlastRadiusConfig({
       git: () => ROOT + '\n',
-      readFile: (p) => (p.endsWith(path.join('.claude-tweaks', 'policy.yml')) ? fs.readFileSync(POLICY, 'utf8') : null),
+      readFile: (p) => (p.endsWith(path.join('.claude-tweaks', 'policy.yml')) ? readText(POLICY) : null),
       runDir: null,
       env: { HOME: tmpHome },
       homeDir: tmpHome,
@@ -54,7 +55,7 @@ function readSensitive() {
 }
 
 before(() => {
-  card = parseProjectCard(fs.readFileSync(CARD, 'utf8'));
+  card = parseProjectCard(readText(CARD));
   out = readSensitive();
 });
 
@@ -70,7 +71,7 @@ test('AC6.1: the card says engine: off', () => {
 test("the card names this repository's test command and CI job", () => {
   assert.deepEqual(card.tests, { affected: 'npm test', full: 'ci' });
   assert.deepEqual(card.ci, { workflow: 'test.yml', job: 'test', 'starts-on': 'pull-request' });
-  const wf = fs.readFileSync(WORKFLOW, 'utf8');
+  const wf = readText(WORKFLOW);
   const jobsAt = wf.indexOf('\njobs:');
   assert.notEqual(jobsAt, -1, 'test.yml has a top-level jobs: block');
   const jobs = wf.slice(jobsAt);
