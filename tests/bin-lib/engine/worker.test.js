@@ -1199,7 +1199,9 @@ test('when the temporary directory cannot be taken away nothing is removed recur
     const got = await r.done;
     assert.equal(got.outcome, 'passed');
     assert.match(got.detail, /could not be taken away and was left/);
-    assert.equal(fs.readdirSync(r.outDir).length, 1, 'the directory is left in place');
+    const left = fs.readdirSync(r.outDir);
+    assert.equal(left.length, 1, 'the directory is left in place');
+    assert.deepEqual(fs.readdirSync(path.join(r.outDir, left[0])), ['link'], 'with what it held');
   } finally {
     fs.chmodSync(r.outDir, 0o700);
   }
