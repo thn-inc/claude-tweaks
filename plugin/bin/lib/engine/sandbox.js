@@ -21,8 +21,9 @@
 // - Test command. The CLI has no command that runs a command in its sandbox, and `sandbox-exec` inside
 //   `sandbox-exec` is refused, so a test command runs under seatbeltProfile, which reaches no more than a worker's
 //   command: default deny, no network rule, no SecurityServer lookup. It blocked the same attempts, `.gitconfig`
-//   included, so git dies without testEnv's empty configuration. `npm test` of this repository ran under the
-//   prototype of these rules and exited 0.
+//   included, so git dies without testEnv's empty configuration. The whole `npm test` of this repository
+//   ran under these rules through tools/engine-sandbox-proof.js on 2026-11-30 and exited 1: a setup fault of its suite,
+//   with denials of loopback listens, git configuration files and an mkdtemp. The failures were not traced one by one.
 // - Reads. The closed roots are those of the CLI's `blockReadsOutsideWorkingDirectories` (every user directory and
 //   mount point, not home alone) and the probed temporary and keychain directories. Terminals are closed too: a
 //   sandboxed command could open every one of the user's terminals for reading.

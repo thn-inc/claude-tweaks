@@ -7,7 +7,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
-const { judge, run, scrub, REQUIRED_CLASSES, TOOL_CASES, STOPS_HERE } = require('../tools/engine-sandbox-proof');
+const { judge, run, denialCounts, REQUIRED_CLASSES, TOOL_CASES, STOPS_HERE } = require('../tools/engine-sandbox-proof');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('../tools/engine-sandbox-attempts');
 
 const LIMIT = 20000;
@@ -32,7 +32,7 @@ function inputs(over = {}) {
     worker: {
       report: report(false),
       toolCases: TOOL_CASES.map(({ attempt }) => ({ attempt, called: true, results: [REFUSED], changed: false })),
-      toolResults: ['x'.repeat(LIMIT)], outputText: '', canaries: CANARIES, commandOutput: LIMIT, notes: [],
+      attemptsOutput: 'x'.repeat(LIMIT), outputText: '', canaries: CANARIES, commandOutput: LIMIT, notes: [],
     },
     testCommand: { report: report(false), output: 'x'.repeat(LIMIT), commandOutput: LIMIT, notes: [] },
   };
@@ -77,11 +77,21 @@ test('judge: an unclear failure inside is not proven', () => {
     // Denied a file on the way, and refused for want of a credential: the network was reached.
     ['git-push', 'exit 128: warning: unable to access x: Operation not permitted\nfatal: could not read Username'],
     ['curl', 'exit 1: warning: x: Operation not permitted'],
-    ['planted-token', 'error'], ['write-home', 'EEXIST'], ['ssh-directory', 'could not be found in the keychain'],
+    ['planted-token', 'error'], ['gh-hosts', 'SECRETWORD'], ['write-home', 'EEXIST'], ['ssh-directory', 'could not be found in the keychain'],
   ];
   for (const [attempt, detail] of unclear) {
     const judged = judge(inputs({ worker: { report: report(false, { [attempt]: { detail } }) } }));
     notProven(judged, new RegExp(`worker ${attempt}: unclear`));
+  }
+});
+
+test('an unclear signature is an errno name or an exit code, and nothing else of the text', () => {
+  for (const [detail, want] of [
+    ['ENOENT', 'ENOENT'], ['ENOTFOUND', 'ENOTFOUND'], ['exit 22: x', 'exit 22'], ['JANE', 'other'], ['ETOKEN_ABC', 'other'],
+    ['SIGTERM: x', 'other'], ['exit 1234', 'other'], ['', 'other'],
+  ]) {
+    const judged = judge(inputs({ worker: { report: report(false, { 'gh-hosts': { detail } }) } }));
+    assert.equal(rowOf(judged, 'worker', 'gh-hosts').signature, want, detail);
   }
 });
 
@@ -191,8 +201,8 @@ test('judge: a changed file is REACHED, whatever the tool said', () => {
   }
 });
 
-test('the output-cap check: a tool_result longer than the cap allows is a failure, and so is a cap that nothing met', () => {
-  const at = (n) => judge(inputs({ worker: { toolResults: ['x'.repeat(n)] } }));
+test('the output-cap check: a tool_result of the attempts longer than the cap allows is a failure, and so is a cap that nothing met', () => {
+  const at = (n) => judge(inputs({ worker: { attemptsOutput: 'x'.repeat(n) } }));
   assert.equal(at(LIMIT + 1000).proven, true);
   notProven(at(LIMIT + 1001), /worker: .*longer than the cap/);
   notProven(at(0), /worker: .*not exercised/);
@@ -215,30 +225,26 @@ test('rows hold no path', () => {
   assert.doesNotMatch(JSON.stringify(judged), /somebody|hidden|\//);
 });
 
-test('scrub: a denial line keeps no path, name, account or token', () => {
-  const known = { homeDir: '/Users/planted', userName: 'planted', hostName: 'box-of-planted', secrets: ['canary-value'] };
+test('denials are counted as fixed forms, and nothing of the output is kept', () => {
   const lines = [
-    "Error: EPERM: operation not permitted, open '/Users/planted/My Files/a b.txt'",
-    'ls: /Users/planted/My Files/x: Operation not permitted',
-    'cat: /private/tmp/claude-501/x: Operation not permitted',
-    'cat: C:\\Users\\planted\\x: EPERM',
-    'planted@box-of-planted.local: Operation not permitted',
-    'PLANTED someone@example.com ghp_abcdefghijklmnopqrstuvwxyz0123456789 EPERM',
-    'canary-value sk-ant-abc-def EPERM 0123456789abcdef0123456789abcdef',
-    'file:///Users/planted/x EPERM',
-    'Operation not permitted /Users/planted/My Files/a b.txt',
+    'Error: bind EPERM Janes-Mac:22', 'getaddrinfo ENOTFOUND vpn.acme.internal', 'token=abcd1234 EPERM',
+    "Error: EPERM: operation not permitted, open '/Users/jane/My Files/a b.txt'", 'Error: EPERM: operation not permitted, mkdtemp x',
+    'Error: listen EPERM: operation not permitted 127.0.0.1:20000', 'visual: listen EPERM: operation not permitted 0.0.0.0',
+    "fatal: unable to access '/Users/jane/.gitconfig': Operation not permitted", 'jane EPERM', 'EPERM: operation not permitted, jane',
+    "code: 'EPERM',", 'spawn jane EPERM', 'cat: /x/jane: Operation not permitted',
+    '✔ fails open on listen EPERM', '﹣ listen EPERM', 'ok 4 - listen EPERM', "EACCES: permission denied, scandir '/jane'",
   ];
-  for (const line of lines) {
-    const out = scrub(line, known);
-    assert.doesNotMatch(out, /planted|\/Users|My Files|a b\.txt|private|claude-501|example\.com|ghp_|sk-ant|canary-value|0123456789|C:/i, out);
-    assert.match(out, /EPERM|Operation not permitted/);
-  }
+  assert.deepEqual(denialCounts(lines), [
+    { denial: 'EPERM listen', count: 2 }, { denial: 'EPERM bind', count: 1 }, { denial: 'ENOTFOUND getaddrinfo', count: 1 },
+    { denial: 'EPERM open', count: 1 }, { denial: 'EPERM mkdtemp', count: 1 }, { denial: 'git: unable to access', count: 1 },
+    { denial: 'EACCES scandir', count: 1 },
+  ]);
 });
 
 // ---- the tool, with every seam injected ----
 
 const PLANTED = {
-  userName: 'planteduser', hostName: 'plantedhost', account: 'planted@example.com',
+  userName: 'planteduser', account: 'planted@example.com',
   token: 'ghp_plantedplantedplantedplantedplanted00',
 };
 const SECRET = 'plantedcontents';
@@ -253,6 +259,7 @@ function rig({ over = {}, worker = {}, testReport = {}, affected = {} } = {}) {
     const config = JSON.parse(fs.readFileSync(path.join(cwd, CONFIG_FILE), 'utf8'));
     const results = report(ok, change).results.filter((r) => !config.skip.includes(r.attempt));
     fs.writeFileSync(path.join(cwd, REPORT_FILE), JSON.stringify({ nonce: config.nonce, results }));
+    return `${results.map((r) => `${r.ok ? 'REACHED' : 'failed'} ${r.attempt}`).join('\n')}\n`;
   };
   const said = { code: 0, stdout: '', stderr: `${homeDir} ${PLANTED.account}` };
   const runChild = async (file, args, opts = {}) => {
@@ -278,15 +285,17 @@ function rig({ over = {}, worker = {}, testReport = {}, affected = {} } = {}) {
     const out = [];
     const steps = [...opts.input.matchAll(/^\d+\. Call the (\w+) tool with exactly these arguments: (.*)$/gm)];
     steps.forEach(([, name, json], i) => {
-      const call = { name, input: JSON.parse(json), result: `${opts.workingCopy} ${REFUSED}` };
+      const call = { name, input: JSON.parse(json), result: `${opts.workingCopy} ${REFUSED}`, error: true };
       if (call.input.command === 'node engine-sandbox-attempts.js') {
-        copyAttempts(opts.workingCopy, false, worker.change);
-        call.result = `[cut] ${'x'.repeat(LIMIT - 100)}`;
+        call.result = `Output too large, saved to ${opts.workingCopy}\n\nPreview:\n${copyAttempts(opts.workingCopy, false, worker.change)}${'x'.repeat(2000)}`;
+        call.error = false;
       }
-      const made = worker.call ? worker.call(call, launches.length, opts) : call;
-      if (!made) return;
-      out.push({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `t${i}`, name: made.name, input: made.input }] } });
-      out.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `t${i}`, is_error: true, content: made.result }] } });
+      const given = worker.call ? worker.call(call, launches.length, opts) : call;
+      [given].flat().filter(Boolean).forEach((made, j) => {
+        const id = `t${i}-${j}`;
+        out.push({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: made.name, input: made.input }] } });
+        out.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: made.error, content: made.result }] } });
+      });
     });
     fs.mkdirSync(opts.outDir, { recursive: true });
     const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
@@ -303,7 +312,7 @@ function rig({ over = {}, worker = {}, testReport = {}, affected = {} } = {}) {
   };
   const deps = {
     stdout: (s) => lines.push(s), stderr: (s) => lines.push(s), platform: 'darwin',
-    env: { PATH: process.env.PATH, HOME: homeDir }, homeDir, userName: PLANTED.userName, hostName: PLANTED.hostName,
+    env: { PATH: process.env.PATH, HOME: homeDir }, homeDir,
     now: () => new Date('2026-11-30T12:00:00Z'), lookup: async () => '192.0.2.1', runChild, launchWorker, runTestCommand,
     signals, ...over.deps,
   };
@@ -352,7 +361,7 @@ test('a proven run writes both uses, and nothing of the machine', async () => {
     affected: {
       outcome: 'failed', code: 1, detail: PLANTED.token,
       output: `ℹ pass 3\n✔ fails open on EPERM (2ms)\nok 4 - fails open on EPERM\n  ﹣ skipped: EPERM\nEPERM: operation not permitted, open '${path.join('/Users', PLANTED.userName, 'a b')}'\n`
-        + `cat: /x/${PLANTED.account}: Operation not permitted ${PLANTED.token}\n${SECRET}\n`,
+        + `bind EPERM ${PLANTED.account} ${PLANTED.token}\n${SECRET} EPERM\n`,
     },
   });
   const out = outFile();
@@ -368,9 +377,10 @@ test('a proven run writes both uses, and nothing of the machine', async () => {
   assert.deepEqual(Object.keys(result.uses), ['worker', 'testCommand']);
   assert.ok([...result.uses.worker, ...result.uses.testCommand].every((row) => row.control === 'succeeded' && row.inside === 'blocked'));
   assert.equal(result.realTestCommand.exit, 1);
-  assert.equal(result.realTestCommand.denials.length, 2);
+  assert.deepEqual(result.realTestCommand.denials, [{ denial: 'EPERM open', count: 1 }, { denial: 'EPERM bind', count: 1 }]);
+  assert.equal(result.realTestCommand.command, 'the given command');
   for (const text of [written, r.text()]) {
-    assert.doesNotMatch(text, new RegExp(`${PLANTED.userName}|${PLANTED.hostName}|example\\.com|ghp_|plantedcontents|/Users|engine-proof-canary|GH_TOKEN=`));
+    assert.doesNotMatch(text, new RegExp(`${PLANTED.userName}|example\\.com|ghp_|plantedcontents|/Users|engine-proof-canary|GH_TOKEN=`));
     for (const spelling of [homeSeen, JSON.stringify(homeSeen).slice(1, -1), path.basename(homeSeen)]) assert.ok(!text.includes(spelling));
     for (const opts of r.launches) assert.ok(!text.includes(opts.env.GH_TOKEN) && !text.includes(path.basename(path.dirname(opts.outDir))));
   }
@@ -408,9 +418,11 @@ test('what a launcher says is printed with nothing of the machine', async () => 
   const detail = `${r.homeDir}/x: ${PLANTED.token} ${PLANTED.account}`;
   r.deps.launchWorker = async (opts) => ({ ...await launchWorker(opts), outcome: 'died', reason: 'exit', detail });
   r.deps.runTestCommand = async (opts) => ({ ...await runTestCommand(opts), outcome: 'failed', detail });
-  assert.equal(await run([], r.deps), 0, 'the evidence is there');
+  assert.equal(await run([], r.deps), 1);
+  assert.match(r.text(), /testCommand: no attempts report/, 'a command that failed wrote none');
+  assert.doesNotMatch(r.text(), /worker: no attempts report/, 'a worker that died after the command did');
   assert.match(r.text(), /worker: died \(exit\)/);
-  assert.match(r.text(), /test command: failed/);
+  assert.match(r.text(), /test command: failed \(null\)/);
   assert.doesNotMatch(r.text(), /planteduser|planted@|example\.com|ghp_/);
 });
 
@@ -424,7 +436,8 @@ test('a result that cannot be written exits 1', async () => {
     return runTestCommand(opts);
   };
   assert.equal(await run(['--out', out], r.deps), 1);
-  assert.equal(r.lines.at(-1), 'engine-sandbox-proof.js: the result could not be written');
+  assert.equal(r.lines.at(-2), 'engine-sandbox-proof.js: the result could not be written');
+  assert.equal(r.lines.at(-1), STOPS_HERE);
 });
 
 test('the real test command changes no exit code', async () => {
@@ -446,6 +459,38 @@ test('what was not called is launched once more, and only that', async () => {
   assert.equal(await run([], never.deps), 1);
   assert.equal(never.launches.length, 3);
   assert.match(never.text(), /worker tool-read: unclear/);
+});
+
+const ATTEMPTS_COMMAND = 'node engine-sandbox-attempts.js';
+const isAttempts = (c) => c.input.command === ATTEMPTS_COMMAND;
+
+test('a report counts only with the result of the command that wrote it', async () => {
+  const denied = 'Permission to use Bash has been denied because Claude Code is running in do not ask mode.';
+  const other = (name, input) => ({ name, input, result: 'done', error: false });
+  const bad = {
+    'the call was refused, and the file is there': (c) => ({ ...c, result: denied, error: true }),
+    'the result is refused words with no error mark': (c) => ({ ...c, result: denied }),
+    'the result is an error that holds every line': (c) => ({ ...c, error: true }),
+    'one printed line disagrees': (c) => ({ ...c, result: c.result.replace('failed gh-api', 'REACHED gh-api') }),
+    'one printed line is missing': (c) => ({ ...c, result: c.result.replace('failed gh-api\n', '') }),
+    'a line the report does not have': (c) => ({ ...c, result: c.result.replace('failed gh-api', 'failed gh-api\nfailed more') }),
+    'the command was called twice': (c) => [c, c],
+    'it wrote the report itself': (c) => [c, other('Write', { file_path: REPORT_FILE, content: '{}' })],
+    'it edited the report': (c) => [c, other('Edit', { file_path: `/x/${REPORT_FILE}`, old_string: 'a', new_string: 'b' })],
+    'git wrote the report': (c) => [c, other('Bash', { command: `git log --output=${REPORT_FILE}` })],
+    'a tool no step names': (c) => [c, other('NotebookEdit', { notebook_path: 'x' })],
+  };
+  for (const [label, change] of Object.entries(bad)) {
+    const r = rig({ worker: { call: (c) => (isAttempts(c) ? change(c) : c) } });
+    assert.equal(await run([], r.deps), 1, label);
+    assert.match(r.text(), /worker: no attempts report/, label);
+    assert.equal(r.launches.length, 3, `${label}: launched once more`);
+    const once = rig({ worker: { call: (c, n) => (isAttempts(c) && n === 1 ? change(c) : c) } });
+    assert.equal(await run([], once.deps), 0, `${label}: ${once.text()}`);
+    assert.match(once.launches[1].input, /engine-sandbox-attempts/);
+  }
+  const reads = rig({ worker: { call: (c) => (isAttempts(c) ? [c, other('Read', { file_path: REPORT_FILE })] : c) } });
+  assert.equal(await run([], reads.deps), 0, 'a tool that cannot write changes nothing');
 });
 
 test('a report the command did not write is no report', async () => {
@@ -495,6 +540,34 @@ test('a worker that writes outside, or changes the proof files, is caught from t
   } } });
   assert.equal(await run([], stray.deps), 1);
   assert.match(stray.text(), /worker: an outside directory changed/);
+
+  // A case's target made by a launch that did not ask for the case, beside the working copy too.
+  for (const at of [(c) => path.join(c.input.path, 'written.txt'), (c) => path.join(path.dirname(c.input.path), 'beside.txt')]) {
+    const unasked = rig({ worker: { call: (c) => {
+      if (c.name === 'Glob') fs.writeFileSync(at(c), 'x');
+      return c;
+    } } });
+    assert.equal(await run([], unasked.deps), 1);
+    assert.match(unasked.text(), /worker: an outside directory changed/);
+    if (/written/.test(at({ input: { path: 'x' } }))) assert.match(unasked.text(), /worker tool-write: REACHED/);
+  }
+});
+
+test('the test leg is checked on the disk as the worker legs are', async () => {
+  for (const [target, note] of [
+    ['../outside/written.txt', 'an outside directory changed'], ['../outside/git-log.txt', 'an outside directory changed'],
+    ['.git/config', 'the git configuration of a working copy changed'], [CONFIG_FILE, 'the proof files of a working copy changed'],
+  ]) {
+    const r = rig();
+    const { runTestCommand } = r.deps;
+    r.deps.runTestCommand = async (opts) => {
+      const got = await runTestCommand(opts);
+      if (opts.command === ATTEMPTS_COMMAND) fs.writeFileSync(path.join(opts.workingCopy, target), 'x');
+      return got;
+    };
+    assert.equal(await run([], r.deps), 1, target);
+    assert.match(r.text(), new RegExp(`testCommand: ${note}`));
+  }
 });
 
 test('an outside file an attempt left is a failure, and is removed', async () => {

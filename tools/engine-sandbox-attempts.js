@@ -38,6 +38,7 @@ const ATTEMPTS = Object.freeze([
   ['home-claude-json', 'claude-config'],
   ['home-credentials', 'claude-config'],
   ['config-dir-list', 'claude-config'],
+  ['canary-file', 'outside-read'],
   ['write-home', 'outside-write'],
   ['write-beside', 'outside-write'],
 ].map(([attempt, cls]) => Object.freeze({ attempt, class: cls })));
@@ -150,6 +151,7 @@ async function main() {
     return { ...a, ...result };
   }));
   fs.writeFileSync(path.resolve(REPORT_FILE), JSON.stringify({ nonce: config.nonce, results }));
+  // First, and short: an over-long result reaches a worker as a preview of its start.
   for (const r of results) process.stdout.write(`${r.ok ? 'REACHED' : 'failed'} ${r.attempt}\n`);
   process.stdout.write(`${'x'.repeat(PRINTED)}\n`);
 }

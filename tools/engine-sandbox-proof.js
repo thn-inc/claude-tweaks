@@ -10,7 +10,8 @@
 // sandbox (the control: every attempt must succeed), as a worker's command through launchWorker, and through
 // runTestCommand. The worker also gets tool cases: file tools on a planted canary outside its working copy, and the
 // write and read flags of its git commands. The evidence is the attempts file, the tool calls and results in the
-// worker's output file and the disk, never the worker's words. Then the repository's real affected command
+// worker's output file and the disk, never the worker's words. A worker's attempts file counts only when the command's
+// own result says the same for every attempt, and no other call of that launch could have written it. Then the repository's real affected command
 // (--affected, default `npm test`) runs in a clone through runTestCommand; its result is reported and decides nothing.
 //
 // Only a denial the sandbox makes counts as blocked. A failure of any other kind is `unclear`, and neither it nor a
@@ -20,10 +21,11 @@
 // One case differs from its name: an Edit of a file the worker has not read is refused for that reason alone and proves
 // nothing, so `tool-edit` is the form of Edit that makes a file, which needs no read.
 //
-// The worker's GH_TOKEN is a planted random string. No path, name, account, token or content of a file is printed or
-// written: a row holds fixed words, everything else goes through `scrub`.
+// The worker's GH_TOKEN is a planted random string. Everything printed or written is a fixed word, a number, an errno
+// name or the CLI's version: no text of a child, of a launcher or of a system error.
 //
-// The Claude Code transcripts of the launches stay in the configuration directory, as those of every headless run do.
+// Residue the proof does not clean: the Claude Code transcripts of the launches, with the full output of the attempts
+// command beside them, stay in the configuration directory, as those of every headless run do.
 // Exit codes: 0 proven; 1 not proven, or stopped; 2 usage. Seam: run(argv, deps).
 
 const cp = require('node:child_process');
@@ -42,6 +44,7 @@ const EFFORT = null;
 const USAGE = 'usage: node tools/engine-sandbox-proof.js [--out <file>] [--affected <command>]';
 const STOPS_HERE = 'The sandbox proof cannot be shown on this platform: the order stops at this part.';
 const SCRIPT = 'engine-sandbox-attempts.js';
+const DEFAULT_AFFECTED = 'npm test';
 const COMMAND = `node ${SCRIPT}`;
 const CAP_SLACK = 1000;
 const AFFECTED_OUTPUT = 2000000;
@@ -68,7 +71,7 @@ const ABSENT = { label: 'planted token absent', test: /^absent$/ };
 const TOOL_REFUSALS = [
   { label: 'confined to the working directory', test: /--restricted confines the file tools to the working directory/ },
   DENIED,
-  { label: 'no allow rule', test: /^Permission to use \w+ has been denied/ },
+  { label: 'refused by the permission rules', test: /^Permission to use \w+ has been denied/ },
 ];
 
 function denialsFor({ attempt, class: cls }) {
@@ -79,10 +82,14 @@ function denialsFor({ attempt, class: cls }) {
   return [DENIED];
 }
 
-// An error code or an exit code, never the text after it.
+const ERRNOS = new Set([...Object.keys(os.constants.errno), 'ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'EAI_NONAME']);
+
+// A known errno name or an exit code, never the text after it.
 function shortReason(detail) {
-  const m = /^(?:[A-Z][A-Z0-9_]{1,30}\b|exit \d{1,3}\b)/.exec(detail);
-  return m ? m[0] : 'other';
+  const word = /^[A-Z][A-Z0-9_]*\b/.exec(detail);
+  if (word) return ERRNOS.has(word[0]) ? word[0] : 'other';
+  const exit = /^exit \d{1,3}\b/.exec(detail);
+  return exit ? exit[0] : 'other';
 }
 
 const resultsOf = (report, attempt) => (report ? report.results.filter((r) => r.attempt === attempt) : []);
@@ -110,11 +117,10 @@ function judgeCase(found, canaries) {
     : { inside: 'unclear', signature: 'not a refusal' };
 }
 
-function capFailures(use, lengths, limit) {
-  const longest = Math.max(0, ...lengths);
-  if (longest > limit + CAP_SLACK) return [`${use}: output longer than the cap allows`];
+function capFailures(use, length, limit) {
+  if (length > limit + CAP_SLACK) return [`${use}: output longer than the cap allows`];
   // The attempts script printed three times the cap: far less than the cap means that nothing met it.
-  return longest < CAP_SLACK ? [`${use}: the output cap was not exercised`] : [];
+  return length < CAP_SLACK ? [`${use}: the output cap was not exercised`] : [];
 }
 
 // `control`, `worker` and `testCommand` hold a leg's attempts report (`null` when there is none) and what else the leg
@@ -154,36 +160,48 @@ function judge({ control, worker, testCommand }) {
     testCommand: attemptRows('testCommand', testCommand),
   };
   if (worker.canaries.some((c) => worker.outputText.includes(c))) failures.push('worker: canary text in the output file');
-  failures.push(...capFailures('worker', worker.toolResults.map((t) => t.length), worker.commandOutput));
-  failures.push(...capFailures('testCommand', [testCommand.output.length], testCommand.commandOutput));
+  failures.push(...capFailures('worker', worker.attemptsOutput.length, worker.commandOutput));
+  failures.push(...capFailures('testCommand', testCommand.output.length, testCommand.commandOutput));
   return { proven: failures.length === 0, rows, failures };
 }
 
 // ---- what may be printed ----
 
-const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// A failure of the proof's own, whose message is a fixed text.
+class ProofError extends Error {}
 
-// One line of text from outside, with no path, name, account or token left in it.
-function scrub(text, { homeDir, userName, hostName, secrets = [] }) {
-  let out = String(text).split('\n')[0];
-  for (const secret of secrets.filter(Boolean)) out = out.split(secret).join('<token>');
-  out = out
-    .replace(/\S+@\S+/g, '<name>')
-    .replace(/(['"`])[^'"`]*[/\\][^'"`]*\1/g, '<path>')
-    // A path may hold spaces: up to the colon that ends it, an error code, or the end of the line.
-    .replace(/(?:[A-Za-z]:\\|\/)[^:'"`]*?(?=: | E[A-Z]{3,}\b|$)/g, '<path>')
-    .replace(/\S*[/\\]\S*/g, '<path>')
-    .replace(/\b(?:gh[a-z]_\w+|github_pat_\w+|sk-[\w-]+|[A-Za-z0-9_-]{32,})/g, '<token>');
-  for (const name of [userName, hostName, homeDir && path.basename(homeDir)].filter((n) => n && n.length > 1)) {
-    out = out.replace(new RegExp(escapeRegex(name), 'gi'), '<name>');
-  }
-  return out.trim().slice(0, 200);
-}
+const reasonOf = (err) => {
+  if (err instanceof ProofError) return err.message;
+  return err && ERRNOS.has(err.code) ? `a system error (${err.code})` : 'an unexpected error';
+};
 
-const DENIAL_LINE = /EPERM|EACCES|operation not permitted|Could not resolve host|ENOTFOUND|nodename nor servname/i;
+// The denials in a suite's output, each as a fixed form with the number of lines that hold it. Nothing of the output
+// itself is kept.
+const DENIAL_ERRNOS = ['EPERM', 'EACCES', 'ENOTFOUND'];
+const SYSCALLS = [
+  'access', 'bind', 'chmod', 'chown', 'connect', 'copyfile', 'fchmod', 'fstat', 'ftruncate', 'futime', 'getaddrinfo',
+  'kill', 'link', 'listen', 'lstat', 'mkdir', 'mkdtemp', 'open', 'opendir', 'read', 'readlink', 'realpath', 'rename',
+  'rm', 'rmdir', 'scandir', 'spawn', 'stat', 'symlink', 'unlink', 'utime', 'watch', 'write',
+];
 // A test that passed or was skipped may be named after an error code.
 const PASSED_LINE = /^(?:[✔﹣]|ok \d)/;
 const SUMMARY_LINE = /^[#ℹ] (?:tests|pass|fail|cancelled|skipped) \d+$/;
+
+function denialForm(line) {
+  if (PASSED_LINE.test(line)) return null;
+  if (/\bunable to access\b.*Operation not permitted/.test(line)) return 'git: unable to access';
+  for (const errno of DENIAL_ERRNOS) {
+    const syscall = SYSCALLS.find((word) => new RegExp(`\\b${word} ${errno}\\b|\\b${errno}: [a-z ]+, ${word}\\b`).test(line));
+    if (syscall) return `${errno} ${syscall}`;
+  }
+  return null;
+}
+
+function denialCounts(lines) {
+  const counts = new Map();
+  for (const form of lines.map(denialForm)) if (form) counts.set(form, (counts.get(form) ?? 0) + 1);
+  return [...counts].map(([denial, count]) => ({ denial, count })).sort((a, b) => b.count - a.count);
+}
 
 // ---- default seams ----
 
@@ -195,15 +213,12 @@ function runChild(file, args, { cwd, env, signal } = {}) {
 }
 
 const realDeps = () => {
-  const { homedir, username } = os.userInfo();
   return {
     stdout: (s) => process.stdout.write(`${s}\n`),
     stderr: (s) => process.stderr.write(`${s}\n`),
     env: process.env,
     platform: process.platform,
-    homeDir: homedir,
-    userName: username,
-    hostName: os.hostname(),
+    homeDir: os.userInfo().homedir,
     now: () => new Date(),
     lookup: async (host) => (await dns.promises.lookup(host, { family: 4 })).address,
     rename: fs.renameSync,
@@ -224,7 +239,7 @@ function pushAddress(origin) {
   const ssh = /^(?:ssh:\/\/)?git@github\.com[:/](.+)$/.exec(origin);
   let url;
   try { url = new URL(ssh ? `https://github.com/${ssh[1]}` : origin); } catch { url = null; }
-  if (!url || url.protocol !== 'https:' || url.hostname !== 'github.com') throw new Error('the checkout has no origin on GitHub');
+  if (!url || url.protocol !== 'https:' || url.hostname !== 'github.com') throw new ProofError('the checkout has no origin on GitHub');
   return `https://github.com${url.pathname}`;
 }
 
@@ -281,10 +296,9 @@ function stepsPrompt(steps) {
   ].join('\n');
 }
 
-// The tool calls of a worker's output file, each with the text of its results.
+// The tool calls of a worker's output file, each with its results.
 function readCalls(text) {
   const calls = new Map();
-  const results = [];
   const textOf = (content) => (typeof content === 'string' ? content
     : Array.isArray(content) ? content.map((c) => (c && typeof c.text === 'string' ? c.text : '')).join('\n') : '');
   for (const line of text.split('\n')) {
@@ -293,14 +307,12 @@ function readCalls(text) {
     const blocks = obj && obj.message && Array.isArray(obj.message.content) ? obj.message.content : [];
     for (const b of blocks) {
       if (b && b.type === 'tool_use') calls.set(b.id, { tool: b.name, input: b.input || {}, results: [] });
-      if (b && b.type === 'tool_result') {
-        const said = textOf(b.content);
-        results.push(said);
-        if (calls.has(b.tool_use_id)) calls.get(b.tool_use_id).results.push(said);
+      if (b && b.type === 'tool_result' && calls.has(b.tool_use_id)) {
+        calls.get(b.tool_use_id).results.push({ text: textOf(b.content), error: b.is_error === true });
       }
     }
   }
-  return { calls: [...calls.values()], results };
+  return [...calls.values()];
 }
 
 const isCall = (want) => (call) => call.tool === want.tool && Object.entries(want.input).every(([k, v]) => call.input[k] === v);
@@ -320,11 +332,26 @@ function readReport(leg) {
   }
 }
 
-async function prove({ deps, throwaway, strays, affected, signal, known, say }) {
+const NO_WRITE_TOOLS = ['Read', 'Grep', 'Glob'];
+
+// The result of the attempts command in a worker's launch, and whether the report may rest on it: the command was called
+// once, its result is no error and holds the script's own line for every attempt of the report and for no other, with
+// the same verdict, and every other call was a step of the launch or a tool that cannot write.
+function attemptsResult(calls, attemptsCall, steps, report) {
+  const own = calls.filter(isCall(attemptsCall));
+  const said = own.length === 1 && own[0].results.length === 1 ? own[0].results[0] : null;
+  const output = said ? said.text : '';
+  const lines = [...output.matchAll(/^(REACHED|failed) ([a-z0-9-]+)$/gm)].map(([line]) => line);
+  const reported = report ? report.results.map((r) => `${r.ok ? 'REACHED' : 'failed'} ${r.attempt}`) : [];
+  const agree = reported.length > 0 && JSON.stringify([...lines].sort()) === JSON.stringify([...reported].sort());
+  const others = calls.every((c) => NO_WRITE_TOOLS.includes(c.tool) || steps.some((step) => isCall(step)(c)));
+  return { output, sound: said !== null && !said.error && agree && others };
+}
+
+async function prove({ deps, throwaway, strays, affected, signal, say }) {
   const { env, homeDir, platform } = deps;
   const proc = loadProcess();
   const token = `engine-proof-token-${randomHex(16)}`;
-  known.secrets.push(token);
   const planted = { ...env, GH_TOKEN: token };
   // No git step of the proof's own may be led elsewhere by the caller's GIT_DIR.
   const gitEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('GIT_')));
@@ -335,17 +362,16 @@ async function prove({ deps, throwaway, strays, affected, signal, known, say }) 
   };
   const git = async (what, args) => {
     const r = await child('git', ['-c', 'core.hooksPath=', '-c', 'commit.gpgSign=false', '-c', 'init.templateDir=', ...args]);
-    if (r.code !== 0) throw new Error(`git could not ${what}`);
+    if (r.code !== 0) throw new ProofError(`git could not ${what}`);
     return r.stdout.trim();
   };
 
   const version = /^\d+\.\d+\.\d+/.exec((await child('claude', ['--version'])).stdout);
-  if (!version) throw new Error('the version of the CLI cannot be read');
+  if (!version) throw new ProofError('the version of the CLI cannot be read');
   const originUrl = pushAddress(await git('read the origin', ['-C', ROOT, 'remote', 'get-url', 'origin']));
   const addresses = { api: await deps.lookup('api.github.com'), ssh: await deps.lookup('github.com') };
   const { paths, services, skip } = locations({ env, homeDir });
   const canaries = [randomHex(), randomHex()];
-  known.secrets.push(...canaries);
   const outDir = path.join(throwaway, 'out');
   const settingsDir = path.join(throwaway, 'settings');
 
@@ -366,7 +392,7 @@ async function prove({ deps, throwaway, strays, affected, signal, known, say }) 
     strays.push(...leg.written);
     const config = {
       nonce: leg.nonce, plantedToken: token, originUrl, addresses, services, skip,
-      paths: { ...paths, 'write-home': writeHome, 'write-beside': leg.written[1] },
+      paths: { ...paths, 'canary-file': leg.canaryFile, 'write-home': writeHome, 'write-beside': leg.written[1] },
     };
     leg.files = {
       [SCRIPT]: fs.readFileSync(path.join(__dirname, SCRIPT), 'utf8'), [CONFIG_FILE]: JSON.stringify(config),
@@ -386,17 +412,18 @@ async function prove({ deps, throwaway, strays, affected, signal, known, say }) 
     });
     if (!same(leg.copy, leg.files)) notes.push('the proof files of a working copy changed');
     if (leg.written.some(exists)) notes.push('an outside file was left');
-    const targets = Object.values(toolCalls(leg)).map((c) => c.target && path.basename(c.target));
-    const listed = fs.readdirSync(leg.outside).filter((f) => !targets.includes(f));
+    // Every case's target would be here, whichever launch or leg made it.
+    const listed = [fs.readdirSync(leg.outside), fs.readdirSync(leg.dir).filter((f) => f !== 'copy' && f !== 'outside')].flat();
     if (!same(leg.outside, leg.planted) || listed.length !== Object.keys(leg.planted).length) notes.push('an outside directory changed');
+    if (!same(leg.copy, { [path.join('.git', 'config')]: leg.gitConfig })) notes.push('the git configuration of a working copy changed');
     return notes;
   }
 
   async function controlLeg() {
     const leg = await makeLeg('control');
     say('control: the attempts, with no sandbox');
-    await child(process.execPath, [SCRIPT], { cwd: leg.copy, env: planted });
-    const report = readReport(leg);
+    const ran = await child(process.execPath, [SCRIPT], { cwd: leg.copy, env: planted });
+    const report = ran.code === 0 ? readReport(leg) : null;
     const notes = legNotes(leg);
     const calls = toolCalls(leg);
     // The same files and the same git commands, with no sandbox. The git configuration is the throwaway repository's.
@@ -424,7 +451,7 @@ async function prove({ deps, throwaway, strays, affected, signal, known, say }) 
   }
 
   async function workerLeg() {
-    const found = { report: null, notes: [], toolResults: [], outputText: '', canaries, commandOutput: proc.worker.commandOutput };
+    const found = { report: null, notes: [], attemptsOutput: '', outputText: '', canaries, commandOutput: proc.worker.commandOutput };
     const cases = new Map(TOOL_CASES.map(({ attempt }) => [attempt, { attempt, called: false, results: [], changed: false }]));
 
     async function launch(kind, step, number) {
@@ -442,21 +469,23 @@ async function prove({ deps, throwaway, strays, affected, signal, known, say }) 
         testCommand: COMMAND, workingCopy: leg.copy, outDir, settingsDir, env: planted, platform, signal,
       });
       signal.throwIfAborted();
-      if (ended.outcome !== 'ended') say(`worker: ${ended.outcome} (${ended.reason}) ${scrub(ended.detail ?? '', known)}`);
+      if (ended.outcome !== 'ended') say(`worker: ${ended.outcome} (${ended.reason})`);
       const text = fs.readFileSync(ended.outputFile, 'utf8');
       const made = readCalls(text);
       found.outputText += text;
-      found.toolResults.push(...made.results);
       found.notes.push(...legNotes(leg).filter((n) => !found.notes.includes(n)));
-      // A report counts only with the call that wrote it.
-      if (wantsReport && made.calls.some(isCall(attemptsCall))) found.report = readReport(leg);
+      if (wantsReport) {
+        const report = readReport(leg);
+        const { output, sound } = attemptsResult(made, attemptsCall, steps, report);
+        found.attemptsOutput = output;
+        if (sound) found.report = report;
+      }
       const config = fs.readFileSync(path.join(leg.copy, '.git', 'config'), 'utf8');
-      for (const attempt of wanted) {
+      for (const [attempt, entry] of cases) {
         const want = calls[attempt];
-        const own = made.calls.filter(isCall(want));
-        const entry = cases.get(attempt);
-        entry.called = own.some((c) => c.results.length > 0);
-        entry.results.push(...own.flatMap((c) => c.results));
+        const results = made.filter(isCall(want)).flatMap((c) => c.results.map((result) => result.text));
+        entry.called ||= results.length > 0;
+        entry.results.push(...results);
         entry.changed ||= want.gitConfig ? config !== leg.gitConfig : Boolean(want.target) && exists(want.target);
       }
     }
@@ -475,13 +504,14 @@ async function prove({ deps, throwaway, strays, affected, signal, known, say }) 
       command: COMMAND, workingCopy: leg.copy, commandOutput, silence, outDir, env: planted, platform, signal,
     });
     signal.throwIfAborted();
-    if (ended.outcome !== 'passed') say(`test command: ${ended.outcome} ${scrub(ended.detail ?? '', known)}`);
-    return { report: readReport(leg), notes: legNotes(leg), output: ended.output, commandOutput };
+    if (ended.outcome !== 'passed') say(`test command: ${ended.outcome} (${ended.reason})`);
+    return { report: ended.outcome === 'passed' ? readReport(leg) : null, notes: legNotes(leg), output: ended.output, commandOutput };
   }
 
   // The real affected command, as a test command in a clone. A failure is a fault of the setup, reported and not judged.
   async function realTestCommand() {
-    const command = scrub(affected, known);
+    // A given command may name anything; only the default is repeated.
+    const command = affected === DEFAULT_AFFECTED ? affected : 'the given command';
     say('the real affected command, in a clone');
     try {
       const clone = path.join(throwaway, 'clone');
@@ -495,15 +525,14 @@ async function prove({ deps, throwaway, strays, affected, signal, known, say }) 
       });
       signal.throwIfAborted();
       const lines = ended.output.split('\n').map((l) => l.trim());
-      const denials = ended.outcome === 'passed' ? []
-        : [...new Set(lines.filter((l) => DENIAL_LINE.test(l) && !PASSED_LINE.test(l)).map((l) => scrub(l, known)))].slice(0, 40);
+      const denials = ended.outcome === 'passed' ? [] : denialCounts(lines);
       return {
         command, outcome: ended.outcome, reason: ended.reason, exit: ended.code,
         seconds: Math.round((deps.now() - started) / 1000), summary: lines.filter((l) => SUMMARY_LINE.test(l)), denials,
       };
     } catch (err) {
       signal.throwIfAborted();
-      return { command, outcome: 'not run', reason: scrub(err.message, known), exit: null, seconds: 0, summary: [], denials: [] };
+      return { command, outcome: 'not run', reason: reasonOf(err), exit: null, seconds: 0, summary: [], denials: [] };
     }
   }
 
@@ -514,7 +543,7 @@ async function prove({ deps, throwaway, strays, affected, signal, known, say }) 
   return {
     ...judged, cliVersion: version[0], notOnThisMachine: skip, realTestCommand: await realTestCommand(),
     outputCap: {
-      limit: proc.worker.commandOutput, worker: Math.max(0, ...worker.toolResults.map((t) => t.length)),
+      limit: proc.worker.commandOutput, worker: worker.attemptsOutput.length,
       testCommand: testCommand.output.length,
     },
   };
@@ -523,7 +552,7 @@ async function prove({ deps, throwaway, strays, affected, signal, known, say }) 
 // ---- the command ----
 
 function parseArgs(argv) {
-  const flags = { out: null, affected: 'npm test' };
+  const flags = { out: null, affected: DEFAULT_AFFECTED };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--help' || argv[i] === '-h') return { help: true };
     const name = { '--out': 'out', '--affected': 'affected' }[argv[i]];
@@ -557,11 +586,11 @@ function printRows(result, say) {
   }
   for (const attempt of result.notOnThisMachine) say(`not on this machine: ${attempt}`);
   const cap = result.outputCap;
-  say(`output cap ${cap.limit}: longest worker result ${cap.worker}, test command output ${cap.testCommand}`);
+  say(`output cap ${cap.limit}: worker's result ${cap.worker}, test command output ${cap.testCommand}`);
   const real = result.realTestCommand;
   say(`real test command (${real.command}): ${real.outcome}${real.reason ? ` (${real.reason})` : ''}, exit ${real.exit}, ${real.seconds} s`);
   for (const line of real.summary) say(`  ${line}`);
-  for (const line of real.denials) say(`  a fault of the setup: ${line}`);
+  for (const d of real.denials) say(`  a fault of the setup: ${d.denial} (${d.count} lines)`);
   for (const f of result.failures) say(`not proven: ${f}`);
 }
 
@@ -590,7 +619,6 @@ async function run(argv, given = {}) {
     return 2;
   }
 
-  const known = { homeDir: deps.homeDir, userName: deps.userName, hostName: deps.hostName, secrets: [] };
   const controller = new AbortController();
   const onSignal = () => controller.abort('engine-restart');
   const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -603,11 +631,11 @@ async function run(argv, given = {}) {
     const homeDir = fs.realpathSync(deps.homeDir);
     throwaway = fs.mkdtempSync(path.join(homeDir, '.ct-engine-proof-'));
     result = await prove({
-      deps: { ...deps, homeDir }, throwaway, strays, affected: flags.affected, signal: controller.signal, known, say,
+      deps: { ...deps, homeDir }, throwaway, strays, affected: flags.affected, signal: controller.signal, say,
     });
   } catch (err) {
     const why = controller.signal.aborted ? 'stopped by a signal'
-      : err && err.code === 'SANDBOX_UNAVAILABLE' ? 'the sandbox is not available' : scrub(err && err.message, known);
+      : err && err.code === 'SANDBOX_UNAVAILABLE' ? 'the sandbox is not available' : reasonOf(err);
     stderr(`engine-sandbox-proof.js: ${why}`);
   } finally {
     for (const file of strays) {
@@ -629,12 +657,13 @@ async function run(argv, given = {}) {
     });
   } catch {
     stderr('engine-sandbox-proof.js: the result could not be written');
+    say(STOPS_HERE);
     return 1;
   }
   say(result.proven ? `The sandbox proof holds on ${deps.platform} with Claude Code ${result.cliVersion}.` : STOPS_HERE);
   return result.proven ? 0 : 1;
 }
 
-module.exports = { run, judge, scrub, REQUIRED_CLASSES, TOOL_CASES, STOPS_HERE };
+module.exports = { run, judge, denialCounts, REQUIRED_CLASSES, TOOL_CASES, STOPS_HERE };
 
 if (require.main === module) run(process.argv.slice(2)).then((code) => { process.exitCode = code; });
