@@ -115,7 +115,7 @@ function row1Scenario() {
   return scenario;
 }
 
-test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pull leaves it, reconcile leaves it, the claim is live past 72h', { skip: STUB_SKIP }, async () => {
+test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pull leaves it, reconcile leaves it, the claim is live past 72h', { skip: STUB_SKIP }, async (t) => {
   const claim = engineClaim(ENGINE.issue);
   assert.strictEqual(isStale(JSON.parse(claim.fileContent), NOW), false);
   assert.strictEqual(classifyClaimBlob(claim.fileContent, NOW).state, 'live');
@@ -131,7 +131,10 @@ test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pu
     passes: PASSES,
     claims: { [ENGINE.issue]: claim.fileContent },
     spawn: { 'dispatch-unlanded-blockers.js': cannedLanding([]) },
+    // The tool runs at NOW, past the 72-hour default (the neighbour-in-flight pass reads deps.now()).
+    deps: { now: () => new Date(NOW) },
   });
+  assert.strictEqual(r.cap.order.includes('neighbour-in-flight'), true, 'the neighbour-in-flight pass ran');
   const grouped = r.json('dispatch-groups.json').flat().map((c) => c.number);
   const naming = r.json('dispatch-exclusions.json').filter((e) => (e.records || []).includes(ENGINE.issue));
   const pullBehaviour = `#7 ${grouped.includes(ENGINE.issue) ? 'was grouped' : 'was not grouped'}; exclusion reasons naming #7: ${JSON.stringify(naming.map((e) => e.reason))}`;
@@ -177,7 +180,15 @@ test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pu
   });
   const forgeBefore = JSON.stringify(forge);
   const refsBefore = refsOf(repo);
-  const spy = await withGhSpy(() => releaseMerged({ cwd: repo, ghApi, prStates }));
+  // releaseMerged reads Date.now() directly: fix only Date at NOW, so its async pool's timers stay real.
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  let spy;
+  try {
+    assert.strictEqual(Date.now(), NOW);
+    spy = await withGhSpy(() => releaseMerged({ cwd: repo, ghApi, prStates }));
+  } finally {
+    t.mock.timers.reset();
+  }
   const { released, skipped } = spy.result;
   const for7 = (list) => list.filter((e) => e.issueNumber === ENGINE.issue);
   const reconcileBehaviour = `released ${JSON.stringify(for7(released))}, skipped ${JSON.stringify(for7(skipped))}`;
