@@ -13,7 +13,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `weights.json` | In the engine's folder | the maintainer | `engine report` only |
 | `baseline.json` | In the engine's folder | setup, once | `engine report` |
 | `lock` | In the engine's folder | the engine process that holds it | every `engine` command |
-| `lock.take-{hash}` | Beside the lock, for the moment of a takeover | the engine | the engine |
+| `lock.take-{hash}` | Beside the lock, for the moment of a takeover; when a takeover failed it stays until a later takeover settles | the engine | the engine |
 | `waiting.json` | In the engine's folder; the waits that have started and not ended, so an event is written once per wait; each entry is `{since, event, appended}`, and a new reason for the same scope is a new wait | the engine | the engine |
 | `requests/` | In the engine's folder; one JSON file per hand-over request, `{repo, numbers, unchecked}` | `engine once` | the running engine, which consumes it |
 | `named-items.json` | In the engine's folder; the saved list of named items with its position, entries `{repo, number, unchecked, taken}` | `engine once` | the engine |

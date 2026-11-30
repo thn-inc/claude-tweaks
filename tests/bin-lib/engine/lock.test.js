@@ -369,6 +369,30 @@ test('a read error on a request is not "bad": it propagates and the file stays',
   assert.strictEqual(fs.readdirSync(path.join(dir, 'requests')).length, 1);
 });
 
+test('a take chain of TAKE_CHAIN_LIMIT dead owners throws ENGINE_TAKEOVER_STUCK naming the files, and removes nothing', () => {
+  const dir = tmp();
+  const h = (t) => `lock.take-${require('node:crypto').createHash('sha1').update(t).digest('hex').slice(0, 16)}`;
+  const stale = JSON.stringify({ pid: 999, bootId: BOOT, since: 'x', nonce: 'n0' });
+  fs.writeFileSync(lockPath(dir), stale);
+  let prev = stale;
+  const names = [];
+  for (let i = 0; i < 16; i++) { // a literal: raising TAKE_CHAIN_LIMIT leaves a free name at the end, and the takeover wins
+    const text = JSON.stringify({ pid: 900 + i, bootId: BOOT, since: 'x', nonce: `c${i}` });
+    fs.writeFileSync(path.join(dir, h(prev)), text);
+    names.push(h(prev));
+    prev = text;
+  }
+  assert.throws(() => take(dir, 200), (e) => e.code === 'ENGINE_TAKEOVER_STUCK' && names.every((n) => e.message.includes(n)) && e.message.includes(dir));
+  assert.deepStrictEqual(folder(dir), ['lock', ...names].sort());
+});
+
+test('a saved request file that is already gone is not an error', () => {
+  const dir = tmp();
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1], unchecked: false } });
+  const got = lock.takeRequests({ dir, save: (r, name) => fs.unlinkSync(path.join(dir, 'requests', name)) });
+  assert.strictEqual(got.length, 1);
+});
+
 test('an unlink error on a saved request propagates', () => {
   const dir = tmp();
   lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1], unchecked: false } });

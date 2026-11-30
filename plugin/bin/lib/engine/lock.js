@@ -5,8 +5,10 @@
 //  - A stale lock (its pid not alive, another boot id, or text that does not parse) is taken over by name: the
 //    contender creates `lock.take-{hash of the exact stale text}` exclusively. When that name exists and its owner is
 //    dead it tries `lock.take-{hash of that file's text}`, and so on, so each name is won by one process only; a live
-//    owner there means held: false. The winner re-reads `lock` and renames its own over it only when the text is still
-//    the stale one; otherwise it removes its take file and reports held: false. No "unlink then create".
+//    owner there means held: false, and TAKE_CHAIN_LIMIT dead owners in a row throw ENGINE_TAKEOVER_STUCK. The winner
+//    re-reads `lock` and renames its own over it only when the text is still the stale one; otherwise it removes its
+//    take file and, when the lock is gone or stale, retries from the top (a live owner there means held: false).
+//    No "unlink then create".
 //  - release removes the lock only when pid, boot id and nonce are the caller's own.
 // Hand-over requests live in `requests/`, one JSON file each; the lock holder reads, saves, then deletes each one.
 // `bootId` reads the machine's boot through injected deps (no child_process here); a boot id counts as different only
@@ -150,6 +152,13 @@ function takeOver({ dir, stale, mine, pid, bootId: boot, alive, nonce, now }) {
     if (o && sameBoot(o.bootId, boot) && alive(o.pid)) return { held: false, final: true, owner: ownerView(o) };
     name = `lock.take-${hashOf(other)}`; // its owner is gone: the next name in the chain
     dead.push(file);
+  }
+  if (!own && dead.length >= TAKE_CHAIN_LIMIT) {
+    // Every name of the chain is a take file of a dead owner: nothing here will ever clear them, so say what to remove.
+    const err = new Error(`the engine's takeover is stuck: ${dead.length} dead take files in ${dir} (${dead.map((f) => path.basename(f)).join(', ')}); remove them, then start the engine again`);
+    err.code = 'ENGINE_TAKEOVER_STUCK';
+    err.files = dead.map((f) => path.basename(f));
+    throw err;
   }
   if (!own) return { held: false, final: false, owner: ownerView(parseOwner(stale)) };
   const rm = (f) => { try { fs.unlinkSync(f); } catch { /* already gone */ } };
