@@ -56,6 +56,16 @@ function engineClaim(issueNumber) {
   return { fileContent, claimPath };
 }
 
+// The same claim with ttlHours removed, so it falls back to the 72-hour default.
+function claimWithoutTtl(claim) {
+  const defaulted = JSON.parse(claim.fileContent);
+  delete defaulted.ttlHours;
+  return defaulted;
+}
+
+// The entries of a releaseMerged result list that name the engine's issue.
+const for7 = (list) => list.filter((e) => e.issueNumber === ENGINE.issue);
+
 // The mutating calls among gh argv arrays (and a `git push`).
 const WRITE_FIELD_FLAGS = new Set(['-f', '-F', '--field', '--raw-field', '--input']);
 function apiMethod(argv) {
@@ -182,9 +192,7 @@ test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pu
   assert.strictEqual(classified.state, 'live',
     `row 1 (${ROW[1]}): v6 classifyClaimBlob — returned ${JSON.stringify(classified)} for the engine claim at NOW, not state live`);
   // Control: the same claim on the 72-hour default is stale at NOW, so NOW lies past it.
-  const defaulted = JSON.parse(claim.fileContent);
-  delete defaulted.ttlHours;
-  assert.strictEqual(isStale(defaulted, NOW), true,
+  assert.strictEqual(isStale(claimWithoutTtl(claim), NOW), true,
     `row 1 (${ROW[1]}): v6 isStale control — returned false for the claim without ttlHours at NOW, so NOW is not past the 72-hour default`);
 
   // Queue pull, every pass (the neighbour-in-flight pass included).
@@ -215,7 +223,6 @@ test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pu
     issues: { [ENGINE.issue]: { state: 'OPEN', labels: ['ready', 'auto:build', 'size:low', 'bot:in-progress'] } },
   };
   const rel = await runReleaseMerged(t, forge);
-  const for7 = (list) => list.filter((e) => e.issueNumber === ENGINE.issue);
   assertNoChange(1, {
     tool: 'reconcile (releaseMerged)', writes: rel.writes, before: rel.before, after: rel.after,
     behaviour: `released ${JSON.stringify(for7(rel.released))}, skipped ${JSON.stringify(for7(rel.skipped))}`,
@@ -268,8 +275,6 @@ async function runReleaseMerged(t, forge) {
 }
 
 test('AC1.1 AC2.1 AC3.1 row 3: a closed issue — reconcile changes nothing once the engine released its claim, and releases a leftover claim', { skip: STUB_SKIP }, async (t) => {
-  const for7 = (list) => list.filter((e) => e.issueNumber === ENGINE.issue);
-
   await t.test('A: claim already released', async (st) => {
     const tombstone = releasePayload({ issueNumber: ENGINE.issue, runId: ENGINE.runId, reason: 'merged', now: NOW }).tombstoneContent;
     const forge = {
@@ -412,9 +417,7 @@ test('AC1.1 AC2.1 AC3.1 row 2: tidy keeps a live engine claim on an open issue a
   assert.ok(row7 && row7.state === 'live', `row 2 (${ROW[2]}): v6 read-claims.js — ${readBehaviour}`);
 
   // Control: the same claim with ttlHours removed (the 72-hour default) is stale at NOW.
-  const defaulted = JSON.parse(claim.fileContent);
-  delete defaulted.ttlHours;
-  const control = readClaimsRun({ claims: { [`issue-${ENGINE.issue}.json`]: { content: JSON.stringify(defaulted) } } });
+  const control = readClaimsRun({ claims: { [`issue-${ENGINE.issue}.json`]: { content: JSON.stringify(claimWithoutTtl(claim)) } } });
   const controlRow = control.rows.find((r) => r.number === ENGINE.issue);
   const controlReport = `row 2 (${ROW[2]}): v6 read-claims.js control (no ttlHours) — exit ${control.code}, row for #7 ${JSON.stringify(controlRow)}, stderr ${JSON.stringify(control.stderr)}`;
   assert.strictEqual(control.code, 0, controlReport);
@@ -466,7 +469,6 @@ test('AC1.1 AC2.1 AC3.1 row 4: a closed accept:pending issue is listed by the ac
   // Reconcile: the engine released its claim at merge, so the claims tree is empty.
   const forge = { claims: {}, issues: { [ENGINE.issue]: { state: 'CLOSED', labels: ['accept:pending'] } } };
   const r = await runReleaseMerged(t, forge);
-  const for7 = (list) => list.filter((e) => e.issueNumber === ENGINE.issue);
   assertNoChange(4, {
     tool: 'reconcile (releaseMerged)',
     writes: r.writes,
