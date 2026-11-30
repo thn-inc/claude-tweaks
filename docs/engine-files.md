@@ -19,6 +19,10 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `findings.json` | In the item's folder; the text is the reviewer's, written by the engine | the engine | the engine |
 | `workers/` | In the item's folder; the workers' output | the engine | the engine |
 | `workers/{name}.tally.jsonl` | In the item's folder; one worker's running token tally, appended after every message | the engine | the engine, which reads a partial one after a restart |
+| `workers/{name}.out.jsonl` | In the item's folder; every line one worker printed, without the `stream_event` lines | the engine; the text is the worker's | the engine |
+| `workers/test-{tag}/` | In the item's folder, while a test command runs; its private temporary directory | the test command | the test command |
+| `workers/gone-{tag}/` | In the item's folder, for a moment; that directory, renamed to be removed | the engine | nothing |
+| `workers/test-{tag}.pid.json` | In the item's folder, while a test command runs; its process as `{"pid","started"}` | the engine | the engine, after a restart |
 
 ## Event kinds
 
@@ -94,9 +98,39 @@ A handoff card's STATUS line holds one of them.
 
 Engine values: `on`, `off`
 
+The project card's `tests.affected` may hold only letters, digits and `._/:=-`, in words one space apart. It becomes an allow rule of a worker with Bash, so a launch of one is refused for any other value (a quote, `&&` or `*`, for example). The card's validator accepts such a value; the part that admits an item checks the rule.
+
 The project card's merge-grants-from is a YYYY-MM-DD date. Its conventions list is optional; each entry is a convention.
 
 Weight models: `sonnet`, `opus`. Validator rule: at least one of sonnet, opus is required; each one present is checked for the four model-weight fields, and every other key passes unvalidated.
+
+## The launcher's words and files
+
+What `launchWorker` and `runTestCommand` in `plugin/bin/lib/engine/worker.js` return and write. These words are the launcher's own; no validator in `shapes.js` checks them.
+
+| Outcome of a worker | Reasons |
+|---|---|
+| `ended` | null: a success result and exit 0; it says nothing about the work |
+| `died` | `launch-error`: not started, or the engine could not go on recording it; `exit`: any other end |
+| `ceiling` | `turns`, `context` |
+| `interrupted` | `silence`, `engine-restart`, `pause` |
+
+| Outcome of a test command | Reasons |
+|---|---|
+| `passed` | null: exit 0 |
+| `failed` | null: any other exit, or a signal of its own; `launch-error`: the command or its sandbox could not be started, a fault of the setup |
+| `interrupted` | `silence`, `engine-restart`, `pause` |
+
+A tally is one JSON object per line, in this order:
+
+- First line: `{"v":1,"model","effort","account"}`. `model` is the alias the launch asked for; `effort` is `default` when none was asked for.
+- Process line, once, as soon as the worker runs: `{"pid","started"}`. `started` is the start time from the process listing, or null when it could not be read. A file of an earlier version, and one of a worker that was not started, has no such line.
+- Message line, for a message that is new or has grown: `{"id","model","main","u"}`. `main` is false for a subagent's message, and `u` holds the message's largest value of each token kind so far, so the last line of an `id` counts. `model` is the full model id, or null when it is not known yet.
+- Closing line, once: `{"closed":true,"outcome","reason"}`. A file without it belongs to a worker whose engine was stopped.
+
+The worker block made from a tally adds `rewritten` and `byModel`, the tokens of each kind under each model. Its `model` is the asked alias; the keys of `byModel` are full model ids, or the alias for a message that named none.
+
+A hard kill of the engine can leave `test-{tag}/`, `gone-{tag}/` and `test-{tag}.pid.json` in `workers/`, and `worker-*.settings.json` in the engine's settings directory, with no owner. The part that resumes an item first kills what a tally's process line or a pid file names (`killRecorded`) and then removes them.
 
 ## Versions and change
 
