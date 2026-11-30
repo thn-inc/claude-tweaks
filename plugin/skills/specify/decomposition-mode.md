@@ -150,7 +150,7 @@ When `### Approved parts list (checked first)` (Step 1) exited 0, its JSON decid
 
 ### Blockers check (approved parts list)
 
-When `### Approved parts list (checked first)` exited 0, run this check in the main thread, after `record-creation-subissues.md`'s Risk flags pre-pass has drafted every unit's body and key files, and before the first record is created. Judge every unit's risk first, per that file's Scoring; the create loop uses those risks unchanged. When Steps 3-9 are delegated, the handoff carries every unit's judged `risk`, and the delegated Step 3 takes it as written. When Steps 3-9 are delegated, it runs before `mechanical-handoff.md`'s dispatch, right after the pre-pass, as the pre-pass itself does.
+When `### Approved parts list (checked first)` exited 0, run this check in the main thread, after `record-creation-subissues.md`'s Risk flags pre-pass has drafted every unit's body and key files, and before the first record is created. Judge every unit's risk first, per that file's Scoring; the create loop uses those risks unchanged. When Steps 3-9 are delegated, the handoff carries every unit's judged `risk`, and the delegated Step 3 takes it as written; the check itself runs before `mechanical-handoff.md`'s dispatch, right after the pre-pass, as the pre-pass itself does.
 
 1. **The call.** Write the units file with the Write tool to a session temp path: `[{name, risk, body, keyFiles: [{path, change}]}]`, one entry per unit. `risk` is the judged risk without its `risk:` prefix. `keyFiles` come from the unit's `### Key Files` bullets: `path` is the bullet's first backticked span, and `change` is `new` or `modify` by the text after the dash (`modify` when it says neither). Then run:
 

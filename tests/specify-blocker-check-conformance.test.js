@@ -96,7 +96,7 @@ test('the no-gate rule names the blockers check\'s no-human branch as its except
 
 test('the check runs in the main thread, before the mechanical handoff when Steps 3-9 are delegated', () => {
   pin(BC, DM, [
-    'When Steps 3-9 are delegated, it runs before `mechanical-handoff.md`\'s dispatch, right after the pre-pass, as the pre-pass itself does.',
+    'the check itself runs before `mechanical-handoff.md`\'s dispatch, right after the pre-pass, as the pre-pass itself does.',
   ]);
   pin(whole, HAND, [
     'Blockers check result (omit unless the approved branch ran it)',
@@ -189,7 +189,7 @@ test('the held-part override sits inside both create fences, right after the gat
 });
 
 test('the delegated path carries the judged risk per unit and takes it, not judges it again', () => {
-  pin(BC, DM, ['When Steps 3-9 are delegated, the handoff carries every unit\'s judged `risk`, and the delegated Step 3 takes it as written.']);
+  pin(BC, DM, ['When Steps 3-9 are delegated, the handoff carries every unit\'s judged `risk`, and the delegated Step 3 takes it as written;']);
   pin(whole, HAND, [
     'Judged risk per unit (omit unless the approved branch ran the blockers check)',
     'Step 3 takes each unit\'s `risk` as given and never judges it again',
