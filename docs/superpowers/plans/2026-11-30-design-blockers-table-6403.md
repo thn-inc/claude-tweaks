@@ -30,6 +30,8 @@
 
 ### Task 1: Blockers table — definition, parser, agreement rules
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/design-session/parts.js` (header comment; new constants and `parseBlockers`; `parseParts`)
 - Test: `tests/bin-lib/design-session/parts.test.js`
@@ -37,7 +39,9 @@
 **Interfaces:**
 - Produces: `BLOCKERS_HEADER = ['Part', 'Other part', 'Kind', 'Blocks', 'Why', 'Needs']`, `KINDS = ['code', 'interface', 'overlap']` (exported).
 - Produces: `parseParts(designText)` → `{ present, parts, errors, blockers: { present: boolean, rows: Row[], errors: string[] } }`. `errors` is the part-row errors followed by `blockers.errors` (so `checkApproval` and `status.js` see blocker errors with no change). `Row = { part, other, kind, blocks: 'yes'|'no', why, needs }` (cells trimmed; a none value `—`/`-`/empty in Why or Needs reads as `''`).
-- Produces: `parseBlockers(designText, parts)` → `{ present, rows, errors }` (exported; `parseParts` calls it).
+- Produces: `locateBlockers(designText)` → `{ present: boolean, header: lineIndex|null, inPartsRun: boolean, exact: boolean, rows: lineIndex[] }` (exported) — the one locator of the blockers table in the full text, used by `parseBlockers` (Task 1) and `partsDigest` (Task 3). `present` is true whenever a line whose first two `cellsOf` cells are `Part` and `Other part` is found in the `## Parts` section outside a fence (exact or not); `inPartsRun` is true when that line falls inside the parts table's own run of `|` lines (AC2.10); `rows` are the `|` lines after the header and its separator, up to the first non-`|` line (empty when `inPartsRun` or not `exact`).
+- Produces: `locateTable(designText)` stops the parts table's rows at a line whose first two cells are `Part`, `Other part`, so the parts rows, the digest's part rows and `markFiled` all end there.
+- Produces: `parseBlockers(designText, parts)` → `{ present, rows, errors }` (exported; `parseParts` calls it). When `inPartsRun`, it returns `{ present: true, rows: [], errors: [] }` — the AC2.10 error is `parseParts`'s alone, and no agreement errors are added on top.
 
 - [ ] **Step 1: Write the header comment.** Add to `parts.js`'s header, after the parts-table block, the blockers table: where it sits (in `## Parts`, after the parts table with at least one non-table line between), the exact header row, one row per pair of parts that depend on each other or touch the same files, `Part` = the later row's name and `Other part` = the earlier row's, the three kinds' meanings exactly as the spec's second Deliverable states them (`code` always `yes`; `interface` waits for the earliest part that fixes the shape and is built beside the part it was first drawn behind; `overlap` `yes` unless the edits only add, then `no` with `Needs` saying how the part built second merges), the agreement rules (Step 3 list), that `Waits for` is the authority and `Blocks` a checked second copy, and that a `no` row's `Needs` is approved text. Also extend the digest paragraph (Task 3 fills its code). No skill prose restates any of it.
 
@@ -47,12 +51,13 @@
   - `AC2.2` `no` row whose pair has an entry → `/Blocks: no but 'Docs and help' waits for 'Skill steps'/`.
   - `AC2.3` `code` row with `Blocks: no` → `/a code row is always Blocks: yes/`.
   - `AC2.4` `no` row with empty `Needs` (and with `—`) → `/Blocks: no needs a non-empty Needs/`.
+  - `planning decision: empty Why` (spec `## Planning Decisions`): a `yes` row with an empty `Why` (and with `—`) → `/Blocks: yes needs a non-empty Why/`.
   - `AC2.5` unknown part name → `/names unknown part 'Nope'/`.
   - `AC2.6` `Part` is the earlier row → `/'Parser' is the earlier row; Part must be the later row/`.
   - `AC2.7` unknown `Kind` (`shape`) → `/Kind 'shape' is not one of code, interface, overlap/`; unknown `Blocks` (`maybe`) → `/Blocks 'maybe' is not yes or no/`.
   - `AC2.8` two rows for one pair (either orientation) → `/a second row for the pair 'Docs and help' and 'Skill steps'/`.
   - `AC2.9` a `Why` cell holding `|` → `/blockers row \d+: expected 6 cells, found 7 — a '\|' inside Why or Needs splits the row/`.
-  - `AC2.10` blockers table directly under the parts table (no blank line) → `parseParts` errors contain `/row 5: the blockers table header sits directly under the parts table — keep a non-table line between them/`, and no `'#' is` error is reported for the following lines (the parts rows stop at that header).
+  - `AC2.10` blockers table directly under the parts table (no blank line) → `parseParts` errors are exactly `['row 5: the blockers table header sits directly under the parts table — keep a non-table line between them']` (no `'#' is` error for the following lines and no agreement errors — the parts rows stop at that header), `parseParts(...).parts.length === 4`, and `blockers.present === true`.
   - `AC2.11` a header line starting `| Part | Other part |` but not exact (three cases: `Block` typo, `Why`/`Needs` swapped, `Needs` missing) → error naming the line `/blockers header '\| Part \| Other part .*' is not '\| Part \| Other part \| Kind \| Blocks \| Why \| Needs \|'/`, and `blockers.present === true` (never absent).
   - `AC3.1` no blockers table → `errors` deepEqual `[]`, `blockers` deepEqual `{ present: false, rows: [], errors: [] }`.
   - `external refs need no row`: a part waiting for `#7001` and `thn-inc/other#5` with a full table for its part entries → no errors.
@@ -64,7 +69,7 @@
 Run: `node --test tests/bin-lib/design-session/parts.test.js`
 Expected: FAIL (`BLOCKERS_HEADER` undefined / missing errors).
 
-- [ ] **Step 4: Implement.** `parseBlockers(designText, parts)`: over the `## Parts` section's unfenced lines after the parts table, a line whose first two cells (via `cellsOf`) are `Part` and `Other part` is a blockers header; not exactly `BLOCKERS_HEADER` → the AC2.11 error and stop; more than one header → error `a second blockers table`; header not followed by a separator row → error. Rows run until the first non-`|` line. Per row (1-based `blockers row k`): cell count, names known, `Part` later than `Other part` (by `parts[].n`), `Kind`, `Blocks`, code-is-yes, no-needs-Needs, duplicate unordered pair. Then agreement over `parts[].waitsFor` entries that name a part (skip `EXTERNAL_RE`): each has exactly one `yes` row `{part: p.name, other: w}` (AC1.1 message names `row {p.n}` and the entry); each `yes` row has its entry; no `no` row has one. Only when the table is present. In `parseParts`: a data row whose first two cells are `Part`, `Other part` ends the data rows with the AC2.10 error (`row {n}` = its 1-based data-row position); `parseParts` returns `errors: [...partErrors, ...blockers.errors]`. Errors from an unreadable header row (`header === null` etc.) return `blockers: { present: false, rows: [], errors: [] }`.
+- [ ] **Step 4: Implement.** `locateBlockers` per Interfaces. `parseBlockers(designText, parts)`, from `locateBlockers`: not `exact` → the AC2.11 error and stop; more than one header → error `a second blockers table`; header not followed by a separator row → error. Rows run until the first non-`|` line. Per row (1-based `blockers row k`): cell count, names known, `Part` later than `Other part` (by `parts[].n`), `Kind`, `Blocks`, code-is-yes, no-needs-Needs, yes-needs-Why, duplicate unordered pair. Then agreement over `parts[].waitsFor` entries that name a part (skip `EXTERNAL_RE`): each has exactly one `yes` row `{part: p.name, other: w}` (AC1.1 message names `row {p.n}` and the entry); each `yes` row has its entry; no `no` row has one. Only when the table is present. In `parseParts`: when `locateBlockers(...).inPartsRun`, add the AC2.10 error (the data rows already ended there through `locateTable`) (`row {n}` = its 1-based data-row position); `parseParts` returns `errors: [...partErrors, ...blockers.errors]`. Errors from an unreadable header row (`header === null` etc.) return `blockers: { present: false, rows: [], errors: [] }`.
 
 - [ ] **Step 5: Run to verify they pass**
 
@@ -74,6 +79,8 @@ Expected: PASS, 0 failures.
 - [ ] **Step 6: Commit** — `git add plugin/bin/lib/design-session/parts.js tests/bin-lib/design-session/parts.test.js`, message `Add the design blockers table parser and its agreement rules — refs #6403`.
 
 ### Task 2: Order functions — chain, waves, totals — and the #6381 fixtures
+
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/design-session/parts.js`
@@ -90,7 +97,7 @@ Expected: PASS, 0 failures.
   - `sideBySide(rows)` → the rows with `blocks: 'no'`.
   - `orderLines(chain, waveList)` → `{ chain: string, waves: string }`, exactly: `Longest chain: {L} {part|parts} — {n} size:low, {n} size:medium, {n} size:high: {A} → {B} → …` (with `L = 0`: `Longest chain: 0 parts.`) and `Waves: {W} {wave|waves} of {c1}, {c2}, … parts` (with none: `Waves: none.`).
 
-- [ ] **Step 1: Write the fixtures.** Each is a full design text (`# …`, `## Frame` with a `Measure:` line, `## Approaches`, `## Builder check`, `## Parts` with `Status: done`, the parts table, a blank line, the blockers table) holding the twenty parts of `docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/design.md`'s `## Parts` (names, sizes, repositories copied verbatim; Issue cells empty). A header comment line (`<!-- frozen copy of #6381's approved parts; see #6403 -->`) says it is frozen. `order-6381-approved.md`: `Waits for` exactly as approved, and one `code`/`yes` row per blocker. `order-6381-recut.md`, Waits for by row: 1 —; 2: 1; 3: 1, 2; 4: 3; 5: 3; 6: 5, 4; 7: 3; 8: 2; 9: 4, 8; 10: 1; 11: 1; 12: 3, 11; 13: 1; 14: 1; 15: 5, 4, 7, 12; 16: 15; 17: 3; 18: 15, 6; 19: 17, 15, 6; 20: 14 (numbers are row numbers; write the part names). Its blockers table: a `code`/`yes` row per entry, plus three `interface`/`no` rows with `Needs`: (5, 4) Merge needs only Review's findings-file shape, (15, 6) the loop needs only Accept's answer shape, (17, 15) the report needs only the loop's event shape. Both fixtures must parse with `errors: []`.
+- [ ] **Step 1: Write the fixtures.** Each is a full design text (`# …`, `## Frame` with a `Measure:` line, `## Approaches`, `## Builder check`, `## Parts` with `Status: done`, the parts table, a blank line, the blockers table) holding the twenty parts of `docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/design.md`'s `## Parts` (names, sizes, repositories copied verbatim; Issue cells empty). A header comment line (`<!-- frozen copy of #6381's approved parts; see #6403 -->`) says it is frozen. `order-6381-approved.md`: `Waits for` exactly as approved, and one `code`/`yes` row per blocker. `order-6381-recut.md`, Waits for by row: 1 —; 2: 1; 3: 1, 2; 4: 3; 5: 3; 6: 5, 4; 7: 3; 8: 2; 9: 4, 8; 10: 1; 11: 1; 12: 3, 11; 13: 1; 14: 1; 15: 5, 4, 7, 12; 16: 15; 17: 3; 18: 15, 6; 19: 17, 15, 6; 20: 14 (numbers are row numbers; write the part names). Its blockers table: a `code`/`yes` row per entry, plus three `interface`/`no` rows with `Needs`: (5, 4) Merge needs only Review's findings-file shape, (15, 6) the loop needs only Accept's answer shape, (17, 15) the report needs only the loop's event shape. Every `yes` row carries a short non-empty `Why` (the planning decision). Both fixtures must parse with `errors: []`.
 
 - [ ] **Step 2: Write the failing tests:**
   - `AC4.1`: approved fixture → `longestChain(parts)` deepEqual `{ length: 9, parts: [names of rows 1, 2, 3, 4, 5, 6, 15, 17, 19], bySize: {'size:low': 0, 'size:medium': 6, 'size:high': 3} }`.
@@ -114,12 +121,14 @@ Expected: PASS, 0 failures.
 
 ### Task 3: Digest covers the blockers table
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/design-session/parts.js` (`partsDigest`, new `legacyPartsDigest`)
 - Test: `tests/bin-lib/design-session/parts.test.js`
 
 **Interfaces:**
-- Produces: `legacyPartsDigest(designText)` (exported) — today's algorithm unchanged. `partsDigest(designText)` — equals `legacyPartsDigest` when no blockers header is found; otherwise the legacy input lines, then a fixed label line `### Blockers`, then each blockers row's six cells trimmed and joined with ` | `, in table order. A header that is present but malformed (AC2.11) still takes the table-present path (its rows, or none), never the no-table path.
+- Produces: `legacyPartsDigest(designText)` (exported) — today's algorithm unchanged. `partsDigest(designText)` — equals `legacyPartsDigest` when no blockers header is found; otherwise the legacy input lines, then a fixed label line `### Blockers`, then the raw `cellsOf` cells (trimmed, not none-value-normalized, so `—` and `-` hash differently) of each line in `locateBlockers(...).rows`, joined with ` | `, in table order. Whenever `locateBlockers(...).present` (malformed header, or `inPartsRun`, included) the table-present path is taken — label line, then whatever rows were located (possibly none) — never the no-table path.
 
 - [ ] **Step 1: Write the failing tests.** These are the risk proof:
 
@@ -133,7 +142,7 @@ Proof(public-contract): the approval digest is a contract older releases read �
 
 - [ ] **Step 2: Run to verify they fail** — `node --test tests/bin-lib/design-session/parts.test.js` → FAIL on AC7.2/AC8.1.
 
-- [ ] **Step 3: Implement** `partsDigest` per the Interfaces block, reusing `locateTable`'s section scan from Task 1's `parseBlockers` (one locator for the blockers table, used by both).
+- [ ] **Step 3: Implement** `partsDigest` per the Interfaces block over Task 1's `locateBlockers` (one locator for the blockers table, used by both).
 
 - [ ] **Step 4: Run** `node --test tests/bin-lib/design-session/parts.test.js tests/bin-lib/design-session/status.test.js` → PASS.
 
@@ -150,7 +159,7 @@ Proof(public-contract): the approval digest is a contract older releases read �
 
 **Interfaces:**
 - Consumes: Tasks 1-3.
-- Produces: `planFiling(parts, thisRepository, rows = [])` — each `file` entry gains `rows`: the `Row`s with `blocks: 'yes'` and `part === entry.name`, then the `Row`s with `blocks: 'no'` and `entry.name` on either side, in table order. `blockers` unchanged (from `Waits for` only).
+- Produces: `planFiling(parts, thisRepository, rows = [])` — each `file` entry gains `rows`: the `Row`s with `blocks: 'yes'` and `part === entry.name`, then the `Row`s with `blocks: 'no'` and `entry.name` on either side, in table order, each as `{ ...row, otherPart, otherRepository }` where `otherPart` is the row's name on the side that is not this entry and `otherRepository` that part's `Repository` cell as the table spells it (the spec's "naming the other part and its repository"). `blockers` unchanged (from `Waits for` only).
 - Produces: `parts` verb JSON `{ present, parts, errors, estimate, blockers: {present, rows, errors}, chain, waves, waitsForInAll, loosenable, sideBySide, lines: {chain, waves} }`; exit rule unchanged (0 only when present and `errors` empty). `check-approval` passes `parseParts(designText).blockers.rows` to `planFiling`.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -159,7 +168,7 @@ Proof(public-contract): the approval digest is a contract older releases read �
   - cli `parts prints the order`: the recut fixture copied into a scratch folder as `design.md` → exit 0, `chain.length === 6`, `lines.waves === 'Waves: 6 waves of 1, 5, 3, 5, 3, 3 parts'`, `sideBySide.length === 3`.
   - cli `parts verb on an empty blockers table`: header and separator, no rows → no throw, exit per agreement errors.
   - parts `AC9.1`/cli `AC9.2`: an approved four-part design with rows `('Decomposition branch','Parser','code','yes','calls the parser','')`, `('Skill steps','Parser','code','yes','reads parsed parts','')`, `('Docs and help','Decomposition branch','code','yes','documents it','')`, `('Docs and help','Skill steps','overlap','no','', 'adds a section beside it')` with Docs and help waiting only for Decomposition branch → `check-approval --repository thn-inc/claude-tweaks` exits 0; `filing.file` entry Docs and help has `rows` = its yes row then its no row; Skill steps (earlier side of the `no` row) carries its yes row and the `no` row; Parser has `rows: []`; `blockers` of Docs and help is only `[{kind:'sibling', ref:'Decomposition branch'}]`.
-  - parts `AC9.3`: the `no` row's other part in another repository → still in `rows` of the part filed here.
+  - parts `AC9.3`: the `no` row's other part in another repository → still in `rows` of the part filed here, with `otherPart` that part's name and `otherRepository` its repository; on the AC9.1 fixture Skill steps' `no` row has `otherPart: 'Docs and help'`.
 
 - [ ] **Step 2: Run to verify they fail** — `node --test tests/bin-lib/design-session/cli.test.js tests/bin-lib/design-session/parts.test.js` → FAIL.
 
