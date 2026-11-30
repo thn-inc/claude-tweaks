@@ -492,6 +492,11 @@ test('issue() reads gh\'s own line on stderr as text only when stdout holds no e
   assert.strictEqual(e4.failure, 'gh-absent');
 });
 
+test('issue() reads an endpoint-level HTTP 404 (a wrong but well-formed host) as a failed read, not a missing issue', () => {
+  const e = issueError(answering(world(), gql('', 'gh: Not Found (HTTP 404)')));
+  assert.deepStrictEqual([e.status, e.failure], [null, 'network-failure']);
+});
+
 test('issue() with exit 0 and no issue and no error entry is a failed read, not a missing issue', () => {
   const e = issueError(answering(world(), gql({ data: { repository: { issue: null } } }, '', 0)));
   assert.ok(e instanceof claim.GithubError);

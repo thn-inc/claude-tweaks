@@ -185,6 +185,8 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     if (/Could not resolve to a Repository/.test(r.stderr)) return noRepo();
     const err = { ...ghFailure(r), stdout: '' };
     const { failure, status } = classifyGhApiError(err);
+    // an endpoint-level 404 (a wrong but well-formed host) is no proof the issue is missing: a failed read
+    if (status === 404) return new GithubError(what, oneLine(ghErrorText(err) || r.error), { failure: 'network-failure' });
     return new GithubError(what, oneLine(ghErrorText(err) || r.error), { status, failure });
   }
 
