@@ -63,9 +63,11 @@
 // approval, so including them would invalidate every approval) and `## Parts`
 // (its heading line, then each data row's first five cells, trimmed, joined
 // with ` | `); every line is right-trimmed. Issue marks and the Estimate line
-// are outside it, so filing never invalidates it. When the blockers table is
-// present its rows are a further input beside these (a design with no table
-// keeps today's digest, byte for byte).
+// are outside it, so filing never invalidates it. When a blockers header is found
+// (even a malformed one, or one directly under the parts rows) the input gains a
+// further `### Blockers` line, then each row's six cells as written (trimmed, never
+// none-normalised), joined with ` | `, in table order; a design with no blockers
+// header keeps today's digest, byte for byte (legacyPartsDigest is that algorithm).
 //
 // The worth-it measure is `## Frame`'s first `Measure:` line outside a fence, read verbatim; the
 // parent issue carries it under a `## Worth-it measure` heading. `## Filing`
@@ -93,7 +95,8 @@ const TABLE_HEADER = ['#', 'Part', 'Size', 'Repository', 'Waits for', 'Issue'];
 const SIZES = ['size:low', 'size:medium', 'size:high'];
 const ISSUE_COL = TABLE_HEADER.indexOf('Issue');
 const BLOCKERS_HEADER = ['Part', 'Other part', 'Kind', 'Blocks', 'Why', 'Needs'];
-const KINDS = ['code', 'interface', 'overlap'];
+const BLOCKERS_LABEL = '### Blockers';
+const KINDS =['code', 'interface', 'overlap'];
 const BLOCKERS_HEADER_LINE = `| ${BLOCKERS_HEADER.join(' | ')} |`;
 const ESTIMATE_BASIS = 'v6 records no per-size token use in its timing or model-profile data.';
 
@@ -372,8 +375,9 @@ function block(heading, bodyLines) {
 }
 
 // 64-char lowercase hex sha256 of the approval's input; null when Frame,
-// Approaches or Parts is missing.
-function partsDigest(designText) {
+// Approaches or Parts is missing. The input lines are the legacy ones, then
+// BLOCKERS_LABEL and each blockers row's six raw cells when a blockers header is found.
+function digestOf(designText, withBlockers) {
   const frame = sectionLines(designText, FRAME_HEADING);
   const approaches = sectionLines(designText, APPROACHES_HEADING);
   const { lines, present, rows } = locateTable(designText);
@@ -384,9 +388,17 @@ function partsDigest(designText) {
     ...block(FRAME_HEADING, frame.filter(notStatus)),
     ...block(APPROACHES_HEADING, approaches.filter(notStatus)),
     ...block(PARTS_HEADING, rowText),
-  ].join('\n');
-  return crypto.createHash('sha256').update(input, 'utf8').digest('hex');
+  ];
+  const blockers = withBlockers ? locateBlockers(designText) : { present: false, rows: [] };
+  if (blockers.present) {
+    input.push(BLOCKERS_LABEL, ...blockers.rows.map((i) => cellsOf(lines[i]).join(' | ')));
+  }
+  return crypto.createHash('sha256').update(input.join('\n'), 'utf8').digest('hex');
 }
+
+// Today's digest, unchanged: the blockers table is not an input.
+const legacyPartsDigest = (designText) => digestOf(designText, false);
+const partsDigest = (designText) => digestOf(designText, true);
 
 function approvalLine(date, digest) {
   return `Approved: ${date} — digest sha256:${digest}`;
@@ -612,6 +624,6 @@ module.exports = {
   waitsForInAll, waves, longestChain, loosenable, sideBySide, orderLines,
   PARTS_HEADING, APPROVAL_HEADING, FILING_HEADING, FRAME_HEADING, APPROACHES_HEADING, WORTH_IT_HEADING,
   MEASURE_KEY, TABLE_HEADER, BLOCKERS_HEADER, KINDS, SIZES, REPO_RE, locateBlockers, parseBlockers, sameRepository,
-  markRepository, leftForRepository, parseParts, partsDigest, approvalLine, checkApproval, estimate, measure, unitSlug, designSlug, markFiled,
+  markRepository, leftForRepository, parseParts, partsDigest, legacyPartsDigest, approvalLine, checkApproval, estimate, measure, unitSlug, designSlug, markFiled,
   planFiling,
 };

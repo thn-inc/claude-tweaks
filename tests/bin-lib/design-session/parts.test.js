@@ -737,3 +737,58 @@ test('empty parts: chain of zero parts and no waves', () => {
   assert.deepEqual(longestChain([]), { parts: [], length: 0, bySize: { 'size:low': 0, 'size:medium': 0, 'size:high': 0 } });
   assert.deepEqual(orderLines(longestChain([]), waves([])), { chain: 'Longest chain: 0 parts.', waves: 'Waves: none.' });
 });
+
+// --- the approval digest covers the blockers table ---
+const { legacyPartsDigest } = require('../../../plugin/bin/lib/design-session/parts');
+
+test('AC7.1: a design with no blockers table keeps its pre-change digest', () => {
+  assert.equal(partsDigest(UNAPPROVED_FOUR), '95fbd390681e1992d4e0b11188deb449e74b0de8d12a305cd8620abffd703755');
+  assert.equal(partsDigest(UNAPPROVED_FOUR), legacyPartsDigest(UNAPPROVED_FOUR));
+});
+
+test('AC7.2: changing any one cell of a blockers row changes the digest', () => {
+  const base = partsDigest(withBlockers(FULL));
+  const cells = ['Skill steps', 'Decomposition branch', 'overlap', 'no', 'other why', 'other needs'];
+  cells.forEach((value, col) => {
+    const parts = ['Decomposition branch', 'Parser', 'code', 'yes', 'calls the parser', ''];
+    parts[col] = value;
+    const changed = replaced(FULL, 0, `| ${parts.join(' | ')} |`);
+    assert.notEqual(partsDigest(withBlockers(changed)), base, `cell ${col}`);
+  });
+});
+
+test('AC7.2: a none value is hashed as written, so a dash and a hyphen differ', () => {
+  const a = partsDigest(withBlockers(replaced(FULL, 0, brow('Decomposition branch', 'Parser', 'code', 'yes', 'calls the parser', '—'))));
+  const b = partsDigest(withBlockers(replaced(FULL, 0, brow('Decomposition branch', 'Parser', 'code', 'yes', 'calls the parser', '-'))));
+  assert.notEqual(a, b);
+});
+
+test('AC7.3: Issue marks, the Estimate line and the order lines leave the digest unchanged', () => {
+  const t = withBlockers(FULL);
+  const base = partsDigest(t);
+  const marked = designWith([
+    row(1, 'Parser', 'size:low', REPO, '—', `${REPO}#7001`), ...FOUR_ROWS.slice(1), ...blockersTable(FULL),
+  ]);
+  assert.equal(partsDigest(marked), base);
+  assert.equal(partsDigest(t.replace('Estimate: 4 parts', 'Estimate: 9 parts')), base);
+  const withOrder = t.replace('Estimate:', 'Longest chain: Parser, Skill steps\nWaves: 1\nEstimate:');
+  assert.equal(partsDigest(withOrder), base);
+});
+
+test('AC8.1: a table-present digest is not the legacy digest, so a previous release refuses it', () => {
+  const unapproved = withBlockers(FULL);
+  const digest = partsDigest(unapproved);
+  assert.notEqual(legacyPartsDigest(unapproved), digest);
+  const approvedText = unapproved.replace('## Decisions', `## Approval\n\nStatus: done\n\n${approvalLine('2026-11-30', digest)}\n\n## Decisions`);
+  assert.equal(checkApproval(approvedText).reason, 'approved');
+  const lines = approvedText.split('\n');
+  const start = lines.indexOf(BLOCKERS_HEADER_LINE);
+  const previous = lines.filter((_, i) => i < start || i >= start + 2 + FULL.length).join('\n');
+  assert.equal(checkApproval(previous).reason, 'digest-mismatch');
+});
+
+test('AC2.11 digest: a malformed header is never the no-table digest', () => {
+  const bad = withBlockers(FULL).replace(BLOCKERS_HEADER_LINE, '| Part | Other part | Kind | Block | Why | Needs |');
+  const removed = bad.split('\n').filter((l) => !l.startsWith('| Part | Other part |')).join('\n');
+  assert.notEqual(partsDigest(bad), partsDigest(removed));
+});
