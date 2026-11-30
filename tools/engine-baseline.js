@@ -95,7 +95,9 @@ async function run(argv, deps = {}) {
   });
   const file = path.join(engineDir, 'baseline.json');
   writeFileAtomic(file, `${JSON.stringify(b, null, 2)}\n`);
-  stdout(`baseline: ${b.median} over ${b.records.length} records${b.thin ? ', thin' : ''} -> ${file}\n`);
+  // The line shows the median to four decimals; the file keeps it unrounded.
+  const shown = b.median === null ? 'null' : Number(b.median.toFixed(4));
+  stdout(`baseline: ${shown} over ${b.records.length} records${b.thin ? ', thin' : ''} -> ${file}\n`);
   return 0;
 }
 

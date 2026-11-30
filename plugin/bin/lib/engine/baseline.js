@@ -39,10 +39,18 @@ function sessionOf(state) {
   return null;
 }
 
+// Every distinct session id a run-state names (`sessionId` and `owner.sessionId`), for the shared-session check.
+function sessionIdsOf(state) {
+  if (!isObject(state)) return [];
+  const ids = [state.sessionId, isObject(state.owner) ? state.owner.sessionId : null];
+  return [...new Set(ids.filter((id) => typeof id === 'string' && id))];
+}
+
 // { archiveDir, fsImpl? } -> [{ runId, record, sessionId, pr }] in run-id order. Throws when the archive cannot be
 // listed. A run is kept when its directory is one record's (not -standalone), its manifest's lane is not driver (an
 // absent manifest passes), its run-state names a session and a PR number, and no other directory of the archive, of
-// any name (standalone, multi-record, spec), names the same session: the session must have served that run alone.
+// any name (standalone, multi-record, spec), names a session id it names (`sessionId` or `owner.sessionId`): the
+// session must have served that run alone. `sessionId` is the one whose transcript is read.
 function selectRuns({ archiveDir, fsImpl = fs }) {
   const names = fsImpl.readdirSync(archiveDir).sort();
   const shaped = [];
@@ -51,13 +59,13 @@ function selectRuns({ archiveDir, fsImpl = fs }) {
     const dir = path.join(archiveDir, runId);
     if (lstatType(dir, { fsImpl }).type !== 'directory') continue;
     const state = readJsonOrNull(fsImpl, path.join(dir, 'run-state.json'));
-    const sessionId = sessionOf(state);
-    if (sessionId) sessionCount.set(sessionId, (sessionCount.get(sessionId) || 0) + 1);
-    if (RUN_DIR_RE.test(runId)) shaped.push({ runId, dir, state, sessionId });
+    const ids = sessionIdsOf(state);
+    for (const id of ids) sessionCount.set(id, (sessionCount.get(id) || 0) + 1);
+    if (RUN_DIR_RE.test(runId)) shaped.push({ runId, dir, state, sessionId: sessionOf(state), ids });
   }
   const kept = [];
-  for (const { runId, dir, state, sessionId } of shaped) {
-    if (!sessionId || sessionCount.get(sessionId) !== 1) continue;
+  for (const { runId, dir, state, sessionId, ids } of shaped) {
+    if (!sessionId || ids.some((id) => sessionCount.get(id) !== 1)) continue;
     const pr = isObject(state.pr) ? state.pr.number : null;
     if (!Number.isInteger(pr) || pr < 1) continue;
     const manifestFile = path.join(dir, 'manifest.json');
@@ -157,15 +165,35 @@ async function computeBaseline({ archiveDir, configDirs, weights, runner, now = 
   if (typeof runner !== 'function') throw new TypeError('computeBaseline needs a gh runner');
   const qualifying = [];
   const skipped = [];
+  // A record named by more than one record-shaped run directory was built more than once: which run's cost it carries
+  // cannot be told, so it is left out (once, however many of its runs were selected).
+  const runsPerRecord = new Map();
+  for (const name of fs.readdirSync(archiveDir)) {
+    const m = RUN_DIR_RE.exec(name);
+    if (m) runsPerRecord.set(Number(m[1]), (runsPerRecord.get(Number(m[1])) || 0) + 1);
+  }
+  const severalRuns = new Set();
   for (const sel of selectRuns({ archiveDir })) {
+    if (runsPerRecord.get(sel.record) > 1) {
+      if (!severalRuns.has(sel.record)) skipped.push({ record: sel.record, reason: 'record-in-several-runs' });
+      severalRuns.add(sel.record);
+      continue;
+    }
     const q = qualify(sel, { configDirs, runner });
     if (q.skip) skipped.push({ record: sel.record, reason: q.skip });
     else qualifying.push(q.ok);
   }
   qualifying.sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : a.mergedAt > b.mergedAt ? -1 : 0));
   const records = [];
-  for (const q of qualifying.slice(0, MAX_RECORDS)) {
-    const tokens = await tokensOf([q.transcript, ...agentFiles(subagentsDirFor(q.transcript))]);
+  for (const q of qualifying) {
+    if (records.length >= MAX_RECORDS) break;
+    let tokens;
+    try {
+      tokens = await tokensOf([q.transcript, ...agentFiles(subagentsDirFor(q.transcript))]);
+    } catch {
+      skipped.push({ record: q.record, reason: 'unreadable-transcript' });
+      continue;
+    }
     const weighted = weightedKeys(tokens, weights);
     records.push({
       record: q.record, pr: q.pr, mergedAt: q.mergedAt, runId: q.runId, sessionId: q.sessionId,

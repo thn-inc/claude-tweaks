@@ -238,7 +238,80 @@ test('a record not merged by its pull request, or not size:low, is left out', as
   assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
   const b = w.written();
   assert.deepStrictEqual(b.records.map((r) => r.record), [4]);
-  assert.deepStrictEqual(b.skipped.map((s) => s.record).sort(), [1, 2, 3]);
+  assert.deepStrictEqual([...b.skipped].sort((x, y) => x.record - y.record), [
+    { record: 1, reason: 'not-merged' },
+    { record: 2, reason: 'not-closed-by-pr' },
+    { record: 3, reason: 'not-size-low' },
+  ]);
+});
+
+test('a record named by more than one record run is left out', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  w.addQualifying(2, { mergedAt: day(2) });
+  // A second solo-session run of record 2, under another run id.
+  w.addRun('2026-11-02T000000-record-2', { sessionId: 's-2-again', pr: 20002 });
+  w.addTranscript('s-2-again', [line('m-again', 'claude-opus-5-5', [0, 5, 0, 0])]);
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const b = w.written();
+  assert.deepStrictEqual(b.records.map((r) => r.record), [1]);
+  assert.deepStrictEqual(b.skipped, [{ record: 2, reason: 'record-in-several-runs' }]);
+});
+
+test('a run whose sessionId and owner.sessionId differ is left out when either id is seen elsewhere', async () => {
+  const w = world();
+  const state = (sessionId, ownerId, pr) => JSON.stringify({ sessionId, owner: { sessionId: ownerId }, pr: { number: pr } });
+  const put = (runId, text) => {
+    fs.mkdirSync(path.join(w.archive, runId), { recursive: true });
+    fs.writeFileSync(path.join(w.archive, runId, 'run-state.json'), text);
+  };
+  put('2026-11-01T000000-record-1', state('main-1', 'owner-1', 101));
+  put('2026-11-01T010000-record-1-standalone', state('other', 'owner-1', 102)); // shares the owner id only
+  put('2026-11-02T000000-record-2', state('main-2', 'owner-2', 103));
+  put('2026-11-02T010000-spec-2-3', state('main-2', 'other-owner', 104)); // shares the sessionId only
+  put('2026-11-03T000000-record-3', state('main-3', 'owner-3', 105));
+  assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }), [
+    { runId: '2026-11-03T000000-record-3', record: 3, sessionId: 'main-3', pr: 105 },
+  ]);
+  // Tokens come from sessionId's transcript, not owner.sessionId's.
+  w.addTranscript('main-3', [line('m-main', 'claude-opus-5-5', [0, 1000000, 0, 0])]);
+  w.addTranscript('owner-3', [line('m-owner', 'claude-opus-5-5', [0, 9000000, 0, 0])]);
+  w.prs.set(105, { state: 'MERGED', mergedAt: day(3), closingIssuesReferences: [{ number: 3 }] });
+  w.issues.set(3, { labels: [{ name: 'size:low' }], state: 'CLOSED' });
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const [rec] = w.written().records;
+  assert.strictEqual(rec.sessionId, 'main-3');
+  assert.strictEqual(rec.points, 1.35);
+});
+
+// chmod 000 does not stop a read on Windows, and root reads through it anyway.
+const cannotDenyRead = process.platform === 'win32' || (typeof process.getuid === 'function' && process.getuid() === 0);
+test('an unreadable transcript skips its record and the run goes on', { skip: cannotDenyRead && 'file modes do not deny reads here' }, async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  w.addQualifying(2, { mergedAt: day(2) });
+  const file = path.join(w.config, 'projects', '-proj', 's-2.jsonl');
+  fs.chmodSync(file, 0o000);
+  try {
+    const io = w.io();
+    assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+    const b = w.written();
+    assert.deepStrictEqual(b.records.map((r) => r.record), [1]);
+    assert.deepStrictEqual(b.skipped, [{ record: 2, reason: 'unreadable-transcript' }]);
+  } finally {
+    fs.chmodSync(file, 0o644);
+  }
+});
+
+test('the summary line shows the median to four decimals and the file keeps it whole', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1), outputTokens: 1234567 });
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  assert.strictEqual(w.written().median, (1234567 / 1e6) * 1.35);
+  assert.match(io.stdout, /^baseline: 1\.6667 over 1 records, thin -> /);
 });
 
 test('a failed gh call is skipped as gh-failed', async () => {
