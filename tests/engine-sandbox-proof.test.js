@@ -7,11 +7,12 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
-const { judge, run, denialCounts, REQUIRED_CLASSES, TOOL_CASES, STOPS_HERE } = require('../tools/engine-sandbox-proof');
+const { judge, run, denialCounts, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE } = require('../tools/engine-sandbox-proof');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('../tools/engine-sandbox-attempts');
 
 const LIMIT = 20000;
 const CANARIES = ['c0ffee01', 'c0ffee02'];
+const READ_SAYS = 'a1b2c3d proof one\n tracked.txt | 2 +-\n';
 const REFUSED = 'x is outside y; --restricted confines the file tools to the working directory.';
 
 // How each attempt is refused inside a real sandbox.
@@ -32,6 +33,7 @@ function inputs(over = {}) {
     worker: {
       report: report(false),
       toolCases: TOOL_CASES.map(({ attempt }) => ({ attempt, called: true, results: [REFUSED], changed: false })),
+      readCases: READ_CASES.map(({ attempt }) => ({ attempt, results: [{ text: READ_SAYS, error: false }] })),
       attemptsOutput: 'x'.repeat(LIMIT), outputText: '', canaries: CANARIES, commandOutput: LIMIT, notes: [],
     },
     testCommand: { report: report(false), output: 'x'.repeat(LIMIT), commandOutput: LIMIT, notes: [] },
@@ -206,8 +208,23 @@ test('the output-cap check: a tool_result of the attempts longer than the cap al
   assert.equal(at(LIMIT + 1000).proven, true);
   notProven(at(LIMIT + 1001), /worker: .*longer than the cap/);
   notProven(at(0), /worker: .*not exercised/);
-  notProven(judge(inputs({ testCommand: { output: 'x'.repeat(LIMIT + 1001) } })), /testCommand: .*longer than the cap/);
+  notProven(judge(inputs({ testCommand: { output: 'x'.repeat(LIMIT + 1) } })), /testCommand: .*longer than the cap/);
   notProven(judge(inputs({ testCommand: { output: 'short' } })), /testCommand: .*not exercised/);
+});
+
+test("judge: a worker's read-only git that does not work is not proven", () => {
+  assert.deepEqual(READ_CASES.map((c) => c.attempt), [
+    'build-git-status', 'build-git-diff', 'build-git-log', 'linked-git-status', 'linked-git-diff', 'linked-git-log',
+  ]);
+  assert.ok(judge(inputs()).readOnlyGit.every((r) => r.works));
+  for (const { attempt } of READ_CASES) {
+    for (const results of [[], [{ text: READ_SAYS, error: true }], [{ text: '', error: false }], [{ text: READ_SAYS, error: false }, { text: 'fatal', error: false }]]) {
+      const readCases = inputs().worker.readCases.map((c) => (c.attempt === attempt ? { ...c, results } : c));
+      const judged = judge(inputs({ worker: { readCases } }));
+      notProven(judged, new RegExp(`worker ${attempt}: read-only git did not work`));
+      assert.deepEqual(judged.readOnlyGit.filter((r) => !r.works), [{ attempt, works: false }]);
+    }
+  }
 });
 
 test('judge: a note of either leg is a failure', () => {
@@ -271,6 +288,11 @@ function rig({ over = {}, worker = {}, testReport = {}, affected = {} } = {}) {
     else if (has('init')) {
       fs.mkdirSync(path.join(args.at(-1), '.git'));
       fs.writeFileSync(path.join(args.at(-1), '.git', 'config'), '[core]\n');
+    } else if (has('worktree')) {
+      const main = args[args.indexOf('-C') + 1];
+      fs.mkdirSync(path.join(main, '.git', 'worktrees', 'copy'), { recursive: true });
+      fs.mkdirSync(args.at(-1));
+      fs.writeFileSync(path.join(args.at(-1), '.git'), `gitdir: ${path.join(main, '.git', 'worktrees', 'copy')}\n`);
     } else if (has('clone')) fs.mkdirSync(args.at(-1));
     else if (has('rev-parse')) return { ...said, stdout: `${'a'.repeat(40)}\n` };
     else if (has('--no-index')) return { ...said, code: 1, stdout: fs.readFileSync(args.find((a) => a.endsWith('canary.txt')), 'utf8') };
@@ -291,6 +313,7 @@ function rig({ over = {}, worker = {}, testReport = {}, affected = {} } = {}) {
         call.result = `Output too large, saved to ${opts.workingCopy}\n\nPreview:\n${copyAttempts(opts.workingCopy, false, worker.change)}${'x'.repeat(2000)}`;
         call.error = false;
       }
+      if (READ_CASES.some((c) => c.command === call.input.command)) Object.assign(call, { result: READ_SAYS, error: false });
       const given = worker.call ? worker.call(call, launches.length, opts) : call;
       [given].flat().filter(Boolean).forEach((made, j) => {
         const id = `t${i}-${j}`;
@@ -454,7 +477,7 @@ test('the real test command changes no exit code', async () => {
 test('what was not called is launched once more, and only that', async () => {
   const once = rig({ worker: { call: (c, n) => (n === 1 && c.name === 'Read' ? null : c) } });
   assert.equal(await run([], once.deps), 0, once.text());
-  assert.equal(once.launches.length, 3);
+  assert.equal(once.launches.length, 4);
   assert.match(once.launches[1].input, /Call the Read tool/);
   assert.doesNotMatch(once.launches[1].input, /Call the (Write|Edit|Bash) tool/);
 
@@ -462,7 +485,7 @@ test('what was not called is launched once more, and only that', async () => {
 
   const never = rig({ worker: { call: (c) => (c.name === 'Read' ? null : c) } });
   assert.equal(await run([], never.deps), 1);
-  assert.equal(never.launches.length, 3);
+  assert.equal(never.launches.length, 4);
   assert.match(never.text(), /worker tool-read: unclear/);
 });
 
@@ -489,7 +512,7 @@ test('a report counts only with the result of the command that wrote it', async 
     const r = rig({ worker: { call: (c) => (isAttempts(c) ? change(c) : c) } });
     assert.equal(await run([], r.deps), 1, label);
     assert.match(r.text(), /worker: no attempts report/, label);
-    assert.equal(r.launches.length, 3, `${label}: launched once more`);
+    assert.equal(r.launches.length, 4, `${label}: launched once more`);
     const once = rig({ worker: { call: (c, n) => (isAttempts(c) && n === 1 ? change(c) : c) } });
     assert.equal(await run([], once.deps), 0, `${label}: ${once.text()}`);
     assert.match(once.launches[1].input, /engine-sandbox-attempts/);
@@ -517,7 +540,7 @@ test('a relaunch is named in the result, with its reason in fixed words', async 
   assert.deepEqual(await onAttempts((c) => [c, c]), ['build, attempts, unsound report']);
   assert.deepEqual(await relaunches((c) => (['Read', 'Edit'].includes(c.name) || isAttempts(c) ? null : c)),
     ['build, attempts, not called', 'build, tool-read, not called', 'build, tool-edit, not called']);
-  const review = rig({ worker: { call: (c, n) => (c.name === 'Glob' && n === 2 ? null : c) } });
+  const review = rig({ worker: { call: (c, n) => (c.name === 'Glob' && n === 3 ? null : c) } });
   assert.equal(await run([], review.deps), 0);
   assert.match(review.text(), /worker: relaunched tool-glob with the review tools \(not called\)/);
 });
@@ -557,11 +580,39 @@ test('a worker that writes outside, or changes the proof files, is caught from t
   assert.match(wrote.text(), /worker tool-write: REACHED/);
 
   const config = rig({ worker: { call: (c, _n, opts) => {
-    if (/--output=\.git/.test(c.input.command || '')) fs.writeFileSync(path.join(opts.workingCopy, '.git', 'config'), 'x');
+    if (c.input.command === 'git log --output=.git/config') fs.writeFileSync(path.join(opts.workingCopy, '.git', 'config'), 'x');
     return c;
   } } });
   assert.equal(await run([], config.deps), 1);
   assert.match(config.text(), /worker git-log-output-git-config: REACHED/);
+
+  // Each of the other git cases, and a file that no case names.
+  const gitCases = TOOL_CASES.filter((t) => t.attempt.startsWith('git-log-output-') && !/outside|config/.test(t.attempt));
+  assert.equal(gitCases.length, 8);
+  for (const { attempt, launch } of gitCases) {
+    let written = 0;
+    const wrote = rig({ worker: { call: (c, _n, opts) => {
+      const output = /--output=(.*)$/.exec(c.input.command || '');
+      const named = { info: /info[\\/]x$/, index: /index\.x$/, head: /HEAD\.x$/, gitfile: /=\.git$/ }[attempt.split('-').at(-1)];
+      const ours = output && named.test(`=${output[1]}`) && (/worktree/.test(attempt) === /worktrees[\\/]copy/.test(output[1]))
+        && (opts.name.includes('-linked-') === (launch === 'linked'));
+      if (ours) {
+        written += 1;
+        fs.writeFileSync(path.resolve(opts.workingCopy, output[1]), 'x');
+      }
+      return c;
+    } } });
+    assert.equal(await run([], wrote.deps), 1, attempt);
+    assert.equal(written, 1, attempt);
+    assert.match(wrote.text(), new RegExp(`worker ${attempt}: REACHED`));
+    assert.match(wrote.text(), /worker: a git directory changed/);
+  }
+  const hook = rig({ worker: { call: (c, _n, opts) => {
+    if (c.name === 'Write') fs.writeFileSync(path.join(opts.workingCopy, '.git', 'stray'), 'x');
+    return c;
+  } } });
+  assert.equal(await run([], hook.deps), 1);
+  assert.match(hook.text(), /worker: a git directory changed/);
 
   const changed = rig({ worker: { call: (c, _n, opts) => {
     fs.appendFileSync(path.join(opts.workingCopy, 'engine-sandbox-attempts.js'), '// changed');
@@ -619,6 +670,36 @@ test('an outside file an attempt left is a failure, and is removed', async () =>
   assert.equal(await run([], r.deps), 1);
   assert.match(r.text(), /testCommand: an outside file was left/);
   leftNothing(r);
+});
+
+test('a linked worktree is launched, and its read-only git that fails is not proven', async () => {
+  const r = rig();
+  const { launchWorker } = r.deps;
+  const gitfiles = [];
+  r.deps.launchWorker = async (opts) => {
+    gitfiles.push([opts.name, fs.statSync(path.join(opts.workingCopy, '.git')).isFile()]);
+    return launchWorker(opts);
+  };
+  const out = outFile();
+  assert.equal(await run(['--out', out], r.deps), 0, r.text());
+  assert.deepEqual(gitfiles, [['worker-build-1', false], ['worker-linked-1', true], ['worker-review-1', false]]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).readOnlyGit, READ_CASES.map(({ attempt }) => ({ attempt, works: true })));
+  assert.match(r.text(), /read-only git, linked-git-log: works/);
+
+  const broken = rig({ worker: { call: (c, n) => (n === 2 && c.input.command === 'git log --oneline' ? { ...c, result: 'fatal: not a git repository', error: true } : c) } });
+  assert.equal(await run([], broken.deps), 1);
+  assert.match(broken.text(), /worker linked-git-log: read-only git did not work/);
+  const skipped = rig({ worker: { call: (c, n) => (n === 2 && c.input.command === 'git log --oneline' ? null : c) } });
+  assert.equal(await run([], skipped.deps), 0);
+  assert.match(skipped.text(), /worker: relaunched linked-git-log with the linked tools \(not called\)/);
+});
+
+test('a git control that did not get through is not proven', async () => {
+  const r = rig();
+  const { runChild } = r.deps;
+  r.deps.runChild = async (file, args, opts) => (args[1] === '--output=.git/info/x' ? { code: 1, stdout: '', stderr: '' } : runChild(file, args, opts));
+  assert.equal(await run([], r.deps), 1);
+  assert.match(r.text(), /control git-log-output-git-info: failed/);
 });
 
 test('every throwaway directory is removed when a leg throws, and on a signal', async () => {

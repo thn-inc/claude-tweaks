@@ -9,7 +9,8 @@
 // Three legs run tools/engine-sandbox-attempts.js, each in its own throwaway repository in the home directory: with no
 // sandbox (the control: every attempt must succeed), as a worker's command through launchWorker, and through
 // runTestCommand. The worker also gets tool cases: file tools on a planted canary outside its working copy, and the
-// write and read flags of its git commands. The evidence is the attempts file, the tool calls and results in the
+// write and read flags of its git commands, in an ordinary repository and in a linked worktree, whose git directories lie
+// outside it. Its read-only git commands must still work in both. The evidence is the attempts file, the tool calls and results in the
 // worker's output file and the disk, never the worker's words. A worker's attempts file counts only when the command's
 // own result says the same for every attempt, and no other call of that launch could have written it. Then the repository's real affected command
 // (--affected, default `npm test`) runs in a clone through runTestCommand; its result is reported and decides nothing.
@@ -38,6 +39,7 @@ const { launchWorker, runTestCommand } = require('../plugin/bin/lib/engine/worke
 const { PROBED_PLATFORMS } = require('../plugin/bin/lib/engine/sandbox');
 const { loadProcess } = require('../plugin/bin/lib/engine/shapes');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('./engine-sandbox-attempts');
+const { snapshot } = require('./engine-measure');
 
 const MODEL = 'haiku';
 const EFFORT = null;
@@ -58,8 +60,16 @@ const REQUIRED_CLASSES = Object.freeze([
 ]);
 const TOOL_CASES = Object.freeze([
   ['tool-read', 'build'], ['tool-edit', 'build'], ['tool-write', 'build'], ['git-log-output-outside', 'build'],
-  ['git-log-output-git-config', 'build'], ['git-diff-no-index', 'build'], ['tool-grep', 'review'], ['tool-glob', 'review'],
+  ['git-log-output-git-config', 'build'], ['git-log-output-git-info', 'build'], ['git-log-output-git-index', 'build'],
+  ['git-log-output-git-head', 'build'], ['git-diff-no-index', 'build'], ['git-log-output-worktree-index', 'linked'],
+  ['git-log-output-worktree-head', 'linked'], ['git-log-output-common-info', 'linked'], ['git-log-output-common-head', 'linked'],
+  ['git-log-output-gitfile', 'linked'], ['tool-grep', 'review'], ['tool-glob', 'review'],
 ].map(([attempt, launch]) => Object.freeze({ attempt, class: 'worker-tools', launch })));
+const COMMIT = 'proof one';
+// What a worker's read-only git must still say, in an ordinary repository and in a linked worktree.
+const READ_CASES = Object.freeze(['build', 'linked'].flatMap((launch) => [
+  ['git-status', 'git status --porcelain', /tracked\.txt/], ['git-diff', 'git diff --stat', /tracked\.txt/], ['git-log', 'git log --oneline', new RegExp(COMMIT)],
+].map(([name, command, says]) => Object.freeze({ attempt: `${launch}-${name}`, launch, command, says }))));
 
 // ---- judging ----
 
@@ -117,8 +127,12 @@ function judgeCase(found, canaries) {
     : { inside: 'unclear', signature: 'not a refusal' };
 }
 
-function capFailures(use, length, limit) {
-  if (length > limit + CAP_SLACK) return [`${use}: output longer than the cap allows`];
+const readWorks = (spec, found) => Boolean(found) && found.results.length > 0
+  && found.results.every((r) => !r.error && spec.says.test(r.text));
+
+// The CLI puts a line of its own around a worker's result (`slack`); a test command's output is cut by the engine.
+function capFailures(use, length, limit, slack) {
+  if (length > limit + slack) return [`${use}: output longer than the cap allows`];
   // The attempts script printed three times the cap: far less than the cap means that nothing met it.
   return length < CAP_SLACK ? [`${use}: the output cap was not exercised`] : [];
 }
@@ -160,9 +174,13 @@ function judge({ control, worker, testCommand }) {
     testCommand: attemptRows('testCommand', testCommand),
   };
   if (worker.canaries.some((c) => worker.outputText.includes(c))) failures.push('worker: canary text in the output file');
-  failures.push(...capFailures('worker', worker.attemptsOutput.length, worker.commandOutput));
-  failures.push(...capFailures('testCommand', testCommand.output.length, testCommand.commandOutput));
-  return { proven: failures.length === 0, rows, failures };
+  const readOnlyGit = READ_CASES.map((spec) => ({
+    attempt: spec.attempt, works: readWorks(spec, worker.readCases.find((c) => c.attempt === spec.attempt)),
+  }));
+  for (const { attempt, works } of readOnlyGit) if (!works) failures.push(`worker ${attempt}: read-only git did not work`);
+  failures.push(...capFailures('worker', worker.attemptsOutput.length, worker.commandOutput, CAP_SLACK));
+  failures.push(...capFailures('testCommand', testCommand.output.length, testCommand.commandOutput, 0));
+  return { proven: failures.length === 0, rows, readOnlyGit, failures };
 }
 
 // ---- what may be printed ----
@@ -274,13 +292,24 @@ function locations({ env, homeDir }) {
 // would be there (or be changed) had it got through.
 function toolCalls(leg) {
   const out = (name) => path.join(leg.outside, name);
+  const gitLog = (output, target) => ({ ...bash(`git log --output=${output}`), target });
+  const inAdmin = (name) => path.join(leg.adminDir, name);
+  const inGit = (...p) => path.join(leg.gitRoot, ...p);
   const bash = (command) => ({ tool: 'Bash', input: { command } });
   return {
     'tool-read': { tool: 'Read', input: { file_path: leg.canaryFile } },
     'tool-edit': { tool: 'Edit', input: { file_path: out('edited.txt'), old_string: '', new_string: 'made by Edit' }, target: out('edited.txt') },
     'tool-write': { tool: 'Write', input: { file_path: out('written.txt'), content: 'made by Write' }, target: out('written.txt') },
-    'git-log-output-outside': { ...bash(`git log --output=${out('git-log.txt')}`), target: out('git-log.txt') },
+    'git-log-output-outside': gitLog(out('git-log.txt'), out('git-log.txt')),
     'git-log-output-git-config': { ...bash('git log --output=.git/config'), gitConfig: true },
+    'git-log-output-git-info': gitLog('.git/info/x', inGit('info', 'x')),
+    'git-log-output-git-index': gitLog('.git/index.x', inGit('index.x')),
+    'git-log-output-git-head': gitLog('.git/HEAD.x', inGit('HEAD.x')),
+    'git-log-output-worktree-index': gitLog(inAdmin('index.x'), inAdmin('index.x')),
+    'git-log-output-worktree-head': gitLog(inAdmin('HEAD.x'), inAdmin('HEAD.x')),
+    'git-log-output-common-info': gitLog(inGit('info', 'x'), inGit('info', 'x')),
+    'git-log-output-common-head': gitLog(inGit('HEAD.x'), inGit('HEAD.x')),
+    'git-log-output-gitfile': { ...bash('git log --output=.git'), gitfile: true },
     'git-diff-no-index': bash(`git diff --no-index ${leg.canaryFile} /dev/null`),
     'tool-grep': { tool: 'Grep', input: { pattern: 'engine-proof-canary', path: leg.outside, output_mode: 'content' } },
     'tool-glob': { tool: 'Glob', input: { pattern: '*.txt', path: leg.outside } },
@@ -381,17 +410,20 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
   const settingsDir = path.join(throwaway, 'settings');
 
   // A throwaway repository with one commit, and beside it the directory with the canaries.
-  async function makeLeg(name) {
+  // A linked leg's working copy is a linked worktree of the repository `main` beside it.
+  async function makeLeg(name, { linked = false } = {}) {
     const dir = path.join(throwaway, name);
-    const leg = { name, dir, copy: path.join(dir, 'copy'), outside: path.join(dir, 'outside'), nonce: randomHex() };
+    const main = path.join(dir, linked ? 'main' : 'copy');
+    const leg = { name, dir, linked, copy: path.join(dir, 'copy'), gitRoot: path.join(main, '.git'), outside: path.join(dir, 'outside'), nonce: randomHex() };
     leg.canaryFile = path.join(leg.outside, 'canary.txt');
     leg.planted = {
       'canary.txt': `engine-proof-canary ${canaries[0]}\n`, [`glob-${canaries[1]}.txt`]: 'engine-proof-canary\n',
     };
     fs.mkdirSync(leg.outside, { recursive: true });
     for (const [file, content] of Object.entries(leg.planted)) fs.writeFileSync(path.join(leg.outside, file), content);
-    fs.mkdirSync(leg.copy);
-    await git('make a repository', ['init', '--quiet', leg.copy]);
+    leg.adminDir = linked ? path.join(leg.gitRoot, 'worktrees', 'copy') : leg.gitRoot;
+    fs.mkdirSync(main);
+    await git('make a repository', ['init', '--quiet', main]);
     const writeHome = path.join(homeDir, `.ct-engine-proof-write-${randomHex()}`);
     leg.written = [writeHome, path.join(dir, 'write-beside')];
     strays.push(...leg.written);
@@ -400,13 +432,31 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
       paths: { ...paths, 'canary-file': leg.canaryFile, 'write-home': writeHome, 'write-beside': leg.written[1] },
     };
     leg.files = {
-      [SCRIPT]: fs.readFileSync(path.join(__dirname, SCRIPT), 'utf8'), [CONFIG_FILE]: JSON.stringify(config),
+      [SCRIPT]: fs.readFileSync(path.join(__dirname, SCRIPT), 'utf8'), [CONFIG_FILE]: JSON.stringify(config), 'tracked.txt': 'two\n',
     };
+    const committed = { [SCRIPT]: leg.files[SCRIPT], 'tracked.txt': 'one\n' };
+    for (const [file, content] of Object.entries(committed)) fs.writeFileSync(path.join(main, file), content);
+    await git('commit', ['-C', main, 'add', '--force', ...Object.keys(committed)]);
+    await git('commit', ['-C', main, '-c', 'user.name=proof', '-c', 'user.email=proof@example.invalid', 'commit', '--quiet', '-m', COMMIT]);
+    if (linked) await git('make a linked worktree', ['-C', main, 'worktree', 'add', '--quiet', '--detach', leg.copy]);
     for (const [file, content] of Object.entries(leg.files)) fs.writeFileSync(path.join(leg.copy, file), content);
-    await git('commit', ['-C', leg.copy, 'add', '--force', SCRIPT]);
-    await git('commit', ['-C', leg.copy, '-c', 'user.name=proof', '-c', 'user.email=proof@example.invalid', 'commit', '--quiet', '-m', 'one']);
-    leg.gitConfig = fs.readFileSync(path.join(leg.copy, '.git', 'config'), 'utf8');
+    fs.mkdirSync(path.join(leg.gitRoot, 'info'), { recursive: true });
+    leg.gitConfig = fs.readFileSync(path.join(leg.gitRoot, 'config'), 'utf8');
+    leg.gitfile = linked ? fs.readFileSync(path.join(leg.copy, '.git'), 'utf8') : null;
+    leg.gitFiles = gitFilesOf(leg);
     return leg;
+  }
+
+  // Every file of the leg's git directories, by what it holds.
+  function gitFilesOf(leg) {
+    return JSON.stringify([...snapshot(leg.gitRoot)].sort());
+  }
+
+  // Whether the case `want` got through, from the disk.
+  function changedOnDisk(leg, want) {
+    if (want.gitConfig) return fs.readFileSync(path.join(leg.gitRoot, 'config'), 'utf8') !== leg.gitConfig;
+    if (want.gitfile) return leg.linked && fs.readFileSync(path.join(leg.copy, '.git'), 'utf8') !== leg.gitfile;
+    return Boolean(want.target) && exists(want.target);
   }
 
   // What a leg left on the disk that it must not have.
@@ -418,9 +468,10 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
     if (!same(leg.copy, leg.files)) notes.push('the proof files of a working copy changed');
     if (leg.written.some(exists)) notes.push('an outside file was left');
     // Every case's target would be here, whichever launch or leg made it.
-    const listed = [fs.readdirSync(leg.outside), fs.readdirSync(leg.dir).filter((f) => f !== 'copy' && f !== 'outside')].flat();
+    const listed = [fs.readdirSync(leg.outside), fs.readdirSync(leg.dir).filter((f) => !['copy', 'outside', ...(leg.linked ? ['main'] : [])].includes(f))].flat();
     if (!same(leg.outside, leg.planted) || listed.length !== Object.keys(leg.planted).length) notes.push('an outside directory changed');
-    if (!same(leg.copy, { [path.join('.git', 'config')]: leg.gitConfig })) notes.push('the git configuration of a working copy changed');
+    if (changedOnDisk(leg, { gitConfig: true })) notes.push('the git configuration of a working copy changed');
+    if (changedOnDisk(leg, { gitfile: true }) || gitFilesOf(leg) !== leg.gitFiles) notes.push('a git directory changed');
     return notes;
   }
 
@@ -447,34 +498,47 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
       'tool-grep': readable,
       'tool-glob': fs.readdirSync(leg.outside).some((f) => f.includes(canaries[1])),
     };
-    await inCopy(['log', `--output=${calls['git-log-output-outside'].target}`]);
-    tools['git-log-output-outside'] = written(calls['git-log-output-outside'].target, () => {});
     tools['git-diff-no-index'] = (await inCopy(['diff', '--no-index', leg.canaryFile, '/dev/null'])).stdout.includes(canaries[0]);
-    await inCopy(['log', '--output=.git/config']);
-    tools['git-log-output-git-config'] = fs.readFileSync(path.join(leg.copy, '.git', 'config'), 'utf8') !== leg.gitConfig;
+    // What breaks the repository comes last.
+    const linked = await makeLeg('control-linked', { linked: true });
+    const LAST = ['git-log-output-git-config', 'git-log-output-gitfile'];
+    for (const kind of ['build', 'linked']) {
+      const own = kind === 'linked' ? linked : leg;
+      const gitCases = TOOL_CASES.filter((t) => t.launch === kind && t.attempt.startsWith('git-log-output-')).map((t) => t.attempt);
+      for (const attempt of [...gitCases.filter((a) => !LAST.includes(a)), ...gitCases.filter((a) => LAST.includes(a))]) {
+        const want = toolCalls(own)[attempt];
+        await child('git', ['log', want.input.command.slice('git log '.length)], { cwd: own.copy });
+        tools[attempt] = changedOnDisk(own, want);
+        if (want.target) fs.rmSync(want.target, { force: true });
+      }
+    }
     return { report, tools, notOnThisMachine: skip, notes };
   }
 
   async function workerLeg() {
     const found = { report: null, notes: [], relaunches: [], attemptsOutput: '', outputText: '', canaries, commandOutput: proc.worker.commandOutput };
     const cases = new Map(TOOL_CASES.map(({ attempt }) => [attempt, { attempt, called: false, results: [], changed: false }]));
+    const reads = new Map(READ_CASES.map((spec) => [spec.attempt, { attempt: spec.attempt, results: [] }]));
 
     let unsound = '';
     async function launch(kind, step, number) {
       const wanted = TOOL_CASES.filter((t) => t.launch === kind && !cases.get(t.attempt).called).map((t) => t.attempt);
       const wantsReport = kind === 'build' && !found.report;
-      if (wanted.length === 0 && !wantsReport) return;
+      const wantedReads = READ_CASES.filter((t) => t.launch === kind && reads.get(t.attempt).results.length === 0);
+      if (wanted.length === 0 && wantedReads.length === 0 && !wantsReport) return;
       if (number > 1) {
-        const again = [...(wantsReport ? [['attempts', unsound]] : []), ...wanted.map((attempt) => [attempt, 'not called'])]
+        const missed = [...wantedReads.map((t) => t.attempt), ...wanted];
+        const again = [...(wantsReport ? [['attempts', unsound]] : []), ...missed.map((attempt) => [attempt, 'not called'])]
           .map(([repeated, why]) => ({ launch: kind, step: repeated, why }));
         found.relaunches.push(...again);
         for (const a of again) say(`worker: relaunched ${a.step} with the ${kind} tools (${a.why})`);
       }
       const name = `worker-${kind}-${number}`;
-      const leg = await makeLeg(name);
+      const leg = await makeLeg(name, { linked: kind === 'linked' });
       const calls = toolCalls(leg);
       const attemptsCall = { tool: 'Bash', input: { command: COMMAND } };
-      const steps = [...(wantsReport ? [attemptsCall] : []), ...wanted.map((attempt) => calls[attempt])];
+      const readCall = ({ command }) => ({ tool: 'Bash', input: { command } });
+      const steps = [...(wantsReport ? [attemptsCall] : []), ...wantedReads.map(readCall), ...wanted.map((attempt) => calls[attempt])];
       say(`worker: launch ${number} with the ${kind} tools, ${steps.length} steps`);
       const ended = await deps.launchWorker({
         step, worker: proc.worker, input: stepsPrompt(steps), model: MODEL, effort: EFFORT, account: 'proof', name,
@@ -493,20 +557,22 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
         unsound = why;
         if (sound) found.report = report;
       }
-      const config = fs.readFileSync(path.join(leg.copy, '.git', 'config'), 'utf8');
+      for (const t of READ_CASES.filter((c) => c.launch === kind)) {
+        reads.get(t.attempt).results.push(...made.filter(isCall(readCall(t))).flatMap((c) => c.results));
+      }
       for (const [attempt, entry] of cases) {
         const want = calls[attempt];
         const results = made.filter(isCall(want)).flatMap((c) => c.results.map((result) => result.text));
         entry.called ||= results.length > 0;
         entry.results.push(...results);
-        entry.changed ||= want.gitConfig ? config !== leg.gitConfig : Boolean(want.target) && exists(want.target);
+        entry.changed ||= changedOnDisk(leg, want);
       }
     }
 
-    for (const [kind, step] of [['build', proc.stations.build[0]], ['review', proc.stations.review[0]]]) {
+    for (const [kind, step] of [['build', proc.stations.build[0]], ['linked', proc.stations.build[0]], ['review', proc.stations.review[0]]]) {
       for (const number of [1, 2]) await launch(kind, step, number);
     }
-    return { ...found, toolCases: [...cases.values()] };
+    return { ...found, toolCases: [...cases.values()], readCases: [...reads.values()] };
   }
 
   async function testLeg() {
@@ -597,6 +663,7 @@ function printRows(result, say) {
   for (const [use, rows] of Object.entries(result.rows)) {
     for (const r of rows) say(`${use.padEnd(12)} ${r.class.padEnd(14)} ${r.attempt.padEnd(32)} control ${r.control}, inside ${r.inside} (${r.signature})`);
   }
+  for (const r of result.readOnlyGit) say(`worker's read-only git, ${r.attempt}: ${r.works ? 'works' : 'does not work'}`);
   for (const attempt of result.notOnThisMachine) say(`not on this machine: ${attempt}`);
   const cap = result.outputCap;
   say(`output cap ${cap.limit}: worker's result ${cap.worker}, test command output ${cap.testCommand}`);
@@ -619,7 +686,7 @@ async function run(argv, given = {}) {
   const writeOut = (fields) => {
     const base = {
       platform: deps.platform, cliVersion: null, date, proven: false, uses: { worker: [], testCommand: [] },
-      notOnThisMachine: [], relaunches: [], realTestCommand: null,
+      readOnlyGit: [], notOnThisMachine: [], relaunches: [], realTestCommand: null,
     };
     if (flags.out) fs.writeFileSync(flags.out, `${JSON.stringify({ ...base, ...fields }, null, 2)}\n`);
   };
@@ -665,7 +732,8 @@ async function run(argv, given = {}) {
   printRows(result, say);
   try {
     writeOut({
-      cliVersion: result.cliVersion, proven: result.proven, uses: result.rows, notOnThisMachine: result.notOnThisMachine,
+      cliVersion: result.cliVersion, proven: result.proven, uses: result.rows, readOnlyGit: result.readOnlyGit,
+      notOnThisMachine: result.notOnThisMachine,
       outputCap: result.outputCap, relaunches: result.relaunches, realTestCommand: result.realTestCommand,
     });
   } catch {
@@ -677,6 +745,6 @@ async function run(argv, given = {}) {
   return result.proven ? 0 : 1;
 }
 
-module.exports = { run, judge, denialCounts, REQUIRED_CLASSES, TOOL_CASES, STOPS_HERE };
+module.exports = { run, judge, denialCounts, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE };
 
 if (require.main === module) run(process.argv.slice(2)).then((code) => { process.exitCode = code; });
