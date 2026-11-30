@@ -11,7 +11,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const ROOT = path.join(__dirname, '..', '..', '..');
 const LIB = path.join(ROOT, 'plugin', 'bin', 'lib');
-const { claimPayload, isStale, classifyClaimBlob } = require(path.join(LIB, 'issues', 'claims'));
+const { claimPayload, releasePayload, isStale, classifyClaimBlob } = require(path.join(LIB, 'issues', 'claims'));
 const { PASSES } = require(path.join(LIB, 'dispatch', 'queue-pull'));
 const { releaseMerged } = require(path.join(LIB, 'reconcile', 'release-merged'));
 const { createPrStateResolver } = require(path.join(LIB, 'reconcile', 'pr-state-cache'));
@@ -234,4 +234,102 @@ test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pu
   // Detector control: a recorded write, and a moved snapshot, each throw the row's report line.
   assert.throws(() => assertNoChange(1, { tool: 'control', writes: [['issue', 'edit', '7', '--remove-label', 'bot:in-progress']], before: 'a', after: 'a', behaviour: 'x' }), { message: /^row 1 \(.+\): v6 control — x; writes: / });
   assert.throws(() => assertNoChange(1, { tool: 'control', writes: [], before: 'a', after: 'b', behaviour: 'x' }), { message: /^row 1 \(.+\): v6 control — x; writes: / });
+});
+
+// A scratch repo with a github-shaped origin (never fetched), cleaned up with t, and a pass-shared PR-state
+// resolver that finds no PR; releaseMerged runs at NOW under a Date-only mock clock.
+async function runReleaseMerged(t, forge) {
+  const repo = scratchDir('ct-coexist-row3-');
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/w.git'], { cwd: repo });
+  const { ghApi, labelDeletes, unexpected } = forgeApi(forge);
+  const prStates = createPrStateResolver({
+    root: repo,
+    deps: {
+      fetchBatch: async () => null,
+      byNumber: () => null, byBranch: () => null,
+      byNumberAsync: async () => null, byBranchAsync: async () => null,
+    },
+  });
+  const forgeBefore = JSON.stringify(forge);
+  const refsBefore = refsOf(repo);
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  let spy;
+  try {
+    spy = await withGhSpy(() => releaseMerged({ cwd: repo, ghApi, prStates }));
+  } finally {
+    t.mock.timers.reset();
+  }
+  const spyWrites = writesIn(spy.calls);
+  for (const w of spyWrites) applyWrite(forge, w);
+  return {
+    released: spy.result.released, skipped: spy.result.skipped, spyWrites, labelDeletes, unexpected,
+    before: forgeBefore + refsBefore, after: JSON.stringify(forge) + refsOf(repo),
+  };
+}
+
+test('AC1.1 AC2.1 AC3.1 row 3: a closed issue — reconcile changes nothing once the engine released its claim, and releases a leftover claim', { skip: STUB_SKIP }, async (t) => {
+  const for7 = (list) => list.filter((e) => e.issueNumber === ENGINE.issue);
+
+  await t.test('A: claim already released', async (st) => {
+    const tombstone = releasePayload({ issueNumber: ENGINE.issue, runId: ENGINE.runId, reason: 'merged', now: NOW }).tombstoneContent;
+    const forge = {
+      claims: { [`issue-${ENGINE.issue}.json`]: { content: tombstone, sha: 'tombstone-sha' } },
+      issues: { [ENGINE.issue]: { state: 'CLOSED', labels: [] } },
+    };
+    const r = await runReleaseMerged(st, forge);
+    assertNoChange(3, {
+      tool: 'reconcile (releaseMerged)',
+      writes: [
+        ...r.spyWrites, ...r.labelDeletes,
+        ...r.unexpected.map((a) => ['<unexpected ghApi>', ...a]),
+        ...(r.released.length ? [['<released>']] : []),
+      ],
+      before: r.before, after: r.after,
+      behaviour: `released ${JSON.stringify(for7(r.released))}, skipped ${JSON.stringify(for7(r.skipped))}`,
+    });
+
+    // Queue pull: issue 7 is closed, so it is absent from every payload (S1 alone has no #7).
+    const scenario = S1({ full: true });
+    const pullBefore = JSON.stringify(scenario);
+    const pr = pull4(scenario, {
+      passes: PASSES,
+      spawn: { 'dispatch-unlanded-blockers.js': cannedLanding([]) },
+      deps: { now: () => new Date(NOW) },
+    });
+    const pullWrites = writesIn(pr.ghCalls);
+    for (const w of pullWrites) applyWrite(scenario, w);
+    assertNoChange(3, {
+      tool: 'queue pull', writes: pullWrites, before: pullBefore, after: JSON.stringify(scenario),
+      behaviour: `#7 absent from the open queue; ${pullWrites.length} write(s)`,
+    });
+    assert.deepStrictEqual(writesIn(pr.ghCalls), []);
+  });
+
+  await t.test('B: a leftover engine claim on a closed issue', async (st) => {
+    const claim = engineClaim(ENGINE.issue);
+    const forge = {
+      claims: { [`issue-${ENGINE.issue}.json`]: { content: claim.fileContent, sha: 'engine-sha' } },
+      issues: { [ENGINE.issue]: { state: 'CLOSED', labels: ['ready', 'auto:build', 'size:low', 'bot:in-progress'] } },
+    };
+    const r = await runReleaseMerged(st, forge);
+    const released7 = for7(r.released);
+    const claimFile = `claims/issue-${ENGINE.issue}.json`;
+    const isClaimPut = (a) => apiMethod(a) === 'PUT' && a.some((x) => String(x).includes(claimFile));
+    const isLabelDelete = (a) => apiMethod(a) === 'DELETE' && a.some((x) => /\/labels\/bot(:|%3A)in-progress$/i.test(String(x)));
+    const observed = [
+      ...r.spyWrites.map((a) => (isClaimPut(a) ? `PUT ${claimFile}` : `other ${JSON.stringify(a)}`)),
+      ...r.labelDeletes.map((a) => (isLabelDelete(a) ? 'DELETE label bot:in-progress' : `other ${JSON.stringify(a)}`)),
+      ...r.unexpected.map((a) => `unexpected ghApi ${JSON.stringify(a)}`),
+    ];
+    const behaviour = `released ${JSON.stringify(released7)}, skipped ${JSON.stringify(for7(r.skipped))}, tombstone argv ${JSON.stringify(r.spyWrites)}`;
+    const report = `row 3 (${ROW[3]}): v6 reconcile (releaseMerged) — ${behaviour}; writes: ${JSON.stringify(observed)}`;
+    assert.deepStrictEqual(observed, [`PUT ${claimFile}`, 'DELETE label bot:in-progress'], report);
+    assert.strictEqual(released7.length, 1, report);
+    // The released entry carries no reason; it travels in the tombstone PUT's content field.
+    const putContent = r.spyWrites[0].find((x) => String(x).startsWith('content='));
+    const tombstone = JSON.parse(Buffer.from(String(putContent).slice('content='.length), 'base64').toString('utf8'));
+    assert.match(tombstone.reason, /^issue-closed: /, report);
+  });
 });
