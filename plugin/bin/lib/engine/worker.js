@@ -22,19 +22,33 @@
 // Programs. The CLI itself runs outside the sandbox and starts programs by name with the working copy as its
 // directory. So the working copy, which an earlier worker wrote, may not supply one: the child's PATH, `bin` and the
 // toolchain's read roots all leave it out (`programsFor`). This module itself starts only `bin`, /bin/ps and
-// SANDBOX_EXEC, by absolute path; the first two with no inherited environment. Not covered: a link in a PATH directory,
-// or `bin` itself, that goes through the working copy and out of it again; a caller's read path outside the working copy
-// that is a link leading through the working copy and out again; an `outDir`, PATH entry or `bin` under the CLI's own
-// scratch root in /tmp (the CLI's sandbox makes that root writable to a worker).
+// SANDBOX_EXEC, by absolute path; `bin` and /bin/ps with an environment picked here (workerEnv, none), SANDBOX_EXEC with
+// testEnv's. Not covered: a link in a PATH directory, or `bin` itself, that goes through the working copy and out of it
+// again; a caller's read path outside the working copy that is a link leading through the working copy and out again; an
+// `outDir`, PATH entry or `bin` under the CLI's own scratch root in /tmp (the CLI's sandbox makes that root writable to a
+// worker).
 //
 // A test command (`runTestCommand`) runs `sandbox-exec` with seatbeltProfile over `/bin/sh -c`, stdin empty and closed,
-// in the working copy, with a private temporary directory (mode 0700, made under `outDir`, removed on every path
-// without following a link out of it) as its TMPDIR. It resolves to { outcome: passed|failed|interrupted, reason, code,
-// signal, output, cut }. `passed` is exit 0; any other exit, or a signal of its own, is `failed`, as is a start that
-// failed (reason launch-error, the detail at the end of `output`); an abort or silence is `interrupted` (reasons pause,
-// engine-restart, silence); `reason` is null otherwise. `output` is stdout and stderr in arrival order, the last
-// `commandOutput` UTF-16 code units of it; when it was longer, `cut` is true and its first line says how much is kept.
-// A kill that could not be sent, or a pipe that did not close, is a line `[engine: ...]` at the end of `output`.
+// in the working copy, with a private temporary directory (mode 0700, made under `outDir` by a fresh random name) as its
+// TMPDIR. It resolves to { outcome: passed|failed|interrupted, reason, code, signal, output, cut, detail }. `passed` is
+// exit 0; any other exit, or a signal of its own, is `failed`, as is a start that failed (reason launch-error); an abort
+// or silence is `interrupted` (reasons pause, engine-restart, silence); `reason` is null otherwise. A failure of
+// `sandbox-exec` itself (exit 71, a profile it cannot parse) is not told apart: it reads as `failed` with reason null.
+// `output` is stdout and stderr in arrival order, the last `commandOutput` UTF-16 code units of it, all of it the
+// command's: when it was longer, `cut` is true and its first line says how much is kept. What the engine has to say (the
+// launch error, a signal that could not be sent, a pipe that did not close, a temporary directory that was not removed)
+// is `detail`, null when there is nothing; it may carry text the child caused: untrusted.
+//
+// The temporary directory is taken away before it is removed. A command that exits by itself can leave a descendant
+// that still writes there, and removing by path while it swaps a subdirectory for a link would delete what the link
+// leads to, with the engine's authority (measured: 2881 of 3000 outside files lost on Node 20.12, 2998 on 22.23). So the
+// engine renames it to a fresh sibling under `outDir`, which the profile does not make writable (refused if it were),
+// and removes that: Seatbelt matches the new path, so a survivor can no longer write there. When the rename fails
+// nothing is removed recursively, and `detail` says so. Open file descriptors a survivor already holds keep working.
+//
+// Residual, an obligation on the part that commits: a descendant that outlives a command that ended by itself is not
+// killed, and keeps write access to the working copy after the verdict. The part that commits must commit the tree
+// that was tested, not read the working copy again, and treat the working copy as still writable.
 
 const cp = require('node:child_process');
 const crypto = require('node:crypto');
@@ -654,13 +668,21 @@ async function runTestCommand(opts, deps) {
   const roots = toolchainReads(command, { checked, programs, toolchain: own.toolchain });
   const readPaths = [...new Set([...checked.readPaths, ...roots])];
 
+  // Every refusal that depends on the directory's name comes before anything is written. The names are fresh and
+  // random; the sibling it is taken away to must lie outside every path the profile makes writable.
+  const tag = crypto.randomBytes(8).toString('hex');
+  const tmpDir = path.join(checked.outDir, `test-${tag}`);
+  const taken = path.join(checked.outDir, `gone-${tag}`);
+  const profile = seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths });
+  if ([checked.workingCopy, tmpDir].some((writable) => isAncestorOrSelf(writable, taken))) {
+    throw new Error('the temporary directory cannot be taken away to a place the command cannot write');
+  }
+
   fs.mkdirSync(checked.outDir, { recursive: true });
-  let tmpDir = null;
+  fs.mkdirSync(tmpDir, { mode: 0o700 });
+  let result = null;
+  let failure = null;
   try {
-    tmpDir = fs.mkdtempSync(path.join(checked.outDir, 'test-'));
-    fs.chmodSync(tmpDir, 0o700);
-    tmpDir = canonicalRealpath(tmpDir);
-    const profile = seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths });
     const keeper = tailKeeper(commandOutput);
     const run = await supervise({
       file: SANDBOX_EXEC, args: ['-p', profile, '/bin/sh', '-c', command],
@@ -670,17 +692,36 @@ async function runTestCommand(opts, deps) {
     }, own);
     const { cut, text } = keeper.result();
     const { cause } = run;
-    const outcome = cause ? (cause.outcome === 'died' ? 'failed' : cause.outcome) : run.code === 0 ? 'passed' : 'failed';
-    const lines = [...(cause && cause.detail ? [`[launch-error: ${cause.detail}]`] : []), ...run.notes.map((n) => `[engine: ${n}]`)];
-    const gap = lines.length > 0 && text !== '' && !text.endsWith('\n') ? '\n' : '';
-    return {
-      outcome, reason: cause ? cause.reason : null, code: run.code ?? null, signal: run.exitSignal ?? null,
-      output: text + gap + lines.join('\n'), cut,
+    result = {
+      outcome: cause ? (cause.outcome === 'died' ? 'failed' : cause.outcome) : run.code === 0 ? 'passed' : 'failed',
+      reason: cause ? cause.reason : null, code: run.code ?? null, signal: run.exitSignal ?? null, output: text, cut,
+      notes: [...(cause && cause.detail ? [cause.detail] : []), ...run.notes],
     };
-  } finally {
-    if (tmpDir !== null) {
-      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* a failed removal changes no outcome */ }
-    }
+  } catch (err) {
+    failure = err;
+  }
+  const removal = takeAway(tmpDir, taken);
+  if (failure) {
+    if (removal.length > 0) failure.message += ` (${removal.join('; ')})`;
+    throw failure;
+  }
+  const { notes, ...rest } = result;
+  return { ...rest, detail: [...notes, ...removal].join('; ') || null };
+}
+
+// Renames the directory to `taken`, then removes that. Returns what is worth saying. A rename that failed leaves the
+// directory where it is: removing it by its name could be redirected by a descendant that swaps a part for a link.
+function takeAway(dir, taken) {
+  try {
+    fs.renameSync(dir, taken);
+  } catch (err) {
+    return [`the temporary directory ${dir} could not be taken away and was left: ${describe(err)}`];
+  }
+  try {
+    fs.rmSync(taken, { recursive: true, force: true });
+    return [];
+  } catch (err) {
+    return [`the temporary directory ${taken} could not be removed: ${describe(err)}`];
   }
 }
 

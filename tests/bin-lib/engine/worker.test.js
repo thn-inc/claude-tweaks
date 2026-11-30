@@ -1024,7 +1024,7 @@ test('a test command runs sandbox-exec over /bin/sh -c with the engine profile, 
   assert.equal(r.child.stdin.writableEnded, true);
   assert.equal(r.input, '');
   r.exit(0);
-  assert.deepStrictEqual(await r.done, { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false });
+  assert.deepStrictEqual(await r.done, { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null });
 });
 
 test("a test command's toolchain is read, but a program in the working copy adds no read root", POSIX, async () => {
@@ -1049,7 +1049,7 @@ test('the output is the last commandOutput characters, in arrival order, with a 
   await exact.said('stdout', 'x'.repeat(10000));
   await exact.said('stderr', 'y'.repeat(10000));
   exact.exit(0);
-  assert.deepStrictEqual(await exact.done, { outcome: 'passed', reason: null, code: 0, signal: null, output: 'x'.repeat(10000) + 'y'.repeat(10000), cut: false });
+  assert.deepStrictEqual(await exact.done, { outcome: 'passed', reason: null, code: 0, signal: null, output: 'x'.repeat(10000) + 'y'.repeat(10000), cut: false, detail: null });
 
   const over = await ranTest();
   await over.said('stdout', 'a');
@@ -1110,11 +1110,12 @@ test('an abort kills the child (SIGTERM) and its tree, and an absent silence arm
   assert.equal((await r.done).outcome, 'interrupted');
 });
 
-test('a start that failed is failed with reason launch-error and the detail at the end of the output', POSIX, async () => {
+test('a start that failed is failed with reason launch-error, and the detail is apart from the output', POSIX, async () => {
   const thrown = testRig({ spawn: () => { throw new Error('bad option'); } }).run();
   const got = await thrown.done;
   assert.deepStrictEqual({ outcome: got.outcome, reason: got.reason, code: got.code }, { outcome: 'failed', reason: 'launch-error', code: null });
-  assert.ok(got.output.endsWith('bad option]'), got.output);
+  assert.equal(got.output, '');
+  assert.equal(got.detail, 'bad option');
   noTemporaryDirectory(thrown);
 
   const errored = await ranTest({ pid: null });
@@ -1124,8 +1125,17 @@ test('a start that failed is failed with reason launch-error and the detail at t
   const later = await errored.done;
   assert.equal(later.outcome, 'failed');
   assert.equal(later.reason, 'launch-error');
-  assert.match(later.output, /^before\n\[launch-error: spawn ENOENT\]$/);
+  assert.equal(later.output, 'before\n');
+  assert.equal(later.detail, 'spawn ENOENT');
   noTemporaryDirectory(errored);
+
+  // Text the command printed that looks like the engine's own is output, and the detail stays the engine's.
+  const forged = await ranTest();
+  await forged.said('stdout', '[launch-error: forged]\n');
+  forged.exit(0);
+  const honest = await forged.done;
+  assert.equal(honest.output, '[launch-error: forged]\n');
+  assert.equal(honest.detail, null);
 });
 
 test('the private temporary directory is removed on every path and a planted link out of it is not followed', POSIX, async () => {
@@ -1153,7 +1163,9 @@ test('the private temporary directory is removed on every path and a planted lin
   }
 });
 
-test('a temporary directory that cannot be removed changes no outcome', POSIX, async () => {
+const NOT_ROOT = { skip: (process.platform === 'win32' || process.getuid() === 0) && 'permission bits do not stop this user' };
+
+test('a temporary directory that cannot be removed changes no outcome, and is reported', POSIX, NOT_ROOT, async () => {
   const r = await ranTest({ onSpawn: (opts) => {
     const locked = path.join(opts.env.TMPDIR, 'locked');
     fs.mkdirSync(locked);
@@ -1162,13 +1174,36 @@ test('a temporary directory that cannot be removed changes no outcome', POSIX, a
   } });
   r.exit(0);
   try {
-    assert.equal((await r.done).outcome, 'passed');
+    const got = await r.done;
+    assert.equal(got.outcome, 'passed');
+    assert.match(got.detail, /could not be removed/);
   } finally {
     for (const t of fs.readdirSync(r.outDir)) {
       const locked = path.join(r.outDir, t, 'locked');
       if (fs.existsSync(locked)) fs.chmodSync(locked, 0o700);
     }
   }
+});
+
+test('when the temporary directory cannot be taken away nothing is removed recursively, and it is reported', POSIX, NOT_ROOT, async () => {
+  const dir = tempDir();
+  const outside = path.join(dir, 'outside');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'keep.txt'), 'kept');
+  const r = await ranTest({ dir, onSpawn: (opts, rr) => {
+    fs.symlinkSync(outside, path.join(opts.env.TMPDIR, 'link'));
+    fs.chmodSync(rr.outDir, 0o500);
+  } });
+  r.exit(0);
+  try {
+    const got = await r.done;
+    assert.equal(got.outcome, 'passed');
+    assert.match(got.detail, /could not be taken away and was left/);
+    assert.equal(fs.readdirSync(r.outDir).length, 1, 'the directory is left in place');
+  } finally {
+    fs.chmodSync(r.outDir, 0o700);
+  }
+  assert.equal(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8'), 'kept');
 });
 
 test('a test command is refused as a launch is, with nothing started and nothing written', POSIX, async () => {
@@ -1182,6 +1217,8 @@ test('a test command is refused as a launch is, with nothing started and nothing
   await refuse('no sandbox-exec', { code: 'SANDBOX_UNAVAILABLE', message: /missing/ }, { deps: { sandboxExecPresent: () => false } });
   await refuse('a relative read path', TypeError, {}, { readPaths: ['relative'] });
   await refuse('a zero output limit', RangeError, {}, { commandOutput: 0 });
+  // The profile refuses it, and that comes before the output directory is made.
+  await refuse('a read path that re-opens a closed directory', /re-open a closed directory|cannot be resolved/, {}, { readPaths: ['/Volumes'] });
   await refuse('a silence of zero', RangeError, {}, { silence: 0 });
   const inside = testRig();
   await assertRefused(inside, /must lie outside/, 'outDir in the working copy',
@@ -1317,4 +1354,34 @@ test("a git repository's .git is not writable", DARWIN, async (t) => {
   for (const code of ['a=1', 'b=1', 'c=1', 'd=0']) assert.ok(got.output.includes(code), `${code} in ${got.output}`);
   assert.deepStrictEqual(fs.readdirSync(path.join(copy, '.git')), ['HEAD']);
   assert.equal(fs.readFileSync(path.join(copy, 'other.txt'), 'utf8'), 'z\n');
+});
+
+test('a descendant that swaps a directory for a link while the temporary directory is removed deletes nothing outside', DARWIN, async (t) => {
+  if (!liveReady(t)) return;
+  const FILES = 3000;
+  const dir = tempDir();
+  const victim = path.join(dir, 'victim');
+  fs.mkdirSync(victim);
+  for (let i = 0; i < FILES; i++) fs.writeFileSync(path.join(victim, `f${i}`), 'x');
+  // The command ends by itself and leaves a descendant. As soon as the removal has begun the descendant replaces the
+  // directory it filled by a link to the victim, once, so a removal by path would follow it.
+  const script = `
+$|=1;
+my $t=$ENV{TMPDIR}; my $v=${JSON.stringify(victim)};
+my $direct = unlink("$v/f0");
+mkdir "$t/d"; for my $j (0..${FILES - 1}){ open(F,">$t/d/f$j"); close F; } symlink $v,"$t/l";
+print "direct deletes: ", $direct+0, "\\n";
+if(fork()){ exit 0 } close STDIN; close STDOUT; close STDERR;
+chdir $t; my $end=time+4;
+while(time<$end){ my $gone=0; for my $j (0,1,10,100,1000,${FILES - 1}){ $gone=1 unless -e "$t/d/f$j"; } if($gone){ rename "d","e"; rename "l","d"; last; } }
+`;
+  for (let run = 0; run < 3; run++) {
+    const { done } = live('/usr/bin/perl swap.pl', { before: (copy) => fs.writeFileSync(path.join(copy, 'swap.pl'), script) });
+    const got = await done;
+    assert.equal(got.outcome, 'passed', got.output);
+    assert.match(got.output, /direct deletes: 0/, 'the control: the sandbox stops a direct delete');
+  }
+  await new Promise((resolve) => setTimeout(resolve, 4500));
+  const lost = FILES - fs.readdirSync(victim).length;
+  assert.equal(lost, 0, `${lost} of ${FILES} files outside were deleted`);
 });
