@@ -582,7 +582,33 @@ test('step 8 works the parts out in parts.js\'s table and fixes every reported e
     [/set `Status: done`/, 'step 8: confirmed then done'],
   ]);
   assertHas(STEP8, PARTS_CALL, 'step 8: parts call missing');
-  assert.ok(!/^\s*(?:\| *#|Estimate:)/m.test(STEP8.replace(/```[\s\S]*?```/g, '')), 'step 8 restates the table grammar');
+  const RESTATES = /^\s*(?:\| *#|\| *Part \||Estimate:|Longest chain:|Waves:)/m;
+  assert.ok(!RESTATES.test(STEP8.replace(/```[\s\S]*?```/g, '')), 'step 8 restates the table grammar');
+  for (const line of ['| Part | Other part | Kind |', 'Longest chain: 3 parts', 'Waves: 2']) assert.ok(RESTATES.test(`${STEP8}\n${line}`), `restating guard misses ${line}`);
+});
+
+test('AC10.1: step 8 cuts the chain in five actions, from the declared blockers, and shows the result', () => {
+  pinFacts(STEP8, [
+    [/Under the parts table, with a line of text between, write the blockers table the same file's header defines/, 'step 8: the blockers table is written under the parts, by the header'],
+    [/`lines\.chain` and `lines\.waves` under it, also exactly as printed/, 'step 8: the chain and waves lines are written as printed'],
+    [/the chain it prints is the chain of the declared blockers, not a verified fact/, 'step 8: the chain is the declared one, not a verified fact'],
+    [/A blocker's kind and reason are your judgment, and the maintainer approves them as that/, 'step 8: kind and reason are judgment, approved as that'],
+    [/1\. Write a row for every blocker and every pair of parts that share files\./, 'step 8: action 1, a row for every blocker and shared-file pair'],
+    [/2\. Run the check and read the longest chain\./, 'step 8: action 2, run the check and read the chain'],
+    [/3\. For each `interface` blocker on a long chain, and each `overlap` blocker whose edits only add, make the part wait for the earliest part that fixes the shape: set its row to `Blocks: no`, take the entry out of `Waits for`, and fill `Needs`\./, 'step 8: action 3, wait for the part that fixes the shape'],
+    [/4\. Run the check again and read which parts lost something from what they wait for in all \(`waitsForInAll`, before against after\)\. Where a part lost something it still needs, add a direct blocker with its own row\. This is a judgment step; common examples, not a full list, are a part that merges, deletes, switches something on, or reads what the lost part writes/, 'step 8: action 4, read what was lost, a lost need gets a direct blocker, by judgment'],
+    [/After action 4's last check, rewrite `estimate\.line`, `lines\.chain` and `lines\.waves` beneath the table exactly as printed/, 'step 8: the order lines are rewritten after the re-cut'],
+    [/the output must show `blockers\.present: true`/, 'step 8: the check output must show blockers.present true'],
+    [/5\. Show the parts, the blockers, the chain before and after, and the waves, and name each side-by-side pair that has a part you expect to be high-risk\./, 'step 8: action 5, show the result and name the risky side-by-side pairs'],
+    [/When several parts wait for one part only for its shapes, propose a first part that fixes them/, 'step 8: propose a first part that fixes shared shapes'],
+  ]);
+  const actions = [/\n1\. Write a row/, /\n2\. Run the check/, /\n3\. For each `interface`/, /\n4\. Run the check again/, /\n5\. Show the parts/];
+  const at = (text) => actions.map((re) => text.search(re));
+  const ordered = (text) => at(text).every((i, k, a) => i !== -1 && (k === 0 || a[k - 1] < i));
+  assert.ok(ordered(STEP8), 'step 8: the five actions are out of order');
+  const swapped = STEP8.replace('\n2. Run the check and', '\n9. Run the check and').replace('\n3. For each', '\n2. Run the check and').replace('\n9. Run the check and', '\n3. For each');
+  assert.notEqual(swapped, STEP8);
+  assert.ok(!ordered(swapped), 'step 8: the order check must go red on a swap');
 });
 
 test('AC6.1: step 9 asks for a new approval before changing an approved frame, approach or parts', () => {
@@ -598,6 +624,14 @@ test('AC6.1: step 9 asks for a new approval before changing an approved frame, a
     [/`by: maintainer`/, 'step 9: the decision is by the maintainer'],
   ]);
   assertHas(STEP9, DIGEST_CALL, 'step 9: digest call missing');
+});
+
+test('AC10.2: step 9 shows the blockers table, the longest chain and the waves, with the approve option unchanged', () => {
+  pinFacts(STEP9, [
+    [/the `## Parts` table, its blockers table, the longest chain and the waves, and its estimate/, 'step 9: shows the blockers table, the chain and the waves'],
+    [/the frame, the chosen approach, the parts, their blockers and the estimate/, 'step 9: the approval covers the blockers'],
+    [/`Approve the design, its parts and estimate \(Recommended\)` — or `Change something first`/, 'step 9: the approve option label is unchanged'],
+  ]);
 });
 
 test('step 10 files only through /claude-tweaks:specify', () => {
