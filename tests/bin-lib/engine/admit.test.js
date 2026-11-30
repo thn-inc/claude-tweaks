@@ -243,6 +243,8 @@ test('questions: five held checkpoints in the repository wait; four do not; anot
   const w = world();
   for (let n = 100; n < 104; n++) seedItem(w, n, { held: heldQ, tested: true });
   assert.strictEqual(run(w).ok, true);
+  seedItem(w, 7, { held: heldQ, tested: true }); // the item's own held checkpoint is not another question
+  assert.strictEqual(run(w).ok, true);
   seedItem(w, 104, { held: heldQ, tested: true });
   const r = run(w);
   assert.deepStrictEqual([r.ok, r.waiting], [false, 'questions']);
