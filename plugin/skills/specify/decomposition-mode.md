@@ -150,7 +150,7 @@ When `### Approved parts list (checked first)` (Step 1) exited 0, its JSON decid
 
 ### Blockers check (approved parts with a blockers table)
 
-When `### Approved parts list (checked first)` exited 0 and the folder's `design.md` has a blockers table, run this check in the main thread, after `record-creation-subissues.md`'s Risk flags pre-pass has drafted every unit's body and key files, and before the first record is created. Judge every unit's risk first, per that file's Scoring; the create loop uses those risks unchanged. When Steps 3-9 are delegated, it runs before `mechanical-handoff.md`'s dispatch, right after the pre-pass, as the pre-pass itself does.
+When `### Approved parts list (checked first)` exited 0, run this check in the main thread, after `record-creation-subissues.md`'s Risk flags pre-pass has drafted every unit's body and key files, and before the first record is created. Judge every unit's risk first, per that file's Scoring; the create loop uses those risks unchanged. When Steps 3-9 are delegated, it runs before `mechanical-handoff.md`'s dispatch, right after the pre-pass, as the pre-pass itself does.
 
 1. **The call.** Write the units file with the Write tool to a session temp path: `[{name, risk, body, keyFiles: [{path, change}]}]`, one entry per unit. `risk` is the judged risk without its `risk:` prefix. `keyFiles` come from the unit's `### Key Files` bullets: `path` is the bullet's first backticked span, and `change` is `new` or `modify` by the text after the dash (`modify` when it says neither). Then run:
 
@@ -158,7 +158,7 @@ When `### Approved parts list (checked first)` exited 0 and the folder's `design
    node "${CLAUDE_PLUGIN_ROOT}/bin/design-session.js" check-blockers --folder "{folder}" --units "{units file}"
    ```
 
-2. **No table, or a bad call.** Exit 1 (`no-blockers-table`) → print `Blockers check: none — no blockers table`; decomposition runs as today. Exit 2 → stop and show stderr.
+2. **No table, or a bad call.** Exit 1 (`no-blockers-table`) decides that the folder has no blockers table → print `Blockers check: none — no blockers table`; decomposition runs as today. Exit 2 → stop and show stderr.
 3. **Nothing flagged.** Exit 0 with no `flags` and no `uncarried` → every part is created as usual. The result line is `Blockers check: {checked} rows checked, {flagged} flagged — {kept|changed|staged}`, here ending `kept`.
 4. **One batched question.** Otherwise render one batch table (`| # | Part | Other part | Kind | Blocks | Flag | Evidence |`, one row per flag, and one row per `uncarried` pair with Flag `not in the blockers table`), name `noKeyFiles` and `unmatched` below it, then one `AskUserQuestion`: `Keep the blockers as approved (Recommended)` / `Change them — the design goes back for a new approval`. One answer covers the whole batch.
 5. **Keep or change.** Keep → every part is created as usual and the `uncarried` pairs get no link. Change → create no record and stop with the no-gate stop that names `/claude-tweaks:design {argument}`; the stop message carries the result line ending `changed`, and the check runs again on the re-approved order.
@@ -262,7 +262,7 @@ Each returned group of size > 1 is a set of records/work-units sharing at least 
 
 On an approved parts list, a flagged link that the part's own `blockers` do not carry would change an approved part, so `### Approved parts list (checked first)`'s rule asks before Step 4 writes it.
 
-On an approved list with a blockers table, a pair of new units that a blockers row carries (a `yes` row, or a `no` row with its `Needs`) is not asked about again; a pair of new units no row carries is the check's `uncarried` and joins its batched question instead of being asked one part at a time. Overlaps with open records are asked as before.
+On an approved list with a blockers table, a pair of new units that a blockers row carries (a `yes` row, or a `no` row with its `Needs`) is not asked about again; a pair of new units no row carries is the check's `uncarried` and joins its batched question instead of being asked one part at a time. A pair the check carries or settles is left out of the groups passed to Step 4's linking pass, so Step 4 never clears `ready` on it. Overlaps with open records are asked as before.
 
 Present any detected implicit dependencies as part of the Step 9 summary. These are flagged alongside the `Blocked by #N` relationships already noted from Overlap Analysis — both feed the same Step 4 linking pass, which is where the actual links get written, once every record's number exists.
 

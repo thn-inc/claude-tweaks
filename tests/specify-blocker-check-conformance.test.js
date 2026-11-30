@@ -119,8 +119,40 @@ test('the check-blockers call is one the CLI accepts', () => {
 
 test('record-creation-subissues.md points to the check from the risk-flags pre-pass', () => {
   pin(whole, SUB, [
-    'On an approved parts list whose folder has a blockers table, run `decomposition-mode.md`\'s `### Blockers check` after this pre-pass and before the first create.',
+    'On an approved parts list, run `decomposition-mode.md`\'s `### Blockers check` after this pre-pass and before the first create, and create the parts its no-human branch names without `ready`.',
   ]);
+});
+
+test('a part the blockers check holds is created without ready, mechanically, under both backends', () => {
+  pin(whole, SUB, [
+    '**No `ready` on a part the blockers check holds.**',
+    'set `SUB_ISSUE_GATE` to `1` after the `ready-gate.js` call and before the create call',
+    'Both backends read it, so neither `--label ready` nor `stage: \'ready\'` is added',
+    'the run\'s summary names `blockers check` as the reason',
+  ]);
+});
+
+test('a pair the check carries or settles leaves the groups Step 4 links from, delegated runs included', () => {
+  pin(IDD, DM, [
+    'A pair the check carries or settles is left out of the groups passed to Step 4\'s linking pass, so Step 4 never clears `ready` on it.',
+  ]);
+  pin(whole, HAND, [
+    'a pair the blockers check carries or settles is left out of those groups',
+  ]);
+});
+
+test('the check runs on every approved branch and the CLI exit decides whether a table exists', () => {
+  pin(BC, DM, [
+    'exited 0, run this check in the main thread',
+    'Exit 1 (`no-blockers-table`) decides that the folder has no blockers table',
+  ]);
+});
+
+test('Step 9 renders the line under an optional heading, outside the fenced template', () => {
+  const fence = CLOSE.split('```markdown')[1].split('```')[0];
+  assert.ok(!fence.includes('approved branch only'), 'no approved-branch note inside the template');
+  assert.ok(fence.includes('### Blockers check (optional — render only on the approved branch)'));
+  pin(whole, CLOSE, ['The `Blockers check:` line reads `Blockers check: none — no blockers table` when the check printed that.']);
 });
 
 test('AC7.1: step-10-file.md names the Blockers check line, the same literal decomposition-mode.md defines', () => {
@@ -128,12 +160,14 @@ test('AC7.1: step-10-file.md names the Blockers check line, the same literal dec
   for (const [name, text] of texts) {
     assert.ok(text.includes(LINE), `${name} lacks the line literal`);
     assert.ok(text.includes(NONE_LINE), `${name} lacks the none line`);
-    // go-red control: a drifted literal is caught by the same predicate
-    assert.ok(!text.replace(LINE, 'Blockers check: {n} rows — ').includes(LINE), `${name} states the line twice`);
+    // go-red control: a drifted literal no longer contains the line
+    assert.ok(!text.split(LINE).join('Blockers check: {n} rows — ').includes(LINE), `${name} control did not go red`);
   }
   pin(whole, STEP10, [
     'The `Blockers check:` line below the `Parent:` lines is the line from',
     'When decomposition stopped on the blockers check\'s change answer, write `## Filing` with `Status: in-progress` and the line ending `changed`, then stop: the order goes back for a new approval.',
+    'the line reads `Blockers check: {checked} rows checked, {flagged} flagged — changed`',
+    'Set `## Approval` back to `Status: in-progress` and remove its `Approved:` line, as step 9\'s approval rule does, so `status` resumes at step 9; change the blockers in step 8 first, then approve again in step 9.',
   ]);
 });
 
