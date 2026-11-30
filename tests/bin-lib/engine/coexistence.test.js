@@ -566,6 +566,15 @@ test('AC1.1 AC2.1 AC3.1 row 5: an open engine pull request with no v6 run marker
     assert.notEqual(mutated, text, `control for "${message}" matched nothing`);
     assert.throws(() => call(mutated), { message });
   }
+  // Move-out controls: a pinned fact taken out of its own section and left at the top of the file goes red.
+  const movedOut = [
+    [PR_SCAN.marker, scan, '"Plugin-created" is detected purely GitHub-side, from the PR body\'s `<!-- claude-tweaks-run: {run-id} -->` marker', onScan],
+    [PR_SCAN.staged, procedures, 'outward-facing actions are never autonomous in /tidy', onProcedures],
+  ];
+  for (const [message, text, fact, call] of movedOut) {
+    assert.ok(text.includes(fact), `move-out control for "${message}" matched nothing`);
+    assert.throws(() => call(`${fact}\n\n${text.replace(fact, 'a fact moved away')}`), { message });
+  }
 
   // Tidy's stale-claim PR helper: a stale engine claim (foreign runId) and a stale v6 claim whose run has no
   // marked PR both pair no run with the marker-less PR 9 and write nothing; a marked PR is the control.
