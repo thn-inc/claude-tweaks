@@ -1,0 +1,281 @@
+## /tidy
+- AUTO 22:06:24 — Step 4.5 reconcile: reconcile (all 11 checks) ran: 1 worktree reaped (design-factory-v7-slice-2), 0 archived, 22 stuck (oldest 16d), mirror ff declined (dirty), console.ready empty; full JSON at reconcile-tidy.json. Reversibility: n/a.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-15T070442-spec-5381: archival refused — console-residue (1 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-15T070456-spec-5385: archival refused — console-residue (1 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-15T123842-spec-5375: archival refused — console-residue (2 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-15T162121-spec-5304-5305-5306-5307-5309-5310-5311-5312-5313-5314-5315-5316-5317-5409: archival refused — console-residue (5 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-15T231043-record-5555: archival refused — console-residue (1 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-15T231106-spec-5550-5551: archival refused — console-residue (2 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-16T000452-record-4613 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-16T000512-record-5563: archival refused — console-residue (3 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-16T003549-spec-5596 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-16T005753-record-5587: archival refused — console-residue (2 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-16T015923-record-5584: archival refused — console-residue (7 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-16T020712-record-4577 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-16T063345-record-3975: archival refused — console-residue (1 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-16T065515-record-4502 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-16T094409-record-4626 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-16T100700-record-4621: archival refused — console-residue (2 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-16T100844-record-4615 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-16T152025-record-5757 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-16T152154-record-5756 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-16T153816-record-4960 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-16T155352-record-5604 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-16T175307-record-5768 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-16T183729-record-5734: archival refused — tiebreak-coverage-missing (14 listed finding(s) have no tiebreak verdict line: 8d7965951c76, 3c9e47a06513, 3f8b55def421, dc9f5fd39112, 807e9892f0b4, 0e6f3d87820f, aae46ba499ed, bcb069ac1a1a, 1f6ff49647 → not archived. Reversibility: n/a.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-16T232305-record-5324 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-17T005046-record-5772 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-17T033419-record-5773 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-17T073856-record-5771 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-19T073112-spec-5902: archival refused — console-residue (2 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-22T122529-spec-6052: archival refused — console-residue (1 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-24T085629-record-6114: archival refused — console-residue (1 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-24T143536-drive-4247 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-24T185346-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-25T064756-record-6181 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-25T071609-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-25T071844-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-25T072336-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-25T072338-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-25T072643-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-25T092508-express-review-pr-6296 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-25T094821-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-26T051304-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-26T051305-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-26T063928-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-26T075817-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-26T081207-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-26T081243-express-review-pr-6317 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-26T090800-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-26T134150-record-6120: archival refused — console-residue (1 unresolved item(s) no human has reviewed; review them, then run console-residue.js --ack --run "/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-1 → not archived. Reversibility: n/a.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-26T162032-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-26T162222-drive-4264 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-26T162754-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-26T165116-dispatch-standalone into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-26T165125-record-5053: archival refused — tiebreak-coverage-missing (14 listed finding(s) have no tiebreak verdict line: 23f3c55f9507, 205e81b7300d, 15edbdb587a7, 13ee50efef3a, 3b99924bc47a, e0ae09c7aaab, 681769322048, 77e80c7e8633, f07263a253 → not archived. Reversibility: n/a.
+- AUTO 22:13:58 — Step 7 Archive: archived clean run dir 2026-11-26T182348-drive-4672 into .claude-tweaks/pipelines/archive/. Reversibility: high.
+- SKIP 22:13:58 — Step 7 Archive (refused): 2026-11-27T155227-record-6350: archival refused — console-never-rendered-staged-pending (an auto-merge path — the wrap-up short-circuit or the dispatch bundle Auto-merge gate — rendered no console; pending: staged/leftover-planning-decisions-effect.md → not archived. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-1. Stage path: staged/digest-promotion-1.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-10. Stage path: staged/digest-promotion-10.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-11. Stage path: staged/digest-promotion-11.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-12. Stage path: staged/digest-promotion-12.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-13. Stage path: staged/digest-promotion-13.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-14. Stage path: staged/digest-promotion-14.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-15. Stage path: staged/digest-promotion-15.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-16. Stage path: staged/digest-promotion-16.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-17. Stage path: staged/digest-promotion-17.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-18. Stage path: staged/digest-promotion-18.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-19. Stage path: staged/digest-promotion-19.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-2. Stage path: staged/digest-promotion-2.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-20. Stage path: staged/digest-promotion-20.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-21. Stage path: staged/digest-promotion-21.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-22. Stage path: staged/digest-promotion-22.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-23. Stage path: staged/digest-promotion-23.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-24. Stage path: staged/digest-promotion-24.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-3. Stage path: staged/digest-promotion-3.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-4. Stage path: staged/digest-promotion-4.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-5. Stage path: staged/digest-promotion-5.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-6. Stage path: staged/digest-promotion-6.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-7. Stage path: staged/digest-promotion-7.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-8. Stage path: staged/digest-promotion-8.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged digest-promotion-9. Stage path: staged/digest-promotion-9.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged tidy-claim-releases-1. Stage path: staged/tidy-claim-releases-1.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged tidy-delete-plans-1. Stage path: staged/tidy-delete-plans-1.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged tidy-expiry-digest-1. Stage path: staged/tidy-expiry-digest-1.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged tidy-parent-gate-1. Stage path: staged/tidy-parent-gate-1.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged tidy-parent-gate-2. Stage path: staged/tidy-parent-gate-2.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged tidy-parent-gate-3. Stage path: staged/tidy-parent-gate-3.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged tidy-registry-1. Stage path: staged/tidy-registry-1.md. Reversibility: n/a.
+- STAGED 22:17:29 — Step 6: staged tidy-rollover-digest-1. Stage path: staged/tidy-rollover-digest-1.md. Reversibility: n/a.
+- SKIP 22:17:29 — Step 4 plan delete: 52 completed uncited plans routed Delete (auto tier) → staged instead: open #5638 (due 2026-11-30) measures tracked plans of records closed >7 days; deleting first would mask it. Reversibility: n/a.
+- SKIP 22:17:29 — Step 4 ledger delete: 7 orphan ledgers (no open rows, no live run) kept: each is cited by an open record (#5637, #5031, #5079, #5652, #5675) as provenance; a paired Close row would close live work. Reversibility: n/a.
+- SKIP 22:17:29 — Step 5 sizing: 594 ready unclaimed records: per-record body sizing review not run this pass (volume); specify drain and refine follow in this sweep. Reversibility: n/a.
+- SKIP 22:17:29 — Step 4.9 doctor: design-wrapper doctor skipped: design integration not configured. Reversibility: n/a.
+- AUTO 07:14:29 — approve digest promotion: capture absorbed digest cluster "Settle 45 below-floor digest findings in review" (45 entries) into #5497 (same area `review` + same type:task; dated Absorbed section); size raised medium -> high. Reversibility: high.
+- AUTO 07:14:52 — approve digest promotion: marked 45 of 45 `review` entry lines in #5046 with → #5497. Reversibility: high.
+- AUTO 07:14:54 — approve digest promotion: capture absorbed digest cluster "Settle 30 below-floor digest findings in tests" (30 entries) into #5496 (same area `tests` + same type:task; dated Absorbed section). Reversibility: high.
+- AUTO 07:15:20 — approve digest promotion: marked 30 of 30 `tests` entry lines in #5046 with → #5496. Reversibility: high.
+- AUTO 07:15:24 — approve digest promotion: capture absorbed digest cluster "Settle 14 below-floor digest findings in driver" (14 entries) into #5499 (same area `driver` + same type:task; dated Absorbed section); size raised medium -> high. Reversibility: high.
+- AUTO 07:15:34 — approve digest promotion: marked 14 of 14 `driver` entry lines in #5046 with → #5499. Reversibility: high.
+- AUTO 07:15:35 — approve digest promotion: filed digest cluster record #6408 "Settle 12 below-floor digest findings in tools" (12 entries; labels by:capture,risk:low,size:high,ceremony:standard,ready,type:task; ceremony standard: a bundle of independent fixes across files). Reversibility: high.
+- AUTO 07:15:45 — approve digest promotion: marked 12 of 12 `tools` entry lines in #5046 with → #6408. Reversibility: high.
+- AUTO 07:15:46 — approve digest promotion: filed digest cluster record #6409 "Settle 9 below-floor digest findings in learned-skills" (9 entries; labels by:capture,risk:low,size:medium,ceremony:standard,ready,type:task; ceremony standard: a bundle of independent fixes across files). Reversibility: high.
+- AUTO 07:15:53 — approve digest promotion: marked 9 of 9 `learned-skills` entry lines in #5046 with → #6409. Reversibility: high.
+- AUTO 07:15:54 — approve digest promotion: filed digest cluster record #6410 "Settle 8 below-floor digest findings in skills" (8 entries; labels by:capture,risk:low,size:medium,ceremony:standard,ready,type:task; ceremony standard: a bundle of independent fixes across files). Reversibility: high.
+- AUTO 07:16:01 — approve digest promotion: marked 8 of 8 `skills` entry lines in #5046 with → #6410. Reversibility: high.
+- AUTO 07:16:04 — approve digest promotion: capture absorbed digest cluster "Settle 8 below-floor digest findings in dispatch" (8 entries) into #5199 (same area `dispatch` + same type:task; dated Absorbed section); size raised medium -> high. Reversibility: high.
+- AUTO 07:16:12 — approve digest promotion: marked 8 of 8 `dispatch` entry lines in #5046 with → #5199. Reversibility: high.
+- AUTO 07:16:15 — approve digest promotion: capture absorbed digest cluster "Settle 8 below-floor digest findings in issues" (8 entries) into #5205 (same area `issues` + same type:task; dated Absorbed section); size raised low -> high. Reversibility: high.
+- AUTO 07:16:23 — approve digest promotion: marked 8 of 8 `issues` entry lines in #5046 with → #5205. Reversibility: high.
+- AUTO 07:16:26 — approve digest promotion: capture absorbed digest cluster "Settle 8 below-floor digest findings in flow" (8 entries) into #5203 (same area `flow` + same type:task; dated Absorbed section); size raised low -> high. Reversibility: high.
+- AUTO 07:16:34 — approve digest promotion: marked 8 of 8 `flow` entry lines in #5046 with → #5203. Reversibility: high.
+- AUTO 07:16:38 — approve digest promotion: capture absorbed digest cluster "Settle 7 below-floor digest findings in build" (7 entries) into #5045 (same area `build` + same type:task; dated Absorbed section); size raised low -> high. Reversibility: high.
+- AUTO 07:16:46 — approve digest promotion: marked 7 of 7 `build` entry lines in #5046 with → #5045. Reversibility: high.
+- AUTO 07:16:49 — approve digest promotion: capture absorbed digest cluster "Settle 7 below-floor digest findings in timing" (7 entries) into #5495 (same area `timing` + same type:task; dated Absorbed section); size raised low -> high. Reversibility: high.
+- AUTO 07:16:50 — approve digest promotion: marked 7 of 7 `timing` entry lines in #5046 with → #5495. Reversibility: high.
+- AUTO 07:16:54 — approve digest promotion: capture absorbed digest cluster "Settle 6 below-floor digest findings in verify" (6 entries) into #5498 (same area `verify` + same type:task; dated Absorbed section); size raised medium -> high. Reversibility: high.
+- AUTO 07:16:56 — approve digest promotion: marked 6 of 6 `verify` entry lines in #5046 with → #5498. Reversibility: high.
+- AUTO 07:16:57 — approve digest promotion: filed digest cluster record #6411 "Settle 6 below-floor digest findings in release" (6 entries; labels by:capture,risk:low,size:medium,ceremony:standard,ready,type:task; ceremony standard: a bundle of independent fixes across files). Reversibility: high.
+- AUTO 07:17:01 — approve digest promotion: marked 6 of 6 `release` entry lines in #5046 with → #6411. Reversibility: high.
+- AUTO 07:17:04 — approve digest promotion: capture absorbed digest cluster "Settle 5 below-floor digest findings in wrap-up" (5 entries) into #5206 (same area `wrap-up` + same type:task; dated Absorbed section); size raised low -> medium. Reversibility: high.
+- AUTO 07:17:11 — approve digest promotion: marked 5 of 5 `wrap-up` entry lines in #5046 with → #5206. Reversibility: high.
+- AUTO 07:17:15 — approve digest promotion: capture absorbed digest cluster "Settle 5 below-floor digest findings in reconcile" (5 entries) into #5200 (same area `reconcile` + same type:task; dated Absorbed section); size raised medium -> high. Reversibility: high.
+- AUTO 07:17:22 — approve digest promotion: marked 5 of 5 `reconcile` entry lines in #5046 with → #5200. Reversibility: high.
+- AUTO 07:17:23 — approve digest promotion: filed digest cluster record #6412 "Settle 5 below-floor digest findings in express" (5 entries; labels by:capture,risk:low,size:medium,ceremony:standard,ready,type:task; ceremony standard: a bundle of independent fixes across files). Reversibility: high.
+- AUTO 07:17:28 — approve digest promotion: marked 5 of 5 `express` entry lines in #5046 with → #6412. Reversibility: high.
+- AUTO 07:17:29 — approve digest promotion: filed digest cluster record #6413 "Settle 4 below-floor digest findings in bin" (4 entries; labels by:capture,risk:low,size:low,ceremony:standard,ready,type:task; ceremony standard: a bundle of independent fixes across files). Reversibility: high.
+- AUTO 07:17:33 — approve digest promotion: marked 4 of 4 `bin` entry lines in #5046 with → #6413. Reversibility: high.
+- AUTO 07:17:34 — approve digest promotion: filed digest cluster record #6414 "Settle 4 below-floor digest findings in policy" (4 entries; labels by:capture,risk:low,size:low,ceremony:standard,ready,type:task; ceremony standard: a bundle of independent fixes across files). Reversibility: high.
+- AUTO 07:17:40 — approve digest promotion: marked 4 of 4 `policy` entry lines in #5046 with → #6414. Reversibility: high.
+- AUTO 07:17:44 — approve digest promotion: capture absorbed digest cluster "Settle 4 below-floor digest findings in docs" (4 entries) into #5500 (same area `docs` + same type:task; dated Absorbed section); size raised low -> medium. Reversibility: high.
+- AUTO 07:17:49 — approve digest promotion: marked 4 of 4 `docs` entry lines in #5046 with → #5500. Reversibility: high.
+- AUTO 07:17:53 — approve digest promotion: capture absorbed digest cluster "Settle 4 below-floor digest findings in hooks" (4 entries) into #5204 (same area `hooks` + same type:task; dated Absorbed section); size raised low -> medium. Reversibility: high.
+- AUTO 07:17:58 — approve digest promotion: marked 4 of 4 `hooks` entry lines in #5046 with → #5204. Reversibility: high.
+- AUTO 07:17:59 — approve digest promotion: filed digest cluster record #6415 "Settle 3 below-floor digest findings in claim-targets" (3 entries; labels by:capture,risk:low,size:low,ceremony:standard,ready,type:task; ceremony standard: a bundle of independent fixes across files). Reversibility: high.
+- AUTO 07:18:04 — approve digest promotion: marked 3 of 3 `claim-targets` entry lines in #5046 with → #6415. Reversibility: high.
+- AUTO 07:18:05 — approve digest promotion: filed digest cluster record #6416 "Settle 3 below-floor digest findings in compose-subject" (3 entries; labels by:capture,risk:low,size:low,ceremony:standard,ready,type:task; ceremony standard: a bundle of independent fixes across files). Reversibility: high.
+- AUTO 07:18:07 — approve digest promotion: marked 3 of 3 `compose-subject` entry lines in #5046 with → #6416. Reversibility: high.
+- AUTO 07:18:10 — approve digest promotion: capture absorbed digest cluster "Settle 3 below-floor digest findings in ci-health" (3 entries) into #5501 (same area `ci-health` + same type:task; dated Absorbed section); size raised low -> medium. Reversibility: high.
+- AUTO 07:18:12 — approve digest promotion: marked 3 of 3 `ci-health` entry lines in #5046 with → #5501. Reversibility: high.
+- AUTO 07:18:12 — approve digest promotion: filed digest cluster record #6417 "Settle 3 below-floor digest findings in specify" (3 entries; labels by:capture,risk:low,size:low,ceremony:standard,ready,type:task; ceremony standard: a bundle of independent fixes across files). Reversibility: high.
+- AUTO 07:18:16 — approve digest promotion: marked 3 of 3 `specify` entry lines in #5046 with → #6417. Reversibility: high.
+- AUTO 07:19:26 — approve expiry: Expiry summary: posted the closing summary on #5046 for 1 entry older than 90 days ([skill-prose-conformance-tests], first seen 2026-08-28) and marked its line → expired. Reversibility: high.
+- AUTO 07:20:16 — approve parent gate: Closed parent #5940 below the oversight floor (risk:medium, risk-floor high): closing comment posted, then closed as completed. Reversibility: high.
+- AUTO 07:20:24 — approve parent gate: Closed parent #5594 below the oversight floor (risk:medium, risk-floor high): closing comment posted, then closed as completed. Reversibility: high.
+- AUTO 07:21:43 — approve parent gate: Opened parent gate on #6108 (risk:high reaches risk-floor high): Verification Brief posted, then demo:pending added. Human verdict pending: /claude-tweaks:accept #6108. Reversibility: high.
+- AUTO 07:22:06 — approve decision markers: Resolved tidy's needs-decision comments (approved) on #6108, #5940, #5594 and cleared needs:decision there; #2724's needs:decision had no matching decision comment and its claim finding is settled, so the label was cleared (decision-markers.md Repair rule). Reversibility: high.
+- AUTO 07:22:12 — approve decision markers: Correction to the line above: #2724 did carry an unresolved tidy needs-decision comment; it was resolved (approved) like the other three, and its label cleared. Reversibility: high.
+- AUTO 07:24:51 — approve digest rollover: Rolled the digest container #5046 over to #6418: carried 72 live entries and 1069 tombstones (verified twice, before and after the label move), moved the digest label and the pin, posted the summary and closed #5046 (122 comments, no late append). 1 marked line had no fingerprint and was not carried (unfingerprintedMarked). Reversibility: med.
+- AUTO 07:25:56 — approve: tidy --approve applied 31 of 32 staged items; removed their 62 staged files so staged/ holds only item 26 (tidy-delete-plans-1, Delete 52 completed plans), held by the human until #5638 is measured. Run dir left closed and unarchived so item 26 stays approvable. Reversibility: high.
+## /flow
+- AUTO 22:24:52 — Step 2.8: claimed #5094 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 22:28:57 — Step 2.8: claimed #5111 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 22:31:05 — Step 2.8: claimed #5113 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 22:33:24 — Step 2.8: claimed #5114 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 22:41:53 — Step 2.8: claimed #5115 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 22:49:11 — Step 2.8: claimed #5123 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:07:15 — Step 2.8: claimed #5137 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:09:20 — Step 2.8: claimed #5138 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:12:23 — Step 2.8: claimed #5139 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:14:46 — Step 2.8: claimed #5141 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:17:08 — Step 2.8: claimed #5143 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:19:20 — Step 2.8: claimed #5147 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:21:28 — Step 2.8: claimed #5157 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:23:39 — Step 2.8: claimed #5166 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:26:03 — Step 2.8: claimed #5112 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:28:04 — Step 2.8: claimed #5122 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:29:53 — Step 2.8: claimed #5130 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:31:54 — Step 2.8: claimed #5140 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:33:52 — Step 2.8: claimed #5142 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:35:45 — Step 2.8: claimed #5144 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:37:53 — Step 2.8: claimed #5145 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:39:59 — Step 2.8: claimed #5149 (bin/claim-targets.js, transport: git). Reversibility: high.
+- AUTO 23:41:46 — Step 2.8: claimed #5165 (bin/claim-targets.js, transport: git). Reversibility: high.
+## /specify
+- AUTO 22:28:21 — Release: released claim on #5094 (shaped: #5094); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 22:28:21 — Shape #5094: framing guard open; shaped headless: risk:medium size:medium ceremony:standard type:bug ready shaped:headless; Design-intent n/a (backend); risk flag auth kept unconfirmed; deep overlap #5656 read (related, not duplicate). Reversibility: high.
+- AUTO 22:30:39 — Release: released claim on #5111 (shaped: #5111); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 22:30:46 — Shape #5111: framing guard open; shaped headless: risk:low size:low ceremony:fast-lane type:bug ready shaped:headless; no risk flags. Reversibility: high.
+- AUTO 22:32:55 — Release: released claim on #5113 (shaped: #5113); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 22:32:55 — Shape #5113: framing guard open; shaped headless: risk:low size:medium ceremony:standard type:bug ready shaped:headless; premise partly fixed on main (CJS-only note present), ESM path + run bound remain. Reversibility: high.
+- AUTO 22:35:43 — Release: released claim on #5114 (shaped: #5114); label removal failed: bot:in-progress. Reversibility: high.
+- AUTO 22:35:56 — Shape #5114: framing guard open; shaped headless via REST PATCH (gh GraphQL refused: rate limit): risk:medium size:medium ceremony:standard type:feature ready shaped:headless; risk flag public-contract unconfirmed; deep overlap #4493 read (related); release comment not posted (GraphQL refused), bot:in-progress removed via REST. Reversibility: high.
+- AUTO 22:44:47 — Release: released claim on #5115 (shaped: #5115); label removal failed: bot:in-progress. Reversibility: high.
+- AUTO 22:45:04 — log-decision: Shape #5115: framing guard open; shaped headless via REST PATCH: risk:medium size:medium ceremony:standard type:bug ready shaped:headless; no risk flags; premise holds on main; related #4937, #5491, #6199; release comment not posted (gh issue comment failed), bot:in-progress removed via REST. Reversibility: high.
+- AUTO 22:50:59 — Release: released claim on #5123 (shaped: #5123); label removal failed: bot:in-progress. Reversibility: high.
+- AUTO 22:51:06 — Section E: released claim on #5123 (shaped: #5123) — already released or swept. Reversibility: high.
+- AUTO 22:51:35 — log-decision: Shape #5123: framing guard open; shaped headless via REST PATCH: risk:low size:low ceremony:fast-lane type:bug ready shaped:headless; no risk flags; premise holds on main; kept --untracked-files=all (consumers need per-file paths); related #4520 (repo-wide maxBuffer scan), #5425, #5658; deep overlap #5425 read (different failure, not duplicate). Reversibility: high.
+- AUTO 22:51:35 — log-decision: Release comments for #5114, #5115, #5123 posted via REST (release-claim.js's gh issue comment refused: GraphQL rate limit). Reversibility: high.
+- AUTO 23:08:52 — Release: released claim on #5137 (shaped: #5137); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:09:00 — log-decision: Shape #5137: framing guard open; shaped headless via REST PATCH: risk:low size:medium ceremony:standard type:bug ready shaped:headless; no risk flags; premise holds and is wider (close-all guidance in 7 skill files; qa-agent already scoped); related #5096 (key-file overlap, different problem). Reversibility: high.
+- AUTO 23:11:53 — Release: released claim on #5138 (shaped: #5138); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:12:02 — log-decision: Shape #5138: framing guard open; shaped headless via REST PATCH: risk:medium size:medium ceremony:standard type:bug ready shaped:headless; no risk flags; premise holds (--record-steps has a settled guard, --next-steps none); deep overlap #5401 read: covers the reported one-step repro only, #5138 scoped to the general step-boundary rule (not duplicate); handoff-clear alternative rejected in body; related #4989, #5861, #5002. Reversibility: high.
+- AUTO 23:14:16 — Release: released claim on #5139 (shaped: #5139); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:14:23 — log-decision: Shape #5139: framing guard open; shaped headless via REST PATCH: risk:medium size:medium ceremony:standard type:bug ready shaped:headless; no risk flags; premise holds (3 inline body args in console-execute.js plus ~10 other plugin/bin sites); scope widened to plugin-wide sweep + conformance scan per the request; related #6131, #5120 (query-arg ENAMETOOLONG, out of scope). Reversibility: high.
+- AUTO 23:16:40 — Release: released claim on #5141 (shaped: #5141); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:16:47 — log-decision: Shape #5141: framing guard open; shaped headless via REST PATCH: risk:medium size:medium ceremony:standard type:bug ready shaped:headless; no risk flags; premise holds (refineWorklist filters only grants/bot; missingPriority unfiltered); deep overlap #5715 read (sibling exclusion, not duplicate). Reversibility: high.
+- AUTO 23:18:45 — Release: released claim on #5143 (shaped: #5143); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:18:54 — log-decision: Shape #5143: framing guard open; shaped headless via REST PATCH: risk:medium size:low ceremony:standard type:bug ready shaped:headless; no risk flags; premise holds (carrier-commit has no keep-open branch); keep-open via parseFixesSpan, verify-expectations alternative rejected in body; deep overlap #4252 read (named related by the record), #5090 related. Reversibility: high.
+- AUTO 23:20:59 — Release: released claim on #5147 (shaped: #5147); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:21:07 — log-decision: Shape #5147: framing guard open; shaped headless via REST PATCH: risk:medium size:medium ceremony:standard type:bug ready shaped:headless; no risk flags; premise holds (wait probe reads worktree only; verify.js writes under git dir); git-dir fingerprint chosen, run-dir heartbeat rejected in body; deep overlap #4989, #5138 read (related, not duplicate). Reversibility: high.
+- AUTO 23:22:58 — Release: released claim on #5157 (shaped: #5157); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:23:17 — log-decision: Shape #5157: framing guard open; shaped headless via REST PATCH: risk:medium size:medium ceremony:standard type:feature ready shaped:headless; no risk flags; premise holds (phase-exit reads no review step traces); pre-summary check chosen over phase-exit (verdict comment posts first); related #5115 (shared Step 7 gate; #5115's Related line updated to name #5157). Reversibility: high.
+- AUTO 23:25:31 — Release: released claim on #5166 (shaped: #5166); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:25:43 — log-decision: Shape #5166: framing guard open; body already spec-shaped (reflect-filed, no Original request section; compose-record --check and ready-gate pass); amended with premise check, Related #5138/#5401, Surface/Risk-flags lines and Gotchas (keep subagent-caller fallback, diagnose in-flight miss); stamped headless via REST PATCH: risk:medium size:medium ceremony:standard type:bug ready shaped:headless; deep overlap #5861, #5138 read (related). Reversibility: high.
+- AUTO 23:27:36 — Release: released claim on #5112 (shaped: #5112); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:27:44 — log-decision: Shape #5112: framing guard open; shaped headless via REST PATCH: risk:medium size:medium ceremony:standard type:feature ready shaped:headless; no risk flags; premise holds (HARD-GATE ends at stop-and-report; no Origin-rewrite test); ruling row + logged accept honored on re-check, unattended auto-resolve excluded; no near-dup above anchor 1. Reversibility: high.
+- AUTO 23:29:25 — Release: released claim on #5122 (shaped: #5122); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:29:33 — log-decision: Shape #5122: framing guard open; shaped headless via REST PATCH: risk:low size:low ceremony:fast-lane type:bug ready shaped:headless; no risk flags; premise holds (evidenceProblem compares the raw quote only); both-forms compare chosen over unescape-only; deep overlap #4846 read (generic anchors, unrelated), related #5115. Reversibility: high.
+- AUTO 23:31:25 — Release: released claim on #5130 (shaped: #5130); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:31:34 — log-decision: Shape #5130: framing guard open; shaped headless via REST PATCH: risk:low size:low ceremony:standard type:feature ready shaped:headless; no risk flags; premise holds (deny reason has no shape hint; INTEGRATION_BRANCH_PUSH_RE bare-only); message-only fix, exemption widening rejected in body; near-dup hits are generic key-file overlap (#3875 read, unrelated). Reversibility: high.
+- AUTO 23:33:24 — Release: released claim on #5140 (shaped: #5140); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:33:32 — log-decision: Shape #5140: framing guard open; shaped headless via REST PATCH: risk:low size:medium ceremony:standard type:feature ready shaped:headless; no risk flags; premise holds (inline || 40 defaults, no refine policy key, integer-only --budget); related #5141, #5559. Reversibility: high.
+- AUTO 23:35:17 — Release: released claim on #5142 (shaped: #5142); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:35:25 — log-decision: Shape #5142: framing guard open; shaped headless via REST PATCH: risk:low size:low ceremony:fast-lane type:bug ready shaped:headless; no risk flags; premise holds (no createdAt floor on the resolution instant); option (a) createdAt floor chosen, (b) template ISO timestamp rejected in body; deep overlap #5141 read (sibling consumer, related). Reversibility: high.
+- AUTO 23:37:26 — Release: released claim on #5144 (shaped: #5144); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:37:33 — log-decision: Shape #5144: framing guard open; shaped headless via REST PATCH: risk:medium size:medium ceremony:standard type:bug ready shaped:headless; no risk flags; premise holds (verify.js comment: no single-stamp anchor ever exists for a chunked project); composed-coverage anchor + no-anchor warning; deep overlap #5511 read (related), #5147 related. Reversibility: high.
+- AUTO 23:39:31 — Release: released claim on #5145 (shaped: #5145); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:39:39 — log-decision: Shape #5145: framing guard open; shaped headless via REST PATCH: risk:medium size:medium ceremony:standard type:bug ready shaped:headless; no risk flags; premise holds (run.js spawn shell:true = cmd.exe on win32; verification.md notes only --cmd-env); mechanism deferred to a recorded Windows diagnosis; deep overlap #5144 read (shared verify anchors, different defect). Reversibility: high.
+- AUTO 23:41:18 — Release: released claim on #5149 (shaped: #5149); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:41:26 — log-decision: Shape #5149: framing guard open; shaped headless via REST PATCH: risk:low size:low ceremony:fast-lane type:bug ready shaped:headless; no risk flags; premise holds (ui-stack row lacks allowWhitespace; docs example and headless sentinel both contain spaces); no duplicate (near-dup hits generic tests/ overlap; search found none). Reversibility: high.
+- AUTO 23:43:10 — Release: released claim on #5165 (shaped: #5165); labels removed: bot:in-progress. Reversibility: high.
+- AUTO 23:43:19 — log-decision: Shape #5165: framing guard open; body already spec-shaped (reflect-filed, no Original request section; compose-record --check and ready-gate pass); amended with premise check (#4421 fixed list covers plugin/bin only), Related #5166, Surface/Risk-flags lines and Gotchas; stamped headless via REST PATCH: risk:low size:low ceremony:standard type:bug ready shaped:headless; near-dup #5097 read (same file, different defect). Reversibility: high.
+## /backlog
+- AUTO 23:50:22 — apply-refine-labels: #5167: applied +priority:medium. Reversibility: high.
+- AUTO 23:50:27 — apply-refine-labels: #5168: applied +priority:medium. Reversibility: high.
+- AUTO 23:50:33 — apply-refine-labels: #5169: applied +priority:low. Reversibility: high.
+- AUTO 23:50:38 — apply-refine-labels: #5170: applied +priority:low. Reversibility: high.
+- AUTO 23:50:44 — apply-refine-labels: #5171: applied +priority:high. Reversibility: high.
+- AUTO 23:50:49 — apply-refine-labels: #5172: applied +priority:medium. Reversibility: high.
+- AUTO 23:50:55 — apply-refine-labels: #5173: applied +priority:medium. Reversibility: high.
+- AUTO 23:51:00 — apply-refine-labels: #5175: applied +priority:high. Reversibility: high.
+- AUTO 23:51:05 — apply-refine-labels: #5176: applied +priority:medium. Reversibility: high.
+- AUTO 23:51:11 — apply-refine-labels: #5177: applied +priority:medium. Reversibility: high.
+- AUTO 23:51:16 — apply-refine-labels: #5178: applied +priority:high. Reversibility: high.
+- AUTO 23:51:21 — apply-refine-labels: #5179: applied +priority:medium. Reversibility: high.
+- AUTO 23:51:26 — apply-refine-labels: #5180: applied +priority:low. Reversibility: high.
+- AUTO 23:51:32 — apply-refine-labels: #5181: applied +priority:medium. Reversibility: high.
+- AUTO 23:51:37 — apply-refine-labels: #5182: applied +priority:low. Reversibility: high.
+- AUTO 23:51:42 — apply-refine-labels: #5183: applied +priority:medium. Reversibility: high.
+- AUTO 23:51:47 — apply-refine-labels: #5184: applied +priority:low. Reversibility: high.
+- AUTO 23:51:53 — apply-refine-labels: #5186: applied +priority:low. Reversibility: high.
+- AUTO 23:51:58 — apply-refine-labels: #5187: applied +priority:medium. Reversibility: high.
+- AUTO 23:52:05 — apply-refine-labels: #5188: applied +priority:low. Reversibility: high.
+- AUTO 23:52:12 — apply-refine-labels: #5189: applied +priority:low. Reversibility: high.
+- AUTO 23:52:19 — apply-refine-labels: #5190: applied +priority:medium. Reversibility: high.
+- AUTO 23:52:25 — apply-refine-labels: #5191: applied +priority:low. Reversibility: high.
+- AUTO 23:52:30 — apply-refine-labels: #5192: applied +priority:low. Reversibility: high.
+- AUTO 23:52:37 — apply-refine-labels: #5193: applied +priority:low. Reversibility: high.
+- AUTO 23:52:43 — apply-refine-labels: #5194: applied +priority:medium. Reversibility: high.
+- AUTO 23:52:48 — apply-refine-labels: #5195: applied +priority:medium. Reversibility: high.
+- AUTO 23:52:55 — apply-refine-labels: #5196: applied +priority:medium. Reversibility: high.
+- AUTO 23:53:00 — apply-refine-labels: #5198: applied +priority:low. Reversibility: high.
+- AUTO 23:53:06 — apply-refine-labels: #5199: applied +priority:low. Reversibility: high.
+- AUTO 23:53:12 — apply-refine-labels: #5200: applied +priority:low. Reversibility: high.
+- AUTO 23:53:18 — apply-refine-labels: #5201: applied +priority:low. Reversibility: high.
+- AUTO 23:53:24 — apply-refine-labels: #5202: applied +priority:low. Reversibility: high.
+- AUTO 23:53:29 — apply-refine-labels: #5203: applied +priority:low. Reversibility: high.
+- AUTO 23:53:35 — apply-refine-labels: #5204: applied +priority:low. Reversibility: high.
+- AUTO 23:53:41 — apply-refine-labels: #5205: applied +priority:low. Reversibility: high.
+- AUTO 23:53:47 — apply-refine-labels: #5206: applied +priority:low. Reversibility: high.
+- AUTO 23:53:52 — apply-refine-labels: #5209: applied +priority:low. Reversibility: high.
+- AUTO 23:53:57 — apply-refine-labels: #5210: applied +priority:medium. Reversibility: high.
+- AUTO 23:54:12 — refine Step 2: Backlog refine (headless): priority synthesis over prioritySlice (40 selected of 548 missing priority; 508 remain beyond --budget 40 — re-run to continue). 39 priority labels applied (high 3: #5171, #5175, #5178; medium 15; low 21). #5046 skipped: digest container, never scored as a record (_shared/materiality-floor.md). Reversibility: high.
+- AUTO 23:54:12 — refine Step 5: Backlog refine (headless): added **Related:** lines after a verbatim body reverify — #5178<->#5196 (partly built record closes via Fixes), #5179<->#5180 (pr-first-merge Step 2.5 conflict-first rule), #5168<->#5210 (#5119 suite-slot wait for dispatched callers). Reversibility: high.
+- AUTO 23:55:13 — refine dependency repair: Dependency repair (work-links: native, 24 prose candidates, 0 node failures, 16 flags): no wire written. Blocker already CLOSED (no ranking effect): #6049 (#5999), #5729 (#5377), #5606 (#5376), #5308 (#5230), #4127 (#4024). Dismissed as non-dependency prose matches (quoted text, parent/order tables describing other records, detector bug reports): #5838, #5594, #5533, #5373, #5088, #5086, #5084, #5074, #4608, #4572 (#4448 is #4244's blocker, closed), #4571 (#4575 is #4489's re-triage, not #4571's blocker). No judgment-required row, so no needs:decision stamp. Reversibility: high.
+- AUTO 06:00:09 — refine grant chain: Backlog grant: not re-asked #4216 — refusal resolved keep on 2026-11-01, unchanged since. Reversibility: high.
+- AUTO 06:01:11 — refine grant chain: Backlog grant: not re-asked #4346 — grant-check refused (RECOMMEND_BUILD: false: post-release measurement or human-reserved CLAUDE.md edit, same content as the earlier refusal); refusal resolved keep on 2026-11-01, unchanged since. Reversibility: high.
+- AUTO 06:01:11 — refine grant chain: Backlog grant: not re-asked #4362 — grant-check refused (RECOMMEND_BUILD: false: post-release measurement or human-reserved CLAUDE.md edit, same content as the earlier refusal); refusal resolved keep on 2026-11-01, unchanged since. Reversibility: high.
+- AUTO 06:01:11 — refine grant chain: Backlog grant: not re-asked #4363 — grant-check refused (RECOMMEND_BUILD: false: post-release measurement or human-reserved CLAUDE.md edit, same content as the earlier refusal); refusal resolved keep on 2026-11-01, unchanged since. Reversibility: high.
+- AUTO 06:02:00 — refine grant chain: Backlog grant: granted auto:build to #4708 (class producer:capture|low, verdict clean). Rationale: A prose-only edit to plugin/skills/review/step3-tiebreak.md (plus one cross-reference in code-mode-steps.md) adding the settle-before-fix-wave ordering rule and the snapshot form of --root; premise holds on origin/main (the Resolve-and-act section passes --root "{checkout under review}" with no ordering rule). Low blast radius, no auth/claim/lock behavior. Merge not recommended: it changes instructions agents follow, so a human should review the wording; merge-check re-judges the real diff at merge time and may still route to a human — the grant authorizes an attempt, not a merge. Reversibility: high.
+- AUTO 06:02:09 — refine grant chain: Backlog grant: granted auto:build to #4735 (class producer:capture|low, verdict clean). Rationale: Extends plugin/bin/dispatch-prompt.js (present on origin/main, no express call yet) with an express-lane call and replaces hand substitution in dispatch/express-prompt.md and dispatch/SKILL.md; well-specified, testable ACs (unsubstituted-placeholder test, non-zero-exit blocking path). Merge not recommended: it rewrites dispatch skill instructions agents follow, so a human should review; merge-check re-judges the real diff at merge time and may still route to a human — the grant authorizes an attempt, not a merge. Reversibility: high.
+- AUTO 06:02:12 — refine grant chain: Backlog grant: granted auto:build + auto:merge-pending to #4755 (class producer:capture|low, verdict clean). Rationale: A code-only fail-closed fix in plugin/bin/lib/dispatch/resume-eligibility.js: premise holds on origin/main (branch-diverged is checked only when worktreeMissing, so an existing stalled worktree's HEAD is never compared to headRefOid). The change only adds a refusal (worktree-diverged) with a unit test pinning both cases, so it narrows resume rather than widening any claim or lock path. Merge recommended on content; merge-check re-judges the real diff at merge time and may still route to a human — the grant authorizes an attempt, not a merge. Reversibility: high.
+- AUTO 06:02:27 — refine grant chain: Backlog grant: skipped #4853, #4877, #4906, #4907, #4908, #4909, #4910, #4911, #4912, #4913, #4914, #4929, #4930, #4967, #4988, #5034, #5035, #5036, #5037, #5038, #5039, #5040, #5041, #5042, #5043, #5044, #5045, #5068, #5069 — daily-grant-cap: fleet-daily-grant-cap (3) reached this firing after #4708, #4735, #4755; no grant-check spent on them (the cap would deny any clear verdict). Reversibility: high.
+- AUTO 06:02:28 — refine grant chain: Backlog grant: skipped #4217, #4398, #4399, #5033 — oversight-floor: size exceeds the floor, a human review is required (gate 5, found by a Phase C prescreen, so no grant-check was spent). Reversibility: high.
+- AUTO 06:02:28 — refine grant chain: Backlog grant: skipped #6399, #6237, #6236, #6198, #6184, #6132, #5963, #5952, #5859, #5810, #5807, #5806, #5805, #5728, #5718, #5715, #5685, #5649, #5639, #5637, #5606, #5508, #5507, #5387, #5339, #5327, #5265, #5236, #5194, #5170, #5134, #5116, #5106, #5087, #5084, #5067, #5058, #5048, #5007, #4995, #4992, #4961, #4959, #4850, #4754, #4736, #4707, #4687, #4646, #4450, #4318, #4275, #4030, #3990, #3706 — trust: class verdict not clean (gates 1-3, Phase A). Reversibility: high.
+- AUTO 06:02:28 — refine grant chain: Backlog grant: 64 eligible candidates beyond --budget 40 not evaluated this firing; 473 ready records beyond the grant slice. Re-run to continue. Reversibility: high.
+- AUTO 06:02:42 — refine report: Backlog refine (headless) summary: granted 3 (#4708 auto:build, #4735 auto:build, #4755 auto:build + auto:merge-pending), re-authorized 0, needs-decision 0, not re-asked 4 (#4216, #4346, #4362, #4363 — resolved keep 2026-11-01), skipped 152 (trust 55, daily-grant-cap 29, oversight-floor 4, 64 beyond budget). Labeling: 39 priority labels, 3 Related pairs, 0 dependency wires. 10 records carry an unresolved needs:decision (human decision only) — run /claude-tweaks:backlog refine. Reversibility: n/a.
+- SCANNED 06:05:56 — Step 4 close-out: sweep summary — tidy: applied 38 (1 worktree reaped, 37 run dirs archived), staged 32, Yours (159); specify: shaped 23, routed 0, failed 0 (budget 23 spent, 163 eligible remain); refine: granted 3 (#4708, #4735 auto:build; #4755 auto:build + auto:merge-pending), re-authorized 0, needs-decision 0, not re-asked 4, skipped 152 (trust 55, daily-grant-cap 29, oversight-floor 4, beyond budget 64); 39 priorities, 3 Related pairs, 0 dependency wires; attention: 143 rows (86 needs:definition, 41 shaped:headless no grant, 11 stuck:open-pr, 10 needs:decision). Reversibility: n/a.
+## /wrap-up
+- SKIP 06:05:56 — timing at close: condition: no worktree or worktreeAtClose in run-state.json → fallback: timing.json phase rows written without token totals. Reversibility: n/a.
+- AUTO 07:18:59 — Section E: released claim on #2724 (swept: stale claim) (swept from run 2026-11-24T093726-drive-2724); labels removed: bot:in-progress. Reversibility: high.
