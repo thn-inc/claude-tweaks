@@ -138,6 +138,29 @@ test('seatbeltProfile: home is denied before the working copy is allowed, and .g
   assert.ok(writable !== -1 && writable < gitDenied, 'writes');
 });
 
+// Default deny does not cover process-info*: without its own denial, native code reads another process's environment.
+test('seatbeltProfile: process information of other processes is denied before the same sandbox is allowed', () => {
+  const lines = profileOf().split('\n');
+  const denied = lines.indexOf('(deny process-info*)');
+  assert.equal(denied, lines.indexOf('(deny default)') + 1);
+  assert.ok(lines.indexOf('(allow process-info* (target same-sandbox))') > denied);
+  assert.equal(lines.filter((l) => l.includes('process-info')).length, 2);
+});
+
+test('seatbeltProfile: the files the CLI sandbox protects at any depth are denied after the working copy is allowed', () => {
+  const lines = profileOf({ workingCopy: '/home/ann/a.b (c) [d] "e" \\f' }).split('\n');
+  const at = lines.findIndex((l) => l.startsWith('(deny file-write* (regex '));
+  assert.ok(at > lines.findIndex((l) => l.startsWith('(allow file-write*')));
+  const source = JSON.parse(lines[at].slice('(deny file-write* (regex '.length, -2));
+  const re = new RegExp(source);
+  const wc = '/home/ann/a.b (c) [d] "e" \\f';
+  const names = ['.gitconfig', '.gitmodules', '.bashrc', '.bash_profile', '.zshrc', '.zprofile', '.profile', '.ripgreprc', '.mcp.json',
+    '.vscode', '.idea', '.claude/commands', '.claude/agents', '.git/hooks', '.git/config'];
+  for (const n of names) for (const p of [n, 'x/y/' + n, n + '/z']) assert.match(wc + '/' + p, re, p);
+  for (const p of ['a.gitconfig', '.mcp.jsonx', '.claude/settings.json', '.git/index', 'src/config']) assert.doesNotMatch(wc + '/' + p, re, p);
+  assert.doesNotMatch('/home/ann/aXb (c) [d] "e" \\f/.mcp.json', re);
+});
+
 // Found live: a working copy renamed into the temporary directory carried its .git out of the path rule.
 test('seatbeltProfile: the working copy and its ancestors cannot be renamed away from the .git rule', () => {
   const lines = profileOf().split('\n');

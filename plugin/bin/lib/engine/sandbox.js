@@ -21,8 +21,8 @@
 // - Test command. The CLI has no command that runs a command in its sandbox, and `sandbox-exec` inside
 //   `sandbox-exec` is refused, so a test command runs under seatbeltProfile, which reaches no more than a worker's
 //   command: default deny, no network rule, no SecurityServer lookup. It blocked the same attempts, `.gitconfig`
-//   included, so git dies without testEnv's empty configuration. `npm test` of this repository ran under its rules
-//   and exited 0.
+//   included, so git dies without testEnv's empty configuration. `npm test` of this repository ran under the
+//   prototype of these rules and exited 0.
 // - `.git`. The profile's last rules keep `.git` in the working copy unwritable (directory or file), because the
 //   engine's own git later runs what its config and hooks name. Seatbelt matches a path's letter case loosely on a
 //   case-insensitive volume, so `.GIT` is covered. The rule is by path: without the rename rule after it, a live
@@ -31,11 +31,17 @@
 // - Residuals. A `.git` that is a link, or a one-line file, naming a directory inside the working copy protects only
 //   the link or file. A read path inside home is re-opened as given, whatever it holds. The allow rule bounds a test
 //   command's first words, never what the command runs.
-// - Residual, not closed by any Seatbelt rule tried. Native code in the sandbox can read the argument and environment
-//   block of another process of the same user with sysctl KERN_PROCARGS2: a token planted in the environment of a
-//   process outside was visible (2026-11-30), with the kern.procargs denial below, with `sysctl*` denied whole, and
-//   with no sysctl rule. `ps` is refused (setuid), and an Apple platform binary's environment was not visible. So an
-//   environment token is safe only when no process of the user carries one; the engine's own must not.
+// - Other processes' environments. Seatbelt's default deny does not cover `process-info*`. Measured 2026-11-30 with
+//   native code reading the environment of a same-user process outside (sysctl KERN_PROCARGS2, a planted token):
+//   visible with no sandbox and under this profile without its `(deny process-info*)`, refused with it and under the
+//   CLI's own sandbox, which carries the same denial. The kern.procargs denial alone did not stop it. The order
+//   matters: the denial comes before the allowance for the same sandbox.
+// - The explicit denials of the CLI's profile (its 2.1.325 source) were compared one by one. Here too: `process-info*`,
+//   kern.procargs, the closed reads, the file names of PROTECTED_NAMES at any depth, and the rename rule. Not
+//   applicable: the denials on the CLI's proxy ports (no network rule here), its credential denials nested in a read
+//   path (no such list here), and those keeping a closed directory inside a writable one in place (refused here).
+// - A protected name, or a nested `.git`, is still reachable by renaming a directory that holds it from the temporary
+//   directory into the working copy: path rules see only the renamed directory.
 
 const path = require('node:path');
 const { isAncestorOrSelf } = require('../path-guard');
@@ -47,6 +53,11 @@ const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 
 // Closed to reads beside home; no path may re-open one of them whole.
 const CLOSED_ROOTS = Object.freeze(['/private/tmp', '/private/var/folders', '/Library/Keychains', '/Volumes']);
+// What the CLI's sandbox keeps unwritable at any depth of its working directory: configuration other tools run.
+const PROTECTED_NAMES = Object.freeze([
+  '.gitconfig', '.gitmodules', '.bashrc', '.bash_profile', '.zshrc', '.zprofile', '.profile', '.ripgreprc', '.mcp.json',
+  '.vscode', '.idea', '.claude/commands', '.claude/agents', '.git/hooks', '.git/config',
+]);
 const GIT_RULES = Object.freeze(['Bash(git status *)', 'Bash(git diff *)', 'Bash(git log *)', 'Bash(git show *)', 'Bash(git ls-files *)']);
 // A second layer: the closed allow list already refuses these.
 const DENY = Object.freeze(['Bash(gh *)', 'Bash(git push *)', 'Bash(git commit *)', 'Bash(git add *)', 'Bash(curl *)', 'Bash(wget *)']);
@@ -170,6 +181,9 @@ function testEnv(parentEnv, { tmpDir }) {
 
 const filters = (kind, paths) => paths.map((p) => `(${kind} ${JSON.stringify(p)})`).join(' ');
 
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const protectedPattern = (dir) => `^${escapeRegex(dir)}/(.*/)?(${PROTECTED_NAMES.map(escapeRegex).join('|')})(/.*)?$`;
+
 function ancestorsOf(p) {
   const out = [];
   for (let d = posix.dirname(p); d !== '/'; d = posix.dirname(d)) out.push(d);
@@ -191,6 +205,7 @@ function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [] }) {
   return [
     '(version 1)',
     '(deny default)',
+    '(deny process-info*)',
     '(allow process-exec)',
     '(allow process-fork)',
     '(allow process-info* (target same-sandbox))',
@@ -210,6 +225,7 @@ function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [] }) {
     `(allow file-write* ${filters('subpath', [workingCopy, tmpDir])} (literal "/dev/null") (literal "/dev/zero"))`,
     '(allow file-ioctl (literal "/dev/null") (literal "/dev/dtracehelper"))',
     `(deny file-write* ${filters('subpath', [posix.join(workingCopy, '.git')])})`,
+    `(deny file-write* (regex ${JSON.stringify(protectedPattern(workingCopy))}))`,
     `(deny file-write-unlink file-write-create ${filters('literal', [workingCopy, ...ancestorsOf(workingCopy)])})`,
   ].join('\n');
 }
