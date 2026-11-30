@@ -148,7 +148,7 @@ When `### Approved parts list (checked first)` (Step 1) exited 0, its JSON decid
 - **Other repositories' parts.** Parts in `filing.leftFor` are not filed: Step 9's summary lists each as left for that repository's run, which rewrites its own `symbolic` blockers. Parts in `filing.skipped` are already filed, by a sibling repository's earlier run, and are never filed again.
 - **The parent**, when Step 2.6 keeps one, carries `## Worth-it measure` followed by `measure` word for word (`record-creation.md`'s Parent record).
 
-### Blockers check (approved parts with a blockers table)
+### Blockers check (approved parts list)
 
 When `### Approved parts list (checked first)` exited 0, run this check in the main thread, after `record-creation-subissues.md`'s Risk flags pre-pass has drafted every unit's body and key files, and before the first record is created. Judge every unit's risk first, per that file's Scoring; the create loop uses those risks unchanged. When Steps 3-9 are delegated, it runs before `mechanical-handoff.md`'s dispatch, right after the pre-pass, as the pre-pass itself does.
 
@@ -262,7 +262,7 @@ Each returned group of size > 1 is a set of records/work-units sharing at least 
 
 On an approved parts list, a flagged link that the part's own `blockers` do not carry would change an approved part, so `### Approved parts list (checked first)`'s rule asks before Step 4 writes it.
 
-On an approved list with a blockers table, a pair of new units that a blockers row carries (a `yes` row, or a `no` row with its `Needs`) is not asked about again; a pair of new units no row carries is the check's `uncarried` and joins its batched question instead of being asked one part at a time. A pair the check carries or settles is left out of the groups passed to Step 4's linking pass, so Step 4 never clears `ready` on it. Overlaps with open records are asked as before.
+On an approved list with a blockers table, a pair of new units that a blockers row carries (a `yes` row, or a `no` row with its `Needs`) is not asked about again; a pair of new units no row carries is the check's `uncarried` and joins its batched question instead of being asked one part at a time. A pair the check carries, settles or stages is left out of the groups passed to Step 4's linking pass, so Step 4 never clears `ready` on it. Overlaps with open records are asked as before.
 
 Present any detected implicit dependencies as part of the Step 9 summary. These are flagged alongside the `Blocked by #N` relationships already noted from Overlap Analysis — both feed the same Step 4 linking pass, which is where the actual links get written, once every record's number exists.
 

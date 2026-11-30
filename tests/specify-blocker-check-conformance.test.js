@@ -28,7 +28,7 @@ function between(text, start, end, label) {
   assert.notEqual(b, -1, `${label}: end marker missing`);
   return text.slice(a, b);
 }
-const BC = (text) => between(text, '### Blockers check (approved parts with a blockers table)', '### Sizing Guidelines', 'blockers check');
+const BC = (text) => between(text, '### Blockers check (approved parts list)', '### Sizing Guidelines', 'blockers check');
 const IDD = (text) => between(text, '### Implicit Dependency Detection', '> **Algorithm shared', 'implicit dependency detection');
 const NOGATE = (text) => between(text, '- **No gate changes an approved part.**', '### Landscape reads', 'no-gate rule');
 const GRAPH_ROW = (text) => between(text, '| `/design` | Decomposition', ' Parts for another repository are left', 'graph row');
@@ -126,7 +126,8 @@ test('record-creation-subissues.md points to the check from the risk-flags pre-p
 test('a part the blockers check holds is created without ready, mechanically, under both backends', () => {
   pin(whole, SUB, [
     '**No `ready` on a part the blockers check holds.**',
-    'set `SUB_ISSUE_GATE` to `1` after the `ready-gate.js` call and before the create call',
+    'set `SUB_ISSUE_GATE` to `1` after the `ready-gate.js` call and before the create call, only when it is `0`',
+    'an exit 2 stays 2 and the create fails as above',
     'Both backends read it, so neither `--label ready` nor `stage: \'ready\'` is added',
     'the run\'s summary names `blockers check` as the reason',
   ]);
@@ -134,10 +135,10 @@ test('a part the blockers check holds is created without ready, mechanically, un
 
 test('a pair the check carries or settles leaves the groups Step 4 links from, delegated runs included', () => {
   pin(IDD, DM, [
-    'A pair the check carries or settles is left out of the groups passed to Step 4\'s linking pass, so Step 4 never clears `ready` on it.',
+    'A pair the check carries, settles or stages is left out of the groups passed to Step 4\'s linking pass, so Step 4 never clears `ready` on it.',
   ]);
   pin(whole, HAND, [
-    'a pair the blockers check carries or settles is left out of those groups',
+    'A pair the blockers check carries, settles or stages is left out of the Dependency graph row\'s file-overlap groups',
   ]);
 });
 
