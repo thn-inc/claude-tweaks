@@ -5,7 +5,7 @@
 // cwd; nothing here starts a process otherwise.
 //
 // The credential. `github.gitEnv()` carries the engine's token as an extra header scoped to the host. It is passed on
-// the three calls that reach the remote (clone, fetch, push) and on no other: a local call gets the same environment
+// the four calls that reach the remote (clone, fetch, push, ls-remote) and on no other: a local call gets the same environment
 // with every GIT_CONFIG_COUNT / _KEY_n / _VALUE_n entry removed. The clone's configuration keeps no credential: its
 // `origin` is the plain https URL, the fetch and the push are made by engine code with the token in that call's
 // environment, so nothing a worker can read holds it. A failure's text is scrubbed of the token (github.scrub) before it
@@ -223,34 +223,49 @@ function takeAway(dir) {
 
 // A fresh clone of the repository's `baseRef`, made beside `work/` as `.cloning-{hex}`, finished by `finish(gc)` (refs
 // and branch), and only then renamed to items/{name}/work: a kill leaves no `work/` that looks whole. The item folder's
-// leftovers of an earlier attempt (`.cloning-*`, `.gone-*`) are taken away first; an old `work/` only once the new clone
-// is whole, so a transient failure never destroys a copy that holds a commit nobody pushed. -> { workDir }
+// leftovers of an earlier attempt (`.cloning-*`, `.gone-*`) are taken away first, best effort (one that cannot be deleted
+// is left for the next attempt and for files.sweepEngine); an old `work/` is renamed aside, the new clone moved in, and
+// only then is the aside deleted, best effort, so a transient failure never destroys a copy that holds a commit nobody
+// pushed and a delete that fails (a locked file) never throws away the finished clone. -> { workDir, leftover? } where
+// `leftover` lists the aside folders that could not be deleted.
 function cloneInto({ exec, github, slug, itemDir, baseRef, finish }) {
   if (typeof slug !== 'string' || !SLUG.test(slug) || slug.split('/').some((p) => p === '.' || p === '..')) throw new WorkspaceError('bad-argument', `${lineOf(null, JSON.stringify(slug))} is not owner/name`);
   checkBaseRef(baseRef);
   const item = assertItemFolder(itemDir, 'create');
   const workDir = path.join(item, 'work');
   fs.mkdirSync(item, { recursive: true });
-  for (const n of fs.readdirSync(item)) if (/^\.(?:cloning|gone)-/.test(n)) rmTree(path.join(item, n));
+  for (const n of fs.readdirSync(item)) if (/^\.(?:cloning|gone)-/.test(n)) { try { rmTree(path.join(item, n)); } catch { /* the next attempt, or sweepEngine, tries again */ } }
   const tmp = path.join(item, `.cloning-${hex(6)}`);
   const url = `https://${github.host}/${slug}.git`;
-  const r = gitIn(item, exec, github).call(['clone', '--template=', '--branch', baseRef, '--end-of-options', url, path.basename(tmp)], { remote: true });
+  const r = caller({ exec, github, cwd: item, hooksDir: path.join(item, 'empty-hooks') }).call(['clone', '--template=', '--branch', baseRef, '--end-of-options', url, path.basename(tmp)], { remote: true });
   const cleanUp = () => { try { rmTree(tmp); } catch { /* the next attempt sweeps it */ } };
   if (r.code !== 0 || r.error) { cleanUp(); throw new WorkspaceError('clone-failed', `clone of ${slug} failed: ${failText(github, r)}`); }
   try { finish(gitIn(tmp, exec, github)); } catch (err) { cleanUp(); throw err; }
-  try { takeAway(workDir); } catch (err) { cleanUp(); throw err; }
-  try { fs.renameSync(tmp, workDir); } catch (err) { cleanUp(); throw new WorkspaceError('git-failed', lineOf(null, `the new clone could not be moved into place (${err.code || 'error'})`)); }
-  return { workDir };
+  let aside = null;
+  try { fs.lstatSync(workDir); aside = path.join(item, `.gone-${hex(6)}`); } catch { /* no old copy */ }
+  if (aside) {
+    try { fs.renameSync(workDir, aside); } catch (err) {
+      cleanUp();
+      throw new WorkspaceError('remove-failed', lineOf(null, `${path.basename(workDir)} could not be moved aside (${err.code || 'error'}); nothing was removed`));
+    }
+  }
+  try { fs.renameSync(tmp, workDir); } catch (err) {
+    if (aside) { try { fs.renameSync(aside, workDir); } catch { /* the old copy stays at the aside name */ } }
+    cleanUp();
+    throw new WorkspaceError('git-failed', lineOf(null, `the new clone could not be moved into place (${err.code || 'error'})`));
+  }
+  if (!aside) return { workDir };
+  try { rmTree(aside); return { workDir }; } catch { return { workDir, leftover: [aside] }; }
 }
 
 function create({ exec = defaultRun, github, slug, itemDir, number, run, baseRef }) {
   const branch = branchName(number, run);
   let base;
-  const { workDir } = cloneInto({
+  const { workDir, leftover } = cloneInto({
     exec, github, slug, itemDir, baseRef,
     finish: (gc) => { base = gc.out(['rev-parse', '--verify', 'HEAD']); gc.must(['update-ref', BASE_REF, base]); gc.must(['checkout', '-b', branch]); },
   });
-  return { workDir, branch, base };
+  return { workDir, branch, base, ...(leftover ? { leftover } : {}) };
 }
 
 function headAt({ exec = defaultRun, github, workDir }) {
@@ -345,7 +360,14 @@ const treeAndParent = (g, commit) => {
   return { tree: t.stdout.trim(), parent: r.stdout.trim().split(' ')[1] || null };
 };
 
-const hasObject = (g, id, type) => g.call(['cat-file', '-e', `${id}^{${type}}`]).code === 0;
+// A call that did not run (no exit code: it could not be spawned, or timed out) says nothing about the object: it is
+// git-failed, never "absent" (which would read as `lost`). -> whether the call exited 0
+function ranCode0(r, what) {
+  if (r.code === null || r.code === undefined) throw new WorkspaceError('git-failed', `git ${what} did not run`);
+  return r.code === 0;
+}
+
+const hasObject = (g, id, type) => ranCode0(g.call(['cat-file', '-e', `${id}^{${type}}`]), 'cat-file');
 
 // A resume of a commit step whose checkpoint holds `committing` ({tree, parent}). -> { state, commit?, pushed, detail? }
 //   found: HEAD, or the remote branch (fetched), is the commit of that tree on that parent; `pushed` is true when the
@@ -418,7 +440,7 @@ function restoreTo({ exec = defaultRun, github, slug, itemDir, branch, commit, p
   const workDir = path.join(item, 'work');
   if (!isIntact(workDir, exec, github)) {
     let landed;
-    cloneInto({
+    const { leftover } = cloneInto({
       exec, github, slug, itemDir: item, baseRef,
       finish: (gc) => {
         // The base ref is the commit the item was branched at: the given `base`, or, when the caller has none, the one
@@ -429,14 +451,14 @@ function restoreTo({ exec = defaultRun, github, slug, itemDir, branch, commit, p
           if (!hasObject(gc, landed, 'commit')) throw new WorkspaceError('lost', `the commit ${landed.slice(0, 7)} is no longer in ${lineOf(github, slug)}`);
         } else {
           // the clone fetched every branch of the remote, the item's pushed one included
-          if (gc.call(['rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}^{commit}`]).code !== 0 || !hasObject(gc, commit, 'commit')) throw new WorkspaceError('lost', `the pushed branch ${branch} does not hold ${commit.slice(0, 7)}`);
+          if (!ranCode0(gc.call(['rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}^{commit}`]), 'rev-parse') || !hasObject(gc, commit, 'commit')) throw new WorkspaceError('lost', `the pushed branch ${branch} does not hold ${commit.slice(0, 7)}`);
           landed = commit;
         }
         gc.must(['update-ref', BASE_REF, base === undefined ? landed : base]);
         gc.must(['checkout', '-b', branch, landed]);
       },
     });
-    return { cloned: true, repaired: true, commit: landed, clearedLock: false };
+    return { cloned: true, repaired: true, commit: landed, clearedLock: false, ...(leftover ? { leftover } : {}) };
   }
   const gc = gitIn(workDir, exec, github);
   assertNoNestedRepo({ exec, github, workDir });

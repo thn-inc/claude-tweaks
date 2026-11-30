@@ -488,6 +488,17 @@ test('a sibling checkpoint that cannot be read counts as active; another reposit
   assert.match(r.text, /widgets-52/);
 });
 
+test('a stranded .gone-* folder with a surviving checkpoint is not an active sibling', () => {
+  const w = world();
+  const d = path.join(w.dir, 'items', '.gone-0123abcd');
+  fs.mkdirSync(d, { recursive: true });
+  const example = JSON.parse(fs.readFileSync(path.join(ENGINE, 'examples', 'checkpoint.json'), 'utf8'));
+  fs.writeFileSync(path.join(d, 'checkpoint.json'), JSON.stringify({ ...example, item: `${SLUG}#52` }));
+  assert.strictEqual(run(w).ok, true);
+  fs.writeFileSync(path.join(d, 'checkpoint.json'), '{ cut'); // unreadable too: still no sibling
+  assert.strictEqual(run(w).ok, true);
+});
+
 test('the blocked text is one printable line whatever the body holds', () => {
   const r = run(withIssue(world(), { body: 'Blocked by: x\u001b[31m\u0007 red (left for other/repo)\n' }));
   assert.strictEqual(r.refused, 'blocked');

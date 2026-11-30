@@ -225,8 +225,8 @@ test('sweepTemps removes stranded temporary files older than the minimum age, fr
   const strays = [path.join(dir, '.lock.tmp-1-abcd1234'), path.join(dir, 'requests', '.1-ab.json.tmp-2-abcd1234'), path.join(i, '.checkpoint.json.tmp-3-abcd1234')];
   for (const f of strays) fs.writeFileSync(f, 'x');
   fs.writeFileSync(path.join(i, 'checkpoint.json'), '{}');
-  assert.strictEqual(files.sweepEngine(dir), 0); // too young
-  assert.strictEqual(files.sweepEngine(dir, { minAgeMs: 60000, now: Date.now() + 120000 }), 3);
+  assert.strictEqual(files.sweepEngine(dir).removed, 0); // too young
+  assert.strictEqual(files.sweepEngine(dir, { minAgeMs: 60000, now: Date.now() + 120000 }).removed, 3);
   assert.ok(strays.every((f) => !fs.existsSync(f)));
   assert.ok(fs.existsSync(path.join(i, 'checkpoint.json')));
 });
@@ -240,8 +240,22 @@ test('sweepEngine removes the items/.gone-* folders a removal left behind, and l
   fs.writeFileSync(path.join(gone, 'work', 'sub', 'f'), 'x');
   const lookalike = path.join(dir, 'items', 'gone-0123abcd');
   fs.mkdirSync(lookalike);
-  assert.strictEqual(files.sweepEngine(dir), 1);
+  assert.deepStrictEqual(files.sweepEngine(dir), { removed: 1, failed: [] });
   assert.strictEqual(fs.existsSync(gone), false);
   assert.ok(fs.existsSync(lookalike) && fs.existsSync(path.join(i, 'checkpoint.json')));
-  assert.strictEqual(files.sweepEngine(dir), 0);
+  assert.deepStrictEqual(files.sweepEngine(dir), { removed: 0, failed: [] });
+});
+
+test('sweepEngine returns the .gone-* folders it could not delete, by path, and counts only what it removed', (t) => {
+  const files = require(path.join(LIB, 'engine', 'files'));
+  const { dir } = item();
+  const stuck = path.join(dir, 'items', '.gone-0123abcd');
+  const fine = path.join(dir, 'items', '.gone-4567abcd');
+  fs.mkdirSync(stuck);
+  fs.mkdirSync(fine);
+  const real = fs.rmSync;
+  t.after(() => { fs.rmSync = real; });
+  fs.rmSync = (p, o) => { if (String(p) === stuck) throw Object.assign(new Error('locked'), { code: 'EPERM' }); return real(p, o); };
+  assert.deepStrictEqual(files.sweepEngine(dir), { removed: 1, failed: [stuck] });
+  assert.ok(fs.existsSync(stuck) && !fs.existsSync(fine));
 });

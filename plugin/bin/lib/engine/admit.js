@@ -146,6 +146,7 @@ function siblings(dir, slug, number) {
   const out = [];
   const folder = new RegExp(`^${slug.split('/')[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-(\\d+)$`);
   for (const name of names) {
+    if (name.startsWith('.')) continue; // a stranded `.gone-*` or `.cloning-*` is no item
     let cp;
     try { cp = readCheckpoint(path.join(root, name)); } catch {
       // a checkpoint that cannot be read says nothing of the item's state: it counts as active, so nothing starts beside it

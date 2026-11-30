@@ -109,16 +109,20 @@ function removeTree(p) {
 // can reach it by its old name); a crash during that delete strands it. Only the lock holder deletes, so no age gate.
 const GONE = /^\.gone-[0-9a-f]+$/;
 
+// -> { removed, failed }: `failed` lists the `.gone-*` folders that could not be deleted (the next start tries again; the
+// caller prints one line).
 function sweepEngine(dir, opts) {
   let removed = sweepTemps(dir, opts) + sweepTemps(path.join(dir, 'requests'), opts);
+  const failed = [];
   let items = [];
   try { items = fs.readdirSync(path.join(dir, 'items'), { withFileTypes: true }).filter((e) => e.isDirectory()); } catch { /* none */ }
   for (const e of items) {
     if (GONE.test(e.name)) {
-      try { removeTree(path.join(dir, 'items', e.name)); removed++; } catch { /* the next start tries again */ }
+      const p = path.join(dir, 'items', e.name);
+      try { removeTree(p); removed++; } catch { failed.push(p); }
     } else removed += sweepTemps(path.join(dir, 'items', e.name), opts);
   }
-  return removed;
+  return { removed, failed };
 }
 
 module.exports = { hex, oneLine, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine, removeTree };

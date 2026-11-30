@@ -159,7 +159,7 @@ const writeAdmit = (item, admit) => writeObject(item, 'admit.json', admit);
 const readMaterial = (item) => readObject(item, 'material.json');
 const writeMaterial = (item, material) => writeObject(item, 'material.json', material);
 
-// The resolved path of an items/{name} folder; refuses any other path (what the engine may delete below).
+// The resolved path of an items/{name} folder; refuses any other path (the only kind workspace.remove may act on).
 // There is no delete here: a folder a survivor of a worker can write goes only through workspace.remove (rename aside).
 function assertItemFolder(item, what = 'the call') {
   const resolved = path.resolve(item);

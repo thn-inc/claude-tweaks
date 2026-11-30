@@ -408,7 +408,7 @@ test('restoreTo clones again when the folder is gone: at base for a commit never
   assert.strictEqual(w.sh(r.workDir, 'rev-parse', 'refs/engine/base'), r.base);
   assert.strictEqual(w.sh(r.workDir, 'config', 'remote.origin.url'), URL);
   // a commit never pushed and not in the working copy is lost, not invented
-  assert.throws(() => ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: '2'.repeat(40), pushed: false }), { code: 'lost', message: /never pushed/ });  // a pushed one whose branch is missing is a fetch failure
+  assert.throws(() => ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: '2'.repeat(40), pushed: false }), { code: 'lost', message: /never pushed/ });  // with the copy intact (as here), a pushed one whose branch is missing is a fetch failure; after a fresh clone it is `lost`
   assert.throws(() => ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: 'item/7-9', commit: '3'.repeat(40), pushed: true }), (err) => err.code === 'fetch-failed' && /^[^\n]+$/.test(err.message) && !err.message.includes(TOKEN));
 });
 
@@ -757,4 +757,49 @@ test('a fresh clone of a pushed commit does not fetch again: the clone already h
   // a pushed branch the remote does not hold is still lost
   fs.rmSync(r.workDir, { recursive: true, force: true });
   assert.throws(() => ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: 'item/7-9', commit: res.commit, pushed: true, base: r.base, baseRef: 'trunk' }), { code: 'lost' });
+});
+
+// ---- Task 6's carried minors ----
+
+test('restoreTo: a pushed branch the clone holds but whose commit is missing is lost, not a failed checkout', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Pushed', tree });
+  fs.rmSync(r.workDir, { recursive: true, force: true });
+  assert.throws(() => ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: '3'.repeat(40), pushed: true, base: r.base, baseRef: 'trunk' }), (err) => err.code === 'lost' && /does not hold/.test(err.message));
+});
+
+test('a new clone moves in before the old copy is deleted: a delete that fails leaves the new copy, names the leftover, and never blocks the next attempt', (t) => {
+  const w = world(t);
+  w.make();
+  const real = spyFs(['rmSync'], t);
+  fs.rmSync = (p, o) => { if (path.basename(String(p)).startsWith('.gone-')) throw Object.assign(new Error('locked'), { code: 'EPERM' }); return real.rmSync(p, o); };
+  const second = w.make(2);
+  assert.strictEqual(w.sh(second.workDir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'item/7-2');
+  assert.strictEqual(second.leftover.length, 1);
+  assert.ok(path.basename(second.leftover[0]).startsWith('.gone-') && fs.existsSync(second.leftover[0]));
+  const third = w.make(3); // the stranded .gone-* of the second attempt does not make this one throw
+  assert.strictEqual(w.sh(third.workDir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'item/7-3');
+  assert.ok(third.leftover.length >= 1);
+});
+
+test('a git call that did not run is git-failed, never read as an absent object', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const down = (match) => (file, args, o) => (file === 'git' && match(args) ? { code: null, signal: null, stdout: '', stderr: '', error: 'spawn failed' } : w.exec(file, args, o));
+  const base = { github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, baseRef: 'trunk' };
+  // an intact copy, a commit it lacks: cat-file did not run
+  assert.throws(() => ws.restoreTo({ ...base, exec: down((a) => a.includes('cat-file')), commit: '2'.repeat(40), pushed: false }), (err) => err.code === 'git-failed' && /did not run/.test(err.message));
+  // a fresh clone, the pushed branch's rev-parse did not run
+  fs.rmSync(r.workDir, { recursive: true, force: true });
+  assert.throws(() => ws.restoreTo({ ...base, exec: down((a) => a.includes('rev-parse') && a.some((x) => x.startsWith('refs/remotes/origin/'))), commit: r.base, pushed: true, base: r.base }), (err) => err.code === 'git-failed' && /did not run/.test(err.message));
+});
+
+test('the clone call keeps its empty hooks directory inside the item folder: items/ holds only the item', (t) => {
+  const w = world(t);
+  w.make();
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(w.itemDir)), [path.basename(w.itemDir)]);
+  assert.ok(fs.existsSync(path.join(w.itemDir, 'empty-hooks')));
 });
