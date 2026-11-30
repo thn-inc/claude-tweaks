@@ -231,22 +231,20 @@ function runChild(file, args, { cwd, env, signal } = {}) {
   });
 }
 
-const realDeps = () => {
-  return {
-    stdout: (s) => process.stdout.write(`${s}\n`),
-    stderr: (s) => process.stderr.write(`${s}\n`),
-    env: process.env,
-    platform: process.platform,
-    homeDir: os.userInfo().homedir,
-    now: () => new Date(),
-    lookup: async (host) => (await dns.promises.lookup(host, { family: 4 })).address,
-    rename: fs.renameSync,
-    signals: process,
-    runChild,
-    launchWorker,
-    runTestCommand,
-  };
-};
+const realDeps = () => ({
+  stdout: (s) => process.stdout.write(`${s}\n`),
+  stderr: (s) => process.stderr.write(`${s}\n`),
+  env: process.env,
+  platform: process.platform,
+  homeDir: os.userInfo().homedir,
+  now: () => new Date(),
+  lookup: async (host) => (await dns.promises.lookup(host, { family: 4 })).address,
+  rename: fs.renameSync,
+  signals: process,
+  runChild,
+  launchWorker,
+  runTestCommand,
+});
 
 // ---- the legs ----
 

@@ -193,10 +193,9 @@ function createTally(file, { model, effort, account }, { writeSync = fs.writeSyn
 function readTally(file) {
   const text = fs.readFileSync(file, 'utf8');
   const state = newState();
-  const parts = text.split('\n');
-  const tail = parts.pop();
+  const lines = text.split('\n');
+  const tail = lines.pop();
   let truncated = false;
-  const lines = [...parts];
   if (tail !== '') {
     // The last line has no newline: whole when it parses, else the cut-off write of a killed engine.
     try { JSON.parse(tail); lines.push(tail); } catch { truncated = true; }

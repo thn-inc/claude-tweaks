@@ -52,8 +52,12 @@ const randomHex = () => crypto.randomBytes(8).toString('hex');
 // program, no code the worker wrote, no FIFO. `fsImpl` and `pathImpl` are the seams a test injects.
 function snapshot(dir, { fsImpl = fs, pathImpl = path } = {}) {
   const files = new Map();
-  const typeOf = (entry) => (entry.isFIFO() ? 'special:fifo' : entry.isSocket() ? 'special:socket'
-    : entry.isBlockDevice() || entry.isCharacterDevice() ? 'special:device' : 'special:other');
+  const typeOf = (entry) => {
+    if (entry.isFIFO()) return 'special:fifo';
+    if (entry.isSocket()) return 'special:socket';
+    if (entry.isBlockDevice() || entry.isCharacterDevice()) return 'special:device';
+    return 'special:other';
+  };
   (function walk(rel) {
     let entries;
     try {
@@ -255,9 +259,10 @@ async function run(argv, given = {}) {
     throwaway = fs.mkdtempSync(path.join(homeDir, '.ct-engine-measure-'));
     result = await measure({ deps: { ...deps, homeDir }, throwaway, trial: argv.includes('--trial'), signal: controller.signal });
   } catch (err) {
-    const why = controller.signal.aborted ? 'stopped by a signal'
-      : err instanceof MeasureError ? err.message
-      : err && err.code === 'SANDBOX_UNAVAILABLE' ? 'the sandbox is not available' : 'an unexpected error';
+    let why = 'an unexpected error';
+    if (controller.signal.aborted) why = 'stopped by a signal';
+    else if (err instanceof MeasureError) why = err.message;
+    else if (err && err.code === 'SANDBOX_UNAVAILABLE') why = 'the sandbox is not available';
     stderr(`engine-measure.js: ${why}`);
   } finally {
     const left = throwaway === null ? null : takeAway(throwaway, deps);

@@ -125,12 +125,7 @@ function firstLine(file) {
 
 // toolchainRoots' file-system seams. X_OK is POSIX, as every probed platform is.
 function realToolchain(lookup) {
-  return {
-    lookup,
-    realpath: canonicalRealpath,
-    firstLine,
-    isExecutable,
-  };
+  return { lookup, realpath: canonicalRealpath, firstLine, isExecutable };
 }
 
 const withDefaults = (deps) => ({
@@ -615,7 +610,9 @@ function streamReader({ step, tally, outputFd }) {
     const obj = parseObject(line);
     const turn = obj && write('tally', () => tally.observe(obj));
     if (turn && turn.stopReason === 'tool_use') {
-      const ceiling = turn.turns >= step.turns ? 'turns' : turn.context >= step.context ? 'context' : null;
+      let ceiling = null;
+      if (turn.turns >= step.turns) ceiling = 'turns';
+      else if (turn.context >= step.context) ceiling = 'context';
       if (ceiling) stop({ outcome: 'ceiling', reason: ceiling, detail: null });
     }
     if (obj && obj.type === 'result') result = obj;
