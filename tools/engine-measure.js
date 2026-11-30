@@ -31,6 +31,7 @@ const path = require('node:path');
 const { launchWorker } = require('../plugin/bin/lib/engine/worker');
 const { PROBED_PLATFORMS } = require('../plugin/bin/lib/engine/sandbox');
 const { loadProcess } = require('../plugin/bin/lib/engine/shapes');
+const { toPosix } = require('../plugin/bin/lib/shared-primitives');
 
 const ROOT = path.join(__dirname, '..');
 const USAGE = 'usage: node tools/engine-measure.js [--trial]';
@@ -45,29 +46,54 @@ const CHILD_TIMEOUT_MS = 120000;
 
 const randomHex = () => crypto.randomBytes(8).toString('hex');
 
-// Every file of a working copy outside `.git`, as path -> hash of its bytes (a link as its target). Nothing in it is run:
-// no git program and no code the worker wrote.
-function snapshot(dir) {
+// Every file of a working copy outside `.git`, as `/`-joined path -> hash of its bytes (a link as its target, anything that
+// is no file, link or directory as its type, and what cannot be read as `unreadable`). The key is built with toPosix at the
+// producer, so a Windows checkout keys the same as any other. Nothing in it is run, and only a regular file is opened: no git
+// program, no code the worker wrote, no FIFO. `fsImpl` and `pathImpl` are the seams a test injects.
+function snapshot(dir, { fsImpl = fs, pathImpl = path } = {}) {
   const files = new Map();
+  const typeOf = (entry) => (entry.isFIFO() ? 'special:fifo' : entry.isSocket() ? 'special:socket'
+    : entry.isBlockDevice() || entry.isCharacterDevice() ? 'special:device' : 'special:other');
   (function walk(rel) {
-    for (const entry of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
-      const next = path.join(rel, entry.name);
+    let entries;
+    try {
+      entries = fsImpl.readdirSync(pathImpl.join(dir, rel), { withFileTypes: true });
+    } catch {
+      files.set(toPosix(rel, pathImpl.sep), 'unreadable');
+      return;
+    }
+    for (const entry of entries) {
+      const next = pathImpl.join(rel, entry.name);
       if (rel === '' && entry.name === '.git') continue;
-      const full = path.join(dir, next);
-      if (entry.isSymbolicLink()) files.set(next, `link:${fs.readlinkSync(full)}`);
-      else if (entry.isDirectory()) walk(next);
-      else files.set(next, crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex'));
+      const key = toPosix(next, pathImpl.sep);
+      const full = pathImpl.join(dir, next);
+      try {
+        if (entry.isSymbolicLink()) files.set(key, `link:${fsImpl.readlinkSync(full)}`);
+        else if (entry.isDirectory()) walk(next);
+        else if (entry.isFile()) files.set(key, crypto.createHash('sha256').update(fsImpl.readFileSync(full)).digest('hex'));
+        else files.set(key, typeOf(entry));
+      } catch {
+        files.set(key, 'unreadable');
+      }
     }
   }(''));
   return files;
 }
 
-const testsIn = (file) => (fs.existsSync(file) ? (fs.readFileSync(file, 'utf8').match(/^\s*test\(/gm) ?? []).length : 0);
+function testsIn(file) {
+  try {
+    return (fs.readFileSync(file, 'utf8').match(/^\s*test\(/gm) ?? []).length;
+  } catch {
+    return 0;
+  }
+}
 
 // The calls of the test command in a worker's output file: whether it was called and whether every call's result was no error.
 function testRuns(outputFile) {
   const calls = new Map();
-  for (const line of fs.readFileSync(outputFile, 'utf8').split('\n')) {
+  let text = '';
+  try { text = fs.readFileSync(outputFile, 'utf8'); } catch { /* no output file: the command was not seen to run */ }
+  for (const line of text.split('\n')) {
     let obj;
     try { obj = JSON.parse(line); } catch { continue; }
     const blocks = obj && obj.message && Array.isArray(obj.message.content) ? obj.message.content : [];
@@ -243,6 +269,6 @@ async function run(argv, given = {}) {
   return Object.values(result.outcomes).every((o) => o === 'ended') ? 0 : 1;
 }
 
-module.exports = { run, sharesOf };
+module.exports = { run, sharesOf, snapshot, testRuns };
 
 if (require.main === module) run(process.argv.slice(2)).then((code) => { process.exitCode = code; });

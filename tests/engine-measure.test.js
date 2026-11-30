@@ -7,7 +7,8 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
-const { run, sharesOf } = require('../tools/engine-measure');
+const { run, sharesOf, snapshot, testRuns } = require('../tools/engine-measure');
+const cp = require('node:child_process');
 
 const block = (firstTurn, tokens, rewritten = 0) => ({ firstTurn, rewritten, tokens: { output: 5, ...tokens } });
 
@@ -145,4 +146,68 @@ test('run --trial: a test run that came back as an error is not a pass', async (
   assert.deepEqual([failed.ranTests, failed.testsPassed], [true, false]);
   const other = await didOf({ ...DID_ITS_TASK, output: jsonl([called('a', 'ls')], [answered('a', false)]) });
   assert.equal(other.ranTests, false);
+});
+
+// A file system in memory under win32 paths: { 'C:\\wc\\sub\\a.txt': 'text' | { link } | { special } | { unreadable } }.
+function winFs(tree) {
+  // A string is a file's text or 'dir'; String.prototype has a `link` method of its own, so the flags come from an object.
+  const flags = (v) => (typeof v === 'object' ? v : {});
+  const parent = (p) => path.win32.dirname(p);
+  const dirent = (name, v, o = flags(v)) => ({
+    name, isFile: () => (typeof v === 'string' && v !== 'dir') || Boolean(o.unreadable), isDirectory: () => v === 'dir', isSymbolicLink: () => Boolean(o.link),
+    isFIFO: () => o.special === 'fifo', isSocket: () => o.special === 'socket', isBlockDevice: () => false, isCharacterDevice: () => false,
+  });
+  return {
+    readdirSync: (dir) => Object.entries(tree).filter(([p]) => parent(p) === dir).map(([p, v]) => dirent(path.win32.basename(p), v)),
+    readlinkSync: (p) => flags(tree[p]).link,
+    readFileSync: (p) => {
+      if (flags(tree[p]).unreadable) throw Object.assign(new Error('x'), { code: 'EACCES' });
+      if (flags(tree[p]).special) throw new Error('a special file must not be opened');
+      return tree[p];
+    },
+  };
+}
+
+test('snapshot: keys are `/`-joined whatever the native separator is, and .git is left out', () => {
+  const dir = 'C:\\wc';
+  const tree = {
+    [dir + '\\.git']: 'dir', [dir + '\\.git\\config']: 'x', [dir + '\\sub']: 'dir', [dir + '\\sub\\a.txt']: 'text',
+    [dir + '\\sub\\deep']: 'dir', [dir + '\\sub\\deep\\b.txt']: 'more',
+  };
+  const keys = [...snapshot(dir, { fsImpl: winFs(tree), pathImpl: path.win32 }).keys()].sort();
+  assert.deepEqual(keys, ['sub/a.txt', 'sub/deep/b.txt']);
+});
+
+test('snapshot: a special file is recorded by its type and never opened, an unreadable one as unreadable', () => {
+  const dir = 'C:\\wc';
+  const tree = {
+    [dir + '\\pipe']: { special: 'fifo' }, [dir + '\\sock']: { special: 'socket' }, [dir + '\\locked']: { unreadable: true },
+    [dir + '\\ln']: { link: 'target' },
+  };
+  const found = snapshot(dir, { fsImpl: winFs(tree), pathImpl: path.win32 });
+  assert.equal(found.get('pipe'), 'special:fifo');
+  assert.equal(found.get('sock'), 'special:socket');
+  assert.equal(found.get('locked'), 'unreadable');
+  assert.equal(found.get('ln'), 'link:target');
+});
+
+test('snapshot: a real FIFO is recorded and does not hang', { skip: process.platform === 'win32' }, () => {
+  const dir = scratchDir('measure-fifo-', { realpath: true });
+  cp.execFileSync('mkfifo', [path.join(dir, 'pipe')], { windowsHide: true });
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'a');
+  const found = snapshot(dir);
+  assert.equal(found.get('pipe'), 'special:fifo');
+  assert.equal(found.size, 2);
+});
+
+test('testRuns: a missing output file reads as no test run, and does not throw', () => {
+  const dir = scratchDir('measure-out-', { realpath: true });
+  assert.deepEqual(testRuns(path.join(dir, 'missing.jsonl')), { ranTests: false, testsPassed: false });
+});
+
+test('run --trial: a file the worker made unreadable counts as changed', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const r = setup({ trialWork: { ...DID_ITS_TASK, edit: (d) => { DID_ITS_TASK.edit(d); fs.chmodSync(path.join(d, 'other.txt'), 0); } } });
+  await run(['--trial'], r.deps);
+  const did = JSON.parse(r.lines.join('\n')).trial.did;
+  assert.deepEqual([did.changedOnlyTheTest, did.testsAdded], [false, 1]);
 });
