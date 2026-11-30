@@ -159,6 +159,7 @@ const READY_PATH_ROSTER = {
   'bin/lib/issues/record-payload.js': 'defines the gate: withholds ready',
   'bin/lib/issues/ambiguity-resolve.js': 'defines the gate: readyRestorable',
   'bin/resolve-ambiguity.js': 'reports the gate: prints readyRestorable',
+  'bin/lib/engine/admit.js': 'not a ready path: reads the label (a record must be ready to be admitted)',
   'bin/lib/issues/build-authority.js': 'not a ready path: reads the label',
   'bin/lib/issues/record-vocabulary.js': 'not a ready path: names the label',
   'bin/lib/station-events/stations.js': 'not a ready path: names the label',

@@ -43,6 +43,7 @@ const { launchWorker } = require('./worker');
 const { workerSteps, validateHandoffCard, BRIEFS_DIR } = require('./shapes');
 const { canonicalPath } = require('../issues/blast-radius');
 const { canonicalRealpath } = require('../path-guard');
+const { isPathContained } = require('../shared-primitives');
 
 const CARD_FILE = 'HANDOFF-CARD.txt';
 const MAX_CARD_BYTES = 64 * 1024;
@@ -251,8 +252,8 @@ function readsFromStream(outputFile, { workDir } = {}) {
   const bases = workDir ? [...new Set([workDir, realOrSelf(workDir)])] : [];
   const relative = (p) => {
     for (const base of bases) {
-      const rel = path.relative(base, path.resolve(bases[0], p));
-      if (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)) return canonicalPath(rel);
+      const abs = path.resolve(bases[0], p);
+      if (isPathContained(abs, base)) return canonicalPath(path.relative(base, abs));
     }
     return null;
   };

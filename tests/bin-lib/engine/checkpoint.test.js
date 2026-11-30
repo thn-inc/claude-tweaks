@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const cp = require(path.join(LIB, 'engine', 'checkpoint'));
 const { validateCheckpoint } = require(path.join(LIB, 'engine', 'shapes'));
@@ -90,7 +91,7 @@ test('move on a damaged on-disk checkpoint throws CHECKPOINT_DAMAGED before writ
     const { dir, i } = item();
     fs.writeFileSync(path.join(i, 'checkpoint.json'), text);
     assert.throws(() => cp.move({ dir, itemDir: i, checkpoint: EXAMPLE, event: started, now: NOW, account: 'a1' }), (e) => e.name === 'CheckpointError' && e.code === 'CHECKPOINT_DAMAGED' && e.reason === reason && e.cause.code === reason);
-    assert.strictEqual(fs.readFileSync(path.join(i, 'checkpoint.json'), 'utf8'), text);
+    assert.strictEqual(readText(path.join(i, 'checkpoint.json')), text);
     assert.deepStrictEqual(eventLines(dir), []);
     cp.writeCheckpoint(i, EXAMPLE, NOW);
     assert.deepStrictEqual(cp.readCheckpoint(i).item, EXAMPLE.item);

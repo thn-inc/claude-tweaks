@@ -7,6 +7,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
 const cp = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
@@ -216,7 +217,7 @@ test('an unknown token of any spelling in the brief is an error', () => {
 });
 
 test('build.js holds no invisible or non-ASCII character in its source', () => {
-  const src = fs.readFileSync(path.join(LIB, 'engine', 'build.js'), 'utf8');
+  const src = readText(path.join(LIB, 'engine', 'build.js'));
   assert.deepStrictEqual([...src].filter((c) => c.charCodeAt(0) > 126).map((c) => c.charCodeAt(0).toString(16)), []);
 });
 
@@ -621,7 +622,7 @@ test('two launches of one visit through the real launcher use two names; the str
   assert.strictEqual(read.complete, true);
   assert.deepStrictEqual([...read.reads].sort(), ['a.txt', SKILL_DOC], 'a Read through Bash is not counted; the repeat is one');
   // the independent count: occurrences of the tool name in the file, not the reader's JSON walk
-  const text = fs.readFileSync(first.outputFile, 'utf8');
+  const text = readText(first.outputFile);
   assert.strictEqual((text.match(/"name":"Read"/g) || []).length, 3);
   assert.strictEqual(read.calls, 3);
 });

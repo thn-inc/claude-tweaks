@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
 const { admit, plannedFields, plannedEvent } = require(path.join(LIB, 'engine', 'admit'));
@@ -21,7 +22,7 @@ const MATERIAL = shapes.workerSteps(proc).get('build.implement').material;
 const NOW = new Date('2026-11-30T10:00:00.000Z');
 const SLUG = 'acme/widgets';
 const HOST = 'machine-a';
-const CARD = fs.readFileSync(path.join(ENGINE, 'examples', 'project-card.yml'), 'utf8');
+const CARD = readText(path.join(ENGINE, 'examples', 'project-card.yml'));
 const ACCOUNT = { name: 'primary', source: 'default' };
 const dirs = [];
 test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
@@ -88,7 +89,7 @@ function world(opts = {}) {
 }
 const run = (w, extra = {}) => admit({ github: w.github, slug: SLUG, number: 7, host: HOST, dir: w.dir, process: proc, account: ACCOUNT, now: () => NOW, policy: {}, named: true, ...extra });
 const withIssue = (w, extra) => { w.issues.set(7, goodIssue(extra)); return w; };
-const eventLines = (w) => { try { return fs.readFileSync(path.join(w.dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+const eventLines = (w) => { try { return readText(path.join(w.dir, 'events.jsonl')).split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const refusedOf = (r) => [r.ok, r.refused];
 const liveClaim = (runId = '2026-11-30T090000-fix-engine-12', host = 'other-host') => ({ runId, claimedAt: new Date(NOW.getTime() - 3600e3).toISOString(), ttlHours: 8760, host });
 
@@ -148,10 +149,10 @@ test('a label that refuses leaves no read beyond the issue, and a repeat of a re
   // another reason is its own event; an unreadable line in the log does not hide the earlier one
   fs.appendFileSync(path.join(w.dir, 'events.jsonl'), '{ cut off\n');
   run(w);
-  assert.strictEqual(fs.readFileSync(path.join(w.dir, 'events.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"refused"')).length, 1);
+  assert.strictEqual(readText(path.join(w.dir, 'events.jsonl')).split('\n').filter((l) => l.includes('"refused"')).length, 1);
   w.issues.set(7, goodIssue({ labels: ['ready', SMALL] }));
   assert.strictEqual(run(w).refused, 'not-granted');
-  assert.strictEqual(fs.readFileSync(path.join(w.dir, 'events.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"refused"')).length, 2);
+  assert.strictEqual(readText(path.join(w.dir, 'events.jsonl')).split('\n').filter((l) => l.includes('"refused"')).length, 2);
 });
 
 test('body-too-long names the limit from the process data and the size', () => {

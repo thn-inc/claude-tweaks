@@ -17,6 +17,7 @@ const HOST = 'github.test';
 const SLUG = 'acme/widgets';
 const URL = `https://${HOST}/${SLUG}.git`;
 const POSIX = process.platform !== 'win32';
+const { chmodDenialSkip } = require('../../helpers/root');
 
 // Setup git (the ground truth): hermetic, an identity, no host configuration (git-ground-truth-test-env).
 function hermetic(home) {
@@ -335,7 +336,7 @@ test('a working copy whose own .git is a gitfile, not a directory, is refused', 
   assert.throws(() => ws.stageTree(w.ctx(r.workDir)), { code: 'nested-repository' });
 });
 
-test('an unreadable directory is refused, not skipped; a clean tree, an ignored install and a link to a directory are no refusal', { skip: !POSIX || (process.getuid && process.getuid() === 0) }, (t) => {
+test('an unreadable directory is refused, not skipped; a clean tree, an ignored install and a link to a directory are no refusal', chmodDenialSkip('root reads through mode 0'), (t) => {
   const w = world(t);
   const r = w.make();
   fs.mkdirSync(path.join(r.workDir, 'node_modules', 'pkg'), { recursive: true });
