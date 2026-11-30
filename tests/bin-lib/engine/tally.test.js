@@ -193,8 +193,9 @@ test("the worker's process is read back, the first one wins, and a file without 
   const unread = fresh();
   unread.tally.recordProcess({ pid: 9, started: null });
   assert.deepStrictEqual(readTally(unread.file).worker, { pid: 9, started: null });
-  fs.appendFileSync(unread.file, '{"pid":"9"}\n');
-  assert.equal(readTally(unread.file).truncated, false);
+  const other = fresh();
+  fs.appendFileSync(other.file, '{"pid":"9"}\n');
+  assert.deepStrictEqual(readTally(other.file).worker, null);
 });
 
 test('close is written once', () => {

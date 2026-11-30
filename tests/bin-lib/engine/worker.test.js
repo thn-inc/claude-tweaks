@@ -136,6 +136,15 @@ async function assertOneTally(r, { outcome, reason }, label) {
 
 const ignore = () => {};
 
+// The result of a run that must end by itself: one that does not fails here instead of holding the suite.
+async function ended(r) {
+  let got = null;
+  r.done.then((value) => { got = value; }, ignore);
+  await settleIo();
+  assert.ok(got, 'the run did not end');
+  return got;
+}
+
 const ENDINGS = [
   ['success', { outcome: 'ended', reason: null }, {}, async (r) => { await r.say(SUCCESS); r.exit(0); }],
   ['non-zero exit', { outcome: 'died', reason: 'exit' }, {}, async (r) => { await r.say(SUCCESS); r.exit(1); }],
@@ -399,6 +408,7 @@ test('a worker whose process cannot be recorded is stopped and gets no input', P
     return real(fd, buf, ...rest);
   });
   r.launch();
+  await ended(r);
   const got = await assertOneTally(r, { outcome: 'died', reason: 'launch-error' }, 'ENOSPC');
   assert.equal(got.detail, 'the tally could not be written: ENOSPC');
   assert.deepStrictEqual(r.kills, [[4242, 'SIGTERM']]);
@@ -1276,7 +1286,7 @@ test('a sandbox that cannot be started is a launch-error, and the command is not
     ['an error event', (child) => setImmediate(() => { child.pid = undefined; child.emit('error', new Error('spawn ENOENT')); }), 'spawn ENOENT'],
   ]) {
     const r = await ranTest({ onProbe: end });
-    assert.deepStrictEqual(await r.done, { outcome: 'failed', reason: 'launch-error', code: null, signal: null, output: '', cut: false, detail }, label);
+    assert.deepStrictEqual(await ended(r), { outcome: 'failed', reason: 'launch-error', code: null, signal: null, output: '', cut: false, detail }, label);
     assert.equal(r.spawns.length, 0, `${label}: the command is not run`);
     assert.equal(r.timers.armed.size, 0, label);
     noTemporaryDirectory(r);
@@ -1298,7 +1308,7 @@ test('the run before the command has its profile, directory and environment, and
   ]) {
     const held = await ranTest({ onProbe: ignore, onKill: (pid, s, rr) => rr.probes[0].child.end(null, s) }, { silence: 10 });
     end(held);
-    const got = await held.done;
+    const got = await ended(held);
     assert.deepStrictEqual([got.outcome, got.reason, got.output], ['interrupted', want, ''], label);
     assert.equal(held.spawns.length, 0, label);
     noTemporaryDirectory(held);
@@ -1325,7 +1335,7 @@ test("a test command's process is recorded while it runs, and the record is gone
 
 test('a test command whose process cannot be recorded is stopped', chmodDenialSkip('permission bits do not stop this user'), async () => {
   const r = await ranTest({ onSpawn: (opts, rr) => fs.chmodSync(rr.outDir, 0o500), onKill: (pid, s, rr) => { fs.chmodSync(rr.outDir, 0o700); rr.exit(null, s); } });
-  const got = await r.done;
+  const got = await ended(r);
   assert.deepStrictEqual([got.outcome, got.reason], ['failed', 'launch-error']);
   assert.match(got.detail, /^the process record could not be written: EACCES/);
   assert.deepStrictEqual(r.kills, [[4242, 'SIGTERM']]);
