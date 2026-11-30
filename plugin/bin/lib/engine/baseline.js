@@ -83,12 +83,14 @@ function selection({ archiveDir, fsImpl = fs }) {
     if (RUN_DIR_RE.test(runId)) shaped.push({ runId, dir, state, sessionId: sessionOf(state), ids });
   }
   // A run still live sits beside the archive in its parent (the pipelines directory): a session it names served more
-  // than the archived run, so its ids count too. The archive itself is not one of them.
+  // than the archived run, so its ids count too. The archive itself is not one of them, nor is a directory named like
+  // an archived run: that is the same run left behind by a partial archive move or a late write, not a second one.
   const archivePath = path.resolve(archiveDir);
   const pipelinesDir = path.dirname(archivePath);
+  const archived = new Set(names);
   for (const name of fsImpl.readdirSync(pipelinesDir)) {
     const dir = path.join(pipelinesDir, name);
-    if (dir === archivePath || lstatType(dir, { fsImpl }).type !== 'directory') continue;
+    if (dir === archivePath || archived.has(name) || lstatType(dir, { fsImpl }).type !== 'directory') continue;
     for (const id of sessionIdsOf(readJsonOrNull(fsImpl, path.join(dir, 'run-state.json')))) {
       sessionCount.set(id, (sessionCount.get(id) || 0) + 1);
     }

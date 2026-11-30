@@ -230,6 +230,15 @@ test('a session that also serves a live run beside the archive is left out', () 
   assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [3]);
 });
 
+test('a live directory with the same run id as an archived run is that run, not a second one', () => {
+  const w = world();
+  // A partial archive move or a late write leaves the run's directory behind beside the archive.
+  w.addRun('2026-11-01T000000-record-1', { sessionId: 'moved', pr: 101 });
+  fs.mkdirSync(path.join(w.root, '2026-11-01T000000-record-1'));
+  fs.writeFileSync(path.join(w.root, '2026-11-01T000000-record-1', 'run-state.json'), JSON.stringify({ sessionId: 'moved' }));
+  assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [1]);
+});
+
 test('every record-shaped run the selection leaves out is listed in skipped with its reason', async () => {
   const w = world();
   w.addQualifying(1, { mergedAt: day(1) });
@@ -419,6 +428,10 @@ test('model ids key by their family word for opus, sonnet, haiku and fable, and 
   assert.strictEqual(familyOf(undefined), null);
 });
 
+// haikuRecord's opus tokens weighted with the example weights, kind by kind.
+const OPUS_POINTS = 1 * 0.27 + 2 * 1.35 + 3 * 0.34 + 5 * 0.007;
+const assertClose = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
+
 // A record whose session used opus and haiku, run with weights.json holding `haiku` as given (or not at all).
 async function haikuRecord(haiku) {
   const w = world();
@@ -427,8 +440,8 @@ async function haikuRecord(haiku) {
   fs.writeFileSync(path.join(w.engine, 'weights.json'), JSON.stringify(weights));
   w.addRun('2026-11-01T000000-record-6', { sessionId: 's-6', pr: 106 });
   w.addTranscript('s-6', [
-    line('m1', 'claude-opus-5-5', [0, 1000000, 0, 0]),
-    line('m2', 'claude-haiku-5-5', [0, 2000000, 0, 0]),
+    line('m1', 'claude-opus-5-5', [1000000, 2000000, 3000000, 5000000]),
+    line('m2', 'claude-haiku-5-5', [7000000, 2000000, 11000000, 13000000]),
     line('m3', 'claude-fable-5-2', [0, 4000000, 0, 0]),
   ]);
   w.prs.set(106, { state: 'MERGED', mergedAt: day(6), closingIssuesReferences: [{ number: 6 }] });
@@ -443,7 +456,9 @@ async function haikuRecord(haiku) {
 test('a model family weights.json has an entry for is weighted, whatever the family', async () => {
   const rec = await haikuRecord({ input: 0.05, output: 0.25, cacheWrite: 0.06, cacheRead: 0.001 });
   assert.deepStrictEqual(rec.unweighted, ['fable']);
-  assert.strictEqual(rec.points, 1.35 + 2 * 0.25);
+  // Each kind weighted by its own weight: opus 1/2/3/5 million, haiku 7/2/11/13 million tokens of input, output,
+  // cacheWrite, cacheRead.
+  assertClose(rec.points, OPUS_POINTS + 7 * 0.05 + 2 * 0.25 + 11 * 0.06 + 13 * 0.001);
 });
 
 test('a model family with no entry, or an entry missing a kind or holding a bad number, stays unweighted', async () => {
@@ -456,7 +471,7 @@ test('a model family with no entry, or an entry missing a kind or holding a bad 
   ]) {
     const rec = await haikuRecord(haiku);
     assert.deepStrictEqual(rec.unweighted, ['fable', 'haiku'], JSON.stringify(haiku));
-    assert.strictEqual(rec.points, 1.35, JSON.stringify(haiku));
+    assertClose(rec.points, OPUS_POINTS);
   }
 });
 
@@ -486,6 +501,19 @@ test('a weights.json symlinked to a regular file is read', { skip: process.platf
   const io = w.io();
   assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
   assert.deepStrictEqual(w.written().records.map((r) => r.record), [1]);
+});
+
+test('an invalid weights.json stops naming it and writes nothing', async () => {
+  for (const bad of [{}, { ...WEIGHTS, opus: { ...WEIGHTS.opus, output: -1 } }]) {
+    const w = world();
+    w.addQualifying(1, { mergedAt: day(1) });
+    fs.writeFileSync(path.join(w.engine, 'weights.json'), JSON.stringify(bad));
+    const io = w.io();
+    assert.strictEqual(await run(w.argv(), io.deps), 1, JSON.stringify(bad));
+    assert.match(io.stderr, /weights\.json in .* is not valid/);
+    assert.strictEqual(io.stderr.trim().split('\n').length, 1);
+    assert.deepStrictEqual(fs.readdirSync(w.engine), ['weights.json']);
+  }
 });
 
 test('a weights.json that is not a regular file stops naming that', async () => {
