@@ -138,6 +138,18 @@ test('a request file that is not JSON is deleted and reported', () => {
   assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'requests')), []);
 });
 
+test('a request that is JSON but not an object is bad and deleted, never saved', () => {
+  const dir = tmp();
+  const reqs = path.join(dir, 'requests');
+  fs.mkdirSync(reqs);
+  ['null', '[]', '5'].forEach((body, i) => fs.writeFileSync(path.join(reqs, `00000000000000${i}-abcd.json`), body));
+  const saved = [];
+  const got = lock.takeRequests({ dir, save: (r) => saved.push(r) });
+  assert.deepStrictEqual([[...got], saved], [[], []]);
+  assert.deepStrictEqual(got.bad.map((b) => b.error), ['not an object', 'not an object', 'not an object']);
+  assert.deepStrictEqual(fs.readdirSync(reqs), []);
+});
+
 test('engineDir: override, HOME, and a missing HOME fails with a named error', () => {
   assert.strictEqual(lock.engineDir({ CLAUDE_TWEAKS_ENGINE_DIR: '/x/y' }), '/x/y');
   assert.strictEqual(lock.engineDir({ HOME: '/h' }), path.join('/h', '.claude-tweaks', 'engine'));
@@ -196,7 +208,7 @@ test('a take file whose boot id is unknown, with a live pid, blocks a takeover',
   assert.deepStrictEqual({ held: r.held, pid: r.owner.pid }, { held: false, pid: 300 });
 });
 
-test('a failure after winning the take removes only the caller\'s own take file, not a dead owner\'s', () => {
+test('a failure after winning the take keeps every take file: refused while its owner lives, taken over once it is gone', () => {
   const dir = tmp();
   const stale = JSON.stringify({ pid: 999, bootId: BOOT, since: 'x', nonce: 'n0' });
   const h = (t) => `lock.take-${require('node:crypto').createHash('sha1').update(t).digest('hex').slice(0, 16)}`;
@@ -206,7 +218,43 @@ test('a failure after winning the take removes only the caller\'s own take file,
   const real = fs.renameSync;
   fs.renameSync = () => { const e = new Error('EIO'); e.code = 'EIO'; throw e; };
   try { assert.throws(() => take(dir, 200), /EIO/); } finally { fs.renameSync = real; }
-  assert.deepStrictEqual(folder(dir), ['lock', h(stale)]);
+  assert.deepStrictEqual(folder(dir), ['lock', h(stale), h(deadTake)].sort());
+  const retry = take(dir, 200); // the thrower's own live take file refuses it too
+  assert.deepStrictEqual({ held: retry.held, pid: retry.owner.pid }, { held: false, pid: 200 });
+  assert.strictEqual(take(dir, 300, { alive: (pid) => pid === 300 }).held, true);
+  assert.deepStrictEqual(folder(dir), ['lock']);
+});
+
+test('takeover race: a contender whose rename fails while a second one reads its take file leaves one holder', () => {
+  const dir = tmp();
+  plant(dir, { pid: 999, bootId: BOOT });
+  const real = { rename: fs.renameSync, unlink: fs.unlinkSync };
+  const afterTheRead = []; // A's removals of take files, held back until B has read A's take text
+  let exited = false;
+  let ran = false;
+  let c = null;
+  const isAlive = (pid) => alive(pid) && !(exited && pid === 100);
+  const runA = () => {
+    fs.renameSync = () => { const e = new Error('EIO'); e.code = 'EIO'; throw e; };
+    fs.unlinkSync = (f) => (path.basename(f).startsWith('lock.take-') ? afterTheRead.push(f) : real.unlink(f));
+    try { assert.throws(() => take(dir, 100), /EIO/); } finally { fs.unlinkSync = real.unlink; }
+    fs.renameSync = (from, to) => { // B's rename: C runs to completion first
+      fs.renameSync = real.rename;
+      c = take(dir, 300, { alive: isAlive });
+      return real.rename(from, to);
+    };
+  };
+  const aliveForB = (pid) => {
+    if (pid === 999 && !ran) { ran = true; runA(); } // after B's stale read, before its take
+    if (pid === 100 && !exited) { exited = true; afterTheRead.forEach((f) => real.unlink(f)); } // B has read A's take text; A exits
+    return isAlive(pid);
+  };
+  let b;
+  try { b = take(dir, 200, { alive: aliveForB }); } finally { fs.renameSync = real.rename; fs.unlinkSync = real.unlink; }
+  assert.strictEqual(exited, true);
+  assert.deepStrictEqual({ b: b.held, c: c.held, cSees: c.owner && c.owner.pid }, { b: true, c: false, cSees: 200 });
+  assert.strictEqual(JSON.parse(fs.readFileSync(lockPath(dir), 'utf8')).pid, 200);
+  assert.deepStrictEqual(folder(dir), ['lock']);
 });
 
 test('the winner finding the lock gone or stale retries and ends up holding it', () => {
@@ -319,4 +367,36 @@ test('a read error on a request is not "bad": it propagates and the file stays',
   fs.readFileSync = (f, ...rest) => { if (String(f).includes(path.join('requests', ''))) { const e = new Error('EMFILE'); e.code = 'EMFILE'; throw e; } return real(f, ...rest); };
   try { assert.throws(() => lock.takeRequests({ dir, save: () => {} }), /EMFILE/); } finally { fs.readFileSync = real; }
   assert.strictEqual(fs.readdirSync(path.join(dir, 'requests')).length, 1);
+});
+
+test('an unlink error on a saved request propagates', () => {
+  const dir = tmp();
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1], unchecked: false } });
+  const real = fs.unlinkSync;
+  fs.unlinkSync = () => { const e = new Error('EACCES'); e.code = 'EACCES'; throw e; };
+  try { assert.throws(() => lock.takeRequests({ dir, save: () => {} }), /EACCES/); } finally { fs.unlinkSync = real; }
+});
+
+test('a request file that vanishes between the listing and its check is skipped, not bad', () => {
+  const dir = tmp();
+  for (const n of [1, 2]) lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [n], unchecked: false }, now: () => n * 1000 });
+  const first = fs.readdirSync(path.join(dir, 'requests')).sort()[0];
+  const real = fs.lstatSync;
+  fs.lstatSync = (f, ...rest) => { if (String(f).endsWith(first)) fs.unlinkSync(f); return real(f, ...rest); };
+  let got;
+  try { got = lock.takeRequests({ dir, save: () => {} }); } finally { fs.lstatSync = real; }
+  assert.deepStrictEqual(got.map((r) => r.numbers), [[2]]);
+  assert.deepStrictEqual(got.bad, []);
+});
+
+test('a request whose type cannot be read is not "bad": it throws, saves nothing and every file stays', () => {
+  const dir = tmp();
+  for (const n of [1, 2]) lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [n], unchecked: false }, now: () => n * 1000 });
+  const second = fs.readdirSync(path.join(dir, 'requests')).sort()[1];
+  const real = fs.lstatSync;
+  fs.lstatSync = (f, ...rest) => { if (String(f).endsWith(second)) { const e = new Error('EIO'); e.code = 'EIO'; throw e; } return real(f, ...rest); };
+  const saved = [];
+  try { assert.throws(() => lock.takeRequests({ dir, save: (r) => saved.push(r) }), (e) => e.code === 'ENGINE_REQUEST_UNREADABLE' && /EIO/.test(e.message)); } finally { fs.lstatSync = real; }
+  assert.deepStrictEqual(saved, []);
+  assert.strictEqual(fs.readdirSync(path.join(dir, 'requests')).length, 2);
 });

@@ -128,9 +128,11 @@ function acquire({ dir, pid, bootId: boot, alive, now }) {
   return { held: false, owner: lost ? lost.owner : ownerView(null) };
 }
 
-// Win `lock.take-{hash}` for the stale text, then replace the lock when it still reads as that text. A dead owner's
-// take file is removed only once the takeover is settled (renamed, or the lock text turned out different): a failure
-// in between removes the caller's own file alone, so a later contender cannot win two names of one chain.
+// Win `lock.take-{hash}` for the stale text, then replace the lock when it still reads as that text. Take files, the
+// caller's own included, are removed only once the takeover is settled (renamed, or the lock text turned out different).
+// A throw in between leaves them all: a contender that read ours, and finds us gone, goes on to the next name of the
+// chain, so freeing this name would let another win it too, and both would rename. The cost: if the caller survives its
+// throw, takeover stays refused until it exits; its own retry also meets its own live take file.
 function takeOver({ dir, stale, mine, pid, bootId: boot, alive, nonce, now }) {
   const takeText = JSON.stringify({ pid, bootId: boot, since: toIso(now), nonce });
   const dead = [];
@@ -152,26 +154,17 @@ function takeOver({ dir, stale, mine, pid, bootId: boot, alive, nonce, now }) {
   if (!own) return { held: false, final: false, owner: ownerView(parseOwner(stale)) };
   const rm = (f) => { try { fs.unlinkSync(f); } catch { /* already gone */ } };
   let outcome;
-  try {
-    const current = readLock(dir);
-    if (current === stale) {
-      const tmp = files.writeTemp(lockFile(dir), mine);
-      try { fs.renameSync(tmp, lockFile(dir)); } catch (err) { rm(tmp); throw err; }
-      outcome = { held: true };
-    } else {
-      // The lock changed under us. Gone, or naming a dead owner: retry from the top; a live owner: it holds the lock.
-      const o = current === null ? null : parseOwner(current);
-      outcome = current === null || isStale(current, { bootId: boot, alive })
-        ? { held: false, final: false, owner: ownerView(o) }
-        : { held: false, final: true, owner: ownerView(o) };
-    }
-  } catch (err) {
-    // Removing our own take file here is safe: the rename is the last step and it failed, so the lock still reads as the
-    // stale text. The next winner of this name re-reads the lock and compares it with that text (a nonce makes every lock
-    // text unique, so it never recurs once replaced), so a freed name cannot give two holders. A contender that read this
-    // file while it existed saw a live owner (us) and returned held: false; none saw a dead one.
-    rm(own);
-    throw err;
+  const current = readLock(dir);
+  if (current === stale) {
+    const tmp = files.writeTemp(lockFile(dir), mine);
+    try { fs.renameSync(tmp, lockFile(dir)); } catch (err) { rm(tmp); throw err; }
+    outcome = { held: true };
+  } else {
+    // The lock changed under us. Gone, or naming a dead owner: retry from the top; a live owner: it holds the lock.
+    const o = current === null ? null : parseOwner(current);
+    outcome = current === null || isStale(current, { bootId: boot, alive })
+      ? { held: false, final: false, owner: ownerView(o) }
+      : { held: false, final: true, owner: ownerView(o) };
   }
   rm(own);
   dead.forEach(rm);
@@ -221,8 +214,9 @@ function takeRequests({ dir, save }) {
   const bad = [];
   for (const name of names) {
     const file = path.join(requestsDir(dir), name);
-    const { type } = lstatType(file);
+    const { type, code } = lstatType(file);
     if (type === 'missing') continue;
+    if (type === 'unreadable') throw files.fileError('ENGINE_REQUEST_UNREADABLE', `cannot read request ${name}: ${code}`);
     if (type !== 'file') { bad.push({ file: name, error: 'not a regular file' }); continue; }
     let parsed;
     let error = null;
