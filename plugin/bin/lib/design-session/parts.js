@@ -171,12 +171,12 @@ function locateTable(designText) {
 // A header candidate: first two cells are `Part` and `Other part` in either order,
 // compared case-insensitively with whitespace collapsed. Whether it is exactly
 // BLOCKERS_HEADER is locateBlockers' `exact`.
-const isBlockersHeader = (line) => {
+function isBlockersHeader(line) {
   if (!line.trim().startsWith('|')) return false;
   const [a, b] = cellsOf(line).map((x) => x.toLowerCase().replace(/\s+/g, ' '));
   const [p, o] = BLOCKERS_HEADER.map((x) => x.toLowerCase());
   return (a === p && b === o) || (a === o && b === p);
-};
+}
 
 // Line indices of every blockers-header-shaped line in `## Parts` outside a fence.
 function blockersHeaderLines(designText) {
