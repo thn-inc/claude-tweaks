@@ -5,11 +5,12 @@
 // (tests/bin-lib/engine/credential-scan.test.js).
 //  - Credential: the macOS keychain, service KEYCHAIN_SERVICE, read once through /usr/bin/security and cached in the
 //    closure. The token is trimmed; an empty one is NoCredentialError. It is never logged, written, or put in an argv:
-//    `gh` gets it as GH_TOKEN (and GH_ENTERPRISE_TOKEN) in the child's env, `git` as GIT_CONFIG_* env (gitEnv). A token in
-//    the ambient environment (GH_TOKEN, GITHUB_TOKEN and the enterprise pair) never reaches a child: the engine's own
-//    replaces it. GH_HOST is the one ambient variable kept, since it names the host. Every text this module returns or
-//    throws from a tool's output has the token (and its base64 header form) scrubbed first, and `github.scrub` is there
-//    for a caller's own `git` output.
+//    `gh` gets it as GH_TOKEN (github.com and *.ghe.com) or GH_ENTERPRISE_TOKEN (a server) in the child's env, `git` as
+//    GIT_CONFIG_* env (gitEnv). A token, GH_HOST or GH_REPO in the ambient environment never reaches a child (the
+//    `security` call included): the engine's own token goes only to the host `createGithub` was given (required, the
+//    repository's resolved host; exposed as `github.host`), named on every `gh` call by `--hostname` and GH_HOST. Every
+//    text this module returns or throws from a tool's output has the token (and its base64 header form) scrubbed first,
+//    and `github.scrub` is there for a caller's own `git` output.
 //  - ghOptions (repo-resolve.js) is not used: with no GH_HOST it probes the clone's origin by starting `git` outside
 //    exec.js. Every call here names its repository in the path, so the probe has nothing to add.
 //  - Reads (issue, defaultBranch, fileAtMain, listBranches) throw a named GithubError on a failed read; the caller
@@ -19,8 +20,9 @@
 //    released by the engine (releaseClaim) or by hand, not by the clock. claim-store gets `{ ghApi: github.api }` and no
 //    gitRunner: its git leg would use ambient git credentials.
 //  - A live claim is the engine's own only when its runId is an engine run id of THIS issue and its blob `host` is this
-//    machine's. A restarted engine mints a new run id, so an exact match never happens; every v6 claim and an engine
-//    claim from another host or for another issue is `claimed`.
+//    machine's (`host` of claimIssue/readClaim/releaseClaim: the machine name, not the forge's). A restarted engine mints
+//    a new run id, so an exact match never happens; every v6 claim and an engine claim from another host or for another
+//    issue is `claimed`, and releaseClaim leaves it alone. Adopting an own claim puts the label back (idempotent).
 const { run } = require('../engine-exec/exec');
 const { oneLine } = require('./files');
 const { claimPayload, releasePayload, classifyClaimBlob } = require('../issues/claims');
@@ -34,7 +36,9 @@ const KEYCHAIN_SERVICE = 'claude-tweaks-engine-github';
 const SECURITY = '/usr/bin/security';
 const IN_PROGRESS_LABEL = 'bot:in-progress';
 const SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const AMBIENT_TOKENS = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'];
+const AMBIENT = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GH_HOST', 'GH_REPO'];
+const HOST = /^[A-Za-z0-9.-]+(?::\d+)?$/;
+const cloudHost = (h) => h.toLowerCase() === 'github.com' || h.toLowerCase().endsWith('.ghe.com');
 
 class NoCredentialError extends Error {
   constructor(detail) {
@@ -75,16 +79,22 @@ function checkSlug(slug) {
 const encodePath = (p) => String(p).split('/').map(encodeURIComponent).join('/');
 
 // exec: (file, args, opts) -> { code, signal, stdout, stderr, error } (engine-exec/exec.js's run).
-function createGithub({ exec: runTool = run, env = process.env, platform = process.platform } = {}) {
+// host: the repository's resolved host (required: 'github.com', 'acme.ghe.com' or a server's name); the token goes there only.
+function createGithub({ exec: runTool = run, env = process.env, platform = process.platform, host } = {}) {
+  if (typeof host !== 'string' || !HOST.test(host.trim())) throw new GithubError('host', `createGithub needs the repository's host (such as github.com), got ${oneLine(JSON.stringify(host))}`);
+  host = host.trim();
   let cached = null;
   const defaults = new Map();
 
   function token() {
     if (cached !== null) return cached;
     if (platform !== 'darwin') throw new NoCredentialError(`the keychain is read on macOS only, this is ${oneLine(platform)}`);
-    const r = runTool(SECURITY, ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-w'], { env });
+    const r = runTool(SECURITY, ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-w'], { env: cleanEnv() });
     const value = r.code === 0 ? String(r.stdout || '').trim() : '';
-    if (!value) throw new NoCredentialError('the keychain has no item');
+    if (!value) {
+      if (r.code === 44) throw new NoCredentialError('the keychain has no item');
+      throw new NoCredentialError(r.code === 0 ? 'the keychain item holds an empty value' : `the keychain could not be read (${oneLine(r.error || `exit ${r.code}`)})`);
+    }
     cached = value;
     return cached;
   }
@@ -94,26 +104,29 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
 
   function cleanEnv() {
     const out = { ...env };
-    for (const k of AMBIENT_TOKENS) delete out[k];
+    for (const k of AMBIENT) delete out[k];
     return out;
   }
 
   function ghEnv() {
     const t = token();
-    return { ...cleanEnv(), GH_TOKEN: t, GH_ENTERPRISE_TOKEN: t, GH_PROMPT_DISABLED: '1' };
+    return { ...cleanEnv(), [cloudHost(host) ? 'GH_TOKEN' : 'GH_ENTERPRISE_TOKEN']: t, GH_HOST: host, GH_PROMPT_DISABLED: '1' };
   }
 
-  // The env for one `git` call: the token as an extra header through GIT_CONFIG_* (nothing in a config file or an argv).
+  // The env for one `git` call (a clone, fetch or push of https://{host}/...): no ambient GIT_* variable survives; the
+  // token is an extra header scoped to the host, credential.helper is emptied so a refusal cannot fall back to the
+  // maintainer's own credentials, and nothing prompts. Nothing in a config file or an argv.
   function gitEnv() {
     const t = token();
-    const base = cleanEnv();
-    const n = Number.parseInt(base.GIT_CONFIG_COUNT, 10);
-    const i = Number.isInteger(n) && n > 0 ? n : 0;
+    const out = {};
+    for (const [k, v] of Object.entries(cleanEnv())) if (!k.startsWith('GIT_')) out[k] = v;
     return {
-      ...base,
-      GIT_CONFIG_COUNT: String(i + 1),
-      [`GIT_CONFIG_KEY_${i}`]: 'http.extraheader',
-      [`GIT_CONFIG_VALUE_${i}`]: `Authorization: Basic ${Buffer.from(`x-access-token:${t}`).toString('base64')}`,
+      ...out,
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: `http.https://${host}/.extraheader`,
+      GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`x-access-token:${t}`).toString('base64')}`,
+      GIT_CONFIG_KEY_1: 'credential.helper',
+      GIT_CONFIG_VALUE_1: '',
       GIT_TERMINAL_PROMPT: '0',
     };
   }
@@ -121,17 +134,19 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   // -> { stdout, failure, status, error? } as claim-store's defaultGhApi, through the injected exec.
   function api(args) {
     const e0 = ghEnv();
-    const r = runTool('gh', ['api', ...args], { env: e0 });
+    const r = runTool('gh', ['api', '--hostname', host, ...args], { env: e0 });
     if (r.code === 0 && !r.error) return { stdout: scrub(r.stdout), failure: null, status: null };
     const err = { code: r.error === 'ENOENT' ? 'ENOENT' : undefined, message: scrub(r.error || ''), stderr: scrub(r.stderr), stdout: scrub(r.stdout) };
     const { failure, status } = classifyGhApiError(err);
     return { stdout: null, failure, status, error: ghErrorText(err) };
   }
 
+  const refused = (what, r) => new GithubError(what, oneLine(r.error || r.failure || `HTTP ${r.status}`), { status: r.status, failure: r.failure });
+
   function must(what, args, { allow404 = false } = {}) {
     const r = api(args);
     if (allow404 && r.status === 404) return null;
-    if (r.failure || r.status) throw new GithubError(what, oneLine(r.error || r.failure || `HTTP ${r.status}`), { status: r.status, failure: r.failure });
+    if (r.failure || r.status) throw refused(what, r);
     return r.stdout;
   }
 
@@ -148,8 +163,20 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     checkSlug(slug);
     const what = `issue ${slug}#${number}`;
     const [owner, name] = slug.split('/');
-    const out = must(what, ['graphql', '-f', `query=${ISSUE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${Number(number)}`]);
-    const data = parse(what, out);
+    const r = api(['graphql', '-f', `query=${ISSUE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${Number(number)}`]);
+    if (r.failure || r.status) {
+      // gh exits 1 for a GraphQL error and says NOT_FOUND on stdout (path repository,issue for a number that is no issue,
+      // a pull request's included) and "Could not resolve to ..." on stderr; classifyGhApiError reads neither as a 404.
+      const t = String(r.error || '');
+      if (/"path":\s*\[\s*"repository"\s*,\s*"issue"\s*\]/.test(t) || /Could not resolve to an Issue with the number/.test(t)) {
+        throw new GithubError(what, 'GitHub has no such issue (a pull request number is not an issue)', { status: 404 });
+      }
+      if (/Could not resolve to a Repository/.test(t) || (/NOT_FOUND/.test(t) && /"path":\s*\[\s*"repository"\s*\]/.test(t))) {
+        throw new GithubError(what, 'the repository was not found, or is not visible to the engine\'s token', { failure: 'repository-not-found' });
+      }
+      throw refused(what, r);
+    }
+    const data = parse(what, r.stdout);
     const i = data && data.data && data.data.repository && data.data.repository.issue;
     if (!i) throw new GithubError(what, 'GitHub has no such issue', { status: 404 });
     const nodes = i.blockedBy && Array.isArray(i.blockedBy.nodes) ? i.blockedBy.nodes : [];
@@ -177,8 +204,12 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
 
   // -> { text, sha7 } | null when the file is not on the default branch. sha7 is the first 7 characters of the blob id.
   function fileAtMain(slug, filePath) {
+    checkSlug(slug);
+    const what = oneLine(`${typeof filePath === 'string' ? filePath : JSON.stringify(filePath)} at ${slug}`);
+    if (typeof filePath !== 'string' || filePath.split('/').some((s) => s === '' || s === '.' || s === '..')) {
+      throw new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)');
+    }
     const branch = defaultBranch(slug);
-    const what = `${filePath} at ${slug}`;
     const out = must(what, [`repos/${slug}/contents/${encodePath(filePath)}?ref=${encodeURIComponent(branch)}`], { allow404: true });
     if (out === null) return null;
     const j = parse(what, out);
@@ -194,7 +225,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     return String(out).split('\n').map((l) => l.trim()).filter(Boolean).map((r) => r.replace(/^refs\/heads\//, ''));
   }
 
-  return { token, api, gitEnv, scrub, issue, defaultBranch, fileAtMain, listBranches };
+  return { host, token, api, gitEnv, scrub, issue, defaultBranch, fileAtMain, listBranches };
 }
 
 const failed = (r, { allow404 = false } = {}) => r.failure !== null || (r.status !== null && !(allow404 && r.status === 404));
@@ -217,6 +248,9 @@ const isOwnRunId = (runId, number) => {
   return m !== null && Number(m[1]) === Number(number);
 };
 
+// The one rule for "this live claim is the engine's own": an engine run id of this issue, minted on this machine.
+const isMine = (blob, number, host) => isOwnRunId(blob.runId, number) && typeof host === 'string' && host !== '' && blob.host === host;
+
 // What the claim blob says now, writing nothing. -> { state: 'absent' | 'own' | 'foreign' | 'unreadable', detail, ... }
 // A tombstone or a stale claim is `absent` (reclaimable, with `kind` and the blob's `sha` for the conditional write);
 // `unreadable` is a failed read (`transport: true`) or a blob that does not parse (a claim nobody may break).
@@ -229,18 +263,21 @@ function readClaim({ github, slug, number, host, now }) {
   if (c.state === 'tombstone' || c.state === 'stale') return { state: 'absent', kind: c.state, sha: r.sha, content: r.content, detail: `the earlier claim is ${c.state}` };
   if (c.state === 'unreadable') return { state: 'unreadable', transport: false, detail: 'the claim blob does not parse' };
   const blob = JSON.parse(r.content);
-  const mine = isOwnRunId(blob.runId, number) && typeof host === 'string' && host !== '' && blob.host === host;
-  if (mine) return { state: 'own', detail: `an engine claim of this machine (${oneLine(blob.runId)})`, runId: blob.runId };
+  if (isMine(blob, number, host)) return { state: 'own', detail: `an engine claim of this machine (${oneLine(blob.runId)})`, runId: blob.runId };
   return { state: 'foreign', detail: `claimed by run ${oneLine(blob.runId)}` };
 }
 
 // -> { ok: true, adopted?: true, labelFailed?: detail } | { ok: false, reason: 'claimed' | 'transport', detail }
 // A thrown NoCredentialError is not a result: it is the setup's fault and propagates.
 function claimIssue({ github, slug, number, runId, now, host }) {
+  checkSlug(slug);
   const t = toMs(now);
   const [owner, repo] = slug.split('/');
   const seen = readClaim({ github, slug, number, host, now: t });
-  if (seen.state === 'own') return { ok: true, adopted: true };
+  if (seen.state === 'own') {
+    const label = ensureLabel({ github, slug, number }); // a restart can have lost it; no new blob, no second comment
+    return label.ok ? { ok: true, adopted: true } : { ok: true, adopted: true, labelFailed: label.detail };
+  }
   if (seen.state === 'foreign') return { ok: false, reason: 'claimed', detail: seen.detail };
   if (seen.state === 'unreadable') return { ok: false, reason: seen.transport ? 'transport' : 'claimed', detail: seen.detail };
   const payload = claimPayload({ issueNumber: number, runId, ttlHours: ENGINE_CLAIM_TTL_HOURS, host, owner, repo, now: t });
@@ -271,7 +308,8 @@ function claimIssue({ github, slug, number, runId, now, host }) {
 // Writes the tombstone (conditional on the blob's current sha) and removes the label. Never throws: the failures are
 // returned, and a failed tombstone names the one-year TTL, which is all that is left to expire the claim.
 // -> { ok: true, labelFailed?: detail } | { ok: false, detail }
-function releaseClaim({ github, slug, number, runId, reason, now }) {
+// `host` is this machine's name, as for claimIssue: a live claim is released only when it is this machine's engine claim.
+function releaseClaim({ github, slug, number, runId, reason, now, host }) {
   const stuck = (d) => ({ ok: false, detail: `${d}; the claim stays until released by hand or its ${ENGINE_CLAIM_TTL_HOURS}-hour TTL ends` });
   try {
     checkSlug(slug);
@@ -284,7 +322,7 @@ function releaseClaim({ github, slug, number, runId, reason, now }) {
       try { blob = JSON.parse(r.content); } catch { /* stays null */ }
       if (blob === null || typeof blob !== 'object' || Array.isArray(blob)) return stuck('the claim blob does not parse');
       if (blob.released !== true) {
-        if (!isOwnRunId(blob.runId, number)) return stuck(`the claim is not the engine's (run ${oneLine(blob.runId)})`);
+        if (!isMine(blob, number, host)) return stuck(`the claim is not the engine's (run ${oneLine(blob.runId)})`);
         const p = releasePayload({ issueNumber: number, runId, reason, owner, repo, now: toMs(now) });
         const w = writeClaimBlob({ ghApi: github.api }, slug, number, { content: p.tombstoneContent, sha: r.sha, expectedContent: r.content, message: `Release #${number} for ${runId}` });
         if (!w.ok) return stuck(w.conflict ? 'the claim changed under the release' : `writing the tombstone failed (${oneLine(w.failure || 'unknown')})`);

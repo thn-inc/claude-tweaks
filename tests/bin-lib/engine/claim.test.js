@@ -30,14 +30,22 @@ function world(opts = {}) {
     w.calls.push({ file, args, env: o.env });
     if (file === '/usr/bin/security') return w.token === null ? bad('not found', 44) : ok(`${w.token}\n`);
     assert.strictEqual(file, 'gh', `unexpected process ${file}`);
-    const a = args.slice(1);
+    const a = args.slice(args[1] === '--hostname' ? 3 : 1); // gh api --hostname {host} {the call}
     const hooked = w.hook && w.hook(a);
     if (hooked) return hooked;
     const fields = {};
     for (let i = 0; i < a.length; i++) if (a[i] === '-f' || a[i] === '-F') { const [k, ...v] = a[i + 1].split('='); fields[k] = v.join('='); i++; }
     const method = a.includes('--method') ? a[a.indexOf('--method') + 1] : 'GET';
     const p = a.find((x) => x.startsWith('repos/')) || a[0];
-    if (a[0] === 'graphql') return ok(JSON.stringify({ data: { repository: { issue: w.issues.get(`${fields.owner}/${fields.name}#${fields.number}`) || null } } }));
+    if (a[0] === 'graphql') {
+      // The shapes gh gives (probed against GitHub): a missing issue, and a pull request number, exit 1 with the data and
+      // the error on stdout and gh's own line on stderr; a missing repository has the error at path ["repository"].
+      const found = w.issues.get(`${fields.owner}/${fields.name}#${fields.number}`);
+      if (found) return ok(JSON.stringify({ data: { repository: { issue: found } } }));
+      const gone = (p, m, data) => ({ code: 1, signal: null, stdout: JSON.stringify({ data, errors: [{ type: 'NOT_FOUND', path: p, locations: [{ line: 1, column: 1 }], message: m }] }), stderr: `gh: ${m}`, error: 'exited with 1' });
+      if (w.noRepo) return gone(['repository'], `Could not resolve to a Repository with the name '${fields.owner}/${fields.name}'.`, { repository: null });
+      return gone(['repository', 'issue'], `Could not resolve to an Issue with the number of ${fields.number}.`, { repository: { issue: null } });
+    }
     let m = /^repos\/([^/]+\/[^/]+)$/.exec(p);
     if (m) return ok(`${w.defaultBranch}\n`);
     m = /^repos\/[^/]+\/[^/]+\/contents\/(claims\/issue-\d+\.json)(?:\?.*)?$/.exec(p);
@@ -68,7 +76,7 @@ function world(opts = {}) {
   return w;
 }
 
-const gh = (w, extra = {}) => claim.createGithub({ exec: w.exec, env: {}, platform: 'darwin', ...extra });
+const gh = (w, extra = {}) => claim.createGithub({ exec: w.exec, env: {}, platform: 'darwin', host: 'github.com', ...extra });
 const engineId = (n, at = '2026-11-29T090000') => `${at}-engine-${n}`;
 const go = (w, g, extra = {}) => claim.claimIssue({ github: g, slug: SLUG, number: 7, runId: engineId(7, '2026-11-30T100000'), now: T0, host: HOST, ...extra });
 const liveClaim = (runId, host = HOST, ttlHours = 8760) => ({ runId, claimedAt: new Date(T0 - HOUR).toISOString(), ttlHours, host });
@@ -118,7 +126,16 @@ test('an engine claim of the same host and an earlier engine runId, found with n
   const w = world();
   w.seed(7, liveClaim(engineId(7)));
   assert.deepStrictEqual(go(w, gh(w)), { ok: true, adopted: true });
-  assert.deepStrictEqual([w.writes, w.labels, w.comments], [[], [], []]);
+  // no new blob and no second comment; the (idempotent) label is put back, since a restart can have lost it
+  assert.deepStrictEqual([w.writes, w.labels, w.comments], [[], [{ method: 'POST', number: 7, label: 'bot:in-progress' }], []]);
+});
+
+test('an adopted claim whose label cannot be put back says so and stays adopted', () => {
+  const w = world();
+  w.seed(7, liveClaim(engineId(7)));
+  w.hook = (a) => (/\/labels$/.test(a.find((x) => x.startsWith('repos/')) || '') ? bad('HTTP 403 Forbidden') : null);
+  const r = go(w, gh(w));
+  assert.deepStrictEqual([r.ok, r.adopted, /label bot:in-progress/.test(r.labelFailed)], [true, true, true]);
 });
 
 test('an engine-form claim from another host is refused as claimed and nothing is written (the foreign-host case)', () => {
@@ -202,7 +219,7 @@ test('releaseClaim writes a tombstone conditional on the sha and removes the lab
   const g = gh(w);
   go(w, g);
   const sha = w.blobs.get('claims/issue-7.json').sha;
-  const r = claim.releaseClaim({ github: g, slug: SLUG, number: 7, runId: engineId(7, '2026-11-30T110000'), reason: 'done', now: T0 + HOUR });
+  const r = claim.releaseClaim({ github: g, slug: SLUG, number: 7, runId: engineId(7, '2026-11-30T110000'), reason: 'done', now: T0 + HOUR, host: HOST });
   assert.deepStrictEqual(r, { ok: true });
   const last = w.writes[w.writes.length - 1];
   assert.deepStrictEqual([last.createOnly, last.sha], [false, sha]);
@@ -213,17 +230,63 @@ test('releaseClaim writes a tombstone conditional on the sha and removes the lab
 test('releaseClaim returns its failures, naming the one-year TTL, and never throws; it never releases a claim that is not the engine\'s', () => {
   let w = world();
   w.seed(7, liveClaim('2026-11-30T100000-spec-1'));
-  let r = claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0 });
+  let r = claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0, host: HOST });
   assert.strictEqual(r.ok, false);
   assert.match(r.detail, /8760-hour/);
   assert.strictEqual(w.writes.length, 0);
   w = world();
   w.seed(7, liveClaim(engineId(7)));
   w.hook = (a) => (a.includes('PUT') ? bad('HTTP 502 Bad Gateway') : null);
-  r = claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0 });
+  r = claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0, host: HOST });
   assert.deepStrictEqual([r.ok, /8760-hour/.test(r.detail)], [false, true]);
   w = world({ token: null });
-  assert.strictEqual(claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0 }).ok, false);
+  assert.strictEqual(claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0, host: HOST }).ok, false);
+});
+
+test('releaseClaim never tombstones a live engine claim of another machine, nor one of another issue, nor with no host', () => {
+  for (const [seed, host] of [[liveClaim(engineId(7), 'machine-b'), HOST], [liveClaim(engineId(8)), HOST], [liveClaim(engineId(7)), '']]) {
+    const w = world();
+    w.seed(7, seed);
+    const r = claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0, host });
+    assert.strictEqual(r.ok, false, JSON.stringify(seed));
+    assert.match(r.detail, /not the engine's/);
+    assert.strictEqual(w.writes.length, 0);
+  }
+  const w = world();
+  w.seed(7, liveClaim(engineId(7))); // an adopted claim holds an older id than the releasing run's, on the same host
+  assert.strictEqual(claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: engineId(7, '2026-11-30T120000'), reason: 'done', now: T0, host: HOST }).ok, true);
+  assert.strictEqual(w.writes.length, 1);
+});
+
+test('NoCredentialError says only what was observed', () => {
+  const msg = (w) => { try { gh(w).token(); } catch (e) { return e.message; } return null; };
+  assert.match(msg(world({ token: null })), /keychain has no item/); // exit 44
+  assert.match(msg(world({ token: '\n' })), /empty value/);
+  const w = world();
+  const real = w.exec;
+  w.exec = (file, a, o) => (file === '/usr/bin/security' ? { code: null, signal: null, stdout: '', stderr: '', error: 'ETIMEDOUT' } : real(file, a, o));
+  const m = msg(w);
+  assert.match(m, /could not be read \(ETIMEDOUT\)/);
+  assert.doesNotMatch(m, /has no item/);
+});
+
+test('claimIssue and releaseClaim check the slug before anything else', () => {
+  const w = world();
+  for (const slug of [undefined, 'nope', 'a/../b']) {
+    assert.throws(() => claim.claimIssue({ github: gh(w), slug, number: 7, runId: 'x', now: T0, host: HOST }), (e) => e instanceof claim.GithubError, String(slug));
+  }
+  assert.strictEqual(w.calls.length, 0);
+});
+
+test('fileAtMain refuses a path with an empty, . or .. segment or a leading slash, and prints one line', () => {
+  const w = world();
+  w.files.set('a.md', { text: 'x', sha: 'a'.repeat(40) });
+  for (const p of ['', '/a.md', 'a//b', './a.md', '../a.md', 'a/../b', 'a/.', undefined, 5]) {
+    assert.throws(() => gh(w).fileAtMain(SLUG, p), (e) => e instanceof claim.GithubError, String(p));
+  }
+  assert.strictEqual(w.calls.length, 0);
+  w.hook = (a) => (/\/contents\//.test(a[0]) ? bad('HTTP 500') : null);
+  assert.throws(() => gh(w).fileAtMain(SLUG, 'x\n\u001b[31my.md'), (e) => !/[\x00-\x1f]/.test(e.message));
 });
 
 test('mintRunId makes an id ENGINE_RUN_ID reads back as the issue\'s', () => {
@@ -263,30 +326,59 @@ test('the token is trimmed', () => {
   assert.strictEqual(gh(world({ token: `  ${TOKEN}\n\n` })).token(), TOKEN);
 });
 
-test('the engine\'s token wins over an ambient one in every gh call and reaches git only as GIT_CONFIG env', () => {
-  const ambient = { GH_TOKEN: 'ambient1', GITHUB_TOKEN: 'ambient2', GH_ENTERPRISE_TOKEN: 'ambient3', GH_HOST: 'ghe.example.test', PATH: '/bin' };
+const AMBIENT = { GH_TOKEN: 'ambient1', GITHUB_TOKEN: 'ambient2', GH_ENTERPRISE_TOKEN: 'ambient3', GITHUB_ENTERPRISE_TOKEN: 'ambient4', GH_HOST: 'ghe.example.test', GH_REPO: 'other/repo', PATH: '/bin' };
+const noAmbient = (env) => !Object.values(env).some((v) => String(v).startsWith('ambient')) && !('GH_REPO' in env) && !('GITHUB_TOKEN' in env);
+
+test('the engine\'s token wins over an ambient one in every call, the ambient host and repository never reach a child, and git gets the token only as GIT_CONFIG env', () => {
   const w = world();
-  const g = gh(w, { env: ambient });
+  w.issues.set(`${SLUG}#7`, { number: 7, title: 'T', body: '', state: 'OPEN', labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } });
+  const g = gh(w, { env: AMBIENT });
   go(w, g);
+  g.issue(SLUG, 7);
+  assert.strictEqual(g.host, 'github.com');
+  assert.ok(w.calls.length >= 5);
+  for (const c of w.calls) assert.ok(noAmbient(c.env), `${c.file} ${c.args[0]} carries an ambient value`); // the security call included
   const ghCalls = w.calls.filter((c) => c.file === 'gh');
-  assert.ok(ghCalls.length >= 4);
   for (const c of ghCalls) {
     assert.strictEqual(c.env.GH_TOKEN, TOKEN);
-    assert.strictEqual(c.env.GH_HOST, 'ghe.example.test');
-    assert.strictEqual(c.env.GITHUB_TOKEN, undefined);
-    assert.ok(!Object.values(c.env).some((v) => String(v).startsWith('ambient')));
+    assert.strictEqual(c.env.GH_ENTERPRISE_TOKEN, undefined);
+    assert.strictEqual(c.env.GH_HOST, 'github.com');
+    assert.deepStrictEqual(c.args.slice(0, 3), ['api', '--hostname', 'github.com']);
   }
-  const e = g.gitEnv();
-  assert.deepStrictEqual([e.GIT_CONFIG_COUNT, e.GIT_CONFIG_KEY_0, e.GIT_TERMINAL_PROMPT], ['1', 'http.extraheader', '0']);
-  assert.strictEqual(e.GIT_CONFIG_VALUE_0, `Authorization: Basic ${Buffer.from(`x-access-token:${TOKEN}`).toString('base64')}`);
-  assert.ok(!Object.keys(e).some((k) => /^(GH|GITHUB)_.*TOKEN$/.test(k)));
-  assert.strictEqual(ambient.GH_TOKEN, 'ambient1'); // the caller's env is not written
+  assert.strictEqual(AMBIENT.GH_TOKEN, 'ambient1'); // the caller's env is not written
 });
 
-test('gitEnv appends after a GIT_CONFIG_COUNT the environment already carries', () => {
+test('the token variable fits the host: GH_TOKEN for github.com and *.ghe.com, GH_ENTERPRISE_TOKEN for a server', () => {
+  for (const [host, name, other] of [['github.com', 'GH_TOKEN', 'GH_ENTERPRISE_TOKEN'], ['acme.ghe.com', 'GH_TOKEN', 'GH_ENTERPRISE_TOKEN'], ['ghe.example.test', 'GH_ENTERPRISE_TOKEN', 'GH_TOKEN']]) {
+    const w = world();
+    const g = gh(w, { env: AMBIENT, host });
+    g.api(['user']);
+    const c = w.calls.find((x) => x.file === 'gh');
+    assert.strictEqual(c.env[name], TOKEN, host);
+    assert.strictEqual(c.env[other], undefined, host);
+    assert.strictEqual(c.env.GH_HOST, host);
+    assert.deepStrictEqual(c.args.slice(0, 3), ['api', '--hostname', host]);
+    assert.strictEqual(g.host, host);
+  }
+});
+
+test('createGithub needs the repository\'s host and refuses a missing, empty or malformed one', () => {
   const w = world();
-  const e = gh(w, { env: { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'a.b', GIT_CONFIG_VALUE_0: 'c', GIT_CONFIG_KEY_1: 'd.e', GIT_CONFIG_VALUE_1: 'f' } }).gitEnv();
-  assert.deepStrictEqual([e.GIT_CONFIG_COUNT, e.GIT_CONFIG_KEY_2, e.GIT_CONFIG_KEY_0], ['3', 'http.extraheader', 'a.b']);
+  for (const host of [undefined, null, '', '  ', 'a/b', 'a b', 5]) {
+    assert.throws(() => claim.createGithub({ exec: w.exec, env: {}, platform: 'darwin', host }), (e) => e instanceof claim.GithubError, String(host));
+  }
+  assert.throws(() => claim.createGithub({ exec: w.exec, env: {}, platform: 'darwin' }), claim.GithubError);
+});
+
+test('gitEnv drops every ambient GIT_* variable, scopes the header to the host, empties credential.helper and never prompts', () => {
+  const w = world();
+  const env = { ...AMBIENT, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'a.b', GIT_CONFIG_VALUE_0: 'c', GIT_ASKPASS: '/x', GIT_DIR: '/y', HOME: '/h' };
+  const e = gh(w, { env, host: 'ghe.example.test' }).gitEnv();
+  assert.deepStrictEqual(Object.keys(e).filter((k) => k.startsWith('GIT_')).sort(), ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1', 'GIT_TERMINAL_PROMPT']);
+  assert.deepStrictEqual([e.GIT_CONFIG_COUNT, e.GIT_CONFIG_KEY_0, e.GIT_CONFIG_KEY_1, e.GIT_CONFIG_VALUE_1, e.GIT_TERMINAL_PROMPT], ['2', 'http.https://ghe.example.test/.extraheader', 'credential.helper', '', '0']);
+  assert.strictEqual(e.GIT_CONFIG_VALUE_0, `Authorization: Basic ${Buffer.from(`x-access-token:${TOKEN}`).toString('base64')}`);
+  assert.ok(noAmbient(e) && !('GH_HOST' in e));
+  assert.strictEqual(e.HOME, '/h'); // non-GIT_ variables stay
 });
 
 test('a GithubError never contains the token, even when the tool printed it', () => {
@@ -303,6 +395,18 @@ test('a GithubError never contains the token, even when the tool printed it', ()
   // a failure that left the token in stdout is scrubbed too
   w.hook = () => ({ code: 1, signal: null, stdout: `x ${TOKEN}`, stderr: '', error: 'exited with 1' });
   assert.ok(!gh(w).api(['user']).error.includes(TOKEN));
+});
+
+test('a nonexistent issue, and a pull request number, are a 404 GithubError; a missing repository is a different named case', () => {
+  const w = world();
+  for (const n of [99999999, 12]) { // 12 stands for a pull request: GraphQL's issue() resolves it no more than a missing number
+    assert.throws(() => gh(w).issue(SLUG, n), (e) => e instanceof claim.GithubError && e.status === 404 && /no such issue/.test(e.message), String(n));
+  }
+  w.noRepo = true;
+  assert.throws(() => gh(w).issue(SLUG, 7), (e) => e instanceof claim.GithubError && e.status !== 404 && e.failure === 'repository-not-found' && /repository/.test(e.message));
+  w.noRepo = false;
+  w.hook = () => bad('HTTP 502 Bad Gateway');
+  assert.throws(() => gh(w).issue(SLUG, 7), (e) => e.status === null && e.failure === 'network-failure'); // a transport failure stays one
 });
 
 test('a failed read is a named GithubError carrying status and failure', () => {
@@ -358,10 +462,10 @@ test('with child_process\'s start functions replaced by ones that throw, the rea
     const w = world();
     w.issues.set(`${SLUG}#7`, { number: 7, title: 'T', body: 'B', state: 'OPEN', labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } });
     w.files.set('a.md', { text: 'x', sha: 'a'.repeat(40) });
-    const g = fresh.createGithub({ exec: w.exec, env: { GH_TOKEN: 'ambient' }, platform: 'darwin' });
+    const g = fresh.createGithub({ exec: w.exec, env: { GH_TOKEN: 'ambient' }, platform: 'darwin', host: 'github.com' });
     g.issue(SLUG, 7); g.fileAtMain(SLUG, 'a.md'); g.listBranches(SLUG, 'x');
     assert.strictEqual(fresh.claimIssue({ github: g, slug: SLUG, number: 7, runId: engineId(7), now: T0, host: HOST }).ok, true);
-    fresh.releaseClaim({ github: g, slug: SLUG, number: 7, runId: engineId(7), reason: 'done', now: T0 });
+    fresh.releaseClaim({ github: g, slug: SLUG, number: 7, runId: engineId(7), reason: 'done', now: T0, host: HOST });
     const ghCalls = w.calls.filter((c) => c.file === 'gh');
     assert.ok(ghCalls.length >= 8);
     assert.ok(ghCalls.every((c) => c.env.GH_TOKEN === TOKEN));
@@ -371,19 +475,33 @@ test('with child_process\'s start functions replaced by ones that throw, the rea
   }
 });
 
+test('exec.run refuses a call without an explicit env before starting anything', () => {
+  const node = process.execPath;
+  const marker = path.join(require('node:os').tmpdir(), `engine-no-env-${process.pid}`);
+  require('node:fs').rmSync(marker, { force: true });
+  for (const bad of [undefined, null, 'PATH=/bin', 5]) {
+    assert.throws(() => run(node, ['-e', `require("fs").writeFileSync(${JSON.stringify(marker)}, "x")`], bad === undefined ? {} : { env: bad }), TypeError, String(bad));
+  }
+  assert.throws(() => run(node, []), TypeError);
+  const started = require('node:fs').existsSync(marker);
+  require('node:fs').rmSync(marker, { force: true });
+  assert.strictEqual(started, false);
+});
+
 test('exec.run: never throws, never inherits stdin, reports the exit and the failure', () => {
   const node = process.execPath;
+  const runE = (f, a, o = {}) => run(f, a, { env: { PATH: process.env.PATH }, ...o });
   const readStdin = 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write("["+s+"]"))';
-  assert.deepStrictEqual(run(node, ['-e', readStdin]), { code: 0, signal: null, stdout: '[]', stderr: '', error: null });
-  assert.strictEqual(run(node, ['-e', readStdin], { input: 'abc' }).stdout, '[abc]');
-  const exit3 = run(node, ['-e', 'process.stderr.write("oops");process.stdout.write("out");process.exit(3)']);
+  assert.deepStrictEqual(runE(node, ['-e', readStdin]), { code: 0, signal: null, stdout: '[]', stderr: '', error: null });
+  assert.strictEqual(runE(node, ['-e', readStdin], { input: 'abc' }).stdout, '[abc]');
+  const exit3 = runE(node, ['-e', 'process.stderr.write("oops");process.stdout.write("out");process.exit(3)']);
   assert.deepStrictEqual([exit3.code, exit3.stdout, exit3.stderr, exit3.error], [3, 'out', 'oops', 'exited with 3']);
-  const missing = run('/nonexistent/binary-for-engine-test', []);
+  const missing = runE('/nonexistent/binary-for-engine-test', []);
   assert.deepStrictEqual([missing.code, missing.error], [null, 'ENOENT']);
-  const slow = run(node, ['-e', 'setTimeout(()=>{},5000)'], { timeoutMs: 150 });
+  const slow = runE(node, ['-e', 'setTimeout(()=>{},5000)'], { timeoutMs: 150 });
   assert.deepStrictEqual([slow.code, slow.error], [null, 'ETIMEDOUT']);
-  assert.strictEqual(run(node, ['-e', 'process.stdout.write(process.env.ENGINE_T)'], { env: { ENGINE_T: 'v', PATH: process.env.PATH } }).stdout, 'v');
-  assert.strictEqual(run(node, ['-e', 'process.stdout.write(process.cwd())'], { cwd: __dirname }).stdout, __dirname);
-  const big = run(node, ['-e', 'process.stdout.write("x".repeat(5000))'], { maxBuffer: 100 });
+  assert.strictEqual(runE(node, ['-e', 'process.stdout.write(process.env.ENGINE_T)'], { env: { ENGINE_T: 'v', PATH: process.env.PATH } }).stdout, 'v');
+  assert.strictEqual(runE(node, ['-e', 'process.stdout.write(process.cwd())'], { cwd: __dirname }).stdout, __dirname);
+  const big = runE(node, ['-e', 'process.stdout.write("x".repeat(5000))'], { maxBuffer: 100 });
   assert.notStrictEqual(big.error, null);
 });

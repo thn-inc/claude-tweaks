@@ -2,7 +2,8 @@
 // The engine's one place to start a process that is not a worker (#6384): `gh`, `git`, `security`, `sysctl`. Every
 // engine process start other than lib/engine/worker.js goes through here, so tests inject one seam and one scan
 // (tests/bin-lib/engine/spawn-scan.test.js) guards the rest. `run` never throws and never inherits the caller's stdin
-// (a child that reads it sees an empty pipe, or `input`). Separators such as `--` and `--end-of-options` are the
+// (a child that reads it sees an empty pipe, or `input`), and refuses a call with no explicit `env` object (TypeError, the
+// one throw: a programming error, raised before anything starts). Separators such as `--` and `--end-of-options` are the
 // caller's (gh-api-module-pattern).
 //   run(file, args, { cwd, env, input, timeoutMs, maxBuffer })
 //     -> { code: number | null, signal: string | null, stdout, stderr, error: string | null }
@@ -26,6 +27,9 @@ function defaultTimeout(file) {
 const text = (v) => (v === undefined || v === null ? '' : String(v));
 
 function run(file, args, { cwd, env, input, timeoutMs, maxBuffer } = {}) {
+  // No default environment: the engine's own carries ambient tokens, and a child must get only what its caller chose.
+  // A programming error, so it throws before anything starts; every run-time failure is a returned value.
+  if (env === null || typeof env !== 'object' || Array.isArray(env)) throw new TypeError(`exec.run needs an explicit env object for ${path.basename(String(file))}`);
   const opts = {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -35,7 +39,7 @@ function run(file, args, { cwd, env, input, timeoutMs, maxBuffer } = {}) {
     input: input === undefined ? '' : input,
   };
   if (cwd) opts.cwd = cwd;
-  if (env) opts.env = env;
+  opts.env = env;
   try {
     const stdout = execFileSync(file, args, opts);
     return { code: 0, signal: null, stdout: text(stdout), stderr: '', error: null };
