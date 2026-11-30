@@ -13,6 +13,8 @@ const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const events = require(path.join(LIB, 'engine', 'events'));
 const { resolve } = require(path.join(LIB, 'model-profiles', 'profiles'));
+const { LABELS, TIERS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+const SMALL = `size:${TIERS[0]}`; // the record's own vocabulary: size:low is the small one
 
 const proc = shapes.loadProcess();
 const MATERIAL = shapes.workerSteps(proc).get('build.implement').material;
@@ -26,7 +28,7 @@ test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: 
 
 const goodIssue = (extra = {}) => ({
   number: 7, title: 'Do a thing', body: 'A body.\n\n### Key Files\n\n- `src/a.js`\n', state: 'OPEN',
-  labels: ['ready', 'size:small', 'auto:build'], parent: null, subIssues: 0, blockedBy: { nodes: [], totalCount: 0 }, ...extra,
+  labels: [LABELS.READY, SMALL, LABELS.AUTO_BUILD], parent: null, subIssues: 0, blockedBy: { nodes: [], totalCount: 0 }, ...extra,
 });
 
 // A fake GitHub behind the `github` surface admit takes: issues, files on main, claim blobs, foreign issue states.
@@ -35,7 +37,7 @@ function world(opts = {}) {
   dirs.push(dir);
   const w = {
     dir, issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: CARD, sha7: '3fa9c02' }]]),
-    claims: new Map(), states: new Map(), apiCalls: [], reads: [], ...opts,
+    claims: new Map(), states: new Map(), prs: new Set(), pulls: new Map(), apiCalls: [], reads: [], ...opts,
   };
   fs.writeFileSync(path.join(dir, 'allowance.json'), JSON.stringify({ v: 1, account: 'primary', weeklyLeft: 50, fiveHourLeft: 40, reserve: { weekly: 10, fiveHour: 10 }, readAt: new Date(NOW.getTime() - 60000).toISOString() }));
   w.github = {
@@ -47,7 +49,15 @@ function world(opts = {}) {
       if (i instanceof Error) throw i;
       return i;
     },
-    fileAtMain: (slug, p) => { w.reads.push(`file ${p}`); return w.files.get(p) || null; },
+    // as claim.js's fileAtMain: a malformed path and a directory or too-large file are a GithubError with no status and no failure
+    fileAtMain: (slug, p) => {
+      w.reads.push(`file ${p}`);
+      if (p.split('/').some((s) => s === '' || s === '.' || s === '..')) throw new GithubError(`${p} at ${slug}`, 'is not a path inside the repository');
+      const f = w.files.get(p);
+      if (f && f.dir) throw new GithubError(`${p} at ${slug}`, 'is not a file');
+      if (f && f.down) throw new GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
+      return f || null;
+    },
     api: (args) => {
       w.apiCalls.push(args);
       const claim = /^repos\/[^/]+\/[^/]+\/contents\/claims\/issue-(\d+)\.json/.exec(args[0]);
@@ -56,10 +66,20 @@ function world(opts = {}) {
         if (blob === 'down') return { stdout: null, failure: 'network-failure', status: null };
         return blob ? { stdout: JSON.stringify({ content: JSON.stringify(blob), sha: 'abc' }), failure: null, status: null } : { stdout: null, failure: null, status: 404 };
       }
-      const st = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(args[0]);
-      if (st) {
-        const s = w.states.get(`${st[1]}#${st[2]}`);
-        return s === undefined ? { stdout: null, failure: 'network-failure', status: null } : { stdout: `${s}\n`, failure: null, status: null };
+      // a GraphQL issue(number:) read: a pull request number resolves to no issue (exit 1, NOT_FOUND), as GitHub answers
+      if (args[0] === 'graphql') {
+        const f = {};
+        for (let i = 0; i < args.length; i++) if (args[i] === '-f' || args[i] === '-F') { const [k, ...v] = args[i + 1].split('='); f[k] = v.join('='); i++; }
+        const s = w.states.get(`${f.owner}/${f.name}#${f.number}`);
+        return s === undefined || w.prs.has(`${f.owner}/${f.name}#${f.number}`)
+          ? { stdout: null, failure: 'network-failure', status: null }
+          : { stdout: JSON.stringify({ data: { repository: { issue: { state: s.toUpperCase() } } } }), failure: null, status: null };
+      }
+      const pr = /^repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(args[0]);
+      if (pr) {
+        const s = w.pulls.get(`${pr[1]}#${pr[2]}`);
+        if (s === undefined) return { stdout: null, failure: null, status: 404 };
+        return s === 'down' ? { stdout: null, failure: 'network-failure', status: null } : { stdout: `${s}\n`, failure: null, status: null };
       }
       throw new Error(`unexpected api call ${args.join(' ')}`);
     },
@@ -100,8 +120,10 @@ test('plan round-trips through writeAdmit and readAdmit', () => {
 test('a condition that is not met refuses with its reason and writes one event that validates', () => {
   const cases = [
     ['not-small', { labels: ['ready', 'auto:build', 'size:medium'] }],
-    ['not-ready', { labels: ['size:small', 'auto:build'] }],
-    ['not-granted', { labels: ['ready', 'size:small'] }],
+    ['not-small', { labels: ['ready', 'auto:build', 'size:small'] }], // not a size of this vocabulary
+    ['not-small', { labels: ['ready', 'auto:build'] }],
+    ['not-ready', { labels: [SMALL, 'auto:build'] }],
+    ['not-granted', { labels: ['ready', SMALL] }],
     ['part-of-an-order', { parent: 3 }],
     ['part-of-an-order', { subIssues: 2 }],
   ];
@@ -127,7 +149,7 @@ test('a label that refuses leaves no read beyond the issue, and a repeat of a re
   fs.appendFileSync(path.join(w.dir, 'events.jsonl'), '{ cut off\n');
   run(w);
   assert.strictEqual(fs.readFileSync(path.join(w.dir, 'events.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"refused"')).length, 1);
-  w.issues.set(7, goodIssue({ labels: ['ready', 'size:small'] }));
+  w.issues.set(7, goodIssue({ labels: ['ready', SMALL] }));
   assert.strictEqual(run(w).refused, 'not-granted');
   assert.strictEqual(fs.readFileSync(path.join(w.dir, 'events.jsonl'), 'utf8').split('\n').filter((l) => l.includes('"refused"')).length, 2);
 });
@@ -168,7 +190,7 @@ test('blocked: each of the three Blocked by forms, a native blocker, and a state
   w.issues.set(5, goodIssue({ number: 5, state: 'CLOSED' }));
   w.states.set('other/repo#9', 'closed');
   assert.strictEqual(run(w).ok, true);
-  assert.deepStrictEqual(w.apiCalls.filter((a) => /^repos\/other\/repo\/issues\/9$/.test(a[0])).length, 1);
+  assert.deepStrictEqual(w.apiCalls.filter((a) => a[0] === 'graphql' && a.includes('name=repo') && a.includes('number=9')).length, 1);
 });
 
 test('screen-path: a key file under a card screens glob', () => {
@@ -311,10 +333,8 @@ test('setup: a missing card, a card that does not parse or validate, and a tests
   for (const affected of ['node --test tests/a.test.js', 'npm test']) {
     assert.strictEqual(run(cardWith(CARD.replace('affected: npm test', `affected: ${affected}`))).ok, true, affected);
   }
-  // engine: off takes only what the maintainer names
-  const off = cardWith(CARD.replace('engine: on', 'engine: off'));
-  assert.strictEqual(run(off, { named: false }).waiting, 'setup');
-  assert.strictEqual(run(off, { named: true }).ok, true);
+  // engine: off is the loop's rule, not admit's: every item admit sees is named
+  assert.strictEqual(run(cardWith(CARD.replace('engine: on', 'engine: off')), { named: false }).ok, true);
 });
 
 test('the card id is the 7-character blob id of the card read now, unchanged when only an unrelated file changes', () => {
@@ -366,4 +386,97 @@ test('no ambient process is started: the foreign reads go through github.api', (
     assert.strictEqual(run(w).ok, true);
     assert.strictEqual(run(withIssue(world(), { body: 'Blocked by other/repo#9\n' })).refused, 'blocked');
   } finally { names.forEach((n, i) => { cp[n] = saved[i]; }); }
+});
+
+test('a closed foreign pull request does not release the item: the read is the same GraphQL issue(number:) dispatch asks', () => {
+  const body = 'Blocked by other/repo#9\n';
+  const pr = withIssue(world(), { body });
+  pr.states.set('other/repo#9', 'closed');
+  pr.prs.add('other/repo#9');
+  const r = run(pr);
+  assert.deepStrictEqual(refusedOf(r), [false, 'blocked']);
+  assert.match(r.text, /other\/repo#9 \(state unreadable\)/);
+  const issue = withIssue(world(), { body });
+  issue.states.set('other/repo#9', 'closed');
+  assert.strictEqual(run(issue).ok, true);
+  assert.ok(issue.apiCalls.some((a) => a[0] === 'graphql'));
+});
+
+test('a same-repository blocker that is a pull request is read as one: closed or merged releases, open or unreadable blocks', () => {
+  const at = (state) => { const w = withIssue(world(), { body: 'Blocked by #5\n' }); if (state !== undefined) w.pulls.set(`${SLUG}#5`, state); return run(w); };
+  assert.strictEqual(at('closed').ok, true); // a merged pull request reads closed
+  assert.strictEqual(at('open').refused, 'blocked');
+  assert.match(at('open').text, /#5/);
+  assert.strictEqual(at('down').refused, 'blocked');
+  assert.strictEqual(at(undefined).refused, 'blocked'); // no issue and no pull request
+  // only a 404 is asked of the pull request endpoint: an issue read that failed otherwise blocks, whatever a pull request says
+  const down = withIssue(world(), { body: 'Blocked by #5\n' });
+  down.issues.set(5, new GithubError('issue', 'HTTP 502', { failure: 'network-failure' }));
+  down.pulls.set(`${SLUG}#5`, 'closed');
+  assert.strictEqual(run(down).refused, 'blocked');
+});
+
+test('order: a blocker is named before an oversized body; a queued item before the questions', () => {
+  const r = run(withIssue(world(), { body: `Blocked by: part (left for other/repo)\n${'x'.repeat(MATERIAL.issue)}` }));
+  assert.strictEqual(r.refused, 'blocked');
+  const w = world();
+  for (let n = 100; n < 105; n++) seedItem(w, n, { held: heldQ, tested: true });
+  seedItem(w, 60, {});
+  const q = run(w);
+  assert.deepStrictEqual([q.ok, q.queued, q.waiting], [false, true, undefined]);
+});
+
+test('every readable Key Files form is screen-checked: unbackticked, a bold File header, a line suffix and a second span; nothing readable is no refusal', () => {
+  const screens = (body) => { const w = withIssue(world(), { body }); w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('screens: []', 'screens:\n  - src/ui/**'), sha7: '3fa9c02' }); return run(w); };
+  for (const body of [
+    '### Key Files\n\n- src/ui/a.tsx (modify)\n',
+    '**File:** src/ui/a.tsx | **Section:** x\n\nText.\n',
+    '### Key Files\n\n- `src/ui/b.tsx:12` (modify)\n',
+    '### Key Files\n\n- `src/ok.js`, `src/ui/c.tsx`\n',
+  ]) assert.strictEqual(screens(body).refused, 'screen-path', body);
+  assert.strictEqual(screens('### Key Files\n\n- `src/ok.js:12` (modify)\n').ok, true);
+  assert.strictEqual(screens('Just prose, no section.\n').ok, true);
+  assert.deepStrictEqual(screens('### Key Files\n\n- src/ok.js:7 (modify)\n').plan.keyFiles, ['src/ok.js']);
+});
+
+test('a convention path of a wrong form, a directory or a file too large is setup; a transport failure still throws', () => {
+  const body = '### Key Files\n\n- `plugin/skills/x/SKILL.md`\n';
+  const withRead = (read, file) => {
+    const w = withIssue(world(), { body });
+    w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('read: docs/workers/skill-text.md', `read: ${read}`), sha7: '3fa9c02' });
+    if (file) w.files.set(read, file);
+    return w;
+  };
+  for (const [read, file] of [['./docs/x.md'], ['/docs/x.md'], ['docs/../x.md'], ['docs/dir', { dir: true }]]) {
+    const w = withRead(read, file);
+    const r = run(w);
+    assert.deepStrictEqual([r.ok, r.waiting], [false, 'setup'], read);
+    assert.strictEqual(r.text.split('\n').length, 1);
+    assert.deepStrictEqual(eventLines(w), []);
+  }
+  assert.throws(() => run(withRead('docs/x.md', { down: true })), (e) => e instanceof GithubError && e.failure === 'network-failure');
+  // the card itself as a directory is setup too
+  const dirCard = world();
+  dirCard.files.set('.claude-tweaks/project-card.yml', { dir: true });
+  assert.strictEqual(run(dirCard).waiting, 'setup');
+});
+
+test('a sibling checkpoint that cannot be read counts as active; another repository\'s folder does not', () => {
+  const w = world();
+  const bad = (name, text) => { const d = path.join(w.dir, 'items', name); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'checkpoint.json'), text); };
+  bad('gadgets-9', '{ "v": 1, "item": "ac');
+  assert.strictEqual(run(w).ok, true);
+  bad('widgets-7', '{ cut'); // the item's own folder is not a sibling
+  assert.strictEqual(run(w).ok, true);
+  bad('widgets-52', '{ "v": 1, "item": "ac');
+  const r = run(w);
+  assert.deepStrictEqual([r.ok, r.queued], [false, true]);
+  assert.match(r.text, /widgets-52/);
+});
+
+test('the blocked text is one printable line whatever the body holds', () => {
+  const r = run(withIssue(world(), { body: 'Blocked by: x\u001b[31m\u0007 red (left for other/repo)\n' }));
+  assert.strictEqual(r.refused, 'blocked');
+  assert.ok(!/[\x00-\x1f\x7f-\x9f]/.test(r.text), JSON.stringify(r.text));
+  assert.match(r.text, /x/);
 });

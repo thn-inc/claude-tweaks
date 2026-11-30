@@ -521,11 +521,11 @@ test('a failed read is a named GithubError carrying status and failure', () => {
 test('issue returns title, body, labels, state, parent, sub-issue count and blockedBy', () => {
   const w = world();
   w.issues.set(`${SLUG}#7`, {
-    number: 7, title: 'T', body: 'B', state: 'OPEN', labels: { nodes: [{ name: 'ready' }, { name: 'size:small' }] }, parent: { number: 3 },
+    number: 7, title: 'T', body: 'B', state: 'OPEN', labels: { nodes: [{ name: 'ready' }, { name: 'size:low' }] }, parent: { number: 3 },
     subIssues: { totalCount: 2 }, blockedBy: { totalCount: 1, nodes: [{ number: 9, state: 'OPEN', repository: { nameWithOwner: SLUG } }] },
   });
   assert.deepStrictEqual(gh(w).issue(SLUG, 7), {
-    number: 7, title: 'T', body: 'B', state: 'OPEN', labels: ['ready', 'size:small'], parent: 3, subIssues: 2,
+    number: 7, title: 'T', body: 'B', state: 'OPEN', labels: ['ready', 'size:low'], parent: 3, subIssues: 2,
     blockedBy: { totalCount: 1, nodes: [{ number: 9, state: 'OPEN', repository: { nameWithOwner: SLUG } }] },
   });
   w.issues.set(`${SLUG}#8`, { number: 8, title: 'T', body: null, state: 'CLOSED', labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } });
