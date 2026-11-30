@@ -292,6 +292,11 @@ function stageTree({ exec = defaultRun, github, workDir }) {
   return gc.out(['write-tree']);
 }
 
+// The tree of the commit HEAD names.
+function headTree({ exec = defaultRun, github, workDir }) {
+  return gitIn(workDir, exec, github).out(['rev-parse', '--verify', 'HEAD^{tree}']);
+}
+
 // The tree the index holds now, as it is: nothing is staged first, so a file the working copy gained or changed is not in it.
 function indexTree({ exec = defaultRun, github, workDir }) {
   assertNoNestedRepo({ exec, github, workDir });
@@ -496,6 +501,6 @@ function remove(itemDir) {
 }
 
 module.exports = {
-  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, stageTree, indexTree,
+  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, stageTree, indexTree, headTree,
   commitAndPush, push, finishCommit, headAt, isTracked, restoreTree, restoreTo, remove,
 };

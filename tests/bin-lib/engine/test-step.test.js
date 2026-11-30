@@ -13,6 +13,7 @@ const { runTest } = require(path.join(ENGINE_DIR, 'test-step'));
 const { loadProcess } = require(path.join(ENGINE_DIR, 'shapes'));
 const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
 const { stripComments, stripperVerdict, STRIPPER_VERDICT_MESSAGES } = require('../../helpers/strip-comments');
+const { walk, spawnSites } = require('../../helpers/engine-spawn-scan').spawnScan({ stripComments, stripperVerdict, STRIPPER_VERDICT_MESSAGES });
 const { readText } = require('../../helpers/read-skill');
 
 const PROC = loadProcess();
@@ -63,8 +64,6 @@ const status = (w) => w.sh('status', '--porcelain');
 
 // ---- AC8.1 ----
 
-const NAMES = /\bchild_process\b|(?<![.\w$])(?:execFileSync|execFile|execSync|spawnSync|spawn|fork|exec)\s*\(|\.\s*(?:execFileSync|execFile|execSync|spawnSync|spawn|fork)\s*\(/;
-
 test('AC8.1: the test command is started through runTestCommand and the engine module loads no child_process', async () => {
   const w = world();
   const runner = fakeRunner(w);
@@ -78,31 +77,16 @@ test('AC8.1: the test command is started through runTestCommand and the engine m
   assert.strictEqual(o.commandOutput, PROC.worker.commandOutput);
   assert.strictEqual(o.silence, PROC.worker.silence);
 
+  // the engine's own scan (spawn-scan.test.js's matcher and walk, shared): this file is walked, and holds no load or call
   const file = path.join(ENGINE_DIR, 'test-step.js');
   const raw = readText(file);
-  const kept = stripComments(raw);
-  const blank = stripComments(raw, { literals: 'blank' });
-  for (const [mode, text] of [['keep', kept], ['blank', blank]]) {
-    const verdict = stripperVerdict(raw, text);
-    assert.strictEqual(verdict, 'ok', `${STRIPPER_VERDICT_MESSAGES[verdict]} (${mode} mode)`);
-  }
-  assert.ok(!NAMES.test(kept) && !NAMES.test(blank), 'test-step.js names a way to start a process');
+  assert.ok(walk(ENGINE_DIR).includes(file), 'the engine walk does not reach test-step.js');
+  assert.deepStrictEqual(spawnSites(raw), [], 'test-step.js loads child_process or names a spawn function (or the stripper mis-parsed it)');
+  // go-red self-test: the shared matcher sees a load and a call in the same shape
+  assert.ok(spawnSites("const cp = require('node:child_process'); cp.spawn('x');").length >= 2);
   // the default runner is worker.js's, the one that holds the sandbox guard
-  assert.ok(/require\(\s*'\.\/worker'\s*\)/.test(kept) && /runTestCommand\s*=\s*require\(\s*'\.\/worker'\s*\)\.runTestCommand/.test(kept));
-  // the same walk spawn-scan.test.js does covers this file
-  const walked = [];
-  (function walk(dir) {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (e.isDirectory()) walk(path.join(dir, e.name));
-      else if (e.isFile() && /\.[cm]?js$/.test(e.name)) walked.push(path.relative(ENGINE_DIR, path.join(dir, e.name)));
-    }
-  })(ENGINE_DIR);
-  assert.ok(walked.includes('test-step.js'));
-  // go-red self-test: the matcher sees a spawn and a load
-  assert.ok(NAMES.test("const cp = require('node:child_process');"));
-  assert.ok(NAMES.test('spawn(x)'));
-  assert.ok(NAMES.test('deps.execFileSync (a, b)'));
-  assert.ok(!NAMES.test('const ctx = { exec: run };'));
+  const kept = stripComments(raw);
+  assert.ok(/runTestCommand\s*=\s*require\(\s*'\.\/worker'\s*\)\.runTestCommand/.test(kept));
 });
 
 test('the command is the one handed in, else the card\'s tests.affected', async () => {
@@ -254,6 +238,66 @@ test('a runTestCommand that throws is a setup fault with the detail on one line'
   assert.strictEqual(r.detail, 'the test command could not be started: the command is not allowed second line');
   assert.strictEqual(r.treeMoved, false);
   assert.strictEqual(status(w), '');
+});
+
+test('a tree that HEAD does not hold is a setup fault and the command does not run', async () => {
+  const w = world();
+  fs.writeFileSync(path.join(w.workDir, 'unpushed.txt'), 'never committed\n');
+  w.sh('add', '-A');
+  const stale = w.sh('write-tree');
+  w.sh('reset');
+  fs.rmSync(path.join(w.workDir, 'unpushed.txt'));
+  const runner = fakeRunner(w);
+  const r = await runTest({ ctx: w.ctx(), tree: stale, runTestCommand: runner });
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /committed|HEAD/);
+  assert.strictEqual(runner.calls.length, 0);
+  assert.strictEqual(r.treeMoved, false);
+});
+
+test('a runner that resolves to a non-object, or to an outcome outside passed/failed/interrupted, is a setup fault, not a throw', async () => {
+  for (const answer of [undefined, null, 'passed', 7, {}, { outcome: 'weird' }, { outcome: 'PASSED' }]) {
+    const w = world();
+    const r = await go(w, async () => answer);
+    assert.strictEqual(r.setupFault, true, JSON.stringify(answer));
+    assert.ok(typeof r.detail === 'string' && !/[\x00-\x1f\x7f-\x9f]/.test(r.detail));
+    assert.strictEqual(status(w), '');
+  }
+});
+
+test('a tree that is only staged, never committed, is a setup fault: the index is not HEAD', async () => {
+  const w = world();
+  fs.writeFileSync(path.join(w.workDir, 'staged.txt'), 'staged only\n');
+  w.sh('add', '-A');
+  const staged = w.sh('write-tree');
+  const runner = fakeRunner(w);
+  const r = await runTest({ ctx: w.ctx(), tree: staged, runTestCommand: runner });
+  assert.strictEqual(r.setupFault, true);
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test('a runner with no usable answer still leaves the working copy at the tree', async () => {
+  const w = world();
+  const r = await go(w, async () => { fs.writeFileSync(path.join(w.workDir, 'half.txt'), 'x'); return { outcome: 'weird' }; });
+  assert.strictEqual(r.setupFault, true);
+  assert.strictEqual(status(w), '');
+});
+
+test('a runner that throws still leaves the working copy at the tree', async () => {
+  const w = world();
+  const r = await go(w, async () => { fs.writeFileSync(path.join(w.workDir, 'half.txt'), 'x'); fs.writeFileSync(path.join(w.workDir, 'a.txt'), 'edited\n'); throw new Error('boom'); });
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /boom/);
+  assert.strictEqual(status(w), '');
+});
+
+test('a runner that throws and leaves a nested repository: the restore failure adds to the detail', async () => {
+  const w = world();
+  const r = await go(w, async () => { fs.mkdirSync(path.join(w.workDir, 'inner', '.git'), { recursive: true }); throw new Error('boom'); });
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /boom/);
+  assert.match(r.detail, /restore|put back|\.git|nested/i);
+  assert.ok(!/[\x00-\x1f\x7f-\x9f]/.test(r.detail));
 });
 
 test('the detail of the runner is collapsed to one line', async () => {

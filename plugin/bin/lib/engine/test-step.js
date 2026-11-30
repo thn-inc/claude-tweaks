@@ -15,7 +15,11 @@
 // the item stays at its checkpoint. A nested repository the command left in the working copy (restoreTree refuses it,
 // it is never staged), a git failure while restoring, a `runTestCommand` that throws and a start the sandbox could not
 // make (`failed` with reason `launch-error`) are setup faults too, never an unhandled throw and never a test failure.
-// The caller reads `setupFault` before `outcome`: a failed `outcome` with `setupFault` true is not a trip.
+// The caller reads `setupFault` before `outcome`: `outcome` is the runner's own word and stays so, even `passed` when only the
+// restore after it failed, so a result with `setupFault` true is never a verdict on the tests.
+// A runner that throws, answers with a non-object, or names an outcome other than passed, failed or interrupted is a setup
+// fault too, with a best-effort restore. The tree handed in must be the one HEAD holds, else it is a setup fault and
+// nothing runs.
 //
 // -> { outcome: 'passed' | 'failed' | 'interrupted', reason, output, cut, treeMoved, setupFault, detail }. `outcome`,
 //    `reason`, `output`, `cut` are the runner's own words; `detail` is one printable line (the runner's, or this module's)
@@ -25,8 +29,19 @@ const workspace = require('./workspace');
 const { collapse } = require('./build');
 
 const DETAIL_MAX = 400;
+const OUTCOMES = Object.freeze(['passed', 'failed', 'interrupted']);
 
 const describe = (err) => (err && (err.message || err.code) ? String(err.message || err.code) : String(err));
+
+// Best effort after a runner that did not answer: the working copy back at the tree. -> '' or '; ' and why it is not.
+function putBack(at, tree) {
+  try {
+    workspace.restoreTree({ ...at, tree });
+    return '';
+  } catch (err) {
+    return `; the working copy could not be put back at the committed tree: ${describe(err)}`;
+  }
+}
 
 function fault(detail, extra = {}) {
   return { outcome: 'failed', reason: null, output: '', cut: false, treeMoved: false, setupFault: true, detail: collapse(detail, DETAIL_MAX), ...extra };
@@ -43,6 +58,8 @@ async function runTest({ ctx, tree, command, signal, runTestCommand = require('.
   const at = { exec, github, workDir };
   let before;
   try {
+    // The tree is the one the pushed commit holds: a stale or never-committed one is never restored over and tested.
+    if (workspace.headTree(at) !== tree) return fault('the tree to test is not the one HEAD holds; the committed tree is not what would be tested');
     workspace.restoreTree({ ...at, tree });
     before = workspace.headAt(at);
   } catch (err) {
@@ -55,7 +72,10 @@ async function runTest({ ctx, tree, command, signal, runTestCommand = require('.
       commandOutput: ctx.proc.worker.commandOutput, silence: ctx.proc.worker.silence, signal,
     });
   } catch (err) {
-    return fault(`the test command could not be started: ${describe(err)}`);
+    return fault(`the test command could not be started: ${describe(err)}${putBack(at, tree)}`);
+  }
+  if (result === null || typeof result !== 'object' || !OUTCOMES.includes(result.outcome)) {
+    return fault(`the test command answered with no usable outcome${putBack(at, tree)}`);
   }
   const out = {
     outcome: result.outcome, reason: result.reason === undefined ? null : result.reason, output: typeof result.output === 'string' ? result.output : '',
