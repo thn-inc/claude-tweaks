@@ -16,6 +16,8 @@ const { PASSES } = require(path.join(LIB, 'dispatch', 'queue-pull'));
 const { releaseMerged } = require(path.join(LIB, 'reconcile', 'release-merged'));
 const { createPrStateResolver } = require(path.join(LIB, 'reconcile', 'pr-state-cache'));
 const { scratchDir } = require(path.join(ROOT, 'tests', 'helpers', 'tmp-dir'));
+const { readText } = require(path.join(ROOT, 'tests', 'helpers', 'read-skill'));
+const ACCEPTANCE_SCAN = path.join(ROOT, 'plugin', 'skills', '_shared', 'github-pr-scan-acceptance.md');
 const { STUB_SKIP, installStub } = require(path.join(ROOT, 'tests', 'helpers', 'path-stub'));
 const { pull4, cannedLanding } = require(path.join(ROOT, 'tests', 'bin-lib', 'dispatch', 'queue-pull-helpers'));
 const {
@@ -439,8 +441,6 @@ test('AC1.1 AC2.1 AC3.1 row 2: tidy keeps a live engine claim on an open issue a
 
 // Row 4: v6's acceptance listing has no code; it is the prose query in github-pr-scan-acceptance.md, the
 // listing's declared contract. The fenced bash block carrying the accept:pending search is pinned live.
-const { readText } = require(path.join(ROOT, 'tests', 'helpers', 'read-skill'));
-const ACCEPTANCE_SCAN = path.join(ROOT, 'plugin', 'skills', '_shared', 'github-pr-scan-acceptance.md');
 
 function assertListing(text) {
   const blocks = [...text.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]);
@@ -461,6 +461,9 @@ test('AC1.1 AC2.1 AC3.1 row 4: a closed accept:pending issue is listed by the ac
   const noToken = original.replace('label:demo:pending,accept:pending', 'label:demo:pending');
   assert.notEqual(noToken, original);
   assert.throws(() => assertListing(noToken), { message: 'acceptance listing missing' });
+  const writing = original.replace('--json number,title --limit 200', '--json number,title --limit 200 --add-label x');
+  assert.notEqual(writing, original);
+  assert.throws(() => assertListing(writing), { message: 'acceptance listing is not a read' });
 
   // Reconcile: the engine released its claim at merge, so the claims tree is empty.
   const forge = { claims: {}, issues: { [ENGINE.issue]: { state: 'CLOSED', labels: ['accept:pending'] } } };
