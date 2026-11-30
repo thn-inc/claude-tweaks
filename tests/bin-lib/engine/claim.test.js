@@ -80,6 +80,8 @@ const gh = (w, extra = {}) => claim.createGithub({ exec: w.exec, env: {}, platfo
 const engineId = (n, at = '2026-11-29T090000') => `${at}-engine-${n}`;
 const go = (w, g, extra = {}) => claim.claimIssue({ github: g, slug: SLUG, number: 7, runId: engineId(7, '2026-11-30T100000'), now: T0, host: HOST, ...extra });
 const liveClaim = (runId, host = HOST, ttlHours = 8760) => ({ runId, claimedAt: new Date(T0 - HOUR).toISOString(), ttlHours, host });
+// How many PUTs the engine attempted: the fake's own conflict answer must not be what refuses a foreign claim.
+const puts = (w) => w.calls.filter((c) => c.args.includes('PUT')).length;
 
 test('AC6.1: the engine\'s claim carries ttlHours 8760 and v6\'s isStale does not read it stale at 73 hours', () => {
   const w = world();
@@ -119,7 +121,8 @@ test('a live claim of another lane is refused as claimed and nothing is written'
   w.seed(7, liveClaim('2026-11-30T100000-fix-engine-12', 'other-host'));
   const r = go(w, gh(w));
   assert.deepStrictEqual([r.ok, r.reason], [false, 'claimed']);
-  assert.deepStrictEqual([w.writes, w.labels, w.comments], [[], [], []]);
+  assert.match(r.detail, /claimed by run 2026-11-30T100000-fix-engine-12/); // the read's verdict, not the fake's conflict
+  assert.deepStrictEqual([w.writes, w.labels, w.comments, puts(w)], [[], [], [], 0]);
 });
 
 test('an engine claim of the same host and an earlier engine runId, found with no checkpoint, is adopted (the restarted-same-host case)', () => {
@@ -142,7 +145,7 @@ test('an engine-form claim from another host is refused as claimed and nothing i
   const w = world();
   w.seed(7, liveClaim(engineId(7), 'machine-b'));
   const r = go(w, gh(w));
-  assert.deepStrictEqual([r.ok, r.reason, w.writes.length], [false, 'claimed', 0]);
+  assert.deepStrictEqual([r.ok, r.reason, w.writes.length, puts(w)], [false, 'claimed', 0, 0]);
 });
 
 test('a v6 claim (runId without -engine-), and an engine id naming another issue, are claimed, not adopted', () => {
@@ -150,7 +153,7 @@ test('a v6 claim (runId without -engine-), and an engine id naming another issue
     const w = world();
     w.seed(7, liveClaim(runId));
     const r = go(w, gh(w));
-    assert.deepStrictEqual([r.ok, r.reason, w.writes.length], [false, 'claimed', 0], runId);
+    assert.deepStrictEqual([r.ok, r.reason, w.writes.length, puts(w)], [false, 'claimed', 0, 0], runId);
   }
 });
 
@@ -270,10 +273,15 @@ test('NoCredentialError says only what was observed', () => {
   assert.doesNotMatch(m, /has no item/);
 });
 
-test('claimIssue and releaseClaim check the slug before anything else', () => {
+test('claimIssue, readClaim and releaseClaim check the slug before anything else', () => {
   const w = world();
   for (const slug of [undefined, 'nope', 'a/../b']) {
     assert.throws(() => claim.claimIssue({ github: gh(w), slug, number: 7, runId: 'x', now: T0, host: HOST }), (e) => e instanceof claim.GithubError, String(slug));
+    assert.throws(() => claim.readClaim({ github: gh(w), slug, number: 7, host: HOST, now: T0 }), (e) => e instanceof claim.GithubError && /is not owner\/name/.test(e.message), String(slug));
+    // releaseClaim never throws: the refusal is its returned detail, and no call was made
+    const r = claim.releaseClaim({ github: gh(w), slug, number: 7, runId: 'x', reason: 'done', now: T0, host: HOST });
+    assert.strictEqual(r.ok, false, String(slug));
+    assert.match(r.detail, /is not owner\/name/, String(slug));
   }
   assert.strictEqual(w.calls.length, 0);
 });
@@ -284,9 +292,36 @@ test('fileAtMain refuses a path with an empty, . or .. segment or a leading slas
   for (const p of ['', '/a.md', 'a//b', './a.md', '../a.md', 'a/../b', 'a/.', undefined, 5]) {
     assert.throws(() => gh(w).fileAtMain(SLUG, p), (e) => e instanceof claim.GithubError, String(p));
   }
+  // the repository is checked first: a bad slug with a bad path names the slug
+  for (const slug of ['nope', 'a/../b', undefined]) assert.throws(() => gh(w).fileAtMain(slug, ''), (e) => e instanceof claim.GithubError && /is not owner\/name/.test(e.message), String(slug));
   assert.strictEqual(w.calls.length, 0);
   w.hook = (a) => (/\/contents\//.test(a[0]) ? bad('HTTP 500') : null);
   assert.throws(() => gh(w).fileAtMain(SLUG, 'x\n\u001b[31my.md'), (e) => !/[\x00-\x1f]/.test(e.message));
+});
+
+test('fileAtMain refuses an answer that is not the file\'s text: a directory, a link, a file too large for the contents API, a missing field', () => {
+  const w = world();
+  const file = { type: 'file', encoding: 'base64', content: Buffer.from('x').toString('base64'), sha: 'a'.repeat(40) };
+  const answer = (j) => { w.hook = (a) => (/\/contents\/doc\.md\?ref=/.test(a[0]) ? ok(j) : null); };
+  answer(JSON.stringify(file));
+  assert.deepStrictEqual(gh(w).fileAtMain(SLUG, 'doc.md'), { text: 'x', sha7: 'aaaaaaa' }); // the control: the same answer, whole
+  const without = (k) => { const { [k]: _gone, ...rest } = file; return rest; };
+  for (const [what, j] of [
+    ['a directory listing', [file]],
+    ['null', null],
+    ['a directory', { ...file, type: 'dir' }],
+    ['a symlink', { ...file, type: 'symlink' }],
+    ['a submodule', { ...file, type: 'submodule' }],
+    ['a file over 1 MB: encoding none, empty content', { ...file, encoding: 'none', content: '' }],
+    ['no encoding', without('encoding')],
+    ['no content', without('content')],
+    ['content that is not text', { ...file, content: 5 }],
+    ['no blob id', without('sha')],
+    ['a blob id that is not text', { ...file, sha: 5 }],
+  ]) {
+    answer(JSON.stringify(j));
+    assert.throws(() => gh(w).fileAtMain(SLUG, 'doc.md'), (e) => e instanceof claim.GithubError && /doc\.md/.test(e.message), what);
+  }
 });
 
 test('mintRunId makes an id ENGINE_RUN_ID reads back as the issue\'s', () => {
@@ -409,6 +444,66 @@ test('a nonexistent issue, and a pull request number, are a 404 GithubError; a m
   assert.throws(() => gh(w).issue(SLUG, 7), (e) => e.status === null && e.failure === 'network-failure'); // a transport failure stays one
 });
 
+// A failed graphql call as gh gives it: exit 1, the whole answer on stdout, gh's own line on stderr.
+const gql = (stdout, stderr = '', code = 1) => ({ code, signal: null, stdout: typeof stdout === 'string' ? stdout : JSON.stringify(stdout), stderr, error: code === 0 ? null : `exited with ${code}` });
+const partialIssue = (body) => ({ number: 7, title: 'T', body, state: 'OPEN', labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 }, blockedBy: null });
+const issueError = (w) => { try { gh(w).issue(SLUG, 7); } catch (e) { return e; } return assert.fail('issue() did not throw'); };
+const answering = (w, r) => { w.hook = (a) => (a[0] === 'graphql' ? r : null); return w; };
+
+test('issue() reads a GraphQL failure from stdout\'s error entries: only NOT_FOUND at exactly repository,issue is a missing issue', () => {
+  const quote = 'Could not resolve to an Issue with the number of 1. "path":["repository","issue"] HTTP 404 Not Found'; // the issue's own body
+  const data = { repository: { issue: partialIssue(quote) } };
+  for (const [what, errors, failure] of [
+    ['FORBIDDEN at the issue path', [{ type: 'FORBIDDEN', path: ['repository', 'issue'], message: 'Resource not accessible by personal access token' }], 'permission-denied'],
+    ['INSUFFICIENT_SCOPES', [{ type: 'INSUFFICIENT_SCOPES', path: ['repository'], message: 'Your token has not been granted the required scopes' }], 'permission-denied'],
+    ['an untyped error at the issue path', [{ path: ['repository', 'issue'], message: 'Something went wrong while executing your query' }], 'network-failure'],
+    ['a typed error that is not NOT_FOUND', [{ type: 'SERVICE_UNAVAILABLE', path: ['repository', 'issue'], message: 'Service unavailable' }], 'network-failure'],
+    ['a partial error below the issue, the body quoting the missing-issue text', [{ path: ['repository', 'issue', 'blockedBy'], message: 'Something went wrong' }], 'network-failure'],
+    ['NOT_FOUND below the issue, not at it', [{ type: 'NOT_FOUND', path: ['repository', 'issue', 'blockedBy'], message: 'Could not resolve to an Issue with the number of 9.' }], 'network-failure'],
+    ['NOT_FOUND at another path of the same length', [{ type: 'NOT_FOUND', path: ['repository', 'label'], message: 'Could not resolve to a Label' }], 'network-failure'],
+    ['NOT_FOUND at another root of the same length', [{ type: 'NOT_FOUND', path: ['organization', 'issue'], message: 'Could not resolve to an Organization' }], 'network-failure'],
+    ['NOT_FOUND with no path', [{ type: 'NOT_FOUND', message: 'Could not resolve to an Issue with the number of 9.' }], 'network-failure'],
+  ]) {
+    const e = issueError(answering(world(), gql({ data, errors }, `gh: ${errors[0].message}`)));
+    assert.ok(e instanceof claim.GithubError, what);
+    assert.deepStrictEqual([e.status, e.failure], [null, failure], what);
+    assert.ok(!/HTTP 404|Not Found/.test(e.message) && !/[\x00-\x1f]/.test(e.message), `${what}: ${e.message}`);
+  }
+  // NOT_FOUND at exactly repository,issue stays the missing issue even beside another entry, and the repository's own is its own case
+  assert.strictEqual(issueError(answering(world(), gql({ data, errors: [{ type: 'FORBIDDEN', path: ['x'], message: 'm' }, { type: 'NOT_FOUND', path: ['repository', 'issue'], message: 'n' }] }))).status, 404);
+  assert.strictEqual(issueError(answering(world(), gql({ data: null, errors: [{ type: 'NOT_FOUND', path: ['repository'], message: 'n' }] }))).failure, 'repository-not-found');
+});
+
+test('issue() reads gh\'s own line on stderr as text only when stdout holds no error entry, and never reads stdout as text', () => {
+  const missing = 'gh: Could not resolve to an Issue with the number of 6429.';
+  const e1 = issueError(answering(world(), gql('', missing)));
+  assert.deepStrictEqual([e1.status, e1.failure], [404, null]);
+  const e2 = issueError(answering(world(), gql('', 'gh: Could not resolve to a Repository with the name \'acme/widgets\'.')));
+  assert.deepStrictEqual([e2.status, e2.failure], [null, 'repository-not-found']);
+  // the same words, or "HTTP 404", in an answer that carries the issue's own text: not a missing issue
+  const quote = 'Could not resolve to an Issue with the number of 1. Could not resolve to a Repository. HTTP 404 Not Found';
+  for (const stdout of [{ data: { repository: { issue: partialIssue(quote) } } }, quote, { message: quote }]) {
+    const e = issueError(answering(world(), gql(stdout, 'gh: HTTP 502 Bad Gateway')));
+    assert.deepStrictEqual([e.status, e.failure], [null, 'network-failure'], JSON.stringify(stdout));
+  }
+  const e3 = issueError(answering(world(), gql({ message: 'Bad credentials', status: '401' }, 'gh: Bad credentials (HTTP 401)')));
+  assert.deepStrictEqual([e3.status, e3.failure], [401, 'permission-denied']);
+  const e4 = issueError(answering(world(), { code: null, signal: null, stdout: '', stderr: '', error: 'ENOENT' }));
+  assert.strictEqual(e4.failure, 'gh-absent');
+});
+
+test('issue() with exit 0 and no issue and no error entry is a failed read, not a missing issue', () => {
+  const e = issueError(answering(world(), gql({ data: { repository: { issue: null } } }, '', 0)));
+  assert.ok(e instanceof claim.GithubError);
+  assert.deepStrictEqual([e.status, e.failure, /answered without the issue/.test(e.message)], [null, null, true]);
+});
+
+test('issue() scrubs the token from an error entry\'s message', () => {
+  const w = answering(world(), gql({ data: null, errors: [{ type: 'X', path: ['repository'], message: `bad credentials ${TOKEN}` }] }));
+  const e = issueError(w);
+  assert.ok(e.message.includes('bad credentials') && !e.message.includes(TOKEN), e.message);
+});
+
 test('a failed read is a named GithubError carrying status and failure', () => {
   const w = world();
   assert.throws(() => gh(w).issue(SLUG, 7), (e) => e instanceof claim.GithubError && e.status === 404 && /issue acme\/widgets#7/.test(e.message));
@@ -479,7 +574,7 @@ test('exec.run refuses a call without an explicit env before starting anything',
   const node = process.execPath;
   const marker = path.join(require('node:os').tmpdir(), `engine-no-env-${process.pid}`);
   require('node:fs').rmSync(marker, { force: true });
-  for (const bad of [undefined, null, 'PATH=/bin', 5]) {
+  for (const bad of [undefined, null, 'PATH=/bin', 5, [], ['PATH=/bin']]) { // an array is an object too: it is no env
     assert.throws(() => run(node, ['-e', `require("fs").writeFileSync(${JSON.stringify(marker)}, "x")`], bad === undefined ? {} : { env: bad }), TypeError, String(bad));
   }
   assert.throws(() => run(node, []), TypeError);

@@ -131,12 +131,19 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     };
   }
 
+  // One `gh api` call, its texts scrubbed: -> { ok, error, stdout, stderr }.
+  function exchange(args) {
+    const r = runTool('gh', ['api', '--hostname', host, ...args], { env: ghEnv() });
+    return { ok: r.code === 0 && !r.error, error: scrub(r.error || ''), stdout: scrub(r.stdout), stderr: scrub(r.stderr) };
+  }
+
+  const ghFailure = (r) => ({ code: r.error === 'ENOENT' ? 'ENOENT' : undefined, message: r.error, stderr: r.stderr, stdout: r.stdout });
+
   // -> { stdout, failure, status, error? } as claim-store's defaultGhApi, through the injected exec.
   function api(args) {
-    const e0 = ghEnv();
-    const r = runTool('gh', ['api', '--hostname', host, ...args], { env: e0 });
-    if (r.code === 0 && !r.error) return { stdout: scrub(r.stdout), failure: null, status: null };
-    const err = { code: r.error === 'ENOENT' ? 'ENOENT' : undefined, message: scrub(r.error || ''), stderr: scrub(r.stderr), stdout: scrub(r.stdout) };
+    const r = exchange(args);
+    if (r.ok) return { stdout: r.stdout, failure: null, status: null };
+    const err = ghFailure(r);
     const { failure, status } = classifyGhApiError(err);
     return { stdout: null, failure, status, error: ghErrorText(err) };
   }
@@ -156,6 +163,31 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
 
   const ISSUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ number title body state labels(first:100){ nodes{ name } } parent{ number } subIssues(first:1){ totalCount } blockedBy(first:25){ totalCount nodes{ number state repository{ nameWithOwner } } } } } } }';
 
+  // Why a graphql call failed. gh exits 1 for a GraphQL error and prints the whole answer on stdout, the issue's own title
+  // and body among it, so stdout is never searched as text: its error entries decide. NOT_FOUND at exactly
+  // repository,issue is a number that is no issue (a pull request's included), NOT_FOUND at exactly repository a
+  // repository the token cannot see; any other entry, a partial one included, is a failed read. Only when stdout holds no
+  // error entry is gh's own line on stderr read as text.
+  function issueFailure(what, r) {
+    let errs = [];
+    try { const b = JSON.parse(r.stdout); if (b && Array.isArray(b.errors)) errs = b.errors.filter((e) => e && typeof e === 'object'); } catch { /* no JSON on stdout */ }
+    const notFoundAt = (...p) => errs.some((e) => e.type === 'NOT_FOUND' && Array.isArray(e.path) && e.path.length === p.length && e.path.every((x, k) => x === p[k]));
+    const noIssue = () => new GithubError(what, 'GitHub has no such issue (a pull request number is not an issue)', { status: 404 });
+    const noRepo = () => new GithubError(what, 'the repository was not found, or is not visible to the engine\'s token', { failure: 'repository-not-found' });
+    if (errs.length) {
+      if (notFoundAt('repository', 'issue')) return noIssue();
+      if (notFoundAt('repository')) return noRepo();
+      const denied = errs.some((e) => e.type === 'FORBIDDEN' || e.type === 'INSUFFICIENT_SCOPES');
+      const said = errs.map((e) => e.message).filter((m) => typeof m === 'string').join('; ');
+      return new GithubError(what, oneLine(said || r.error), { failure: denied ? 'permission-denied' : 'network-failure' });
+    }
+    if (/Could not resolve to an Issue with the number/.test(r.stderr)) return noIssue();
+    if (/Could not resolve to a Repository/.test(r.stderr)) return noRepo();
+    const err = { ...ghFailure(r), stdout: '' };
+    const { failure, status } = classifyGhApiError(err);
+    return new GithubError(what, oneLine(ghErrorText(err) || r.error), { status, failure });
+  }
+
   // -> { number, title, body, state: 'OPEN' | 'CLOSED', labels: [names], parent: number | null, subIssues: count,
   //      blockedBy: { nodes: [{ number, state, repository: { nameWithOwner } }], totalCount } }
   // `blockedBy` has the native shape record-dependencies.js reads; totalCount above nodes.length is a partial list.
@@ -163,22 +195,11 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     checkSlug(slug);
     const what = `issue ${slug}#${number}`;
     const [owner, name] = slug.split('/');
-    const r = api(['graphql', '-f', `query=${ISSUE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${Number(number)}`]);
-    if (r.failure || r.status) {
-      // gh exits 1 for a GraphQL error and says NOT_FOUND on stdout (path repository,issue for a number that is no issue,
-      // a pull request's included) and "Could not resolve to ..." on stderr; classifyGhApiError reads neither as a 404.
-      const t = String(r.error || '');
-      if (/"path":\s*\[\s*"repository"\s*,\s*"issue"\s*\]/.test(t) || /Could not resolve to an Issue with the number/.test(t)) {
-        throw new GithubError(what, 'GitHub has no such issue (a pull request number is not an issue)', { status: 404 });
-      }
-      if (/Could not resolve to a Repository/.test(t) || (/NOT_FOUND/.test(t) && /"path":\s*\[\s*"repository"\s*\]/.test(t))) {
-        throw new GithubError(what, 'the repository was not found, or is not visible to the engine\'s token', { failure: 'repository-not-found' });
-      }
-      throw refused(what, r);
-    }
+    const r = exchange(['graphql', '-f', `query=${ISSUE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${Number(number)}`]);
+    if (!r.ok) throw issueFailure(what, r);
     const data = parse(what, r.stdout);
     const i = data && data.data && data.data.repository && data.data.repository.issue;
-    if (!i) throw new GithubError(what, 'GitHub has no such issue', { status: 404 });
+    if (!i) throw new GithubError(what, 'GitHub answered without the issue'); // exit 0, no issue and no error entry: not proof it is missing
     const nodes = i.blockedBy && Array.isArray(i.blockedBy.nodes) ? i.blockedBy.nodes : [];
     return {
       number: i.number,
@@ -213,7 +234,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     const out = must(what, [`repos/${slug}/contents/${encodePath(filePath)}?ref=${encodeURIComponent(branch)}`], { allow404: true });
     if (out === null) return null;
     const j = parse(what, out);
-    if (Array.isArray(j) || !j || j.type !== 'file') throw new GithubError(what, 'is not a file');
+    if (!j || j.type !== 'file') throw new GithubError(what, 'is not a file');
     if (j.encoding !== 'base64' || typeof j.content !== 'string' || typeof j.sha !== 'string') throw new GithubError(what, 'GitHub did not return its content (too large?)');
     return { text: Buffer.from(j.content, 'base64').toString('utf8'), sha7: j.sha.slice(0, 7) };
   }
