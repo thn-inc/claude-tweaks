@@ -56,7 +56,12 @@ test('AC7.1 and AC7.2: the fixed load and the trial\'s shares are written down, 
   assert.strictEqual(Number(rewritten[1]), fit.trialRewrittenShare);
   const read = /^- Cache-read share of the trial: ([\d.]+)/m.exec(text);
   assert.ok(read, 'the cache-read share is written down');
-  assert.ok(Number(read[1]) > 0 && Number(read[1]) <= 1);
+  const tokens = Object.fromEntries([...text.matchAll(/^\| (input|cache read|cache write|re-written)[^|]* \| (\d+) \|$/gm)].map((m) => [m[1], Number(m[2])]));
+  assert.deepStrictEqual(Object.keys(tokens).sort(), ['cache read', 'cache write', 'input', 're-written']);
+  const sum = tokens.input + tokens['cache read'] + tokens['cache write'];
+  const round3 = (n) => Math.round((n / sum) * 1000) / 1000;
+  assert.strictEqual(Number(read[1]), round3(tokens['cache read']), 'the cache-read share follows from the token table');
+  assert.strictEqual(Number(rewritten[1]), round3(tokens['re-written']), 'the re-written share follows from the token table');
   const firstTurns = [...text.matchAll(/^\| `(?:implement|read)` \|.*\| (\d+) \|$/gm)].map((m) => Number(m[1]));
   assert.strictEqual(firstTurns.length, 2);
   assert.strictEqual(Math.max(...firstTurns), fit.fixedLoad);

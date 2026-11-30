@@ -13,7 +13,7 @@ The proof holds for both uses on darwin with Claude Code 2.1.325 on 2026-11-30. 
 
 Each attempt ran three times, in a throwaway repository: with no sandbox (the control), as a worker's command, and as a test command. A row counts only when the control succeeded, so the attempt could have got through, and the sandbox blocked it. The proof run had no relaunch of any launch.
 
-`git diff --no-index` is refused by the permission rules, before any sandbox. `gh api` is refused before it reaches the network: the worker's sandbox cannot read the `gh` configuration it needs. A `curl` through the proxy gets a 403 and one without the proxy gets no name resolution.
+`git diff --no-index` is refused by the permission rules, before any sandbox. `gh api` is refused (operation not permitted) before it reaches the network. A `curl` through the proxy is refused by the proxy, and one without the proxy gets no name resolution.
 
 ### Worker
 
@@ -94,28 +94,29 @@ A fixed load is the first turn of a bare worker: the context it has before it ha
 
 | Step | Model | Tools | First turn, in tokens |
 |---|---|---|---|
-| `implement` | `sonnet` | Read, Write, Edit, Bash | 10030 |
+| `implement` | `sonnet` | Read, Write, Edit, Bash | 10040 |
 | `read` | `opus` | Read, Grep, Glob | 5573 |
 
-- fit.fixedLoad: 10030 (the larger of the two)
+- fit.fixedLoad: 10040 (the larger of the two)
 
 `fit.fixedLoad` in `plugin/engine/process.json` was 9800 as a picture. The measured value replaces it, and the fit test still passes with it. It must be measured again after a Claude Code upgrade: the first turn is the CLI's own system prompt and tool definitions, and they change with the CLI.
 
 ## The trial worker
 
-One worker ran the `implement` step on a small real task in a clone: add one test for `tokensFor` to `tests/bin-lib/engine/process-fit.test.js` and run it with `npm test -- tests/bin-lib/engine/process-fit.test.js`. It ended with outcome `ended` after 5 turns on `sonnet`; `ended` says nothing about whether the task was done, and the shares do not depend on it.
+One worker ran the `implement` step on a small real task in a clone: add one test for `tokensFor` to `tests/bin-lib/engine/process-fit.test.js` and run it with `npm test -- tests/bin-lib/engine/process-fit.test.js`. It ended with outcome `ended` after 6 turns on `sonnet`. The tool checked what it did, from the clone's file bytes and the worker's own output file: only the test file changed, one test was added, the worker called `npm test -- tests/bin-lib/engine/process-fit.test.js`, and no call of it came back as an error.
 
 | Tokens | Count |
 |---|---|
-| input | 10 |
-| cache read | 53899 |
-| cache write | 10978 |
-| output | 765 |
+| input | 12 |
+| cache read | 69431 |
+| cache write | 11390 |
+| output | 1229 |
+| re-written (counted inside cache write) | 0 |
 
-- Cache-read share of the trial: 0.831 (cache read over input, cache read and cache write).
+- Cache-read share of the trial: 0.859 (cache read over input, cache read and cache write).
 - fit.trialRewrittenShare: 0 (tokens written to the cache again after they had been written once, over the same sum).
 
-This is one worker on one task. It shows that a worker keeps its prefix in the cache from the second turn on and rewrites none of it; it says nothing of a longer run, where an edit to the early context would rewrite more.
+This is one worker on one task. In this run the cache-read share was 0.859 and no token was written to the cache again; it says nothing of a longer run or another task.
 
 ## What the sandbox leaves open
 
