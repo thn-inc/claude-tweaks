@@ -1,9 +1,0 @@
-[
- {
-  "tag": "plan",
-  "record": null,
-  "title": "52 completed plans in docs/superpowers/plans/",
-  "action": "Delete after #5638 is measured (held: it counts these)",
-  "command": "git rm the 52 listed plans — staged/tidy-delete-plans-1.md"
- }
-]
