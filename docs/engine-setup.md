@@ -38,7 +38,7 @@ Defaults and overrides:
 - `--config-dir {dir}`: a Claude config folder whose session transcripts it reads. Pass it once per account's config folder; default `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
 - `--engine-dir {dir}`: the engine's folder; default `$CLAUDE_TWEAKS_ENGINE_DIR`, else `~/.claude-tweaks/engine`.
 
-It reads the archive, the transcripts and GitHub (through `gh`), reads `weights.json` from the engine's folder, and writes `baseline.json` there. It stops with exit 1 naming this document when `weights.json` is missing, and with exit 1 saying the file is not valid, with the reasons, when it does not match the weights shape; it also stops with exit 1 when it cannot find the main checkout or its archive. The file records the records counted, the date, the counting rule, and every record it left out with the reason.
+It reads the archive, the transcripts and GitHub (through `gh`), reads `weights.json` from the engine's folder, and writes `baseline.json` there. It stops with exit 1 naming this document when `weights.json` is missing, and with exit 1 naming the problem when `weights.json` cannot be read, is not valid JSON, or does not match the weights shape; it also stops with exit 1 when it cannot find the main checkout or its archive. The file records the records counted, the date, the counting rule, and every record it left out with the reason.
 
 A result of fewer than ten records is thin: `baseline.json` says so, and the report shows the comparison as thin until the number is larger. `baseline.json` is written once, into the engine's folder on the maintainer's machine. It is never committed.
 
