@@ -230,7 +230,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, account, signal }) {
     const result = await runItem({
       ctx: {
         github: githubFor(item.repo), slug: item.repo, number: item.number, dir, account, runId: claim.mintRunId(item.number, deps.now), now: deps.now,
-        mode: item.named ? 'named' : 'loop', process: proc, policy: deps.policy || {}, unchecked: item.unchecked, machine: deps.machine || os.hostname(),
+        mode: item.named ? 'named' : 'loop', process: proc, policy: deps.policy, unchecked: item.unchecked, machine: deps.machine || os.hostname(),
       },
       deps: {
         exec: deps.exec, print: out, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, settingsDir: path.join(dir, 'settings'),

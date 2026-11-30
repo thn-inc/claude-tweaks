@@ -173,7 +173,7 @@ function restartBuild(s, extra = {}) {
 
 async function admitPath(s) {
   const { ctx } = s;
-  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy || {}, named: ctx.mode === 'named', unchecked: s.unchecked });
+  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', unchecked: s.unchecked });
   if (a.gone) { s.say(a.text); return { end: 'refused', reason: 'gone', text: collapse(a.text), taken: true }; }
   if (a.refused) { s.say(`refused (${a.refused}): ${collapse(a.text)}`); return { end: 'refused', reason: a.refused, text: collapse(a.text), taken: true }; }
   if (a.queued) { s.say(a.text); return { end: 'waiting', reason: 'queued', text: collapse(a.text), taken: false }; }
@@ -236,7 +236,16 @@ function gapText(s, end) { return `${s.where}: the worker met a gap it cannot se
 async function implementPhase(s, cp) {
   const { step } = s;
   if (cp.process !== s.installed) {
-    restartBuild(s, { process: s.installed, models: admitMod.modelsFor(s.proc, s.ctx.policy) });
+    // the tiers are resolved again, with the policy on main now; a policy that cannot be had leaves the item as it is
+    let models;
+    try {
+      const got = s.ctx.policy === undefined ? admitMod.readPolicy(s.github, s.slug) : { policy: s.ctx.policy };
+      if (got.bad) return waitSetup(s, got.bad);
+      models = admitMod.modelsFor(s.proc, got.policy);
+    } catch (err) {
+      return waitSetup(s, `the policy file could not be used to resolve the tiers again (${collapse(err.message, 200)})`);
+    }
+    restartBuild(s, { process: s.installed, models });
     s.say(`the process data changed (${cp.process} → ${s.installed}): build starts again, no trip counted`);
     return null;
   }
@@ -564,7 +573,7 @@ function failure(s, err) {
   return { end: 'faulted', reason: name === 'GithubError' ? 'github' : 'error', text, taken: false };
 }
 
-// ctx: { github, slug, number, dir, account, runId, now, mode, process, policy, unchecked, machine }
+// ctx: { github, slug, number, dir, account, runId, now, mode, process, unchecked, machine, policy (a test seam: absent, the policy is read from main) }
 // deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, workerDeps, claimIssue, between, ... }
 // -> { end: 'tested' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused', reason, text, taken }
 async function runItem({ ctx, deps, signal }) {

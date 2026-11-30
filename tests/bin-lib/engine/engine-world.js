@@ -122,7 +122,12 @@ function world(t, opts = {}) {
       if (!i) throw new GithubError(`issue ${slug}#${number}`, 'GitHub has no such issue', { status: 404 });
       return i;
     },
-    fileAtMain: (slug, p) => { w.reads.push(`file ${p}`); return w.files.get(p) || null; },
+    fileAtMain: (slug, p) => {
+      w.reads.push(`file ${p}`);
+      const f = w.files.get(p);
+      if (f && f.down) throw new GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
+      return f || null;
+    },
     listBranches: (slug, prefix) => {
       const r = run('git', ['for-each-ref', '--format=%(refname:short)', `refs/heads/${prefix}`], { cwd: bare, env: hermetic(home) });
       return r.stdout.split('\n').filter(Boolean);
@@ -188,7 +193,7 @@ function world(t, opts = {}) {
   });
   w.ctx = (extra = {}) => ({
     github: w.github, slug: SLUG, number: 7, dir, account: { name: 'primary', source: 'default' }, runId: '2026-11-30T100000-engine-7', now: () => new Date(w.now),
-    mode: 'named', process: shapes.loadProcess(), policy: {}, unchecked: false, machine: MACHINE, ...extra,
+    mode: 'named', process: shapes.loadProcess(), unchecked: false, machine: MACHINE, ...extra,
   });
   w.itemDir = path.join(dir, 'items', 'widgets-7');
   w.workDir = path.join(w.itemDir, 'work');

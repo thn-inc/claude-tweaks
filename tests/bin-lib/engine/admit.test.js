@@ -506,3 +506,44 @@ test('the blocked text is one printable line whatever the body holds', () => {
   assert.ok(!/[\x00-\x1f\x7f-\x9f]/.test(r.text), JSON.stringify(r.text));
   assert.match(r.text, /x/);
 });
+
+// ---- the policy: read from main, like the project card ----
+
+const POLICY_PATH = '.claude-tweaks/policy.yml';
+const fromMain = (w, extra = {}) => run(w, { policy: undefined, ...extra });
+const modelsWith = (stance) => Object.fromEntries([...shapes.workerSteps(proc).values()].map((s) => { const r = resolve(s.tier, { policy: { 'model-stance': stance } }); return [s.step, r.effort ? `${r.model}/${r.effort}` : r.model]; }));
+
+test('a policy on main with a non-default model stance changes the models written on the plan; an absent file is the defaults', () => {
+  const w = world();
+  const base = fromMain(w);
+  assert.strictEqual(base.ok, true);
+  assert.deepStrictEqual(base.plan.models, modelsWith('default'));
+  assert.ok(w.reads.includes(`file ${POLICY_PATH}`), 'the policy was read from main');
+  w.files.set(POLICY_PATH, { text: 'model-stance: economy # cheaper\nother-key: 3\n', sha7: 'abcdef0' });
+  const eco = fromMain(w);
+  assert.strictEqual(eco.ok, true);
+  assert.deepStrictEqual(eco.plan.models, modelsWith('economy'));
+  assert.notDeepStrictEqual(eco.plan.models, base.plan.models);
+  // a policy handed in is the test seam and nothing is read
+  const w2 = world();
+  assert.strictEqual(run(w2).ok, true);
+  assert.ok(!w2.reads.includes(`file ${POLICY_PATH}`));
+});
+
+test('a policy that does not parse, names an unknown stance, or cannot be read is a wait of the setup, and nothing is claimed or written', () => {
+  for (const [name, set] of [
+    ['unparseable', (w) => w.files.set(POLICY_PATH, { text: 'frontier-run-cap: many\n', sha7: 'abcdef0' })],
+    ['unknown stance', (w) => w.files.set(POLICY_PATH, { text: 'model-stance: reckless\n', sha7: 'abcdef0' })],
+    ['a directory', (w) => w.files.set(POLICY_PATH, { dir: true })],
+    ['transport failure', (w) => w.files.set(POLICY_PATH, { down: true })],
+  ]) {
+    const w = world();
+    set(w);
+    const r = fromMain(w);
+    assert.strictEqual(r.ok, false, name);
+    assert.strictEqual(r.waiting, 'setup', name);
+    assert.ok(/policy/.test(r.text) && !/\n/.test(r.text), `${name}: ${r.text}`);
+    assert.deepStrictEqual(eventLines(w), [], name);
+    assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|labels|comments/.test(a.join(' '))), [], name);
+  }
+});

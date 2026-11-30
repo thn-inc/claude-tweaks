@@ -32,9 +32,11 @@ const { bodyForeignBlockers } = require('../issues/cross-repo-states');
 const { extractKeyFiles } = require('../issues/grouping');
 const { findSection } = require('../markdown-blocks');
 const { resolve } = require('../model-profiles/profiles');
+const { parsePolicyModelConfig } = require('../model-profiles/policy-fragment');
 const { LABELS, TIERS } = require('../issues/record-vocabulary');
 
 const CARD_PATH = '.claude-tweaks/project-card.yml';
+const POLICY_PATH = '.claude-tweaks/policy.yml';
 const ROUTE = 'small';
 const AFFECTED = /^[A-Za-z0-9._\/:=-]+( [A-Za-z0-9._\/:=-]+)*$/;
 const SMALL = `size:${TIERS[0]}`; // the record vocabulary's smallest size (size:low)
@@ -182,6 +184,14 @@ function plannedFields(plan) {
 // The whole `planned` event for an item, before events.js completes it.
 const plannedEvent = ({ plan, slug, number }) => ({ kind: 'planned', repo: slug, item: number, station: 'schedule', step: 'admit', ...plannedFields(plan) });
 
+// .claude-tweaks/policy.yml on main -> { policy } (an absent file is the defaults) | { bad } for a path of the wrong form; a failed read throws
+// GithubError, a file that does not parse throws the parser's Error. The plugin's own in-memory parser, no second YAML reader.
+function readPolicy(github, slug) {
+  const read = readMain(github, slug, POLICY_PATH);
+  if (read.bad) return { bad: `the policy file ${read.bad}` };
+  return { policy: read.file === null ? {} : parsePolicyModelConfig(read.file.text) };
+}
+
 function modelsFor(proc, policy) {
   const out = {};
   for (const step of workerSteps(proc).values()) {
@@ -235,6 +245,17 @@ function admit({ github, slug, number, host, dir, process: proc, account, now, p
   if (!verdict.ok) return setup(`the project card is not valid (${verdict.errors.map(oneLine).join('; ')})`);
   if (!AFFECTED.test(card.tests.affected)) return setup('tests.affected may hold only letters, digits and ._/:=-, in words one space apart');
 
+  // The policy is read from main in the same moment as the card. `policy` handed in is the test seam; production passes none.
+  let models;
+  try {
+    const got = policy === undefined ? readPolicy(github, slug) : { policy };
+    if (got.bad) return setup(got.bad);
+    models = modelsFor(proc, got.policy);
+  } catch (err) {
+    if (err instanceof GithubError) return setup(`the policy file could not be read (${oneLine(err.message)})`);
+    return setup(`the policy file is not usable (${oneLine(err.message)})`);
+  }
+
   const keyFiles = keyFilesOf(issue);
   for (const file of keyFiles) {
     if (matchesAny(file, card.screens)) return refusal(ctx, 'screen-path', `${where} names ${oneLine(file)}, a screen path of the project card`);
@@ -275,7 +296,7 @@ function admit({ github, slug, number, host, dir, process: proc, account, now, p
       stations: [...proc.routes[ROUTE]],
       card: found.sha7,
       projectCard: card,
-      models: modelsFor(proc, policy),
+      models,
       issue: { title: issue.title, body: issue.body },
       keyFiles,
       conventions,
@@ -284,4 +305,4 @@ function admit({ github, slug, number, host, dir, process: proc, account, now, p
   };
 }
 
-module.exports = { admit, plannedFields, plannedEvent, modelsFor, alreadyRefused, CARD_PATH };
+module.exports = { admit, plannedFields, plannedEvent, modelsFor, readPolicy, alreadyRefused, CARD_PATH };

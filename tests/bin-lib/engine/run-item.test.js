@@ -832,6 +832,31 @@ test('a changed process version starts again at Build with no trip counted; a co
   assert.strictEqual(w2.cp().process, 'build-an-item@0');
 });
 
+test('a changed process version resolves the tiers again from the policy on main; a policy that cannot be read waits setup and the item stays', async (t) => {
+  const POLICY = '.claude-tweaks/policy.yml';
+  const w = world(t);
+  w.files.set(POLICY, { text: 'model-stance: economy\n', sha7: 'abcdef0' });
+  w.queue.push(edit('p', cardText('partial')));
+  await killMidBuildAfterQueue(w);
+  const economy = w.cp().models;
+  const file = path.join(w.itemDir, 'checkpoint.json');
+  const set = (fn) => { const cp = JSON.parse(readText(file)); fn(cp); fs.writeFileSync(file, JSON.stringify(cp)); };
+  set((cp) => { cp.process = 'build-an-item@0'; cp.models = { implement: 'old/model', read: 'old/model' }; });
+  w.files.set(POLICY, { down: true });
+  secondEngine(w);
+  const launched = w.launches.length;
+  const r = await go(w, { deps: { fileAtMain: undefined } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(/policy/.test(w.events().find((e) => e.kind === 'waiting').text));
+  assert.strictEqual(w.launches.length, launched, 'no worker starts');
+  assert.strictEqual(w.cp().process, 'build-an-item@0', 'the item stays as it was');
+  w.files.set(POLICY, { text: 'model-stance: max-rigor\n', sha7: 'abcdef1' });
+  w.queue.push(edit('after'));
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.notDeepStrictEqual(w.cp().models, economy, 'the tiers follow the policy on main now');
+  assert.strictEqual(w.cp().process, 'build-an-item@1');
+});
+
 // ---- the allowance ----
 
 test('no room starts nothing and writes one waiting event with reason tokens, and a second pass writes none', async (t) => {
