@@ -12,6 +12,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, checkLaunch, killTree } = require(path.join(LIB, 'engine', 'worker'));
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { SANDBOX_EXEC, seatbeltProfile, testEnv, workerArgs, workerEnv, workerSettings } = require(path.join(LIB, 'engine', 'sandbox'));
+const { installStub } = require(path.join(__dirname, '..', '..', 'helpers', 'path-stub'));
 
 // The sandbox's path rules are POSIX, so on a win32 host every path of a launch is refused.
 const POSIX = { skip: process.platform === 'win32' && 'the sandbox path rules are POSIX: a Windows path is refused before any launch' };
@@ -343,12 +344,8 @@ test('a signal that fails is said, unless the process was gone', POSIX, async ()
 });
 
 test('the process listing never runs a program found on PATH', { skip: process.platform === 'win32' && 'ps is POSIX' }, (t) => {
-  const dir = tempDir();
-  const ran = path.join(dir, 'ran');
-  fs.writeFileSync(path.join(dir, 'ps'), `#!/bin/sh\necho "$GH_TOKEN" > "${ran}"\n`, { mode: 0o755 });
-  const before = process.env.PATH;
-  t.after(() => { process.env.PATH = before; });
-  process.env.PATH = `${dir}:${before}`;
+  const ran = path.join(tempDir(), 'ran');
+  t.after(installStub('ps', `#!/bin/sh\necho "$GH_TOKEN" > "${ran}"\n`));
   killTree(process.pid, 'SIGTERM', { kill: ignore }).finish({ rootAlive: true });
   assert.ok(!fs.existsSync(ran));
 });
@@ -714,7 +711,7 @@ test("the child's PATH leaves out the working copy and every entry that could le
     '', '.', 'relative/bin', r.workingCopy, inCopy('node_modules', '.bin'), inCopy('absent'), inCopy('out'), beside('copy-link', 'out'),
     beside('into', '.bin'), beside('into', 'absent'), beside('dangling'), beside('two-link'), `/System/Volumes/Data${inCopy('node_modules')}`,
     `${r.workingCopy}-sibling`, beside('tools-link'), beside('tools'), beside('absent', 'bin'), '/usr/bin',
-  ].join(':');
+  ].join(path.delimiter);
   const { opts } = await spawnOf(r);
   assert.deepStrictEqual(opts.env.PATH.split(':'), [
     `${r.workingCopy}-sibling`, beside('tools'), beside('absent', 'bin'), fs.realpathSync.native('/usr/bin'),
@@ -734,12 +731,12 @@ test('bin is found on the PATH outside the working copy, as an absolute path, an
   const found = rig();
   program(path.join(found.workingCopy, 'bin', 'the-cli'));
   const right = program(path.join(found.dir, 'tools', 'the-cli'));
-  found.opts.env.PATH = [path.join(found.workingCopy, 'bin'), '', path.join(found.dir, 'tools')].join(':');
+  found.opts.env.PATH = [path.join(found.workingCopy, 'bin'), '', path.join(found.dir, 'tools')].join(path.delimiter);
   found.opts.bin = 'the-cli';
   assert.equal((await spawnOf(found)).file, right);
 
   const cases = [
-    ['only in the copy', (r) => { program(path.join(r.workingCopy, 'bin', 'the-cli')); r.opts.env.PATH = `${path.join(r.workingCopy, 'bin')}:/usr/bin`; return 'the-cli'; }, /not on the PATH/],
+    ['only in the copy', (r) => { program(path.join(r.workingCopy, 'bin', 'the-cli')); r.opts.env.PATH = [path.join(r.workingCopy, 'bin'), '/usr/bin'].join(path.delimiter); return 'the-cli'; }, /not on the PATH/],
     ['not executable', (r) => { fs.writeFileSync(path.join(r.dir, 'the-cli'), '', { mode: 0o644 }); r.opts.env.PATH = r.dir; return 'the-cli'; }, /not on the PATH/],
     ['a link on the PATH into the copy', (r) => {
       fs.mkdirSync(path.join(r.dir, 'tools'));
@@ -779,7 +776,7 @@ test('a test command whose program or interpreter sits in the working copy opens
     }],
     ['found by name on a PATH entry in the copy', (r, outside) => {
       program(path.join(r.workingCopy, 'run-it'), `#!${outside}\n`);
-      r.opts.env.PATH = `${r.workingCopy}:/usr/bin`;
+      r.opts.env.PATH = [r.workingCopy, '/usr/bin'].join(path.delimiter);
       return 'run-it';
     }],
   ];
