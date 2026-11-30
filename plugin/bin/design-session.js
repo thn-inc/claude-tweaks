@@ -45,6 +45,10 @@
 //       Writes the Issue marks in the JSON object at --marks ({ "Part": "owner/name#N"
 //       | "left for owner/name" }) into design.md in place; prints
 //       { marked, unknown, conflicts }, writing nothing when any is non-empty.
+//   design-session.js check-blockers --folder <dir> --units <file>
+//       Compares design.md's blockers-table rows with the drafted units in --units (a JSON
+//       array of { name, risk: low|medium|high, body, keyFiles: [{ path, change: new|modify }] });
+//       prints { ok: true, checked, flagged, flags, noKeyFiles, unmatched, uncarried }. Read-only.
 //   design-session.js --help
 //
 // Exit codes: 0/1/2, shaped like the Payload-1/Invocation-2 family but not a
@@ -55,7 +59,7 @@
 //      (brief: { ok: false, reason, detail }, reason one of round-cap,
 //      pending-outcomes, no-frame, no-storyboard, stale-storyboard, symlink,
 //      unknown-reader; check-approval: reason one of no-parts, invalid-parts,
-//      not-approved, digest-mismatch, no-repository)
+//      not-approved, digest-mismatch, no-repository; check-blockers: reason no-blockers-table)
 //   2  malformed invocation, or a folder or file the caller named that cannot be
 //      read (stderr says which). A missing evidence.md or notes-round-N.md is 2,
 //      not 1: the calling step has just written it, so absence means a wrong
@@ -75,6 +79,7 @@ const {
   parseParts, partsDigest, checkApproval, estimate, markFiled, markRepository, REPO_RE, planFiling, designSlug,
   waitsForInAll, waves, longestChain, loosenable, sideBySide, orderLines,
 } = require('./lib/design-session/parts');
+const { checkBlockers } = require('./lib/design-session/blocker-check');
 const { remoteUrl, gateOriginRepo } = require('./lib/repo-resolve');
 
 const EXIT_OK = 0;
@@ -95,6 +100,7 @@ const USAGE = [
   '  design-session.js digest --folder <dir>',
   '  design-session.js check-approval --folder <dir> [--repository <owner/name>]',
   '  design-session.js mark-filed --folder <dir> --marks <file>',
+  '  design-session.js check-blockers --folder <dir> --units <file>',
   '  design-session.js --help',
   '',
   'Flags:',
@@ -106,14 +112,15 @@ const USAGE = [
   '  --reader <name>   user | smallest | ownership | token-cost | introduction | pre-mortem | builder',
   '  --repository <r>  this checkout owner/name, instead of reading origin (check-approval and status)',
   '  --marks <file>    JSON object of Part name -> "owner/name#N" | "left for owner/name" (mark-filed only)',
+  '  --units <file>    JSON array of drafted units { name, risk, body, keyFiles } (check-blockers only)',
   '',
   'Exit: 0 ok / check passed, 1 check failed or brief refused (JSON on stdout), 2 malformed invocation.',
   '',
 ].join('\n');
 
-const VALUE_FLAGS = new Set(['--topic', '--root', '--folder', '--round', '--reader', '--marks', '--repository']);
+const VALUE_FLAGS = new Set(['--topic', '--root', '--folder', '--round', '--reader', '--marks', '--repository', '--units']);
 const BOOL_FLAGS = new Set(['--create']);
-const VERBS = new Set(['folder', 'status', 'check-evidence', 'check-notes', 'brief', 'parts', 'digest', 'check-approval', 'mark-filed']);
+const VERBS = new Set(['folder', 'status', 'check-evidence', 'check-notes', 'brief', 'parts', 'digest', 'check-approval', 'mark-filed', 'check-blockers']);
 
 class UsageError extends Error {}
 
@@ -214,12 +221,54 @@ function readMarks(deps, flags) {
   return marks;
 }
 
+const RISKS = ['low', 'medium', 'high'];
+const CHANGES = ['new', 'modify'];
+
+// The drafted-units file: a JSON array, each entry checked field by field; anything else is a usage error.
+function readUnits(deps, flags) {
+  const file = resolveIn(deps, flags['--units']);
+  const text = readFileOrUsage(deps, file, '--units file');
+  let units;
+  try {
+    units = JSON.parse(text);
+  } catch (err) {
+    throw new UsageError(`--units is not valid JSON: ${file} (${err.message})`);
+  }
+  if (!Array.isArray(units)) throw new UsageError(`--units must hold a JSON array of units: ${file}`);
+  units.forEach((u, i) => {
+    const bad = (msg) => new UsageError(`--units entry ${i}: ${msg}`);
+    if (u === null || typeof u !== 'object' || Array.isArray(u)) throw bad('must be an object');
+    if (typeof u.name !== 'string') throw bad('name must be a string');
+    if (typeof u.body !== 'string') throw bad('body must be a string');
+    if (!RISKS.includes(u.risk)) throw bad('risk must be low, medium or high');
+    if (!Array.isArray(u.keyFiles)) throw bad('keyFiles must be an array');
+    u.keyFiles.forEach((k, j) => {
+      if (k === null || typeof k !== 'object' || typeof k.path !== 'string') throw bad(`keyFiles[${j}].path must be a string`);
+      if (!CHANGES.includes(k.change)) throw bad(`keyFiles[${j}].change must be new or modify`);
+    });
+  });
+  return units;
+}
+
 function runPartsVerb(verb, folder, flags, deps) {
+  if (verb === 'check-blockers') need(flags, ['--units']);
+  else if (flags['--units'] !== undefined) throw new UsageError('--units applies only to the check-blockers verb');
   if (verb === 'mark-filed') need(flags, ['--marks']);
   else if (flags['--marks'] !== undefined) throw new UsageError('--marks applies only to the mark-filed verb');
   const designFile = path.join(folder, 'design.md');
   if (lstatType(designFile, { fsImpl: deps.fs }).type === 'symlink') throw new UsageError(`design.md is a symlink, refusing to use it: ${designFile}`);
   const designText = readFileOrUsage(deps, designFile, 'design.md');
+
+  if (verb === 'check-blockers') {
+    const units = readUnits(deps, flags);
+    const { blockers } = parseParts(designText);
+    if (!blockers.present) {
+      json(deps, { ok: false, reason: 'no-blockers-table' });
+      return EXIT_REFUSED;
+    }
+    json(deps, { ok: true, ...checkBlockers({ rows: blockers.rows, units }) });
+    return EXIT_OK;
+  }
 
   if (verb === 'parts') {
     const { present, parts, errors, blockers } = parseParts(designText);
@@ -282,6 +331,7 @@ function runVerb(verb, flags, deps) {
     if (verb !== 'check-approval' && verb !== 'status') throw new UsageError('--repository applies only to the check-approval and status verbs');
     if (!REPO_RE.test(flags['--repository'])) throw new UsageError('--repository must be owner/name');
   }
+  if (flags['--units'] !== undefined && verb !== 'check-blockers') throw new UsageError('--units applies only to the check-blockers verb');
   if (flags['--create'] && verb !== 'folder') throw new UsageError('--create applies only to the folder verb');
   if (verb === 'folder') {
     need(flags, ['--topic', '--root']);
@@ -323,7 +373,7 @@ function runVerb(verb, flags, deps) {
     return r.ok ? EXIT_OK : EXIT_REFUSED;
   }
 
-  if (verb === 'parts' || verb === 'digest' || verb === 'check-approval' || verb === 'mark-filed') {
+  if (verb === 'parts' || verb === 'digest' || verb === 'check-approval' || verb === 'mark-filed' || verb === 'check-blockers') {
     return runPartsVerb(verb, folder, flags, deps);
   }
 
