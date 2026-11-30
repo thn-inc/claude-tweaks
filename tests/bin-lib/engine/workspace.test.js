@@ -806,6 +806,33 @@ test('isTracked says whether a path of the working copy root is in the index, by
   w.sh(r.workDir, 'add', 'HANDOFF-CARD.txt');
   assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: 'HANDOFF-CARD.txt' }), true);
   assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: '*.txt' }), false); // a pathspec is not a glob here
+  assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: 'handoff-card.TXT' }), true, 'the name is matched without regard to letter case (the engine\'s delete is, on macOS)');
+  assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: 'A.TXT' }), true);
+});
+
+test('a new clone that cannot be moved into place puts the old copy back where it was', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const real = spyFs(['renameSync'], t);
+  fs.renameSync = (from, to) => { if (path.basename(String(from)).startsWith('.cloning-')) throw Object.assign(new Error('nope'), { code: 'EXDEV' }); return real.renameSync(from, to); };
+  assert.throws(() => w.make(2), (err) => err.code === 'git-failed' && /moved into place/.test(err.message));
+  assert.ok(fs.existsSync(path.join(r.workDir, 'a.txt')), 'the old working copy is back');
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', '--abbrev-ref', 'HEAD'), r.branch);
+  assert.deepStrictEqual(fs.readdirSync(w.itemDir).filter((n) => /^\.(?:cloning|gone)-/.test(n)), [], 'no half-made clone or aside folder stays');
+});
+
+test('finishCommit: a rev-list, or the remote branch\'s rev-parse, that did not run is git-failed, not "no such commit"', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const res = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Pushed', tree });
+  const down = (match) => (file, args, o) => (file === 'git' && match(args) ? { code: null, signal: null, stdout: '', stderr: '', error: 'spawn failed' } : w.exec(file, args, o));
+  const args = { github: w.github, workDir: r.workDir, branch: r.branch, committing: { tree, parent: r.base } };
+  assert.throws(() => ws.finishCommit({ ...args, exec: down((a) => a.includes('rev-list')) }), (err) => err.code === 'git-failed' && /did not run/.test(err.message));
+  assert.throws(() => ws.finishCommit({ ...args, exec: down((a) => a.includes('rev-parse') && a.some((x) => x.startsWith('refs/remotes/origin/'))) }), (err) => err.code === 'git-failed' && /did not run/.test(err.message));
+  assert.strictEqual(ws.finishCommit({ ...args, exec: w.exec }).state, 'found', 'with every call running, the commit is found');
+  assert.strictEqual(res.pushed, true);
 });
 
 test('the clone call keeps its empty hooks directory inside the item folder: items/ holds only the item', (t) => {

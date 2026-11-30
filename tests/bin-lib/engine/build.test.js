@@ -7,6 +7,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const cp = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
@@ -181,21 +182,42 @@ test('an unknown {token} left in the brief is an error; braces in the material a
   assert.ok(ok.text.includes('{braces}') && ok.text.includes('echo {y}') && ok.text.includes('src/{a,b}/**'));
 });
 
-test('the convention map is one line per convention of the card, with its cap stated in the header', () => {
+test('the convention map has one whole line per convention of the card: no cap, no cut, control characters collapsed', () => {
   const many = Array.from({ length: 25 }, (_, i) => ({ paths: `p${i}/**`, read: `docs/d${i}.md` }));
   const { text } = build.buildInput({ proc: PROC, brief: BRIEF, card: 't', material: {}, projectCard: { ...PROJECT, conventions: many } });
-  const lines = text.split('\n').filter((l) => /^- p\d+\/\*\*: read /.test(l));
-  assert.strictEqual(lines.length, 20);
-  assert.match(text, /Conventions \(at most 20 lines; 20 of 25 listed/);
+  assert.strictEqual(text.split('\n').filter((l) => /^- p\d+\/\*\*: read /.test(l)).length, 25);
+  assert.match(text, /Conventions \(read the document before you edit under its paths\):/);
+  const long = `docs/${'d'.repeat(300)}.md`;
+  const wide = build.buildInput({ proc: PROC, brief: BRIEF, card: 't', material: {}, projectCard: { ...PROJECT, conventions: [{ paths: 'a/**', read: long }, { paths: 'b\u001b[31m/**\nx', read: 'e.md' }] } }).text;
+  assert.ok(wide.includes(`- a/**: read ${long}\n`), 'a long path is not cut');
+  const longGlob = `${'g'.repeat(300)}/**`;
+  assert.ok(build.buildInput({ proc: PROC, brief: BRIEF, card: 't', material: {}, projectCard: { ...PROJECT, conventions: [{ paths: longGlob, read: 'e.md' }] } }).text.includes(`- ${longGlob}: read e.md\n`), 'a long glob is not cut');
+  assert.ok(wide.includes('- b [31m/** x: read e.md'), 'control characters and line breaks become spaces');
   const none = build.buildInput({ proc: PROC, brief: BRIEF, card: 't', material: {}, projectCard: { ...PROJECT, conventions: [] } }).text;
   assert.ok(!/Conventions \(/.test(none));
-  const two = build.buildInput({ proc: PROC, brief: BRIEF, card: 't', material: {}, projectCard: PROJECT }).text;
-  assert.match(two, /Conventions \(at most 20 lines; 2 of 2 listed/);
+});
+
+test('every tool the brief names is one of the step\'s tools', () => {
+  const named = new Set(BRIEF.match(/\b(?:Read|Write|Edit|Bash|Grep|Glob|WebFetch|WebSearch|Agent|NotebookEdit)\b/g) || []);
+  assert.ok(named.size > 0);
+  for (const tool of named) assert.ok(STEP.tools.includes(tool), `the brief names ${tool}, which the step does not have`);
+});
+
+test('an unknown token of any spelling in the brief is an error', () => {
+  for (const bad of ['{max_turns}', '{ x }', '{1}', '{}', '{constructor}', '{toString}', '{__proto__}']) {
+    assert.throws(() => build.buildInput({ proc: PROC, brief: `${BRIEF}\n${bad}`, card: 't', material: {}, projectCard: PROJECT }), /unknown/, bad);
+  }
+});
+
+test('build.js holds no invisible or non-ASCII character in its source', () => {
+  const src = fs.readFileSync(path.join(LIB, 'engine', 'build.js'), 'utf8');
+  assert.deepStrictEqual([...src].filter((c) => c.charCodeAt(0) > 126).map((c) => c.charCodeAt(0).toString(16)), []);
 });
 
 test('the brief says the three statements and what #6383\'s trial workers needed', () => {
   assert.ok(BRIEF.includes('You have {turns} turns.'));
-  assert.ok(BRIEF.includes('Search a large file with Grep and read only the part you need.'));
+  assert.ok(BRIEF.includes('Search a large file and read only the part you need.'));
+  assert.ok(BRIEF.includes('failing output, earlier try'), 'the opening line lists every material kind');
   assert.ok(BRIEF.includes('After your first edit, write the card to HANDOFF-CARD.txt'));
   assert.ok(BRIEF.includes('Change files with Edit or Write, never with a shell redirect.'));
   assert.ok(BRIEF.includes('Run the test command exactly as given: {test}'));
@@ -321,6 +343,125 @@ test('the launch options: account, commandOutput, testCommand from the card, no 
   assert.strictEqual(during, 4, 'the counter is on disk when the worker starts');
 });
 
+// ---- fix round 1 ----
+
+test('the first visit\'s card slot holds the issue number and title', async () => {
+  const w = world();
+  await runWith(w, fakeLauncher(w, { card: cardText() }));
+  assert.ok(w.launches[0].input.includes('## Task so far\n#7 Add a thing\n'));
+});
+
+test('a card is kept for the next launch only when the worker ended or hit a ceiling; a dead or stopped worker leaves the hand-over card alone', async () => {
+  const cases = [['ended', null, true], ['ceiling', 'turns', true], ['ceiling', 'context', true], ['died', 'exit', false], ['died', 'launch-error', false], ['interrupted', 'silence', false], ['interrupted', 'pause', false], ['interrupted', 'engine-restart', false]];
+  for (const [outcome, reason, kept] of cases) {
+    const w = world();
+    await runWith(w, fakeLauncher(w, { card: cardText('partial', 'VISIT1') }));
+    const r = await runWith(w, fakeLauncher(w, { card: cardText('partial', 'DEAD-EDIT'), result: { outcome, reason } }), { checkpoint: readCheckpoint(w.itemDir) });
+    assert.strictEqual(r.card.status, 'partial', `${outcome}/${reason}: the reading is still returned`);
+    const onDisk = fs.readFileSync(path.join(w.itemDir, 'handoff-card.txt'), 'utf8');
+    assert.strictEqual(onDisk.includes('DEAD-EDIT'), kept, `${outcome}/${reason}`);
+    assert.strictEqual(onDisk.includes('VISIT1'), !kept, `${outcome}/${reason}`);
+    await runWith(w, fakeLauncher(w), { checkpoint: readCheckpoint(w.itemDir) });
+    assert.strictEqual(w.launches[2].input.includes(kept ? 'DEAD-EDIT' : 'VISIT1'), true, `${outcome}/${reason}: the next launch is handed it`);
+  }
+});
+
+test('card "start" hands a fresh try the card the visit began with, not the one a partial or ceiling try left', async () => {
+  const w = world();
+  fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), cardText('partial', 'HAND-OVER-A'));
+  await runWith(w, fakeLauncher(w, { card: cardText('partial', 'TRY-ONE') })); // try 1 of the visit
+  assert.ok(w.launches[0].input.includes('HAND-OVER-A'));
+  assert.ok(fs.readFileSync(path.join(w.itemDir, 'start-card.txt'), 'utf8').includes('HAND-OVER-A'), 'the starting card is on disk for a restart');
+  await runWith(w, fakeLauncher(w, { card: cardText('partial', 'TRY-TWO') }), { checkpoint: readCheckpoint(w.itemDir) }, { try: 2, card: 'start' });
+  assert.ok(w.launches[1].input.includes('HAND-OVER-A') && !w.launches[1].input.includes('TRY-ONE'));
+  await runWith(w, fakeLauncher(w), { checkpoint: readCheckpoint(w.itemDir) }, { try: 3 });
+  assert.ok(w.launches[2].input.includes('TRY-TWO'), 'the default hands over the latest card');
+  // a visit that began with no card: "start" is the issue number and title, and a new try 1 clears the old start card
+  const fresh = world();
+  await runWith(fresh, fakeLauncher(fresh, { card: cardText('partial', 'ONLY') }));
+  await runWith(fresh, fakeLauncher(fresh), { checkpoint: readCheckpoint(fresh.itemDir) }, { try: 2, card: 'start' });
+  assert.ok(fresh.launches[1].input.includes('#7 Add a thing') && !fresh.launches[1].input.includes('ONLY'));
+});
+
+test('a gap card needs a question; a suggested reading that wraps stays out of the question', async () => {
+  const w = world();
+  for (const open of ['', 'Reading: docs/a.md']) {
+    const r = await runWith(w, fakeLauncher(w, { card: cardText('gap', open) }));
+    assert.strictEqual(r.card.status, 'invalid', JSON.stringify(open));
+    assert.match(r.card.why, /question/);
+  }
+  const wrapped = await runWith(w, fakeLauncher(w, { card: cardText('gap', 'Which API?\nReading: docs/api.md\nsection 2') }));
+  assert.strictEqual(wrapped.card.status, 'gap');
+  assert.strictEqual(wrapped.card.question, 'Which API?');
+  assert.strictEqual(wrapped.card.reading, 'docs/api.md section 2');
+});
+
+test('an already aborted signal is an interrupted result: no start counted, no worker, nothing refused or faulted', async () => {
+  for (const [reason, want] of [['pause', 'pause'], ['engine-restart', 'engine-restart'], [undefined, 'engine-restart']]) {
+    const w = world();
+    const ctl = new AbortController();
+    ctl.abort(reason);
+    const r = await runWith(w, fakeLauncher(w, { card: cardText() }), {}, { signal: ctl.signal, material: { issue: 'x'.repeat(STEP.material.issue + 1) } });
+    assert.deepStrictEqual([r.outcome, r.reason], ['interrupted', want]);
+    assert.strictEqual(w.launches.length, 0);
+    assert.strictEqual(readCheckpoint(w.itemDir), null);
+  }
+});
+
+test('the start counter is written into the on-disk checkpoint: a stale copy rolls nothing back, and a setup fault returns the written one', async () => {
+  const w = world();
+  const disk = { ...EXAMPLE, item: 'acme/widgets#7', roundTrips: 3, starts: 2, pending: { key: 'k1', kind: 'x' } };
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify(disk));
+  const r = await runWith(w, fakeLauncher(w, { card: cardText() }), { checkpoint: { ...EXAMPLE, item: 'acme/widgets#7' } });
+  const after = readCheckpoint(w.itemDir);
+  assert.deepStrictEqual([after.roundTrips, after.starts, after.pending], [3, 3, disk.pending]);
+  assert.deepStrictEqual(r.checkpoint, after);
+  const thrown = await runWith(w, async () => { throw new Error('refused'); }, { checkpoint: after });
+  assert.strictEqual(thrown.setupFault, true);
+  assert.strictEqual(thrown.checkpoint.starts, 4);
+  assert.strictEqual(readCheckpoint(w.itemDir).starts, 4);
+});
+
+test('a card read from a FIFO swapped in after the lstat does not block: the open is non-blocking and the file kind is checked', POSIX, () => {
+  const w = world();
+  const fifo = path.join(w.root, 'fifo');
+  cp.execFileSync('mkfifo', [fifo]);
+  const reg = path.join(w.root, 'reg.txt');
+  fs.writeFileSync(reg, 'abc');
+  const script = `const fs=require('fs');const b=require(${JSON.stringify(path.join(LIB, 'engine', 'build'))});const real=fs.lstatSync;fs.lstatSync=(p,o)=>real(p===process.argv[1]?process.argv[2]:p,o);console.log(JSON.stringify(b.readCardFile(process.argv[1])));`;
+  const r = cp.spawnSync(process.execPath, ['-e', script, fifo, reg], { timeout: 10000, encoding: 'utf8' });
+  assert.strictEqual(r.error, undefined, 'the read blocked');
+  assert.deepStrictEqual(JSON.parse(r.stdout), { kind: 'invalid', why: 'is not a regular file' });
+});
+
+test('readsFromStream: a Read whose result is an error is not a read; afterBuild reports its document missing', () => {
+  const w = world();
+  const real = fs.realpathSync(w.workDir);
+  const errored = (id) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `t${id}`, is_error: true, content: 'File does not exist.' }] } });
+  const ok = (id) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `t${id}`, content: 'text' }] } });
+  const f = streamFile(w, [readLine('1', path.join(real, SKILL_DOC)), errored('1'), readLine('2', path.join(real, 'a.txt')), ok('2'), RESULT]);
+  const r = build.readsFromStream(f, { workDir: w.workDir });
+  assert.deepStrictEqual([...r.reads], ['a.txt']);
+  assert.strictEqual(r.calls, 2);
+  edit(w, 'plugin/skills/x.md');
+  assert.deepStrictEqual(after(w, f).missingConventions.map((m) => m.read), [SKILL_DOC]);
+});
+
+test('afterBuild reads every complete stream of the item: a document read on an earlier visit counts; an incomplete earlier stream is skipped; the last one must be whole', () => {
+  const w = world();
+  const real = fs.realpathSync(w.workDir);
+  const visit1 = streamFile(w, [readLine('1', path.join(real, SKILL_DOC)), RESULT], 'v1.out.jsonl');
+  const dead = streamFile(w, [readLine('2', path.join(real, HOOKS_DOC))], 'dead.out.jsonl');
+  const visit2 = streamFile(w, [RESULT], 'v2.out.jsonl');
+  edit(w, 'plugin/skills/x.md');
+  edit(w, 'plugin/bin/lib/hooks/h.js');
+  const r = build.afterBuild({ ctx: w.ctx(), workerStreams: [visit1, dead, visit2] });
+  assert.deepStrictEqual(r.missingConventions.map((m) => m.read), [HOOKS_DOC], 'the skill document was read on visit 1; the dead worker\'s read is not trusted');
+  assert.deepStrictEqual(build.afterBuild({ ctx: w.ctx(), workerStreams: [visit1, visit2] }).missingConventions.map((m) => m.read), [HOOKS_DOC]);
+  assert.deepStrictEqual(build.afterBuild({ ctx: w.ctx(), workerStreams: [visit1, dead] }), { incompleteStream: true });
+  assert.deepStrictEqual(build.afterBuild({ ctx: w.ctx(), workerStreams: [] }), { incompleteStream: true });
+});
+
 // ---- the real launcher over a fake spawn ----
 
 function realLauncherDeps(w, { card, lines, spawns }) {
@@ -387,7 +528,7 @@ test('readsFromStream: normalises Read paths to repo-relative, ignores paths out
 // ---- afterBuild ----
 
 const edit = (w, rel, text = 'changed\n') => { fs.mkdirSync(path.dirname(path.join(w.workDir, rel)), { recursive: true }); fs.writeFileSync(path.join(w.workDir, rel), text); };
-const after = (w, stream, extra = {}) => build.afterBuild({ ctx: w.ctx(extra), workerStream: stream });
+const after = (w, stream, extra = {}) => build.afterBuild({ ctx: w.ctx(extra), workerStreams: [stream] });
 
 test('afterBuild: the change list and the tree are one snapshot, and a change under a screens glob is reported in screens', () => {
   const w = world();
@@ -443,12 +584,12 @@ test('afterBuild: assertNoNestedRepo runs first, before any add; the card file i
   assert.ok(!w.calls.slice(mark).includes('add'), 'no add ran over a nested repository');
   fs.rmSync(path.join(w.workDir, 'nested'), { recursive: true, force: true });
   fs.writeFileSync(path.join(w.workDir, CARD_FILE), cardText());
-  const none = build.afterBuild({ ctx: w.ctx(), workerStream: streamFile(w, [RESULT]), status: 'done' });
+  const none = build.afterBuild({ ctx: w.ctx(), workerStreams: [streamFile(w, [RESULT])], status: 'done' });
   assert.deepStrictEqual(none.changed, [], 'the card is in no diff');
   assert.strictEqual(none.status, 'none');
   assert.strictEqual(none.noChange, true);
   edit(w, 'a.txt');
-  const done = build.afterBuild({ ctx: w.ctx(), workerStream: streamFile(w, [RESULT]), status: 'done' });
+  const done = build.afterBuild({ ctx: w.ctx(), workerStreams: [streamFile(w, [RESULT])], status: 'done' });
   assert.strictEqual(done.status, 'done');
-  assert.strictEqual(build.afterBuild({ ctx: w.ctx(), workerStream: streamFile(w, [RESULT]), status: 'partial' }).status, 'partial');
+  assert.strictEqual(build.afterBuild({ ctx: w.ctx(), workerStreams: [streamFile(w, [RESULT])], status: 'partial' }).status, 'partial');
 });

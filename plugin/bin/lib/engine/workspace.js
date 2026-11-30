@@ -292,10 +292,11 @@ function stageTree({ exec = defaultRun, github, workDir }) {
   return gc.out(['write-tree']);
 }
 
-// Is `file` (a name at the working copy's root, taken literally) in the index? Reads the index only.
+// Is `file` (a name at the working copy's root, taken literally, letter case ignored: a case-insensitive file system
+// deletes by either spelling) in the index? Reads the index only.
 function isTracked({ exec = defaultRun, github, workDir, file }) {
   if (typeof file !== 'string' || file === '' || file.startsWith('-')) throw new WorkspaceError('bad-argument', `${lineOf(null, JSON.stringify(file))} is not a file name`);
-  return gitIn(workDir, exec, github).must(['ls-files', '-z', '--', `:(literal)${file}`]) !== '';
+  return gitIn(workDir, exec, github).must(['ls-files', '-z', '--', `:(icase,literal)${file}`]) !== '';
 }
 
 // A crash during add, read-tree or checkout leaves .git/index.lock and every later call fails. The engine holds the
@@ -362,7 +363,7 @@ function commitAndPush({ exec = defaultRun, github, workDir, branch, message, tr
 const treeAndParent = (g, commit) => {
   const r = g.call(['rev-list', '--parents', '-n', '1', commit]);
   const t = g.call(['rev-parse', '--verify', `${commit}^{tree}`]);
-  if (r.code !== 0 || t.code !== 0) return null;
+  if (!ranCode0(r, 'rev-list') || !ranCode0(t, 'rev-parse')) return null;
   return { tree: t.stdout.trim(), parent: r.stdout.trim().split(' ')[1] || null };
 };
 
@@ -393,7 +394,7 @@ function finishCommit({ exec = defaultRun, github, workDir, branch, committing, 
   let remoteTip = null;
   if (f.code === 0 && !f.error) {
     const remote = g.call(['rev-parse', '--verify', `refs/remotes/origin/${branch}`]);
-    remoteTip = remote.code === 0 ? remote.stdout.trim() : null;
+    remoteTip = ranCode0(remote, 'rev-parse') ? remote.stdout.trim() : null;
   } else if (!/couldn't find remote ref/i.test(f.stderr || '')) {
     throw new WorkspaceError('fetch-failed', `fetch of ${branch} failed: ${failText(github, f)}`);
   }

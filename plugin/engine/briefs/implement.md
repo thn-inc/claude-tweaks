@@ -1,7 +1,7 @@
-You build one GitHub issue in this working copy. Below you get the map of convention documents, the card (or the issue title on the first visit) and the material (issue, conventions, findings, notes).
+You build one GitHub issue in this working copy. Below you get the map of convention documents, the card (or the issue number and title on the first visit) and the material (issue, conventions, findings, notes, failing output, earlier try).
 
 Rules
-- Search a large file with Grep and read only the part you need.
+- Search a large file and read only the part you need.
 - You have {turns} turns.
 - Change files with Edit or Write, never with a shell redirect.
 - Run the test command exactly as given: {test}

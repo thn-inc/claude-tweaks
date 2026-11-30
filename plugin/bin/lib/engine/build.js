@@ -1,14 +1,18 @@
 'use strict';
 // The engine's Build step (#6384): the worker's three inputs, the limits checked before it starts, the card it leaves,
 // and the checks that run after it. Every limit comes from the process data (`plugin/engine/process.json`); the numbers
-// here are only the two this module owns: the card file's byte cap (64 KB, a guard against a hostile file) and the
-// convention map's line cap.
+// here is the one this module owns: the card file's byte cap (64 KB, a guard against a hostile file).
 //
 // The inputs, in this order: the brief (plugin/engine/briefs/implement.md, with {turns}, {test} and {card} filled from
-// the process data and the project card, then the project card's convention map: `- {paths}: read {document}`, one line
-// per convention, at most MAP_LINES, the cap stated in its header), the handoff card (the issue title on the first
-// visit, when no card exists yet), then the material by kind. An unknown {token} in the brief is an error; text of the
-// material and the substituted values are never read for tokens.
+// the process data and the project card, then the project card's convention map: `- {paths}: read {document}`, one whole
+// line per convention, none dropped or cut, since the check after the worker enforces every one), the handoff card (the
+// issue number and title on the first visit, when no card exists yet), then the material by kind. An unknown {token} in
+// the brief is an error; text of the material and the substituted values are never read for tokens.
+//
+// Which card is handed over. `handoff-card.txt` in the item's folder is the hand-over card: written only when a worker
+// ended or hit a ceiling and left a valid card, never by a dead or stopped one. `start-card.txt` is the card the visit
+// began with, saved when try 1 starts (and removed when there was none). runBuild's `card` argument chooses: 'hand-over'
+// (default, the latest) or 'start' (a fresh try after a partial or a ceiling).
 //
 // Material is an object by kind (the kinds of the step's `material` in the process data). A value is a string, or an
 // array of strings and `{ read, text }` documents (`convention`). `failing-output` and `earlier-try` are cut, to their
@@ -24,8 +28,8 @@
 // `outcome` and `reason` of a result are the launcher's own words, unchanged. `card.status` is a second, separate word:
 // done, partial, gap (the card's STATUS), none (no file), invalid, too-long.
 //
-// runBuild takes no decision that is the caller's: it writes the checkpoint's `starts` counter (the only key it writes)
-// before each launch, so a worker name `build-{n}-{starts}` is never used twice.
+// runBuild writes the checkpoint's `starts` counter (the only key it changes) into the checkpoint on disk before each
+// launch, so a worker name `build-{n}-{starts}` is never used twice and no other key of a stale copy is written back.
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
@@ -39,10 +43,9 @@ const { canonicalRealpath } = require('../path-guard');
 
 const CARD_FILE = 'HANDOFF-CARD.txt';
 const MAX_CARD_BYTES = 64 * 1024;
-const MAP_LINES = 20;
 // Kinds that are cut, not refused: the end of a failing output or of an earlier try is what matters.
 const CUT_KINDS = Object.freeze(['failing-output', 'earlier-try']);
-const TOKEN = /\{([A-Za-z][A-Za-z0-9-]*)\}/g;
+const TOKEN = /\{([^{}]*)\}/g;
 
 // Untrusted text as one printable line (control characters become spaces), capped.
 function collapse(v, max = 200) {
@@ -98,7 +101,7 @@ function handedReads(material) {
 // ---- the input ----
 
 function fillBrief(brief, values) {
-  const unknown = [...String(brief).matchAll(TOKEN)].map((m) => m[1]).find((k) => !(k in values));
+  const unknown = [...String(brief).matchAll(TOKEN)].map((m) => m[1]).find((k) => !Object.hasOwn(values, k));
   if (unknown !== undefined) throw new Error(`the brief holds an unknown {${unknown}}`);
   return String(brief).replace(TOKEN, (_, k) => String(values[k]));
 }
@@ -106,9 +109,8 @@ function fillBrief(brief, values) {
 function conventionMap(conventions) {
   const list = Array.isArray(conventions) ? conventions : [];
   if (list.length === 0) return '';
-  const shown = list.slice(0, MAP_LINES);
-  const head = `Conventions (at most ${MAP_LINES} lines; ${shown.length} of ${list.length} listed; read the document before you edit under its paths):`;
-  return [head, ...shown.map((c) => `- ${collapse(c.paths)}: read ${collapse(c.read)}`)].join('\n');
+  const head = 'Conventions (read the document before you edit under its paths):';
+  return [head, ...list.map((c) => `- ${collapse(c.paths, Infinity)}: read ${collapse(c.read, Infinity)}`)].join('\n');
 }
 
 // -> { text, sizes: { brief, card, material: { kind: size }, total } }. Throws when a kind that is not cut is over its limit.
@@ -160,7 +162,8 @@ function readCardFile(file) {
   if (!st.isFile()) return { kind: 'invalid', why: 'is not a regular file' };
   if (st.size > MAX_CARD_BYTES) return { kind: 'invalid', why: `is over ${MAX_CARD_BYTES / 1024} KB` };
   let fd;
-  try { fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
+  // O_NONBLOCK: a FIFO swapped in after the lstat must not block the open (the kind is checked on the descriptor).
+  try { fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0)); } catch (err) {
     return { kind: 'invalid', why: err.code === 'ELOOP' ? 'is a link' : `cannot be read (${err.code || 'error'})` };
   }
   try {
@@ -192,7 +195,7 @@ function removeCardFile(workDir) {
     if (st.isDirectory()) {
       const aside = path.join(path.dirname(workDir), `.gone-${files.hex(6)}`);
       fs.renameSync(file, aside);
-      try { files.removeTree(aside); } catch { /* the next sweep deletes it */ }
+      try { files.removeTree(aside); } catch { /* left in the item folder; the next clone of this item sweeps it */ }
     } else fs.unlinkSync(file);
   } catch (err) {
     return `${CARD_FILE} could not be removed from the working copy (${err.code || 'error'})`;
@@ -204,7 +207,7 @@ function removeCardFile(workDir) {
 function cardResult(read, limit) {
   if (read.kind === 'none') return { status: 'none', text: null };
   if (read.kind === 'invalid') return { status: 'invalid', text: null, why: read.why };
-  const norm = read.text.replace(/^﻿/, '').replace(/\r\n/g, '\n');
+  const norm = read.text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   if (norm.length > limit) return { status: 'too-long', text: null, size: norm.length };
   const verdict = validateHandoffCard(read.text, { limit });
   if (!verdict.ok) return { status: 'invalid', text: null, why: collapse(verdict.errors.join('; '), 300) };
@@ -216,8 +219,10 @@ function cardResult(read, limit) {
     const end = lines.findIndex((l) => l.startsWith('STATUS:'));
     const section = [lines[open].slice('Open:'.length), ...lines.slice(open + 1, end)];
     const at = section.findIndex((l) => /^\s*Reading:/i.test(l));
-    out.question = collapse(section.filter((_, i) => i !== at).join(' '), 400);
-    out.reading = at < 0 ? null : collapse(section[at].replace(/^\s*Reading:\s*/i, ''), 200);
+    // the question is what comes before the Reading line; the reading is that line and the lines that wrap after it
+    out.question = collapse((at < 0 ? section : section.slice(0, at)).join(' '), 400);
+    if (out.question === '') return { status: 'invalid', text: null, why: 'a gap card needs its question in Open:' };
+    out.reading = at < 0 ? null : collapse([section[at].replace(/^\s*Reading:\s*/i, ''), ...section.slice(at + 1)].join(' '), 200);
   }
   return out;
 }
@@ -229,7 +234,8 @@ function realOrSelf(p) {
 }
 
 // The paths the worker read with the Read tool, repo-relative. `complete` is false when a line does not parse or no
-// `result` line closes the stream. A Read through Bash is not counted. `calls` is the number of Read tool uses.
+// `result` line closes the stream. A Read through Bash is not counted, and a Read whose tool_result is an error (the file
+// was not there) is not a read. `calls` is the number of Read tool uses.
 function readsFromStream(outputFile, { workDir } = {}) {
   const reads = new Set();
   let text;
@@ -240,45 +246,65 @@ function readsFromStream(outputFile, { workDir } = {}) {
       const rel = path.relative(base, path.resolve(bases[0], p));
       if (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)) return canonicalPath(rel);
     }
-    for (const base of bases) {
-      const rel = path.relative(base, path.resolve(p));
-      if (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)) return canonicalPath(rel);
-    }
     return null;
   };
   let complete = true;
   let closed = false;
   const calls = new Set();
+  const byId = new Map();
+  const failed = new Set();
   for (const line of text.split('\n')) {
     if (line.trim() === '') continue;
     let obj;
     try { obj = JSON.parse(line); } catch { complete = false; continue; }
     if (!obj || typeof obj !== 'object') continue;
     if (obj.type === 'result') closed = true;
-    const content = obj.type === 'assistant' && obj.message && Array.isArray(obj.message.content) ? obj.message.content : [];
+    const content = obj.message && Array.isArray(obj.message.content) ? obj.message.content : [];
     for (const b of content) {
-      if (!b || b.type !== 'tool_use' || b.name !== 'Read') continue;
-      calls.add(typeof b.id === 'string' ? b.id : `line-${calls.size}`);
+      if (b && b.type === 'tool_result' && b.is_error === true && typeof b.tool_use_id === 'string') failed.add(b.tool_use_id);
+      if (obj.type !== 'assistant' || !b || b.type !== 'tool_use' || b.name !== 'Read') continue;
+      const id = typeof b.id === 'string' ? b.id : `line-${calls.size}`;
+      calls.add(id);
       const file = b.input && b.input.file_path;
       if (typeof file === 'string' && file !== '') {
         const rel = relative(file);
-        if (rel !== null) reads.add(rel);
+        if (rel !== null) byId.set(id, rel);
       }
     }
   }
+  for (const [id, rel] of byId) if (!failed.has(id)) reads.add(rel);
   return { complete: complete && closed, reads, calls: calls.size };
 }
 
 // ---- running a visit ----
+
+const START_CARD = 'start-card.txt';
+
+// Try 1 of a visit: the hand-over card as it stands is the card the visit began with (none: the start card is removed).
+function saveStartCard(itemDir) {
+  const file = path.join(itemDir, START_CARD);
+  const card = checkpoint.readCard(itemDir);
+  if (card !== null) { files.writeAtomic(file, card); return; }
+  files.refuseLink(file);
+  fs.rmSync(file, { force: true });
+}
 
 function setup(detail, extra = {}) { return { setupFault: true, detail: collapse(detail, 400), ...extra }; }
 
 // ctx (the caller's): proc, projectCard, itemDir, workDir, settingsDir, number, title, checkpoint, account, model, exec,
 //   github; optional effort, outDir (default itemDir), readPaths, brief (default the shipped brief), launchWorker and
 //   deps (the launcher and its seams), platform, env, bin.
+// `card` chooses the card handed over: 'hand-over' (default) or 'start' (see the header). A signal that is already
+// aborted returns an interrupted result before anything is counted or checked.
 // -> { outcome, reason, detail, block, card, outputFile, tallyFile, name, starts, checkpoint }
-//    | { refused: kind[], over } | { setupFault: true, detail }
-async function runBuild({ ctx, try: tryNo, material = {}, signal }) {
+//    | { refused: kind[], over } | { setupFault: true, detail, checkpoint? (once the start was written) }
+async function runBuild({ ctx, try: tryNo, material = {}, signal, card: which = 'hand-over' }) {
+  if (signal && signal.aborted) {
+    return {
+      outcome: 'interrupted', reason: signal.reason === 'pause' ? 'pause' : 'engine-restart', detail: null, block: null,
+      card: { status: 'none', text: null }, outputFile: null, tallyFile: null, name: null, starts: null, try: tryNo, checkpoint: ctx.checkpoint,
+    };
+  }
   const step = implementStep(ctx.proc);
   const verdict = checkLimits(material, step.material);
   if (!verdict.ok) return { refused: verdict.over.map((o) => o.kind), over: verdict.over };
@@ -292,11 +318,12 @@ async function runBuild({ ctx, try: tryNo, material = {}, signal }) {
     const stuck = removeCardFile(workDir);
     if (stuck) return setup(stuck);
     const brief = ctx.brief !== undefined ? ctx.brief : fs.readFileSync(path.join(BRIEFS_DIR, `${step.brief}.md`), 'utf8');
-    const earlier = checkpoint.readCard(itemDir);
-    const { text } = buildInput({ proc: ctx.proc, brief, card: earlier !== null ? earlier : ctx.title, material, projectCard });
+    if (tryNo === 1) saveStartCard(itemDir);
+    const earlier = which === 'start' ? files.readText(path.join(itemDir, START_CARD)) : checkpoint.readCard(itemDir);
+    const { text } = buildInput({ proc: ctx.proc, brief, card: earlier !== null ? earlier : `#${ctx.number} ${ctx.title}`, material, projectCard });
     const onDisk = checkpoint.readCheckpoint(itemDir);
     starts = Math.max((ctx.checkpoint && ctx.checkpoint.starts) || 0, (onDisk && onDisk.starts) || 0) + 1;
-    written = checkpoint.writeCheckpoint(itemDir, checkpoint.bump(ctx.checkpoint, { starts }), ctx.now);
+    written = checkpoint.writeCheckpoint(itemDir, checkpoint.bump(onDisk || ctx.checkpoint, { starts }), ctx.now);
     name = `build-${ctx.number}-${starts}`;
     const opts = {
       step, worker: ctx.proc.worker, input: text, model: ctx.model, account: ctx.account, name,
@@ -309,11 +336,12 @@ async function runBuild({ ctx, try: tryNo, material = {}, signal }) {
     };
     launch = await (ctx.launchWorker || launchWorker)(opts, ctx.deps);
   } catch (err) {
-    return setup(err && (err.message || err.code) ? String(err.message || err.code).split('\n')[0] : String(err), err && err.code ? { code: err.code } : {});
+    return setup(err && (err.message || err.code) ? String(err.message || err.code).split('\n')[0] : String(err), { ...(err && err.code ? { code: err.code } : {}), ...(written ? { checkpoint: written } : {}) });
   }
   const card = cardResult(readCardFile(path.join(workDir, CARD_FILE)), ctx.proc.handoffCard);
   const notes = [launch.detail];
-  if (card.text !== null) {
+  // Only a worker that ended, or stopped at a ceiling, hands its card on; a dead or stopped one leaves the hand-over card alone.
+  if (card.text !== null && (launch.outcome === 'ended' || launch.outcome === 'ceiling')) {
     try { checkpoint.writeCard(itemDir, card.text); } catch (err) { notes.push(`the card could not be saved (${err.code || 'error'})`); }
   }
   notes.push(removeCardFile(workDir));
@@ -325,10 +353,13 @@ async function runBuild({ ctx, try: tryNo, material = {}, signal }) {
 
 // The checks after a worker. The order is the contract: assertNoNestedRepo, stageTree, changedFiles({ base, tree }) (one
 // snapshot, the tree being the only one a commit may hold), then the screens and the convention checks over exactly those
-// paths. ctx: exec, github, workDir, base, projectCard, material (what was handed). `status` is the card's word; `done`
-// with no change against `base` is returned as `none` (the worker built nothing).
+// paths. ctx: exec, github, workDir, base, projectCard, material (what was handed). `workerStreams` are the output files
+// of every worker of the item, oldest first: the change list covers the whole item, so a document read on an earlier
+// visit counts. An incomplete stream of an earlier worker is skipped (its reads are not trusted); one of the last worker
+// is `incompleteStream`, and so is no stream at all. `status` is the card's word; `done` with no change against `base`
+// is returned as `none` (the worker built nothing).
 // -> { changed, tree, screens, missingConventions: [{ read, paths }], noChange, status? } | { incompleteStream: true }
-function afterBuild({ ctx, workerStream, status }) {
+function afterBuild({ ctx, workerStreams, status }) {
   const { exec, github, workDir, base, projectCard = {} } = ctx;
   const stuck = removeCardFile(workDir);
   if (stuck) throw new Error(stuck);
@@ -336,14 +367,18 @@ function afterBuild({ ctx, workerStream, status }) {
   const tree = workspace.stageTree({ exec, github, workDir });
   const changed = workspace.changedFiles({ exec, github, workDir, base, tree });
   const screens = paths.matching(changed, projectCard.screens || []);
-  const seen = readsFromStream(workerStream, { workDir });
-  if (!seen.complete) return { incompleteStream: true };
+  const streams = Array.isArray(workerStreams) ? workerStreams : [];
   const have = handedReads(ctx.material);
-  for (const r of seen.reads) have.add(r);
+  for (let i = 0; i < streams.length; i++) {
+    const seen = readsFromStream(streams[i], { workDir });
+    if (seen.complete) for (const r of seen.reads) have.add(r);
+    else if (i === streams.length - 1) return { incompleteStream: true };
+  }
+  if (streams.length === 0) return { incompleteStream: true };
   const missingConventions = paths.conventionsFor(changed, projectCard.conventions).filter((c) => !have.has(canonicalPath(c.read)));
   const out = { changed, tree, screens, missingConventions, noChange: changed.length === 0 };
   if (status !== undefined) out.status = status === 'done' && changed.length === 0 ? 'none' : status;
   return out;
 }
 
-module.exports = { CARD_FILE, MAP_LINES, buildInput, checkLimits, handedReads, readCardFile, readsFromStream, runBuild, afterBuild, collapse };
+module.exports = { CARD_FILE, buildInput, checkLimits, handedReads, readCardFile, readsFromStream, runBuild, afterBuild, collapse };
