@@ -1,0 +1,206 @@
+'use strict';
+// A shared world for run-item.test.js and engine-cli.test.js (#6384, Task 9): real git against a local bare repository
+// standing in for the remote, an in-memory GitHub behind the engine's own `createGithub` (claims, labels, files, issues),
+// a fake worker that really writes a tally with `createTally`, a fake test runner, injectable clock, pids and processes.
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
+const { createGithub, GithubError } = require(path.join(LIB, 'engine', 'claim'));
+const { createTally } = require(path.join(LIB, 'engine', 'tally'));
+const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { LABELS, TIERS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+
+const SLUG = 'acme/widgets';
+const HOST = 'github.test';
+const MACHINE = 'machine-a';
+const TOKEN = 'tok_WORLD_SECRET_0123456789';
+const START = Date.parse('2026-11-30T10:00:00.000Z');
+const SKILL_DOC = 'docs/workers/skill-text.md';
+const PROJECT_CARD = readText(path.join(ENGINE, 'examples', 'project-card.yml'));
+const ok = (stdout = '') => ({ code: 0, signal: null, stdout, stderr: '', error: null });
+const bad = (stderr, code = 1) => ({ code, signal: null, stdout: '', stderr, error: `exited with ${code}` });
+
+const hermetic = (home) => ({ PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
+
+const goodIssue = (extra = {}) => ({
+  number: 7, title: 'Do a thing', body: 'A body.\n\n### Key Files\n\n- `src/a.js`\n', state: 'OPEN',
+  labels: [LABELS.READY, `size:${TIERS[0]}`, LABELS.AUTO_BUILD], parent: null, subIssues: 0, blockedBy: { nodes: [], totalCount: 0 }, ...extra,
+});
+
+// A valid handoff card with the given status; `open` and `reading` are for a gap card.
+function cardText(status = 'done', { open = 'nothing.', reading = null, tag = '' } = {}) {
+  const lines = ['CARD 1', `Item: ${SLUG}#7 — Do a thing${tag}`, 'Did: a change.', 'Changed: src/a.js (1 line)', 'Decided: the smallest one.', 'For the next step: nothing.', `Open: ${open}`];
+  if (reading) lines.push(`Reading: ${reading}`);
+  lines.push(`STATUS: ${status}`);
+  return `${lines.join('\n')}\n`;
+}
+
+const readLine = (id, file) => ({ type: 'assistant', parent_tool_use_id: null, message: { id, model: 'claude-sonnet-x', usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: 'tool_use', id: `t${id}`, name: 'Read', input: { file_path: file } }] } });
+const readResult = (id) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `t${id}`, content: 'text' }] } });
+const RESULT = { type: 'result', subtype: 'success', is_error: false };
+
+function world(t, opts = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-world-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home);
+  const dir = path.join(root, 'engine');
+  fs.mkdirSync(dir, { recursive: true });
+  const sh = (cwd, ...args) => {
+    const r = run('git', ['-c', 'user.name=Tester', '-c', 'user.email=tester@example.invalid', '-c', 'init.defaultBranch=trunk', '-c', 'commit.gpgsign=false', ...args], { cwd, env: hermetic(home) });
+    assert.ok(r.code === 0, `git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const bare = path.join(root, 'remote.git');
+  fs.mkdirSync(bare);
+  sh(bare, 'init', '--bare');
+  const seed = path.join(root, 'seed');
+  fs.mkdirSync(path.join(seed, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(seed, 'plugin', 'skills'), { recursive: true });
+  sh(seed, 'init');
+  fs.writeFileSync(path.join(seed, 'a.txt'), 'a\n');
+  fs.writeFileSync(path.join(seed, 'src', 'a.js'), 'module.exports = 1;\n');
+  fs.writeFileSync(path.join(seed, 'plugin', 'skills', 'x.md'), 'skill\n');
+  sh(seed, 'add', '-A');
+  sh(seed, 'commit', '-m', 'seed');
+  sh(seed, 'remote', 'add', 'origin', bare);
+  sh(seed, 'push', 'origin', 'trunk');
+
+  const w = {
+    root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], launches: [], testRuns: [],
+    issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
+    reads: [], queue: [], testQueue: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0, ...opts,
+  };
+  let n = 0;
+  const sha = () => String(++n).padStart(40, 'a');
+  const URL = `https://${HOST}/${SLUG}.git`;
+  w.exec = (file, args, o = {}) => {
+    w.calls.push({ file, args, env: o.env, cwd: o.cwd });
+    if (file === '/usr/bin/security') return ok(`${TOKEN}\n`);
+    if (file === 'git') {
+      if (args.includes('clone')) w.cloneCount++;
+      return run(file, ['-c', `url.${bare}.insteadOf=${URL}`, ...args], o);
+    }
+    if (file === 'gh') {
+      const a = args.slice(args[1] === '--hostname' ? 3 : 1);
+      const fields = {};
+      for (let i = 0; i < a.length; i++) if (a[i] === '-f' || a[i] === '-F') { const [k, ...v] = a[i + 1].split('='); fields[k] = v.join('='); i++; }
+      const method = a.includes('--method') ? a[a.indexOf('--method') + 1] : 'GET';
+      const p = a.find((x) => x.startsWith('repos/')) || a[0];
+      let m = /^repos\/([^/]+\/[^/]+)$/.exec(p);
+      if (m) return ok('trunk\n');
+      m = /^repos\/[^/]+\/[^/]+\/contents\/(claims\/issue-\d+\.json)(?:\?.*)?$/.exec(p);
+      if (m) {
+        const blob = w.blobs.get(m[1]);
+        if (method === 'GET') return blob ? ok(JSON.stringify({ content: blob.content, sha: blob.sha })) : bad('gh: Not Found (HTTP 404)');
+        const content = Buffer.from(fields.content, 'base64').toString('utf8');
+        if (!('sha' in fields) && blob) return bad('HTTP 422 Validation failed: Target issue has already been taken');
+        if ('sha' in fields && (!blob || fields.sha !== blob.sha)) return bad('HTTP 409 does not match');
+        w.blobs.set(m[1], { content, sha: sha() });
+        w.claimWrites = (w.claimWrites || 0) + 1;
+        return ok('{}');
+      }
+      m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(p);
+      if (m) { w.labels.push({ method, number: Number(m[1]), label: m[2] ? decodeURIComponent(m[2]) : fields['labels[]'] }); return ok('[]'); }
+      m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(p);
+      if (m) { w.comments.push({ number: Number(m[1]), body: fields.body }); return ok('{}'); }
+      return bad(`fake gh: no route for ${a.join(' ')}`);
+    }
+    return bad(`unexpected process ${file}`);
+  };
+  const real = createGithub({ exec: w.exec, env: { PATH: process.env.PATH, HOME: home }, platform: 'darwin', host: HOST });
+  w.github = {
+    ...real,
+    issue: (slug, number) => {
+      w.reads.push(`issue ${number}`);
+      const i = w.issues.get(number);
+      if (!i) throw new GithubError(`issue ${slug}#${number}`, 'GitHub has no such issue', { status: 404 });
+      return i;
+    },
+    fileAtMain: (slug, p) => { w.reads.push(`file ${p}`); return w.files.get(p) || null; },
+    listBranches: (slug, prefix) => {
+      const r = run('git', ['for-each-ref', '--format=%(refname:short)', `refs/heads/${prefix}`], { cwd: bare, env: hermetic(home) });
+      return r.stdout.split('\n').filter(Boolean);
+    },
+  };
+
+  w.tick = (ms) => { w.now += ms; };
+  w.allowance = (extra = {}) => fs.writeFileSync(path.join(dir, 'allowance.json'), JSON.stringify({ v: 1, account: 'primary', weeklyLeft: 50, fiveHourLeft: 40, reserve: { weekly: 10, fiveHour: 10 }, readAt: new Date(w.now - 60000).toISOString(), ...extra }));
+  if (opts.allowance !== false) w.allowance();
+
+  // The fake worker: really writes a tally (createTally), records a process, edits the working copy, writes the stream.
+  // `behavior`: { act({ workDir, opts }), card, reads: [paths], tokens, outcome, reason, pid, started, hang, noResult }
+  w.launch = async (o) => {
+    const b = w.queue.shift() || {};
+    w.launchCount++;
+    w.launches.push({ opts: o, input: o.input, name: o.name });
+    if (b.early) { b.onHang && b.onHang(); await new Promise(() => {}); } // killed before the launcher wrote anything
+    fs.mkdirSync(o.outDir, { recursive: true });
+    const tallyFile = path.join(o.outDir, `${o.name}.tally.jsonl`);
+    const outputFile = path.join(o.outDir, `${o.name}.out.jsonl`);
+    const tally = createTally(tallyFile, { model: o.model, effort: o.effort, account: o.account });
+    const pid = b.pid || 91000 + w.launchCount;
+    tally.recordProcess({ pid, started: b.started === undefined ? `started-${pid}` : b.started });
+    if (b.alive !== false) { w.processes.push({ pid, ppid: 1, started: b.started === undefined ? `started-${pid}` : b.started }); }
+    const tokens = b.tokens || 100;
+    const usage = { input_tokens: tokens, output_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 1 };
+    tally.observe({ type: 'assistant', parent_tool_use_id: null, message: { id: `msg-${o.name}-1`, model: 'claude-sonnet-x', usage, content: [] } });
+    if (b.act) b.act({ workDir: o.workingCopy, opts: o, w });
+    if (b.card !== undefined && b.card !== null) fs.writeFileSync(path.join(o.workingCopy, 'HANDOFF-CARD.txt'), b.card);
+    const lines = [];
+    let i = 0;
+    for (const f of b.reads || []) { i++; lines.push(readLine(`${o.name}-r${i}`, path.join(o.workingCopy, f)), readResult(`${o.name}-r${i}`)); }
+    if (b.hang) {
+      fs.writeFileSync(outputFile, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+      b.onHang && b.onHang({ tallyFile, pid });
+      await new Promise(() => {}); // the engine is killed here: nothing after this line runs
+    }
+    if (!b.noResult) lines.push(RESULT);
+    fs.writeFileSync(outputFile, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+    const outcome = b.outcome || 'ended';
+    const reason = b.reason === undefined ? null : b.reason;
+    w.processes = w.processes.filter((p) => p.pid !== pid);
+    const block = tally.close({ outcome, reason });
+    w.launchDone = true;
+    return { outcome, reason, detail: b.detail || null, block, tallyFile, outputFile };
+  };
+  w.testRunner = async (o) => {
+    const b = w.testQueue.shift() || {};
+    w.testRuns.push(o);
+    if (b.act) b.act({ opts: o, w });
+    if (b.hang) { b.onHang && b.onHang(); await new Promise(() => {}); }
+    w.testDone = true;
+    return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null, ...(b.result || {}) };
+  };
+  w.workerDeps = {
+    listProcesses: () => w.processes.map((p) => ({ ...p })),
+    kill: (pid, signal) => { w.kills.push([pid, signal]); w.processes = w.processes.filter((p) => p.pid !== pid); },
+    timers: { setTimeout: (fn) => setImmediate(fn), clearTimeout: () => {} },
+  };
+  w.deps = (extra = {}) => ({
+    exec: w.exec, print: (l) => w.lines.push(l), pid: w.pid, bootId: w.bootId, alive: (pid) => w.alivePids.has(pid), settingsDir: path.join(dir, 'settings'),
+    launchWorker: w.launch, runTestCommand: w.testRunner, workerDeps: w.workerDeps, ...extra,
+  });
+  w.ctx = (extra = {}) => ({
+    github: w.github, slug: SLUG, number: 7, dir, account: { name: 'primary', source: 'default' }, runId: '2026-11-30T100000-engine-7', now: () => new Date(w.now),
+    mode: 'named', process: shapes.loadProcess(), policy: {}, unchecked: false, machine: MACHINE, ...extra,
+  });
+  w.itemDir = path.join(dir, 'items', 'widgets-7');
+  w.workDir = path.join(w.itemDir, 'work');
+  w.events = () => { try { return readText(path.join(dir, 'events.jsonl')).split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  w.cp = () => JSON.parse(readText(path.join(w.itemDir, 'checkpoint.json')));
+  w.remoteBranch = (b) => { try { return sh(bare, 'rev-parse', `refs/heads/${b}`); } catch { return null; } };
+  return w;
+}
+
+// Drive runItem with the world's defaults.
+function runWith(w, runItem, { ctx, deps, signal } = {}) {
+  return runItem({ ctx: w.ctx(ctx), deps: w.deps(deps), signal });
+}
+
+module.exports = { world, runWith, cardText, goodIssue, SLUG, HOST, MACHINE, START, SKILL_DOC, TOKEN };

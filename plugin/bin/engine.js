@@ -1,0 +1,264 @@
+#!/usr/bin/env node
+'use strict';
+// engine — the command of the engine (#6384). One verb in this part, `once`; the verbs that come later (status, check,
+// pause, run, report) are rows of VERBS, not branches of `run`.
+//
+//   engine once [#N ...] [--unchecked]
+//
+// The repository is the one the command is typed in (its GitHub origin, through gateOriginRepo: a host with no positive
+// GitHub signal is refused before any call); typed outside a checkout it prints one line and exits 2. One engine runs per
+// machine: whichever process holds the lock (lib/engine/lock.js) is the engine.
+//   - An engine already runs: the command writes one request file in the engine's folder, prints one line and exits 0, with
+//     no claim, no checkpoint and no other output. `engine once` with no item prints one line too.
+//   - No engine runs: this process becomes it, says so, and works the named items one after another (the list is saved, so
+//     a second `engine once` takes the ones not yet taken), then every checkpoint it holds. Between steps it takes the
+//     requests the other commands wrote. An item that waits for room (`tokens`, `no-allowance`) keeps the process up: the
+//     allowance file is read again once a minute, and the item goes on by itself. An item that waits for something else
+//     (`setup`, `questions`, another item of the repository) ends its own run with one line, and the engine goes on with the
+//     rest; the exit code is then non-zero. A held or tested item is never run again by this part.
+//   - The allowance gate. With an item named, no allowance file (missing, unreadable, with no reserve) and no `--unchecked`,
+//     the command prints the refusal of storyboard 12 and exits 1 without taking anything: no lock kept, nothing saved.
+//     `--unchecked` overrides those three and nothing else; a valid file without room still waits.
+//   - Ctrl-C and a termination signal abort the running worker (its tokens are counted), release the lock and exit 130 /
+//     143; a hard kill leaves the lock, which the next engine takes over.
+// `run` returns an exit code (a Promise of one): 0 when nothing is left to do and nothing faulted, 1 when an item faulted, was
+// refused or waits for something only a person can settle, 2 for a bad command line. No `process.exit()` and no write to
+// `process.exitCode` happens here but in the entry at the end, so the last write is flushed (the write-vs-exit race).
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { run: execRun } = require('./lib/engine-exec/exec');
+const lock = require('./lib/engine/lock');
+const files = require('./lib/engine/files');
+const paths = require('./lib/engine/paths');
+const events = require('./lib/engine/events');
+const claim = require('./lib/engine/claim');
+const checkpoint = require('./lib/engine/checkpoint');
+const shapes = require('./lib/engine/shapes');
+const { readAllowance, noFile } = require('./lib/engine/allowance');
+const { runItem } = require('./lib/engine/run-item');
+const { collapse } = require('./lib/engine/build');
+const { gateOriginRepo } = require('./lib/repo-resolve');
+
+const MINUTE = 60 * 1000;
+const SIGNAL_CODES = Object.freeze({ SIGINT: 130, SIGTERM: 143 });
+const USAGE = 'usage: engine once [#N ...] [--unchecked]';
+// A wait the process stays up for: the allowance comes back by itself.
+const STAY_UP = new Set(['tokens', 'no-allowance']);
+
+const hhmm = (iso) => { const m = /^\d{4}-\d\d-\d\dT(\d\d:\d\d)/.exec(typeof iso === 'string' ? iso : ''); return m ? m[1] : '--:--'; };
+const pick = (env, keys) => Object.fromEntries(keys.filter((k) => typeof env[k] === 'string').map((k) => [k, env[k]]));
+const childEnv = (env) => pick(env, ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot']);
+
+function parseArgs(args) {
+  const numbers = [];
+  let unchecked = false;
+  for (const a of args) {
+    if (a === '--unchecked') unchecked = true;
+    else if (/^#?[1-9]\d*$/.test(a)) numbers.push(Number(a.replace('#', '')));
+    else return { error: collapse(a, 60) };
+  }
+  return { numbers: [...new Set(numbers)], unchecked };
+}
+
+function alivePid(pid) {
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+}
+
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); if (signal) signal.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    if (signal) { if (signal.aborted) done(); else signal.addEventListener('abort', done, { once: true }); }
+  });
+}
+
+function onSignal(handler) {
+  const handlers = Object.keys(SIGNAL_CODES).map((name) => [name, () => handler(name)]);
+  for (const [name, fn] of handlers) process.on(name, fn);
+  return () => { for (const [name, fn] of handlers) process.removeListener(name, fn); };
+}
+
+const realDeps = {
+  stdout: (text) => process.stdout.write(text),
+  cwd: () => process.cwd(),
+  env: process.env,
+  exec: execRun,
+  createGithub: ({ host }) => claim.createGithub({ host }),
+  pid: process.pid,
+  bootId: () => lock.bootId({ exec: (cmd, args) => { const r = execRun(cmd, args, { env: childEnv(process.env) }); if (r.code !== 0) throw new Error('no boot id'); return r.stdout; } }),
+  alive: alivePid,
+  now: () => new Date(),
+  sleep,
+  onSignal,
+  machine: os.hostname(),
+  // left to the launcher's own defaults: the real worker, the real test runner and the real process seams
+  launchWorker: undefined,
+  runTestCommand: undefined,
+  workerDeps: undefined,
+};
+
+// ---- the verb ----
+
+async function once(args, deps) {
+  const out = (line) => deps.stdout(`${line}\n`); // external text is collapsed where it is put in
+  const parsed = parseArgs(args);
+  if (parsed.error) { out(`${USAGE} (unknown argument: ${parsed.error})`); return 2; }
+  const { numbers, unchecked } = parsed;
+  const env = deps.env;
+  let dir;
+  try { dir = lock.engineDir(env); } catch (err) { out(collapse(err.message, 300)); return 2; }
+
+  let remote;
+  try { remote = deps.exec('git', ['remote', 'get-url', 'origin'], { cwd: deps.cwd(), env: childEnv(env) }); } catch { remote = { code: 1, stdout: '' }; }
+  if (remote.code !== 0) { out('engine once: this is not a checkout with an origin remote; type it in the repository the item is in'); return 2; }
+  const gate = gateOriginRepo(String(remote.stdout).trim(), { env });
+  if (!gate.spec) { out(gate.refusal ? `engine once: ${collapse(gate.refusal, 400)}` : 'engine once: the origin remote is not a GitHub repository'); return 2; }
+  const slug = `${gate.spec.owner}/${gate.spec.repo}`;
+  const host = gate.spec.host;
+
+  const boot = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
+  let held;
+  try { held = lock.acquire({ dir, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, now: deps.now }); } catch (err) { out(collapse(err.message, 300)); return 1; }
+  if (!held.held) {
+    const since = hhmm(held.owner && held.owner.since);
+    if (numbers.length === 0) { out(`an engine is already running on this machine (since ${since}) · it goes on with what it holds · watch it with \`engine status\``); return 0; }
+    lock.writeRequest({ dir, request: { repo: slug, numbers, unchecked }, now: deps.now });
+    out(`handed to the running engine (since ${since}) · it is next in ${collapse(slug, 100)} · watch it with \`engine status\``);
+    return 0;
+  }
+  try {
+    return await engineMain({ deps, out, dir, slug, host, numbers, unchecked, boot });
+  } finally {
+    try { lock.release({ dir, pid: deps.pid, bootId: boot === undefined ? null : boot, nonce: held.nonce }); } catch { /* a lock that is not ours any more is not ours to remove */ }
+  }
+}
+
+async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, boot }) {
+  const account = events.accountName(deps.env);
+  const swept = files.sweepEngine(dir);
+  for (const p of swept.failed) out(`${collapse(path.basename(p), 80)} in the engine's folder could not be deleted; the next start tries again`);
+  if (numbers.length && !unchecked) {
+    const a = readAllowance({ dir, now: deps.now, account });
+    if (!a.ok && noFile(a.reason)) {
+      out(`refused: no allowance file. The engine cannot see how much room account ${collapse(account.name, 60)} has.`);
+      out(`Run it anyway, against your own share:  engine once ${numbers.map((n) => `#${n}`).join(' ')} --unchecked`);
+      return 1;
+    }
+  }
+  paths.addRepository(dir, slug);
+  if (numbers.length) paths.addNamed(dir, numbers.map((number) => ({ repo: slug, number, unchecked })));
+  out('no engine is running on this machine: this terminal is the engine until it exits');
+
+  const controller = new AbortController();
+  let stoppedBy = null;
+  const off = deps.onSignal ? deps.onSignal((name) => { stoppedBy = name; controller.abort('engine-restart'); }) : () => {};
+  try {
+    const failed = await workLoop({ deps, out, dir, slug, host, boot, account, signal: controller.signal });
+    if (stoppedBy) return SIGNAL_CODES[stoppedBy] || 130;
+    return failed ? 1 : 0;
+  } finally {
+    off();
+  }
+}
+
+// Every item the engine holds, then the named ones not yet taken; hand-over requests are taken between steps.
+async function workLoop({ deps, out, dir, slug, host, boot, account, signal }) {
+  const proc = shapes.loadProcess();
+  const hosts = new Map([[slug, host]]);
+  const githubs = new Map();
+  const githubFor = (repo) => {
+    const h = hosts.get(repo) || 'github.com';
+    if (!githubs.has(h)) githubs.set(h, deps.createGithub({ host: h }));
+    return githubs.get(h);
+  };
+  const settled = new Set(); // items whose run ended for something only a person can settle, or that are done this run
+  const waiting = new Set(); // items that wait for room: tried again once a minute
+  const again = new Set(); // those, on the minute after: their wait is not said a second time
+  let failed = false;
+
+  const takeIn = () => {
+    const taken = lock.takeRequests({ dir, save: (req) => paths.addNamed(dir, paths.namedFromRequest(req)) });
+    for (const b of taken.bad) out(`a hand-over request was not valid and was removed (${collapse(b.file, 60)}: ${collapse(b.error, 100)})`);
+    return taken.length;
+  };
+
+  // -> { repo, number, unchecked, named } | null
+  const nextItem = () => {
+    const named = paths.readNamed(dir);
+    let names = [];
+    try { names = fs.readdirSync(path.join(dir, 'items')); } catch { /* no items yet */ }
+    for (const name of names.sort()) {
+      if (name.startsWith('.')) continue;
+      let cp;
+      try { cp = checkpoint.readCheckpoint(path.join(dir, 'items', name)); } catch (err) {
+        if (!settled.has(`folder:${name}`)) { settled.add(`folder:${name}`); failed = true; out(`${collapse(name, 60)}: its checkpoint cannot be read (${collapse(err.message, 160)}); it was left as it is`); }
+        continue;
+      }
+      const m = cp && typeof cp.item === 'string' ? /^([^#\s]+\/[^#\s]+)#([1-9]\d*)$/.exec(cp.item) : null;
+      if (!m || cp.held || cp.tested === true || settled.has(cp.item) || waiting.has(cp.item)) continue;
+      const entry = named.find((e) => e.repo === m[1] && e.number === Number(m[2]));
+      return { repo: m[1], number: Number(m[2]), unchecked: entry ? entry.unchecked : false, named: false };
+    }
+    const e = named.find((x) => !x.taken && !settled.has(`${x.repo}#${x.number}`) && !waiting.has(`${x.repo}#${x.number}`));
+    return e ? { repo: e.repo, number: e.number, unchecked: e.unchecked, named: true } : null;
+  };
+
+  for (;;) {
+    if (signal.aborted) return failed;
+    takeIn();
+    const item = nextItem();
+    if (!item) {
+      if (waiting.size === 0) return failed;
+      await deps.sleep(MINUTE, signal);
+      if (signal.aborted) return failed;
+      for (const k of waiting) again.add(k);
+      waiting.clear();
+      continue;
+    }
+    const key = `${item.repo}#${item.number}`;
+    // The stored shapes (repositories.json, named-items.json, the checkpoint) hold no host. Only the typed-in repository's
+    // host is known; an item of another repository is taken to be on github.com, and when this checkout's host is another
+    // one that is a guess, so it is refused.
+    if (item.repo !== slug && host !== 'github.com') {
+      out(`${collapse(key, 100)}: an item of another repository cannot be worked from a checkout on ${collapse(host, 80)}: the engine keeps no host per repository yet, and it will not guess; type engine once in a checkout of that repository`);
+      settled.add(key);
+      failed = true;
+      continue;
+    }
+    const quiet = again.delete(key);
+    const result = await runItem({
+      ctx: {
+        github: githubFor(item.repo), slug: item.repo, number: item.number, dir, account, runId: claim.mintRunId(item.number, deps.now), now: deps.now,
+        mode: item.named ? 'named' : 'loop', process: proc, policy: deps.policy || {}, unchecked: item.unchecked, machine: deps.machine || os.hostname(),
+      },
+      deps: {
+        exec: deps.exec, print: out, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, settingsDir: path.join(dir, 'settings'),
+        launchWorker: deps.launchWorker, runTestCommand: deps.runTestCommand, workerDeps: deps.workerDeps, claimIssue: deps.claimIssue, between: takeIn,
+        quietWaits: quiet,
+      },
+      signal,
+    });
+    if (result.taken && item.named) paths.markTaken(dir, { repo: item.repo, number: item.number });
+    if (result.end === 'interrupted') return failed;
+    if (result.end === 'waiting' && STAY_UP.has(result.reason)) { waiting.add(key); continue; }
+    settled.add(key);
+    if (result.end === 'faulted' || result.end === 'refused' || result.end === 'waiting') failed = true;
+  }
+}
+
+const VERBS = { once: { run: once, usage: USAGE } };
+
+async function run(argv, deps = realDeps) {
+  const verb = argv[0];
+  const entry = typeof verb === 'string' && Object.hasOwn(VERBS, verb) ? VERBS[verb] : null;
+  if (!entry) { deps.stdout(`${USAGE}\n`); return 2; }
+  try { return await entry.run(argv.slice(1), deps); } catch (err) {
+    deps.stdout(`${collapse(err && err.message ? err.message : String(err), 300)}\n`);
+    return 1;
+  }
+}
+
+module.exports = { VERBS, USAGE, run, realDeps };
+
+if (require.main === module) run(process.argv.slice(2), realDeps).then((code) => { process.exitCode = code; });

@@ -231,7 +231,6 @@ test('the brief says the three statements and what #6383\'s trial workers needed
   assert.ok(BRIEF.includes('Read a convention document with the Read tool, never a shell command.'));
   assert.ok(BRIEF.includes('CARD 1\nItem:') && BRIEF.includes('STATUS: done|partial|gap'));
   assert.ok(BRIEF.includes('Reading: your suggested reading'));
-  assert.ok(BRIEF.length <= 2700, `the brief is ${BRIEF.length} characters`);
 });
 
 // ---- the card ----

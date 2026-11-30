@@ -27,6 +27,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `work/` | In the item's folder; the working copy | the engine | the engine |
 | `findings.json` | In the item's folder; the text is the reviewer's, written by the engine | the engine | the engine |
 | `workers/` | In the item's folder; the workers' output | the engine | the engine |
+| `settings/` | In the engine's folder; the launcher's `worker-{engine pid}-{hex}.settings.json` while a worker runs (a hard kill leaves them; the resume removes those of a dead engine) | the launcher | the launcher |
 | `workers/{name}.tally.jsonl` | In the item's folder; one worker's running token tally, appended after every message | the engine | the engine, which reads a partial one after a restart |
 | `workers/{name}.out.jsonl` | In the item's folder; every line one worker printed, without the `stream_event` lines | the engine; the text is the worker's | the engine |
 | `workers/test-{tag}/` | In the item's folder, while a test command runs; its private temporary directory | the test command | the test command |
@@ -97,7 +98,7 @@ A `refused` or `waiting` event's `reason` must be one of its list, `paused` and 
 
 The finished worker block's `rewritten` is in addition to the worker block's fields. The handoff card's labels each start a line, in this order, once.
 
-The checkpoint's `restarts` holds counts keyed `{station}.{step}`, per visit, and one additive key `silences`: consecutive silent ends, reset by any other end. The checkpoint also carries these additive keys, each optional for a reader: `base`, `visit`, `starts`, `startTree`, `startCard`, `ends`, `engine`, `committing`, `held`, `tested`, `pending`. `startCard` is the card the running try started from, `null` when it started with none, written in the same checkpoint write as `startTree`. `engine` is `null` or `{pid, bootId}`; `bootId` is `null` when the machine's boot id could not be read, and a reader compares boots with `sameBoot` in `lock.js`, which treats `null` as unknown.
+The checkpoint's `restarts` holds counts keyed `{station}.{step}`, per visit, and one additive key `silences`: consecutive silent ends, reset by any other end. The checkpoint also carries these additive keys, each optional for a reader: `base`, `visit`, `starts`, `startTree`, `startCard`, `ends`, `engine`, `committing`, `held`, `tested`, `pending`. `startCard` is the card the running try started from, `null` when it started with none, written in the same checkpoint write as `startTree`. `engine` is `null` or `{pid, bootId}`; `bootId` is `null` when the machine's boot id could not be read, and a reader compares boots with `sameBoot` in `lock.js`, which treats `null` as unknown. While a worker step runs, `worker` is `{name, step, try, tally}` (`tally` is the path of its tally file inside the item's folder) and `engine` is set; while Test runs, only `engine` is. `last` is the last step that ended, and with `ends` (the visit's tries that ended badly, each `{outcome, reason, card}` and, where the next try needs it, `account`, `question` and `reading`) it says what comes next: `last.try` above the number of `ends` is a Build whose last try passed, and `build · implement` with try 0 is a visit that has not started a worker.
 
 Token kinds: `input`, `output`, `cacheWrite`, `cacheRead`
 

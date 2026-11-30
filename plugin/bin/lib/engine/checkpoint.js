@@ -18,6 +18,7 @@
 // starts, startTree, startCard, ends, engine, committing, held, tested, pending; and restarts as a map of
 // "station.step" (plus "silences") to a non-negative integer. `startCard` is the card the running try started from
 // (null: it started with none), written in the same checkpoint write as `startTree` so the two never disagree.
+const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
 const { validateCheckpoint, validateEvent } = require('./shapes');
@@ -146,6 +147,12 @@ function replayPending({ dir, itemDir: item, now, account, validate }) {
 
 const readCard = (item) => files.readText(file(item, 'handoff-card.txt'));
 const writeCard = (item, text) => files.writeAtomic(file(item, 'handoff-card.txt'), text);
+// The restore of a try that started with no card: the file is removed (a link is refused, never followed); absent is fine.
+function removeCard(item) {
+  const target = file(item, 'handoff-card.txt');
+  files.refuseLink(target);
+  fs.rmSync(target, { force: true });
+}
 
 function readObject(item, name) {
   const parsed = readJson(item, name);
@@ -171,5 +178,5 @@ function assertItemFolder(item, what = 'the call') {
 
 module.exports = {
   itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending,
-  readCard, writeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
+  readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };

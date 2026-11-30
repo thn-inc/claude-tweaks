@@ -146,6 +146,18 @@ test('replayPending on an item without a checkpoint does nothing', () => {
   assert.deepStrictEqual(cp.replayPending({ dir, itemDir: i, now: NOW, account: 'a1' }), { replayed: false, written: false, checkpoint: null });
 });
 
+test('removeCard deletes the card (a restore to a try that started with none), is fine when it is absent, and refuses a link', () => {
+  const { i } = item();
+  cp.removeCard(i);
+  cp.writeCard(i, 'CARD 1\n');
+  cp.removeCard(i);
+  assert.strictEqual(cp.readCard(i), null);
+  fs.writeFileSync(path.join(i, 'elsewhere'), 'x');
+  fs.symlinkSync(path.join(i, 'elsewhere'), path.join(i, 'handoff-card.txt'));
+  assert.throws(() => cp.removeCard(i), (e) => e.code === 'ENGINE_FILE_IS_LINK');
+  assert.ok(fs.existsSync(path.join(i, 'elsewhere')));
+});
+
 test('card, admit and material round trip; absent reads as null; no temporary file stays', () => {
   const { i } = item();
   assert.deepStrictEqual([cp.readCard(i), cp.readAdmit(i), cp.readMaterial(i)], [null, null, null]);
