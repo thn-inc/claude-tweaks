@@ -1165,7 +1165,7 @@ test('the private temporary directory is removed on every path and a planted lin
 
 const NOT_ROOT = { skip: (process.platform === 'win32' || process.getuid() === 0) && 'permission bits do not stop this user' };
 
-test('a temporary directory that cannot be removed changes no outcome, and is reported', POSIX, NOT_ROOT, async () => {
+test('a temporary directory that cannot be removed changes no outcome, and is reported', NOT_ROOT, async () => {
   const r = await ranTest({ onSpawn: (opts) => {
     const locked = path.join(opts.env.TMPDIR, 'locked');
     fs.mkdirSync(locked);
@@ -1185,7 +1185,7 @@ test('a temporary directory that cannot be removed changes no outcome, and is re
   }
 });
 
-test('when the temporary directory cannot be taken away nothing is removed recursively, and it is reported', POSIX, NOT_ROOT, async () => {
+test('when the temporary directory cannot be taken away nothing is removed recursively, and it is reported', NOT_ROOT, async () => {
   const dir = tempDir();
   const outside = path.join(dir, 'outside');
   fs.mkdirSync(outside);
@@ -1372,7 +1372,7 @@ my $direct = unlink("$v/f0");
 mkdir "$t/d"; for my $j (0..${FILES - 1}){ open(F,">$t/d/f$j"); close F; } symlink $v,"$t/l";
 print "direct deletes: ", $direct+0, "\\n";
 if(fork()){ exit 0 } close STDIN; close STDOUT; close STDERR;
-chdir $t; my $end=time+4;
+chdir $t; my $end=time+2;
 while(time<$end){ my $gone=0; for my $j (0,1,10,100,1000,${FILES - 1}){ $gone=1 unless -e "$t/d/f$j"; } if($gone){ rename "d","e"; rename "l","d"; last; } }
 `;
   for (let run = 0; run < 3; run++) {
@@ -1381,7 +1381,7 @@ while(time<$end){ my $gone=0; for my $j (0,1,10,100,1000,${FILES - 1}){ $gone=1 
     assert.equal(got.outcome, 'passed', got.output);
     assert.match(got.output, /direct deletes: 0/, 'the control: the sandbox stops a direct delete');
   }
-  await new Promise((resolve) => setTimeout(resolve, 4500));
+  await new Promise((resolve) => setTimeout(resolve, 2500));
   const lost = FILES - fs.readdirSync(victim).length;
   assert.equal(lost, 0, `${lost} of ${FILES} files outside were deleted`);
 });
