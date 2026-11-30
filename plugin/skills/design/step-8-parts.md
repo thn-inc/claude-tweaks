@@ -8,7 +8,7 @@ Split the chosen approach into the parts that become issues, with the maintainer
 
 Add `## Parts` after `## Builder check`, with `Status: in-progress`. From the chosen approach and the storyboard, work out the parts with the maintainer: each part is one unit a builder can plan and ship, and the part that makes the order visible to a user goes last. A part for another repository names it in Repository.
 
-Write them in the table `bin/lib/design-session/parts.js`'s header comment defines — columns, sizes, `Waits for` entries, Issue marks. That header is the one definition; this step never restates it.
+Write them in the table `bin/lib/design-session/parts.js`'s header comment defines — columns, sizes, `Waits for` entries, Issue marks. That header is the one definition; this step never restates it. Under the parts table, with a line of text between, write the blockers table the same file's header defines.
 
 ## 2. Check
 
@@ -16,8 +16,20 @@ Write them in the table `bin/lib/design-session/parts.js`'s header comment defin
 node "${CLAUDE_PLUGIN_ROOT}/bin/design-session.js" parts --folder "{folder}"
 ```
 
-Exit 1 → fix every reported error until it exits 0. Exit 2 → stop and show stderr. On exit 0 write `estimate.line` under the table exactly as printed.
+Exit 1 → fix every reported error until it exits 0. Exit 2 → stop and show stderr. On exit 0 write `estimate.line` under the table exactly as printed, and `lines.chain` and `lines.waves` under it, also exactly as printed.
 
-## 3. Confirm
+## 3. Cut the chain
 
-Show the table and the estimate. Ask in a plain message whether the parts are right; change them until the maintainer says so. Append the parts decision to `## Decisions` (`by: maintainer`), set `Status: done`, then run `status` and continue.
+The check reads the chain from the `Waits for` entries, so the chain it prints is the chain of the declared blockers, not a verified fact: it does not check that a part truly needs what its row says. A blocker's kind and reason are your judgment, and the maintainer approves them as that.
+
+1. Write a row for every blocker and every pair of parts that share files.
+2. Run the check and read the longest chain.
+3. For each `interface` blocker on a long chain, and each `overlap` blocker whose edits only add, make the part wait for the earliest part that fixes the shape: set its row to `Blocks: no`, take the entry out of `Waits for`, and fill `Needs`. The printed `loosenable` chains show where to look.
+4. Run the check again. Where a part lost something it still needs, add a direct blocker with its own row. This is a judgment step: a part that now needs the code of one it only used the shape of is one case, a part that merges into files another rewrote is another.
+5. Show the parts, the blockers, the chain before and after, and the waves, and name each side-by-side pair that has a part you expect to be high-risk.
+
+When several parts wait for one part only for its shapes, propose a first part that fixes them, and let those parts wait for it.
+
+## 4. Confirm
+
+Ask in a plain message whether the parts and blockers shown are right; change them until the maintainer says so. Append the parts decision to `## Decisions` (`by: maintainer`), set `Status: done`, then run `status` and continue.

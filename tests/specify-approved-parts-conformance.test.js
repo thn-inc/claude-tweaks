@@ -90,6 +90,10 @@ const FACTS = {
     [/Parts in `filing\.leftFor` are not filed: Step 9's summary lists each as left for that repository's run/, 'F3a leftFor not filed'],
     [/Parts in `filing\.skipped` are already filed, by a sibling repository's earlier run, and are never filed again/, 'F3b skipped never filed again'],
     [/carries `## Worth-it measure` followed by `measure` word for word/, 'F6 parent carries the measure'],
+    [/\*\*Prerequisites from the rows\.\*\* Each part in `filing\.file` carries `rows`, and its `## Prerequisites` is written from them/, 'P1 prerequisites are written from the rows'],
+    [/A `yes` row is a blocker, written with its `Why`/, 'P2 a yes row is a blocker with its Why'],
+    [/A `no` row's `Needs` goes into the body of both parts, with the sentence that the two are built side by side/, 'P3 a no row puts Needs in both bodies, side by side'],
+    [/A part with no rows has its `## Prerequisites` written as today/, 'P4 a part with no rows is written as today'],
   ],
   overlap: [
     [/On an approved parts list, each approved part is a design section here/, 'O1 parts are design sections'],
@@ -120,6 +124,13 @@ test('every approved-parts region states every fact, each exactly once', () => {
 test('AC1.1: an approved list\'s parts become the work units, in order, with their names and blockers', () => {
   pinFacts('check', 'F1', 'F0');
   pinFacts('units', 'U0', 'F2');
+});
+
+test('AC10.3: each unit\'s Prerequisites come from its rows', () => {
+  pinFacts('units', 'P1', 'P2', 'P3', 'P4');
+  const units = REGIONS.units(DM);
+  const chain = chainOf(['- **The units.**', '- **Prerequisites from the rows.**', '- **Other repositories\' parts.**'], 'units');
+  chain(units);
 });
 
 test('AC2.2: no gate changes an approved part\'s name, size or blockers without asking', () => {
