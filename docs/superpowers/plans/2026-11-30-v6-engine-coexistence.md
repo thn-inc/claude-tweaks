@@ -72,6 +72,7 @@ The orchestrator stops for the maintainer. It never merges a red row.
 ### Task 1: Harness, and row 1 — an open issue under the engine's claim
 
 **Role:** judgment
+**Review risk:** high
 **Files:**
 - Create: `tests/bin-lib/engine/coexistence.test.js`
 - Test: `tests/bin-lib/engine/coexistence.test.js`
@@ -172,6 +173,7 @@ git commit -m "Add v6 coexistence test row 3 — reconcile on a closed issue, re
 
 ### Task 3: Row 2 — the engine-claimed open issue, seen by tidy's scan
 
+**Review risk:** high
 **Files:**
 - Modify: `tests/bin-lib/engine/coexistence.test.js`
 - Test: `tests/bin-lib/engine/coexistence.test.js`
@@ -181,15 +183,14 @@ git commit -m "Add v6 coexistence test row 3 — reconcile on a closed issue, re
 - Consumes: Task 1's helpers, and these `run(argv, deps)` exports:
   - `plugin/bin/list-claims.js`
   - `plugin/bin/read-claims.js`
-  - `plugin/bin/stale-claim-pr.js`
-- Each is driven with fake deps, in the way `tests/list-claims-cli.test.js`, `tests/read-claims-cli.test.js` and `tests/stale-claim-pr-cli.test.js` drive them.
+- Each is driven with fake deps, in the way `tests/list-claims-cli.test.js` and `tests/read-claims-cli.test.js` drive them.
+- `stale-claim-pr.js` is not driven here. It takes a claim the caller already judged stale (its `--claim-file` is "the stale claim blob's raw JSON text"), so tidy never calls it for a live claim. It is driven in Task 5, row 5.
 
 - [ ] **Step 1: Write the row 2 test**
 
 `test('AC1.1 AC2.1 AC3.1 row 2: tidy keeps a live engine claim on an open issue and only lists it', …)`. The state is the same as row 1's: open issue 7, a live engine claim and `bot:in-progress`. Drive each helper that tidy's claim scan calls (as `scan-procedures.md` and `issue-claims-backstops.md` name them), with the deps fakes recording every gh call:
 - **`list-claims.js`:** assert exit 0, and that its output lists `claims/issue-7.json`. This is the listing.
-- **`stale-claim-pr.js`:** assert it does not report issue 7's claim as stale or reclaimable at `NOW`. This pins the 8760-hour TTL being read from the claim (Review Focus 2).
-- **`read-claims.js`:** assert exit 0, and assert whatever it reports for 7. A listing of "unsettled" is allowed, since tidy only lists.
+- **`read-claims.js`:** assert exit 0, and that its row for issue 7 carries `state: 'live'` at `NOW`. Its state is `classifyClaimBlob(r.content, now).state` (read-claims.js:103), so this pins the 8760-hour TTL being read from the claim (Review Focus 2). The control: the same claim with `ttlHours` removed reports `'stale'`.
 - For every helper: `writesIn(calls)` is `[]` and the forge snapshot is unchanged.
 - The behaviour string per helper is what it printed for issue 7. If a helper's argv or deps differ from the names here, follow the helper's own test file, and keep every assertion.
 
@@ -247,15 +248,17 @@ git commit -m "Add v6 coexistence test row 4 — a closed accept:pending issue i
 - Modify: `tests/bin-lib/engine/coexistence.test.js`
 - Test: `tests/bin-lib/engine/coexistence.test.js`
 - Waived `plugin/bin/lib/flow/pr-body.js`: read only. Step 1 reads `runMarkerHtml`, `runMarkerPlain` and `hasRunMarker` before writing the PR body fixture (spec Gotchas).
+- Waived `plugin/skills/_shared/github-pr-scan.md` and `plugin/skills/tidy/scan-procedures.md`: read only. Step 1 reads them live as the declared contract of tidy's PR listing (Planning Decisions, row 5).
 
 **Interfaces:**
 - Consumes:
   - Task 1's helpers
   - `pruneRemoteFixture` / `git` from `tests/bin-lib/reconcile/prune-remote-fixtures.js`
   - `pruneRemote({ cwd, integration, dryRun: false, resolvePr, resolvePrBulk, … })` from `plugin/bin/lib/reconcile/prune-remote.js`
-  - `archiveBranches` and `SCOPE_PATTERNS` from `plugin/bin/lib/reconcile/archive-branches.js`
+  - `archiveBranches` and `inScope(branch, worktrees)` from `plugin/bin/lib/reconcile/archive-branches.js`. `SCOPE_PATTERNS` is module-local and not exported, and AC4 forbids exporting it.
   - `probeBranches({ scope, integrationBranch, run })` from `plugin/bin/lib/residue/probes/branches.js`
-  - `hasRunMarker` and `runMarkerHtml` from `pr-body.js`
+  - `hasRunMarker` and `composePrEarlyBody({ runId, specSummary, target, nextStep, fixesLines })` from `pr-body.js`. `runMarkerHtml` is not exported.
+  - `readText()` from `tests/helpers/read-skill.js`, for tidy's PR-scan prose
   - `runIdFromPrBody` from `plugin/bin/lib/dispatch/resume-eligibility.js`
   - `stale-claim-pr.js`'s `run`
 
@@ -264,14 +267,21 @@ git commit -m "Add v6 coexistence test row 4 — a closed accept:pending issue i
 The fixture is a local work repo and a bare origin. Build it with `pruneRemoteFixture` if it fits, else `initRepo` from `tests/helpers/git-fixtures.js` with an inline identity, never `git config user.*`. `main` has one commit. `item/7-1` has one more commit that is not on `main`, and is pushed to origin. Take `refsOf` snapshots of both repos.
 
 `test('AC1.1 AC2.1 AC3.1 row 5: an open engine pull request with no v6 run marker is owned by no v6 run and left alone', …)`. The PR fixture is `{ number: 9, state: 'OPEN', author: { login: ENGINE.login }, headRefName: 'item/7-1', body: 'Built by the engine.\n\nFixes #7' }`. Then:
-- **Marker readers.** Assert `hasRunMarker(body) === false` and `runIdFromPrBody(body) === null`. The control: `hasRunMarker(runMarkerHtml('2026-11-30T050316-spec-7') + '\n' + body) === true`.
+- **Marker readers.** Assert `hasRunMarker(body) === false` and `runIdFromPrBody(body) === null`. The control: a body from `composePrEarlyBody({ runId: '2026-11-30T050316-spec-7', … })`, the v6 PR path's own composer, makes both readers detect a run: `hasRunMarker` is `true` and `runIdFromPrBody` returns that id.
+- **Tidy's PR listing (prose; Step 4.8 `repo-wide` scope).** Tidy's PR scan has no code entry point. Pin its declared contract on the live text through `readText()`, with an `assertPrScan(scanText, proceduresText)` helper that gives each fact its own message:
+  - `'fresh PR not listed'`: `_shared/github-pr-scan.md` lists a non-stale PR as an informational `awaiting review` row
+  - `'plugin-created not marker-gated'`: plugin-created detection is the `<!-- claude-tweaks-run:` marker, so a marker-less engine PR is never treated as a v6 run's PR (items 9 and 11)
+  - `'stale PR close not judgment'`: a stale open PR's recommendation is `Close (GitHub) or Resume — judgment call`
+  - `'tidy GitHub mutation not staged'`: `tidy/scan-procedures.md` Step 4.8 says its GitHub mutations "are never autonomous in /tidy"
+
+  Assert it passes on the live text. Then add one message-matched control per fact: mutate only that clause in memory, `assert.notEqual` the mutated text against the live text, and expect exactly that fact's message.
 - **Tidy's stale-claim PR helper.** `stale-claim-pr.js` `run`, with fake gh listing this PR and the engine claim for 7. Assert it pairs no run with PR 9, and writes nothing.
 - **Reconcile.** `pruneRemote` with `resolvePr`/`resolvePrBulk` answering PR 9 OPEN for `item/7-1`, with pushes caught by a PATH spy or the fixture's own push wrapper. Assert both repos' refs are unchanged and there are no writes.
 
 - [ ] **Step 2: Write the row 6 test**
 
 `test('AC1.1 AC2.1 AC3.1 row 6: a kept item/7-1 branch is not a v6 run branch — reconcile and the residue probe leave it', …)`. The state is the same fixture with no PR (`resolvePr`/`resolvePrBulk` answer none). Then:
-- **Scope.** Assert `SCOPE_PATTERNS.some((re) => re.test('item/7-1')) === false`. The control: `SCOPE_PATTERNS.some((re) => re.test('worktree-flow-record-7')) === true`.
+- **Scope.** Assert `inScope('item/7-1', []) === false`. The control: `inScope('worktree-flow-record-7', []) === true`.
 - **Reconcile.** Run `pruneRemote` and `archiveBranches` over the fixture (non-dry-run, local only). Assert the refs of both repos are unchanged.
 - **Residue probe.** Run `probeBranches({ scope: { ran: true }, integrationBranch: 'origin/main', run })`, with `run` executing real git in the work repo. Assert no finding names `item/7-1` (it is unmerged) and the refs are unchanged.
 - The behaviour string for each tool is its returned record for `item/7-1` (deleted, archived, finding, or skipped with reason).
