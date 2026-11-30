@@ -6,7 +6,8 @@
 //   ended        (reason null)                         a success result and exit 0
 //   died         (launch-error | exit)                 not started, or the engine could not go on recording it | any other end
 //   ceiling      (turns | context)                     stopped after a main-thread turn that would have gone on
-//   interrupted  (silence | engine-restart | pause)    stopped by the silence limit or by the caller's signal
+//   interrupted  (silence | engine-restart | pause)    stopped by the silence limit or by the caller's signal, or ended
+//                                                      by itself with that signal aborted by the time its end was seen
 // `ended` says nothing about the work. The first cause wins: a later one changes nothing, the child's own exit
 // included. A refused launch throws, with no file written. Once the spawn was tried the promise resolves and the tally
 // is closed exactly once; when the closing line itself cannot be written, `detail` says so and the next engine closes
@@ -18,6 +19,14 @@
 // exited REAP_DEADLINE_MS after the SIGKILL is named in `detail` and left. The child is never detached and no signal
 // goes to a process group: it shares the engine's, which the machine agent stops as one. A process that a worker left
 // behind when it ended by itself is not found.
+//
+// The next engine. A worker can outlive an engine that was killed hard. So its process is written to its tally as
+// {"pid","started"} before its input is sent (with no input `claude -p` does no work), and a test command's to
+// `{outDir}/test-<tag>.pid.json`, removed at the end; what cannot be recorded is stopped. `killRecorded` kills a recorded
+// process that is still the same one; one recorded without its start time is never signalled. A process is not recorded
+// for the moment between its start and the listing. A hard kill also leaves, with no owner, `worker-*.settings.json` in
+// the settings directory and `test-*` or `gone-*` directories and `test-*.pid.json` files in the output directory: the
+// part that resumes an item must kill what the pid files name and then sweep them all.
 //
 // Programs. The CLI itself runs outside the sandbox and starts programs by name with the working copy as its
 // directory. So the working copy, which an earlier worker wrote, may not supply one: the child's PATH, `bin` and the
@@ -32,12 +41,13 @@
 // in the working copy, with a private temporary directory (mode 0700, made under `outDir` by a fresh random name) as its
 // TMPDIR. It resolves to { outcome: passed|failed|interrupted, reason, code, signal, output, cut, detail }. `passed` is
 // exit 0; any other exit, or a signal of its own, is `failed`, as is a start that failed (reason launch-error); an abort
-// or silence is `interrupted` (reasons pause, engine-restart, silence); `reason` is null otherwise. A failure of
-// `sandbox-exec` itself (exit 71, a profile it cannot parse) is not told apart: it reads as `failed` with reason null.
-// `output` is stdout and stderr in arrival order, the last `commandOutput` UTF-16 code units of it, all of it the
-// command's: when it was longer, `cut` is true and its first line says how much is kept. What the engine has to say (the
-// launch error, a signal that could not be sent, a pipe that did not close, a temporary directory that was not removed)
-// is `detail`, null when there is nothing; it may carry text the child caused: untrusted.
+// or silence is `interrupted` (reasons pause, engine-restart, silence); `reason` is null otherwise. Before the command,
+// `exit 0` runs under the same profile and the same rules: when that fails, `sandbox-exec` or the profile did (exit 71, a
+// profile it cannot parse), the command is not run and the result is `failed` with reason launch-error, a fault of the
+// setup. `output` is stdout and stderr in arrival order, at most `commandOutput` UTF-16 code units: all of it the
+// command's, or, when that was longer, `cut` is true, the first line says how much is kept and the rest is the end of it.
+// What the engine has to say (the launch error, a signal that could not be sent, a pipe that did not close, a file or
+// directory that was not removed) is `detail`, null when there is nothing; it may carry text the child caused: untrusted.
 //
 // The temporary directory is taken away before it is removed. A command that exits by itself can leave a descendant
 // that still writes there, and removing by path while it swaps a subdirectory for a link would delete what the link
@@ -66,8 +76,12 @@ const KILL_GRACE_MS = 5000;
 const REAP_DEADLINE_MS = 5000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const LIST_TIMEOUT_MS = 2000;
+const LOOK_MS = 500;
 const PS = '/bin/ps';
 const STDERR_KEPT = 2000;
+const MIN_OUTPUT = 100;
+// What runs first under a test command's profile: it fails only when `sandbox-exec` or the profile does.
+const NOTHING = 'exit 0';
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const describe = (err) => String((err && (err.message || err.code)) || err).split('\n')[0];
@@ -155,12 +169,25 @@ function outsideTarget(p, name, copies) {
   return real;
 }
 
-// The sandbox protects `.git` by its path. A `.git` that leads to a directory inside the working copy would leave the
-// real git directory writable under its other name.
-function assertGitDirectory(workingCopy) {
+// What git reads for this working copy, as real paths: `.git`, the git directory a gitfile names (a linked worktree's),
+// and the common directory that one names. The sandbox protects each by its path, and a `.git` that leads to a directory
+// inside the working copy would leave the real git directory writable under its other name.
+function gitPathsOf(workingCopy) {
   const git = path.join(workingCopy, '.git');
   const { type } = lstatType(git);
-  if (type === 'missing' || type === 'directory') return;
+  if (type === 'missing') return [git];
+  const gitDir = type === 'directory' ? git : gitfileTarget(workingCopy, git, type);
+  let named;
+  try {
+    named = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').replace(/[\r\n]+$/, '');
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw new Error(`the working copy's commondir cannot be read: ${describe(err)}`);
+    return [...new Set([git, gitDir])];
+  }
+  return [...new Set([git, gitDir, outsideTarget(path.resolve(gitDir, named), "the working copy's common git directory", [workingCopy])])];
+}
+
+function gitfileTarget(workingCopy, git, type) {
   if (type !== 'file') throw new Error(`the working copy's .git must be a directory or a gitfile, got ${type}`);
   const bytes = fs.readFileSync(git);
   const text = bytes.toString('utf8');
@@ -173,7 +200,7 @@ function assertGitDirectory(workingCopy) {
   const parts = named.split('/').filter((p) => p !== '' && p !== '.');
   const climb = named.startsWith('/') ? 0 : parts.findIndex((p) => p !== '..');
   if (parts.slice(climb).includes('..')) throw new Error("the working copy's gitdir must hold no .. after its first name");
-  outsideTarget(path.resolve(workingCopy, named), "the working copy's gitdir", [workingCopy]);
+  return outsideTarget(path.resolve(workingCopy, named), "the working copy's gitdir", [workingCopy]);
 }
 
 // macOS ends TMPDIR in a slash.
@@ -213,8 +240,7 @@ function checkLaunch(opts, deps) {
       if (env[name] !== undefined) outsideTarget(withoutTrailingSlash(env[name]), name, copies);
     }
   }
-  assertGitDirectory(realCopy);
-  return { workingCopy: realCopy, readPaths: realReads, outDir, settingsDir, homes };
+  return { workingCopy: realCopy, readPaths: realReads, outDir, settingsDir, homes, gitPaths: gitPathsOf(realCopy) };
 }
 
 // What may start programs for a launch, with the working copy left out. `real(p)` is the path's real form, or null when
@@ -267,7 +293,7 @@ function assertCount(value, name, max = Number.MAX_SAFE_INTEGER) {
   }
 }
 
-function assertWorkerOptions({ step, worker, input, model, name }) {
+function assertWorkerOptions({ step, worker, input, model, account, name }) {
   if (!step || !Array.isArray(step.tools)) throw new TypeError('step.tools must be an array');
   assertCount(step.turns, 'step.turns');
   assertCount(step.context, 'step.context');
@@ -275,6 +301,7 @@ function assertWorkerOptions({ step, worker, input, model, name }) {
   assertCount(worker.commandOutput, 'worker.commandOutput');
   if (typeof input !== 'string') throw new TypeError('input must be a string');
   if (typeof model !== 'string' || model === '') throw new TypeError('model must be a non-empty string');
+  if (typeof account !== 'string' || account === '') throw new TypeError('account must be a non-empty string');
   if (typeof name !== 'string' || !NAME.test(name)) throw new TypeError(`name must match ${NAME}`);
 }
 
@@ -313,8 +340,10 @@ function descendantsOf(roots, processes) {
 
 // Lists the descendants of `pid`, then signals `pid` alone. The returned `finish({ rootAlive })` sends SIGKILL to `pid`
 // (unless it has exited) and to every descendant whose start time still matches, with any they started since. `listed`
-// is false once a listing failed: a descendant may then have been missed. `notes` says each signal that failed.
-function killTree(pid, signal, deps) {
+// is false once a listing failed: a descendant may then have been missed. `notes` says each signal that failed. A caller
+// that did not start `pid` passes `identified`, its record and the listing that record was found in: `finish` then signals
+// `pid` only while its start time still matches.
+function killTree(pid, signal, deps, identified = null) {
   const own = withDefaults(deps);
   const tree = { listed: true, notes: [], finish };
   const send = (target, what) => {
@@ -329,17 +358,67 @@ function killTree(pid, signal, deps) {
       return [];
     }
   };
-  const known = descendantsOf([pid], list());
+  const known = descendantsOf([pid], identified ? identified.processes : list());
   send(pid, signal);
 
   function finish({ rootAlive }) {
     const reused = (p) => known.some((k) => k.pid === p.pid && k.started !== p.started);
     const now = rootAlive || known.length > 0 ? list().filter((p) => !reused(p)) : [];
+    const root = rootAlive && (identified === null || now.some((p) => isSameProcess(p, identified.record))) ? [pid] : [];
     const still = known.filter((k) => now.some((p) => p.pid === k.pid)).map((k) => k.pid);
-    const since = descendantsOf([...(rootAlive ? [pid] : []), ...still], now).map((p) => p.pid);
-    for (const target of [...(rootAlive ? [pid] : []), ...still, ...since]) send(target, 'SIGKILL');
+    const since = descendantsOf([...root, ...still], now).map((p) => p.pid);
+    for (const target of [...root, ...still, ...since]) send(target, 'SIGKILL');
   }
   return tree;
+}
+
+const isSameProcess = (a, b) => a.pid === b.pid && a.started === b.started;
+
+// A process this engine started, as it is recorded for the next one. `started` is null when it could not be read.
+function processRecord(pid, deps) {
+  let found;
+  try { found = deps.listProcesses().find((p) => p.pid === pid); } catch { /* recorded without its start time */ }
+  return { pid, started: found ? found.started : null };
+}
+
+// Kills a process an earlier engine recorded as { pid, started }, with its descendants, by the steps of a stop. Resolves
+// to { result, notes }:
+//   gone            no process has the pid; what it may have left behind cannot be found
+//   killed          it was signalled and has exited, its listed descendants were signalled
+//   not-killed      it was signalled, and was not seen to exit within REAP_DEADLINE_MS of the SIGKILL
+//   not-identified  a process has the pid and its start time is not the recorded one (null never matches), or the
+//                   processes could not be listed: nothing was signalled
+async function killRecorded(record, deps) {
+  const own = withDefaults(deps);
+  if (!record || !Number.isInteger(record.pid) || record.pid <= 1) return { result: 'not-identified', notes: [] };
+  const look = () => {
+    let processes;
+    try { processes = own.listProcesses(); } catch { return { processes: [], state: 'unknown' }; }
+    const found = processes.find((p) => p.pid === record.pid);
+    const same = found && typeof record.started === 'string' && isSameProcess(found, record);
+    return { processes, state: same ? 'same' : found ? 'other' : 'absent' };
+  };
+  const isOver = (state) => state === 'absent' || state === 'other';
+  // Looks until the process is over or `ms` have passed.
+  const watch = async (ms) => {
+    let { state } = look();
+    for (let waited = 0; !isOver(state) && waited < ms; waited += LOOK_MS) {
+      await new Promise((resolve) => { own.timers.setTimeout(resolve, LOOK_MS); });
+      ({ state } = look());
+    }
+    return state;
+  };
+
+  const first = look();
+  if (first.state === 'absent') return { result: 'gone', notes: [] };
+  if (first.state !== 'same') return { result: 'not-identified', notes: first.state === 'unknown' ? ['the processes could not be listed'] : [] };
+  const tree = killTree(record.pid, 'SIGTERM', own, { record, processes: first.processes });
+  let state = await watch(KILL_GRACE_MS);
+  tree.finish({ rootAlive: !isOver(state) });
+  if (!isOver(state)) state = await watch(REAP_DEADLINE_MS);
+  const notes = [...(tree.listed ? [] : ['the processes it started could not all be listed']), ...tree.notes];
+  return isOver(state) ? { result: 'killed', notes }
+    : { result: 'not-killed', notes: [...notes, `process ${record.pid} was not seen to exit after SIGKILL`] };
 }
 
 // ---- running one child ----
@@ -347,10 +426,12 @@ function killTree(pid, signal, deps) {
 const launchError = (detail) => ({ outcome: 'died', reason: 'launch-error', detail });
 
 // Starts one child and waits for its end. Resolves, never rejects, to { cause, code, exitSignal, notes }: `cause` is
-// the first thing that stopped it, null when it ended by itself. `onStdout` and `onStderr` get (chunk, stop); a throw
-// from either stops the child. A `silenceMs` of null means no silence limit. Once this resolves every timer and the
+// the first thing that stopped it, null when it ended by itself with `signal` not aborted: who stops the engine may signal
+// the child with it, and the child's end can then be seen before the engine's own abort. `onStart` gets { pid, started } of
+// a child that runs, before any input does. `onStdout` and `onStderr` get (chunk, stop); a throw from any of the three
+// stops the child. A `silenceMs` of null means no silence limit. Once this resolves every timer and the
 // abort listener are gone and no further chunk is delivered.
-function supervise({ file, args, options, input, silenceMs, signal, onStdout, onStderr }, deps) {
+function supervise({ file, args, options, input, silenceMs, signal, onStart, onStdout, onStderr }, deps) {
   return new Promise((resolve) => {
     let child = null;
     let cause = null;
@@ -373,6 +454,7 @@ function supervise({ file, args, options, input, silenceMs, signal, onStdout, on
       clear(silenceTimer);
       clear(phaseTimer);
       if (signal) signal.removeEventListener('abort', onAbort);
+      if (signal && signal.aborted) cause ??= aborted();
       if (tree && !tree.listed) notes.push('the processes it started could not all be listed');
       if (tree) notes.push(...tree.notes);
       resolve({ cause, code: exit && exit.code, exitSignal: exit && exit.signal, notes });
@@ -417,8 +499,10 @@ function supervise({ file, args, options, input, silenceMs, signal, onStdout, on
       settle();
     }
 
+    const aborted = () => ({ outcome: 'interrupted', reason: signal.reason === 'pause' ? 'pause' : 'engine-restart', detail: null });
+
     function onAbort() {
-      stop({ outcome: 'interrupted', reason: signal.reason === 'pause' ? 'pause' : 'engine-restart', detail: null });
+      stop(aborted());
     }
 
     function heard() {
@@ -462,6 +546,7 @@ function supervise({ file, args, options, input, silenceMs, signal, onStdout, on
       }
       if (signal) signal.addEventListener('abort', onAbort);
       heard();
+      if (Number.isInteger(child.pid)) onStart(processRecord(child.pid, deps));
       child.stdin.end(input);
       if (signal && signal.aborted) onAbort();
     } catch (err) {
@@ -550,6 +635,15 @@ function naturalEnd({ code, exitSignal }, result, stderr) {
   return { outcome: 'died', reason: 'exit', detail: [how, said, line && line.trim()].filter(Boolean).join(': ') };
 }
 
+// A process the next engine could not find must not run: its record is written or it is stopped.
+function recorded(where, write) {
+  try {
+    write();
+  } catch (err) {
+    throw new Error(`${where} could not be written: ${describe(err)}`);
+  }
+}
+
 // Creates `file` for this launch alone and records it in `made` before a byte is written.
 function createExclusive(file, flag, made) {
   const fd = fs.openSync(file, flag, 0o600);
@@ -574,7 +668,7 @@ async function launchWorker(opts, deps) {
     ? toolchainReads(testCommand, { checked, programs, toolchain: own.toolchain })
     : [];
   const readPaths = [...new Set([...checked.readPaths, ...roots])];
-  const settings = workerSettings({ tools: step.tools, testCommand, readPaths });
+  const settings = workerSettings({ tools: step.tools, testCommand, readPaths, denyWrite: checked.gitPaths });
   const settingsFile = path.join(settingsDir, `worker-${process.pid}-${crypto.randomBytes(8).toString('hex')}.settings.json`);
   const args = workerArgs({ tools: step.tools, settingsFile, model, effort });
   const childEnv = workerEnv({ ...env, PATH: programs.dirs.join(':') }, { commandOutput: worker.commandOutput });
@@ -601,6 +695,7 @@ async function launchWorker(opts, deps) {
     let stderr = '';
     const run = await supervise({
       file, args, options: { cwd: checked.workingCopy, env: childEnv }, input, silenceMs: worker.silence * 1000, signal,
+      onStart: (record) => recorded('the tally', () => tally.recordProcess(record)),
       onStdout: reader.feed,
       onStderr: (chunk) => { stderr = (stderr + chunk).slice(0, STDERR_KEPT); },
     }, own);
@@ -638,7 +733,7 @@ async function launchWorker(opts, deps) {
 
 // ---- a test command ----
 
-// The last `limit` code units of what is fed to it, without holding the rest.
+// The last of what is fed to it, without holding the rest: at most `limit` code units, the header line of a cut included.
 function tailKeeper(limit) {
   let tail = '';
   let total = 0;
@@ -650,9 +745,11 @@ function tailKeeper(limit) {
     },
     // A cut that left half of a surrogate pair at the start drops that half; the header counts what stays.
     result() {
-      const cut = total > limit;
-      const kept = cut && /^[\uDC00-\uDFFF]/.test(tail) ? tail.slice(1) : tail;
-      return { cut, text: cut ? `[cut: the last ${kept.length} of ${total} characters]\n${kept}` : kept };
+      if (total <= limit) return { cut: false, text: tail };
+      const header = (count) => `[cut: the last ${count} of ${total} characters]\n`;
+      const rest = tail.slice(header(limit).length);
+      const kept = /^[\uDC00-\uDFFF]/.test(rest) ? rest.slice(1) : rest;
+      return { cut: true, text: `${header(kept.length)}${kept}` };
     },
   };
 }
@@ -663,6 +760,8 @@ async function runTestCommand(opts, deps) {
   const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, signal, platform, env }, own);
   assertCommand(command);
   assertCount(commandOutput, 'commandOutput');
+  // The header line of a cut must fit.
+  if (commandOutput < MIN_OUTPUT) throw new RangeError(`commandOutput must be at least ${MIN_OUTPUT}, got ${commandOutput}`);
   if (silence !== undefined) assertCount(silence, 'silence', Math.floor(MAX_TIMER_MS / 1000));
   const programs = programsFor({ workingCopy, env }, checked);
   const roots = toolchainReads(command, { checked, programs, toolchain: own.toolchain });
@@ -673,6 +772,7 @@ async function runTestCommand(opts, deps) {
   const tag = crypto.randomBytes(8).toString('hex');
   const tmpDir = path.join(checked.outDir, `test-${tag}`);
   const taken = path.join(checked.outDir, `gone-${tag}`);
+  const pidFile = path.join(checked.outDir, `test-${tag}.pid.json`);
   const profile = seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths });
   if ([checked.workingCopy, tmpDir].some((writable) => isAncestorOrSelf(writable, taken))) {
     throw new Error('the temporary directory cannot be taken away to a place the command cannot write');
@@ -683,13 +783,45 @@ async function runTestCommand(opts, deps) {
   let result = null;
   let failure = null;
   try {
+    // Runs one line under the profile, its process recorded while it is supervised.
+    const runLine = async (line, keeper) => {
+      const made = [];
+      const run = await supervise({
+        file: SANDBOX_EXEC, args: ['-p', profile, '/bin/sh', '-c', line],
+        options: { cwd: checked.workingCopy, env: testEnv(env, { tmpDir }) }, input: '',
+        silenceMs: silence === undefined ? null : silence * 1000, signal,
+        onStart: (record) => recorded('the process record', () => {
+          const fd = createExclusive(pidFile, 'wx', made);
+          try {
+            fs.writeFileSync(fd, JSON.stringify(record));
+          } finally {
+            fs.closeSync(fd);
+          }
+        }),
+        onStdout: keeper.feed, onStderr: keeper.feed,
+      }, own);
+      for (const file of made) {
+        try {
+          fs.rmSync(file, { force: true });
+        } catch (err) {
+          run.notes.push(`the process record ${file} could not be removed: ${describe(err)}`);
+        }
+      }
+      return run;
+    };
+    const startUp = tailKeeper(STDERR_KEPT);
     const keeper = tailKeeper(commandOutput);
-    const run = await supervise({
-      file: SANDBOX_EXEC, args: ['-p', profile, '/bin/sh', '-c', command],
-      options: { cwd: checked.workingCopy, env: testEnv(env, { tmpDir }) }, input: '',
-      silenceMs: silence === undefined ? null : silence * 1000, signal,
-      onStdout: keeper.feed, onStderr: keeper.feed,
-    }, own);
+    let run = await runLine(NOTHING, startUp);
+    if (run.cause === null && run.code === 0) {
+      const { notes } = run;
+      run = await runLine(command, keeper);
+      run.notes.unshift(...notes);
+    } else if (run.cause === null) {
+      const line = startUp.result().text.split('\n').find((l) => l.trim() !== '');
+      const how = run.exitSignal ? `signal ${run.exitSignal}` : `exit ${run.code}`;
+      const detail = ['the sandbox could not be started', how, line && line.trim()].filter(Boolean).join(': ');
+      run = { ...run, cause: launchError(detail), code: null, exitSignal: null };
+    }
     const { cut, text } = keeper.result();
     const { cause } = run;
     result = {
@@ -725,4 +857,4 @@ function takeAway(dir, taken) {
   }
 }
 
-module.exports = { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, checkLaunch, killTree };
+module.exports = { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, checkLaunch, killTree, killRecorded };

@@ -180,6 +180,23 @@ test('the file is private to its owner', { skip: process.platform === 'win32' },
   assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
 });
 
+test("the worker's process is read back, the first one wins, and a file without the line reads as before", () => {
+  const { file, tally } = fresh();
+  turn(tally, 'a', usage(1, 2, 3, 4));
+  const before = readTally(file);
+  assert.deepStrictEqual(before.worker, null);
+  tally.recordProcess({ pid: 4242, started: 'Mon Nov 30 10:00:00 2026' });
+  tally.recordProcess({ pid: 7, started: null });
+  assert.equal(fs.readFileSync(file, 'utf8').split('\n')[2], '{"pid":4242,"started":"Mon Nov 30 10:00:00 2026"}');
+  const read = readTally(file);
+  assert.deepStrictEqual(read, { ...before, worker: { pid: 4242, started: 'Mon Nov 30 10:00:00 2026' } });
+  const unread = fresh();
+  unread.tally.recordProcess({ pid: 9, started: null });
+  assert.deepStrictEqual(readTally(unread.file).worker, { pid: 9, started: null });
+  fs.appendFileSync(unread.file, '{"pid":"9"}\n');
+  assert.equal(readTally(unread.file).truncated, false);
+});
+
 test('close is written once', () => {
   const { tally, file } = fresh();
   turn(tally, 't1', usage(1, 1, 1, 1));

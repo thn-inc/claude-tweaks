@@ -16,6 +16,14 @@
 //   writes to home and /tmp. The same attempts succeeded outside. `autoAllowBashIfSandboxed` defaults to true and
 //   then admits any sandboxed command, so it is false. Read paths go through `allowRead`, never
 //   `additionalDirectories`, which would also make them writable.
+// - A worker and `.git`. The CLI's sandbox by itself protects `.git/config`, `.git/hooks` and a gitfile, and leaves the
+//   rest of `.git` writable, a linked worktree's git directory and its common directory included. Measured with the
+//   settings below but no `denyWrite`: an allowed `git log --output=<path>` wrote `x`, `index.x`, `HEAD.x`, `info/x`,
+//   `refs/heads/x` and `objects/x` in `.git`, the last four of them in a linked worktree's common directory and the
+//   first two in its own. The engine's own git later reads the index, HEAD, the refs and `info/attributes`. With
+//   `denyWrite` each was refused (operation not permitted), and `git status`, `git diff` and `git log` still worked in
+//   both. `denyWrite` names the working copy's own git directories; a repository in a subdirectory, which a worker's
+//   test command can make, was not probed.
 // - Two carve-outs of the CLI's own sandbox, which no setting here closes: `.gitconfig` in the home directory is
 //   readable, and the CLI's per-user scratch root in /tmp is writable.
 // - Test command. The CLI has no command that runs a command in its sandbox, and `sandbox-exec` inside
@@ -90,6 +98,8 @@ const TEST_ENV = Object.freeze(['PATH', 'HOME', 'USER', 'LANG']);
 const ALLOW_RULE_COMMAND = /^[A-Za-z0-9 ._\/:=-]+$/;
 // A lone surrogate is refused with the control characters: JSON.stringify writes it as an escape Seatbelt reads differently.
 const UNSAFE_PATH_CHARS = /[\p{Cc}\p{Cs}]/u;
+// The CLI's sandbox reads a path that holds one of these as a pattern, and the rule would then not name the path.
+const GLOB_CHARS = /[*?[\]{}]/;
 
 // Paths are compared with letter case folded, as Seatbelt matches them on a case-insensitive volume.
 const fold = (p) => posix.normalize(p).normalize('NFC').toLowerCase();
@@ -166,8 +176,14 @@ function assertNotHome(paths, { homes, realpath }) {
   }
 }
 
-function workerSettings({ tools, testCommand, readPaths = [] }) {
+// `denyWrite` is what no command of the worker may write: the working copy's git directories, by their real form. It has
+// no default, so a caller cannot leave them open by leaving it out.
+function workerSettings({ tools, testCommand, readPaths = [], denyWrite }) {
   assertPaths(readPaths, 'readPaths');
+  assertPaths(denyWrite, 'denyWrite');
+  for (const p of denyWrite) {
+    if (GLOB_CHARS.test(p)) throw new TypeError('denyWrite entry must hold no pattern character, got ' + JSON.stringify(p));
+  }
   const allow = tools.filter((t) => t !== 'Bash');
   if (tools.includes('Bash')) {
     if (testCommand !== undefined && testCommand !== null) {
@@ -189,7 +205,7 @@ function workerSettings({ tools, testCommand, readPaths = [] }) {
       allowUnsandboxedCommands: false,
       failIfUnavailable: true,
       network: { allowedDomains: [], strictAllowlist: true },
-      filesystem: { allowRead: readPaths.slice() },
+      filesystem: { allowRead: readPaths.slice(), denyWrite: denyWrite.slice() },
     },
   };
 }

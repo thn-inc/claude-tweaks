@@ -28,8 +28,10 @@ test('the probed platforms and the sandbox program are pinned', () => {
   assert.equal(SANDBOX_EXEC, '/usr/bin/sandbox-exec');
 });
 
+const GIT_PATHS = ['/srv/copy/.git', '/srv/main/.git'];
+
 test('workerSettings pins the exact allow, deny and sandbox block for Build', () => {
-  assert.deepStrictEqual(workerSettings({ tools: BUILD, testCommand: 'npm test', readPaths: ['/opt/tool'] }), {
+  assert.deepStrictEqual(workerSettings({ tools: BUILD, testCommand: 'npm test', readPaths: ['/opt/tool'], denyWrite: GIT_PATHS }), {
     permissions: {
       defaultMode: 'dontAsk',
       allow: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash(npm test)', 'Bash(npm test *)', ...GIT],
@@ -42,38 +44,46 @@ test('workerSettings pins the exact allow, deny and sandbox block for Build', ()
       allowUnsandboxedCommands: false,
       failIfUnavailable: true,
       network: { allowedDomains: [], strictAllowlist: true },
-      filesystem: { allowRead: ['/opt/tool'] },
+      filesystem: { allowRead: ['/opt/tool'], denyWrite: GIT_PATHS },
     },
   });
 });
 
 test('workerSettings with Bash and no test command allows only the git commands', () => {
   for (const testCommand of [undefined, null]) {
-    const s = workerSettings({ tools: ['Read', 'Bash'], testCommand });
+    const s = workerSettings({ tools: ['Read', 'Bash'], testCommand, denyWrite: GIT_PATHS });
     assert.deepStrictEqual(s.permissions.allow, ['Read', ...GIT]);
     assert.deepStrictEqual(s.sandbox.filesystem.allowRead, []);
   }
 });
 
 test('workerSettings for Review has no Bash rule and denies Edit and Write', () => {
-  const { permissions } = workerSettings({ tools: REVIEW, testCommand: 'npm test' });
+  const { permissions } = workerSettings({ tools: REVIEW, testCommand: 'npm test', denyWrite: GIT_PATHS });
   assert.deepStrictEqual(permissions.allow, REVIEW);
   assert.deepStrictEqual(permissions.deny, [...DENY, 'Edit', 'Write']);
 });
 
+test('workerSettings refuses git directories that are left out, unsafe, or read as a pattern by the CLI', () => {
+  const settings = (denyWrite) => workerSettings({ tools: BUILD, testCommand: 'npm test', denyWrite });
+  assert.doesNotThrow(() => settings(GIT_PATHS));
+  for (const denyWrite of [undefined, null, '/a', ['rel'], ['/a/../b'], ['/a\nb'], ['/a/*/.git'], ['/a?/.git'], ['/a[b]/.git'], ['/a{b}/.git']]) {
+    assert.throws(() => settings(denyWrite), TypeError, JSON.stringify(denyWrite));
+  }
+});
+
 test('workerSettings refuses a test command an allow rule cannot hold, and an unsafe read path', () => {
   for (const testCommand of ['', ' npm test', 'npm test ', 'npm  test', 'npm test; ls', 'npm test)', 'npm *', 'npm\ntest', 7]) {
-    assert.throws(() => workerSettings({ tools: BUILD, testCommand }), TypeError, JSON.stringify(testCommand));
+    assert.throws(() => workerSettings({ tools: BUILD, testCommand, denyWrite: GIT_PATHS }), /the test command must/, JSON.stringify(testCommand));
   }
   for (const entry of ['/', 'rel', '/a/../b', '/a/', '/a\nb', 7]) {
-    assert.throws(() => workerSettings({ tools: BUILD, readPaths: [entry] }), TypeError, JSON.stringify(entry));
+    assert.throws(() => workerSettings({ tools: BUILD, readPaths: [entry], denyWrite: GIT_PATHS }), /readPaths entry/, JSON.stringify(entry));
   }
 });
 
 test('no settings or arguments carry a bypass, additionalDirectories or add-dir', () => {
   for (const tools of [BUILD, REVIEW]) {
     const text = JSON.stringify([
-      workerSettings({ tools, testCommand: 'npm test', readPaths: ['/opt/tool'] }),
+      workerSettings({ tools, testCommand: 'npm test', readPaths: ['/opt/tool'], denyWrite: GIT_PATHS }),
       workerArgs({ tools, settingsFile: '/s.json', model: 'haiku', effort: 'low' }),
     ]);
     assert.doesNotMatch(text, /bypass|dangerously|additionalDirectories|add-dir|acceptEdits/i);

@@ -4,8 +4,9 @@
 // (applyLine) serves the live tally and the read-back, so the two cannot disagree.
 //
 // File lines: a header {"v":1,"model","effort","account"}; one {"id","model","main","u":{input,output,cacheWrite,
-// cacheRead}} per changed message (u holds the message's largest value of each kind so far); a closing
-// {"closed":true,"outcome","reason"}.
+// cacheRead}} per changed message (u holds the message's largest value of each kind so far); one {"pid","started"} of
+// the worker's process, written once it runs (started null when it could not be read; a file of an earlier version has
+// no such line); a closing {"closed":true,"outcome","reason"}.
 const fs = require('node:fs');
 const { TOKEN_KINDS } = require('./shapes');
 
@@ -20,7 +21,7 @@ const zeroTokens = () => Object.fromEntries(TOKEN_KINDS.map((k) => [k, 0]));
 const count = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
 
 function newState() {
-  return { header: null, closed: null, messages: new Map() };
+  return { header: null, worker: null, closed: null, messages: new Map() };
 }
 
 // Fold one message record into the state; returns true when anything changed (a new message or a larger value).
@@ -170,6 +171,10 @@ function createTally(file, { model, effort, account }, { writeSync = fs.writeSyn
     return { turns: block.turns, context, stopReason: got.stop };
   }
 
+  function recordProcess({ pid, started }) {
+    append(`${JSON.stringify({ pid, started })}\n`);
+  }
+
   function close({ outcome, reason }) {
     if (!open) return finalBlock;
     finalBlock = blockOf(state);
@@ -182,7 +187,7 @@ function createTally(file, { model, effort, account }, { writeSync = fs.writeSyn
     return finalBlock;
   }
 
-  return { observe, block: () => (open ? blockOf(state) : finalBlock), close };
+  return { observe, recordProcess, block: () => (open ? blockOf(state) : finalBlock), close };
 }
 
 function readTally(file) {
@@ -203,9 +208,10 @@ function readTally(file) {
     if (!rec || typeof rec !== 'object') continue;
     if (rec.closed === true) state.closed ??= { outcome: rec.outcome, reason: rec.reason };
     else if (typeof rec.id === 'string') applyLine(state, rec);
+    else if (Number.isInteger(rec.pid)) state.worker ??= { pid: rec.pid, started: typeof rec.started === 'string' ? rec.started : null };
     else if (rec.v !== undefined && !state.header) state.header = rec;
   }
-  return { header: state.header, block: blockOf(state), closed: state.closed, truncated };
+  return { header: state.header, worker: state.worker, block: blockOf(state), closed: state.closed, truncated };
 }
 
 // Close a tally an earlier engine left open; appends the closing line only when none is there.

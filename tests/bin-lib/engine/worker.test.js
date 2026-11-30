@@ -9,7 +9,7 @@ const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, checkLaunch, killTree } = require(path.join(LIB, 'engine', 'worker'));
+const { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, checkLaunch, killTree, killRecorded } = require(path.join(LIB, 'engine', 'worker'));
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { SANDBOX_EXEC, seatbeltProfile, testEnv, workerArgs, workerEnv, workerSettings } = require(path.join(LIB, 'engine', 'sandbox'));
 const { installStub } = require(path.join(__dirname, '..', '..', 'helpers', 'path-stub'));
@@ -253,7 +253,9 @@ test('what is spawned: the arguments, the directory, the environment, the settin
   assert.equal(opts.cwd, r.workingCopy);
   assert.deepStrictEqual(opts.env, workerEnv(r.opts.env, { commandOutput: 20000 }));
   assert.deepStrictEqual(opts.stdio, ['pipe', 'pipe', 'pipe']);
-  assert.deepStrictEqual(JSON.parse(settings), workerSettings({ tools: ['Read', 'Bash'], testCommand: 'npm test', readPaths: [r.workingCopy] }));
+  assert.deepStrictEqual(JSON.parse(settings), workerSettings({
+    tools: ['Read', 'Bash'], testCommand: 'npm test', readPaths: [r.workingCopy], denyWrite: [path.join(r.workingCopy, '.git')],
+  }));
   assert.equal(fs.statSync(settingsFile).mode & 0o777, 0o600);
   assert.equal(r.input, 'the brief');
   assert.match(r.tallyAtSpawn, /"effort":"high"/, 'the tally is open before the spawn');
@@ -287,7 +289,7 @@ const TREE = [
 test('a kill signals pids, never a negative pid, and reaches every descendant listed at the stop', POSIX, async () => {
   // After the stop the parent is gone: its children have a new parent.
   const orphans = TREE.filter((p) => p.pid !== 4242).map((p) => ({ ...p, ppid: 1 }));
-  const r = await launched({ processes: (n) => (n === 0 ? TREE : orphans) });
+  const r = await launched({ processes: (n) => (n <= 1 ? TREE : orphans) });
   r.abort('pause');
   await assertOneTally(r, { outcome: 'interrupted', reason: 'pause' }, 'tree');
   assert.deepStrictEqual(r.kills, [[4242, 'SIGTERM'], [50, 'SIGKILL'], [51, 'SIGKILL']]);
@@ -366,6 +368,133 @@ test('the default process listing holds this process under its parent', { skip: 
     real.kill('SIGKILL');
   }
   return exited;
+});
+
+const NOW = 'Mon Nov 30 10:00:00 2026';
+
+test("the worker's process is in the tally before its input is sent, with its start time or null", POSIX, async () => {
+  for (const [processes, started] of [
+    [() => [{ pid: 4242, ppid: 1, started: NOW }], NOW], [() => TREE.slice(1), null], [() => { throw new Error('no ps'); }, null],
+  ]) {
+    const r = rig({ processes });
+    let atInput = null;
+    r.child.stdin.end = () => { atInput = readTally(r.tallyFile).worker; };
+    r.launch();
+    await settleIo();
+    assert.deepStrictEqual(atInput, { pid: 4242, started });
+    await r.say(SUCCESS);
+    r.exit(0);
+    await assertOneTally(r, { outcome: 'ended', reason: null }, String(started));
+  }
+  const unstarted = rig({ spawn: () => { throw new Error('no'); } }).launch();
+  await unstarted.done;
+  assert.equal(readTally(unstarted.tallyFile).worker, null);
+});
+
+test('a worker whose process cannot be recorded is stopped and gets no input', POSIX, async (t) => {
+  const r = rig();
+  const real = fs.writeSync;
+  t.mock.method(fs, 'writeSync', (fd, buf, ...rest) => {
+    if (String(buf).startsWith('{"pid"')) throw new Error('ENOSPC');
+    return real(fd, buf, ...rest);
+  });
+  r.launch();
+  const got = await assertOneTally(r, { outcome: 'died', reason: 'launch-error' }, 'ENOSPC');
+  assert.equal(got.detail, 'the tally could not be written: ENOSPC');
+  assert.deepStrictEqual(r.kills, [[4242, 'SIGTERM']]);
+  assert.equal(r.input, '');
+});
+
+// A machine that holds the processes `now()` gives and records what it is asked to do, with the clock run on by itself.
+function machine(now, onKill = ignore) {
+  const m = { kills: [], waited: 0, listings: 0 };
+  m.deps = {
+    listProcesses: () => { m.listings++; return now(m); },
+    kill: (pid, signal) => { m.kills.push([pid, signal]); onKill(pid, signal, m); },
+    timers: { setTimeout: (fn, ms) => { m.waited += ms; setImmediate(fn); return 1; }, clearTimeout: ignore },
+  };
+  return m;
+}
+const RECORD = { pid: 4242, started: 'a' };
+
+test('killRecorded: a recorded process that is gone, or that is not identified, is sent nothing', async () => {
+  const absent = machine(() => TREE.slice(1));
+  assert.deepStrictEqual(await killRecorded(RECORD, absent.deps), { result: 'gone', notes: [] });
+  for (const [record, now] of [
+    [{ pid: 4242, started: null }, () => TREE], [{ pid: 4242, started: 'other' }, () => TREE], [{ pid: 4242 }, () => TREE],
+    [RECORD, () => { throw new Error('no ps'); }],
+    // A listing without a start time, and records that name no process of a worker.
+    [{ pid: 4242, started: undefined }, () => [{ pid: 4242, ppid: 1 }]], [null, () => TREE], [{ pid: 1, started: 'a' }, () => [{ pid: 1, ppid: 0, started: 'a' }]],
+    [{ pid: '4242', started: 'a' }, () => TREE],
+  ]) {
+    const m = machine(now);
+    assert.equal((await killRecorded(record, m.deps)).result, 'not-identified', JSON.stringify(record));
+    assert.deepStrictEqual(m.kills, []);
+    assert.equal(m.waited, 0);
+  }
+});
+
+test('killRecorded: lists first, SIGTERM to the root alone, then SIGKILL to what it left, as soon as it is gone', async () => {
+  let gone = false;
+  const orphans = TREE.filter((p) => p.pid !== 4242).map((p) => ({ ...p, ppid: 1 }));
+  const m = machine(() => (gone ? orphans : TREE), (pid, signal, mm) => {
+    assert.ok(mm.listings > 0, 'listed before the first signal');
+    if (signal === 'SIGTERM') gone = true;
+  });
+  assert.deepStrictEqual(await killRecorded(RECORD, m.deps), { result: 'killed', notes: [] });
+  assert.deepStrictEqual(m.kills, [[4242, 'SIGTERM'], [50, 'SIGKILL'], [51, 'SIGKILL']]);
+  assert.equal(m.waited, 0);
+});
+
+test('killRecorded: a process that ignores SIGTERM gets SIGKILL after the grace, and one that stays is said', async () => {
+  let killed = false;
+  const stubborn = machine(() => (killed ? [] : TREE), (pid, signal) => { if (pid === 4242 && signal === 'SIGKILL') killed = true; });
+  assert.equal((await killRecorded(RECORD, stubborn.deps)).result, 'killed');
+  assert.deepStrictEqual(stubborn.kills, [[4242, 'SIGTERM'], [4242, 'SIGKILL'], [50, 'SIGKILL'], [51, 'SIGKILL']]);
+  assert.equal(stubborn.waited, KILL_GRACE_MS);
+
+  const stays = machine(() => TREE);
+  const got = await killRecorded(RECORD, stays.deps);
+  assert.equal(got.result, 'not-killed');
+  assert.match(got.notes.join(), /process 4242 was not seen to exit/);
+  assert.equal(stays.waited, KILL_GRACE_MS + REAP_DEADLINE_MS);
+});
+
+test('killRecorded: a pid taken by another process after the SIGTERM is never signalled, nor one that cannot be seen', async () => {
+  const taken = machine((m) => (m.kills.length === 0 ? TREE : TREE.map((p) => ({ ...p, started: 'later' }))));
+  assert.equal((await killRecorded(RECORD, taken.deps)).result, 'killed');
+  assert.deepStrictEqual(taken.kills, [[4242, 'SIGTERM']]);
+
+  // Taken between the last look and the listing the SIGKILL is sent from.
+  let looks = 0;
+  const late = machine((m) => (m.kills.length > 0 && looks++ > KILL_GRACE_MS / 500 ? [{ pid: 4242, ppid: 1, started: 'later' }] : TREE));
+  assert.equal((await killRecorded(RECORD, late.deps)).result, 'killed');
+  assert.deepStrictEqual(late.kills, [[4242, 'SIGTERM']]);
+
+  const blind = machine((m) => { if (m.kills.length > 0) throw new Error('no ps'); return TREE; });
+  const got = await killRecorded(RECORD, blind.deps);
+  assert.equal(got.result, 'not-killed');
+  assert.match(got.notes.join(), /could not all be listed/);
+  assert.deepStrictEqual(blind.kills, [[4242, 'SIGTERM']]);
+});
+
+test('a child that ended before the abort was seen is interrupted, and one that ended without an abort is not', POSIX, async () => {
+  for (const [reason, want] of [['pause', 'pause'], ['engine-restart', 'engine-restart'], ['other', 'engine-restart']]) {
+    const worker = await launched();
+    await worker.say(SUCCESS);
+    worker.child.emit('exit', 0, null);
+    worker.abort(reason);
+    worker.child.emit('close', 0, null);
+    await assertOneTally(worker, { outcome: 'interrupted', reason: want }, reason);
+    assert.deepStrictEqual(worker.kills, [], 'an exited pid is not signalled');
+
+    const command = await ranTest();
+    command.child.emit('exit', null, 'SIGTERM');
+    command.abort(reason);
+    command.child.emit('close', null, 'SIGTERM');
+    const got = await command.done;
+    assert.deepStrictEqual([got.outcome, got.reason, got.signal], ['interrupted', want, 'SIGTERM']);
+  }
 });
 
 test('two stop causes at once give one outcome and one closing line', POSIX, async () => {
@@ -935,6 +1064,7 @@ test('an already aborted signal, a bad name, a bad limit and an unknown effort a
   const aborted = rig();
   aborted.abort('pause');
   await assertRefused(aborted, /stopped before it started/, 'aborted');
+  for (const account of [undefined, null, '', 7]) await assertRefused(rig({ options: { account } }), /account must be/, String(account));
   for (const name of ['', '../up', 'a/b', '.hidden', undefined]) await assertRefused(rig({ options: { name } }), /name must match/, String(name));
   for (const over of [
     { worker: { silence: 0, commandOutput: 1 } }, { worker: { silence: NaN, commandOutput: 1 } },
@@ -973,19 +1103,60 @@ test('a died worker says how: its exit, its result and the first line it printed
   assert.equal((await r.done).detail, 'exit 1: result error_during_execution: not logged in');
 });
 
+test("a worker's commands may not write the git directories: the working copy's, a linked worktree's, and their common one", POSIX, async () => {
+  const denied = async (plant) => {
+    const r = rig({ options: (rr) => { plant(rr, path.join(rr.workingCopy, '.git')); return {}; } });
+    return { r, paths: JSON.parse((await spawnOf(r)).settings).sandbox.filesystem.denyWrite };
+  };
+  for (const plant of [ignore, (r, git) => fs.mkdirSync(git)]) {
+    const { r, paths } = await denied(plant);
+    assert.deepStrictEqual(paths, [path.join(r.workingCopy, '.git')]);
+  }
+  const main = (r) => path.join(r.dir, 'main', '.git');
+  const admin = (r) => path.join(main(r), 'worktrees', 'copy');
+  for (const [named, commondir] of [[admin, '../..\n'], [admin, null], [(r) => path.join(r.dir, 'main-link', '.git', 'worktrees', 'copy'), '../..\r\n'], [admin, main]]) {
+    const { r, paths } = await denied((rr, git) => {
+      fs.mkdirSync(admin(rr), { recursive: true });
+      fs.symlinkSync(path.join(rr.dir, 'main'), path.join(rr.dir, 'main-link'));
+      if (commondir) fs.writeFileSync(path.join(admin(rr), 'commondir'), typeof commondir === 'function' ? commondir(rr) : commondir);
+      fs.writeFileSync(git, `gitdir: ${named(rr)}\n`);
+    });
+    assert.deepStrictEqual(paths, [path.join(r.workingCopy, '.git'), admin(r), ...(commondir ? [main(r)] : [])]);
+  }
+  const inside = rig();
+  fs.mkdirSync(path.join(inside.workingCopy, '.git'));
+  fs.writeFileSync(path.join(inside.workingCopy, '.git', 'commondir'), '../elsewhere\n');
+  await assertRefused(inside, /common git directory must lie outside/, 'a common directory in the working copy');
+  const unreadable = rig();
+  fs.mkdirSync(path.join(unreadable.workingCopy, '.git', 'commondir'), { recursive: true });
+  await assertRefused(unreadable, /commondir cannot be read/, 'a commondir that is a directory');
+});
+
 // ---- the test command (runTestCommand) ----
 
 const COMMAND = 'npm test';
-// A rig whose spawn records its call and hands `onSpawn` the options, to act on the private temporary directory.
-function testRig({ onSpawn, ...over } = {}) {
+const NOTHING = 'exit 0';
+// A rig whose spawn records its call and hands `onSpawn` the options, to act on the private temporary directory. The run
+// of NOTHING before the command is played by a child of its own, which `onProbe(child, rig)` ends; by default it exits 0.
+function testRig({ onSpawn, onProbe = (child) => setImmediate(() => child.end(0)), ...over } = {}) {
   const r = rig({
     spawn: (file, args, opts) => {
+      if (args.at(-1) === NOTHING) {
+        const child = Object.assign(new EventEmitter(), {
+          pid: 4141, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), unref: ignore,
+          end: (code, signal = null) => { child.emit('exit', code, signal); child.emit('close', code, signal); },
+        });
+        r.probes.push({ file, args, opts, child });
+        onProbe(child, r);
+        return child;
+      }
       r.spawns.push({ file, args, opts });
       if (onSpawn) onSpawn(opts, r);
       return r.child;
     },
     ...over,
   });
+  r.probes = [];
   r.base = () => ({
     command: COMMAND, workingCopy: r.workingCopy, outDir: r.outDir, commandOutput: 20000, signal: r.signal,
     platform: 'darwin', env: r.opts.env,
@@ -1057,8 +1228,9 @@ test('the output is the last commandOutput characters, in arrival order, with a 
   const got = await over.done;
   assert.equal(got.cut, true);
   const [first, ...rest] = got.output.split('\n');
-  assert.equal(first, '[cut: the last 20000 of 20001 characters]');
-  assert.equal(rest.join('\n'), 'b'.repeat(15000) + 'c'.repeat(5000));
+  assert.equal(first, '[cut: the last 19958 of 20001 characters]');
+  assert.equal(rest.join('\n'), 'b'.repeat(14958) + 'c'.repeat(5000));
+  assert.equal(got.output.length, 20000, 'the header line is in the limit');
 
   const interleaved = await ranTest();
   await interleaved.said('stdout', 'one\n');
@@ -1069,13 +1241,13 @@ test('the output is the last commandOutput characters, in arrival order, with a 
 });
 
 test('a cut never starts in the middle of a surrogate pair, and the header counts what was kept', POSIX, async () => {
-  const r = await ranTest({}, { commandOutput: 4 });
-  // Five code units; the last four start with the low half of the first pair.
-  await r.said('stdout', '\u{1F600}\u{1F600}a');
+  // A header line of 38 characters leaves 62: half a pair, which is dropped, thirty pairs and the last letter.
+  const r = await ranTest({}, { commandOutput: 100 });
+  await r.said('stdout', `${'\u{1F600}'.repeat(60)}a`);
   r.exit(0);
   const got = await r.done;
   assert.equal(got.cut, true);
-  assert.equal(got.output, '[cut: the last 3 of 5 characters]\n\u{1F600}a');
+  assert.equal(got.output, `[cut: the last 61 of 121 characters]\n${'\u{1F600}'.repeat(30)}a`);
 });
 
 test('a failed or interrupted command is named by its outcome and reason, with the exit it had', POSIX, async () => {
@@ -1094,6 +1266,70 @@ test('a failed or interrupted command is named by its outcome and reason, with t
     assert.equal(r.timers.armed.size, 0, `${label}: no timer is left`);
     noTemporaryDirectory(r);
   }
+});
+
+test('a sandbox that cannot be started is a launch-error, and the command is not run', POSIX, async () => {
+  for (const [label, end, detail] of [
+    ['exit 71', (child) => { child.stderr.write('\nsandbox-exec: bad profile\nmore\n'); setImmediate(() => child.end(71)); }, 'the sandbox could not be started: exit 71: sandbox-exec: bad profile'],
+    ['exit 1', (child) => setImmediate(() => child.end(1)), 'the sandbox could not be started: exit 1'],
+    ['a signal', (child) => setImmediate(() => child.end(null, 'SIGABRT')), 'the sandbox could not be started: signal SIGABRT'],
+    ['an error event', (child) => setImmediate(() => { child.pid = undefined; child.emit('error', new Error('spawn ENOENT')); }), 'spawn ENOENT'],
+  ]) {
+    const r = await ranTest({ onProbe: end });
+    assert.deepStrictEqual(await r.done, { outcome: 'failed', reason: 'launch-error', code: null, signal: null, output: '', cut: false, detail }, label);
+    assert.equal(r.spawns.length, 0, `${label}: the command is not run`);
+    assert.equal(r.timers.armed.size, 0, label);
+    noTemporaryDirectory(r);
+  }
+});
+
+test('the run before the command has its profile, directory and environment, and its stop and silence rules', POSIX, async () => {
+  const r = await ranTest();
+  assert.equal(r.probes.length, 1);
+  const { child, ...probe } = r.probes[0];
+  assert.deepStrictEqual(probe, { ...r.spawns[0], args: [...r.spawns[0].args.slice(0, -1), NOTHING] });
+  assert.equal(child.stdin.writableEnded, true);
+  r.exit(0);
+  await r.done;
+
+  for (const [label, want, end] of [
+    ['an abort', 'pause', (rr) => rr.abort('pause')], ['silence', 'silence', (rr) => rr.timers.advance(10000)],
+    ['an abort seen after its end', 'engine-restart', (rr) => { rr.probes[0].child.emit('exit', 0, null); rr.abort('x'); rr.probes[0].child.emit('close', 0, null); }],
+  ]) {
+    const held = await ranTest({ onProbe: ignore, onKill: (pid, s, rr) => rr.probes[0].child.end(null, s) }, { silence: 10 });
+    end(held);
+    const got = await held.done;
+    assert.deepStrictEqual([got.outcome, got.reason, got.output], ['interrupted', want, ''], label);
+    assert.equal(held.spawns.length, 0, label);
+    noTemporaryDirectory(held);
+  }
+});
+
+test("a test command's process is recorded while it runs, and the record is gone at the end", POSIX, async () => {
+  const records = (r) => fs.readdirSync(r.outDir).filter((f) => f.endsWith('.pid.json'));
+  const r = await ranTest({ processes: () => [{ pid: 4242, ppid: 1, started: NOW }], onProbe: (child, rr) => setImmediate(() => {
+    rr.probeRecord = JSON.parse(fs.readFileSync(path.join(rr.outDir, records(rr)[0]), 'utf8'));
+    child.end(0);
+  }) });
+  assert.deepStrictEqual(r.probeRecord, { pid: 4141, started: null });
+  const [name, ...more] = records(r);
+  assert.deepStrictEqual(more, []);
+  const tag = /^test-([0-9a-f]{16})\.pid\.json$/.exec(name)[1];
+  assert.equal(r.spawns[0].opts.env.TMPDIR, path.join(r.outDir, `test-${tag}`));
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(r.outDir, name), 'utf8')), { pid: 4242, started: NOW });
+  assert.equal(fs.statSync(path.join(r.outDir, name)).mode & 0o777, 0o600);
+  r.exit(0);
+  assert.equal((await r.done).detail, null);
+  noTemporaryDirectory(r);
+});
+
+test('a test command whose process cannot be recorded is stopped', chmodDenialSkip('permission bits do not stop this user'), async () => {
+  const r = await ranTest({ onSpawn: (opts, rr) => fs.chmodSync(rr.outDir, 0o500), onKill: (pid, s, rr) => { fs.chmodSync(rr.outDir, 0o700); rr.exit(null, s); } });
+  const got = await r.done;
+  assert.deepStrictEqual([got.outcome, got.reason], ['failed', 'launch-error']);
+  assert.match(got.detail, /^the process record could not be written: EACCES/);
+  assert.deepStrictEqual(r.kills, [[4242, 'SIGTERM']]);
+  noTemporaryDirectory(r);
 });
 
 test('an abort kills the child (SIGTERM) and its tree, and an absent silence arms no limit', POSIX, async () => {
@@ -1189,14 +1425,14 @@ test('when the temporary directory cannot be taken away nothing is removed recur
   fs.writeFileSync(path.join(outside, 'keep.txt'), 'kept');
   const r = await ranTest({ dir, onSpawn: (opts, rr) => {
     fs.symlinkSync(outside, path.join(opts.env.TMPDIR, 'link'));
-    fs.chmodSync(rr.outDir, 0o500);
   } });
+  fs.chmodSync(r.outDir, 0o500);
   r.exit(0);
   try {
     const got = await r.done;
     assert.equal(got.outcome, 'passed');
-    assert.match(got.detail, /could not be taken away and was left/);
-    const left = fs.readdirSync(r.outDir);
+    assert.match(got.detail, /process record .* could not be removed: .*could not be taken away and was left/);
+    const left = fs.readdirSync(r.outDir).filter((f) => !f.endsWith('.pid.json'));
     assert.equal(left.length, 1, 'the directory is left in place');
     assert.deepEqual(fs.readdirSync(path.join(r.outDir, left[0])), ['link'], 'with what it held');
   } finally {
@@ -1215,7 +1451,7 @@ test('a test command is refused as a launch is, with nothing started and nothing
   await refuse('an unprobed platform', { code: 'SANDBOX_UNAVAILABLE', message: /linux/ }, {}, { platform: 'linux' });
   await refuse('no sandbox-exec', { code: 'SANDBOX_UNAVAILABLE', message: /missing/ }, { deps: { sandboxExecPresent: () => false } });
   await refuse('a relative read path', TypeError, {}, { readPaths: ['relative'] });
-  await refuse('a zero output limit', RangeError, {}, { commandOutput: 0 });
+  for (const commandOutput of [0, 99]) await refuse('an output limit the header line does not fit', RangeError, {}, { commandOutput });
   // The profile refuses it, and that comes before the output directory is made.
   await refuse('a read path that re-opens a closed directory', /re-open a closed directory|cannot be resolved/, {}, { readPaths: ['/Volumes'] });
   await refuse('a silence of zero', RangeError, {}, { silence: 0 });
@@ -1278,6 +1514,20 @@ function live(command, { before, readPaths } = {}) {
   }, {});
   return { copy, outDir, done };
 }
+
+test('a profile that sandbox-exec cannot parse is a launch-error', DARWIN, async (t) => {
+  if (!liveReady(t)) return;
+  const dir = tempDir();
+  const copy = path.join(dir, 'copy');
+  fs.mkdirSync(copy);
+  const { spawn } = require('node:child_process');
+  const got = await runTestCommand({
+    command: 'echo ran > ran.txt', workingCopy: copy, outDir: path.join(dir, 'out'), commandOutput: 20000, silence: 60, platform: 'darwin', env: process.env,
+  }, { spawn: (file, args, opts) => spawn(file, [args[0], `${args[1]} (`, ...args.slice(2)], opts) });
+  assert.deepStrictEqual([got.outcome, got.reason, got.output], ['failed', 'launch-error', '']);
+  assert.match(got.detail, /^the sandbox could not be started: exit \d+: /);
+  assert.ok(!fs.existsSync(path.join(copy, 'ran.txt')));
+});
 
 test('a sandboxed command cannot write outside the working copy', DARWIN, async (t) => {
   if (!liveReady(t)) return;
