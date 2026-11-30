@@ -55,6 +55,13 @@ test('stale: older than ten minutes by readAt; exactly ten minutes is not older'
   assert.strictEqual(read(setup(good({ readAt: new Date(NOW.getTime() - 600001).toISOString() }))).reason, 'stale');
 });
 
+test('other-account: the detail is one printable line even when the file names an account with control bytes', () => {
+  const r = read(setup(good({ account: `a1\n\x1b[31mred\r\n${'x'.repeat(200)}` })));
+  assert.strictEqual(r.reason, 'other-account');
+  assert.ok(!/[\x00-\x1f\x7f-\x9f]/.test(r.detail), JSON.stringify(r.detail));
+  assert.ok(r.detail.length < 140, r.detail.length);
+});
+
 test('other-account: a file for a different account', () => {
   const r = read(setup(good({ account: 'a1' })));
   assert.deepStrictEqual({ reason: r.reason, file: r.fileAccount }, { reason: 'other-account', file: 'a1' });

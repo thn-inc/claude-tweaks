@@ -138,6 +138,18 @@ test('a request file that is not JSON is deleted and reported', () => {
   assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'requests')), []);
 });
 
+test('the reason a request does not parse is one printable line that quotes no file bytes', () => {
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, 'requests'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'requests', '000000000000009-abcd.json'), '{"secret-token-abc":\n\x1b[31m bad');
+  const got = lock.takeRequests({ dir, save: () => {} });
+  assert.strictEqual(got.bad.length, 1);
+  const err = got.bad[0].error;
+  assert.ok(!/[\x00-\x1f\x7f-\x9f]/.test(err), JSON.stringify(err));
+  assert.ok(!err.includes('secret-token-abc'), err);
+  assert.ok(err.length > 0 && err.length <= 80, err);
+});
+
 test('a request that is JSON but not an object is bad and deleted, never saved', () => {
   const dir = tmp();
   const reqs = path.join(dir, 'requests');

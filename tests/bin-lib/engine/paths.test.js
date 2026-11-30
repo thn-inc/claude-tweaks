@@ -47,6 +47,15 @@ test('a repositories file is created, deduplicated and read back', () => {
   assert.deepStrictEqual(paths.readRepositories(dir), ['a/b', 'c/d']);
 });
 
+test('addRepository refuses a slug that is not a string and writes nothing', () => {
+  const dir = tmp();
+  for (const bad of [undefined, null, 5, { a: 1 }, ['a/b']]) {
+    assert.throws(() => paths.addRepository(dir, bad), (e) => e.code === 'ENGINE_REPOSITORIES_INVALID', String(bad));
+  }
+  assert.strictEqual(fs.existsSync(path.join(dir, 'repositories.json')), false);
+  assert.deepStrictEqual(paths.readRepositories(dir), []);
+});
+
 test('repositories.json and named-items.json that do not parse throw a named error naming the file, and are left alone', () => {
   const dir = tmp();
   fs.writeFileSync(path.join(dir, 'repositories.json'), '{ nope');

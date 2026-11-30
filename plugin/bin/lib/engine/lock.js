@@ -243,7 +243,7 @@ function takeRequests({ dir, save }) {
       parsed = JSON.parse(text);
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) error = 'not an object';
       else error = requestError(parsed);
-    } catch (err) { error = err.message; }
+    } catch (err) { error = files.oneLine(`does not parse as JSON (${err.name})`); } // the engine's message, never the parser's: it quotes file bytes
     if (error) bad.push({ file: name, error }); else good.push({ name, file, parsed });
   }
   const out = [];

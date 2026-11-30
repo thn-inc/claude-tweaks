@@ -27,8 +27,7 @@ function toMs(now) {
 // readAt is an ISO date-time with Z or an offset: Date.parse alone also reads local-time and free-form text.
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
-// A value from the file, as one printable run of text for a status line: control characters become spaces, capped.
-const oneLine = (v) => { const t = String(v).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/ +/g, ' ').trim(); return t.length > 80 ? `${t.slice(0, 77)}...` : t; };
+const { oneLine } = files;
 
 const allowanceFile = (dir) => path.join(dir, 'allowance.json');
 const no = (reason, detail, extra = {}) => ({ ok: false, reason, detail, ...extra });
@@ -49,7 +48,7 @@ function readAllowance({ dir, now, account }) {
   const age = toMs(now) - readAt;
   if (age < -FUTURE_SKEW_MS) return no('unreadable', 'readAt is more than a minute in the future');
   if (age > MAX_AGE_MS) return no('stale', `the allowance file is ${Math.floor(age / 60000)} minutes old`, { ageMinutes: Math.floor(age / 60000) });
-  if (file.account !== name) return no('other-account', `the allowance file names account ${file.account}`, { fileAccount: file.account });
+  if (file.account !== name) return no('other-account', `the allowance file names account ${oneLine(file.account)}`, { fileAccount: file.account });
   return { ok: true, file };
 }
 

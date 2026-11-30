@@ -51,6 +51,7 @@ function readRepositories(dir) {
 
 // -> true when the repository was new
 function addRepository(dir, slug) {
+  if (typeof slug !== 'string') throw files.fileError('ENGINE_REPOSITORIES_INVALID', `a repository needs an owner/name string, got ${JSON.stringify(slug)}`);
   const list = readRepositories(dir);
   if (list.includes(slug)) return false;
   files.writeJsonAtomic(reposFile(dir), [...list, slug]);

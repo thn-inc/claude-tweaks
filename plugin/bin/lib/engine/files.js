@@ -9,6 +9,10 @@ const { lstatType } = require('../path-guard');
 
 const hex = (bytes = 8) => crypto.randomBytes(bytes).toString('hex');
 
+// Text from outside the engine (a file's value, a tool's output) as one printable run for a status line: control
+// characters become spaces, capped at 80.
+const oneLine = (v) => { const t = String(v).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/ +/g, ' ').trim(); return t.length > 80 ? `${t.slice(0, 77)}...` : t; };
+
 function fileError(code, message) {
   const err = new Error(message);
   err.code = code;
@@ -87,4 +91,4 @@ function sweepEngine(dir, opts) {
   return removed;
 }
 
-module.exports = { hex, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine };
+module.exports = { hex, oneLine, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine };
