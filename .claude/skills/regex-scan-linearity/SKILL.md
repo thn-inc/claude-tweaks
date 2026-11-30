@@ -119,6 +119,7 @@ Run the perf suite: `npm run test:perf`.
 | Pattern | Why It Fails in This Project |
 |---|---|
 | A `ms <` assertion in `tests/` | `tests/wall-clock-budget-conformance.test.js` fails it, and it flakes under sibling-suite load |
+| A node:test `timeout` option as the linearity pin | A synchronous scan never yields to the event loop, so the timeout cannot fire before the scan ends; #6382's case passed with the quadratic trim restored. Pin it in `perf/` with a measured budget and watch it go red with the old expression |
 | Probing only real-archive lines | #4581's real `decisions.md` oracle (1414 lines) never exposed the 158 s case; a 200k-character token did |
 | Re-running only the changed side after a shared-grammar change | #4632's reader-side loosening, merged as-is, would have made the writer's scan quadratic (82 s, 12 s); only re-running the writer's probe caught it |
 | A timing case with no verdict assertion | A fix that returns early on the long input passes the clock and changes the answer |
@@ -134,6 +135,7 @@ Run the perf suite: `npm run test:perf`.
 - `perf/driver-normalize-title-linearity.test.js`, `perf/driver-review-event-text-linearity.test.js`
 - `perf/cross-repo-dependency-linearity.test.js`, `perf/ledger-row-linearity.test.js`, `perf/process-kill-linearity.test.js`
 - `perf/workflow-shape-linearity.test.js`
+- `perf/project-card-linearity.test.js` (#6382's `parseProjectCard` trailing-blank trim, the `[ \t]+$` edge shape)
 - `perf/review-replay-branch-linearity.test.js`, `perf/review-replay-rewrite-linearity.test.js` (`tools/review-replay/`)
 - `plugin/bin/lib/console/finding-path.js`, `plugin/bin/lib/log-decision/aggregate-reproduction.js`
 - Domain detail stays in `code-health-focus-vertical` (item 6, generators) and `shell-scanner-bash-differential` (the write gate's caps)

@@ -1,0 +1,72 @@
+---
+name: versioned-contract-release-fixture
+description: Use when adding or changing a file shape that another repository or an earlier release reads — an engine example under plugin/engine/examples/, a validator, required list, closed value set or FIELD_TYPES entry in plugin/bin/lib/engine/shapes.js, or a tests/fixtures/engine/release-N/ directory — or when cutting a release that freezes one. Covers why tests over the live examples cannot catch a breaking change, the frozen fixture plus literal snapshots, the direction each pin checks, and the red results you must not fix by editing the frozen side. Keywords - release fixture, frozen, release-1, release-compat, compatibility, shapes.js, FIELD_TYPES, required list, value set, event kinds, shared file shape, breaking rename.
+---
+
+# Versioned contract release fixture
+
+## Overview
+
+A shape that other repositories copy (the engine's event, checkpoint, findings, weights, allowance, handoff-card and project-card files, `docs/engine-files.md`) cannot be guarded by tests over its live examples. A rename changes the validator, the live example and the test together, and every suite stays green. #6382's final review showed exactly this. The guard is a copy nobody edits: `tests/fixtures/engine/release-1/` holds byte copies of the examples, and `tests/bin-lib/engine/release-compat.test.js` holds that release's required lists, value sets and field types as literals.
+
+## Key Patterns
+
+### Freeze the files and the vocabulary, both as literals
+
+- The fixture directory holds byte copies of `plugin/engine/examples/`, plus a `README.md` that states the freeze rule. The test excludes the README by name and asserts the directory's other files equal `EXAMPLE_TABLE`'s file list (`tests/bin-lib/engine/example-table.js`, shared with `shapes.test.js`), so a new example with no frozen copy fails.
+- The snapshots (`REQUIRED_1`, `EVENT_KIND_REQUIRED_1`, `PROJECT_CARD_SECTIONS_1`, `EVENT_KINDS_1`, `VALUE_SETS_1`, `FIELD_TYPES_1`) are typed out in the test. Importing them from `shapes.js` would compare the code with itself.
+- Each frozen file is read through `tests/helpers/read-skill.js`'s `readText` and must validate as `{ ok: true, errors: [] }`.
+
+### What each pin allows
+
+| Pin | A change may | A change may not |
+|---|---|---|
+| Required lists (`assertListsOnlyShrink`) | drop a required field | add a required field: a release-1 file lacks it |
+| `FIELD_TYPES` (`assertTypesUnchanged`) | add a new field | change a known field's types, or drop a shape |
+| Closed value sets (`assertValueSetsKept`) | add a value | drop a value a release-1 file may hold |
+| Event kinds | nothing: the set is pinned equal | add or drop a kind without a contract change and release note |
+
+These pins check one direction: today's validators accept every frozen release's files. A validator copied into another repository from an earlier release reading today's files is a different direction. The release-note rule in `docs/engine-files.md` covers it (a new kind is rejected by an older copy until it re-copies), not this test. A dropped required field or a new value passes the pins but can still break such a copy, so a change like that needs a release note.
+
+### Before and after the release ships
+
+- Before release 1 ships, `release-1/` stays a byte copy of the live examples: when an example changes, copy it again. No test compares the two directories, so check by hand (Common Operations).
+- After it ships, never edit `release-1/` or its literals. A later release adds `release-2/` beside it with its own snapshot literals. The test names `RELEASE_1` only, so adding `release-2/` means extending it to check every release.
+
+## Decision Framework
+
+| `release-compat.test.js` goes red on | Do |
+|---|---|
+| `gained required field X` | Make X optional: add it to `FIELD_TYPES` and leave the required list alone |
+| `FIELD_TYPES.{shape}.{field} changed` | Add a new field beside the old one; the old one keeps its type |
+| `{SET} lost value V` | Keep V and add the new value beside it |
+| A release-1 file's `{ ok: false, errors }` | The validator rejects an old file: fix the validator |
+| The closed set of kinds | A contract change: a release note, and `docs/engine-files.md`'s twelve-kind line |
+
+## Project Conventions
+
+- Every validator accepts unknown extra fields (`shapes.js` header), which is what makes adding a field safe for a copied older validator.
+- `tests/bin-lib/engine/engine-files-doc.test.js` pins `docs/engine-files.md`'s tables and lines to the same exports, so a shape change updates the doc in the same commit.
+- The test keeps a go-red case for each helper: a gained field, a changed type, a removed shape or set, each spliced into a copy of the exports.
+
+## Common Operations
+
+    node --test tests/bin-lib/engine/release-compat.test.js tests/bin-lib/engine/engine-files-doc.test.js
+    git diff --no-index --stat plugin/engine/examples tests/fixtures/engine/release-1
+
+Before release 1 ships, the second command lists only `README.md`.
+
+## Anti-Patterns
+
+| Pattern | Why It Fails in This Project |
+|---|---|
+| Guarding the shape only with tests over `plugin/engine/examples/` | A coordinated rename edits the example and the validator together and stays green (#6382 final review) |
+| Importing the snapshot lists from `shapes.js` | The pin compares the code with itself and can never go red |
+| Editing `release-1/` or widening `REQUIRED_1`, `FIELD_TYPES_1` or `VALUE_SETS_1` to make the test pass | It erases the record of what other repositories already copied (`docs/journeys/change-an-engine-file-shape-6382.md`) |
+| Reading a frozen file with a raw `fs.readFileSync` | A CRLF checkout reads different bytes; use `readText` |
+
+## Reference
+
+- `plugin/bin/lib/engine/shapes.js`, `plugin/engine/examples/`, `tests/fixtures/engine/release-1/`
+- `tests/bin-lib/engine/release-compat.test.js`, `tests/bin-lib/engine/example-table.js`, `tests/bin-lib/engine/engine-files-doc.test.js`
+- `docs/engine-files.md` (Versions and change), `docs/journeys/change-an-engine-file-shape-6382.md`

@@ -1,0 +1,26 @@
+card: 1
+engine: on                    # on: the loop takes items by itself. off: only items the maintainer names.
+merge-grants-from: 2026-12-15 # a grant to merge put on before this day is asked at Merge (section 8)
+tests:
+  affected: npm test          # runs only the tests the change affects
+  full: ci                    # the whole proof runs once, in CI
+ci:
+  workflow: test.yml
+  job: test
+  starts-on: pull-request
+guarded:                      # a change here is held for the maintainer at Merge
+  - .github/**
+  - .claude-tweaks/policy.yml
+  - .claude-tweaks/project-card.yml
+  - CLAUDE.md
+  - .claude/**
+  - plugin/bin/engine.js      # the engine's own code, its process data and its briefs (example paths)
+  - plugin/bin/lib/engine/**
+  - plugin/engine/**
+  - docs/workers/**           # what a worker is told about this repository
+conventions:                  # handed to a worker when the files it will touch match
+  - paths: plugin/skills/**
+    read: docs/workers/skill-text.md      # a short version written for workers; the long one stays for people
+  - paths: plugin/bin/lib/hooks/**
+    read: docs/workers/hooks.md
+screens: []                   # paths that are screens; this repository has none

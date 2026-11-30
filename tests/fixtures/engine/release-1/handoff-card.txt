@@ -1,0 +1,8 @@
+CARD 1
+Item: thn-inc/claude-tweaks#7001 — queue pull reads one page too few when the last page is full
+Did: the page loop in plugin/bin/lib/dispatch/queue-pull.js stopped on `length < size`; it now stops on an empty page.
+Changed: plugin/bin/lib/dispatch/queue-pull.js (1 line), tests/bin-lib/dispatch/queue-pull-pages.test.js (new, 1 test)
+Decided: kept the page size constant; the issue asks only for the stop rule. Reason: Non-Goals, line 2.
+For the next step: the new test fails on the old line and passes on the new one (ran it both ways).
+Open: nothing.
+STATUS: done

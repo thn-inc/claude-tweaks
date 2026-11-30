@@ -1,0 +1,738 @@
+'use strict';
+// The engine's shared file shapes (#6382): data, validators and the fit rule. No engine logic.
+// Every validator returns { ok, errors } and accepts unknown extra fields.
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ENGINE_DIR = path.join(__dirname, '..', '..', '..', 'engine');
+
+// ---- shared helpers ----
+
+const result = (errors) => ({ ok: errors.length === 0, errors });
+
+const isInt = (v) => Number.isInteger(v);
+const isPosInt = (v) => isInt(v) && v >= 1;
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isNonEmptyString = (v) => typeof v === 'string' && v.length > 0;
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+// A UTF-8 byte-order mark some editors put at the start of a text file; the line readers drop it.
+const BOM = /^\uFEFF/;
+
+function checkVersion(value, key) {
+  return isPosInt(value) ? [] : [`${key} must be an integer >= 1`];
+}
+
+// ---- process data ----
+
+const PROCESS_PATH = path.join(ENGINE_DIR, 'process.json');
+const BRIEFS_DIR = path.join(ENGINE_DIR, 'briefs');
+
+const PROCESS_REQUIRED = Object.freeze([
+  'process', 'version', 'routes', 'roundTrips', 'waitingForYou', 'worker', 'stations', 'handoffCard', 'fit',
+]);
+const WORKER_STEP_REQUIRED = Object.freeze(['brief', 'tier', 'tools', 'turns', 'context', 'tries', 'due']);
+const WORKER_ONLY_KEYS = Object.freeze([...WORKER_STEP_REQUIRED, 'material']);
+
+function loadProcess(file = PROCESS_PATH) {
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+function validateProcess(proc) {
+  const errors = [];
+  if (!isObject(proc)) return result(['process data must be an object']);
+  for (const key of PROCESS_REQUIRED) {
+    if (!(key in proc)) errors.push(`${key} is required`);
+  }
+  if ('process' in proc && !isNonEmptyString(proc.process)) errors.push('process must be a non-empty string');
+  if ('version' in proc) errors.push(...checkVersion(proc.version, 'version'));
+  for (const key of ['roundTrips', 'waitingForYou', 'handoffCard']) {
+    if (key in proc && !isPosInt(proc[key])) errors.push(`${key} must be a positive integer`);
+  }
+  if ('worker' in proc) {
+    if (!isObject(proc.worker)) errors.push('worker must be an object');
+    else {
+      for (const key of ['silence', 'commandOutput']) {
+        if (!isPosInt(proc.worker[key])) errors.push(`worker.${key} must be a positive integer`);
+      }
+    }
+  }
+  const briefs = isObject(proc.fit) && isObject(proc.fit.briefs) ? proc.fit.briefs : {};
+  if ('fit' in proc) {
+    if (!isObject(proc.fit)) errors.push('fit must be an object');
+    else {
+      for (const key of ['fixedLoad', 'charsPerToken']) {
+        if (!isPosInt(proc.fit[key])) errors.push(`fit.${key} must be a positive integer`);
+      }
+      if (!isObject(proc.fit.briefs)) errors.push('fit.briefs must be an object');
+      else {
+        for (const [name, n] of Object.entries(proc.fit.briefs)) {
+          if (!isPosInt(n)) errors.push(`fit.briefs.${name} must be a positive integer`);
+        }
+      }
+    }
+  }
+  const stations = isObject(proc.stations) ? proc.stations : null;
+  if ('stations' in proc && !stations) errors.push('stations must be an object');
+  if ('routes' in proc) {
+    if (!isObject(proc.routes)) errors.push('routes must be an object');
+    else {
+      for (const [route, list] of Object.entries(proc.routes)) {
+        if (!Array.isArray(list)) { errors.push(`routes.${route} must be an array`); continue; }
+        for (const s of list) {
+          if (!stations || !hasOwn(stations, s)) {
+            errors.push(`routes.${route} names unknown station ${JSON.stringify(s)}`);
+          }
+        }
+      }
+    }
+  }
+  if (stations) {
+    for (const [station, steps] of Object.entries(stations)) {
+      if (!Array.isArray(steps) || steps.length === 0) {
+        errors.push(`stations.${station} must be a non-empty array`);
+        continue;
+      }
+      const seen = new Set();
+      for (const step of steps) {
+        errors.push(...validateStep(station, step, stations, briefs));
+        if (isObject(step) && isNonEmptyString(step.step)) {
+          if (seen.has(step.step)) errors.push(`${station}.${step.step}: duplicate step name in one station`);
+          seen.add(step.step);
+        }
+      }
+    }
+  }
+  return result(errors);
+}
+
+function validateStep(station, step, stations, briefs) {
+  if (!isObject(step)) return [`${station}: every step must be an object`];
+  const name = isNonEmptyString(step.step) ? `${station}.${step.step}` : `${station}.?`;
+  const errors = [];
+  if (!isNonEmptyString(step.step)) errors.push(`${name}: step must be a non-empty string`);
+  if ('back-to' in step && !hasOwn(stations, step['back-to'])) {
+    errors.push(`${name}: back-to names unknown station ${JSON.stringify(step['back-to'])}`);
+  }
+  if (step.by === 'code') {
+    for (const key of WORKER_ONLY_KEYS) {
+      if (key in step) errors.push(`${name}: a code step must not carry ${key}`);
+    }
+  } else if (step.by === 'worker') {
+    for (const key of WORKER_STEP_REQUIRED) {
+      if (!(key in step)) errors.push(`${name}: a worker step requires ${key}`);
+    }
+    if ('brief' in step && !(isNonEmptyString(step.brief) && hasOwn(briefs, step.brief))) {
+      errors.push(`${name}: brief must be a key of fit.briefs`);
+    }
+    if ('tier' in step && !isNonEmptyString(step.tier)) errors.push(`${name}: tier must be a string`);
+    if ('tools' in step && !(Array.isArray(step.tools) && step.tools.length > 0 && step.tools.every(isNonEmptyString))) {
+      errors.push(`${name}: tools must be a non-empty string array`);
+    }
+    for (const key of ['turns', 'context', 'tries', 'due']) {
+      if (key in step && !isPosInt(step[key])) errors.push(`${name}: ${key} must be a positive integer`);
+    }
+    if ('material' in step) {
+      if (!isObject(step.material)) errors.push(`${name}: material must be an object`);
+      else {
+        for (const [k, n] of Object.entries(step.material)) {
+          if (!isPosInt(n)) errors.push(`${name}: material.${k} must be a positive integer`);
+        }
+      }
+    }
+  } else {
+    errors.push(`${name}: by must be "code" or "worker"`);
+  }
+  return errors;
+}
+
+function stepsWhere(proc, keep) {
+  const out = new Map();
+  const seen = new Set();
+  for (const [station, steps] of Object.entries(proc.stations)) {
+    if (!Array.isArray(steps)) throw new Error(`station ${station} is not a list of steps`);
+    for (const step of steps) {
+      if (!isObject(step)) throw new Error(`station ${station} has a step that is not an object`);
+      const key = `${station}.${step.step}`;
+      if (seen.has(key)) throw new Error(`duplicate step ${key} in process data`);
+      seen.add(key);
+      if (keep(step)) out.set(key, step);
+    }
+  }
+  return out;
+}
+
+const workerSteps = (proc) => stepsWhere(proc, (s) => s.by === 'worker');
+const knownSteps = (proc) => new Set(stepsWhere(proc, () => true).keys());
+
+// ---- the fit rule ----
+
+const tokensFor = (chars, charsPerToken) => Math.ceil(chars / charsPerToken);
+
+// A worker step fits when its fixed load, brief, a full handoff card and the largest allowed material of every
+// kind, each counted at fit.charsPerToken characters to a token and rounded up on its own, stay strictly under half
+// the step's context ceiling: the other half is the worker's room to read and reply. A brief counts at the larger
+// of its pinned size and its measured size, so a brief written longer than its pin fails the fit instead of hiding
+// behind the pin.
+function checkFit(proc, { measuredBriefs = {} } = {}) {
+  const { fixedLoad, charsPerToken, briefs } = proc.fit;
+  const cardTokens = tokensFor(proc.handoffCard, charsPerToken);
+  const out = [];
+  for (const [name, step] of workerSteps(proc)) {
+    if (!isPosInt(briefs[step.brief])) {
+      throw new Error(`${name}: brief ${JSON.stringify(step.brief)} has no pinned size in fit.briefs`);
+    }
+    const briefTokens = Math.max(briefs[step.brief], measuredBriefs[step.brief] ?? 0);
+    let sum = fixedLoad + briefTokens + cardTokens;
+    for (const chars of Object.values(step.material || {})) sum += tokensFor(chars, charsPerToken);
+    const limit = step.context / 2;
+    out.push({ step: name, sum, limit, ok: sum < limit });
+  }
+  return out;
+}
+
+// ---- event lines and the checkpoint ----
+
+const EXAMPLES_DIR = path.join(ENGINE_DIR, 'examples');
+// The version each shape's examples carry (a validator accepts any integer >= 1).
+const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1 };
+
+const EVENT_KINDS = Object.freeze([
+  'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
+  'refused', 'paused', 'resumed',
+]);
+const EVENT_REQUIRED = Object.freeze(['v', 'key', 'at', 'repo', 'item', 'order', 'account', 'kind']);
+const EVENT_KIND_REQUIRED = Object.freeze({
+  planned: Object.freeze(['process', 'route', 'stations', 'card', 'models', 'mode']),
+  started: Object.freeze(['station', 'step', 'try', 'due']),
+  finished: Object.freeze(['station', 'step', 'try', 'outcome']),
+  'sent-back': Object.freeze(['to', 'reason']),
+  interrupted: Object.freeze([]),
+  waiting: Object.freeze(['reason']),
+  decided: Object.freeze(['decision', 'by']),
+  held: Object.freeze(['text']),
+  stopped: Object.freeze([]),
+  refused: Object.freeze(['reason']),
+  paused: Object.freeze(['by', 'text']),
+  resumed: Object.freeze(['by', 'text']),
+});
+// Closed vocabularies for the reasons and actors the engine writes. `held` and `sent-back` reasons stay free text.
+const REFUSED_REASONS = Object.freeze([
+  'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
+  'not-ready', 'not-granted',
+]);
+const WAITING_REASONS = Object.freeze(['tokens', 'no-allowance', 'questions', 'setup']);
+const PAUSE_BY = Object.freeze(['maintainer', 'engine']);
+const PAUSE_REASONS = Object.freeze(['silence', 'restart']);
+const EVENT_VOCABULARY = Object.freeze({
+  refused: { reason: REFUSED_REASONS },
+  waiting: { reason: WAITING_REASONS },
+  paused: { by: PAUSE_BY, reason: PAUSE_REASONS },
+  resumed: { by: PAUSE_BY },
+});
+const WORKER_REQUIRED = Object.freeze(['model', 'effort', 'turns', 'firstTurn', 'tokens']);
+const FINISHED_WORKER_REQUIRED = Object.freeze(['rewritten']);
+const TOKEN_KINDS = Object.freeze(['input', 'output', 'cacheWrite', 'cacheRead']);
+const READINGS_REQUIRED = Object.freeze(['instruction', 'sensitive', 'asked']);
+const CHECKPOINT_REQUIRED = Object.freeze([
+  'v', 'item', 'process', 'route', 'card', 'branch', 'models', 'commit', 'pushed', 'last',
+  'roundTrips', 'restarts', 'worker', 'pr', 'at',
+]);
+const LAST_REQUIRED = Object.freeze(['station', 'step', 'try']);
+
+// Allowed types per known field; a known field's types are frozen.
+const FIELD_TYPES = Object.freeze({
+  event: Object.freeze({
+    v: ['integer'], key: ['string'], at: ['string'], repo: ['null', 'string'], item: ['null', 'integer'],
+    order: ['null', 'integer'], account: ['string'], kind: ['string'], station: ['string'],
+    step: ['string'], try: ['integer'], due: ['string'], outcome: ['string'], ms: ['integer'],
+    to: ['string'], reason: ['string'], text: ['string'], decision: ['string'], by: ['string'],
+    process: ['string'], route: ['string'], stations: ['array'], card: ['string'], models: ['object'],
+    mode: ['string'], worker: ['object'], readings: ['object'],
+  }),
+  checkpoint: Object.freeze({
+    v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
+    branch: ['string'], commit: ['string'], at: ['string'], models: ['object'], pushed: ['boolean'],
+    last: ['object'], roundTrips: ['integer'], restarts: ['object'], worker: ['null', 'object'],
+    pr: ['null', 'integer'],
+  }),
+  // The worker block's own fields; workerErrors reads this. Every integer here is a count, so workerErrors also
+  // rejects a negative one; a later integer field that may be negative needs its own rule there.
+  worker: Object.freeze({
+    model: ['string'], effort: ['string'], turns: ['integer'], firstTurn: ['integer'], rewritten: ['integer'],
+    tokens: ['object'],
+  }),
+  findings: Object.freeze({ v: ['integer'], readings: ['object'], findings: ['array'] }),
+  // A weights file pins only its reserved fields; the models validated are WEIGHT_MODELS, any other key passes unvalidated.
+  weights: Object.freeze({ v: ['integer'], measured: ['string'], unit: ['string'] }),
+  allowance: Object.freeze({
+    v: ['integer'], account: ['string'], weeklyLeft: ['number'], fiveHourLeft: ['number'],
+    reserve: ['object'], readAt: ['string'],
+  }),
+  projectCard: Object.freeze({
+    card: ['integer'], engine: ['string'], 'merge-grants-from': ['string'], tests: ['object'], ci: ['object'],
+    guarded: ['array'], conventions: ['array'], screens: ['array'],
+  }),
+});
+
+const typeOf = (value) => {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  if (isInt(value)) return 'integer';
+  return typeof value;
+};
+const hasType = (value, allowed) => {
+  const t = typeOf(value);
+  return allowed.includes(t) || (t === 'integer' && allowed.includes('number'));
+};
+
+function typeErrors(shape, obj) {
+  const types = FIELD_TYPES[shape] || {};
+  const errors = [];
+  for (const [field, allowed] of Object.entries(types)) {
+    if (field in obj && !hasType(obj[field], allowed)) {
+      errors.push(`${field} must be ${allowed.join(' or ')}`);
+    }
+  }
+  return errors;
+}
+
+function validateReadings(readings) {
+  if (!isObject(readings)) return ['readings must be an object'];
+  const errors = [];
+  for (const key of READINGS_REQUIRED) {
+    if (!(key in readings)) errors.push(`readings.${key} is required`);
+  }
+  for (const key of ['instruction', 'sensitive']) {
+    if (!(key in readings)) continue;
+    const r = readings[key];
+    if (!isObject(r)) errors.push(`readings.${key} must be an object`);
+    else {
+      if (typeof r.yes !== 'boolean') errors.push(`readings.${key}.yes must be a boolean`);
+      if (typeof r.why !== 'string') errors.push(`readings.${key}.why must be a string`);
+    }
+  }
+  if ('asked' in readings && typeof readings.asked !== 'string') errors.push('readings.asked must be a string');
+  return errors;
+}
+
+function workerErrors(worker, required) {
+  if (!isObject(worker)) return ['worker must be an object'];
+  const errors = [];
+  for (const key of required) {
+    if (!(key in worker)) errors.push(`worker.${key} is required`);
+  }
+  for (const [key, allowed] of Object.entries(FIELD_TYPES.worker)) {
+    if (!(key in worker)) continue;
+    const label = allowed[0] === 'integer' ? 'a non-negative integer' : `${allowed[0] === 'object' ? 'an' : 'a'} ${allowed[0]}`;
+    if (!hasType(worker[key], allowed) || (allowed[0] === 'integer' && worker[key] < 0)) {
+      errors.push(`worker.${key} must be ${label}`);
+    }
+  }
+  if (isObject(worker.tokens)) {
+    for (const key of TOKEN_KINDS) {
+      if (!(isInt(worker.tokens[key]) && worker.tokens[key] >= 0)) {
+        errors.push(`worker.tokens.${key} must be a non-negative integer`);
+      }
+    }
+  }
+  return errors;
+}
+
+let shippedProcess = null;
+const shippedProcessOnce = () => (shippedProcess ??= loadProcess());
+// The step index of the process data a finished event is checked against. A caller may inject process data that
+// was never validated (only its stations are read), so a duplicate step or a malformed station comes back as an
+// error in the result, the same as a bad event, never as a throw.
+function stepIndex(proc) {
+  try {
+    return { worker: workerSteps(proc), known: knownSteps(proc) };
+  } catch (err) {
+    return { error: `process data cannot be read: ${err.message}` };
+  }
+}
+
+function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
+  if (!isObject(event)) return result(['event must be an object']);
+  const errors = [];
+  for (const key of EVENT_REQUIRED) {
+    if (!(key in event)) errors.push(`${key} is required`);
+  }
+  if ('v' in event) errors.push(...checkVersion(event.v, 'v'));
+  const known = EVENT_KINDS.includes(event.kind);
+  if ('kind' in event && !known) errors.push(`kind ${JSON.stringify(event.kind)} is not one of ${EVENT_KINDS.join(', ')}`);
+  if (known) {
+    for (const key of EVENT_KIND_REQUIRED[event.kind]) {
+      if (!(key in event)) errors.push(`${event.kind} event requires ${key}`);
+    }
+  }
+  errors.push(...typeErrors('event', event));
+  // `repo` and `item` are present on every event but may be null: a null item is an event about a repository, and
+  // a null repo is one about the machine, which has no item either.
+  if (event.repo === null && event.item !== null && 'item' in event) errors.push('item must be null when repo is null');
+  // A refusal is about one item, so a refused event names both.
+  if (event.kind === 'refused' && 'repo' in event && 'item' in event && (event.repo === null || event.item === null)) {
+    errors.push('refused event requires a non-null repo and item');
+  }
+  for (const [field, list] of Object.entries(EVENT_VOCABULARY[event.kind] || {})) {
+    if (typeof event[field] === 'string' && !list.includes(event[field])) {
+      errors.push(`${field} ${JSON.stringify(event[field])} is not one of ${list.join(', ')}`);
+    }
+  }
+  if (event.kind === 'finished' && typeof event.station === 'string' && typeof event.step === 'string') {
+    // events.jsonl outlives process versions: a step this process data does not know passes on its common and
+    // kind fields, and a worker block it carries is still validated. Only a known worker step must carry one.
+    const name = `${event.station}.${event.step}`;
+    const steps = stepIndex(proc);
+    if (steps.error) {
+      errors.push(steps.error);
+    } else if (steps.worker.has(name)) {
+      if (!('worker' in event)) errors.push(`worker is required on a finished ${name} event`);
+      else errors.push(...workerErrors(event.worker, [...WORKER_REQUIRED, ...FINISHED_WORKER_REQUIRED]));
+    } else if ('worker' in event) {
+      const required = steps.known.has(name) ? WORKER_REQUIRED : [...WORKER_REQUIRED, ...FINISHED_WORKER_REQUIRED];
+      errors.push(...workerErrors(event.worker, required));
+    }
+  } else if ('worker' in event) {
+    errors.push(...workerErrors(event.worker, WORKER_REQUIRED));
+  }
+  if ('readings' in event) errors.push(...validateReadings(event.readings));
+  return result(errors);
+}
+
+function validateCheckpoint(checkpoint) {
+  if (!isObject(checkpoint)) return result(['checkpoint must be an object']);
+  const errors = [];
+  for (const key of CHECKPOINT_REQUIRED) {
+    if (!(key in checkpoint)) errors.push(`${key} is required`);
+  }
+  if ('v' in checkpoint) errors.push(...checkVersion(checkpoint.v, 'v'));
+  if (isObject(checkpoint.last)) {
+    for (const key of LAST_REQUIRED) {
+      if (!(key in checkpoint.last)) errors.push(`last.${key} is required`);
+    }
+    for (const key of ['station', 'step']) {
+      if (key in checkpoint.last && typeof checkpoint.last[key] !== 'string') errors.push(`last.${key} must be a string`);
+    }
+    if ('try' in checkpoint.last && !isInt(checkpoint.last.try)) errors.push('last.try must be an integer');
+  }
+  errors.push(...typeErrors('checkpoint', checkpoint));
+  return result(errors);
+}
+
+function parseEventLines(text) {
+  const out = [];
+  text.replace(BOM, '').split(/\r?\n/).forEach((raw, i) => {
+    if (raw.trim() === '') return;
+    const line = i + 1;
+    try {
+      out.push({ line, event: JSON.parse(raw) });
+    } catch (err) {
+      out.push({ line, error: `line ${line} is not JSON: ${err.message}` });
+    }
+  });
+  return out;
+}
+
+// ---- the handoff card ----
+
+const CARD_LABELS = Object.freeze(['Item:', 'Did:', 'Changed:', 'Decided:', 'For the next step:', 'Open:', 'STATUS:']);
+const CARD_STATUSES = Object.freeze(['done', 'partial', 'gap']);
+
+// The first line is `CARD {n}`; each label starts a line, in order, at most once. The limit counts the text
+// with \r\n normalised to \n, so a Windows checkout does not push a card over it.
+function validateHandoffCard(text, { limit = shippedProcessOnce().handoffCard } = {}) {
+  if (typeof text !== 'string') return result(['handoff card must be a string']);
+  const norm = text.replace(BOM, '').replace(/\r\n/g, '\n');
+  const lines = norm.split('\n');
+  const errors = [];
+  const first = /^CARD (\d+)$/.exec(lines[0]);
+  if (!first) errors.push('first line must be "CARD {n}"');
+  else errors.push(...checkVersion(Number(first[1]), 'CARD'));
+  let last = -1;
+  for (const label of CARD_LABELS) {
+    const at = [];
+    lines.forEach((l, i) => { if (l.startsWith(label)) at.push(i); });
+    if (at.length === 0) { errors.push(`${label} is required`); continue; }
+    if (at.length > 1) errors.push(`${label} appears more than once`);
+    if (at[0] < last) errors.push(`${label} is out of order`);
+    else last = at[0];
+    if (label === 'STATUS:') {
+      const status = lines[at[0]].slice(label.length).trim();
+      if (!CARD_STATUSES.includes(status)) errors.push(`STATUS must be one of ${CARD_STATUSES.join(', ')}`);
+    }
+  }
+  if (norm.length > limit) errors.push(`card is ${norm.length} characters; the limit is ${limit}`);
+  return result(errors);
+}
+
+// ---- findings, weights and allowance ----
+
+const FINDING_STATES = Object.freeze(['listed', 'open', 'fixed']);
+const FINDINGS_REQUIRED = Object.freeze(['v', 'readings', 'findings']);
+const FINDING_REQUIRED = Object.freeze(['id', 'inside', 'ship', 'where', 'text', 'state']);
+const WEIGHTS_REQUIRED = Object.freeze(['v', 'measured', 'unit']);
+const MODEL_WEIGHT_REQUIRED = Object.freeze(['input', 'output', 'cacheWrite', 'cacheRead']);
+// The models a weights file names; each present one is checked, any other key passes unvalidated.
+const WEIGHT_MODELS = Object.freeze(['sonnet', 'opus']);
+const ALLOWANCE_REQUIRED = Object.freeze(['v', 'account', 'weeklyLeft', 'fiveHourLeft', 'reserve', 'readAt']);
+const RESERVE_REQUIRED = Object.freeze(['weekly', 'fiveHour']);
+
+const isFindingState = (s) => typeof s === 'string' && (FINDING_STATES.includes(s) || /^filed #\d+$/.test(s));
+
+function validateFindings(obj) {
+  if (!isObject(obj)) return result(['findings file must be an object']);
+  const errors = [];
+  for (const key of FINDINGS_REQUIRED) {
+    if (!(key in obj)) errors.push(`${key} is required`);
+  }
+  if ('v' in obj) errors.push(...checkVersion(obj.v, 'v'));
+  errors.push(...typeErrors('findings', obj));
+  if (isObject(obj.readings)) errors.push(...validateReadings(obj.readings));
+  if (Array.isArray(obj.findings)) {
+    obj.findings.forEach((f, i) => {
+      const at = `findings[${i}]`;
+      if (!isObject(f)) { errors.push(`${at} must be an object`); return; }
+      for (const key of FINDING_REQUIRED) {
+        if (!(key in f)) errors.push(`${at}.${key} is required`);
+      }
+      for (const key of ['id', 'where', 'text']) {
+        if (key in f && typeof f[key] !== 'string') errors.push(`${at}.${key} must be a string`);
+      }
+      for (const key of ['inside', 'ship']) {
+        if (key in f && typeof f[key] !== 'boolean') errors.push(`${at}.${key} must be a boolean`);
+      }
+      if ('state' in f && !isFindingState(f.state)) {
+        errors.push(`${at}.state must be one of ${FINDING_STATES.join(', ')} or "filed #N"`);
+      }
+    });
+  }
+  return result(errors);
+}
+
+const isWeight = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+
+function validateWeights(obj) {
+  if (!isObject(obj)) return result(['weights file must be an object']);
+  const errors = [];
+  for (const key of WEIGHTS_REQUIRED) {
+    if (!(key in obj)) errors.push(`${key} is required`);
+  }
+  if ('v' in obj) errors.push(...checkVersion(obj.v, 'v'));
+  errors.push(...typeErrors('weights', obj));
+  const present = WEIGHT_MODELS.filter((model) => model in obj);
+  if (present.length === 0) errors.push(`at least one of ${WEIGHT_MODELS.join(', ')} is required`);
+  for (const model of present) {
+    const weights = obj[model];
+    if (!isObject(weights)) { errors.push(`${model} must be an object`); continue; }
+    for (const kind of MODEL_WEIGHT_REQUIRED) {
+      if (!(kind in weights)) errors.push(`${model}.${kind} is required`);
+      else if (!isWeight(weights[kind])) errors.push(`${model}.${kind} must be a non-negative number`);
+    }
+  }
+  return result(errors);
+}
+
+function validateAllowance(obj) {
+  if (!isObject(obj)) return result(['allowance file must be an object']);
+  const errors = [];
+  for (const key of ALLOWANCE_REQUIRED) {
+    if (!(key in obj)) errors.push(`${key} is required`);
+  }
+  if ('v' in obj) errors.push(...checkVersion(obj.v, 'v'));
+  errors.push(...typeErrors('allowance', obj));
+  if (isObject(obj.reserve)) {
+    for (const key of RESERVE_REQUIRED) {
+      if (!(key in obj.reserve)) errors.push(`reserve.${key} is required`);
+      else if (typeof obj.reserve[key] !== 'number') errors.push(`reserve.${key} must be a number`);
+    }
+  }
+  return result(errors);
+}
+
+// ---- the project card ----
+
+const PROJECT_CARD_REQUIRED = Object.freeze(['card', 'engine', 'merge-grants-from', 'tests', 'ci', 'guarded', 'screens']);
+const PROJECT_CARD_SECTIONS = Object.freeze({ tests: ['affected', 'full'], ci: ['workflow', 'job', 'starts-on'] });
+const CONVENTION_REQUIRED = Object.freeze(['paths', 'read']);
+const ENGINE_VALUES = Object.freeze(['on', 'off']);
+
+const cardFail = (line, message) => { throw new Error(`project card line ${line}: ${message}`); };
+const CARD_KEY = /^([A-Za-z0-9_][A-Za-z0-9_.-]*):(?: +|$)/;
+
+// The value after `key:` or `- `: quoted, `[]`, or bare; undefined when empty (a nested block follows).
+function cardScalar(text, line) {
+  if (text === '' || text.startsWith('#')) return undefined;
+  const q = text[0];
+  if (q === '"' || q === '\'') {
+    let out = '';
+    let i = 1;
+    let closed = false;
+    for (; i < text.length; i++) {
+      const c = text[i];
+      if (q === '"' && c === '\\') {
+        const n = text[i + 1];
+        if (n !== '"' && n !== '\\') cardFail(line, `unsupported escape \\${n ?? ''} in a double-quoted value`);
+        out += n;
+        i++;
+      } else if (c === q) {
+        if (q === '\'' && text[i + 1] === '\'') { out += '\''; i++; continue; }
+        closed = true;
+        break;
+      } else out += c;
+    }
+    if (!closed) cardFail(line, 'unterminated quoted value');
+    if (!/^(?:[ \t]*|[ \t]+#.*)$/.test(text.slice(i + 1))) cardFail(line, 'unexpected text after a quoted value');
+    return out;
+  }
+  if (q === '{') cardFail(line, 'a flow map is not supported');
+  if (q === '|' || q === '>') cardFail(line, 'a block scalar is not supported');
+  if ('&*!@%`]}?,'.includes(q)) cardFail(line, `a value cannot start with ${q}`);
+  const cut = / #|\t#/.exec(text);
+  const body = trimSpaceTabEnd(cut ? text.slice(0, cut.index) : text);
+  if (q === '[') {
+    if (body !== '[]') cardFail(line, 'only [] is supported as a list value');
+    return [];
+  }
+  if (/^-( |$)/.test(body)) cardFail(line, 'a value cannot start with "- "');
+  if (/: |:$/.test(body)) cardFail(line, 'a bare value cannot contain ": "; quote it');
+  return /^-?\d+$/.test(body) ? Number(body) : body;
+}
+
+// A card comes from a repository the engine may not own, so trailing blanks are trimmed by a scan: the regex
+// /[ \t]+$/ retries from every start inside a long blank run and takes time quadratic in its length.
+function trimSpaceTabEnd(s) {
+  let end = s.length;
+  while (end > 0 && (s[end - 1] === ' ' || s[end - 1] === '\t')) end--;
+  return s.slice(0, end);
+}
+
+// defineProperty, not assignment: `obj[key] = value` with the key `__proto__` would set the object's prototype
+// instead of an own key, and the hasOwn duplicate check would never see it.
+function setCardKey(obj, entry) {
+  if (hasOwn(obj, entry.key)) cardFail(entry.line, `duplicate key ${entry.key}`);
+  Object.defineProperty(obj, entry.key, { value: entry.value, enumerable: true, writable: true, configurable: true });
+}
+
+// The minimal reader for the project card: the subset the card uses, and a thrown error with a 1-based line
+// number on anything else, never a silently wrong object.
+function parseProjectCard(text) {
+  const entries = [];
+  text.replace(BOM, '').split(/\r?\n/).forEach((raw, i) => {
+    const line = i + 1;
+    if (/^[ \t]*(#|$)/.test(raw)) return;
+    const indent = /^ */.exec(raw)[0].length;
+    if (raw[indent] === '\t') cardFail(line, 'a tab in indentation is not supported');
+    if (indent % 2 !== 0 || indent > 4) cardFail(line, `unsupported indentation of ${indent} spaces`);
+    let rest = raw.slice(indent);
+    const dash = rest === '-' || rest.startsWith('- ');
+    if (dash) {
+      rest = rest.slice(2);
+      if (rest === '' || rest.startsWith(' ')) cardFail(line, 'a list item needs exactly one space after "-" and a value');
+    }
+    const m = CARD_KEY.exec(rest);
+    if (m) {
+      entries.push({ line, indent, dash, key: m[1], value: cardScalar(rest.slice(m[0].length), line) });
+    } else if (dash) {
+      const value = cardScalar(rest, line);
+      if (value === undefined) cardFail(line, 'an empty list item');
+      entries.push({ line, indent, dash, key: undefined, value });
+    } else cardFail(line, 'expected "key: value"');
+  });
+
+  const out = {};
+  let i = 0;
+  while (i < entries.length) {
+    const e = entries[i++];
+    if (e.indent !== 0) cardFail(e.line, 'unexpected indentation');
+    if (e.dash) cardFail(e.line, 'a list item at the top level is not supported');
+    if (e.value !== undefined) { setCardKey(out, e); continue; }
+    const next = entries[i];
+    if (!next || next.indent !== 2) cardFail(e.line, `${e.key} has no value`);
+    let block;
+    if (next.dash) {
+      block = [];
+      while (i < entries.length && entries[i].indent === 2 && entries[i].dash) {
+        const item = entries[i++];
+        if (item.key === undefined) { block.push(item.value); continue; }
+        if (item.value === undefined) cardFail(item.line, `${item.key} has no value`);
+        const map = {};
+        setCardKey(map, item);
+        while (i < entries.length && entries[i].indent === 4) {
+          const c = entries[i++];
+          if (c.dash || c.value === undefined) cardFail(c.line, 'unsupported nesting in a list item');
+          setCardKey(map, c);
+        }
+        block.push(map);
+      }
+    } else {
+      block = {};
+      while (i < entries.length && entries[i].indent === 2 && !entries[i].dash) {
+        const c = entries[i++];
+        if (c.value === undefined) cardFail(c.line, `${c.key}: nesting below the second level is not supported`);
+        setCardKey(block, c);
+      }
+    }
+    setCardKey(out, { line: e.line, key: e.key, value: block });
+  }
+  return out;
+}
+
+const isDay = (s) => {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const t = Date.parse(`${s}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === s;
+};
+const isStringArray = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
+
+function validateProjectCard(card) {
+  if (!isObject(card)) return result(['project card must be an object']);
+  const errors = [];
+  for (const key of PROJECT_CARD_REQUIRED) {
+    if (!(key in card)) errors.push(`${key} is required`);
+  }
+  if ('card' in card) errors.push(...checkVersion(card.card, 'card'));
+  errors.push(...typeErrors('projectCard', card));
+  if ('engine' in card && !ENGINE_VALUES.includes(card.engine)) errors.push(`engine must be ${ENGINE_VALUES.map((v) => JSON.stringify(v)).join(' or ')}`);
+  if ('merge-grants-from' in card && !isDay(card['merge-grants-from'])) {
+    errors.push('merge-grants-from must be a YYYY-MM-DD date');
+  }
+  for (const [section, keys] of Object.entries(PROJECT_CARD_SECTIONS)) {
+    if (!(section in card)) continue;
+    if (!isObject(card[section])) { errors.push(`${section} must be an object`); continue; }
+    for (const key of keys) {
+      if (!(key in card[section])) errors.push(`${section}.${key} is required`);
+      else if (typeof card[section][key] !== 'string') errors.push(`${section}.${key} must be a string`);
+    }
+  }
+  for (const key of ['guarded', 'screens']) {
+    if (key in card && !isStringArray(card[key])) errors.push(`${key} must be an array of strings`);
+  }
+  if ('conventions' in card) {
+    if (!Array.isArray(card.conventions)) errors.push('conventions must be an array');
+    else {
+      card.conventions.forEach((c, i) => {
+        if (!isObject(c)) { errors.push(`conventions[${i}] must be an object`); return; }
+        for (const key of CONVENTION_REQUIRED) {
+          if (!(key in c)) errors.push(`conventions[${i}].${key} is required`);
+          else if (typeof c[key] !== 'string') errors.push(`conventions[${i}].${key} must be a string`);
+        }
+      });
+    }
+  }
+  return result(errors);
+}
+
+module.exports = {
+  result, checkVersion,
+  PROCESS_PATH, BRIEFS_DIR, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
+  loadProcess, validateProcess, workerSteps, knownSteps,
+  tokensFor, checkFit,
+  EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
+  REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS,
+  FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
+  typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
+  CARD_LABELS, CARD_STATUSES, validateHandoffCard,
+  FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
+  WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
+  PROJECT_CARD_REQUIRED, PROJECT_CARD_SECTIONS, CONVENTION_REQUIRED, ENGINE_VALUES, parseProjectCard, validateProjectCard,
+};
