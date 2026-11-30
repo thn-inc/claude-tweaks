@@ -77,7 +77,6 @@ test("the card names this repository's test command and CI job", () => {
   assert.match(jobs, /^  test:\s*$/m);
   const on = wf.slice(0, jobsAt);
   assert.match(on, /^on:/m, 'test.yml has an on: block before jobs:');
-  assert.match(on, /^on:/m);
   assert.match(on, /^\s+pull_request:/m);
   assert.deepEqual(card.screens, []);
 });
