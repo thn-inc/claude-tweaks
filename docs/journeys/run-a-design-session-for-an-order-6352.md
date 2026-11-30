@@ -13,7 +13,9 @@ files:
   - plugin/skills/design/step-9-approve.md
   - plugin/skills/design/step-10-file.md
   - plugin/bin/lib/design-session/parts.js
+  - plugin/bin/lib/design-session/blocker-check.js
   - plugin/skills/specify/decomposition-mode.md
+  - plugin/skills/specify/mechanical-handoff.md
   - plugin/skills/specify/decomposition-mode-closeout.md
   - plugin/skills/specify/record-creation-subissues.md
   - plugin/bin/lib/issues/blocker-lines.js
@@ -95,15 +97,18 @@ files:
 
 ### 8. File the parts through specify — step 10
 - **URL:** `/claude-tweaks:specify {design.md path}`, invoked by the skill. This is the same input a maintainer can type.
-- **Action:** Let step 10 check the approval and hand the folder to decomposition. Then read its summary.
-- **Should feel:** Like the parts list simply became issues. Nothing was re-decided along the way.
+- **Action:** Let step 10 check the approval and hand the folder to decomposition. Answer the one blockers question if it comes, then read its summary.
+- **Should feel:** Like the parts list simply became issues. Nothing was re-decided along the way, and the one question, when it comes, is about blockers the drafted parts contradict, not a second design review.
 - **Should understand:**
+  - Before the first record is created, `design-session.js check-blockers` compares every blockers row with the drafted parts' key files, bodies and risk. It lists rows that look wrong (`collide`, `maybe-code`, `maybe-loose`, `no-overlap`), every side-by-side pair with a high-risk part (`high-risk-beside`), and pairs of parts that share a file but have no row. They come in one batch table with one question: `Keep the blockers as approved (Recommended)` or `Change them — the design goes back for a new approval`. The check itself never changes a blocker.
+  - Keep files every part as approved. Change files nothing: `## Filing` records `Blockers check: … — changed`, `## Approval` goes back to in-progress, and the order returns to step 8, then step 9. With no human reachable the question is staged, and both parts of every flagged row are filed without `ready` until it is answered. A folder with no blockers table prints `Blockers check: none — no blockers table` and files as before.
+  - `## Filing` gains a `Blockers check: {checked} rows checked, {flagged} flagged — {kept|staged}` line below the `Parent:` lines, and `status` reads the section as before.
   - Decomposition files one parent and one sub-issue per part for this repository, in table order, with the table's names, sizes and blockers. Two or more parts always keep a parent.
   - Each sub-issue's `## Prerequisites` is written from its blockers rows: a `Blocks: yes` row as the blocker with its reason, and a `Blocks: no` row's `Needs` with the sentence that the two parts are built side by side. A `Blocks: no` row never becomes a `Blocked by` line or a native link.
   - Red-team may stage a finding on a part, but never changes a part's name, size or blockers. A gate that would change one stops and asks, and with no human reachable it still stops.
   - A design with no status line is refused as not approved. A design doc with no `## Parts` section runs decomposition as before.
   - Each Issue cell gets `{owner/name}#{N}`, and `## Filing` gets a repository-qualified `Parent:` line. `check-approval` then shows every part skipped.
-- **Red flags:** A sub-issue whose name, size or blockers differ from the table. A part split or merged by decomposition's own heuristics. The folder deleted after filing.
+- **Red flags:** A sub-issue whose name, size or blockers differ from the table. A part split or merged by decomposition's own heuristics. The folder deleted after filing. A record created before the blockers question was answered or staged. More than one blockers question per filing. A held part filed with `ready` on a headless run. A pair the blockers table already carries asked about again by the overlap detection.
 
 ### 9. Finish the parts left for another repository — status there
 - **URL:** the committed folder copied into the other repository's checkout, then `/claude-tweaks:design {topic|#N}` there
@@ -132,4 +137,4 @@ files:
 
 ## Origin
 
-Built for record #6352 (`/claude-tweaks:design`, factory v7 slice 1), on #6351's `frontier --exception design-reader` resolver. Steps 6-9 were added by record #6353 (parts and estimate, approval with a digest, and filing through decomposition as written). Record #6374 made step 9's `left for` blocker hold on every surface: one parser for the three `Blocked by` forms, the `ready-gate.js` ready-grant gate, and the same name on every blocker surface. Record #6403 added the blockers table to steps 6-8: a kind and reason for every blocker, the longest chain and waves shown before approval, the table in the digest, and Prerequisites written from the rows.
+Built for record #6352 (`/claude-tweaks:design`, factory v7 slice 1), on #6351's `frontier --exception design-reader` resolver. Steps 6-9 were added by record #6353 (parts and estimate, approval with a digest, and filing through decomposition as written). Record #6374 made step 9's `left for` blocker hold on every surface: one parser for the three `Blocked by` forms, the `ready-gate.js` ready-grant gate, and the same name on every blocker surface. Record #6403 added the blockers table to steps 6-8: a kind and reason for every blocker, the longest chain and waves shown before approval, the table in the digest, and Prerequisites written from the rows. Record #6404 added step 8's blockers check: every row compared with the drafted parts before the first record is created, one batched keep-or-change question, and flagged parts held without `ready` on a headless run.
