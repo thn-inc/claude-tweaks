@@ -331,6 +331,27 @@ test('a listing that fails still stops the child, and is said', POSIX, async () 
   assert.match(got.detail, /could not all be listed/);
 });
 
+test('a signal that fails is said, unless the process was gone', POSIX, async () => {
+  const fail = (code) => Object.assign(new Error(`kill ${code}`), { code });
+  const r = await launched({ processes: () => TREE, deps: { kill: (pid) => { throw fail(pid === 50 ? 'EPERM' : 'ESRCH'); } } });
+  r.abort('pause');
+  r.timers.advance(KILL_GRACE_MS);
+  r.exit(null, 'SIGTERM');
+  const got = await assertOneTally(r, { outcome: 'interrupted', reason: 'pause' }, 'EPERM');
+  assert.equal(got.detail, 'process 50 could not be sent SIGKILL: kill EPERM');
+});
+
+test('the process listing never runs a program found on PATH', { skip: process.platform === 'win32' && 'ps is POSIX' }, (t) => {
+  const dir = tempDir();
+  const ran = path.join(dir, 'ran');
+  fs.writeFileSync(path.join(dir, 'ps'), `#!/bin/sh\necho "$GH_TOKEN" > "${ran}"\n`, { mode: 0o755 });
+  const before = process.env.PATH;
+  t.after(() => { process.env.PATH = before; });
+  process.env.PATH = `${dir}:${before}`;
+  killTree(process.pid, 'SIGTERM', { kill: ignore }).finish({ rootAlive: true });
+  assert.ok(!fs.existsSync(ran));
+});
+
 test('the default process listing holds this process under its parent', { skip: process.platform === 'win32' && 'ps is POSIX' }, () => {
   // A listing that came back empty would find no descendant; the child below is found only through the real `ps`.
   const { spawn } = require('node:child_process');
@@ -575,6 +596,12 @@ test('outDir or settingsDir inside the working copy is refused', POSIX, async ()
         fs.symlinkSync(r.workingCopy, path.join(r.dir, 'link'));
         return path.join(r.dir, 'link', 'x');
       }],
+      ['by the data volume', (r) => `/System/Volumes/Data${path.join(r.workingCopy, 'sub')}`],
+      ['by the data volume, in a link', (r) => {
+        fs.symlinkSync(`/System/Volumes/Data${r.workingCopy}`, path.join(r.dir, 'volume-link'));
+        return path.join(r.dir, 'volume-link', 'sub');
+      }],
+      ['by a path-resolution prefix', (r) => `/.nofollow${path.join(r.workingCopy, 'sub')}`],
       ['through a link inside it that leads out', (r) => {
         fs.symlinkSync(r.dir, path.join(r.workingCopy, 'link-out'));
         return path.join(r.workingCopy, 'link-out', 'x');
@@ -584,7 +611,7 @@ test('outDir or settingsDir inside the working copy is refused', POSIX, async ()
         return path.join(r.dir, 'dangling');
       }],
     ]) {
-      await assertRefused(rig({ options: (r) => ({ [key]: at(r) }) }), new RegExp(`${key} (must lie outside|cannot be resolved)`), `${key} ${label}`);
+      await assertRefused(rig({ options: (r) => ({ [key]: at(r) }) }), new RegExp(`${key} (must lie outside|cannot be resolved|must not)`), `${key} ${label}`);
     }
     const viaLink = rig({
       options: (r) => {
@@ -593,6 +620,9 @@ test('outDir or settingsDir inside the working copy is refused', POSIX, async ()
       },
     });
     await assertRefused(viaLink, /must lie outside/, `${key} when the working copy is the link`);
+    fs.symlinkSync(viaLink.dir, path.join(viaLink.workingCopy, 'link-out'));
+    viaLink.opts[key] = path.join(viaLink.opts.workingCopy, 'link-out', 'x');
+    await assertRefused(viaLink, /must lie outside/, `${key} through a link in it that leads out`);
   }
 });
 
@@ -793,17 +823,33 @@ test('a working copy whose .git leads back into it is refused', POSIX, async () 
   for (const [label, make, want] of [
     ['a link inside', (r, git) => { fs.mkdirSync(path.join(r.workingCopy, 'real')); fs.symlinkSync('real', git); }, /symlink/],
     ['a link outside', (r, git) => { fs.mkdirSync(path.join(r.dir, 'real')); fs.symlinkSync(path.join(r.dir, 'real'), git); }, /symlink/],
-    ['a relative gitdir', gitfile('real'), /inside the working copy/],
-    ['an absolute gitdir', gitfile((r) => path.join(r.workingCopy, 'real')), /inside the working copy/],
+    ['a relative gitdir', gitfile('real'), /must lie outside/],
+    ['an absolute gitdir', gitfile((r) => path.join(r.workingCopy, 'real')), /must lie outside/],
+    ['a gitdir that climbs out and back in', gitfile('../copy/real'), /must lie outside/],
+    ['a gitdir by the data volume', gitfile((r) => `/System/Volumes/Data${r.workingCopy}/g`), /data volume/],
+    ['a gitdir through a link to the data volume', gitfile((r) => {
+      fs.symlinkSync(`/System/Volumes/Data${r.workingCopy}`, path.join(r.dir, 'volume-link'));
+      return path.join(r.dir, 'volume-link', 'g');
+    }), /data volume|cannot be resolved/],
+    ['a gitdir by a path-resolution prefix', gitfile((r) => `/.nofollow${r.workingCopy}/g`), /path-resolution prefix/],
+    ['a gitdir that climbs after a link', gitfile((r) => {
+      fs.mkdirSync(path.join(r.workingCopy, 'a', 'b'), { recursive: true });
+      fs.symlinkSync('a/b', path.join(r.workingCopy, 'lnk'));
+      return 'lnk/../../g';
+    }), /no \.\. after/],
+    ['an absolute gitdir that climbs', gitfile((r) => `${r.workingCopy}/a/../../g`), /no \.\. after/],
+    ['a gitdir cut by a NUL before it climbs', gitfile('g\0/../../out'), /no \.\. after/],
+    ['a gitdir with a NUL', gitfile((r) => `${r.dir}/out\0x`), /control character/],
+    ['a gitdir that is not UTF-8', (r, git) => fs.writeFileSync(git, Buffer.concat([Buffer.from(`gitdir: ${r.dir}/`), Buffer.from([0xff, 0x0a])])), /names no gitdir/],
     ['a gitdir through a link', gitfile((r) => {
       fs.mkdirSync(path.join(r.workingCopy, 'real'));
       fs.symlinkSync(path.join(r.workingCopy, 'real'), path.join(r.dir, 'out-link'));
       return path.join(r.dir, 'out-link');
-    }), /inside the working copy/],
+    }), /must lie outside/],
     ['a gitdir through a link inside that leads out', gitfile((r) => {
       fs.symlinkSync(r.dir, path.join(r.workingCopy, 'link-out'));
       return 'link-out/real';
-    }), /inside the working copy/],
+    }), /must lie outside/],
     ['a gitdir through a dangling link', gitfile((r) => {
       fs.symlinkSync(path.join(r.workingCopy, 'absent'), path.join(r.dir, 'dangling'));
       return path.join(r.dir, 'dangling');
@@ -814,6 +860,7 @@ test('a working copy whose .git leads back into it is refused', POSIX, async () 
   }
   for (const make of [
     (r, git) => fs.mkdirSync(git),
+    gitfile('./../main/.git/worktrees/x'),
     gitfile((r) => { fs.mkdirSync(path.join(r.dir, 'main', '.git', 'worktrees', 'x'), { recursive: true }); return path.join(r.dir, 'main', '.git', 'worktrees', 'x'); }),
   ]) {
     const r = plant(make).launch();
@@ -822,6 +869,65 @@ test('a working copy whose .git leads back into it is refused', POSIX, async () 
     r.exit(0);
     await r.done;
   }
+});
+
+test('a directory the environment names must lie outside the working copy', POSIX, async () => {
+  const at = (name, value) => {
+    const r = rig();
+    r.opts.env[name] = value(r);
+    return r;
+  };
+  for (const name of ['CLAUDE_CONFIG_DIR', 'TMPDIR']) {
+    for (const [label, value] of [
+      ['inside', (r) => path.join(r.workingCopy, 'x')], ['with a slash', (r) => `${r.workingCopy}/`], ['relative', () => 'x'], ['empty', () => ''],
+      ['data volume', (r) => `/System/Volumes/Data${r.workingCopy}/x`],
+      ['a link', (r) => { fs.symlinkSync(r.workingCopy, path.join(r.dir, 'link')); return path.join(r.dir, 'link', 'x'); }],
+    ]) {
+      await assertRefused(at(name, value), new RegExp(`^\\w*Error: (the real form of )?${name} must`), `${name} ${label}`);
+    }
+    const kept = at(name, (r) => `${r.dir}/`);
+    assert.equal((await spawnOf(kept)).opts.env[name], `${kept.dir}/`, 'handed on as it was given');
+  }
+  for (const [label, value] of [
+    ['inside', (r) => r.workingCopy + '/home'], ['relative', () => 'home'], ['empty', () => ''],
+    ['absent, through a link', (r) => { fs.symlinkSync(r.workingCopy, path.join(r.dir, 'link')); return path.join(r.dir, 'link', 'home'); }],
+    ['data volume', (r) => `/System/Volumes/Data${r.workingCopy}/home`],
+  ]) {
+    await assertRefused(at('HOME', value), TypeError, `HOME ${label}`);
+  }
+});
+
+test('a link in the working copy cannot name a read path outside it', POSIX, async () => {
+  const r = rig();
+  fs.mkdirSync(path.join(r.dir, 'private'));
+  fs.symlinkSync(path.join(r.dir, 'private'), path.join(r.workingCopy, 'link'));
+  r.opts.readPaths = [path.join(r.workingCopy, 'link')];
+  await assertRefused(r, /leads out of the working copy/, 'link');
+});
+
+test('the files of a launch are used by the real names that were checked', POSIX, async () => {
+  const r = rig();
+  fs.mkdirSync(path.join(r.dir, 'store'));
+  fs.symlinkSync(path.join(r.dir, 'store'), path.join(r.dir, 'link'));
+  r.opts.outDir = path.join(r.dir, 'link', 'out');
+  r.opts.settingsDir = path.join(r.dir, 'link', 'settings');
+  r.deps.spawn = (file, args) => { r.settingsFile = args[args.indexOf('--settings') + 1]; return r.child; };
+  r.launch();
+  await settleIo();
+  r.exit(0);
+  const { tallyFile, outputFile } = await r.done;
+  assert.deepStrictEqual([path.dirname(tallyFile), path.dirname(outputFile)], Array(2).fill(path.join(r.dir, 'store', 'out')));
+  assert.equal(path.dirname(r.settingsFile), path.join(r.dir, 'store', 'settings'));
+});
+
+test('an output file that fails to close is said, and the tally still closes', POSIX, async (t) => {
+  const r = await launched();
+  await r.say(SUCCESS);
+  const real = fs.closeSync;
+  t.mock.method(fs, 'closeSync', real).mock.mockImplementationOnce((fd) => { real(fd); throw new Error('EIO'); });
+  r.exit(0);
+  const got = await assertOneTally(r, { outcome: 'ended', reason: null }, 'EIO');
+  assert.equal(got.detail, 'the output file could not be closed: EIO');
 });
 
 test('an already aborted signal, a bad name, a bad limit and an unknown effort are refused', POSIX, async () => {

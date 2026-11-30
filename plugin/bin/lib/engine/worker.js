@@ -21,8 +21,9 @@
 //
 // Programs. The CLI itself runs outside the sandbox and starts programs by name with the working copy as its
 // directory. So the working copy, which an earlier worker wrote, may not supply one: the child's PATH, `bin` and the
-// toolchain's read roots all leave it out (`programsFor`). Not covered: a link in a PATH directory, or `bin` itself,
-// that goes through the working copy and out of it again.
+// toolchain's read roots all leave it out (`programsFor`). This module itself starts only `bin` and /bin/ps, by absolute
+// path and with no inherited environment. Not covered: a link in a PATH directory, or `bin` itself, that goes through
+// the working copy and out of it again.
 
 const cp = require('node:child_process');
 const crypto = require('node:crypto');
@@ -39,16 +40,19 @@ const KILL_GRACE_MS = 5000;
 const REAP_DEADLINE_MS = 5000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const LIST_TIMEOUT_MS = 2000;
+const PS = '/bin/ps';
 const STDERR_KEPT = 2000;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+const describe = (err) => String((err && (err.message || err.code)) || err).split('\n')[0];
 
 // ---- default seams ----
 
 // Every process as { pid, ppid, started }. The start time is compared as text, so the locale and zone are pinned.
 function listProcesses() {
-  const out = cp.execFileSync('ps', ['-axo', 'pid=,ppid=,lstart='], {
+  const out = cp.execFileSync(PS, ['-axo', 'pid=,ppid=,lstart='], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: LIST_TIMEOUT_MS, maxBuffer: 2 ** 24,
-    windowsHide: true, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+    windowsHide: true, env: { LC_ALL: 'C', TZ: 'UTC' },
   });
   return out.split('\n').flatMap((line) => {
     const m = /^(\d+)\s+(\d+)\s+(\S.*)$/.exec(line.trim());
@@ -98,13 +102,12 @@ const withDefaults = (deps) => ({
 
 // ---- refusals ----
 
-// The account's own home and HOME, resolved where they can be.
+// The account's own home and HOME, by their real forms. A relative or empty HOME would mean the working copy to the child.
 function homesOf(env) {
   let own;
   try { own = os.userInfo().homedir; } catch { /* HOME alone guards; with neither, assertNotHome refuses */ }
-  return [...new Set([own, env.HOME]
-    .filter((h) => typeof h === 'string' && path.isAbsolute(h))
-    .map((h) => canonicalRealpath(h) ?? h))];
+  if (env.HOME !== undefined && !path.isAbsolute(String(env.HOME))) throw new TypeError('HOME must be an absolute path');
+  return [...new Set([own, env.HOME].filter(Boolean).map((h) => canonicalTarget(h, 'a home')))];
 }
 
 // The real form of a path that may not exist yet. Throws when a part of it exists and cannot be resolved.
@@ -114,6 +117,18 @@ function canonicalTarget(p, name) {
   return target.path;
 }
 
+// The real form of `p`, which must lie outside the working copy (given by each of its spellings) by its name and by its
+// real form. assertPath refuses the spellings under which no comparison holds.
+function outsideTarget(p, name, copies) {
+  assertPath(p, name);
+  const real = canonicalTarget(p, name);
+  assertPath(real, `the real form of ${name}`);
+  if ([p, real].some((form) => copies.some((copy) => isAncestorOrSelf(copy, form)))) {
+    throw new Error(`${name} must lie outside the working copy`);
+  }
+  return real;
+}
+
 // The sandbox protects `.git` by its path. A `.git` that leads to a directory inside the working copy would leave the
 // real git directory writable under its other name.
 function assertGitDirectory(workingCopy) {
@@ -121,18 +136,26 @@ function assertGitDirectory(workingCopy) {
   const { type } = lstatType(git);
   if (type === 'missing' || type === 'directory') return;
   if (type !== 'file') throw new Error(`the working copy's .git must be a directory or a gitfile, got ${type}`);
-  const text = fs.readFileSync(git, 'utf8');
-  if (!text.startsWith('gitdir: ')) throw new Error("the working copy's .git file names no gitdir");
+  const bytes = fs.readFileSync(git);
+  const text = bytes.toString('utf8');
+  if (!text.startsWith('gitdir: ') || !Buffer.from(text).equals(bytes)) throw new Error("the working copy's .git file names no gitdir");
   let end = text.length;
   while (text[end - 1] === '\n' || text[end - 1] === '\r') end--;
-  const named = path.resolve(workingCopy, text.slice('gitdir: '.length, end));
-  if (isAncestorOrSelf(workingCopy, named) || isAncestorOrSelf(workingCopy, canonicalTarget(named, 'the gitdir'))) {
-    throw new Error("the working copy's .git file names a directory inside the working copy");
-  }
+  const named = text.slice('gitdir: '.length, end);
+  // The kernel follows a link before the `..` after it, and path.resolve does not. Only leading `..` parts read the same
+  // either way, the working copy being a real path.
+  const parts = named.split('/').filter((p) => p !== '' && p !== '.');
+  const climb = named.startsWith('/') ? 0 : parts.findIndex((p) => p !== '..');
+  if (parts.slice(climb).includes('..')) throw new Error("the working copy's gitdir must hold no .. after its first name");
+  outsideTarget(path.resolve(workingCopy, named), "the working copy's gitdir", [workingCopy]);
 }
 
-// Every refusal a launch makes, before anything is written. `settingsDir` is checked when the options have that key.
-// Returns the real working copy and read paths, and the homes they were checked against.
+// macOS ends TMPDIR in a slash.
+const withoutTrailingSlash = (p) => (typeof p === 'string' && p.length > 1 && p.endsWith('/') ? p.slice(0, -1) : p);
+
+// Every refusal a launch makes, before anything is written. `settingsDir`, and the directories the worker's environment
+// names, are checked when the options have that key. Returns the real form of each path, which is the one to use, and
+// the homes they were checked against.
 function checkLaunch(opts, deps) {
   const { workingCopy, readPaths = [], signal, platform = process.platform, env = process.env } = opts;
   const probed = PROBED_PLATFORMS.includes(platform);
@@ -141,13 +164,6 @@ function checkLaunch(opts, deps) {
     throw Object.assign(new Error(`the sandbox is not available: ${why}`), { code: 'SANDBOX_UNAVAILABLE' });
   }
   if (signal && signal.aborted) throw new Error('the launch was stopped before it started');
-  const dirs = ['outDir', ...('settingsDir' in opts ? ['settingsDir'] : [])];
-  for (const name of ['workingCopy', ...dirs]) {
-    const p = opts[name];
-    if (typeof p !== 'string' || !path.isAbsolute(p) || path.resolve(p) !== p) {
-      throw new TypeError(`${name} must be an absolute, normalized path, got ${JSON.stringify(p)}`);
-    }
-  }
   if (!Array.isArray(readPaths)) throw new TypeError('readPaths must be an array');
   const opened = [workingCopy, ...readPaths];
   for (const p of opened) assertPath(p, 'a path the sandbox opens');
@@ -157,13 +173,22 @@ function checkLaunch(opts, deps) {
   for (const p of real) assertPath(p, 'the real form of a path the sandbox opens');
   const [realCopy, ...realReads] = real;
   if (lstatType(realCopy).type !== 'directory') throw new TypeError('workingCopy must be a directory');
-  for (const name of dirs) {
-    if (isAncestorOrSelf(workingCopy, opts[name]) || isAncestorOrSelf(realCopy, canonicalTarget(opts[name], name))) {
-      throw new Error(`${name} must lie outside the working copy`);
+  const copies = [workingCopy, realCopy];
+  // A link in the working copy is the worker's to point.
+  const inside = (p) => copies.some((copy) => isAncestorOrSelf(copy, p));
+  readPaths.forEach((p, i) => {
+    if (inside(p) && !inside(realReads[i])) throw new Error(`the read path ${JSON.stringify(p)} leads out of the working copy`);
+  });
+  const outDir = outsideTarget(opts.outDir, 'outDir', copies);
+  let settingsDir = null;
+  if ('settingsDir' in opts) {
+    settingsDir = outsideTarget(opts.settingsDir, 'settingsDir', copies);
+    for (const name of ['CLAUDE_CONFIG_DIR', 'TMPDIR']) {
+      if (env[name] !== undefined) outsideTarget(withoutTrailingSlash(env[name]), name, copies);
     }
   }
   assertGitDirectory(realCopy);
-  return { workingCopy: realCopy, readPaths: realReads, homes };
+  return { workingCopy: realCopy, readPaths: realReads, outDir, settingsDir, homes };
 }
 
 // What may start programs for a launch, with the working copy left out. `real(p)` is the path's real form, or null when
@@ -229,10 +254,15 @@ function assertWorkerOptions({ step, worker, input, model, name }) {
 
 // ---- stopping a process and its descendants ----
 
-// A signal that fails found no process to stop.
+// Returns what is worth saying: nothing when the signal was sent or the process was gone already.
 function signalPid(pid, signal, deps) {
-  if (!Number.isInteger(pid) || pid <= 1) return;
-  try { deps.kill(pid, signal); } catch { /* already gone */ }
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  try {
+    deps.kill(pid, signal);
+    return null;
+  } catch (err) {
+    return err && err.code === 'ESRCH' ? null : `process ${pid} could not be sent ${signal}: ${describe(err)}`;
+  }
 }
 
 function descendantsOf(roots, processes) {
@@ -257,10 +287,14 @@ function descendantsOf(roots, processes) {
 
 // Lists the descendants of `pid`, then signals `pid` alone. The returned `finish({ rootAlive })` sends SIGKILL to `pid`
 // (unless it has exited) and to every descendant whose start time still matches, with any they started since. `listed`
-// is false once a listing failed: a descendant may then have been missed.
+// is false once a listing failed: a descendant may then have been missed. `notes` says each signal that failed.
 function killTree(pid, signal, deps) {
   const own = withDefaults(deps);
-  const tree = { listed: true, finish };
+  const tree = { listed: true, notes: [], finish };
+  const send = (target, what) => {
+    const note = signalPid(target, what, own);
+    if (note !== null && !tree.notes.includes(note)) tree.notes.push(note);
+  };
   const list = () => {
     try {
       return own.listProcesses();
@@ -270,21 +304,20 @@ function killTree(pid, signal, deps) {
     }
   };
   const known = descendantsOf([pid], list());
-  signalPid(pid, signal, own);
+  send(pid, signal);
 
   function finish({ rootAlive }) {
     const reused = (p) => known.some((k) => k.pid === p.pid && k.started !== p.started);
     const now = rootAlive || known.length > 0 ? list().filter((p) => !reused(p)) : [];
     const still = known.filter((k) => now.some((p) => p.pid === k.pid)).map((k) => k.pid);
     const since = descendantsOf([...(rootAlive ? [pid] : []), ...still], now).map((p) => p.pid);
-    for (const target of [...(rootAlive ? [pid] : []), ...still, ...since]) signalPid(target, 'SIGKILL', own);
+    for (const target of [...(rootAlive ? [pid] : []), ...still, ...since]) send(target, 'SIGKILL');
   }
   return tree;
 }
 
 // ---- running one child ----
 
-const describe = (err) => String((err && (err.message || err.code)) || err).split('\n')[0];
 const launchError = (detail) => ({ outcome: 'died', reason: 'launch-error', detail });
 
 // Starts one child and waits for its end. Resolves, never rejects, to { cause, code, exitSignal, notes }: `cause` is
@@ -315,6 +348,7 @@ function supervise({ file, args, options, input, silenceMs, signal, onStdout, on
       clear(phaseTimer);
       if (signal) signal.removeEventListener('abort', onAbort);
       if (tree && !tree.listed) notes.push('the processes it started could not all be listed');
+      if (tree) notes.push(...tree.notes);
       resolve({ cause, code: exit && exit.code, exitSignal: exit && exit.signal, notes });
     }
 
@@ -499,12 +533,13 @@ function createExclusive(file, flag, made) {
 
 async function launchWorker(opts, deps) {
   const {
-    step, worker, input, model, effort = null, account, name, outDir, settingsDir, testCommand = null,
-    signal, env = process.env, bin = 'claude',
+    step, worker, input, model, effort = null, account, name, testCommand = null, signal,
+    env = process.env, bin = 'claude',
   } = opts;
   const own = withDefaults(deps);
   // The key is always there for a worker, so a missing settingsDir is refused.
-  const checked = checkLaunch({ ...opts, settingsDir }, own);
+  const checked = checkLaunch({ ...opts, settingsDir: opts.settingsDir }, own);
+  const { outDir, settingsDir } = checked;
   assertWorkerOptions(opts);
   // The caller's read paths, and the toolchain of the one command a worker with Bash may run.
   const programs = programsFor(opts, checked);
@@ -546,6 +581,13 @@ async function launchWorker(opts, deps) {
     const { result, faults } = reader.end();
     const end = run.cause ?? (faults.length > 0 ? launchError(null) : naturalEnd(run, result, stderr));
     const details = [end.detail, ...faults, ...run.notes];
+    const fd = outputFd;
+    outputFd = null;
+    try {
+      fs.closeSync(fd);
+    } catch (err) {
+      details.push(`the output file could not be closed: ${describe(err)}`);
+    }
     let block;
     try {
       block = tally.close({ outcome: end.outcome, reason: end.reason });
@@ -558,8 +600,10 @@ async function launchWorker(opts, deps) {
       block, tallyFile, outputFile,
     };
   } finally {
-    if (outputFd !== null) fs.closeSync(outputFd);
-    // A launch refused by a file that is already there leaves no output file of its own.
+    // Still open only when the launch was refused by a file that is already there; then no output file of its own stays.
+    if (outputFd !== null) {
+      try { fs.closeSync(outputFd); } catch { /* the refusal is what the caller needs */ }
+    }
     for (const file of tally === null ? [...settingsMade, ...outputMade] : settingsMade) {
       try { fs.rmSync(file, { force: true }); } catch { /* a failed removal changes no outcome */ }
     }
