@@ -1,7 +1,7 @@
 'use strict';
 // The engine's Build step (#6384): the worker's three inputs, the limits checked before it starts, the card it leaves,
-// and the checks that run after it. Every limit comes from the process data (`plugin/engine/process.json`); the numbers
-// here is the one this module owns: the card file's byte cap (64 KB, a guard against a hostile file).
+// and the checks that run after it. Every limit comes from the process data (`plugin/engine/process.json`); the one
+// number this module owns is the card file's byte cap (64 KB, a guard against a hostile file).
 //
 // The inputs, in this order: the brief (plugin/engine/briefs/implement.md, with {turns}, {test} and {card} filled from
 // the process data and the project card, then the project card's convention map: `- {paths}: read {document}`, one whole
@@ -10,9 +10,12 @@
 // the brief is an error; text of the material and the substituted values are never read for tokens.
 //
 // Which card is handed over. `handoff-card.txt` in the item's folder is the hand-over card: written only when a worker
-// ended or hit a ceiling and left a valid card, never by a dead or stopped one. `start-card.txt` is the card the visit
-// began with, saved when try 1 starts (and removed when there was none). runBuild's `card` argument chooses: 'hand-over'
-// (default, the latest) or 'start' (a fresh try after a partial or a ceiling).
+// ended or hit a ceiling and left a valid card, never by a dead or stopped one. `start-card.json` is `{ visit, card }`:
+// the card the Build visit began with (`card` null when there was none), taken on the first launch of that visit, keyed
+// by the checkpoint's `visit`, and kept until a launch of a different visit replaces it. A repeat of any try of the same
+// visit (a restart, an incomplete stream) therefore reads the same start card. The visit is the on-disk checkpoint's, or
+// else the caller's copy; with neither, the launch is a setup fault. runBuild's `card` argument chooses: 'hand-over'
+// (default, the latest) or 'start' (a fresh try, or a repeat, from the card the visit began with).
 //
 // Material is an object by kind (the kinds of the step's `material` in the process data). A value is a string, or an
 // array of strings and `{ read, text }` documents (`convention`). `failing-output` and `earlier-try` are cut, to their
@@ -47,9 +50,12 @@ const MAX_CARD_BYTES = 64 * 1024;
 const CUT_KINDS = Object.freeze(['failing-output', 'earlier-try']);
 const TOKEN = /\{([^{}]*)\}/g;
 
-// Untrusted text as one printable line (control characters become spaces), capped.
+// Untrusted text with each run of control characters (a line break included) as one space; nothing else is touched.
+const printable = (v) => String(v === undefined || v === null ? '' : v).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ');
+
+// Untrusted text as one line for a message: control characters become spaces, runs of spaces one, trimmed, capped.
 function collapse(v, max = 200) {
-  const t = String(v === undefined || v === null ? '' : v).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/ +/g, ' ').trim();
+  const t = printable(v).replace(/ +/g, ' ').trim();
   return t.length > max ? `${t.slice(0, max - 3)}...` : t;
 }
 
@@ -110,7 +116,7 @@ function conventionMap(conventions) {
   const list = Array.isArray(conventions) ? conventions : [];
   if (list.length === 0) return '';
   const head = 'Conventions (read the document before you edit under its paths):';
-  return [head, ...list.map((c) => `- ${collapse(c.paths, Infinity)}: read ${collapse(c.read, Infinity)}`)].join('\n');
+  return [head, ...list.map((c) => `- ${printable(c.paths)}: read ${printable(c.read)}`)].join('\n');
 }
 
 // -> { text, sizes: { brief, card, material: { kind: size }, total } }. Throws when a kind that is not cut is over its limit.
@@ -235,11 +241,13 @@ function realOrSelf(p) {
 
 // The paths the worker read with the Read tool, repo-relative. `complete` is false when a line does not parse or no
 // `result` line closes the stream. A Read through Bash is not counted, and a Read whose tool_result is an error (the file
-// was not there) is not a read. `calls` is the number of Read tool uses.
+// was not there) is not a read. `confirmed` is the subset whose tool_result is also in the stream: the evidence a stream
+// that was cut short (no `result` line, possibly a cut last line) still gives. `calls` is the number of Read tool uses.
 function readsFromStream(outputFile, { workDir } = {}) {
   const reads = new Set();
+  const confirmed = new Set();
   let text;
-  try { text = fs.readFileSync(outputFile, 'utf8'); } catch { return { complete: false, reads, calls: 0 }; }
+  try { text = fs.readFileSync(outputFile, 'utf8'); } catch { return { complete: false, reads, confirmed, calls: 0 }; }
   const bases = workDir ? [...new Set([workDir, realOrSelf(workDir)])] : [];
   const relative = (p) => {
     for (const base of bases) {
@@ -253,6 +261,7 @@ function readsFromStream(outputFile, { workDir } = {}) {
   const calls = new Set();
   const byId = new Map();
   const failed = new Set();
+  const answered = new Set();
   for (const line of text.split('\n')) {
     if (line.trim() === '') continue;
     let obj;
@@ -261,7 +270,7 @@ function readsFromStream(outputFile, { workDir } = {}) {
     if (obj.type === 'result') closed = true;
     const content = obj.message && Array.isArray(obj.message.content) ? obj.message.content : [];
     for (const b of content) {
-      if (b && b.type === 'tool_result' && b.is_error === true && typeof b.tool_use_id === 'string') failed.add(b.tool_use_id);
+      if (b && b.type === 'tool_result' && typeof b.tool_use_id === 'string') (b.is_error === true ? failed : answered).add(b.tool_use_id);
       if (obj.type !== 'assistant' || !b || b.type !== 'tool_use' || b.name !== 'Read') continue;
       const id = typeof b.id === 'string' ? b.id : `line-${calls.size}`;
       calls.add(id);
@@ -272,21 +281,30 @@ function readsFromStream(outputFile, { workDir } = {}) {
       }
     }
   }
-  for (const [id, rel] of byId) if (!failed.has(id)) reads.add(rel);
-  return { complete: complete && closed, reads, calls: calls.size };
+  for (const [id, rel] of byId) {
+    if (failed.has(id)) continue;
+    reads.add(rel);
+    if (answered.has(id)) confirmed.add(rel);
+  }
+  return { complete: complete && closed, reads, confirmed, calls: calls.size };
 }
 
 // ---- running a visit ----
 
-const START_CARD = 'start-card.txt';
+const START_CARD = 'start-card.json';
 
-// Try 1 of a visit: the hand-over card as it stands is the card the visit began with (none: the start card is removed).
-function saveStartCard(itemDir) {
+// The card Build visit `visit` began with, or null when it began with none. The file holds the card of one visit, `{ visit,
+// card }`: when it names another visit (or is absent or damaged) the hand-over card as it stands now is that visit's
+// start, and is written down; when it names this one it is returned as it is, whatever the hand-over card has become.
+function startCardOf(itemDir, visit) {
   const file = path.join(itemDir, START_CARD);
+  const text = files.readText(file);
+  let saved = null;
+  if (text !== null) { try { saved = JSON.parse(text); } catch { /* damaged: this visit's start is taken again */ } }
+  if (saved !== null && typeof saved === 'object' && saved.visit === visit && (saved.card === null || typeof saved.card === 'string')) return saved.card;
   const card = checkpoint.readCard(itemDir);
-  if (card !== null) { files.writeAtomic(file, card); return; }
-  files.refuseLink(file);
-  fs.rmSync(file, { force: true });
+  files.writeJsonAtomic(file, { visit, card });
+  return card;
 }
 
 function setup(detail, extra = {}) { return { setupFault: true, detail: collapse(detail, 400), ...extra }; }
@@ -294,8 +312,9 @@ function setup(detail, extra = {}) { return { setupFault: true, detail: collapse
 // ctx (the caller's): proc, projectCard, itemDir, workDir, settingsDir, number, title, checkpoint, account, model, exec,
 //   github; optional effort, outDir (default itemDir), readPaths, brief (default the shipped brief), launchWorker and
 //   deps (the launcher and its seams), platform, env, bin.
-// `card` chooses the card handed over: 'hand-over' (default) or 'start' (see the header). A signal that is already
-// aborted returns an interrupted result before anything is counted or checked.
+// `card` chooses the card handed over: 'hand-over' (default) or 'start' (see the header); `try` is only a label of the
+// result, the start card follows the checkpoint's `visit`. A signal that is already aborted returns an interrupted result
+// before anything is counted or checked.
 // -> { outcome, reason, detail, block, card, outputFile, tallyFile, name, starts, checkpoint }
 //    | { refused: kind[], over } | { setupFault: true, detail, checkpoint? (once the start was written) }
 async function runBuild({ ctx, try: tryNo, material = {}, signal, card: which = 'hand-over' }) {
@@ -318,10 +337,12 @@ async function runBuild({ ctx, try: tryNo, material = {}, signal, card: which = 
     const stuck = removeCardFile(workDir);
     if (stuck) return setup(stuck);
     const brief = ctx.brief !== undefined ? ctx.brief : fs.readFileSync(path.join(BRIEFS_DIR, `${step.brief}.md`), 'utf8');
-    if (tryNo === 1) saveStartCard(itemDir);
-    const earlier = which === 'start' ? files.readText(path.join(itemDir, START_CARD)) : checkpoint.readCard(itemDir);
-    const { text } = buildInput({ proc: ctx.proc, brief, card: earlier !== null ? earlier : `#${ctx.number} ${ctx.title}`, material, projectCard });
     const onDisk = checkpoint.readCheckpoint(itemDir);
+    const visit = onDisk && Number.isInteger(onDisk.visit) ? onDisk.visit : ctx.checkpoint && ctx.checkpoint.visit;
+    if (!Number.isInteger(visit)) return setup('the checkpoint has no visit; the card a Build visit began with is kept per visit');
+    const start = startCardOf(itemDir, visit);
+    const earlier = which === 'start' ? start : checkpoint.readCard(itemDir);
+    const { text } = buildInput({ proc: ctx.proc, brief, card: earlier !== null ? earlier : `#${ctx.number} ${ctx.title}`, material, projectCard });
     starts = Math.max((ctx.checkpoint && ctx.checkpoint.starts) || 0, (onDisk && onDisk.starts) || 0) + 1;
     written = checkpoint.writeCheckpoint(itemDir, checkpoint.bump(onDisk || ctx.checkpoint, { starts }), ctx.now);
     name = `build-${ctx.number}-${starts}`;
@@ -355,8 +376,11 @@ async function runBuild({ ctx, try: tryNo, material = {}, signal, card: which = 
 // snapshot, the tree being the only one a commit may hold), then the screens and the convention checks over exactly those
 // paths. ctx: exec, github, workDir, base, projectCard, material (what was handed). `workerStreams` are the output files
 // of every worker of the item, oldest first: the change list covers the whole item, so a document read on an earlier
-// visit counts. An incomplete stream of an earlier worker is skipped (its reads are not trusted); one of the last worker
-// is `incompleteStream`, and so is no stream at all. `status` is the card's word; `done` with no change against `base`
+// visit counts. A stream with no `result` line (a worker stopped at a ceiling or killed, its last line perhaps cut) is
+// still evidence when it is an earlier worker's: each complete line is read, a Read counts when its tool_result is also
+// in the stream and is not an error, and a cut or unparseable line is ignored; an absent or unreadable earlier stream
+// adds nothing. The last worker's stream with no `result` line is `incompleteStream`, and so is no stream at all.
+// `status` is the card's word; `done` with no change against `base`
 // is returned as `none` (the worker built nothing).
 // -> { changed, tree, screens, missingConventions: [{ read, paths }], noChange, status? } | { incompleteStream: true }
 function afterBuild({ ctx, workerStreams, status }) {
@@ -371,8 +395,8 @@ function afterBuild({ ctx, workerStreams, status }) {
   const have = handedReads(ctx.material);
   for (let i = 0; i < streams.length; i++) {
     const seen = readsFromStream(streams[i], { workDir });
-    if (seen.complete) for (const r of seen.reads) have.add(r);
-    else if (i === streams.length - 1) return { incompleteStream: true };
+    if (!seen.complete && i === streams.length - 1) return { incompleteStream: true };
+    for (const r of seen.complete ? seen.reads : seen.confirmed) have.add(r);
   }
   if (streams.length === 0) return { incompleteStream: true };
   const missingConventions = paths.conventionsFor(changed, projectCard.conventions).filter((c) => !have.has(canonicalPath(c.read)));

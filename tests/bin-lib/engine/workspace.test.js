@@ -835,6 +835,17 @@ test('finishCommit: a rev-list, or the remote branch\'s rev-parse, that did not 
   assert.strictEqual(res.pushed, true);
 });
 
+test('finishCommit: a tree rev-parse that did not run, after a rev-list that did, is git-failed, not "no such commit"', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Pushed', tree });
+  const down = (match) => (file, args, o) => (file === 'git' && match(args) ? { code: null, signal: null, stdout: '', stderr: '', error: 'spawn failed' } : w.exec(file, args, o));
+  const args = { github: w.github, workDir: r.workDir, branch: r.branch, committing: { tree, parent: r.base } };
+  assert.throws(() => ws.finishCommit({ ...args, exec: down((a) => a.includes('rev-parse') && a.some((x) => /\^\{tree\}$/.test(x))) }), (err) => err.code === 'git-failed' && /did not run/.test(err.message));
+});
+
 test('the clone call keeps its empty hooks directory inside the item folder: items/ holds only the item', (t) => {
   const w = world(t);
   w.make();
