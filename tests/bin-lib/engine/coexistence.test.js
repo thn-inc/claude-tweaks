@@ -436,3 +436,44 @@ test('AC1.1 AC2.1 AC3.1 row 2: tidy keeps a live engine claim on an open issue a
   assert.ok(controlRow, controlReport);
   assert.strictEqual(controlRow.state, 'stale', controlReport);
 });
+
+// Row 4: v6's acceptance listing has no code; it is the prose query in github-pr-scan-acceptance.md, the
+// listing's declared contract. The fenced bash block carrying the accept:pending search is pinned live.
+const { readText } = require(path.join(ROOT, 'tests', 'helpers', 'read-skill'));
+const ACCEPTANCE_SCAN = path.join(ROOT, 'plugin', 'skills', '_shared', 'github-pr-scan-acceptance.md');
+
+function assertListing(text) {
+  const blocks = [...text.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]);
+  const block = blocks.find((b) => /gh issue list --search "label:demo:pending,accept:pending"/.test(b));
+  assert.ok(block, 'acceptance listing missing');
+  assert.ok(/--state all\b/.test(block), 'acceptance listing not --state all');
+  assert.ok(!/issue edit|issue close|--add-label/.test(block), 'acceptance listing is not a read');
+}
+
+test('AC1.1 AC2.1 AC3.1 row 4: a closed accept:pending issue is listed by the acceptance scan and changed by nothing', { skip: STUB_SKIP }, async (t) => {
+  const original = readText(ACCEPTANCE_SCAN);
+  assertListing(original);
+
+  // Controls: each pinned clause, altered in memory, throws its own message.
+  const wrongState = original.replace('accept:pending" --state all', 'accept:pending" --state open');
+  assert.notEqual(wrongState, original);
+  assert.throws(() => assertListing(wrongState), { message: 'acceptance listing not --state all' });
+  const noToken = original.replace('label:demo:pending,accept:pending', 'label:demo:pending');
+  assert.notEqual(noToken, original);
+  assert.throws(() => assertListing(noToken), { message: 'acceptance listing missing' });
+
+  // Reconcile: the engine released its claim at merge, so the claims tree is empty.
+  const forge = { claims: {}, issues: { [ENGINE.issue]: { state: 'CLOSED', labels: ['accept:pending'] } } };
+  const r = await runReleaseMerged(t, forge);
+  const for7 = (list) => list.filter((e) => e.issueNumber === ENGINE.issue);
+  assertNoChange(4, {
+    tool: 'reconcile (releaseMerged)',
+    writes: [
+      ...r.spyWrites, ...r.labelDeletes,
+      ...r.unexpected.map((a) => ['<unexpected ghApi>', ...a]),
+      ...(r.released.length ? [['<released>']] : []),
+    ],
+    before: r.before, after: r.after,
+    behaviour: `released ${JSON.stringify(for7(r.released))}, skipped ${JSON.stringify(for7(r.skipped))}`,
+  });
+});
