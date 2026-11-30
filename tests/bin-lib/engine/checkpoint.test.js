@@ -74,6 +74,27 @@ test('the additive keys round trip and a wrong type is refused with the key name
   }
 });
 
+test('engine takes a null boot id (unreadable) and refuses a missing or non-string one', () => {
+  const { i } = item();
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { engine: { pid: 5, bootId: null } }), NOW);
+  assert.deepStrictEqual(cp.readCheckpoint(i).engine, { pid: 5, bootId: null });
+  for (const bad of [{ pid: 5 }, { pid: 5, bootId: 7 }]) {
+    assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { engine: bad }), NOW), /engine must be/);
+  }
+});
+
+test('move on a damaged on-disk checkpoint throws CHECKPOINT_DAMAGED before writing anything; writeCheckpoint can replace it', () => {
+  for (const [text, reason] of [['{bad', 'CHECKPOINT_UNPARSEABLE'], [JSON.stringify({ v: 1 }), 'CHECKPOINT_INVALID']]) {
+    const { dir, i } = item();
+    fs.writeFileSync(path.join(i, 'checkpoint.json'), text);
+    assert.throws(() => cp.move({ dir, itemDir: i, checkpoint: EXAMPLE, event: started, now: NOW, account: 'a1' }), (e) => e.name === 'CheckpointError' && e.code === 'CHECKPOINT_DAMAGED' && e.reason === reason && e.cause.code === reason);
+    assert.strictEqual(fs.readFileSync(path.join(i, 'checkpoint.json'), 'utf8'), text);
+    assert.deepStrictEqual(eventLines(dir), []);
+    cp.writeCheckpoint(i, EXAMPLE, NOW);
+    assert.deepStrictEqual(cp.readCheckpoint(i).item, EXAMPLE.item);
+  }
+});
+
 test('bump returns a new object and removes a key set to undefined', () => {
   const c = cp.bump(EXAMPLE, { pr: 5, pending: { a: 1 } });
   assert.notStrictEqual(c, EXAMPLE);

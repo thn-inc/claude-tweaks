@@ -97,7 +97,7 @@ A `refused` or `waiting` event's `reason` must be one of its list, `paused` and 
 
 The finished worker block's `rewritten` is in addition to the worker block's fields. The handoff card's labels each start a line, in this order, once.
 
-The checkpoint's `restarts` holds counts keyed `{station}.{step}`, per visit, and one additive key `silences`: consecutive silent ends, reset by any other end. The checkpoint also carries these additive keys, each optional for a reader: `base`, `visit`, `starts`, `startTree`, `ends`, `engine`, `committing`, `held`, `tested`, `pending`.
+The checkpoint's `restarts` holds counts keyed `{station}.{step}`, per visit, and one additive key `silences`: consecutive silent ends, reset by any other end. The checkpoint also carries these additive keys, each optional for a reader: `base`, `visit`, `starts`, `startTree`, `ends`, `engine`, `committing`, `held`, `tested`, `pending`. `engine` is `null` or `{pid, bootId}`; `bootId` is `null` when the machine's boot id could not be read, and a reader compares boots with `sameBoot` in `lock.js`, which treats `null` as unknown.
 
 Token kinds: `input`, `output`, `cacheWrite`, `cacheRead`
 

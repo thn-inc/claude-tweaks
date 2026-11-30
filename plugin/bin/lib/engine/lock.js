@@ -34,8 +34,9 @@ function engineDir(env = process.env) {
 
 // deps: { platform, exec(cmd, args) -> string, readFile(path) -> string }. The boot id is a machine's boot session,
 // read as text: macOS `kern.bootsessionuuid` (kern.boottime moves when the wall clock is stepped, so it is no id),
-// else Linux's boot_id. null when none can be read: a lock then counts as from another boot only when both boot ids
-// are known (sameBoot), so an unreadable one never makes a live lock stale.
+// else Linux's boot_id. null when none can be read, and null is the only "unknown": a lock then counts as from another
+// boot only when both boot ids are known (sameBoot), so an unreadable one never makes a live lock stale. A reader of the
+// checkpoint's `engine` ({pid, bootId}) judges it the same way, with sameBoot.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SYSCTL = '/usr/sbin/sysctl';
 function bootId({ platform = process.platform, exec: runCommand, readFile = (f) => fs.readFileSync(f, 'utf8') } = {}) {
@@ -52,7 +53,7 @@ function bootId({ platform = process.platform, exec: runCommand, readFile = (f) 
   return null;
 }
 
-const sameBoot = (a, b) => a === null || b === null || a === undefined || b === undefined || a === b;
+const sameBoot = (a, b) => a === null || b === null || a === b;
 
 const hashOf = (text) => crypto.createHash('sha1').update(text).digest('hex').slice(0, 16);
 const toIso = (now) => {
@@ -105,6 +106,12 @@ function isStale(text, { bootId: boot, alive }) {
 
 // -> { held: true, nonce } | { held: false, owner: { pid, bootId, since } }
 function acquire({ dir, pid, bootId: boot, alive, now }) {
+  if (boot !== null && typeof boot !== 'string') {
+    // JSON drops an undefined field, and parseOwner rejects a lock without one: every later contender would take it over.
+    const err = new Error('acquire needs a string boot id, or null when none can be read');
+    err.code = 'ENGINE_BAD_BOOT_ID';
+    throw err;
+  }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const nonce = files.hex(8);
   const mine = JSON.stringify({ pid, bootId: boot, since: toIso(now), nonce });
@@ -159,6 +166,10 @@ function takeOver({ dir, stale, mine, pid, bootId: boot, alive, nonce, now }) {
         : { held: false, final: true, owner: ownerView(o) };
     }
   } catch (err) {
+    // Removing our own take file here is safe: the rename is the last step and it failed, so the lock still reads as the
+    // stale text. The next winner of this name re-reads the lock and compares it with that text (a nonce makes every lock
+    // text unique, so it never recurs once replaced), so a freed name cannot give two holders. A contender that read this
+    // file while it existed saw a live owner (us) and returned held: false; none saw a dead one.
     rm(own);
     throw err;
   }
@@ -184,39 +195,53 @@ function writeRequest({ dir, request, now }) {
   return file;
 }
 
-// Only the lock holder takes requests. Each file is read, handed to `save` (the engine's own copy, written before the
-// file goes), then deleted, so a crash between leaves the request to be taken again. Only a file that does not parse
-// (or is not a regular file) is `bad`: it is deleted and reported; a read error propagates and leaves the file. The
-// result is an array of the requests with a non-enumerable `bad`.
+// Only the lock holder takes requests. `save` is required: it is the engine's own copy of each request, written before
+// the file goes, so a throw partway loses nothing that was saved. Every file is read before any is deleted (a read
+// error propagates with every file still there); then each request is handed to `save` and deleted in order (a crash
+// between leaves it to be taken again); last, the `bad` ones go: a file that does not parse, or an entry that is not a
+// regular file (a link is removed, never followed; a directory only when empty), best effort, so one bad entry never
+// blocks the others, and one that stays is reported again on the next call. The result is an array of the requests
+// with a non-enumerable `bad`.
+function removeBestEffort(file) {
+  try { fs.unlinkSync(file); return; } catch { /* a directory, or already gone */ }
+  try { fs.rmdirSync(file); } catch { /* not empty, or gone */ }
+}
+
 function takeRequests({ dir, save }) {
-  const out = [];
-  const bad = [];
+  if (typeof save !== 'function') {
+    const err = new Error('takeRequests needs save(request, name): the engine\'s own copy, written before the file is deleted');
+    err.code = 'ENGINE_SAVE_REQUIRED';
+    throw err;
+  }
   let names = [];
   try { names = fs.readdirSync(requestsDir(dir)).filter((n) => /^\d+-[0-9a-f]+\.json$/.test(n)).sort(); } catch (err) {
     if (err.code !== 'ENOENT') throw err;
   }
+  const good = [];
+  const bad = [];
   for (const name of names) {
     const file = path.join(requestsDir(dir), name);
+    const { type } = lstatType(file);
+    if (type === 'missing') continue;
+    if (type !== 'file') { bad.push({ file: name, error: 'not a regular file' }); continue; }
     let parsed;
-    let reason = null;
-    if (lstatType(file).type !== 'file') reason = 'not a regular file';
-    else {
-      const text = fs.readFileSync(file, 'utf8');
-      try {
-        parsed = JSON.parse(text);
-        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) reason = 'not an object';
-      } catch (err) { reason = err.message; }
-    }
-    if (reason) {
-      bad.push({ file: name, error: reason });
-    } else {
-      if (typeof save === 'function') save(parsed, name);
-      out.push(parsed);
-    }
+    let error = null;
+    const text = fs.readFileSync(file, 'utf8');
+    try {
+      parsed = JSON.parse(text);
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) error = 'not an object';
+    } catch (err) { error = err.message; }
+    if (error) bad.push({ file: name, error }); else good.push({ name, file, parsed });
+  }
+  const out = [];
+  for (const { name, file, parsed } of good) {
+    save(parsed, name);
+    out.push(parsed);
     try { fs.unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
   }
+  for (const { file } of bad) removeBestEffort(path.join(requestsDir(dir), file));
   Object.defineProperty(out, 'bad', { value: bad, enumerable: false });
   return out;
 }
 
-module.exports = { engineDir, bootId, acquire, release, writeRequest, takeRequests, parseOwner, TAKE_CHAIN_LIMIT };
+module.exports = { engineDir, bootId, sameBoot, acquire, release, writeRequest, takeRequests, parseOwner, TAKE_CHAIN_LIMIT };

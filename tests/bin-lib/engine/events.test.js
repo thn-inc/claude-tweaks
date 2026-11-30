@@ -105,6 +105,16 @@ test('a wait whose reason changes is written again; the old one is not repeated'
   assert.strictEqual(lines(dir).length, 2);
 });
 
+test('a new reason settles an old wait that was recorded but never appended, so its event is not lost', () => {
+  const dir = tmp();
+  const old = ev.completeEvent({ event: waiting, now: NOW, account: 'a1' });
+  fs.writeFileSync(path.join(dir, 'waiting.json'), JSON.stringify({ machine: { since: old.at, event: old, appended: false } }));
+  const r = ev.startWait({ dir, scope: 'machine', event: { ...waiting, reason: 'tokens' }, now: NOW, account: 'a1' });
+  assert.deepStrictEqual(r, { written: true, healed: true });
+  assert.deepStrictEqual(lines(dir).map((l) => l.reason), ['no-allowance', 'tokens']);
+  assert.strictEqual(lines(dir)[0].key, old.key);
+});
+
 test('a running wait is not written again after 200 other events', () => {
   const dir = tmp();
   ev.startWait({ dir, scope: 'machine', event: waiting, now: NOW, account: 'a1' });

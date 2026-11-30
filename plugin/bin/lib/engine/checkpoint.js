@@ -8,6 +8,12 @@
 // `pending`. `replayPending` appends a pending event a crash left (same key, so never twice) and clears it; every
 // resume calls it before anything else.
 //
+// `move` reads the checkpoint on disk first, so it throws CheckpointError code CHECKPOINT_DAMAGED (`reason` holds
+// CHECKPOINT_INVALID or CHECKPOINT_UNPARSEABLE, `cause` the read error) when that file is damaged, before anything is
+// written or appended. A caller that must act on an item whose checkpoint is damaged (hold it, say so) cannot use `move`:
+// it appends the event with events.appendEvent and writes a new checkpoint with writeCheckpoint, which overwrites the
+// damaged file.
+//
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
 // starts, startTree, ends, engine, committing, held, tested, pending; and restarts as a map of "station.step" (plus
 // "silences") to a non-negative integer.
@@ -29,7 +35,7 @@ const ADDITIVE = Object.freeze({
   starts: [isCount, 'a non-negative integer'],
   startTree: [orNull(isStr), 'a string or null'],
   ends: [(v) => Array.isArray(v) && v.every((e) => isObject(e) && isStr(e.outcome) && (e.reason === undefined || orNull(isStr)(e.reason)) && (e.card === undefined || orNull(isStr)(e.card))), 'an array of {outcome, reason, card} with string or null reason and card'],
-  engine: [orNull((v) => isObject(v) && Number.isInteger(v.pid) && isStr(v.bootId)), 'null or {pid, bootId}'],
+  engine: [orNull((v) => isObject(v) && Number.isInteger(v.pid) && orNull(isStr)(v.bootId)), 'null or {pid, bootId} with a string or null bootId (null: unreadable; lock.js sameBoot)'],
   committing: [orNull((v) => isObject(v) && isStr(v.tree) && isStr(v.parent)), 'null or {tree, parent}'],
   held: [orNull((v) => isObject(v) && isStr(v.reason) && isStr(v.text) && (v.question === undefined || isStr(v.question))), 'null or {reason, text, question?} with a string question'],
   tested: [(v) => typeof v === 'boolean', 'a boolean'],
@@ -113,7 +119,14 @@ function move({ dir, itemDir: item, checkpoint, patch = {}, event, now, account,
   }
   // An earlier move that stopped before its append left `pending` on disk; the passed object may be a stale copy, so
   // the disk is read: that event is appended first, or the next write would overwrite it.
-  const onDisk = readCheckpoint(item);
+  let onDisk;
+  try { onDisk = readCheckpoint(item); } catch (err) {
+    if (err.code !== 'CHECKPOINT_INVALID' && err.code !== 'CHECKPOINT_UNPARSEABLE') throw err;
+    const blocked = named('CHECKPOINT_DAMAGED', `cannot move: ${err.message}`);
+    blocked.reason = err.code;
+    blocked.cause = err;
+    throw blocked;
+  }
   if (onDisk && onDisk.pending) appendEvent({ dir, event: onDisk.pending, now, account, validate });
   const pending = writeCheckpoint(item, bump(checkpoint, { ...patch, pending: full }), now);
   const { written } = appendEvent({ dir, event: full, now, account, validate });
