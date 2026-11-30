@@ -792,3 +792,50 @@ test('AC2.11 digest: a malformed header is never the no-table digest', () => {
   const removed = bad.split('\n').filter((l) => !l.startsWith('| Part | Other part |')).join('\n');
   assert.notEqual(partsDigest(bad), partsDigest(removed));
 });
+
+// --- filing rows ---
+const AC9_PARTS = [
+  row(1, 'Parser', 'size:low', REPO, '—'),
+  row(2, 'Decomposition branch', 'size:medium', REPO, 'Parser'),
+  row(3, 'Skill steps', 'size:medium', REPO, 'Parser'),
+  row(4, 'Docs and help', 'size:low', REPO, 'Decomposition branch'),
+];
+const AC9_ROWS = [
+  brow('Decomposition branch', 'Parser', 'code', 'yes', 'calls the parser'),
+  brow('Skill steps', 'Parser', 'code', 'yes', 'reads parsed parts'),
+  brow('Docs and help', 'Decomposition branch', 'code', 'yes', 'documents it'),
+  brow('Docs and help', 'Skill steps', 'overlap', 'no', '', 'adds a section beside it'),
+];
+
+test('AC9.1: each filed part carries its yes rows, then the no rows it is on either side of; blockers stay from Waits for', () => {
+  const p = parseParts(withBlockers(AC9_ROWS, AC9_PARTS));
+  assert.deepEqual(p.errors, []);
+  const plan = planFiling(p.parts, REPO, p.blockers.rows);
+  const by = Object.fromEntries(plan.file.map((e) => [e.name, e]));
+  assert.deepEqual(by['Docs and help'].rows, [
+    { ...p.blockers.rows[2], otherPart: 'Decomposition branch', otherRepository: REPO },
+    { ...p.blockers.rows[3], otherPart: 'Skill steps', otherRepository: REPO },
+  ]);
+  assert.deepEqual(by['Skill steps'].rows.map((r) => [r.part, r.other, r.blocks]), [
+    ['Skill steps', 'Parser', 'yes'], ['Docs and help', 'Skill steps', 'no'],
+  ]);
+  assert.equal(by['Skill steps'].rows[1].otherPart, 'Docs and help');
+  assert.deepEqual(by.Parser.rows, []);
+  assert.deepEqual(by['Docs and help'].blockers, [{ kind: 'sibling', ref: 'Decomposition branch' }]);
+});
+
+test('AC9.3: a no row whose other part is left for another repository is still carried, naming that part and its repository', () => {
+  const partRows = AC9_PARTS.map((r) => (r.includes('| Docs and help |') ? r.replace(REPO, OTHER) : r));
+  const p = parseParts(withBlockers(AC9_ROWS, partRows));
+  assert.deepEqual(p.errors, []);
+  const plan = planFiling(p.parts, REPO, p.blockers.rows);
+  const skill = plan.file.find((e) => e.name === 'Skill steps');
+  const no = skill.rows.find((r) => r.blocks === 'no');
+  assert.equal(no.otherPart, 'Docs and help');
+  assert.equal(no.otherRepository, OTHER);
+});
+
+test('planFiling without rows gives every entry an empty rows list', () => {
+  const plan = planFiling(parseParts(APPROVED_FOUR).parts, REPO);
+  assert.ok(plan.file.every((e) => Array.isArray(e.rows) && e.rows.length === 0));
+});

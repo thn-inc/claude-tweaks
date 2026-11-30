@@ -28,13 +28,17 @@
 //       reader (user, smallest, ownership, token-cost, introduction) and ignored
 //       for pre-mortem and builder.
 //   design-session.js parts --folder <dir>
-//       Prints { present, parts, errors, estimate } for design.md's ## Parts table.
+//       Prints { present, parts, errors, estimate, blockers: { present, rows, errors },
+//       chain, waves, waitsForInAll, loosenable, sideBySide, lines: { chain, waves } }
+//       for design.md's ## Parts table and its blockers table; exit 0 only when the
+//       table is present and errors is empty.
 //   design-session.js digest --folder <dir>
 //       Prints { ok: true, digest } (the approval digest), or { ok: false,
 //       reason: 'missing-sections' } when Frame, Approaches or Parts is absent.
 //   design-session.js check-approval --folder <dir> [--repository <owner/name>]
 //       Prints checkApproval's verdict plus designSlug, thisRepository (the origin
-//       remote of the checkout holding --folder) and, when approved, the filing plan.
+//       remote of the checkout holding --folder) and, when approved, the filing plan
+//       (each part to file carries its blockers-table rows as `rows`).
 //       --repository names thisRepository directly and skips the origin read (a cloud
 //       sandbox's proxy origin does not parse).
 //   design-session.js mark-filed --folder <dir> --marks <file>
@@ -69,6 +73,7 @@ const { PERSPECTIVES, checkNotes } = require('./lib/design-session/notes');
 const { composeBrief } = require('./lib/design-session/brief');
 const {
   parseParts, partsDigest, checkApproval, estimate, markFiled, markRepository, REPO_RE, planFiling, designSlug,
+  waitsForInAll, waves, longestChain, loosenable, sideBySide, orderLines,
 } = require('./lib/design-session/parts');
 const { remoteUrl, gateOriginRepo } = require('./lib/repo-resolve');
 
@@ -217,8 +222,14 @@ function runPartsVerb(verb, folder, flags, deps) {
   const designText = readFileOrUsage(deps, designFile, 'design.md');
 
   if (verb === 'parts') {
-    const { present, parts, errors } = parseParts(designText);
-    json(deps, { present, parts, errors, estimate: estimate(parts) });
+    const { present, parts, errors, blockers } = parseParts(designText);
+    const chain = longestChain(parts);
+    const waveList = waves(parts);
+    json(deps, {
+      present, parts, errors, estimate: estimate(parts), blockers, chain, waves: waveList,
+      waitsForInAll: waitsForInAll(parts), loosenable: loosenable(parts, blockers.rows),
+      sideBySide: sideBySide(blockers.rows), lines: orderLines(chain, waveList),
+    });
     return present && errors.length === 0 ? EXIT_OK : EXIT_REFUSED;
   }
 
@@ -243,7 +254,7 @@ function runPartsVerb(verb, folder, flags, deps) {
       out.approved = false;
       out.reason = 'no-repository';
     } else if (verdict.approved) {
-      out.filing = planFiling(verdict.parts, thisRepository);
+      out.filing = planFiling(verdict.parts, thisRepository, parseParts(designText).blockers.rows);
     }
     json(deps, out);
     return out.approved ? EXIT_OK : EXIT_REFUSED;

@@ -490,7 +490,11 @@ const symbolicRef = (name, repository) => symbolicBlockerRef({ part: name, repos
 // What one filing run from `thisRepository` does with the parts table. Takes
 // parts from a parse with no errors; a Waits for name matching no part, or a
 // this-repository part that is neither fileable nor filed, throws.
-function planFiling(parts, thisRepository) {
+// `rows` (the blockers table's rows, none by default) is additive: each `file`
+// entry gains the `Blocks: yes` rows it is the later part of, then the `Blocks: no`
+// rows it is on either side of, each naming the other part and its Repository
+// cell. `blockers` is still built from Waits for alone.
+function planFiling(parts, thisRepository, rows = []) {
   const filed = (p) => p.issue !== null && FILED_RE.test(p.issue) && sameRepository(markRepository(p.issue), p.repository);
   const file = parts.filter((p) => sameRepository(p.repository, thisRepository)
     && (p.issue === null || (LEFT_RE.test(p.issue) && sameRepository(markRepository(p.issue), thisRepository))));
@@ -516,8 +520,19 @@ function planFiling(parts, thisRepository) {
       if (fileNames.has(w)) writeBack.push({ issue: p.issue, waitsOn: w, line: `Blocked by: ${symbolicRef(w, byName.get(w).repository)}` });
     }
   }
+  const rowsOf = (p) => {
+    const carried = [
+      ...rows.filter((r) => r.blocks === 'yes' && r.part === p.name),
+      ...rows.filter((r) => r.blocks === 'no' && (r.part === p.name || r.other === p.name)),
+    ];
+    return carried.map((r) => {
+      const otherPart = r.part === p.name ? r.other : r.part;
+      const other = byName.get(otherPart);
+      return { ...r, otherPart, otherRepository: other ? other.repository : null };
+    });
+  };
   return {
-    file: file.map((p) => ({ ...p, blockers: p.waitsFor.map(blocker) })),
+    file: file.map((p) => ({ ...p, blockers: p.waitsFor.map(blocker), rows: rowsOf(p) })),
     skipped: parts.filter(filed).map((p) => p.name),
     leftFor: parts.filter((p) => !sameRepository(p.repository, thisRepository) && !filed(p))
       .map((p) => ({ name: p.name, repository: p.repository })),
