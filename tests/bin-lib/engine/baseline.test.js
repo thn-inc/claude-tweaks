@@ -124,7 +124,21 @@ test('AC4.1: ten records are not thin', async () => {
   assert.strictEqual(b.thin, false);
   assert.strictEqual(b.records.length, 10);
   assert.ok(!io.stdout.includes('thin'));
+});
 
+test('nine records are thin', async () => {
+  const nine = world();
+  for (let r = 1; r <= 9; r++) nine.addQualifying(r, { mergedAt: day(r) });
+  const io = nine.io();
+  assert.strictEqual(await run(nine.argv(), io.deps), 0, io.stderr);
+  const b = nine.written();
+  assert.strictEqual(b.records.length, 9);
+  assert.strictEqual(b.thin, true);
+  assert.match(io.stdout, /over 9 records, thin -> /);
+  assert.deepStrictEqual(validateBaseline(b), { ok: true, errors: [] });
+});
+
+test('AC4.1: no more than thirty records are counted, the most recently merged first, and the rest are skipped over-cap', async () => {
   const many = world();
   // Record 1 is merged earliest but its run id is the newest of all.
   many.addQualifying(1, { mergedAt: day(1), runId: '2026-11-29T000000-record-1' });
@@ -378,6 +392,77 @@ test('an unreadable transcript skips its record and the run goes on', chmodDenia
   }
 });
 
+test('an unreadable subagents directory skips its record as unreadable-transcript instead of undercounting it', chmodDenialSkip('root bypasses mode bits'), async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  w.addQualifying(2, { mergedAt: day(2) });
+  const subagents = path.join(w.config, 'projects', '-proj', 's-2', 'subagents');
+  fs.mkdirSync(subagents, { recursive: true });
+  fs.writeFileSync(path.join(subagents, 'agent-a.jsonl'), line('m-sub', 'claude-opus-5-5', [0, 5, 0, 0]) + '\n');
+  fs.chmodSync(subagents, 0o000);
+  try {
+    const io = w.io();
+    assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+    const b = w.written();
+    assert.deepStrictEqual(b.records.map((r) => r.record), [1]);
+    assert.deepStrictEqual(b.skipped, [{ record: 2, reason: 'unreadable-transcript' }]);
+  } finally {
+    fs.chmodSync(subagents, 0o755);
+  }
+});
+
+test('a record with no subagents directory is counted from its session transcript alone', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  assert.deepStrictEqual(w.written().records.map((r) => r.record), [1]);
+});
+
+test('a transcript that reads fine but holds no assistant usage is skipped as no-usage, not counted as zero', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  w.addQualifying(2, { mergedAt: day(2) });
+  w.addQualifying(3, { mergedAt: day(3) });
+  w.addTranscript('s-2', [line('m-zero', 'claude-opus-5-5', [0, 0, 0, 0])]);
+  w.addTranscript('s-3', [JSON.stringify({ timestamp: '2026-11-01T00:00:00Z', type: 'user', message: { role: 'user', content: 'hi' } })]);
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const b = w.written();
+  assert.deepStrictEqual(b.records.map((r) => r.record), [1]);
+  assert.deepStrictEqual([...b.skipped].sort((x, y) => x.record - y.record), [
+    { record: 2, reason: 'no-usage' },
+    { record: 3, reason: 'no-usage' },
+  ]);
+  assert.deepStrictEqual(validateBaseline(b), { ok: true, errors: [] });
+});
+
+test('a record whose issue is not closed is skipped as not-closed', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  w.addQualifying(2, { mergedAt: day(2) });
+  w.issues.get(2).state = 'OPEN';
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const b = w.written();
+  assert.deepStrictEqual(b.records.map((r) => r.record), [1]);
+  assert.deepStrictEqual(b.skipped, [{ record: 2, reason: 'not-closed' }]);
+});
+
+test('a run whose session has no transcript under any config dir is skipped as no-transcript', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  w.addQualifying(2, { mergedAt: day(2) });
+  fs.rmSync(path.join(w.config, 'projects', '-proj', 's-2.jsonl'));
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const b = w.written();
+  assert.deepStrictEqual(b.records.map((r) => r.record), [1]);
+  assert.deepStrictEqual(b.skipped, [{ record: 2, reason: 'no-transcript' }]);
+  // gh is not asked about a run that has no transcript to count.
+  assert.ok(!w.calls.some((c) => c.includes('10002')), w.calls.join('\n'));
+});
+
 test('the summary line shows the median to four decimals and the file keeps it whole', async () => {
   const w = world();
   w.addQualifying(1, { mergedAt: day(1), outputTokens: 1234567 });
@@ -516,6 +601,18 @@ test('an invalid weights.json stops naming it and writes nothing', async () => {
   }
 });
 
+test('a weights.json that is not valid JSON stops saying so with the parse error and writes nothing', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  fs.writeFileSync(path.join(w.engine, 'weights.json'), '{ "opus": ');
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 1);
+  assert.match(io.stderr, /weights\.json in .* is not valid JSON: \S/);
+  assert.ok(!io.stderr.includes('must be an object'), io.stderr);
+  assert.strictEqual(io.stderr.trim().split('\n').length, 1);
+  assert.deepStrictEqual(fs.readdirSync(w.engine), ['weights.json']);
+});
+
 test('a weights.json that is not a regular file stops naming that', async () => {
   const w = world();
   w.addQualifying(1, { mergedAt: day(1) });
@@ -535,7 +632,20 @@ test('a bad flag exits 2', async () => {
   assert.strictEqual(io.stderr.trim().split('\n').length, 2);
 });
 
-test('validateBaseline rejects a thin flag that disagrees with the count', async () => {
+test('--help and -h print the usage line to stdout and exit 0 without touching anything', async () => {
+  for (const flag of ['--help', '-h']) {
+    const w = world();
+    const io = w.io();
+    assert.strictEqual(await run([flag], io.deps), 0, flag);
+    assert.match(io.stdout, /^usage: node tools\/engine-baseline\.js \[--archive <dir>\]/);
+    assert.strictEqual(io.stderr, '');
+    assert.deepStrictEqual(w.calls, []);
+    assert.deepStrictEqual(fs.readdirSync(w.engine), ['weights.json']);
+  }
+});
+
+// A valid baseline.json from a real run of three records, for the validator's negative cases.
+async function validBaseline() {
   const w = world();
   w.addQualifying(1, { mergedAt: day(1) });
   w.addQualifying(2, { mergedAt: day(2) });
@@ -543,6 +653,49 @@ test('validateBaseline rejects a thin flag that disagrees with the count', async
   const io = w.io();
   assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
   const valid = w.written();
-  assert.strictEqual(validateBaseline(valid).ok, true);
+  assert.deepStrictEqual(validateBaseline(valid), { ok: true, errors: [] });
+  return valid;
+}
+
+test('validateBaseline rejects a thin flag that disagrees with the count', async () => {
+  const valid = await validBaseline();
   assert.strictEqual(validateBaseline({ ...valid, thin: false }).ok, false);
+  assert.deepStrictEqual(validateBaseline({ ...valid, thin: false }).errors, ['thin must be true exactly when fewer than 10 records']);
+});
+
+test('validateBaseline rejects each malformed field with its own error', async () => {
+  const valid = await validBaseline();
+  const one = valid.records[0];
+  const cases = [
+    ['not an object', null, 'baseline must be an object'],
+    ['an array', [], 'baseline must be an object'],
+    ['wrong version', { ...valid, v: 2 }, 'v must be 1'],
+    ['records not an array', { ...valid, records: 'x' }, 'records must be an array'],
+    ['empty rule', { ...valid, rule: '' }, 'rule must be the counting rule'],
+    ['another rule', { ...valid, rule: `${RULE} (edited)` }, 'rule must be the counting rule'],
+    ['missing date', { ...valid, date: undefined }, 'date must be YYYY-MM-DD'],
+    ['invalid date', { ...valid, date: '30-11-2026' }, 'date must be YYYY-MM-DD'],
+    ['wrong median', { ...valid, median: valid.median + 1 }, 'median must be the median of the records\' points'],
+    ['null median', { ...valid, median: null }, 'median must be the median of the records\' points'],
+    ['more than thirty records', {
+      ...valid, records: Array.from({ length: MAX_RECORDS + 1 }, () => one), median: one.points, thin: false,
+    }, `records must hold at most ${MAX_RECORDS}`],
+    ['empty weights date', { ...valid, weights: '' }, 'weights must name the weights file\'s measured date'],
+    ['missing weights date', { ...valid, weights: undefined }, 'weights must name the weights file\'s measured date'],
+    ['skipped not an array', { ...valid, skipped: 'x' }, 'skipped must list { record, reason }'],
+    ['skipped entry without a record', { ...valid, skipped: [{ reason: 'no-pr' }] }, 'skipped must list { record, reason }'],
+    ['skipped entry with an empty reason', { ...valid, skipped: [{ record: 4, reason: '' }] }, 'skipped must list { record, reason }'],
+    ['record entry not an object', { ...valid, records: [1, ...valid.records.slice(1)] }, 'records[0] must be an object'],
+    ['record with a bad pr', { ...valid, records: [{ ...one, pr: 0 }, ...valid.records.slice(1)] }, 'records[0].pr must be a positive integer'],
+    ['record with negative points', { ...valid, records: [{ ...one, points: -1 }, ...valid.records.slice(1)] }, 'records[0].points must be a non-negative number'],
+    ['record with unweighted outside tokens', { ...valid, records: [{ ...one, unweighted: ['ghost'] }, ...valid.records.slice(1)] }, 'records[0].unweighted must list keys of tokens'],
+    ['record with a bad token count', {
+      ...valid, records: [{ ...one, tokens: { opus: { input: 1.5, output: 0, cacheWrite: 0, cacheRead: 0 } } }, ...valid.records.slice(1)],
+    }, 'records[0].tokens.opus must hold a non-negative integer per token kind'],
+  ];
+  for (const [name, obj, error] of cases) {
+    const res = validateBaseline(obj);
+    assert.strictEqual(res.ok, false, name);
+    assert.ok(res.errors.includes(error), `${name}: ${JSON.stringify(res.errors)} lacks ${error}`);
+  }
 });

@@ -8,13 +8,15 @@ The engine acts on GitHub as its own identity, a bot account or an app, so every
 
 1. Create the identity. Give it **write** access to `{owner}/{repo}` and nothing more: no **admin** rights on the repository, and no organisation scope (no organisation-level role, token scope or app installation beyond the one repository).
 2. Keep its credential in the machine's keychain. Never put it in a file inside a repository, in `.claude-tweaks/`, or in a shell profile that is committed anywhere.
-3. Verify the permission before the first item. The collaborator permission GitHub shows for the identity must read `write`:
+3. Verify the permission before the first item. The collaborator role GitHub shows for the identity must read `write`:
 
 ```
-gh api repos/{owner}/{repo}/collaborators/{identity}/permission --jq .permission
+gh api repos/{owner}/{repo}/collaborators/{identity}/permission --jq .role_name
 ```
 
-Any other answer (`admin`, `maintain`, `read`, `triage`) means the grant is wrong: fix it in the repository's collaborator settings and run the check again.
+Any other answer (`admin`, `maintain`, `read`, `triage`) means the grant is wrong: fix it in the repository's collaborator settings and run the check again. The check reads `.role_name`, not `.permission`: the older `.permission` field folds `maintain` into `write` and `triage` into `read`, so it cannot tell a maintain grant from a write one.
+
+When the identity is a GitHub App rather than an account, it is not a collaborator and this check does not apply. Check instead, in the app's settings, that its installation is limited to the one repository, with Contents and Pull requests write permission and no Administration permission.
 
 ## The weights file
 

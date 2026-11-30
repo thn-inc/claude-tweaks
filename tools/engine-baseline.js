@@ -36,6 +36,8 @@ function defaultGit(args, { cwd } = {}) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
+const USAGE = 'usage: node tools/engine-baseline.js [--archive <dir>] [--config-dir <dir>]... [--engine-dir <dir>]\n';
+
 const VALUE_FLAGS = new Set(['--archive', '--config-dir', '--engine-dir']);
 
 function parseArgs(argv) {
@@ -53,10 +55,6 @@ function parseArgs(argv) {
   return { opts };
 }
 
-function readJsonOrNull(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
-}
-
 async function run(argv, deps = {}) {
   const env = deps.env || process.env;
   const homedir = deps.homedir || os.homedir();
@@ -65,6 +63,10 @@ async function run(argv, deps = {}) {
   const git = deps.git || defaultGit;
   const fail = (code, text) => { stderr(`baseline: ${text}\n`); return code; };
 
+  if (argv.includes('--help') || argv.includes('-h')) {
+    stdout(USAGE);
+    return 0;
+  }
   const parsed = parseArgs(argv);
   if (parsed.error) return fail(2, parsed.error);
   const { opts } = parsed;
@@ -79,7 +81,18 @@ async function run(argv, deps = {}) {
     return fail(1, `weights.json not found in ${engineDir}: the maintainer writes it from the token measurement (docs/engine-setup.md); run again after`);
   }
   if (!weightsStat.isFile()) return fail(1, `weights.json in ${engineDir} is not a regular file`);
-  const weights = readJsonOrNull(weightsFile);
+  let weightsText;
+  try {
+    weightsText = fs.readFileSync(weightsFile, 'utf8');
+  } catch (err) {
+    return fail(1, `weights.json in ${engineDir} could not be read (${(err && err.code) || 'EUNKNOWN'})`);
+  }
+  let weights = null;
+  try {
+    weights = JSON.parse(weightsText);
+  } catch (err) {
+    return fail(1, `weights.json in ${engineDir} is not valid JSON: ${String(err && err.message).split('\n')[0]}`);
+  }
   const checked = validateWeights(weights);
   if (!checked.ok) return fail(1, `weights.json in ${engineDir} is not valid: ${checked.errors.join('; ')}`);
 

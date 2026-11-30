@@ -26,12 +26,15 @@ function conventionLimit(proc = loadProcess()) {
   return limit;
 }
 
+// { text } for a readable file, { text: null } for an absent one (or a directory), { text: null, code } for any other
+// failure (EACCES, say), which the caller records as an error rather than throwing out of the check.
 const readIfFile = (file) => {
   try {
-    return fs.readFileSync(file, 'utf8');
+    return { text: fs.readFileSync(file, 'utf8') };
   } catch (err) {
-    if (err.code === 'ENOENT' || err.code === 'EISDIR' || err.code === 'ENOTDIR') return null;
-    throw err;
+    const code = err && err.code;
+    if (code === 'ENOENT' || code === 'EISDIR' || code === 'ENOTDIR') return { text: null };
+    return { text: null, code: code || 'EUNKNOWN' };
   }
 };
 
@@ -42,9 +45,11 @@ function checkConventions({ root, card, limit = conventionLimit() }) {
   const documents = [];
   const reads = [...new Set((card.conventions || []).map((c) => c.read))];
   for (const read of reads) {
-    const text = readIfFile(path.join(root, read));
+    const { text, code } = readIfFile(path.join(root, read));
     if (text === null) {
-      errors.push(`${read} is named by the project card's conventions but does not exist`);
+      errors.push(code
+        ? `${read} is named by the project card's conventions but could not be read (${code})`
+        : `${read} is named by the project card's conventions but does not exist`);
       continue;
     }
     const body = normalise(text);
@@ -56,9 +61,11 @@ function checkConventions({ root, card, limit = conventionLimit() }) {
       continue;
     }
     [, doc.source, doc.hash] = m;
-    const sourceText = readIfFile(path.join(root, doc.source));
+    const { text: sourceText, code: sourceCode } = readIfFile(path.join(root, doc.source));
     if (sourceText === null) {
-      errors.push(`${read} names ${doc.source} as its source, which does not exist`);
+      errors.push(sourceCode
+        ? `${read} names ${doc.source} as its source, which could not be read (${sourceCode})`
+        : `${read} names ${doc.source} as its source, which does not exist`);
       continue;
     }
     const current = sourceHash(sourceText);

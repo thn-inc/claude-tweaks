@@ -160,7 +160,14 @@ function median(numbers) {
 // subagents/workflows/{id}/). Symlinks are not followed.
 function agentFiles(dir, fsImpl = fs) {
   let entries;
-  try { entries = fsImpl.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+  try {
+    entries = fsImpl.readdirSync(dir, { withFileTypes: true });
+  } catch (err) {
+    // Only an absent directory means no subagents; any other failure propagates so the caller skips the record
+    // as unreadable rather than undercounting it.
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return [];
+    throw err;
+  }
   const out = [];
   for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
     const p = path.join(dir, e.name);
@@ -198,7 +205,7 @@ function qualify(sel, { configDirs, runner }) {
 }
 
 // `runner(args)` is gh, invoked as if `gh ${args.join(' ')}`, returning stdout; a throw is a failed call.
-async function computeBaseline({ archiveDir, configDirs, weights, runner, now = new Date() }) {
+async function computeBaseline({ archiveDir, configDirs, weights, runner, now = new Date(), fsImpl = fs }) {
   if (typeof runner !== 'function') throw new TypeError('computeBaseline needs a gh runner');
   const qualifying = [];
   // Every record-shaped run left out is listed with its reason, once per record: the first reason recorded wins.
@@ -212,15 +219,15 @@ async function computeBaseline({ archiveDir, configDirs, weights, runner, now = 
   // A record named by more than one run directory of the archive (`-record-N`, `-record-N-standalone`, or a `-spec-…`
   // id list holding N) was built more than once: which run's cost it carries cannot be told, so it is left out.
   const runsPerRecord = new Map();
-  for (const name of fs.readdirSync(archiveDir)) {
+  for (const name of fsImpl.readdirSync(archiveDir)) {
     const records = recordsOfRunName(name);
-    if (!records.length || lstatType(path.join(archiveDir, name)).type !== 'directory') continue;
+    if (!records.length || lstatType(path.join(archiveDir, name), { fsImpl }).type !== 'directory') continue;
     for (const r of records) runsPerRecord.set(r, (runsPerRecord.get(r) || 0) + 1);
   }
   for (const [record, count] of [...runsPerRecord].sort((a, b) => a[0] - b[0])) {
     if (count > 1) skip(record, 'record-in-several-runs');
   }
-  const { kept, left } = selection({ archiveDir });
+  const { kept, left } = selection({ archiveDir, fsImpl });
   for (const l of left) skip(l.record, l.reason);
   for (const sel of kept) {
     if (skippedRecords.has(sel.record)) continue;
@@ -239,6 +246,8 @@ async function computeBaseline({ archiveDir, configDirs, weights, runner, now = 
       skip(q.record, 'unreadable-transcript');
       continue;
     }
+    // A transcript that reads fine but holds no assistant usage is not a cost of zero: it says nothing.
+    if (!Object.keys(tokens).length) { skip(q.record, 'no-usage'); continue; }
     const weighted = weightedKeys(tokens, weights);
     records.push({
       record: q.record, pr: q.pr, mergedAt: q.mergedAt, runId: q.runId, sessionId: q.sessionId,
