@@ -482,6 +482,26 @@ test('AC1.1 AC2.1 AC3.1 row 4: a closed accept:pending issue is selected by the 
     before: r.before, after: r.after,
     behaviour: `released ${JSON.stringify(for7(r.released))}, skipped ${JSON.stringify(for7(r.skipped))}`,
   });
+
+  // Reconcile with a leftover engine claim on that issue: it releases the claim and removes only bot:in-progress,
+  // so it does reach #7's labels and still leaves accept:pending.
+  const claim = engineClaim(ENGINE.issue);
+  const leftover = {
+    claims: { [`issue-${ENGINE.issue}.json`]: { content: claim.fileContent, sha: 'engine-sha' } },
+    issues: { [ENGINE.issue]: { state: 'CLOSED', labels: ['accept:pending', 'bot:in-progress'] } },
+  };
+  const rl = await runReleaseMerged(t, leftover);
+  const claimFile = `claims/issue-${ENGINE.issue}.json`;
+  const observed = [
+    ...rl.spyWrites.map((a) => (apiMethod(a) === 'PUT' && a.some((x) => String(x).includes(claimFile)) ? `PUT ${claimFile}` : `other ${JSON.stringify(a)}`)),
+    ...rl.labelDeletes.map((a) => {
+      const label = decodeURIComponent(String(a.find((x) => /\/labels\//.test(String(x))) || '').replace(/^.*\/labels\//, ''));
+      return label ? `DELETE label ${label}` : `other ${JSON.stringify(a)}`;
+    }),
+    ...rl.unexpected.map((a) => `unexpected ghApi ${JSON.stringify(a)}`),
+  ];
+  assert.deepStrictEqual(observed, [`PUT ${claimFile}`, 'DELETE label bot:in-progress'],
+    `row 4 (${ROW[4]}): v6 reconcile (releaseMerged) with a leftover claim — released ${JSON.stringify(for7(rl.released))}; writes: ${JSON.stringify(observed)}, so accept:pending is not left alone`);
 });
 
 // Rows 5 and 6 share one git fixture: a work repo and a local bare origin holding main plus an unmerged,
