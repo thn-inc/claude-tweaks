@@ -1,0 +1,195 @@
+'use strict';
+// v6 coexistence (#6391, storyboard 17): what an engine lane leaves behind (a long-TTL claim, the
+// bot:in-progress label, an item/{issue}-{run} branch, an engine PR, accept:pending) meets v6's tools,
+// and v6 changes nothing. One test per storyboard row (AC1); each asserts no label, claim, PR, branch or
+// issue state changed (AC2), names the observed v6 behaviour in its failure message (AC3), changes no
+// plugin/ file (AC4), and fakes every forge call (AC5).
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const ROOT = path.join(__dirname, '..', '..', '..');
+const LIB = path.join(ROOT, 'plugin', 'bin', 'lib');
+const { claimPayload, isStale, classifyClaimBlob } = require(path.join(LIB, 'issues', 'claims'));
+const { PASSES } = require(path.join(LIB, 'dispatch', 'queue-pull'));
+const { releaseMerged } = require(path.join(LIB, 'reconcile', 'release-merged'));
+const { createPrStateResolver } = require(path.join(LIB, 'reconcile', 'pr-state-cache'));
+const { scratchDir } = require(path.join(ROOT, 'tests', 'helpers', 'tmp-dir'));
+const { STUB_SKIP, installStub } = require(path.join(ROOT, 'tests', 'helpers', 'path-stub'));
+const { pull4, cannedLanding } = require(path.join(ROOT, 'tests', 'bin-lib', 'dispatch', 'queue-pull-helpers'));
+const {
+  S1, ghRecord, withBody, QUEUE_ARGV, OPEN_NUMBERS_ARGV, IN_FLIGHT_ARGV,
+} = require(path.join(ROOT, 'tests', 'bin-lib', 'dispatch', 'queue-pull-fixtures'));
+
+// The storyboard's six rows, by number.
+const ROW = {
+  1: 'an open issue under the engine claim',
+  2: 'the engine-claimed open issue, seen by tidy',
+  3: 'a closed issue',
+  4: 'a merged item waiting at Accept',
+  5: 'an engine pull request with no run marker',
+  6: 'a kept item/7-1 branch',
+};
+// The engine's runId is deliberately not v6's RUN_ID_SHAPE: a v6 reader must cope with a foreign one.
+const ENGINE = { login: 'engine-fixture[bot]', runId: 'engine-item-7-1', sessionId: 'engine-session-fixture', issue: 7, branch: 'item/7-1' };
+const CLAIMED_AT = Date.parse('2026-12-01T00:00:00.000Z');
+const NOW = CLAIMED_AT + 100 * 3600 * 1000; // past the 72-hour default, under the engine's one-year TTL
+
+function engineClaim(issueNumber) {
+  const { fileContent, claimPath } = claimPayload({
+    issueNumber, runId: ENGINE.runId, sessionId: ENGINE.sessionId, ttlHours: 8760, now: CLAIMED_AT,
+  });
+  return { fileContent, claimPath };
+}
+
+// The mutating calls among gh argv arrays (and a `git push`).
+const WRITE_FIELD_FLAGS = new Set(['-f', '-F', '--field', '--raw-field', '--input']);
+function apiMethod(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '-X' || argv[i] === '--method') return String(argv[i + 1] || '').toUpperCase();
+    const m = /^(?:--method=|-X)(.+)$/.exec(argv[i]);
+    if (m) return m[1].toUpperCase();
+  }
+  return null;
+}
+function isWrite(argv) {
+  const [a, b] = argv;
+  if (a === 'git') return b === 'push';
+  if (a === 'issue') return ['edit', 'comment', 'close', 'reopen'].includes(b);
+  if (a === 'pr') return ['create', 'edit', 'merge', 'close', 'comment', 'ready'].includes(b);
+  if (a === 'label') return true;
+  if (a === 'api') {
+    const method = apiMethod(argv);
+    if (method) return method !== 'GET';
+    return argv.some((x) => WRITE_FIELD_FLAGS.has(x));
+  }
+  return false;
+}
+const writesIn = (calls) => calls.filter((argv) => Array.isArray(argv) && isWrite(argv));
+
+// Runs fn with a PATH `gh` that logs its argv (one JSON line per call), prints `{}` and exits 0.
+async function withGhSpy(fn) {
+  const dir = scratchDir('ct-coexist-ghspy-');
+  const log = path.join(dir, 'calls.jsonl');
+  const logger = path.join(dir, 'log-argv.js');
+  fs.writeFileSync(logger, `require('fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.stdout.write('{}\\n');\n`);
+  const restore = installStub('gh', `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(logger)} "$@"\n`);
+  try {
+    const result = await fn();
+    const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    return { result, calls };
+  } finally {
+    restore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const refsOf = (repoDir) => execFileSync('git', ['for-each-ref', '--format=%(refname) %(objectname)'], { cwd: repoDir, encoding: 'utf8' });
+
+// Throws the row's report line when the tool wrote anything or the snapshot moved.
+function assertNoChange(row, { tool, writes, before, after, behaviour }) {
+  if (writes.length === 0 && before === after) return;
+  throw new assert.AssertionError({
+    message: `row ${row} (${ROW[row]}): v6 ${tool} — ${behaviour}; writes: ${JSON.stringify(writes)}`,
+    actual: { writes, after }, expected: { writes: [], after: before }, operator: 'assertNoChange',
+  });
+}
+
+// S1({ full: true }) plus issue 7: open, ready, auto:build, size:low and bot:in-progress, so it is
+// in the queue payload, the open-numbers pull and the in-flight pull.
+function row1Scenario() {
+  const scenario = S1({ full: true });
+  const issue7 = ghRecord(ENGINE.issue, { body: withBody(ENGINE.issue), labels: ['ready', 'auto:build', 'size:low', 'bot:in-progress'] });
+  const same = (e, argv) => e.argv && e.argv.join('\u0000') === argv.join('\u0000');
+  const prepend = (stdout, item) => JSON.stringify([item, ...JSON.parse(stdout)]) + '\n';
+  scenario.gh = scenario.gh.map((e) => {
+    if (same(e, QUEUE_ARGV)) return { ...e, stdout: prepend(e.stdout, issue7) };
+    if (same(e, OPEN_NUMBERS_ARGV)) return { ...e, stdout: prepend(e.stdout, { number: ENGINE.issue }) };
+    if (same(e, IN_FLIGHT_ARGV)) {
+      const { number, title, body, labels } = issue7;
+      return { ...e, stdout: prepend(e.stdout, { number, title, body, labels }) };
+    }
+    return e;
+  });
+  return scenario;
+}
+
+test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pull leaves it, reconcile leaves it, the claim is live past 72h', { skip: STUB_SKIP }, async () => {
+  const claim = engineClaim(ENGINE.issue);
+  assert.strictEqual(isStale(JSON.parse(claim.fileContent), NOW), false);
+  assert.strictEqual(classifyClaimBlob(claim.fileContent, NOW).state, 'live');
+  // Control: the same claim on the 72-hour default is stale at NOW, so NOW lies past it.
+  const defaulted = JSON.parse(claim.fileContent);
+  delete defaulted.ttlHours;
+  assert.strictEqual(isStale(defaulted, NOW), true);
+
+  // Queue pull, every pass (the neighbour-in-flight pass included).
+  const scenario = row1Scenario();
+  const pullBefore = JSON.stringify(scenario);
+  const r = pull4(scenario, {
+    passes: PASSES,
+    claims: { [ENGINE.issue]: claim.fileContent },
+    spawn: { 'dispatch-unlanded-blockers.js': cannedLanding([]) },
+  });
+  const grouped = r.json('dispatch-groups.json').flat().map((c) => c.number);
+  const naming = r.json('dispatch-exclusions.json').filter((e) => (e.records || []).includes(ENGINE.issue));
+  const pullBehaviour = `#7 ${grouped.includes(ENGINE.issue) ? 'was grouped' : 'was not grouped'}; exclusion reasons naming #7: ${JSON.stringify(naming.map((e) => e.reason))}`;
+  const pullWrites = writesIn(r.ghCalls);
+  assertNoChange(1, {
+    tool: 'queue pull',
+    writes: grouped.includes(ENGINE.issue) || naming.length ? [...pullWrites, ['<queue pull touched #7>']] : pullWrites,
+    before: pullBefore, after: JSON.stringify(scenario), behaviour: pullBehaviour,
+  });
+
+  // Reconcile's releaseMerged over a scratch repo with a github-shaped origin (never fetched).
+  const repo = scratchDir('ct-coexist-row1-');
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/w.git'], { cwd: repo });
+  const forge = {
+    claims: { [`issue-${ENGINE.issue}.json`]: { content: claim.fileContent, sha: 'engine-sha' } },
+    issues: { [ENGINE.issue]: { state: 'OPEN', labels: ['ready', 'auto:build', 'size:low', 'bot:in-progress'] } },
+  };
+  const labelDeletes = [];
+  const ghApi = (args) => {
+    if (args.some((a) => a.includes('/labels/'))) {
+      labelDeletes.push(args);
+      return { stdout: '', failure: null, status: null };
+    }
+    if (args[0].includes('/git/trees/claims-registry')) {
+      const entries = Object.entries(forge.claims).map(([name, b]) => ({ name, sha: b.sha }));
+      return { stdout: JSON.stringify({ truncated: false, entries }), failure: null, status: null };
+    }
+    if (args[0].includes(`/contents/claims/issue-${ENGINE.issue}.json`)) {
+      const b = forge.claims[`issue-${ENGINE.issue}.json`];
+      return { stdout: JSON.stringify({ content: b.content, sha: b.sha }), failure: null, status: null };
+    }
+    if (args[0].includes(`/issues/${ENGINE.issue}`)) return { stdout: `${forge.issues[ENGINE.issue].state}\n`, failure: null, status: null };
+    throw new Error(`unexpected ghApi ${args.join(' ')}`);
+  };
+  const prStates = createPrStateResolver({
+    root: repo,
+    deps: {
+      fetchBatch: async () => null,
+      byNumber: () => null, byBranch: () => null,
+      byNumberAsync: async () => null, byBranchAsync: async () => null,
+    },
+  });
+  const forgeBefore = JSON.stringify(forge);
+  const refsBefore = refsOf(repo);
+  const spy = await withGhSpy(() => releaseMerged({ cwd: repo, ghApi, prStates }));
+  const { released, skipped } = spy.result;
+  const for7 = (list) => list.filter((e) => e.issueNumber === ENGINE.issue);
+  const reconcileBehaviour = `released ${JSON.stringify(for7(released))}, skipped ${JSON.stringify(for7(skipped))}`;
+  assertNoChange(1, {
+    tool: 'reconcile (releaseMerged)',
+    writes: [...writesIn(spy.calls), ...labelDeletes, ...(released.length ? [['<released>']] : [])],
+    before: forgeBefore + refsBefore, after: JSON.stringify(forge) + refsOf(repo), behaviour: reconcileBehaviour,
+  });
+  assert.deepStrictEqual(released, []);
+  fs.rmSync(repo, { recursive: true, force: true });
+
+  // Detector control: a recorded write, and a moved snapshot, each throw the row's report line.
+  assert.throws(() => assertNoChange(1, { tool: 'control', writes: [['issue', 'edit', '7', '--remove-label', 'bot:in-progress']], before: 'a', after: 'a', behaviour: 'x' }), { message: /^row 1 \(.+\): v6 control — x; writes: / });
+  assert.throws(() => assertNoChange(1, { tool: 'control', writes: [], before: 'a', after: 'b', behaviour: 'x' }), { message: /^row 1 \(.+\): v6 control — x; writes: / });
+});
