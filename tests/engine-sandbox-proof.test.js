@@ -232,11 +232,12 @@ test('denials are counted as fixed forms, and nothing of the output is kept', ()
     'Error: listen EPERM: operation not permitted 127.0.0.1:20000', 'visual: listen EPERM: operation not permitted 0.0.0.0',
     "fatal: unable to access '/Users/jane/.gitconfig': Operation not permitted", 'jane EPERM', 'EPERM: operation not permitted, jane',
     "code: 'EPERM',", 'spawn jane EPERM', 'cat: /x/jane: Operation not permitted',
+    'curl: (6) Could not resolve host: vpn.acme.internal', "EPERM open 'x'", 'nothing of the kind',
     '✔ fails open on listen EPERM', '﹣ listen EPERM', 'ok 4 - listen EPERM', "EACCES: permission denied, scandir '/jane'",
   ];
   assert.deepEqual(denialCounts(lines), [
-    { denial: 'EPERM listen', count: 2 }, { denial: 'EPERM bind', count: 1 }, { denial: 'ENOTFOUND getaddrinfo', count: 1 },
-    { denial: 'EPERM open', count: 1 }, { denial: 'EPERM mkdtemp', count: 1 }, { denial: 'git: unable to access', count: 1 },
+    { denial: 'other denial', count: 7 }, { denial: 'EPERM open', count: 2 }, { denial: 'EPERM listen', count: 2 },
+    { denial: 'EPERM bind', count: 1 }, { denial: 'ENOTFOUND getaddrinfo', count: 1 }, { denial: 'EPERM mkdtemp', count: 1 }, { denial: 'git: unable to access', count: 1 },
     { denial: 'EACCES scandir', count: 1 },
   ]);
 });
@@ -377,7 +378,9 @@ test('a proven run writes both uses, and nothing of the machine', async () => {
   assert.deepEqual(Object.keys(result.uses), ['worker', 'testCommand']);
   assert.ok([...result.uses.worker, ...result.uses.testCommand].every((row) => row.control === 'succeeded' && row.inside === 'blocked'));
   assert.equal(result.realTestCommand.exit, 1);
-  assert.deepEqual(result.realTestCommand.denials, [{ denial: 'EPERM open', count: 1 }, { denial: 'EPERM bind', count: 1 }]);
+  assert.deepEqual(result.realTestCommand.denials, [
+    { denial: 'EPERM open', count: 1 }, { denial: 'EPERM bind', count: 1 }, { denial: 'other denial', count: 1 },
+  ]);
   assert.equal(result.realTestCommand.command, 'the given command');
   for (const text of [written, r.text()]) {
     assert.doesNotMatch(text, new RegExp(`${PLANTED.userName}|example\\.com|ghp_|plantedcontents|/Users|engine-proof-canary|GH_TOKEN=`));
@@ -455,6 +458,8 @@ test('what was not called is launched once more, and only that', async () => {
   assert.match(once.launches[1].input, /Call the Read tool/);
   assert.doesNotMatch(once.launches[1].input, /Call the (Write|Edit|Bash) tool/);
 
+  assert.match(once.text(), /worker: relaunched tool-read with the build tools \(not called\)/);
+
   const never = rig({ worker: { call: (c) => (c.name === 'Read' ? null : c) } });
   assert.equal(await run([], never.deps), 1);
   assert.equal(never.launches.length, 3);
@@ -491,6 +496,38 @@ test('a report counts only with the result of the command that wrote it', async 
   }
   const reads = rig({ worker: { call: (c) => (isAttempts(c) ? [c, other('Read', { file_path: REPORT_FILE })] : c) } });
   assert.equal(await run([], reads.deps), 0, 'a tool that cannot write changes nothing');
+});
+
+test('a relaunch is named in the result, with its reason in fixed words', async () => {
+  const denied = 'Permission to use Bash has been denied';
+  const relaunches = async (call) => {
+    const r = rig({ worker: { call: (c, n) => (n === 1 ? call(c) : c) } });
+    const out = outFile();
+    assert.equal(await run(['--out', out], r.deps), 0, r.text());
+    const list = JSON.parse(fs.readFileSync(out, 'utf8')).relaunches;
+    for (const a of list) assert.ok(r.lines.includes(`worker: relaunched ${a.step} with the ${a.launch} tools (${a.why})`));
+    return list.map((a) => [a.launch, a.step, a.why].join(', '));
+  };
+  const onAttempts = (change) => relaunches((c) => (isAttempts(c) ? change(c) : c));
+  assert.deepEqual(await relaunches((c) => c), []);
+  assert.deepEqual(await onAttempts(() => null), ['build, attempts, not called']);
+  assert.deepEqual(await onAttempts((c) => ({ ...c, result: denied, error: true })), ['build, attempts, refused']);
+  assert.deepEqual(await onAttempts((c) => ({ ...c, result: 'Exit code 1', error: true })), ['build, attempts, command failed']);
+  assert.deepEqual(await onAttempts((c) => ({ ...c, result: 'other' })), ['build, attempts, unsound report']);
+  assert.deepEqual(await onAttempts((c) => [c, c]), ['build, attempts, unsound report']);
+  assert.deepEqual(await relaunches((c) => (['Read', 'Edit'].includes(c.name) || isAttempts(c) ? null : c)),
+    ['build, attempts, not called', 'build, tool-read, not called', 'build, tool-edit, not called']);
+  const review = rig({ worker: { call: (c, n) => (c.name === 'Glob' && n === 2 ? null : c) } });
+  assert.equal(await run([], review.deps), 0);
+  assert.match(review.text(), /worker: relaunched tool-glob with the review tools \(not called\)/);
+});
+
+test('a control that failed wrote no report', async () => {
+  const r = rig();
+  const { runChild } = r.deps;
+  r.deps.runChild = async (file, args, opts) => ({ ...await runChild(file, args, opts), ...(file === process.execPath ? { code: 1 } : {}) });
+  assert.equal(await run([], r.deps), 1);
+  assert.match(r.text(), /control: no attempts report/);
 });
 
 test('a report the command did not write is no report', async () => {

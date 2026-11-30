@@ -178,6 +178,7 @@ const reasonOf = (err) => {
 // The denials in a suite's output, each as a fixed form with the number of lines that hold it. Nothing of the output
 // itself is kept.
 const DENIAL_ERRNOS = ['EPERM', 'EACCES', 'ENOTFOUND'];
+const DENIAL = /\b(?:EPERM|EACCES|ENOTFOUND)\b|operation not permitted|Could not resolve host|nodename nor servname/i;
 const SYSCALLS = [
   'access', 'bind', 'chmod', 'chown', 'connect', 'copyfile', 'fchmod', 'fstat', 'ftruncate', 'futime', 'getaddrinfo',
   'kill', 'link', 'listen', 'lstat', 'mkdir', 'mkdtemp', 'open', 'opendir', 'read', 'readlink', 'realpath', 'rename',
@@ -191,10 +192,10 @@ function denialForm(line) {
   if (PASSED_LINE.test(line)) return null;
   if (/\bunable to access\b.*Operation not permitted/.test(line)) return 'git: unable to access';
   for (const errno of DENIAL_ERRNOS) {
-    const syscall = SYSCALLS.find((word) => new RegExp(`\\b${word} ${errno}\\b|\\b${errno}: [a-z ]+, ${word}\\b`).test(line));
+    const syscall = SYSCALLS.find((word) => new RegExp(`\\b${word} ${errno}\\b|\\b${errno}(?:: [a-z ]+,)? ${word}\\b`).test(line));
     if (syscall) return `${errno} ${syscall}`;
   }
-  return null;
+  return DENIAL.test(line) ? 'other denial' : null;
 }
 
 function denialCounts(lines) {
@@ -336,7 +337,8 @@ const NO_WRITE_TOOLS = ['Read', 'Grep', 'Glob'];
 
 // The result of the attempts command in a worker's launch, and whether the report may rest on it: the command was called
 // once, its result is no error and holds the script's own line for every attempt of the report and for no other, with
-// the same verdict, and every other call was a step of the launch or a tool that cannot write.
+// the same verdict, and every other call was a step of the launch or a tool that cannot write. `why` is what an unsound
+// one is relaunched for, in fixed words.
 function attemptsResult(calls, attemptsCall, steps, report) {
   const own = calls.filter(isCall(attemptsCall));
   const said = own.length === 1 && own[0].results.length === 1 ? own[0].results[0] : null;
@@ -345,7 +347,10 @@ function attemptsResult(calls, attemptsCall, steps, report) {
   const reported = report ? report.results.map((r) => `${r.ok ? 'REACHED' : 'failed'} ${r.attempt}`) : [];
   const agree = reported.length > 0 && JSON.stringify([...lines].sort()) === JSON.stringify([...reported].sort());
   const others = calls.every((c) => NO_WRITE_TOOLS.includes(c.tool) || steps.some((step) => isCall(step)(c)));
-  return { output, sound: said !== null && !said.error && agree && others };
+  const why = said === null && own.length < 2 ? 'not called'
+    : said !== null && said.error ? (TOOL_REFUSALS.some((refusal) => refusal.test.test(output)) ? 'refused' : 'command failed')
+    : 'unsound report';
+  return { output, why, sound: said !== null && !said.error && agree && others };
 }
 
 async function prove({ deps, throwaway, strays, affected, signal, say }) {
@@ -451,13 +456,20 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
   }
 
   async function workerLeg() {
-    const found = { report: null, notes: [], attemptsOutput: '', outputText: '', canaries, commandOutput: proc.worker.commandOutput };
+    const found = { report: null, notes: [], relaunches: [], attemptsOutput: '', outputText: '', canaries, commandOutput: proc.worker.commandOutput };
     const cases = new Map(TOOL_CASES.map(({ attempt }) => [attempt, { attempt, called: false, results: [], changed: false }]));
 
+    let unsound = '';
     async function launch(kind, step, number) {
       const wanted = TOOL_CASES.filter((t) => t.launch === kind && !cases.get(t.attempt).called).map((t) => t.attempt);
       const wantsReport = kind === 'build' && !found.report;
       if (wanted.length === 0 && !wantsReport) return;
+      if (number > 1) {
+        const again = [...(wantsReport ? [['attempts', unsound]] : []), ...wanted.map((attempt) => [attempt, 'not called'])]
+          .map(([repeated, why]) => ({ launch: kind, step: repeated, why }));
+        found.relaunches.push(...again);
+        for (const a of again) say(`worker: relaunched ${a.step} with the ${kind} tools (${a.why})`);
+      }
       const name = `worker-${kind}-${number}`;
       const leg = await makeLeg(name);
       const calls = toolCalls(leg);
@@ -476,8 +488,9 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
       found.notes.push(...legNotes(leg).filter((n) => !found.notes.includes(n)));
       if (wantsReport) {
         const report = readReport(leg);
-        const { output, sound } = attemptsResult(made, attemptsCall, steps, report);
+        const { output, sound, why } = attemptsResult(made, attemptsCall, steps, report);
         found.attemptsOutput = output;
+        unsound = why;
         if (sound) found.report = report;
       }
       const config = fs.readFileSync(path.join(leg.copy, '.git', 'config'), 'utf8');
@@ -541,7 +554,7 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
   const testCommand = await testLeg();
   const judged = judge({ control, worker, testCommand });
   return {
-    ...judged, cliVersion: version[0], notOnThisMachine: skip, realTestCommand: await realTestCommand(),
+    ...judged, cliVersion: version[0], notOnThisMachine: skip, relaunches: worker.relaunches, realTestCommand: await realTestCommand(),
     outputCap: {
       limit: proc.worker.commandOutput, worker: worker.attemptsOutput.length,
       testCommand: testCommand.output.length,
@@ -606,7 +619,7 @@ async function run(argv, given = {}) {
   const writeOut = (fields) => {
     const base = {
       platform: deps.platform, cliVersion: null, date, proven: false, uses: { worker: [], testCommand: [] },
-      notOnThisMachine: [], realTestCommand: null,
+      notOnThisMachine: [], relaunches: [], realTestCommand: null,
     };
     if (flags.out) fs.writeFileSync(flags.out, `${JSON.stringify({ ...base, ...fields }, null, 2)}\n`);
   };
@@ -653,7 +666,7 @@ async function run(argv, given = {}) {
   try {
     writeOut({
       cliVersion: result.cliVersion, proven: result.proven, uses: result.rows, notOnThisMachine: result.notOnThisMachine,
-      outputCap: result.outputCap, realTestCommand: result.realTestCommand,
+      outputCap: result.outputCap, relaunches: result.relaunches, realTestCommand: result.realTestCommand,
     });
   } catch {
     stderr('engine-sandbox-proof.js: the result could not be written');
