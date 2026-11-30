@@ -1,13 +1,13 @@
 ---
 name: headless-worker-launch
-description: Use when changing what a headless `claude -p` worker launched by `plugin/bin/lib/driver/` may do — adding a role or a tool, widening or narrowing an allow or deny rule, changing a sandbox key or a launch flag, supporting a new platform — or when writing the code that consumes the worker envelope. Covers probing what each allowed command can write or start (not only that denied commands are denied), re-probing per platform and CLI version, recording results in the module header, and the consumer's obligations. Keywords - driver, worker, roles.js, worker.js, claude -p, --restricted, --safe-mode, allow list, deny list, sandbox, autoAllowBashIfSandboxed, SANDBOX_PROBED_PLATFORMS, permission denial, envelope, live smoke test.
+description: Use when changing what a headless `claude -p` worker launched by `plugin/bin/lib/driver/` or `plugin/bin/lib/engine/`, or a test command the engine runs, may do — adding a role or a tool, widening or narrowing an allow or deny rule, changing a sandbox key or a launch flag, supporting a new platform — or when writing the code that consumes the worker envelope. Covers probing what each allowed command can write or start (not only that denied commands are denied), re-probing per platform and CLI version, recording results in the module header, and the consumer's obligations. Keywords - driver, engine, worker, roles.js, worker.js, sandbox.js, Seatbelt, seatbeltProfile, denyWrite, runTestCommand, claude -p, --restricted, --safe-mode, allow list, deny list, sandbox, autoAllowBashIfSandboxed, SANDBOX_PROBED_PLATFORMS, permission denial, envelope, live smoke test.
 ---
 
 # Headless worker launch
 
 ## Overview
 
-`plugin/bin/lib/driver/roles.js` holds the per-role tool lists, the argument list for a headless `claude -p` launch and the implementer's generated settings; `plugin/bin/lib/driver/worker.js`'s `launchWorker` writes the per-launch files, enforces the ceilings and returns one envelope. Every right a worker has rests on a probe recorded in those two headers, with its CLI version, platform, login kind and TTY state. This skill is the method for changing those rights without reopening a hole; the facts themselves stay in the headers, which are the one place they are kept.
+`plugin/bin/lib/driver/roles.js` holds the per-role tool lists, the argument list for a headless `claude -p` launch and the implementer's generated settings; `plugin/bin/lib/driver/worker.js`'s `launchWorker` writes the per-launch files, enforces the ceilings and returns one envelope. Every right a worker has rests on a probe recorded in those two headers (and, for the engine's copy, in `plugin/bin/lib/engine/sandbox.js`'s), with its CLI version, platform, login kind and TTY state. This skill is the method for changing those rights without reopening a hole; the facts themselves stay in the headers, which are the one place they are kept.
 
 ## Key Patterns
 
@@ -60,6 +60,16 @@ A verdict over worker-written code is about the commit only while the tree still
 
 A file the driver tells the worker to write goes under `.claude-tweaks/pipelines/`, which `steps.js`'s `isRunArtifact` keeps out of the commit and out of the test step's tree check, and the driver removes it after every launch, a launcher throw included: #5915's test list (`WORKER_TEST_LIST`, removed by `removeWorkerTestList`). An untracked leftover makes merge.js's unforced `git worktree remove` fail where `.gitignore` does not cover that directory. The worker can replace either parent with a symlink, so the removal `lstat`s `.claude-tweaks` and `.claude-tweaks/pipelines` and unlinks only when both are real directories; an unlink through a symlinked parent lands outside the worktree. A symlink leaf is safe, since unlink removes the link, never its target. A removal that cannot be made becomes a note on the step's detail, never a throw. A new worker-written file takes the same path and the same guard, with a test per parent leg (`listIs` in `tests/bin-lib/driver/run.test.js`).
 
+### The engine launcher, beside the driver's
+
+`plugin/bin/lib/engine/sandbox.js` (rights as pure data) and `plugin/bin/lib/engine/worker.js` (the only engine module that starts a process, pinned by `tests/bin-lib/engine/spawn-scan.test.js`) copy the driver's rights rather than import them, so a change to either source calls for a re-probe of the copy. Their headers hold the probe facts and the residuals; the rules they follow (#6383):
+
+- **Deny the worker its git directories by path.** The CLI's sandbox protects only `.git/config`, `.git/hooks` and a gitfile; `sandbox.filesystem.denyWrite` names the rest (`gitPathsOf`: `.git`, a linked worktree's own directory, the common directory), because the engine's own git later reads them. It has no default, so a caller cannot leave it out.
+- **A test command runs under an engine-written profile.** The CLI cannot run a command in its sandbox and `sandbox-exec` does not nest, so `seatbeltProfile` must reach no more than a worker's command. It takes real paths only: a rule with another spelling protects nothing, and the last matching rule wins. Probe a rename around each path rule, not only a write to it.
+- **The working copy supplies no program.** The CLI starts programs by name outside the sandbox, with the working copy as its directory. `bin`, `/bin/ps` and `sandbox-exec` are absolute, and PATH is filtered by both name and real form (`programsFor`).
+- **Rename before a recursive removal.** A sandboxed process that outlives its command can swap a directory for a link while the engine deletes by path. `takeAway` renames to a sibling the profile does not make writable, then removes that; when the rename fails, nothing is removed.
+- **Prove from the disk and the command's own result.** `tools/engine-sandbox-proof.js` runs each attempt unsandboxed first (a control that fails proves nothing), counts only a denial the sandbox makes as blocked, and never reads the worker's words. Run it after a change to either module, a CLI upgrade, or on a new platform, then follow `docs/journeys/prove-the-engine-sandbox-again-6383.md`.
+
 ## Decision Framework
 
 | Situation | Do this |
@@ -71,6 +81,7 @@ A file the driver tells the worker to write goes under `.claude-tweaks/pipelines
 | Changing the form of a rule the `AC7` live smoke test exercises (a `testCommand`, an allow pattern) | Move the smoke test's launch to the shipped form in the same task, run it with `DRIVER_LIVE_SMOKE=1`, and confirm it goes red on the old form: a smoke test still launching the old form passes while probing nothing new (#5915, fixed only at wrap-up in f16c3709a0) |
 | Changing the model a role launches with (`DRIVER_ROLE_PROFILES`, the `express-driver-models` defaults, or a profile's model) | For a judgment role (`merge-check`, `acceptance`), make `node tools/driver-merge-check-eval.js evaluate` a plan task and quote its agreement and `falseAutoMerge` in the PR, per `docs/driver.md`'s Re-run rule (#5917 missed it until the whole-branch review) |
 | Adding a value-taking launch flag (`--effort`, #5942) | Probe it through the launcher under `--safe-mode --restricted` with values that differ from the no-flag default, since a value equal to the default cannot show the flag took effect (`medium` on sonnet; `worker.js`'s `Launch effort` bullet). Also probe a value the CLI does not know: if the CLI only warns and runs the default, refuse the value in `roles.js` before any process starts, with one check shared by `composeArgs` and `launchWorker` (`assertEffort`). Record the results in `worker.js`'s header, not here, and add an opt-in live probe beside `AC7` (`AC7.1 (#5942)`) |
+| Changing the engine's rights, `seatbeltProfile` or its launch | Re-run `node tools/engine-sandbox-proof.js` on a probed platform; exit 1 (a `REACHED` or `unclear` row, or a failed control) stops the change. Never loosen a setting or drop an attempt to get `blocked` |
 | A new platform | Run the sandbox probes there, then add it to `SANDBOX_PROBED_PLATFORMS`; until then the implementer has no Bash there |
 | A new CLI version changes a flag's behavior | Re-run the probes the header names for that flag and update the version and date beside each result |
 
@@ -91,5 +102,6 @@ A file the driver tells the worker to write goes under `.claude-tweaks/pipelines
 
 - Code: `plugin/bin/lib/driver/roles.js` (`ROLES`, `SANDBOX_PROBED_PLATFORMS`, `implementerSettings`, `toolsFor`, `composeArgs`), `plugin/bin/lib/driver/worker.js` (`launchWorker`, `ENVELOPE_FIELDS`, `ENV_ALLOW`)
 - Tests: `tests/bin-lib/driver/roles.test.js`, `tests/bin-lib/driver/worker.test.js` (the opt-in `AC7` live smoke test)
+- Engine: `plugin/bin/lib/engine/sandbox.js` (`workerSettings`, `seatbeltProfile`, `PROBED_PLATFORMS`), `plugin/bin/lib/engine/worker.js` (`launchWorker`, `runTestCommand`), `tools/engine-sandbox-proof.js`, `docs/engine-setup-measurements.md`; tests `tests/bin-lib/engine/sandbox.test.js`, `tests/bin-lib/engine/worker.test.js`, `tests/engine-sandbox-proof.test.js`
 - Journey: `docs/journeys/launch-a-rights-limited-headless-worker-5217.md`
 - Related skills: `transcript-payload-verification` (measuring harness behavior per launch mode and version), `bin-source-scan-conformance` (the source scans a new `plugin/bin` module must pass)
