@@ -22,9 +22,9 @@
 //
 // The next engine. A worker can outlive an engine that was killed hard. So its process is written to its tally as
 // {"pid","started"} before its input is sent (with no input `claude -p` does no work), and a test command's to
-// `{outDir}/test-<tag>.pid.json`, removed at the end; what cannot be recorded is stopped. `killRecorded` kills a recorded
-// process that is still the same one; one recorded without its start time is never signalled. A process is not recorded
-// for the moment between its start and the listing. A hard kill also leaves, with no owner, `worker-*.settings.json` in
+// `{outDir}/test-<tag>.pid.json`, removed once that process was seen to exit and left otherwise (`detail` says so); what
+// cannot be recorded is stopped. `killRecorded` kills a recorded process that is still the same one; one recorded without
+// its start time is never signalled. A process is not recorded for the moment between its start and the listing. A hard kill also leaves, with no owner, `worker-*.settings.json` in
 // the settings directory and `test-*` or `gone-*` directories and `test-*.pid.json` files in the output directory: the
 // part that resumes an item must kill what the pid files name and then sweep them all.
 //
@@ -425,9 +425,10 @@ async function killRecorded(record, deps) {
 
 const launchError = (detail) => ({ outcome: 'died', reason: 'launch-error', detail });
 
-// Starts one child and waits for its end. Resolves, never rejects, to { cause, code, exitSignal, notes }: `cause` is
-// the first thing that stopped it, null when it ended by itself with `signal` not aborted: who stops the engine may signal
-// the child with it, and the child's end can then be seen before the engine's own abort. `onStart` gets { pid, started } of
+// Starts one child and waits for its end. Resolves, never rejects, to { cause, code, exitSignal, exited, notes }:
+// `exited` is whether the child was seen to exit, and `cause` the first thing that stopped it, null when it ended by itself
+// with `signal` not aborted: who stops the engine may signal the child with it, and the child's end can then be seen before
+// the engine's own abort. `onStart` gets { pid, started } of
 // a child that runs, before any input does. `onStdout` and `onStderr` get (chunk, stop); a throw from any of the three
 // stops the child. A `silenceMs` of null means no silence limit. Once this resolves every timer and the
 // abort listener are gone and no further chunk is delivered.
@@ -457,7 +458,7 @@ function supervise({ file, args, options, input, silenceMs, signal, onStart, onS
       if (signal && signal.aborted) cause ??= aborted();
       if (tree && !tree.listed) notes.push('the processes it started could not all be listed');
       if (tree) notes.push(...tree.notes);
-      resolve({ cause, code: exit && exit.code, exitSignal: exit && exit.signal, notes });
+      resolve({ cause, code: exit && exit.code, exitSignal: exit && exit.signal, exited: exit !== null, notes });
     }
 
     // Settles without the child's `close`: nothing may keep the engine open for a child or a pipe that does not end.
@@ -800,7 +801,12 @@ async function runTestCommand(opts, deps) {
         }),
         onStdout: keeper.feed, onStderr: keeper.feed,
       }, own);
+      // A process that was not seen to exit is the one the next engine has to find.
       for (const file of made) {
+        if (!run.exited) {
+          run.notes.push(`the process record ${file} was left`);
+          continue;
+        }
         try {
           fs.rmSync(file, { force: true });
         } catch (err) {

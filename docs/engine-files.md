@@ -22,7 +22,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `workers/{name}.out.jsonl` | In the item's folder; every line one worker printed, without the `stream_event` lines | the engine; the text is the worker's | the engine |
 | `workers/test-{tag}/` | In the item's folder, while a test command runs; its private temporary directory | the test command | the test command |
 | `workers/gone-{tag}/` | In the item's folder, for a moment; that directory, renamed to be removed | the engine | nothing |
-| `workers/test-{tag}.pid.json` | In the item's folder, while a test command runs; its process as `{"pid","started"}` | the engine | the engine, after a restart |
+| `workers/test-{tag}.pid.json` | In the item's folder, from a test command's start until its process is seen to have exited; that process as `{"pid","started"}` | the engine | the engine, after a restart |
 
 ## Event kinds
 
@@ -130,7 +130,7 @@ A tally is one JSON object per line, in this order:
 
 The worker block made from a tally adds `rewritten` and `byModel`, the tokens of each kind under each model. Its `model` is the asked alias; the keys of `byModel` are full model ids, or the alias for a message that named none.
 
-A hard kill of the engine can leave `test-{tag}/`, `gone-{tag}/` and `test-{tag}.pid.json` in `workers/`, and `worker-*.settings.json` in the engine's settings directory, with no owner. The part that resumes an item first kills what a tally's process line or a pid file names (`killRecorded`) and then removes them.
+A hard kill of the engine can leave `test-{tag}/`, `gone-{tag}/` and `test-{tag}.pid.json` in `workers/`, and `worker-*.settings.json` in the engine's settings directory, with no owner. A `test-{tag}.pid.json` also stays, with the engine running on, when the process was not seen to exit after a SIGKILL. The part that resumes an item first kills what a tally's process line or a pid file names (`killRecorded`) and then removes them.
 
 ## Versions and change
 

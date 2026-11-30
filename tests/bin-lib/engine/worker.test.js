@@ -1283,7 +1283,7 @@ test('a sandbox that cannot be started is a launch-error, and the command is not
     ['exit 71', (child) => { child.stderr.write('\nsandbox-exec: bad profile\nmore\n'); setImmediate(() => child.end(71)); }, 'the sandbox could not be started: exit 71: sandbox-exec: bad profile'],
     ['exit 1', (child) => setImmediate(() => child.end(1)), 'the sandbox could not be started: exit 1'],
     ['a signal', (child) => setImmediate(() => child.end(null, 'SIGABRT')), 'the sandbox could not be started: signal SIGABRT'],
-    ['an error event', (child) => setImmediate(() => { child.pid = undefined; child.emit('error', new Error('spawn ENOENT')); }), 'spawn ENOENT'],
+    ['an error event', (child) => { child.pid = undefined; setImmediate(() => child.emit('error', new Error('spawn ENOENT'))); }, 'spawn ENOENT'],
   ]) {
     const r = await ranTest({ onProbe: end });
     assert.deepStrictEqual(await ended(r), { outcome: 'failed', reason: 'launch-error', code: null, signal: null, output: '', cut: false, detail }, label);
@@ -1331,6 +1331,33 @@ test("a test command's process is recorded while it runs, and the record is gone
   r.exit(0);
   assert.equal((await r.done).detail, null);
   noTemporaryDirectory(r);
+});
+
+test('the record of a process that was not seen to exit stays, and of one whose output did not close is removed', POSIX, async () => {
+  const left = (r) => fs.readdirSync(r.outDir).filter((f) => f.endsWith('.pid.json')).map((f) => path.join(r.outDir, f));
+  const command = await ranTest({ processes: () => [{ pid: 4242, ppid: 1, started: NOW }], onKill: ignore });
+  command.abort('pause');
+  command.timers.advance(KILL_GRACE_MS + REAP_DEADLINE_MS);
+  const got = await ended(command);
+  assert.equal(got.outcome, 'interrupted');
+  const [file, ...more] = left(command);
+  assert.deepStrictEqual(more, []);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { pid: 4242, started: NOW });
+  assert.equal(got.detail, `process 4242 did not exit after SIGKILL; the process record ${file} was left`);
+  assert.deepStrictEqual(fs.readdirSync(command.outDir), [path.basename(file)], 'the temporary directory is gone');
+
+  const before = await ranTest({ onProbe: ignore, onKill: ignore });
+  before.abort('pause');
+  before.timers.advance(KILL_GRACE_MS + REAP_DEADLINE_MS);
+  assert.equal((await ended(before)).outcome, 'interrupted');
+  assert.deepStrictEqual(left(before).map((f) => JSON.parse(fs.readFileSync(f, 'utf8')).pid), [4141], 'of the run before the command too');
+  assert.equal(before.spawns.length, 0);
+
+  const open = await ranTest();
+  open.child.emit('exit', 0, null);
+  open.timers.advance(REAP_DEADLINE_MS);
+  assert.match((await ended(open)).detail, /did not close/);
+  noTemporaryDirectory(open);
 });
 
 test('a test command whose process cannot be recorded is stopped', chmodDenialSkip('permission bits do not stop this user'), async () => {
