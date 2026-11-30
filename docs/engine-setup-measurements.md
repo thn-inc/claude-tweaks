@@ -5,7 +5,7 @@ What the engine's sandbox was shown to hold, and what a bare worker costs before
 - Platform: darwin (macOS, arm64). No other platform was probed.
 - Claude Code: 2.1.325.
 - Date: 2026-11-30.
-- Models: the standard profile's `sonnet` for the `implement` step, the capable profile's `opus` for the `read` step.
+- Models: the standard profile's `sonnet` for the `implement` step, the capable profile's `opus` for the `read` step. The sandbox proof's workers ran `haiku`.
 
 ## The sandbox proof
 
@@ -154,5 +154,5 @@ In the two runs before it the trial worker added its test and never called the t
 
 ## When to measure again
 
-- After a Claude Code upgrade: measure the fixed load again with `node tools/engine-measure.js --trial`.
-- When the CLI, the v6 settings sources, `plugin/bin/lib/engine/sandbox.js` or `plugin/bin/lib/engine/worker.js` change: run the proof again with `node tools/engine-sandbox-proof.js`, and add a platform to `PROBED_PLATFORMS` only after it has run there.
+- After a Claude Code upgrade, or when a step's tools or model change: measure the fixed load again with `node tools/engine-measure.js --trial`.
+- When the CLI, the v6 settings sources, `plugin/bin/lib/engine/sandbox.js` or `plugin/bin/lib/engine/worker.js` change: run the proof again with `node tools/engine-sandbox-proof.js`, and add a platform to `PROBED_PLATFORMS` only after it has run there. Both tools refuse a platform that the list does not hold, so the run on a new one needs the entry in the local checkout first, committed only once the proof holds there.
