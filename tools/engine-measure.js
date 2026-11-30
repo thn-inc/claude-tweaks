@@ -1,0 +1,194 @@
+#!/usr/bin/env node
+'use strict';
+// tools/engine-measure.js: measures what a bare headless worker costs before it has done any work, and how well one trial
+// worker uses the prompt cache (#6383). Run it after a Claude Code upgrade, or when a step's tools or model change:
+//
+//   node tools/engine-measure.js [--trial]
+//
+// Fixed load: the first turn of a bare worker given the one-line input below, once with the `implement` step's tools on the
+// standard profile's model and once with the `read` step's tools on the capable profile's. `fit.fixedLoad` in
+// plugin/engine/process.json is the larger of the two. Trial (--trial): the `implement` step on a small real task, add one
+// test for `tokensFor` and run it, whose cache-read share and re-written share are cacheRead and `rewritten`, each over
+// input + cacheRead + cacheWrite of the whole run.
+//
+// Every launch gets its own clone of this checkout at HEAD, made with `git clone --no-hardlinks` into a throwaway directory
+// in the home directory (the sandbox refuses a working copy under /tmp). The directory is renamed before it is removed,
+// as tools/engine-sandbox-proof.js does it: a worker could still write by the old path. What is printed is one JSON
+// object: numbers, fixed words and the tally block. `outcomes` says how each launch ended: a share from a launch that did
+// not end with `ended` is not a measurement, and the exit code is then 1.
+// Exit codes: 0 every launch ended; 1 one did not, or the run stopped; 2 usage. Seam: run(argv, deps).
+
+const cp = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { launchWorker } = require('../plugin/bin/lib/engine/worker');
+const { PROBED_PLATFORMS } = require('../plugin/bin/lib/engine/sandbox');
+const { loadProcess } = require('../plugin/bin/lib/engine/shapes');
+
+const ROOT = path.join(__dirname, '..');
+const USAGE = 'usage: node tools/engine-measure.js [--trial]';
+const FIXED_INPUT = 'Reply with the one word ok.';
+const TEST_FILE = 'tests/bin-lib/engine/process-fit.test.js';
+const TEST_COMMAND = `npm test -- ${TEST_FILE}`;
+const TRIAL_INPUT = [
+  `Add exactly one new test for the function tokensFor to ${TEST_FILE}, in the style of the tests already there.`,
+  `Then run ${TEST_COMMAND} and check that it passes. Reply with the one word done.`,
+].join(' ');
+const CHILD_TIMEOUT_MS = 120000;
+
+const randomHex = () => crypto.randomBytes(8).toString('hex');
+
+// Cache-read and re-written tokens as shares of the run's input, cache-read and cache-write tokens.
+function sharesOf(block) {
+  const { input, cacheRead, cacheWrite } = block.tokens;
+  const total = input + cacheRead + cacheWrite;
+  const share = (n) => (total > 0 ? Math.round((n / total) * 1000) / 1000 : null);
+  return { cacheReadShare: share(cacheRead), rewrittenShare: share(block.rewritten) };
+}
+
+function runChild(file, args, { cwd, env, signal } = {}) {
+  return new Promise((resolve) => {
+    cp.execFile(file, args, { cwd, env, signal, timeout: CHILD_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 2 ** 24, windowsHide: true },
+      (err, stdout) => resolve({ code: err ? (Number.isInteger(err.code) ? err.code : null) : 0, stdout }));
+  });
+}
+
+const realDeps = () => ({
+  stdout: (s) => process.stdout.write(`${s}\n`),
+  stderr: (s) => process.stderr.write(`${s}\n`),
+  env: process.env,
+  platform: process.platform,
+  homeDir: os.userInfo().homedir,
+  now: () => new Date(),
+  rename: fs.renameSync,
+  signals: process,
+  runChild,
+  launchWorker,
+});
+
+class MeasureError extends Error {}
+
+async function measure({ deps, throwaway, trial, signal }) {
+  const { env, platform } = deps;
+  const proc = loadProcess();
+  const gitEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('GIT_')));
+  const child = async (file, args, opts = {}) => {
+    const r = await deps.runChild(file, args, { env: gitEnv, signal, ...opts });
+    signal.throwIfAborted();
+    return r;
+  };
+  const git = async (what, args) => {
+    const r = await child('git', ['-c', 'core.hooksPath=', '-c', 'init.templateDir=', ...args]);
+    if (r.code !== 0) throw new MeasureError(`git could not ${what}`);
+    return r.stdout.trim();
+  };
+
+  const version = /^\d+\.\d+\.\d+/.exec((await child('claude', ['--version'])).stdout);
+  if (!version) throw new MeasureError('the version of the CLI cannot be read');
+  const head = await git('read HEAD', ['-C', ROOT, 'rev-parse', 'HEAD']);
+
+  // The model and effort of a tier, as the plugin's own profile resolver prints them.
+  async function profileOf(tier) {
+    const r = await child(process.execPath, [path.join(ROOT, 'plugin', 'bin', 'resolve-profile.js'), tier], { cwd: ROOT });
+    let found = null;
+    try { found = JSON.parse(r.stdout); } catch { /* reported below */ }
+    if (r.code !== 0 || !found || typeof found.model !== 'string') throw new MeasureError(`the ${tier} profile cannot be resolved`);
+    return { model: found.model, effort: typeof found.launchEffort === 'string' ? found.launchEffort : null };
+  }
+
+  const outDir = path.join(throwaway, 'out');
+  const settingsDir = path.join(throwaway, 'settings');
+  async function launch(label, step, tier, input, testCommand) {
+    const workingCopy = path.join(throwaway, `clone-${label}`);
+    await git('clone', ['clone', '--quiet', '--no-hardlinks', ROOT, workingCopy]);
+    await git('check out HEAD', ['-C', workingCopy, 'checkout', '--quiet', '--detach', head]);
+    const { model, effort } = await profileOf(tier);
+    const ended = await deps.launchWorker({
+      step, worker: proc.worker, input, model, effort, account: 'measure', name: `measure-${label}`, testCommand,
+      workingCopy, outDir, settingsDir, env, platform, signal,
+    });
+    signal.throwIfAborted();
+    return { ended, model };
+  }
+
+  const implement = proc.stations.build.find((s) => s.step === 'implement');
+  const read = proc.stations.review.find((s) => s.step === 'read');
+  const out = {
+    cliVersion: version[0], platform, date: deps.now().toISOString().slice(0, 10),
+    fixedLoad: { implement: 0, read: 0 }, trial: null, models: {}, outcomes: {},
+  };
+  const record = (label, { ended, model }) => {
+    out.models[label] = model;
+    out.outcomes[label] = ended.reason ? `${ended.outcome} (${ended.reason})` : ended.outcome;
+    return ended;
+  };
+  const first = record('implement', await launch('implement', implement, implement.tier, FIXED_INPUT, null));
+  out.fixedLoad.implement = first.block.firstTurn;
+  const second = record('read', await launch('read', read, read.tier, FIXED_INPUT, null));
+  out.fixedLoad.read = second.block.firstTurn;
+  if (trial) {
+    const ended = record('trial', await launch('trial', implement, implement.tier, TRIAL_INPUT, TEST_COMMAND));
+    out.trial = { ...sharesOf(ended.block), block: ended.block };
+  }
+  return out;
+}
+
+// Renames the throwaway directory before it is removed: a process that outlived its worker can write by the old path
+// alone, and could otherwise lead a removal by path elsewhere. A failed rename removes nothing.
+function takeAway(dir, { homeDir, rename = fs.renameSync }) {
+  const taken = path.join(homeDir, `.ct-engine-measure-gone-${randomHex()}`);
+  try {
+    rename(dir, taken);
+  } catch {
+    return 'the throwaway directory could not be taken away and was left in the home directory';
+  }
+  try {
+    fs.rmSync(taken, { recursive: true, force: true, maxRetries: 3 });
+    return null;
+  } catch {
+    return 'the throwaway directory could not be removed and was left in the home directory';
+  }
+}
+
+async function run(argv, given = {}) {
+  const deps = { ...realDeps(), ...given };
+  const { stdout: say, stderr } = deps;
+  if (argv.includes('--help') || argv.includes('-h')) {
+    say(USAGE);
+    return 0;
+  }
+  if (argv.some((a) => a !== '--trial')) {
+    stderr(USAGE);
+    return 2;
+  }
+  const controller = new AbortController();
+  const onSignal = () => controller.abort('engine-restart');
+  const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  let throwaway = null;
+  let result = null;
+  for (const name of SIGNALS) deps.signals.on(name, onSignal);
+  try {
+    if (!PROBED_PLATFORMS.includes(deps.platform)) throw new MeasureError('the sandbox is not available on this platform');
+    const homeDir = fs.realpathSync(deps.homeDir);
+    throwaway = fs.mkdtempSync(path.join(homeDir, '.ct-engine-measure-'));
+    result = await measure({ deps: { ...deps, homeDir }, throwaway, trial: argv.includes('--trial'), signal: controller.signal });
+  } catch (err) {
+    const why = controller.signal.aborted ? 'stopped by a signal'
+      : err instanceof MeasureError ? err.message
+      : err && err.code === 'SANDBOX_UNAVAILABLE' ? 'the sandbox is not available' : 'an unexpected error';
+    stderr(`engine-measure.js: ${why}`);
+  } finally {
+    const left = throwaway === null ? null : takeAway(throwaway, deps);
+    if (left) stderr(`engine-measure.js: ${left}`);
+    for (const name of SIGNALS) deps.signals.off(name, onSignal);
+  }
+  if (result === null) return 1;
+  say(JSON.stringify(result, null, 2));
+  return Object.values(result.outcomes).every((o) => o === 'ended') ? 0 : 1;
+}
+
+module.exports = { run, sharesOf };
+
+if (require.main === module) run(process.argv.slice(2)).then((code) => { process.exitCode = code; });
