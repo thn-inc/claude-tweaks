@@ -16,8 +16,8 @@ const usage = (input, output, cacheWrite, cacheRead) => ({
 const start = (id, u, { model = 'm-a', parent = null } = {}) => ({
   type: 'stream_event', parent_tool_use_id: parent, event: { type: 'message_start', message: { id, model, usage: u } },
 });
-const assistant = (id, u, { parent = null } = {}) => ({
-  type: 'assistant', parent_tool_use_id: parent, message: { id, usage: u },
+const assistant = (id, u, { parent = null, model } = {}) => ({
+  type: 'assistant', parent_tool_use_id: parent, message: { id, usage: u, ...(model ? { model } : {}) },
 });
 const delta = (id, u, stopReason = 'end_turn', { parent = null } = {}) => ({
   type: 'stream_event', parent_tool_use_id: parent, api_message_id: id,
@@ -223,7 +223,7 @@ test('a second writer is appended, not overwritten: closeTally then the live clo
 
 test('a failing close write still closes the descriptor and keeps block() and close() working', () => {
   let failing = false;
-  const deps = { writeSync: (fd, data) => { if (failing) throw new Error('ENOSPC'); return fs.writeSync(fd, data); } };
+  const deps = { writeSync: (fd, ...rest) => { if (failing) throw new Error('ENOSPC'); return fs.writeSync(fd, ...rest); } };
   const { tally } = fresh({ deps });
   turn(tally, 't1', usage(0, 5, 1000, 0));
   const live = tally.block();
@@ -235,7 +235,7 @@ test('a failing close write still closes the descriptor and keeps block() and cl
 
 test('a failed append leaves the state behind the file, and the next change retries the line', () => {
   let failing = false;
-  const deps = { writeSync: (fd, data) => { if (failing) throw new Error('ENOSPC'); return fs.writeSync(fd, data); } };
+  const deps = { writeSync: (fd, ...rest) => { if (failing) throw new Error('ENOSPC'); return fs.writeSync(fd, ...rest); } };
   const { tally, file } = fresh({ deps });
   tally.observe(start('a', usage(10, 0, 0, 0)));
   failing = true;
@@ -275,6 +275,7 @@ test('the last message_start is kept per parent_tool_use_id', () => {
   delete d.api_message_id;
   const out = tally.observe(d);
   assert.strictEqual(out.turns, 1);
+  assert.strictEqual(out.context, 10);
   assert.strictEqual(tally.block().tokens.output, 10);
 });
 
@@ -324,4 +325,103 @@ test('a <synthetic> message is ignored entirely', () => {
   assert.strictEqual(b.turns, 1);
   assert.deepStrictEqual(b.tokens, { input: 0, output: 5, cacheWrite: 100, cacheRead: 0 });
   assert.deepStrictEqual(Object.keys(b.byModel), ['m-a']);
+});
+
+const closedFd = (fd) => assert.throws(() => fs.fstatSync(fd), { code: 'EBADF' });
+
+test('a failed close write still closes the descriptor (EBADF afterwards)', () => {
+  let fd = null;
+  let failing = false;
+  const deps = { writeSync: (h, ...rest) => { fd = h; if (failing) throw new Error('ENOSPC'); return fs.writeSync(h, ...rest); } };
+  const { tally } = fresh({ deps });
+  failing = true;
+  assert.throws(() => tally.close({ outcome: 'done', reason: 'ok' }), /ENOSPC/);
+  closedFd(fd);
+});
+
+test('a failed header write closes the descriptor and removes the file, so a retry is not EEXIST', () => {
+  let fd = null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tally-'));
+  dirs.push(dir);
+  const file = path.join(dir, 'tally.jsonl');
+  const failing = { writeSync: (h) => { fd = h; throw new Error('ENOSPC'); } };
+  assert.throws(() => createTally(file, { model: 'm-a', effort: 'high', account: 'a' }, failing), /ENOSPC/);
+  closedFd(fd);
+  assert.strictEqual(fs.existsSync(file), false);
+  tallies.push(createTally(file, { model: 'm-a', effort: 'high', account: 'a' }));
+});
+
+test('a failed FIRST append of a new message leaves no turn and no tokens', () => {
+  let failing = false;
+  const deps = { writeSync: (fd, ...rest) => { if (failing) throw new Error('ENOSPC'); return fs.writeSync(fd, ...rest); } };
+  const { tally } = fresh({ deps });
+  failing = true;
+  assert.throws(() => tally.observe(start('a', usage(10, 5, 0, 0))), /ENOSPC/);
+  const b = tally.block();
+  assert.strictEqual(b.turns, 0);
+  assert.deepStrictEqual(b.tokens, { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
+});
+
+test('a blank line, a bare null line and a second header are read past', () => {
+  const { tally, file } = fresh();
+  turn(tally, 't1', usage(0, 5, 1000, 0));
+  fs.appendFileSync(file, '\n\nnull\n{"v":1,"model":"other","effort":"low","account":"x"}\n');
+  const read = readTally(file);
+  assert.strictEqual(read.truncated, false);
+  assert.strictEqual(read.header.model, 'm-a');
+  assert.strictEqual(read.block.model, 'm-a');
+  assert.strictEqual(read.block.turns, 1);
+});
+
+test('an assistant line whose model is <synthetic> with no message_start is ignored', () => {
+  const { tally } = fresh();
+  tally.observe(assistant('syn', usage(50, 50, 50, 50), { model: '<synthetic>' }));
+  const b = tally.block();
+  assert.strictEqual(b.turns, 0);
+  assert.deepStrictEqual(b.tokens, { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
+  assert.deepStrictEqual(b.byModel, {});
+});
+
+// A seam that writes half of the bytes of its Nth call, then throws.
+function halfWriteSeam(failOn) {
+  let calls = 0;
+  return (fd, buf, off, len) => {
+    calls += 1;
+    if (calls !== failOn) return fs.writeSync(fd, buf, off, len);
+    fs.writeSync(fd, buf, off, Math.floor(len / 2));
+    throw new Error('ENOSPC');
+  };
+}
+
+test('after a partial write the retry and the close line start on their own line, and the read-back agrees', () => {
+  // calls: 1 header, 2 start t1, 3 delta t1 (fails half-way), 4 retry, 5 close
+  const { tally, file } = fresh({ deps: { writeSync: halfWriteSeam(3) } });
+  tally.observe(start('t1', usage(10, 0, 5, 0)));
+  assert.throws(() => tally.observe(delta('t1', usage(10, 40, 5, 0))), /ENOSPC/);
+  tally.observe(delta('t1', usage(10, 40, 5, 0)));
+  const live = tally.block();
+  assert.strictEqual(live.tokens.output, 40);
+  const read = readTally(file);
+  assert.deepStrictEqual(read.block, live);
+  assert.strictEqual(read.truncated, true);
+  tally.close({ outcome: 'done', reason: 'ok' });
+  assert.deepStrictEqual(readTally(file).closed, { outcome: 'done', reason: 'ok' });
+});
+
+test('the close line after a failed append is not glued to the partial line', () => {
+  const { tally, file } = fresh({ deps: { writeSync: halfWriteSeam(2) } });
+  assert.throws(() => tally.observe(start('t1', usage(10, 0, 5, 0))), /ENOSPC/);
+  tally.close({ outcome: 'done', reason: 'ok' });
+  assert.deepStrictEqual(readTally(file).closed, { outcome: 'done', reason: 'ok' });
+});
+
+test('a short writeSync return count is looped until every byte is written', () => {
+  const deps = { writeSync: (fd, buf, off, len) => fs.writeSync(fd, buf, off, Math.min(7, len)) };
+  const { tally, file } = fresh({ deps });
+  turn(tally, 't1', usage(10, 40, 5, 0));
+  tally.close({ outcome: 'done', reason: 'ok' });
+  const read = readTally(file);
+  assert.strictEqual(read.truncated, false);
+  assert.strictEqual(read.block.tokens.output, 40);
+  assert.deepStrictEqual(read.closed, { outcome: 'done', reason: 'ok' });
 });

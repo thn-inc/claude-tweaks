@@ -109,6 +109,13 @@ function recordOf(obj, { lastStart, ignored }) {
   return null;
 }
 
+// Every byte of a line, or a throw: writeSync may take fewer bytes than asked, so loop on its count.
+function writeAll(writeSync, fd, text) {
+  const buf = Buffer.from(text);
+  let off = 0;
+  while (off < buf.length) off += writeSync(fd, buf, off, buf.length - off) ?? buf.length - off;
+}
+
 const lineOf = (msg) => JSON.stringify({ id: msg.id, model: msg.model, main: msg.main, u: msg.u });
 
 // deps.writeSync is the test seam for a failing write. Flag ax: EEXIST refuses an existing file, and every write
@@ -118,11 +125,25 @@ function createTally(file, { model, effort, account }, { writeSync = fs.writeSyn
   const state = newState();
   state.header = { v: 1, model, effort: effort ?? 'default', account };
   try {
-    writeSync(fd, `${JSON.stringify(state.header)}\n`);
+    writeAll(writeSync, fd, `${JSON.stringify(state.header)}\n`);
   } catch (err) {
+    // Close and remove the file this call created, so a retry on the same path is not refused as EEXIST.
     fs.closeSync(fd);
+    try { fs.unlinkSync(file); } catch { /* already gone */ }
     throw err;
   }
+  // After a failed write a partial line may sit at the end of the file; the next write starts with a newline so
+  // it cannot glue to it (the read-back skips the blank or cut-off line).
+  let dirty = false;
+  const append = (text) => {
+    try {
+      writeAll(writeSync, fd, dirty ? `\n${text}` : text);
+      dirty = false;
+    } catch (err) {
+      dirty = true;
+      throw err;
+    }
+  };
   const seen = { lastStart: new Map(), ignored: new Set() };
   let open = true;
   let finalBlock = null;
@@ -136,7 +157,7 @@ function createTally(file, { model, effort, account }, { writeSync = fs.writeSyn
     const snapshot = before ? { ...before, u: { ...before.u } } : null;
     if (applyLine(state, got.rec)) {
       try {
-        writeSync(fd, `${lineOf(state.messages.get(got.rec.id))}\n`);
+        append(`${lineOf(state.messages.get(got.rec.id))}\n`);
       } catch (err) {
         if (snapshot) state.messages.set(got.rec.id, snapshot);
         else state.messages.delete(got.rec.id);
@@ -154,7 +175,7 @@ function createTally(file, { model, effort, account }, { writeSync = fs.writeSyn
     finalBlock = blockOf(state);
     open = false;
     try {
-      writeSync(fd, `${JSON.stringify({ closed: true, outcome, reason })}\n`);
+      append(`${JSON.stringify({ closed: true, outcome, reason })}\n`);
     } finally {
       fs.closeSync(fd);
     }
