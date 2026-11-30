@@ -1,0 +1,282 @@
+'use strict';
+// The engine's sandbox builders (#6383): what a worker and a test command may do, as data. Pure: nothing here
+// spawns a process or touches the file system.
+//
+// Source. The rights, the argument list and the toolchain derivation are copied, not imported, from
+// plugin/bin/lib/driver/roles.js and worker.js, whose headers hold the fuller probe history.
+//
+// What the rights rest on. Probed on 2026-11-30 with Claude Code 2.1.325 on macOS (darwin, arm64), under a
+// subscription login, with no TTY. Linux and Windows were not probed, so PROBED_PLATFORMS holds darwin alone. A
+// change to either source file, to a rule here or to the CLI version needs a re-probe with
+// tools/engine-sandbox-proof.js.
+//
+// - Worker. With the settings below, a command the worker ran was blocked from: `git push` over HTTPS, `gh api`,
+//   `curl` (through the proxy: 403; without it: no name resolution), a raw socket, `ssh`, the keychain items of `gh`
+//   and Claude Code, the gh, ssh, npm and Claude Code configuration, the keychains directory, listing home, and
+//   writes to home and /tmp. The same attempts succeeded outside. `autoAllowBashIfSandboxed` defaults to true and
+//   then admits any sandboxed command, so it is false. Read paths go through `allowRead`, never
+//   `additionalDirectories`, which would also make them writable.
+// - Two carve-outs of the CLI's own sandbox, which no setting here closes: `.gitconfig` in the home directory is
+//   readable, and the CLI's per-user scratch root in /tmp is writable.
+// - Test command. The CLI has no command that runs a command in its sandbox, and `sandbox-exec` inside
+//   `sandbox-exec` is refused, so a test command runs under seatbeltProfile, which reaches no more than a worker's
+//   command: default deny, no network rule, no SecurityServer lookup. It blocked the same attempts, `.gitconfig`
+//   included, so git dies without testEnv's empty configuration. `npm test` of this repository ran under its rules
+//   and exited 0.
+// - `.git`. The profile's last rules keep `.git` in the working copy unwritable (directory or file), because the
+//   engine's own git later runs what its config and hooks name. Seatbelt matches a path's letter case loosely on a
+//   case-insensitive volume, so `.GIT` is covered. The rule is by path: without the rename rule after it, a live
+//   probe renamed the whole working copy into the temporary directory, wrote `.git/config` there and renamed it
+//   back. A hard link to a file outside the writable set was refused with no rule of its own.
+// - Residuals. A `.git` that is a link, or a one-line file, naming a directory inside the working copy protects only
+//   the link or file. A read path inside home is re-opened as given, whatever it holds. The allow rule bounds a test
+//   command's first words, never what the command runs.
+// - Residual, not closed by any Seatbelt rule tried. Native code in the sandbox can read the argument and environment
+//   block of another process of the same user with sysctl KERN_PROCARGS2: a token planted in the environment of a
+//   process outside was visible (2026-11-30), with the kern.procargs denial below, with `sysctl*` denied whole, and
+//   with no sysctl rule. `ps` is refused (setuid), and an Apple platform binary's environment was not visible. So an
+//   environment token is safe only when no process of the user carries one; the engine's own must not.
+
+const path = require('node:path');
+const { isAncestorOrSelf } = require('../path-guard');
+const { EFFORT_SCALE } = require('../model-profiles/profiles');
+
+const posix = path.posix;
+const PROBED_PLATFORMS = Object.freeze(['darwin']);
+const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+
+// Closed to reads beside home; no path may re-open one of them whole.
+const CLOSED_ROOTS = Object.freeze(['/private/tmp', '/private/var/folders', '/Library/Keychains', '/Volumes']);
+const GIT_RULES = Object.freeze(['Bash(git status *)', 'Bash(git diff *)', 'Bash(git log *)', 'Bash(git show *)', 'Bash(git ls-files *)']);
+// A second layer: the closed allow list already refuses these.
+const DENY = Object.freeze(['Bash(gh *)', 'Bash(git push *)', 'Bash(git commit *)', 'Bash(git add *)', 'Bash(curl *)', 'Bash(wget *)']);
+const WORKER_ENV = Object.freeze(['PATH', 'HOME', 'USER', 'TMPDIR', 'LANG', 'CLAUDE_CONFIG_DIR']);
+const TEST_ENV = Object.freeze(['PATH', 'HOME', 'USER', 'LANG']);
+const ALLOW_RULE_COMMAND = /^[A-Za-z0-9 ._\/:=-]+$/;
+// A lone surrogate is refused with the control characters: JSON.stringify writes it as an escape Seatbelt reads differently.
+const UNSAFE_PATH_CHARS = /[\p{Cc}\p{Cs}]/u;
+
+function assertPath(p, name) {
+  const reason =
+    typeof p !== 'string' || !posix.isAbsolute(p) ? 'must be an absolute path string'
+    : UNSAFE_PATH_CHARS.test(p) ? 'must not hold a control character'
+    : p === '/' ? 'must not be the filesystem root'
+    : posix.normalize(p) !== p || p.endsWith('/') ? 'must already be normalized'
+    : null;
+  if (reason) throw new TypeError(name + ' ' + reason + ', got ' + (typeof p === 'string' ? JSON.stringify(p) : typeof p));
+}
+
+function assertPaths(paths, name) {
+  if (!Array.isArray(paths)) throw new TypeError(name + ' must be an array, got ' + typeof paths);
+  for (const p of paths) assertPath(p, name + ' entry');
+}
+
+function assertCommand(command) {
+  if (typeof command !== 'string' || command.trim() === '' || /[\r\n\0]/.test(command)) {
+    throw new TypeError('the test command must be a non-empty string of one line');
+  }
+}
+
+function assertAllowRuleCommand(command) {
+  assertCommand(command);
+  if (!ALLOW_RULE_COMMAND.test(command) || /^ | $| {2}/.test(command)) {
+    throw new TypeError('the test command must match ' + ALLOW_RULE_COMMAND + ' with no leading, trailing or doubled space, got ' + JSON.stringify(command));
+  }
+}
+
+const usableHomes = (homes) => (Array.isArray(homes) ? homes : [homes]).filter((h) => typeof h === 'string' && h !== '');
+
+// The path's real form, or null when it cannot be resolved (the seam threw or gave no path).
+function realOrNull(realpath, p) {
+  try {
+    const real = realpath(p);
+    return typeof real === 'string' && real !== '' ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+// Paths are compared with letter case folded, as Seatbelt matches them on a case-insensitive volume.
+const fold = (p) => p.normalize('NFC').toLowerCase();
+const reopens = (candidate, guarded) => posix.normalize(candidate) === '/'
+  || guarded.some((g) => isAncestorOrSelf(fold(candidate), fold(g), { pathImpl: posix }));
+
+// Throws a TypeError when a path is `/`, a home or an ancestor of a home, as given or through its real path. `homes`
+// lists HOME and the account's own home. Fails closed on a path that cannot be resolved and on an empty home list.
+function assertNotHome(paths, { homes, realpath }) {
+  const given = usableHomes(homes);
+  if (given.length === 0) throw new TypeError('assertNotHome needs at least one home');
+  const guarded = [...given, ...given.map((h) => realOrNull(realpath, h)).filter((h) => h !== null)];
+  for (const p of paths) {
+    if (typeof p !== 'string' || p === '') throw new TypeError('a path must be a non-empty string, got ' + typeof p);
+    const real = realOrNull(realpath, p);
+    if (real === null) throw new TypeError('the path ' + JSON.stringify(p) + ' cannot be resolved');
+    if (reopens(p, guarded) || reopens(real, guarded)) {
+      throw new TypeError('the path ' + JSON.stringify(p) + ' is a home directory or holds one');
+    }
+  }
+}
+
+function workerSettings({ tools, testCommand, readPaths = [] }) {
+  assertPaths(readPaths, 'readPaths');
+  const allow = tools.filter((t) => t !== 'Bash');
+  if (tools.includes('Bash')) {
+    if (testCommand !== undefined && testCommand !== null) {
+      assertAllowRuleCommand(testCommand);
+      allow.push(`Bash(${testCommand})`, `Bash(${testCommand} *)`);
+    }
+    allow.push(...GIT_RULES);
+  }
+  return {
+    permissions: {
+      defaultMode: 'dontAsk',
+      allow,
+      deny: [...DENY, ...['Edit', 'Write'].filter((t) => !tools.includes(t))],
+      blockReadsOutsideWorkingDirectories: true,
+    },
+    sandbox: {
+      enabled: true,
+      autoAllowBashIfSandboxed: false,
+      allowUnsandboxedCommands: false,
+      failIfUnavailable: true,
+      network: { allowedDomains: [], strictAllowlist: true },
+      filesystem: { allowRead: readPaths.slice() },
+    },
+  };
+}
+
+// The CLI only warns on an unknown effort, so it is refused here.
+function workerArgs({ tools, settingsFile, model, effort = null }) {
+  if (effort !== null && !EFFORT_SCALE.includes(effort)) throw new RangeError('unknown effort ' + JSON.stringify(effort));
+  const args = [
+    '-p', '--safe-mode', '--restricted', '--tools', tools.join(','), '--disable-slash-commands', '--strict-mcp-config',
+    '--settings', settingsFile, '--permission-prompts', 'none', '--output-format', 'stream-json', '--verbose',
+    '--include-partial-messages', '--model', model,
+  ];
+  return effort === null ? args : [...args, '--effort', effort];
+}
+
+function pick(source, names) {
+  return Object.fromEntries(names.filter((n) => Object.hasOwn(source, n) && source[n] !== undefined).map((n) => [n, source[n]]));
+}
+
+function workerEnv(parentEnv, { commandOutput }) {
+  return { ...pick(parentEnv, WORKER_ENV), BASH_MAX_OUTPUT_LENGTH: String(commandOutput) };
+}
+
+function testEnv(parentEnv, { tmpDir }) {
+  return { ...pick(parentEnv, TEST_ENV), TMPDIR: tmpDir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+}
+
+const filters = (kind, paths) => paths.map((p) => `(${kind} ${JSON.stringify(p)})`).join(' ');
+
+function ancestorsOf(p) {
+  const out = [];
+  for (let d = posix.dirname(p); d !== '/'; d = posix.dirname(d)) out.push(d);
+  return out;
+}
+
+// The Seatbelt profile of a test command. `home` is one home or a list of them. Every path must be canonical (its
+// real path): Seatbelt matches real paths. The last rule that matches wins, so the order is the meaning.
+function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [] }) {
+  const homes = Array.isArray(home) ? home : [home];
+  assertPath(workingCopy, 'workingCopy');
+  assertPath(tmpDir, 'tmpDir');
+  assertPaths(readPaths, 'readPaths');
+  assertPaths(homes, 'home');
+  const opened = [workingCopy, tmpDir, ...readPaths];
+  assertNotHome(opened, { homes, realpath: (p) => p });
+  const wide = opened.find((p) => reopens(p, CLOSED_ROOTS));
+  if (wide !== undefined) throw new TypeError('the path ' + JSON.stringify(wide) + ' would re-open a closed directory');
+  return [
+    '(version 1)',
+    '(deny default)',
+    '(allow process-exec)',
+    '(allow process-fork)',
+    '(allow process-info* (target same-sandbox))',
+    '(allow signal (target same-sandbox))',
+    '(allow user-preference-read)',
+    '(allow ipc-posix-shm)',
+    '(allow ipc-posix-sem)',
+    '(allow iokit-get-properties)',
+    '(allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.system.notification_center") (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.logd") (global-name "com.apple.bsd.dirhelper"))',
+    '(allow sysctl-read)',
+    '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+    '(allow sysctl-write (sysctl-name "kern.tcsm_enable"))',
+    '(allow file-read*)',
+    `(deny file-read* ${filters('subpath', [...homes, ...CLOSED_ROOTS])})`,
+    `(allow file-read* ${filters('subpath', opened)})`,
+    '(allow file-read-metadata (vnode-type DIRECTORY))',
+    `(allow file-write* ${filters('subpath', [workingCopy, tmpDir])} (literal "/dev/null") (literal "/dev/zero"))`,
+    '(allow file-ioctl (literal "/dev/null") (literal "/dev/dtracehelper"))',
+    `(deny file-write* ${filters('subpath', [posix.join(workingCopy, '.git')])})`,
+    `(deny file-write-unlink file-write-create ${filters('literal', [workingCopy, ...ancestorsOf(workingCopy)])})`,
+  ].join('\n');
+}
+
+// The first word of a command as a real path: an absolute word is the path, a relative one is refused, a bare name
+// goes through the lookup seam. It must be an executable regular file; anything else, a seam throw included, is null.
+function resolveWord(word, seams) {
+  try {
+    const found = !word.includes('/') ? seams.lookup(word) : posix.isAbsolute(word) ? word : null;
+    if (typeof found !== 'string' || found === '') return null;
+    const real = seams.realpath(found);
+    if (typeof real !== 'string' || !posix.isAbsolute(real) || posix.normalize(real) !== real) return null;
+    return seams.isExecutable(real) === true ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+// The directory above `bin/`, else the binary's own directory; never one that re-opens a guarded directory.
+function rootOf(real, guarded) {
+  const dir = posix.dirname(real);
+  const root = posix.basename(dir) === 'bin' ? posix.dirname(dir) : dir;
+  return [root, dir].find((r) => !reopens(r, guarded)) || null;
+}
+
+// The interpreter a `#!` line names. For `env` only what is positively understood is skipped; an unknown option may
+// carry an argument or move the lookup off PATH, so it means no interpreter.
+const ENV_FLAGS = ['-i', '-0', '-v', '-', '--ignore-environment', '--null', '--debug'];
+const ENV_OPTIONS_WITH_ARGUMENT = ['-u', '-C', '--unset', '--chdir'];
+const ENV_ATTACHED_ARGUMENT = /^(-[uC].|--(unset|chdir)=)/;
+function shebangInterpreter(line) {
+  if (typeof line !== 'string' || !line.startsWith('#!')) return null;
+  const tokens = line.slice(2).split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+  if (posix.basename(tokens[0]) !== 'env') return tokens[0];
+  const args = tokens.slice(1);
+  for (let i = 0; i < args.length; i++) {
+    const token = /^-S./.test(args[i]) ? args[i].slice(2) : args[i];
+    if (token === '-S' || ENV_FLAGS.includes(token) || ENV_ATTACHED_ARGUMENT.test(token)) continue;
+    if (ENV_OPTIONS_WITH_ARGUMENT.includes(token)) i++;
+    else if (token.startsWith('-')) return null;
+    else if (!token.includes('=')) return token;
+  }
+  return null;
+}
+
+// The read roots of a command's first word and, one level deep, of the interpreter its shebang names. A whole prefix
+// is re-opened (`~/.nvm/versions/node/v…`), never a home or an ancestor of one. With no home to guard, none.
+function toolchainRoots(command, { lookup, realpath, firstLine, isExecutable, homes }) {
+  assertCommand(command);
+  const given = usableHomes(homes);
+  if (given.length === 0) return [];
+  const guarded = [...given, ...given.map((h) => realOrNull(realpath, h)).filter((h) => h !== null), ...CLOSED_ROOTS];
+  const seams = { lookup, realpath, isExecutable };
+  const real = resolveWord(command.trim().split(/\s+/)[0], seams);
+  if (real === null) return [];
+  const roots = [rootOf(real, guarded)];
+  let interpreter = null;
+  try { interpreter = shebangInterpreter(firstLine(real)); } catch { /* adds nothing */ }
+  const interpreterReal = interpreter === null ? null : resolveWord(interpreter, seams);
+  if (interpreterReal !== null) roots.push(rootOf(interpreterReal, guarded));
+  const found = roots.filter((r) => r !== null);
+  return found.filter((r, i) => !found.some((other, j) =>
+    (other === r ? j < i : isAncestorOrSelf(other, r, { pathImpl: posix }))));
+}
+
+module.exports = {
+  PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, testEnv,
+  seatbeltProfile, assertNotHome, assertCommand, toolchainRoots,
+};
