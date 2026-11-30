@@ -49,6 +49,7 @@
 //       Compares design.md's blockers-table rows with the drafted units in --units (a JSON
 //       array of { name, risk: low|medium|high, body, keyFiles: [{ path, change: new|modify }] });
 //       prints { ok: true, checked, flagged, flags, noKeyFiles, unmatched, uncarried }. Read-only.
+//       The blockers table is read first: no table is exit 1 whatever --units holds.
 //   design-session.js --help
 //
 // Exit codes: 0/1/2, shaped like the Payload-1/Invocation-2 family but not a
@@ -238,7 +239,7 @@ function readUnits(deps, flags) {
   units.forEach((u, i) => {
     const bad = (msg) => new UsageError(`--units entry ${i}: ${msg}`);
     if (u === null || typeof u !== 'object' || Array.isArray(u)) throw bad('must be an object');
-    if (typeof u.name !== 'string') throw bad('name must be a string');
+    if (typeof u.name !== 'string' || !u.name.trim()) throw bad('name must be a non-empty string');
     if (typeof u.body !== 'string') throw bad('body must be a string');
     if (!RISKS.includes(u.risk)) throw bad('risk must be low, medium or high');
     if (!Array.isArray(u.keyFiles)) throw bad('keyFiles must be an array');
@@ -252,7 +253,6 @@ function readUnits(deps, flags) {
 
 function runPartsVerb(verb, folder, flags, deps) {
   if (verb === 'check-blockers') need(flags, ['--units']);
-  else if (flags['--units'] !== undefined) throw new UsageError('--units applies only to the check-blockers verb');
   if (verb === 'mark-filed') need(flags, ['--marks']);
   else if (flags['--marks'] !== undefined) throw new UsageError('--marks applies only to the mark-filed verb');
   const designFile = path.join(folder, 'design.md');
@@ -260,12 +260,12 @@ function runPartsVerb(verb, folder, flags, deps) {
   const designText = readFileOrUsage(deps, designFile, 'design.md');
 
   if (verb === 'check-blockers') {
-    const units = readUnits(deps, flags);
     const { blockers } = parseParts(designText);
     if (!blockers.present) {
       json(deps, { ok: false, reason: 'no-blockers-table' });
       return EXIT_REFUSED;
     }
+    const units = readUnits(deps, flags);
     json(deps, { ok: true, ...checkBlockers({ rows: blockers.rows, units }) });
     return EXIT_OK;
   }

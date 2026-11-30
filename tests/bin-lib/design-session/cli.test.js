@@ -627,6 +627,12 @@ test('AC4.1: check-blockers on a folder with no blockers table exits 1 naming th
   assert.deepStrictEqual(fs.readdirSync(folder), listing);
 });
 
+test('check-blockers on a folder with no blockers table exits 1 even when the units file is malformed', (t) => {
+  const r = call(['check-blockers', '--folder', orderFolder(t), '--units', writeUnits(t, '{not json')], '/');
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(JSON.parse(r.stdout), { ok: false, reason: 'no-blockers-table' });
+});
+
 test('AC5.1: check-blockers writes nothing and calls no remote', (t) => {
   const folder = blockersFolder(t);
   const bare = orderFolder(t);
@@ -654,7 +660,10 @@ test('malformed --units exits 2 naming the field', (t) => {
   const cases = [
     ['{not json', /not valid JSON/],
     [{ name: 'x' }, /array/],
-    [[good(), { ...good(), name: undefined }], /entry 1: name must be a string/],
+    [[good(), { ...good(), name: undefined }], /entry 1: name must be a non-empty string/],
+    [[{ ...good(), name: '  ' }], /entry 0: name must be a non-empty string/],
+    [[{ ...good(), risk: undefined }], /entry 0: risk must be low, medium or high/],
+    [[{ ...good(), keyFiles: ['a.js'] }], /entry 0: keyFiles\[0\]\.path must be a string/],
     [[{ ...good(), body: 3 }], /entry 0: body must be a string/],
     [[{ ...good(), keyFiles: undefined }], /entry 0: keyFiles must be an array/],
     [[good(), good(), { ...good(), risk: 'urgent' }], /entry 2: risk must be low, medium or high/],
