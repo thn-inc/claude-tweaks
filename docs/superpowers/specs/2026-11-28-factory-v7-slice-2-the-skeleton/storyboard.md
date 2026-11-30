@@ -700,11 +700,11 @@ The loop has one hard need from outside the plugin: the allowance file, because 
 
 While both lanes are on, whichever claims a small item first builds it, and its grant to merge then means that lane's merge check. The maintainer steers one item by naming it: to the engine with `engine once`, or to a v6 session by its number. The report shows how many each lane built. On `keep`, small items become the engine's (section 16).
 
-**What a v6 session does when it meets what the engine leaves.** v6 is not changed in the period. The first three rows were read in v6's code; the last three are what is expected and are not yet proven. All six are pinned by the test of "Set up once": v6's queue pull, tidy scan and reconcile are run against a repository that holds each thing, and none may change anything. A row the test finds wrong is mended before the first item.
+**What a v6 session does when it meets what the engine leaves.** v6 is not changed in the period. The first three rows were read in v6's code; the last three are what is expected and are not yet proven. All six are pinned by the test of "Set up once": v6's queue pull, tidy scan and reconcile are run against a repository that holds each thing, and none may change anything. A row the test finds wrong is mended before the first item. The test is `tests/bin-lib/engine/coexistence.test.js` (#6391); it found all six rows hold.
 
 | The engine leaves | A v6 session |
 |---|---|
-| An open issue under the engine's claim, with a year's time limit | The queue pull leaves a claimed item alone. |
+| An open issue under the engine's claim, with a year's time limit | The queue pull leaves a claimed item alone. It does so by the label `bot:in-progress`, which its eligibility check reads, not by the lock. An item whose label is missing, as after a failed label write, is selected by the queue pull, and only dispatch's claim lock, contested on the engine's live claim, then stops the build. So the engine's claim writes the label as well as the lock (found by #6391's test). |
 | The same, seen by v6's tidy | Tidy keeps a live claim on an open issue and only lists it for the maintainer. |
 | A closed issue | Reconcile releases a claim once its issue is closed. So the engine holds no claim on a closed issue: it releases at the merge. |
 | A merged item waiting at Accept: a closed issue with `accept:pending` | The same state a merged v6 item is in while it waits for its verdict. v6's acceptance lists it, and a verdict given there counts (section 9). |
