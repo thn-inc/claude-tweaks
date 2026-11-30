@@ -21,6 +21,7 @@ const RULE = 'The thirty most recently merged size:low records that v6\'s sessio
   + 'from the session transcript and its subagent transcripts, the largest value per message, weighted per million '
   + 'tokens with weights.json; tokens of a model weights.json has no entry for are listed but add no points; the '
   + 'median of the records\' points.';
+const SIZE_LABEL = 'size:low';
 const MAX_RECORDS = 30;
 const THIN_BELOW = 10;
 const RUN_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-record-(\d+)$/;
@@ -35,7 +36,6 @@ function recordsOfRunName(name) {
   const spec = SPEC_DIR_RE.exec(name);
   return spec ? [...new Set(spec[1].split('-').map(Number))] : [];
 }
-const SIZE_LABEL = 'size:low';
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -43,14 +43,8 @@ function readJsonOrNull(fsImpl, file) {
   try { return JSON.parse(fsImpl.readFileSync(file, 'utf8')); } catch { return null; }
 }
 
-function sessionOf(state) {
-  if (!isObject(state)) return null;
-  if (typeof state.sessionId === 'string' && state.sessionId) return state.sessionId;
-  if (isObject(state.owner) && typeof state.owner.sessionId === 'string' && state.owner.sessionId) return state.owner.sessionId;
-  return null;
-}
-
-// Every distinct session id a run-state names (`sessionId` and `owner.sessionId`), for the shared-session check.
+// Every distinct session id a run-state names (`sessionId` first, then `owner.sessionId`): the first is the session whose
+// transcript is read, and all of them feed the shared-session check.
 function sessionIdsOf(state) {
   if (!isObject(state)) return [];
   const ids = [state.sessionId, isObject(state.owner) ? state.owner.sessionId : null];
@@ -80,7 +74,7 @@ function selection({ archiveDir, fsImpl = fs }) {
     const state = readJsonOrNull(fsImpl, path.join(dir, 'run-state.json'));
     const ids = sessionIdsOf(state);
     for (const id of ids) sessionCount.set(id, (sessionCount.get(id) || 0) + 1);
-    if (RUN_DIR_RE.test(runId)) shaped.push({ runId, dir, state, sessionId: sessionOf(state), ids });
+    if (RUN_DIR_RE.test(runId)) shaped.push({ runId, dir, state, sessionId: ids[0] || null, ids });
   }
   // A run still live sits beside the archive in its parent (the pipelines directory): a session it names served more
   // than the archived run, so its ids count too. The archive itself is not one of them, nor is a directory named like
