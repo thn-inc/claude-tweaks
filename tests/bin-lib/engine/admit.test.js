@@ -439,6 +439,18 @@ test('every readable Key Files form is screen-checked: unbackticked, a bold File
   assert.deepStrictEqual(screens('### Key Files\n\n- src/ok.js:7 (modify)\n').plan.keyFiles, ['src/ok.js']);
 });
 
+test('an extension glob finds a Key Files path that carries trailing text, a backtick or a colon', () => {
+  const screens = (body) => { const w = withIssue(world(), { body }); w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('screens: []', 'screens:\n  - "**/*.tsx"'), sha7: '3fa9c02' }); return run(w); };
+  for (const body of [
+    '**File:** src/ui/a.tsx (modify)\n\nText.\n',
+    '**File:** `src/ui/a.tsx` (modify)\n\nText.\n',
+    '**Files:** src/ok.js (read), src/ui/a.tsx (modify)\n\nText.\n',
+    '### Key Files\n\n- src/ui/a.tsx: modify\n',
+    '### Key Files\n\n- **File:** src/ui/a.tsx\n',
+  ]) assert.strictEqual(screens(body).refused, 'screen-path', body);
+  assert.deepStrictEqual(screens('### Key Files\n\n- src/ok.js: modify\n').plan.keyFiles, ['src/ok.js']);
+});
+
 test('a convention path of a wrong form, a directory or a file too large is setup; a transport failure still throws', () => {
   const body = '### Key Files\n\n- `plugin/skills/x/SKILL.md`\n';
   const withRead = (read, file) => {

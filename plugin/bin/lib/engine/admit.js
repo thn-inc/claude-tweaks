@@ -94,19 +94,22 @@ function readMain(github, slug, p) {
 const LIST_ITEM = /^[ \t]*[-*][ \t]+(.+)$/;
 const SPAN = /`([^`]+)`/g;
 const BOLD_FILE = /^\*\*Files?:\*\*[ \t]*(.+?)[ \t]*(?:\||$)/gm;
+const BOLD_LABEL = /^\*\*Files?:\*\*[ \t]*/;
 const barePath = (s) => s.trim().replace(/^`+|`+$/g, '').replace(/:\d+(?:[-:]\d+)*$/, '');
 function keyFilesOf(issue) {
   const out = [];
   const add = (s) => { const p = barePath(s); if (p && !/^\{.*\}$/.test(p) && !out.includes(p)) out.push(p); };
   extractKeyFiles({ body: issue.body, labels: issue.labels }).forEach(add);
   const section = findSection(issue.body, 'Key Files');
+  // The paths of one text: its backticked spans, else its first word (trailing `,;.:` dropped).
+  const pathsIn = (t) => { const spans = [...t.matchAll(SPAN)].map((m) => m[1]); return spans.length ? spans : [t.trim().split(/\s+/)[0].replace(/[,;.:]+$/, '')]; };
   for (const line of section === null ? [] : section.split('\n')) {
     const item = LIST_ITEM.exec(line);
-    if (!item) continue;
-    const spans = [...item[1].matchAll(SPAN)].map((m) => m[1]);
-    if (spans.length) spans.forEach(add); else add(item[1].split(/\s+/)[0].replace(/[,;.]+$/, ''));
+    if (item) pathsIn(item[1].replace(BOLD_LABEL, '')).forEach(add);
   }
-  for (const m of issue.body.matchAll(BOLD_FILE)) m[1].split(',').forEach(add);
+  for (const m of issue.body.matchAll(BOLD_FILE)) {
+    if (m[1].includes('`')) pathsIn(m[1]).forEach(add); else m[1].split(',').forEach((part) => pathsIn(part).forEach(add));
+  }
   return out;
 }
 
