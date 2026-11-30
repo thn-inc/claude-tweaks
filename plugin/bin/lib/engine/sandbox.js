@@ -26,6 +26,9 @@
 //   test command can make, was not probed.
 // - Two carve-outs of the CLI's own sandbox, which no setting here closes: `.gitconfig` in the home directory is
 //   readable, and the CLI's per-user scratch root in /tmp is writable.
+// - Programs a worker's read-only git starts. The probes above tried what git reads and writes, not the programs the
+//   user's own git configuration names (`core.fsmonitor`, an external diff, a textconv filter). roles.js measured that
+//   the bare forms start them and that each ran inside the command's sandbox; that was not measured again here.
 // - Test command. The CLI has no command that runs a command in its sandbox, and `sandbox-exec` inside
 //   `sandbox-exec` is refused, so a test command runs under seatbeltProfile, which reaches no more than a worker's
 //   command: default deny, no network rule, no SecurityServer lookup. It blocked the same attempts, `.gitconfig`

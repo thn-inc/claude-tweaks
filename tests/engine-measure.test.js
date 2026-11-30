@@ -122,6 +122,16 @@ test('run: a failed clone stops the run and still removes the throwaway director
   assert.ok(r.cloned.every((c) => !fs.existsSync(path.resolve(c))));
 });
 
+test('run: an unexpected error is named by its code or its kind, and its message is not printed', async () => {
+  const errorsOf = async (err) => {
+    const r = setup();
+    assert.equal(await run([], { ...r.deps, launchWorker: async () => { throw err; } }), 1);
+    return r.errors;
+  };
+  assert.deepEqual(await errorsOf(new TypeError('/a/local/path is refused')), ['engine-measure.js: an unexpected error (TypeError)']);
+  assert.deepEqual(await errorsOf(Object.assign(new Error('/a/local/path'), { code: 'ENOENT' })), ['engine-measure.js: an unexpected error (ENOENT)']);
+});
+
 const didOf = async (trialWork) => {
   const r = setup({ trialWork });
   await run(['--trial'], r.deps);

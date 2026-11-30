@@ -25,6 +25,8 @@ function newState() {
 }
 
 // Fold one message record into the state; returns true when anything changed (a new message or a larger value).
+// The largest-value rule is mergeUsage's (plugin/bin/lib/timing/transcript.js), for this file's own records: a change
+// to that rule belongs here too.
 function applyLine(state, rec) {
   let msg = state.messages.get(rec.id);
   let changed = false;
@@ -58,6 +60,8 @@ function blockOf(state) {
     }
     if (msg.main) turns.push(msg.u);
   }
+  // Cache-write tokens of a turn beyond what the context grew by since the turn before; the first turn counts nothing.
+  // A turn whose context shrank counts 0 (a ruling on #6383): the formula alone would count more than the turn wrote.
   let rewritten = 0;
   for (let i = 1; i < turns.length; i++) {
     const growth = contextOf(turns[i]) - contextOf(turns[i - 1]);

@@ -259,7 +259,8 @@ async function run(argv, given = {}) {
     throwaway = fs.mkdtempSync(path.join(homeDir, '.ct-engine-measure-'));
     result = await measure({ deps: { ...deps, homeDir }, throwaway, trial: argv.includes('--trial'), signal: controller.signal });
   } catch (err) {
-    let why = 'an unexpected error';
+    // The kind alone: a message can hold a local path, and what this prints is copied into a public document.
+    let why = `an unexpected error (${(err && (err.code || err.name)) || typeof err})`;
     if (controller.signal.aborted) why = 'stopped by a signal';
     else if (err instanceof MeasureError) why = err.message;
     else if (err && err.code === 'SANDBOX_UNAVAILABLE') why = 'the sandbox is not available';

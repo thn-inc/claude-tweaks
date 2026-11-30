@@ -32,8 +32,8 @@
 // Programs. The CLI itself runs outside the sandbox and starts programs by name with the working copy as its
 // directory. So the working copy, which an earlier worker wrote, may not supply one: the child's PATH, `bin` and the
 // toolchain's read roots all leave it out (`programsFor`). This module itself starts only `bin`, /bin/ps and
-// SANDBOX_EXEC, by absolute path; `bin` and /bin/ps with an environment picked here (workerEnv, none), SANDBOX_EXEC with
-// testEnv's. Not covered: a link in a PATH directory, or `bin` itself, that goes through the working copy and out of it
+// SANDBOX_EXEC, by absolute path; `bin` with workerEnv's environment, /bin/ps with a pinned locale and zone alone,
+// SANDBOX_EXEC with testEnv's. Not covered: a link in a PATH directory, or `bin` itself, that goes through the working copy and out of it
 // again; a caller's read path outside the working copy that is a link leading through the working copy and out again; an
 // `outDir`, PATH entry or `bin` under the CLI's own scratch root in /tmp (the CLI's sandbox makes that root writable to a
 // worker).
@@ -697,8 +697,8 @@ async function launchWorker(opts, deps) {
       fs.closeSync(settingsFd);
     }
     outputFd = createExclusive(outputFile, 'ax', outputMade);
-    // From here to the close, nothing throws: the tally is closed on every path.
     tally = createTally(tallyFile, { model, effort, account });
+    // From here to the close, nothing throws: the tally is closed on every path.
     const reader = streamReader({ step, tally, outputFd });
     let stderr = '';
     const run = await supervise({

@@ -149,6 +149,7 @@ In the two runs before it the trial worker added its test and never called the t
 
 - Linux and Windows. `PROBED_PLATFORMS` holds `darwin` alone, and a launch on another platform is refused.
 - A real credential in the worker's file tools. The proof planted a file outside the working copy and showed that the file tools were refused it. Two credential files were not on this machine, so no attempt could reach a real one.
+- The programs a worker's read-only git starts because the user's own git configuration names them (`core.fsmonitor`, an external diff, a textconv filter). The v6 launcher's probe (`plugin/bin/lib/driver/roles.js`) measured that bare `git diff`, `git log -p` and `git show` start them, and that each ran inside the command's sandbox. The proof here tried what git reads and writes, not what it starts.
 - A Claude Code version other than 2.1.325.
 
 ## When to measure again
