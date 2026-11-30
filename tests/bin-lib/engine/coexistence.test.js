@@ -8,14 +8,13 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
 const ROOT = path.join(__dirname, '..', '..', '..');
 const LIB = path.join(ROOT, 'plugin', 'bin', 'lib');
 const { claimPayload, releasePayload, isStale, classifyClaimBlob } = require(path.join(LIB, 'issues', 'claims'));
 const { PASSES } = require(path.join(LIB, 'dispatch', 'queue-pull'));
 const { releaseMerged } = require(path.join(LIB, 'reconcile', 'release-merged'));
 const { createPrStateResolver } = require(path.join(LIB, 'reconcile', 'pr-state-cache'));
-const { scratchDir } = require(path.join(ROOT, 'tests', 'helpers', 'tmp-dir'));
+const { scratchDir, removeScratchDir } = require(path.join(ROOT, 'tests', 'helpers', 'tmp-dir'));
 const { readText } = require(path.join(ROOT, 'tests', 'helpers', 'read-skill'));
 const ACCEPTANCE_SCAN = path.join(ROOT, 'plugin', 'skills', '_shared', 'github-pr-scan-acceptance.md');
 const { STUB_SKIP, installStub } = require(path.join(ROOT, 'tests', 'helpers', 'path-stub'));
@@ -104,7 +103,7 @@ async function withGhSpy(fn) {
     return { result, calls };
   } finally {
     restore();
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeScratchDir(dir);
   }
 }
 
@@ -154,7 +153,7 @@ function forgeApi(forge) {
   return { ghApi, labelDeletes, unexpected };
 }
 
-const refsOf = (repoDir) => execFileSync('git', ['for-each-ref', '--format=%(refname) %(objectname)'], { cwd: repoDir, encoding: 'utf8' });
+const refsOf = (repoDir) => git(repoDir, 'for-each-ref', '--format=%(refname) %(objectname)');
 
 // Throws the row's report line when the tool wrote anything or the snapshot moved.
 function assertNoChange(row, { tool, writes, before, after, behaviour }) {
@@ -205,7 +204,8 @@ test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pu
     // The tool runs at NOW, past the 72-hour default (the neighbour-in-flight pass reads deps.now()).
     deps: { now: () => new Date(NOW) },
   });
-  assert.strictEqual(r.cap.order.includes('neighbour-in-flight'), true, 'the neighbour-in-flight pass ran');
+  assert.strictEqual(r.cap.order.includes('neighbour-in-flight'), true,
+    `row 1 (${ROW[1]}): v6 queue pull — ran passes ${JSON.stringify(r.cap.order)}, without the neighbour-in-flight pass`);
   const grouped = r.json('dispatch-groups.json').flat().map((c) => c.number);
   const naming = r.json('dispatch-exclusions.json').filter((e) => (e.records || []).includes(ENGINE.issue));
   const pullBehaviour = `#7 ${grouped.includes(ENGINE.issue) ? 'was grouped' : 'was not grouped'}; exclusion reasons naming #7: ${JSON.stringify(naming.map((e) => e.reason))}`;
@@ -237,9 +237,9 @@ test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pu
 // resolver that finds no PR; releaseMerged runs at NOW under a Date-only mock clock.
 async function runReleaseMerged(t, forge) {
   const repo = scratchDir('ct-coexist-release-');
-  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
-  execFileSync('git', ['init', '-q'], { cwd: repo });
-  execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/w.git'], { cwd: repo });
+  t.after(() => removeScratchDir(repo));
+  git(repo, 'init', '-q');
+  git(repo, 'remote', 'add', 'origin', 'git@github.com:acme/w.git');
   const { ghApi, labelDeletes, unexpected } = forgeApi(forge);
   const prStates = createPrStateResolver({
     root: repo,
@@ -255,7 +255,7 @@ async function runReleaseMerged(t, forge) {
   let spy;
   try {
     // releaseMerged reads Date.now() directly: fix only Date at NOW, so its async pool's timers stay real.
-    assert.strictEqual(Date.now(), NOW);
+    assert.strictEqual(Date.now(), NOW, `the mock clock did not fix Date.now() at NOW, so releaseMerged would run at ${new Date(Date.now()).toISOString()}`);
     spy = await withGhSpy(() => releaseMerged({ cwd: repo, ghApi, prStates }));
   } finally {
     t.mock.timers.reset();
@@ -371,6 +371,13 @@ function readClaimsRun(forge) {
   return { code, rows, calls, unexpected, stderr: err.join('') };
 }
 
+const BACKSTOPS = path.join(ROOT, 'plugin', 'skills', 'tidy', 'issue-claims-backstops.md');
+const BACKSTOP_MESSAGE = `row 2 (${ROW[2]}): tidy's bot:in-progress backstop no longer spares an issue with an active claim (claimed && !stale)`;
+function assertBackstopSpares(text) {
+  const step = sectionOf(text, /^### Backstop: missed `bot:in-progress` removal/m, /\n### /);
+  assert.ok(/has no active claim \(`claimed &&\s+!stale`\) for its number/.test(step), BACKSTOP_MESSAGE);
+}
+
 test('AC1.1 AC2.1 AC3.1 row 2: tidy keeps a live engine claim on an open issue and only lists it', () => {
   const claim = engineClaim(ENGINE.issue);
   const forge = {
@@ -433,38 +440,38 @@ test('AC1.1 AC2.1 AC3.1 row 2: tidy keeps a live engine claim on an open issue a
   assert.throws(() => assertBackstopSpares(unspared), { message: BACKSTOP_MESSAGE });
 });
 
-const BACKSTOPS = path.join(ROOT, 'plugin', 'skills', 'tidy', 'issue-claims-backstops.md');
-const BACKSTOP_MESSAGE = `row 2 (${ROW[2]}): tidy's bot:in-progress backstop no longer spares an issue with an active claim (claimed && !stale)`;
-function assertBackstopSpares(text) {
-  const step = sectionOf(text, /^### Backstop: missed `bot:in-progress` removal/m, /\n### /);
-  assert.ok(/has no active claim \(`claimed &&\s+!stale`\) for its number/.test(step), BACKSTOP_MESSAGE);
-}
-
 // Row 4: v6's acceptance listing has no code; it is the prose query in github-pr-scan-acceptance.md, the
 // listing's declared contract. The fenced bash block carrying the accept:pending search is pinned live.
+// The test runs no listing: it pins that the query selects a closed accept:pending issue and only reads.
 
+const LISTING = {
+  missing: `row 4 (${ROW[4]}): v6 acceptance listing — github-pr-scan-acceptance.md has no gh issue list block searching accept:pending, so the scan no longer lists #7`,
+  state: `row 4 (${ROW[4]}): v6 acceptance listing — the accept:pending query is not --state all, so a closed #7 drops out of the scan`,
+  read: `row 4 (${ROW[4]}): v6 acceptance listing — the accept:pending query block edits, closes or labels issues, so the scan changes state`,
+};
 function assertListing(text) {
   const blocks = [...text.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]);
   const block = blocks.find((b) => /gh issue list --search "label:demo:pending,accept:pending"/.test(b));
-  assert.ok(block, 'acceptance listing missing');
-  assert.ok(/--state all\b/.test(block), 'acceptance listing not --state all');
-  assert.ok(!/issue edit|issue close|--add-label/.test(block), 'acceptance listing is not a read');
+  assert.ok(block, LISTING.missing);
+  assert.ok(/--state all\b/.test(block), LISTING.state);
+  assert.ok(!/issue edit|issue close|--add-label/.test(block), LISTING.read);
 }
 
-test('AC1.1 AC2.1 AC3.1 row 4: a closed accept:pending issue is listed by the acceptance scan and changed by nothing', { skip: STUB_SKIP }, async (t) => {
+test('AC1.1 AC2.1 AC3.1 row 4: a closed accept:pending issue is selected by the acceptance scan query and changed by nothing', { skip: STUB_SKIP }, async (t) => {
   const original = readText(ACCEPTANCE_SCAN);
   assertListing(original);
 
   // Controls: each pinned clause, altered in memory, throws its own message.
-  const wrongState = original.replace('accept:pending" --state all', 'accept:pending" --state open');
-  assert.notEqual(wrongState, original);
-  assert.throws(() => assertListing(wrongState), { message: 'acceptance listing not --state all' });
-  const noToken = original.replace('label:demo:pending,accept:pending', 'label:demo:pending');
-  assert.notEqual(noToken, original);
-  assert.throws(() => assertListing(noToken), { message: 'acceptance listing missing' });
-  const writing = original.replace('--json number,title --limit 200', '--json number,title --limit 200 --add-label x');
-  assert.notEqual(writing, original);
-  assert.throws(() => assertListing(writing), { message: 'acceptance listing is not a read' });
+  const controls = [
+    [LISTING.state, 'accept:pending" --state all', 'accept:pending" --state open'],
+    [LISTING.missing, 'label:demo:pending,accept:pending', 'label:demo:pending'],
+    [LISTING.read, '--json number,title --limit 200', '--json number,title --limit 200 --add-label x'],
+  ];
+  for (const [message, from, to] of controls) {
+    const mutated = original.replace(from, to);
+    assert.notEqual(mutated, original, `control for "${message}" matched nothing`);
+    assert.throws(() => assertListing(mutated), { message });
+  }
 
   // Reconcile: the engine released its claim at merge, so the claims tree is empty.
   const forge = { claims: {}, issues: { [ENGINE.issue]: { state: 'CLOSED', labels: ['accept:pending'] } } };
@@ -482,7 +489,7 @@ test('AC1.1 AC2.1 AC3.1 row 4: a closed accept:pending issue is listed by the ac
 
 function itemBranchFixture(t) {
   const { dir, origin } = pruneRemoteFixture('base');
-  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(origin, { recursive: true, force: true }); });
+  t.after(() => { removeScratchDir(dir); removeScratchDir(origin); });
   git(dir, 'checkout', '-b', ENGINE.branch);
   fs.writeFileSync(path.join(dir, 'item-7.txt'), 'engine work\n');
   git(dir, 'add', 'item-7.txt');
@@ -512,18 +519,24 @@ const sectionOf = (text, startRe, endRe) => {
   const to = rest.search(endRe);
   return to < 0 ? text.slice(from) : text.slice(from, from + 1 + to);
 };
+const PR_SCAN = {
+  fresh: `row 5 (${ROW[5]}): v6 tidy PR scan — github-pr-scan.md no longer lists a fresh open PR as informational, so the engine PR is not just listed`,
+  marker: `row 5 (${ROW[5]}): v6 tidy PR scan — "plugin-created" is no longer gated on the claude-tweaks-run marker, so the marker-less engine PR can be taken for a v6 run's`,
+  stale: `row 5 (${ROW[5]}): v6 tidy PR scan — closing a stale open PR is no longer a judgment call, so the engine PR can be closed without one`,
+  staged: `row 5 (${ROW[5]}): v6 tidy PR scan — scan-procedures.md Step 4.8 no longer keeps outward-facing actions non-autonomous, so tidy can change the engine PR`,
+};
 function assertPrScan(scanText, proceduresText) {
   const repoWide = sectionOf(scanText, /^## Scope: `repo-wide`/m, /\n## /);
   const freshRow = repoWide.split('\n').find((l) => l.startsWith('| Open PR awaiting review, nothing wrong')) || '';
-  assert.ok(/informational, optional human look/.test(freshRow), 'fresh PR not listed');
+  assert.ok(/informational, optional human look/.test(freshRow), PR_SCAN.fresh);
   const item9 = sectionOf(scanText, /^9\. \*\*Unarmed ready PR\*\*/m, /\n\d+\. \*\*/);
   const item11 = sectionOf(scanText, /^11\. \*\*Stale pending-review PR\*\*/m, /\n\d+\. \*\*|\n#{2,} /);
   assert.ok(/"Plugin-created" is detected purely GitHub-side, from the PR body's `<!-- claude-tweaks-run: \{run-id\} -->` marker/.test(item9)
-    && /plugin-created PR — the same `claude-tweaks-run` marker item 9 detects/.test(item11), 'plugin-created not marker-gated');
+    && /plugin-created PR — the same `claude-tweaks-run` marker item 9 detects/.test(item11), PR_SCAN.marker);
   const staleRow = repoWide.split('\n').find((l) => l.startsWith('| Open PR stale (>4 weeks')) || '';
-  assert.ok(/\| Close \(GitHub\) or Resume — judgment call \|$/.test(staleRow), 'stale PR close not judgment');
+  assert.ok(/\| Close \(GitHub\) or Resume — judgment call \|$/.test(staleRow), PR_SCAN.stale);
   const step48 = sectionOf(proceduresText, /^## Step 4\.8: /m, /\n## Step /);
-  assert.ok(/outward-facing actions are never autonomous in \/tidy/.test(step48), 'tidy GitHub mutation not staged');
+  assert.ok(/outward-facing actions are never autonomous in \/tidy/.test(step48), PR_SCAN.staged);
 }
 
 test('AC1.1 AC2.1 AC3.1 row 5: an open engine pull request with no v6 run marker is owned by no v6 run and left alone', { skip: STUB_SKIP }, async (t) => {
@@ -542,11 +555,11 @@ test('AC1.1 AC2.1 AC3.1 row 5: an open engine pull request with no v6 run marker
   const onScan = (s) => assertPrScan(s, procedures);
   const onProcedures = (p) => assertPrScan(scan, p);
   const controls = [
-    ['fresh PR not listed', scan, 'informational, optional human look', 'mandatory, optional human look', onScan],
-    ['plugin-created not marker-gated', scan, '"Plugin-created" is detected purely GitHub-side, from the PR body', '"Plugin-created" is detected from the PR author', onScan],
-    ['plugin-created not marker-gated', scan, 'the same `claude-tweaks-run` marker item 9 detects', 'any PR item 9 detects', onScan],
-    ['stale PR close not judgment', scan, '| Close (GitHub) or Resume — judgment call |', '| Close (GitHub) — automatic |', onScan],
-    ['tidy GitHub mutation not staged', procedures, 'outward-facing actions are never autonomous in /tidy', 'outward-facing actions run on their own in /tidy', onProcedures],
+    [PR_SCAN.fresh, scan, 'informational, optional human look', 'mandatory, optional human look', onScan],
+    [PR_SCAN.marker, scan, '"Plugin-created" is detected purely GitHub-side, from the PR body', '"Plugin-created" is detected from the PR author', onScan],
+    [PR_SCAN.marker, scan, 'the same `claude-tweaks-run` marker item 9 detects', 'any PR item 9 detects', onScan],
+    [PR_SCAN.stale, scan, '| Close (GitHub) or Resume — judgment call |', '| Close (GitHub) — automatic |', onScan],
+    [PR_SCAN.staged, procedures, 'outward-facing actions are never autonomous in /tidy', 'outward-facing actions run on their own in /tidy', onProcedures],
   ];
   for (const [message, text, from, to, call] of controls) {
     const mutated = text.replace(from, to);
@@ -583,6 +596,8 @@ test('AC1.1 AC2.1 AC3.1 row 5: an open engine pull request with no v6 run marker
   assert.strictEqual(marked.verdict.match, true, `row 5 (${ROW[5]}): v6 stale-claim-pr.js control: a marked PR matches the same claim; verdict ${JSON.stringify(marked.verdict)}`);
 
   // Reconcile: pruneRemote with PR 9 OPEN for item/7-1; both repos' refs and the forge calls stay as they were.
+  // pruneRemote screens item/7-1 out of scope before any PR lookup (row 6 pins inScope), so PR 9 is never read
+  // here: what leaves the branch alone is the scope, not the open PR.
   const { dir, origin } = itemBranchFixture(t);
   const before = refsOf(dir) + refsOf(origin);
   const fakes = prFakes((b) => (b === ENGINE.branch ? ENGINE_PR : null));
@@ -617,7 +632,7 @@ test('AC1.1 AC2.1 AC3.1 row 6: a kept item/7-1 branch is not a v6 run branch —
   });
 
   const gitIn = (args) => {
-    try { return execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return null; }
+    try { return git(dir, ...args); } catch (e) { return null; }
   };
   const probe = probeBranches({ scope: { ran: true }, integrationBranch: 'origin/main', run: gitIn });
   assert.strictEqual(probe.ran, true, `row 6 (${ROW[6]}): v6 residue probe did not run: ${probe.reason}`);
