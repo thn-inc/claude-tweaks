@@ -15,8 +15,9 @@
 // damaged file.
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
-// starts, startTree, ends, engine, committing, held, tested, pending; and restarts as a map of "station.step" (plus
-// "silences") to a non-negative integer.
+// starts, startTree, startCard, ends, engine, committing, held, tested, pending; and restarts as a map of
+// "station.step" (plus "silences") to a non-negative integer. `startCard` is the card the running try started from
+// (null: it started with none), written in the same checkpoint write as `startTree` so the two never disagree.
 const path = require('node:path');
 const files = require('./files');
 const { validateCheckpoint, validateEvent } = require('./shapes');
@@ -33,6 +34,7 @@ const ADDITIVE = Object.freeze({
   visit: [isCount, 'a non-negative integer'],
   starts: [isCount, 'a non-negative integer'],
   startTree: [orNull(isStr), 'a string or null'],
+  startCard: [orNull(isStr), 'a string or null'],
   ends: [(v) => Array.isArray(v) && v.every((e) => isObject(e) && isStr(e.outcome) && (e.reason === undefined || orNull(isStr)(e.reason)) && (e.card === undefined || orNull(isStr)(e.card))), 'an array of {outcome, reason, card} with string or null reason and card'],
   engine: [orNull((v) => isObject(v) && Number.isInteger(v.pid) && orNull(isStr)(v.bootId)), 'null or {pid, bootId} with a string or null bootId (null: unreadable; lock.js sameBoot)'],
   committing: [orNull((v) => isObject(v) && isStr(v.tree) && isStr(v.parent)), 'null or {tree, parent}'],

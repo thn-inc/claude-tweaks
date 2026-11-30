@@ -63,9 +63,14 @@ function world() {
     root, home, itemDir, workDir, sh, calls, exec, github, launches, base: sh('rev-parse', 'HEAD'),
     ctx: (extra = {}) => ({
       proc: PROC, projectCard: PROJECT, itemDir, workDir, settingsDir: path.join(root, 'settings'), number: 7, title: 'Add a thing',
-      checkpoint: { ...EXAMPLE, item: 'acme/widgets#7', visit: 1 }, account: 'primary', model: 'sonnet', exec, github, base: w.base, ...extra,
+      account: 'primary', model: 'sonnet', exec, github, base: w.base, ...extra,
     }),
+    // the checkpoint on disk, as the loop leaves it before a launch: startCard null (the visit began with no card)
+    seed: (patch = {}) => writeCheckpoint(itemDir, { ...(readCheckpoint(itemDir) || { ...EXAMPLE, item: 'acme/widgets#7', startCard: null }), ...patch }),
+    // what the loop does with a new startTree: the card then in the item folder becomes the card the try starts from
+    takeStart: () => w.seed({ startCard: fs.existsSync(path.join(itemDir, 'handoff-card.txt')) ? fs.readFileSync(path.join(itemDir, 'handoff-card.txt'), 'utf8') : null }),
   };
+  w.seed();
   return w;
 }
 
@@ -96,6 +101,7 @@ function fakeLauncher(w, { card, result = { outcome: 'ended', reason: null }, st
   };
 }
 
+const startsOf = (w) => readCheckpoint(w.itemDir).starts;
 const runWith = (w, launcher, extra = {}, args = {}) => build.runBuild({ ctx: w.ctx({ launchWorker: launcher, ...extra }), try: 1, material: { issue: 'the body' }, ...args });
 
 // ---- limits ----
@@ -122,7 +128,7 @@ test('limits: an issue body over material.issue is refused before the worker sta
   assert.deepStrictEqual(refused.over, [{ kind: 'issue', size: limit + 1, limit }]);
   assert.strictEqual(w.launches.length, 0);
   assert.deepStrictEqual(build.checkLimits({ issue: 'x'.repeat(limit) }, STEP.material), { ok: true, over: [] });
-  assert.strictEqual(readCheckpoint(w.itemDir), null, 'a refusal writes no start');
+  assert.strictEqual(startsOf(w), undefined, 'a refusal writes no start');
 });
 
 test('limits: a failing output is handed as its last characters with a first line saying so; an earlier try the same; a convention set is never cut', () => {
@@ -261,9 +267,10 @@ test('a trip back whose worker writes no card has status none though an earlier 
   assert.strictEqual(first.card.status, 'done');
   assert.strictEqual(fs.readFileSync(path.join(w.itemDir, 'handoff-card.txt'), 'utf8'), cardText('done', 'earlier-card-mark'));
   assert.ok(!fs.existsSync(path.join(w.workDir, CARD_FILE)), 'the card is in no diff');
+  w.takeStart(); // the loop's new startTree: the card then in the folder is the card the try starts from
   fs.writeFileSync(path.join(w.workDir, CARD_FILE), cardText('partial', 'stale-card-mark')); // one a survivor left
   let seen;
-  const second = await runWith(w, fakeLauncher(w, { onLaunch: (o) => { seen = fs.existsSync(path.join(o.workingCopy, CARD_FILE)); } }), { checkpoint: readCheckpoint(w.itemDir) });
+  const second = await runWith(w, fakeLauncher(w, { onLaunch: (o) => { seen = fs.existsSync(path.join(o.workingCopy, CARD_FILE)); } }));
   assert.strictEqual(seen, false, 'a stale card in the working copy is deleted before each launch');
   assert.strictEqual(second.card.status, 'none');
   assert.ok(w.launches[1].input.includes('earlier-card-mark'), 'the earlier card is handed over in the input');
@@ -324,7 +331,7 @@ test('a tracked HANDOFF-CARD.txt is a setup fault and no worker starts; a launch
 test('the launch options: account, commandOutput, testCommand from the card, no denyWrite, a name per start, the start written before the launch', async () => {
   const w = world();
   const first = await runWith(w, fakeLauncher(w, { card: cardText() }));
-  const second = await runWith(w, fakeLauncher(w, { card: cardText() }), { checkpoint: first.checkpoint });
+  const second = await runWith(w, fakeLauncher(w, { card: cardText() }));
   const [a, b] = w.launches;
   assert.strictEqual(a.account, 'primary');
   assert.strictEqual(a.worker.commandOutput, PROC.worker.commandOutput);
@@ -334,13 +341,11 @@ test('the launch options: account, commandOutput, testCommand from the card, no 
   assert.ok(!('denyWrite' in a));
   assert.deepStrictEqual([a.name, b.name], ['build-7-1', 'build-7-2']);
   assert.deepStrictEqual([first.starts, second.starts], [1, 2]);
-  assert.strictEqual(readCheckpoint(w.itemDir).starts, 2);
-  // a stale copy of the checkpoint never reuses a name
-  await runWith(w, fakeLauncher(w, { card: cardText() }), { checkpoint: { ...EXAMPLE, item: 'acme/widgets#7', visit: 1 } });
-  assert.strictEqual(w.launches[2].name, 'build-7-3');
+  assert.strictEqual(startsOf(w), 2);
   let during;
   await runWith(w, fakeLauncher(w, { onLaunch: () => { during = readCheckpoint(w.itemDir).starts; } }));
-  assert.strictEqual(during, 4, 'the counter is on disk when the worker starts');
+  assert.strictEqual(during, 3, 'the counter is on disk when the worker starts');
+  assert.strictEqual(w.launches[2].name, 'build-7-3');
 });
 
 // ---- fix round 1 ----
@@ -356,33 +361,58 @@ test('a card is kept for the next launch only when the worker ended or hit a cei
   for (const [outcome, reason, kept] of cases) {
     const w = world();
     await runWith(w, fakeLauncher(w, { card: cardText('partial', 'VISIT1') }));
-    const r = await runWith(w, fakeLauncher(w, { card: cardText('partial', 'DEAD-EDIT'), result: { outcome, reason } }), { checkpoint: readCheckpoint(w.itemDir) });
+    const r = await runWith(w, fakeLauncher(w, { card: cardText('partial', 'DEAD-EDIT'), result: { outcome, reason } }));
     assert.strictEqual(r.card.status, 'partial', `${outcome}/${reason}: the reading is still returned`);
     const onDisk = fs.readFileSync(path.join(w.itemDir, 'handoff-card.txt'), 'utf8');
     assert.strictEqual(onDisk.includes('DEAD-EDIT'), kept, `${outcome}/${reason}`);
     assert.strictEqual(onDisk.includes('VISIT1'), !kept, `${outcome}/${reason}`);
-    await runWith(w, fakeLauncher(w), { checkpoint: readCheckpoint(w.itemDir) });
-    assert.strictEqual(w.launches[2].input.includes(kept ? 'DEAD-EDIT' : 'VISIT1'), true, `${outcome}/${reason}: the next launch is handed it`);
   }
 });
 
-test('card "start" hands a fresh try the card the visit began with, not the one a partial or ceiling try left', async () => {
+test('the card handed over is the checkpoint\'s startCard, whatever handoff-card.txt has become: a repeat of try 1 and of try 2 each get theirs', async () => {
   const w = world();
-  fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), cardText('partial', 'HAND-OVER-A'));
-  await runWith(w, fakeLauncher(w, { card: cardText('partial', 'TRY-ONE') })); // try 1 of the visit
+  w.seed({ startCard: cardText('partial', 'HAND-OVER-A') }); // the loop's startTree for try 1
+  await runWith(w, fakeLauncher(w, { card: cardText('partial', 'TRY-ONE') }));
   assert.ok(w.launches[0].input.includes('HAND-OVER-A'));
-  const saved = JSON.parse(fs.readFileSync(path.join(w.itemDir, 'start-card.json'), 'utf8'));
-  assert.strictEqual(saved.visit, 1);
-  assert.ok(saved.card.includes('HAND-OVER-A'), 'the starting card is on disk for a restart, with the visit it belongs to');
-  await runWith(w, fakeLauncher(w, { card: cardText('partial', 'TRY-TWO') }), { checkpoint: readCheckpoint(w.itemDir) }, { try: 2, card: 'start' });
+  assert.ok(fs.readFileSync(path.join(w.itemDir, 'handoff-card.txt'), 'utf8').includes('TRY-ONE'));
+  // a repeat of try 1 (a restart after the card was saved): the checkpoint still says HAND-OVER-A
+  await runWith(w, fakeLauncher(w, { card: cardText('partial', 'TRY-TWO') }));
   assert.ok(w.launches[1].input.includes('HAND-OVER-A') && !w.launches[1].input.includes('TRY-ONE'));
-  await runWith(w, fakeLauncher(w), { checkpoint: readCheckpoint(w.itemDir) }, { try: 3 });
-  assert.ok(w.launches[2].input.includes('TRY-TWO'), 'the default hands over the latest card');
-  // a visit that began with no card: "start" is the issue number and title, and a new try 1 clears the old start card
-  const fresh = world();
-  await runWith(fresh, fakeLauncher(fresh, { card: cardText('partial', 'ONLY') }));
-  await runWith(fresh, fakeLauncher(fresh), { checkpoint: readCheckpoint(fresh.itemDir) }, { try: 2, card: 'start' });
-  assert.ok(fresh.launches[1].input.includes('#7 Add a thing') && !fresh.launches[1].input.includes('ONLY'));
+  // try 2 after a partial: the loop takes a new startTree and startCard, the card the try-1 worker left
+  fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), cardText('partial', 'TRY-ONE'));
+  w.takeStart();
+  await runWith(w, fakeLauncher(w, { card: cardText('partial', 'TRY-TWO') }));
+  assert.ok(w.launches[2].input.includes('TRY-ONE') && !w.launches[2].input.includes('HAND-OVER-A'));
+  // a repeat of try 2: the file holds TRY-TWO now, the checkpoint's card is still TRY-ONE
+  assert.ok(fs.readFileSync(path.join(w.itemDir, 'handoff-card.txt'), 'utf8').includes('TRY-TWO'));
+  await runWith(w, fakeLauncher(w));
+  assert.ok(w.launches[3].input.includes('TRY-ONE') && !w.launches[3].input.includes('TRY-TWO'));
+});
+
+test('startCard null hands the issue number and title even when handoff-card.txt exists', async () => {
+  const w = world();
+  fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), cardText('partial', 'LEFT-OVER-CARD'));
+  await runWith(w, fakeLauncher(w));
+  assert.ok(w.launches[0].input.includes('## Task so far\n#7 Add a thing\n'));
+  assert.ok(!w.launches[0].input.includes('LEFT-OVER-CARD'));
+});
+
+test('a checkpoint with no startCard key, or none on disk, is a setup fault before anything is counted', async () => {
+  const w = world();
+  const { startCard, ...without } = readCheckpoint(w.itemDir);
+  assert.strictEqual(startCard, null);
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...without, starts: 5 }));
+  const r = await runWith(w, fakeLauncher(w, { card: cardText() }));
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /startCard/);
+  assert.strictEqual(w.launches.length, 0);
+  assert.strictEqual(readCheckpoint(w.itemDir).starts, 5, 'starts unchanged');
+  fs.rmSync(path.join(w.itemDir, 'checkpoint.json'));
+  const none = await runWith(w, fakeLauncher(w, { card: cardText() }));
+  assert.strictEqual(none.setupFault, true);
+  assert.match(none.detail, /no checkpoint/);
+  assert.strictEqual(w.launches.length, 0);
+  assert.strictEqual(readCheckpoint(w.itemDir), null, 'nothing was written');
 });
 
 test('a gap card needs a question; a suggested reading that wraps stays out of the question', async () => {
@@ -406,19 +436,20 @@ test('an already aborted signal is an interrupted result: no start counted, no w
     const r = await runWith(w, fakeLauncher(w, { card: cardText() }), {}, { signal: ctl.signal, material: { issue: 'x'.repeat(STEP.material.issue + 1) } });
     assert.deepStrictEqual([r.outcome, r.reason], ['interrupted', want]);
     assert.strictEqual(w.launches.length, 0);
-    assert.strictEqual(readCheckpoint(w.itemDir), null);
+    assert.strictEqual(startsOf(w), undefined);
+    assert.strictEqual(r.checkpoint, null, 'an aborted call writes no checkpoint');
   }
 });
 
-test('the start counter is written into the on-disk checkpoint: a stale copy rolls nothing back, and a setup fault returns the written one', async () => {
+test('the start counter is written into the on-disk checkpoint, the only key that changes, and a setup fault returns the written one', async () => {
   const w = world();
-  const disk = { ...EXAMPLE, item: 'acme/widgets#7', visit: 1, roundTrips: 3, starts: 2, pending: { key: 'k1', kind: 'x' } };
-  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify(disk));
-  const r = await runWith(w, fakeLauncher(w, { card: cardText() }), { checkpoint: { ...EXAMPLE, item: 'acme/widgets#7', visit: 1 } });
+  const disk = w.seed({ roundTrips: 3, starts: 2, pending: { key: 'k1', kind: 'x' } });
+  const r = await runWith(w, fakeLauncher(w, { card: cardText() }));
   const after = readCheckpoint(w.itemDir);
-  assert.deepStrictEqual([after.roundTrips, after.starts, after.pending], [3, 3, disk.pending]);
+  assert.deepStrictEqual({ ...after, starts: disk.starts, at: disk.at }, disk, 'every other key is as it was');
+  assert.strictEqual(after.starts, 3);
   assert.deepStrictEqual(r.checkpoint, after);
-  const thrown = await runWith(w, async () => { throw new Error('refused'); }, { checkpoint: after });
+  const thrown = await runWith(w, async () => { throw new Error('refused'); });
   assert.strictEqual(thrown.setupFault, true);
   assert.strictEqual(thrown.checkpoint.starts, 4);
   assert.strictEqual(readCheckpoint(w.itemDir).starts, 4);
@@ -466,71 +497,7 @@ test('afterBuild reads every stream of the item: a document read on an earlier v
 
 // ---- fix round 2 ----
 
-const bumpVisit = (w, visit) => writeCheckpoint(w.itemDir, { ...readCheckpoint(w.itemDir), visit });
-const startCardFile = (w) => JSON.parse(fs.readFileSync(path.join(w.itemDir, 'start-card.json'), 'utf8'));
 const result = (id, isError = false) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `t${id}`, ...(isError ? { is_error: true } : {}), content: 'x' }] } });
-
-test('the start card is taken once per visit: a repeat of any try of the same visit hands the same one; a new visit takes a fresh snapshot', async () => {
-  const w = world();
-  fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), cardText('partial', 'HAND-OVER-A'));
-  await runWith(w, fakeLauncher(w, { card: cardText('partial', 'TRY-ONE') })); // visit 1, try 1: the hand-over card is now TRY-ONE
-  // the engine was killed after the card was saved and before the end was recorded (or the stream was incomplete): try 1 again
-  await runWith(w, fakeLauncher(w, { card: cardText('partial', 'TRY-ONE-AGAIN') }), { checkpoint: readCheckpoint(w.itemDir) }, { try: 1, card: 'start' });
-  assert.ok(w.launches[1].input.includes('HAND-OVER-A') && !w.launches[1].input.includes('TRY-ONE'), 'the repeat of try 1 starts from the card the visit began with');
-  assert.ok(startCardFile(w).card.includes('HAND-OVER-A') && !startCardFile(w).card.includes('TRY-ONE'), 'and the card on disk is still the earlier visit start');
-  await runWith(w, fakeLauncher(w), { checkpoint: readCheckpoint(w.itemDir) }, { try: 2, card: 'start' });
-  assert.ok(w.launches[2].input.includes('HAND-OVER-A'), 'a later try of the same visit reads the same start card');
-  // a new visit: the card then at hand is the new start
-  bumpVisit(w, 2);
-  await runWith(w, fakeLauncher(w), { checkpoint: readCheckpoint(w.itemDir) }, { try: 1, card: 'start' });
-  assert.ok(w.launches[3].input.includes('TRY-ONE-AGAIN') && !w.launches[3].input.includes('HAND-OVER-A'));
-  assert.strictEqual(startCardFile(w).visit, 2);
-  // the checkpoint on disk names the visit; a stale copy a caller holds does not
-  await runWith(w, fakeLauncher(w), { checkpoint: { ...EXAMPLE, item: 'acme/widgets#7', visit: 1 } }, { try: 2, card: 'start' });
-  assert.strictEqual(startCardFile(w).visit, 2);
-  assert.ok(w.launches[4].input.includes('TRY-ONE-AGAIN'));
-});
-
-test('a new visit that begins with no hand-over card replaces an older visit\'s start card: its start is the issue number and title', async () => {
-  const w = world();
-  const handOver = path.join(w.itemDir, 'handoff-card.txt');
-  fs.writeFileSync(handOver, cardText('partial', 'OLD-VISIT-CARD'));
-  await runWith(w, fakeLauncher(w));
-  assert.ok(startCardFile(w).card.includes('OLD-VISIT-CARD'));
-  fs.rmSync(handOver);
-  bumpVisit(w, 2);
-  await runWith(w, fakeLauncher(w), { checkpoint: readCheckpoint(w.itemDir) }, { try: 1, card: 'start' });
-  assert.ok(w.launches[1].input.includes('#7 Add a thing') && !w.launches[1].input.includes('OLD-VISIT-CARD'));
-  assert.deepStrictEqual(startCardFile(w), { visit: 2, card: null });
-  // the visit then leaves a card; a repeat of its first try still starts from none
-  await runWith(w, fakeLauncher(w, { card: cardText('partial', 'VISIT-TWO-CARD') }), { checkpoint: readCheckpoint(w.itemDir) }, { try: 1, card: 'start' });
-  assert.ok(fs.readFileSync(handOver, 'utf8').includes('VISIT-TWO-CARD'));
-  await runWith(w, fakeLauncher(w), { checkpoint: readCheckpoint(w.itemDir) }, { try: 1, card: 'start' });
-  assert.ok(w.launches[3].input.includes('#7 Add a thing') && !w.launches[3].input.includes('VISIT-TWO-CARD'));
-  assert.deepStrictEqual(startCardFile(w), { visit: 2, card: null });
-});
-
-test('a start card file that is damaged or of the wrong shape is taken again from the hand-over card', async () => {
-  const w = world();
-  fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), cardText('partial', 'HAND-OVER-B'));
-  for (const bad of ['{ not json', 'null', JSON.stringify({ visit: 1, card: 5 }), JSON.stringify({ card: 'only a card' })]) {
-    fs.writeFileSync(path.join(w.itemDir, 'start-card.json'), bad);
-    const before = w.launches.length;
-    await runWith(w, fakeLauncher(w), {}, { try: 1, card: 'start' });
-    assert.ok(w.launches[before].input.includes('HAND-OVER-B'), bad);
-    assert.deepStrictEqual(startCardFile(w), { visit: 1, card: cardText('partial', 'HAND-OVER-B') }, bad);
-  }
-});
-
-test('a checkpoint with no visit is a setup fault before anything is counted: the start card is kept per visit', async () => {
-  const w = world();
-  const r = await runWith(w, fakeLauncher(w, { card: cardText() }), { checkpoint: { ...EXAMPLE, item: 'acme/widgets#7' } });
-  assert.strictEqual(r.setupFault, true);
-  assert.match(r.detail, /visit/);
-  assert.strictEqual(w.launches.length, 0);
-  assert.strictEqual(readCheckpoint(w.itemDir), null, 'no start counted');
-  assert.ok(!fs.existsSync(path.join(w.itemDir, 'start-card.json')));
-});
 
 test('a card file that cannot be removed before the launch is a setup fault and no worker starts', async () => {
   const w = world();
@@ -543,7 +510,26 @@ test('a card file that cannot be removed before the launch is a setup fault and 
   assert.strictEqual(r.setupFault, true);
   assert.match(r.detail, /could not be removed from the working copy \(EPERM\)/);
   assert.strictEqual(w.launches.length, 0);
-  assert.strictEqual(readCheckpoint(w.itemDir), null, 'no start counted');
+  assert.strictEqual(startsOf(w), undefined, 'no start counted');
+});
+
+test('afterBuild: a card file that cannot be removed from the working copy throws, and nothing is staged', () => {
+  const w = world();
+  const file = path.join(w.workDir, CARD_FILE);
+  fs.writeFileSync(file, cardText());
+  const real = fs.unlinkSync;
+  fs.unlinkSync = (p, ...rest) => { if (p === file) throw Object.assign(new Error('not permitted'), { code: 'EPERM' }); return real(p, ...rest); };
+  const mark = w.calls.length;
+  try { assert.throws(() => after(w, streamFile(w, [RESULT])), /could not be removed from the working copy \(EPERM\)/); } finally { fs.unlinkSync = real; }
+  assert.ok(!w.calls.slice(mark).includes('add'), 'no add ran');
+});
+
+test('a handed convention document is headed by its whole path: spaces kept, no cut at 200 characters, control characters one space', () => {
+  const long = `docs/${'d'.repeat(150)}  and  ${'e'.repeat(150)}.md`;
+  const { text } = build.buildInput({ proc: PROC, brief: BRIEF, card: 't', material: { convention: [{ read: long, text: 'BODY-ONE' }, { read: 'docs/a\u0007\u0007b.md', text: 'BODY-TWO' }] }, projectCard: PROJECT });
+  assert.ok(long.length > 200);
+  assert.ok(text.includes(`#### ${long}\nBODY-ONE`));
+  assert.ok(text.includes('#### docs/a b.md\nBODY-TWO'));
 });
 
 test('a project card with no tests.affected is refused before a worker starts, and no start is counted', async () => {
@@ -554,7 +540,7 @@ test('a project card with no tests.affected is refused before a worker starts, a
   assert.strictEqual(r.setupFault, true);
   assert.match(r.detail, /tests\.affected/);
   assert.strictEqual(w.launches.length, 0);
-  assert.strictEqual(readCheckpoint(w.itemDir), null);
+  assert.strictEqual(startsOf(w), undefined);
 });
 
 test('readsFromStream: a tool_use on a line that is not an assistant message is not a read', () => {
@@ -625,7 +611,7 @@ test('two launches of one visit through the real launcher use two names; the str
   const lines = [readLine('m1', docRead), readLine('m2', path.join(w.workDir, 'a.txt')), readLine('m3', docRead), bashLine('m4', `cat ${HOOKS_DOC}`), RESULT];
   const ctx = (extra) => w.ctx({ deps: realLauncherDeps(w, { card: cardText('partial'), lines, spawns }), platform: 'darwin', env: { PATH: '/usr/bin', HOME: path.join(w.home) }, bin: '/opt/claude-fake', ...extra });
   const first = await build.runBuild({ ctx: ctx(), try: 1, material: { issue: 'b' } });
-  const second = await build.runBuild({ ctx: ctx({ checkpoint: first.checkpoint }), try: 2, material: { issue: 'b' } });
+  const second = await build.runBuild({ ctx: ctx(), try: 2, material: { issue: 'b' } });
   assert.deepStrictEqual([first.outcome, first.reason, first.card.status], ['ended', null, 'partial']);
   assert.notStrictEqual(first.outputFile, second.outputFile);
   assert.ok(first.outputFile.endsWith('build-7-1.out.jsonl') && second.outputFile.endsWith('build-7-2.out.jsonl'));

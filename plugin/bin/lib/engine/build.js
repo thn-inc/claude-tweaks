@@ -6,16 +6,16 @@
 // The inputs, in this order: the brief (plugin/engine/briefs/implement.md, with {turns}, {test} and {card} filled from
 // the process data and the project card, then the project card's convention map: `- {paths}: read {document}`, one whole
 // line per convention, none dropped or cut, since the check after the worker enforces every one), the handoff card (the
-// issue number and title on the first visit, when no card exists yet), then the material by kind. An unknown {token} in
+// checkpoint's `startCard`, the issue number and title when it is null), then the material by kind. An unknown {token} in
 // the brief is an error; text of the material and the substituted values are never read for tokens.
 //
-// Which card is handed over. `handoff-card.txt` in the item's folder is the hand-over card: written only when a worker
-// ended or hit a ceiling and left a valid card, never by a dead or stopped one. `start-card.json` is `{ visit, card }`:
-// the card the Build visit began with (`card` null when there was none), taken on the first launch of that visit, keyed
-// by the checkpoint's `visit`, and kept until a launch of a different visit replaces it. A repeat of any try of the same
-// visit (a restart, an incomplete stream) therefore reads the same start card. The visit is the on-disk checkpoint's, or
-// else the caller's copy; with neither, the launch is a setup fault. runBuild's `card` argument chooses: 'hand-over'
-// (default, the latest) or 'start' (a fresh try, or a repeat, from the card the visit began with).
+// Which card is handed over. Always the on-disk checkpoint's `startCard`: the card the running try started from (null:
+// it started with none, so the slot holds the issue number and title), which the loop writes in the same checkpoint write
+// as `startTree`. A repeat of a try after a restart, and a fresh try, therefore get the card of their own `startTree`
+// whatever `handoff-card.txt` has become since. `handoff-card.txt` in the item's folder is only what the last worker left:
+// written when a worker ended or hit a ceiling and left a valid card, never by a dead or stopped one; the loop reads it
+// when it takes a new `startTree`. No checkpoint on disk, or one with no `startCard` key, is a setup fault: the engine
+// writes the key before a Build launch, and a guessed card would hand over edits a restore undid.
 //
 // Material is an object by kind (the kinds of the step's `material` in the process data). A value is a string, or an
 // array of strings and `{ read, text }` documents (`convention`). `failing-output` and `earlier-try` are cut, to their
@@ -32,7 +32,7 @@
 // done, partial, gap (the card's STATUS), none (no file), invalid, too-long.
 //
 // runBuild writes the checkpoint's `starts` counter (the only key it changes) into the checkpoint on disk before each
-// launch, so a worker name `build-{n}-{starts}` is never used twice and no other key of a stale copy is written back.
+// launch, so a worker name `build-{n}-{starts}` is never used twice. It reads the checkpoint itself: no caller copy.
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
@@ -93,7 +93,7 @@ function cutTail(kind, value, limit) {
   return { text: `[${kind}: the first ${text.length - limit} characters are cut; the last ${limit} follow]\n${tail}`, size: tail.length };
 }
 
-const renderItem = (item) => (item !== null && typeof item === 'object' && typeof item.read === 'string' ? `#### ${collapse(item.read)}\n${textOf(item)}` : textOf(item));
+const renderItem = (item) => (item !== null && typeof item === 'object' && typeof item.read === 'string' ? `#### ${printable(item.read)}\n${textOf(item)}` : textOf(item));
 
 // The documents a worker was handed (material.convention entries with a `read` path), by comparison form.
 function handedReads(material) {
@@ -291,37 +291,20 @@ function readsFromStream(outputFile, { workDir } = {}) {
 
 // ---- running a visit ----
 
-const START_CARD = 'start-card.json';
-
-// The card Build visit `visit` began with, or null when it began with none. The file holds the card of one visit, `{ visit,
-// card }`: when it names another visit (or is absent or damaged) the hand-over card as it stands now is that visit's
-// start, and is written down; when it names this one it is returned as it is, whatever the hand-over card has become.
-function startCardOf(itemDir, visit) {
-  const file = path.join(itemDir, START_CARD);
-  const text = files.readText(file);
-  let saved = null;
-  if (text !== null) { try { saved = JSON.parse(text); } catch { /* damaged: this visit's start is taken again */ } }
-  if (saved !== null && typeof saved === 'object' && saved.visit === visit && (saved.card === null || typeof saved.card === 'string')) return saved.card;
-  const card = checkpoint.readCard(itemDir);
-  files.writeJsonAtomic(file, { visit, card });
-  return card;
-}
-
 function setup(detail, extra = {}) { return { setupFault: true, detail: collapse(detail, 400), ...extra }; }
 
-// ctx (the caller's): proc, projectCard, itemDir, workDir, settingsDir, number, title, checkpoint, account, model, exec,
-//   github; optional effort, outDir (default itemDir), readPaths, brief (default the shipped brief), launchWorker and
-//   deps (the launcher and its seams), platform, env, bin.
-// `card` chooses the card handed over: 'hand-over' (default) or 'start' (see the header); `try` is only a label of the
-// result, the start card follows the checkpoint's `visit`. A signal that is already aborted returns an interrupted result
-// before anything is counted or checked.
+// ctx (the caller's): proc, projectCard, itemDir, workDir, settingsDir, number, title, account, model, exec, github;
+//   optional effort, outDir (default itemDir), readPaths, brief (default the shipped brief), launchWorker and deps (the
+//   launcher and its seams), platform, env, bin, now. The checkpoint is read from the item's folder: there is no caller
+//   copy of it. `try` is only a label of the result. A signal that is already aborted returns an interrupted result
+//   (`checkpoint: null`) before anything is read, counted or checked.
 // -> { outcome, reason, detail, block, card, outputFile, tallyFile, name, starts, checkpoint }
 //    | { refused: kind[], over } | { setupFault: true, detail, checkpoint? (once the start was written) }
-async function runBuild({ ctx, try: tryNo, material = {}, signal, card: which = 'hand-over' }) {
+async function runBuild({ ctx, try: tryNo, material = {}, signal }) {
   if (signal && signal.aborted) {
     return {
       outcome: 'interrupted', reason: signal.reason === 'pause' ? 'pause' : 'engine-restart', detail: null, block: null,
-      card: { status: 'none', text: null }, outputFile: null, tallyFile: null, name: null, starts: null, try: tryNo, checkpoint: ctx.checkpoint,
+      card: { status: 'none', text: null }, outputFile: null, tallyFile: null, name: null, starts: null, try: tryNo, checkpoint: null,
     };
   }
   const step = implementStep(ctx.proc);
@@ -336,15 +319,13 @@ async function runBuild({ ctx, try: tryNo, material = {}, signal, card: which = 
     if (workspace.isTracked({ exec, github, workDir, file: CARD_FILE })) return setup(`${CARD_FILE} is tracked in the repository; the engine cannot use it for the card`);
     const stuck = removeCardFile(workDir);
     if (stuck) return setup(stuck);
-    const brief = ctx.brief !== undefined ? ctx.brief : fs.readFileSync(path.join(BRIEFS_DIR, `${step.brief}.md`), 'utf8');
     const onDisk = checkpoint.readCheckpoint(itemDir);
-    const visit = onDisk && Number.isInteger(onDisk.visit) ? onDisk.visit : ctx.checkpoint && ctx.checkpoint.visit;
-    if (!Number.isInteger(visit)) return setup('the checkpoint has no visit; the card a Build visit began with is kept per visit');
-    const start = startCardOf(itemDir, visit);
-    const earlier = which === 'start' ? start : checkpoint.readCard(itemDir);
-    const { text } = buildInput({ proc: ctx.proc, brief, card: earlier !== null ? earlier : `#${ctx.number} ${ctx.title}`, material, projectCard });
-    starts = Math.max((ctx.checkpoint && ctx.checkpoint.starts) || 0, (onDisk && onDisk.starts) || 0) + 1;
-    written = checkpoint.writeCheckpoint(itemDir, checkpoint.bump(onDisk || ctx.checkpoint, { starts }), ctx.now);
+    if (onDisk === null) return setup('there is no checkpoint on disk; the engine writes it before a Build launch');
+    if (onDisk.startCard === undefined) return setup('the checkpoint has no startCard; the card a try starts from is written with its startTree');
+    const brief = ctx.brief !== undefined ? ctx.brief : fs.readFileSync(path.join(BRIEFS_DIR, `${step.brief}.md`), 'utf8');
+    const { text } = buildInput({ proc: ctx.proc, brief, card: onDisk.startCard !== null ? onDisk.startCard : `#${ctx.number} ${ctx.title}`, material, projectCard });
+    starts = (onDisk.starts || 0) + 1;
+    written = checkpoint.writeCheckpoint(itemDir, checkpoint.bump(onDisk, { starts }), ctx.now);
     name = `build-${ctx.number}-${starts}`;
     const opts = {
       step, worker: ctx.proc.worker, input: text, model: ctx.model, account: ctx.account, name,
