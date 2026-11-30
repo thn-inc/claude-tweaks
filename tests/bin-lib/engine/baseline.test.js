@@ -1,0 +1,292 @@
+'use strict';
+// The v6 baseline (#6389): the median weighted points per merged size:low record of v6's session lane. Every test
+// builds its own archive, transcripts and fake gh runner; nothing reads the real machine.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { scratchDir } = require('../../helpers/tmp-dir');
+const { readText } = require('../../helpers/read-skill');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const baseline = require(path.join(LIB, 'engine', 'baseline'));
+const { RULE, MAX_RECORDS, selectRuns, tokensOf, pointsOf, median, validateBaseline, run } = baseline;
+
+const WEIGHTS_FILE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'weights.json');
+const WEIGHTS = JSON.parse(readText(WEIGHTS_FILE));
+const NOW = new Date('2026-11-30T12:00:00Z');
+
+const line = (id, model, [input, output, cacheWrite, cacheRead]) => JSON.stringify({
+  timestamp: '2026-11-01T00:00:00Z', type: 'assistant',
+  message: {
+    id, role: 'assistant', model,
+    usage: { input_tokens: input, output_tokens: output, cache_creation_input_tokens: cacheWrite, cache_read_input_tokens: cacheRead },
+  },
+});
+
+// A fixture world: a temp archive, a temp config dir, an engine dir holding the example weights, and a gh table.
+function world() {
+  const root = scratchDir('baseline-test-');
+  const archive = path.join(root, 'archive');
+  const config = path.join(root, 'config');
+  const engine = path.join(root, 'engine');
+  fs.mkdirSync(archive, { recursive: true });
+  fs.mkdirSync(path.join(config, 'projects', '-proj'), { recursive: true });
+  fs.mkdirSync(engine, { recursive: true });
+  fs.copyFileSync(WEIGHTS_FILE, path.join(engine, 'weights.json'));
+  const prs = new Map();
+  const issues = new Map();
+  const calls = [];
+  const w = {
+    root, archive, config, engine, prs, issues, calls,
+    addRun(runId, { sessionId, pr, lane, ownerOnly = false } = {}) {
+      const dir = path.join(w.archive, runId);
+      fs.mkdirSync(dir, { recursive: true });
+      const state = ownerOnly ? { owner: { sessionId } } : { sessionId, owner: { sessionId } };
+      if (pr !== undefined) state.pr = { number: pr, url: 'x' };
+      fs.writeFileSync(path.join(dir, 'run-state.json'), JSON.stringify(state));
+      if (lane) fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ lane }));
+    },
+    addTranscript(sessionId, lines, subagents = {}) {
+      const base = path.join(config, 'projects', '-proj');
+      fs.writeFileSync(path.join(base, `${sessionId}.jsonl`), lines.join('\n') + '\n');
+      for (const [rel, subLines] of Object.entries(subagents)) {
+        const file = path.join(base, sessionId, 'subagents', rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, subLines.join('\n') + '\n');
+      }
+    },
+    // One record that qualifies on every filter.
+    addQualifying(record, { mergedAt, runId, outputTokens = 1000000 }) {
+      const sessionId = `s-${record}`;
+      const pr = 10000 + record;
+      w.addRun(runId || `2026-11-01T000000-record-${record}`, { sessionId, pr });
+      w.addTranscript(sessionId, [line(`m-${record}`, 'claude-opus-5-5', [0, outputTokens, 0, 0])]);
+      prs.set(pr, { state: 'MERGED', mergedAt, closingIssuesReferences: [{ number: record }] });
+      issues.set(record, { labels: [{ name: 'size:low' }], state: 'CLOSED' });
+    },
+    runner(args) {
+      calls.push(args.join(' '));
+      if (args[0] === 'pr' && args[1] === 'view' && args[3] === '--json' && args[4] === 'state,mergedAt,closingIssuesReferences') {
+        const pr = prs.get(Number(args[2]));
+        if (!pr) throw new Error(`no pr ${args[2]}`);
+        return JSON.stringify(pr);
+      }
+      if (args[0] === 'issue' && args[1] === 'view' && args[3] === '--json' && args[4] === 'labels,state') {
+        const issue = issues.get(Number(args[2]));
+        if (!issue) throw new Error(`no issue ${args[2]}`);
+        return JSON.stringify(issue);
+      }
+      throw new Error(`unexpected ${args.join(' ')}`);
+    },
+    io() {
+      const out = { stdout: '', stderr: '' };
+      out.deps = {
+        runner: w.runner, now: NOW, env: {}, homedir: root,
+        stdout: (s) => { out.stdout += s; }, stderr: (s) => { out.stderr += s; },
+        git: () => { throw new Error('git not expected'); },
+      };
+      return out;
+    },
+    argv() { return ['--archive', w.archive,'--config-dir', config, '--engine-dir', engine]; },
+    written() { return JSON.parse(readText(path.join(engine, 'baseline.json'))); },
+  };
+  return w;
+}
+
+const day = (n) => `2026-10-${String(n).padStart(2, '0')}T10:00:00Z`;
+
+test('AC4.1: baseline.json names its records, date and counting rule, and is marked thin with fewer than ten records', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  w.addQualifying(2, { mergedAt: day(2) });
+  w.addQualifying(3, { mergedAt: day(3) });
+  const io = w.io();
+  const code = await run(w.argv(), io.deps);
+  assert.strictEqual(code, 0, io.stderr);
+  const b = w.written();
+  assert.deepStrictEqual(validateBaseline(b), { ok: true, errors: [] });
+  assert.deepStrictEqual(b.records.map((r) => r.record), [3, 2, 1]);
+  assert.strictEqual(b.date, '2026-11-30');
+  assert.strictEqual(b.rule, RULE);
+  assert.strictEqual(b.thin, true);
+  assert.strictEqual(b.weights, WEIGHTS.measured);
+  assert.strictEqual(io.stdout, `baseline: 1.35 over 3 records, thin -> ${path.join(w.engine, 'baseline.json')}\n`);
+});
+
+test('AC4.1: ten records are not thin', async () => {
+  const ten = world();
+  for (let r = 1; r <= 10; r++) ten.addQualifying(r, { mergedAt: day(r) });
+  const io = ten.io();
+  assert.strictEqual(await run(ten.argv(), io.deps), 0, io.stderr);
+  const b = ten.written();
+  assert.strictEqual(b.thin, false);
+  assert.strictEqual(b.records.length, 10);
+  assert.ok(!io.stdout.includes('thin'));
+
+  const many = world();
+  // Record 1 is merged earliest but its run id is the newest of all.
+  many.addQualifying(1, { mergedAt: day(1), runId: '2026-11-29T000000-record-1' });
+  for (let r = 2; r <= 31; r++) many.addQualifying(r, { mergedAt: day(r) });
+  const io2 = many.io();
+  assert.strictEqual(await run(many.argv(), io2.deps), 0, io2.stderr);
+  const b2 = many.written();
+  assert.strictEqual(b2.records.length, MAX_RECORDS);
+  assert.deepStrictEqual(b2.records.map((r) => r.record), Array.from({ length: 30 }, (_, i) => 31 - i));
+  const merged = b2.records.map((r) => r.mergedAt);
+  assert.deepStrictEqual(merged, [...merged].sort().reverse());
+  assert.ok(!b2.records.some((r) => r.record === 1));
+});
+
+test('a message split over lines counts once', async () => {
+  const w = world();
+  w.addTranscript('s-split', [
+    line('m1', 'claude-opus-5-5', [5, 10, 1000, 2000]),
+    line('m1', 'claude-opus-5-5', [5, 150, 1000, 2000]),
+    line('m1', 'claude-opus-5-5', [5, 300, 1000, 2000]),
+  ]);
+  const tokens = await tokensOf([path.join(w.config, 'projects', '-proj', 's-split.jsonl')]);
+  assert.deepStrictEqual(tokens, { opus: { input: 5, output: 300, cacheWrite: 1000, cacheRead: 2000 } });
+});
+
+test('subagent transcripts count with the session', async () => {
+  const w = world();
+  w.addRun('2026-11-01T000000-record-5', { sessionId: 's-5', pr: 105 });
+  w.addTranscript('s-5', [line('m1', 'claude-opus-5-5', [1, 10, 0, 0])], {
+    'agent-a.jsonl': [line('m2', 'claude-sonnet-5', [2, 20, 0, 0])],
+    'workflows/w1/agent-b.jsonl': [line('m3', 'claude-opus-5-5', [3, 30, 0, 0])],
+  });
+  w.prs.set(105, { state: 'MERGED', mergedAt: day(5), closingIssuesReferences: [{ number: 5 }] });
+  w.issues.set(5, { labels: [{ name: 'size:low' }], state: 'CLOSED' });
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const [rec] = w.written().records;
+  assert.deepStrictEqual(rec.tokens, {
+    opus: { input: 4, output: 40, cacheWrite: 0, cacheRead: 0 },
+    sonnet: { input: 2, output: 20, cacheWrite: 0, cacheRead: 0 },
+  });
+});
+
+test('the default archive is the main checkout\'s', async () => {
+  const w = world();
+  const main = path.join(w.root, 'main');
+  const archive = path.join(main, '.claude-tweaks', 'pipelines', 'archive');
+  fs.mkdirSync(path.dirname(archive), { recursive: true });
+  fs.renameSync(w.archive, archive);
+  w.archive = archive;
+  w.addQualifying(1, { mergedAt: day(1) });
+  const io = w.io();
+  const gitCalls = [];
+  io.deps.git = (args) => {
+    gitCalls.push(args.join(' '));
+    if (args.join(' ') === 'rev-parse --path-format=absolute --git-common-dir') return `${path.join(main, '.git')}\n`;
+    throw new Error(`unexpected git ${args.join(' ')}`);
+  };
+  const code = await run(['--config-dir', w.config, '--engine-dir', w.engine], io.deps);
+  assert.strictEqual(code, 0, io.stderr);
+  assert.deepStrictEqual(gitCalls, ['rev-parse --path-format=absolute --git-common-dir']);
+  assert.deepStrictEqual(w.written().records.map((r) => r.record), [1]);
+});
+
+test('points are tokens weighted per million', () => {
+  assert.strictEqual(pointsOf({ opus: { input: 0, output: 1000000, cacheWrite: 0, cacheRead: 0 } }, WEIGHTS), 1.35);
+  assert.strictEqual(median([1, 3, 2]), 2);
+  assert.strictEqual(median([1, 2, 3, 4]), 2.5);
+  assert.strictEqual(median([]), null);
+});
+
+test('a session shared by two runs is left out', () => {
+  const w = world();
+  w.addRun('2026-11-01T000000-record-1', { sessionId: 'shared', pr: 101 });
+  w.addRun('2026-11-02T000000-record-2', { sessionId: 'shared', pr: 102, ownerOnly: true });
+  w.addRun('2026-11-03T000000-record-3', { sessionId: 'alone', pr: 103 });
+  assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [3]);
+});
+
+test('a driver-lane run, a standalone run and a multi-record run are left out', () => {
+  const w = world();
+  w.addRun('2026-11-01T000000-record-7', { sessionId: 'a', pr: 101, lane: 'driver' });
+  w.addRun('2026-11-02T000000-record-7-standalone', { sessionId: 'b', pr: 102 });
+  w.addRun('2026-11-03T000000-spec-7-8', { sessionId: 'c', pr: 103 });
+  w.addRun('2026-11-04T000000-record-9', { sessionId: 'd', pr: 104, lane: 'express' });
+  w.addRun('2026-11-05T000000-record-10', { sessionId: 'e' });
+  assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }), [
+    { runId: '2026-11-04T000000-record-9', record: 9, sessionId: 'd', pr: 104 },
+  ]);
+});
+
+test('a record not merged by its pull request, or not size:low, is left out', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  w.addQualifying(2, { mergedAt: day(2) });
+  w.addQualifying(3, { mergedAt: day(3) });
+  w.addQualifying(4, { mergedAt: day(4) });
+  w.prs.get(10001).state = 'CLOSED';
+  w.prs.get(10002).closingIssuesReferences = [{ number: 99 }];
+  w.issues.get(3).labels = [{ name: 'size:medium' }];
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const b = w.written();
+  assert.deepStrictEqual(b.records.map((r) => r.record), [4]);
+  assert.deepStrictEqual(b.skipped.map((s) => s.record).sort(), [1, 2, 3]);
+});
+
+test('a failed gh call is skipped as gh-failed', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  w.addQualifying(2, { mergedAt: day(2) });
+  w.prs.delete(10001);
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const b = w.written();
+  assert.deepStrictEqual(b.records.map((r) => r.record), [2]);
+  assert.deepStrictEqual(b.skipped, [{ record: 1, reason: 'gh-failed' }]);
+});
+
+test('an unweighted model\'s tokens are listed and add no points', async () => {
+  const w = world();
+  w.addRun('2026-11-01T000000-record-6', { sessionId: 's-6', pr: 106 });
+  w.addTranscript('s-6', [
+    line('m1', 'claude-opus-5-5', [0, 1000000, 0, 0]),
+    line('m2', 'claude-haiku-5-5', [10, 2000000, 0, 0]),
+  ]);
+  w.prs.set(106, { state: 'MERGED', mergedAt: day(6), closingIssuesReferences: [{ number: 6 }] });
+  w.issues.set(6, { labels: [{ name: 'size:low' }], state: 'CLOSED' });
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const [rec] = w.written().records;
+  assert.deepStrictEqual(Object.keys(rec.tokens).sort(), ['claude-haiku-5-5', 'opus']);
+  assert.deepStrictEqual(rec.unweighted, ['claude-haiku-5-5']);
+  assert.strictEqual(rec.points, 1.35);
+});
+
+test('no weights file stops with a message', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  fs.rmSync(path.join(w.engine, 'weights.json'));
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 1);
+  assert.match(io.stderr, /weights\.json/);
+  assert.match(io.stderr, /docs\/engine-setup\.md/);
+  assert.strictEqual(io.stderr.trim().split('\n').length, 1);
+  assert.deepStrictEqual(fs.readdirSync(w.engine), []);
+});
+
+test('a bad flag exits 2', async () => {
+  const w = world();
+  const io = w.io();
+  assert.strictEqual(await run(['--nope'], io.deps), 2);
+  assert.strictEqual(await run(['--archive'], io.deps), 2);
+  assert.strictEqual(io.stderr.trim().split('\n').length, 2);
+});
+
+test('validateBaseline rejects a thin flag that disagrees with the count', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  w.addQualifying(2, { mergedAt: day(2) });
+  w.addQualifying(3, { mergedAt: day(3) });
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const valid = w.written();
+  assert.strictEqual(validateBaseline(valid).ok, true);
+  assert.strictEqual(validateBaseline({ ...valid, thin: false }).ok, false);
+});
