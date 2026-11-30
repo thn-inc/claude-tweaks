@@ -2,8 +2,6 @@
 
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 const { parseProjectCard, validateProjectCard } = require('../../../plugin/bin/lib/engine/shapes.js');
@@ -12,6 +10,7 @@ const { isSensitivePath } = require('../../../plugin/bin/lib/issues/blast-radius
 
 const ROOT = path.join(__dirname, '..', '..', '..');
 const { readText } = require(path.join(ROOT, 'tests', 'helpers', 'read-skill'));
+const { scratchDir, removeScratchDir } = require(path.join(ROOT, 'tests', 'helpers', 'tmp-dir'));
 const CARD = path.join(ROOT, '.claude-tweaks', 'project-card.yml');
 const POLICY = path.join(ROOT, '.claude-tweaks', 'policy.yml');
 const WORKFLOW = path.join(ROOT, '.github', 'workflows', 'test.yml');
@@ -40,7 +39,7 @@ function listsAgree(guarded, sensitive) {
 }
 
 function readSensitive() {
-  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-card-home-'));
+  const tmpHome = scratchDir('ct-card-home-');
   try {
     return resolveBlastRadiusConfig({
       git: () => ROOT + '\n',
@@ -50,7 +49,7 @@ function readSensitive() {
       homeDir: tmpHome,
     });
   } finally {
-    fs.rmSync(tmpHome, { recursive: true, force: true });
+    removeScratchDir(tmpHome);
   }
 }
 

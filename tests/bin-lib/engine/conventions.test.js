@@ -1,12 +1,12 @@
 'use strict';
 
-const { test, before, after } = require('node:test');
+const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 const { readText } = require('../../helpers/read-skill');
+const { scratchDir } = require('../../helpers/tmp-dir');
 const { parseProjectCard } = require('../../../plugin/bin/lib/engine/shapes.js');
 const { checkConventions, sourceHash, SOURCE_LINE } = require('../../../plugin/bin/lib/engine/conventions.js');
 
@@ -20,23 +20,18 @@ const COPIED = [
 ];
 
 let card;
-const temps = [];
 
 before(() => {
   card = parseProjectCard(readText(path.join(ROOT, '.claude-tweaks', 'project-card.yml')));
 });
 
-after(() => {
-  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
-});
-
-// A temp root holding the repo's short and long documents and the card at the same relative paths.
+// A temp root holding the repo's short and long documents and the card at the same relative paths, written as LF
+// text whatever the checkout's line endings, so a test that wants CRLF builds it from LF.
 function tempRoot() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'conventions-'));
-  temps.push(dir);
+  const dir = scratchDir('conventions-');
   for (const rel of COPIED) {
     fs.mkdirSync(path.join(dir, path.dirname(rel)), { recursive: true });
-    fs.copyFileSync(path.join(ROOT, rel), path.join(dir, rel));
+    fs.writeFileSync(path.join(dir, rel), readText(path.join(ROOT, rel)));
   }
   return dir;
 }
@@ -89,11 +84,16 @@ test('CRLF long document hashes like LF', () => {
   assertConventionsPass(tmp, card);
 });
 
+test('a leading byte-order mark is dropped before hashing', () => {
+  assert.equal(sourceHash('\uFEFFSource\r\nx\n'), sourceHash('Source\nx\n'));
+  assert.notEqual(sourceHash('x\uFEFF'), sourceHash('x'));
+});
+
 test('a short document with no Source line fails', () => {
   const tmp = tempRoot();
   const file = path.join(tmp, 'docs/workers/skill-text.md');
   const text = fs.readFileSync(file, 'utf8');
-  assert.match(text.split('\n')[0], SOURCE_LINE);
+  assert.match(text.split(/\r?\n/)[0], SOURCE_LINE);
   fs.writeFileSync(file, text.slice(text.indexOf('\n') + 1));
   const res = checkConventions({ root: tmp, card });
   assert.equal(res.ok, false);

@@ -9,7 +9,7 @@ const { readText } = require(path.join(ROOT, 'tests', 'helpers', 'read-skill'));
 const DOC = path.join(ROOT, 'docs', 'engine-setup.md');
 
 const SHAPES = [
-  ['unix path', /(?:^|[\s"'(=:`])\/(?:Users|home)\/[^\s/`]+/],
+  ['unix path', /(?:^|[\s"'(=:`<[])\/(?:Users|home)\/[^\s/`]+/],
   ['windows path', /[A-Za-z]:\\{1,2}Users\\/],
   ['e-mail address', /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z.]+/],
   ['@-account', /(?:^|[\s(])@[A-Za-z0-9][A-Za-z0-9-]*/m],
@@ -34,6 +34,8 @@ test('AC5.1: the setup steps name no person, account or machine', () => {
 test('AC5.1 control: each personal shape is caught, by its own shape', () => {
   const cases = [
     ['/Users/someone/x', 'unix path'],
+    ['see </Users/someone/x>', 'unix path'],
+    ['see [/home/someone/x]', 'unix path'],
     ['C:\\Users\\someone', 'windows path'],
     ['C:\\\\Users\\\\someone', 'windows path'],
     ['name@example.com', 'e-mail address'],

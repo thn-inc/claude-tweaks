@@ -72,9 +72,13 @@ async function run(argv, deps = {}) {
   const configDirs = opts.configDirs.length ? opts.configDirs : [env.CLAUDE_CONFIG_DIR || path.join(homedir, '.claude')];
 
   const weightsFile = path.join(engineDir, 'weights.json');
-  if (lstatType(weightsFile).type !== 'file') {
+  // stat, not lstat: a weights.json symlinked to a regular file is read through the link.
+  let weightsStat = null;
+  try { weightsStat = fs.statSync(weightsFile); } catch { weightsStat = null; }
+  if (!weightsStat) {
     return fail(1, `weights.json not found in ${engineDir}: the maintainer writes it from the token measurement (docs/engine-setup.md); run again after`);
   }
+  if (!weightsStat.isFile()) return fail(1, `weights.json in ${engineDir} is not a regular file`);
   const weights = readJsonOrNull(weightsFile);
   const checked = validateWeights(weights);
   if (!checked.ok) return fail(1, `weights.json in ${engineDir} is not valid: ${checked.errors.join('; ')}`);

@@ -9,7 +9,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const { readText } = require('../../helpers/read-skill');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { RULE, MAX_RECORDS, selectRuns, tokensOf, pointsOf, median, validateBaseline } = require(path.join(LIB, 'engine', 'baseline'));
+const { RULE, MAX_RECORDS, selectRuns, familyOf, tokensOf, pointsOf, median, validateBaseline } = require(path.join(LIB, 'engine', 'baseline'));
 // The command line lives in tools/ (only worker.js under lib/engine/ may start a process).
 const { run } = require(path.join(__dirname, '..', '..', '..', 'tools', 'engine-baseline'));
 
@@ -215,6 +215,21 @@ test('a session that also served a run of another name is left out', () => {
   assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [10]);
 });
 
+test('a session that also serves a live run beside the archive is left out', () => {
+  const w = world();
+  // The archive's parent is the pipelines directory, where runs still in flight live.
+  const live = (runId, state) => {
+    fs.mkdirSync(path.join(w.root, runId), { recursive: true });
+    fs.writeFileSync(path.join(w.root, runId, 'run-state.json'), JSON.stringify(state));
+  };
+  w.addRun('2026-11-01T000000-record-1', { sessionId: 'live-main', pr: 101 });
+  w.addRun('2026-11-02T000000-record-2', { sessionId: 'live-owner', pr: 102 });
+  w.addRun('2026-11-03T000000-record-3', { sessionId: 'alone', pr: 103 });
+  live('2026-11-29T000000-record-50', { sessionId: 'live-main' });
+  live('2026-11-29T010000-spec-51-52', { sessionId: 'x', owner: { sessionId: 'live-owner' } });
+  assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [3]);
+});
+
 test('every record-shaped run the selection leaves out is listed in skipped with its reason', async () => {
   const w = world();
   w.addQualifying(1, { mergedAt: day(1) });
@@ -387,9 +402,67 @@ test('an unweighted model\'s tokens are listed and add no points', async () => {
   const io = w.io();
   assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
   const [rec] = w.written().records;
-  assert.deepStrictEqual(Object.keys(rec.tokens).sort(), ['claude-haiku-5-5', 'opus']);
-  assert.deepStrictEqual(rec.unweighted, ['claude-haiku-5-5']);
+  assert.deepStrictEqual(Object.keys(rec.tokens).sort(), ['haiku', 'opus']);
+  assert.deepStrictEqual(rec.unweighted, ['haiku']);
   assert.strictEqual(rec.points, 1.35);
+});
+
+test('model ids key by their family word for opus, sonnet, haiku and fable, and by the full id otherwise', () => {
+  assert.strictEqual(familyOf('claude-opus-5-5'), 'opus');
+  assert.strictEqual(familyOf('claude-sonnet-5'), 'sonnet');
+  assert.strictEqual(familyOf('claude-haiku-5-5'), 'haiku');
+  assert.strictEqual(familyOf('claude-fable-5-2'), 'fable');
+  assert.strictEqual(familyOf('claude-3-5-haiku-20241022'), 'haiku');
+  assert.strictEqual(familyOf('claude-mystery-1'), null);
+  assert.strictEqual(familyOf('gpt-haiku'), null);
+  assert.strictEqual(familyOf('<synthetic>'), null);
+  assert.strictEqual(familyOf(undefined), null);
+});
+
+// A record whose session used opus and haiku, run with weights.json holding `haiku` as given (or not at all).
+async function haikuRecord(haiku) {
+  const w = world();
+  const weights = { ...WEIGHTS };
+  if (haiku !== undefined) weights.haiku = haiku;
+  fs.writeFileSync(path.join(w.engine, 'weights.json'), JSON.stringify(weights));
+  w.addRun('2026-11-01T000000-record-6', { sessionId: 's-6', pr: 106 });
+  w.addTranscript('s-6', [
+    line('m1', 'claude-opus-5-5', [0, 1000000, 0, 0]),
+    line('m2', 'claude-haiku-5-5', [0, 2000000, 0, 0]),
+    line('m3', 'claude-fable-5-2', [0, 4000000, 0, 0]),
+  ]);
+  w.prs.set(106, { state: 'MERGED', mergedAt: day(6), closingIssuesReferences: [{ number: 6 }] });
+  w.issues.set(6, { labels: [{ name: 'size:low' }], state: 'CLOSED' });
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const [rec] = w.written().records;
+  assert.deepStrictEqual(Object.keys(rec.tokens).sort(), ['fable', 'haiku', 'opus']);
+  return rec;
+}
+
+test('a model family weights.json has an entry for is weighted, whatever the family', async () => {
+  const rec = await haikuRecord({ input: 0.05, output: 0.25, cacheWrite: 0.06, cacheRead: 0.001 });
+  assert.deepStrictEqual(rec.unweighted, ['fable']);
+  assert.strictEqual(rec.points, 1.35 + 2 * 0.25);
+});
+
+test('a model family with no entry, or an entry missing a kind or holding a bad number, stays unweighted', async () => {
+  for (const haiku of [
+    undefined,
+    { input: 0.05, output: 0.25, cacheWrite: 0.06 },
+    { input: 0.05, output: -0.25, cacheWrite: 0.06, cacheRead: 0.001 },
+    { input: 0.05, output: '0.25', cacheWrite: 0.06, cacheRead: 0.001 },
+    [0.05, 0.25, 0.06, 0.001],
+  ]) {
+    const rec = await haikuRecord(haiku);
+    assert.deepStrictEqual(rec.unweighted, ['fable', 'haiku'], JSON.stringify(haiku));
+    assert.strictEqual(rec.points, 1.35, JSON.stringify(haiku));
+  }
+});
+
+test('a weights.json entry for a model the record did not use adds nothing', () => {
+  const tokens = { opus: { input: 0, output: 1000000, cacheWrite: 0, cacheRead: 0 } };
+  assert.strictEqual(pointsOf(tokens, { ...WEIGHTS, haiku: { input: 1, output: 1, cacheWrite: 1, cacheRead: 1 } }), 1.35);
 });
 
 test('no weights file stops with a message', async () => {
@@ -402,6 +475,28 @@ test('no weights file stops with a message', async () => {
   assert.match(io.stderr, /docs\/engine-setup\.md/);
   assert.strictEqual(io.stderr.trim().split('\n').length, 1);
   assert.deepStrictEqual(fs.readdirSync(w.engine), []);
+});
+
+test('a weights.json symlinked to a regular file is read', { skip: process.platform === 'win32' ? 'symlinks need a privilege on Windows' : false }, async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  const real = path.join(w.root, 'weights-real.json');
+  fs.renameSync(path.join(w.engine, 'weights.json'), real);
+  fs.symlinkSync(real, path.join(w.engine, 'weights.json'));
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  assert.deepStrictEqual(w.written().records.map((r) => r.record), [1]);
+});
+
+test('a weights.json that is not a regular file stops naming that', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  fs.rmSync(path.join(w.engine, 'weights.json'));
+  fs.mkdirSync(path.join(w.engine, 'weights.json'));
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 1);
+  assert.match(io.stderr, /weights\.json in .* is not a regular file/);
+  assert.strictEqual(io.stderr.trim().split('\n').length, 1);
 });
 
 test('a bad flag exits 2', async () => {

@@ -12,7 +12,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { readUsage, locateTranscripts, subagentsDirFor } = require('../timing/transcript');
-const { WEIGHT_MODELS, TOKEN_KINDS, result } = require('./shapes');
+const { TOKEN_KINDS, result } = require('./shapes');
 const { lstatType } = require('../path-guard');
 const { normalizeLabelNames } = require('../issues/record-vocabulary');
 
@@ -60,8 +60,9 @@ function sessionIdsOf(state) {
 // { archiveDir, fsImpl? } -> [{ runId, record, sessionId, pr }] in run-id order. Throws when the archive cannot be
 // listed. A run is kept when its directory is one record's (not -standalone), its manifest's lane is not driver (an
 // absent manifest passes), its run-state names a session and a PR number, and no other directory of the archive, of
-// any name (standalone, multi-record, spec), names a session id it names (`sessionId` or `owner.sessionId`): the
-// session must have served that run alone. `sessionId` is the one whose transcript is read.
+// any name (standalone, multi-record, spec), nor any live run directory beside the archive in its parent, names a
+// session id it names (`sessionId` or `owner.sessionId`): the session must have served that run alone. `sessionId`
+// is the one whose transcript is read.
 function selectRuns({ archiveDir, fsImpl = fs }) {
   return selection({ archiveDir, fsImpl }).kept;
 }
@@ -80,6 +81,17 @@ function selection({ archiveDir, fsImpl = fs }) {
     const ids = sessionIdsOf(state);
     for (const id of ids) sessionCount.set(id, (sessionCount.get(id) || 0) + 1);
     if (RUN_DIR_RE.test(runId)) shaped.push({ runId, dir, state, sessionId: sessionOf(state), ids });
+  }
+  // A run still live sits beside the archive in its parent (the pipelines directory): a session it names served more
+  // than the archived run, so its ids count too. The archive itself is not one of them.
+  const archivePath = path.resolve(archiveDir);
+  const pipelinesDir = path.dirname(archivePath);
+  for (const name of fsImpl.readdirSync(pipelinesDir)) {
+    const dir = path.join(pipelinesDir, name);
+    if (dir === archivePath || lstatType(dir, { fsImpl }).type !== 'directory') continue;
+    for (const id of sessionIdsOf(readJsonOrNull(fsImpl, path.join(dir, 'run-state.json')))) {
+      sessionCount.set(id, (sessionCount.get(id) || 0) + 1);
+    }
   }
   const kept = [];
   const left = [];
@@ -101,8 +113,10 @@ function selection({ archiveDir, fsImpl = fs }) {
   return { kept, left };
 }
 
+// A model id -> its family word (the weights.json key a family's tokens are weighted by), or null for any other id,
+// which is then keyed by the full id.
 function familyOf(modelId) {
-  const m = /^claude-(?:[a-z0-9.]+-)*?(opus|sonnet)(?:-|$)/.exec(String(modelId || ''));
+  const m = /^claude-(?:[a-z0-9.]+-)*?(opus|sonnet|haiku|fable)(?:-|$)/.exec(String(modelId || ''));
   return m ? m[1] : null;
 }
 
@@ -125,7 +139,11 @@ async function tokensOf(paths) {
   return out;
 }
 
-const weightedKeys = (tokens, weights) => Object.keys(tokens).filter((k) => WEIGHT_MODELS.includes(k) && isObject(weights[k]));
+// A token key is weighted when weights.json holds an entry for it with a non-negative number per token kind: the
+// validated sonnet and opus, or any other model family the maintainer added (the validator lets extra keys through
+// unchecked, so the check is made here). Every other key is listed as unweighted.
+const isWeightEntry = (w) => isObject(w) && TOKEN_KINDS.every((k) => typeof w[k] === 'number' && Number.isFinite(w[k]) && w[k] >= 0);
+const weightedKeys = (tokens, weights) => Object.keys(tokens).filter((k) => Object.hasOwn(weights, k) && isWeightEntry(weights[k]));
 
 function pointsOf(tokens, weights) {
   let points = 0;

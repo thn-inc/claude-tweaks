@@ -13,7 +13,7 @@ const { loadProcess, workerSteps } = require('./shapes.js');
 const SOURCE_LINE = /^Source: (\S+) sha256 ([0-9a-f]{64})$/;
 
 // A Windows checkout carries CRLF; the hash and the character count are taken on the LF text.
-const normalise = (text) => text.replace(/^﻿/, '').replace(/\r\n/g, '\n');
+const normalise = (text) => text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 
 const sourceHash = (text) => createHash('sha256').update(normalise(text), 'utf8').digest('hex');
 
