@@ -30,6 +30,10 @@ const { probeBranches } = require(path.join(LIB, 'residue', 'probes', 'branches'
 const { hasRunMarker, composePrEarlyBody } = require(path.join(LIB, 'flow', 'pr-body'));
 const { runIdFromPrBody } = require(path.join(LIB, 'dispatch', 'resume-eligibility'));
 const { run: runStaleClaimPr } = require(path.join(ROOT, 'plugin', 'bin', 'stale-claim-pr'));
+const { run: runListClaims } = require(path.join(ROOT, 'plugin', 'bin', 'list-claims'));
+const { run: runReadClaims } = require(path.join(ROOT, 'plugin', 'bin', 'read-claims'));
+const { listClaimEntries } = require(path.join(LIB, 'issues', 'claim-store'));
+const { parseRepo, repoSlug } = require(path.join(LIB, 'repo-resolve'));
 
 // The storyboard's six rows, by number.
 const ROW = {
@@ -172,12 +176,16 @@ function row1Scenario() {
 
 test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pull leaves it, reconcile leaves it, the claim is live past 72h', { skip: STUB_SKIP }, async (t) => {
   const claim = engineClaim(ENGINE.issue);
-  assert.strictEqual(isStale(JSON.parse(claim.fileContent), NOW), false);
-  assert.strictEqual(classifyClaimBlob(claim.fileContent, NOW).state, 'live');
+  const classified = classifyClaimBlob(claim.fileContent, NOW);
+  assert.strictEqual(isStale(JSON.parse(claim.fileContent), NOW), false,
+    `row 1 (${ROW[1]}): v6 isStale — returned true for the engine claim (ttlHours 8760) at NOW, past the 72-hour default`);
+  assert.strictEqual(classified.state, 'live',
+    `row 1 (${ROW[1]}): v6 classifyClaimBlob — returned ${JSON.stringify(classified)} for the engine claim at NOW, not state live`);
   // Control: the same claim on the 72-hour default is stale at NOW, so NOW lies past it.
   const defaulted = JSON.parse(claim.fileContent);
   delete defaulted.ttlHours;
-  assert.strictEqual(isStale(defaulted, NOW), true);
+  assert.strictEqual(isStale(defaulted, NOW), true,
+    `row 1 (${ROW[1]}): v6 isStale control — returned false for the claim without ttlHours at NOW, so NOW is not past the 72-hour default`);
 
   // Queue pull, every pass (the neighbour-in-flight pass included).
   const scenario = row1Scenario();
@@ -197,52 +205,20 @@ test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pu
   for (const w of pullWrites) applyWrite(scenario, w);
   assertNoChange(1, {
     tool: 'queue pull',
-    writes: grouped.includes(ENGINE.issue) || naming.length ? [...pullWrites, ['<queue pull touched #7>']] : pullWrites,
+    writes: grouped.includes(ENGINE.issue) ? [...pullWrites, ['<queue pull grouped #7>']] : pullWrites,
     before: pullBefore, after: JSON.stringify(scenario), behaviour: pullBehaviour,
   });
 
   // Reconcile's releaseMerged over a scratch repo with a github-shaped origin (never fetched).
-  const repo = scratchDir('ct-coexist-row1-');
-  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
-  execFileSync('git', ['init', '-q'], { cwd: repo });
-  execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/w.git'], { cwd: repo });
   const forge = {
     claims: { [`issue-${ENGINE.issue}.json`]: { content: claim.fileContent, sha: 'engine-sha' } },
     issues: { [ENGINE.issue]: { state: 'OPEN', labels: ['ready', 'auto:build', 'size:low', 'bot:in-progress'] } },
   };
-  const { ghApi, labelDeletes, unexpected } = forgeApi(forge);
-  const prStates = createPrStateResolver({
-    root: repo,
-    deps: {
-      fetchBatch: async () => null,
-      byNumber: () => null, byBranch: () => null,
-      byNumberAsync: async () => null, byBranchAsync: async () => null,
-    },
-  });
-  const forgeBefore = JSON.stringify(forge);
-  const refsBefore = refsOf(repo);
-  // releaseMerged reads Date.now() directly: fix only Date at NOW, so its async pool's timers stay real.
-  t.mock.timers.enable({ apis: ['Date'], now: NOW });
-  let spy;
-  try {
-    assert.strictEqual(Date.now(), NOW);
-    spy = await withGhSpy(() => releaseMerged({ cwd: repo, ghApi, prStates }));
-  } finally {
-    t.mock.timers.reset();
-  }
-  const { released, skipped } = spy.result;
+  const rel = await runReleaseMerged(t, forge);
   const for7 = (list) => list.filter((e) => e.issueNumber === ENGINE.issue);
-  const reconcileBehaviour = `released ${JSON.stringify(for7(released))}, skipped ${JSON.stringify(for7(skipped))}`;
-  const spyWrites = writesIn(spy.calls);
-  for (const w of spyWrites) applyWrite(forge, w);
   assertNoChange(1, {
-    tool: 'reconcile (releaseMerged)',
-    writes: [
-      ...spyWrites, ...labelDeletes,
-      ...unexpected.map((a) => ['<unexpected ghApi>', ...a]),
-      ...(released.length ? [['<released>']] : []),
-    ],
-    before: forgeBefore + refsBefore, after: JSON.stringify(forge) + refsOf(repo), behaviour: reconcileBehaviour,
+    tool: 'reconcile (releaseMerged)', writes: rel.writes, before: rel.before, after: rel.after,
+    behaviour: `released ${JSON.stringify(for7(rel.released))}, skipped ${JSON.stringify(for7(rel.skipped))}`,
   });
 
   // Detector control: a recorded write, and a moved snapshot, each throw the row's report line.
@@ -253,7 +229,7 @@ test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pu
 // A scratch repo with a github-shaped origin (never fetched), cleaned up with t, and a pass-shared PR-state
 // resolver that finds no PR; releaseMerged runs at NOW under a Date-only mock clock.
 async function runReleaseMerged(t, forge) {
-  const repo = scratchDir('ct-coexist-row3-');
+  const repo = scratchDir('ct-coexist-release-');
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   execFileSync('git', ['init', '-q'], { cwd: repo });
   execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/w.git'], { cwd: repo });
@@ -271,14 +247,22 @@ async function runReleaseMerged(t, forge) {
   t.mock.timers.enable({ apis: ['Date'], now: NOW });
   let spy;
   try {
+    // releaseMerged reads Date.now() directly: fix only Date at NOW, so its async pool's timers stay real.
+    assert.strictEqual(Date.now(), NOW);
     spy = await withGhSpy(() => releaseMerged({ cwd: repo, ghApi, prStates }));
   } finally {
     t.mock.timers.reset();
   }
   const spyWrites = writesIn(spy.calls);
   for (const w of spyWrites) applyWrite(forge, w);
+  const { released, skipped } = spy.result;
   return {
-    released: spy.result.released, skipped: spy.result.skipped, spyWrites, labelDeletes, unexpected,
+    released, skipped, spyWrites, labelDeletes, unexpected,
+    writes: [
+      ...spyWrites, ...labelDeletes,
+      ...unexpected.map((a) => ['<unexpected ghApi>', ...a]),
+      ...(released.length ? [['<released>']] : []),
+    ],
     before: forgeBefore + refsBefore, after: JSON.stringify(forge) + refsOf(repo),
   };
 }
@@ -295,11 +279,7 @@ test('AC1.1 AC2.1 AC3.1 row 3: a closed issue — reconcile changes nothing once
     const r = await runReleaseMerged(st, forge);
     assertNoChange(3, {
       tool: 'reconcile (releaseMerged)',
-      writes: [
-        ...r.spyWrites, ...r.labelDeletes,
-        ...r.unexpected.map((a) => ['<unexpected ghApi>', ...a]),
-        ...(r.released.length ? [['<released>']] : []),
-      ],
+      writes: r.writes,
       before: r.before, after: r.after,
       behaviour: `released ${JSON.stringify(for7(r.released))}, skipped ${JSON.stringify(for7(r.skipped))}`,
     });
@@ -320,7 +300,7 @@ test('AC1.1 AC2.1 AC3.1 row 3: a closed issue — reconcile changes nothing once
     });
     const queueList = pr.ghCalls.find((a) => Array.isArray(a) && a[0] === 'issue' && a[1] === 'list' && a.includes('auto:build'));
     const wantedState = 'open';
-    const stateOf = (a) => (a ? a[a.indexOf('--state') + 1] : undefined);
+    const stateOf = (a) => (a && a.includes('--state') ? a[a.indexOf('--state') + 1] : undefined);
     assert.strictEqual(stateOf(queueList), wantedState,
       `row 3 (${ROW[3]}): v6 queue pull — queue list argv ${JSON.stringify(queueList)}; fetches ${JSON.stringify(stateOf(queueList))} issues, so a closed #7 can reach the queue`);
   });
@@ -354,10 +334,6 @@ test('AC1.1 AC2.1 AC3.1 row 3: a closed issue — reconcile changes nothing once
 
 // Tidy's claim scan (scan-procedures.md Step 4.7) lists claims with bin/list-claims.js and reads their blobs with
 // bin/read-claims.js (item 10 of _shared/github-pr-scan.md). Each runs in-process on fake deps that record every call.
-const { run: runListClaims } = require(path.join(ROOT, 'plugin', 'bin', 'list-claims'));
-const { run: runReadClaims } = require(path.join(ROOT, 'plugin', 'bin', 'read-claims'));
-const { listClaimEntries } = require(path.join(LIB, 'issues', 'claim-store'));
-const { parseRepo, repoSlug } = require(path.join(LIB, 'repo-resolve'));
 
 // The fake git answers from forge.claims ({ 'issue-N.json': { content } }); blob shas are `sha:{file}`.
 function readClaimsRun(forge) {
@@ -444,7 +420,22 @@ test('AC1.1 AC2.1 AC3.1 row 2: tidy keeps a live engine claim on an open issue a
   assert.strictEqual(control.code, 0, controlReport);
   assert.ok(controlRow, controlReport);
   assert.strictEqual(controlRow.state, 'stale', controlReport);
+
+  // The prose half: tidy's missed-bot:in-progress-removal backstop spares an issue with an active claim,
+  // which is what leaves the engine's #7 alone. Pinned live, sliced to that backstop's own step.
+  const backstops = readText(BACKSTOPS);
+  assertBackstopSpares(backstops);
+  const unspared = backstops.replace(/no active claim \(`claimed &&\s+!stale`\)/, 'no condition');
+  assert.notEqual(unspared, backstops, 'control for the backstop clause matched nothing');
+  assert.throws(() => assertBackstopSpares(unspared), { message: BACKSTOP_MESSAGE });
 });
+
+const BACKSTOPS = path.join(ROOT, 'plugin', 'skills', 'tidy', 'issue-claims-backstops.md');
+const BACKSTOP_MESSAGE = `row 2 (${ROW[2]}): tidy's bot:in-progress backstop no longer spares an issue with an active claim (claimed && !stale)`;
+function assertBackstopSpares(text) {
+  const step = sectionOf(text, /^### Backstop: missed `bot:in-progress` removal/m, /\n### /);
+  assert.ok(/has no active claim \(`claimed &&\s+!stale`\) for its number/.test(step), BACKSTOP_MESSAGE);
+}
 
 // Row 4: v6's acceptance listing has no code; it is the prose query in github-pr-scan-acceptance.md, the
 // listing's declared contract. The fenced bash block carrying the accept:pending search is pinned live.
@@ -478,11 +469,7 @@ test('AC1.1 AC2.1 AC3.1 row 4: a closed accept:pending issue is listed by the ac
   const for7 = (list) => list.filter((e) => e.issueNumber === ENGINE.issue);
   assertNoChange(4, {
     tool: 'reconcile (releaseMerged)',
-    writes: [
-      ...r.spyWrites, ...r.labelDeletes,
-      ...r.unexpected.map((a) => ['<unexpected ghApi>', ...a]),
-      ...(r.released.length ? [['<released>']] : []),
-    ],
+    writes: r.writes,
     before: r.before, after: r.after,
     behaviour: `released ${JSON.stringify(for7(r.released))}, skipped ${JSON.stringify(for7(r.skipped))}`,
   });
@@ -539,11 +526,12 @@ function assertPrScan(scanText, proceduresText) {
 
 test('AC1.1 AC2.1 AC3.1 row 5: an open engine pull request with no v6 run marker is owned by no v6 run and left alone', { skip: STUB_SKIP }, async (t) => {
   // Marker readers: the engine PR carries no run marker; the v6 PR path's own composer's body does.
-  assert.strictEqual(hasRunMarker(ENGINE_PR.body), false);
-  assert.strictEqual(runIdFromPrBody(ENGINE_PR.body), null);
+  const r5 = `row 5 (${ROW[5]}): v6`;
+  assert.strictEqual(hasRunMarker(ENGINE_PR.body), false, `${r5} hasRunMarker — returned true for the engine PR body`);
+  assert.strictEqual(runIdFromPrBody(ENGINE_PR.body), null, `${r5} runIdFromPrBody — returned ${JSON.stringify(runIdFromPrBody(ENGINE_PR.body))} for the engine PR body`);
   const v6Body = composePrEarlyBody({ runId: V6_RUN, specSummary: 'a summary', target: '#7', nextStep: 'review', fixesLines: ['Fixes #7'], runDir: `/repo/.claude-tweaks/pipelines/${V6_RUN}` });
-  assert.strictEqual(hasRunMarker(v6Body), true);
-  assert.strictEqual(runIdFromPrBody(v6Body), V6_RUN);
+  assert.strictEqual(hasRunMarker(v6Body), true, `${r5} hasRunMarker control — returned false for a v6-composed body`);
+  assert.strictEqual(runIdFromPrBody(v6Body), V6_RUN, `${r5} runIdFromPrBody control — returned ${JSON.stringify(runIdFromPrBody(v6Body))} for a v6-composed body, not ${V6_RUN}`);
 
   // Tidy's PR listing (prose): each pinned fact passes live and goes red, with its own message, when altered.
   const scan = readText(path.join(ROOT, 'plugin', 'skills', '_shared', 'github-pr-scan.md'));
@@ -572,7 +560,7 @@ test('AC1.1 AC2.1 AC3.1 row 5: an open engine pull request with no v6 run marker
     const deps = {
       ghAvailable: () => true,
       remoteUrl: () => 'https://github.com/acme/w.git',
-      parseRepo: require(path.join(LIB, 'repo-resolve')).parseRepo,
+      parseRepo,
       gh: (args) => { ghCalls.push(['pr', ...args]); return JSON.stringify([{ url: 'https://github.com/acme/w/pull/9', body, isCrossRepository: false }]); },
       // The engine leg is the shared engine claim blob (ttlHours 8760); the v6 leg is the same blob under a v6 run id.
       readFile: () => (claimRunId === ENGINE.runId ? engineClaim(ENGINE.issue).fileContent : JSON.stringify({ ...JSON.parse(engineClaim(ENGINE.issue).fileContent), runId: claimRunId })),
@@ -587,10 +575,10 @@ test('AC1.1 AC2.1 AC3.1 row 5: an open engine pull request with no v6 run marker
     const behaviour = `exit ${r.code}, verdict ${JSON.stringify(r.verdict)} for a claim of run ${claimRunId}`;
     // The helper holds no forge state of its own, so the snapshot is a constant; its recorded gh writes are the evidence.
     assertNoChange(5, { tool: 'stale-claim-pr.js', writes: [...r.writes, ...(r.verdict.match ? [['<paired a run with PR 9>']] : [])], before: 'x', after: 'x', behaviour });
-    assert.strictEqual(r.code, 0, behaviour);
+    assert.strictEqual(r.code, 0, `row 5 (${ROW[5]}): v6 stale-claim-pr.js — ${behaviour}`);
   }
   const marked = staleClaimPr(V6_RUN, v6Body);
-  assert.strictEqual(marked.verdict.match, true, `control: a marked PR matches the same claim; verdict ${JSON.stringify(marked.verdict)}`);
+  assert.strictEqual(marked.verdict.match, true, `row 5 (${ROW[5]}): v6 stale-claim-pr.js control: a marked PR matches the same claim; verdict ${JSON.stringify(marked.verdict)}`);
 
   // Reconcile: pruneRemote with PR 9 OPEN for item/7-1; both repos' refs and the forge calls stay as they were.
   const { dir, origin } = itemBranchFixture(t);
@@ -607,8 +595,10 @@ test('AC1.1 AC2.1 AC3.1 row 5: an open engine pull request with no v6 run marker
 
 test('AC1.1 AC2.1 AC3.1 row 6: a kept item/7-1 branch is not a v6 run branch — reconcile and the residue probe leave it', { skip: STUB_SKIP }, async (t) => {
   // Scope: item/{issue}-{run} is in no v6 branch scope; a v6 run branch is.
-  assert.strictEqual(inScope(ENGINE.branch, []), false);
-  assert.strictEqual(inScope('worktree-flow-record-7', []), true);
+  assert.strictEqual(inScope(ENGINE.branch, []), false,
+    `row 6 (${ROW[6]}): v6 inScope — returned true for ${ENGINE.branch}, so reconcile's branch scope covers it`);
+  assert.strictEqual(inScope('worktree-flow-record-7', []), true,
+    `row 6 (${ROW[6]}): v6 inScope control — returned false for a v6 run branch`);
 
   const { dir, origin } = itemBranchFixture(t);
   const before = refsOf(dir) + refsOf(origin);
@@ -647,9 +637,9 @@ test('AC1.1 AC2.1 AC3.1 row 6: a kept item/7-1 branch is not a v6 run branch —
   git(dir, 'push', 'origin', 'main', 'item/8-1');
   const beforeControl = refsOf(dir) + refsOf(origin);
   const controlProbe = probeBranches({ scope: { ran: true }, integrationBranch: 'origin/main', run: gitIn });
-  assert.strictEqual(controlProbe.ran, true, controlProbe.reason);
+  assert.strictEqual(controlProbe.ran, true, `row 6 (${ROW[6]}): v6 residue probe control did not run: ${controlProbe.reason}`);
   const names = (r) => r.findings.map((f) => f.subject);
-  assert.ok(names(controlProbe).includes('origin/item/8-1'), `control: the probe lists the merged branch; findings ${JSON.stringify(names(controlProbe))}`);
-  assert.ok(!names(controlProbe).includes(`origin/${ENGINE.branch}`), `control: the probe still does not name unmerged ${ENGINE.branch}; findings ${JSON.stringify(names(controlProbe))}`);
-  assert.strictEqual(refsOf(dir) + refsOf(origin), beforeControl, 'control: the probe call moved a ref');
+  assert.ok(names(controlProbe).includes('origin/item/8-1'), `row 6 (${ROW[6]}): v6 residue probe control: the probe lists the merged branch; findings ${JSON.stringify(names(controlProbe))}`);
+  assert.ok(!names(controlProbe).includes(`origin/${ENGINE.branch}`), `row 6 (${ROW[6]}): v6 residue probe control: the probe still does not name unmerged ${ENGINE.branch}; findings ${JSON.stringify(names(controlProbe))}`);
+  assert.strictEqual(refsOf(dir) + refsOf(origin), beforeControl, `row 6 (${ROW[6]}): v6 residue probe control: the probe call moved a ref`);
 });
