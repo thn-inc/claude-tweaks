@@ -591,3 +591,128 @@ test('AC9.2: check-approval hands filing the rows, and blockers stay from Waits 
   assert.deepStrictEqual(docs.blockers, [{ kind: 'sibling', ref: 'Decomposition branch' }]);
   assert.deepStrictEqual(out.filing.file.find((e) => e.name === 'Parser').rows, []);
 });
+
+// --- check-blockers (#6404) ---
+const unit = (name, keyFiles, extra = {}) => ({ name, risk: 'low', body: '', keyFiles, ...extra });
+const writeUnits = (t, value) => {
+  const file = path.join(scratch(t), 'units.json');
+  fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+  return file;
+};
+const COLLIDING_UNITS = [
+  unit('Docs and help', [{ path: 'plugin/a.js', change: 'modify' }]),
+  unit('Skill steps', [{ path: 'plugin/a.js', change: 'modify' }]),
+];
+const blockersFolder = (t) => orderFolder(t, blockersDesign(AC9_PART_ROWS, AC9_BROWS));
+
+test('check-blockers prints the flags for a drafted units file', (t) => {
+  const r = call(['check-blockers', '--folder', blockersFolder(t), '--units', writeUnits(t, COLLIDING_UNITS)], '/');
+  assert.strictEqual(r.code, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.ok, true);
+  assert.strictEqual(out.checked, 1);
+  assert.strictEqual(out.flagged, 1);
+  assert.deepStrictEqual(out.flags.map((f) => f.flag), ['collide']);
+  for (const k of ['noKeyFiles', 'unmatched', 'uncarried']) assert.ok(Array.isArray(out[k]), k);
+});
+
+test('AC4.1: check-blockers on a folder with no blockers table exits 1 naming the reason and writes nothing', (t) => {
+  const folder = orderFolder(t);
+  const before = fs.readFileSync(path.join(folder, 'design.md'));
+  const listing = fs.readdirSync(folder);
+  const r = call(['check-blockers', '--folder', folder, '--units', writeUnits(t, COLLIDING_UNITS)], '/');
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(JSON.parse(r.stdout), { ok: false, reason: 'no-blockers-table' });
+  assert.ok(before.equals(fs.readFileSync(path.join(folder, 'design.md'))));
+  assert.deepStrictEqual(fs.readdirSync(folder), listing);
+});
+
+test('check-blockers on a folder with no blockers table exits 1 even when the units file is malformed', (t) => {
+  const r = call(['check-blockers', '--folder', orderFolder(t), '--units', writeUnits(t, '{not json')], '/');
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(JSON.parse(r.stdout), { ok: false, reason: 'no-blockers-table' });
+});
+
+test('AC5.1: check-blockers writes nothing and calls no remote', (t) => {
+  const folder = blockersFolder(t);
+  const bare = orderFolder(t);
+  const units = writeUnits(t, COLLIDING_UNITS);
+  const MUTATORS = ['writeFile', 'appendFile', 'mkdir', 'mkdtemp', 'rm', 'rmdir', 'unlink', 'rename', 'copyFile', 'cp', 'symlink', 'link', 'truncate', 'open', 'createWriteStream'];
+  const recorded = [];
+  const trapFs = { ...fs };
+  for (const name of MUTATORS) {
+    for (const n of [name, `${name}Sync`]) trapFs[n] = () => { recorded.push(`fs.${n}`); throw new Error(`fs.${n} called`); };
+  }
+  trapFs.promises = new Proxy({}, { get: (_, k) => () => { recorded.push(`fs.promises.${String(k)}`); throw new Error('promises called'); } });
+  const deps = { fs: trapFs, remoteUrl: () => { recorded.push('remoteUrl'); throw new Error('remote called'); } };
+  const codes = [
+    call(['check-blockers', '--folder', folder, '--units', units], '/', deps).code,
+    call(['check-blockers', '--folder', bare, '--units', units], '/', deps).code,
+    call(['check-blockers', '--folder', folder, '--units', path.join(folder, 'missing.json')], '/', deps).code,
+  ];
+  assert.deepStrictEqual(recorded, []);
+  assert.deepStrictEqual(codes, [0, 1, 2]);
+  // Positive control: a verb that does write trips the same trap, so an empty record above is not a dead trap.
+  call(['mark-filed', '--folder', bare, '--marks', writeMarks(t, { Parser: `${REPO}#7001` })], '/', deps);
+  assert.ok(recorded.some((n) => /^fs\.writeFileSync$/.test(n)), JSON.stringify(recorded));
+});
+
+test('malformed --units exits 2 naming the field', (t) => {
+  const folder = blockersFolder(t);
+  const good = () => unit('Skill steps', [{ path: 'a.js', change: 'new' }]);
+  const cases = [
+    ['{not json', /not valid JSON/],
+    [{ name: 'x' }, /array/],
+    [[good(), { ...good(), name: undefined }], /entry 1: name must be a non-empty string/],
+    [[{ ...good(), name: '  ' }], /entry 0: name must be a non-empty string/],
+    [[{ ...good(), risk: undefined }], /entry 0: risk must be low, medium or high/],
+    [[{ ...good(), keyFiles: ['a.js'] }], /entry 0: keyFiles\[0\]\.path must be a string/],
+    [[{ ...good(), body: 3 }], /entry 0: body must be a string/],
+    [[{ ...good(), keyFiles: undefined }], /entry 0: keyFiles must be an array/],
+    [[good(), good(), { ...good(), risk: 'urgent' }], /entry 2: risk must be low, medium or high/],
+    [[{ ...good(), keyFiles: [{ path: 'a.js', change: 'edit' }] }], /entry 0: keyFiles\[0\]\.change must be new or modify/],
+    [[{ ...good(), keyFiles: [{ path: 4, change: 'new' }] }], /entry 0: keyFiles\[0\]\.path must be a string/],
+    [[{ ...good(), keyFiles: [null] }], /entry 0: keyFiles\[0\]\.path must be a string/],
+  ];
+  for (const [value, want] of cases) {
+    const r = call(['check-blockers', '--folder', folder, '--units', writeUnits(t, value)], '/');
+    assert.strictEqual(r.code, 2, JSON.stringify(value));
+    assert.match(r.stderr, want);
+    assert.strictEqual(r.stdout, '');
+  }
+});
+
+test('--units on another verb and a missing --units are exit 2', (t) => {
+  const folder = blockersFolder(t);
+  const units = writeUnits(t, COLLIDING_UNITS);
+  const other = call(['parts', '--folder', folder, '--units', units], '/');
+  assert.strictEqual(other.code, 2);
+  assert.match(other.stderr, /--units applies only to the check-blockers verb/);
+  assert.strictEqual(call(['folder', '--topic', 'x', '--root', scratch(t), '--units', units], '/').code, 2);
+  const missing = call(['check-blockers', '--folder', folder], '/');
+  assert.strictEqual(missing.code, 2);
+  assert.match(missing.stderr, /--units is required/);
+});
+
+test('--help names check-blockers and --units and still lists every earlier verb', (t) => {
+  const r = call(['--help'], scratch(t));
+  assert.strictEqual(r.code, 0);
+  for (const word of ['folder', 'status', 'check-evidence', 'check-notes', 'brief', 'parts', 'digest', 'check-approval', 'mark-filed', '--marks', 'check-blockers', '--units']) {
+    assert.ok(r.stdout.includes(word), word);
+  }
+});
+
+test('AC7.1: status reads a ## Filing section that carries the Blockers check line', (t) => {
+  const dir = filedSession(t);
+  const file = path.join(dir, 'design.md');
+  const text = fs.readFileSync(file, 'utf8');
+  const line = 'Blockers check: 3 rows checked, 1 flagged — kept';
+  const withLine = text.replace(/(## Filing\n\nStatus: done\n\nParent: [^\n]*\n)/, `$1${line}\n`);
+  assert.notStrictEqual(withLine, text);
+  fs.writeFileSync(file, withLine);
+  const r = call(['status', '--folder', dir], '/', withRemote(REMOTE));
+  assert.strictEqual(r.code, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.resumeAt, 'complete');
+  assert.strictEqual(out.steps[10], 'done');
+});
