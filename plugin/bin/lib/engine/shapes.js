@@ -224,7 +224,7 @@ const EVENT_KIND_REQUIRED = Object.freeze({
   paused: Object.freeze(['by', 'text']),
   resumed: Object.freeze(['by', 'text']),
 });
-// Closed vocabularies for the reasons and actors the engine writes. `held` and `sent-back` reasons stay free text.
+// Closed vocabularies for the reasons and actors the engine writes.
 const REFUSED_REASONS = Object.freeze([
   'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
   'not-ready', 'not-granted',
@@ -232,8 +232,16 @@ const REFUSED_REASONS = Object.freeze([
 const WAITING_REASONS = Object.freeze(['tokens', 'no-allowance', 'questions', 'setup']);
 const PAUSE_BY = Object.freeze(['maintainer', 'engine']);
 const PAUSE_REASONS = Object.freeze(['silence', 'restart']);
+// A `held` event's `reason` is optional (older files have none); when it is a string it is one of these.
+const HELD_REASONS = Object.freeze([
+  'guarded-file', 'no-merge-grant', 'screen-path', 'findings-over-limit', 'third-trip-back', 'gap', 'ceiling',
+  'no-valid-card', 'diff-too-large', 'no-ci-run', 'accept',
+]);
+const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
 const EVENT_VOCABULARY = Object.freeze({
   refused: { reason: REFUSED_REASONS },
+  held: { reason: HELD_REASONS },
+  'sent-back': { reason: SENT_BACK_REASONS },
   waiting: { reason: WAITING_REASONS },
   paused: { by: PAUSE_BY, reason: PAUSE_REASONS },
   resumed: { by: PAUSE_BY },
@@ -737,7 +745,7 @@ module.exports = {
   loadProcess, validateProcess, workerSteps, knownSteps,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS,
+  REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, validateHandoffCard,

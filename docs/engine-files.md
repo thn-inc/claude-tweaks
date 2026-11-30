@@ -13,9 +13,18 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `weights.json` | In the engine's folder | the maintainer | `engine report` only |
 | `baseline.json` | In the engine's folder | setup, once | `engine report` |
 | `lock` | In the engine's folder | the engine process that holds it | every `engine` command |
+| `lock.take-{hash}` | Beside the lock, for the moment of a takeover | the engine | the engine |
+| `waiting.json` | In the engine's folder; the waits that have started and not ended, so an event is written once per wait | the engine | the engine |
+| `requests/` | In the engine's folder; one JSON file per hand-over request, `{repo, numbers, unchecked}` | `engine once` | the running engine, which consumes it |
+| `named-items.json` | In the engine's folder; the saved list of named items with its position, entries `{repo, number, unchecked, taken}` | `engine once` | the engine |
+| `repositories.json` | In the engine's folder; `owner/name` entries | the engine | the loop part |
+| GitHub credential | The machine's keychain, service `claude-tweaks-engine-github` | setup | the engine; the setup part reads the service name from here |
 | `items/{repository name}-{issue number}/` | In the engine's folder, one per item; `{repository name}` is the bare repository name, without the owner | the engine | the engine |
 | `checkpoint.json` | In the item's folder | the engine | the engine |
 | `handoff-card.txt` | In the item's folder | the engine | the engine |
+| `admit.json` | In the item's folder; what admit read: title, body, key files, the convention documents, the card | the engine | the engine |
+| `material.json` | In the item's folder; the next worker step's material | the engine | the engine |
+| `work/` | In the item's folder; the working copy | the engine | the engine |
 | `findings.json` | In the item's folder; the text is the reviewer's, written by the engine | the engine | the engine |
 | `workers/` | In the item's folder; the workers' output | the engine | the engine |
 | `workers/{name}.tally.jsonl` | In the item's folder; one worker's running token tally, appended after every message | the engine | the engine, which reads a partial one after a restart |
@@ -57,7 +66,11 @@ Pause by: `maintainer`, `engine`
 
 Pause reasons: `silence`, `restart`
 
-A `refused` or `waiting` event's `reason` must be one of its list, `paused` and `resumed` carry `by` from Pause by, and a `paused` event's `reason`, when present, is one of Pause reasons. The reasons of `held` and `sent-back` events are free text until a later part closes them.
+Held reasons: `guarded-file`, `no-merge-grant`, `screen-path`, `findings-over-limit`, `third-trip-back`, `gap`, `ceiling`, `no-valid-card`, `diff-too-large`, `no-ci-run`, `accept`
+
+Sent-back reasons: `tests-failed`, `convention-not-read`, `finding`, `ci-red`, `conflict`, `change`
+
+A `refused` or `waiting` event's `reason` must be one of its list, `paused` and `resumed` carry `by` from Pause by, and a `paused` event's `reason`, when present, is one of Pause reasons. The reasons of `held` and `sent-back` events are closed by Held reasons and Sent-back reasons; a `held` event's `reason` is optional, for readers of older files that have none, and a `sent-back` event's `reason` is required as before.
 
 ## Required fields
 
@@ -83,6 +96,8 @@ A `refused` or `waiting` event's `reason` must be one of its list, `paused` and 
 | `worker step` | — | `brief`, `tier`, `tools`, `turns`, `context`, `tries`, `due` |
 
 The finished worker block's `rewritten` is in addition to the worker block's fields. The handoff card's labels each start a line, in this order, once.
+
+The checkpoint's `restarts` holds counts keyed `{station}.{step}`, per visit, and one additive key `silences`: consecutive silent ends, reset by any other end. The checkpoint also carries these additive keys, each optional for a reader: `base`, `visit`, `starts`, `startTree`, `ends`, `engine`, `committing`, `held`, `tested`, `pending`.
 
 Token kinds: `input`, `output`, `cacheWrite`, `cacheRead`
 

@@ -76,6 +76,8 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting reasons:'), [...S.WAITING_REASONS], 'waiting reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause by:'), [...S.PAUSE_BY], 'pause by');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause reasons:'), [...S.PAUSE_REASONS], 'pause reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Held reasons:'), [...S.HELD_REASONS], 'held reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Sent-back reasons:'), [...S.SENT_BACK_REASONS], 'sent-back reasons');
   const kindsText = section(text, 'Event kinds').join('\n');
   assert.ok(kindsText.includes('`item` is null for an event about a repository'), 'the document states the null-item rule');
   assert.ok(kindsText.includes('`repo` and `item` are both null for an event about the machine'), 'the document states the machine rule');
