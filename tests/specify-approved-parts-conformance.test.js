@@ -92,7 +92,7 @@ const FACTS = {
     [/carries `## Worth-it measure` followed by `measure` word for word/, 'F6 parent carries the measure'],
     [/\*\*Prerequisites from the rows\.\*\* Each part in `filing\.file` carries `rows`, and its `## Prerequisites` is written from them/, 'P1 prerequisites are written from the rows'],
     [/A `yes` row is a blocker, written with its `Why`/, 'P2 a yes row is a blocker with its Why'],
-    [/A `no` row's `Needs` goes into the body of both parts, with the sentence that the two are built side by side/, 'P3 a no row puts Needs in both bodies, side by side'],
+    [/Each part writes the `Needs` of its own `no` rows from its own `rows` entry into its body, naming `otherPart` \(and `otherRepository` when it is another repository\), with the sentence that the two are built side by side; the other repository's run writes its own side from the same folder/, 'P3 each part writes its own no rows, naming the other part, side by side'],
     [/A part with no rows has its `## Prerequisites` written as today/, 'P4 a part with no rows is written as today'],
   ],
   overlap: [

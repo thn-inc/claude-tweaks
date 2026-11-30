@@ -29,8 +29,9 @@
 // The blockers table sits in `## Parts` after the parts table, with at least
 // one non-table line between the two (a header directly under the parts rows
 // is a row error). Its header row is exactly BLOCKERS_HEADER, followed by a
-// separator row; its rows run until the first non-`|` line. A line starting
-// `| Part | Other part |` that is not that exact header is a row error naming
+// separator row; its rows run until the first non-`|` line. A
+// header candidate (first two cells `Part` and `Other part`, in either order, any case,
+// whitespace collapsed) that is not that exact header is a row error naming
 // the line, never "table absent". One row for every pair of parts that depend
 // on each other or touch the same files: `Part` is the later row's name and
 // `Other part` the earlier row's (names are the parts table's, whatever their
@@ -52,7 +53,7 @@
 // has one. An entry naming `#N` or `owner/name#N` needs no row, and a `## Parts`
 // section with no blockers table has no agreement errors. `Waits for` is the
 // authority; `Blocks` is a checked second copy of it. A `no` row's `Needs` is
-// approved text: it is in the digest and written into both parts' bodies.
+// approved text: it is in the digest and written into the body of each of the two parts, from its own rows.
 //
 // `## Approval` holds a `Status:` line and exactly one status line
 //   `Approved: {YYYY-MM-DD} — digest sha256:{64 lowercase hex}`   (approvalLine)
@@ -96,7 +97,7 @@ const SIZES = ['size:low', 'size:medium', 'size:high'];
 const ISSUE_COL = TABLE_HEADER.indexOf('Issue');
 const BLOCKERS_HEADER = ['Part', 'Other part', 'Kind', 'Blocks', 'Why', 'Needs'];
 const BLOCKERS_LABEL = '### Blockers';
-const KINDS =['code', 'interface', 'overlap'];
+const KINDS = ['code', 'interface', 'overlap'];
 const BLOCKERS_HEADER_LINE = `| ${BLOCKERS_HEADER.join(' | ')} |`;
 const ESTIMATE_BASIS = 'v6 records no per-size token use in its timing or model-profile data.';
 
@@ -167,10 +168,14 @@ function locateTable(designText) {
   return { lines, present: true, header, rows };
 }
 
+// A header candidate: first two cells are `Part` and `Other part` in either order,
+// compared case-insensitively with whitespace collapsed. Whether it is exactly
+// BLOCKERS_HEADER is locateBlockers' `exact`.
 const isBlockersHeader = (line) => {
   if (!line.trim().startsWith('|')) return false;
-  const c = cellsOf(line);
-  return c[0] === BLOCKERS_HEADER[0] && c[1] === BLOCKERS_HEADER[1];
+  const [a, b] = cellsOf(line).map((x) => x.toLowerCase().replace(/\s+/g, ' '));
+  const [p, o] = BLOCKERS_HEADER.map((x) => x.toLowerCase());
+  return (a === p && b === o) || (a === o && b === p);
 };
 
 // Line indices of every blockers-header-shaped line in `## Parts` outside a fence.
@@ -396,7 +401,10 @@ function digestOf(designText, withBlockers) {
   return crypto.createHash('sha256').update(input.join('\n'), 'utf8').digest('hex');
 }
 
-// Today's digest, unchanged: the blockers table is not an input.
+// The pre-change algorithm (the blockers table is not an input) over this release's
+// table locator. For a design with the blockers header directly under the parts
+// rows, locateTable now stops at that header, where the previous release read those
+// lines as part rows, so the two digests differ for that shape.
 const legacyPartsDigest = (designText) => digestOf(designText, false);
 const partsDigest = (designText) => digestOf(designText, true);
 
@@ -414,10 +422,10 @@ function measure(designText) {
 
 // reason precedence: no-parts -> invalid-parts -> not-approved -> digest-mismatch -> approved.
 function checkApproval(designText) {
-  const { present, parts, errors: parseErrors } = parseParts(designText);
+  const { present, parts, errors: parseErrors, blockers } = parseParts(designText);
   const digest = partsDigest(designText);
   const out = (reason, errors) => ({
-    approved: reason === 'approved', reason, parts, errors, measure: measure(designText), digest,
+    approved: reason === 'approved', reason, parts, errors, measure: measure(designText), digest, blockers,
   });
   if (!present) return out('no-parts', []);
   const errors = [...parseErrors];

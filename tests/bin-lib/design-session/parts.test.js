@@ -2,9 +2,12 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
 const {
   parseParts, partsDigest, approvalLine, checkApproval, estimate, measure, unitSlug, designSlug, markFiled,
   planFiling, TABLE_HEADER, SIZES, BLOCKERS_HEADER, KINDS, locateBlockers,
+  waitsForInAll, waves, longestChain, loosenable, sideBySide, orderLines, legacyPartsDigest,
 } = require('../../../plugin/bin/lib/design-session/parts');
 
 const REPO = 'thn-inc/claude-tweaks';
@@ -528,14 +531,17 @@ test('planning decision: a yes row with an empty Why', () => {
 
 test('AC2.5: an unknown part name', () => {
   const e = errorsOf(withBlockers([...FULL, brow('Nope', 'Parser', 'code', 'yes', 'why')]));
-  assert.ok(e.some((x) => /names unknown part 'Nope'/.test(x)), e.join('\n'));
+  assert.deepEqual(e, ["blockers row 5: Part names unknown part 'Nope'"]);
   const o = errorsOf(withBlockers([...FULL, brow('Skill steps', 'Nope', 'code', 'yes', 'why')]));
-  assert.ok(o.some((x) => /names unknown part 'Nope'/.test(x)), o.join('\n'));
+  assert.deepEqual(o, ["blockers row 5: Other part names unknown part 'Nope'"]);
 });
 
 test('AC2.6: Part is the earlier row', () => {
   const e = errorsOf(withBlockers([...FULL, brow('Parser', 'Skill steps', 'code', 'yes', 'why')]));
-  assert.ok(e.some((x) => /'Parser' is the earlier row; Part must be the later row/.test(x)), e.join('\n'));
+  assert.deepEqual(e, [
+    "blockers row 5: 'Parser' is the earlier row; Part must be the later row",
+    "blockers row 5: a second row for the pair 'Skill steps' and 'Parser'",
+  ]);
 });
 
 test('AC2.7: an unknown Kind or Blocks', () => {
@@ -555,6 +561,35 @@ test('AC2.8: two rows for one pair, either orientation', () => {
 test('AC2.9: a Why cell holding a pipe splits the row', () => {
   const e = errorsOf(withBlockers(replaced(FULL, 0, brow('Decomposition branch', 'Parser', 'code', 'yes', 'a | b'))));
   assert.ok(e.some((x) => /blockers row \d+: expected 6 cells, found 7 — a '\|' inside Why or Needs splits the row/.test(x)), e.join('\n'));
+  const n = errorsOf(withBlockers(replaced(FULL, 0, brow('Decomposition branch', 'Parser', 'code', 'yes', 'why', 'a | b'))));
+  assert.ok(n.some((x) => /blockers row \d+: expected 6 cells, found 7 — a '\|' inside Why or Needs splits the row/.test(x)), n.join('\n'));
+});
+
+test('F1: a near-miss blockers header is a row error, never absent, and moves the digest', () => {
+  const near = [
+    '| part | other part | Kind | Blocks | Why | Needs |',
+    '| PART | OTHER PART | Kind | Blocks | Why | Needs |',
+    '| Other part | Part | Kind | Blocks | Why | Needs |',
+    '| Part |  Other   part | Kind | Blocks | Why | Needs |',
+  ];
+  for (const h of near) {
+    const t = withBlockers(FULL).replace(BLOCKERS_HEADER_LINE, h);
+    assert.notEqual(t, withBlockers(FULL));
+    const p = parseParts(t);
+    assert.equal(p.blockers.present, true, h);
+    assert.deepEqual(p.errors, [`blockers header '${h}' is not '${BLOCKERS_HEADER_LINE}'`], h);
+    const removed = t.split('\n').filter((l) => l !== h).join('\n');
+    assert.notEqual(partsDigest(t), partsDigest(removed), h);
+    assert.equal(checkApproval(t).reason, 'invalid-parts', h);
+  }
+});
+
+test('F1: a near-miss header directly under the parts rows is still the in-run row error', () => {
+  const t = designWith([...FOUR_ROWS, '| part | other part | Kind | Blocks | Why | Needs |', BLOCKERS_SEPARATOR, ...FULL]);
+  const p = parseParts(t);
+  assert.equal(p.parts.length, 4);
+  assert.equal(p.blockers.present, true);
+  assert.ok(p.errors.some((x) => /sits directly under the parts table/.test(x)), p.errors.join('\n'));
 });
 
 test('AC2.10: the blockers header directly under the parts table', () => {
@@ -603,6 +638,11 @@ test('external refs need no blockers row', () => {
   assert.deepEqual(errorsOf(t), []);
 });
 
+test('checkApproval returns the parsed blockers, additively', () => {
+  assert.deepEqual(checkApproval(withBlockers(FULL)).blockers, parseParts(withBlockers(FULL)).blockers);
+  assert.deepEqual(checkApproval(APPROVED_FOUR).blockers, { present: false, rows: [], errors: [] });
+});
+
 test('checkApproval: a blockers agreement error is invalid-parts', () => {
   const c = checkApproval(withBlockers(without(FULL, 3)));
   assert.equal(c.reason, 'invalid-parts');
@@ -618,11 +658,6 @@ test('blockers rows never become part rows: markFiled and the part count ignore 
 });
 
 // --- order functions: chain, waves, totals — over frozen copies of #6381's order ---
-const path = require('node:path');
-const { readText } = require('../../helpers/read-skill');
-const {
-  waitsForInAll, waves, longestChain, loosenable, sideBySide, orderLines,
-} = require('../../../plugin/bin/lib/design-session/parts');
 
 const FIXTURES = path.join(__dirname, '..', '..', 'fixtures', 'design-session');
 const APPROVED_6381 = readText(path.join(FIXTURES, 'order-6381-approved.md'));
@@ -708,6 +743,14 @@ test('loosenable: a Blocks: yes interface row on the longest chain is listed, wh
   }
 });
 
+test('loosenable: an interface no row on a longest-chain edge whose pair still waits gives none', () => {
+  const t = withBlockers(replaced(FULL, 3, brow('Docs and help', 'Skill steps', 'interface', 'no', '', 'merge second')));
+  const p = parseParts(t);
+  assert.ok(p.errors.length > 0);
+  assert.equal(longestChain(p.parts).length, 3);
+  assert.deepEqual(loosenable(p.parts, p.blockers.rows), []);
+});
+
 test('sideBySide: the recut has three no rows, pairs (5,4), (15,6), (17,15)', () => {
   const s = sideBySide(recut.blockers.rows);
   assert.deepEqual(s.map((r) => [r.part, r.other]), [
@@ -739,8 +782,6 @@ test('empty parts: chain of zero parts and no waves', () => {
 });
 
 // --- the approval digest covers the blockers table ---
-const { legacyPartsDigest } = require('../../../plugin/bin/lib/design-session/parts');
-
 test('AC7.1: a design with no blockers table keeps its pre-change digest', () => {
   assert.equal(partsDigest(UNAPPROVED_FOUR), '95fbd390681e1992d4e0b11188deb449e74b0de8d12a305cd8620abffd703755');
   assert.equal(partsDigest(UNAPPROVED_FOUR), legacyPartsDigest(UNAPPROVED_FOUR));

@@ -254,7 +254,7 @@ function runPartsVerb(verb, folder, flags, deps) {
       out.approved = false;
       out.reason = 'no-repository';
     } else if (verdict.approved) {
-      out.filing = planFiling(verdict.parts, thisRepository, parseParts(designText).blockers.rows);
+      out.filing = planFiling(verdict.parts, thisRepository, verdict.blockers.rows);
     }
     json(deps, out);
     return out.approved ? EXIT_OK : EXIT_REFUSED;

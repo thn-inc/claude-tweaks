@@ -573,8 +573,10 @@ test('parts prints the order of the recut fixture', (t) => {
 
 test('parts on an empty blockers table does not throw', (t) => {
   const r = call(['parts', '--folder', orderFolder(t, blockersDesign(FOUR_ROWS, []))], '/');
-  assert.ok(r.code === 0 || r.code === 1, String(r.code));
-  assert.ok(Array.isArray(JSON.parse(r.stdout).errors));
+  assert.strictEqual(r.code, 1, r.stdout);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.blockers.present, true);
+  assert.ok(out.errors.some((x) => /has no blockers row with Blocks: yes/.test(x)), out.errors.join('\n'));
 });
 
 test('AC9.2: check-approval hands filing the rows, and blockers stay from Waits for', (t) => {
