@@ -11,7 +11,18 @@ const { run, sharesOf } = require('../tools/engine-measure');
 
 const block = (firstTurn, tokens, rewritten = 0) => ({ firstTurn, rewritten, tokens: { output: 5, ...tokens } });
 
-function setup({ ends = {}, clones } = {}) {
+const TEST_FILE = 'tests/bin-lib/engine/process-fit.test.js';
+const TEST_COMMAND = `npm test -- ${TEST_FILE}`;
+const jsonl = (...blocks) => blocks.map((content) => JSON.stringify({ message: { content } })).join('\n');
+const called = (id, command) => ({ type: 'tool_use', id, name: 'Bash', input: { command } });
+const answered = (id, isError) => ({ type: 'tool_result', tool_use_id: id, is_error: isError, content: 'x' });
+// A worker that adds a test, runs the command and passes.
+const DID_ITS_TASK = {
+  edit: (dir) => fs.appendFileSync(path.join(dir, TEST_FILE), "test('added', () => {});\n"),
+  output: jsonl([called('a', `${TEST_COMMAND}`)], [answered('a', false)]),
+};
+
+function setup({ ends = {}, clones, trialWork = DID_ITS_TASK } = {}) {
   const homeDir = scratchDir('measure-home-', { realpath: true });
   const lines = [];
   const errors = [];
@@ -24,6 +35,9 @@ function setup({ ends = {}, clones } = {}) {
       if (args.includes('clone')) {
         fs.mkdirSync(args[args.length - 1], { recursive: true });
         cloned.push(args[args.length - 1]);
+        fs.mkdirSync(path.join(args[args.length - 1], 'tests', 'bin-lib', 'engine'), { recursive: true });
+        fs.writeFileSync(path.join(args[args.length - 1], TEST_FILE), "test('old', () => {});\n");
+        fs.writeFileSync(path.join(args[args.length - 1], 'other.txt'), 'other');
       }
       return { code: clones ?? 0, stdout: '' };
     }
@@ -33,7 +47,12 @@ function setup({ ends = {}, clones } = {}) {
     launches.push(opts);
     assert.ok(fs.existsSync(opts.workingCopy), 'the clone is there when the worker starts');
     const end = ends[opts.name] ?? {};
+    const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
+    fs.mkdirSync(opts.outDir, { recursive: true });
+    fs.writeFileSync(outputFile, opts.testCommand ? trialWork.output : '');
+    if (opts.testCommand) trialWork.edit(opts.workingCopy);
     return {
+      outputFile,
       outcome: 'ended', reason: null, block: block(opts.testCommand ? 30000 : 9000 + launches.length * 100,
         { input: 10, cacheRead: 600, cacheWrite: 390 }, 100), ...end,
     };
@@ -99,4 +118,31 @@ test('run: a failed clone stops the run and still removes the throwaway director
   assert.ok(r.errors.some((e) => /git could not/.test(e)));
   assert.deepEqual(fs.readdirSync(r.homeDir), []);
   assert.ok(r.cloned.every((c) => !fs.existsSync(path.resolve(c))));
+});
+
+const didOf = async (trialWork) => {
+  const r = setup({ trialWork });
+  await run(['--trial'], r.deps);
+  return JSON.parse(r.lines.join('\n')).trial.did;
+};
+
+test('run --trial: a trial that added a test, changed nothing else and passed it says so', async () => {
+  assert.deepEqual(await didOf(DID_ITS_TASK), { changedOnlyTheTest: true, testsAdded: 1, ranTests: true, testsPassed: true });
+});
+
+test('run --trial: a trial that changed another file, added no test, or never ran the command says so', async () => {
+  const other = await didOf({ ...DID_ITS_TASK, edit: (dir) => { DID_ITS_TASK.edit(dir); fs.writeFileSync(path.join(dir, 'other.txt'), 'changed'); } });
+  assert.equal(other.changedOnlyTheTest, false);
+  assert.equal(other.testsAdded, 1);
+  const none = await didOf({ ...DID_ITS_TASK, edit: () => {} });
+  assert.deepEqual([none.changedOnlyTheTest, none.testsAdded], [false, 0]);
+  const unrun = await didOf({ ...DID_ITS_TASK, output: '' });
+  assert.deepEqual([unrun.ranTests, unrun.testsPassed], [false, false]);
+});
+
+test('run --trial: a test run that came back as an error is not a pass', async () => {
+  const failed = await didOf({ ...DID_ITS_TASK, output: jsonl([called('a', TEST_COMMAND)], [answered('a', true)]) });
+  assert.deepEqual([failed.ranTests, failed.testsPassed], [true, false]);
+  const other = await didOf({ ...DID_ITS_TASK, output: jsonl([called('a', 'ls')], [answered('a', false)]) });
+  assert.equal(other.ranTests, false);
 });

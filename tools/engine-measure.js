@@ -11,6 +11,11 @@
 // test for `tokensFor` and run it, whose cache-read share and re-written share are cacheRead and `rewritten`, each over
 // input + cacheRead + cacheWrite of the whole run.
 //
+// `trial.did` says whether the trial did its task: `changedOnlyTheTest` (the file bytes of the clone, compared with what they
+// were at the start, differ in the test file alone, which gained at least one `test(` line), `testsAdded`, and, from the
+// worker's output file, whether its own test command was called (`ranTests`) and no call of it was an error (`testsPassed`).
+// Nothing a worker wrote is run, and no git program is started in the clone afterwards.
+//
 // Every launch gets its own clone of this checkout at HEAD, made with `git clone --no-hardlinks` into a throwaway directory
 // in the home directory (the sandbox refuses a working copy under /tmp). The directory is renamed before it is removed,
 // as tools/engine-sandbox-proof.js does it: a worker could still write by the old path. What is printed is one JSON
@@ -40,6 +45,52 @@ const CHILD_TIMEOUT_MS = 120000;
 
 const randomHex = () => crypto.randomBytes(8).toString('hex');
 
+// Every file of a working copy outside `.git`, as path -> hash of its bytes (a link as its target). Nothing in it is run:
+// no git program and no code the worker wrote.
+function snapshot(dir) {
+  const files = new Map();
+  (function walk(rel) {
+    for (const entry of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+      const next = path.join(rel, entry.name);
+      if (rel === '' && entry.name === '.git') continue;
+      const full = path.join(dir, next);
+      if (entry.isSymbolicLink()) files.set(next, `link:${fs.readlinkSync(full)}`);
+      else if (entry.isDirectory()) walk(next);
+      else files.set(next, crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex'));
+    }
+  }(''));
+  return files;
+}
+
+const testsIn = (file) => (fs.existsSync(file) ? (fs.readFileSync(file, 'utf8').match(/^\s*test\(/gm) ?? []).length : 0);
+
+// The calls of the test command in a worker's output file: whether it was called and whether every call's result was no error.
+function testRuns(outputFile) {
+  const calls = new Map();
+  for (const line of fs.readFileSync(outputFile, 'utf8').split('\n')) {
+    let obj;
+    try { obj = JSON.parse(line); } catch { continue; }
+    const blocks = obj && obj.message && Array.isArray(obj.message.content) ? obj.message.content : [];
+    for (const b of blocks) {
+      if (b && b.type === 'tool_use' && b.name === 'Bash' && typeof (b.input || {}).command === 'string'
+        && b.input.command.trim().startsWith(TEST_COMMAND)) calls.set(b.id, []);
+      if (b && b.type === 'tool_result' && calls.has(b.tool_use_id)) calls.get(b.tool_use_id).push(b.is_error === true);
+    }
+  }
+  const results = [...calls.values()].flat();
+  return { ranTests: calls.size > 0, testsPassed: results.length > 0 && results.every((isError) => !isError) };
+}
+
+// What the trial worker did to its working copy and what its own test run said.
+function didOf({ before, workingCopy, testsBefore, outputFile }) {
+  const after = snapshot(workingCopy);
+  const changed = [...new Set([...before.keys(), ...after.keys()])].filter((p) => before.get(p) !== after.get(p));
+  const testsAdded = testsIn(path.join(workingCopy, TEST_FILE)) - testsBefore;
+  return {
+    changedOnlyTheTest: changed.length === 1 && changed[0] === TEST_FILE && testsAdded >= 1,
+    testsAdded, ...testRuns(outputFile),
+  };
+}
 // Cache-read and re-written tokens as shares of the run's input, cache-read and cache-write tokens.
 function sharesOf(block) {
   const { input, cacheRead, cacheWrite } = block.tokens;
@@ -105,12 +156,14 @@ async function measure({ deps, throwaway, trial, signal }) {
     await git('clone', ['clone', '--quiet', '--no-hardlinks', ROOT, workingCopy]);
     await git('check out HEAD', ['-C', workingCopy, 'checkout', '--quiet', '--detach', head]);
     const { model, effort } = await profileOf(tier);
+    const before = snapshot(workingCopy);
+    const testsBefore = testsIn(path.join(workingCopy, TEST_FILE));
     const ended = await deps.launchWorker({
       step, worker: proc.worker, input, model, effort, account: 'measure', name: `measure-${label}`, testCommand,
       workingCopy, outDir, settingsDir, env, platform, signal,
     });
     signal.throwIfAborted();
-    return { ended, model };
+    return { ended, model, did: () => didOf({ before, workingCopy, testsBefore, outputFile: ended.outputFile }) };
   }
 
   const implement = proc.stations.build.find((s) => s.step === 'implement');
@@ -129,8 +182,9 @@ async function measure({ deps, throwaway, trial, signal }) {
   const second = record('read', await launch('read', read, read.tier, FIXED_INPUT, null));
   out.fixedLoad.read = second.block.firstTurn;
   if (trial) {
-    const ended = record('trial', await launch('trial', implement, implement.tier, TRIAL_INPUT, TEST_COMMAND));
-    out.trial = { ...sharesOf(ended.block), block: ended.block };
+    const launched = await launch('trial', implement, implement.tier, TRIAL_INPUT, TEST_COMMAND);
+    const ended = record('trial', launched);
+    out.trial = { ...sharesOf(ended.block), did: launched.did(), block: ended.block };
   }
   return out;
 }
