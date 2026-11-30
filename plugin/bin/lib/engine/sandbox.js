@@ -337,5 +337,5 @@ function toolchainRoots(command, { lookup, realpath, firstLine, isExecutable, ho
 
 module.exports = {
   PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, testEnv,
-  seatbeltProfile, assertNotHome, assertCommand, toolchainRoots,
+  seatbeltProfile, assertPath, assertNotHome, assertCommand, toolchainRoots,
 };

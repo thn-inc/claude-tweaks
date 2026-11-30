@@ -1,0 +1,752 @@
+'use strict';
+// The engine's worker launcher (#6383): a fake spawn, fake timers and temporary directories only.
+const test = require('node:test');
+const assert = require('node:assert');
+const { EventEmitter, getEventListeners } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { PassThrough } = require('node:stream');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, checkLaunch, killTree } = require(path.join(LIB, 'engine', 'worker'));
+const { readTally } = require(path.join(LIB, 'engine', 'tally'));
+const { workerArgs, workerEnv, workerSettings } = require(path.join(LIB, 'engine', 'sandbox'));
+
+// The sandbox's path rules are POSIX, so on a win32 host every path of a launch is refused.
+const POSIX = { skip: process.platform === 'win32' && 'the sandbox path rules are POSIX: a Windows path is refused before any launch' };
+const SILENCE = 600;
+
+const usage = (input, output, cacheWrite, cacheRead) => ({
+  input_tokens: input, output_tokens: output, cache_creation_input_tokens: cacheWrite, cache_read_input_tokens: cacheRead,
+});
+const assistant = (id, u) => ({ type: 'assistant', parent_tool_use_id: null, message: { id, model: 'm-a', usage: u } });
+const delta = (id, u, stopReason) => ({
+  type: 'stream_event', parent_tool_use_id: null, api_message_id: id,
+  event: { type: 'message_delta', usage: u, delta: { stop_reason: stopReason } },
+});
+const turn = (id, stopReason = 'tool_use', u = usage(10, 5, 100, 0)) => [assistant(id, u), delta(id, u, stopReason)];
+const SUCCESS = { type: 'result', subtype: 'success', is_error: false };
+const jsonl = (objs) => objs.map((o) => `${JSON.stringify(o)}\n`).join('');
+
+const dirs = [];
+test.after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+function tempDir() {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-worker-')));
+  dirs.push(dir);
+  return dir;
+}
+
+const settleIo = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+
+function fakeTimers() {
+  let now = 0;
+  let next = 1;
+  const armed = new Map();
+  return {
+    armed,
+    setTimeout: (fn, ms) => { armed.set(next, { at: now + ms, fn }); return next++; },
+    clearTimeout: (id) => armed.delete(id),
+    advance(ms) {
+      const until = now + ms;
+      for (;;) {
+        const due = [...armed].filter(([, t]) => t.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        armed.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+      }
+      now = until;
+    },
+  };
+}
+
+// A launch over a fake child. `onKill(pid, signal, rig)` is what the fake machine does with a signal; by default the
+// child dies of SIGTERM. `options` may be a function of the rig, to plant files first.
+function rig({ onKill, processes = () => [], spawn, options = {}, deps = {}, dir = tempDir(), pid = 4242 } = {}) {
+  const timers = fakeTimers();
+  const child = Object.assign(new EventEmitter(), {
+    pid, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), unref() { r.unrefs++; },
+  });
+  const r = { dir, timers, child, kills: [], spawns: [], unrefs: 0, input: '', listings: 0 };
+  child.stdin.setEncoding('utf8');
+  child.stdin.on('data', (c) => { r.input += c; });
+  r.exit = (code, signal = null) => {
+    child.emit('exit', code, signal);
+    child.stdout.end();
+    child.stderr.end();
+    child.emit('close', code, signal);
+  };
+  r.say = async (...objs) => { child.stdout.write(jsonl(objs)); await settleIo(); };
+  r.workingCopy = path.join(dir, 'copy');
+  r.outDir = path.join(dir, 'out');
+  r.settingsDir = path.join(dir, 'settings');
+  fs.mkdirSync(r.workingCopy, { recursive: true });
+  const controller = new AbortController();
+  r.abort = (reason) => controller.abort(reason);
+  r.signal = controller.signal;
+  r.opts = {
+    step: { tools: ['Read', 'Bash'], turns: 60, context: 120000 }, worker: { silence: SILENCE, commandOutput: 20000 },
+    workingCopy: r.workingCopy, input: 'the brief', model: 'm-a', effort: 'high', account: 'acct', name: '7-implement-1',
+    outDir: r.outDir, settingsDir: r.settingsDir, testCommand: 'npm test', signal: controller.signal,
+    platform: 'darwin', env: { PATH: '/usr/bin', HOME: path.join(dir, 'home'), GH_TOKEN: 'planted-token' }, bin: 'claude-fake',
+    ...(typeof options === 'function' ? options(r) : options),
+  };
+  r.deps = {
+    spawn: spawn ?? ((file, args, opts) => {
+      r.spawns.push({ file, args, opts, settings: fs.readFileSync(args[args.indexOf('--settings') + 1], 'utf8') });
+      r.tallyAtSpawn = fs.readFileSync(path.join(r.outDir, '7-implement-1.tally.jsonl'), 'utf8');
+      return child;
+    }),
+    timers,
+    kill: (p, signal) => {
+      r.kills.push([p, signal]);
+      // As a real process does, the child ends after the signal call, never inside it.
+      setImmediate(onKill ?? ((to, s) => { if (to === pid) r.exit(null, s); }), p, signal, r);
+    },
+    listProcesses: () => processes(r.listings++),
+    sandboxExecPresent: () => true,
+    toolchain: { lookup: () => null, realpath: (p) => p, firstLine: () => '', isExecutable: () => false },
+    ...deps,
+  };
+  r.launch = () => { r.done = launchWorker(r.opts, r.deps); return r; };
+  r.tallyFile = path.join(r.outDir, '7-implement-1.tally.jsonl');
+  r.outputFile = path.join(r.outDir, '7-implement-1.out.jsonl');
+  r.closings = () => fs.readFileSync(r.tallyFile, 'utf8').split('\n').filter((l) => l.includes('"closed":true')).length;
+  return r;
+}
+
+const launched = async (o) => { const r = rig(o).launch(); await settleIo(); return r; };
+
+// What holds however a launch ends: one closing line, agreeing with what was returned, and nothing left behind.
+async function assertOneTally(r, { outcome, reason }, label) {
+  const got = await r.done;
+  assert.deepStrictEqual({ outcome: got.outcome, reason: got.reason }, { outcome, reason }, label);
+  assert.equal(r.closings(), 1, `${label}: one closing line`);
+  const read = readTally(r.tallyFile);
+  assert.deepStrictEqual(read.closed, { outcome, reason }, label);
+  assert.deepStrictEqual(read.block, got.block, label);
+  assert.equal(got.tallyFile, r.tallyFile);
+  assert.equal(got.outputFile, r.outputFile);
+  assert.deepStrictEqual(fs.readdirSync(r.settingsDir), [], `${label}: the settings file is gone`);
+  assert.equal(r.timers.armed.size, 0, `${label}: no timer is left`);
+  return got;
+}
+
+const ignore = () => {};
+
+const ENDINGS = [
+  ['success', { outcome: 'ended', reason: null }, {}, async (r) => { await r.say(SUCCESS); r.exit(0); }],
+  ['non-zero exit', { outcome: 'died', reason: 'exit' }, {}, async (r) => { await r.say(SUCCESS); r.exit(1); }],
+  ['exit 0 with no result', { outcome: 'died', reason: 'exit' }, {}, async (r) => r.exit(0)],
+  ['exit 0 with an error result', { outcome: 'died', reason: 'exit' }, {}, async (r) => { await r.say({ ...SUCCESS, is_error: true }); r.exit(0); }],
+  ['a signal of its own', { outcome: 'died', reason: 'exit' }, {}, async (r) => r.exit(null, 'SIGKILL')],
+  ['an error event of a running child', { outcome: 'died', reason: 'launch-error' }, {}, async (r) => r.child.emit('error', new Error('x'))],
+  ['silence', { outcome: 'interrupted', reason: 'silence' }, {}, async (r) => r.timers.advance(SILENCE * 1000)],
+  ['turns ceiling', { outcome: 'ceiling', reason: 'turns' }, { options: { step: { tools: ['Read'], turns: 2, context: 120000 } } }, (r) => r.say(...turn('m2'))],
+  ['context ceiling', { outcome: 'ceiling', reason: 'context' }, { options: { step: { tools: ['Read'], turns: 60, context: 110 } } }, (r) => r.say(...turn('m2'))],
+  ['abort pause', { outcome: 'interrupted', reason: 'pause' }, {}, async (r) => r.abort('pause')],
+  ['abort engine-restart', { outcome: 'interrupted', reason: 'engine-restart' }, {}, async (r) => r.abort('engine-restart')],
+  ['abort with any other reason', { outcome: 'interrupted', reason: 'engine-restart' }, {}, async (r) => r.abort()],
+  ['a child that ignores SIGTERM', { outcome: 'interrupted', reason: 'pause' },
+    { onKill: (pid, s, r) => { if (s === 'SIGKILL') r.exit(null, s); } },
+    async (r) => { r.abort('pause'); r.timers.advance(KILL_GRACE_MS); }],
+  ['a child that never exits', { outcome: 'interrupted', reason: 'pause' }, { onKill: ignore },
+    async (r) => { r.abort('pause'); r.timers.advance(KILL_GRACE_MS + REAP_DEADLINE_MS); }],
+];
+
+test('AC1.1: exactly one tally per started worker, whichever way it ends', POSIX, async () => {
+  for (const [label, want, options, end] of ENDINGS) {
+    const r = await launched(options);
+    assert.deepStrictEqual(readTally(r.tallyFile).closed, null, `${label}: open while it runs`);
+    // The context-ceiling row's first turn must not reach it.
+    await r.say(...turn('m1', 'tool_use', label === 'context ceiling' ? usage(1, 5, 2, 0) : undefined));
+    await end(r);
+    const { block } = await assertOneTally(r, want, label);
+    assert.ok(block.tokens.input > 0 && block.tokens.output > 0 && block.tokens.cacheWrite > 0, label);
+    assert.deepStrictEqual(block.byModel, { 'm-a': block.tokens }, label);
+  }
+});
+
+test('AC1.1: a worker that could not be started has one tally too, with no tokens', POSIX, async () => {
+  const unstarted = await launched({ pid: null });
+  unstarted.child.emit('error', Object.assign(new Error('spawn claude-fake ENOENT'), { code: 'ENOENT' }));
+  unstarted.child.emit('close', -2, null);
+  const got = await assertOneTally(unstarted, { outcome: 'died', reason: 'launch-error' }, 'error event');
+  assert.match(got.detail, /ENOENT/);
+  assert.equal(got.block.turns, 0);
+  assert.deepStrictEqual(unstarted.kills, []);
+
+  const throwing = rig({ spawn: () => { throw new Error('bad option'); } }).launch();
+  assert.match((await assertOneTally(throwing, { outcome: 'died', reason: 'launch-error' }, 'throw')).detail, /bad option/);
+
+  // Out of file descriptors, Node hands back a child with no pipes and an `error` event after it.
+  const bare = Object.assign(new EventEmitter(), { pid: undefined });
+  const starved = rig({ spawn: () => bare }).launch();
+  await settleIo();
+  bare.emit('error', new Error('spawn EMFILE'));
+  assert.match((await assertOneTally(starved, { outcome: 'died', reason: 'launch-error' }, 'EMFILE')).detail, /EMFILE/);
+});
+
+test('AC2.1: a worker that prints nothing for silence seconds is killed, outcome interrupted, reason silence', POSIX, async () => {
+  const r = await launched({ onKill: (pid, s, rr) => { if (s === 'SIGKILL') rr.exit(null, s); } });
+  r.timers.advance(SILENCE * 1000 - 1);
+  assert.deepStrictEqual(r.kills, []);
+  r.timers.advance(1);
+  assert.deepStrictEqual(r.kills, [[4242, 'SIGTERM']]);
+  r.timers.advance(KILL_GRACE_MS - 1);
+  assert.equal(r.kills.length, 1);
+  r.timers.advance(1);
+  assert.deepStrictEqual(r.kills, [[4242, 'SIGTERM'], [4242, 'SIGKILL']]);
+  await assertOneTally(r, { outcome: 'interrupted', reason: 'silence' }, 'silence');
+});
+
+test('output on stdout or stderr re-arms the silence timer', POSIX, async () => {
+  const r = await launched();
+  for (const stream of ['stdout', 'stderr']) {
+    r.timers.advance(SILENCE * 1000 - 1);
+    r.child[stream].write('x');
+    await settleIo();
+    r.timers.advance(SILENCE * 1000 - 1);
+    assert.deepStrictEqual(r.kills, [], stream);
+    r.child[stream].write('x');
+    await settleIo();
+  }
+  r.timers.advance(SILENCE * 1000);
+  await assertOneTally(r, { outcome: 'interrupted', reason: 'silence' }, 'at last');
+});
+
+test('a turns ceiling stops after a tool_use turn and not after an end_turn', POSIX, async () => {
+  const step = { tools: ['Read'], turns: 1, context: 120000 };
+  const going = await launched({ options: { step } });
+  await going.say(...turn('m1'));
+  await assertOneTally(going, { outcome: 'ceiling', reason: 'turns' }, 'tool_use');
+  const done = await launched({ options: { step } });
+  await done.say(...turn('m1', 'end_turn'), SUCCESS);
+  assert.deepStrictEqual(done.kills, []);
+  done.exit(0);
+  await assertOneTally(done, { outcome: 'ended', reason: null }, 'end_turn');
+});
+
+test("the context ceiling stops on the turn's context", POSIX, async () => {
+  const r = await launched({ options: { step: { tools: ['Read'], turns: 60, context: 1000 } } });
+  await r.say(...turn('m1', 'tool_use', usage(100, 5000, 400, 499)));
+  assert.deepStrictEqual(r.kills, []);
+  await r.say(...turn('m2', 'tool_use', usage(100, 1, 400, 500)));
+  await assertOneTally(r, { outcome: 'ceiling', reason: 'context' }, 'context');
+});
+
+test('turns are checked before context', POSIX, async () => {
+  const r = await launched({ options: { step: { tools: ['Read'], turns: 1, context: 1 } } });
+  await r.say(...turn('m1'));
+  await assertOneTally(r, { outcome: 'ceiling', reason: 'turns' }, 'both');
+});
+
+test('what is spawned: the arguments, the directory, the environment, the settings and the input', POSIX, async () => {
+  const r = await launched({ options: (rr) => ({ readPaths: [rr.workingCopy] }) });
+  const [{ file, args, opts, settings }] = r.spawns;
+  assert.equal(file, 'claude-fake');
+  const settingsFile = args[args.indexOf('--settings') + 1];
+  assert.equal(path.dirname(settingsFile), r.settingsDir);
+  assert.deepStrictEqual(args, workerArgs({ tools: r.opts.step.tools, settingsFile, model: 'm-a', effort: 'high' }));
+  assert.equal(opts.cwd, r.workingCopy);
+  assert.deepStrictEqual(opts.env, workerEnv(r.opts.env, { commandOutput: 20000 }));
+  assert.deepStrictEqual(opts.stdio, ['pipe', 'pipe', 'pipe']);
+  assert.deepStrictEqual(JSON.parse(settings), workerSettings({ tools: ['Read', 'Bash'], testCommand: 'npm test', readPaths: [r.workingCopy] }));
+  assert.equal(fs.statSync(settingsFile).mode & 0o777, 0o600);
+  assert.equal(r.input, 'the brief');
+  assert.match(r.tallyAtSpawn, /"effort":"high"/, 'the tally is open before the spawn');
+  r.exit(0);
+  await r.done;
+});
+
+test("the test command's toolchain is readable, for a worker with Bash only", POSIX, async () => {
+  const toolchain = { lookup: () => '/opt/tool/bin/npm', realpath: (p) => p, firstLine: () => '', isExecutable: () => true };
+  for (const [tools, want] of [[['Read', 'Bash'], ['/opt/tool']], [['Read'], []]]) {
+    const r = await launched({ options: { step: { tools, turns: 9, context: 9000 } }, deps: { toolchain } });
+    assert.deepStrictEqual(JSON.parse(r.spawns[0].settings).sandbox.filesystem.allowRead, want);
+    r.exit(0);
+    await r.done;
+  }
+});
+
+test('the child is never detached', POSIX, async () => {
+  const r = await launched();
+  assert.ok(!r.spawns[0].opts.detached);
+  assert.equal(r.spawns[0].opts.windowsHide, true);
+  r.exit(0);
+  await r.done;
+});
+
+const TREE = [
+  { pid: 4242, ppid: 1, started: 'a' }, { pid: 50, ppid: 4242, started: 'b' }, { pid: 51, ppid: 50, started: 'c' },
+  { pid: 60, ppid: 1, started: 'd' },
+];
+
+test('a kill signals pids, never a negative pid, and reaches every descendant listed at the stop', POSIX, async () => {
+  // After the stop the parent is gone: its children have a new parent.
+  const orphans = TREE.filter((p) => p.pid !== 4242).map((p) => ({ ...p, ppid: 1 }));
+  const r = await launched({ processes: (n) => (n === 0 ? TREE : orphans) });
+  r.abort('pause');
+  await assertOneTally(r, { outcome: 'interrupted', reason: 'pause' }, 'tree');
+  assert.deepStrictEqual(r.kills, [[4242, 'SIGTERM'], [50, 'SIGKILL'], [51, 'SIGKILL']]);
+
+  const stubborn = await launched({ processes: () => TREE, onKill: ignore });
+  stubborn.abort('pause');
+  stubborn.timers.advance(KILL_GRACE_MS + REAP_DEADLINE_MS);
+  const got = await assertOneTally(stubborn, { outcome: 'interrupted', reason: 'pause' }, 'stubborn');
+  assert.match(got.detail, /process 4242 did not exit/);
+  assert.deepStrictEqual(stubborn.kills, [[4242, 'SIGTERM'], [4242, 'SIGKILL'], [50, 'SIGKILL'], [51, 'SIGKILL']]);
+  assert.equal(stubborn.unrefs, 1);
+  assert.ok(stubborn.child.stdout.destroyed && stubborn.child.stderr.destroyed && stubborn.child.stdin.destroyed);
+  for (const [pid] of [...r.kills, ...stubborn.kills]) assert.ok(pid > 1);
+});
+
+test('a descendant whose start time changed is not signalled', () => {
+  const kills = [];
+  let n = 0;
+  const reused = TREE.map((p) => (p.pid === 50 ? { ...p, started: 'later' } : p));
+  const tree = killTree(4242, 'SIGTERM', { kill: (...k) => kills.push(k), listProcesses: () => (n++ === 0 ? TREE : reused) });
+  assert.deepStrictEqual(kills, [[4242, 'SIGTERM']], 'the first signal goes to the child alone');
+  tree.finish({ rootAlive: true });
+  assert.deepStrictEqual(kills.slice(1), [[4242, 'SIGKILL'], [51, 'SIGKILL']]);
+});
+
+test('killTree lists before its first signal, finds what was started since, and never signals an exited root', () => {
+  const order = [];
+  const started = [...TREE, { pid: 52, ppid: 50, started: 'e' }];
+  let n = 0;
+  const deps = {
+    kill: (...k) => order.push(k.join(' ')),
+    listProcesses: () => { order.push('list'); return n++ === 0 ? TREE : started; },
+  };
+  killTree(4242, 'SIGTERM', deps).finish({ rootAlive: false });
+  assert.deepStrictEqual(order, ['list', '4242 SIGTERM', 'list', '50 SIGKILL', '51 SIGKILL', '52 SIGKILL']);
+});
+
+test('a listing that fails still stops the child, and is said', POSIX, async () => {
+  const r = await launched({ processes: () => { throw new Error('no ps'); } });
+  r.abort('pause');
+  const got = await assertOneTally(r, { outcome: 'interrupted', reason: 'pause' }, 'no ps');
+  assert.deepStrictEqual(r.kills, [[4242, 'SIGTERM']]);
+  assert.match(got.detail, /could not all be listed/);
+});
+
+test('the default process listing holds this process under its parent', { skip: process.platform === 'win32' && 'ps is POSIX' }, () => {
+  // A listing that came back empty would find no descendant; the child below is found only through the real `ps`.
+  const { spawn } = require('node:child_process');
+  const real = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
+  const exited = new Promise((resolve) => { real.on('exit', (code, signal) => resolve(signal)); });
+  const kills = [];
+  try {
+    const tree = killTree(process.pid, 'SIGTERM', { kill: (pid, signal) => kills.push([pid, signal]) });
+    tree.finish({ rootAlive: false });
+    // A machine (or an outer sandbox) that refuses `ps` says so; it never reports an empty tree as a full one.
+    if (tree.listed) assert.ok(kills.some(([pid, signal]) => pid === real.pid && signal === 'SIGKILL'));
+    else assert.deepStrictEqual(kills, [[process.pid, 'SIGTERM']]);
+  } finally {
+    real.kill('SIGKILL');
+  }
+  return exited;
+});
+
+test('two stop causes at once give one outcome and one closing line', POSIX, async () => {
+  const bothCauses = await launched({ onKill: ignore });
+  bothCauses.abort('pause');
+  bothCauses.timers.advance(SILENCE * 1000);
+  await assertOneTally(bothCauses, { outcome: 'interrupted', reason: 'pause' }, 'abort, then silence');
+
+  const silenceFirst = await launched({ onKill: ignore });
+  silenceFirst.timers.advance(SILENCE * 1000);
+  silenceFirst.abort('pause');
+  silenceFirst.timers.advance(KILL_GRACE_MS + REAP_DEADLINE_MS);
+  await assertOneTally(silenceFirst, { outcome: 'interrupted', reason: 'silence' }, 'silence, then abort');
+  assert.deepStrictEqual(silenceFirst.kills, [[4242, 'SIGTERM'], [4242, 'SIGKILL']]);
+
+  const step = { tools: ['Read'], turns: 1, context: 120000 };
+  const exitFirst = await launched({ options: { step } });
+  exitFirst.child.emit('exit', 0, null);
+  await exitFirst.say(...turn('m1'), SUCCESS);
+  exitFirst.child.emit('close', 0, null);
+  await assertOneTally(exitFirst, { outcome: 'ended', reason: null }, 'exit, then a ceiling');
+  assert.deepStrictEqual(exitFirst.kills, [], 'an exited pid is not signalled');
+
+  const ceilingFirst = await launched({ options: { step }, onKill: ignore });
+  await ceilingFirst.say(...turn('m1'), SUCCESS);
+  ceilingFirst.exit(0);
+  ceilingFirst.child.emit('close', 0, null);
+  ceilingFirst.child.emit('error', new Error('late'));
+  await assertOneTally(ceilingFirst, { outcome: 'ceiling', reason: 'turns' }, 'a ceiling, then exit');
+});
+
+test('a malformed or cut stream line is skipped and the run still ends with its tally', POSIX, async () => {
+  const r = await launched();
+  r.child.stdout.write('not json\n\nnull\n7\n');
+  // One line over three chunks, cut inside a character.
+  const bytes = Buffer.from(`${JSON.stringify({ ...assistant('m1', usage(10, 5, 100, 0)), note: 'é' })}\n`);
+  const cut = bytes.indexOf(0xc3) + 1;
+  for (const part of [bytes.subarray(0, 20), bytes.subarray(20, cut), bytes.subarray(cut)]) {
+    r.child.stdout.write(part);
+    await settleIo();
+  }
+  await r.say(SUCCESS);
+  r.child.stdout.write('{"type":"assistant","message":{"id":"m2"');
+  await settleIo();
+  r.exit(0);
+  const { block } = await assertOneTally(r, { outcome: 'ended', reason: null }, 'cut');
+  assert.deepStrictEqual(block.tokens, { input: 10, output: 5, cacheWrite: 100, cacheRead: 0 });
+  assert.equal(block.turns, 1);
+  assert.match(fs.readFileSync(r.outputFile, 'utf8'), /"note":"é"/);
+});
+
+test('a whole last line without a newline counts', POSIX, async () => {
+  const r = await launched();
+  r.child.stdout.write(JSON.stringify(SUCCESS));
+  await settleIo();
+  r.exit(0);
+  await assertOneTally(r, { outcome: 'ended', reason: null }, 'no newline');
+});
+
+test('output written after the exit and after a stop still counts, until the pipes close', POSIX, async () => {
+  const r = await launched({ onKill: ignore });
+  r.abort('pause');
+  await r.say(...turn('m1'));
+  r.child.emit('exit', null, 'SIGTERM');
+  await r.say(...turn('m2'));
+  r.child.emit('close', null, 'SIGTERM');
+  const { block } = await assertOneTally(r, { outcome: 'interrupted', reason: 'pause' }, 'late output');
+  assert.equal(block.turns, 2);
+});
+
+test('a pipe that stays open after the exit holds the launch for REAP_DEADLINE_MS only', POSIX, async () => {
+  const r = await launched();
+  await r.say(SUCCESS);
+  r.child.emit('exit', 0, null);
+  r.timers.advance(REAP_DEADLINE_MS);
+  const got = await assertOneTally(r, { outcome: 'ended', reason: null }, 'open pipe');
+  assert.match(got.detail, /did not close/);
+  assert.ok(r.child.stdout.destroyed);
+});
+
+test('an input pipe the child closed early does not crash the engine', POSIX, async () => {
+  const r = await launched();
+  r.child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+  await r.say(SUCCESS);
+  r.exit(0);
+  await assertOneTally(r, { outcome: 'ended', reason: null }, 'EPIPE');
+
+  const throwing = rig();
+  throwing.child.stdin.end = () => { throw new Error('write after end'); };
+  throwing.launch();
+  await assertOneTally(throwing, { outcome: 'died', reason: 'launch-error' }, 'a throwing pipe');
+  assert.deepStrictEqual(throwing.kills, [[4242, 'SIGTERM']], 'a child that was started is stopped');
+});
+
+test('an output file or a tally that cannot be written stops the worker, and the tally still closes', POSIX, async (t) => {
+  const broken = await launched();
+  t.mock.method(fs, 'appendFileSync', () => { throw new Error('ENOSPC: output'); });
+  await broken.say(...turn('m1'), ...turn('m2'));
+  const got = await assertOneTally(broken, { outcome: 'died', reason: 'launch-error' }, 'output');
+  assert.match(got.detail, /^the output file could not be written: ENOSPC: output$/);
+  assert.equal(got.block.turns, 2, 'a failing output file costs no count');
+  t.mock.restoreAll();
+
+  // After a failed write nothing more goes into the file: the next line could glue to a cut one.
+  const once = await launched();
+  const append = t.mock.method(fs, 'appendFileSync', () => {});
+  append.mock.mockImplementationOnce(() => { throw new Error('ENOSPC'); });
+  await once.say(...turn('m1'), ...turn('m2'));
+  await assertOneTally(once, { outcome: 'died', reason: 'launch-error' }, 'one failure');
+  assert.equal(append.mock.callCount(), 1);
+
+  // A failure found only once the worker is over still counts against it.
+  append.mock.mockImplementation(() => { throw new Error('ENOSPC'); });
+  const atTheEnd = await launched();
+  atTheEnd.child.stdout.write(JSON.stringify(SUCCESS));
+  await settleIo();
+  atTheEnd.exit(0);
+  await assertOneTally(atTheEnd, { outcome: 'died', reason: 'launch-error' }, 'at the end');
+  t.mock.restoreAll();
+
+  const real = fs.writeSync;
+  let failing = false;
+  t.mock.method(fs, 'writeSync', (fd, ...rest) => {
+    if (failing) throw new Error('ENOSPC: tally');
+    return real(fd, ...rest);
+  });
+  const tally = await launched({ onKill: (pid, s, r) => { failing = false; r.exit(null, s); } });
+  failing = true;
+  tally.child.stdout.write(jsonl([assistant('m1', usage(1, 1, 1, 1))]));
+  await settleIo();
+  const counted = await assertOneTally(tally, { outcome: 'died', reason: 'launch-error' }, 'tally');
+  assert.match(counted.detail, /the tally could not be written: ENOSPC: tally/);
+  assert.deepStrictEqual(tally.kills, [[4242, 'SIGTERM']]);
+
+  const closing = await launched();
+  await closing.say(SUCCESS);
+  failing = true;
+  closing.exit(0);
+  const unclosed = await closing.done;
+  failing = false;
+  assert.match(unclosed.detail, /the tally could not be closed: ENOSPC: tally/);
+  assert.equal(unclosed.block.turns, 0);
+  assert.deepStrictEqual(fs.readdirSync(closing.settingsDir), []);
+});
+
+test('the settings file is removed on success, on kill and on a throwing spawn', POSIX, async () => {
+  for (const [end, options] of [
+    [async (r) => { await r.say(SUCCESS); r.exit(0); }, {}],
+    [async (r) => r.abort('pause'), {}],
+    [ignore, { spawn: () => { throw new Error('no'); } }],
+  ]) {
+    const r = await launched(options);
+    await end(r);
+    await r.done;
+    assert.ok(fs.statSync(r.settingsDir).isDirectory());
+    assert.deepStrictEqual(fs.readdirSync(r.settingsDir), []);
+  }
+});
+
+test('a signal that aborts while the child is being started still stops it', POSIX, async () => {
+  const r = rig();
+  const { spawn } = r.deps;
+  r.deps.spawn = (...a) => { r.abort('pause'); return spawn(...a); };
+  r.launch();
+  await assertOneTally(r, { outcome: 'interrupted', reason: 'pause' }, 'during the spawn');
+  assert.deepStrictEqual(r.kills, [[4242, 'SIGTERM']]);
+});
+
+test('a tally or an output file that is already there is refused, untouched, with nothing left behind', POSIX, async () => {
+  for (const kept of ['7-implement-1.tally.jsonl', '7-implement-1.out.jsonl']) {
+    const r = rig();
+    fs.mkdirSync(r.outDir);
+    fs.writeFileSync(path.join(r.outDir, kept), 'earlier\n');
+    await assert.rejects(launchWorker(r.opts, r.deps), { code: 'EEXIST' });
+    assert.deepStrictEqual(fs.readdirSync(r.outDir), [kept]);
+    assert.equal(fs.readFileSync(path.join(r.outDir, kept), 'utf8'), 'earlier\n');
+    assert.deepStrictEqual(fs.readdirSync(r.settingsDir), []);
+    assert.equal(r.spawns.length, 0);
+  }
+});
+
+test('the abort listener is removed on every path', POSIX, async () => {
+  const ends = [
+    [{}, async (r) => r.exit(0)],
+    [{}, async (r) => r.abort('pause')],
+    [{}, async (r) => r.timers.advance(SILENCE * 1000)],
+    [{ pid: null }, async (r) => r.child.emit('error', new Error('no'))],
+    [{ spawn: () => { throw new Error('no'); } }, ignore],
+  ];
+  for (const [options, end] of ends) {
+    const r = await launched(options);
+    await end(r);
+    await r.done;
+    assert.deepStrictEqual(getEventListeners(r.signal, 'abort'), []);
+  }
+});
+
+test('the environment handed to the child holds no token', POSIX, async () => {
+  const r = await launched();
+  assert.ok(!('GH_TOKEN' in r.spawns[0].opts.env));
+  assert.ok(!JSON.stringify(r.spawns[0]).includes('planted-token'));
+  r.exit(0);
+  await r.done;
+});
+
+// Refused with nothing written: no output directory, no settings directory, no spawn.
+async function assertRefused(r, want, label) {
+  await assert.rejects(launchWorker(r.opts, r.deps), want, label);
+  assert.deepStrictEqual(r.spawns, [], label);
+  assert.ok(!fs.existsSync(r.outDir) && !fs.existsSync(r.settingsDir), `${label}: nothing is written`);
+}
+
+test('an unprobed platform or a missing sandbox-exec is refused with SANDBOX_UNAVAILABLE, and nothing is written', async () => {
+  for (const platform of ['linux', 'win32']) {
+    await assertRefused(rig({ options: { platform } }), { code: 'SANDBOX_UNAVAILABLE', message: new RegExp(platform) }, platform);
+  }
+  await assertRefused(rig({ deps: { sandboxExecPresent: () => false } }), { code: 'SANDBOX_UNAVAILABLE', message: /missing/ }, 'missing');
+});
+
+test('outDir or settingsDir inside the working copy is refused', POSIX, async () => {
+  for (const key of ['outDir', 'settingsDir']) {
+    for (const [label, at] of [
+      ['the copy itself', (r) => r.workingCopy],
+      ['inside it', (r) => path.join(r.workingCopy, 'x', 'y')],
+      ['through a link', (r) => {
+        fs.symlinkSync(r.workingCopy, path.join(r.dir, 'link'));
+        return path.join(r.dir, 'link', 'x');
+      }],
+      ['through a link inside it that leads out', (r) => {
+        fs.symlinkSync(r.dir, path.join(r.workingCopy, 'link-out'));
+        return path.join(r.workingCopy, 'link-out', 'x');
+      }],
+      ['through a dangling link', (r) => {
+        fs.symlinkSync(path.join(r.workingCopy, 'absent'), path.join(r.dir, 'dangling'));
+        return path.join(r.dir, 'dangling');
+      }],
+    ]) {
+      await assertRefused(rig({ options: (r) => ({ [key]: at(r) }) }), new RegExp(`${key} (must lie outside|cannot be resolved)`), `${key} ${label}`);
+    }
+    const viaLink = rig({
+      options: (r) => {
+        fs.symlinkSync(r.workingCopy, path.join(r.dir, 'copy-link'));
+        return { workingCopy: path.join(r.dir, 'copy-link'), [key]: path.join(r.workingCopy, 'x') };
+      },
+    });
+    await assertRefused(viaLink, /must lie outside/, `${key} when the working copy is the link`);
+  }
+});
+
+test('a path that is not absolute and normalized is refused', POSIX, async () => {
+  for (const key of ['workingCopy', 'outDir', 'settingsDir']) {
+    for (const bad of [undefined, '', 'relative/dir', '/tmp/x/../y', '/tmp/x/']) {
+      await assertRefused(rig({ options: { [key]: bad } }), TypeError, `${key} ${bad}`);
+    }
+  }
+  const unset = rig();
+  delete unset.opts.settingsDir;
+  await assertRefused(unset, /settingsDir must be/, 'no settingsDir');
+  await assertRefused(rig({ options: { readPaths: ['relative'] } }), TypeError, 'a relative read path');
+  await assertRefused(rig({ options: { readPaths: '/opt' } }), /must be an array/, 'readPaths that is no list');
+});
+
+// launchWorker's refusals are checkLaunch's, which runTestCommand shares.
+test('home, an ancestor of it, or a link to it is refused as the working copy and as a read path, for launchWorker and runTestCommand', POSIX, async () => {
+  const dir = tempDir();
+  const home = path.join(dir, 'ancestor', 'home');
+  fs.mkdirSync(home, { recursive: true });
+  fs.symlinkSync(home, path.join(dir, 'home-link'));
+  const bad = [home, path.dirname(home), path.join(dir, 'home-link'), '/', os.userInfo().homedir];
+  const env = { PATH: '/usr/bin', HOME: home };
+  for (const p of bad) {
+    for (const over of [{ workingCopy: p }, { readPaths: [p] }]) {
+      const label = JSON.stringify(over);
+      const r = rig({ options: { env, ...over } });
+      await assertRefused(r, TypeError, label);
+      const { settingsDir, ...shared } = r.opts;
+      assert.throws(() => checkLaunch(shared, r.deps), TypeError, label);
+    }
+  }
+  // HOME reached through a link guards the directory it names.
+  const linked = rig({ options: { env: { ...env, HOME: path.join(dir, 'home-link') } } });
+  assert.deepStrictEqual(checkLaunch(linked.opts, linked.deps).homes, [fs.realpathSync.native(os.userInfo().homedir), home]);
+  linked.opts.readPaths = [home];
+  await assertRefused(linked, /home/, 'a linked HOME');
+});
+
+test('a read path is passed on by its real name', POSIX, async () => {
+  const r = await launched({
+    options: (rr) => {
+      fs.mkdirSync(path.join(rr.dir, 'lib'));
+      fs.symlinkSync(path.join(rr.dir, 'lib'), path.join(rr.dir, 'lib-link'));
+      return { readPaths: [path.join(rr.dir, 'lib-link')] };
+    },
+  });
+  assert.deepStrictEqual(JSON.parse(r.spawns[0].settings).sandbox.filesystem.allowRead, [path.join(r.dir, 'lib')]);
+  r.exit(0);
+  await r.done;
+});
+
+test('a path the sandbox cannot hold by its name is refused', POSIX, async () => {
+  for (const name of ['new\nline', 'tab\there']) {
+    const r = rig({ options: (rr) => {
+      fs.mkdirSync(path.join(rr.dir, name));
+      fs.symlinkSync(path.join(rr.dir, name), path.join(rr.dir, 'plain'));
+      fs.symlinkSync(rr.workingCopy, path.join(rr.dir, `link ${name}`));
+      return {};
+    } });
+    for (const workingCopy of [name, 'plain', `link ${name}`].map((n) => path.join(r.dir, n))) {
+      r.opts.workingCopy = workingCopy;
+      await assertRefused(r, /control character/, JSON.stringify(workingCopy));
+    }
+  }
+  const file = rig({ options: (rr) => { fs.writeFileSync(path.join(rr.dir, 'file'), ''); return { workingCopy: path.join(rr.dir, 'file') }; } });
+  await assertRefused(file, /must be a directory/, 'a file');
+  const second = rig();
+  second.opts.workingCopy = `/System/Volumes/Data${second.workingCopy}`;
+  await assertRefused(second, /data volume/, 'the second spelling');
+  const spaced = await launched({
+    options: (rr) => { const p = path.join(rr.dir, 'a "quoted" copy'); fs.mkdirSync(p); return { workingCopy: p }; },
+  });
+  assert.equal(spaced.spawns[0].opts.cwd, path.join(spaced.dir, 'a "quoted" copy'));
+  spaced.exit(0);
+  await spaced.done;
+});
+
+test('a working copy whose .git leads back into it is refused', POSIX, async () => {
+  const plant = (make) => rig({ options: (r) => { make(r, path.join(r.workingCopy, '.git')); return {}; } });
+  const gitfile = (to) => (r, git) => fs.writeFileSync(git, `gitdir: ${typeof to === 'function' ? to(r) : to}\n`);
+  for (const [label, make, want] of [
+    ['a link inside', (r, git) => { fs.mkdirSync(path.join(r.workingCopy, 'real')); fs.symlinkSync('real', git); }, /symlink/],
+    ['a link outside', (r, git) => { fs.mkdirSync(path.join(r.dir, 'real')); fs.symlinkSync(path.join(r.dir, 'real'), git); }, /symlink/],
+    ['a relative gitdir', gitfile('real'), /inside the working copy/],
+    ['an absolute gitdir', gitfile((r) => path.join(r.workingCopy, 'real')), /inside the working copy/],
+    ['a gitdir through a link', gitfile((r) => {
+      fs.mkdirSync(path.join(r.workingCopy, 'real'));
+      fs.symlinkSync(path.join(r.workingCopy, 'real'), path.join(r.dir, 'out-link'));
+      return path.join(r.dir, 'out-link');
+    }), /inside the working copy/],
+    ['a gitdir through a link inside that leads out', gitfile((r) => {
+      fs.symlinkSync(r.dir, path.join(r.workingCopy, 'link-out'));
+      return 'link-out/real';
+    }), /inside the working copy/],
+    ['a gitdir through a dangling link', gitfile((r) => {
+      fs.symlinkSync(path.join(r.workingCopy, 'absent'), path.join(r.dir, 'dangling'));
+      return path.join(r.dir, 'dangling');
+    }), /cannot be resolved/],
+    ['no gitdir', (r, git) => fs.writeFileSync(git, 'nothing\n'), /names no gitdir/],
+  ]) {
+    await assertRefused(plant(make), want, label);
+  }
+  for (const make of [
+    (r, git) => fs.mkdirSync(git),
+    gitfile((r) => { fs.mkdirSync(path.join(r.dir, 'main', '.git', 'worktrees', 'x'), { recursive: true }); return path.join(r.dir, 'main', '.git', 'worktrees', 'x'); }),
+  ]) {
+    const r = plant(make).launch();
+    await settleIo();
+    assert.equal(r.spawns.length, 1);
+    r.exit(0);
+    await r.done;
+  }
+});
+
+test('an already aborted signal, a bad name, a bad limit and an unknown effort are refused', POSIX, async () => {
+  const aborted = rig();
+  aborted.abort('pause');
+  await assertRefused(aborted, /stopped before it started/, 'aborted');
+  for (const name of ['', '../up', 'a/b', '.hidden', undefined]) await assertRefused(rig({ options: { name } }), /name must match/, String(name));
+  for (const over of [
+    { worker: { silence: 0, commandOutput: 1 } }, { worker: { silence: NaN, commandOutput: 1 } },
+    { worker: { silence: 2 ** 31, commandOutput: 1 } }, { worker: undefined },
+    { step: { tools: ['Read'], context: 1 } }, { step: { tools: ['Read'], turns: 1 } }, { effort: 'extreme' },
+  ]) {
+    await assertRefused(rig({ options: over }), RangeError, JSON.stringify(over));
+  }
+});
+
+test('a null effort passes no flag and the tally records effort "default"', POSIX, async () => {
+  const r = await launched({ options: { effort: null } });
+  assert.ok(!r.spawns[0].args.includes('--effort'));
+  r.exit(0);
+  const { block } = await r.done;
+  assert.equal(block.effort, 'default');
+  assert.equal(readTally(r.tallyFile).header.effort, 'default');
+});
+
+test('stream_event lines are not kept in the output file and assistant lines are', POSIX, async () => {
+  const r = await launched();
+  const system = { type: 'system', subtype: 'init' };
+  const [said, ended] = turn('m1', 'end_turn');
+  await r.say(system, said, ended, SUCCESS);
+  r.exit(0);
+  const { outputFile } = await r.done;
+  assert.equal(fs.readFileSync(outputFile, 'utf8'), jsonl([system, said, SUCCESS]));
+});
+
+test('a died worker says how: its exit, its result and the first line it printed to stderr', POSIX, async () => {
+  const r = await launched();
+  await r.say({ type: 'result', subtype: 'error_during_execution', is_error: true });
+  r.child.stderr.write('\nnot logged in\nmore\n');
+  await settleIo();
+  r.exit(1);
+  assert.equal((await r.done).detail, 'exit 1: result error_during_execution: not logged in');
+});

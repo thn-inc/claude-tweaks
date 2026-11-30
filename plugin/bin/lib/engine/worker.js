@@ -1,0 +1,520 @@
+'use strict';
+// The engine's worker launcher (#6383): the only module under lib/engine/ that starts a process. It starts one bare
+// headless `claude -p` in the sandbox sandbox.js describes, keeps its token tally on disk and stops it at its limits.
+//
+// A launch resolves to { outcome, reason, detail, block, tallyFile, outputFile }.
+//   ended        (reason null)                         a success result and exit 0
+//   died         (launch-error | exit)                 not started, or the engine could not go on recording it | any other end
+//   ceiling      (turns | context)                     stopped after a main-thread turn that would have gone on
+//   interrupted  (silence | engine-restart | pause)    stopped by the silence limit or by the caller's signal
+// `ended` says nothing about the work. The first cause wins: a later one changes nothing, the child's own exit
+// included. A refused launch throws, with no file written. Once the spawn was tried the promise resolves and the tally
+// is closed exactly once; when the closing line itself cannot be written, `detail` says so and the next engine closes
+// the tally. `detail` may carry text the child printed: untrusted.
+//
+// Stopping. SIGTERM to the child; after KILL_GRACE_MS, or as soon as the child has exited, SIGKILL to the child and
+// its descendants. They are listed before the first signal, because a dead parent's children cannot be found any
+// more, and signalled only while their start time still matches, so a reused pid is never hit. A child that has not
+// exited REAP_DEADLINE_MS after the SIGKILL is named in `detail` and left. The child is never detached and no signal
+// goes to a process group: it shares the engine's, which the machine agent stops as one. A process that a worker left
+// behind when it ended by itself is not found.
+
+const cp = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { isAncestorOrSelf, resolveTarget, lstatType, canonicalRealpath } = require('../path-guard');
+const { createTally } = require('./tally');
+const {
+  PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, assertNotHome, assertPath, toolchainRoots,
+} = require('./sandbox');
+
+const KILL_GRACE_MS = 5000;
+const REAP_DEADLINE_MS = 5000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
+const LIST_TIMEOUT_MS = 2000;
+const STDERR_KEPT = 2000;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+// ---- default seams ----
+
+// Every process as { pid, ppid, started }. The start time is compared as text, so the locale and zone are pinned.
+function listProcesses() {
+  const out = cp.execFileSync('ps', ['-axo', 'pid=,ppid=,lstart='], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: LIST_TIMEOUT_MS, maxBuffer: 2 ** 24,
+    windowsHide: true, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+  });
+  return out.split('\n').flatMap((line) => {
+    const m = /^(\d+)\s+(\d+)\s+(\S.*)$/.exec(line.trim());
+    return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), started: m[3] }] : [];
+  });
+}
+
+function isExecutable(file) {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// At most the first 256 bytes, cut at the first line break.
+function firstLine(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(256);
+    return buf.toString('utf8', 0, fs.readSync(fd, buf, 0, 256, 0)).split('\n')[0];
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// toolchainRoots' file-system seams. Relative and empty PATH entries are skipped: they would let the working copy pick
+// the toolchain. ':' and X_OK are POSIX, as every probed platform is.
+function realToolchain(env) {
+  const dirs = (typeof env.PATH === 'string' ? env.PATH.split(':') : []).filter((d) => path.isAbsolute(d));
+  return {
+    lookup: (name) => dirs.map((d) => path.join(d, name)).find(isExecutable) ?? null,
+    realpath: canonicalRealpath,
+    firstLine,
+    isExecutable,
+  };
+}
+
+const withDefaults = (deps) => ({
+  spawn: cp.spawn,
+  timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (timer) => clearTimeout(timer) },
+  kill: (pid, signal) => process.kill(pid, signal),
+  listProcesses,
+  sandboxExecPresent: () => isExecutable(SANDBOX_EXEC),
+  ...deps,
+});
+
+// ---- refusals ----
+
+// The account's own home and HOME, resolved where they can be.
+function homesOf(env) {
+  let own;
+  try { own = os.userInfo().homedir; } catch { /* HOME alone guards; with neither, assertNotHome refuses */ }
+  return [...new Set([own, env.HOME]
+    .filter((h) => typeof h === 'string' && path.isAbsolute(h))
+    .map((h) => canonicalRealpath(h) ?? h))];
+}
+
+// The real form of a path that may not exist yet. Throws when a part of it exists and cannot be resolved.
+function canonicalTarget(p, name) {
+  const target = resolveTarget(p);
+  if (target.state !== 'resolved') throw new Error(`${name} cannot be resolved (${target.state}): ${p}`);
+  return target.path;
+}
+
+// The sandbox protects `.git` by its path. A `.git` that leads to a directory inside the working copy would leave the
+// real git directory writable under its other name.
+function assertGitDirectory(workingCopy) {
+  const git = path.join(workingCopy, '.git');
+  const { type } = lstatType(git);
+  if (type === 'missing' || type === 'directory') return;
+  if (type !== 'file') throw new Error(`the working copy's .git must be a directory or a gitfile, got ${type}`);
+  const text = fs.readFileSync(git, 'utf8');
+  if (!text.startsWith('gitdir: ')) throw new Error("the working copy's .git file names no gitdir");
+  let end = text.length;
+  while (text[end - 1] === '\n' || text[end - 1] === '\r') end--;
+  const named = path.resolve(workingCopy, text.slice('gitdir: '.length, end));
+  if (isAncestorOrSelf(workingCopy, named) || isAncestorOrSelf(workingCopy, canonicalTarget(named, 'the gitdir'))) {
+    throw new Error("the working copy's .git file names a directory inside the working copy");
+  }
+}
+
+// Every refusal a launch makes, before anything is written. `settingsDir` is checked when the options have that key.
+// Returns the real working copy and read paths, and the homes they were checked against.
+function checkLaunch(opts, deps) {
+  const { workingCopy, readPaths = [], signal, platform = process.platform, env = process.env } = opts;
+  const probed = PROBED_PLATFORMS.includes(platform);
+  if (!probed || !withDefaults(deps).sandboxExecPresent()) {
+    const why = probed ? `${SANDBOX_EXEC} is missing` : `${platform} was not probed`;
+    throw Object.assign(new Error(`the sandbox is not available: ${why}`), { code: 'SANDBOX_UNAVAILABLE' });
+  }
+  if (signal && signal.aborted) throw new Error('the launch was stopped before it started');
+  const dirs = ['outDir', ...('settingsDir' in opts ? ['settingsDir'] : [])];
+  for (const name of ['workingCopy', ...dirs]) {
+    const p = opts[name];
+    if (typeof p !== 'string' || !path.isAbsolute(p) || path.resolve(p) !== p) {
+      throw new TypeError(`${name} must be an absolute, normalized path, got ${JSON.stringify(p)}`);
+    }
+  }
+  if (!Array.isArray(readPaths)) throw new TypeError('readPaths must be an array');
+  const opened = [workingCopy, ...readPaths];
+  for (const p of opened) assertPath(p, 'a path the sandbox opens');
+  const homes = homesOf(env);
+  assertNotHome(opened, { homes, realpath: canonicalRealpath });
+  const real = opened.map((p) => canonicalRealpath(p));
+  for (const p of real) assertPath(p, 'the real form of a path the sandbox opens');
+  const [realCopy, ...realReads] = real;
+  if (lstatType(realCopy).type !== 'directory') throw new TypeError('workingCopy must be a directory');
+  for (const name of dirs) {
+    if (isAncestorOrSelf(workingCopy, opts[name]) || isAncestorOrSelf(realCopy, canonicalTarget(opts[name], name))) {
+      throw new Error(`${name} must lie outside the working copy`);
+    }
+  }
+  assertGitDirectory(realCopy);
+  return { workingCopy: realCopy, readPaths: realReads, homes };
+}
+
+function assertCount(value, name, max = Number.MAX_SAFE_INTEGER) {
+  if (!Number.isInteger(value) || value < 1 || value > max) {
+    throw new RangeError(`${name} must be a positive integer of at most ${max}, got ${String(value)}`);
+  }
+}
+
+function assertWorkerOptions({ step, worker, input, model, name }) {
+  if (!step || !Array.isArray(step.tools)) throw new TypeError('step.tools must be an array');
+  assertCount(step.turns, 'step.turns');
+  assertCount(step.context, 'step.context');
+  assertCount(worker && worker.silence, 'worker.silence', Math.floor(MAX_TIMER_MS / 1000));
+  assertCount(worker.commandOutput, 'worker.commandOutput');
+  if (typeof input !== 'string') throw new TypeError('input must be a string');
+  if (typeof model !== 'string' || model === '') throw new TypeError('model must be a non-empty string');
+  if (typeof name !== 'string' || !NAME.test(name)) throw new TypeError(`name must match ${NAME}`);
+}
+
+// ---- stopping a process and its descendants ----
+
+// A signal that fails found no process to stop.
+function signalPid(pid, signal, deps) {
+  if (!Number.isInteger(pid) || pid <= 1) return;
+  try { deps.kill(pid, signal); } catch { /* already gone */ }
+}
+
+function descendantsOf(roots, processes) {
+  const children = new Map();
+  for (const p of processes) {
+    if (!children.has(p.ppid)) children.set(p.ppid, []);
+    children.get(p.ppid).push(p);
+  }
+  const seen = new Set(roots);
+  const found = [];
+  const queue = [...roots];
+  while (queue.length > 0) {
+    for (const p of children.get(queue.shift()) ?? []) {
+      if (seen.has(p.pid)) continue;
+      seen.add(p.pid);
+      found.push(p);
+      queue.push(p.pid);
+    }
+  }
+  return found;
+}
+
+// Lists the descendants of `pid`, then signals `pid` alone. The returned `finish({ rootAlive })` sends SIGKILL to `pid`
+// (unless it has exited) and to every descendant whose start time still matches, with any they started since. `listed`
+// is false once a listing failed: a descendant may then have been missed.
+function killTree(pid, signal, deps) {
+  const own = withDefaults(deps);
+  const tree = { listed: true, finish };
+  const list = () => {
+    try {
+      return own.listProcesses();
+    } catch {
+      tree.listed = false;
+      return [];
+    }
+  };
+  const known = descendantsOf([pid], list());
+  signalPid(pid, signal, own);
+
+  function finish({ rootAlive }) {
+    const reused = (p) => known.some((k) => k.pid === p.pid && k.started !== p.started);
+    const now = rootAlive || known.length > 0 ? list().filter((p) => !reused(p)) : [];
+    const still = known.filter((k) => now.some((p) => p.pid === k.pid)).map((k) => k.pid);
+    const since = descendantsOf([...(rootAlive ? [pid] : []), ...still], now).map((p) => p.pid);
+    for (const target of [...(rootAlive ? [pid] : []), ...still, ...since]) signalPid(target, 'SIGKILL', own);
+  }
+  return tree;
+}
+
+// ---- running one child ----
+
+const describe = (err) => String((err && (err.message || err.code)) || err).split('\n')[0];
+const launchError = (detail) => ({ outcome: 'died', reason: 'launch-error', detail });
+
+// Starts one child and waits for its end. Resolves, never rejects, to { cause, code, exitSignal, notes }: `cause` is
+// the first thing that stopped it, null when it ended by itself. `onStdout` and `onStderr` get (chunk, stop); a throw
+// from either stops the child. A `silenceMs` of null means no silence limit. Once this resolves every timer and the
+// abort listener are gone and no further chunk is delivered.
+function supervise({ file, args, options, input, silenceMs, signal, onStdout, onStderr }, deps) {
+  return new Promise((resolve) => {
+    let child = null;
+    let cause = null;
+    let exit = null;
+    let tree = null;
+    let settled = false;
+    let silenceTimer = null;
+    let phaseTimer = null;
+    const notes = [];
+
+    const clear = (timer) => { if (timer !== null) deps.timers.clearTimeout(timer); };
+    const nextPhase = (fn, ms) => {
+      clear(phaseTimer);
+      phaseTimer = deps.timers.setTimeout(fn, ms);
+    };
+
+    function settle() {
+      if (settled) return;
+      settled = true;
+      clear(silenceTimer);
+      clear(phaseTimer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      if (tree && !tree.listed) notes.push('the processes it started could not all be listed');
+      resolve({ cause, code: exit && exit.code, exitSignal: exit && exit.signal, notes });
+    }
+
+    // Settles without the child's `close`: nothing may keep the engine open for a child or a pipe that does not end.
+    function abandon(note) {
+      notes.push(note);
+      settle();
+      for (const s of [child.stdin, child.stdout, child.stderr]) s.destroy();
+      child.unref();
+    }
+
+    function stop(why) {
+      if (settled || cause || exit) return;
+      cause = why;
+      clear(silenceTimer);
+      tree = killTree(child.pid, 'SIGTERM', deps);
+      nextPhase(onGrace, KILL_GRACE_MS);
+    }
+
+    function onGrace() {
+      tree.finish({ rootAlive: true });
+      nextPhase(() => abandon(`process ${child.pid} did not exit after SIGKILL`), REAP_DEADLINE_MS);
+    }
+
+    function onExit(code, exitSignal) {
+      if (exit || settled) return;
+      exit = { code, signal: exitSignal };
+      if (tree) tree.finish({ rootAlive: false });
+      // The last output may follow the exit; a process that holds the pipe open must not hold the engine.
+      nextPhase(() => abandon('its output did not close after it exited'), REAP_DEADLINE_MS);
+    }
+
+    function onError(err) {
+      if (settled || exit) return;
+      if (Number.isInteger(child.pid)) {
+        stop(launchError(describe(err)));
+        return;
+      }
+      cause ??= launchError(describe(err));
+      settle();
+    }
+
+    function onAbort() {
+      stop({ outcome: 'interrupted', reason: signal.reason === 'pause' ? 'pause' : 'engine-restart', detail: null });
+    }
+
+    function heard() {
+      if (silenceMs === null || cause || exit || settled) return;
+      clear(silenceTimer);
+      silenceTimer = deps.timers.setTimeout(
+        () => stop({ outcome: 'interrupted', reason: 'silence', detail: null }), silenceMs);
+    }
+
+    const deliver = (handler) => (chunk) => {
+      if (settled) return;
+      heard();
+      try {
+        handler(chunk, stop);
+      } catch (err) {
+        stop(launchError(describe(err)));
+      }
+    };
+
+    try {
+      child = deps.spawn(file, args, { ...options, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    } catch (err) {
+      cause = launchError(describe(err));
+      settle();
+      return;
+    }
+    try {
+      child.on('error', onError);
+      child.on('exit', onExit);
+      child.on('close', (code, exitSignal) => {
+        onExit(code, exitSignal);
+        settle();
+      });
+      // Node gives no pipes when it is out of file descriptors; its `error` event follows.
+      if (!child.stdin) return;
+      // A pipe the child closed early (EPIPE) decides nothing: the child's own end does.
+      for (const s of [child.stdin, child.stdout, child.stderr]) s.on('error', () => {});
+      for (const [s, handler] of [[child.stdout, onStdout], [child.stderr, onStderr]]) {
+        s.setEncoding('utf8');
+        s.on('data', deliver(handler));
+      }
+      if (signal) signal.addEventListener('abort', onAbort);
+      heard();
+      child.stdin.end(input);
+      if (signal && signal.aborted) onAbort();
+    } catch (err) {
+      onError(err);
+    }
+  });
+}
+
+// ---- a worker ----
+
+// Calls `onLine` for each whole line of the chunks fed to it; `flush` gives the last line, which may be cut.
+function lineSplitter(onLine) {
+  let rest = '';
+  return {
+    feed(chunk) {
+      const lines = (rest + chunk).split('\n');
+      rest = lines.pop();
+      lines.forEach(onLine);
+    },
+    flush() {
+      const line = rest;
+      rest = '';
+      onLine(line);
+    },
+  };
+}
+
+function parseObject(line) {
+  try {
+    const obj = JSON.parse(line);
+    return obj && typeof obj === 'object' ? obj : null;
+  } catch {
+    return null;
+  }
+}
+
+// Reads a worker's stdout: every line into the tally, all but `stream_event` lines into the output file, and a stop at
+// a ceiling. `faults` holds each file that could not be written, once. Tokens come first, so a failing output file
+// costs no count.
+function streamReader({ step, tally, outputFd }) {
+  const faults = [];
+  let stop = () => {};
+  let result = null;
+  const write = (what, fn) => {
+    try {
+      return fn();
+    } catch (err) {
+      if (!faults.some((f) => f.what === what)) faults.push({ what, err });
+      stop(launchError(null));
+      return null;
+    }
+  };
+  const lines = lineSplitter((line) => {
+    if (line.trim() === '') return;
+    const obj = parseObject(line);
+    const turn = obj && write('tally', () => tally.observe(obj));
+    if (turn && turn.stopReason === 'tool_use') {
+      const ceiling = turn.turns >= step.turns ? 'turns' : turn.context >= step.context ? 'context' : null;
+      if (ceiling) stop({ outcome: 'ceiling', reason: ceiling, detail: null });
+    }
+    if (obj && obj.type === 'result') result = obj;
+    const broken = faults.some((f) => f.what === 'output file');
+    if (!broken && (!obj || obj.type !== 'stream_event')) write('output file', () => fs.appendFileSync(outputFd, `${line}\n`));
+  });
+  return {
+    feed(chunk, stopChild) {
+      stop = stopChild;
+      lines.feed(chunk);
+    },
+    // The worker is over: the last line may still count, and can stop nothing.
+    end() {
+      stop = () => {};
+      lines.flush();
+      return { result, faults: faults.map((f) => `the ${f.what} could not be written: ${describe(f.err)}`) };
+    },
+  };
+}
+
+// The outcome of a worker that nothing stopped: `ended` needs both a success result and exit 0.
+function naturalEnd({ code, exitSignal }, result, stderr) {
+  const succeeded = result !== null && result.subtype === 'success' && result.is_error !== true;
+  if (code === 0 && succeeded) return { outcome: 'ended', reason: null, detail: null };
+  const how = exitSignal ? `signal ${exitSignal}` : `exit ${code}`;
+  const said = succeeded ? null : result === null ? 'no result' : `result ${String(result.subtype)}`;
+  const line = stderr.split('\n').find((l) => l.trim() !== '');
+  return { outcome: 'died', reason: 'exit', detail: [how, said, line && line.trim()].filter(Boolean).join(': ') };
+}
+
+// Creates `file` for this launch alone and records it in `made` before a byte is written.
+function createExclusive(file, flag, made) {
+  const fd = fs.openSync(file, flag, 0o600);
+  made.push(file);
+  return fd;
+}
+
+async function launchWorker(opts, deps) {
+  const {
+    step, worker, workingCopy, input, model, effort = null, account, name, outDir, settingsDir, testCommand = null,
+    signal, env = process.env, bin = 'claude',
+  } = opts;
+  const own = withDefaults(deps);
+  // The key is always there for a worker, so a missing settingsDir is refused.
+  const checked = checkLaunch({ ...opts, settingsDir }, own);
+  assertWorkerOptions(opts);
+  // The caller's read paths, and the toolchain of the one command a worker with Bash may run.
+  const roots = testCommand !== null && step.tools.includes('Bash')
+    ? toolchainRoots(testCommand, { homes: checked.homes, ...(own.toolchain || realToolchain(env)) })
+    : [];
+  const readPaths = [...new Set([...checked.readPaths, ...roots])];
+  const settings = workerSettings({ tools: step.tools, testCommand, readPaths });
+  const settingsFile = path.join(settingsDir, `worker-${process.pid}-${crypto.randomBytes(8).toString('hex')}.settings.json`);
+  const args = workerArgs({ tools: step.tools, settingsFile, model, effort });
+  const childEnv = workerEnv(env, { commandOutput: worker.commandOutput });
+  const tallyFile = path.join(outDir, `${name}.tally.jsonl`);
+  const outputFile = path.join(outDir, `${name}.out.jsonl`);
+
+  const settingsMade = [];
+  const outputMade = [];
+  let outputFd = null;
+  let tally = null;
+  try {
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.mkdirSync(settingsDir, { recursive: true });
+    const settingsFd = createExclusive(settingsFile, 'wx', settingsMade);
+    try {
+      fs.writeFileSync(settingsFd, JSON.stringify(settings, null, 2));
+    } finally {
+      fs.closeSync(settingsFd);
+    }
+    outputFd = createExclusive(outputFile, 'ax', outputMade);
+    // From here to the close, nothing throws: the tally is closed on every path.
+    tally = createTally(tallyFile, { model, effort, account });
+    const reader = streamReader({ step, tally, outputFd });
+    let stderr = '';
+    const run = await supervise({
+      file: bin, args, options: { cwd: workingCopy, env: childEnv }, input, silenceMs: worker.silence * 1000, signal,
+      onStdout: reader.feed,
+      onStderr: (chunk) => { stderr = (stderr + chunk).slice(0, STDERR_KEPT); },
+    }, own);
+    const { result, faults } = reader.end();
+    const end = run.cause ?? (faults.length > 0 ? launchError(null) : naturalEnd(run, result, stderr));
+    const details = [end.detail, ...faults, ...run.notes];
+    let block;
+    try {
+      block = tally.close({ outcome: end.outcome, reason: end.reason });
+    } catch (err) {
+      block = tally.block();
+      details.push(`the tally could not be closed: ${describe(err)}`);
+    }
+    return {
+      outcome: end.outcome, reason: end.reason, detail: details.filter(Boolean).join('; ') || null,
+      block, tallyFile, outputFile,
+    };
+  } finally {
+    if (outputFd !== null) fs.closeSync(outputFd);
+    // A launch refused by a file that is already there leaves no output file of its own.
+    for (const file of tally === null ? [...settingsMade, ...outputMade] : settingsMade) {
+      try { fs.rmSync(file, { force: true }); } catch { /* a failed removal changes no outcome */ }
+    }
+  }
+}
+
+module.exports = { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, checkLaunch, killTree };
