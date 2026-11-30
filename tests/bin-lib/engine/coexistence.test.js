@@ -480,3 +480,156 @@ test('AC1.1 AC2.1 AC3.1 row 4: a closed accept:pending issue is listed by the ac
     behaviour: `released ${JSON.stringify(for7(r.released))}, skipped ${JSON.stringify(for7(r.skipped))}`,
   });
 });
+
+// Rows 5 and 6 share one git fixture: a work repo and a local bare origin holding main plus an unmerged,
+// pushed item/7-1 branch (what the engine lane leaves). Both repos are removed with t.
+const { pruneRemoteFixture, git } = require(path.join(ROOT, 'tests', 'bin-lib', 'reconcile', 'prune-remote-fixtures'));
+const { pruneRemote } = require(path.join(LIB, 'reconcile', 'prune-remote'));
+const { archiveBranches, inScope } = require(path.join(LIB, 'reconcile', 'archive-branches'));
+const { probeBranches } = require(path.join(LIB, 'residue', 'probes', 'branches'));
+const { hasRunMarker, composePrEarlyBody } = require(path.join(LIB, 'flow', 'pr-body'));
+const { runIdFromPrBody } = require(path.join(LIB, 'dispatch', 'resume-eligibility'));
+const { run: runStaleClaimPr } = require(path.join(ROOT, 'plugin', 'bin', 'stale-claim-pr'));
+
+function itemBranchFixture(t) {
+  const { dir, origin } = pruneRemoteFixture('base');
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(origin, { recursive: true, force: true }); });
+  git(dir, 'checkout', '-b', ENGINE.branch);
+  fs.writeFileSync(path.join(dir, 'item-7.txt'), 'engine work\n');
+  git(dir, 'add', 'item-7.txt');
+  git(dir, 'commit', '-m', 'engine item 7');
+  git(dir, 'push', 'origin', ENGINE.branch);
+  git(dir, 'checkout', 'main');
+  return { dir, origin };
+}
+
+// Every in-scope branch is screened and confirmed as `prFor(branch)` (null = no PR).
+function prFakes(prFor) {
+  const resolvePr = (root, branch) => prFor(branch);
+  const resolvePrBulk = (root, branches) => new Map(branches.map((b) => [b, prFor(b)]));
+  return { resolvePr, resolvePrBulk };
+}
+
+const ENGINE_PR_BODY = 'Built by the engine.\n\nFixes #7';
+const ENGINE_PR = { number: 9, state: 'OPEN', author: { login: ENGINE.login }, headRefName: ENGINE.branch, body: ENGINE_PR_BODY };
+const V6_RUN = '2026-11-30T050316-spec-7';
+
+// Row 5's tidy PR-listing pin: the PR scan has no code entry point, so its declared contract is the live
+// prose. Each fact is sliced to its own row or paragraph, so a copy elsewhere in the file cannot satisfy it.
+const sectionOf = (text, startRe, endRe) => {
+  const from = text.search(startRe);
+  if (from < 0) return '';
+  const rest = text.slice(from + 1);
+  const to = rest.search(endRe);
+  return to < 0 ? text.slice(from) : text.slice(from, from + 1 + to);
+};
+function assertPrScan(scanText, proceduresText) {
+  const freshRow = scanText.split('\n').find((l) => l.startsWith('| Open PR awaiting review, nothing wrong')) || '';
+  assert.ok(/informational, optional human look/.test(freshRow), 'fresh PR not listed');
+  const item9 = sectionOf(scanText, /^9\. \*\*Unarmed ready PR\*\*/m, /\n\d+\. \*\*/);
+  const item11 = sectionOf(scanText, /^11\. \*\*Stale pending-review PR\*\*/m, /\n\d+\. \*\*|\n#{2,} /);
+  assert.ok(/"Plugin-created" is detected purely GitHub-side, from the PR body's `<!-- claude-tweaks-run: \{run-id\} -->` marker/.test(item9)
+    && /plugin-created PR — the same `claude-tweaks-run` marker item 9 detects/.test(item11), 'plugin-created not marker-gated');
+  const staleRow = scanText.split('\n').find((l) => l.startsWith('| Open PR stale (>4 weeks')) || '';
+  assert.ok(/\| Close \(GitHub\) or Resume — judgment call \|$/.test(staleRow), 'stale PR close not judgment');
+  const step48 = sectionOf(proceduresText, /^## Step 4\.8: /m, /\n## Step /);
+  assert.ok(/outward-facing actions are never autonomous in \/tidy/.test(step48), 'tidy GitHub mutation not staged');
+}
+
+test('AC1.1 AC2.1 AC3.1 row 5: an open engine pull request with no v6 run marker is owned by no v6 run and left alone', { skip: STUB_SKIP }, async (t) => {
+  // Marker readers: the engine PR carries no run marker; the v6 PR path's own composer's body does.
+  assert.strictEqual(hasRunMarker(ENGINE_PR.body), false);
+  assert.strictEqual(runIdFromPrBody(ENGINE_PR.body), null);
+  const v6Body = composePrEarlyBody({ runId: V6_RUN, specSummary: 'a summary', target: '#7', nextStep: 'review', fixesLines: ['Fixes #7'], runDir: `/repo/.claude-tweaks/pipelines/${V6_RUN}` });
+  assert.strictEqual(hasRunMarker(v6Body), true);
+  assert.strictEqual(runIdFromPrBody(v6Body), V6_RUN);
+
+  // Tidy's PR listing (prose): each pinned fact passes live and goes red, with its own message, when altered.
+  const scan = readText(path.join(ROOT, 'plugin', 'skills', '_shared', 'github-pr-scan.md'));
+  const procedures = readText(path.join(ROOT, 'plugin', 'skills', 'tidy', 'scan-procedures.md'));
+  assertPrScan(scan, procedures);
+  const onScan = (s) => assertPrScan(s, procedures);
+  const onProcedures = (p) => assertPrScan(scan, p);
+  const controls = [
+    ['fresh PR not listed', scan, 'informational, optional human look', 'mandatory, optional human look', onScan],
+    ['plugin-created not marker-gated', scan, '"Plugin-created" is detected purely GitHub-side, from the PR body', '"Plugin-created" is detected from the PR author', onScan],
+    ['plugin-created not marker-gated', scan, 'the same `claude-tweaks-run` marker item 9 detects', 'any PR item 9 detects', onScan],
+    ['stale PR close not judgment', scan, '| Close (GitHub) or Resume — judgment call |', '| Close (GitHub) — automatic |', onScan],
+    ['tidy GitHub mutation not staged', procedures, 'outward-facing actions are never autonomous in /tidy', 'outward-facing actions run on their own in /tidy', onProcedures],
+  ];
+  for (const [message, text, from, to, call] of controls) {
+    const mutated = text.replace(from, to);
+    assert.notEqual(mutated, text, `control for "${message}" matched nothing`);
+    assert.throws(() => call(mutated), { message });
+  }
+
+  // Tidy's stale-claim PR helper: a stale engine claim (foreign runId) and a stale v6 claim whose run has no
+  // marked PR both pair no run with the marker-less PR 9 and write nothing; a marked PR is the control.
+  const staleClaimPr = (claimRunId, body) => {
+    const ghCalls = [];
+    const out = [];
+    const deps = {
+      ghAvailable: () => true,
+      remoteUrl: () => 'https://github.com/acme/w.git',
+      parseRepo: require(path.join(LIB, 'repo-resolve')).parseRepo,
+      gh: (args) => { ghCalls.push(['pr', ...args]); return JSON.stringify([{ url: 'https://github.com/acme/w/pull/9', body, isCrossRepository: false }]); },
+      readFile: () => JSON.stringify({ runId: claimRunId, claimedAt: '2026-11-26T00:00:00Z' }),
+      stdout: (s) => out.push(s), stderr: () => {},
+      gateDeps: { env: {}, readFile: () => { throw new Error('ENOENT'); } },
+    };
+    const code = runStaleClaimPr(['--claim-file', '/scratch/claim.json'], deps);
+    return { code, verdict: JSON.parse(out.join('')), writes: writesIn(ghCalls) };
+  };
+  for (const claimRunId of [ENGINE.runId, V6_RUN]) {
+    const r = staleClaimPr(claimRunId, ENGINE_PR_BODY);
+    const behaviour = `exit ${r.code}, verdict ${JSON.stringify(r.verdict)} for a claim of run ${claimRunId}`;
+    assertNoChange(5, { tool: 'stale-claim-pr.js', writes: [...r.writes, ...(r.verdict.match ? [['<paired a run with PR 9>']] : [])], before: 'x', after: 'x', behaviour });
+    assert.strictEqual(r.code, 0, behaviour);
+  }
+  const marked = staleClaimPr(V6_RUN, v6Body);
+  assert.strictEqual(marked.verdict.match, true, `control: a marked PR matches the same claim; verdict ${JSON.stringify(marked.verdict)}`);
+
+  // Reconcile: pruneRemote with PR 9 OPEN for item/7-1; both repos' refs and the forge calls stay as they were.
+  const { dir, origin } = itemBranchFixture(t);
+  const before = refsOf(dir) + refsOf(origin);
+  const fakes = prFakes((b) => (b === ENGINE.branch ? ENGINE_PR : null));
+  const spy = await withGhSpy(() => pruneRemote({ cwd: dir, integration: 'main', dryRun: false, skipFetch: true, ...fakes }));
+  const entry = spy.result.entries.find((e) => e.name === ENGINE.branch);
+  assertNoChange(5, {
+    tool: 'reconcile (pruneRemote)', writes: writesIn(spy.calls),
+    before, after: refsOf(dir) + refsOf(origin),
+    behaviour: `entry for ${ENGINE.branch} ${JSON.stringify(entry || "none (out of scope, not examined)")}, failure ${JSON.stringify(spy.result.failure)}`,
+  });
+});
+
+test('AC1.1 AC2.1 AC3.1 row 6: a kept item/7-1 branch is not a v6 run branch — reconcile and the residue probe leave it', { skip: STUB_SKIP }, async (t) => {
+  // Scope: item/{issue}-{run} is in no v6 branch scope; a v6 run branch is.
+  assert.strictEqual(inScope(ENGINE.branch, []), false);
+  assert.strictEqual(inScope('worktree-flow-record-7', []), true);
+
+  const { dir, origin } = itemBranchFixture(t);
+  const before = refsOf(dir) + refsOf(origin);
+  const fakes = prFakes(() => null);
+  const spy = await withGhSpy(() => ({
+    pruned: pruneRemote({ cwd: dir, integration: 'main', dryRun: false, skipFetch: true, ...fakes }),
+    archived: archiveBranches({ cwd: dir, integration: 'main', dryRun: false, ...fakes }),
+  }));
+  const forItem = (r) => r.entries.find((e) => e.name === ENGINE.branch);
+  assertNoChange(6, {
+    tool: 'reconcile (pruneRemote, archiveBranches)', writes: writesIn(spy.calls),
+    before, after: refsOf(dir) + refsOf(origin),
+    behaviour: `pruneRemote ${JSON.stringify(forItem(spy.result.pruned) || "none (out of scope)")} (failure ${JSON.stringify(spy.result.pruned.failure)}), archiveBranches ${JSON.stringify(forItem(spy.result.archived) || "none (out of scope)")} (failure ${JSON.stringify(spy.result.archived.failure)})`,
+  });
+
+  const gitIn = (args) => {
+    try { return execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return null; }
+  };
+  const probe = probeBranches({ scope: { ran: true }, integrationBranch: 'origin/main', run: gitIn });
+  assert.strictEqual(probe.ran, true, `row 6 (${ROW[6]}): v6 residue probe did not run: ${probe.reason}`);
+  const finding = probe.findings.find((f) => JSON.stringify(f).includes(ENGINE.branch));
+  assertNoChange(6, {
+    tool: 'residue probe (probeBranches)', writes: finding ? [['<finding>', finding]] : [],
+    before, after: refsOf(dir) + refsOf(origin),
+    behaviour: `finding for ${ENGINE.branch} ${JSON.stringify(finding)}, ${probe.findings.length} finding(s)`,
+  });
+});
