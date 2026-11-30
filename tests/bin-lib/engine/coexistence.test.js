@@ -23,6 +23,13 @@ const { pull4, cannedLanding } = require(path.join(ROOT, 'tests', 'bin-lib', 'di
 const {
   S1, ghRecord, withBody, QUEUE_ARGV, OPEN_NUMBERS_ARGV, IN_FLIGHT_ARGV,
 } = require(path.join(ROOT, 'tests', 'bin-lib', 'dispatch', 'queue-pull-fixtures'));
+const { pruneRemoteFixture, git } = require(path.join(ROOT, 'tests', 'bin-lib', 'reconcile', 'prune-remote-fixtures'));
+const { pruneRemote } = require(path.join(LIB, 'reconcile', 'prune-remote'));
+const { archiveBranches, inScope } = require(path.join(LIB, 'reconcile', 'archive-branches'));
+const { probeBranches } = require(path.join(LIB, 'residue', 'probes', 'branches'));
+const { hasRunMarker, composePrEarlyBody } = require(path.join(LIB, 'flow', 'pr-body'));
+const { runIdFromPrBody } = require(path.join(LIB, 'dispatch', 'resume-eligibility'));
+const { run: runStaleClaimPr } = require(path.join(ROOT, 'plugin', 'bin', 'stale-claim-pr'));
 
 // The storyboard's six rows, by number.
 const ROW = {
@@ -483,13 +490,6 @@ test('AC1.1 AC2.1 AC3.1 row 4: a closed accept:pending issue is listed by the ac
 
 // Rows 5 and 6 share one git fixture: a work repo and a local bare origin holding main plus an unmerged,
 // pushed item/7-1 branch (what the engine lane leaves). Both repos are removed with t.
-const { pruneRemoteFixture, git } = require(path.join(ROOT, 'tests', 'bin-lib', 'reconcile', 'prune-remote-fixtures'));
-const { pruneRemote } = require(path.join(LIB, 'reconcile', 'prune-remote'));
-const { archiveBranches, inScope } = require(path.join(LIB, 'reconcile', 'archive-branches'));
-const { probeBranches } = require(path.join(LIB, 'residue', 'probes', 'branches'));
-const { hasRunMarker, composePrEarlyBody } = require(path.join(LIB, 'flow', 'pr-body'));
-const { runIdFromPrBody } = require(path.join(LIB, 'dispatch', 'resume-eligibility'));
-const { run: runStaleClaimPr } = require(path.join(ROOT, 'plugin', 'bin', 'stale-claim-pr'));
 
 function itemBranchFixture(t) {
   const { dir, origin } = pruneRemoteFixture('base');
@@ -524,13 +524,14 @@ const sectionOf = (text, startRe, endRe) => {
   return to < 0 ? text.slice(from) : text.slice(from, from + 1 + to);
 };
 function assertPrScan(scanText, proceduresText) {
-  const freshRow = scanText.split('\n').find((l) => l.startsWith('| Open PR awaiting review, nothing wrong')) || '';
+  const repoWide = sectionOf(scanText, /^## Scope: `repo-wide`/m, /\n## /);
+  const freshRow = repoWide.split('\n').find((l) => l.startsWith('| Open PR awaiting review, nothing wrong')) || '';
   assert.ok(/informational, optional human look/.test(freshRow), 'fresh PR not listed');
   const item9 = sectionOf(scanText, /^9\. \*\*Unarmed ready PR\*\*/m, /\n\d+\. \*\*/);
   const item11 = sectionOf(scanText, /^11\. \*\*Stale pending-review PR\*\*/m, /\n\d+\. \*\*|\n#{2,} /);
   assert.ok(/"Plugin-created" is detected purely GitHub-side, from the PR body's `<!-- claude-tweaks-run: \{run-id\} -->` marker/.test(item9)
     && /plugin-created PR — the same `claude-tweaks-run` marker item 9 detects/.test(item11), 'plugin-created not marker-gated');
-  const staleRow = scanText.split('\n').find((l) => l.startsWith('| Open PR stale (>4 weeks')) || '';
+  const staleRow = repoWide.split('\n').find((l) => l.startsWith('| Open PR stale (>4 weeks')) || '';
   assert.ok(/\| Close \(GitHub\) or Resume — judgment call \|$/.test(staleRow), 'stale PR close not judgment');
   const step48 = sectionOf(proceduresText, /^## Step 4\.8: /m, /\n## Step /);
   assert.ok(/outward-facing actions are never autonomous in \/tidy/.test(step48), 'tidy GitHub mutation not staged');
@@ -573,7 +574,8 @@ test('AC1.1 AC2.1 AC3.1 row 5: an open engine pull request with no v6 run marker
       remoteUrl: () => 'https://github.com/acme/w.git',
       parseRepo: require(path.join(LIB, 'repo-resolve')).parseRepo,
       gh: (args) => { ghCalls.push(['pr', ...args]); return JSON.stringify([{ url: 'https://github.com/acme/w/pull/9', body, isCrossRepository: false }]); },
-      readFile: () => JSON.stringify({ runId: claimRunId, claimedAt: '2026-11-26T00:00:00Z' }),
+      // The engine leg is the shared engine claim blob (ttlHours 8760); the v6 leg is the same blob under a v6 run id.
+      readFile: () => (claimRunId === ENGINE.runId ? engineClaim(ENGINE.issue).fileContent : JSON.stringify({ ...JSON.parse(engineClaim(ENGINE.issue).fileContent), runId: claimRunId })),
       stdout: (s) => out.push(s), stderr: () => {},
       gateDeps: { env: {}, readFile: () => { throw new Error('ENOENT'); } },
     };
@@ -583,6 +585,7 @@ test('AC1.1 AC2.1 AC3.1 row 5: an open engine pull request with no v6 run marker
   for (const claimRunId of [ENGINE.runId, V6_RUN]) {
     const r = staleClaimPr(claimRunId, ENGINE_PR_BODY);
     const behaviour = `exit ${r.code}, verdict ${JSON.stringify(r.verdict)} for a claim of run ${claimRunId}`;
+    // The helper holds no forge state of its own, so the snapshot is a constant; its recorded gh writes are the evidence.
     assertNoChange(5, { tool: 'stale-claim-pr.js', writes: [...r.writes, ...(r.verdict.match ? [['<paired a run with PR 9>']] : [])], before: 'x', after: 'x', behaviour });
     assert.strictEqual(r.code, 0, behaviour);
   }
@@ -632,4 +635,21 @@ test('AC1.1 AC2.1 AC3.1 row 6: a kept item/7-1 branch is not a v6 run branch —
     before, after: refsOf(dir) + refsOf(origin),
     behaviour: `finding for ${ENGINE.branch} ${JSON.stringify(finding)}, ${probe.findings.length} finding(s)`,
   });
+
+  // Control: the probe reports in this fixture. A throwaway branch merged into origin/main is listed
+  // (the probe is read-only), item/7-1 still is not, and the probe call itself moves no ref.
+  git(dir, 'checkout', '-b', 'item/8-1');
+  fs.writeFileSync(path.join(dir, 'item-8.txt'), 'merged work\n');
+  git(dir, 'add', 'item-8.txt');
+  git(dir, 'commit', '-m', 'engine item 8');
+  git(dir, 'checkout', 'main');
+  git(dir, 'merge', '--no-ff', '-m', 'merge item 8', 'item/8-1');
+  git(dir, 'push', 'origin', 'main', 'item/8-1');
+  const beforeControl = refsOf(dir) + refsOf(origin);
+  const controlProbe = probeBranches({ scope: { ran: true }, integrationBranch: 'origin/main', run: gitIn });
+  assert.strictEqual(controlProbe.ran, true, controlProbe.reason);
+  const names = (r) => r.findings.map((f) => f.subject);
+  assert.ok(names(controlProbe).includes('origin/item/8-1'), `control: the probe lists the merged branch; findings ${JSON.stringify(names(controlProbe))}`);
+  assert.ok(!names(controlProbe).includes(`origin/${ENGINE.branch}`), `control: the probe still does not name unmerged ${ENGINE.branch}; findings ${JSON.stringify(names(controlProbe))}`);
+  assert.strictEqual(refsOf(dir) + refsOf(origin), beforeControl, 'control: the probe call moved a ref');
 });
