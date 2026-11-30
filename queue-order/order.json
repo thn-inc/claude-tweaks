@@ -1,5 +1,5 @@
 {
-  "computedAt": "2026-11-27T16:30:31.435Z",
+  "computedAt": "2026-11-30T06:14:35.817Z",
   "runId": null,
   "freshnessSignal": {
     "issues": [
@@ -74,8 +74,23 @@
         "state": "OPEN"
       },
       {
+        "number": 4755,
+        "updatedAt": "2026-11-30T05:02:12Z",
+        "state": "OPEN"
+      },
+      {
         "number": 4741,
         "updatedAt": "2026-11-24T08:57:11Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 4735,
+        "updatedAt": "2026-11-30T05:02:08Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 4708,
+        "updatedAt": "2026-11-30T05:02:00Z",
         "state": "OPEN"
       },
       {
@@ -484,11 +499,6 @@
         "state": "OPEN"
       },
       {
-        "number": 4058,
-        "updatedAt": "2026-11-03T18:45:52Z",
-        "state": "OPEN"
-      },
-      {
         "number": 4004,
         "updatedAt": "2026-11-23T19:15:14Z",
         "state": "OPEN"
@@ -535,7 +545,7 @@
       },
       {
         "number": 2724,
-        "updatedAt": "2026-11-24T18:48:53Z",
+        "updatedAt": "2026-11-29T21:16:53Z",
         "state": "OPEN"
       }
     ]
@@ -1527,6 +1537,90 @@
     ],
     [
       {
+        "body": "**Related:** #4588, #4748, #4750\n\nOrigin: release run 2026-10-31 (v6.158.0) whole-branch review, gap-sweep late result\n\nDefer-reason: tangential\n\n## Current State\n\n`plugin/bin/lib/dispatch/resume-eligibility.js` refuses `branch-diverged` only on the reaped-worktree path (`hasLocalBranch` requires `worktreeMissing`). When the stalled worktree still exists, its HEAD is never compared to the PR's `headRefOid`. Local commits the stalled run never pushed, or a worktree reset behind the PR, resume silently: the resumed call builds on a tree that is not the PR's head.\n\n## Deliverables\n\nWhen the stalled worktree exists, eligibility compares its HEAD sha to the PR's `headRefOid` and refuses under the Closed rule when they differ (`worktree-diverged`), naming both shas and the remedy (push the commits, or reset the worktree to `origin/{head}`).\n\n## Acceptance Criteria\n\nAn existing stalled worktree whose HEAD differs from the PR head is refused with both shas named.\n\nAn existing stalled worktree at the PR head stays eligible.\n\nA unit test pins both cases.\n\n## Release Note\n\n`dispatch resume` refuses a stalled build whose worktree it cannot trust, instead of resuming on the wrong tree.\n\n## Technical Approach\n\n### Key Files\n\n- `plugin/bin/dispatch-resume.js` — modify (read the worktree HEAD)\n- `plugin/bin/lib/dispatch/resume-eligibility.js` — modify (worktree-diverged refusal)\n\n_Filed by `capture` via specShapedBody._",
+        "createdAt": "2026-10-31T15:59:57Z",
+        "labels": [
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyqXw",
+            "name": "ready",
+            "description": "Stage: spec-shaped and agent-sized — in the authorization gate's worklist",
+            "color": "2EA44F"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyq1w",
+            "name": "risk:low",
+            "description": "Scoring: low blast radius — safe for autonomous build",
+            "color": "0E8A16"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyrJA",
+            "name": "size:low",
+            "description": "Scoring: small, agent-sized change",
+            "color": "D4C5F9"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACry2myw",
+            "name": "by:capture",
+            "description": "Origin: filed via /capture",
+            "color": "ededed"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACry2nbg",
+            "name": "type:bug",
+            "description": "Type: defect in existing behavior",
+            "color": "d73a4a"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACrzEqFA",
+            "name": "auto:build",
+            "description": "Grant: agents may build this record autonomously (human-granted; machinery only removes)",
+            "color": "F9D0C4"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACsXHcMQ",
+            "name": "priority:medium",
+            "description": "Priority: dispatch picks after priority:high",
+            "color": "0052CC"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACy3OKFA",
+            "name": "auto:merge-pending",
+            "description": "Grant: machine-granted merge trust awaiting its veto window (matures to auto:merge)",
+            "color": "C2E0C6"
+          }
+        ],
+        "number": 4755,
+        "state": "OPEN",
+        "title": "dispatch resume: compare an existing stalled worktree's HEAD to the PR head before resuming",
+        "updatedAt": "2026-11-30T05:02:12Z",
+        "facets": {
+          "origin": "capture",
+          "risk": "low",
+          "size": "low",
+          "ceremony": null,
+          "solutionUnjustified": false,
+          "breaking": false,
+          "needsDefinition": false,
+          "priority": "medium",
+          "stage": "ready",
+          "grants": {
+            "build": true,
+            "merge": false
+          },
+          "bot": {
+            "inProgress": false,
+            "blocked": false,
+            "parked": false
+          },
+          "acceptance": null,
+          "isParentIssue": false,
+          "notPlanned": false,
+          "shapedHeadless": false
+        }
+      }
+    ],
+    [
+      {
         "body": "Surface: backend\n\n**Related:** #4359, #4429, #3974, #4358, #4366, #4395, #4553, #4593, #4708, #4718\n\n## Current State\n\nIn a multi-spec `/claude-tweaks:flow` run every record shares one worktree and branch, so a later record's `/claude-tweaks:review` must review only its own commits. `review/code-mode-steps.md` Step 2 derives `{base}` from the integration branch and has no rule for a record's own range inside the shared branch. Nothing records it either: `flow/multispec-run-dir-layout.md`'s `manifest.yml` keeps per-spec status and phase timestamps, with no base sha.\n\nIn run 2026-10-31T101111 (8 records) the controller supplied the range by hand as the parent of each record's materialize commit. It built the review context from the wrong base twice (#4070, #4090) before correcting it, each time re-running `build-review-context.js`.\n\nThe filer's probe, `git grep -n -i -e \"multi-spec\" -e \"MULTISPEC\" -e \"materialize commit\" origin/main -- plugin/skills/review/code-mode-steps.md plugin/skills/review/step3-lens-dispatch.md plugin/bin/lib/review-context`, matched only the verdict-marker, worktree-entry and prior-review-reuse paragraphs, and no per-record base rule.\n\n## Deliverables\n\n1. Define a record's own review range in a multi-spec shared worktree: `{base}` is the parent of that record's materialize commit (`Materialize spec #{N}`), `{branch}` is `HEAD`.\n2. Give review Step 2 that rule under `$MULTISPEC_PARENT_DIR`, and have `/claude-tweaks:flow`'s per-spec review invocation pass the range, or a sha the review reads, instead of leaving it to the controller.\n\n## Acceptance Criteria\n\n1. Under `$MULTISPEC_PARENT_DIR`, review Step 2 names the per-record base without the controller computing it.\n2. A conformance pin fails if the rule is removed.\n3. A single-spec review still derives `{base}` from the integration branch.\n\n## Release Note\n\nMulti-spec `/flow` runs review each record against its own commits automatically.\n\n## Technical Approach\n\nPrefer resolving the sha mechanically from the materialize commit's subject over asking the controller to carry it.\n\n### Key Files\n\n- `plugin/skills/review/code-mode-steps.md` — Step 2: per-record base under MULTISPEC_PARENT_DIR\n- `plugin/skills/flow/multi-spec.md` — pass the per-record range to the per-spec review\n\n## Gotchas\n\n- A resumed series, or a record re-materialized on the same branch, can have more than one matching commit, so the rule must say which one wins.\n\n## Original request\n\nReview a multi-spec record against its own commit range\n\nDefer-reason: tangential\n\n# Reflect — staged finding 2\n\n**Category:** tangential\n\nOrigin: reflect full from #4070\n\nDefer-reason: tangential\n\n## Current State\n\nIn a multi-spec `/claude-tweaks:flow` run every record shares one worktree and branch, so a later record's `/claude-tweaks:review` must review only its own commits. `review/code-mode-steps.md` Step 2 derives `{base}` from the integration branch and has no rule for a record's own range inside the shared branch; nothing records it either (`flow/multispec-run-dir-layout.md`: `manifest.yml` keeps per-spec status and phase timestamps, no base sha).\n\nIn run 2026-10-31T101111 (8 records) the controller supplied the range by hand as the parent of each record's materialize commit, and built the review context from the wrong base twice (#4070, #4090) before correcting it — each a re-run of `build-review-context.js`.\n\nProbe: `git grep -n -i -e \"multi-spec\" -e \"MULTISPEC\" -e \"materialize commit\" origin/main -- plugin/skills/review/code-mode-steps.md plugin/skills/review/step3-lens-dispatch.md plugin/bin/lib/review-context` — matched only the verdict-marker, worktree-entry and prior-review-reuse paragraphs, no per-record base rule.\n\n## Deliverables\n\n1. Define a record's own review range in a multi-spec shared worktree: `{base}` = the parent of that record's materialize commit (`Materialize spec #{N}`), `{branch}` = `HEAD`.\n2. Give review Step 2 that rule under `$MULTISPEC_PARENT_DIR`, and have `/claude-tweaks:flow`'s per-spec review invocation pass the range (or a sha the review reads) instead of leaving it to the controller.\n\n## Acceptance Criteria\n\n1. Under `$MULTISPEC_PARENT_DIR`, review Step 2 names the per-record base without the controller computing it.\n2. A conformance pin fails if the rule is removed.\n\n## Release Note\n\nMulti-spec `/flow` runs review each record against its own commits automatically.\n\n## Technical Approach\n\n### Key Files\n\n- `plugin/skills/review/code-mode-steps.md` — Step 2: per-record base under MULTISPEC_PARENT_DIR\n- `plugin/skills/flow/multi-spec.md` — pass the per-record range to the per-spec review\n\n_Filed by `reflect` via specShapedBody._\n",
         "createdAt": "2026-10-31T14:50:06Z",
         "labels": [
@@ -1612,6 +1706,162 @@
           "isParentIssue": false,
           "notPlanned": false,
           "shapedHeadless": true
+        }
+      }
+    ],
+    [
+      {
+        "body": "**Related:** #4589\n\nOrigin: dispatch session 2026-10-31, #4589 plan review question 2 (reading B)\n\nDefer-reason: tangential\n\n## Current State\n\n`plugin/skills/dispatch/express-prompt.md` tells the dispatching session to \"Substitute `{issue}`, `{minted-run-dir}`, `{plugin-root}` and `{context-pack}`\" by hand. #4589 adds a `dispatch-prompt.js` CLI that renders `task-prompt.md`'s first, second and continuation prompts, but its Acceptance Criterion 1 was narrowed on 2026-10-31 (issuecomment-6521814313, question 2) to exclude the express-lane call, because `express-lane` resolves `false` in this repo.\n\n## Deliverables\n\n`dispatch-prompt.js` renders `express-prompt.md`'s express call (for example `--call express`) with the same placeholder resolution and failure behaviour #4589 gives `task-prompt.md`'s calls.\n\n`dispatch/SKILL.md`'s Express lane paragraph and `express-prompt.md` call the CLI instead of describing hand substitution.\n\n## Acceptance Criteria\n\nAn express-lane firing builds its Task prompt with one CLI call and no manual placeholder substitution.\n\nA non-zero CLI exit on the express call takes the same blocking path #4589 defines for the other calls.\n\nA test fails when an express-prompt placeholder is left unsubstituted.\n\n## Release Note\n\nNo user-visible change.\n\n## Technical Approach\n\n### Key Files\n\n- `plugin/bin/dispatch-prompt.js` — modify (express call)\n- `plugin/skills/dispatch/express-prompt.md` — modify\n- `plugin/skills/dispatch/SKILL.md` — modify (Express lane paragraph)\n\n_Filed by `capture` via specShapedBody._",
+        "createdAt": "2026-10-31T14:24:22Z",
+        "labels": [
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyqXw",
+            "name": "ready",
+            "description": "Stage: spec-shaped and agent-sized — in the authorization gate's worklist",
+            "color": "2EA44F"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyq1w",
+            "name": "risk:low",
+            "description": "Scoring: low blast radius — safe for autonomous build",
+            "color": "0E8A16"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyrJA",
+            "name": "size:low",
+            "description": "Scoring: small, agent-sized change",
+            "color": "D4C5F9"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACry2myw",
+            "name": "by:capture",
+            "description": "Origin: filed via /capture",
+            "color": "ededed"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACry2pJg",
+            "name": "type:task",
+            "description": "Type: maintenance, refactor, docs, or chore work",
+            "color": "ededed"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACrzEqFA",
+            "name": "auto:build",
+            "description": "Grant: agents may build this record autonomously (human-granted; machinery only removes)",
+            "color": "F9D0C4"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACsXHcvg",
+            "name": "priority:low",
+            "description": "Priority: dispatch picks last among prioritized records",
+            "color": "5319E7"
+          }
+        ],
+        "number": 4735,
+        "state": "OPEN",
+        "title": "Render the express-lane dispatch prompt from the dispatch-prompt CLI",
+        "updatedAt": "2026-11-30T05:02:08Z",
+        "facets": {
+          "origin": "capture",
+          "risk": "low",
+          "size": "low",
+          "ceremony": null,
+          "solutionUnjustified": false,
+          "breaking": false,
+          "needsDefinition": false,
+          "priority": "low",
+          "stage": "ready",
+          "grants": {
+            "build": true,
+            "merge": false
+          },
+          "bot": {
+            "inProgress": false,
+            "blocked": false,
+            "parked": false
+          },
+          "acceptance": null,
+          "isParentIssue": false,
+          "notPlanned": false,
+          "shapedHeadless": false
+        }
+      }
+    ],
+    [
+      {
+        "body": "Origin: reflect light from #4486\nDefer-reason: tangential\n\n## Current State\n\n`plugin/skills/review/step3-tiebreak.md`'s Resolve and act section feeds each tiebreak agent's reply to `resolve-tiebreak ... --root \"{checkout under review}\"`, and the resolver verifies the quoted Evidence line against the live file under that root. The skill does not say when that settle runs relative to the review's fix wave (Step 3 Routing, which edits the cited files). On #4486 the fix wave edited `tests/hooks-gate-coverage.test.js` and `plugin/bin/lib/hooks/git-command.js` before 18 verdicts were settled, so a verdict whose cited line had changed would have resolved `evidence-unverified` and fallen to can't-tell; the reviewer worked around it by extracting the reviewed commit's files into a scratch directory and passing that as `--root`. Evidence: refs #4486, the 18 `resolve-tiebreak` calls in the run's decisions.md, all logged `confirmed by tiebreak` or `refuted by tiebreak` only because `--root` pointed at the reviewed commit. Cost this session: one extra scratch extraction of the reviewed commit.\n\n## Deliverables\n\n- `step3-tiebreak.md` states that every tiebreak verdict is settled before any fix wave edits a cited file, and that when a fix wave has already run, `--root` is a checkout of the commit the agents read (for example `git archive` of that commit into a scratch directory), never the edited worktree.\n- `review/code-mode-steps.md` Step 3.7 and Step 3 Routing keep their order, with one cross-reference to that rule.\n\n## Acceptance Criteria\n\n- `step3-tiebreak.md`'s Resolve and act section names the ordering rule and the snapshot form of `--root`, so a reviewer who edits cited lines before settling is told what to pass.\n- The skill-prose conformance suite that pins `step3-tiebreak.md` still passes.\n\n## Release Note\n\n`/claude-tweaks:review` now says when tiebreak verdicts must be settled and what to pass as the checkout when a fix wave has already edited the cited lines.\n\n## Technical Approach\n\n### Key Files\n\n- `plugin/skills/review/step3-tiebreak.md` — add the ordering rule and the snapshot form of `--root`\n- `plugin/skills/review/code-mode-steps.md` — one cross-reference in Step 3.7\n\n_Filed by `reflect` via specShapedBody._\n",
+        "createdAt": "2026-10-31T12:26:32Z",
+        "labels": [
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyqXw",
+            "name": "ready",
+            "description": "Stage: spec-shaped and agent-sized — in the authorization gate's worklist",
+            "color": "2EA44F"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyq1w",
+            "name": "risk:low",
+            "description": "Scoring: low blast radius — safe for autonomous build",
+            "color": "0E8A16"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyrJA",
+            "name": "size:low",
+            "description": "Scoring: small, agent-sized change",
+            "color": "D4C5F9"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACry2myw",
+            "name": "by:capture",
+            "description": "Origin: filed via /capture",
+            "color": "ededed"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACry2pJg",
+            "name": "type:task",
+            "description": "Type: maintenance, refactor, docs, or chore work",
+            "color": "ededed"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACrzEqFA",
+            "name": "auto:build",
+            "description": "Grant: agents may build this record autonomously (human-granted; machinery only removes)",
+            "color": "F9D0C4"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACsXHcvg",
+            "name": "priority:low",
+            "description": "Priority: dispatch picks last among prioritized records",
+            "color": "5319E7"
+          }
+        ],
+        "number": 4708,
+        "state": "OPEN",
+        "title": "Review tiebreak: say when to settle verdicts relative to the fix wave",
+        "updatedAt": "2026-11-30T05:02:00Z",
+        "facets": {
+          "origin": "capture",
+          "risk": "low",
+          "size": "low",
+          "ceremony": null,
+          "solutionUnjustified": false,
+          "breaking": false,
+          "needsDefinition": false,
+          "priority": "low",
+          "stage": "ready",
+          "grants": {
+            "build": true,
+            "merge": false
+          },
+          "bot": {
+            "inProgress": false,
+            "blocked": false,
+            "parked": false
+          },
+          "acceptance": null,
+          "isParentIssue": false,
+          "notPlanned": false,
+          "shapedHeadless": false
         }
       }
     ],
@@ -8096,6 +8346,7 @@
     }
   ],
   "grouping": "per-record+express+driver",
+  "blockerRules": 1,
   "bundles": [
     {
       "records": [
