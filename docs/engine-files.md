@@ -22,7 +22,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `workers/{name}.out.jsonl` | In the item's folder; every line one worker printed, without the `stream_event` lines | the engine; the text is the worker's | the engine |
 | `workers/test-{tag}/` | In the item's folder, while a test command runs; its private temporary directory | the test command | the test command |
 | `workers/gone-{tag}/` | In the item's folder, for a moment; that directory, renamed to be removed | the engine | nothing |
-| `workers/test-{tag}.pid.json` | In the item's folder, from a test command's start until its process is seen to have exited; that process as `{"pid","started"}` | the engine | the engine, after a restart |
+| `workers/test-{tag}.pid.json` | In the item's folder, from a test command's start until its process is seen to have exited; that process as `{"pid","started"}`, `started` as in a tally | the engine | the engine, after a restart |
 
 ## Event kinds
 
@@ -124,7 +124,7 @@ What `launchWorker` and `runTestCommand` in `plugin/bin/lib/engine/worker.js` re
 A tally is one JSON object per line, in this order:
 
 - First line: `{"v":1,"model","effort","account"}`. `model` is the alias the launch asked for; `effort` is `default` when none was asked for.
-- Process line, once, as soon as the worker runs: `{"pid","started"}`. `started` is the start time from the process listing, or null when it could not be read. A file of an earlier version, and one of a worker that was not started, has no such line.
+- Process line, once, as soon as the worker runs: `{"pid","started"}`. `started` is the start time from the process listing, or null when two listings gave none; the run then goes on, its `detail` says so, and the next engine cannot kill that process. A file of an earlier version, and one of a worker that was not started, has no such line.
 - Message line, for a message that is new or has grown: `{"id","model","main","u"}`. `main` is false for a subagent's message, and `u` holds the message's largest value of each token kind so far, so the last line of an `id` counts. `model` is the full model id, or null when it is not known yet.
 - Closing line, once: `{"closed":true,"outcome","reason"}`. A file without it belongs to a worker whose engine was stopped.
 

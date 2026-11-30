@@ -38,6 +38,9 @@ function tempDir() {
   return dir;
 }
 
+// The listing of a machine with nothing but the fake children: a launch's, and the run before a test command's.
+const STARTED = [{ pid: 4242, ppid: 1, started: 's' }, { pid: 4141, ppid: 1, started: 's' }];
+
 const settleIo = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 
 function fakeTimers() {
@@ -64,7 +67,7 @@ function fakeTimers() {
 
 // A launch over a fake child. `onKill(pid, signal, rig)` is what the fake machine does with a signal; by default the
 // child dies of SIGTERM. `options` may be a function of the rig, to plant files first.
-function rig({ onKill, processes = () => [], spawn, options = {}, deps = {}, dir = tempDir(), pid = 4242 } = {}) {
+function rig({ onKill, processes = () => STARTED, spawn, options = {}, deps = {}, dir = tempDir(), pid = 4242 } = {}) {
   const timers = fakeTimers();
   const child = Object.assign(new EventEmitter(), {
     pid, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), unref() { r.unrefs++; },
@@ -398,6 +401,39 @@ test("the worker's process is in the tally before its input is sent, with its st
   const unstarted = rig({ spawn: () => { throw new Error('no'); } }).launch();
   await unstarted.done;
   assert.equal(readTally(unstarted.tallyFile).worker, null);
+});
+
+test('a start time that two listings did not give is said in the detail, and changes no outcome', POSIX, async () => {
+  const NOTE = "the process's start time could not be recorded";
+  const broken = () => { throw new Error('no ps'); };
+  for (const [label, listing] of [['failing', broken], ['empty', () => []]]) {
+    const worker = await launched({ processes: listing });
+    await worker.say(SUCCESS);
+    worker.exit(0);
+    const got = await assertOneTally(worker, { outcome: 'ended', reason: null }, label);
+    assert.equal(got.detail, NOTE, label);
+    assert.equal(worker.listings, 2, label);
+    assert.deepStrictEqual(readTally(worker.tallyFile).worker, { pid: 4242, started: null });
+    const command = await ranTest({ processes: listing });
+    command.exit(0);
+    assert.deepStrictEqual(await ended(command), { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: NOTE }, label);
+
+    // Only the first listing: the second one is recorded, and nothing is said.
+    const second = (n) => (n === 0 ? listing() : STARTED);
+    const retried = await launched({ processes: second });
+    assert.deepStrictEqual(readTally(retried.tallyFile).worker, { pid: 4242, started: 's' }, label);
+    await retried.say(SUCCESS);
+    retried.exit(0);
+    assert.equal((await retried.done).detail, null, label);
+    const again = await ranTest({ processes: second });
+    again.exit(0);
+    assert.equal((await ended(again)).detail, null, label);
+    assert.equal(again.listings, 3, label);
+    // The run before the command alone: it is over, so nothing is said.
+    const first = await ranTest({ processes: (n) => (n <= 1 ? listing() : STARTED) });
+    first.exit(0);
+    assert.equal((await ended(first)).detail, null, label);
+  }
 });
 
 test('a worker whose process cannot be recorded is stopped and gets no input', POSIX, async (t) => {
@@ -1317,11 +1353,11 @@ test('the run before the command has its profile, directory and environment, and
 
 test("a test command's process is recorded while it runs, and the record is gone at the end", POSIX, async () => {
   const records = (r) => fs.readdirSync(r.outDir).filter((f) => f.endsWith('.pid.json'));
-  const r = await ranTest({ processes: () => [{ pid: 4242, ppid: 1, started: NOW }], onProbe: (child, rr) => setImmediate(() => {
+  const r = await ranTest({ processes: () => [{ pid: 4242, ppid: 1, started: NOW }, STARTED[1]], onProbe: (child, rr) => setImmediate(() => {
     rr.probeRecord = JSON.parse(fs.readFileSync(path.join(rr.outDir, records(rr)[0]), 'utf8'));
     child.end(0);
   }) });
-  assert.deepStrictEqual(r.probeRecord, { pid: 4141, started: null });
+  assert.deepStrictEqual(r.probeRecord, { pid: 4141, started: 's' });
   const [name, ...more] = records(r);
   assert.deepStrictEqual(more, []);
   const tag = /^test-([0-9a-f]{16})\.pid\.json$/.exec(name)[1];

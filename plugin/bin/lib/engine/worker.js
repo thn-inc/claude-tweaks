@@ -23,8 +23,9 @@
 // The next engine. A worker can outlive an engine that was killed hard. So its process is written to its tally as
 // {"pid","started"} before its input is sent (with no input `claude -p` does no work), and a test command's to
 // `{outDir}/test-<tag>.pid.json`, removed once that process was seen to exit and left otherwise (`detail` says so); what
-// cannot be recorded is stopped. `killRecorded` kills a recorded process that is still the same one; one recorded without
-// its start time is never signalled. A process is not recorded for the moment between its start and the listing. A hard kill also leaves, with no owner, `worker-*.settings.json` in
+// cannot be recorded is stopped. `killRecorded` kills a recorded process that is still the same one. One recorded without
+// its start time (two listings gave none; the run goes on and `detail` says so) is never signalled. A process is not
+// recorded for the moment between its start and the listing. A hard kill also leaves, with no owner, `worker-*.settings.json` in
 // the settings directory and `test-*` or `gone-*` directories and `test-*.pid.json` files in the output directory: the
 // part that resumes an item must kill what the pid files name and then sweep them all.
 //
@@ -82,6 +83,7 @@ const STDERR_KEPT = 2000;
 const MIN_OUTPUT = 100;
 // What runs first under a test command's profile: it fails only when `sandbox-exec` or the profile does.
 const NOTHING = 'exit 0';
+const NO_START_TIME = "the process's start time could not be recorded";
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const describe = (err) => String((err && (err.message || err.code)) || err).split('\n')[0];
@@ -374,11 +376,15 @@ function killTree(pid, signal, deps, identified = null) {
 
 const isSameProcess = (a, b) => a.pid === b.pid && a.started === b.started;
 
-// A process this engine started, as it is recorded for the next one. `started` is null when it could not be read.
+// A process this engine started, as it is recorded for the next one. `started` is null when two listings gave none.
 function processRecord(pid, deps) {
-  let found;
-  try { found = deps.listProcesses().find((p) => p.pid === pid); } catch { /* recorded without its start time */ }
-  return { pid, started: found ? found.started : null };
+  for (let listing = 1; listing <= 2; listing++) {
+    try {
+      const found = deps.listProcesses().find((p) => p.pid === pid);
+      if (found) return { pid, started: found.started };
+    } catch { /* listed once more */ }
+  }
+  return { pid, started: null };
 }
 
 // Kills a process an earlier engine recorded as { pid, started }, with its descendants, by the steps of a stop. Resolves
@@ -547,7 +553,11 @@ function supervise({ file, args, options, input, silenceMs, signal, onStart, onS
       }
       if (signal) signal.addEventListener('abort', onAbort);
       heard();
-      if (Number.isInteger(child.pid)) onStart(processRecord(child.pid, deps));
+      if (Number.isInteger(child.pid)) {
+        const record = processRecord(child.pid, deps);
+        if (record.started === null) notes.push(NO_START_TIME);
+        onStart(record);
+      }
       child.stdin.end(input);
       if (signal && signal.aborted) onAbort();
     } catch (err) {
@@ -821,7 +831,8 @@ async function runTestCommand(opts, deps) {
     if (run.cause === null && run.code === 0) {
       const { notes } = run;
       run = await runLine(command, keeper);
-      run.notes.unshift(...notes);
+      // That run is over: what matters now is whether the command's own process was recorded.
+      run.notes.unshift(...notes.filter((note) => note !== NO_START_TIME));
     } else if (run.cause === null) {
       const line = startUp.result().text.split('\n').find((l) => l.trim() !== '');
       const how = run.exitSignal ? `signal ${run.exitSignal}` : `exit ${run.code}`;
