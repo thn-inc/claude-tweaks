@@ -292,6 +292,12 @@ function stageTree({ exec = defaultRun, github, workDir }) {
   return gc.out(['write-tree']);
 }
 
+// Is `file` (a name at the working copy's root, taken literally) in the index? Reads the index only.
+function isTracked({ exec = defaultRun, github, workDir, file }) {
+  if (typeof file !== 'string' || file === '' || file.startsWith('-')) throw new WorkspaceError('bad-argument', `${lineOf(null, JSON.stringify(file))} is not a file name`);
+  return gitIn(workDir, exec, github).must(['ls-files', '-z', '--', `:(literal)${file}`]) !== '';
+}
+
 // A crash during add, read-tree or checkout leaves .git/index.lock and every later call fails. The engine holds the
 // machine lock, so no other git of this working copy is running: a lock found at a restore is stale. -> true when removed
 function clearIndexLock(workDir) {
@@ -484,5 +490,5 @@ function remove(itemDir) {
 
 module.exports = {
   WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, stageTree,
-  commitAndPush, push, finishCommit, headAt, restoreTree, restoreTo, remove,
+  commitAndPush, push, finishCommit, headAt, isTracked, restoreTree, restoreTo, remove,
 };

@@ -797,6 +797,17 @@ test('a git call that did not run is git-failed, never read as an absent object'
   assert.throws(() => ws.restoreTo({ ...base, exec: down((a) => a.includes('rev-parse') && a.some((x) => x.startsWith('refs/remotes/origin/'))), commit: r.base, pushed: true, base: r.base }), (err) => err.code === 'git-failed' && /did not run/.test(err.message));
 });
 
+test('isTracked says whether a path of the working copy root is in the index, by exact name', (t) => {
+  const w = world(t);
+  const r = w.make();
+  assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: 'a.txt' }), true);
+  fs.writeFileSync(path.join(r.workDir, 'HANDOFF-CARD.txt'), 'x');
+  assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: 'HANDOFF-CARD.txt' }), false); // untracked
+  w.sh(r.workDir, 'add', 'HANDOFF-CARD.txt');
+  assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: 'HANDOFF-CARD.txt' }), true);
+  assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: '*.txt' }), false); // a pathspec is not a glob here
+});
+
 test('the clone call keeps its empty hooks directory inside the item folder: items/ holds only the item', (t) => {
   const w = world(t);
   w.make();
