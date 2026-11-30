@@ -1,0 +1,61 @@
+Source: docs/hooks.md sha256 b44ef32f8551d2655abd6c65702ac9713f21688ba60d7c28dec7d8d977468fc9
+
+# Hooks: rules for a worker changing plugin/bin/lib/hooks/**
+
+A short version written for workers. The long document is the source; follow these rules when you edit any file under `plugin/bin/lib/hooks/`.
+
+## One dispatcher
+
+- Every hook registration in `plugin/hooks/hooks.json` is `sh "${CLAUDE_PLUGIN_ROOT}/bin/hooks.sh" <event>`; `hooks.sh` finds `node` and runs `hooks.js <event>`. Do not add another entry point.
+- Put each event's logic in its own module in `plugin/bin/lib/hooks/`; `hooks.js` dispatches to it.
+- Register one unconditional handler per tool-use event for `Bash`; never per-pattern `if` entries.
+- A new Bash write shape or git action must be reachable through the prefilter's word set (`git-command.js`'s `GUARDED_PROGRAM_WORDS`) and needs its own line in `tests/hooks-bash-prefilter.test.js`'s corpus.
+- In `bash-prefilter.js`, load nothing heavy before deciding to skip; fail open to the full handler on anything unreadable.
+
+## Never break a session
+
+- Every harness-dispatched hook path exits 0, a deny included; never set a non-zero exit in a hook module.
+- Deny only through `hookSpecificOutput.permissionDecision: 'deny'` in the stdout JSON, never through the exit code.
+- Never let an exception escape a hook: wrap each optional block (banner, probe, write) in its own try/catch so a failure costs only that block.
+- Require a module that can fail to load lazily inside a try, so a load fault never disables a deny gate.
+- A new module must pass the garbage-stdin invariant test in `tests/hooks-dispatcher.test.js`.
+- CLI verbs of `hooks.js` (`record-worktree`, `close-run`, …) are a separate contract and may exit non-zero; an exception escaping a verb writes `claude-tweaks: {verb}: {message}` to stderr and exits 1.
+- When adding a verb or flag, update `hooks.js`'s `VERBS`, usage and `KNOWN_FLAGS`; `--help` prints usage and exits 0, an undeclared flag exits 1.
+
+## Tiered posture
+
+- Give every check a tier: block (deny), warn (non-blocking `systemMessage`), inform (SessionStart `additionalContext`) or log (append to the run dir's `events.jsonl`).
+- Ambiguity resolves to allow: deny only a provable mismatch; a missing or unprovable fact falls through to allow, except where the long document names a deliberate deny.
+- Do not restate what the `worktree-always` gate covers; it is stated once in `plugin/skills/_shared/policy-schema-coverage.md` and pinned to `pre-tool-use.js`'s `GATE_COVERAGE`.
+- Every inform-tier line meant for the user names its relay (`tell the user once, in your first reply`); a line with a runnable command also says `never run it yourself` and names its full target, such as `--run "{dir}"`.
+- Key every module off plugin-owned state (`$PIPELINE_RUN_DIR`, `.claude-tweaks/pipelines/`, `.claude-tweaks/policy.yml`), never off project structure.
+- A run-dependent check no-ops when no run dir resolves.
+
+## Run-dir resolution
+
+- Run dirs live under the main checkout's `.claude-tweaks/pipelines/`, never a linked worktree's copy; resolve the main checkout, not the cwd.
+- Hooks do not see a `PIPELINE_RUN_DIR` exported in a Bash call; resolve runs from the call's cwd.
+- Enforcement may read the newest non-terminal run regardless of owner; anything that writes (events, stamps) uses `ctx.ownedRun` and never writes to a run another session owns.
+- Decide ownership with `classifyOwnership` (`mine`, `foreign`, `indeterminate`), never raw session-id equality; unprovable evidence is `indeterminate`, never `foreign`.
+- Never guess into an `-adhoc-standalone` run dir or an unadopted mint.
+- An explicit `--run <dir>` must sit under the main checkout; refuse a path inside a linked worktree. `record-worktree` always requires `--run`.
+- Skills write `run-state.json` only through `hooks.js` verbs (`record-worktree`, `close-run`, …); `resolve-run-dir --create` never writes it.
+- Never re-create a run dir whose run id already exists under `pipelines/archive/`.
+
+## Event context
+
+- Read the environment, cwd, home and child starter from the event context (`ctx.env`, `ctx.cwd`, `ctx.homeDir`, `ctx.spawn`), never from `process.env`, `process.cwd()` or `os.homedir()`.
+- Call `ctxLib.requireEnv(ctx)` first in each event's `run`.
+- A helper only hook events call takes `env` as required, with no `process.env` default.
+- In a verb handler, reach stdout, stderr, cwd and env only through `deps`; `await deps.stdout` where a caller parses the output.
+- Test an event in-process through `tests/helpers/hook-event.js`'s `runHookCli`; a test that fakes git calls `isolateRepoInfoCache(t)` first.
+
+## Guard normalizer
+
+- `guard-rewrite.js` only rewrites, in a linked worktree only; it never emits `permissionDecision` and never throws.
+- It requires only `path`, `bin/lib/path-guard` and `bin/lib/shared-primitives`; keep it so.
+
+## Writes from hooks
+
+- Write run-dir state only through the existing writers; append events, never rewrite `events.jsonl`.
+- A best-effort write (hold file, marker, saved node path) never changes the hook's stdout or exit status.
