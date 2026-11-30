@@ -53,6 +53,16 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.182.0](https://github.com/thn-inc/claude-tweaks/compare/v6.181.0...v6.182.0) (2026-11-30)
+
+
+### Features
+
+* Fix the engine's file shapes as tested examples ([#6382](https://github.com/thn-inc/claude-tweaks/issues/6382)) ([c04c5fb](https://github.com/thn-inc/claude-tweaks/commit/c04c5fbe362ed8f8b6f810a9aa0d5f519395613e))
+
+### Highlights
+* Added the engine's shared file shapes as tested example files, with validators, so later parts and other repositories can build against fixed contracts.
+
 ## [6.181.0](https://github.com/thn-inc/claude-tweaks/compare/v6.180.0...v6.181.0) (2026-11-28)
 
 
