@@ -113,6 +113,11 @@ function forgeApi(forge) {
     if (args[0].includes('/git/trees/claims-registry')) {
       return ok(JSON.stringify({ truncated: false, entries: Object.entries(forge.claims).map(([name, b]) => ({ name, sha: b.sha })) }));
     }
+    const method = apiMethod(['api', ...args]);
+    if (method && method !== 'GET') {
+      unexpected.push(args);
+      throw new Error(`unexpected ghApi ${args.join(' ')}`);
+    }
     const contents = /\/contents\/claims\/(issue-\d+\.json)/.exec(args[0]);
     if (contents && forge.claims[contents[1]]) {
       const b = forge.claims[contents[1]];
@@ -345,14 +350,22 @@ const { run: runReadClaims } = require(path.join(ROOT, 'plugin', 'bin', 'read-cl
 const { listClaimEntries } = require(path.join(LIB, 'issues', 'claim-store'));
 const { parseRepo, repoSlug } = require(path.join(LIB, 'repo-resolve'));
 
-function readClaimsRun(claimContent) {
+// The fake git answers from forge.claims ({ 'issue-N.json': { content } }); blob shas are `sha:{file}`.
+function readClaimsRun(forge) {
   const calls = [];
   const unexpected = [];
-  const lsTree = `100644 blob sha${ENGINE.issue}\tclaims/issue-${ENGINE.issue}.json\0`;
-  const catFile = (input) => Buffer.concat(Buffer.from(input).toString('utf8').split('\n').filter(Boolean).map((sha) => (
-    sha === `sha${ENGINE.issue}` ? Buffer.from(`${sha} blob ${Buffer.byteLength(claimContent)}\n${claimContent}\n`) : Buffer.from(`${sha} missing\n`))));
+  const lsTree = Object.keys(forge.claims).map((f) => `100644 blob sha:${f}\tclaims/${f}\0`).join('');
+  const catFile = (input) => Buffer.concat(Buffer.from(input).toString('utf8').split('\n').filter(Boolean).map((sha) => {
+    const b = forge.claims[sha.replace(/^sha:/, '')];
+    return b ? Buffer.from(`${sha} blob ${Buffer.byteLength(b.content)}\n${b.content}\n`) : Buffer.from(`${sha} missing\n`);
+  }));
   const handlers = {
-    fetch: () => '', 'rev-parse': () => 'tip-sha\n', 'ls-tree': () => lsTree, 'cat-file': (args, opts) => catFile(opts.input), 'update-ref': () => '',
+    fetch: () => '', 'rev-parse': () => 'tip-sha\n', 'ls-tree': () => lsTree, 'cat-file': (args, opts) => catFile(opts.input),
+    // Only the scan's own scratch-ref cleanup (`update-ref -d refs/claims-scan-read/…`) is allowed.
+    'update-ref': (args) => {
+      if (args[1] !== '-d' || !String(args[2]).startsWith('refs/claims-scan-read/')) { unexpected.push(['git', ...args]); throw new Error(`unexpected git update-ref ${args.slice(1).join(' ')}`); }
+      return '';
+    },
   };
   const out = [];
   const err = [];
@@ -385,7 +398,7 @@ test('AC1.1 AC2.1 AC3.1 row 2: tidy keeps a live engine claim on an open issue a
     ghAvailable: () => true,
     remoteUrl: () => 'git@github.com:acme/w.git',
     parseRepo, repoSlug, listClaimEntries,
-    ghApi: (args) => { ghCalls.push(args); return ghApi(args); },
+    ghApi: (args) => { ghCalls.push(['api', ...args]); return ghApi(args); },
     stdout: (s) => listOut.push(s), stderr: (s) => listErr.push(s),
   });
   const listed = listOut.join('');
@@ -401,7 +414,7 @@ test('AC1.1 AC2.1 AC3.1 row 2: tidy keeps a live engine claim on an open issue a
   assert.ok(listed.split('\n').includes(`issue-${ENGINE.issue}.json`), `row 2 (${ROW[2]}): v6 list-claims.js — ${listBehaviour}`);
 
   // read-claims.js at NOW: the 8760-hour TTL is read from the claim, so #7 is live; without it, stale.
-  const read = readClaimsRun(claim.fileContent);
+  const read = readClaimsRun(forge);
   const row7 = read.rows.find((r) => r.number === ENGINE.issue);
   const readBehaviour = `exit ${read.code}, row for #7 ${JSON.stringify(row7)}, stderr ${JSON.stringify(read.stderr)}`;
   const readWrites = writesIn(read.calls);
@@ -416,6 +429,10 @@ test('AC1.1 AC2.1 AC3.1 row 2: tidy keeps a live engine claim on an open issue a
   // Control: the same claim with ttlHours removed (the 72-hour default) is stale at NOW.
   const defaulted = JSON.parse(claim.fileContent);
   delete defaulted.ttlHours;
-  const control = readClaimsRun(JSON.stringify(defaulted));
-  assert.strictEqual(control.rows.find((r) => r.number === ENGINE.issue).state, 'stale', 'control: without ttlHours the claim is stale at NOW');
+  const control = readClaimsRun({ claims: { [`issue-${ENGINE.issue}.json`]: { content: JSON.stringify(defaulted) } } });
+  const controlRow = control.rows.find((r) => r.number === ENGINE.issue);
+  const controlReport = `row 2 (${ROW[2]}): v6 read-claims.js control (no ttlHours) — exit ${control.code}, row for #7 ${JSON.stringify(controlRow)}, stderr ${JSON.stringify(control.stderr)}`;
+  assert.strictEqual(control.code, 0, controlReport);
+  assert.ok(controlRow, controlReport);
+  assert.strictEqual(controlRow.state, 'stale', controlReport);
 });
