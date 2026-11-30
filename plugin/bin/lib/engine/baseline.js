@@ -24,6 +24,17 @@ const RULE = 'The thirty most recently merged size:low records that v6\'s sessio
 const MAX_RECORDS = 30;
 const THIN_BELOW = 10;
 const RUN_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-record-(\d+)$/;
+const STANDALONE_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-record-(\d+)-standalone$/;
+const SPEC_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-spec-(\d+(?:-\d+)*)$/;
+
+// A run directory's name -> the records it built: one for `-record-N` and `-record-N-standalone`, the id list of
+// `-spec-A-B-…`, none for any other name.
+function recordsOfRunName(name) {
+  const one = RUN_DIR_RE.exec(name) || STANDALONE_DIR_RE.exec(name);
+  if (one) return [Number(one[1])];
+  const spec = SPEC_DIR_RE.exec(name);
+  return spec ? [...new Set(spec[1].split('-').map(Number))] : [];
+}
 const SIZE_LABEL = 'size:low';
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -184,12 +195,13 @@ async function computeBaseline({ archiveDir, configDirs, weights, runner, now = 
     skippedRecords.add(record);
     skipped.push({ record, reason });
   };
-  // A record named by more than one record-shaped run directory was built more than once: which run's cost it carries
-  // cannot be told, so it is left out.
+  // A record named by more than one run directory of the archive (`-record-N`, `-record-N-standalone`, or a `-spec-…`
+  // id list holding N) was built more than once: which run's cost it carries cannot be told, so it is left out.
   const runsPerRecord = new Map();
   for (const name of fs.readdirSync(archiveDir)) {
-    const m = RUN_DIR_RE.exec(name);
-    if (m) runsPerRecord.set(Number(m[1]), (runsPerRecord.get(Number(m[1])) || 0) + 1);
+    const records = recordsOfRunName(name);
+    if (!records.length || lstatType(path.join(archiveDir, name)).type !== 'directory') continue;
+    for (const r of records) runsPerRecord.set(r, (runsPerRecord.get(r) || 0) + 1);
   }
   for (const [record, count] of [...runsPerRecord].sort((a, b) => a[0] - b[0])) {
     if (count > 1) skip(record, 'record-in-several-runs');
@@ -205,7 +217,7 @@ async function computeBaseline({ archiveDir, configDirs, weights, runner, now = 
   qualifying.sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : a.mergedAt > b.mergedAt ? -1 : 0));
   const records = [];
   for (const q of qualifying) {
-    if (records.length >= MAX_RECORDS) break;
+    if (records.length >= MAX_RECORDS) { skip(q.record, 'over-cap'); continue; }
     let tokens;
     try {
       tokens = await tokensOf([q.transcript, ...agentFiles(subagentsDirFor(q.transcript))]);

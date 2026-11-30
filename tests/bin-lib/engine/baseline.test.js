@@ -136,6 +136,7 @@ test('AC4.1: ten records are not thin', async () => {
   const merged = b2.records.map((r) => r.mergedAt);
   assert.deepStrictEqual(merged, [...merged].sort().reverse());
   assert.ok(!b2.records.some((r) => r.record === 1));
+  assert.deepStrictEqual(b2.skipped, [{ record: 1, reason: 'over-cap' }]);
 });
 
 test('a message split over lines counts once', async () => {
@@ -217,8 +218,9 @@ test('every record-shaped run the selection leaves out is listed in skipped with
   const w = world();
   w.addQualifying(1, { mergedAt: day(1) });
   w.addRun('2026-11-02T000000-record-2', { sessionId: 'shared', pr: 102 });
-  fs.mkdirSync(path.join(w.archive, '2026-11-02T010000-spec-2-3'));
-  fs.writeFileSync(path.join(w.archive, '2026-11-02T010000-spec-2-3', 'run-state.json'),
+  // A spec run of other records, so record 2 is not also a record built in several runs.
+  fs.mkdirSync(path.join(w.archive, '2026-11-02T010000-spec-20-21'));
+  fs.writeFileSync(path.join(w.archive, '2026-11-02T010000-spec-20-21', 'run-state.json'),
     JSON.stringify({ sessionId: 'other', owner: { sessionId: 'shared' } })); // shares record 2's id as its owner id
   w.addRun('2026-11-03T000000-record-3', { sessionId: 's-3', pr: 103, lane: 'driver' });
   w.addRun('2026-11-04T000000-record-4', { pr: 104 });
@@ -282,6 +284,31 @@ test('a record named by more than one record run is left out', async () => {
   assert.deepStrictEqual(b.skipped, [{ record: 2, reason: 'record-in-several-runs' }]);
 });
 
+test('a record also built by a spec run counts as built in several runs; a file of a run-shaped name does not', async () => {
+  const w = world();
+  w.addQualifying(7, { mergedAt: day(7) });
+  w.addQualifying(9, { mergedAt: day(9) });
+  w.addRun('2026-11-08T000000-spec-7-8', { sessionId: 's-spec', pr: 20078 });
+  fs.writeFileSync(path.join(w.archive, '2026-11-10T000000-record-9-standalone'), 'not a directory');
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const b = w.written();
+  assert.deepStrictEqual(b.records.map((r) => r.record), [9]);
+  assert.deepStrictEqual(b.skipped, [{ record: 7, reason: 'record-in-several-runs' }]);
+});
+
+test('a run whose manifest does not parse is skipped as unreadable-manifest', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  w.addQualifying(2, { mergedAt: day(2) });
+  fs.writeFileSync(path.join(w.archive, '2026-11-01T000000-record-2', 'manifest.json'), '{ not json');
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const b = w.written();
+  assert.deepStrictEqual(b.records.map((r) => r.record), [1]);
+  assert.deepStrictEqual(b.skipped, [{ record: 2, reason: 'unreadable-manifest' }]);
+});
+
 test('a run whose sessionId and owner.sessionId differ is left out when either id is seen elsewhere', async () => {
   const w = world();
   const state = (sessionId, ownerId, pr) => JSON.stringify({ sessionId, owner: { sessionId: ownerId }, pr: { number: pr } });
@@ -292,7 +319,7 @@ test('a run whose sessionId and owner.sessionId differ is left out when either i
   put('2026-11-01T000000-record-1', state('main-1', 'owner-1', 101));
   put('2026-11-01T010000-record-1-standalone', state('other', 'owner-1', 102)); // shares the owner id only
   put('2026-11-02T000000-record-2', state('main-2', 'owner-2', 103));
-  put('2026-11-02T010000-spec-2-3', state('main-2', 'other-owner', 104)); // shares the sessionId only
+  put('2026-11-02T010000-spec-20-21', state('main-2', 'other-owner', 104)); // shares the sessionId only
   put('2026-11-03T000000-record-3', state('main-3', 'owner-3', 105));
   assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }), [
     { runId: '2026-11-03T000000-record-3', record: 3, sessionId: 'main-3', pr: 105 },
