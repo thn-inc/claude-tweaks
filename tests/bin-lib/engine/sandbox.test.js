@@ -19,6 +19,8 @@ const profileOf = (over = {}) => seatbeltProfile({
   workingCopy: '/home/ann/work/copy', tmpDir: '/home/ann/state/tmp', home: HOME, readPaths: ['/opt/tool'], ...over,
 });
 const identity = (p) => p;
+const CLOSED = ['/Users', '/home', '/root', '/mnt', '/media', '/run/media', '/Volumes', '/srv', '/private/tmp', '/private/var/folders', '/Library/Keychains'];
+const closedFilters = CLOSED.map((p) => `(subpath "${p}")`).join(' ');
 
 test('the probed platforms and the sandbox program are pinned', () => {
   assert.deepStrictEqual(PROBED_PLATFORMS, ['darwin']);
@@ -117,7 +119,8 @@ test('seatbeltProfile: default deny, no network rule, no SecurityServer lookup',
   assert.ok(text.startsWith('(version 1)\n(deny default)\n'));
   assert.doesNotMatch(text, /network/);
   assert.doesNotMatch(text, /SecurityServer|securityd/);
-  assert.doesNotMatch(text, /\/dev\/tty/);
+  assert.deepStrictEqual(text.split('\n').filter((l) => l.includes('/dev/') && l.includes('tty')), ['(deny file-read* (regex "^/dev/(tty|pty|console)"))']);
+  assert.ok(text.indexOf('(deny file-read* (regex "^/dev/(tty|pty|console)"))') > text.indexOf('(allow file-read*)'));
   assert.equal(text.split('\n').filter((l) => /^\(allow file-write/.test(l)).length, 1);
   assert.ok(text.includes('(allow file-write* (subpath "/home/ann/work/copy") (subpath "/home/ann/state/tmp") (literal "/dev/null") (literal "/dev/zero"))'));
 });
@@ -130,7 +133,7 @@ test('seatbeltProfile: home is denied before the working copy is allowed, and .g
     return i;
   };
   const open = at('(allow file-read*)');
-  const closed = at('(deny file-read* (subpath "/home/ann") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/Library/Keychains") (subpath "/Volumes"))');
+  const closed = at(`(deny file-read* (subpath "/home/ann") ${closedFilters})`);
   const reopened = at('(allow file-read* (subpath "/home/ann/work/copy") (subpath "/home/ann/state/tmp") (subpath "/opt/tool"))');
   const writable = lines.findIndex((l) => l.startsWith('(allow file-write*'));
   const gitDenied = lines.findIndex((l) => l.startsWith('(deny file-write* (subpath "/home/ann/work/copy/.git")'));
@@ -147,29 +150,36 @@ test('seatbeltProfile: process information of other processes is denied before t
   assert.equal(lines.filter((l) => l.includes('process-info')).length, 2);
 });
 
-test('seatbeltProfile: the files the CLI sandbox protects at any depth are denied after the working copy is allowed', () => {
-  const lines = profileOf({ workingCopy: '/home/ann/a.b (c) [d] "e" \\f' }).split('\n');
-  const at = lines.findIndex((l) => l.startsWith('(deny file-write* (regex '));
-  assert.ok(at > lines.findIndex((l) => l.startsWith('(allow file-write*')));
-  const source = JSON.parse(lines[at].slice('(deny file-write* (regex '.length, -2));
-  const re = new RegExp(source);
+test('seatbeltProfile: the names the CLI protects, and .git, are denied at any depth after the working copy is allowed', () => {
   const wc = '/home/ann/a.b (c) [d] "e" \\f';
-  const names = ['.gitconfig', '.gitmodules', '.bashrc', '.bash_profile', '.zshrc', '.zprofile', '.profile', '.ripgreprc', '.mcp.json',
-    '.vscode', '.idea', '.claude/commands', '.claude/agents', '.git/hooks', '.git/config'];
-  for (const n of names) for (const p of [n, 'x/y/' + n, n + '/z']) assert.match(wc + '/' + p, re, p);
-  for (const p of ['a.gitconfig', '.mcp.jsonx', '.claude/settings.json', '.git/index', 'src/config']) assert.doesNotMatch(wc + '/' + p, re, p);
-  assert.doesNotMatch('/home/ann/aXb (c) [d] "e" \\f/.mcp.json', re);
+  const lines = profileOf({ workingCopy: wc }).split('\n');
+  const writable = lines.findIndex((l) => l.startsWith('(allow file-write*'));
+  const regexOf = (prefix) => {
+    const at = lines.findIndex((l) => l.startsWith(prefix + ' (regex '));
+    assert.ok(at > writable, prefix);
+    return new RegExp(JSON.parse(lines[at].slice((prefix + ' (regex ').length, -2)));
+  };
+  const names = ['.gitconfig', '.gitmodules', '.bashrc', '.bash_profile', '.zshrc', '.zprofile', '.profile', '.ripgreprc', '.mcp.json', '.vscode', '.idea',
+    '.claude/commands', '.claude/agents', '.claude/skills', '.claude/hooks', '.claude/settings.json', '.claude/settings.local.json', '.git'];
+  const denied = regexOf('(deny file-write*');
+  for (const n of names) for (const p of [n, 'x/y/' + n, n + '/z']) assert.match(wc + '/' + p, denied, p);
+  for (const p of ['a.gitconfig', '.mcp.jsonx', '.claude', '.claude/note', '.gitignore', 'a.git', 'src/config']) assert.doesNotMatch(wc + '/' + p, denied, p);
+  assert.doesNotMatch('/home/ann/aXb (c) [d] "e" \\f/.mcp.json', denied);
+  // A directory that would hold a protected name cannot be renamed into place.
+  const pinned = regexOf('(deny file-write-unlink file-write-create');
+  for (const p of ['.claude', 'x/y/.claude']) assert.match(wc + '/' + p, pinned, p);
+  for (const p of ['.claude/note', 'a.claude', 'src']) assert.doesNotMatch(wc + '/' + p, pinned, p);
 });
 
 // Found live: a working copy renamed into the temporary directory carried its .git out of the path rule.
-test('seatbeltProfile: the working copy and its ancestors cannot be renamed away from the .git rule', () => {
+test('seatbeltProfile: the working copy, the temporary directory and their ancestors cannot be renamed or replaced', () => {
   const lines = profileOf().split('\n');
-  const moved = lines.indexOf('(deny file-write-unlink file-write-create (literal "/home/ann/work/copy") (literal "/home/ann/work") (literal "/home/ann") (literal "/home"))');
+  const moved = lines.indexOf('(deny file-write-unlink file-write-create (literal "/home/ann/work/copy") (literal "/home/ann/work") (literal "/home/ann") (literal "/home") (literal "/home/ann/state/tmp") (literal "/home/ann/state"))');
   assert.ok(moved > lines.findIndex((l) => l.startsWith('(allow file-write*')));
 });
 
 test('seatbeltProfile: every home of a list is denied', () => {
-  assert.ok(profileOf({ home: [HOME, '/srv/ann'] }).includes('(deny file-read* (subpath "/home/ann") (subpath "/srv/ann") '));
+  assert.ok(profileOf({ home: [HOME, '/srv/ann'] }).includes(`(deny file-read* (subpath "/home/ann") (subpath "/srv/ann") ${closedFilters})`));
   for (const home of [undefined, '', [], ['']]) assert.throws(() => profileOf({ home }), TypeError, JSON.stringify(home));
 });
 
@@ -187,12 +197,37 @@ test('a path with a quote or a space is escaped, a newline or a relative or root
 });
 
 test('seatbeltProfile refuses a path that would re-open home or another closed root', () => {
-  for (const value of [HOME, '/home', '/private', '/private/tmp', '/private/var/folders', '/Library', '/Volumes', '/HOME/Ann', '/private/TMP']) {
+  for (const value of [HOME, '/private', '/Library', '/run', '/System', '/System/Volumes', '/HOME/Ann', '/private/TMP', ...CLOSED]) {
     for (const over of [{ workingCopy: value }, { tmpDir: value }, { readPaths: [value] }]) {
       assert.throws(() => profileOf(over), TypeError, JSON.stringify(over));
     }
   }
   assert.ok(profileOf({ workingCopy: '/private/tmp/copy', readPaths: ['/home/ann/.nvm/v'] }));
+});
+
+test('seatbeltProfile refuses a path spelled under the data volume, a home included', () => {
+  for (const value of ['/System/Volumes/Data', '/System/Volumes/Data/home/ann/x', '/system/volumes/DATA/home/ann']) {
+    for (const over of [{ workingCopy: value }, { tmpDir: value }, { home: value }, { home: [HOME, value] }, { readPaths: [value] }]) {
+      assert.throws(() => profileOf(over), /data volume/, JSON.stringify(over));
+    }
+  }
+  assert.ok(profileOf({ readPaths: ['/System/Library/Frameworks', '/System/Volumes/Database'] }));
+});
+
+test('seatbeltProfile refuses a temporary directory inside the working copy, and the reverse', () => {
+  const pairs = [['/home/ann/w', '/home/ann/w/tmp'], ['/home/ann/w/copy', '/home/ann/w'], ['/home/ann/w', '/home/ann/W/tmp'], ['/home/ann/w', '/home/ann/w']];
+  for (const [workingCopy, tmpDir] of pairs) assert.throws(() => profileOf({ workingCopy, tmpDir }), /must not hold/, tmpDir);
+  assert.ok(profileOf({ workingCopy: '/home/ann/w', tmpDir: '/home/ann/w2' }));
+});
+
+test('assertNotHome compares without the data volume prefix, and refuses the volume itself', () => {
+  const seams = { homes: [HOME], realpath: identity };
+  const d = '/System/Volumes/Data';
+  for (const p of [d, d + '/home', d + '/home/ann', '/SYSTEM/volumes/data/home/ann', d + d + '/home', '/System', '/System/Volumes', '/system/Volumes']) {
+    assert.throws(() => assertNotHome([p], seams), TypeError, p);
+  }
+  assert.throws(() => assertNotHome(['/home'], { homes: [d + '/home/ann'], realpath: identity }), TypeError);
+  assert.doesNotThrow(() => assertNotHome([d + '/home/ann/work', '/System/Library', '/System/Volumes/Database'], seams));
 });
 
 test('assertNotHome refuses home, an ancestor of it, / and a link to it, for a read path and for the working copy, and passes a path inside home', () => {
@@ -211,6 +246,7 @@ test('assertNotHome fails closed: no home, a non-string path, or a path that can
   for (const homes of [undefined, [], [undefined, '']]) assert.throws(() => assertNotHome(['/a'], { homes, realpath: identity }), TypeError);
   assert.throws(() => assertNotHome([undefined], { homes: [HOME], realpath: identity }), TypeError);
   assert.throws(() => assertNotHome(['/a'], { homes: [HOME], realpath: () => null }), /cannot be resolved/);
+  assert.throws(() => assertNotHome(['/a'], { homes: [HOME], realpath: () => 'rel/a' }), /cannot be resolved/);
   assert.throws(() => assertNotHome(['/a'], { homes: [HOME] }), /cannot be resolved/);
   assert.throws(() => assertNotHome(['/a'], { homes: [HOME], realpath: (p) => { if (p === '/a') throw new Error('EACCES'); return p; } }), TypeError);
   // A home that cannot be resolved still guards as given.
@@ -254,6 +290,18 @@ test('toolchainRoots: home refused, as a root and as its fallback, for either ho
   assert.deepStrictEqual(toolchainRoots('tool', machine({ homes: ['/nope', '/opt/tool/bin'], firstLine: () => '' })), []);
   assert.deepStrictEqual(toolchainRoots('tool', machine({ lookup: () => '/private/bin/x', firstLine: () => '' })), ['/private/bin']);
   for (const homes of [undefined, [], ['']]) assert.deepStrictEqual(toolchainRoots('node', machine({ homes })), []);
+});
+
+test('toolchainRoots: a dot-directory directly in a home opens its bin only', () => {
+  const at = (found, over) => toolchainRoots('tool', machine({ lookup: () => found, firstLine: () => '', ...over }));
+  assert.deepStrictEqual(at('/home/ann/.cargo/bin/x'), ['/home/ann/.cargo/bin']);
+  assert.deepStrictEqual(at('/Home/ANN/.local/bin/x'), ['/Home/ANN/.local/bin']);
+  assert.deepStrictEqual(at('/data/ann/.cargo/bin/x', { realpath: (p) => (p === HOME ? '/data/ann' : p) }), ['/data/ann/.cargo/bin']);
+  assert.deepStrictEqual(at('/home/ann/.cargo/bin/x', { homes: [HOME + '/'] }), ['/home/ann/.cargo/bin']);
+  assert.deepStrictEqual(at('/home/ann/.nvm/versions/node/v1/bin/x'), ['/home/ann/.nvm/versions/node/v1']);
+  assert.deepStrictEqual(at('/home/ann/x/.y/bin/x'), ['/home/ann/x/.y']);
+  assert.deepStrictEqual(at('/home/ann/tools/bin/x'), ['/home/ann/tools']);
+  assert.deepStrictEqual(at('/opt/.cargo/bin/x'), ['/opt/.cargo']);
 });
 
 test('toolchainRoots: an unknown env option, a relative word or an unknown name adds nothing', () => {

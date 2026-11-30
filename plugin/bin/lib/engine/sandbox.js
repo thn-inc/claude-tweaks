@@ -23,25 +23,35 @@
 //   command: default deny, no network rule, no SecurityServer lookup. It blocked the same attempts, `.gitconfig`
 //   included, so git dies without testEnv's empty configuration. `npm test` of this repository ran under the
 //   prototype of these rules and exited 0.
-// - `.git`. The profile's last rules keep `.git` in the working copy unwritable (directory or file), because the
-//   engine's own git later runs what its config and hooks name. Seatbelt matches a path's letter case loosely on a
-//   case-insensitive volume, so `.GIT` is covered. The rule is by path: without the rename rule after it, a live
-//   probe renamed the whole working copy into the temporary directory, wrote `.git/config` there and renamed it
-//   back. A hard link to a file outside the writable set was refused with no rule of its own.
-// - Residuals. A `.git` that is a link, or a one-line file, naming a directory inside the working copy protects only
-//   the link or file. A read path inside home is re-opened as given, whatever it holds. The allow rule bounds a test
-//   command's first words, never what the command runs.
+// - Reads. The closed roots are those of the CLI's `blockReadsOutsideWorkingDirectories` (every user directory and
+//   mount point, not home alone) and the probed temporary and keychain directories. Terminals are closed too: a
+//   sandboxed command could open every one of the user's terminals for reading.
+// - Writes. `.git` (directory or file) and PROTECTED_NAMES are unwritable at any depth of the working copy: the
+//   engine's own git and other tools on the host run what they name. The rules go by path, so what a path rule
+//   protects must not be renamed around it. Live probes, each now refused: the whole working copy renamed into the
+//   temporary directory, its `.git/config` written there and renamed back; a directory prepared under another name
+//   renamed to `.claude`; the temporary directory replaced by a link. Seatbelt matches letter case loosely on a
+//   case-insensitive volume, so `.GIT` is covered. A hard link to a file outside the writable set was refused with
+//   no rule of its own.
+// - The data volume. `/System/Volumes/Data/...` names the same files as `/...`, realpath keeps that spelling, and
+//   Seatbelt matches only the short one, so a rule written with it protects nothing. seatbeltProfile refuses it.
+// - Residuals. A directory built in the temporary directory that holds a nested `.git`, or a protected name, can be
+//   renamed into the working copy: path rules see only the renamed directory (measured). The working copy's own
+//   `.git` and `.claude` are not reachable this way; the engine's git must not enter nested repositories. A `.git`
+//   that is a link, or a one-line file, naming a directory in the working copy protects only the link or file. A read
+//   path inside home is re-opened as given. A toolchain root is a whole prefix (an Intel Homebrew's `etc/` and `var/`
+//   under /usr/local, a dot-directory's content when the binary is not in a `bin/`), except that a dot-directory
+//   directly in a home (`~/.cargo` holds credentials) opens its `bin/` alone. Narrowing it is tracked in #5320. The
+//   allow rule bounds a test command's first words, never what the command runs.
 // - Other processes' environments. Seatbelt's default deny does not cover `process-info*`. Measured 2026-11-30 with
 //   native code reading the environment of a same-user process outside (sysctl KERN_PROCARGS2, a planted token):
 //   visible with no sandbox and under this profile without its `(deny process-info*)`, refused with it and under the
 //   CLI's own sandbox, which carries the same denial. The kern.procargs denial alone did not stop it. The order
 //   matters: the denial comes before the allowance for the same sandbox.
 // - The explicit denials of the CLI's profile (its 2.1.325 source) were compared one by one. Here too: `process-info*`,
-//   kern.procargs, the closed reads, the file names of PROTECTED_NAMES at any depth, and the rename rule. Not
+//   kern.procargs, the closed reads, the protected names at any depth, and the rename rules. Not
 //   applicable: the denials on the CLI's proxy ports (no network rule here), its credential denials nested in a read
 //   path (no such list here), and those keeping a closed directory inside a writable one in place (refused here).
-// - A protected name, or a nested `.git`, is still reachable by renaming a directory that holds it from the temporary
-//   directory into the working copy: path rules see only the renamed directory.
 
 const path = require('node:path');
 const { isAncestorOrSelf } = require('../path-guard');
@@ -51,13 +61,21 @@ const posix = path.posix;
 const PROBED_PLATFORMS = Object.freeze(['darwin']);
 const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 
+// The data volume's own mount point: the same files under a second spelling.
+const DATA_VOLUME = '/system/volumes/data';
 // Closed to reads beside home; no path may re-open one of them whole.
-const CLOSED_ROOTS = Object.freeze(['/private/tmp', '/private/var/folders', '/Library/Keychains', '/Volumes']);
-// What the CLI's sandbox keeps unwritable at any depth of its working directory: configuration other tools run.
+const CLOSED_ROOTS = Object.freeze([
+  '/Users', '/home', '/root', '/mnt', '/media', '/run/media', '/Volumes', '/srv',
+  '/private/tmp', '/private/var/folders', '/Library/Keychains',
+]);
+// What the CLI's sandbox keeps unwritable in its working directory (configuration other tools run), and all of `.git`.
 const PROTECTED_NAMES = Object.freeze([
   '.gitconfig', '.gitmodules', '.bashrc', '.bash_profile', '.zshrc', '.zprofile', '.profile', '.ripgreprc', '.mcp.json',
-  '.vscode', '.idea', '.claude/commands', '.claude/agents', '.git/hooks', '.git/config',
+  '.vscode', '.idea', '.claude/commands', '.claude/agents', '.claude/skills', '.claude/hooks', '.claude/settings.json',
+  '.claude/settings.local.json', '.git',
 ]);
+// Their parent directories: a prepared one must not be renamed into place.
+const PROTECTED_PARENTS = Object.freeze([...new Set(PROTECTED_NAMES.map((n) => posix.dirname(n)).filter((d) => d !== '.'))]);
 const GIT_RULES = Object.freeze(['Bash(git status *)', 'Bash(git diff *)', 'Bash(git log *)', 'Bash(git show *)', 'Bash(git ls-files *)']);
 // A second layer: the closed allow list already refuses these.
 const DENY = Object.freeze(['Bash(gh *)', 'Bash(git push *)', 'Bash(git commit *)', 'Bash(git add *)', 'Bash(curl *)', 'Bash(wget *)']);
@@ -67,11 +85,25 @@ const ALLOW_RULE_COMMAND = /^[A-Za-z0-9 ._\/:=-]+$/;
 // A lone surrogate is refused with the control characters: JSON.stringify writes it as an escape Seatbelt reads differently.
 const UNSAFE_PATH_CHARS = /[\p{Cc}\p{Cs}]/u;
 
+// Paths are compared with letter case folded, as Seatbelt matches them on a case-insensitive volume.
+const fold = (p) => posix.normalize(p).normalize('NFC').toLowerCase();
+const onDataVolume = (p) => isAncestorOrSelf(DATA_VOLUME, fold(p), { pathImpl: posix });
+function comparable(p) {
+  let out = fold(p);
+  while (onDataVolume(out)) out = out.slice(DATA_VOLUME.length) || '/';
+  return out;
+}
+const holds = (ancestor, p) => isAncestorOrSelf(comparable(ancestor), comparable(p), { pathImpl: posix });
+// True when `candidate` is the root, a guarded directory or an ancestor of one, or holds the data volume.
+const reopens = (candidate, guarded) => isAncestorOrSelf(comparable(candidate), DATA_VOLUME, { pathImpl: posix })
+  || guarded.some((g) => holds(candidate, g));
+
 function assertPath(p, name) {
   const reason =
     typeof p !== 'string' || !posix.isAbsolute(p) ? 'must be an absolute path string'
     : UNSAFE_PATH_CHARS.test(p) ? 'must not hold a control character'
     : p === '/' ? 'must not be the filesystem root'
+    : onDataVolume(p) ? 'must not be spelled under the data volume'
     : posix.normalize(p) !== p || p.endsWith('/') ? 'must already be normalized'
     : null;
   if (reason) throw new TypeError(name + ' ' + reason + ', got ' + (typeof p === 'string' ? JSON.stringify(p) : typeof p));
@@ -101,16 +133,11 @@ const usableHomes = (homes) => (Array.isArray(homes) ? homes : [homes]).filter((
 function realOrNull(realpath, p) {
   try {
     const real = realpath(p);
-    return typeof real === 'string' && real !== '' ? real : null;
+    return typeof real === 'string' && posix.isAbsolute(real) ? real : null;
   } catch {
     return null;
   }
 }
-
-// Paths are compared with letter case folded, as Seatbelt matches them on a case-insensitive volume.
-const fold = (p) => p.normalize('NFC').toLowerCase();
-const reopens = (candidate, guarded) => posix.normalize(candidate) === '/'
-  || guarded.some((g) => isAncestorOrSelf(fold(candidate), fold(g), { pathImpl: posix }));
 
 // Throws a TypeError when a path is `/`, a home or an ancestor of a home, as given or through its real path. `homes`
 // lists HOME and the account's own home. Fails closed on a path that cannot be resolved and on an empty home list.
@@ -182,7 +209,7 @@ function testEnv(parentEnv, { tmpDir }) {
 const filters = (kind, paths) => paths.map((p) => `(${kind} ${JSON.stringify(p)})`).join(' ');
 
 const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const protectedPattern = (dir) => `^${escapeRegex(dir)}/(.*/)?(${PROTECTED_NAMES.map(escapeRegex).join('|')})(/.*)?$`;
+const anyDepth = (dir, names, tail) => JSON.stringify(`^${escapeRegex(dir)}/(.*/)?(${names.map(escapeRegex).join('|')})${tail}$`);
 
 function ancestorsOf(p) {
   const out = [];
@@ -190,8 +217,9 @@ function ancestorsOf(p) {
   return out;
 }
 
-// The Seatbelt profile of a test command. `home` is one home or a list of them. Every path must be canonical (its
-// real path): Seatbelt matches real paths. The last rule that matches wins, so the order is the meaning.
+// The Seatbelt profile of a test command. `home` is one home or a list of them. The caller passes canonical paths, the
+// homes included (the real path, never under /System/Volumes/Data): Seatbelt matches real paths, and a rule with
+// another spelling protects nothing. The last rule that matches wins, so the order is the meaning.
 function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [] }) {
   const homes = Array.isArray(home) ? home : [home];
   assertPath(workingCopy, 'workingCopy');
@@ -202,6 +230,7 @@ function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [] }) {
   assertNotHome(opened, { homes, realpath: (p) => p });
   const wide = opened.find((p) => reopens(p, CLOSED_ROOTS));
   if (wide !== undefined) throw new TypeError('the path ' + JSON.stringify(wide) + ' would re-open a closed directory');
+  if (holds(workingCopy, tmpDir) || holds(tmpDir, workingCopy)) throw new TypeError('the working copy and the temporary directory must not hold one another');
   return [
     '(version 1)',
     '(deny default)',
@@ -220,13 +249,15 @@ function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [] }) {
     '(allow sysctl-write (sysctl-name "kern.tcsm_enable"))',
     '(allow file-read*)',
     `(deny file-read* ${filters('subpath', [...homes, ...CLOSED_ROOTS])})`,
+    '(deny file-read* (regex "^/dev/(tty|pty|console)"))',
     `(allow file-read* ${filters('subpath', opened)})`,
     '(allow file-read-metadata (vnode-type DIRECTORY))',
     `(allow file-write* ${filters('subpath', [workingCopy, tmpDir])} (literal "/dev/null") (literal "/dev/zero"))`,
     '(allow file-ioctl (literal "/dev/null") (literal "/dev/dtracehelper"))',
     `(deny file-write* ${filters('subpath', [posix.join(workingCopy, '.git')])})`,
-    `(deny file-write* (regex ${JSON.stringify(protectedPattern(workingCopy))}))`,
-    `(deny file-write-unlink file-write-create ${filters('literal', [workingCopy, ...ancestorsOf(workingCopy)])})`,
+    `(deny file-write* (regex ${anyDepth(workingCopy, PROTECTED_NAMES, '(/.*)?')}))`,
+    `(deny file-write-unlink file-write-create (regex ${anyDepth(workingCopy, PROTECTED_PARENTS, '')}))`,
+    `(deny file-write-unlink file-write-create ${filters('literal', [...new Set([workingCopy, tmpDir].flatMap((p) => [p, ...ancestorsOf(p)]))])})`,
   ].join('\n');
 }
 
@@ -244,11 +275,14 @@ function resolveWord(word, seams) {
   }
 }
 
-// The directory above `bin/`, else the binary's own directory; never one that re-opens a guarded directory.
-function rootOf(real, guarded) {
+// The directory above `bin/`, else the binary's own directory; never one that re-opens a guarded directory. A
+// dot-directory directly in a home may hold credentials beside its `bin/`, so it opens its `bin/` alone.
+function rootOf(real, homes) {
   const dir = posix.dirname(real);
-  const root = posix.basename(dir) === 'bin' ? posix.dirname(dir) : dir;
-  return [root, dir].find((r) => !reopens(r, guarded)) || null;
+  const above = posix.dirname(dir);
+  const inHome = homes.some((h) => holds(h, posix.dirname(above)) && holds(posix.dirname(above), h)) && posix.basename(above).startsWith('.');
+  const root = posix.basename(dir) === 'bin' && !inHome ? above : dir;
+  return [root, dir].find((r) => !reopens(r, [...homes, ...CLOSED_ROOTS])) || null;
 }
 
 // The interpreter a `#!` line names. For `env` only what is positively understood is skipped; an unknown option may
@@ -278,15 +312,15 @@ function toolchainRoots(command, { lookup, realpath, firstLine, isExecutable, ho
   assertCommand(command);
   const given = usableHomes(homes);
   if (given.length === 0) return [];
-  const guarded = [...given, ...given.map((h) => realOrNull(realpath, h)).filter((h) => h !== null), ...CLOSED_ROOTS];
+  const allHomes = [...given, ...given.map((h) => realOrNull(realpath, h)).filter((h) => h !== null)];
   const seams = { lookup, realpath, isExecutable };
   const real = resolveWord(command.trim().split(/\s+/)[0], seams);
   if (real === null) return [];
-  const roots = [rootOf(real, guarded)];
+  const roots = [rootOf(real, allHomes)];
   let interpreter = null;
   try { interpreter = shebangInterpreter(firstLine(real)); } catch { /* adds nothing */ }
   const interpreterReal = interpreter === null ? null : resolveWord(interpreter, seams);
-  if (interpreterReal !== null) roots.push(rootOf(interpreterReal, guarded));
+  if (interpreterReal !== null) roots.push(rootOf(interpreterReal, allHomes));
   const found = roots.filter((r) => r !== null);
   return found.filter((r, i) => !found.some((other, j) =>
     (other === r ? j < i : isAncestorOrSelf(other, r, { pathImpl: posix }))));
