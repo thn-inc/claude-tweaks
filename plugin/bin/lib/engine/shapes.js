@@ -34,7 +34,12 @@ const WORKER_STEP_REQUIRED = Object.freeze(['brief', 'tier', 'tools', 'turns', '
 const WORKER_ONLY_KEYS = Object.freeze([...WORKER_STEP_REQUIRED, 'material']);
 
 function loadProcess(file = PROCESS_PATH) {
-  return JSON.parse(fs.readFileSync(file, 'utf8'));
+  const text = fs.readFileSync(file, 'utf8');
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new SyntaxError(`${path.basename(file)}: ${err.message}`);
+  }
 }
 
 function validateProcess(proc) {

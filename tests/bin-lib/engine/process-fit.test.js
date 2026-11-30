@@ -148,6 +148,11 @@ test('the pinned-brief check goes red on a brief larger than its pin', () => {
   assert.throws(() => assertFits(loadProcess(), { measuredBriefs: { implement: 50000 } }), /build\.implement: \d+ tokens is not under 60000/);
 });
 
+test('loadProcess names the file it could not parse', () => {
+  const notJson = path.join(LIB, 'engine', 'shapes.js');
+  assert.throws(() => loadProcess(notJson), (err) => err instanceof SyntaxError && err.message.startsWith('shapes.js: '));
+});
+
 test('the fixed load is measured: not the pictured 9,800', () => {
   assert.notStrictEqual(loadProcess().fit.fixedLoad, 9800);
 });
