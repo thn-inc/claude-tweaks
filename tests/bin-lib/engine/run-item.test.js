@@ -440,6 +440,7 @@ test('a hard kill leaves the launcher\'s leftovers and the resume removes them: 
   fs.mkdirSync(settings, { recursive: true });
   fs.writeFileSync(path.join(settings, 'worker-9999-abcdef.settings.json'), '{}');
   fs.writeFileSync(path.join(settings, 'unrelated.json'), '{}');
+  fs.writeFileSync(path.join(settings, 'worker-5252-abcdef.settings.json'), '{}'); // the second engine's own worker's file
   secondEngine(w);
   const atKill = [];
   const realKill = w.workerDeps.kill;
@@ -452,6 +453,7 @@ test('a hard kill leaves the launcher\'s leftovers and the resume removes them: 
   for (const gone of ['test-aaaa', 'gone-bbbb', 'test-aaaa.pid.json']) assert.ok(!fs.existsSync(path.join(workers, gone)), gone);
   assert.ok(!fs.existsSync(path.join(settings, 'worker-9999-abcdef.settings.json')));
   assert.ok(fs.existsSync(path.join(settings, 'unrelated.json')), 'only a worker settings file of a dead engine is removed');
+  assert.ok(fs.existsSync(path.join(settings, 'worker-5252-abcdef.settings.json')), 'the running engine\'s own is never removed');
   assert.ok(w.lines.some((l) => l.includes('92002')), 'each result is one line of the log');
 });
 
@@ -637,6 +639,20 @@ test('silences are counted in a row: one, a passed worker, a trip back and anoth
   w.testQueue.push({ result: { outcome: 'failed', output: 'not ok\n' } }, {});
   assert.strictEqual((await go(w)).end, 'tested');
   assert.strictEqual(w.cp().restarts.silences || 0, 0);
+});
+
+test('a silence, then a passed worker, then a silent Test: the passed worker reset the count, so it is one silence and no fault', async (t) => {
+  const w = world(t);
+  w.queue.push({ outcome: 'interrupted', reason: 'silence', card: null }, edit());
+  w.testQueue.push({ result: { outcome: 'interrupted', reason: 'silence' } }, {});
+  assert.strictEqual((await go(w)).end, 'tested');
+});
+
+test('a partial card then a silence holds with reason ceiling: the reason is the last end that was not a silence', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('p', cardText('partial')), { outcome: 'interrupted', reason: 'silence', card: null });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
 });
 
 test('a setup wait ends when the item makes progress, so the same fault later is a new wait with its own event', async (t) => {

@@ -101,16 +101,31 @@ test('a request written to requests/ is picked up by the engine between steps an
   const w = world(t);
   w.issues.set(8, goodIssue({ number: 8, title: 'Another thing' }));
   w.queue.push({ ...edit('one'), act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// one\n'); lock.writeRequest({ dir: w.dir, request: { repo: SLUG, numbers: [8], unchecked: false }, now: () => new Date(w.now) }); } });
-  w.queue.push(edit('two'));
+  w.testQueue.push({ result: { outcome: 'failed', output: 'not ok\n' } }); // a second visit of item 7: the request is taken between its steps, not after it
+  let leftWhenSecondWorkerStarted = null;
+  w.queue.push({ ...edit('two'), act: ({ workDir }) => { leftWhenSecondWorkerStarted = fs.readdirSync(path.join(w.dir, 'requests')).length; fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// two\n'); } });
+  w.queue.push(edit('three'));
   const { deps, out } = cli(w);
   const code = await engine.run(['once', '#7'], deps);
   assert.strictEqual(code, 0, text(out));
-  assert.strictEqual(w.launches.length, 2);
+  assert.strictEqual(leftWhenSecondWorkerStarted, 0, 'taken between steps');
+  assert.strictEqual(w.launches.length, 3);
   assert.ok(text(out).includes('#8 admitted'), 'the requested item was worked');
   assert.deepStrictEqual(fs.readdirSync(path.join(w.dir, 'requests')), [], 'the request file is gone');
   const named = JSON.parse(readText(path.join(w.dir, 'named-items.json')));
   assert.deepStrictEqual(named.map((e) => [e.number, e.taken]), [[7, true], [8, true]]);
   assert.strictEqual(w.events().filter((e) => e.kind === 'planned' && e.item === 8).length, 1, 'once');
+});
+
+test('a request that arrives in the last step of an item is taken when the item ends', async (t) => {
+  const w = world(t);
+  w.issues.set(8, goodIssue({ number: 8, title: 'Another thing' }));
+  w.queue.push(edit('seven'), edit('eight'));
+  w.testQueue.push({ act: () => lock.writeRequest({ dir: w.dir, request: { repo: SLUG, numbers: [8], unchecked: false }, now: () => new Date(w.now) }) });
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0, text(out));
+  assert.strictEqual(w.launches.length, 2);
+  assert.deepStrictEqual(fs.readdirSync(path.join(w.dir, 'requests')), []);
 });
 
 test('an unknown verb prints the usage line, exit 2; a bad argument too; typed outside a checkout prints one line, exit 2', async (t) => {
