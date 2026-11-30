@@ -8,9 +8,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, checkLaunch, killTree } = require(path.join(LIB, 'engine', 'worker'));
+const { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, checkLaunch, killTree } = require(path.join(LIB, 'engine', 'worker'));
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
-const { workerArgs, workerEnv, workerSettings } = require(path.join(LIB, 'engine', 'sandbox'));
+const { SANDBOX_EXEC, seatbeltProfile, testEnv, workerArgs, workerEnv, workerSettings } = require(path.join(LIB, 'engine', 'sandbox'));
 
 // The sandbox's path rules are POSIX, so on a win32 host every path of a launch is refused.
 const POSIX = { skip: process.platform === 'win32' && 'the sandbox path rules are POSIX: a Windows path is refused before any launch' };
@@ -573,9 +573,12 @@ test('the environment handed to the child holds no token', POSIX, async () => {
   await r.done;
 });
 
-// Refused with nothing written: no output directory, no settings directory, no spawn.
-async function assertRefused(r, want, label) {
-  await assert.rejects(launchWorker(r.opts, r.deps), want, label);
+// Refused with nothing written: no output directory, no settings directory, no spawn. A refusal that regresses lets the
+// launch reach `spawn`, which then throws: the launch resolves as died at once and the rejection check fails by `label`,
+// instead of waiting on a fake child that nothing ends.
+async function assertRefused(r, want, label, launch = launchWorker) {
+  const deps = { ...r.deps, spawn: () => { throw new Error(`${label}: the launch reached spawn`); } };
+  await assert.rejects(launch(r.opts, deps), want, `${label}: the launch was not refused`);
   assert.deepStrictEqual(r.spawns, [], label);
   assert.ok(!fs.existsSync(r.outDir) && !fs.existsSync(r.settingsDir), `${label}: nothing is written`);
 }
@@ -970,4 +973,348 @@ test('a died worker says how: its exit, its result and the first line it printed
   await settleIo();
   r.exit(1);
   assert.equal((await r.done).detail, 'exit 1: result error_during_execution: not logged in');
+});
+
+// ---- the test command (runTestCommand) ----
+
+const COMMAND = 'npm test';
+// A rig whose spawn records its call and hands `onSpawn` the options, to act on the private temporary directory.
+function testRig({ onSpawn, ...over } = {}) {
+  const r = rig({
+    spawn: (file, args, opts) => {
+      r.spawns.push({ file, args, opts });
+      if (onSpawn) onSpawn(opts, r);
+      return r.child;
+    },
+    ...over,
+  });
+  r.base = () => ({
+    command: COMMAND, workingCopy: r.workingCopy, outDir: r.outDir, commandOutput: 20000, signal: r.signal,
+    platform: 'darwin', env: r.opts.env,
+  });
+  r.run = (extra = {}) => { r.done = runTestCommand({ ...r.base(), ...extra }, r.deps); return r; };
+  r.said = async (stream, text) => { r.child[stream].write(text); await settleIo(); };
+  return r;
+}
+const ranTest = async (o, extra) => { const r = testRig(o).run(extra); await settleIo(); return r; };
+const noTemporaryDirectory = (r) => assert.deepStrictEqual(fs.existsSync(r.outDir) ? fs.readdirSync(r.outDir) : [], []);
+
+test('a test command runs sandbox-exec over /bin/sh -c with the engine profile, in the working copy, with testEnv', POSIX, async () => {
+  const dir = tempDir();
+  const copy = path.join(dir, 'copy');
+  fs.mkdirSync(copy);
+  const link = path.join(dir, 'link');
+  fs.symlinkSync(copy, link);
+  let mode = null;
+  const r = testRig({ dir, onSpawn: (opts) => { mode = fs.statSync(opts.env.TMPDIR).mode & 0o777; } });
+  r.run({ workingCopy: link });
+  await settleIo();
+  assert.equal(r.spawns.length, 1);
+  const [{ file, args, opts }] = r.spawns;
+  const tmpDir = opts.env.TMPDIR;
+  const homes = checkLaunch({ ...r.base(), workingCopy: copy }, r.deps).homes;
+  assert.equal(file, SANDBOX_EXEC);
+  assert.deepStrictEqual(args, ['-p', seatbeltProfile({ workingCopy: copy, tmpDir, home: homes, readPaths: [] }), '/bin/sh', '-c', COMMAND]);
+  assert.equal(opts.cwd, copy);
+  assert.deepStrictEqual(opts.env, testEnv(r.opts.env, { tmpDir }));
+  assert.equal(opts.env.HOME, r.opts.env.HOME);
+  assert.ok(!('GH_TOKEN' in opts.env));
+  assert.ok(tmpDir.startsWith(`${r.outDir}${path.sep}`));
+  assert.equal(mode, 0o700);
+  assert.equal(r.child.stdin.writableEnded, true);
+  assert.equal(r.input, '');
+  r.exit(0);
+  assert.deepStrictEqual(await r.done, { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false });
+});
+
+test("a test command's toolchain is read, but a program in the working copy adds no read root", POSIX, async () => {
+  const elsewhere = { lookup: () => '/opt/tool/bin/npm', realpath: (p) => p, firstLine: () => '', isExecutable: () => true };
+  const r = await ranTest({ deps: { toolchain: elsewhere } });
+  assert.ok(r.spawns[0].args[1].includes('(subpath "/opt/tool")'));
+  r.exit(0);
+  await r.done;
+  const dir = tempDir();
+  const inside = testRig({ dir });
+  const planted = { ...elsewhere, lookup: () => path.join(inside.workingCopy, 'bin', 'npm'), firstLine: () => '#!/opt/elsewhere/bin/node' };
+  inside.deps.toolchain = planted;
+  inside.run();
+  await settleIo();
+  assert.ok(!inside.spawns[0].args[1].includes('/opt/'));
+  inside.exit(0);
+  await inside.done;
+});
+
+test('the output is the last commandOutput characters, in arrival order, with a header line when cut', POSIX, async () => {
+  const exact = await ranTest();
+  await exact.said('stdout', 'x'.repeat(10000));
+  await exact.said('stderr', 'y'.repeat(10000));
+  exact.exit(0);
+  assert.deepStrictEqual(await exact.done, { outcome: 'passed', reason: null, code: 0, signal: null, output: 'x'.repeat(10000) + 'y'.repeat(10000), cut: false });
+
+  const over = await ranTest();
+  await over.said('stdout', 'a');
+  await over.said('stderr', 'b'.repeat(15000));
+  await over.said('stdout', 'c'.repeat(5000));
+  over.exit(0);
+  const got = await over.done;
+  assert.equal(got.cut, true);
+  const [first, ...rest] = got.output.split('\n');
+  assert.equal(first, '[cut: the last 20000 of 20001 characters]');
+  assert.equal(rest.join('\n'), 'b'.repeat(15000) + 'c'.repeat(5000));
+
+  const interleaved = await ranTest();
+  await interleaved.said('stdout', 'one\n');
+  await interleaved.said('stderr', 'two\n');
+  await interleaved.said('stdout', 'three\n');
+  interleaved.exit(0);
+  assert.equal((await interleaved.done).output, 'one\ntwo\nthree\n');
+});
+
+test('a cut never starts in the middle of a surrogate pair, and the header counts what was kept', POSIX, async () => {
+  const r = await ranTest({}, { commandOutput: 4 });
+  // Five code units; the last four start with the low half of the first pair.
+  await r.said('stdout', '\u{1F600}\u{1F600}a');
+  r.exit(0);
+  const got = await r.done;
+  assert.equal(got.cut, true);
+  assert.equal(got.output, '[cut: the last 3 of 5 characters]\n\u{1F600}a');
+});
+
+test('a failed or interrupted command is named by its outcome and reason, with the exit it had', POSIX, async () => {
+  const cases = [
+    ['exit 1', { outcome: 'failed', reason: null, code: 1, signal: null }, async (r) => r.exit(1)],
+    ['a signal of its own', { outcome: 'failed', reason: null, code: null, signal: 'SIGSEGV' }, async (r) => r.exit(null, 'SIGSEGV')],
+    ['an abort with pause', { outcome: 'interrupted', reason: 'pause', code: null, signal: 'SIGTERM' }, async (r) => r.abort('pause')],
+    ['an abort with any other reason', { outcome: 'interrupted', reason: 'engine-restart', code: null, signal: 'SIGTERM' }, async (r) => r.abort('anything')],
+    ['silence', { outcome: 'interrupted', reason: 'silence', code: null, signal: 'SIGTERM' }, async (r) => r.timers.advance(10000)],
+  ];
+  for (const [label, want, end] of cases) {
+    const r = await ranTest({}, { silence: 10 });
+    await end(r);
+    const got = await r.done;
+    assert.deepStrictEqual({ outcome: got.outcome, reason: got.reason, code: got.code, signal: got.signal }, want, label);
+    assert.equal(r.timers.armed.size, 0, `${label}: no timer is left`);
+    noTemporaryDirectory(r);
+  }
+});
+
+test('an abort kills the child (SIGTERM) and its tree, and an absent silence arms no limit', POSIX, async () => {
+  const r = await ranTest({ processes: () => [{ pid: 4242, ppid: 1, started: 's' }, { pid: 5000, ppid: 4242, started: 't' }], onKill: () => {} });
+  assert.equal(r.timers.armed.size, 0, 'no silence timer');
+  r.abort('pause');
+  await settleIo();
+  assert.deepStrictEqual(r.kills, [[4242, 'SIGTERM']]);
+  r.timers.advance(KILL_GRACE_MS);
+  assert.deepStrictEqual(r.kills, [[4242, 'SIGTERM'], [4242, 'SIGKILL'], [5000, 'SIGKILL']]);
+  r.exit(null, 'SIGKILL');
+  assert.equal((await r.done).outcome, 'interrupted');
+});
+
+test('a start that failed is failed with reason launch-error and the detail at the end of the output', POSIX, async () => {
+  const thrown = testRig({ spawn: () => { throw new Error('bad option'); } }).run();
+  const got = await thrown.done;
+  assert.deepStrictEqual({ outcome: got.outcome, reason: got.reason, code: got.code }, { outcome: 'failed', reason: 'launch-error', code: null });
+  assert.ok(got.output.endsWith('bad option]'), got.output);
+  noTemporaryDirectory(thrown);
+
+  const errored = await ranTest({ pid: null });
+  await errored.said('stdout', 'before\n');
+  errored.child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+  errored.child.emit('close', -2, null);
+  const later = await errored.done;
+  assert.equal(later.outcome, 'failed');
+  assert.equal(later.reason, 'launch-error');
+  assert.match(later.output, /^before\n\[launch-error: spawn ENOENT\]$/);
+  noTemporaryDirectory(errored);
+});
+
+test('the private temporary directory is removed on every path and a planted link out of it is not followed', POSIX, async () => {
+  const paths = [
+    ['passed', (r) => r.exit(0)], ['failed', (r) => r.exit(2)], ['abort', (r) => r.abort('pause')],
+    ['an error event', (r) => r.child.emit('error', new Error('x'))],
+  ];
+  for (const [label, end] of paths) {
+    const dir = tempDir();
+    const outside = path.join(dir, 'outside');
+    fs.mkdirSync(path.join(outside, 'deep'), { recursive: true });
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'kept');
+    fs.writeFileSync(path.join(outside, 'deep', 'keep.txt'), 'kept');
+    const r = testRig({ dir, onSpawn: (opts) => {
+      fs.mkdirSync(path.join(opts.env.TMPDIR, 'sub'));
+      fs.symlinkSync(outside, path.join(opts.env.TMPDIR, 'sub', 'link'));
+      fs.symlinkSync(path.join(outside, 'keep.txt'), path.join(opts.env.TMPDIR, 'file-link'));
+    } }).run();
+    await settleIo();
+    await end(r);
+    await r.done;
+    noTemporaryDirectory(r);
+    assert.equal(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8'), 'kept', label);
+    assert.equal(fs.readFileSync(path.join(outside, 'deep', 'keep.txt'), 'utf8'), 'kept', label);
+  }
+});
+
+test('a temporary directory that cannot be removed changes no outcome', POSIX, async () => {
+  const r = await ranTest({ onSpawn: (opts) => {
+    const locked = path.join(opts.env.TMPDIR, 'locked');
+    fs.mkdirSync(locked);
+    fs.writeFileSync(path.join(locked, 'f'), 'x');
+    fs.chmodSync(locked, 0o500);
+  } });
+  r.exit(0);
+  try {
+    assert.equal((await r.done).outcome, 'passed');
+  } finally {
+    for (const t of fs.readdirSync(r.outDir)) {
+      const locked = path.join(r.outDir, t, 'locked');
+      if (fs.existsSync(locked)) fs.chmodSync(locked, 0o700);
+    }
+  }
+});
+
+test('a test command is refused as a launch is, with nothing started and nothing written', POSIX, async () => {
+  const refuse = (label, want, over, extra = {}) => {
+    const r = testRig(over);
+    return assertRefused(r, want, label, (_o, deps) => runTestCommand({ ...r.base(), ...extra }, deps));
+  };
+  await refuse('a command with a newline', /one line/, {}, { command: 'npm test\nrm -rf x' });
+  await refuse('an empty command', /one line/, {}, { command: '  ' });
+  await refuse('an unprobed platform', { code: 'SANDBOX_UNAVAILABLE', message: /linux/ }, {}, { platform: 'linux' });
+  await refuse('no sandbox-exec', { code: 'SANDBOX_UNAVAILABLE', message: /missing/ }, { deps: { sandboxExecPresent: () => false } });
+  await refuse('a relative read path', TypeError, {}, { readPaths: ['relative'] });
+  await refuse('a zero output limit', RangeError, {}, { commandOutput: 0 });
+  await refuse('a silence of zero', RangeError, {}, { silence: 0 });
+  const inside = testRig();
+  await assertRefused(inside, /must lie outside/, 'outDir in the working copy',
+    (_o, deps) => runTestCommand({ ...inside.base(), outDir: path.join(inside.workingCopy, 'out') }, deps));
+  const aborted = testRig();
+  aborted.abort('pause');
+  await assertRefused(aborted, /stopped before it started/, 'aborted', (_o, deps) => runTestCommand(aborted.base(), deps));
+});
+
+// ---- live: the real sandbox (macOS only) ----
+
+const DARWIN = { skip: process.platform !== 'darwin' && 'the Seatbelt sandbox is macOS only' };
+
+// What a trivial sandbox-exec run says about the machine: 'works', or 'inside' when it is refused because this process is
+// already sandboxed. Any other failure is an error: a test must not skip for a reason it did not check.
+function classifyProbe({ status, stderr = '', error = null }) {
+  if (!error && status === 0) return 'works';
+  if (!error && status !== 0 && /sandbox_apply: Operation not permitted/.test(stderr)) return 'inside';
+  throw new Error(`sandbox-exec failed in an unexpected way: ${error ? error.message : `exit ${status}: ${stderr.trim()}`}`);
+}
+
+function probeSandbox() {
+  const { spawnSync } = require('node:child_process');
+  return classifyProbe(spawnSync(SANDBOX_EXEC, ['-p', '(version 1)(allow default)', '/usr/bin/true'], {
+    encoding: 'utf8', timeout: 10000, windowsHide: true,
+  }));
+}
+
+// True when the test may go on; otherwise it is skipped, with the one reason that allows it.
+function liveReady(t) {
+  if (probeSandbox() === 'inside') {
+    t.skip('already inside a sandbox');
+    return false;
+  }
+  return true;
+}
+
+test('the skip condition is exactly a sandbox-exec run refused for being inside a sandbox', () => {
+  assert.equal(classifyProbe({ status: 0 }), 'works');
+  assert.equal(classifyProbe({ status: 71, stderr: 'sandbox-exec: sandbox_apply: Operation not permitted\n' }), 'inside');
+  for (const bad of [
+    { status: 71, stderr: 'sandbox-exec: something else\n' }, { status: 1, stderr: '' }, { status: null, stderr: '' },
+    { status: null, error: new Error('spawn ENOENT') }, { status: 0, error: new Error('timed out') },
+  ]) {
+    assert.throws(() => classifyProbe(bad), /unexpected way/, JSON.stringify(bad));
+  }
+});
+
+function live(command, { before, readPaths } = {}) {
+  const dir = tempDir();
+  const copy = path.join(dir, 'copy');
+  fs.mkdirSync(copy);
+  if (before) before(copy);
+  const outDir = path.join(dir, 'out');
+  const done = runTestCommand({
+    command, workingCopy: copy, outDir, commandOutput: 20000, silence: 60, readPaths, signal: new AbortController().signal,
+    platform: 'darwin', env: process.env,
+  }, {});
+  return { copy, outDir, done };
+}
+
+test('a sandboxed command cannot write outside the working copy', DARWIN, async (t) => {
+  if (!liveReady(t)) return;
+  const name = `.engine-sandbox-probe-${process.pid}-${Date.now()}`;
+  const target = path.join(os.homedir(), name);
+  try {
+    const { copy, done } = live(`echo inside > inside.txt; echo secret > "${target}"; echo "code=$?"`);
+    const got = await done;
+    assert.equal(got.outcome, 'passed', got.output);
+    assert.match(got.output, /Operation not permitted/);
+    assert.match(got.output, /code=1/);
+    assert.ok(!fs.existsSync(target), 'the file in the home directory is absent');
+    assert.equal(fs.readFileSync(path.join(copy, 'inside.txt'), 'utf8'), 'inside\n', 'the control write succeeded');
+  } finally {
+    fs.rmSync(target, { force: true });
+  }
+});
+
+test('a sandboxed command cannot open a network socket', DARWIN, async (t) => {
+  if (!liveReady(t)) return;
+  const net = require('node:net');
+  const server = net.createServer((c) => c.destroy());
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const { port } = server.address();
+    const command = `/usr/bin/nc -vz -w 2 127.0.0.1 ${port}`;
+    // The control: the same command, unsandboxed, reaches the listener.
+    const control = await new Promise((resolve) => {
+      require('node:child_process').execFile('/bin/sh', ['-c', command], { windowsHide: true }, (err) => resolve(err ? err.code : 0));
+    });
+    assert.equal(control, 0, 'the unsandboxed control connects');
+    const got = await live(command).done;
+    assert.equal(got.outcome, 'failed', got.output);
+    assert.match(got.output, /Operation not permitted/);
+  } finally {
+    server.close();
+  }
+});
+
+test('a sandboxed command cannot read the keychains directory', DARWIN, async (t) => {
+  if (!liveReady(t)) return;
+  const dir = '/Library/Keychains';
+  assert.ok(fs.existsSync(dir), 'the control: the directory is on this machine');
+  const got = await live(`/bin/ls ${dir}`).done;
+  assert.equal(got.outcome, 'failed', got.output);
+  assert.match(got.output, /Operation not permitted/);
+  const own = path.join(os.homedir(), 'Library', 'Keychains');
+  if (fs.existsSync(own)) {
+    const second = await live(`/bin/ls "${own}"`).done;
+    assert.equal(second.outcome, 'failed', second.output);
+  }
+});
+
+test('a sandboxed command writes in the working copy and its TMPDIR', DARWIN, async (t) => {
+  if (!liveReady(t)) return;
+  const { copy, outDir, done } = live('echo a > in-copy.txt && echo b > "$TMPDIR/in-tmp.txt" && cat "$TMPDIR/in-tmp.txt" && echo "$TMPDIR"');
+  const got = await done;
+  assert.equal(got.outcome, 'passed', got.output);
+  assert.equal(fs.readFileSync(path.join(copy, 'in-copy.txt'), 'utf8'), 'a\n');
+  const lines = got.output.trim().split('\n');
+  assert.equal(lines[0], 'b');
+  assert.ok(lines[1].startsWith(`${fs.realpathSync.native(outDir)}${path.sep}`), lines[1]);
+  assert.deepStrictEqual(fs.readdirSync(outDir), [], 'the temporary directory is gone');
+});
+
+test("a git repository's .git is not writable", DARWIN, async (t) => {
+  if (!liveReady(t)) return;
+  const { copy, done } = live('echo x > .git/config; echo "a=$?"; mkdir .git/hooks; echo "b=$?"; echo y > .git/new; echo "c=$?"; echo z > other.txt; echo "d=$?"', {
+    before: (c) => { fs.mkdirSync(path.join(c, '.git')); fs.writeFileSync(path.join(c, '.git', 'HEAD'), 'ref: refs/heads/main\n'); },
+  });
+  const got = await done;
+  assert.equal(got.outcome, 'passed', got.output);
+  for (const code of ['a=1', 'b=1', 'c=1', 'd=0']) assert.ok(got.output.includes(code), `${code} in ${got.output}`);
+  assert.deepStrictEqual(fs.readdirSync(path.join(copy, '.git')), ['HEAD']);
+  assert.equal(fs.readFileSync(path.join(copy, 'other.txt'), 'utf8'), 'z\n');
 });

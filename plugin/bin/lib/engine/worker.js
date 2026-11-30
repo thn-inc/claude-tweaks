@@ -21,9 +21,20 @@
 //
 // Programs. The CLI itself runs outside the sandbox and starts programs by name with the working copy as its
 // directory. So the working copy, which an earlier worker wrote, may not supply one: the child's PATH, `bin` and the
-// toolchain's read roots all leave it out (`programsFor`). This module itself starts only `bin` and /bin/ps, by absolute
-// path and with no inherited environment. Not covered: a link in a PATH directory, or `bin` itself, that goes through
-// the working copy and out of it again.
+// toolchain's read roots all leave it out (`programsFor`). This module itself starts only `bin`, /bin/ps and
+// SANDBOX_EXEC, by absolute path; the first two with no inherited environment. Not covered: a link in a PATH directory,
+// or `bin` itself, that goes through the working copy and out of it again; a caller's read path outside the working copy
+// that is a link leading through the working copy and out again; an `outDir`, PATH entry or `bin` under the CLI's own
+// scratch root in /tmp (the CLI's sandbox makes that root writable to a worker).
+//
+// A test command (`runTestCommand`) runs `sandbox-exec` with seatbeltProfile over `/bin/sh -c`, stdin empty and closed,
+// in the working copy, with a private temporary directory (mode 0700, made under `outDir`, removed on every path
+// without following a link out of it) as its TMPDIR. It resolves to { outcome: passed|failed|interrupted, reason, code,
+// signal, output, cut }. `passed` is exit 0; any other exit, or a signal of its own, is `failed`, as is a start that
+// failed (reason launch-error, the detail at the end of `output`); an abort or silence is `interrupted` (reasons pause,
+// engine-restart, silence); `reason` is null otherwise. `output` is stdout and stderr in arrival order, the last
+// `commandOutput` UTF-16 code units of it; when it was longer, `cut` is true and its first line says how much is kept.
+// A kill that could not be sent, or a pipe that did not close, is a line `[engine: ...]` at the end of `output`.
 
 const cp = require('node:child_process');
 const crypto = require('node:crypto');
@@ -33,7 +44,8 @@ const path = require('node:path');
 const { isAncestorOrSelf, resolveTarget, lstatType, canonicalRealpath } = require('../path-guard');
 const { createTally } = require('./tally');
 const {
-  PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, assertNotHome, assertPath, toolchainRoots,
+  PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, testEnv, seatbeltProfile, assertNotHome, assertPath,
+  assertCommand, toolchainRoots,
 } = require('./sandbox');
 
 const KILL_GRACE_MS = 5000;
@@ -610,4 +622,66 @@ async function launchWorker(opts, deps) {
   }
 }
 
-module.exports = { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, checkLaunch, killTree };
+// ---- a test command ----
+
+// The last `limit` code units of what is fed to it, without holding the rest.
+function tailKeeper(limit) {
+  let tail = '';
+  let total = 0;
+  return {
+    feed(chunk) {
+      total += chunk.length;
+      tail += chunk;
+      if (tail.length > limit) tail = tail.slice(-limit);
+    },
+    // A cut that left half of a surrogate pair at the start drops that half; the header counts what stays.
+    result() {
+      const cut = total > limit;
+      const kept = cut && /^[\uDC00-\uDFFF]/.test(tail) ? tail.slice(1) : tail;
+      return { cut, text: cut ? `[cut: the last ${kept.length} of ${total} characters]\n${kept}` : kept };
+    },
+  };
+}
+
+async function runTestCommand(opts, deps) {
+  const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env } = opts;
+  const own = withDefaults(deps);
+  const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, signal, platform, env }, own);
+  assertCommand(command);
+  assertCount(commandOutput, 'commandOutput');
+  if (silence !== undefined) assertCount(silence, 'silence', Math.floor(MAX_TIMER_MS / 1000));
+  const programs = programsFor({ workingCopy, env }, checked);
+  const roots = toolchainReads(command, { checked, programs, toolchain: own.toolchain });
+  const readPaths = [...new Set([...checked.readPaths, ...roots])];
+
+  fs.mkdirSync(checked.outDir, { recursive: true });
+  let tmpDir = null;
+  try {
+    tmpDir = fs.mkdtempSync(path.join(checked.outDir, 'test-'));
+    fs.chmodSync(tmpDir, 0o700);
+    tmpDir = canonicalRealpath(tmpDir);
+    const profile = seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths });
+    const keeper = tailKeeper(commandOutput);
+    const run = await supervise({
+      file: SANDBOX_EXEC, args: ['-p', profile, '/bin/sh', '-c', command],
+      options: { cwd: checked.workingCopy, env: testEnv(env, { tmpDir }) }, input: '',
+      silenceMs: silence === undefined ? null : silence * 1000, signal,
+      onStdout: keeper.feed, onStderr: keeper.feed,
+    }, own);
+    const { cut, text } = keeper.result();
+    const { cause } = run;
+    const outcome = cause ? (cause.outcome === 'died' ? 'failed' : cause.outcome) : run.code === 0 ? 'passed' : 'failed';
+    const lines = [...(cause && cause.detail ? [`[launch-error: ${cause.detail}]`] : []), ...run.notes.map((n) => `[engine: ${n}]`)];
+    const gap = lines.length > 0 && text !== '' && !text.endsWith('\n') ? '\n' : '';
+    return {
+      outcome, reason: cause ? cause.reason : null, code: run.code ?? null, signal: run.exitSignal ?? null,
+      output: text + gap + lines.join('\n'), cut,
+    };
+  } finally {
+    if (tmpDir !== null) {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* a failed removal changes no outcome */ }
+    }
+  }
+}
+
+module.exports = { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, checkLaunch, killTree };
