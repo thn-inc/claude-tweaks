@@ -85,6 +85,47 @@ async function withGhSpy(fn) {
   }
 }
 
+// Applies one write to a fake forge state, so a before/after snapshot is evidence of its own: a label
+// DELETE (`…/issues/{n}/labels/{name}`) removes the label from state.issues[n], and every write is
+// appended to state.applied.
+function applyWrite(state, argv) {
+  (state.applied = state.applied || []).push(argv);
+  for (const a of argv) {
+    const m = /\/issues\/(\d+)\/labels\/([^/?]+)$/.exec(String(a));
+    const issue = m && state.issues && state.issues[m[1]];
+    if (issue) issue.labels = issue.labels.filter((l) => l !== decodeURIComponent(m[2]));
+  }
+}
+
+// The reconcile ghApi fake over a forge `{ claims: { 'issue-N.json': { content, sha } }, issues: { N: { state, labels } } }`:
+// answers the claims tree, claim contents and issue state; a label DELETE is recorded and applied to
+// the forge; anything else is recorded in `unexpected` (an async caller may swallow the throw) and throws.
+function forgeApi(forge) {
+  const labelDeletes = [];
+  const unexpected = [];
+  const ok = (stdout) => ({ stdout, failure: null, status: null });
+  const ghApi = (args) => {
+    if (args.some((a) => String(a).includes('/labels/'))) {
+      labelDeletes.push(args);
+      applyWrite(forge, args);
+      return ok('');
+    }
+    if (args[0].includes('/git/trees/claims-registry')) {
+      return ok(JSON.stringify({ truncated: false, entries: Object.entries(forge.claims).map(([name, b]) => ({ name, sha: b.sha })) }));
+    }
+    const contents = /\/contents\/claims\/(issue-\d+\.json)/.exec(args[0]);
+    if (contents && forge.claims[contents[1]]) {
+      const b = forge.claims[contents[1]];
+      return ok(JSON.stringify({ content: b.content, sha: b.sha }));
+    }
+    const issue = /\/issues\/(\d+)$/.exec(args[0]);
+    if (issue && forge.issues[issue[1]]) return ok(`${forge.issues[issue[1]].state}\n`);
+    unexpected.push(args);
+    throw new Error(`unexpected ghApi ${args.join(' ')}`);
+  };
+  return { ghApi, labelDeletes, unexpected };
+}
+
 const refsOf = (repoDir) => execFileSync('git', ['for-each-ref', '--format=%(refname) %(objectname)'], { cwd: repoDir, encoding: 'utf8' });
 
 // Throws the row's report line when the tool wrote anything or the snapshot moved.
@@ -139,6 +180,7 @@ test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pu
   const naming = r.json('dispatch-exclusions.json').filter((e) => (e.records || []).includes(ENGINE.issue));
   const pullBehaviour = `#7 ${grouped.includes(ENGINE.issue) ? 'was grouped' : 'was not grouped'}; exclusion reasons naming #7: ${JSON.stringify(naming.map((e) => e.reason))}`;
   const pullWrites = writesIn(r.ghCalls);
+  for (const w of pullWrites) applyWrite(scenario, w);
   assertNoChange(1, {
     tool: 'queue pull',
     writes: grouped.includes(ENGINE.issue) || naming.length ? [...pullWrites, ['<queue pull touched #7>']] : pullWrites,
@@ -147,29 +189,14 @@ test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pu
 
   // Reconcile's releaseMerged over a scratch repo with a github-shaped origin (never fetched).
   const repo = scratchDir('ct-coexist-row1-');
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   execFileSync('git', ['init', '-q'], { cwd: repo });
   execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/w.git'], { cwd: repo });
   const forge = {
     claims: { [`issue-${ENGINE.issue}.json`]: { content: claim.fileContent, sha: 'engine-sha' } },
     issues: { [ENGINE.issue]: { state: 'OPEN', labels: ['ready', 'auto:build', 'size:low', 'bot:in-progress'] } },
   };
-  const labelDeletes = [];
-  const ghApi = (args) => {
-    if (args.some((a) => a.includes('/labels/'))) {
-      labelDeletes.push(args);
-      return { stdout: '', failure: null, status: null };
-    }
-    if (args[0].includes('/git/trees/claims-registry')) {
-      const entries = Object.entries(forge.claims).map(([name, b]) => ({ name, sha: b.sha }));
-      return { stdout: JSON.stringify({ truncated: false, entries }), failure: null, status: null };
-    }
-    if (args[0].includes(`/contents/claims/issue-${ENGINE.issue}.json`)) {
-      const b = forge.claims[`issue-${ENGINE.issue}.json`];
-      return { stdout: JSON.stringify({ content: b.content, sha: b.sha }), failure: null, status: null };
-    }
-    if (args[0].includes(`/issues/${ENGINE.issue}`)) return { stdout: `${forge.issues[ENGINE.issue].state}\n`, failure: null, status: null };
-    throw new Error(`unexpected ghApi ${args.join(' ')}`);
-  };
+  const { ghApi, labelDeletes, unexpected } = forgeApi(forge);
   const prStates = createPrStateResolver({
     root: repo,
     deps: {
@@ -192,13 +219,17 @@ test('AC1.1 AC2.1 AC3.1 row 1: an open issue under the engine claim — queue pu
   const { released, skipped } = spy.result;
   const for7 = (list) => list.filter((e) => e.issueNumber === ENGINE.issue);
   const reconcileBehaviour = `released ${JSON.stringify(for7(released))}, skipped ${JSON.stringify(for7(skipped))}`;
+  const spyWrites = writesIn(spy.calls);
+  for (const w of spyWrites) applyWrite(forge, w);
   assertNoChange(1, {
     tool: 'reconcile (releaseMerged)',
-    writes: [...writesIn(spy.calls), ...labelDeletes, ...(released.length ? [['<released>']] : [])],
+    writes: [
+      ...spyWrites, ...labelDeletes,
+      ...unexpected.map((a) => ['<unexpected ghApi>', ...a]),
+      ...(released.length ? [['<released>']] : []),
+    ],
     before: forgeBefore + refsBefore, after: JSON.stringify(forge) + refsOf(repo), behaviour: reconcileBehaviour,
   });
-  assert.deepStrictEqual(released, []);
-  fs.rmSync(repo, { recursive: true, force: true });
 
   // Detector control: a recorded write, and a moved snapshot, each throw the row's report line.
   assert.throws(() => assertNoChange(1, { tool: 'control', writes: [['issue', 'edit', '7', '--remove-label', 'bot:in-progress']], before: 'a', after: 'a', behaviour: 'x' }), { message: /^row 1 \(.+\): v6 control — x; writes: / });
