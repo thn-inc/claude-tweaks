@@ -108,6 +108,65 @@ test('a text the stripper mis-parses is an offender, in either mode (go-red self
   assert.deepEqual(offendersOf('x.mjs', "import 'a';"), ['x.mjs: an ES module or .cjs file in the engine, which the scan cannot judge']);
 });
 
+// Second walk (#6384): every other process start of the engine goes through lib/engine-exec/exec.js, and no engine file
+// but worker.js requires, directly, a lib module that loads child_process unless it is listed here with its reason. A
+// later task that needs one more adds it with a reason; an entry no engine file requires is stale and fails.
+const LIB_DIR = path.join(ENGINE_DIR, '..');
+const EXEC_DIR = path.join(LIB_DIR, 'engine-exec');
+const KNOWN_SPAWNERS = {
+  'engine-exec/exec': 'starts every non-worker process; the token is in the child\'s environment',
+  'issues/claim-store': 'pure exports and the injected ghApi only; its defaultGhApi is never called (claim.js does not name it)',
+};
+const REQUIRE_REL = /\brequire\(\s*(['"])(\.{1,2}\/[^'"]+)\1\s*\)/g;
+
+// -> the lib-relative names ('issues/claim-store') of the modules outside lib/engine/ that `raw` (a file in dir) requires
+function libRequires(raw, dir) {
+  const out = [];
+  for (const m of stripComments(raw).matchAll(REQUIRE_REL)) {
+    const base = path.resolve(dir, m[2]);
+    const file = [base, `${base}.js`, path.join(base, 'index.js')].find((f) => fs.existsSync(f) && fs.statSync(f).isFile());
+    assert.ok(file, `require of ${m[2]} resolves to no file`);
+    if (!file.startsWith(`${ENGINE_DIR}${path.sep}`)) out.push({ rel: path.relative(LIB_DIR, file).replace(/\.js$/, '').split(path.sep).join('/'), file });
+  }
+  return out;
+}
+
+test('lib/engine-exec/ holds exactly exec.js, and exec.js is where the engine starts its other processes', () => {
+  assert.deepEqual(fs.readdirSync(EXEC_DIR).sort(), ['exec.js']);
+  const calls = spawnSites(readText(path.join(EXEC_DIR, 'exec.js'))).filter((s) => s.kind === 'call').length;
+  assert.ok(calls >= 1, 'exec.js holds no spawn call: the matcher has gone blind');
+});
+
+test('no engine file but worker.js requires a lib module that loads child_process, except the listed ones (go-red self-test included)', () => {
+  const offenders = [];
+  const used = new Set();
+  let seen = 0;
+  for (const file of walk(ENGINE_DIR)) {
+    const name = path.relative(ENGINE_DIR, file).split(path.sep).join('/');
+    if (name === ALLOWED) continue;
+    for (const { rel, file: target } of libRequires(readText(file), path.dirname(file))) {
+      seen++;
+      const loads = spawnSites(readText(target)).some((s) => s.kind === 'load');
+      if (rel in KNOWN_SPAWNERS) used.add(rel);
+      else if (loads) offenders.push(`${name} requires ${rel}, which loads child_process`);
+    }
+  }
+  assert.ok(seen >= 5, `${seen} lib requires seen: the walk has gone blind`);
+  assert.deepEqual(offenders, [], 'start a process through engine-exec/exec, or list the module with a reason');
+  assert.deepEqual(Object.keys(KNOWN_SPAWNERS).filter((k) => !used.has(k)), [], 'a listed spawner no engine file requires: drop it');
+  // the matcher sees a loader and a non-loader
+  assert.ok(spawnSites(readText(path.join(LIB_DIR, 'issues', 'claim-store.js'))).some((s) => s.kind === 'load'));
+  assert.ok(!spawnSites(readText(path.join(LIB_DIR, 'issues', 'claims.js'))).some((s) => s.kind === 'load'));
+  assert.deepEqual(libRequires("const x = require('../repo-resolve'); const y = require('./files');", path.join(ENGINE_DIR)).map((r) => r.rel), ['repo-resolve']);
+});
+
+test('claim.js hands claim-store its injected ghApi and never names defaultGhApi', () => {
+  const kept = stripComments(readText(path.join(ENGINE_DIR, 'claim.js')));
+  assert.ok(!/defaultGhApi/.test(kept));
+  assert.ok(/ghApi:\s*github\.api/.test(kept));
+  assert.ok(!/gitRunner/.test(kept));
+});
+
 test('only worker.js loads child_process or calls a spawn function under lib/engine/', () => {
   const files = walk(ENGINE_DIR);
   assert.ok(files.filter((f) => f.endsWith('.js')).length >= 4, `expected at least 4 engine files, walked ${files.length}`);

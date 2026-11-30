@@ -133,6 +133,13 @@ test('AC5.1: the document names every decided shared-file path', () => {
   }
 });
 
+test('the document\'s credential row names the keychain service the code reads', () => {
+  const { KEYCHAIN_SERVICE } = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'claim'));
+  const row = docText().split(/\r?\n/).find((l) => /^\|\s*GitHub credential\s*\|/.test(l));
+  assert.ok(row, 'the Paths table has a GitHub credential row');
+  assert.deepStrictEqual(ticked(row), [KEYCHAIN_SERVICE]);
+});
+
 test('the event-kind and required-field tables equal the code', () => {
   assertDocMatchesCode(docText());
 });
