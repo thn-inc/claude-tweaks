@@ -173,7 +173,7 @@
   },
   "skill:node-test-output-evidence": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1794740990732
+    "lastAuditedMs": 1796062742695
   },
   "skill:visual-review": {
     "lastAuditedSha": null,
@@ -265,7 +265,7 @@
   },
   "skill:headless-worker-launch": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1795301338551
+    "lastAuditedMs": 1796062741330
   },
   "skill:dispatch-queue-exclusion-addition": {
     "lastAuditedSha": null,
@@ -314,5 +314,9 @@
   "skill:superpowers-step-override": {
     "lastAuditedSha": null,
     "lastAuditedMs": 1795386772289
+  },
+  "skill:versioned-contract-release-fixture": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1796062744112
   }
 }
