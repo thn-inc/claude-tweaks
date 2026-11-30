@@ -616,3 +616,124 @@ test('blockers rows never become part rows: markFiled and the part count ignore 
   assert.deepEqual(r.conflicts, []);
   assert.equal(r.text, t.replace('| 1 | Parser | size:low | thn-inc/claude-tweaks | — |  |', `| 1 | Parser | size:low | thn-inc/claude-tweaks | — | ${REPO}#7001 |`));
 });
+
+// --- order functions: chain, waves, totals — over frozen copies of #6381's order ---
+const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
+const {
+  waitsForInAll, waves, longestChain, loosenable, sideBySide, orderLines,
+} = require('../../../plugin/bin/lib/design-session/parts');
+
+const FIXTURES = path.join(__dirname, '..', '..', 'fixtures', 'design-session');
+const APPROVED_6381 = readText(path.join(FIXTURES, 'order-6381-approved.md'));
+const RECUT_6381 = readText(path.join(FIXTURES, 'order-6381-recut.md'));
+const approved = parseParts(APPROVED_6381);
+const recut = parseParts(RECUT_6381);
+const nm = (parsed, ...ns) => ns.map((n) => parsed.parts[n - 1].name);
+
+test('the #6381 fixtures parse clean, with twenty parts', () => {
+  for (const p of [approved, recut]) {
+    assert.deepEqual(p.errors, []);
+    assert.deepEqual(p.blockers.errors, []);
+    assert.equal(p.parts.length, 20);
+  }
+});
+
+test('AC4.1: the approved order has a chain of nine, six medium and three high', () => {
+  assert.deepEqual(longestChain(approved.parts), {
+    length: 9,
+    parts: nm(approved, 1, 2, 3, 4, 5, 6, 15, 17, 19),
+    bySize: { 'size:low': 0, 'size:medium': 6, 'size:high': 3 },
+  });
+});
+
+test('AC4.2: the recut order has a chain of six, ties to the earliest start then the earliest next part', () => {
+  assert.deepEqual(longestChain(recut.parts), {
+    length: 6,
+    parts: nm(recut, 1, 2, 3, 4, 6, 18),
+    bySize: { 'size:low': 1, 'size:medium': 3, 'size:high': 2 },
+  });
+});
+
+test('AC5.1/AC5.2: the recut loses waits for rows 5, 15, 16 and 17 only, and gains none', () => {
+  const before = waitsForInAll(approved.parts);
+  const after = waitsForInAll(recut.parts);
+  const lost = {};
+  for (const p of approved.parts) {
+    lost[p.name] = before[p.name].filter((x) => !after[p.name].includes(x));
+    assert.deepEqual(after[p.name].filter((x) => !before[p.name].includes(x)), [], `${p.name} gained a wait`);
+  }
+  assert.deepEqual(approved.parts.map((p) => p.name).filter((n) => lost[n].length), nm(approved, 5, 15, 16, 17));
+  assert.deepEqual(lost[approved.parts[4].name], nm(approved, 4));
+  assert.deepEqual(lost[approved.parts[14].name], nm(approved, 6));
+  assert.deepEqual(lost[approved.parts[15].name], nm(approved, 6));
+  assert.deepEqual(lost[approved.parts[16].name], nm(approved, 4, 5, 6, 7, 11, 12, 15));
+});
+
+test('AC6.1: the recut has six waves of 1, 5, 3, 5, 3, 3 parts', () => {
+  const w = waves(recut.parts);
+  assert.deepEqual(w.map((x) => x.length), [1, 5, 3, 5, 3, 3]);
+  assert.equal(orderLines(longestChain(recut.parts), w).waves, 'Waves: 6 waves of 1, 5, 3, 5, 3, 3 parts');
+});
+
+test('chain line: the recut chain is named in table order, blocker first', () => {
+  assert.equal(
+    orderLines(longestChain(recut.parts), waves(recut.parts)).chain,
+    "Longest chain: 6 parts — 1 size:low, 3 size:medium, 2 size:high: Fix the engine's file shapes as tested examples → Launch a sandboxed worker and count its tokens → Run one named item from Schedule through Test → Review an item and keep its findings → Ask for acceptance and carry out the three answers → Give Dispatch its project card",
+  );
+});
+
+test('orderLines: singular chain and wave words', () => {
+  const one = [{ n: 1, name: 'Only', size: 'size:low', waitsFor: [] }];
+  assert.deepEqual(orderLines(longestChain(one), waves(one)), {
+    chain: 'Longest chain: 1 part — 1 size:low, 0 size:medium, 0 size:high: Only',
+    waves: 'Waves: 1 wave of 1 parts',
+  });
+});
+
+test('loosenable: a Blocks: yes interface row on the longest chain is listed, whole; all code gives none', () => {
+  assert.deepEqual(loosenable(recut.parts, recut.blockers.rows), []);
+  const t = RECUT_6381
+    .replace('| Run one named item from Schedule through Test | |\n| 6 |', '| Run one named item from Schedule through Test, Review an item and keep its findings | |\n| 6 |')
+    .replace('| interface | no | — | Merge needs only Review\'s findings-file shape |', '| interface | yes | Merge needs the findings-file shape | — |');
+  const p = parseParts(t);
+  assert.deepEqual(p.errors, []);
+  assert.equal(longestChain(p.parts).length, 7);
+  const l = loosenable(p.parts, p.blockers.rows);
+  assert.equal(l.length, 5);
+  assert.deepEqual(l[0], nm(p, 1, 2, 3, 4, 5, 6, 18));
+  for (const chain of l) {
+    assert.equal(chain.length, 7);
+    assert.equal(chain.indexOf(nm(p, 4)[0]) + 1, chain.indexOf(nm(p, 5)[0]));
+  }
+});
+
+test('sideBySide: the recut has three no rows, pairs (5,4), (15,6), (17,15)', () => {
+  const s = sideBySide(recut.blockers.rows);
+  assert.deepEqual(s.map((r) => [r.part, r.other]), [
+    [nm(recut, 5)[0], nm(recut, 4)[0]], [nm(recut, 15)[0], nm(recut, 6)[0]], [nm(recut, 17)[0], nm(recut, 15)[0]],
+  ]);
+  assert.ok(s.every((r) => r.blocks === 'no'));
+});
+
+test('external refs add nothing to chain or waves', () => {
+  const parts = parseParts(designWith([row(1, 'Alone', 'size:low', REPO, '#7001')])).parts;
+  assert.deepEqual(waves(parts), [['Alone']]);
+  assert.equal(longestChain(parts).length, 1);
+  assert.deepEqual(waitsForInAll(parts), { Alone: [] });
+});
+
+test('order functions ignore unresolvable Waits for entries', () => {
+  const parts = [
+    { n: 1, name: 'First', size: 'size:low', waitsFor: ['Nope', 'Later'] },
+    { n: 2, name: 'Later', size: 'size:low', waitsFor: [] },
+  ];
+  assert.doesNotThrow(() => { waves(parts); longestChain(parts); waitsForInAll(parts); });
+  assert.deepEqual(waves(parts), [['First', 'Later']]);
+  assert.equal(longestChain(parts).length, 1);
+});
+
+test('empty parts: chain of zero parts and no waves', () => {
+  assert.deepEqual(longestChain([]), { parts: [], length: 0, bySize: { 'size:low': 0, 'size:medium': 0, 'size:high': 0 } });
+  assert.deepEqual(orderLines(longestChain([]), waves([])), { chain: 'Longest chain: 0 parts.', waves: 'Waves: none.' });
+});

@@ -513,7 +513,103 @@ function planFiling(parts, thisRepository) {
   };
 }
 
+// Order functions. Pure; they read part names only. An entry naming `#N` or
+// `owner/name#N`, an unknown name, or a part that is not an earlier row is
+// ignored, so a malformed table never throws here.
+function directWaits(parts) {
+  const index = new Map(parts.map((p, i) => [p.name, i]));
+  return parts.map((p, i) => [...new Set((p.waitsFor || []).map((w) => index.get(w))
+    .filter((j) => j !== undefined && j < i))]);
+}
+
+// Every part each part waits for, directly or not, as names in table order.
+function waitsForInAll(parts) {
+  const direct = directWaits(parts);
+  const all = [];
+  const out = {};
+  parts.forEach((p, i) => {
+    const set = new Set();
+    for (const j of direct[i]) { set.add(j); for (const k of all[j]) set.add(k); }
+    all.push(set);
+    out[p.name] = [...set].sort((a, b) => a - b).map((j) => parts[j].name);
+  });
+  return out;
+}
+
+// Wave 1 holds the parts waiting for no part; a part's wave is 1 + its blockers' highest.
+function waves(parts) {
+  const direct = directWaits(parts);
+  const wave = [];
+  const out = [];
+  parts.forEach((p, i) => {
+    wave[i] = 1 + Math.max(0, ...direct[i].map((j) => wave[j]));
+    (out[wave[i] - 1] = out[wave[i] - 1] || []).push(p.name);
+  });
+  return out;
+}
+
+// Length of the longest run starting at each part and going on to its dependents.
+function chainLengths(parts, direct) {
+  const dependents = parts.map(() => []);
+  direct.forEach((ds, i) => { for (const j of ds) dependents[j].push(i); });
+  const len = [];
+  for (let i = parts.length - 1; i >= 0; i--) len[i] = 1 + Math.max(0, ...dependents[i].map((d) => len[d]));
+  return { len, dependents };
+}
+
+// The longest chain, blocker first. Ties: the earliest start, then at each step
+// the earliest next part in table order.
+function longestChain(parts) {
+  const { len, dependents } = chainLengths(parts, directWaits(parts));
+  const bySize = { 'size:low': 0, 'size:medium': 0, 'size:high': 0 };
+  const length = parts.length ? Math.max(...len) : 0;
+  const chain = [];
+  let cur = length ? len.indexOf(length) : -1;
+  while (cur !== -1) {
+    chain.push(cur);
+    cur = dependents[cur].find((d) => len[d] === len[cur] - 1) ?? -1;
+  }
+  for (const i of chain) if (parts[i].size in bySize) bySize[parts[i].size]++;
+  return { parts: chain.map((i) => parts[i].name), length, bySize };
+}
+
+// Every longest chain holding a consecutive pair `other → part` whose row is
+// `Blocks: yes` with a Kind other than `code`, each whole, in table order.
+function loosenable(parts, rows) {
+  const { len, dependents } = chainLengths(parts, directWaits(parts));
+  const max = parts.length ? Math.max(...len) : 0;
+  const loose = new Set(rows.filter((r) => r.blocks === 'yes' && r.kind !== 'code').map((r) => `${r.other}\u0000${r.part}`));
+  const found = [];
+  const walk = (chain) => {
+    const cur = chain[chain.length - 1];
+    if (len[cur] === 1) {
+      const names = chain.map((i) => parts[i].name);
+      if (names.some((n, k) => k > 0 && loose.has(`${names[k - 1]}\u0000${n}`))) found.push(names);
+      return;
+    }
+    for (const d of dependents[cur]) if (len[d] === len[cur] - 1) walk([...chain, d]);
+  };
+  parts.forEach((p, i) => { if (len[i] === max && max) walk([i]); });
+  return found;
+}
+
+const sideBySide = (rows) => rows.filter((r) => r.blocks === 'no');
+
+function orderLines(chain, waveList) {
+  const n = chain.length;
+  const b = chain.bySize;
+  const head = n === 0
+    ? 'Longest chain: 0 parts.'
+    : `Longest chain: ${n} ${n === 1 ? 'part' : 'parts'} — ${b['size:low']} size:low, ${b['size:medium']} size:medium, ${b['size:high']} size:high: ${chain.parts.join(' → ')}`;
+  const w = waveList.length;
+  return {
+    chain: head,
+    waves: w === 0 ? 'Waves: none.' : `Waves: ${w} ${w === 1 ? 'wave' : 'waves'} of ${waveList.map((x) => x.length).join(', ')} parts`,
+  };
+}
+
 module.exports = {
+  waitsForInAll, waves, longestChain, loosenable, sideBySide, orderLines,
   PARTS_HEADING, APPROVAL_HEADING, FILING_HEADING, FRAME_HEADING, APPROACHES_HEADING, WORTH_IT_HEADING,
   MEASURE_KEY, TABLE_HEADER, BLOCKERS_HEADER, KINDS, SIZES, REPO_RE, locateBlockers, parseBlockers, sameRepository,
   markRepository, leftForRepository, parseParts, partsDigest, approvalLine, checkApproval, estimate, measure, unitSlug, designSlug, markFiled,
