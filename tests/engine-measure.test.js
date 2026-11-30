@@ -7,6 +7,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
+const { chmodDenialSkip } = require('./helpers/root');
 const { run, sharesOf, snapshot, testRuns } = require('../tools/engine-measure');
 const cp = require('node:child_process');
 
@@ -205,7 +206,7 @@ test('testRuns: a missing output file reads as no test run, and does not throw',
   assert.deepEqual(testRuns(path.join(dir, 'missing.jsonl')), { ranTests: false, testsPassed: false });
 });
 
-test('run --trial: a file the worker made unreadable counts as changed', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+test('run --trial: a file the worker made unreadable counts as changed', chmodDenialSkip('permission bits do not stop this user'), async () => {
   const r = setup({ trialWork: { ...DID_ITS_TASK, edit: (d) => { DID_ITS_TASK.edit(d); fs.chmodSync(path.join(d, 'other.txt'), 0); } } });
   await run(['--trial'], r.deps);
   const did = JSON.parse(r.lines.join('\n')).trial.did;

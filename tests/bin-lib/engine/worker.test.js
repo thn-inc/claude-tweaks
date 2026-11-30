@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { PassThrough } = require('node:stream');
+const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, checkLaunch, killTree } = require(path.join(LIB, 'engine', 'worker'));
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
@@ -1163,9 +1164,8 @@ test('the private temporary directory is removed on every path and a planted lin
   }
 });
 
-const NOT_ROOT = { skip: (process.platform === 'win32' || process.getuid() === 0) && 'permission bits do not stop this user' };
 
-test('a temporary directory that cannot be removed changes no outcome, and is reported', NOT_ROOT, async () => {
+test('a temporary directory that cannot be removed changes no outcome, and is reported', chmodDenialSkip('permission bits do not stop this user'), async () => {
   const r = await ranTest({ onSpawn: (opts) => {
     const locked = path.join(opts.env.TMPDIR, 'locked');
     fs.mkdirSync(locked);
@@ -1185,7 +1185,7 @@ test('a temporary directory that cannot be removed changes no outcome, and is re
   }
 });
 
-test('when the temporary directory cannot be taken away nothing is removed recursively, and it is reported', NOT_ROOT, async () => {
+test('when the temporary directory cannot be taken away nothing is removed recursively, and it is reported', chmodDenialSkip('permission bits do not stop this user'), async () => {
   const dir = tempDir();
   const outside = path.join(dir, 'outside');
   fs.mkdirSync(outside);
