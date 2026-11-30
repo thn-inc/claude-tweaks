@@ -149,6 +149,7 @@
 - AUTO 07:25:56 — approve: tidy --approve applied 31 of 32 staged items; removed their 62 staged files so staged/ holds only item 26 (tidy-delete-plans-1, Delete 52 completed plans), held by the human until #5638 is measured. Run dir left closed and unarchived so item 26 stays approvable. Reversibility: high.
 - AUTO 07:31:10 — Step 7.5 housekeeping PR: PR #6420 opened and merged after its checks passed (merge-when-green; UNSTABLE while pending, so bounded watch, then immediate squash at verified head 5330286360; merge commit cda60bd07b). Reversibility: n/a. [lever: housekeeping-auto-merge=true (policy)]
 - AUTO 08:15:05 — approve item 26: Human approved item 26 (Delete 52 completed plans) on 2026-11-30. #5638's measurement was taken first and posted on #5638 (108 added in 14 days vs a <65 bound: miss; 61 tracked), so the deletion cannot hide its evidence. Re-verify: all 52 still tracked on origin/main, cited nowhere (git grep -lF), own record (Spec line) closed, plan-retention route delete. git rm of the 52 in one commit on a scratch worktree, housekeeping PR under pr-first. Reversibility: high.
+- AUTO 08:19:43 — Step 7.5 housekeeping PR: PR #6423 (52 plans deleted) opened and merged after its checks passed; immediate squash at verified head b3ddb8aaf9, merge commit 5fac8115cc. Reversibility: n/a. [lever: housekeeping-auto-merge=true (policy)]
 ## /flow
 - AUTO 22:24:52 — Step 2.8: claimed #5094 (bin/claim-targets.js, transport: git). Reversibility: high.
 - AUTO 22:28:57 — Step 2.8: claimed #5111 (bin/claim-targets.js, transport: git). Reversibility: high.
@@ -281,3 +282,4 @@
 ## /wrap-up
 - SKIP 06:05:56 — timing at close: condition: no worktree or worktreeAtClose in run-state.json → fallback: timing.json phase rows written without token totals. Reversibility: n/a.
 - AUTO 07:18:59 — Section E: released claim on #2724 (swept: stale claim) (swept from run 2026-11-24T093726-drive-2724); labels removed: bot:in-progress. Reversibility: high.
+- SKIP 08:20:00 — timing at close: condition: no worktree or worktreeAtClose in run-state.json → fallback: timing.json phase rows written without token totals. Reversibility: n/a.
