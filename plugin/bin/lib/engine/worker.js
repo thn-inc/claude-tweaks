@@ -18,6 +18,11 @@
 // exited REAP_DEADLINE_MS after the SIGKILL is named in `detail` and left. The child is never detached and no signal
 // goes to a process group: it shares the engine's, which the machine agent stops as one. A process that a worker left
 // behind when it ended by itself is not found.
+//
+// Programs. The CLI itself runs outside the sandbox and starts programs by name with the working copy as its
+// directory. So the working copy, which an earlier worker wrote, may not supply one: the child's PATH, `bin` and the
+// toolchain's read roots all leave it out (`programsFor`). Not covered: a link in a PATH directory, or `bin` itself,
+// that goes through the working copy and out of it again.
 
 const cp = require('node:child_process');
 const crypto = require('node:crypto');
@@ -72,12 +77,10 @@ function firstLine(file) {
   }
 }
 
-// toolchainRoots' file-system seams. Relative and empty PATH entries are skipped: they would let the working copy pick
-// the toolchain. ':' and X_OK are POSIX, as every probed platform is.
-function realToolchain(env) {
-  const dirs = (typeof env.PATH === 'string' ? env.PATH.split(':') : []).filter((d) => path.isAbsolute(d));
+// toolchainRoots' file-system seams. X_OK is POSIX, as every probed platform is.
+function realToolchain(lookup) {
   return {
-    lookup: (name) => dirs.map((d) => path.join(d, name)).find(isExecutable) ?? null,
+    lookup,
     realpath: canonicalRealpath,
     firstLine,
     isExecutable,
@@ -161,6 +164,50 @@ function checkLaunch(opts, deps) {
   }
   assertGitDirectory(realCopy);
   return { workingCopy: realCopy, readPaths: realReads, homes };
+}
+
+// What may start programs for a launch, with the working copy left out. `real(p)` is the path's real form, or null when
+// the path, by its name or its real form, lies in the working copy, or cannot be compared (a second spelling of the
+// data volume, a part that will not resolve). A directory that does not exist yet goes by its nearest existing parent.
+// `dirs` is PATH's entries by their real form, so a link on the way to one cannot be pointed elsewhere later; a real
+// form that holds a ':' would read as two entries and is left out.
+function programsFor({ workingCopy, env = process.env }, checked) {
+  const real = (p) => {
+    const target = resolveTarget(p);
+    if (target.state !== 'resolved') return null;
+    const forms = [path.resolve(p), target.path];
+    try {
+      for (const form of forms) assertPath(form, 'a program path');
+    } catch {
+      return null;
+    }
+    const inside = forms.some((form) => [workingCopy, checked.workingCopy].some((copy) => isAncestorOrSelf(copy, form)));
+    return inside ? null : target.path;
+  };
+  const entries = typeof env.PATH === 'string' ? env.PATH.split(':') : [];
+  const dirs = [...new Set(entries.filter((d) => path.isAbsolute(d)).map(real).filter((d) => d !== null && !d.includes(':')))];
+  if (dirs.length === 0) throw new Error('PATH names no directory outside the working copy');
+  return { real, dirs, lookup: (name) => dirs.map((d) => path.join(d, name)).find(isExecutable) ?? null };
+}
+
+// The program to spawn, as an absolute path outside the working copy.
+function resolveBin(bin, programs) {
+  if (typeof bin !== 'string' || bin === '') throw new TypeError('bin must be a non-empty string');
+  if (path.isAbsolute(bin) ? path.resolve(bin) !== bin : bin.includes('/')) {
+    throw new TypeError(`bin must be a bare name or an absolute, normalized path, got ${JSON.stringify(bin)}`);
+  }
+  const file = path.isAbsolute(bin) ? bin : programs.lookup(bin);
+  if (file === null) throw new Error(`bin ${JSON.stringify(bin)} is not on the PATH outside the working copy`);
+  if (programs.real(file) === null) throw new Error(`bin ${JSON.stringify(bin)} must lie outside the working copy`);
+  return file;
+}
+
+// The read roots of a command's toolchain. A program in the working copy adds none: its first line is the worker's to
+// write and would name any directory as an interpreter's, and a working copy called `bin` would open its parent.
+function toolchainReads(command, { checked, programs, toolchain }) {
+  const seams = toolchain || realToolchain(programs.lookup);
+  const realpath = (p) => (programs.real(p) === null ? null : seams.realpath(p));
+  return toolchainRoots(command, { homes: checked.homes, ...seams, realpath });
 }
 
 function assertCount(value, name, max = Number.MAX_SAFE_INTEGER) {
@@ -452,7 +499,7 @@ function createExclusive(file, flag, made) {
 
 async function launchWorker(opts, deps) {
   const {
-    step, worker, workingCopy, input, model, effort = null, account, name, outDir, settingsDir, testCommand = null,
+    step, worker, input, model, effort = null, account, name, outDir, settingsDir, testCommand = null,
     signal, env = process.env, bin = 'claude',
   } = opts;
   const own = withDefaults(deps);
@@ -460,14 +507,16 @@ async function launchWorker(opts, deps) {
   const checked = checkLaunch({ ...opts, settingsDir }, own);
   assertWorkerOptions(opts);
   // The caller's read paths, and the toolchain of the one command a worker with Bash may run.
+  const programs = programsFor(opts, checked);
+  const file = resolveBin(bin, programs);
   const roots = testCommand !== null && step.tools.includes('Bash')
-    ? toolchainRoots(testCommand, { homes: checked.homes, ...(own.toolchain || realToolchain(env)) })
+    ? toolchainReads(testCommand, { checked, programs, toolchain: own.toolchain })
     : [];
   const readPaths = [...new Set([...checked.readPaths, ...roots])];
   const settings = workerSettings({ tools: step.tools, testCommand, readPaths });
   const settingsFile = path.join(settingsDir, `worker-${process.pid}-${crypto.randomBytes(8).toString('hex')}.settings.json`);
   const args = workerArgs({ tools: step.tools, settingsFile, model, effort });
-  const childEnv = workerEnv(env, { commandOutput: worker.commandOutput });
+  const childEnv = workerEnv({ ...env, PATH: programs.dirs.join(':') }, { commandOutput: worker.commandOutput });
   const tallyFile = path.join(outDir, `${name}.tally.jsonl`);
   const outputFile = path.join(outDir, `${name}.out.jsonl`);
 
@@ -490,7 +539,7 @@ async function launchWorker(opts, deps) {
     const reader = streamReader({ step, tally, outputFd });
     let stderr = '';
     const run = await supervise({
-      file: bin, args, options: { cwd: workingCopy, env: childEnv }, input, silenceMs: worker.silence * 1000, signal,
+      file, args, options: { cwd: checked.workingCopy, env: childEnv }, input, silenceMs: worker.silence * 1000, signal,
       onStdout: reader.feed,
       onStderr: (chunk) => { stderr = (stderr + chunk).slice(0, STDERR_KEPT); },
     }, own);

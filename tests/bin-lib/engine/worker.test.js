@@ -88,7 +88,7 @@ function rig({ onKill, processes = () => [], spawn, options = {}, deps = {}, dir
     step: { tools: ['Read', 'Bash'], turns: 60, context: 120000 }, worker: { silence: SILENCE, commandOutput: 20000 },
     workingCopy: r.workingCopy, input: 'the brief', model: 'm-a', effort: 'high', account: 'acct', name: '7-implement-1',
     outDir: r.outDir, settingsDir: r.settingsDir, testCommand: 'npm test', signal: controller.signal,
-    platform: 'darwin', env: { PATH: '/usr/bin', HOME: path.join(dir, 'home'), GH_TOKEN: 'planted-token' }, bin: 'claude-fake',
+    platform: 'darwin', env: { PATH: '/usr/bin', HOME: path.join(dir, 'home'), GH_TOKEN: 'planted-token' }, bin: '/opt/claude-fake',
     ...(typeof options === 'function' ? options(r) : options),
   };
   r.deps = {
@@ -244,7 +244,7 @@ test('turns are checked before context', POSIX, async () => {
 test('what is spawned: the arguments, the directory, the environment, the settings and the input', POSIX, async () => {
   const r = await launched({ options: (rr) => ({ readPaths: [rr.workingCopy] }) });
   const [{ file, args, opts, settings }] = r.spawns;
-  assert.equal(file, 'claude-fake');
+  assert.equal(file, '/opt/claude-fake');
   const settingsFile = args[args.indexOf('--settings') + 1];
   assert.equal(path.dirname(settingsFile), r.settingsDir);
   assert.deepStrictEqual(args, workerArgs({ tools: r.opts.step.tools, settingsFile, model: 'm-a', effort: 'high' }));
@@ -644,6 +644,121 @@ test('a read path is passed on by its real name', POSIX, async () => {
   assert.deepStrictEqual(JSON.parse(r.spawns[0].settings).sandbox.filesystem.allowRead, [path.join(r.dir, 'lib')]);
   r.exit(0);
   await r.done;
+});
+
+// Puts an executable at `file` and returns it.
+function program(file, text = '#!/bin/sh\n') {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text, { mode: 0o755 });
+  return file;
+}
+
+async function spawnOf(r) {
+  r.launch();
+  await settleIo();
+  assert.equal(r.spawns.length, 1, 'launched');
+  r.exit(0);
+  await r.done;
+  return r.spawns[0];
+}
+
+test("the child's PATH leaves out the working copy and every entry that could lead into it", POSIX, async () => {
+  const r = rig();
+  const inCopy = (...p) => path.join(r.workingCopy, ...p);
+  const beside = (...p) => path.join(r.dir, ...p);
+  fs.mkdirSync(inCopy('node_modules', '.bin'), { recursive: true });
+  fs.mkdirSync(beside('tools'));
+  fs.symlinkSync(inCopy('node_modules'), beside('into'));
+  fs.symlinkSync(beside('tools'), inCopy('out'));
+  fs.symlinkSync(beside('tools'), beside('tools-link'));
+  fs.mkdirSync(beside('two:relative'));
+  fs.symlinkSync(beside('two:relative'), beside('two-link'));
+  fs.symlinkSync(inCopy('absent'), beside('dangling'));
+  fs.symlinkSync(r.workingCopy, beside('copy-link'));
+  r.opts.workingCopy = beside('copy-link');
+  r.opts.env.PATH = [
+    '', '.', 'relative/bin', r.workingCopy, inCopy('node_modules', '.bin'), inCopy('absent'), inCopy('out'), beside('copy-link', 'out'),
+    beside('into', '.bin'), beside('into', 'absent'), beside('dangling'), beside('two-link'), `/System/Volumes/Data${inCopy('node_modules')}`,
+    `${r.workingCopy}-sibling`, beside('tools-link'), beside('tools'), beside('absent', 'bin'), '/usr/bin',
+  ].join(':');
+  const { opts } = await spawnOf(r);
+  assert.deepStrictEqual(opts.env.PATH.split(':'), [
+    `${r.workingCopy}-sibling`, beside('tools'), beside('absent', 'bin'), fs.realpathSync.native('/usr/bin'),
+  ]);
+
+  for (const PATH of [undefined, '', '.:', r.workingCopy]) {
+    const none = rig({ dir: r.dir });
+    none.opts.env.PATH = PATH;
+    none.opts.outDir = beside('none-out');
+    none.opts.settingsDir = beside('none-settings');
+    await assert.rejects(launchWorker(none.opts, none.deps), /PATH names no directory/, String(PATH));
+    assert.ok(!fs.existsSync(none.opts.outDir) && !fs.existsSync(none.opts.settingsDir));
+  }
+});
+
+test('bin is found on the PATH outside the working copy, as an absolute path, and refused when it is not there', POSIX, async () => {
+  const found = rig();
+  program(path.join(found.workingCopy, 'bin', 'the-cli'));
+  const right = program(path.join(found.dir, 'tools', 'the-cli'));
+  found.opts.env.PATH = [path.join(found.workingCopy, 'bin'), '', path.join(found.dir, 'tools')].join(':');
+  found.opts.bin = 'the-cli';
+  assert.equal((await spawnOf(found)).file, right);
+
+  const cases = [
+    ['only in the copy', (r) => { program(path.join(r.workingCopy, 'bin', 'the-cli')); r.opts.env.PATH = `${path.join(r.workingCopy, 'bin')}:/usr/bin`; return 'the-cli'; }, /not on the PATH/],
+    ['not executable', (r) => { fs.writeFileSync(path.join(r.dir, 'the-cli'), '', { mode: 0o644 }); r.opts.env.PATH = r.dir; return 'the-cli'; }, /not on the PATH/],
+    ['a link on the PATH into the copy', (r) => {
+      fs.mkdirSync(path.join(r.dir, 'tools'));
+      fs.symlinkSync(program(path.join(r.workingCopy, 'x')), path.join(r.dir, 'tools', 'the-cli'));
+      r.opts.env.PATH = path.join(r.dir, 'tools');
+      return 'the-cli';
+    }, /must lie outside/],
+    ['absolute in the copy', (r) => program(path.join(r.workingCopy, 'x')), /must lie outside/],
+    ['absolute, a link into the copy', (r) => { fs.symlinkSync(program(path.join(r.workingCopy, 'x')), path.join(r.dir, 'cli')); return path.join(r.dir, 'cli'); }, /must lie outside/],
+    ['absolute, a link in the copy', (r) => { fs.symlinkSync('/bin/sh', path.join(r.workingCopy, 'cli')); return path.join(r.workingCopy, 'cli'); }, /must lie outside/],
+    ['a relative path', () => './the-cli', /bare name or an absolute/],
+    ['a relative path with a directory', () => 'bin/the-cli', /bare name or an absolute/],
+    ['not normalized', (r) => path.join(r.workingCopy, 'x') + '/../../the-cli', /bare name or an absolute/],
+    ['empty', () => '', /non-empty string/],
+  ];
+  for (const [label, make, want] of cases) {
+    const r = rig();
+    r.opts.bin = make(r);
+    await assertRefused(r, want, label);
+  }
+});
+
+test('the child starts in the real working copy, whatever link named it', POSIX, async () => {
+  const r = rig();
+  fs.symlinkSync(r.workingCopy, path.join(r.dir, 'link'));
+  r.opts.workingCopy = path.join(r.dir, 'link');
+  assert.equal((await spawnOf(r)).opts.cwd, r.workingCopy);
+});
+
+test('a test command whose program or interpreter sits in the working copy opens no directory', POSIX, async () => {
+  const cases = [
+    ['a program in the copy naming an interpreter outside', (r, outside) => program(path.join(r.workingCopy, 'run'), `#!${outside}\n`)],
+    ['a link in the copy to a program outside', (r, outside) => { fs.symlinkSync(outside, path.join(r.workingCopy, 'run')); return path.join(r.workingCopy, 'run'); }],
+    ['a link outside to a program in the copy', (r, outside) => {
+      fs.symlinkSync(program(path.join(r.workingCopy, 'run'), `#!${outside}\n`), path.join(r.dir, 'run'));
+      return path.join(r.dir, 'run');
+    }],
+    ['found by name on a PATH entry in the copy', (r, outside) => {
+      program(path.join(r.workingCopy, 'run-it'), `#!${outside}\n`);
+      r.opts.env.PATH = `${r.workingCopy}:/usr/bin`;
+      return 'run-it';
+    }],
+  ];
+  for (const [label, make] of cases) {
+    const r = rig({ deps: { toolchain: undefined } });
+    r.opts.testCommand = make(r, program(path.join(r.dir, 'secrets', 'tool')));
+    assert.deepStrictEqual(JSON.parse((await spawnOf(r)).settings).sandbox.filesystem.allowRead, [], label);
+  }
+  // The same seams do open a program's root outside, its interpreter's included.
+  const r = rig({ deps: { toolchain: undefined } });
+  const interpreter = program(path.join(r.dir, 'lang', 'bin', 'lang'));
+  r.opts.testCommand = program(path.join(r.dir, 'tools', 'bin', 'run'), `#!${interpreter}\n`);
+  assert.deepStrictEqual(JSON.parse((await spawnOf(r)).settings).sandbox.filesystem.allowRead, [path.join(r.dir, 'tools'), path.join(r.dir, 'lang')]);
 });
 
 test('a path the sandbox cannot hold by its name is refused', POSIX, async () => {
