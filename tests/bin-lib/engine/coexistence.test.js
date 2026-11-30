@@ -337,3 +337,85 @@ test('AC1.1 AC2.1 AC3.1 row 3: a closed issue — reconcile changes nothing once
     assert.match(tombstone.reason, /^issue-closed: /, report);
   });
 });
+
+// Tidy's claim scan (scan-procedures.md Step 4.7) lists claims with bin/list-claims.js and reads their blobs with
+// bin/read-claims.js (item 10 of _shared/github-pr-scan.md). Each runs in-process on fake deps that record every call.
+const { run: runListClaims } = require(path.join(ROOT, 'plugin', 'bin', 'list-claims'));
+const { run: runReadClaims } = require(path.join(ROOT, 'plugin', 'bin', 'read-claims'));
+const { listClaimEntries } = require(path.join(LIB, 'issues', 'claim-store'));
+const { parseRepo, repoSlug } = require(path.join(LIB, 'repo-resolve'));
+
+function readClaimsRun(claimContent) {
+  const calls = [];
+  const unexpected = [];
+  const lsTree = `100644 blob sha${ENGINE.issue}\tclaims/issue-${ENGINE.issue}.json\0`;
+  const catFile = (input) => Buffer.concat(Buffer.from(input).toString('utf8').split('\n').filter(Boolean).map((sha) => (
+    sha === `sha${ENGINE.issue}` ? Buffer.from(`${sha} blob ${Buffer.byteLength(claimContent)}\n${claimContent}\n`) : Buffer.from(`${sha} missing\n`))));
+  const handlers = {
+    fetch: () => '', 'rev-parse': () => 'tip-sha\n', 'ls-tree': () => lsTree, 'cat-file': (args, opts) => catFile(opts.input), 'update-ref': () => '',
+  };
+  const out = [];
+  const err = [];
+  const code = runReadClaims([], {
+    runner: (args, opts = {}) => {
+      calls.push(['git', ...args]);
+      if (!handlers[args[0]]) { unexpected.push(['git', ...args]); throw new Error(`unexpected git ${args[0]}`); }
+      return handlers[args[0]](args, opts);
+    },
+    now: () => NOW, stdout: (s) => out.push(s), stderr: (s) => err.push(s),
+  });
+  const rows = out.join('').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return { code, rows, calls, unexpected, stderr: err.join('') };
+}
+
+test('AC1.1 AC2.1 AC3.1 row 2: tidy keeps a live engine claim on an open issue and only lists it', () => {
+  const claim = engineClaim(ENGINE.issue);
+  const forge = {
+    claims: { [`issue-${ENGINE.issue}.json`]: { content: claim.fileContent, sha: 'engine-sha' } },
+    issues: { [ENGINE.issue]: { state: 'OPEN', labels: ['ready', 'auto:build', 'size:low', 'bot:in-progress'] } },
+  };
+  const forgeBefore = JSON.stringify(forge);
+
+  // list-claims.js: the listing, over the fake forge's claims tree.
+  const { ghApi, labelDeletes, unexpected } = forgeApi(forge);
+  const ghCalls = [];
+  const listOut = [];
+  const listErr = [];
+  const listCode = runListClaims([], {
+    ghAvailable: () => true,
+    remoteUrl: () => 'git@github.com:acme/w.git',
+    parseRepo, repoSlug, listClaimEntries,
+    ghApi: (args) => { ghCalls.push(args); return ghApi(args); },
+    stdout: (s) => listOut.push(s), stderr: (s) => listErr.push(s),
+  });
+  const listed = listOut.join('');
+  const listBehaviour = `exit ${listCode}, printed ${JSON.stringify(listed)}, stderr ${JSON.stringify(listErr.join(''))}`;
+  const listWrites = writesIn(ghCalls);
+  for (const w of listWrites) applyWrite(forge, w);
+  assertNoChange(2, {
+    tool: 'list-claims.js',
+    writes: [...listWrites, ...labelDeletes, ...unexpected.map((a) => ['<unexpected ghApi>', ...a])],
+    before: forgeBefore, after: JSON.stringify(forge), behaviour: listBehaviour,
+  });
+  assert.strictEqual(listCode, 0, `row 2 (${ROW[2]}): v6 list-claims.js — ${listBehaviour}`);
+  assert.ok(listed.split('\n').includes(`issue-${ENGINE.issue}.json`), `row 2 (${ROW[2]}): v6 list-claims.js — ${listBehaviour}`);
+
+  // read-claims.js at NOW: the 8760-hour TTL is read from the claim, so #7 is live; without it, stale.
+  const read = readClaimsRun(claim.fileContent);
+  const row7 = read.rows.find((r) => r.number === ENGINE.issue);
+  const readBehaviour = `exit ${read.code}, row for #7 ${JSON.stringify(row7)}, stderr ${JSON.stringify(read.stderr)}`;
+  const readWrites = writesIn(read.calls);
+  assertNoChange(2, {
+    tool: 'read-claims.js',
+    writes: [...readWrites, ...read.unexpected.map((a) => ['<unexpected git>', ...a])],
+    before: forgeBefore, after: JSON.stringify(forge), behaviour: readBehaviour,
+  });
+  assert.strictEqual(read.code, 0, `row 2 (${ROW[2]}): v6 read-claims.js — ${readBehaviour}`);
+  assert.ok(row7 && row7.state === 'live', `row 2 (${ROW[2]}): v6 read-claims.js — ${readBehaviour}`);
+
+  // Control: the same claim with ttlHours removed (the 72-hour default) is stale at NOW.
+  const defaulted = JSON.parse(claim.fileContent);
+  delete defaulted.ttlHours;
+  const control = readClaimsRun(JSON.stringify(defaulted));
+  assert.strictEqual(control.rows.find((r) => r.number === ENGINE.issue).state, 'stale', 'control: without ttlHours the claim is stale at NOW');
+});
