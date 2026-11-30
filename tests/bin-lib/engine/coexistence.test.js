@@ -290,7 +290,7 @@ test('AC1.1 AC2.1 AC3.1 row 3: a closed issue — reconcile changes nothing once
       behaviour: `released ${JSON.stringify(for7(r.released))}, skipped ${JSON.stringify(for7(r.skipped))}`,
     });
 
-    // Queue pull: issue 7 is closed, so it is absent from every payload (S1 alone has no #7).
+    // Queue pull: it lists only open issues (`--state open`), so a closed #7 never reaches it.
     const scenario = S1({ full: true });
     const pullBefore = JSON.stringify(scenario);
     const pr = pull4(scenario, {
@@ -302,9 +302,13 @@ test('AC1.1 AC2.1 AC3.1 row 3: a closed issue — reconcile changes nothing once
     for (const w of pullWrites) applyWrite(scenario, w);
     assertNoChange(3, {
       tool: 'queue pull', writes: pullWrites, before: pullBefore, after: JSON.stringify(scenario),
-      behaviour: `#7 absent from the open queue; ${pullWrites.length} write(s)`,
+      behaviour: `queue argv ${JSON.stringify(pr.ghCalls.find((a) => a[0] === 'issue' && a[1] === 'list' && a.includes('auto:build')))}; ${pullWrites.length} write(s)`,
     });
-    assert.deepStrictEqual(writesIn(pr.ghCalls), []);
+    const queueList = pr.ghCalls.find((a) => Array.isArray(a) && a[0] === 'issue' && a[1] === 'list' && a.includes('auto:build'));
+    const wantedState = 'open';
+    const stateOf = (a) => (a ? a[a.indexOf('--state') + 1] : undefined);
+    assert.strictEqual(stateOf(queueList), wantedState,
+      `row 3 (${ROW[3]}): v6 queue pull — queue list argv ${JSON.stringify(queueList)}; fetches ${JSON.stringify(stateOf(queueList))} issues, so a closed #7 can reach the queue`);
   });
 
   await t.test('B: a leftover engine claim on a closed issue', async (st) => {
