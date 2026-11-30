@@ -1,6 +1,6 @@
 'use strict';
 
-const test = require('node:test');
+const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -27,7 +27,8 @@ const GUARDED = [
   'docs/workers/**',
 ];
 
-const card = parseProjectCard(fs.readFileSync(CARD, 'utf8'));
+let card;
+let out;
 
 // One message per glob that sits on one list and not the other; empty when they agree.
 function listsAgree(guarded, sensitive) {
@@ -52,7 +53,10 @@ function readSensitive() {
   }
 }
 
-const out = readSensitive();
+before(() => {
+  card = parseProjectCard(fs.readFileSync(CARD, 'utf8'));
+  out = readSensitive();
+});
 
 test('AC1.1: the card validates against the project-card shape', () => {
   assert.deepEqual(validateProjectCard(card), { ok: true, errors: [] });
@@ -67,9 +71,12 @@ test("the card names this repository's test command and CI job", () => {
   assert.deepEqual(card.tests, { affected: 'npm test', full: 'ci' });
   assert.deepEqual(card.ci, { workflow: 'test.yml', job: 'test', 'starts-on': 'pull-request' });
   const wf = fs.readFileSync(WORKFLOW, 'utf8');
-  const jobs = wf.slice(wf.indexOf('\njobs:'));
+  const jobsAt = wf.indexOf('\njobs:');
+  assert.notEqual(jobsAt, -1, 'test.yml has a top-level jobs: block');
+  const jobs = wf.slice(jobsAt);
   assert.match(jobs, /^  test:\s*$/m);
-  const on = wf.slice(0, wf.indexOf('\njobs:'));
+  const on = wf.slice(0, jobsAt);
+  assert.match(on, /^on:/m, 'test.yml has an on: block before jobs:');
   assert.match(on, /^on:/m);
   assert.match(on, /^\s+pull_request:/m);
   assert.deepEqual(card.screens, []);
@@ -102,7 +109,7 @@ test("v6's matcher reads the card's globs", () => {
     '.claude/settings.json', 'plugin/bin/engine.js', 'plugin/bin/lib/engine/shapes.js', 'plugin/engine/process.json',
     'plugin/engine/examples/weights.json', 'docs/workers/hooks.md',
   ];
-  const no = ['plugin/skills/flow/SKILL.md', 'docs/hooks.md', 'plugin/bin/lib/engine.js', 'plugin/bin/engine.json', 'docs/CLAUDE.md'];
+  const no = ['plugin/skills/flow/SKILL.md', 'docs/hooks.md', 'plugin/bin/lib/engine.js', 'plugin/bin/engine.json', 'docs/CLAUDE.md', '.claude-tweaks/verify-scope.json'];
   for (const p of yes) assert.equal(isSensitivePath(p, out.mergeSensitivePaths), true, p);
   for (const p of no) assert.equal(isSensitivePath(p, out.mergeSensitivePaths), false, p);
 });
