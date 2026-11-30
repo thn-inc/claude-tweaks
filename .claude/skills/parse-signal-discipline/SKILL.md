@@ -406,6 +406,7 @@ kept. Read it when your case matches one of these:
 32. **A map keyed by text parsed from a log line or event owes own-property reads and writes, because the parsed key can be `__proto__` or `constructor`.**
 33. **A reader that sorts items into in-sample, excluded and out-of-population owes the membership decision before any exclusion check, so an item that was never in the population cannot read as lost.**
 34. **A path field's pattern must accept a space.** `\S+` for a path rejects `/Users/John Smith/...`, `C:\Users\John Smith\...` and this checkout's own `.../Code Workspaces/...`. Separate list items on a delimiter a path cannot contain (`, `), and pin a POSIX and a Windows spaced path with their own tests. #6352's `evidence.js` shipped `\S+\.\w+:\d+` through six task reviews and the whole-branch review; only the fix-wave re-review caught it.
+35. **A recogniser for an optional table reads a near-miss header as a row error with the table present, never as the table's absence.** Match a header candidate loosely (case, whitespace, swapped key cells) and compare it to the exact header afterwards: an exact-match recogniser reads a typo as "no table", so a digest takes its no-table path and an approved folder loses its blockers with no signal. #6403's blockers header shipped exact-match first; the whole-branch review caught it.
 
 ## When to use
 
