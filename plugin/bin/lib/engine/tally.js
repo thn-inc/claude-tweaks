@@ -79,8 +79,10 @@ const usageOf = (raw) => {
 };
 
 // One parsed stream object -> { rec, delta } (rec is a message record; delta marks a message_delta), or null when
-// the object carries no message usage. lastStart maps a thread (parent_tool_use_id) to its last message_start id.
-function recordOf(obj, lastStart) {
+// the object carries no message usage. lastStart maps a thread (parent_tool_use_id) to its last message_start id;
+// ignored holds the ids of <synthetic> messages (the CLI's own placeholders, not model output), which count nothing.
+const SYNTHETIC = '<synthetic>';
+function recordOf(obj, { lastStart, ignored }) {
   if (!obj || typeof obj !== 'object') return null;
   const parent = obj.parent_tool_use_id ?? null;
   const main = parent === null;
@@ -88,17 +90,20 @@ function recordOf(obj, lastStart) {
   if (obj.type === 'stream_event' && ev && typeof ev === 'object') {
     if (ev.type === 'message_start' && ev.message && typeof ev.message.id === 'string') {
       lastStart.set(parent, ev.message.id);
+      if (ev.message.model === SYNTHETIC) { ignored.add(ev.message.id); return null; }
       return { rec: { id: ev.message.id, model: ev.message.model, main, u: usageOf(ev.message.usage) }, delta: false };
     }
     if (ev.type === 'message_delta') {
       const id = typeof obj.api_message_id === 'string' ? obj.api_message_id : lastStart.get(parent);
-      if (typeof id !== 'string') return null;
+      if (typeof id !== 'string' || ignored.has(id)) return null;
       const stop = ev.delta && typeof ev.delta.stop_reason === 'string' ? ev.delta.stop_reason : null;
       return { rec: { id, main, u: usageOf(ev.usage) }, delta: true, stop };
     }
     return null;
   }
   if (obj.type === 'assistant' && obj.message && typeof obj.message.id === 'string') {
+    if (obj.message.model === SYNTHETIC) { ignored.add(obj.message.id); return null; }
+    if (ignored.has(obj.message.id)) return null;
     return { rec: { id: obj.message.id, model: obj.message.model, main, u: usageOf(obj.message.usage) }, delta: false };
   }
   return null;
@@ -106,20 +111,38 @@ function recordOf(obj, lastStart) {
 
 const lineOf = (msg) => JSON.stringify({ id: msg.id, model: msg.model, main: msg.main, u: msg.u });
 
-function createTally(file, { model, effort, account }) {
-  const fd = fs.openSync(file, 'wx', 0o600);
+// deps.writeSync is the test seam for a failing write. Flag ax: EEXIST refuses an existing file, and every write
+// appends, so a second writer (closeTally of the next engine) is never overwritten by this descriptor's offset.
+function createTally(file, { model, effort, account }, { writeSync = fs.writeSync } = {}) {
+  const fd = fs.openSync(file, 'ax', 0o600);
   const state = newState();
   state.header = { v: 1, model, effort: effort ?? 'default', account };
-  fs.writeSync(fd, `${JSON.stringify(state.header)}\n`);
-  const lastStart = new Map();
+  try {
+    writeSync(fd, `${JSON.stringify(state.header)}\n`);
+  } catch (err) {
+    fs.closeSync(fd);
+    throw err;
+  }
+  const seen = { lastStart: new Map(), ignored: new Set() };
   let open = true;
   let finalBlock = null;
 
   function observe(obj) {
     if (!open) return null;
-    const got = recordOf(obj, lastStart);
+    const got = recordOf(obj, seen);
     if (!got) return null;
-    if (applyLine(state, got.rec)) fs.writeSync(fd, `${lineOf(state.messages.get(got.rec.id))}\n`);
+    // The file leads: a failed append puts the message back as it was, so the next change writes the line again.
+    const before = state.messages.get(got.rec.id);
+    const snapshot = before ? { ...before, u: { ...before.u } } : null;
+    if (applyLine(state, got.rec)) {
+      try {
+        writeSync(fd, `${lineOf(state.messages.get(got.rec.id))}\n`);
+      } catch (err) {
+        if (snapshot) state.messages.set(got.rec.id, snapshot);
+        else state.messages.delete(got.rec.id);
+        throw err;
+      }
+    }
     if (!got.delta || !got.rec.main) return null;
     const block = blockOf(state);
     const context = contextOf(state.messages.get(got.rec.id).u);
@@ -128,10 +151,13 @@ function createTally(file, { model, effort, account }) {
 
   function close({ outcome, reason }) {
     if (!open) return finalBlock;
-    open = false;
-    fs.writeSync(fd, `${JSON.stringify({ closed: true, outcome, reason })}\n`);
-    fs.closeSync(fd);
     finalBlock = blockOf(state);
+    open = false;
+    try {
+      writeSync(fd, `${JSON.stringify({ closed: true, outcome, reason })}\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
     return finalBlock;
   }
 
@@ -150,10 +176,11 @@ function readTally(file) {
     try { JSON.parse(tail); lines.push(tail); } catch { truncated = true; }
   }
   for (const raw of lines) {
+    if (raw === '') continue;
     let rec;
-    try { rec = JSON.parse(raw); } catch { continue; }
+    try { rec = JSON.parse(raw); } catch { truncated = true; continue; }
     if (!rec || typeof rec !== 'object') continue;
-    if (rec.closed === true) state.closed = { outcome: rec.outcome, reason: rec.reason };
+    if (rec.closed === true) state.closed ??= { outcome: rec.outcome, reason: rec.reason };
     else if (typeof rec.id === 'string') applyLine(state, rec);
     else if (rec.v !== undefined && !state.header) state.header = rec;
   }

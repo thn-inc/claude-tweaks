@@ -25,16 +25,22 @@ const delta = (id, u, stopReason = 'end_turn', { parent = null } = {}) => ({
 });
 
 const dirs = [];
-test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
+const tallies = [];
+test.after(() => {
+  for (const t of tallies) { try { t.close({ outcome: 'test', reason: 'cleanup' }); } catch { /* already closed or failed on purpose */ } }
+  for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+});
 
 function fresh(opts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tally-'));
   dirs.push(dir);
   const file = path.join(dir, 'tally.jsonl');
-  const tally = createTally(file, { model: 'm-a', effort: 'high', account: 'acct', ...opts });
+  const { deps, ...own } = opts;
+  const tally = createTally(file, { model: 'm-a', effort: 'high', account: 'acct', ...own }, deps);
+  tallies.push(tally);
   return { dir, file, tally };
 }
-const turn = (tally, id, u) => { tally.observe(start(id, u)); return tally.observe(delta(id, u)); };
+const turn = (tally, id, u, opts) => { tally.observe(start(id, u, opts)); return tally.observe(delta(id, u)); };
 
 test('AC3.1: the same message usage fed twice does not double it', () => {
   const { tally } = fresh();
@@ -198,4 +204,124 @@ test('the live block and the read-back block are the same', () => {
 test('a tally file that exists is refused', () => {
   const { file } = fresh();
   assert.throws(() => createTally(file, { model: 'm', effort: 'high', account: 'a' }), { code: 'EEXIST' });
+});
+
+const closingLines = (file) => fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.includes('"closed"'));
+
+test('a second writer is appended, not overwritten: closeTally then the live close keeps the earlier bytes', () => {
+  const { tally, file } = fresh();
+  turn(tally, 't1', usage(0, 5, 1000, 0));
+  fs.appendFileSync(file, '{"id":"cut');
+  closeTally(file, { outcome: 'interrupted', reason: 'restart' });
+  const before = fs.readFileSync(file, 'utf8');
+  turn(tally, 't2', usage(1, 1, 1, 1));
+  tally.close({ outcome: 'ended', reason: 'late' });
+  assert.ok(fs.readFileSync(file, 'utf8').startsWith(before));
+  assert.strictEqual(closingLines(file).length, 2);
+  assert.deepStrictEqual(readTally(file).closed, { outcome: 'interrupted', reason: 'restart' });
+});
+
+test('a failing close write still closes the descriptor and keeps block() and close() working', () => {
+  let failing = false;
+  const deps = { writeSync: (fd, data) => { if (failing) throw new Error('ENOSPC'); return fs.writeSync(fd, data); } };
+  const { tally } = fresh({ deps });
+  turn(tally, 't1', usage(0, 5, 1000, 0));
+  const live = tally.block();
+  failing = true;
+  assert.throws(() => tally.close({ outcome: 'done', reason: 'ok' }), /ENOSPC/);
+  assert.deepStrictEqual(tally.block(), live);
+  assert.deepStrictEqual(tally.close({ outcome: 'done', reason: 'ok' }), live);
+});
+
+test('a failed append leaves the state behind the file, and the next change retries the line', () => {
+  let failing = false;
+  const deps = { writeSync: (fd, data) => { if (failing) throw new Error('ENOSPC'); return fs.writeSync(fd, data); } };
+  const { tally, file } = fresh({ deps });
+  tally.observe(start('a', usage(10, 0, 0, 0)));
+  failing = true;
+  assert.throws(() => tally.observe(assistant('a', usage(10, 7, 0, 0))), /ENOSPC/);
+  assert.strictEqual(tally.block().tokens.output, 0);
+  failing = false;
+  tally.observe(assistant('a', usage(10, 7, 0, 0)));
+  assert.strictEqual(tally.block().tokens.output, 7);
+  assert.strictEqual(readTally(file).block.tokens.output, 7);
+});
+
+test('an identical repeated line appends nothing', () => {
+  const { tally, file } = fresh();
+  tally.observe(start('a', usage(10, 2, 0, 0)));
+  const size = fs.statSync(file).size;
+  tally.observe(assistant('a', usage(10, 2, 0, 0)));
+  tally.observe(assistant('a', usage(5, 1, 0, 0)));
+  assert.strictEqual(fs.statSync(file).size, size);
+});
+
+test('observe after close is inert', () => {
+  const { tally, file } = fresh();
+  turn(tally, 't1', usage(1, 1, 1, 1));
+  tally.close({ outcome: 'done', reason: 'ok' });
+  const size = fs.statSync(file).size;
+  assert.strictEqual(tally.observe(start('t2', usage(9, 9, 9, 9))), null);
+  assert.strictEqual(tally.observe(delta('t2', usage(9, 9, 9, 9))), null);
+  assert.strictEqual(fs.statSync(file).size, size);
+  assert.strictEqual(tally.block().turns, 1);
+});
+
+test('the last message_start is kept per parent_tool_use_id', () => {
+  const { tally } = fresh();
+  tally.observe(start('a', usage(10, 1, 0, 0)));
+  tally.observe(start('s', usage(1, 1, 0, 0), { parent: 'tool-1' }));
+  const d = delta('a', usage(0, 9, 0, 0));
+  delete d.api_message_id;
+  const out = tally.observe(d);
+  assert.strictEqual(out.turns, 1);
+  assert.strictEqual(tally.block().tokens.output, 10);
+});
+
+test('a whole but unterminated last line is counted and is not truncated', () => {
+  const { tally, file } = fresh();
+  turn(tally, 't1', usage(0, 5, 1000, 0));
+  fs.appendFileSync(file, JSON.stringify({ id: 't2', model: 'm-a', main: true, u: { input: 0, output: 1, cacheWrite: 0, cacheRead: 50 } }));
+  const read = readTally(file);
+  assert.strictEqual(read.truncated, false);
+  assert.strictEqual(read.block.turns, 2);
+});
+
+test('the shrink rule at the zero-growth boundary', () => {
+  const same = fresh();
+  turn(same.tally, 't1', usage(0, 1, 1000, 0));
+  turn(same.tally, 't2', usage(0, 1, 50, 950));
+  assert.strictEqual(same.tally.block().rewritten, 50);
+  const shrunk = fresh();
+  turn(shrunk.tally, 't1', usage(0, 1, 1000, 0));
+  turn(shrunk.tally, 't2', usage(0, 1, 50, 949));
+  assert.strictEqual(shrunk.tally.block().rewritten, 0);
+});
+
+test('readTally keeps the first closing line', () => {
+  const { tally, file } = fresh();
+  turn(tally, 't1', usage(1, 1, 1, 1));
+  fs.appendFileSync(file, '{"closed":true,"outcome":"first","reason":"a"}\n{"closed":true,"outcome":"second","reason":"b"}\n');
+  assert.deepStrictEqual(readTally(file).closed, { outcome: 'first', reason: 'a' });
+});
+
+test('truncated stays true after closeTally ran on a cut file', () => {
+  const { tally, file } = fresh();
+  turn(tally, 't1', usage(1, 1, 1, 1));
+  fs.appendFileSync(file, '{"id":"cu');
+  closeTally(file, { outcome: 'interrupted', reason: 'restart' });
+  assert.strictEqual(readTally(file).truncated, true);
+});
+
+test('a <synthetic> message is ignored entirely', () => {
+  const { tally } = fresh();
+  turn(tally, 't1', usage(0, 5, 100, 0));
+  const out = turn(tally, 'syn', usage(50, 50, 50, 50), { model: '<synthetic>' });
+  assert.strictEqual(out, null);
+  tally.observe(start('sub', usage(9, 9, 9, 9), { model: '<synthetic>', parent: 'x' }));
+  tally.observe(assistant('syn', usage(60, 60, 60, 60)));
+  const b = tally.block();
+  assert.strictEqual(b.turns, 1);
+  assert.deepStrictEqual(b.tokens, { input: 0, output: 5, cacheWrite: 100, cacheRead: 0 });
+  assert.deepStrictEqual(Object.keys(b.byModel), ['m-a']);
 });
