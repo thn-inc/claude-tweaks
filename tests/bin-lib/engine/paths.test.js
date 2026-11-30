@@ -91,3 +91,35 @@ test('a crash between save and delete leaves the item in the list once', () => {
   lock.takeRequests({ dir, save }); // the file is taken again
   assert.deepStrictEqual(paths.readNamed(dir), [{ repo: 'a/b', number: 7, unchecked: false, taken: false }]);
 });
+
+test('a path in non-canonical form is judged as the file it names', () => {
+  assert.strictEqual(paths.matchesAny('./src/ui/a.tsx', ['src/ui/**']), true);
+  assert.strictEqual(paths.matchesAny('src/x/../ui/a.tsx', ['src/ui/**']), true);
+  assert.strictEqual(paths.matchesAny('src\\ui\\a.tsx', ['src/ui/**']), true);
+  assert.deepStrictEqual(paths.matching(['./src/ui/a.tsx', 'z.md'], ['src/ui/**']), ['./src/ui/a.tsx']);
+});
+
+test('naming an untaken entry again: the last thing typed wins, taken or not', () => {
+  const dir = tmp();
+  paths.addNamed(dir, [{ repo: 'a/b', number: 1, unchecked: false }]);
+  paths.addNamed(dir, [{ repo: 'a/b', number: 1, unchecked: true }]);
+  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1, unchecked: true });
+  paths.addNamed(dir, [{ repo: 'a/b', number: 1, unchecked: false }]);
+  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1, unchecked: false });
+});
+
+test('addNamed refuses a wrong-shaped entry before writing anything', () => {
+  const dir = tmp();
+  for (const bad of [{ repo: 5, number: 1 }, { repo: 'a/b', number: '7' }, { repo: 'a/b', number: 1.5 }, { repo: 'a/b' }, null]) {
+    assert.throws(() => paths.addNamed(dir, [{ repo: 'c/d', number: 2 }, bad]), (e) => e.code === 'ENGINE_NAMED_INVALID', JSON.stringify(bad));
+  }
+  assert.strictEqual(fs.existsSync(path.join(dir, 'named-items.json')), false);
+});
+
+test('a stored entry of the wrong shape throws the named error instead of being dropped', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'named-items.json'), JSON.stringify([{ repo: 'a/b', number: '5' }, { repo: 'a/b', number: 6 }]));
+  assert.throws(() => paths.markTaken(dir, { repo: 'a/b', number: 6 }), (e) => e.code === 'ENGINE_NAMED_UNREADABLE' && /named-items\.json/.test(e.message));
+  fs.writeFileSync(path.join(dir, 'repositories.json'), '[{"slug":"x/y"}]');
+  assert.throws(() => paths.addRepository(dir, 'a/b'), (e) => e.code === 'ENGINE_REPOSITORIES_UNREADABLE');
+});

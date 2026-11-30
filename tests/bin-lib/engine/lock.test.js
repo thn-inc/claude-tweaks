@@ -424,3 +424,15 @@ test('a request whose type cannot be read is not "bad": it throws, saves nothing
   assert.deepStrictEqual(saved, []);
   assert.strictEqual(fs.readdirSync(path.join(dir, 'requests')).length, 2);
 });
+
+test('a wrong-shaped request is reported bad and removed, never saved, and does not block a valid one behind it', () => {
+  const dir = tmp();
+  const bads = [{ repo: 'a/b', numbers: ['7'], unchecked: false }, { repo: 'a/b', numbers: 7, unchecked: false }, { repo: 5, numbers: [1], unchecked: false }, { repo: 'a/b', numbers: [1], unchecked: 'yes' }, { repo: 'a/b', numbers: [], unchecked: false }];
+  for (const request of bads) lock.writeRequest({ dir, request });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [9], unchecked: false } });
+  const saved = [];
+  const got = lock.takeRequests({ dir, save: (r) => saved.push(r) });
+  assert.deepStrictEqual(saved.map((r) => r.numbers), [[9]]);
+  assert.strictEqual(got.bad.length, bads.length);
+  assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'requests')), []);
+});

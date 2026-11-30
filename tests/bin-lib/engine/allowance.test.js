@@ -96,3 +96,44 @@ test('waitingText: one line per reason, naming where the engine account came fro
   assert.match(al.waitingText(read(setup(f)), ACCOUNT), /no reserve/);
   assert.strictEqual(al.waitingText({ ok: true, file: good() }, ACCOUNT), '');
 });
+
+test('waitingText is one line of printable text whatever the file holds', () => {
+  const ctl = /[\x00-\x1f\x7f-\x9f]/;
+  const cases = [
+    setup(undefined, '{\n"a":\n[1,,\n'),
+    setup(undefined, '\u001b[2J not json'),
+    setup(good({ weeklyLeft: 'a\nb', fiveHourLeft: '\u001b[2J', reserve: 'x' })),
+    setup(good({ account: 'a\nb\u001b[2J' })),
+  ];
+  for (const dir of cases) {
+    const r = read(dir);
+    const text = al.waitingText(r, { name: 'pri\nmary', source: 'variable' });
+    assert.ok(!ctl.test(text), JSON.stringify(text));
+    assert.ok(text.length < 400);
+  }
+  assert.ok(!/not json/.test(al.waitingText(read(cases[1]), ACCOUNT)), 'the file bytes are not echoed');
+});
+
+test('readAt must be an ISO date-time with Z or an offset', () => {
+  for (const bad of ['yesterday-ish 1', '12/1/2026 11:00', '2026-12-01T09:59:00', '2026-12-01', '2026-12-01 09:59:00Z']) {
+    assert.strictEqual(read(setup(good({ readAt: bad }))).reason, 'unreadable', bad);
+  }
+  assert.strictEqual(read(setup(good({ readAt: '2026-12-01T10:59:00+01:00' }))).ok, true);
+  assert.strictEqual(read(setup(good({ readAt: '2026-12-01T09:59:30.250Z' }))).ok, true);
+});
+
+test('a now that is not a time throws instead of passing the freshness gate', () => {
+  const dir = setup(good());
+  assert.throws(() => al.readAllowance({ dir, now: () => 'soon', account: ACCOUNT }), /now/);
+  assert.throws(() => al.readAllowance({ dir, now: NaN, account: ACCOUNT }), /now/);
+});
+
+test('waitingText for a valid file with no room names which allowance is short', () => {
+  const w = read(setup(good({ weeklyLeft: 12, reserve: { weekly: 15, fiveHour: 10 } })));
+  assert.strictEqual(al.waitingText(w, ACCOUNT), 'starting no worker: 12 weekly points are left and the reserve is 15');
+  const f = read(setup(good({ fiveHourLeft: 20, reserve: { weekly: 10, fiveHour: 20 } })));
+  assert.strictEqual(al.waitingText(f, ACCOUNT), 'starting no worker: 20 five-hour points are left and the reserve is 20');
+  const both = read(setup(good({ weeklyLeft: 1, fiveHourLeft: 1 })));
+  assert.match(al.waitingText(both, ACCOUNT), /weekly/);
+  assert.strictEqual(al.waitingText(read(setup(good())), ACCOUNT), '');
+});

@@ -209,6 +209,15 @@ function removeBestEffort(file) {
   try { fs.rmdirSync(file); } catch { /* not empty, or gone */ }
 }
 
+// A request is { repo: 'owner/name', numbers: [positive integers, at least one], unchecked: boolean (absent is false) }. A
+// wrong-shaped one is bad (reported, removed), so `save` only ever sees a request the named list can take.
+function requestError(r) {
+  if (typeof r.repo !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(r.repo)) return 'repo must be owner/name';
+  if (!Array.isArray(r.numbers) || !r.numbers.length || !r.numbers.every((n) => Number.isInteger(n) && n > 0)) return 'numbers must be a non-empty array of item numbers';
+  if ('unchecked' in r && typeof r.unchecked !== 'boolean') return 'unchecked must be true or false';
+  return null;
+}
+
 function takeRequests({ dir, save }) {
   if (typeof save !== 'function') {
     const err = new Error('takeRequests needs save(request, name): the engine\'s own copy, written before the file is deleted');
@@ -233,6 +242,7 @@ function takeRequests({ dir, save }) {
     try {
       parsed = JSON.parse(text);
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) error = 'not an object';
+      else error = requestError(parsed);
     } catch (err) { error = err.message; }
     if (error) bad.push({ file: name, error }); else good.push({ name, file, parsed });
   }
