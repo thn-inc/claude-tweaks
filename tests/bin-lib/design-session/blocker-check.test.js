@@ -65,6 +65,25 @@ test('collide is raised when one part changes a file the other creates, even if 
   const units = [unit('A', [[`${P}a.js`, 'new']]), unit('B', [[`${P}a.js`, 'modify']])];
   assert.equal(flagsOf([row('B', 'A', 'overlap', 'no', 'a.js')], units, 'collide').length, 1);
 });
+test('collide is raised when both parts create the same file, even if Needs names it', () => {
+  const units = [unit('A', [[`${P}a.js`, 'new']]), unit('B', [[`${P}a.js`, 'new']])];
+  const hits = flagsOf([row('B', 'A', 'overlap', 'no', 'a.js')], units, 'collide');
+  assert.equal(hits.length, 1);
+  assert.match(hits[0].evidence, /one part changes what the other creates/);
+});
+test('collide: both parts modifying the file with Needs naming it stays clean', () => {
+  const units = [unit('A', [[`${P}a.js`, 'modify']]), unit('B', [[`${P}a.js`, 'modify']])];
+  assert.equal(flagsOf([row('B', 'A', 'overlap', 'no', 'a.js')], units, 'collide').length, 0);
+});
+test('a sentence-final full stop after the file name still names it', () => {
+  const units = [unit('A', [[`${P}a.js`]]), unit('B', [[`${P}a.js`]])];
+  assert.equal(flagsOf([row('B', 'A', 'overlap', 'no', 'updates a.js.')], units, 'collide').length, 0);
+  assert.equal(flagsOf([row('B', 'A', 'overlap', 'no', 'updates a.js. Then more')], units, 'collide').length, 0);
+});
+test('a dot continuing the name is still not a boundary: a.js.bak does not name a.js', () => {
+  const units = [unit('A', [[`${P}a.js`]]), unit('B', [[`${P}a.js`]])];
+  assert.equal(flagsOf([row('B', 'A', 'overlap', 'no', 'a.js.bak')], units, 'collide').length, 1);
+});
 test('AC3.1: a Blocks: no row with a risk high part is listed as high-risk-beside when no other flag applies', () => {
   const units = [unit('A', [[`${P}a.js`]], { risk: 'high' }), unit('B', [[`${P}a.js`]])];
   const { flags } = checkBlockers({ rows: [row('B', 'A', 'overlap', 'no', 'a.js')], units });

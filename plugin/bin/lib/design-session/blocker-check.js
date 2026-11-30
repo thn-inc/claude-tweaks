@@ -11,7 +11,7 @@
 //   listed in `unmatched` and not counted. A unit with no key files (directories and empty paths dropped) is listed in
 //   `noKeyFiles`; its rows raise no file-based flag.
 // - collide: Blocks no, and a shared file Needs does not name, or one part
-//   modifies a path the other creates.
+//   creates or modifies a path the other creates.
 // - maybe-code: interface, Blocks yes, later part modifies what the earlier creates.
 // - maybe-loose: code, later body/key files name no file the earlier lists.
 // - no-overlap: overlap, parts share no key file.
@@ -23,7 +23,8 @@ const isDir = (p) => p.endsWith('/');
 const entries = (u) => (u.keyFiles || []).filter((f) => f.path && !isDir(f.path));
 const base = (p) => p.split('/').pop();
 const PATH_CHAR = 'A-Za-z0-9._/-';
-const bounded = (text, s) => new RegExp(`(^|[^${PATH_CHAR}])${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![${PATH_CHAR}])`).test(text);
+const PATH_CHAR_NO_DOT = 'A-Za-z0-9_/-'; // a "." ends a name unless a path character follows it
+const bounded = (text, s) => new RegExp(`(^|[^${PATH_CHAR}])${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![${PATH_CHAR_NO_DOT}]|\\.[${PATH_CHAR}])`).test(text);
 const names = (text, path) => bounded(text, path) || bounded(text, base(path));
 const byPath = (u) => new Map(entries(u).map((f) => [f.path, f.change]));
 
@@ -61,7 +62,7 @@ function rowFlags(row, later, earlier) {
     const em = byPath(earlier);
     if (row.blocks === 'no') {
       const unnamed = sh.filter((p) => !names(row.needs || '', p));
-      const clash = sh.filter((p) => lm.get(p) !== em.get(p) && (lm.get(p) === 'new' || em.get(p) === 'new'));
+      const clash = sh.filter((p) => lm.get(p) === 'new' || em.get(p) === 'new');
       if (unnamed.length || clash.length) {
         const parts = [];
         if (unnamed.length) parts.push(`shared but not named in Needs: ${unnamed.join(', ')}`);

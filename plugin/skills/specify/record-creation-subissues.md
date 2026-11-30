@@ -14,7 +14,7 @@ session-scoped temp path below resolves per `_shared/session-tmp-root.md` — ci
 
 **No `ready` on a symbolic blocker.** On an approved parts list (`decomposition-mode.md` Step 2), a sub-issue whose blockers include a `symbolic` one, a part left for another repository and written `Blocked by: {ref}`, is created without `ready`: the line names no issue and no resolvable state, so `ready` stays off until a later run rewrites it to `owner/name#N`. `recordPayload` withholds `ready` from a body that carries such a line and `compose-record.js` prints one `Warning: ready withheld` line, but neither create call below reads that payload's printed `labels`, so each runs `node "${CLAUDE_PLUGIN_ROOT}/bin/ready-gate.js" "$SPECIFY_SUB_ISSUE_BODY"` and adds `ready` (the `--label ready` flag under `github-issues`, `stage: 'ready'` under `local-files`) only on exit 0; on exit 1 it files the sub-issue without `ready` and names the printed `reasons` in the run's summary, on exit 2 the create fails and files nothing. The later repository's run restores `ready` when it writes the `owner/name#N` form (`decomposition-mode-closeout.md` Step 4).
 
-**No `ready` on a part the blockers check holds.** The check's no-human branch (`decomposition-mode.md`'s `### Blockers check`) names the parts to create without `ready`; the body carries no marker the gate could read, so for each such part set `SUB_ISSUE_GATE` to `1` after the `ready-gate.js` call and before the create call, only when it is `0`: an exit 2 stays 2 and the create fails as above. Both backends read it, so neither `--label ready` nor `stage: 'ready'` is added, and the run's summary names `blockers check` as the reason, as it names a gate's printed `reasons`.
+**No `ready` on a part the blockers check holds.** The check's no-human branch (`decomposition-mode.md`'s `### Blockers check`) names the parts to create without `ready`; the body carries no marker the gate could read, so for each such part set `SUB_ISSUE_HELD=1` before the create fence below (empty for every other part), and the line `if [ -n "$SUB_ISSUE_HELD" ] && [ "$SUB_ISSUE_GATE" = "0" ]; then SUB_ISSUE_GATE=1; fi` in each fence sets `SUB_ISSUE_GATE` to `1` right after the `ready-gate.js` call, only when it is `0`: an exit 2 stays 2 and the create fails as above. Both backends read it, so neither `--label ready` nor `stage: 'ready'` is added, and the run's summary names `blockers check` as the reason, as it names a gate's printed `reasons`.
 
 **Fresh manifest for this invocation.** Once, before the per-work-unit loop below processes its first unit, reset the batch manifest that Accumulate this unit (below) appends to. That file is session-scoped, so without this reset a second decomposition in the same session — or a resumed one, whose loop re-accumulates every unit including Idempotency-resolved ones — would carry earlier entries into this batch's cross-reference pass (`crossReferenceKeyFiles`) and Ceremony tally, which both read it:
 
@@ -38,7 +38,7 @@ Deliverable-name-collisions section owns the check and the grep.
 
 **Type** — when Step 2.6 kept a parent, matches it (`feature`). Under collapse there is no parent to match: derive the type from the unit itself (`feature` for a new capability or enhancement), and when shaping the origin in place (carve-out above), keep the origin record's existing type unless the unit's own content contradicts it. Either way, a unit that is clearly a defect fix (a bug report, a regression, broken behavior) overrides to `bug`.
 
-**Scoring** — judge each sub-issue's `risk` and `size` (low/medium/high each) from its own Deliverables and Acceptance Criteria — blast radius and reversibility for `risk`, estimated size and file spread for `size` — per `_shared/work-record.md`'s Scoring axis, run once per sub-issue. The tiers become `$SUB_ISSUE_RISK`/`$SUB_ISSUE_SIZE` below. On an approved parts list (`decomposition-mode.md` Step 2), `$SUB_ISSUE_SIZE` is the part's `size` without its `size:` prefix, taken, not judged; `risk` is still judged.
+**Scoring** — judge each sub-issue's `risk` and `size` (low/medium/high each) from its own Deliverables and Acceptance Criteria — blast radius and reversibility for `risk`, estimated size and file spread for `size` — per `_shared/work-record.md`'s Scoring axis, run once per sub-issue. The tiers become `$SUB_ISSUE_RISK`/`$SUB_ISSUE_SIZE` below. On an approved parts list (`decomposition-mode.md` Step 2), `$SUB_ISSUE_SIZE` is the part's `size` without its `size:` prefix, taken, not judged; `risk` is still judged. On an approved list the blockers check ran on, `risk` is the one the check used — taken, not judged; when Steps 3-9 are delegated it is the judged risk the handoff carries per unit.
 
 **Premise verification (#1769)** — run `_shared/premise-verification.md`'s check against this sub-issue's composed `## Current State`/`### Key Files` before Ceremony/Framing below: a contradicted claim is rewritten to what the tree shows now, before `gh issue create` / `writeRecord`; an unsettled or genuinely unverifiable one moves into a `## Gotchas` bullet carrying the literal `ASSUMPTION — verify at build:` prefix. Probes the checkout this decomposition is standing in, not `main`.
 
@@ -121,6 +121,7 @@ else
   ")
   node "${CLAUDE_PLUGIN_ROOT}/bin/ready-gate.js" "$SPECIFY_SUB_ISSUE_BODY"
   SUB_ISSUE_GATE=$?
+  if [ -n "$SUB_ISSUE_HELD" ] && [ "$SUB_ISSUE_GATE" = "0" ]; then SUB_ISSUE_GATE=1; fi
   if [ "$SUB_ISSUE_GATE" = "2" ]; then
     SUB_ISSUE_NUM=""
     echo "ready-gate.js exited 2: the create fails" >&2
@@ -166,6 +167,7 @@ else
   ")
   node "${CLAUDE_PLUGIN_ROOT}/bin/ready-gate.js" "$SPECIFY_SUB_ISSUE_BODY"
   SUB_ISSUE_GATE=$?
+  if [ -n "$SUB_ISSUE_HELD" ] && [ "$SUB_ISSUE_GATE" = "0" ]; then SUB_ISSUE_GATE=1; fi
   SUB_ISSUE_ID=$(node -e "const {createRecord}=require('${CLAUDE_PLUGIN_ROOT}/bin/lib/issues/local-store.js');
     if (process.argv[8] === '2') throw new Error('ready-gate.js exited 2: the create fails');
     const body = require('fs').readFileSync(process.argv[7], 'utf8');

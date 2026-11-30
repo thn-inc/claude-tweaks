@@ -652,6 +652,9 @@ test('AC5.1: check-blockers writes nothing and calls no remote', (t) => {
   ];
   assert.deepStrictEqual(recorded, []);
   assert.deepStrictEqual(codes, [0, 1, 2]);
+  // Positive control: a verb that does write trips the same trap, so an empty record above is not a dead trap.
+  call(['mark-filed', '--folder', bare, '--marks', writeMarks(t, { Parser: `${REPO}#7001` })], '/', deps);
+  assert.ok(recorded.some((n) => /^fs\.writeFileSync$/.test(n)), JSON.stringify(recorded));
 });
 
 test('malformed --units exits 2 naming the field', (t) => {
@@ -669,6 +672,7 @@ test('malformed --units exits 2 naming the field', (t) => {
     [[good(), good(), { ...good(), risk: 'urgent' }], /entry 2: risk must be low, medium or high/],
     [[{ ...good(), keyFiles: [{ path: 'a.js', change: 'edit' }] }], /entry 0: keyFiles\[0\]\.change must be new or modify/],
     [[{ ...good(), keyFiles: [{ path: 4, change: 'new' }] }], /entry 0: keyFiles\[0\]\.path must be a string/],
+    [[{ ...good(), keyFiles: [null] }], /entry 0: keyFiles\[0\]\.path must be a string/],
   ];
   for (const [value, want] of cases) {
     const r = call(['check-blockers', '--folder', folder, '--units', writeUnits(t, value)], '/');

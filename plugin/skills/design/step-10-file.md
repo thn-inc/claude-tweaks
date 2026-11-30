@@ -16,9 +16,9 @@ Exit 1 → stop and show the `reason` it printed, then run step 9 again (`not-ap
 
 On exit 0, invoke `/claude-tweaks:specify {design.md path}` with the Skill tool, `{design.md path}` being the repository-relative path of `design.md`. Decomposition files the parts as written, marks each part's Issue cell and keeps the folder.
 
-Then run `parts --folder "{folder}"` and check every part carries an Issue mark and none is still marked `left for` this checkout's repository. A part that fails → say which, and run section 2 again.
+When decomposition stopped on the blockers check's change answer, write `## Filing` with `Status: in-progress` and the line ending `changed`, then stop: the order goes back for a new approval. No part is checked. In that case the line reads `Blockers check: {checked} rows checked, {flagged} flagged — changed`. Set `## Approval` back to `Status: in-progress` and remove its `Approved:` line, as step 9's approval rule does, so `status` resumes at step 9; change the blockers in step 8 first, then approve again in step 9.
 
-When decomposition stopped on the blockers check's change answer, write `## Filing` with `Status: in-progress` and the line ending `changed`, then stop: the order goes back for a new approval. In that case the line reads `Blockers check: {checked} rows checked, {flagged} flagged — changed`. Set `## Approval` back to `Status: in-progress` and remove its `Approved:` line, as step 9's approval rule does, so `status` resumes at step 9; change the blockers in step 8 first, then approve again in step 9.
+Otherwise run `parts --folder "{folder}"` and check every part carries an Issue mark and none is still marked `left for` this checkout's repository. A part that fails → say which, and run section 2 again.
 
 ## 3. Write
 

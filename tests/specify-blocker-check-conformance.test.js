@@ -126,7 +126,8 @@ test('record-creation-subissues.md points to the check from the risk-flags pre-p
 test('a part the blockers check holds is created without ready, mechanically, under both backends', () => {
   pin(whole, SUB, [
     '**No `ready` on a part the blockers check holds.**',
-    'set `SUB_ISSUE_GATE` to `1` after the `ready-gate.js` call and before the create call, only when it is `0`',
+    'set `SUB_ISSUE_HELD=1` before the create fence below (empty for every other part)',
+    'sets `SUB_ISSUE_GATE` to `1` right after the `ready-gate.js` call, only when it is `0`',
     'an exit 2 stays 2 and the create fails as above',
     'Both backends read it, so neither `--label ready` nor `stage: \'ready\'` is added',
     'the run\'s summary names `blockers check` as the reason',
@@ -161,8 +162,6 @@ test('AC7.1: step-10-file.md names the Blockers check line, the same literal dec
   for (const [name, text] of texts) {
     assert.ok(text.includes(LINE), `${name} lacks the line literal`);
     assert.ok(text.includes(NONE_LINE), `${name} lacks the none line`);
-    // go-red control: a drifted literal no longer contains the line
-    assert.ok(!text.split(LINE).join('Blockers check: {n} rows — ').includes(LINE), `${name} control did not go red`);
   }
   pin(whole, STEP10, [
     'The `Blockers check:` line below the `Parent:` lines is the line from',
@@ -174,4 +173,46 @@ test('AC7.1: step-10-file.md names the Blockers check line, the same literal dec
 
 test('skill-graph\'s /design row names check-blockers', () => {
   pin(GRAPH_ROW, GRAPH, ['through `design-session.js check-approval`, runs the blocker check through `check-blockers`']);
+});
+
+const HELD_LINE = 'SUB_ISSUE_GATE=$? if [ -n "$SUB_ISSUE_HELD" ] && [ "$SUB_ISSUE_GATE" = "0" ]; then SUB_ISSUE_GATE=1; fi';
+const countOf = (text, s) => text.split(s).length - 1;
+
+test('the held-part override sits inside both create fences, right after the gate call and before the exit-2 check', () => {
+  assert.equal(countOf(SUB, HELD_LINE), 2);
+  // go-red: with the line gone from one fence the count drops, so it measures the fences
+  assert.equal(countOf(SUB.replace(HELD_LINE, 'SUB_ISSUE_GATE=$?'), HELD_LINE), 1);
+  const at = SUB.indexOf(HELD_LINE);
+  const exit2 = SUB.indexOf('if [ "$SUB_ISSUE_GATE" = "2" ]', at);
+  assert.notEqual(exit2, -1);
+  assert.equal(exit2, at + HELD_LINE.length + 1, 'the exit-2 check follows the override directly');
+});
+
+test('the delegated path carries the judged risk per unit and takes it, not judges it again', () => {
+  pin(BC, DM, ['When Steps 3-9 are delegated, the handoff carries every unit\'s judged `risk`, and the delegated Step 3 takes it as written.']);
+  pin(whole, HAND, [
+    'Judged risk per unit (omit unless the approved branch ran the blockers check)',
+    'Step 3 takes each unit\'s `risk` as given and never judges it again',
+    '[Judged risk per unit — omit unless the approved branch ran the blockers check: {unit name: low | medium | high, one per unit}; take each as given, never judge it again]',
+  ]);
+  pin(whole, SUB, ['On an approved list the blockers check ran on, `risk` is the one the check used — taken, not judged']);
+});
+
+test('step 10 handles the change answer before the parts check, which opens with Otherwise', () => {
+  const MSG = 'change answer must come before the parts check';
+  const order = (text) => {
+    const change = text.indexOf('When decomposition stopped on the blockers check\'s change answer');
+    const parts = text.indexOf('Otherwise run `parts --folder "{folder}"`');
+    assert.notEqual(change, -1, 'change paragraph missing');
+    assert.notEqual(parts, -1, 'parts check missing');
+    assert.ok(change < parts, MSG);
+  };
+  order(STEP10);
+  // go-red: the two paragraphs swapped (the old order) throw the ordering message
+  const change = STEP10.match(/When decomposition stopped on the blockers check's change answer.*?approve again in step 9\./)[0];
+  const parts = STEP10.match(/Otherwise run `parts --folder.*?run section 2 again\./)[0];
+  const swapped = STEP10.replace(change, '@@C').replace(parts, change).replace('@@C', parts);
+  assert.notEqual(swapped, STEP10);
+  assert.throws(() => order(swapped), { message: MSG });
+  pin(whole, STEP10, ['the order goes back for a new approval. No part is checked.']);
 });
