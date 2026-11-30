@@ -697,3 +697,18 @@ test('--help names check-blockers and --units and still lists every earlier verb
     assert.ok(r.stdout.includes(word), word);
   }
 });
+
+test('AC7.1: status reads a ## Filing section that carries the Blockers check line', (t) => {
+  const dir = filedSession(t);
+  const file = path.join(dir, 'design.md');
+  const text = fs.readFileSync(file, 'utf8');
+  const line = 'Blockers check: 3 rows checked, 1 flagged — kept';
+  const withLine = text.replace(/(## Filing\n\nStatus: done\n\nParent: [^\n]*\n)/, `$1${line}\n`);
+  assert.notStrictEqual(withLine, text);
+  fs.writeFileSync(file, withLine);
+  const r = call(['status', '--folder', dir], '/', withRemote(REMOTE));
+  assert.strictEqual(r.code, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.resumeAt, 'complete');
+  assert.strictEqual(out.steps[10], 'done');
+});

@@ -110,6 +110,8 @@ Present a summary. The `Collapse outcome` line below renders in every decomposit
 
 **Collapse outcome:** {parent kept | collapsed: 2 units, independent | collapsed: 1 unit} — {one-line reason, e.g. "no `Blocked by` or internal-conflict signal between the two units" / "single work unit, no parent needed"}
 
+Blockers check: {checked} rows checked, {flagged} flagged — {kept|staged}   <!-- approved branch only; `Blockers check: none — no blockers table` when the check printed that -->
+
 ### Existing Records Modified
 - {ref} "{title}" — {what was added/changed}
 
