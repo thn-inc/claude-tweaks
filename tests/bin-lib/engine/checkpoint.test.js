@@ -1,0 +1,156 @@
+'use strict';
+// The item's checkpoint, moves and files (#6384).
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const cp = require(path.join(LIB, 'engine', 'checkpoint'));
+const { validateCheckpoint } = require(path.join(LIB, 'engine', 'shapes'));
+const EXAMPLE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'checkpoint.json'), 'utf8'));
+
+const dirs = [];
+test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
+const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-cp-')); dirs.push(d); return d; };
+const NOW = () => new Date('2026-12-01T10:00:00.000Z');
+const item = () => { const dir = tmp(); const i = cp.itemDir(dir, 'claude-tweaks', 7001); fs.mkdirSync(i, { recursive: true }); return { dir, i }; };
+const eventLines = (dir) => {
+  const f = path.join(dir, 'events.jsonl');
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+};
+const started = { repo: 'thn-inc/claude-tweaks', item: 7001, kind: 'started', station: 'build', step: 'implement', try: 2, due: '2026-12-01T10:20:00Z' };
+
+test('round trip equals the example in plugin/engine/examples/checkpoint.json after validation', () => {
+  const { i } = item();
+  assert.strictEqual(validateCheckpoint(EXAMPLE).ok, true);
+  cp.writeCheckpoint(i, EXAMPLE, () => new Date(EXAMPLE.at));
+  assert.deepStrictEqual(cp.readCheckpoint(i), EXAMPLE);
+});
+
+test('an absent checkpoint reads as null; itemDir refuses a path-shaped name', () => {
+  const { dir, i } = item();
+  assert.strictEqual(cp.readCheckpoint(i), null);
+  assert.strictEqual(cp.itemDir(dir, 'claude-tweaks', 7001), path.join(dir, 'items', 'claude-tweaks-7001'));
+  assert.throws(() => cp.itemDir(dir, '../x', 1), (e) => e.code === 'CHECKPOINT_BAD_ITEM');
+  assert.throws(() => cp.itemDir(dir, 'ok', 0), (e) => e.code === 'CHECKPOINT_BAD_ITEM');
+});
+
+test('a checkpoint missing a required field is refused on read with the field named', () => {
+  const { i } = item();
+  const { commit, ...rest } = EXAMPLE;
+  fs.writeFileSync(path.join(i, 'checkpoint.json'), JSON.stringify(rest));
+  assert.throws(() => cp.readCheckpoint(i), (e) => e.name === 'CheckpointError' && /commit is required/.test(e.message));
+  assert.throws(() => cp.writeCheckpoint(i, rest, NOW), /commit is required/);
+});
+
+test('write leaves no temporary file and sets at', () => {
+  const { i } = item();
+  const written = cp.writeCheckpoint(i, EXAMPLE, NOW);
+  assert.strictEqual(written.at, '2026-12-01T10:00:00.000Z');
+  assert.deepStrictEqual(fs.readdirSync(i), ['checkpoint.json']);
+});
+
+test('restarts is a map of "station.step" to count, plus an additive silences count that survives a write and read back', () => {
+  const { i } = item();
+  const c = cp.bump(EXAMPLE, { restarts: { 'build.implement': 2, silences: 1 } });
+  cp.writeCheckpoint(i, c, NOW);
+  assert.deepStrictEqual(cp.readCheckpoint(i).restarts, { 'build.implement': 2, silences: 1 });
+  assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { restarts: { silences: -1 } }), NOW), /restarts\.silences/);
+  assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { restarts: { 'a.b': 'x' } }), NOW), /restarts\.a\.b/);
+});
+
+test('the additive keys round trip and a wrong type is refused with the key named', () => {
+  const { i } = item();
+  const extra = {
+    base: 'abc', visit: 1, starts: 2, startTree: 'tree1', ends: [{ outcome: 'ended', reason: null, card: 'done' }],
+    engine: { pid: 5, bootId: 'b' }, committing: { tree: 't', parent: 'p' }, held: { reason: 'gap', text: 'why' },
+    tested: true, pending: null,
+  };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, extra), NOW);
+  assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...extra, at: undefined });
+  for (const [key, bad] of [['visit', 'x'], ['starts', -1], ['engine', { pid: 'x' }], ['ends', [1]], ['tested', 'yes'], ['held', { reason: 1 }]]) {
+    assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), new RegExp(`${key} must be`));
+  }
+});
+
+test('bump returns a new object and removes a key set to undefined', () => {
+  const c = cp.bump(EXAMPLE, { pr: 5, pending: { a: 1 } });
+  assert.notStrictEqual(c, EXAMPLE);
+  assert.strictEqual(EXAMPLE.pr, null);
+  assert.strictEqual('pending' in cp.bump(c, { pending: undefined }), false);
+});
+
+test('move writes the event, the patch, and leaves no pending', () => {
+  const { dir, i } = item();
+  const r = cp.move({ dir, itemDir: i, checkpoint: EXAMPLE, patch: { last: { station: 'build', step: 'implement', try: 2 } }, event: started, now: NOW, account: 'a1' });
+  assert.strictEqual(r.written, true);
+  assert.strictEqual(eventLines(dir).length, 1);
+  const read = cp.readCheckpoint(i);
+  assert.strictEqual(read.last.try, 2);
+  assert.strictEqual('pending' in read, false);
+});
+
+test('move validates the event before writing anything', () => {
+  const { dir, i } = item();
+  assert.throws(() => cp.move({ dir, itemDir: i, checkpoint: EXAMPLE, event: { ...started, kind: 'nope' }, now: NOW, account: 'a1' }), (e) => e.code === 'EVENT_INVALID');
+  assert.deepStrictEqual(fs.readdirSync(i), []);
+  assert.deepStrictEqual(eventLines(dir), []);
+});
+
+test('a crash before the append and a crash after it both end in exactly one line', () => {
+  for (const crashAfterAppend of [false, true]) {
+    const { dir, i } = item();
+    const full = require(path.join(LIB, 'engine', 'events')).completeEvent({ event: started, now: NOW, account: 'a1' });
+    // The state move leaves when the engine dies after its first write.
+    cp.writeCheckpoint(i, cp.bump(EXAMPLE, { pending: full }), NOW);
+    if (crashAfterAppend) {
+      fs.writeFileSync(path.join(dir, 'events.jsonl'), `${JSON.stringify(full)}\n`);
+    }
+    const r = cp.replayPending({ dir, itemDir: i, now: NOW, account: 'a1' });
+    assert.strictEqual(r.replayed, true);
+    assert.strictEqual(r.written, !crashAfterAppend);
+    assert.strictEqual(eventLines(dir).length, 1);
+    assert.strictEqual('pending' in cp.readCheckpoint(i), false);
+    assert.deepStrictEqual(cp.replayPending({ dir, itemDir: i, now: NOW, account: 'a1' }).replayed, false);
+    assert.strictEqual(eventLines(dir).length, 1);
+  }
+});
+
+test('replayPending on an item without a checkpoint does nothing', () => {
+  const { dir, i } = item();
+  assert.deepStrictEqual(cp.replayPending({ dir, itemDir: i, now: NOW, account: 'a1' }), { replayed: false, written: false, checkpoint: null });
+});
+
+test('card, admit and material round trip; absent reads as null; no temporary file stays', () => {
+  const { i } = item();
+  assert.deepStrictEqual([cp.readCard(i), cp.readAdmit(i), cp.readMaterial(i)], [null, null, null]);
+  cp.writeCard(i, 'CARD 1\nItem: x\n');
+  cp.writeAdmit(i, { title: 't', body: 'b' });
+  cp.writeMaterial(i, { kind: 'brief' });
+  assert.strictEqual(cp.readCard(i), 'CARD 1\nItem: x\n');
+  assert.deepStrictEqual(cp.readAdmit(i), { title: 't', body: 'b' });
+  assert.deepStrictEqual(cp.readMaterial(i), { kind: 'brief' });
+  assert.deepStrictEqual(fs.readdirSync(i).sort(), ['admit.json', 'handoff-card.txt', 'material.json']);
+  fs.writeFileSync(path.join(i, 'admit.json'), '{bad');
+  assert.throws(() => cp.readAdmit(i), (e) => e.code === 'CHECKPOINT_UNPARSEABLE');
+});
+
+test('a checkpoint that is a link is not written through', () => {
+  const { i } = item();
+  const target = path.join(tmp(), 'elsewhere');
+  fs.writeFileSync(target, 'keep');
+  fs.symlinkSync(target, path.join(i, 'checkpoint.json'));
+  assert.throws(() => cp.writeCheckpoint(i, EXAMPLE, NOW), /link/);
+  assert.throws(() => cp.readCheckpoint(i), /link/);
+  assert.strictEqual(fs.readFileSync(target, 'utf8'), 'keep');
+});
+
+test('removeItem removes an items folder and refuses any other', () => {
+  const { dir, i } = item();
+  cp.writeCard(i, 'x');
+  cp.removeItem(i);
+  assert.strictEqual(fs.existsSync(i), false);
+  assert.throws(() => cp.removeItem(dir), (e) => e.code === 'CHECKPOINT_BAD_ITEM');
+  assert.strictEqual(fs.existsSync(dir), true);
+});
