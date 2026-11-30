@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   parseParts, partsDigest, approvalLine, checkApproval, estimate, measure, unitSlug, designSlug, markFiled,
-  planFiling, TABLE_HEADER, SIZES,
+  planFiling, TABLE_HEADER, SIZES, BLOCKERS_HEADER, KINDS, locateBlockers,
 } = require('../../../plugin/bin/lib/design-session/parts');
 
 const REPO = 'thn-inc/claude-tweaks';
@@ -438,4 +438,181 @@ test('more than one Approved: line is not-approved', () => {
   assert.equal(checkApproval(twice).reason, 'not-approved');
   const stale = designWith(FOUR_ROWS, { approval: [approvalLine('2026-11-27', 'b'.repeat(64)), APPROVED_LINE].join('\n') });
   assert.equal(checkApproval(stale).reason, 'not-approved');
+});
+
+// --- the blockers table ---
+const BLOCKERS_HEADER_LINE = `| ${BLOCKERS_HEADER.join(' | ')} |`;
+const BLOCKERS_SEPARATOR = `|${BLOCKERS_HEADER.map(() => '---').join('|')}|`;
+const blockersTable = (rows) => ['', BLOCKERS_HEADER_LINE, BLOCKERS_SEPARATOR, ...rows];
+const brow = (part, other, kind, blocks, why = '', needs = '') => `| ${part} | ${other} | ${kind} | ${blocks} | ${why} | ${needs} |`;
+const withBlockers = (rows, partRows = FOUR_ROWS) => designWith([...partRows, ...blockersTable(rows)]);
+const FULL = [
+  brow('Decomposition branch', 'Parser', 'code', 'yes', 'calls the parser'),
+  brow('Skill steps', 'Parser', 'code', 'yes', 'reads its output'),
+  brow('Docs and help', 'Decomposition branch', 'code', 'yes', 'documents it'),
+  brow('Docs and help', 'Skill steps', 'code', 'yes', 'documents them'),
+];
+const without = (rows, i) => rows.filter((_, k) => k !== i);
+const replaced = (rows, i, r) => rows.map((x, k) => (k === i ? r : x));
+const errorsOf = (text) => parseParts(text).errors;
+
+test('blockers: KINDS and the exact header', () => {
+  assert.deepEqual(KINDS, ['code', 'interface', 'overlap']);
+  assert.deepEqual(BLOCKERS_HEADER, ['Part', 'Other part', 'Kind', 'Blocks', 'Why', 'Needs']);
+});
+
+test('AC3.1: no blockers table has no errors and an absent table', () => {
+  const p = parseParts(APPROVED_FOUR);
+  assert.deepEqual(p.errors, []);
+  assert.deepEqual(p.blockers, { present: false, rows: [], errors: [] });
+});
+
+test('blockers: a valid table parses its rows', () => {
+  const p = parseParts(withBlockers(FULL));
+  assert.deepEqual(p.errors, []);
+  assert.equal(p.parts.length, 4);
+  assert.equal(p.blockers.present, true);
+  assert.equal(p.blockers.rows.length, 4);
+  assert.deepEqual(p.blockers.rows[0], {
+    part: 'Decomposition branch', other: 'Parser', kind: 'code', blocks: 'yes', why: 'calls the parser', needs: '',
+  });
+  const loc = locateBlockers(withBlockers(FULL));
+  assert.equal(loc.present, true);
+  assert.equal(loc.exact, true);
+  assert.equal(loc.inPartsRun, false);
+  assert.equal(loc.rows.length, 4);
+});
+
+test('blockers: a none value in Why or Needs reads as empty', () => {
+  const rows = replaced(FULL, 0, brow('Decomposition branch', 'Parser', 'overlap', 'no', '—', 'merge second'));
+  const t = withBlockers(replaced(rows, 1, brow('Skill steps', 'Parser', 'code', 'yes', 'reads it', '-')));
+  const p = parseParts(t);
+  assert.equal(p.blockers.rows[0].why, '');
+  assert.equal(p.blockers.rows[1].needs, '');
+});
+
+test('AC1.1: a Waits for entry with no yes row', () => {
+  const e = errorsOf(withBlockers(without(FULL, 3)));
+  assert.equal(e.length, 1);
+  assert.match(e[0], /row 4: Waits for entry 'Skill steps' has no blockers row with Blocks: yes/);
+});
+
+test('AC2.1: a yes row with no Waits for entry', () => {
+  const e = errorsOf(withBlockers([...FULL, brow('Skill steps', 'Decomposition branch', 'code', 'yes', 'why')]));
+  assert.ok(e.some((x) => /blockers row \d+: Blocks: yes but 'Skill steps' does not wait for 'Decomposition branch'/.test(x)), e.join('\n'));
+});
+
+test('AC2.2: a no row whose pair has an entry', () => {
+  const e = errorsOf(withBlockers(replaced(FULL, 3, brow('Docs and help', 'Skill steps', 'interface', 'no', '', 'merge second'))));
+  assert.ok(e.some((x) => /Blocks: no but 'Docs and help' waits for 'Skill steps'/.test(x)), e.join('\n'));
+});
+
+test('AC2.3: a code row with Blocks: no', () => {
+  const e = errorsOf(withBlockers([...FULL, brow('Skill steps', 'Decomposition branch', 'code', 'no', '', 'merge')]));
+  assert.ok(e.some((x) => /a code row is always Blocks: yes/.test(x)), e.join('\n'));
+});
+
+test('AC2.4: a no row with an empty Needs', () => {
+  for (const needs of ['', '—']) {
+    const e = errorsOf(withBlockers([...FULL, brow('Skill steps', 'Decomposition branch', 'overlap', 'no', '', needs)]));
+    assert.ok(e.some((x) => /Blocks: no needs a non-empty Needs/.test(x)), e.join('\n'));
+  }
+});
+
+test('planning decision: a yes row with an empty Why', () => {
+  for (const why of ['', '—']) {
+    const e = errorsOf(withBlockers(replaced(FULL, 0, brow('Decomposition branch', 'Parser', 'code', 'yes', why))));
+    assert.ok(e.some((x) => /Blocks: yes needs a non-empty Why/.test(x)), e.join('\n'));
+  }
+});
+
+test('AC2.5: an unknown part name', () => {
+  const e = errorsOf(withBlockers([...FULL, brow('Nope', 'Parser', 'code', 'yes', 'why')]));
+  assert.ok(e.some((x) => /names unknown part 'Nope'/.test(x)), e.join('\n'));
+  const o = errorsOf(withBlockers([...FULL, brow('Skill steps', 'Nope', 'code', 'yes', 'why')]));
+  assert.ok(o.some((x) => /names unknown part 'Nope'/.test(x)), o.join('\n'));
+});
+
+test('AC2.6: Part is the earlier row', () => {
+  const e = errorsOf(withBlockers([...FULL, brow('Parser', 'Skill steps', 'code', 'yes', 'why')]));
+  assert.ok(e.some((x) => /'Parser' is the earlier row; Part must be the later row/.test(x)), e.join('\n'));
+});
+
+test('AC2.7: an unknown Kind or Blocks', () => {
+  const k = errorsOf(withBlockers(replaced(FULL, 0, brow('Decomposition branch', 'Parser', 'shape', 'yes', 'why'))));
+  assert.ok(k.some((x) => /Kind 'shape' is not one of code, interface, overlap/.test(x)), k.join('\n'));
+  const b = errorsOf(withBlockers(replaced(FULL, 0, brow('Decomposition branch', 'Parser', 'code', 'maybe', 'why'))));
+  assert.ok(b.some((x) => /Blocks 'maybe' is not yes or no/.test(x)), b.join('\n'));
+});
+
+test('AC2.8: two rows for one pair, either orientation', () => {
+  const same = errorsOf(withBlockers([...FULL, brow('Docs and help', 'Skill steps', 'overlap', 'yes', 'again')]));
+  assert.ok(same.some((x) => /a second row for the pair 'Docs and help' and 'Skill steps'/.test(x)), same.join('\n'));
+  const flipped = errorsOf(withBlockers([...FULL, brow('Skill steps', 'Docs and help', 'overlap', 'yes', 'again')]));
+  assert.ok(flipped.some((x) => /a second row for the pair 'Docs and help' and 'Skill steps'/.test(x)), flipped.join('\n'));
+});
+
+test('AC2.9: a Why cell holding a pipe splits the row', () => {
+  const e = errorsOf(withBlockers(replaced(FULL, 0, brow('Decomposition branch', 'Parser', 'code', 'yes', 'a | b'))));
+  assert.ok(e.some((x) => /blockers row \d+: expected 6 cells, found 7 — a '\|' inside Why or Needs splits the row/.test(x)), e.join('\n'));
+});
+
+test('AC2.10: the blockers header directly under the parts table', () => {
+  const t = designWith([...FOUR_ROWS, BLOCKERS_HEADER_LINE, BLOCKERS_SEPARATOR, ...FULL]);
+  const p = parseParts(t);
+  assert.deepEqual(p.errors, ['row 5: the blockers table header sits directly under the parts table — keep a non-table line between them']);
+  assert.equal(p.parts.length, 4);
+  assert.equal(p.blockers.present, true);
+  assert.equal(locateBlockers(t).inPartsRun, true);
+  assert.deepEqual(locateBlockers(t).rows, []);
+});
+
+test('AC2.11: a header that is not exact is an error, never absent', () => {
+  const bad = [
+    '| Part | Other part | Kind | Block | Why | Needs |',
+    '| Part | Other part | Kind | Blocks | Needs | Why |',
+    '| Part | Other part | Kind | Blocks | Why |',
+  ];
+  for (const h of bad) {
+    const t = withBlockers(FULL).replace(BLOCKERS_HEADER_LINE, h);
+    assert.notEqual(t, withBlockers(FULL));
+    const p = parseParts(t);
+    assert.equal(p.blockers.present, true, h);
+    assert.ok(p.errors.some((x) => /blockers header '\| Part \| Other part .*' is not '\| Part \| Other part \| Kind \| Blocks \| Why \| Needs \|'/.test(x)), `${h}: ${p.errors.join('\n')}`);
+  }
+});
+
+test('blockers: a second table and a missing separator are errors', () => {
+  const two = designWith([...FOUR_ROWS, ...blockersTable(FULL), ...blockersTable([])]);
+  assert.ok(errorsOf(two).some((x) => /a second blockers table/.test(x)));
+  const noSep = designWith([...FOUR_ROWS, '', BLOCKERS_HEADER_LINE, ...FULL]);
+  assert.ok(errorsOf(noSep).some((x) => /blockers header: not followed by a separator row/.test(x)));
+});
+
+test('blockers: a fenced header-shaped line is not a table', () => {
+  const t = designWith([...FOUR_ROWS, '', '```', BLOCKERS_HEADER_LINE, '```']);
+  assert.deepEqual(parseParts(t).blockers, { present: false, rows: [], errors: [] });
+});
+
+test('external refs need no blockers row', () => {
+  const rows = [
+    row(1, 'Parser', 'size:low', REPO, '#7001'),
+    row(2, 'Skill steps', 'size:medium', REPO, 'Parser, thn-inc/other#5'),
+  ];
+  const t = designWith([...rows, ...blockersTable([brow('Skill steps', 'Parser', 'code', 'yes', 'why')])]);
+  assert.deepEqual(errorsOf(t), []);
+});
+
+test('checkApproval: a blockers agreement error is invalid-parts', () => {
+  const c = checkApproval(withBlockers(without(FULL, 3)));
+  assert.equal(c.reason, 'invalid-parts');
+  assert.match(c.errors[0], /Waits for entry 'Skill steps' has no blockers row/);
+});
+
+test('blockers rows never become part rows: markFiled and the part count ignore them', () => {
+  const t = withBlockers(FULL);
+  assert.equal(parseParts(t).parts.length, 4);
+  const r = markFiled(t, { Parser: `${REPO}#7001` });
+  assert.deepEqual(r.conflicts, []);
+  assert.equal(r.text, t.replace('| 1 | Parser | size:low | thn-inc/claude-tweaks | — |  |', `| 1 | Parser | size:low | thn-inc/claude-tweaks | — | ${REPO}#7001 |`));
 });
