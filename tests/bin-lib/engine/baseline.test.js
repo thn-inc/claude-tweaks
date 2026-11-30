@@ -213,6 +213,29 @@ test('a session that also served a run of another name is left out', () => {
   assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [10]);
 });
 
+test('every record-shaped run the selection leaves out is listed in skipped with its reason', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  w.addRun('2026-11-02T000000-record-2', { sessionId: 'shared', pr: 102 });
+  fs.mkdirSync(path.join(w.archive, '2026-11-02T010000-spec-2-3'));
+  fs.writeFileSync(path.join(w.archive, '2026-11-02T010000-spec-2-3', 'run-state.json'),
+    JSON.stringify({ sessionId: 'other', owner: { sessionId: 'shared' } })); // shares record 2's id as its owner id
+  w.addRun('2026-11-03T000000-record-3', { sessionId: 's-3', pr: 103, lane: 'driver' });
+  w.addRun('2026-11-04T000000-record-4', { pr: 104 });
+  w.addRun('2026-11-05T000000-record-5', { sessionId: 's-5' });
+  w.addRun('2026-11-06T000000-record-6-standalone', { sessionId: 's-6', pr: 106 });
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const b = w.written();
+  assert.deepStrictEqual(b.records.map((r) => r.record), [1]);
+  assert.deepStrictEqual([...b.skipped].sort((x, y) => x.record - y.record), [
+    { record: 2, reason: 'shared-session' },
+    { record: 3, reason: 'driver-lane' },
+    { record: 4, reason: 'no-session' },
+    { record: 5, reason: 'no-pr' },
+  ]);
+});
+
 test('a driver-lane run, a standalone run and a multi-record run are left out', () => {
   const w = world();
   w.addRun('2026-11-01T000000-record-7', { sessionId: 'a', pr: 101, lane: 'driver' });

@@ -52,6 +52,13 @@ function sessionIdsOf(state) {
 // any name (standalone, multi-record, spec), names a session id it names (`sessionId` or `owner.sessionId`): the
 // session must have served that run alone. `sessionId` is the one whose transcript is read.
 function selectRuns({ archiveDir, fsImpl = fs }) {
+  return selection({ archiveDir, fsImpl }).kept;
+}
+
+// selectRuns' work, plus every record-shaped directory it leaves out: { kept, left: [{ runId, record, reason }] }, the
+// reason one of no-session, shared-session, no-pr, unreadable-manifest, driver-lane. Directories that are not
+// record-shaped are never listed.
+function selection({ archiveDir, fsImpl = fs }) {
   const names = fsImpl.readdirSync(archiveDir).sort();
   const shaped = [];
   const sessionCount = new Map();
@@ -64,18 +71,23 @@ function selectRuns({ archiveDir, fsImpl = fs }) {
     if (RUN_DIR_RE.test(runId)) shaped.push({ runId, dir, state, sessionId: sessionOf(state), ids });
   }
   const kept = [];
+  const left = [];
   for (const { runId, dir, state, sessionId, ids } of shaped) {
-    if (!sessionId || ids.some((id) => sessionCount.get(id) !== 1)) continue;
+    const record = Number(RUN_DIR_RE.exec(runId)[1]);
+    const leave = (reason) => left.push({ runId, record, reason });
+    if (!sessionId) { leave('no-session'); continue; }
+    if (ids.some((id) => sessionCount.get(id) !== 1)) { leave('shared-session'); continue; }
     const pr = isObject(state.pr) ? state.pr.number : null;
-    if (!Number.isInteger(pr) || pr < 1) continue;
+    if (!Number.isInteger(pr) || pr < 1) { leave('no-pr'); continue; }
     const manifestFile = path.join(dir, 'manifest.json');
     if (lstatType(manifestFile, { fsImpl }).type !== 'missing') {
       const manifest = readJsonOrNull(fsImpl, manifestFile);
-      if (!isObject(manifest) || manifest.lane === 'driver') continue;
+      if (!isObject(manifest)) { leave('unreadable-manifest'); continue; }
+      if (manifest.lane === 'driver') { leave('driver-lane'); continue; }
     }
-    kept.push({ runId, record: Number(RUN_DIR_RE.exec(runId)[1]), sessionId, pr });
+    kept.push({ runId, record, sessionId, pr });
   }
-  return kept;
+  return { kept, left };
 }
 
 function familyOf(modelId) {
@@ -164,23 +176,30 @@ function qualify(sel, { configDirs, runner }) {
 async function computeBaseline({ archiveDir, configDirs, weights, runner, now = new Date() }) {
   if (typeof runner !== 'function') throw new TypeError('computeBaseline needs a gh runner');
   const qualifying = [];
+  // Every record-shaped run left out is listed with its reason, once per record: the first reason recorded wins.
   const skipped = [];
+  const skippedRecords = new Set();
+  const skip = (record, reason) => {
+    if (skippedRecords.has(record)) return;
+    skippedRecords.add(record);
+    skipped.push({ record, reason });
+  };
   // A record named by more than one record-shaped run directory was built more than once: which run's cost it carries
-  // cannot be told, so it is left out (once, however many of its runs were selected).
+  // cannot be told, so it is left out.
   const runsPerRecord = new Map();
   for (const name of fs.readdirSync(archiveDir)) {
     const m = RUN_DIR_RE.exec(name);
     if (m) runsPerRecord.set(Number(m[1]), (runsPerRecord.get(Number(m[1])) || 0) + 1);
   }
-  const severalRuns = new Set();
-  for (const sel of selectRuns({ archiveDir })) {
-    if (runsPerRecord.get(sel.record) > 1) {
-      if (!severalRuns.has(sel.record)) skipped.push({ record: sel.record, reason: 'record-in-several-runs' });
-      severalRuns.add(sel.record);
-      continue;
-    }
+  for (const [record, count] of [...runsPerRecord].sort((a, b) => a[0] - b[0])) {
+    if (count > 1) skip(record, 'record-in-several-runs');
+  }
+  const { kept, left } = selection({ archiveDir });
+  for (const l of left) skip(l.record, l.reason);
+  for (const sel of kept) {
+    if (skippedRecords.has(sel.record)) continue;
     const q = qualify(sel, { configDirs, runner });
-    if (q.skip) skipped.push({ record: sel.record, reason: q.skip });
+    if (q.skip) skip(sel.record, q.skip);
     else qualifying.push(q.ok);
   }
   qualifying.sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : a.mergedAt > b.mergedAt ? -1 : 0));
@@ -191,7 +210,7 @@ async function computeBaseline({ archiveDir, configDirs, weights, runner, now = 
     try {
       tokens = await tokensOf([q.transcript, ...agentFiles(subagentsDirFor(q.transcript))]);
     } catch {
-      skipped.push({ record: q.record, reason: 'unreadable-transcript' });
+      skip(q.record, 'unreadable-transcript');
       continue;
     }
     const weighted = weightedKeys(tokens, weights);
