@@ -12,7 +12,7 @@ const { validateEvent } = require('./shapes');
 
 const EVENT_VERSION = 2;
 const DEDUP_LINES = 200;
-const TAIL_BYTES = 256 * 1024;
+const CHUNK = 64 * 1024;
 
 // -> { name, source } with source one of 'variable', 'default', 'config-dir'.
 function accountName(env = process.env) {
@@ -48,18 +48,38 @@ function invalid(event, errors) {
 
 const eventsFile = (dir) => path.join(dir, 'events.jsonl');
 
-// The keys of the last DEDUP_LINES lines, read from the end of the file.
+// The keys of the last DEDUP_LINES lines, read backwards from the end until DEDUP_LINES + 1 newlines or the start of the
+// file, plus whether the file ends in a newline (a cut-off last line does not).
 function recentKeys(file) {
-  if (files.refuseLink(file) !== 'file') return new Set();
+  const type = files.refuseLink(file);
+  if (type !== 'file') return { keys: new Set(), size: 0, endsInNewline: true };
   const fd = fs.openSync(file, 'r');
   let text;
+  let size;
+  let endsInNewline = true;
   try {
-    const size = fs.fstatSync(fd).size;
-    const start = Math.max(0, size - TAIL_BYTES);
-    const buf = Buffer.alloc(size - start);
-    fs.readSync(fd, buf, 0, buf.length, start);
-    text = buf.toString('utf8');
-    if (start > 0) text = text.slice(text.indexOf('\n') + 1); // the first line is cut
+    size = fs.fstatSync(fd).size;
+    const chunks = [];
+    let pos = size;
+    let newlines = 0;
+    while (pos > 0 && newlines <= DEDUP_LINES) {
+      const len = Math.min(CHUNK, pos);
+      pos -= len;
+      const buf = Buffer.alloc(len);
+      let got = 0;
+      while (got < len) {
+        const n = fs.readSync(fd, buf, got, len - got, pos + got);
+        if (n === 0) break;
+        got += n;
+      }
+      const piece = buf.subarray(0, got);
+      for (const byte of piece) if (byte === 10) newlines++;
+      chunks.unshift(piece);
+    }
+    const all = Buffer.concat(chunks);
+    if (size > 0) endsInNewline = all[all.length - 1] === 10;
+    text = all.toString('utf8');
+    if (pos > 0) text = text.slice(text.indexOf('\n') + 1); // the first line is cut
   } finally {
     fs.closeSync(fd);
   }
@@ -67,9 +87,10 @@ function recentKeys(file) {
   for (const line of text.split(/\r?\n/).filter(Boolean).slice(-DEDUP_LINES)) {
     try { const o = JSON.parse(line); if (o && typeof o.key === 'string') keys.add(o.key); } catch { /* a cut or foreign line */ }
   }
-  return keys;
+  return { keys, size, endsInNewline };
 }
 
+// A last line cut short (a short write) or missing only its newline gets the new event on a line of its own.
 function appendEvent({ dir, event, now, account, validate = validateEvent }) {
   const full = completeEvent({ event, now, account });
   const verdict = validate(full);
@@ -77,8 +98,10 @@ function appendEvent({ dir, event, now, account, validate = validateEvent }) {
   const file = eventsFile(dir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   files.refuseLink(file);
-  if (recentKeys(file).has(full.key)) return { written: false, event: full };
-  fs.appendFileSync(file, `${JSON.stringify(full)}\n`, { mode: 0o600 });
+  const { keys, size, endsInNewline } = recentKeys(file);
+  if (keys.has(full.key)) return { written: false, event: full };
+  const lead = size > 0 && !endsInNewline ? '\n' : '';
+  fs.appendFileSync(file, `${lead}${JSON.stringify(full)}\n`, { mode: 0o600 });
   return { written: true, event: full };
 }
 
@@ -93,25 +116,42 @@ function readWaiting(dir) {
   } catch { return {}; }
 }
 
-// The wait's event is written when its scope has none recorded. The completed event is recorded first, then
-// appended: a crash between leaves the record, and the next call appends the same key (skipped when already there).
+// A wait's record in waiting.json is {since, event, appended}. The completed event is recorded first (appended false),
+// then appended, then the record is marked appended: a crash between leaves a record whose event the next call (or
+// endWait) appends once, by key. A new reason for the same scope is a new wait: the old event is settled, then the
+// new one written. -> { written, healed }
+function settle(dir, waits, scope, { now, account, validate }) {
+  const rec = waits[scope];
+  if (!rec || rec.appended) return false;
+  const { written } = appendEvent({ dir, event: rec.event, now, account, validate });
+  rec.appended = true;
+  files.writeJsonAtomic(waitingFile(dir), waits);
+  return written;
+}
+
 function startWait({ dir, scope, event, now, account, validate = validateEvent }) {
   const waits = readWaiting(dir);
-  if (waits[scope]) {
-    const again = appendEvent({ dir, event: waits[scope].event, now, account, validate });
-    return { written: false, healed: again.written };
+  const rec = waits[scope];
+  if (rec && rec.event.reason === event.reason) {
+    return { written: false, healed: settle(dir, waits, scope, { now, account, validate }) };
   }
   const full = completeEvent({ event, now, account });
   const verdict = validate(full);
   if (!verdict.ok) throw invalid(full, verdict.errors);
-  waits[scope] = { since: full.at, event: full };
+  const healed = settle(dir, waits, scope, { now, account, validate });
+  waits[scope] = { since: full.at, event: full, appended: false };
   files.writeJsonAtomic(waitingFile(dir), waits);
-  return { written: appendEvent({ dir, event: full, now, account, validate }).written, healed: false };
+  const { written } = appendEvent({ dir, event: full, now, account, validate });
+  waits[scope].appended = true;
+  files.writeJsonAtomic(waitingFile(dir), waits);
+  return { written, healed };
 }
 
-function endWait({ dir, scope }) {
+// Ends a wait; one recorded but not yet appended is appended first, so its event is never lost.
+function endWait({ dir, scope, now, account, validate = validateEvent }) {
   const waits = readWaiting(dir);
   if (!waits[scope]) return false;
+  settle(dir, waits, scope, { now, account, validate });
   delete waits[scope];
   files.writeJsonAtomic(waitingFile(dir), waits);
   return true;

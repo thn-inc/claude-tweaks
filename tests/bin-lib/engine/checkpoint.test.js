@@ -146,11 +146,69 @@ test('a checkpoint that is a link is not written through', () => {
   assert.strictEqual(fs.readFileSync(target, 'utf8'), 'keep');
 });
 
-test('removeItem removes an items folder and refuses any other', () => {
+test('removeItem removes an items folder and refuses any other, items/.. included', () => {
   const { dir, i } = item();
+  assert.throws(() => cp.removeItem(`${dir}${path.sep}items${path.sep}..`), (e) => e.code === 'CHECKPOINT_BAD_ITEM');
+  assert.strictEqual(fs.existsSync(dir), true);
   cp.writeCard(i, 'x');
   cp.removeItem(i);
   assert.strictEqual(fs.existsSync(i), false);
   assert.throws(() => cp.removeItem(dir), (e) => e.code === 'CHECKPOINT_BAD_ITEM');
   assert.strictEqual(fs.existsSync(dir), true);
+});
+
+test('move stopped before its append leaves the patch and pending on disk, and replay ends in one line', () => {
+  const { dir, i } = item();
+  let calls = 0;
+  const validate = (e) => { if (++calls === 2) throw new Error('stopped before the append'); return require(path.join(LIB, 'engine', 'shapes')).validateEvent(e); };
+  const patch = { last: { station: 'build', step: 'implement', try: 2 } };
+  assert.throws(() => cp.move({ dir, itemDir: i, checkpoint: EXAMPLE, patch, event: started, now: NOW, account: 'a1', validate }), /stopped before/);
+  const onDisk = cp.readCheckpoint(i);
+  assert.strictEqual(onDisk.last.try, 2);
+  assert.strictEqual(onDisk.pending.kind, 'started');
+  assert.deepStrictEqual(eventLines(dir), []);
+  const r = cp.replayPending({ dir, itemDir: i, now: NOW, account: 'a1' });
+  assert.deepStrictEqual([r.replayed, r.written, eventLines(dir).length], [true, true, 1]);
+});
+
+test('move whose final write fails leaves the event appended and pending set, and replay does not double it', () => {
+  const { dir, i } = item();
+  const real = fs.renameSync;
+  let renames = 0;
+  fs.renameSync = (...a) => { if (++renames === 2) throw new Error('EIO on the second checkpoint write'); return real(...a); };
+  try { assert.throws(() => cp.move({ dir, itemDir: i, checkpoint: EXAMPLE, event: started, now: NOW, account: 'a1' }), /EIO/); } finally { fs.renameSync = real; }
+  assert.strictEqual(eventLines(dir).length, 1);
+  assert.ok(cp.readCheckpoint(i).pending);
+  const r = cp.replayPending({ dir, itemDir: i, now: NOW, account: 'a1' });
+  assert.deepStrictEqual([r.replayed, r.written, eventLines(dir).length], [true, false, 1]);
+});
+
+test('move appends an unreplayed pending first, even when the passed checkpoint is a stale copy', () => {
+  const { dir, i } = item();
+  let calls = 0;
+  const shapes = require(path.join(LIB, 'engine', 'shapes'));
+  const validate = (e) => { if (++calls === 2) throw new Error('stopped'); return shapes.validateEvent(e); };
+  assert.throws(() => cp.move({ dir, itemDir: i, checkpoint: EXAMPLE, event: started, now: NOW, account: 'a1', validate }), /stopped/);
+  cp.move({ dir, itemDir: i, checkpoint: EXAMPLE, event: { ...started, try: 3 }, now: NOW, account: 'a1' });
+  assert.deepStrictEqual(eventLines(dir).map((l) => l.try), [2, 3]);
+});
+
+test('additive fields are checked inside: ends reason and card, held question, pending key', () => {
+  const { i } = item();
+  for (const [key, bad] of [['ends', [{ outcome: 'ended', reason: 5 }]], ['ends', [{ outcome: 'ended', card: 5 }]], ['held', { reason: 'gap', text: 't', question: 5 }], ['pending', {}]]) {
+    assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), new RegExp(`${key} must be`));
+  }
+});
+
+test('sweepTemps removes stranded temporary files older than the minimum age, from the engine folder, requests and items', () => {
+  const files = require(path.join(LIB, 'engine', 'files'));
+  const { dir, i } = item();
+  fs.mkdirSync(path.join(dir, 'requests'));
+  const strays = [path.join(dir, '.lock.tmp-1-abcd1234'), path.join(dir, 'requests', '.1-ab.json.tmp-2-abcd1234'), path.join(i, '.checkpoint.json.tmp-3-abcd1234')];
+  for (const f of strays) fs.writeFileSync(f, 'x');
+  fs.writeFileSync(path.join(i, 'checkpoint.json'), '{}');
+  assert.strictEqual(files.sweepEngine(dir), 0); // too young
+  assert.strictEqual(files.sweepEngine(dir, { minAgeMs: 60000, now: Date.now() + 120000 }), 3);
+  assert.ok(strays.every((f) => !fs.existsSync(f)));
+  assert.ok(fs.existsSync(path.join(i, 'checkpoint.json')));
 });

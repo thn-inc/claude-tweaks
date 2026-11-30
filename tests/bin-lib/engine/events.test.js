@@ -94,3 +94,58 @@ test('an invalid wait event throws and records nothing', () => {
   assert.throws(() => ev.startWait({ dir, scope: 'machine', event: { ...waiting, reason: 'bored' }, now: NOW, account: 'a1' }), /reason/);
   assert.strictEqual(fs.existsSync(path.join(dir, 'waiting.json')), false);
 });
+
+test('a wait whose reason changes is written again; the old one is not repeated', () => {
+  const dir = tmp();
+  ev.startWait({ dir, scope: 'machine', event: waiting, now: NOW, account: 'a1' });
+  const r = ev.startWait({ dir, scope: 'machine', event: { ...waiting, reason: 'tokens' }, now: NOW, account: 'a1' });
+  assert.strictEqual(r.written, true);
+  assert.deepStrictEqual(lines(dir).map((l) => l.reason), ['no-allowance', 'tokens']);
+  assert.strictEqual(ev.startWait({ dir, scope: 'machine', event: { ...waiting, reason: 'tokens' }, now: NOW, account: 'a1' }).written, false);
+  assert.strictEqual(lines(dir).length, 2);
+});
+
+test('a running wait is not written again after 200 other events', () => {
+  const dir = tmp();
+  ev.startWait({ dir, scope: 'machine', event: waiting, now: NOW, account: 'a1' });
+  for (let i = 0; i < ev.DEDUP_LINES + 5; i++) ev.appendEvent({ dir, event: { ...started, try: i + 1 }, now: NOW, account: 'a1' });
+  const r = ev.startWait({ dir, scope: 'machine', event: waiting, now: NOW, account: 'a1' });
+  assert.deepStrictEqual(r, { written: false, healed: false });
+  assert.strictEqual(lines(dir).filter((l) => l.kind === 'waiting').length, 1);
+});
+
+test('endWait after a crash between the record and the append still writes the wait event', () => {
+  const dir = tmp();
+  const full = ev.completeEvent({ event: waiting, now: NOW, account: 'a1' });
+  fs.writeFileSync(path.join(dir, 'waiting.json'), JSON.stringify({ machine: { since: full.at, event: full, appended: false } }));
+  assert.strictEqual(ev.endWait({ dir, scope: 'machine', now: NOW, account: 'a1' }), true);
+  assert.strictEqual(lines(dir).length, 1);
+  assert.deepStrictEqual(ev.readWaiting(dir), {});
+});
+
+test('an append after a cut-off last line, or a last line missing its newline, lands on a line of its own', () => {
+  const file = (dir) => path.join(dir, 'events.jsonl');
+  const dir = tmp();
+  const first = ev.appendEvent({ dir, event: started, now: NOW, account: 'a1' }).event;
+  fs.appendFileSync(file(dir), '{"v":2,"key":"cut');
+  ev.appendEvent({ dir, event: { ...started, try: 2 }, now: NOW, account: 'a1' });
+  const text = fs.readFileSync(file(dir), 'utf8').split('\n').filter(Boolean);
+  assert.strictEqual(text.length, 3);
+  assert.deepStrictEqual([JSON.parse(text[0]).key, JSON.parse(text[2]).try], [first.key, 2]);
+  const dir2 = tmp();
+  const a = ev.appendEvent({ dir: dir2, event: started, now: NOW, account: 'a1' }).event;
+  fs.writeFileSync(file(dir2), JSON.stringify(a)); // complete line, newline lost
+  assert.strictEqual(ev.appendEvent({ dir: dir2, event: a, now: NOW, account: 'a1' }).written, false); // its key still counts
+  ev.appendEvent({ dir: dir2, event: { ...started, try: 2 }, now: NOW, account: 'a1' });
+  assert.deepStrictEqual(lines(dir2).map((l) => l.try), [1, 2]);
+});
+
+test('lines over 1.3 KB do not shrink the 200-line window, and a long last line does not hide its key', () => {
+  const dir = tmp();
+  const pad = 'x'.repeat(2000);
+  const first = ev.appendEvent({ dir, event: { repo: 'thn-inc/claude-tweaks', item: 7001, kind: 'held', text: pad }, now: NOW, account: 'a1' });
+  for (let i = 0; i < 150; i++) ev.appendEvent({ dir, event: { repo: null, item: null, kind: 'held', text: pad + i }, now: NOW, account: 'a1' });
+  assert.strictEqual(ev.appendEvent({ dir, event: first.event, now: NOW, account: 'a1' }).written, false);
+  const long = ev.appendEvent({ dir, event: { repo: null, item: null, kind: 'held', text: 'y'.repeat(400 * 1024) }, now: NOW, account: 'a1' });
+  assert.strictEqual(ev.appendEvent({ dir, event: long.event, now: NOW, account: 'a1' }).written, false);
+});

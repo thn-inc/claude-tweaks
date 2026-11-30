@@ -28,12 +28,12 @@ const ADDITIVE = Object.freeze({
   visit: [isCount, 'a non-negative integer'],
   starts: [isCount, 'a non-negative integer'],
   startTree: [orNull(isStr), 'a string or null'],
-  ends: [(v) => Array.isArray(v) && v.every((e) => isObject(e) && isStr(e.outcome)), 'an array of {outcome, reason, card}'],
+  ends: [(v) => Array.isArray(v) && v.every((e) => isObject(e) && isStr(e.outcome) && (e.reason === undefined || orNull(isStr)(e.reason)) && (e.card === undefined || orNull(isStr)(e.card))), 'an array of {outcome, reason, card} with string or null reason and card'],
   engine: [orNull((v) => isObject(v) && Number.isInteger(v.pid) && isStr(v.bootId)), 'null or {pid, bootId}'],
   committing: [orNull((v) => isObject(v) && isStr(v.tree) && isStr(v.parent)), 'null or {tree, parent}'],
-  held: [orNull((v) => isObject(v) && isStr(v.reason) && isStr(v.text)), 'null or {reason, text, question?}'],
+  held: [orNull((v) => isObject(v) && isStr(v.reason) && isStr(v.text) && (v.question === undefined || isStr(v.question))), 'null or {reason, text, question?} with a string question'],
   tested: [(v) => typeof v === 'boolean', 'a boolean'],
-  pending: [orNull(isObject), 'null or an event'],
+  pending: [orNull((v) => isObject(v) && isStr(v.key)), 'null or an event with a string key'],
 });
 
 function checkpointErrors(checkpoint) {
@@ -111,6 +111,10 @@ function move({ dir, itemDir: item, checkpoint, patch = {}, event, now, account,
     err.errors = verdict.errors;
     throw err;
   }
+  // An earlier move that stopped before its append left `pending` on disk; the passed object may be a stale copy, so
+  // the disk is read: that event is appended first, or the next write would overwrite it.
+  const onDisk = readCheckpoint(item);
+  if (onDisk && onDisk.pending) appendEvent({ dir, event: onDisk.pending, now, account, validate });
   const pending = writeCheckpoint(item, bump(checkpoint, { ...patch, pending: full }), now);
   const { written } = appendEvent({ dir, event: full, now, account, validate });
   const done = writeCheckpoint(item, bump(pending, { pending: undefined }), now);
@@ -145,8 +149,9 @@ const writeMaterial = (item, material) => writeObject(item, 'material.json', mat
 
 // Removes an item's folder; refuses a path that is not an items/{name} folder.
 function removeItem(item) {
-  if (path.basename(path.dirname(item)) !== 'items') throw named('CHECKPOINT_BAD_ITEM', 'removeItem takes an items/{name} folder');
-  fs.rmSync(item, { recursive: true, force: true });
+  const resolved = path.resolve(item);
+  if (path.basename(path.dirname(resolved)) !== 'items') throw named('CHECKPOINT_BAD_ITEM', 'removeItem takes an items/{name} folder');
+  fs.rmSync(resolved, { recursive: true, force: true });
 }
 
 module.exports = {

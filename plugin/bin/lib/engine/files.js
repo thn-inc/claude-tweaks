@@ -60,4 +60,31 @@ function writeAtomic(file, text) {
 
 const writeJsonAtomic = (file, value) => writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
 
-module.exports = { hex, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic };
+// A crash between writeTemp and the rename strands `.{name}.tmp-{pid}-{hex}`. The lock holder calls sweepEngine at
+// startup (Task 9 wires it): it removes such files older than minAgeMs (a live writer's, such as a contender's lock
+// temporary or a request being written, is younger) from the engine folder, requests/ and each item folder.
+const TEMP = /^\..+\.tmp-\d+-[0-9a-f]+$/;
+function sweepTemps(dir, { minAgeMs = 60000, now = Date.now() } = {}) {
+  let removed = 0;
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return 0; }
+  for (const name of names) {
+    if (!TEMP.test(name)) continue;
+    const file = path.join(dir, name);
+    try {
+      const st = fs.lstatSync(file);
+      if (st.isFile() && now - st.mtimeMs >= minAgeMs) { fs.unlinkSync(file); removed++; }
+    } catch { /* gone already */ }
+  }
+  return removed;
+}
+
+function sweepEngine(dir, opts) {
+  let removed = sweepTemps(dir, opts) + sweepTemps(path.join(dir, 'requests'), opts);
+  let items = [];
+  try { items = fs.readdirSync(path.join(dir, 'items'), { withFileTypes: true }).filter((e) => e.isDirectory()); } catch { /* none */ }
+  for (const e of items) removed += sweepTemps(path.join(dir, 'items', e.name), opts);
+  return removed;
+}
+
+module.exports = { hex, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine };

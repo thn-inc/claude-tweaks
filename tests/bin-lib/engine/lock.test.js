@@ -144,9 +144,101 @@ test('engineDir: override, HOME, and a missing HOME fails with a named error', (
   assert.throws(() => lock.engineDir({}), (e) => e.code === 'ENGINE_NO_HOME' && /HOME/.test(e.message));
 });
 
-test('bootId: macOS sysctl through exec, Linux file, nothing readable', () => {
-  const exec = (cmd, args) => { assert.deepStrictEqual([cmd, ...args], ['sysctl', '-n', 'kern.boottime']); return '{ sec = 1700000000, usec = 5 } Tue Nov 14 2023'; };
-  assert.strictEqual(lock.bootId({ platform: 'darwin', exec }), '1700000000');
+test('bootId: macOS boot session uuid through /usr/sbin/sysctl, Linux file, nothing readable is null', () => {
+  const uuid = '2F1A5C3E-0B7D-4C58-9E21-6A0D3B8F4E19';
+  const exec = (cmd, args) => { assert.deepStrictEqual([cmd, ...args], ['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid']); return `${uuid}\n`; };
+  assert.strictEqual(lock.bootId({ platform: 'darwin', exec }), uuid);
+  // a value that is not a uuid is not taken
+  assert.strictEqual(lock.bootId({ platform: 'darwin', exec: () => '{ sec = 170 }', readFile: () => { throw new Error('no'); } }), null);
   assert.strictEqual(lock.bootId({ platform: 'linux', readFile: () => 'abc-123\n' }), 'abc-123');
-  assert.strictEqual(lock.bootId({ platform: 'darwin', exec: () => { throw new Error('no'); }, readFile: () => { throw new Error('no'); } }), 'unknown');
+  assert.strictEqual(lock.bootId({ platform: 'darwin', exec: () => { throw new Error('no'); }, readFile: () => { throw new Error('no'); } }), null);
+});
+
+test('an unreadable boot id never makes a live lock stale, on either side', () => {
+  const dir = tmp();
+  assert.strictEqual(lock.acquire({ dir, pid: 100, bootId: '170', alive, now: NOW }).held, true);
+  const r = lock.acquire({ dir, pid: 200, bootId: null, alive, now: NOW });
+  assert.deepStrictEqual({ held: r.held, pid: r.owner.pid }, { held: false, pid: 100 });
+  const dir2 = tmp();
+  assert.strictEqual(lock.acquire({ dir: dir2, pid: 100, bootId: null, alive, now: NOW }).held, true);
+  assert.strictEqual(lock.acquire({ dir: dir2, pid: 200, bootId: '170', alive, now: NOW }).held, false);
+});
+
+test('two or more dead take files in a chain do not block a takeover', () => {
+  const dir = tmp();
+  const h = (t) => `lock.take-${require('node:crypto').createHash('sha1').update(t).digest('hex').slice(0, 16)}`;
+  const stale = JSON.stringify({ pid: 999, bootId: BOOT, since: 'x', nonce: 'n0' });
+  const t1 = JSON.stringify({ pid: 998, bootId: BOOT, since: 'x', nonce: 'n1' });
+  const t2 = JSON.stringify({ pid: 997, bootId: BOOT, since: 'x', nonce: 'n2' });
+  fs.writeFileSync(lockPath(dir), stale);
+  fs.writeFileSync(path.join(dir, h(stale)), t1);
+  fs.writeFileSync(path.join(dir, h(t1)), t2);
+  assert.strictEqual(take(dir, 200).held, true);
+  assert.deepStrictEqual(folder(dir), ['lock']);
+});
+
+test('a take file from another boot is dead even when its pid is alive; one from this boot with a live pid blocks', () => {
+  const dir = tmp();
+  const stale = JSON.stringify({ pid: 999, bootId: BOOT, since: 'x', nonce: 'n0' });
+  fs.writeFileSync(lockPath(dir), stale);
+  const name = `lock.take-${require('node:crypto').createHash('sha1').update(stale).digest('hex').slice(0, 16)}`;
+  fs.writeFileSync(path.join(dir, name), JSON.stringify({ pid: 300, bootId: 'boot-0', since: 'x', nonce: 'n1' }));
+  assert.strictEqual(take(dir, 200).held, true);
+});
+
+test('a take file whose boot id is unknown, with a live pid, blocks a takeover', () => {
+  const dir = tmp();
+  const stale = JSON.stringify({ pid: 999, bootId: BOOT, since: 'x', nonce: 'n0' });
+  fs.writeFileSync(lockPath(dir), stale);
+  const name = `lock.take-${require('node:crypto').createHash('sha1').update(stale).digest('hex').slice(0, 16)}`;
+  fs.writeFileSync(path.join(dir, name), JSON.stringify({ pid: 300, bootId: null, since: 'x', nonce: 'n1' }));
+  const r = take(dir, 200);
+  assert.deepStrictEqual({ held: r.held, pid: r.owner.pid }, { held: false, pid: 300 });
+});
+
+test('a failure after winning the take removes only the caller\'s own take file, not a dead owner\'s', () => {
+  const dir = tmp();
+  const stale = JSON.stringify({ pid: 999, bootId: BOOT, since: 'x', nonce: 'n0' });
+  const h = (t) => `lock.take-${require('node:crypto').createHash('sha1').update(t).digest('hex').slice(0, 16)}`;
+  const deadTake = JSON.stringify({ pid: 998, bootId: BOOT, since: 'x', nonce: 'n1' });
+  fs.writeFileSync(lockPath(dir), stale);
+  fs.writeFileSync(path.join(dir, h(stale)), deadTake);
+  const real = fs.renameSync;
+  fs.renameSync = () => { const e = new Error('EIO'); e.code = 'EIO'; throw e; };
+  try { assert.throws(() => take(dir, 200), /EIO/); } finally { fs.renameSync = real; }
+  assert.deepStrictEqual(folder(dir), ['lock', h(stale)]);
+});
+
+test('the winner finding the lock gone or stale retries and ends up holding it', () => {
+  const dir = tmp();
+  plant(dir, { pid: 999, bootId: BOOT });
+  let fired = false;
+  const seamAlive = (pid) => {
+    if (pid === 999 && !fired) { fired = true; fs.unlinkSync(lockPath(dir)); } // the lock vanishes after the stale read
+    return alive(pid);
+  };
+  const r = lock.acquire({ dir, pid: 100, bootId: BOOT, alive: seamAlive, now: NOW });
+  assert.strictEqual(r.held, true);
+});
+
+test('takeRequests saves each request before deleting its file; a failing save leaves the file', () => {
+  const dir = tmp();
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1], unchecked: false } });
+  const seen = [];
+  const got = lock.takeRequests({ dir, save: (req, name) => seen.push([req.numbers, fs.existsSync(path.join(dir, 'requests', name))]) });
+  assert.deepStrictEqual(seen, [[[1], true]]);
+  assert.strictEqual(got.length, 1);
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [2], unchecked: false } });
+  assert.throws(() => lock.takeRequests({ dir, save: () => { throw new Error('disk full'); } }), /disk full/);
+  assert.strictEqual(fs.readdirSync(path.join(dir, 'requests')).length, 1);
+  assert.deepStrictEqual(lock.takeRequests({ dir }).map((r) => r.numbers), [[2]]);
+});
+
+test('a read error on a request is not "bad": it propagates and the file stays', () => {
+  const dir = tmp();
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1], unchecked: false } });
+  const real = fs.readFileSync;
+  fs.readFileSync = (f, ...rest) => { if (String(f).includes(path.join('requests', ''))) { const e = new Error('EMFILE'); e.code = 'EMFILE'; throw e; } return real(f, ...rest); };
+  try { assert.throws(() => lock.takeRequests({ dir }), /EMFILE/); } finally { fs.readFileSync = real; }
+  assert.strictEqual(fs.readdirSync(path.join(dir, 'requests')).length, 1);
 });

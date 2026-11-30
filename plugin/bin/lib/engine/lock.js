@@ -8,13 +8,15 @@
 //    owner there means held: false. The winner re-reads `lock` and renames its own over it only when the text is still
 //    the stale one; otherwise it removes its take file and reports held: false. No "unlink then create".
 //  - release removes the lock only when pid, boot id and nonce are the caller's own.
-// Hand-over requests live in `requests/`, one JSON file each, consumed exactly once (a rename claims a file).
-// `bootId` reads the machine's boot through injected deps (no child_process here). Windows is not a target for the
+// Hand-over requests live in `requests/`, one JSON file each; the lock holder reads, saves, then deletes each one.
+// `bootId` reads the machine's boot through injected deps (no child_process here); a boot id counts as different only
+// when both sides are known. Windows is not a target for the
 // lock; the module loads and the pure parts work anywhere.
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const files = require('./files');
+const { lstatType } = require('../path-guard');
 
 const TAKE_CHAIN_LIMIT = 16;
 const ACQUIRE_ATTEMPTS = 5;
@@ -30,23 +32,27 @@ function engineDir(env = process.env) {
   return path.join(home, '.claude-tweaks', 'engine');
 }
 
-// deps: { platform, exec(cmd, args) -> string, readFile(path) -> string }. A boot that cannot be read yields
-// 'unknown', which compares equal to itself: the pid check then carries the staleness alone.
+// deps: { platform, exec(cmd, args) -> string, readFile(path) -> string }. The boot id is a machine's boot session,
+// read as text: macOS `kern.bootsessionuuid` (kern.boottime moves when the wall clock is stepped, so it is no id),
+// else Linux's boot_id. null when none can be read: a lock then counts as from another boot only when both boot ids
+// are known (sameBoot), so an unreadable one never makes a live lock stale.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SYSCTL = '/usr/sbin/sysctl';
 function bootId({ platform = process.platform, exec: runCommand, readFile = (f) => fs.readFileSync(f, 'utf8') } = {}) {
   if (platform === 'darwin' && typeof runCommand === 'function') {
     try {
-      const out = String(runCommand('sysctl', ['-n', 'kern.boottime'])).trim();
-      const m = /sec\s*=\s*(\d+)/.exec(out);
-      if (m) return m[1];
-      if (out) return out;
+      const out = String(runCommand(SYSCTL, ['-n', 'kern.bootsessionuuid'])).trim();
+      if (UUID.test(out)) return out;
     } catch { /* fall through to the Linux source */ }
   }
   try {
     const id = String(readFile('/proc/sys/kernel/random/boot_id')).trim();
     if (id) return id;
   } catch { /* no boot id on this platform */ }
-  return 'unknown';
+  return null;
 }
+
+const sameBoot = (a, b) => a === null || b === null || a === undefined || b === undefined || a === b;
 
 const hashOf = (text) => crypto.createHash('sha1').update(text).digest('hex').slice(0, 16);
 const toIso = (now) => {
@@ -57,7 +63,7 @@ const toIso = (now) => {
 function parseOwner(text) {
   try {
     const o = JSON.parse(text);
-    if (o && typeof o === 'object' && Number.isInteger(o.pid) && typeof o.bootId === 'string') return o;
+    if (o && typeof o === 'object' && Number.isInteger(o.pid) && (o.bootId === null || typeof o.bootId === 'string')) return o;
   } catch { /* unparseable */ }
   return null;
 }
@@ -94,7 +100,7 @@ function readLock(dir) {
 
 function isStale(text, { bootId: boot, alive }) {
   const o = parseOwner(text);
-  return !o || o.bootId !== boot || !alive(o.pid);
+  return !o || !sameBoot(o.bootId, boot) || !alive(o.pid);
 }
 
 // -> { held: true, nonce } | { held: false, owner: { pid, bootId, since } }
@@ -115,38 +121,50 @@ function acquire({ dir, pid, bootId: boot, alive, now }) {
   return { held: false, owner: lost ? lost.owner : ownerView(null) };
 }
 
-// Win `lock.take-{hash}` for the stale text, then replace the lock when it still reads as that text.
+// Win `lock.take-{hash}` for the stale text, then replace the lock when it still reads as that text. A dead owner's
+// take file is removed only once the takeover is settled (renamed, or the lock text turned out different): a failure
+// in between removes the caller's own file alone, so a later contender cannot win two names of one chain.
 function takeOver({ dir, stale, mine, pid, bootId: boot, alive, nonce, now }) {
   const takeText = JSON.stringify({ pid, bootId: boot, since: toIso(now), nonce });
-  const created = [];
-  const cleanup = () => created.forEach((f) => { try { fs.unlinkSync(f); } catch { /* already gone */ } });
+  const dead = [];
+  let own = null;
   let name = `lock.take-${hashOf(stale)}`;
-  let won = false;
-  for (let i = 0; i < TAKE_CHAIN_LIMIT && !won; i++) {
+  for (let i = 0; i < TAKE_CHAIN_LIMIT && !own; i++) {
     const file = path.join(dir, name);
-    if (createExclusive(file, takeText)) { created.push(file); won = true; break; }
+    if (createExclusive(file, takeText)) { own = file; break; }
     let other;
     try { other = fs.readFileSync(file, 'utf8'); } catch (err) {
       if (err.code === 'ENOENT') continue; // the holder finished between our create and read: same name again
       throw err;
     }
     const o = parseOwner(other);
-    if (o && o.bootId === boot && alive(o.pid)) return { held: false, final: true, owner: ownerView(o) };
+    if (o && sameBoot(o.bootId, boot) && alive(o.pid)) return { held: false, final: true, owner: ownerView(o) };
     name = `lock.take-${hashOf(other)}`; // its owner is gone: the next name in the chain
-    created.push(file); // a dead owner's file is ours to remove once we hold the chain's end
+    dead.push(file);
   }
-  if (!won) { created.length = 0; return { held: false, final: false, owner: ownerView(parseOwner(stale)) }; }
+  if (!own) return { held: false, final: false, owner: ownerView(parseOwner(stale)) };
+  const rm = (f) => { try { fs.unlinkSync(f); } catch { /* already gone */ } };
+  let outcome;
   try {
-    const now2 = readLock(dir);
-    if (now2 === stale) {
+    const current = readLock(dir);
+    if (current === stale) {
       const tmp = files.writeTemp(lockFile(dir), mine);
-      try { fs.renameSync(tmp, lockFile(dir)); } catch (err) { try { fs.unlinkSync(tmp); } catch { /* gone */ } throw err; }
-      return { held: true };
+      try { fs.renameSync(tmp, lockFile(dir)); } catch (err) { rm(tmp); throw err; }
+      outcome = { held: true };
+    } else {
+      // The lock changed under us. Gone, or naming a dead owner: retry from the top; a live owner: it holds the lock.
+      const o = current === null ? null : parseOwner(current);
+      outcome = current === null || isStale(current, { bootId: boot, alive })
+        ? { held: false, final: false, owner: ownerView(o) }
+        : { held: false, final: true, owner: ownerView(o) };
     }
-    return { held: false, final: true, owner: ownerView(now2 === null ? null : parseOwner(now2)) };
-  } finally {
-    cleanup();
+  } catch (err) {
+    rm(own);
+    throw err;
   }
+  rm(own);
+  dead.forEach(rm);
+  return outcome;
 }
 
 function release({ dir, pid, bootId: boot, nonce }) {
@@ -166,9 +184,11 @@ function writeRequest({ dir, request, now }) {
   return file;
 }
 
-// Each file is claimed by a rename, so two takers never both read one. The result is an array of the requests, with
-// a non-enumerable `bad`: the files that did not parse (deleted).
-function takeRequests({ dir }) {
+// Only the lock holder takes requests. Each file is read, handed to `save` (the engine's own copy, written before the
+// file goes), then deleted, so a crash between leaves the request to be taken again. Only a file that does not parse
+// (or is not a regular file) is `bad`: it is deleted and reported; a read error propagates and leaves the file. The
+// result is an array of the requests with a non-enumerable `bad`.
+function takeRequests({ dir, save }) {
   const out = [];
   const bad = [];
   let names = [];
@@ -177,21 +197,23 @@ function takeRequests({ dir }) {
   }
   for (const name of names) {
     const file = path.join(requestsDir(dir), name);
-    const claimed = `${file}.taking-${process.pid}-${files.hex(4)}`;
-    try { fs.renameSync(file, claimed); } catch (err) {
-      if (err.code === 'ENOENT') continue; // another taker has it
-      throw err;
+    let parsed;
+    let reason = null;
+    if (lstatType(file).type !== 'file') reason = 'not a regular file';
+    else {
+      const text = fs.readFileSync(file, 'utf8');
+      try {
+        parsed = JSON.parse(text);
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) reason = 'not an object';
+      } catch (err) { reason = err.message; }
     }
-    try {
-      if (files.refuseLink(claimed) !== 'file') throw new Error('not a regular file');
-      const parsed = JSON.parse(fs.readFileSync(claimed, 'utf8'));
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
+    if (reason) {
+      bad.push({ file: name, error: reason });
+    } else {
+      if (typeof save === 'function') save(parsed, name);
       out.push(parsed);
-    } catch (err) {
-      bad.push({ file: name, error: err.message });
-    } finally {
-      try { fs.rmSync(claimed, { force: true }); } catch { /* best effort */ }
     }
+    try { fs.unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
   }
   Object.defineProperty(out, 'bad', { value: bad, enumerable: false });
   return out;
