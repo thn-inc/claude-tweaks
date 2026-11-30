@@ -6,7 +6,7 @@
   "waitingForYou": 5,
   "worker": { "silence": 600, "commandOutput": 20000 },
   "handoffCard": 4000,
-  "fit": { "fixedLoad": 9800, "charsPerToken": 3, "briefs": { "implement": 900, "review": 900 } },
+  "fit": { "fixedLoad": 10030, "trialRewrittenShare": 0, "charsPerToken": 3, "briefs": { "implement": 900, "review": 900 } },
   "stations": {
     "schedule": [
       { "step": "admit", "by": "code" },

@@ -23,7 +23,8 @@
 //   command: default deny, no network rule, no SecurityServer lookup. It blocked the same attempts, `.gitconfig`
 //   included, so git dies without testEnv's empty configuration. The whole `npm test` of this repository
 //   ran under these rules through tools/engine-sandbox-proof.js on 2026-11-30 and exited 1: a setup fault of its suite,
-//   with denials of loopback listens, git configuration files and an mkdtemp. The failures were not traced one by one.
+//   with denials of git configuration files (2108 lines), loopback listens, an mkdtemp, a stat and 22 lines of other
+//   denials. The failures were not traced one by one.
 // - Reads. The closed roots are those of the CLI's `blockReadsOutsideWorkingDirectories` (every user directory and
 //   mount point, not home alone) and the probed temporary and keychain directories. Terminals are closed too: a
 //   sandboxed command could open every one of the user's terminals for reading.

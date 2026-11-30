@@ -18,6 +18,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `handoff-card.txt` | In the item's folder | the engine | the engine |
 | `findings.json` | In the item's folder; the text is the reviewer's, written by the engine | the engine | the engine |
 | `workers/` | In the item's folder; the workers' output | the engine | the engine |
+| `workers/{name}.tally.jsonl` | In the item's folder; one worker's running token tally, appended after every message | the engine | the engine, which reads a partial one after a restart |
 
 ## Event kinds
 
@@ -115,7 +116,7 @@ Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `wei
 
 ## Where the shapes live
 
-- `plugin/engine/process.json` — the process data: stations, steps, limits, material kinds and the fit numbers.
+- `plugin/engine/process.json` — the process data: stations, steps, limits, material kinds and the fit numbers. `fit.fixedLoad` is measured, not pictured, and `fit.trialRewrittenShare` (optional, a number from 0 to 1) is the re-written share of the trial worker's tokens; both come from `tools/engine-measure.js` and are written down in `docs/engine-setup-measurements.md`.
 - `plugin/engine/briefs/{brief}.md` — where a later part puts the worker briefs; the fit test measures each against its pinned size in `fit.briefs`.
 - `plugin/engine/examples/` — one versioned example per shared file shape.
 - `tests/fixtures/engine/release-1/` — the first release's examples, frozen. A later release adds a `release-2/` beside it, and `tests/bin-lib/engine/release-compat.test.js` checks every release against the current validators.

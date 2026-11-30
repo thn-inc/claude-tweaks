@@ -147,3 +147,24 @@ test('the pinned-brief check goes red on a brief larger than its pin', () => {
   assert.strictEqual(entries.find((e) => e.step === 'build.implement').ok, false);
   assert.throws(() => assertFits(loadProcess(), { measuredBriefs: { implement: 50000 } }), /build\.implement: \d+ tokens is not under 60000/);
 });
+
+test('the fixed load is measured: not the pictured 9,800', () => {
+  assert.notStrictEqual(loadProcess().fit.fixedLoad, 9800);
+});
+
+test('fit.trialRewrittenShare: 0 and 1 pass, -0.1, 1.1, NaN and a string fail, absent passes', () => {
+  const withShare = (value) => {
+    const p = copy(loadProcess());
+    p.fit.trialRewrittenShare = value;
+    return validateProcess(p);
+  };
+  for (const ok of [0, 1, 0.25]) assert.strictEqual(withShare(ok).ok, true, String(ok));
+  for (const bad of [-0.1, 1.1, NaN, '0.5']) {
+    const r = withShare(bad);
+    assert.strictEqual(r.ok, false, String(bad));
+    assert.ok(r.errors.some((e) => e.includes('fit.trialRewrittenShare')), String(bad));
+  }
+  const absent = copy(loadProcess());
+  delete absent.fit.trialRewrittenShare;
+  assert.strictEqual(validateProcess(absent).ok, true);
+});

@@ -63,6 +63,10 @@ function validateProcess(proc) {
       for (const key of ['fixedLoad', 'charsPerToken']) {
         if (!isPosInt(proc.fit[key])) errors.push(`fit.${key} must be a positive integer`);
       }
+      const share = proc.fit.trialRewrittenShare;
+      if ('trialRewrittenShare' in proc.fit && !(typeof share === 'number' && Number.isFinite(share) && share >= 0 && share <= 1)) {
+        errors.push('fit.trialRewrittenShare must be a number from 0 to 1');
+      }
       if (!isObject(proc.fit.briefs)) errors.push('fit.briefs must be an object');
       else {
         for (const [name, n] of Object.entries(proc.fit.briefs)) {
