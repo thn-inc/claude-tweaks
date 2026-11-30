@@ -160,14 +160,19 @@ const writeAdmit = (item, admit) => writeObject(item, 'admit.json', admit);
 const readMaterial = (item) => readObject(item, 'material.json');
 const writeMaterial = (item, material) => writeObject(item, 'material.json', material);
 
+// The resolved path of an items/{name} folder; refuses any other path (what the engine may delete below).
+function assertItemFolder(item, what = 'removeItem') {
+  const resolved = path.resolve(item);
+  if (path.basename(path.dirname(resolved)) !== 'items') throw named('CHECKPOINT_BAD_ITEM', `${what} takes an items/{name} folder`);
+  return resolved;
+}
+
 // Removes an item's folder; refuses a path that is not an items/{name} folder.
 function removeItem(item) {
-  const resolved = path.resolve(item);
-  if (path.basename(path.dirname(resolved)) !== 'items') throw named('CHECKPOINT_BAD_ITEM', 'removeItem takes an items/{name} folder');
-  fs.rmSync(resolved, { recursive: true, force: true });
+  fs.rmSync(assertItemFolder(item), { recursive: true, force: true });
 }
 
 module.exports = {
   itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending,
-  readCard, writeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, removeItem, ADDITIVE,
+  readCard, writeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, removeItem, ADDITIVE,
 };
