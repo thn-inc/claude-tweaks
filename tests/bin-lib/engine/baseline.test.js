@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { readText } = require('../../helpers/read-skill');
+const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const { RULE, MAX_RECORDS, selectRuns, tokensOf, pointsOf, median, validateBaseline } = require(path.join(LIB, 'engine', 'baseline'));
 // The command line lives in tools/ (only worker.js under lib/engine/ may start a process).
@@ -336,9 +337,7 @@ test('a run whose sessionId and owner.sessionId differ is left out when either i
   assert.strictEqual(rec.points, 1.35);
 });
 
-// chmod 000 does not stop a read on Windows, and root reads through it anyway.
-const cannotDenyRead = process.platform === 'win32' || (typeof process.getuid === 'function' && process.getuid() === 0);
-test('an unreadable transcript skips its record and the run goes on', { skip: cannotDenyRead && 'file modes do not deny reads here' }, async () => {
+test('an unreadable transcript skips its record and the run goes on', chmodDenialSkip('root bypasses mode bits'), async () => {
   const w = world();
   w.addQualifying(1, { mergedAt: day(1) });
   w.addQualifying(2, { mergedAt: day(2) });
