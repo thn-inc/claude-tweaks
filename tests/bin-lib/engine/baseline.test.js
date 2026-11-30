@@ -8,8 +8,9 @@ const path = require('node:path');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const baseline = require(path.join(LIB, 'engine', 'baseline'));
-const { RULE, MAX_RECORDS, selectRuns, tokensOf, pointsOf, median, validateBaseline, run } = baseline;
+const { RULE, MAX_RECORDS, selectRuns, tokensOf, pointsOf, median, validateBaseline } = require(path.join(LIB, 'engine', 'baseline'));
+// The command line lives in tools/ (only worker.js under lib/engine/ may start a process).
+const { run } = require(path.join(__dirname, '..', '..', '..', 'tools', 'engine-baseline'));
 
 const WEIGHTS_FILE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'weights.json');
 const WEIGHTS = JSON.parse(readText(WEIGHTS_FILE));
@@ -200,6 +201,16 @@ test('a session shared by two runs is left out', () => {
   w.addRun('2026-11-02T000000-record-2', { sessionId: 'shared', pr: 102, ownerOnly: true });
   w.addRun('2026-11-03T000000-record-3', { sessionId: 'alone', pr: 103 });
   assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [3]);
+});
+
+test('a session that also served a run of another name is left out', () => {
+  const w = world();
+  w.addRun('2026-11-01T000000-record-7', { sessionId: 'both', pr: 107 });
+  w.addRun('2026-11-02T000000-record-7-standalone', { sessionId: 'both', pr: 108 });
+  w.addRun('2026-11-03T000000-record-8', { sessionId: 'spec-too', pr: 109 });
+  w.addRun('2026-11-04T000000-spec-8-9', { sessionId: 'spec-too', ownerOnly: true });
+  w.addRun('2026-11-05T000000-record-10', { sessionId: 'alone', pr: 110 });
+  assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [10]);
 });
 
 test('a driver-lane run, a standalone run and a multi-record run are left out', () => {

@@ -4,23 +4,16 @@
 // says which records were merged by their pull request and carried size:low, and the session transcripts (the main
 // one and every subagent one) give the tokens, weighted per million with the engine's weights.json.
 //
-// The maintainer runs it once by hand: `node plugin/bin/lib/engine/baseline.js [--archive <dir>] [--config-dir <dir>]
-// [--engine-dir <dir>]`. It writes baseline.json into the engine's folder on the machine ($CLAUDE_TWEAKS_ENGINE_DIR,
-// else ~/.claude-tweaks/engine); that file is never committed, and its validator lives here, not in shapes.js. The
-// tests build their own fixture archive, transcripts and fake gh runner.
-//
-// Exit codes: 0 written; 1 weights.json missing or invalid, the archive unreadable or the main checkout not found;
-// 2 a bad flag.
+// The maintainer runs it once by hand through tools/engine-baseline.js, which supplies the real gh runner and writes
+// baseline.json into the engine's folder on the machine ($CLAUDE_TWEAKS_ENGINE_DIR, else ~/.claude-tweaks/engine);
+// that file is never committed, and its validator lives here, not in shapes.js. This module starts no process (only
+// worker.js under lib/engine/ may, behind the sandbox guard): gh comes in as the `runner` parameter. The tests build
+// their own fixture archive, transcripts and fake gh runner.
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
 const { readUsage, locateTranscripts, subagentsDirFor } = require('../timing/transcript');
-const { validateWeights, WEIGHT_MODELS, TOKEN_KINDS, result } = require('./shapes');
-const { ghOptions } = require('../repo-resolve');
-const { writeFileAtomic } = require('../atomic-write');
+const { WEIGHT_MODELS, TOKEN_KINDS, result } = require('./shapes');
 const { lstatType } = require('../path-guard');
-const { GH_TIMEOUT_MS } = require('../shared-primitives');
 const { normalizeLabelNames } = require('../issues/record-vocabulary');
 
 const RULE = 'The thirty most recently merged size:low records that v6\'s session lane built one record to a run, '
@@ -32,17 +25,6 @@ const MAX_RECORDS = 30;
 const THIN_BELOW = 10;
 const RUN_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-record-(\d+)$/;
 const SIZE_LABEL = 'size:low';
-
-function defaultRunner(args) {
-  return execFileSync('gh', args, ghOptions(args, {
-    encoding: 'utf8', windowsHide: true, timeout: GH_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
-  }));
-}
-
-// Local only (rev-parse), so it owes no timeout.
-function defaultGit(args, { cwd } = {}) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-}
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -59,10 +41,10 @@ function sessionOf(state) {
 
 // { archiveDir, fsImpl? } -> [{ runId, record, sessionId, pr }] in run-id order. Throws when the archive cannot be
 // listed. A run is kept when its directory is one record's (not -standalone), its manifest's lane is not driver (an
-// absent manifest passes), its run-state names a session and a PR number, and no other record-shaped directory of
-// the archive names the same session.
+// absent manifest passes), its run-state names a session and a PR number, and no other directory of the archive, of
+// any name (standalone, multi-record, spec), names the same session: the session must have served that run alone.
 function selectRuns({ archiveDir, fsImpl = fs }) {
-  const names = fsImpl.readdirSync(archiveDir).filter((n) => RUN_DIR_RE.test(n)).sort();
+  const names = fsImpl.readdirSync(archiveDir).sort();
   const shaped = [];
   const sessionCount = new Map();
   for (const runId of names) {
@@ -71,7 +53,7 @@ function selectRuns({ archiveDir, fsImpl = fs }) {
     const state = readJsonOrNull(fsImpl, path.join(dir, 'run-state.json'));
     const sessionId = sessionOf(state);
     if (sessionId) sessionCount.set(sessionId, (sessionCount.get(sessionId) || 0) + 1);
-    shaped.push({ runId, dir, state, sessionId });
+    if (RUN_DIR_RE.test(runId)) shaped.push({ runId, dir, state, sessionId });
   }
   const kept = [];
   for (const { runId, dir, state, sessionId } of shaped) {
@@ -170,7 +152,9 @@ function qualify(sel, { configDirs, runner }) {
   return { ok: { ...sel, mergedAt: pr.mergedAt, transcript } };
 }
 
-async function computeBaseline({ archiveDir, configDirs, weights, runner = defaultRunner, now = new Date() }) {
+// `runner(args)` is gh, invoked as if `gh ${args.join(' ')}`, returning stdout; a throw is a failed call.
+async function computeBaseline({ archiveDir, configDirs, weights, runner, now = new Date() }) {
+  if (typeof runner !== 'function') throw new TypeError('computeBaseline needs a gh runner');
   const qualifying = [];
   const skipped = [];
   for (const sel of selectRuns({ archiveDir })) {
@@ -247,74 +231,6 @@ function validateBaseline(obj) {
   return result(errors);
 }
 
-const VALUE_FLAGS = new Set(['--archive', '--config-dir', '--engine-dir']);
-
-function parseArgs(argv) {
-  const opts = { archive: null, configDirs: [], engineDir: null };
-  for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i];
-    if (!VALUE_FLAGS.has(flag)) return { error: `unknown argument: ${flag}` };
-    const value = argv[i + 1];
-    if (typeof value !== 'string' || !value || value.startsWith('--')) return { error: `${flag} needs a value` };
-    i++;
-    if (flag === '--archive') opts.archive = value;
-    else if (flag === '--config-dir') opts.configDirs.push(value);
-    else opts.engineDir = value;
-  }
-  return { opts };
-}
-
-async function run(argv, deps = {}) {
-  const env = deps.env || process.env;
-  const homedir = deps.homedir || os.homedir();
-  const stdout = deps.stdout || ((s) => process.stdout.write(s));
-  const stderr = deps.stderr || ((s) => process.stderr.write(s));
-  const git = deps.git || defaultGit;
-  const fail = (code, text) => { stderr(`baseline: ${text}\n`); return code; };
-
-  const parsed = parseArgs(argv);
-  if (parsed.error) return fail(2, parsed.error);
-  const { opts } = parsed;
-  const engineDir = opts.engineDir || env.CLAUDE_TWEAKS_ENGINE_DIR || path.join(homedir, '.claude-tweaks', 'engine');
-  const configDirs = opts.configDirs.length ? opts.configDirs : [env.CLAUDE_CONFIG_DIR || path.join(homedir, '.claude')];
-
-  const weightsFile = path.join(engineDir, 'weights.json');
-  if (lstatType(weightsFile).type !== 'file') {
-    return fail(1, `weights.json not found in ${engineDir}: the maintainer writes it from the token measurement (docs/engine-setup.md); run again after`);
-  }
-  const weights = readJsonOrNull(fs, weightsFile);
-  const checked = validateWeights(weights);
-  if (!checked.ok) return fail(1, `weights.json in ${engineDir} is not valid: ${checked.errors.join('; ')}`);
-
-  let archiveDir = opts.archive;
-  if (!archiveDir) {
-    // The main checkout's archive, never a linked worktree's shadow [IL-127].
-    try {
-      const common = String(git(['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: deps.cwd || process.cwd() })).trim();
-      archiveDir = path.join(path.dirname(common), '.claude-tweaks', 'pipelines', 'archive');
-    } catch (err) {
-      return fail(1, `cannot find the main checkout: ${String(err && err.message).split('\n')[0]}`);
-    }
-  }
-  if (lstatType(archiveDir).type !== 'directory') return fail(1, `archive not found: ${archiveDir}`);
-
-  const b = await computeBaseline({
-    archiveDir, configDirs, weights, runner: deps.runner || defaultRunner, now: deps.now || new Date(),
-  });
-  const file = path.join(engineDir, 'baseline.json');
-  writeFileAtomic(file, `${JSON.stringify(b, null, 2)}\n`);
-  stdout(`baseline: ${b.median} over ${b.records.length} records${b.thin ? ', thin' : ''} -> ${file}\n`);
-  return 0;
-}
-
 module.exports = {
-  RULE, MAX_RECORDS, THIN_BELOW, selectRuns, familyOf, tokensOf, pointsOf, median, computeBaseline,
-  validateBaseline, run, defaultRunner,
+  RULE, MAX_RECORDS, THIN_BELOW, selectRuns, familyOf, tokensOf, pointsOf, median, computeBaseline, validateBaseline,
 };
-
-if (require.main === module) {
-  run(process.argv.slice(2), {}).then((code) => { process.exitCode = code; }, (err) => {
-    process.stderr.write(`baseline: ${err && err.stack ? err.stack : err}\n`);
-    process.exitCode = 1;
-  });
-}
