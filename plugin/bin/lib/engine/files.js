@@ -83,12 +83,42 @@ function sweepTemps(dir, { minAgeMs = 60000, now = Date.now() } = {}) {
   return removed;
 }
 
+// A delete in place, for a path nothing else can reach: a read-only directory (a module cache) is made writable and the
+// delete tried again. Throws the delete's own error when that fails too.
+function makeWritable(p) {
+  const stack = [p];
+  while (stack.length) {
+    const d = stack.pop();
+    let st;
+    try { st = fs.lstatSync(d); } catch { continue; }
+    if (!st.isDirectory()) continue;
+    try { fs.chmodSync(d, 0o700); } catch { /* the delete says what is left */ }
+    let names = [];
+    try { names = fs.readdirSync(d); } catch { /* unreadable */ }
+    for (const n of names) stack.push(path.join(d, n));
+  }
+}
+
+function removeTree(p) {
+  try { fs.rmSync(p, { recursive: true, force: true }); return; } catch { /* retried below */ }
+  makeWritable(p);
+  fs.rmSync(p, { recursive: true, force: true });
+}
+
+// `items/.gone-{hex}` is an item folder workspace.remove renamed aside before deleting it (so no survivor of a worker
+// can reach it by its old name); a crash during that delete strands it. Only the lock holder deletes, so no age gate.
+const GONE = /^\.gone-[0-9a-f]+$/;
+
 function sweepEngine(dir, opts) {
   let removed = sweepTemps(dir, opts) + sweepTemps(path.join(dir, 'requests'), opts);
   let items = [];
   try { items = fs.readdirSync(path.join(dir, 'items'), { withFileTypes: true }).filter((e) => e.isDirectory()); } catch { /* none */ }
-  for (const e of items) removed += sweepTemps(path.join(dir, 'items', e.name), opts);
+  for (const e of items) {
+    if (GONE.test(e.name)) {
+      try { removeTree(path.join(dir, 'items', e.name)); removed++; } catch { /* the next start tries again */ }
+    } else removed += sweepTemps(path.join(dir, 'items', e.name), opts);
+  }
   return removed;
 }
 
-module.exports = { hex, oneLine, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine };
+module.exports = { hex, oneLine, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine, removeTree };

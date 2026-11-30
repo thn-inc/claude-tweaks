@@ -17,7 +17,6 @@
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
 // starts, startTree, ends, engine, committing, held, tested, pending; and restarts as a map of "station.step" (plus
 // "silences") to a non-negative integer.
-const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
 const { validateCheckpoint, validateEvent } = require('./shapes');
@@ -161,18 +160,14 @@ const readMaterial = (item) => readObject(item, 'material.json');
 const writeMaterial = (item, material) => writeObject(item, 'material.json', material);
 
 // The resolved path of an items/{name} folder; refuses any other path (what the engine may delete below).
-function assertItemFolder(item, what = 'removeItem') {
+// There is no delete here: a folder a survivor of a worker can write goes only through workspace.remove (rename aside).
+function assertItemFolder(item, what = 'the call') {
   const resolved = path.resolve(item);
   if (path.basename(path.dirname(resolved)) !== 'items') throw named('CHECKPOINT_BAD_ITEM', `${what} takes an items/{name} folder`);
   return resolved;
 }
 
-// Removes an item's folder; refuses a path that is not an items/{name} folder.
-function removeItem(item) {
-  fs.rmSync(assertItemFolder(item), { recursive: true, force: true });
-}
-
 module.exports = {
   itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending,
-  readCard, writeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, removeItem, ADDITIVE,
+  readCard, writeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };

@@ -167,15 +167,12 @@ test('a checkpoint that is a link is not written through', () => {
   assert.strictEqual(fs.readFileSync(target, 'utf8'), 'keep');
 });
 
-test('removeItem removes an items folder and refuses any other, items/.. included', () => {
+test('assertItemFolder accepts an items/{name} folder and refuses any other, items/.. included; the engine has no in-place folder delete', () => {
   const { dir, i } = item();
-  assert.throws(() => cp.removeItem(`${dir}${path.sep}items${path.sep}..`), (e) => e.code === 'CHECKPOINT_BAD_ITEM');
-  assert.strictEqual(fs.existsSync(dir), true);
-  cp.writeCard(i, 'x');
-  cp.removeItem(i);
-  assert.strictEqual(fs.existsSync(i), false);
-  assert.throws(() => cp.removeItem(dir), (e) => e.code === 'CHECKPOINT_BAD_ITEM');
-  assert.strictEqual(fs.existsSync(dir), true);
+  assert.throws(() => cp.assertItemFolder(`${dir}${path.sep}items${path.sep}..`, 'x'), (e) => e.code === 'CHECKPOINT_BAD_ITEM' && /^x takes/.test(e.message));
+  assert.throws(() => cp.assertItemFolder(dir), (e) => e.code === 'CHECKPOINT_BAD_ITEM');
+  assert.strictEqual(cp.assertItemFolder(i), path.resolve(i));
+  assert.strictEqual(cp.removeItem, undefined, 'workspace.remove is the one way an item folder goes (it takes the folder away by rename first)');
 });
 
 test('move stopped before its append leaves the patch and pending on disk, and replay ends in one line', () => {
@@ -232,4 +229,19 @@ test('sweepTemps removes stranded temporary files older than the minimum age, fr
   assert.strictEqual(files.sweepEngine(dir, { minAgeMs: 60000, now: Date.now() + 120000 }), 3);
   assert.ok(strays.every((f) => !fs.existsSync(f)));
   assert.ok(fs.existsSync(path.join(i, 'checkpoint.json')));
+});
+
+test('sweepEngine removes the items/.gone-* folders a removal left behind, and leaves an item folder alone', () => {
+  const files = require(path.join(LIB, 'engine', 'files'));
+  const { dir, i } = item();
+  fs.writeFileSync(path.join(i, 'checkpoint.json'), '{}');
+  const gone = path.join(dir, 'items', '.gone-0123abcd');
+  fs.mkdirSync(path.join(gone, 'work', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(gone, 'work', 'sub', 'f'), 'x');
+  const lookalike = path.join(dir, 'items', 'gone-0123abcd');
+  fs.mkdirSync(lookalike);
+  assert.strictEqual(files.sweepEngine(dir), 1);
+  assert.strictEqual(fs.existsSync(gone), false);
+  assert.ok(fs.existsSync(lookalike) && fs.existsSync(path.join(i, 'checkpoint.json')));
+  assert.strictEqual(files.sweepEngine(dir), 0);
 });
