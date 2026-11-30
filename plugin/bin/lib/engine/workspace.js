@@ -22,7 +22,8 @@
 // would then run that repository's `core.fsmonitor` program. assertNoNestedRepo refuses a working copy that holds a
 // `.git` (any letter case, file, directory or link) below its root, a root `.git` that is not a directory, or an index
 // entry of mode 160000, and it runs before each of those calls. It walks without following a link and refuses what it
-// cannot read: an unreadable directory is refused, not skipped. `diff` and `status` also pass --ignore-submodules=all.
+// cannot read: an unreadable directory is refused, not skipped. stageTree reads the index again after `add -A` for a gitlink that
+// arrived in between. The engine runs no `diff` or `status` over the working copy: changedFiles diffs two tree objects.
 //
 // The tree and the commit. The part that tests captures a tree with stageTree; commitAndPush commits exactly that tree
 // (`commit-tree`, then `update-ref` giving the old value), never the working copy read again: a descendant of a worker
@@ -41,7 +42,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { run: defaultRun } = require('../engine-exec/exec');
-const { assertItemFolder, removeItem } = require('./checkpoint');
+const { assertItemFolder } = require('./checkpoint');
+const { hex } = require('./files');
 
 const HEX = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const BRANCH = /^item\/([1-9]\d*)-([1-9]\d*)$/;
@@ -119,9 +121,16 @@ function git({ exec = defaultRun, github, cwd, hooksDir, args, remote = false, t
   if (remote) for (const [k, v] of Object.entries(base)) if (CREDENTIAL_KEY.test(k)) env[k] = v;
   env.GIT_CONFIG_GLOBAL = '/dev/null';
   env.GIT_CONFIG_SYSTEM = '/dev/null';
+  env.GIT_ATTR_NOSYSTEM = '1';
   env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_CEILING_DIRECTORIES = path.dirname(cwd); // a damaged .git never lets discovery reach an enclosing repository
+  env.LC_ALL = 'C'; // the few messages read as text (a missing remote ref) are git's English ones
   fs.mkdirSync(hooksDir, { recursive: true, mode: 0o700 });
-  const head = ['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${hooksDir}`, '-c', 'core.askPass='];
+  // The user's own ignore and attributes files (under $HOME/.config/git) are read whatever GIT_CONFIG_GLOBAL says; no auto-maintenance may start with the credential in its environment.
+  const head = [
+    '-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${hooksDir}`, '-c', 'core.askPass=',
+    '-c', 'core.excludesFile=/dev/null', '-c', 'core.attributesFile=/dev/null', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
+  ];
   return (exec || defaultRun)('git', [...head, ...args], { cwd, env, timeoutMs: remote ? (timeoutMs || REMOTE_TIMEOUT_MS) : timeoutMs });
 }
 
@@ -167,33 +176,89 @@ function assertNoNestedRepo({ exec, github, workDir }) {
       if (dir) stack.push(here);
     }
   }
-  const { call } = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
-  const r = call(['ls-files', '-s', '-z']);
-  if (r.code !== 0 || r.error) throw new WorkspaceError('git-failed', `git ls-files failed: ${failText(github, r)}`);
-  for (const rec of r.stdout.split('\0')) if (rec.startsWith('160000 ')) refuse(`the index holds a gitlink at ${rec.slice(rec.indexOf('\t') + 1)}`);
+  refuseGitlink(gitIn(workDir, exec, github), github);
 }
 
-// A fresh clone of the repository's `baseRef` into items/{name}/work, replacing a leftover one. -> { workDir, g }
-function cloneInto({ exec, github, slug, itemDir, baseRef }) {
+// Binds the git calls to a working copy.
+const gitIn = (workDir, exec, github) => caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
+
+// Throws nested-repository when the index holds an entry of mode 160000. `ls-files -s` reads the index only.
+function refuseGitlink(gc, github) {
+  const r = gc.call(['ls-files', '-s', '-z']);
+  if (r.code !== 0 || r.error) throw new WorkspaceError('git-failed', `git ls-files failed: ${failText(github, r)}`);
+  for (const rec of r.stdout.split('\0')) {
+    if (rec.startsWith('160000 ')) throw new WorkspaceError('nested-repository', lineOf(github, `the index holds a gitlink at ${rec.slice(rec.indexOf('\t') + 1)}`));
+  }
+}
+
+// ---- removing a tree a survivor of a worker may still write ----
+// A descendant of a worker that outlives its command keeps write access to `work/` and can swap a directory for a link
+// while a recursive delete runs in place; the delete then follows the link out (measured: most of 18,000 files outside
+// lost). So `work/` is renamed to a fresh sibling in the item folder, which the sandbox does not make writable, and that
+// is what gets deleted (worker.js's takeAway does the same for its temporary directory). A rename that fails removes
+// nothing. Everything else under the item folder is the engine's own.
+function makeWritable(p) {
+  const stack = [p];
+  while (stack.length) {
+    const d = stack.pop();
+    let st;
+    try { st = fs.lstatSync(d); } catch { continue; }
+    if (!st.isDirectory()) continue;
+    try { fs.chmodSync(d, 0o700); } catch { /* the delete says what is left */ }
+    let names = [];
+    try { names = fs.readdirSync(d); } catch { /* unreadable */ }
+    for (const n of names) stack.push(path.join(d, n));
+  }
+}
+
+// A delete in place, for a path nothing else can reach; a read-only directory is made writable and the delete tried again.
+function rmTree(p) {
+  try { fs.rmSync(p, { recursive: true, force: true }); return; } catch { /* retried below */ }
+  makeWritable(p);
+  try { fs.rmSync(p, { recursive: true, force: true }); } catch (err) {
+    throw new WorkspaceError('remove-failed', lineOf(null, `could not remove ${path.basename(p)} (${err.code || 'error'})`));
+  }
+}
+
+// Renames `dir` to a fresh sibling and deletes that. Nothing when `dir` is absent; WorkspaceError remove-failed, with
+// nothing removed, when the rename fails.
+function takeAway(dir) {
+  try { fs.lstatSync(dir); } catch { return; }
+  const aside = path.join(path.dirname(dir), `.gone-${hex(6)}`);
+  try { fs.renameSync(dir, aside); } catch (err) {
+    throw new WorkspaceError('remove-failed', lineOf(null, `${path.basename(dir)} could not be moved aside (${err.code || 'error'}); nothing was removed`));
+  }
+  rmTree(aside);
+}
+
+// A fresh clone of the repository's `baseRef`, made beside `work/` as `.cloning-{hex}`, finished by `finish(gc)` (refs
+// and branch), and only then renamed to items/{name}/work: a kill leaves no `work/` that looks whole. The item folder's
+// leftovers of an earlier attempt (`.cloning-*`, `.gone-*`) and an old `work/` are taken away first. -> { workDir }
+function cloneInto({ exec, github, slug, itemDir, baseRef, finish }) {
   if (typeof slug !== 'string' || !SLUG.test(slug) || slug.split('/').some((p) => p === '.' || p === '..')) throw new WorkspaceError('bad-argument', `${lineOf(null, JSON.stringify(slug))} is not owner/name`);
   checkBaseRef(baseRef);
   const item = assertItemFolder(itemDir, 'create');
   const workDir = path.join(item, 'work');
   fs.mkdirSync(item, { recursive: true });
-  fs.rmSync(workDir, { recursive: true, force: true }); // a half-made clone of an earlier attempt
+  for (const n of fs.readdirSync(item)) if (/^\.(?:cloning|gone)-/.test(n)) rmTree(path.join(item, n));
+  takeAway(workDir);
+  const tmp = path.join(item, `.cloning-${hex(6)}`);
   const url = `https://${github.host}/${slug}.git`;
-  const outer = caller({ exec, github, cwd: item, hooksDir: hooksDirOf(workDir) });
-  const r = outer.call(['clone', '--template=', '--branch', baseRef, '--end-of-options', url, 'work'], { remote: true });
-  if (r.code !== 0 || r.error) throw new WorkspaceError('clone-failed', `clone of ${slug} failed: ${failText(github, r)}`);
-  return { workDir, g: caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) }) };
+  const r = gitIn(item, exec, github).call(['clone', '--template=', '--branch', baseRef, '--end-of-options', url, path.basename(tmp)], { remote: true });
+  const cleanUp = () => { try { rmTree(tmp); } catch { /* the next attempt sweeps it */ } };
+  if (r.code !== 0 || r.error) { cleanUp(); throw new WorkspaceError('clone-failed', `clone of ${slug} failed: ${failText(github, r)}`); }
+  try { finish(gitIn(tmp, exec, github)); } catch (err) { cleanUp(); throw err; }
+  try { fs.renameSync(tmp, workDir); } catch (err) { cleanUp(); throw new WorkspaceError('git-failed', lineOf(null, `the new clone could not be moved into place (${err.code || 'error'})`)); }
+  return { workDir };
 }
 
 function create({ exec = defaultRun, github, slug, itemDir, number, run, baseRef }) {
   const branch = branchName(number, run);
-  const { workDir, g } = cloneInto({ exec, github, slug, itemDir, baseRef });
-  const base = g.out(['rev-parse', '--verify', 'HEAD']);
-  g.must(['update-ref', BASE_REF, base]);
-  g.must(['checkout', '-b', branch]);
+  let base;
+  const { workDir } = cloneInto({
+    exec, github, slug, itemDir, baseRef,
+    finish: (gc) => { base = gc.out(['rev-parse', '--verify', 'HEAD']); gc.must(['update-ref', BASE_REF, base]); gc.must(['checkout', '-b', branch]); },
+  });
   return { workDir, branch, base };
 }
 
@@ -201,31 +266,48 @@ function headAt({ exec = defaultRun, github, workDir }) {
   return caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) }).out(['rev-parse', '--verify', 'HEAD']);
 }
 
-// Paths that differ from `base` (edited, deleted, added and untracked), sorted, each once.
-function changedFiles({ exec = defaultRun, github, workDir, base }) {
+// The paths `tree` changes against `base` (edited, deleted and added), sorted. The list is the tree's, never the
+// working copy's: the change list and the tree the commit holds are one snapshot. It reads two tree objects and touches
+// no working file, so it needs no nested-repository check.
+function changedFiles({ exec = defaultRun, github, workDir, base, tree }) {
   checkHex('base', base);
-  assertNoNestedRepo({ exec, github, workDir });
-  const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
-  const tracked = g.must(['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=all', '--end-of-options', base, '--']);
-  const untracked = g.must(['ls-files', '--others', '--exclude-standard', '-z']);
-  return [...new Set([...tracked.split('\0'), ...untracked.split('\0')].filter(Boolean))].sort();
+  checkHex('tree', tree);
+  const out = gitIn(workDir, exec, github).must(['diff-tree', '-r', '--name-only', '-z', '--no-renames', '--end-of-options', base, tree]);
+  return [...new Set(out.split('\0').filter(Boolean))].sort();
 }
 
-// Stage everything and return the tree id.
+// Stage everything and return the tree id. A nested repository that arrived after the check is staged as a gitlink by
+// `add -A`, so the index is read again before the tree is returned.
 function stageTree({ exec = defaultRun, github, workDir }) {
   assertNoNestedRepo({ exec, github, workDir });
-  const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
-  g.must(['add', '-A']);
-  return g.out(['write-tree']);
+  const gc = gitIn(workDir, exec, github);
+  gc.must(['add', '-A']);
+  refuseGitlink(gc, github);
+  return gc.out(['write-tree']);
 }
 
-// Put the working copy's tracked files and index back to `tree`; untracked files go, ignored files stay.
+// A crash during add, read-tree or checkout leaves .git/index.lock and every later call fails. The engine holds the
+// machine lock, so no other git of this working copy is running: a lock found at a restore is stale. -> true when removed
+function clearIndexLock(workDir) {
+  const lock = path.join(workDir, '.git', 'index.lock');
+  let st;
+  try { st = fs.lstatSync(lock); } catch { return false; }
+  if (!st.isFile()) throw new WorkspaceError('git-failed', 'the working copy\'s .git/index.lock is not a file');
+  fs.unlinkSync(lock);
+  return true;
+}
+
+// Put the working copy's tracked files and index back to `tree`; untracked files go, ignored files stay. -> { clearedLock }
+// Residual: `clean -fd` deletes in place, and a survivor of a worker could swap a directory for a link while it runs;
+// that was not reproduced (git clean does not follow a link, and removes the link itself).
 function restoreTree({ exec = defaultRun, github, workDir, tree }) {
   checkHex('tree', tree);
   assertNoNestedRepo({ exec, github, workDir });
-  const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
-  g.must(['read-tree', '--reset', '-u', '--end-of-options', tree]);
-  g.must(['clean', '-fd']);
+  const clearedLock = clearIndexLock(workDir);
+  const gc = gitIn(workDir, exec, github);
+  gc.must(['read-tree', '--reset', '-u', '--end-of-options', tree]);
+  gc.must(['clean', '-fd']);
+  return { clearedLock };
 }
 
 // -> { pushed: true } | { pushed: false, code: 'push-failed', detail }
@@ -254,7 +336,12 @@ function commitAndPush({ exec = defaultRun, github, workDir, branch, message, tr
   const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
   const parent = g.out(['rev-parse', '--verify', 'HEAD']);
   if (g.out(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${branch}`) throw new WorkspaceError('git-failed', `the working copy is not on ${branch}`);
-  if (g.out(['rev-parse', '--verify', `${parent}^{tree}`]) === tree) return { commit: parent, made: false, pushed: false };
+  if (g.out(['rev-parse', '--verify', `${parent}^{tree}`]) === tree) {
+    // no commit to make; whether HEAD is on the remote is what an earlier failed push left open
+    const r = g.call(['ls-remote', '--end-of-options', 'origin', `refs/heads/${branch}`], { remote: true });
+    if (r.code !== 0 || r.error) return { commit: parent, made: false, pushed: false, detail: `could not read ${branch} on the remote: ${failText(github, r)}` };
+    return { commit: parent, made: false, pushed: r.stdout.trim().split(/\s+/)[0] === parent };
+  }
   if (onIntent) onIntent({ tree, parent });
   const commit = makeCommit(g, { branch, tree, parent, message: String(message), identity });
   return { commit, made: true, ...push({ exec, github, workDir, branch }) };
@@ -282,12 +369,21 @@ function finishCommit({ exec = defaultRun, github, workDir, branch, committing, 
   const lost = (detail) => ({ state: 'lost', code: 'lost', pushed: false, detail });
   const matches = (c) => { const tp = treeAndParent(g, c); return tp !== null && tp.tree === committing.tree && tp.parent === committing.parent; };
   const f = g.call(['fetch', '--end-of-options', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { remote: true });
-  const remote = f.code === 0 && !f.error ? g.call(['rev-parse', '--verify', `refs/remotes/origin/${branch}`]) : null;
-  const remoteTip = remote && remote.code === 0 ? remote.stdout.trim() : null;
+  // A branch the remote does not have yet is no failure; any other failed fetch is, and must not read as "no commit
+  // there": a second, different commit would then be made and every push of it rejected.
+  let remoteTip = null;
+  if (f.code === 0 && !f.error) {
+    const remote = g.call(['rev-parse', '--verify', `refs/remotes/origin/${branch}`]);
+    remoteTip = remote.code === 0 ? remote.stdout.trim() : null;
+  } else if (!/couldn't find remote ref/i.test(f.stderr || '')) {
+    throw new WorkspaceError('fetch-failed', `fetch of ${branch} failed: ${failText(github, f)}`);
+  }
   const head = g.out(['rev-parse', '--verify', 'HEAD']);
   if (matches(head)) return { state: 'found', commit: head, pushed: remoteTip === head };
   if (remoteTip && matches(remoteTip)) {
     if (head !== committing.parent) return lost('the working copy is at another commit');
+    // the files and the index go to the commit's tree first (with the nested check), or the next step would revert the pushed work
+    restoreTree({ exec, github, workDir, tree: committing.tree });
     g.must(['update-ref', `refs/heads/${branch}`, remoteTip, head]);
     return { state: 'found', commit: remoteTip, pushed: true };
   }
@@ -297,9 +393,26 @@ function finishCommit({ exec = defaultRun, github, workDir, branch, committing, 
   return { state: 'made', commit, pushed: false };
 }
 
-// Bring the working copy of an item to `commit` on `branch`. -> { cloned, repaired }
-//   - the folder is gone (or has no .git): a fresh clone; at `base` when the commit was never pushed, else the pushed branch is fetched;
-//   - otherwise, when HEAD is not at `commit`, the pushed branch is fetched when the commit is not here, and the branch is reset to it.
+// A working copy is intact when it is a clone that holds its base ref: a clone killed half way leaves a `.git` with no
+// objects, and a kill between the clone and the ref leaves none.
+function isIntact(workDir, exec, github) {
+  try { if (!fs.lstatSync(path.join(workDir, '.git')).isDirectory()) return false; } catch { return false; }
+  return gitIn(workDir, exec, github).call(['rev-parse', '--verify', '-q', `${BASE_REF}^{commit}`]).code === 0;
+}
+
+// Fetch the item's pushed branch into the remote-tracking ref; a failed fetch is WorkspaceError fetch-failed.
+function fetchBranch(gc, github, branch) {
+  const f = gc.call(['fetch', '--end-of-options', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { remote: true });
+  if (f.code !== 0 || f.error) throw new WorkspaceError('fetch-failed', `fetch of ${branch} failed: ${failText(github, f)}`);
+}
+
+// Bring the working copy of an item to `commit` on `branch`. -> { cloned, repaired, commit, clearedLock }
+// `commit` is the commit the copy is at afterwards (a never-pushed commit is gone with a lost clone: the copy lands at `base`).
+//   - the copy is not intact (the folder is gone, or a killed clone left no objects or no base ref): a fresh clone, made
+//     beside work/ and renamed into place when whole; at `base` when the commit was never pushed, else the pushed branch
+//     is fetched and the copy lands at `commit`;
+//   - otherwise, when HEAD is not at `commit`, the pushed branch is fetched when the commit is not here, and the branch
+//     is reset to it; a stale .git/index.lock is removed first (`clearedLock`).
 // An object that cannot be had is WorkspaceError `lost`.
 function restoreTo({ exec = defaultRun, github, slug, itemDir, branch, commit, pushed = false, base, baseRef }) {
   checkBranch(branch);
@@ -307,38 +420,47 @@ function restoreTo({ exec = defaultRun, github, slug, itemDir, branch, commit, p
   if (base !== undefined) checkHex('base', base);
   const item = assertItemFolder(itemDir, 'restoreTo');
   const workDir = path.join(item, 'work');
-  let cloned = false;
-  let intact = false;
-  try { intact = fs.lstatSync(path.join(workDir, '.git')).isDirectory(); } catch { /* no clone */ }
-  if (!intact) {
-    const made = cloneInto({ exec, github, slug, itemDir: item, baseRef });
-    cloned = true;
-    const at = base === undefined ? commit : base;
-    if (base !== undefined && hasObject(made.g, base, 'commit')) made.g.must(['update-ref', BASE_REF, base]);
-    if (!pushed) {
-      if (!hasObject(made.g, at, 'commit')) throw new WorkspaceError('lost', `the commit ${at.slice(0, 7)} is no longer in ${lineOf(github, slug)}`);
-      if (base === undefined) made.g.must(['update-ref', BASE_REF, at]);
-      made.g.must(['checkout', '-b', branch, at]);
-      return { cloned, repaired: true };
-    }
+  if (!isIntact(workDir, exec, github)) {
+    let landed;
+    cloneInto({
+      exec, github, slug, itemDir: item, baseRef,
+      finish: (gc) => {
+        const haveBase = base !== undefined && hasObject(gc, base, 'commit');
+        gc.must(['update-ref', BASE_REF, haveBase ? base : gc.out(['rev-parse', '--verify', 'HEAD'])]);
+        if (!pushed) {
+          landed = base === undefined ? commit : base;
+          if (!hasObject(gc, landed, 'commit')) throw new WorkspaceError('lost', `the commit ${landed.slice(0, 7)} is no longer in ${lineOf(github, slug)}`);
+        } else {
+          fetchBranch(gc, github, branch);
+          if (!hasObject(gc, commit, 'commit')) throw new WorkspaceError('lost', `the pushed branch ${branch} does not hold ${commit.slice(0, 7)}`);
+          landed = commit;
+        }
+        gc.must(['checkout', '-b', branch, landed]);
+      },
+    });
+    return { cloned: true, repaired: true, commit: landed, clearedLock: false };
   }
-  const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
+  const gc = gitIn(workDir, exec, github);
   assertNoNestedRepo({ exec, github, workDir });
-  const onBranch = g.call(['symbolic-ref', '-q', 'HEAD']).stdout.trim() === `refs/heads/${branch}`;
-  if (!cloned && onBranch && g.out(['rev-parse', '--verify', 'HEAD']) === commit) return { cloned, repaired: false };
-  if (!hasObject(g, commit, 'commit')) {
+  const clearedLock = clearIndexLock(workDir);
+  const onBranch = gc.call(['symbolic-ref', '-q', 'HEAD']).stdout.trim() === `refs/heads/${branch}`;
+  if (onBranch && gc.out(['rev-parse', '--verify', 'HEAD']) === commit) return { cloned: false, repaired: false, commit, clearedLock };
+  if (!hasObject(gc, commit, 'commit')) {
     if (!pushed) throw new WorkspaceError('lost', `the commit ${commit.slice(0, 7)} was never pushed and is not in the working copy`);
-    const f = g.call(['fetch', '--end-of-options', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { remote: true });
-    if (f.code !== 0 || f.error) throw new WorkspaceError('fetch-failed', `fetch of ${branch} failed: ${failText(github, f)}`);
-    if (!hasObject(g, commit, 'commit')) throw new WorkspaceError('lost', `the pushed branch ${branch} does not hold ${commit.slice(0, 7)}`);
+    fetchBranch(gc, github, branch);
+    if (!hasObject(gc, commit, 'commit')) throw new WorkspaceError('lost', `the pushed branch ${branch} does not hold ${commit.slice(0, 7)}`);
   }
-  g.must(['checkout', '-f', '-B', branch, commit]); // moves the branch and resets the index and tracked files to the commit
-  return { cloned, repaired: true };
+  gc.must(['checkout', '-f', '-B', branch, commit]); // moves the branch and resets the index and tracked files to the commit
+  return { cloned: false, repaired: true, commit, clearedLock };
 }
 
-// Deletes the item's folder (the working copy with it); only an items/{name} folder.
+// Deletes the item's folder (the working copy with it); only an items/{name} folder (checkpoint.js's guard). The working
+// copy is taken away by rename first (see takeAway above), then the rest of the folder is deleted: that rest is the
+// engine's own, which no survivor of a worker can write. A rename that fails removes nothing and throws remove-failed.
 function remove(itemDir) {
-  removeItem(itemDir);
+  const item = assertItemFolder(itemDir, 'remove');
+  takeAway(path.join(item, 'work'));
+  rmTree(item);
 }
 
 module.exports = {

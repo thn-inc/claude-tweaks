@@ -447,6 +447,8 @@ test('an extension glob finds a Key Files path that carries trailing text, a bac
     '**Files:** src/ok.js (read), src/ui/a.tsx (modify)\n\nText.\n',
     '### Key Files\n\n- src/ui/a.tsx: modify\n',
     '### Key Files\n\n- **File:** src/ui/a.tsx\n',
+    '### Key Files\n\n- src/ok.js, src/ui/a.tsx\n',
+    '### Key Files\n\n- **Files:** src/ok.js, src/ui/a.tsx (modify)\n',
   ]) assert.strictEqual(screens(body).refused, 'screen-path', body);
   assert.deepStrictEqual(screens('### Key Files\n\n- src/ok.js: modify\n').plan.keyFiles, ['src/ok.js']);
 });

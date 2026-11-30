@@ -103,13 +103,13 @@ function keyFilesOf(issue) {
   const section = findSection(issue.body, 'Key Files');
   // The paths of one text: its backticked spans, else its first word (trailing `,;.:` dropped).
   const pathsIn = (t) => { const spans = [...t.matchAll(SPAN)].map((m) => m[1]); return spans.length ? spans : [t.trim().split(/\s+/)[0].replace(/[,;.:]+$/, '')]; };
+  // a value with a backtick takes its spans; otherwise each comma part gives its first word
+  const pathsOfValue = (v) => (v.includes('`') ? pathsIn(v) : v.split(',').flatMap(pathsIn)).forEach(add);
   for (const line of section === null ? [] : section.split('\n')) {
     const item = LIST_ITEM.exec(line);
-    if (item) pathsIn(item[1].replace(BOLD_LABEL, '')).forEach(add);
+    if (item) pathsOfValue(item[1].replace(BOLD_LABEL, ''));
   }
-  for (const m of issue.body.matchAll(BOLD_FILE)) {
-    if (m[1].includes('`')) pathsIn(m[1]).forEach(add); else m[1].split(',').forEach((part) => pathsIn(part).forEach(add));
-  }
+  for (const m of issue.body.matchAll(BOLD_FILE)) pathsOfValue(m[1]);
   return out;
 }
 
