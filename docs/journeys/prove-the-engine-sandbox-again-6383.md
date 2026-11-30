@@ -49,8 +49,8 @@ files:
 - **URL:** `node tools/engine-measure.js --trial` and the JSON it prints
 - **Action:** run it. It starts a bare worker per step in a clone and reads `firstTurn` from the tally, then one trial worker on a small real task, and prints the shares.
 - **Should feel:** repeatable. The first turn moves by tens of tokens between runs, not by thousands.
-- **Should understand:** `trial.did` says whether the trial worker did its task. A run where it did not is not the trial to quote.
-- **Red flags:** a number in the document that came from no run, or a trial whose `did` is false quoted as the trial.
+- **Should understand:** `trial.did` says whether the trial worker did its task: `changedOnlyTheTest`, `ranTests` and `testsPassed` are all `true`, and `testsAdded` is 1. A run where they are not is not the trial to quote, though the command still exits 0.
+- **Red flags:** a number in the document that came from no run, or a trial with a `false` in `did` quoted as the trial.
 
 ### 4. Write both down — the document and the process data
 - **URL:** `docs/engine-setup-measurements.md`, `fit.fixedLoad` and `fit.trialRewrittenShare` in `plugin/engine/process.json`
