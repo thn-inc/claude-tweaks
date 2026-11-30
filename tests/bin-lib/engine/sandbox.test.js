@@ -214,6 +214,23 @@ test('seatbeltProfile refuses a path spelled under the data volume, a home inclu
   assert.ok(profileOf({ readPaths: ['/System/Library/Frameworks', '/System/Volumes/Database'] }));
 });
 
+test('a path or a home under a path-resolution prefix is refused', () => {
+  const d = '/System/Volumes/Data';
+  for (const value of ['/.nofollow', '/.nofollow/home/ann/x', '/.resolve/1/home/ann/x', '/.vol/1/2', '/.VOL/1/2']) {
+    for (const over of [{ workingCopy: value }, { tmpDir: value }, { home: value }, { home: [HOME, value] }, { readPaths: [value] }]) {
+      assert.throws(() => profileOf(over), /path-resolution prefix/, JSON.stringify(over));
+    }
+    for (const p of [value, d + value]) {
+      assert.throws(() => assertNotHome([p], { homes: [HOME], realpath: identity }), TypeError, p);
+      assert.throws(() => assertNotHome(['/opt/x'], { homes: [HOME], realpath: (q) => (q === '/opt/x' ? p : q) }), TypeError, p);
+      assert.throws(() => assertNotHome(['/opt/x'], { homes: [HOME, p], realpath: identity }), /path-resolution prefix/, p);
+      assert.deepStrictEqual(toolchainRoots('tool', machine({ homes: [HOME, p] })), [], p);
+    }
+    assert.deepStrictEqual(toolchainRoots('tool', machine({ lookup: () => value + '/bin/x', firstLine: () => '' })), [], value);
+  }
+  assert.ok(profileOf({ readPaths: ['/.nofollowed', '/opt/.vol'] }));
+});
+
 test('seatbeltProfile refuses a temporary directory inside the working copy, and the reverse', () => {
   const pairs = [['/home/ann/w', '/home/ann/w/tmp'], ['/home/ann/w/copy', '/home/ann/w'], ['/home/ann/w', '/home/ann/W/tmp'], ['/home/ann/w', '/home/ann/w']];
   for (const [workingCopy, tmpDir] of pairs) assert.throws(() => profileOf({ workingCopy, tmpDir }), /must not hold/, tmpDir);
@@ -299,6 +316,7 @@ test('toolchainRoots: a dot-directory directly in a home opens its bin only', ()
   assert.deepStrictEqual(at('/data/ann/.cargo/bin/x', { realpath: (p) => (p === HOME ? '/data/ann' : p) }), ['/data/ann/.cargo/bin']);
   assert.deepStrictEqual(at('/home/ann/.cargo/bin/x', { homes: [HOME + '/'] }), ['/home/ann/.cargo/bin']);
   assert.deepStrictEqual(at('/home/ann/.nvm/versions/node/v1/bin/x'), ['/home/ann/.nvm/versions/node/v1']);
+  assert.deepStrictEqual(at('/home/.x/bin/x'), ['/home/.x']);
   assert.deepStrictEqual(at('/home/ann/x/.y/bin/x'), ['/home/ann/x/.y']);
   assert.deepStrictEqual(at('/home/ann/tools/bin/x'), ['/home/ann/tools']);
   assert.deepStrictEqual(at('/opt/.cargo/bin/x'), ['/opt/.cargo']);

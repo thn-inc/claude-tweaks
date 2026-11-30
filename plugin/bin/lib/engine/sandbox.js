@@ -34,12 +34,16 @@
 //   case-insensitive volume, so `.GIT` is covered. A hard link to a file outside the writable set was refused with
 //   no rule of its own.
 // - The data volume. `/System/Volumes/Data/...` names the same files as `/...`, realpath keeps that spelling, and
-//   Seatbelt matches only the short one, so a rule written with it protects nothing. seatbeltProfile refuses it.
+//   Seatbelt matches only the short one, so a rule written with it protects nothing. seatbeltProfile refuses it, and
+//   the path-resolution prefixes (`/.nofollow`, `/.resolve`, `/.vol`), which name any file a third way.
 // - Residuals. A directory built in the temporary directory that holds a nested `.git`, or a protected name, can be
 //   renamed into the working copy: path rules see only the renamed directory (measured). The working copy's own
-//   `.git` and `.claude` are not reachable this way; the engine's git must not enter nested repositories. A `.git`
-//   that is a link, or a one-line file, naming a directory in the working copy protects only the link or file. A read
-//   path inside home is re-opened as given. A toolchain root is a whole prefix (an Intel Homebrew's `etc/` and `var/`
+//   `.git` and `.claude` are not reachable this way. Measured: a nested `.git` or a gitlink makes a later
+//   `git add -A`, `status`, `diff` or `commit -a` run that repository's `core.fsmonitor` program;
+//   `--ignore-submodules=all` covers status and diff and does not cover add. So before any `git add`, engine code
+//   must refuse a working copy that holds a nested `.git` or a gitlink (`git ls-files -s` mode 160000): the obligation
+//   of the part that commits. A `.git` that is a link, or a one-line file, naming a directory in the working copy
+//   protects only the link or file, and so does a `.claude` link the repository committed. A read path inside home is re-opened as given. A toolchain root is a whole prefix (an Intel Homebrew's `etc/` and `var/`
 //   under /usr/local, a dot-directory's content when the binary is not in a `bin/`), except that a dot-directory
 //   directly in a home (`~/.cargo` holds credentials) opens its `bin/` alone. Narrowing it is tracked in #5320. The
 //   allow rule bounds a test command's first words, never what the command runs.
@@ -93,9 +97,12 @@ function comparable(p) {
   while (onDataVolume(out)) out = out.slice(DATA_VOLUME.length) || '/';
   return out;
 }
+const prefixed = (p) => /^\/\.(nofollow|resolve|vol)(\/|$)/.test(comparable(p));
 const holds = (ancestor, p) => isAncestorOrSelf(comparable(ancestor), comparable(p), { pathImpl: posix });
-// True when `candidate` is the root, a guarded directory or an ancestor of one, or holds the data volume.
-const reopens = (candidate, guarded) => isAncestorOrSelf(comparable(candidate), DATA_VOLUME, { pathImpl: posix })
+// True when `candidate` is the root, a guarded directory or an ancestor of one, holds the data volume, or has a prefix
+// under which no comparison holds.
+const reopens = (candidate, guarded) => prefixed(candidate)
+  || isAncestorOrSelf(comparable(candidate), DATA_VOLUME, { pathImpl: posix })
   || guarded.some((g) => holds(candidate, g));
 
 function assertPath(p, name) {
@@ -104,6 +111,7 @@ function assertPath(p, name) {
     : UNSAFE_PATH_CHARS.test(p) ? 'must not hold a control character'
     : p === '/' ? 'must not be the filesystem root'
     : onDataVolume(p) ? 'must not be spelled under the data volume'
+    : prefixed(p) ? 'must not have a path-resolution prefix'
     : posix.normalize(p) !== p || p.endsWith('/') ? 'must already be normalized'
     : null;
   if (reason) throw new TypeError(name + ' ' + reason + ', got ' + (typeof p === 'string' ? JSON.stringify(p) : typeof p));
@@ -144,6 +152,7 @@ function realOrNull(realpath, p) {
 function assertNotHome(paths, { homes, realpath }) {
   const given = usableHomes(homes);
   if (given.length === 0) throw new TypeError('assertNotHome needs at least one home');
+  if (given.some(prefixed)) throw new TypeError('a home must not have a path-resolution prefix');
   const guarded = [...given, ...given.map((h) => realOrNull(realpath, h)).filter((h) => h !== null)];
   for (const p of paths) {
     if (typeof p !== 'string' || p === '') throw new TypeError('a path must be a non-empty string, got ' + typeof p);
@@ -311,7 +320,7 @@ function shebangInterpreter(line) {
 function toolchainRoots(command, { lookup, realpath, firstLine, isExecutable, homes }) {
   assertCommand(command);
   const given = usableHomes(homes);
-  if (given.length === 0) return [];
+  if (given.length === 0 || given.some(prefixed)) return [];
   const allHomes = [...given, ...given.map((h) => realOrNull(realpath, h)).filter((h) => h !== null)];
   const seams = { lookup, realpath, isExecutable };
   const real = resolveWord(command.trim().split(/\s+/)[0], seams);
