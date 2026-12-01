@@ -15,7 +15,6 @@ const { validateAllowance, isIsoTime } = require('./shapes');
 const MAX_AGE_MS = 10 * 60 * 1000;
 const FUTURE_SKEW_MS = 60 * 1000;
 
-
 const { oneLine } = files;
 
 const allowanceFile = (dir) => path.join(dir, 'allowance.json');

@@ -26,7 +26,12 @@ function checkVersion(value, key) {
 // Anchored, single pass.
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
 const SLUG = /^[^/\s]+\/[^/\s]+$/;
-const isIsoTime = (v) => typeof v === 'string' && ISO_TIME.test(v) && Number.isFinite(Date.parse(v));
+// Date.parse rolls an impossible day (02-30) into the next month, so the day is checked against the month's real length.
+const isRealDay = (v) => {
+  const day = Number(v.slice(8, 10));
+  return day >= 1 && day <= new Date(Date.UTC(Number(v.slice(0, 4)), Number(v.slice(5, 7)), 0)).getUTCDate();
+};
+const isIsoTime = (v) => typeof v === 'string' && ISO_TIME.test(v) && Number.isFinite(Date.parse(v)) && isRealDay(v);
 const isSlug = (v) => typeof v === 'string' && SLUG.test(v);
 const timeErrors = (obj, keys, prefix = '') => keys
   .filter((key) => key in obj && !isIsoTime(obj[key]))

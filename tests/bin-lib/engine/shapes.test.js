@@ -737,6 +737,8 @@ test('AC12.1: identity times must be ISO with a zone; unknown fields pass; the v
 test('isIsoTime accepts Z and offsets, with or without seconds and fractions', () => {
   for (const t of ['2026-12-09T11:39:05Z', '2026-12-09T11:39Z', '2026-12-09T11:39:05.123+01:00']) assert.strictEqual(isIsoTime(t), true, t);
   for (const t of ['2026-12-09', '2026-12-09 11:39:05Z', '', null, 5]) assert.strictEqual(isIsoTime(t), false, String(t));
+  for (const t of ['2026-02-30T00:00:00Z', '2026-04-31T12:00Z', '2027-02-29T00:00:00Z']) assert.strictEqual(isIsoTime(t), false, t);
+  for (const t of ['2028-02-29T00:00:00Z', '2026-12-31T23:59:59Z']) assert.strictEqual(isIsoTime(t), true, t);
 });
 test('the identity and repository validators return, never throw, on a non-object', () => {
   for (const bad of [null, [], 'x', 5]) assert.strictEqual(validateGithubIdentity(bad).ok, false);
