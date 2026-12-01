@@ -1,0 +1,28 @@
+# Suites that need loopback, which the engine's test sandbox closes (#6453). The card's
+# tests.affected passes this file to `tools/run-tests.js --exclude-from`. CI runs them all.
+# Each entry's comment names the module that opens the listener (the last path named); the
+# check in tests/engine-loopback-list.test.js proves that module, or the suite itself, listens.
+
+# listens via plugin/bin/lib/ports/ensure.js -> plugin/bin/lib/ports/probe.js — probe.js binds net.createServer on 127.0.0.1 (listen EPERM 127.0.0.1:20000 under the sandbox)
+tests/bin-lib/ports/ensure.test.js
+
+# listens via plugin/bin/lib/ports/probe.js — isFree binds a net server on 127.0.0.1
+tests/bin-lib/ports/probe.test.js
+
+# listens via plugin/bin/lib/ports/registry.js -> plugin/bin/lib/ports/probe.js — the registry allocates through probe.js (listen EPERM 127.0.0.1)
+tests/bin-lib/ports/registry.test.js
+
+# listens via plugin/bin/lib/visual-decide/cli.js — cli.js probes ports from 4173 with net.createServer().listen (no free port found in 4173..5172)
+tests/bin-lib/visual-decide/cli.test.js
+
+# listens via plugin/bin/lib/visual-decide/server.js — server.js http.createServer().listen on 127.0.0.1
+tests/bin-lib/visual-decide/server.test.js
+
+# listens in the suite itself — its freePort helper listens on 0.0.0.0 (listen EPERM 0.0.0.0)
+tests/ephemeral-server-handoff-fixture.test.js
+
+# listens via plugin/bin/ports.js -> plugin/bin/lib/ports/probe.js — the spawned `ports.js allocate` finds every probe listen refused (pool exhausted)
+tests/init-port-isolation-conformance.test.js
+
+# listens via plugin/bin/lib/hooks/session-start.js -> plugin/bin/lib/ports/probe.js — the session-start hook's ports line comes from the port probe, which cannot bind
+tests/hooks-event-env.test.js
