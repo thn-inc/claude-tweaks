@@ -48,11 +48,12 @@ const reviewReply = (text = 'line two is wrong') => JSON.stringify({
 });
 
 // A launcher fake: a build appends a line to src/a.js; a review answers `reply`. Each writes its stream-json output file.
-function fakeLauncher({ build = {}, review = {}, edit = true, reply = reviewReply(), act } = {}) {
+function fakeLauncher({ build = {}, review = {}, edit = true, reply = reviewReply(), act, buildThrows } = {}) {
   const calls = [];
   const fn = async (opts) => {
     calls.push(opts);
     const isBuild = opts.name.startsWith('build-');
+    if (isBuild && buildThrows) throw new Error(buildThrows);
     const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
     const result = isBuild ? 'done' : (typeof reply === 'function' ? reply(opts) : reply);
     if (isBuild && edit) fs.appendFileSync(path.join(opts.workingCopy, 'src', 'a.js'), 'two\n');
@@ -79,7 +80,7 @@ async function score({ fx = fixture(), mergedFiles = ['src/b.js'], base, launche
   const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles };
   const r = await scoreItem({
     item, root: fx.root, scratch: dir, proc: PROC, card: CARD, models: MODELS,
-    scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir() }),
+    scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }),
     deps: { launchWorker: launcher, runTestCommand: runner, now: NOW },
   });
   return { r, launcher, runner, scratch: dir, fx };
@@ -159,9 +160,26 @@ test('AC3.1: a reason carries no scratch or home path', async () => {
   assert.ok(!r.notRun.includes(scratch));
   const home = os.homedir();
   const replayDir = path.join(scratch, 'set');
-  const scrub = scrubOf({ replayDir, scratch, home });
+  const root = path.join(scratch, 'checkout');
+  const scrub = scrubOf({ replayDir, scratch, home, root });
   assert.strictEqual(scrub(`${home}/a`), '~/a');
   assert.strictEqual(scrub(`${scratch}/b`), '<scratch>/b');
   assert.strictEqual(scrub(`${replayDir}/c`), '<replay set>/c');
+  assert.strictEqual(scrub(`${root}/d`), '<checkout>/d');
   assert.strictEqual(scrub(`${fs.realpathSync(scratch)}/b`), '<scratch>/b');
+});
+
+test('AC3.1: a reason that names a scratch path is scrubbed', async () => {
+  const scratch = scratchDir('replay-score-scratch-');
+  const { r } = await score({ scratch, launcher: fakeLauncher({ buildThrows: `${scratch}/x failed` }) });
+  assert.strictEqual(r.notRun, 'the Build step could not start: <scratch>/x failed');
+  assert.ok(!r.notRun.includes(scratch), r.notRun);
+});
+
+test('AC3.1: a root is replaced only as a whole path prefix', () => {
+  const scrub = scrubOf({ home: '/Users/a' });
+  assert.strictEqual(scrub('/Users/ab/x'), '/Users/ab/x');
+  assert.strictEqual(scrub('/Users/a/x'), '~/x');
+  assert.strictEqual(scrub('at /Users/a: gone'), 'at ~: gone');
+  assert.strictEqual(scrub("'/Users/a'"), "'~'");
 });

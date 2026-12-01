@@ -24,16 +24,22 @@ const worker = require('../../plugin/bin/lib/engine/worker');
 const CARD_FILE = path.join('.claude-tweaks', 'project-card.yml');
 const IDENTITY = { name: 'replay', email: 'replay@localhost' };
 
+// What may follow a root for it to be the whole path prefix: a separator, the end, or a character no path name continues with.
+const ROOT_END = '(?=$|[/\\s\'"`),:])';
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // Replaces each root, by its given and its real spelling, longest first: a root inside another is replaced as itself.
-function scrubOf({ replayDir, scratch, home }) {
+// A root is replaced only as a whole path prefix, so home /Users/a leaves /Users/ab alone.
+function scrubOf({ replayDir, scratch, home, root }) {
   const pairs = [];
-  for (const [root, label] of [[replayDir, '<replay set>'], [scratch, '<scratch>'], [home, '~']]) {
-    if (typeof root !== 'string' || root === '') continue;
-    pairs.push([root, label]);
-    try { pairs.push([fs.realpathSync(root), label]); } catch (_) { /* a root that is not there has its given spelling only */ }
+  for (const [dir, label] of [[replayDir, '<replay set>'], [scratch, '<scratch>'], [home, '~'], [root, '<checkout>']]) {
+    if (typeof dir !== 'string' || dir === '') continue;
+    pairs.push([dir, label]);
+    try { pairs.push([fs.realpathSync(dir), label]); } catch (_) { /* a root that is not there has its given spelling only */ }
   }
   pairs.sort((a, b) => b[0].length - a[0].length);
-  return (text) => pairs.reduce((s, [root, label]) => s.split(root).join(label), String(text));
+  const rules = pairs.map(([dir, label]) => [new RegExp(`${escapeRe(dir)}${ROOT_END}`, 'g'), label]);
+  return (text) => rules.reduce((s, [re, label]) => s.replace(re, () => label), String(text));
 }
 
 // Each string of arrays and plain objects, scrubbed; anything else as it is.
