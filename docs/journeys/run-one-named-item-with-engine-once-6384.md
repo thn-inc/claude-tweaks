@@ -5,9 +5,11 @@ files:
   - plugin/bin/lib/engine/resume.js
   - plugin/bin/lib/engine/admit.js
   - plugin/bin/lib/engine/allowance.js
+  - plugin/bin/lib/engine/item-state.js
   - plugin/bin/lib/engine/lock.js
   - plugin/engine/briefs/implement.md
   - tests/bin-lib/engine/once.test.js
+  - tests/bin-lib/engine/allowance.test.js
   - tests/bin-lib/engine/engine-signal.test.js
 ---
 
@@ -26,9 +28,11 @@ files:
 - **Should feel:** plain about who does what. The terminal either is the engine or hands the item to the one that is.
 - **Should understand:**
   - An engine that already runs takes the item: one line, `handed to the running engine (since {HH:MM}) · it is next in {owner/name} · ...`, and exit 0.
+  - With no fresh allowance file (missing, unreadable, no reserve, older than ten minutes, or for another account) the item waits like any loop item: one line `waiting (no-allowance): starting no worker: there is no allowance file at ~/.claude-tweaks/engine/allowance.json; the engine cannot see how much room account {name} has` (or the reason that applies), then the file is read again once a minute and the item goes on by itself when a fresh file with room above the reserve appears. There is no flag to run without it: `--unchecked` is an unknown argument (usage line, exit 2).
 - **Red flags:**
   - More than one line when an engine already runs.
   - A refused command that left a claim, a checkpoint or a lock.
+  - With no allowance file: a claim, a checkpoint or a worker before a fresh file appears, the waiting line printed again every minute, the engine exiting by itself, or a `paused` event.
 
 ### 2. Read why an item was not admitted
 - **URL:** the line `refused ({reason}): ...`
@@ -57,3 +61,4 @@ files:
 
 ## Origin
 - Created during the build of #6384 (run `2026-11-30T184001-spec-6384`), which added the `engine once` command, the lock, the checkpoints and events, admit, the claim, the working copy, the Build and Test steps and the resume.
+- Updated during the build of #6392 (run `2026-12-01T054207-spec-6392`), which removed `--unchecked`: a hand run with no fresh allowance file now waits like the loop and names the file and the account.
