@@ -74,7 +74,7 @@ function world(t, opts = {}) {
 
   const w = {
     root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], launches: [], testRuns: [],
-    issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
+    created: [], issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
     reads: [], queue: [], testQueue: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0, ...opts,
   };
   let n = 0;
@@ -110,6 +110,24 @@ function world(t, opts = {}) {
       if (m) { w.labels.push({ method, number: Number(m[1]), label: m[2] ? decodeURIComponent(m[2]) : fields['labels[]'] }); return ok('[]'); }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(p);
       if (m) { w.comments.push({ number: Number(m[1]), body: fields.body }); return ok('{}'); }
+      // Issues filed by the engine (#6385): list, create, and the search that reaches past the list's newest 100.
+      if (p.startsWith('search/issues')) {
+        if (w.searchFails) return bad('HTTP 503 search is down');
+        const q = decodeURIComponent(p.split('q=')[1] || '');
+        const text = (/"([^"]*)"/.exec(q) || [])[1] || '';
+        return ok(JSON.stringify({ items: w.created.filter((i) => i.body.includes(text)).map(({ number, body }) => ({ number, body })) }));
+      }
+      m = /^repos\/[^/]+\/[^/]+\/issues(?:\?.*)?$/.exec(p);
+      if (m && method === 'GET') {
+        if (w.listFails) return bad('HTTP 502 list is down');
+        return ok(JSON.stringify(w.created.slice().reverse().slice(0, 100).map(({ number, body }) => ({ number, body }))));
+      }
+      if (m && method === 'POST') {
+        if (w.createFails) return bad('HTTP 500 create failed');
+        const number = 900 + w.created.length;
+        w.created.push({ number, title: fields.title, body: fields.body, fields: { ...fields } });
+        return ok(JSON.stringify({ number }));
+      }
       return bad(`fake gh: no route for ${a.join(' ')}`);
     }
     return bad(`unexpected process ${file}`);

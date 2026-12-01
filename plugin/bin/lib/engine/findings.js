@@ -4,6 +4,7 @@
 // booleans and where it points, never by a reading: a yes reading changes the verdict elsewhere, not the route.
 const path = require('node:path');
 const files = require('./files');
+const { collapse } = files;
 const shapes = require('./shapes');
 const { canonicalPath } = require('../issues/blast-radius');
 
@@ -174,7 +175,36 @@ function noOpenFinding(itemDir) {
   return doc !== null && shapes.validateFindings(doc).ok && openFindings(doc).length === 0;
 }
 
+// The marker that makes filing idempotent: it sits in the issue body, so a restart finds the issue instead of filing again.
+const markerOf = ({ slug, number, id }) => `<!-- engine-finding: ${slug}#${number} ${id} -->`;
+
+const parseJson = (text) => { try { return JSON.parse(text); } catch { return null; } };
+
+// Files an outside defect as a new issue, once. Looks first (the list covers a restart seconds after a create, the search
+// one after more than 100 newer issues), and a failed lookup is a failure, never a create: it could file twice.
+// -> { ok: true, number, found } | { ok: false, detail }.
+function fileFinding({ github, slug, number, finding }) {
+  const marker = markerOf({ slug, number, id: finding.id });
+  const hit = (items) => (Array.isArray(items) ? items.find((i) => i && !i.pull_request && typeof i.body === 'string' && i.body.includes(marker)) : null);
+  const list = github.api([`repos/${slug}/issues?state=all&sort=created&direction=desc&per_page=100`]);
+  if (list.failure || list.status) return { ok: false, detail: collapse(`listing issues failed: ${list.error || list.failure || list.status}`, 200) };
+  const listed = hit(parseJson(list.stdout));
+  if (listed) return { ok: true, number: listed.number, found: true };
+  const query = encodeURIComponent(`repo:${slug} in:body "engine-finding: ${slug}#${number} ${finding.id}"`);
+  const search = github.api([`search/issues?q=${query}`]);
+  if (search.failure || search.status) return { ok: false, detail: collapse(`searching issues failed: ${search.error || search.failure || search.status}`, 200) };
+  const found = hit((parseJson(search.stdout) || {}).items);
+  if (found) return { ok: true, number: found.number, found: true };
+  const title = `Seen while reviewing #${number}: ${collapse(finding.text, 80)}`;
+  const body = [`The engine's reviewer of #${number} found this outside what that item changed.`, '', `Where: \`${finding.where}\``, '', finding.text, '', marker].join('\n');
+  const made = github.api([`repos/${slug}/issues`, '--method', 'POST', '-f', `title=${title}`, '-f', `body=${body}`]);
+  if (made.failure || made.status) return { ok: false, detail: collapse(`creating the issue failed: ${made.error || made.failure || made.status}`, 200) };
+  const n = (parseJson(made.stdout) || {}).number;
+  if (!Number.isInteger(n)) return { ok: false, detail: 'GitHub answered the create without an issue number' };
+  return { ok: true, number: n, found: false };
+}
+
 module.exports = {
-  FINDINGS_FILE, MAX_REPLY_BYTES, parseReply, hunksOf, insideOf, mergePass,
+  markerOf, fileFinding, FINDINGS_FILE, MAX_REPLY_BYTES, parseReply, hunksOf, insideOf, mergePass,
   openFindings, openSize, findingMaterial, readFindings, writeFindings, noOpenFinding,
 };

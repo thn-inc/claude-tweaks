@@ -225,3 +225,56 @@ test('hunksOf: an added line that reads like a header, and a C-quoted path', () 
   assert.strictEqual(h.has('src/evil.js'), false);
   assert.deepStrictEqual(h.get('spéc.js'), [[1, 2]]);
 });
+
+const { world, SLUG } = require('./engine-world');
+const FILED = { id: 'f1', inside: false, ship: false, where: 'src/other.js:9', text: 'The cache key ignores the locale.', state: 'filing' };
+const fileIt = (w, f = FILED) => F.fileFinding({ github: w.github, slug: SLUG, number: 7, finding: f });
+
+test('AC2.1: an outside defect becomes a new issue with the reviewer\'s evidence and no label', (t) => {
+  const w = world(t);
+  const r = fileIt(w);
+  assert.deepStrictEqual(r, { ok: true, number: 900, found: false });
+  assert.strictEqual(w.created.length, 1);
+  const { body, title, fields } = w.created[0];
+  assert.ok(body.includes('src/other.js:9') && body.includes(FILED.text));
+  assert.ok(body.includes(F.markerOf({ slug: SLUG, number: 7, id: 'f1' })));
+  assert.ok(title.startsWith('Seen while reviewing #7: '));
+  assert.deepStrictEqual(Object.keys(fields).sort(), ['body', 'title']);
+});
+
+test('AC2.2: fileFinding returns the number the fake created, for the state to name', (t) => {
+  const w = world(t);
+  fileIt(w);
+  assert.strictEqual(fileIt(w, { ...FILED, id: 'f2' }).number, 901);
+});
+
+test('a second call finds the marked issue and creates none (a restart between create and write)', (t) => {
+  const w = world(t);
+  fileIt(w);
+  assert.deepStrictEqual(fileIt(w), { ok: true, number: 900, found: true });
+  assert.strictEqual(w.created.length, 1);
+});
+
+test('a marked issue older than the newest 100 is found by the search and none is created', (t) => {
+  const w = world(t);
+  fileIt(w);
+  for (let i = 0; i < 100; i++) w.created.push({ number: 1000 + i, title: 't', body: 'other', fields: {} });
+  assert.deepStrictEqual(fileIt(w), { ok: true, number: 900, found: true });
+  assert.strictEqual(w.created.length, 101);
+});
+
+test('a failed create is {ok:false} with a detail, nothing thrown', (t) => {
+  const w = world(t, { createFails: true });
+  const r = fileIt(w);
+  assert.strictEqual(r.ok, false);
+  assert.ok(r.detail.length > 0);
+  assert.strictEqual(w.created.length, 0);
+});
+
+test('a failed list or search is {ok:false} and creates nothing', (t) => {
+  for (const opts of [{ listFails: true }, { searchFails: true }]) {
+    const w = world(t, opts);
+    assert.strictEqual(fileIt(w).ok, false);
+    assert.strictEqual(w.created.length, 0);
+  }
+});
