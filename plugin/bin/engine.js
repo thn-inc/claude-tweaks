@@ -49,6 +49,7 @@ const events = require('./lib/engine/events');
 const claim = require('./lib/engine/claim');
 const checkpoint = require('./lib/engine/checkpoint');
 const shapes = require('./lib/engine/shapes');
+const report = require('./lib/engine/report');
 const { readAllowance, noFile } = require('./lib/engine/allowance');
 const { runItem } = require('./lib/engine/run-item');
 const { stopped } = require('./lib/engine/item-state');
@@ -343,7 +344,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   }
 }
 
-const VERBS = { once: { run: once, usage: USAGE } };
+const VERBS = { once: { run: once, usage: USAGE }, report: { run: report.runReport, usage: report.USAGE } };
 
 async function run(argv, deps = realDeps) {
   if (deps.guardOutput) deps.guardOutput();

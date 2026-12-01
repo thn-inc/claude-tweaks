@@ -598,3 +598,126 @@ test('engine merges count only inside the period window', () => {
   ]);
   assert.deepStrictEqual([...f.engineMerged], ['o/r#1']);
 });
+
+// ---- Task 4: the render, the lane count and `engine report` ----
+const engineCli = require(path.join(ROOT, 'plugin', 'bin', 'engine.js'));
+const EXAMPLES = path.join(ROOT, 'plugin', 'engine', 'examples');
+const EXPECTED = path.join(__dirname, 'fixtures', 'report-expected.txt');
+const TEN_RECORDS = Array.from({ length: 10 }, (_, i) => Number((0.4 + i * 0.02).toFixed(2)));
+const baselineText = (points = TEN_RECORDS) => JSON.stringify({ ...baselineOf(points).ok, date: '2026-12-08' });
+// An engine folder; `files` maps a file name to its text.
+const engineFolder = (files = {}) => {
+  const dir = tmp();
+  for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), content);
+  return dir;
+};
+const exampleFolder = (extra = {}) => engineFolder({
+  'events.jsonl': readText(path.join(EXAMPLES, 'events.jsonl')),
+  'weights.json': readText(path.join(EXAMPLES, 'weights.json')),
+  'baseline.json': baselineText(),
+  ...extra,
+});
+const listing = (dir) => fs.readdirSync(dir).sort().map((f) => [f, readText(path.join(dir, f))]);
+const issueLine = (number, closedAt, reason = 'completed') => JSON.stringify({ number, closed_at: closedAt, state_reason: reason });
+const reportDeps = (dir, github) => {
+  const out = [];
+  const calls = [];
+  const api = typeof github === 'function' ? github : () => github;
+  return {
+    out, calls,
+    deps: {
+      env: { CLAUDE_TWEAKS_ENGINE_DIR: dir }, stdout: (s) => out.push(s),
+      createGithub: ({ host }) => { calls.push({ host }); return { api: (args) => { calls.push({ args }); return api(args); } }; },
+    },
+  };
+};
+const twoIssues = { stdout: `${issueLine(11, '2026-12-09T10:00:00Z')}\n${issueLine(12, '2026-12-09T12:00:00Z')}\n`, failure: null, status: null };
+const runOnce = async (dir, github = twoIssues) => {
+  const r = reportDeps(dir, github);
+  const code = await report.runReport([], r.deps);
+  return { code, text: r.out.join(''), calls: r.calls };
+};
+
+test('AC1.1: the report computed from the example events matches the checked-in output', async () => {
+  const r = await runOnce(exampleFolder());
+  assert.strictEqual(r.code, 0);
+  assert.strictEqual(r.text, readText(EXPECTED));
+});
+
+test('AC6.1: the report writes nothing to GitHub', async () => {
+  const r = await runOnce(exampleFolder());
+  const argvs = r.calls.filter((c) => c.args).map((c) => c.args);
+  assert.ok(argvs.length > 0);
+  for (const a of argvs) {
+    const method = a.indexOf('--method');
+    assert.ok(method === -1 || a[method + 1] === 'GET', a.join(' '));
+    for (const flag of ['-f', '-F', '--field', '--raw-field', '--input']) assert.ok(!a.includes(flag), `${flag} in ${a.join(' ')}`);
+  }
+});
+
+test('AC6.2: the report writes nothing to the events file', async () => {
+  const dir = exampleFolder();
+  const before = listing(dir);
+  await runOnce(dir);
+  assert.deepStrictEqual(listing(dir), before);
+});
+
+test('the lane count takes completed closes in the period that the engine did not merge', () => {
+  const lines = [issueLine(1, '2026-12-09T10:00:00Z'), issueLine(2, '2026-12-09T10:00:00Z', 'not_planned'), issueLine(3, '2026-12-30T10:00:00Z'), issueLine(4, '2026-12-09T10:00:00Z')];
+  const github = { api: () => ({ stdout: lines.join('\n'), failure: null, status: null }) };
+  const got = report.laneCount({ github, repos: ['o/r'], since: '2026-12-09T00:00:00.000Z', until: '2026-12-10T00:00:00.000Z', engineMerged: new Set(['o/r#4']) });
+  assert.deepStrictEqual(got, { v6: 1 });
+});
+
+test('GitHub unread: the lane line says so', async () => {
+  const lane = (r) => r.text.split('\n').find((l) => l.startsWith('small items merged'));
+  const thrown = await runOnce(exampleFolder(), () => { throw new Error('no credential'); });
+  assert.match(lane(thrown), /engine 0 · v6 session lane not read$/);
+  assert.strictEqual(thrown.code, 0);
+  for (const bad of [{ stdout: null, failure: 'x', status: null }, { stdout: '', failure: null, status: 403 }, { stdout: 'not json\n', failure: null, status: null }]) {
+    const r = await runOnce(exampleFolder(), bad);
+    assert.match(lane(r), /engine 0 · v6 session lane not read$/);
+  }
+});
+
+test('AC4.4: each notice line appears only under its condition', async () => {
+  const count = (t, s) => t.split(s).length - 1;
+  const base = await runOnce(exampleFolder());
+  assert.strictEqual(count(base.text, 'too few items to read the bar'), 1);
+  assert.strictEqual(count(base.text, 'no weights file: tokens only'), 0);
+  assert.strictEqual(count(base.text, 'the baseline is thin'), 0);
+  const noWeights = exampleFolder();
+  fs.rmSync(path.join(noWeights, 'weights.json'));
+  assert.strictEqual(count((await runOnce(noWeights)).text, 'no weights file: tokens only'), 1);
+  const thin = await runOnce(exampleFolder({ 'baseline.json': baselineText(TEN_RECORDS.slice(0, 9)) }));
+  assert.strictEqual(count(thin.text, 'the baseline is thin'), 1);
+  const full = await runOnce(engineFolder({
+    'events.jsonl': text(mergedItems(10, 0.05)), 'weights.json': readText(path.join(EXAMPLES, 'weights.json')), 'baseline.json': baselineText(),
+  }));
+  for (const s of ['no weights file: tokens only', 'too few items to read the bar', 'the baseline is thin']) assert.strictEqual(count(full.text, s), 0, s);
+  assert.match(full.text, /met so far/);
+});
+
+test('no loop item yet renders without throwing', async () => {
+  const r = await runOnce(engineFolder());
+  assert.strictEqual(r.code, 0);
+  assert.strictEqual(r.text.split('\n')[0], 'the loop has taken no item yet');
+  assert.ok(r.text.includes('baseline: no baseline.json yet; the bar is not readable'));
+  assert.ok(r.text.includes('events read 0 · malformed 0 · of an unknown kind 0'));
+});
+
+test('an invalid baseline, a malformed line and an unknown kind are named', async () => {
+  const dir = engineFolder({ 'events.jsonl': `not json\n${JSON.stringify({ ...ev('planned'), kind: 'dance' })}\n`, 'baseline.json': '{"v":2}' });
+  const r = await runOnce(dir);
+  assert.match(r.text, /baseline: baseline\.json is not valid \(.+\); the bar is not readable/);
+  assert.match(r.text, /events read 2 · malformed 1 · of an unknown kind 1/);
+  assert.match(r.text, /^ {2}line 1: .+$/m);
+  assert.ok(r.text.includes('  line 2: kind dance is not one the report knows'));
+});
+
+test('engine report takes no argument', async () => {
+  const out = [];
+  const code = await engineCli.run(['report', 'x'], { stdout: (s) => out.push(s), guardOutput: null });
+  assert.strictEqual(code, 2);
+  assert.strictEqual(out.join(''), 'usage: engine report\n');
+});

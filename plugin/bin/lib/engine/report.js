@@ -7,6 +7,7 @@ const { isDeepStrictEqual } = require('node:util');
 const shapes = require('./shapes');
 const baseline = require('./baseline');
 const files = require('./files');
+const lock = require('./lock');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PERIOD_ITEMS = 20;
@@ -362,4 +363,149 @@ function figures({ facts, weighed, weights, baseline: base, process: proc }) {
   return { header, measure, guards, named, engineMerged };
 }
 
-module.exports = { readEvents, itemFacts, blockTokens, weigh, readInputs, figures, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+// ---- the render ----
+const USAGE = 'usage: engine report';
+const DASH = '—';
+const LABEL = 46;
+const VALUE = 9;
+const TRIP_WORDS = {
+  'tests-failed': 'tests failed', 'ci-red': 'CI red', 'convention-not-read': 'a convention not read',
+  finding: 'a finding', change: 'your change', conflict: 'a conflict with main',
+};
+const KIND_WORDS = { input: 'input', output: 'output', cacheWrite: 'cache write', cacheRead: 'cache read' };
+const words = (reason) => String(reason).replace(/-/g, ' ');
+const pct = (p) => (p === null || p === undefined ? DASH : `${Math.round(p)}%`);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const row = (label, value = '') => `${label.padEnd(LABEL)}${value}`.trimEnd();
+const cols = (label, value, rest) => `${label.padEnd(LABEL)}${String(value).padEnd(VALUE)}${rest}`.trimEnd();
+const stepName = (step) => step.split('.').pop();
+
+function render({ figures: fig, readResult, unweighted = [], lanes }) {
+  const { header, measure, guards, named } = fig;
+  const inputs = readResult.inputs || {};
+  const tokensOnly = measure.unit === 'tokens';
+  const points = (v) => (v === null || v === undefined ? DASH : v.toFixed(3));
+  const value = (v) => (v === null || v === undefined ? DASH : tokensOnly ? Math.round(v).toLocaleString('en-US') : v.toFixed(3));
+  const count = (v) => (v === null || v === undefined ? DASH : String(Number(v.toFixed(1))));
+  const out = [];
+  const hasPeriod = header.firstDate !== null;
+  const notices = measure.notices.slice();
+  const weightsLine = header.weightsDate !== null ? `weights of ${header.weightsDate}` : null;
+
+  if (!hasPeriod) {
+    out.push('the loop has taken no item yet');
+  } else {
+    out.push(`items the loop took since its first on ${header.firstDate} · ${header.taken} of ${PERIOD_ITEMS} · day ${header.day} of ${PERIOD_DAYS}`);
+    out.push(`  ${header.byRepo.map(([name, n]) => `${name} ${n}`).join(' · ')}`);
+    out.push(`  merged ${header.merged} · waiting at Accept ${header.waitingAccept} · held ${header.held} · stopped ${header.stopped} · taken out ${header.takenOut}`);
+    const models = header.models.map(([step, v]) => `${step} ${v}`);
+    models.push(header.modelsUnchanged ? 'unchanged in the period' : 'changed in the period');
+    out.push(`  models: ${models.join(' · ')}`);
+    out.push(`  ${weightsLine !== null ? weightsLine : notices.shift()}`);
+  }
+  out.push('');
+
+  out.push(cols(`  ${tokensOnly ? 'median tokens per merged item' : 'median weekly points per merged item'}`, value(measure.median), '').trimEnd());
+  if (measure.baseline) {
+    const b = measure.baseline;
+    out.push(cols('  baseline: v6 session lane, small records', points(b.median), `computed once on ${b.date}: ${b.records} records' transcripts,`));
+    out.push(`${' '.repeat(LABEL + VALUE)}largest value per message, the same weights;`);
+    out.push(`${' '.repeat(LABEL + VALUE)}that lane also plans, documents and reviews in full`);
+    out.push(`  counting rule: ${b.rule}`);
+  } else if (inputs.baseline && inputs.baseline.invalid !== undefined) {
+    out.push(`  baseline: baseline.json is not valid (${files.collapse(inputs.baseline.invalid, 160)}); the bar is not readable`);
+  } else {
+    out.push('  baseline: no baseline.json yet; the bar is not readable');
+  }
+  const verdict = { met: 'met so far', missed: 'missed so far' }[measure.verdict] || 'not read';
+  out.push(cols('  the bar: at most one fifth of the baseline', points(measure.bar), verdict));
+  for (const n of notices) out.push(`  ${n}`);
+  out.push('');
+
+  out.push('guards · read these with the bar; none of them is in the median');
+  const spendTail = { met: ' · also under the bar', missed: ' · over the bar' }[guards.verdict] || '';
+  out.push(cols('  total spend ÷ merged items', value(guards.totalSpend), `every worker and try, held and stopped items included${spendTail}`));
+  out.push(cols('  questions asked of you per merged item', count(guards.questions), 'every hold and every acceptance question'));
+  const r = guards.refused;
+  const reasons = r.byReason.map(([reason, n]) => `${words(reason)} ${n}`).join(' · ');
+  out.push(row('  refused at admit', r.of === 0 ? DASH : `${r.count} of ${r.of} small, ready, granted${reasons ? `: ${reasons}` : ''}`));
+  const t = guards.time;
+  out.push(row("  the loop's time", `working ${pct(t.working)} · waiting for you ${pct(t.waitingForYou)} · waiting for tokens ${pct(t.waitingForTokens)} · paused ${pct(t.paused)} · nothing to take ${pct(t.nothingToTake)}`));
+  const di = guards.dearestItem;
+  const dearestItem = di ? `${value(di.points)} (#${di.key.split('#').pop()}, ${plural(di.tripsBack, 'trip back', 'trips back')})` : DASH;
+  out.push(row('  dearest item · dearest single step', `${dearestItem} · ${value(guards.dearestStep)}`));
+  out.push(row('  worker starts per merged item', guards.starts.median === null ? DASH : `median ${count(guards.starts.median)} · most ${guards.starts.most}`));
+  out.push(row('  trips back, by reason', guards.tripsBack.length ? guards.tripsBack.map(([reason, n]) => `${TRIP_WORDS[reason] || words(reason)} ${n}`).join(' · ') : 'none'));
+  const width = Math.max(...guards.byKind.map(([step]) => stepName(step).length + 1));
+  guards.byKind.forEach(([step, kinds], i) => {
+    const body = kinds.length ? kinds.map(([k, p]) => `${KIND_WORDS[k] || k} ${p}%`).join(' · ') : DASH;
+    const label = i === 0 ? '  points by kind of token' : '';
+    out.push(row(label, `${`${stepName(step)}:`.padEnd(width)} ${body}`));
+  });
+  out.push(row('  context written again, not read from cache', `${pct(guards.rewritten.pct)} of context tokens (the events' \`rewritten\`; the trial worker at setup: ${pct(guards.rewritten.trialPct)})`));
+  const first = guards.firstTurn.map(([step, n]) => `${stepName(step)} ${n === null ? DASH : Math.round(n).toLocaleString('en-US')}`).join(' · ');
+  out.push(row('  first turn of a worker', `${first} tokens (fixed load at setup: ${guards.fixedLoad === null ? DASH : guards.fixedLoad.toLocaleString('en-US')})`));
+  out.push(row('  accepted without a change', `${guards.accepted.withoutChange} of ${guards.accepted.answered} answered · ${guards.accepted.waiting} waiting`));
+  out.push(row('  held for a gap', `${guards.gap.held} of ${guards.gap.of}`));
+  out.push(row('  old merge check on the merged diffs', 'not run yet: it is run once, when the period ends'));
+  out.push('');
+
+  out.push(row('small items merged in the period, by lane', `engine ${fig.engineMerged.size} · v6 session lane ${lanes.v6 === null ? 'not read' : lanes.v6}`));
+  out.push(row('named by the maintainer, not counted above', `${named.count} items, median ${value(named.median)}`));
+  out.push('');
+
+  out.push(`events read ${readResult.read} · malformed ${readResult.malformed.length} · of an unknown kind ${readResult.unknown.length}`);
+  for (const m of readResult.malformed) out.push(`  line ${m.line}: ${files.collapse(m.error, 160)}`);
+  for (const u of readResult.unknown) out.push(`  line ${u.line}: kind ${u.kind} is not one the report knows`);
+  for (const k of unweighted) out.push(`  no weight for ${k}`);
+  out.push("points are worked out here only, from the events' tokens and weights.json; the baseline is not shown on the hub");
+  return `${out.join('\n')}\n`;
+}
+
+// The small items v6's session lane closed in the period: closed as completed, inside [since, until], not merged
+// by the engine. Any unread repository makes the whole line unread.
+function laneCount({ github, repos, since, until, engineMerged }) {
+  const from = Date.parse(since);
+  const to = Date.parse(until);
+  let v6 = 0;
+  try {
+    for (const slug of repos) {
+      const r = github.api(['--paginate', `repos/${slug}/issues?state=closed&labels=size:low&since=${since}&per_page=100`,
+        '--jq', '.[] | select(.pull_request == null) | {number, closed_at, state_reason}']);
+      if (r.failure || r.status || typeof r.stdout !== 'string') return { v6: null };
+      for (const line of r.stdout.split(/\r?\n/)) {
+        if (line.trim() === '') continue;
+        const issue = JSON.parse(line);
+        const closed = Date.parse(issue.closed_at);
+        if (issue.state_reason === 'completed' && closed >= from && closed <= to && !engineMerged.has(`${slug}#${issue.number}`)) v6 += 1;
+      }
+    }
+  } catch { return { v6: null }; }
+  return { v6 };
+}
+
+async function runReport(args, deps) {
+  if (args.length > 0) { deps.stdout(`${USAGE}\n`); return 2; }
+  let dir;
+  try { dir = lock.engineDir(deps.env); } catch (err) { deps.stdout(`${files.collapse(err.message, 300)}\n`); return 2; }
+  const proc = shapes.loadProcess();
+  const inputs = readInputs(dir);
+  const readResult = { ...readEvents(inputs.eventsText, { process: proc }), inputs };
+  const facts = itemFacts(readResult.events);
+  const weightsOk = inputs.weights.ok || null;
+  const weighed = weigh(readResult.events, weightsOk);
+  const fig = figures({ facts, weighed, weights: inputs.weights, baseline: inputs.baseline, process: proc });
+  let lanes = { v6: null };
+  if (facts.period && facts.now !== null) {
+    try {
+      const github = deps.createGithub({ host: 'github.com' });
+      const repos = [...new Set([...facts.loop.filter((f) => f.inPeriod), ...facts.named].map((f) => f.repo))].sort();
+      const until = new Date(Math.min(Date.parse(facts.period.end), Date.parse(facts.now))).toISOString();
+      lanes = laneCount({ github, repos, since: facts.period.start, until, engineMerged: fig.engineMerged });
+    } catch { lanes = { v6: null }; }
+  }
+  deps.stdout(render({ figures: fig, readResult, unweighted: weighed.unweighted, lanes }));
+  return 0;
+}
+
+module.exports = { readEvents, itemFacts, blockTokens, weigh, readInputs, figures, render, laneCount, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
