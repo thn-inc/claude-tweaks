@@ -12,7 +12,9 @@
 //   last build·commit                         -> Test
 //   last test·affected                        -> Review, try 1 (`ends` are emptied by Test's pass)
 //   last review·read, try = ends.length       -> another try (or the hold the ends add up to)
-//   last review·read, try > ends.length       -> the last try replied: its reply is routed; no findings is `reviewed`
+//   last review·read, try > ends.length       -> the last try replied: its reply is merged into findings.json once,
+//                                                outside defects are filed, open findings hold (over the limit) or
+//                                                trip back to Build, and none open is `reviewed`
 // A trip back sets last to build·implement try 0 with `ends` empty and a new visit. `committing`, `worker` and `engine` on
 // the checkpoint say a commit, a worker step or Test was under way when the run stopped.
 //
@@ -540,12 +542,11 @@ async function reviewPhase(s, cp) {
   return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: READ, ends });
 }
 
-// The last reviewer's stream in the workers folder (the highest start number), or null.
-function lastReview(s) {
-  let names = [];
-  try { names = fs.readdirSync(s.outDir); } catch { return null; }
-  const m = names.map((n) => /^review-\d+-(\d+)\.out\.jsonl$/.exec(n)).filter(Boolean).sort((a, b) => Number(b[1]) - Number(a[1]))[0];
-  return m ? { name: m[0].slice(0, -'.out.jsonl'.length), file: path.join(s.outDir, m[0]) } : null;
+// The passed reviewer's stream: runReview bumps `starts` before the launch, and nothing bumps it between the pass and the route.
+// A missing file reads as no reply (replyText's null).
+function lastReview(s, cp) {
+  const name = `review-${s.number}-${cp.starts}`;
+  return { name, file: path.join(s.outDir, `${name}.out.jsonl`) };
 }
 
 // The routing of a pass, from disk, so going on and resuming are one path. The reply is merged into findings.json once
@@ -553,7 +554,7 @@ function lastReview(s) {
 // stop between them files none twice; then the open findings send the item back to Build, or none ends it reviewed.
 async function routePhase(s, cp) {
   let doc = findings.readFindings(s.itemDir);
-  const last = lastReview(s);
+  const last = lastReview(s, cp);
   const merged = doc && doc.pass && last && doc.pass.worker === last.name;
   if (!merged) {
     const text = last ? replyText(last.file) : null;
@@ -567,7 +568,7 @@ async function routePhase(s, cp) {
   for (const f of doc.findings) {
     if (f.state !== 'filing') continue;
     // two outside defects at one path:line are one issue
-    const twin = doc.findings.find((o) => o !== f && /^filed #\d+$/.test(o.state) && findings.sameWhere(o.where, f.where));
+    const twin = doc.findings.find((o) => o !== f && findings.isFiled(o.state) && findings.sameWhere(o.where, f.where));
     if (twin) f.state = twin.state;
     else {
       const filed = findings.fileFinding({ github: s.github, slug: s.slug, number: s.number, finding: f });

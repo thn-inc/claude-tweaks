@@ -125,6 +125,9 @@ const sameWhere = (a, b) => {
   return x !== null && y !== null && x.file === y.file && x.line === y.line;
 };
 
+// A state that names the issue an outside defect was filed as.
+const isFiled = (state) => /^filed #\d+$/.test(String(state));
+
 function mergePass(prev, reply, { hunks, worker }) {
   const findings = ((prev && prev.findings) || []).map((f) => ({ ...f }));
   for (const f of findings) {
@@ -135,7 +138,7 @@ function mergePass(prev, reply, { hunks, worker }) {
     const m = /^f(\d+)$/.exec(f.id);
     return m ? Math.max(max, Number(m[1])) : max;
   }, 0);
-  const seen = findings.filter((f) => f.state === 'filing' || /^filed #\d+$/.test(f.state));
+  const seen = findings.filter((f) => f.state === 'filing' || isFiled(f.state));
   for (const raw of reply.findings) {
     const inside = insideOf(raw, hunks);
     let state;
@@ -148,7 +151,7 @@ function mergePass(prev, reply, { hunks, worker }) {
     next += 1;
     const added = { id: `f${next}`, inside, ship: raw.ship, where: raw.where, text: raw.text, state };
     findings.push(added);
-    if (state === 'filing' || /^filed #\d+$/.test(state)) seen.push(added);
+    if (state === 'filing' || isFiled(state)) seen.push(added);
   }
   return { v: 1, readings: reply.readings, findings, pass: { worker } };
 }
@@ -212,6 +215,6 @@ function fileFinding({ github, slug, number, finding }) {
 }
 
 module.exports = {
-  markerOf, fileFinding, FINDINGS_FILE, MAX_REPLY_BYTES, parseReply, hunksOf, insideOf, sameWhere, mergePass,
+  markerOf, fileFinding, FINDINGS_FILE, MAX_REPLY_BYTES, parseReply, hunksOf, insideOf, sameWhere, isFiled, mergePass,
   openFindings, openSize, findingMaterial, readFindings, writeFindings, noOpenFinding,
 };

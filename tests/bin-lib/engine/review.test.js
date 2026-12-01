@@ -669,6 +669,31 @@ test('inside + ship no sends the item back to Build with the finding as material
   const back = w.events().find((e) => e.kind === 'sent-back');
   assert.deepStrictEqual([back.station, back.step, back.to, back.reason], ['review', 'read', 'build', 'finding']);
   assert.ok(w.lines.map(squeeze).some((l) => l.endsWith('review · read finding → back to build (trip 1 of 2)')), w.lines.join('\n'));
+  // the exact line (s.say collapses runs of spaces, so the column itself is pinned on stepColumn below)
+  assert.ok(w.lines.includes('#7 review · read finding → back to build (trip 1 of 2)'), w.lines.join('\n'));
+});
+
+test('the sent-back and held lines at review·read are built on the 21-character step column', async (t) => {
+  const { stepColumn } = require(path.join(LIB, 'item-state'));
+  assert.strictEqual(stepColumn(shapes.STEPS.READ), 'review · read        ');
+  assert.strictEqual(stepColumn(shapes.STEPS.READ).length, 21);
+  const w = world(t);
+  w.queue.push(editIt());
+  w.reviewQueue.push(passWith([{ ...INSIDE_NO, text: 'a'.repeat(2100) }, { ...INSIDE_NO, text: 'b'.repeat(2100) }]));
+  await goItem(w);
+  assert.ok(w.lines.includes('#7 review · read held (findings-over-limit): findings-over-limit'), w.lines.join('\n'));
+});
+
+test('a stale higher-numbered review stream in workers/ is not the one routed', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  const stale = JSON.stringify({ type: 'result', result: JSON.stringify({ readings: READINGS(), findings: [INSIDE_NO], verdicts: {} }) });
+  w.reviewQueue.push({ act: ({ opts }) => fs.writeFileSync(path.join(opts.outDir, 'review-7-9.out.jsonl'), `${stale}\n`) });
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  const doc = findingsDoc(w);
+  assert.deepStrictEqual(doc.findings, []);
+  assert.strictEqual(doc.pass.worker, 'review-7-2');
 });
 
 test('re-review: the next reviewer is handed the open findings; "fixed" closes it and the item ends reviewed', async (t) => {
