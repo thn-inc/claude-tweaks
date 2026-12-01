@@ -5,10 +5,13 @@
 //   2. the pull request is closed when there is one and it is open;
 //   3. one closing comment naming the kept branch and its last commit, unless the engine's own marked one is there;
 //   4. `ready` is removed when the end asks for it;
-//   5. the item's folder is removed (the working copy and the checkpoint with it);
-//   6. the claim is released; a release that fails is said, never thrown.
-// A failed step 2-4 throws, and the checkpoint's `ending` is still there, so the next run repeats from step 2. Step 5 comes
-// after them for that reason: once the folder is gone no checkpoint is left to repeat from.
+//   5. the claim is released; a release that fails is said (`the claim stays: ...`), never thrown, and the folder stays;
+//   6. the item's folder is removed (the working copy and the checkpoint with it), only after the release went through.
+// A failed step 2-4 throws, and the checkpoint's `ending` is still there, so the next run repeats from step 2. The folder
+// goes last for that reason: once it is gone no checkpoint is left to repeat from, so a kill or a failed release before
+// that point must still find `ending` and repeat the release (safe to repeat: a released claim skips the write, the label
+// DELETE takes a 404). A repeat uses the `ending` the checkpoint already records as the why, not the caller's; `removeReady`
+// stays the caller's argument, so a caller resuming from `ending` passes the same one.
 const checkpoint = require('./checkpoint');
 const pulls = require('./pulls');
 const workspace = require('./workspace');
@@ -22,11 +25,13 @@ function closingText(repoName, number, branch, commit) {
   return `The engine stopped work on this item. The branch ${branch} is kept at ${commit.slice(0, 7)}.\n${marker(repoName, number, branch)}`;
 }
 
-function endWithoutMerge(s, cp, { why, where, removeReady }) {
+function endWithoutMerge(s, cp, { why: passedWhy, where, removeReady }) {
   const [, repoName] = s.slug.split('/');
   const fault = (what, r) => new SetupFault(`${what}: ${r.detail}`, where);
   const current = checkpoint.readCheckpoint(s.itemDir) || cp;
-  if (current.ending === undefined || current.ending === null) {
+  const recorded = current.ending !== undefined && current.ending !== null;
+  const why = recorded ? current.ending : passedWhy;
+  if (!recorded) {
     mv(s, { ending: why, question: null }, { kind: 'stopped', ...where, reason: s.scrub(why) });
   }
   if (current.pr !== null && current.pr !== undefined && pulls.pull(s.github, s.slug, current.pr).state === 'open') {
@@ -43,9 +48,9 @@ function endWithoutMerge(s, cp, { why, where, removeReady }) {
     const removed = pulls.removeLabel(s.github, s.slug, s.number, LABELS.READY);
     if (!removed.ok) throw fault('the ready label could not be removed', removed);
   }
-  workspace.remove(s.itemDir);
   const released = releaseClaim({ github: s.github, slug: s.slug, number: s.number, runId: s.ctx.runId, reason: why, now: s.ctx.now, host: s.machine, machine: s.machineId });
-  if (!released.ok) s.say(s.scrub(`the claim stays: ${released.detail}`));
+  if (released.ok) workspace.remove(s.itemDir);
+  else s.say(s.scrub(`the claim stays: ${released.detail}`));
   return { end: 'stopped', reason: why, text: s.scrub(`stopped; the branch ${current.branch} is kept at ${current.commit.slice(0, 7)}`) };
 }
 

@@ -16,10 +16,10 @@
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
 // starts, startTree, startCard, ends, engine, bootId, committing, held, tested, pending, ciOnMain, question,
-// lastAnswer, mergeCommit, allowed, asked, ending; and restarts as a map of
-// "station.step" (plus "silences") to a non-negative integer. `startCard` is the card the next or running step starts from
-// (null: it starts with none), written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is
-// the boot of the last `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of.
+// lastAnswer, mergeCommit, allowed, asked, ending; and restarts as a map of "station.step" (plus "silences") to a
+// non-negative integer. `startCard` is the card the next or running step starts from (null: it starts with none),
+// written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is the boot of the last
+// `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of.
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');

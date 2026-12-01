@@ -7,7 +7,8 @@ const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
-const { endWithoutMerge } = require(path.join(LIB, 'engine', 'end'));
+const { endWithoutMerge, closingText } = require(path.join(LIB, 'engine', 'end'));
+const pulls = require(path.join(LIB, 'engine', 'pulls'));
 const { makeState, SetupFault } = require(path.join(LIB, 'engine', 'item-state'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const workspace = require(path.join(LIB, 'engine', 'workspace'));
@@ -116,14 +117,46 @@ test('a failed closing comment throws before the folder is removed', (t) => {
   assert.strictEqual(w.labels.filter((l) => l.method === 'DELETE' && l.label === LABELS.READY).length, 0);
 });
 
-test('a failed release is said, not thrown', (t) => {
+test('a failed release is said, not thrown, and keeps the folder and ending so a repeat finishes', (t) => {
   const { w, s, cp } = seeded(t);
   const blob = w.blobs.get('claims/issue-7.json');
   w.blobs.set('claims/issue-7.json', { ...blob, content: 'not json' });
   const r = endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: false });
   assert.strictEqual(r.end, 'stopped');
   assert.ok(w.lines.some((l) => /the claim stays: /.test(l)), w.lines.join('\n'));
+  assert.ok(fs.existsSync(w.itemDir), 'the folder stays while the claim does');
+  assert.strictEqual(w.cp().ending, 'stop');
+  w.blobs.set('claims/issue-7.json', blob);
+  endWithoutMerge(makeState({ ctx: w.ctx(), deps: w.deps() }), cp, { why: 'stop', where: WHERE, removeReady: false });
   assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.strictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true);
+  assert.strictEqual(closing(w).length, 1);
+  assert.strictEqual(w.pullPatches.length, 1);
+  assert.strictEqual(stoppedEvents(w).length, 1);
+});
+
+test('a repeat from a partly finished end does only what is left', (t) => {
+  const { w, s, cp } = seeded(t);
+  const first = checkpoint.readCheckpoint(w.itemDir);
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...first, ending: 'stop', question: null }));
+  w.pulls.get(52).state = 'closed';
+  assert.strictEqual(pulls.postComment(w.github, SLUG, 7, closingText('widgets', 7, 'item/7-1', COMMIT)).ok, true);
+  const r = endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: false });
+  assert.strictEqual(r.end, 'stopped');
+  assert.strictEqual(closing(w).length, 1, 'no second comment');
+  assert.deepStrictEqual(w.pullPatches, [], 'no second close');
+  assert.strictEqual(stoppedEvents(w).length, 0);
+  assert.strictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('a repeat releases with, and returns, the ending the checkpoint records', (t) => {
+  const { w, s, cp } = seeded(t);
+  const first = checkpoint.readCheckpoint(w.itemDir);
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...first, ending: 'grant-removed', question: null }));
+  const r = endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: false });
+  assert.strictEqual(r.reason, 'grant-removed');
+  assert.strictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).reason, 'grant-removed');
 });
 
 test('removeCopy removes only the working copy', (t) => {
