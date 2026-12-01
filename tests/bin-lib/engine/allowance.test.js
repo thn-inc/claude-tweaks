@@ -105,12 +105,24 @@ test('AC2.1: with no allowance file a hand run waits and prints why once, howeve
   assert.strictEqual(await engine.run(['once', '#7'], c.deps), 130, c.out.join(''));
   const lines = c.out.filter((l) => l.includes('waiting (no-allowance)'));
   assert.strictEqual(lines.length, 1, c.out.join(''));
-  // the printed path is scrubbed to the engine folder; the event holds the same text
-  assert.ok(lines[0].includes('<engine folder>/allowance.json') && lines[0].includes('account primary'), lines[0]);
+  // the terminal line names the real path to act on; the event leaves the machine, so its text is fully scrubbed
+  assert.ok(lines[0].includes(path.join(w.dir, 'allowance.json')) && lines[0].includes('account primary'), lines[0]);
   assert.strictEqual(minutes, 5);
   const [e, ...rest] = waits(w);
   assert.deepStrictEqual([rest.length, e.reason, e.repo, e.item], [0, 'no-allowance', null, null]);
-  assert.ok(e.text.includes('allowance.json') && e.text.includes('account primary'), e.text);
+  assert.ok(e.text.includes('<engine folder>/allowance.json') && e.text.includes('account primary'), e.text);
+  assert.ok(!e.text.includes(w.dir), e.text);
+});
+
+test('AC2.1: a path under the home directory still prints as ~ on the waiting line', { skip: process.platform === 'win32' }, async (t) => {
+  const w = world(t, { allowance: false });
+  const saved = process.env.HOME;
+  process.env.HOME = path.dirname(w.dir);
+  t.after(() => { process.env.HOME = saved; });
+  const c = cliDeps(w, { sleep: async () => { c.state.handler('SIGINT'); } });
+  assert.strictEqual(await engine.run(['once', '#7'], c.deps), 130, c.out.join(''));
+  const line = c.out.find((l) => l.includes('waiting (no-allowance)'));
+  assert.ok(line.includes(`~/${path.basename(w.dir)}/allowance.json`) && !line.includes(w.dir), line);
 });
 
 test('AC2.2: waiting on the allowance file starts no worker, claims nothing and stays up until stopped', async (t) => {

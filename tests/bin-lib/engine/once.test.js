@@ -253,8 +253,8 @@ test('AC7.1: a hand run with no allowance file waits, says why once, and starts 
   assert.strictEqual(await engine.run(['once', '#7'], c.deps), 130, text(c.out));
   assert.strictEqual(c.out.length, 2, text(c.out));
   assert.strictEqual(c.out[0], 'no engine is running on this machine: this terminal is the engine until it exits\n');
-  // the engine folder's path is scrubbed from every printed line
-  assert.strictEqual(c.out[1], '#7 waiting (no-allowance): starting no worker: there is no allowance file at <engine folder>/allowance.json; the engine cannot see how much room account primary has\n');
+  // the printed line names the real path of the allowance file
+  assert.strictEqual(c.out[1], `#7 waiting (no-allowance): starting no worker: there is no allowance file at ${path.join(w.dir, 'allowance.json')}; the engine cannot see how much room account primary has\n`);
   assert.ok(!c.out.some((l) => l.startsWith('refused')));
   assert.strictEqual(w.launches.length, 0);
   assert.strictEqual(w.testRuns.length, 0);

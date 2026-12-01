@@ -33,11 +33,11 @@ class SetupFault extends Error {
 const messageOf = (err) => (err && err.message ? err.message : String(err));
 
 // The text with this machine's paths named, longest root first (a home may hold the engine's folder).
-function pathScrubber(dir) {
+function pathScrubber(dir, { engineFolder = true } = {}) {
   const roots = [];
   let home = '';
   try { home = os.homedir(); } catch { /* none to strip */ }
-  for (const [root, name] of [[dir, '<engine folder>'], [home, '~']]) {
+  for (const [root, name] of [...(engineFolder ? [[dir, '<engine folder>']] : []), [home, '~']]) {
     let real = root;
     try { real = canonicalRealpath(root); } catch { /* not there yet */ }
     for (const form of new Set([root, real])) {
@@ -67,7 +67,7 @@ function makeState({ ctx, deps, signal }) {
     itemDir, workDir: path.join(itemDir, 'work'), outDir: path.join(itemDir, 'workers'),
     settingsDir: deps.settingsDir || path.join(ctx.dir, 'settings'), proc: ctx.process, who: account, account: account.name,
     exec: deps.exec, github: ctx.github, machine: ctx.machine || deps.machine || os.hostname(), machineId: ctx.machineId,
-    pid: deps.pid, bootId, alive: deps.alive, scrub: pathScrubber(ctx.dir),
+    pid: deps.pid, bootId, alive: deps.alive, scrub: pathScrubber(ctx.dir), sayScrub: pathScrubber(ctx.dir, { engineFolder: false }),
   };
   s.say = (text) => { if (deps.print) deps.print(collapse(`#${ctx.number}  ${text}`, 300)); };
   s.now = () => msOf(ctx.now);
@@ -120,7 +120,7 @@ function waitFor(s, reason, text, { scope, where, taken = true } = {}) {
   const one = collapse(s.scrub(text), 300);
   const fields = mine === MACHINE ? { repo: null, item: null } : mine === 'repo' ? { repo: s.slug, item: null } : { repo: s.slug, item: s.number };
   const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, text: one }, now: s.ctx.now, account: s.account });
-  if (wrote.written || !s.deps.quietWaits) s.say(`waiting (${reason}): ${one}`);
+  if (wrote.written || !s.deps.quietWaits) s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), 300)}`);
   return { end: 'waiting', reason, text: one, taken };
 }
 

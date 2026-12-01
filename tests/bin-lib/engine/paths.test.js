@@ -108,7 +108,7 @@ test('a path in non-canonical form is judged as the file it names', () => {
   assert.deepStrictEqual(paths.matching(['./src/ui/a.tsx', 'z.md'], ['src/ui/**']), ['./src/ui/a.tsx']);
 });
 
-test('naming an untaken entry again: the last thing typed wins, taken or not', () => {
+test('naming an entry again: the last typed host wins, taken or not', () => {
   const dir = tmp();
   const host = 'ghe.example:8443';
   const one = () => paths.readNamed(dir);
