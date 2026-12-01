@@ -11,6 +11,7 @@ const merge = require(path.join(LIB, 'engine', 'merge'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { readWaiting } = require(path.join(LIB, 'engine', 'events'));
+const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
 const os = require('node:os');
 const { world, runWith, cliDeps, cardText, MACHINE_ID } = require('./engine-world');
 const engine = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engine.js'));
@@ -540,7 +541,11 @@ test('an end whose closing comment failed is repeated from ending, posts it once
   const r1 = await go(w);
   assert.deepStrictEqual([r1.end, r1.reason], ['stopped', 'grant-removed']);
   assert.ok(fs.existsSync(w.itemDir), 'the checkpoint is what the repeat posts from');
+  // a repeat whose credential cannot be read when it posts: a fault of the setup, which waits at the checkpoint
   w.commentsDown = false;
+  const noCredential = { ...w.github, api: (args) => { if (args.includes('POST') && args.some((a) => /\/comments$/.test(a))) throw new NoCredentialError('the keychain has no item'); return w.github.api(args); } };
+  assert.strictEqual((await go(w, { ctx: { github: noCredential } })).end, 'waiting');
+  assert.ok(readWaiting(w.dir)['setup:acme/widgets#7'], 'the setup wait the repeat ends is open before it');
   assert.strictEqual((await go(w)).end, 'stopped');
   assert.strictEqual(closingComments(w).length, 1);
   assert.strictEqual(kinds(w, 'stopped').length, 1);
