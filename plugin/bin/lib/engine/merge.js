@@ -127,6 +127,12 @@ async function ciStep(s, cp, { tripBack, materialOf }) {
   }
   const run = latest(runs.filter((r) => r.event === 'pull_request'));
   if (!run) {
+    // GitHub starts no pull_request run for a pull request that conflicts with its base: a conflict is the conflict trip
+    // facts takes, not a missing run (a mergeability GitHub has not worked out yet waits as before)
+    if (pr.mergeable === false) {
+      const paths = pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path);
+      return conflictTrip(s, cp, { files: paths, where: CI, tripBack, materialOf });
+    }
     // The no-run grace is MAX_AGE_MS, the allowance file's ten minutes (spec: "The ten minutes are a constant in the module
     // that holds the allowance file's ten minutes"): one constant, not a second ten in this file.
     const opened = Date.parse(pr.createdAt);

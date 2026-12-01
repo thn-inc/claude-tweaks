@@ -314,6 +314,21 @@ test('a conflict with main closes the pull request and sends the item back to Bu
   assert.deepStrictEqual(w.pushes.filter((p) => p.open.length > 0), []);
 });
 
+test('a pull request that conflicts when it opens starts no CI run: the conflict trip, not a wait or a no-ci-run hold', async (t) => {
+  const w = await opened(t);
+  w.sh(w.seed, 'commit', '--allow-empty', '-m', 'elsewhere');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  Object.assign(w.pulls.get(PR), { mergeable: false, mergeableState: 'dirty' });
+  w.queue.push(edit('src/a.js', 'redone'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => [e.step, e.reason]), [['ci', 'conflict']]);
+  assert.deepStrictEqual([kinds(w, 'held').length, kinds(w, 'waiting').length, merges(w).length], [0, 0, 0]);
+  assert.strictEqual(w.pulls.get(PR).state, 'closed');
+  assert.strictEqual(w.cp().branch, 'item/7-2');
+  assert.ok(w.launches[1].input.includes('This change conflicts with the default branch in: src/a.js.'), w.launches[1].input);
+});
+
 test('removing auto:build stops the item at the next merge step with the end of every stop', async (t) => {
   const w = await opened(t);
   const cp = w.cp();
