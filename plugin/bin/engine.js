@@ -3,14 +3,13 @@
 // engine — the command of the engine (#6384). One verb in this part, `once`; the verbs that come later (status, check,
 // pause, run, report) are rows of VERBS, not branches of `run`.
 //
-//   engine once [#N ...] [--unchecked]
+//   engine once [#N ...]
 //
 // The repository is the one the command is typed in (its GitHub origin, through gateOriginRepo: a host with no positive
 // GitHub signal is refused before any call); typed outside a checkout it prints one line and exits 2. One engine runs per
 // machine: whichever process holds the lock (lib/engine/lock.js) is the engine.
 //   - An engine already runs: the command writes one request file in the engine's folder, prints one line and exits 0, with
-//     no claim, no checkpoint and no other output. `engine once` with no item prints one line too (with `--unchecked` it says
-//     the flag was not taken: that engine began without it). A request written while
+//     no claim, no checkpoint and no other output. `engine once` with no item prints one line too. A request written while
 //     that engine is letting go is not lost: after writing it the command looks at the lock again and becomes the engine
 //     when it is free, and an engine that has let go looks for requests and takes the lock again when there are any.
 //   - No engine runs: this process becomes it, says so, writes the events that moves of a killed engine left unwritten (of
@@ -24,13 +23,9 @@
 //     again, it prints one line saying so, and a held one makes the exit code non-zero.
 //     A fault of the setup (two silences in a row, a second restart in the same step) ends the whole run: one line, exit 1,
 //     and the named items not yet taken keep their place for the next `engine once`.
-//   - The allowance gate. With an item named, no allowance file (missing, unreadable, with no reserve) and no `--unchecked`,
-//     the command prints the refusal of storyboard 12 and exits 1 without taking anything of its own: no lock kept, nothing
-//     saved. Any request that waits is taken as after any run, and it starts nothing for an item it refused unless that
-//     request names it.
-//     `--unchecked` overrides those three and nothing else; a valid file without room still waits. With items named it is
-//     saved with them. With none it covers the checkpoints and the untaken named items there are when the engine starts, for
-//     this run only, saved nowhere; an item a request names keeps the request's own word.
+//   - The allowance gate. With no fresh allowance file (missing, unreadable, with no reserve, older than ten minutes, or
+//     naming another account) a named item waits like any other (`no-allowance`): the process stays up, reads the file again
+//     once a minute, and the item goes on by itself (storyboard 12).
 //   - Ctrl-C, a termination signal and a hangup (the terminal closed) abort the running worker (its tokens are counted),
 //     release the lock and exit 130 / 143 / 129; a hard kill leaves the lock, which the next engine takes over. An output
 //     nobody reads any more does not end the engine.
@@ -49,7 +44,7 @@ const events = require('./lib/engine/events');
 const claim = require('./lib/engine/claim');
 const checkpoint = require('./lib/engine/checkpoint');
 const shapes = require('./lib/engine/shapes');
-const { readAllowance, noFile } = require('./lib/engine/allowance');
+const report = require('./lib/engine/report');
 const { runItem } = require('./lib/engine/run-item');
 const { stopped } = require('./lib/engine/item-state');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
@@ -58,7 +53,7 @@ const { gateOriginRepo } = require('./lib/repo-resolve');
 const HUB = 'github.com';
 const MINUTE = 60 * 1000;
 const SIGNAL_CODES = Object.freeze({ SIGHUP: 129, SIGINT: 130, SIGTERM: 143 });
-const USAGE = 'usage: engine once [#N ...] [--unchecked]';
+const USAGE = 'usage: engine once [#N ...]';
 // A wait the process stays up for: the allowance comes back by itself.
 const STAY_UP = new Set(['tokens', 'no-allowance']);
 
@@ -68,15 +63,13 @@ const childEnv = (env) => pick(env, ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot'
 
 function parseArgs(args) {
   const numbers = [];
-  let unchecked = false;
   for (const a of args) {
-    if (a === '--unchecked') { unchecked = true; continue; }
     const number = /^#?[1-9]\d*$/.test(a) ? Number(a.replace('#', '')) : NaN;
     // past GRAPHQL_INT_MAX GitHub has no item, and a saved one would fail every run
     if (!(number <= GRAPHQL_INT_MAX)) return { error: collapse(a, 60) };
     numbers.push(number);
   }
-  return { numbers: [...new Set(numbers)], unchecked };
+  return { numbers: [...new Set(numbers)] };
 }
 
 function alivePid(pid) {
@@ -126,19 +119,26 @@ const realDeps = {
 
 // ---- the verb ----
 
+// The repository the command is typed in, by its origin remote: gateOriginRepo's { spec, refusal }, or null when the
+// folder is not a checkout with an origin remote.
+function checkoutOrigin(deps) {
+  let remote;
+  try { remote = deps.exec('git', ['remote', 'get-url', 'origin'], { cwd: deps.cwd(), env: childEnv(deps.env) }); } catch { return null; }
+  if (remote.code !== 0) return null;
+  return gateOriginRepo(String(remote.stdout).trim(), { env: deps.env });
+}
+
 async function once(args, deps) {
   const out = (line) => deps.stdout(`${line}\n`); // external text is collapsed where it is put in
   const parsed = parseArgs(args);
   if (parsed.error) { out(`${USAGE} (unknown argument: ${parsed.error})`); return 2; }
-  const { numbers, unchecked } = parsed;
+  const { numbers } = parsed;
   const env = deps.env;
   let dir;
   try { dir = lock.engineDir(env); } catch (err) { out(collapse(err.message, 300)); return 2; }
 
-  let remote;
-  try { remote = deps.exec('git', ['remote', 'get-url', 'origin'], { cwd: deps.cwd(), env: childEnv(env) }); } catch { remote = { code: 1, stdout: '' }; }
-  if (remote.code !== 0) { out('engine once: this is not a checkout with an origin remote; type it in the repository the item is in'); return 2; }
-  const gate = gateOriginRepo(String(remote.stdout).trim(), { env });
+  const gate = checkoutOrigin(deps);
+  if (gate === null) { out('engine once: this is not a checkout with an origin remote; type it in the repository the item is in'); return 2; }
   if (!gate.spec) { out(gate.refusal ? `engine once: ${collapse(gate.refusal, 400)}` : 'engine once: the origin remote is not a GitHub repository'); return 2; }
   const slug = `${gate.spec.owner}/${gate.spec.repo}`;
   const host = gate.spec.host;
@@ -151,8 +151,8 @@ async function once(args, deps) {
     held = take();
     if (!held.held) {
       const since = hhmm(held.owner && held.owner.since);
-      if (numbers.length === 0) { out(`an engine is already running on this machine (since ${since}) · it goes on with what it holds${unchecked ? ' · --unchecked was not taken: name the items it is for' : ''} · watch it with \`engine status\``); return 0; }
-      const file = lock.writeRequest({ dir, request: { repo: slug, numbers, unchecked, ...(host === HUB ? {} : { host }) }, now: deps.now });
+      if (numbers.length === 0) { out(`an engine is already running on this machine (since ${since}) · it goes on with what it holds · watch it with \`engine status\``); return 0; }
+      const file = lock.writeRequest({ dir, request: { repo: slug, numbers, ...(host === HUB ? {} : { host }) }, now: deps.now });
       held = take();
       if (!held.held) {
         out(`handed to the running engine (since ${since}) · it is next in ${collapse(slug, 100)} · watch it with \`engine status\``);
@@ -164,19 +164,16 @@ async function once(args, deps) {
 
   let code = 0;
   let named = numbers;
-  let refused = []; // the items this command was refused for: a later turn leaves them alone
   let said = false;
-  let covered = null; // the items `--unchecked` with no number covers
   for (let before = null; ;) {
     let ran;
     try {
-      if (covered === null) covered = unchecked && numbers.length === 0 ? coveredNow(dir) : new Set();
-      ran = await engineMain({ deps, out, dir, slug, host, numbers: named, unchecked, covered, boot, refused, said });
+      ran = await engineMain({ deps, out, dir, slug, host, numbers: named, boot, said });
     } finally {
       try { lock.release({ dir, pid: deps.pid, bootId: boot, nonce: held.nonce }); } catch { /* a lock that is not ours any more is not ours to remove */ }
     }
     code = Math.max(code, ran.code);
-    if (ran.refused) refused = numbers.map((n) => `${slug}#${n}`); else said = true;
+    said = true;
     // A request that came after the last look and before the lock was free is this process's to take. One that was there
     // the last time too could not be taken (a file that cannot be deleted): it does not keep the engine up.
     const left = ran.goOn ? lock.pendingRequests(dir) : [];
@@ -188,43 +185,26 @@ async function once(args, deps) {
   }
 }
 
-// The items the engine holds and the named ones not yet taken, now. A checkpoint that cannot be read is workLoop's to report.
-function coveredNow(dir) {
-  const keys = paths.readNamed(dir).filter((e) => !e.taken).map((e) => `${e.repo}#${e.number}`);
-  for (const name of itemFolders(dir)) {
-    try { keys.push(checkpoint.readCheckpoint(path.join(dir, 'items', name)).item); } catch { /* none, or damaged */ }
-  }
-  return new Set(keys);
-}
-
 function itemFolders(dir) {
   try { return fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; } // no items yet
 }
 
-// One turn at being the engine -> { code, goOn, refused? }; `goOn` is false when it must not be one again (stopped, a fault
+// One turn at being the engine -> { code, goOn }; `goOn` is false when it must not be one again (stopped, a fault
 // of the setup). `said`: an earlier turn of this process said that it is the engine.
-async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, covered, boot, refused, said }) {
+async function engineMain({ deps, out, dir, slug, host, numbers, boot, said }) {
   const account = events.accountName(deps.env);
   const swept = files.sweepEngine(dir);
   for (const p of swept.failed) out(`${collapse(path.basename(p), 80)} in the engine's folder could not be deleted; the next start tries again`);
-  if (numbers.length && !unchecked) {
-    const a = readAllowance({ dir, now: deps.now, account });
-    if (!a.ok && noFile(a.reason)) {
-      out(`refused: no allowance file. The engine cannot see how much room account ${collapse(account.name, 60)} has.`);
-      out(`Run it anyway, against your own share:  engine once ${numbers.map((n) => `#${n}`).join(' ')} --unchecked`);
-      return { code: 1, goOn: true, refused: true };
-    }
-  }
   const machineId = lock.machineId(dir);
   paths.addRepository(dir, slug);
-  if (numbers.length) paths.addNamed(dir, numbers.map((number) => ({ repo: slug, number, unchecked, host })));
+  if (numbers.length) paths.addNamed(dir, numbers.map((number) => ({ repo: slug, number, host })));
   if (!said) out('no engine is running on this machine: this terminal is the engine until it exits');
 
   const controller = new AbortController();
   let stoppedBy = null;
   const off = deps.onSignal ? deps.onSignal((name) => { stoppedBy = name; controller.abort('engine-restart'); }) : () => {};
   try {
-    const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, machineId, account, covered, refused, signal: controller.signal });
+    const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, machineId, account, signal: controller.signal });
     if (stoppedBy) return { code: SIGNAL_CODES[stoppedBy] || 130, goOn: false };
     return { code: failed ? 1 : 0, goOn: !fault };
   } finally {
@@ -234,7 +214,7 @@ async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, cove
 
 // Every item the engine holds, then the named ones not yet taken; hand-over requests are taken between steps.
 // -> { failed, fault }: `fault` is a fault of the setup, which ends the engine's run.
-async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, covered, refused, signal }) {
+async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, signal }) {
   const proc = shapes.loadProcess();
   const hosts = new Map([[slug, host]]);
   const githubs = new Map();
@@ -243,7 +223,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     if (!githubs.has(h)) githubs.set(h, deps.createGithub({ host: h }));
     return githubs.get(h);
   };
-  const settled = new Set(refused); // items whose run ended for something only a person can settle, or that are done this run
+  const settled = new Set(); // items whose run ended for something only a person can settle, or that are done this run
   const waiting = new Set(); // items that wait for room: tried again once a minute
   const again = new Set(); // those, on the minute after: their wait is not said a second time
   const queued = new Set(); // items behind another of their repository: tried again when an item ends
@@ -269,14 +249,14 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       save: (req) => {
         const entries = paths.namedFromRequest(req);
         paths.addNamed(dir, entries);
-        for (const e of entries) for (const set of [settled, waiting, queued, covered]) set.delete(`${e.repo}#${e.number}`);
+        for (const e of entries) for (const set of [settled, waiting, queued]) set.delete(`${e.repo}#${e.number}`);
       },
     });
     for (const b of taken.bad) out(`a hand-over request was not valid and was removed (${collapse(b.file, 60)}: ${collapse(b.error, 100)})`);
     return taken.length;
   };
 
-  // -> { repo, number, unchecked, named, host: the one it was named on, null when nothing says } | null
+  // -> { repo, number, named, host: the one it was named on, null when nothing says } | null
   const nextItem = () => {
     const named = paths.readNamed(dir);
     for (const name of itemFolders(dir)) {
@@ -288,11 +268,11 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       const m = cp && typeof cp.item === 'string' ? /^([^#\s]+\/[^#\s]+)#([1-9]\d*)$/.exec(cp.item) : null;
       if (!m || cp.held || cp.tested === true || cp.reviewed === true || settled.has(cp.item) || waiting.has(cp.item)) continue;
       const entry = named.find((e) => e.repo === m[1] && e.number === Number(m[2]));
-      return { repo: m[1], number: Number(m[2]), unchecked: entry ? entry.unchecked : false, named: false, host: entry ? entry.host || HUB : null };
+      return { repo: m[1], number: Number(m[2]), named: false, host: entry ? entry.host || HUB : null };
     }
     const free = (key) => !settled.has(key) && !waiting.has(key) && !queued.has(key);
     const e = named.find((x) => !x.taken && free(`${x.repo}#${x.number}`));
-    return e ? { repo: e.repo, number: e.number, unchecked: e.unchecked, named: true, host: e.host || HUB } : null;
+    return e ? { repo: e.repo, number: e.number, named: true, host: e.host || HUB } : null;
   };
 
   for (;;) {
@@ -323,7 +303,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     const result = await runItem({
       ctx: {
         github: githubFor(item.repo), slug: item.repo, number: item.number, dir, account, runId: claim.mintRunId(item.number, deps.now), now: deps.now,
-        mode: item.named ? 'named' : 'loop', process: proc, policy: deps.policy, unchecked: item.unchecked || covered.has(key), machine: deps.machine || os.hostname(), machineId,
+        mode: item.named ? 'named' : 'loop', process: proc, policy: deps.policy, machine: deps.machine || os.hostname(), machineId,
       },
       deps: {
         exec: deps.exec, print: out, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, settingsDir: path.join(dir, 'settings'),
@@ -343,7 +323,9 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   }
 }
 
-const VERBS = { once: { run: once, usage: USAGE } };
+// The report is given the checkout's origin so it finds each repository's host the way workLoop does.
+const runReport = (args, deps) => report.runReport(args, { ...deps, checkoutOrigin: () => checkoutOrigin(deps) });
+const VERBS = { once: { run: once, usage: USAGE }, report: { run: runReport, usage: report.USAGE } };
 
 async function run(argv, deps = realDeps) {
   if (deps.guardOutput) deps.guardOutput();

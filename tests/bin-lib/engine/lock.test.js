@@ -119,8 +119,8 @@ test('a lock that is a link is refused, not followed', () => {
 
 test('requests are consumed exactly once, oldest first', () => {
   const dir = tmp();
-  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1], unchecked: false }, now: () => 1000 });
-  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [2], unchecked: true }, now: () => 2000 });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1] }, now: () => 1000 });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [2] }, now: () => 2000 });
   const first = lock.takeRequests({ dir, save: () => {} });
   assert.deepStrictEqual(first.map((r) => r.numbers), [[1], [2]]);
   assert.deepStrictEqual(lock.takeRequests({ dir, save: () => {} }), []);
@@ -129,7 +129,7 @@ test('requests are consumed exactly once, oldest first', () => {
 
 test('a request file that is not JSON is deleted and reported', () => {
   const dir = tmp();
-  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1], unchecked: false } });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1] } });
   fs.writeFileSync(path.join(dir, 'requests', '000000000000009-abcd.json'), 'not json');
   const got = lock.takeRequests({ dir, save: () => {} });
   assert.strictEqual(got.length, 1);
@@ -347,7 +347,7 @@ test('a lock without a boot id field is stale even with a live pid; acquire refu
 
 test('takeRequests needs save', () => {
   const dir = tmp();
-  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1], unchecked: false } });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1] } });
   assert.throws(() => lock.takeRequests({ dir, save: undefined }), (e) => e.code === 'ENGINE_SAVE_REQUIRED');
   assert.strictEqual(fs.readdirSync(path.join(dir, 'requests')).length, 1);
 });
@@ -355,14 +355,14 @@ test('takeRequests needs save', () => {
 test('a directory or a link named like a request is reported bad without blocking the others', () => {
   const dir = tmp();
   const reqs = path.join(dir, 'requests');
-  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1], unchecked: false }, now: () => 1000 });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1] }, now: () => 1000 });
   fs.mkdirSync(path.join(reqs, '000000000000500-aaaa.json'));
   fs.writeFileSync(path.join(reqs, '000000000000500-aaaa.json', 'inner'), 'x');
   fs.mkdirSync(path.join(reqs, '000000000000600-bbbb.json'));
   const target = path.join(tmp(), 'elsewhere');
   fs.writeFileSync(target, 'keep');
   fs.symlinkSync(target, path.join(reqs, '000000000000700-cccc.json'));
-  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [2], unchecked: false }, now: () => 5000000000000 });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [2] }, now: () => 5000000000000 });
   const got = lock.takeRequests({ dir, save: () => {} });
   assert.deepStrictEqual(got.map((r) => r.numbers), [[1], [2]]);
   assert.deepStrictEqual(got.bad.map((b) => [b.file, b.error]).sort(), [['000000000000500-aaaa.json', 'not a regular file'], ['000000000000600-bbbb.json', 'not a regular file'], ['000000000000700-cccc.json', 'not a regular file']]);
@@ -374,7 +374,7 @@ test('a directory or a link named like a request is reported bad without blockin
 test('a throw partway through takeRequests loses nothing: saved ones are gone, the rest and the bad ones stay', () => {
   const dir = tmp();
   const reqs = path.join(dir, 'requests');
-  for (const n of [1, 2, 3]) lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [n], unchecked: false }, now: () => n * 1000 });
+  for (const n of [1, 2, 3]) lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [n] }, now: () => n * 1000 });
   fs.writeFileSync(path.join(reqs, '000000000000009-abcd.json'), 'not json');
   const saved = [];
   assert.throws(() => lock.takeRequests({ dir, save: (r) => { if (r.numbers[0] === 2) throw new Error('disk full'); saved.push(r.numbers[0]); } }), /disk full/);
@@ -387,12 +387,12 @@ test('a throw partway through takeRequests loses nothing: saved ones are gone, t
 
 test('takeRequests saves each request before deleting its file; a failing save leaves the file', () => {
   const dir = tmp();
-  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1], unchecked: false } });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1] } });
   const seen = [];
   const got = lock.takeRequests({ dir, save: (req, name) => seen.push([req.numbers, fs.existsSync(path.join(dir, 'requests', name))]) });
   assert.deepStrictEqual(seen, [[[1], true]]);
   assert.strictEqual(got.length, 1);
-  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [2], unchecked: false } });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [2] } });
   assert.throws(() => lock.takeRequests({ dir, save: () => { throw new Error('disk full'); } }), /disk full/);
   assert.strictEqual(fs.readdirSync(path.join(dir, 'requests')).length, 1);
   assert.deepStrictEqual(lock.takeRequests({ dir, save: () => {} }).map((r) => r.numbers), [[2]]);
@@ -400,7 +400,7 @@ test('takeRequests saves each request before deleting its file; a failing save l
 
 test('a read error on a later request leaves every file, the earlier ones too, and saves nothing', () => {
   const dir = tmp();
-  for (const n of [1, 2]) lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [n], unchecked: false }, now: () => n * 1000 });
+  for (const n of [1, 2]) lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [n] }, now: () => n * 1000 });
   const second = fs.readdirSync(path.join(dir, 'requests')).sort()[1];
   const real = fs.readFileSync;
   fs.readFileSync = (f, ...rest) => { if (String(f).endsWith(second)) { const e = new Error('EMFILE'); e.code = 'EMFILE'; throw e; } return real(f, ...rest); };
@@ -412,7 +412,7 @@ test('a read error on a later request leaves every file, the earlier ones too, a
 
 test('a read error on a request is not "bad": it propagates and the file stays', () => {
   const dir = tmp();
-  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1], unchecked: false } });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1] } });
   const real = fs.readFileSync;
   fs.readFileSync = (f, ...rest) => { if (String(f).includes(path.join('requests', ''))) { const e = new Error('EMFILE'); e.code = 'EMFILE'; throw e; } return real(f, ...rest); };
   try { assert.throws(() => lock.takeRequests({ dir, save: () => {} }), /EMFILE/); } finally { fs.readFileSync = real; }
@@ -438,14 +438,14 @@ test('a take chain of TAKE_CHAIN_LIMIT dead owners throws ENGINE_TAKEOVER_STUCK 
 
 test('a saved request file that is already gone is not an error', () => {
   const dir = tmp();
-  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1], unchecked: false } });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1] } });
   const got = lock.takeRequests({ dir, save: (r, name) => fs.unlinkSync(path.join(dir, 'requests', name)) });
   assert.strictEqual(got.length, 1);
 });
 
 test('an unlink error on a saved request propagates', () => {
   const dir = tmp();
-  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1], unchecked: false } });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [1] } });
   const real = fs.unlinkSync;
   fs.unlinkSync = () => { const e = new Error('EACCES'); e.code = 'EACCES'; throw e; };
   try { assert.throws(() => lock.takeRequests({ dir, save: () => {} }), /EACCES/); } finally { fs.unlinkSync = real; }
@@ -453,7 +453,7 @@ test('an unlink error on a saved request propagates', () => {
 
 test('a request file that vanishes between the listing and its check is skipped, not bad', () => {
   const dir = tmp();
-  for (const n of [1, 2]) lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [n], unchecked: false }, now: () => n * 1000 });
+  for (const n of [1, 2]) lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [n] }, now: () => n * 1000 });
   const first = fs.readdirSync(path.join(dir, 'requests')).sort()[0];
   const real = fs.lstatSync;
   fs.lstatSync = (f, ...rest) => { if (String(f).endsWith(first)) fs.unlinkSync(f); return real(f, ...rest); };
@@ -465,7 +465,7 @@ test('a request file that vanishes between the listing and its check is skipped,
 
 test('a request whose type cannot be read is not "bad": it throws, saves nothing and every file stays', () => {
   const dir = tmp();
-  for (const n of [1, 2]) lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [n], unchecked: false }, now: () => n * 1000 });
+  for (const n of [1, 2]) lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [n] }, now: () => n * 1000 });
   const second = fs.readdirSync(path.join(dir, 'requests')).sort()[1];
   const real = fs.lstatSync;
   fs.lstatSync = (f, ...rest) => { if (String(f).endsWith(second)) { const e = new Error('EIO'); e.code = 'EIO'; throw e; } return real(f, ...rest); };
@@ -475,11 +475,20 @@ test('a request whose type cannot be read is not "bad": it throws, saves nothing
   assert.strictEqual(fs.readdirSync(path.join(dir, 'requests')).length, 2);
 });
 
+test('a request carrying unchecked from an older engine once is taken as a plain request', () => {
+  const dir = tmp();
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [3], unchecked: true } });
+  const saved = [];
+  const got = lock.takeRequests({ dir, save: (r) => saved.push(r) });
+  assert.deepStrictEqual(saved.map((r) => r.numbers), [[3]]);
+  assert.deepStrictEqual(got.bad, []);
+});
+
 test('a wrong-shaped request is reported bad and removed, never saved, and does not block a valid one behind it', () => {
   const dir = tmp();
-  const bads = [{ repo: 'a/b', numbers: ['7'], unchecked: false }, { repo: 'a/b', numbers: 7, unchecked: false }, { repo: 5, numbers: [1], unchecked: false }, { repo: 'a/b', numbers: [1], unchecked: 'yes' }, { repo: 'a/b', numbers: [], unchecked: false }];
+  const bads = [{ repo: 'a/b', numbers: ['7'] }, { repo: 'a/b', numbers: 7 }, { repo: 5, numbers: [1] }, { repo: 'a/b', numbers: [] }];
   for (const request of bads) lock.writeRequest({ dir, request });
-  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [9], unchecked: false } });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [9] } });
   const saved = [];
   const got = lock.takeRequests({ dir, save: (r) => saved.push(r) });
   assert.deepStrictEqual(saved.map((r) => r.numbers), [[9]]);

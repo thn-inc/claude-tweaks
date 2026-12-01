@@ -85,9 +85,101 @@ test('room is false when weeklyLeft equals the reserve; strictly above is room',
   assert.deepStrictEqual(al.roomFor(good({ weeklyLeft: 1, fiveHourLeft: 1 })), { ok: false, short: 'weekly' });
 });
 
-test('noFile is true for missing, unreadable and no-reserve only', () => {
-  for (const r of ['missing', 'unreadable', 'no-reserve']) assert.strictEqual(al.noFile(r), true, r);
-  for (const r of ['stale', 'other-account']) assert.strictEqual(al.noFile(r), false, r);
+// ---- a hand run with no usable allowance file waits like the loop does (#6392) ----
+
+const engine = require(path.join(LIB, '..', 'engine.js'));
+const { world, cliDeps, cardText, SLUG } = require('./engine-world');
+const edit = () => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'), card: cardText('done') });
+const waits = (w) => w.events().filter((e) => e.kind === 'waiting');
+const NO_FILE_SHAPES = {
+  missing: () => {},
+  unreadable: (w) => fs.writeFileSync(path.join(w.dir, 'allowance.json'), '{ no'),
+  'no-reserve': (w) => fs.writeFileSync(path.join(w.dir, 'allowance.json'), JSON.stringify({ v: 1, account: 'primary', weeklyLeft: 50, fiveHourLeft: 40, readAt: new Date(w.now - 60000).toISOString() })),
+  stale: (w) => w.allowance({ readAt: new Date(w.now - 30 * 60000).toISOString() }),
+  'other-account': (w) => w.allowance({ account: 'someone-else' }),
+};
+
+test('AC2.1: with no allowance file a hand run waits and prints why once, however many minutes it waits', async (t) => {
+  const w = world(t, { allowance: false });
+  let minutes = 0;
+  const c = cliDeps(w, { sleep: async (ms) => { c.state.slept.push(ms); if (++minutes === 5) c.state.handler('SIGINT'); } });
+  assert.strictEqual(await engine.run(['once', '#7'], c.deps), 130, c.out.join(''));
+  const lines = c.out.filter((l) => l.includes('waiting (no-allowance)'));
+  assert.strictEqual(lines.length, 1, c.out.join(''));
+  // the terminal line names the real path to act on; the event leaves the machine, so its text is fully scrubbed
+  assert.ok(lines[0].includes(path.join(w.dir, 'allowance.json')) && lines[0].includes('account primary'), lines[0]);
+  assert.strictEqual(minutes, 5);
+  const [e, ...rest] = waits(w);
+  assert.deepStrictEqual([rest.length, e.reason, e.repo, e.item], [0, 'no-allowance', null, null]);
+  // path.join, not a literal '/': the scrubber swaps only the folder root, so win32 keeps its own separator
+  assert.ok(e.text.includes(path.join('<engine folder>', 'allowance.json')) && e.text.includes('account primary'), e.text);
+  assert.ok(!e.text.includes(w.dir), e.text);
+});
+
+test('AC2.1: a path under the home directory still prints as ~ on the waiting line', { skip: process.platform === 'win32' }, async (t) => {
+  const w = world(t, { allowance: false });
+  const saved = process.env.HOME;
+  process.env.HOME = path.dirname(w.dir);
+  t.after(() => { process.env.HOME = saved; });
+  const c = cliDeps(w, { sleep: async () => { c.state.handler('SIGINT'); } });
+  assert.strictEqual(await engine.run(['once', '#7'], c.deps), 130, c.out.join(''));
+  const line = c.out.find((l) => l.includes('waiting (no-allowance)'));
+  assert.ok(line.includes(`~/${path.basename(w.dir)}/allowance.json`) && !line.includes(w.dir), line);
+});
+
+test('AC2.2: waiting on the allowance file starts no worker, claims nothing and stays up until stopped', async (t) => {
+  for (const [name, shape] of Object.entries(NO_FILE_SHAPES)) {
+    const w = world(t, { allowance: false });
+    shape(w);
+    let minutes = 0;
+    const c = cliDeps(w, { sleep: async (ms) => { c.state.slept.push(ms); if (++minutes === 3) c.state.handler('SIGINT'); } });
+    assert.strictEqual(await engine.run(['once', '#7'], c.deps), 130, `${name}: ${c.out.join('')}`);
+    assert.strictEqual(w.launches.length, 0, name);
+    assert.strictEqual(w.blobs.size, 0, `${name}: nothing claimed`);
+    assert.ok(!fs.existsSync(path.join(w.dir, 'items')), `${name}: no checkpoint`);
+    assert.deepStrictEqual(c.state.slept, [60000, 60000, 60000], `${name}: the loop's minute only`);
+    assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), `${name}: the lock is released`);
+  }
+});
+
+test('AC3.1: a fresh file with room above the reserve appearing during the wait starts the item by itself', async (t) => {
+  const w = world(t, { allowance: false });
+  w.queue.push(edit());
+  const c = cliDeps(w, { sleep: async () => { w.allowance(); } });
+  assert.strictEqual(await engine.run(['once', '#7'], c.deps), 0, c.out.join(''));
+  assert.strictEqual(w.launches.length, 1);
+  assert.strictEqual(w.cp().reviewed, true);
+  // endWait settles the machine's wait and writes no event of its own: the one waiting event is followed by the run's own
+  const kinds = w.events().map((e) => e.kind);
+  assert.strictEqual(kinds.filter((k) => k === 'waiting').length, 1);
+  assert.strictEqual(kinds[0], 'waiting');
+  assert.strictEqual(w.events()[0].reason, 'no-allowance');
+  assert.deepStrictEqual(kinds.slice(0, 2), ['waiting', 'planned'], kinds.join(','));
+});
+
+test('AC4.1: a long wait never pauses the engine and counts no fault', async (t) => {
+  for (const [label, setup, reason] of [['no file', () => {}, 'no-allowance'], ['no room', (w) => w.allowance({ weeklyLeft: 1 }), 'tokens']]) {
+    const w = world(t, { allowance: false });
+    setup(w);
+    let minutes = 0;
+    const c = cliDeps(w, { sleep: async () => { if (++minutes === 200) c.state.handler('SIGINT'); } });
+    assert.strictEqual(await engine.run(['once', '#7'], c.deps), 130, label);
+    const kinds = w.events().map((e) => e.kind);
+    assert.ok(!kinds.includes('paused') && !kinds.includes('faulted'), `${label}: ${kinds.join(',')}`);
+    assert.strictEqual(waits(w).length, 1, label);
+    assert.strictEqual(waits(w)[0].reason, reason, label);
+    assert.strictEqual(minutes, 200);
+    // a wait at admit writes no checkpoint, so nothing can count a restart or a silence
+    assert.ok(!fs.existsSync(path.join(w.dir, 'items')), `${label}: no checkpoint`);
+  }
+});
+
+test('a named-items.json entry with unchecked from an older engine waits for the file like any other', async (t) => {
+  const w = world(t, { allowance: false });
+  fs.writeFileSync(path.join(w.dir, 'named-items.json'), JSON.stringify([{ repo: SLUG, number: 7, unchecked: true, taken: false }]));
+  const c = cliDeps(w, { sleep: async () => { c.state.handler('SIGINT'); } });
+  assert.strictEqual(await engine.run(['once'], c.deps), 130, c.out.join(''));
+  assert.strictEqual(w.launches.length, 0);
 });
 
 test('waitingText: one line per reason, naming where the engine account came from', () => {
@@ -143,4 +235,28 @@ test('waitingText for a valid file with no room names which allowance is short',
   const both = read(setup(good({ weeklyLeft: 1, fiveHourLeft: 1 })));
   assert.match(al.waitingText(both, ACCOUNT), /weekly/);
   assert.strictEqual(al.waitingText(read(setup(good())), ACCOUNT), '');
+});
+
+test('waitingText for no file names the allowance file and the account', () => {
+  const dir = setup();
+  const file = path.join(dir, 'allowance.json');
+  assert.strictEqual(read(dir).path, file);
+  assert.strictEqual(al.waitingText(read(dir), ACCOUNT), `starting no worker: there is no allowance file at ${file}; the engine cannot see how much room account primary has`);
+  const f = good(); delete f.reserve;
+  const nr = setup(f);
+  assert.strictEqual(al.waitingText(read(nr), ACCOUNT), `starting no worker: the allowance file at ${path.join(nr, 'allowance.json')} has no reserve; the engine cannot see how much room account primary has`);
+  const bad = setup(undefined, '{ no');
+  assert.strictEqual(al.waitingText(read(bad), ACCOUNT), `starting no worker: the allowance file at ${path.join(bad, 'allowance.json')} cannot be read (allowance.json does not parse); the engine cannot see how much room account primary has`);
+  // storyboard 2's stale line is unchanged
+  assert.strictEqual(al.waitingText(read(setup(good({ readAt: minutesBefore(14) }))), ACCOUNT), 'starting no worker: the allowance file is 14 minutes old');
+});
+
+test('allowanceWait: null with room, tokens without room above the reserve, no-allowance for any not-ok read', () => {
+  const wait = (dir) => al.allowanceWait({ dir, now: () => NOW, account: ACCOUNT });
+  assert.strictEqual(wait(setup(good())), null);
+  const short = setup(good({ fiveHourLeft: 10 }));
+  assert.deepStrictEqual(wait(short), { reason: 'tokens', text: al.waitingText(read(short), ACCOUNT) });
+  for (const dir of [setup(), setup(undefined, '{ no'), setup(good({ readAt: minutesBefore(30) })), setup(good({ account: 'someone-else' }))]) {
+    assert.deepStrictEqual(wait(dir), { reason: 'no-allowance', text: al.waitingText(read(dir), ACCOUNT) }, dir);
+  }
 });

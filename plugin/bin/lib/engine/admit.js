@@ -22,7 +22,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
 const { GithubError, readClaim } = require('./claim');
-const { readAllowance, roomFor, noFile, waitingText } = require('./allowance');
+const { allowanceWait } = require('./allowance');
 const { readCheckpoint } = require('./checkpoint');
 const { appendEvent } = require('./events');
 const { STEPS, workerSteps, parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
@@ -204,8 +204,8 @@ function modelsFor(proc, policy) {
   return out;
 }
 
-// { github, slug, number, host, machine, dir, process, account, now, policy, named, unchecked }
-function admit({ github, slug, number, host, machine, dir, process: proc, account, now, policy, named = false, unchecked = false }) {
+// { github, slug, number, host, machine, dir, process, account, now, policy, named }
+function admit({ github, slug, number, host, machine, dir, process: proc, account, now, policy, named = false }) {
   const who = account && typeof account === 'object' ? account : { name: account, source: null };
   const ctx = { slug, number };
   const where = `${slug}#${number}`;
@@ -284,12 +284,8 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   const questions = others.filter((o) => o.held).length;
   if (questions >= proc.waitingForYou) return wait('questions', `${questions} questions wait for you in ${slug}`);
 
-  const allowance = readAllowance({ dir, now, account: who });
-  if (!allowance.ok) {
-    if (!(unchecked && noFile(allowance.reason))) return wait('no-allowance', waitingText(allowance, who));
-  } else if (!roomFor(allowance.file).ok) {
-    return wait('tokens', waitingText(allowance, who));
-  }
+  const allowance = allowanceWait({ dir, now, account: who });
+  if (allowance) return wait(allowance.reason, allowance.text);
 
   return {
     ok: true,

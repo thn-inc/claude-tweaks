@@ -300,23 +300,23 @@ test('queued: another item in the repository that is neither held nor tested nor
   assert.deepStrictEqual(eventLines(w), []);
 });
 
-test('allowance: no-allowance for a missing, stale or other-account file; tokens when short of the reserve; --unchecked overrides only the no-file reasons', () => {
+test('allowance: no-allowance for a missing, stale or other-account file; tokens when short of the reserve; nothing overrides a missing file', () => {
   const file = (w, extra) => fs.writeFileSync(path.join(w.dir, 'allowance.json'), JSON.stringify({ v: 1, account: 'primary', weeklyLeft: 50, fiveHourLeft: 40, reserve: { weekly: 10, fiveHour: 10 }, readAt: new Date(NOW.getTime() - 60000).toISOString(), ...extra }));
   let w = world();
   fs.rmSync(path.join(w.dir, 'allowance.json'));
   let r = run(w);
   assert.deepStrictEqual([r.ok, r.waiting], [false, 'no-allowance']);
   assert.match(r.text, /no allowance file/);
-  assert.strictEqual(run(w, { unchecked: true }).ok, true);
+  assert.strictEqual(run(w, { unchecked: true }).waiting, 'no-allowance'); // a stray key overrides nothing
   w = world(); file(w, { readAt: new Date(NOW.getTime() - 30 * 60000).toISOString() });
-  assert.strictEqual(run(w, { unchecked: true }).waiting, 'no-allowance'); // stale is not "no file"
+  assert.strictEqual(run(w).waiting, 'no-allowance');
   w = world(); file(w, { account: 'someone-else' });
-  assert.strictEqual(run(w, { unchecked: true }).waiting, 'no-allowance');
+  assert.strictEqual(run(w).waiting, 'no-allowance');
   w = world(); file(w, { weeklyLeft: 10 });
   r = run(w);
   assert.deepStrictEqual([r.waiting], ['tokens']);
   assert.match(r.text, /weekly/);
-  assert.strictEqual(run(w, { unchecked: true }).waiting, 'tokens'); // a valid file's reserve always applies
+  assert.strictEqual(run(w).waiting, 'tokens');
   w = world(); file(w, { fiveHourLeft: 10 });
   assert.match(run(w).text, /five-hour/);
   assert.deepStrictEqual(eventLines(w), []);
