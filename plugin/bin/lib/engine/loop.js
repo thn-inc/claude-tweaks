@@ -103,7 +103,7 @@ function candidatesOf(github, repo, grants = new Map()) {
       const history = issues.grantHistory(github, repo, missing, label);
       for (const n of missing) { const h = history.get(n); if (h && typeof h.at === 'string') grants.set(grantKey(n, label), h.at); }
     }
-    return (n) => (grants.has(grantKey(n, label)) ? grants.get(grantKey(n, label)) : null);
+    return (n) => grants.get(grantKey(n, label)) ?? null;
   };
   const mergeTime = timesOf(merging, LABELS.AUTO_MERGE);
   const buildTime = timesOf(building, LABELS.AUTO_BUILD);
