@@ -9,14 +9,23 @@
 //    is updated under it.
 //  - listCandidates / orderCandidates: the queue, read from labels and grant times, never an issue body.
 //  - makePicker: one cycle's choice over that queue, with the caller's cooldown and waited sets kept across cycles.
+//  - runLoop: the verb. It holds the lock for its whole life and runs `engine once`'s turn (engine.js's engineMain, handed in:
+//    this module never requires engine.js) once a cycle, with a picker, a halt and no named items of its own.
+const fs = require('node:fs');
+const os = require('node:os');
 const claim = require('./claim');
 const issues = require('./issues');
 const paths = require('./paths');
-const { collapse } = require('./files');
+const lock = require('./lock');
+const pause = require('./pause');
+const liveness = require('./liveness');
+const { collapse, hhmm } = require('./files');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard } = require('./shapes');
 const { LABELS, TIERS } = require('../issues/record-vocabulary');
 const { readInstalledPlugins, selectEntry } = require('../installed-plugins');
+const { canonicalRealpath } = require('../path-guard');
+const { resolveValue } = require('../policy-schema');
 
 const PLUGIN_KEY = 'claude-tweaks@claude-tweaks-marketplace';
 const POLL_MS = 30 * 1000;
@@ -24,6 +33,11 @@ const COOLDOWN_MS = 30 * 60 * 1000;
 const WATCHED_ENV = 'CLAUDE_TWEAKS_ENGINE_WATCHED';
 const USAGE_RUN = 'usage: engine run';
 const SMALL = `size:${TIERS[0]}`;
+// The backlog scan's own cap, the policy key's default: the loop reads no repository's policy file to list its queue.
+const FETCH_LIMIT = resolveValue('backlog-fetch-limit', undefined);
+const HUB = 'github.com';
+// engine.js's exit codes for a signal, for one that comes while the loop sleeps between turns.
+const SIGNAL_CODES = Object.freeze({ SIGHUP: 129, SIGINT: 130, SIGTERM: 143 });
 
 // -> the `version` of the installed_plugins.json entry a session in `cwd` runs, or null for any failure. Never throws.
 // `cwd` is a path, or a function that returns one; `readFile` and `realpath` are the caller's (installed-plugins.js deps).
@@ -68,8 +82,8 @@ function candidatesOf(github, repo) {
   if (!verdict.ok) return { note: `${repo}: the project card is not valid (${verdict.errors.map((e) => collapse(e, 120)).join('; ')}); the engine takes nothing here` };
   if (card.engine !== 'on') return { note: `switched off in ${repo}: nothing new is taken` };
 
-  const open = issues.listOpenIssues(github, repo, { labels: [LABELS.AUTO_BUILD] }).issues.filter((i) => i.parent === null && i.subIssues === 0
-    && i.labels.includes(SMALL) && i.labels.includes(LABELS.READY) && i.labels.includes(LABELS.AUTO_BUILD) && !i.labels.includes(claim.IN_PROGRESS_LABEL));
+  const open = issues.listOpenIssues(github, repo, { labels: [LABELS.AUTO_BUILD], limit: FETCH_LIMIT }).issues.filter((i) => i.parent === null && i.subIssues === 0
+    && i.labels.includes(SMALL) && i.labels.includes(LABELS.READY) && !i.labels.includes(claim.IN_PROGRESS_LABEL));
   const merging = open.filter((i) => i.labels.includes(LABELS.AUTO_MERGE));
   const building = open.filter((i) => !i.labels.includes(LABELS.AUTO_MERGE));
   const grantsOf = (list, label) => (list.length ? issues.grantHistory(github, repo, list.map((i) => i.number), label) : new Map());
@@ -113,6 +127,7 @@ function makePicker({ items, cooldown, waited, now }) {
       const t = now().getTime();
       for (const item of items) {
         const key = keyOf(item);
+        if (cooldown.get(key) <= t) cooldown.delete(key); // its thirty minutes are over
         if (usedRepos.has(item.repo) || !free(key) || cooldown.get(key) > t) continue;
         usedRepos.add(item.repo);
         picked.add(key);
@@ -133,7 +148,112 @@ function makePicker({ items, cooldown, waited, now }) {
   };
 }
 
+// The installed version as the loop reads it when `deps.installedVersion` is not handed in: installed_plugins.json for the
+// loop's cwd, with the real file read and the native realpath (through path-guard, as installed-plugins.js compares paths).
+function installedVersionOf(deps) {
+  if (typeof deps.installedVersion === 'function') return deps.installedVersion;
+  const realpath = (p) => {
+    const r = canonicalRealpath(p);
+    if (r === null) throw new Error('the path does not resolve');
+    return r;
+  };
+  return () => readInstalledVersion({ env: deps.env, homedir: os.homedir, readFile: (p) => fs.readFileSync(p, 'utf8'), realpath, cwd: deps.cwd });
+}
+
+// `engine run` -> Promise<exit code>: 0 at a version exit, 1 when another engine holds the lock, 2 for any argument or no
+// engine folder, 129/130/143 for a signal. `engine` is engine.js's { engineMain, pauseLinesOf }.
+async function runLoop(args, deps, engine) {
+  const out = (line) => deps.stdout(`${line}\n`);
+  if (args.length) { out(USAGE_RUN); return 2; }
+  let dir;
+  try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  const bootNow = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
+  const boot = bootNow === undefined ? null : bootNow;
+  let held;
+  try { held = lock.acquire({ dir, pid: deps.pid, bootId: boot, alive: deps.alive, now: deps.now }); } catch (err) { out(collapse(err.message, 300)); return 1; }
+  if (!held.held) {
+    const pid = held.owner && held.owner.pid !== null && held.owner.pid !== undefined ? held.owner.pid : 'unknown';
+    out(`an engine is already running on this machine (pid ${collapse(pid, 20)}, since ${hhmm(held.owner && held.owner.since)}) · engine run starts no second one`);
+    return 1;
+  }
+
+  const stopLiveness = liveness.startLiveness({ dir, now: deps.now, every: deps.every });
+  try {
+    const version = installedVersionOf(deps);
+    const baseline = version();
+    const watched = deps.env[WATCHED_ENV] === '1';
+    if (!watched) out(`the loop is the engine on this machine, in this terminal · not watched: no version exit, it finishes on ${baseline === null ? 'the version it started with' : collapse(baseline, 60)}`);
+    else if (baseline === null) out('the loop is the engine on this machine · watched, but the installed plugin version cannot be read: it keeps running');
+    else out(`the loop is the engine on this machine · watched: it exits for a new plugin version (installed now: ${collapse(baseline, 60)})`);
+
+    let latest = baseline;
+    let unreadSaid = false;
+    // Read fresh at every ask: between turns, at the top of a turn's every item and before every step.
+    const halt = () => {
+      if (!watched || baseline === null) return false;
+      const current = version();
+      if (current === null) {
+        if (!unreadSaid) { unreadSaid = true; out('the installed plugin version cannot be read; the loop keeps running'); }
+        return false;
+      }
+      latest = current;
+      return current !== baseline;
+    };
+    const exit = () => { out(`the installed plugin version changed (${collapse(baseline, 60)} → ${collapse(latest, 60)}): the loop exits at this step's end so the machine agent starts the new one`); return 0; };
+    // A signal is caught by the loop only while it sleeps; during a turn engineMain catches it -> the signal's name | null.
+    const nap = async () => {
+      const controller = new AbortController();
+      let by = null;
+      const off = deps.onSignal ? deps.onSignal((name) => { by = name; controller.abort(); }) : () => {};
+      try { await deps.sleep(POLL_MS, controller.signal); } finally { off(); }
+      return by;
+    };
+
+    const cooldown = new Map();
+    const waited = new Set();
+    const noted = new Map(); // repository -> the last note printed for it
+    let github = null;
+    let pauseSaid = null; // the `at` of the pause whose lines were printed
+    const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
+    for (;;) {
+      const paused = pause.readPause(dir);
+      if (paused) {
+        if (pauseKey(paused) !== pauseSaid) { pauseSaid = pauseKey(paused); for (const l of engine.pauseLinesOf(paused, dir, deps)) out(l); }
+        if (halt()) return exit();
+        const by = await nap();
+        if (by) return SIGNAL_CODES[by] || 130;
+        continue;
+      }
+
+      if (github === null) github = deps.createGithub({ host: HUB });
+      let list;
+      try { list = listCandidates({ github, dir }); } catch (err) {
+        list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]) };
+      }
+      for (const repo of [...noted.keys()]) if (!list.notes.has(repo)) noted.delete(repo);
+      for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
+
+      const picker = makePicker({ items: list.items, cooldown, waited, now: deps.now });
+      const turn = await engine.engineMain({
+        deps, out, dir, slug: null, host: HUB, numbers: [], boot, said: true,
+        loop: { pick: picker.pick, ended: picker.ended, quiet: picker.quiet, halt },
+      });
+      if (turn.signal) return turn.code;
+      const now = pause.readPause(dir);
+      if (now) pauseSaid = pauseKey(now); // the turn printed it as it ended
+      if (halt()) return exit();
+      if (!picker.progressed()) {
+        const by = await nap();
+        if (by) return SIGNAL_CODES[by] || 130;
+      }
+    }
+  } finally {
+    stopLiveness();
+    try { lock.release({ dir, pid: deps.pid, bootId: boot, nonce: held.nonce }); } catch { /* a lock that is not ours any more is not ours to remove */ }
+  }
+}
+
 module.exports = {
   PLUGIN_KEY, POLL_MS, COOLDOWN_MS, WATCHED_ENV, USAGE_RUN,
-  readInstalledVersion, orderCandidates, listCandidates, makePicker,
+  readInstalledVersion, orderCandidates, listCandidates, makePicker, runLoop,
 };

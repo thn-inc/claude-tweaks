@@ -55,6 +55,7 @@ const liveness = require('./lib/engine/liveness');
 const selfPause = require('./lib/engine/self-pause');
 const statusModule = require('./lib/engine/status');
 const checkModule = require('./lib/engine/check');
+const loopModule = require('./lib/engine/loop');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
@@ -476,6 +477,7 @@ const VERBS = {
   pause: { run: pauseVerb, usage: pause.USAGE_PAUSE },
   resume: { run: resumeVerb, usage: pause.USAGE_RESUME },
   check: { run: checkVerb, usage: checkModule.USAGE_CHECK },
+  run: { run: (args, deps) => loopModule.runLoop(args, deps, { engineMain, pauseLinesOf }), usage: loopModule.USAGE_RUN },
 };
 
 // One usage line per verb, from the rows of VERBS: what a command that names no verb, or an unknown one, prints. `USAGE` stays `once`'s.
@@ -493,6 +495,6 @@ async function run(argv, deps = realDeps) {
 }
 
 module.exports = { VERBS, USAGE, run, realDeps };
-module.exports.engineMain = engineMain;
+module.exports.engineMain = engineMain; // a test seam: `engine run` gets engineMain through runLoop's third argument
 
 if (require.main === module) run(process.argv.slice(2), realDeps).then((code) => { process.exitCode = code; });
