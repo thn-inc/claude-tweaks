@@ -52,6 +52,7 @@ const shapes = require('./lib/engine/shapes');
 const { readAllowance, noFile } = require('./lib/engine/allowance');
 const { runItem } = require('./lib/engine/run-item');
 const { stopped } = require('./lib/engine/item-state');
+const pause = require('./lib/engine/pause');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
@@ -343,7 +344,33 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   }
 }
 
-const VERBS = { once: { run: once, usage: USAGE } };
+// `pause` and `resume` (#6388): the pause file's two commands, in lib/engine/pause.js.
+function pauseCtx(deps, out) {
+  const env = deps.env;
+  const dir = lock.engineDir(env);
+  const bootNow = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
+  return { dir, out, now: deps.now, env, bootId: bootNow === undefined ? null : bootNow, alive: deps.alive, sleep: deps.sleep };
+}
+
+async function pauseVerb(args, deps) {
+  const out = (line) => deps.stdout(`${line}\n`);
+  let ctx;
+  try { ctx = pauseCtx(deps, out); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  return pause.pauseCommand(args, ctx);
+}
+
+async function resumeVerb(args, deps) {
+  const out = (line) => deps.stdout(`${line}\n`);
+  let ctx;
+  try { ctx = pauseCtx(deps, out); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  return pause.resumeCommand(args, ctx);
+}
+
+const VERBS = {
+  once: { run: once, usage: USAGE },
+  pause: { run: pauseVerb, usage: pause.USAGE_PAUSE },
+  resume: { run: resumeVerb, usage: pause.USAGE_RESUME },
+};
 
 async function run(argv, deps = realDeps) {
   if (deps.guardOutput) deps.guardOutput();

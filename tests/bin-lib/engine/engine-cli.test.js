@@ -750,7 +750,7 @@ test('a bad request that cannot be removed does not keep the engine up', chmodDe
 
 test('realDeps carries every seam run uses, and the verbs are a table', () => {
   for (const key of ['stdout', 'guardOutput', 'cwd', 'env', 'exec', 'createGithub', 'pid', 'bootId', 'alive', 'now', 'sleep', 'onSignal']) assert.ok(key in engine.realDeps, key);
-  assert.deepStrictEqual(Object.keys(engine.VERBS), ['once']);
+  for (const v of ['once', 'pause', 'resume']) assert.ok(Object.hasOwn(engine.VERBS, v), v);
   assert.strictEqual(typeof engine.VERBS.once.run, 'function');
   assert.strictEqual(typeof engine.VERBS.once.usage, 'string');
 });
