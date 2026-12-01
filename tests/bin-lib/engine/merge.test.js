@@ -11,7 +11,7 @@ const merge = require(path.join(LIB, 'engine', 'merge'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { readWaiting } = require(path.join(LIB, 'engine', 'events'));
 const os = require('node:os');
-const { world, runWith, cliDeps, cardText } = require('./engine-world');
+const { world, runWith, cliDeps, cardText, MACHINE_ID } = require('./engine-world');
 const engine = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engine.js'));
 
 // Every world here caps its fake gh calls (engine-world's `ghCap`): a run that loops ends at the cap and fails here, cleanly,
@@ -854,20 +854,34 @@ test('a kill after the engine pushed its own update takes that update on: it was
   assert.strictEqual(merges(w)[0].fields.sha, pushed);
 });
 
+test('a merge answer approves the parts of the diff the question was asked about: a glob added to the card since asks again', async (t) => {
+  const w = bounded(t);
+  // one change to a guarded file and one to a file the card does not guard yet
+  w.queue.push({ act: ({ workDir }) => { for (const f of [GUARDED, 'src/a.js']) { fs.mkdirSync(path.dirname(path.join(workDir, f)), { recursive: true }); fs.appendFileSync(path.join(workDir, f), '# the change\n'); } }, card: cardText('done') });
+  assert.strictEqual((await go(w)).end, 'tested');
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
+  fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify(FINDINGS));
+  grant(w);
+  assert.strictEqual((await go(w)).reason, 'ci');
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'guarded-file');
+  assert.match(questions(w)[0].body, /1 guarded file: \.github\/workflows\/test\.yml\n/);
+  // between the question and the answer, the card on main guards src/** too, and main moves
+  const card = w.files.get('.claude-tweaks/project-card.yml');
+  w.files.set('.claude-tweaks/project-card.yml', { ...card, text: card.text.replace('  - .github/**\n', '  - .github/**\n  - src/**\n') });
+  trunkCommit(w);
+  comment(w, '/answer merge');
+  assert.strictEqual((await go(w)).reason, 'ci');
+  w.runs.push({ id: RUN + 1, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: w.cp().commit, workflow: 'test.yml' });
+  w.jobs.set(RUN + 1, [{ id: JOB + 1, name: 'test', status: 'completed', conclusion: 'success' }]);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file'], JSON.stringify(r));
+  assert.strictEqual(merges(w).length, 0);
+  assert.strictEqual(questions(w).length, 2);
+  assert.match(questions(w)[1].body, /2 guarded files: \.github\/workflows\/test\.yml, src\/a\.js\n/);
+});
+
 test('a merge answer that cannot be carried out posts no "Carried out" and keeps the hold', async (t) => {
-  await t.test('the card cannot be read: the pull request stays open', async (tt) => {
-    const w = await heldGuarded(tt);
-    trunkCommit(w);
-    const card = w.files.get('.claude-tweaks/project-card.yml');
-    w.files.delete('.claude-tweaks/project-card.yml');
-    comment(w, '/answer merge');
-    const r = await go(w);
-    assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
-    assert.deepStrictEqual([replies(w), decisions(w), w.pulls.get(PR).state, w.cp().held.reason], [[], [], 'open', 'guarded-file']);
-    w.files.set('.claude-tweaks/project-card.yml', card);
-    assert.strictEqual((await go(w)).reason, 'ci');
-    assert.deepStrictEqual(replies(w), ['Carried out: /answer merge.']);
-  });
   await t.test('the push fails: the pull request was closed first, as nothing is pushed while one is open', async (tt) => {
     const w = await heldGuarded(tt);
     trunkCommit(w);
@@ -996,8 +1010,13 @@ test('a question posted by a hold whose move a kill took is withdrawn in one lin
   assert.strictEqual(withdrawn().length, 1);
 });
 
+// The engine CLI reads this machine's id from the engine's folder: the same machine as the runs that claimed the item, so
+// clean-up can release that claim.
+const sameMachine = (w) => fs.writeFileSync(path.join(w.dir, 'machine-id'), `${MACHINE_ID}\n`);
+
 test('engine once goes on with an item at Merge through its CI wait, to merged', async (t) => {
   const w = await reviewed(t);
+  sameMachine(w);
   let added = false;
   const a = cliDeps(w, { sleep: async () => { if (!added) { added = true; ciRun(w); } } });
   assert.strictEqual(await engine.run(['once'], a.deps), 0, a.out.join(''));
@@ -1013,6 +1032,7 @@ test('engine once goes on with an item at Merge through its CI wait, to merged',
 test('engine once reads a held item\'s answers and carries one out', async (t) => {
   const w = await heldGuarded(t);
   comment(w, '/answer merge');
+  sameMachine(w);
   const a = cliDeps(w);
   assert.strictEqual(await engine.run(['once'], a.deps), 0, a.out.join(''));
   assert.deepStrictEqual([decisions(w), replies(w), merges(w).length, last(w)], [[['merge', 'maintainer']], ['Carried out: /answer merge.'], 1, 'merge · clean-up']);

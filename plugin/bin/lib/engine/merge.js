@@ -252,8 +252,12 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
       found: [...failing.map(([name]) => row(name).detail), `pull request #${cp.pr}, ${pr.merged ? 'merged' : pr.state}`],
       checked: rows.filter((r) => r.ok).map((r) => r.name).join(' · '),
       ...(reading ? { reading } : {}),
-      // every hold fact that failed: what a merge answer allows (answers.js), not only the one that names the question
-      extra: { reasons: failing.map(([, reason]) => reason) },
+      // every hold fact that failed: what a merge answer allows (answers.js), not only the one that names the question, and
+      // the guarded and screen parts of the diff the question was asked about: a part that changes since is asked again
+      extra: {
+        reasons: failing.map(([, reason]) => reason),
+        hashes: { 'guarded-file': facts.partHash(diff, card.guarded), 'screen-path': facts.partHash(diff, card.screens) },
+      },
     });
   }
   mv(s, { last: { ...FACTS, try: 1 } }, finished(s, FACTS, began));

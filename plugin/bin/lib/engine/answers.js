@@ -80,7 +80,7 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
 //
 // Reply once. Every reply ends in a marker naming what it answers (a comment id, a hand action); a reply whose marker the
 // engine's own comments already hold is not posted again. The "Carried out" reply is posted once the answer's work can no
-// longer end in a fault of the setup (the card read, the branch's head checked, the pull request closed, the push made) and
+// longer end in a fault of the setup (the branch's head checked, the pull request closed, the push made) and
 // before the move it reports: a fault leaves no false reply, and a kill between the reply and the move repeats the move,
 // never the reply. The move advances `lastAnswer` (or ends the hold), so an answer carried out is never read again.
 //
@@ -89,7 +89,8 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
 //           `stopped` and clears both (drive repeats an ending, and a repeat that still finds `stopPending` writes that event).
 //   change  the trip back first (its move clears the hold and carries `lastAnswer`), then the `decided` event, which clears
 //           `question` (a pass that finds `question` with no hold and no ending writes that `decided`: finishDecided).
-//   merge   one move: `decided`, `allowed`, and `last` merge · facts (main has not moved: the next pass lands) or a passed
+//   merge   one move: `decided`, `allowed` (the held reasons, and the part hashes the question was asked about), and
+//           `last` merge · facts (main has not moved: the next pass lands) or a passed
 //           review · read with the branch brought up to date (main moved: the next pass opens a new pull request); a
 //           conflict is the decided move, then Merge's conflict trip (facts finishes it after a kill: its pull request is
 //           closed). When main moved, the branch's head on GitHub must be the commit that was checked, or `updating`: the
@@ -98,8 +99,8 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
 //           (`lastAnswer` moves past it) and the hold stays open for another answer.
 // item-state loads holds, which loads this file: the modules that load item-state are required when first called.
 const lazy = () => ({
-  checkpoint: require('./checkpoint'), shapes: require('./shapes'), facts: require('./facts'), files: require('./files'),
-  merge: require('./merge'), end: require('./end'), workspace: require('./workspace'), admit: require('./admit'),
+  checkpoint: require('./checkpoint'), shapes: require('./shapes'), files: require('./files'),
+  merge: require('./merge'), end: require('./end'), workspace: require('./workspace'),
   state: require('./item-state'), start: require('./step-start'),
 });
 
@@ -198,25 +199,18 @@ function handAction(s, cp) {
   return NONE;
 }
 
-// The project card on the default branch now -> the card | null (a fault of the setup, said by the caller).
-function cardNow(s) {
-  const { admit, shapes } = lazy();
-  const file = s.github.fileAtMain(s.slug, admit.CARD_PATH);
-  if (file === null) return null;
-  try {
-    const card = shapes.parseProjectCard(file.text);
-    return shapes.validateProjectCard(card).ok ? card : null;
-  } catch { return null; }
+// The hashes a merge answer approves: the guarded and screen parts of the diff the question was asked about, recorded
+// when the hold was raised. A hold recorded without them approves no part (fail closed): the facts step asks again.
+function askedHashes(held) {
+  const h = held && held.hashes && typeof held.hashes === 'object' ? held.hashes : {};
+  return Object.fromEntries(['guarded-file', 'screen-path'].filter((k) => typeof h[k] === 'string').map((k) => [k, h[k]]));
 }
 
-// In order: the card read, the branch's head checked, then the pull request closed, the push, the reply and the move.
+// In order: the branch's head checked, then the pull request closed, the push, the reply and the move.
 async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replied, refuse }) {
-  const { checkpoint, shapes, facts, merge, workspace, state, start } = lazy();
-  const card = cardNow(s);
-  if (!card) return state.waitSetup(s, 'the project card on the default branch cannot be read, so the merge answer cannot be carried out', where);
-  const diff = pulls.pullFiles(s.github, s.slug, cp.pr);
+  const { checkpoint, shapes, merge, workspace, state, start } = lazy();
   const reasons = [...new Set([...(Array.isArray(cp.held.reasons) ? cp.held.reasons : []), cp.held.reason])].filter((r) => shapes.HELD_REASONS.includes(r));
-  const allowed = { reasons, hashes: { 'guarded-file': facts.partHash(diff, card.guarded), 'screen-path': facts.partHash(diff, card.screens) } };
+  const allowed = { reasons, hashes: askedHashes(cp.held) };
   const answered = { lastAnswer: id, held: null, question: null, allowed, updating: null };
   const baseRef = s.github.defaultBranch(s.slug);
   const pr = pulls.pull(s.github, s.slug, cp.pr);
