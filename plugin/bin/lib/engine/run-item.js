@@ -555,9 +555,9 @@ function lastReview(s, cp) {
 async function routePhase(s, cp) {
   let doc = findings.readFindings(s.itemDir);
   const last = lastReview(s, cp);
-  const merged = doc && doc.pass && last && doc.pass.worker === last.name;
+  const merged = doc && doc.pass && doc.pass.worker === last.name;
   if (!merged) {
-    const text = last ? replyText(last.file) : null;
+    const text = replyText(last.file);
     const parsed = text === null ? { ok: false } : findings.parseReply(text, { openIds: findings.openFindings(doc).map((f) => f.id) });
     if (!parsed.ok) return faulted(s, 'incomplete-stream', `${s.where}: the reviewer's stream is gone or its reply no longer parses, so it cannot be routed; nothing was changed`);
     ensureCopy(s, cp); // the diff is read from the working copy

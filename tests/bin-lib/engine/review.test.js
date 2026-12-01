@@ -684,6 +684,22 @@ test('the sent-back and held lines at review·read are built on the 21-character
   assert.ok(w.lines.includes('#7 review · read held (findings-over-limit): findings-over-limit'), w.lines.join('\n'));
 });
 
+test('the route faults incomplete-stream when the stream the checkpoint names is gone', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  w.reviewQueue.push(passWith([OUTSIDE]));
+  // between the reviewer's pass and the route, its stream is removed
+  const between = () => {
+    const cp = w.cp();
+    if (cp.last.station === 'review' && cp.last.step === 'read') fs.rmSync(path.join(w.itemDir, 'workers', `review-7-${cp.starts}.out.jsonl`), { force: true });
+  };
+  const r = await goItem(w, { deps: { between } });
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'incomplete-stream']);
+  assert.ok(!fs.existsSync(path.join(w.itemDir, 'findings.json')), 'nothing was merged');
+  assert.strictEqual(w.created.length, 0);
+  assert.notStrictEqual(w.cp().reviewed, true);
+});
+
 test('a stale higher-numbered review stream in workers/ is not the one routed', async (t) => {
   const w = world(t);
   w.queue.push(editIt());
