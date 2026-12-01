@@ -253,6 +253,20 @@ test('the verdicts of the checks are the same after a kill among them: a screens
   }
 });
 
+test('a convention document that is not on main is a wait of the setup at the Build step, with no trip; when it is there, one trip', async (t) => {
+  const w = world(t);
+  const doc = w.files.get(SKILL_DOC);
+  w.files.delete(SKILL_DOC);
+  w.queue.push(skill('v1'), skill('v2'));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason, w.cp().roundTrips], ['waiting', 'setup', 0]);
+  assert.ok(r.text.includes(`${SKILL_DOC} is not on the default branch`), r.text);
+  assert.deepStrictEqual(went(w).slice(-1), ['waiting:implement:setup']);
+  w.files.set(SKILL_DOC, doc);
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.deepStrictEqual([w.launches.length, w.cp().roundTrips], [2, 1]);
+});
+
 test('a convention document the second visit was handed counts as read: no further trip', async (t) => {
   const w = world(t);
   w.queue.push(skill('v1'), skill('v2'));

@@ -698,6 +698,7 @@ test('a check after Build that cannot be made is a wait of the setup at that ste
   w.queue.push({ ...edit('checked'), tokens: 333, act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// c\n'); w.files.delete('.claude-tweaks/project-card.yml'); } });
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(r.text.includes('not on the default branch any more'), r.text);
   const cp = w.cp();
   assert.deepStrictEqual([cp.engine, cp.worker, cp.ends, cp.last], [null, null, [], { station: 'build', step: 'implement', try: 1 }]);
   assert.deepStrictEqual(seq(w).slice(-3), ['started:build.implement#1', 'finished:build.implement#1=ended', 'waiting:build.implement:setup']);
