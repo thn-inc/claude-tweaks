@@ -578,7 +578,10 @@ async function reviewPhase(s, cp) {
   if (verdict.kind === 'fault') return silenceFault(s, cp, READ);
   if (verdict.kind === 'hold' || verdict.kind === 'gap') {
     const reason = verdict.kind === 'gap' ? 'no-valid-card' : verdict.reason;
-    return hold(s, reason, `${s.where}: review · read used its ${step.tries} tries, each ending ${reason === 'ceiling' ? 'at a ceiling' : 'with no valid reply or a dead process'}`, { where: READ });
+    return hold(s, {
+      reason, where: READ, checked: `all ${step.tries} tries of review · read ended`,
+      found: [`review · read used its ${step.tries} tries, each ending ${reason === 'ceiling' ? 'at a ceiling' : 'with no valid reply or a dead process'}`],
+    });
   }
   const tryNo = ends.length + 1;
   const gate = allowanceGate(s, READ);
@@ -588,14 +591,15 @@ async function reviewPhase(s, cp) {
   const open = findings.openFindings(doc);
   let diff;
   // Two ways a diff is too large, one hold: git's output overflows the buffer it is read into, or the text it gave is over
-  // the material's limit. A diff is never cut (a reviewer shown part of a change finds less). The held text is the kind's
-  // name alone until the Merge part's holds.js, which writes the rule texts, is in the tree (the spec says so).
+  // the material's limit. A diff is never cut (a reviewer shown part of a change finds less). Each hold is one question on
+  // the issue with holds.js's rule text for its kind (#6386).
+  const tooLarge = (found) => hold(s, { reason: 'diff-too-large', where: READ, found: [found], checked: `the diff of ${String(cp.commit).slice(0, 7)} against the base, before the reviewer starts` });
   try { diff = workspace.diffText({ ...at(s), base: cp.base, commit: cp.commit }); } catch (err) {
-    if (err && err.code === 'too-large') return hold(s, 'diff-too-large', 'diff-too-large', { where: READ });
+    if (err && err.code === 'too-large') return tooLarge('the diff is larger than the output git may hand back');
     throw err;
   }
-  if (diff.length > step.material.diff) return hold(s, 'diff-too-large', 'diff-too-large', { where: READ });
-  if (findings.openSize(doc) > step.material.finding) return hold(s, 'findings-over-limit', 'findings-over-limit', { where: READ });
+  if (diff.length > step.material.diff) return tooLarge(`the diff is ${diff.length} characters; the limit a reviewer can be handed is ${step.material.diff}`);
+  if (findings.openSize(doc) > step.material.finding) return findingsOver(s, findings.openSize(doc), step.material.finding);
   const material = { diff };
   if (open.length) material.finding = findings.findingMaterial(doc);
   const earlier = ends[ends.length - 1];
@@ -610,6 +614,14 @@ async function reviewPhase(s, cp) {
     r = await runReview({ ctx: { ...ctx, card: cp.startCard === undefined ? null : cp.startCard }, try: tryNo, material, openIds: open.map((f) => f.id), signal: s.signal });
   } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
   return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: READ, ends });
+}
+
+// The open findings over what a worker can be handed: one question (holds.js), at review · read.
+function findingsOver(s, size, limit) {
+  return hold(s, {
+    reason: 'findings-over-limit', where: READ, checked: "the open findings' size in findings.json against the limit a worker can be handed",
+    found: [`the open findings are ${size} characters; the limit a worker can be handed is ${limit}`],
+  });
 }
 
 // The item's findings.json, or null when there is none; one that is there but unreadable is a fault of the setup at review·read.
@@ -646,7 +658,10 @@ async function routePhase(s, cp) {
   }
   const due = findings.filingsDue(doc, place);
   if (due > findings.MAX_NEW_FILINGS) {
-    return hold(s, 'findings-over-limit', `${s.where}: the reviewer reported ${due} outside defects to file; the limit is ${findings.MAX_NEW_FILINGS} a pass, so none was filed`, { where: READ });
+    return hold(s, {
+      reason: 'findings-over-limit', where: READ, checked: 'the outside defects of this pass against the filing limit, before any was filed',
+      found: [`the reviewer reported ${due} outside defects to file; the limit is ${findings.MAX_NEW_FILINGS} a pass, so none was filed`],
+    });
   }
   for (const f of doc.findings) {
     if (f.state !== 'filing') continue;
@@ -663,7 +678,7 @@ async function routePhase(s, cp) {
   if (findings.openFindings(doc).length > 0) {
     // Review checked the open size before it launched, but this pass's new open findings are merged in since: the next
     // Build would be handed them all, so the limit is asked again here and never cut (AC5).
-    if (findings.openSize(doc) > readStep(s.proc).material.finding) return hold(s, 'findings-over-limit', 'findings-over-limit', { where: READ });
+    if (findings.openSize(doc) > readStep(s.proc).material.finding) return findingsOver(s, findings.openSize(doc), readStep(s.proc).material.finding);
     ensureCopy(s, cp);
     return tripBack(s, cp, { reason: 'finding', where: READ, tryNo: cp.last.try, startTree: workspace.headTree(at(s)), material: () => ({ ...materialOf(s, cp), finding: findings.findingMaterial(doc) }), added: [] });
   }

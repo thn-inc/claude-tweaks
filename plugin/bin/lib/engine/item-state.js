@@ -174,8 +174,7 @@ function cutAtLine(text, max) {
 // `asking` names the question before it is posted and the move clears it: a kill between the two leaves a posted question
 // with no hold, which the next pass withdraws (withdrawAsking) before it goes on; a hold raised again then asks anew.
 const PRINT_LINE_MAX = 300;
-function hold(s, desc, legacyText, legacyOpts) {
-  if (typeof desc === 'string') return heldUnasked(s, desc, legacyText, legacyOpts);
+function hold(s, desc) {
   const { reason, where = IMPLEMENT, found, extra = {} } = desc;
   if (!shapes.HELD_REASONS.includes(reason)) throw new Error(`${reason} is not a held reason`);
   const cp = checkpoint.readCheckpoint(s.itemDir);
@@ -202,16 +201,6 @@ function hold(s, desc, legacyText, legacyOpts) {
     const shown = printable(`#${s.number}  ${line}`);
     s.deps.print(shown.length > PRINT_LINE_MAX ? `${shown.slice(0, PRINT_LINE_MAX - 3)}...` : shown);
   }
-  return { end: 'held', reason, text: one };
-}
-
-// The Review step's holds as #6385 wrote them, before this file's question: a held event whose text is the kind's name,
-// no question posted. Kept only until Review raises its holds through holds.js (the second-built part's obligation).
-function heldUnasked(s, reason, text, { where = IMPLEMENT, extra = {} } = {}) {
-  if (!shapes.HELD_REASONS.includes(reason)) throw new Error(`${reason} is not a held reason`);
-  const one = collapse(s.scrub(text), 400);
-  mv(s, { held: { reason, text: one, ...extra }, worker: null, engine: null }, { kind: 'held', ...where, reason, text: one });
-  s.say(`${stepColumn(where)}held (${reason}): ${one}`);
   return { end: 'held', reason, text: one };
 }
 

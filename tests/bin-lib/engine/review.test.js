@@ -514,7 +514,15 @@ test('AC4.1: a diff over 60000 characters holds the item (diff-too-large) and st
   assert.deepStrictEqual([r.end, r.reason], ['held', 'diff-too-large']);
   assert.strictEqual(w.reviewLaunches.length, 0);
   const held = w.events().find((e) => e.kind === 'held');
-  assert.deepStrictEqual([held.station, held.step, held.reason, held.text], ['review', 'read', 'diff-too-large', 'diff-too-large']);
+  assert.deepStrictEqual([held.station, held.step, held.reason], ['review', 'read', 'diff-too-large']);
+  // the hold is one question on the issue with holds.js's rule text (#6386), and the held event carries it
+  const lines = held.text.split('\n');
+  assert.deepStrictEqual(lines.slice(0, 2), ['Held at Review · widgets #7 · the diff is too large to review', `  the diff is ${lines[1].match(/\d+/)[0]} characters; the limit a reviewer can be handed is 60000`]);
+  assert.ok(lines.includes('The rule for this kind of hold: stop, to split it.'), held.text);
+  const asked = w.comments.filter((c) => c.body.includes('<!-- engine-question widgets#7 q1 diff-too-large -->'));
+  assert.strictEqual(asked.length, 1);
+  assert.ok(asked[0].body.startsWith(held.text.split('\n<!--')[0].split('\n')[0]));
+  assert.deepStrictEqual(w.cp().question.offers, ['change', 'stop']);
 });
 
 test('AC6.1: two replies with no valid JSON hold the item (no-valid-card), as the process data\'s tries say', async (t) => {
@@ -699,7 +707,9 @@ test('the held line at review·read is built on the 21-character step column', a
   w.queue.push(editIt());
   w.reviewQueue.push(passWith([{ ...INSIDE_NO, text: 'a'.repeat(2100) }, { ...INSIDE_NO, text: 'b'.repeat(2100) }]));
   await goItem(w);
-  assert.ok(w.lines.includes('#7 review · read held (findings-over-limit): findings-over-limit'), w.lines.join('\n'));
+  assert.ok(w.lines.includes('#7 review · read held (findings-over-limit):'), w.lines.join('\n'));
+  // the question's rule text, from holds.js (#6386)
+  assert.ok(w.lines.includes('#7  The rule for this kind of hold: stop, to split it.'), w.lines.join('\n'));
 });
 
 test('the route faults incomplete-stream when the stream the checkpoint names is gone', async (t) => {
