@@ -160,7 +160,7 @@ function world(t, opts = {}) {
     const tokens = b.tokens || 100;
     const usage = { input_tokens: tokens, output_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 1 };
     tally.observe({ type: 'assistant', parent_tool_use_id: null, message: { id: `msg-${o.name}-1`, model: 'claude-sonnet-x', usage, content: [] } });
-    if (b.act) b.act({ workDir: o.workingCopy, opts: o, w });
+    if (b.act) await b.act({ workDir: o.workingCopy, opts: o, w });
     if (b.card !== undefined && b.card !== null) fs.writeFileSync(path.join(o.workingCopy, 'HANDOFF-CARD.txt'), b.card);
     const lines = [];
     let i = 0;
@@ -182,7 +182,7 @@ function world(t, opts = {}) {
   w.testRunner = async (o) => {
     const b = w.testQueue.shift() || {};
     w.testRuns.push(o);
-    if (b.act) b.act({ opts: o, w });
+    if (b.act) await b.act({ opts: o, w });
     if (b.hang) { b.onHang && b.onHang(); await new Promise(() => {}); }
     w.testDone = true;
     return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null, ...(b.result || {}) };

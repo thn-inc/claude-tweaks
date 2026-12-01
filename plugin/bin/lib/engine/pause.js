@@ -21,6 +21,11 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const { hhmm } = files;
 const pauseFile = (dir) => path.join(dir, PAUSE_FILE);
 const numberOf = (item) => { const m = /#(\d+)$/.exec(typeof item === 'string' ? item : ''); return m ? m[1] : '?'; };
+// How a line names an item: `#N` when it has a number, else the item as it is written; null when there is no item to name.
+const tagOf = (item) => {
+  if (typeof item !== 'string' || !item) return null;
+  return /#(\d+)$/.test(item) ? `#${numberOf(item)}` : files.collapse(item, 80);
+};
 
 function readPause(dir) {
   const text = files.readText(pauseFile(dir));
@@ -34,11 +39,10 @@ function readPause(dir) {
 
 const writePause = (dir, pause) => files.writeJsonAtomic(pauseFile(dir), pause);
 
-// Create pause.json only when it is absent (a temporary file hard-linked into place, as lock.js does): true when this call made it.
-function createPause(dir, pause) {
-  const file = pauseFile(dir);
+// Create `file` only when it is absent (a temporary file hard-linked into place, as lock.js does): true when this call made it.
+function createFile(file, text) {
   files.refuseLink(file);
-  const tmp = files.writeTemp(file, `${JSON.stringify(pause, null, 2)}\n`);
+  const tmp = files.writeTemp(file, text);
   try {
     fs.linkSync(tmp, file);
     return true;
@@ -49,6 +53,8 @@ function createPause(dir, pause) {
     try { fs.unlinkSync(tmp); } catch { /* already gone */ }
   }
 }
+
+const createPause = (dir, pause) => createFile(pauseFile(dir), `${JSON.stringify(pause, null, 2)}\n`);
 
 // true only for the call that removed the file: a second resume finds it gone.
 function clearPause(dir) {
@@ -79,7 +85,8 @@ function pauseText(pause) {
   const since = hhmm(pause.at);
   if (pause.by !== 'engine') return `paused by you since ${since}`;
   const step = typeof pause.step === 'string' && pause.step ? pause.step : null;
-  const where = (word) => (step ? ` ${word} ${step}${typeof pause.item === 'string' ? ` (#${numberOf(pause.item)})` : ''}` : '');
+  const tag = tagOf(pause.item);
+  const where = (word) => (step ? ` ${word} ${step}${tag ? ` (${tag})` : ''}` : tag ? ` (${tag})` : '');
   return pause.reason === 'restart'
     ? `paused by the engine since ${since} · two restarts${where('in the middle of')}`
     : `paused by the engine since ${since} · two silences in a row${where('on')}`;
@@ -114,10 +121,16 @@ async function stopWorker(ctx) {
   }
   const running = runningStep(dir, ctx);
   if (!running) { out('paused. No worker was running; nothing new starts. Survives a restart and a login.'); return 0; }
-  const where = `${running.step} (#${numberOf(running.item)})`;
+  const where = `${running.step} (${tagOf(running.item)})`;
   const stillRunning = () => runningStep(dir, ctx) !== null && engineRunning({ dir, bootId, alive }).running;
-  const until = Date.now() + PAUSE_NOW_WAIT_MS;
-  while (stillRunning() && Date.now() < until) await sleep(PAUSE_NOW_STEP_MS);
+  // bounded by a count of sleeps, not by the clock: the wait is PAUSE_NOW_WAIT_MS in steps of PAUSE_NOW_STEP_MS
+  for (let i = 0; i < Math.ceil(PAUSE_NOW_WAIT_MS / PAUSE_NOW_STEP_MS) && stillRunning(); i++) await sleep(PAUSE_NOW_STEP_MS);
+  // an engine that is gone with its checkpoint still naming it died during the wait (one that stopped the worker cleared the entry first)
+  const left = checkpoints(dir).find((cp) => cp.item === running.item);
+  if (!engineRunning({ dir, bootId, alive }).running && left && left.engine) {
+    out(`paused. The engine is no longer running, so the worker on ${where} was not stopped by it and its tokens are not counted here; after \`engine resume\` the step starts again when an engine next runs.`);
+    return 0;
+  }
   out(stillRunning()
     ? `paused. The worker on ${where} was told to stop and has not yet; \`engine status\` shows when it has.`
     : `paused. The worker on ${where} was stopped; its tokens are counted and the step starts again on resume.`);
@@ -133,7 +146,11 @@ async function pauseCommand(args, ctx) {
   if (existing) {
     // `--now` over the maintainer's own plain pause escalates it in place (no second event); an engine pause, a damaged one or one already `now` stands.
     if (!(wantNow && existing.by === 'maintainer' && !existing.now && !existing.damaged)) { already(existing); return 0; }
-    writePause(dir, { ...existing, now: true });
+    // looked at again just before the write: a `resume` that came meanwhile is not undone, and another pause is not overwritten
+    const again = readPause(dir);
+    if (!again) { out('not paused any more: `engine resume` was typed meanwhile; nothing was changed'); return 0; }
+    if (!(again.by === 'maintainer' && again.at === existing.at && !again.damaged)) { already(again); return 0; }
+    writePause(dir, { ...again, now: true });
     return stopWorker(ctx);
   }
   const pause = { by: 'maintainer', now: wantNow, at: files.isoOf(now) };
@@ -142,11 +159,17 @@ async function pauseCommand(args, ctx) {
     if (theirs) already(theirs); else out('already paused');
     return 0;
   }
+  // the event is written only while the pause it tells of stands: a `resume` that took the file away first has already said "not paused"
+  const standing = readPause(dir);
+  if (!standing || standing.by !== 'maintainer' || standing.at !== pause.at) {
+    out('paused, and resumed again before it was written down: nothing is paused and no event was written');
+    return 0;
+  }
   events.appendEvent({ dir, event: { kind: 'paused', repo: null, item: null, by: 'maintainer', text: pauseText(pause) }, now, account: account(env) });
   if (wantNow) return stopWorker(ctx);
   const running = runningStep(dir, ctx);
   out(running
-    ? `paused. The running step finishes (${running.step} on #${numberOf(running.item)}); nothing new starts. Survives a restart and a login.`
+    ? `paused. The running step finishes (${running.step} on ${tagOf(running.item)}); nothing new starts. Survives a restart and a login.`
     : 'paused. Nothing is running now; nothing new starts. Survives a restart and a login.');
   return 0;
 }
@@ -184,18 +207,48 @@ function selfPauseComment(reason, step) {
 // marked `commented: true` BEFORE the post, so two engines never post twice (a crash between the two is the one window where no
 // comment lands), and marked false again when the post fails, so the next engine start posts it. A maintainer's pause is never
 // written to: the comment is posted without a mark.
+//
+// Two engines' starts can both read `commented: false`: the post is taken with a create-only marker (`comment-posting`), held
+// for the post and removed after, so one of them posts and the other leaves it to it. Under the marker the file is read again:
+// nothing is written or posted unless it is still this engine's own pause (`by: 'engine'`, the same `at`), so a pause that
+// `engine resume` cleared meanwhile is never brought back and its comment is never posted.
+const POSTING_FILE = 'comment-posting';
+const POSTING_STALE_MS = 5 * 60 * 1000; // a marker a killed process left: older than this, it is taken over
+
+function takePosting(dir) {
+  const file = path.join(dir, POSTING_FILE);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (createFile(file, `${JSON.stringify({ pid: process.pid })}\n`)) return true;
+    let age;
+    try { age = Date.now() - fs.statSync(file).mtimeMs; } catch { continue; } // gone since: take it again
+    if (age < POSTING_STALE_MS) return false;
+    try { fs.unlinkSync(file); } catch { /* gone */ }
+  }
+  return false;
+}
+
+const dropPosting = (dir) => { try { fs.unlinkSync(path.join(dir, POSTING_FILE)); } catch { /* already gone */ } };
+const isOwnPause = (p, at) => Boolean(p) && p.by === 'engine' && !p.damaged && p.at === at;
+
 function postSelfComment({ dir, pause, github, own }) {
   const m = /^([^#\s]+\/[^#\s]+)#([1-9]\d*)$/.exec(typeof pause.item === 'string' ? pause.item : '');
   if (!m) return [];
-  if (own) writePause(dir, { ...pause, commented: true });
-  let r;
-  try { r = issues.postComment(github, m[1], Number(m[2]), selfPauseComment(pause.reason, pause.step)); } catch (err) { r = { ok: false, detail: err && err.message ? err.message : String(err) }; }
-  if (r.ok) return [];
-  if (own) {
+  const post = () => {
+    try { return issues.postComment(github, m[1], Number(m[2]), selfPauseComment(pause.reason, pause.step)); } catch (err) { return { ok: false, detail: err && err.message ? err.message : String(err) }; }
+  };
+  const failure = (r) => [`the engine could not post its pause on #${m[2]} (${r.detail}); \`engine status\` shows the pause`];
+  if (!own) { const r = post(); return r.ok ? [] : failure(r); }
+  if (!takePosting(dir)) return []; // another start is posting it
+  try {
+    const there = readPause(dir);
+    if (!isOwnPause(there, pause.at) || there.commented === true) return []; // resumed, taken over, or posted by the start before
+    writePause(dir, { ...there, commented: true });
+    const r = post();
+    if (r.ok) return [];
     const now = readPause(dir); // not written back over a pause that was resumed or taken over meanwhile
-    if (now && now.by === 'engine' && !now.damaged) writePause(dir, { ...now, commented: false });
-  }
-  return [`the engine could not post its pause on #${m[2]} (${r.detail}); \`engine status\` shows the pause`];
+    if (isOwnPause(now, pause.at)) writePause(dir, { ...now, commented: false });
+    return failure(r);
+  } finally { dropPosting(dir); }
 }
 
 // -> string[]: the lines to print, empty when all went well. The first write is create-only, so a pause the maintainer made stands.

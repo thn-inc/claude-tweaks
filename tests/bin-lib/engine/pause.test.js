@@ -226,6 +226,7 @@ test('AC3.1: a paused engine carries out nothing: engine once while paused print
   assert.strictEqual(await engine.run(['once', '#7'], deps), 0);
   assert.deepStrictEqual(out, [`${PAUSE_LINE} · 1 answer waits · \`engine resume\` to go on\n`]);
   assert.deepStrictEqual(w.calls.filter((c) => c.file === 'gh'), []);
+  assert.deepStrictEqual(w.calls.filter((c) => c.file === 'git'), [], 'no git call either: not even the remote is read');
   assert.deepStrictEqual(w.events().map((e) => e.kind), ['paused']);
   assert.ok(!fs.existsSync(path.join(w.dir, 'named-items.json')));
   assert.ok(!fs.existsSync(path.join(w.dir, 'lock')));
@@ -233,9 +234,12 @@ test('AC3.1: a paused engine carries out nothing: engine once while paused print
 
 test('a pause typed while the engine runs takes effect at the next step: the running step finishes, nothing new starts, exit 0', async (t) => {
   const w = world(t);
-  w.queue.push({ act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'); engine.run(['pause'], cli(w).deps); }, card: cardText('done') });
+  const typed = [];
+  w.queue.push({ act: async ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'); typed.push(await engine.run(['pause'], cli(w).deps).catch((err) => err)); }, card: cardText('done') });
   const { deps, out } = cli(w);
   assert.strictEqual(await engine.run(['once', '#7'], deps), 0, text(out));
+  assert.deepStrictEqual(typed, [0], 'the pause typed meanwhile finished before the step went on');
+  assert.strictEqual(out.filter((l) => l === `${PAUSE_LINE} · \`engine resume\` to go on\n`).length, 1, 'the pause line is printed exactly once');
   const seq = w.events().map(sigOf);
   assert.ok(seq.includes('finished:build.implement#1'), seq.join(' '));
   assert.ok(!seq.some((s) => s.includes('build.commit')), seq.join(' '));
@@ -248,9 +252,11 @@ test('a pause typed while the engine runs takes effect at the next step: the run
 test('a pause found before the next item: the second named item is not taken', async (t) => {
   const w = world(t);
   w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'), card: cardText('done') });
-  w.testQueue.push({ act: () => { engine.run(['pause'], cli(w).deps); } });
+  const typed = [];
+  w.testQueue.push({ act: async () => { typed.push(await engine.run(['pause'], cli(w).deps).catch((err) => err)); } });
   const { deps, out } = cli(w);
   assert.strictEqual(await engine.run(['once', '#7', '#8'], deps), 0, text(out));
+  assert.deepStrictEqual(typed, [0]);
   assert.ok(!w.reads.includes('issue 8'), w.reads.join(','));
   assert.deepStrictEqual(readJson(path.join(w.dir, 'named-items.json')).map((e) => [e.number, e.taken]), [[7, true], [8, false]]);
   assert.strictEqual(out[out.length - 1], `${PAUSE_LINE} · \`engine resume\` to go on\n`);
@@ -301,6 +307,7 @@ test('AC2.2: after engine resume, engine once starts the step again with both tr
   const state = {};
   assert.strictEqual(await engine.run(['once', '#7'], cli(w, { launchWorker: pausingLauncher(w, state), pausePollMs: 20 }).deps), 0);
   await state.command;
+  assert.deepStrictEqual(w.cp().ends, [], 'the stopped worker is not a try: no end is recorded before the resume');
   assert.strictEqual(await engine.run(['resume'], cli(w).deps), 0);
   w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'), card: cardText('done') });
   const { deps, out } = cli(w);
@@ -357,19 +364,69 @@ test('the bound reached: the worker was told to stop and has not yet', async (t)
   const w = world(t);
   await killMidBuild(w);
   w.alivePids.add(4242);
-  const { deps, out } = cli(w, { sleep: async () => {} });
-  const realNow = Date.now;
-  let clock = realNow();
-  Date.now = () => (clock += 10000);
-  try { assert.strictEqual(await engine.run(['pause', '--now'], deps), 0); } finally { Date.now = realNow; }
+  let slept = 0;
+  const { deps, out } = cli(w, { sleep: async () => { slept++; } });
+  assert.strictEqual(await engine.run(['pause', '--now'], deps), 0);
+  assert.strictEqual(slept, Math.ceil(pause.PAUSE_NOW_WAIT_MS / pause.PAUSE_NOW_STEP_MS), 'bounded by a count of sleeps, not by the clock');
   assert.deepStrictEqual(out, ['paused. The worker on build · implement (#7) was told to stop and has not yet; `engine status` shows when it has.\n']);
+});
+
+test('the engine dies during the wait: the line says it is no longer running instead of claiming the tokens are counted', async (t) => {
+  const w = world(t);
+  await killMidBuild(w);
+  w.alivePids.add(4242);
+  const { deps, out } = cli(w, { sleep: async () => { w.alivePids.delete(4242); } });
+  assert.strictEqual(await engine.run(['pause', '--now'], deps), 0);
+  assert.strictEqual(out.length, 1, text(out));
+  assert.ok(out[0].includes('The engine is no longer running'), out[0]);
+  assert.ok(out[0].includes('build · implement (#7)') && out[0].includes('starts again'), out[0]);
+  assert.ok(!out[0].includes('tokens are counted'), out[0]);
+});
+
+test('pause --now over a plain pause that `resume` removed in between writes no pause back', async (t) => {
+  const w = world(t);
+  await engine.run(['pause'], cli(w).deps);
+  const files = require(path.join(BIN, 'lib', 'engine', 'files'));
+  const real = files.readText;
+  let reads = 0;
+  files.readText = (p) => { const text = real(p); if (String(p).endsWith('pause.json') && ++reads === 1) fs.unlinkSync(p); return text; };
+  const { deps, out } = cli(w);
+  try { assert.strictEqual(await engine.run(['pause', '--now'], deps), 0); } finally { files.readText = real; }
+  assert.ok(!fs.existsSync(pauseFile(w)), 'the pause that resume removed is not brought back');
+  assert.deepStrictEqual(out, ['not paused any more: `engine resume` was typed meanwhile; nothing was changed\n']);
+});
+
+test('pause whose file a resume removes before the event is written writes no paused event and says so', async (t) => {
+  const w = world(t);
+  const real = fs.linkSync;
+  fs.linkSync = (from, to) => { real(from, to); if (String(to).endsWith('pause.json')) fs.unlinkSync(to); }; // a `resume` in the gap after the file is made
+  const { deps, out } = cli(w);
+  try { assert.strictEqual(await engine.run(['pause'], deps), 0); } finally { fs.linkSync = real; }
+  assert.deepStrictEqual(w.events(), [], 'no paused event for a pause that is gone');
+  assert.ok(!fs.existsSync(pauseFile(w)));
+  assert.strictEqual(out.length, 1, text(out));
+  assert.ok(out[0].includes('resumed again before it was written down'), out[0]);
+});
+
+test('pauseText names the item when the step is unknown and never prints (#?)', () => {
+  const base = { by: 'engine', now: false, at: '2026-11-30T10:00:00.000Z', reason: 'silence' };
+  assert.strictEqual(pause.pauseText({ ...base, item: 'acme/widgets#7' }), 'paused by the engine since 10:00 · two silences in a row (#7)');
+  assert.strictEqual(pause.pauseText({ ...base, reason: 'restart', item: 'acme/widgets#7' }), 'paused by the engine since 10:00 · two restarts (#7)');
+  assert.strictEqual(pause.pauseText({ ...base, item: 'acme/widgets' }), 'paused by the engine since 10:00 · two silences in a row (acme/widgets)');
+  assert.strictEqual(pause.pauseText({ ...base, item: 'acme/widgets', step: 'build · implement' }), 'paused by the engine since 10:00 · two silences in a row on build · implement (acme/widgets)');
+  for (const p of [{ ...base, item: 'x' }, { ...base, item: 'a/b', step: 's' }, { ...base, item: 7 }, base]) assert.ok(!pause.pauseText(p).includes('#?'), pause.pauseText(p));
 });
 
 test('a real engine child is stopped by pause --now typed in another process', { timeout: 60000, skip: process.platform === 'win32' ? 'the engine\'s signals are POSIX ones' : false }, async (t) => {
   const os = require('node:os');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-pause-'));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const env = { ...process.env, CT_TEST_SUITE_SLOT_HELD: '1', ENGINE_TEST_KEEP: path.join(tmp, 'kept.json') };
+  // registered before the handshake, and one hook so the keep file is read before its folder goes: the child's world folder is
+  // named in the keep file it writes first, and removed at the end whether or not the handshake came
+  t.after(() => {
+    try { fs.rmSync(JSON.parse(fs.readFileSync(env.ENGINE_TEST_KEEP, 'utf8')).root, { recursive: true, force: true }); } catch { /* the child never wrote it */ }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
   const child = spawn(process.execPath, [path.join(__dirname, 'engine-pause-child.js')], { env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, killSignal: 'SIGKILL', windowsHide: true });
   let outText = '';
   let errText = '';
@@ -382,7 +439,6 @@ test('a real engine child is stopped by pause --now typed in another process', {
       if (sent || !outText.includes('ready\n')) return;
       sent = true;
       const kept = JSON.parse(fs.readFileSync(env.ENGINE_TEST_KEEP, 'utf8'));
-      t.after(() => fs.rmSync(kept.root, { recursive: true, force: true }));
       const lines = [];
       const code = await engine.run(['pause', '--now'], {
         stdout: (l) => lines.push(l), env: { PATH: process.env.PATH, HOME: kept.root, CLAUDE_TWEAKS_ENGINE_DIR: kept.dir },
@@ -391,7 +447,12 @@ test('a real engine child is stopped by pause --now typed in another process', {
       resolve({ code, lines });
     });
   });
-  const [status, command] = await Promise.all([exited, typed]);
+  // a child that ends before it said `ready` fails the test with what it printed, instead of waiting for a command nobody types
+  const early = exited.then((code) => {
+    if (outText.includes('ready\n')) return new Promise(() => {}); // it was ready: the command typed at it settles `typed`
+    throw new Error(`the engine child ended (${code}) before it was ready: ${outText} ${errText}`);
+  });
+  const [status, command] = await Promise.all([exited, Promise.race([typed, early])]);
   assert.deepStrictEqual([status, command.code, command.lines], [0, 0, [NOW_LINE]], errText);
   const result = JSON.parse(outText.trim().split('\n').pop());
   assert.deepStrictEqual([result.code, result.lock], [0, false]);
@@ -495,7 +556,7 @@ test('endWithoutMerge closes the pull request when the checkpoint has one', asyn
   assert.strictEqual(lstatType(w.itemDir).type, 'missing');
 });
 
-test('a stop that dies after its stopped event finishes on the next run without a second event or a second closing comment', async (t) => {
+test('a stop whose claim release fails keeps the folder; the next run finishes it without a second event or a second closing comment', async (t) => {
   const w = world(t);
   let armed = false;
   w.queue.push(ungrantingBuild(w, () => { armed = true; }));
@@ -818,4 +879,80 @@ test('a paused event that cannot be written is said and the pause stands', async
   assert.deepStrictEqual(lines, ['the engine could not write its paused event (disk full); the pause stands']);
   assert.ok(fs.existsSync(pauseFile(w)));
   assert.strictEqual(selfComments(w).length, 1);
+});
+
+// ---- final review: the comment's marker, a pause that resume cleared, the failed self-pause ----
+
+const POSTING = (w) => path.join(w.dir, 'comment-posting');
+const postRetry = (w, p = ENGINE_PAUSE) => pause.postSelfComment({ dir: w.dir, pause: p, github: w.github, own: true });
+
+test('the comment retry takes a create-only marker: a start that finds it posts nothing, and the marker is gone after a post, failed or not', async (t) => {
+  const w = world(t);
+  pause.createPause(w.dir, ENGINE_PAUSE);
+  fs.writeFileSync(POSTING(w), '{}\n'); // another start is posting
+  assert.deepStrictEqual(postRetry(w), []);
+  assert.strictEqual(selfComments(w).length, 0, 'the second start did not post');
+  assert.strictEqual(readJson(pauseFile(w)).commented, false, 'and left the file as it was');
+  fs.rmSync(POSTING(w));
+  assert.deepStrictEqual(postRetry(w), []);
+  assert.strictEqual(selfComments(w).length, 1);
+  assert.ok(!fs.existsSync(POSTING(w)), 'the marker is removed after the post');
+  assert.strictEqual(readJson(pauseFile(w)).commented, true);
+  // a failed post also gives the marker back
+  const w2 = world(t);
+  pause.createPause(w2.dir, ENGINE_PAUSE);
+  failFirstComment(w2);
+  assert.strictEqual(pause.postSelfComment({ dir: w2.dir, pause: ENGINE_PAUSE, github: w2.github, own: true }).length, 1);
+  assert.ok(!fs.existsSync(POSTING(w2)));
+  assert.strictEqual(readJson(pauseFile(w2)).commented, false);
+});
+
+test('a marker a killed start left is taken over once it is old', async (t) => {
+  const w = world(t);
+  pause.createPause(w.dir, ENGINE_PAUSE);
+  fs.writeFileSync(POSTING(w), '{}\n');
+  const old = new Date(Date.now() - 3600000);
+  fs.utimesSync(POSTING(w), old, old);
+  assert.deepStrictEqual(postRetry(w), []);
+  assert.strictEqual(selfComments(w).length, 1);
+  assert.ok(!fs.existsSync(POSTING(w)));
+});
+
+test('a pause that resume cleared is not brought back by the comment mark, and its comment is not posted', async (t) => {
+  const w = world(t);
+  pause.createPause(w.dir, ENGINE_PAUSE);
+  assert.strictEqual(pause.clearPause(w.dir), true);
+  assert.deepStrictEqual(postRetry(w), []);
+  assert.ok(!fs.existsSync(pauseFile(w)), 'no pause.json was recreated');
+  assert.strictEqual(selfComments(w).length, 0);
+  // a different pause in its place (another `at`) is no more this one's to mark
+  pause.createPause(w.dir, { ...ENGINE_PAUSE, at: '2026-11-30T09:30:00.000Z' });
+  assert.deepStrictEqual(postRetry(w), []);
+  assert.strictEqual(readJson(pauseFile(w)).commented, false);
+  assert.strictEqual(selfComments(w).length, 0);
+});
+
+test('a failed post does not write commented back over a pause resumed during the post', async (t) => {
+  const w = world(t);
+  pause.createPause(w.dir, ENGINE_PAUSE);
+  wrapExec(w, (base, file, args, o) => {
+    if (file === 'gh' && args.some((a) => a.startsWith('body=The engine has paused itself'))) { pause.clearPause(w.dir); return { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' }; }
+    return base(file, args, o);
+  });
+  assert.strictEqual(postRetry(w).length, 1);
+  assert.ok(!fs.existsSync(pauseFile(w)));
+});
+
+test('the engine could not pause itself: one line, exit 1, the item stays at its checkpoint', { skip: process.platform === 'win32' || (process.getuid && process.getuid() === 0) ? 'a read-only folder is not enforced here' : false }, async (t) => {
+  const w = world(t);
+  otherItem(w);
+  w.queue.push(quiet, { ...quiet, act: () => fs.chmodSync(w.dir, 0o500) }); // the second silence: the folder can no longer be written to when the engine pauses
+  const a = cli(w);
+  let code;
+  try { code = await engine.run(['once', '#7', '#8'], a.deps); } finally { fs.chmodSync(w.dir, 0o700); } // restored here: the world's cleanup needs it
+  const lines = a.out.filter((l) => l.startsWith('the engine could not pause itself ('));
+  assert.strictEqual(lines.length, 1, text(a.out));
+  assert.ok(lines[0].includes('the item stays at its checkpoint'), lines[0]);
+  assert.strictEqual(code, 1);
+  assert.ok(!fs.existsSync(pauseFile(w)));
 });
