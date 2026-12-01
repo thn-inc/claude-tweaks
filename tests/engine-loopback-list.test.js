@@ -38,7 +38,9 @@ function listEntries(text) {
 }
 
 // The source of `rel` plus the tests/ helpers it requires by a relative path, one level.
+const sourceCache = new Map();
 function suiteSources(rel) {
+  if (sourceCache.has(rel)) return sourceCache.get(rel);
   const src = read(rel);
   const sources = [src];
   for (const m of src.matchAll(/require\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
@@ -47,6 +49,7 @@ function suiteSources(rel) {
     const file = [base, `${base}.js`, path.join(base, 'index.js')].find((p) => fs.existsSync(p) && fs.statSync(p).isFile());
     if (file) sources.push(fs.readFileSync(file, 'utf8'));
   }
+  sourceCache.set(rel, sources);
   return sources;
 }
 
@@ -60,7 +63,12 @@ function entriesWithoutLoopback(text) {
     const modules = named.get(entry) || [];
     const listener = modules[modules.length - 1];
     const own = suiteSources(entry).join('\n');
-    const mentioned = modules.some((m) => own.includes(m) || own.includes(path.basename(m, '.js')));
+    // Chain semantics: the comment names a chain of modules from what the suite touches to the one that
+    // listens. The LAST one must hold the loopback call; the suite must mention at least one of the chain,
+    // by its repo-relative path or its file name with extension (`ports.js`), never the bare stem, which
+    // `cli` would find in "client". The file name may not continue a word, `.` or `-` on its left.
+    const mentioned = modules.some((m) => own.includes(m)
+      || new RegExp(`(^|[^\\w.-])${path.basename(m).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(own));
     if (listener && exists(listener) && LOOPBACK.test(read(listener)) && mentioned) continue;
     bad.push(entry);
   }
@@ -92,6 +100,13 @@ test('AC6.2: an entry whose comment names a module with no listen call fails the
 test('AC6.2: an entry naming a listener module its suite never mentions fails the check', () => {
   const text = '# listens via plugin/bin/lib/ports/probe.js\ntests/run-tests-shard.test.js\n';
   assert.deepEqual(entriesWithoutLoopback(text), ['tests/run-tests-shard.test.js']);
+});
+
+test('AC6.2: a suite that only says "client" does not mention cli.js', () => {
+  const rel = 'tests/acceptance-scan-server-filter.test.js';
+  assert.ok(/client/.test(read(rel)), 'the padded suite holds the word client');
+  const text = `# listens via plugin/bin/lib/visual-decide/cli.js\n${rel}\n`;
+  assert.deepEqual(entriesWithoutLoopback(text), [rel]);
 });
 
 test('AC6.2: a listed file that does not exist throws', () => {
