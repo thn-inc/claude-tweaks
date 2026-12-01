@@ -127,7 +127,7 @@ test('AC5.1: the document names every decided shared-file path', () => {
   for (const p of [
     '.claude-tweaks/project-card.yml', '~/.claude-tweaks/engine/', 'events.jsonl', 'allowance.json', 'weights.json',
     'baseline.json', '`lock`', 'items/{repository name}-{issue number}/', 'checkpoint.json', 'handoff-card.txt',
-    'findings.json', 'workers/', 'pause.json',
+    'findings.json', 'workers/', 'pause.json', '`liveness`',
   ]) {
     assert.ok(paths.includes(p), `the Paths section names ${p}`);
   }
