@@ -176,8 +176,8 @@ function mergePass(prev, reply, { hunks, worker, workDir }) {
   for (const raw of reply.findings) {
     const inside = insideOf(raw, hunks, { workDir });
     let state;
-    if (inside) state = raw.ship ? 'listed' : 'open';
-    else if (raw.ship) state = 'listed';
+    if (raw.ship) state = 'listed';
+    else if (inside) state = 'open';
     else {
       const twin = seen.find((f) => sameWhere(f.where, raw.where, { hunks, workDir }));
       state = twin ? twin.state : 'filing';

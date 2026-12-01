@@ -257,9 +257,6 @@ function tallyBlock(s, tally, end) {
   return lstatType(file).type === 'file' ? workerBlock(closeTally(file, end)) : null;
 }
 
-// What a worker's end was -> { fault } | { interrupted: reason } | { passed: true, patch } | { entry, patch }.
-// It may throw: whatever fails between a worker's end and its closing move fails here, under afterWorker's one guard. It
-// reads nothing from GitHub: a failed read must not cost a worker that finished.
 // What a launch's end says before any card or reply is read: a fault of the setup, or a stop. -> null when neither.
 function launchEnd(r) {
   if (r.setupFault) return { fault: r.detail };
@@ -289,6 +286,9 @@ function judgeReview(s, cp, r, ends) {
   return { entry, patch };
 }
 
+// What a worker's end was -> { fault } | { interrupted: reason } | { passed: true, patch } | { entry, patch }.
+// It may throw: whatever fails between a worker's end and its closing move fails here, under afterWorker's one guard. It
+// reads nothing from GitHub: a failed read must not cost a worker that finished.
 function judge(s, cp, r) {
   const early = launchEnd(r);
   if (early) return early;
@@ -364,7 +364,9 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
 // Two silences in a row: a fault of the setup, which stops the engine. One line, the count reset so the next run tries the
 // step again.
 function silenceFault(s, cp, where) {
-  const reset = where === IMPLEMENT ? { ends: [], last: { ...IMPLEMENT, try: 0 } } : where === READ ? { ends: [], last: { ...AFFECTED, try: 1 } } : {};
+  let reset = {};
+  if (where === IMPLEMENT) reset = { ends: [], last: { ...IMPLEMENT, try: 0 } };
+  else if (where === READ) reset = { ends: [], last: { ...AFFECTED, try: 1 } };
   put(s, { restarts: without(cp.restarts, ['silences']), ...reset });
   return faulted(s, 'silences', `${s.where}: two silences in a row in ${stepWord(where)}; the engine stops, the item stays at its checkpoint, and the next run tries the step again`, { stop: true });
 }
