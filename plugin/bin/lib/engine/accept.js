@@ -209,6 +209,51 @@ function askAccept(s, cp) {
   return { end: 'merged', reason: null, text: s.scrub(`merged as ${sha7(cp.mergeCommit)} (pull request #${cp.pr}); acceptance is asked on the issue`) };
 }
 
+// The second question, pure: a take-out that cannot land. why: { kind: 'unclean', merges: ['#19', ...] }
+// | { kind: 'red', pr, detail } | { kind: 'no-run', pr, minutes }. Every input is already scrubbed.
+const joinAnd = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+function againText({ repoName, number, ask, why }) {
+  let first;
+  if (why.kind === 'unclean') first = `The merge of #${number} can no longer be taken out cleanly: ${joinAnd(why.merges)} changed the same lines since.`;
+  else if (why.kind === 'red') first = `The revert of #${number}'s merge did not pass its CI run: pull request #${why.pr}, ${why.detail}. It is left open for reading.`;
+  else first = `The revert of #${number}'s merge started no CI run: pull request #${why.pr}, ${why.minutes} minutes after it was opened. It is left open for reading.`;
+  const offers = AGAIN_OFFERS.map((w) => `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)}${WORDS[w].again}`);
+  return `${holds.quiet([first, ...offers].join('\n'))}\n${markerLine(repoName, number, ask)}`;
+}
+
+// The commits on main since the item's merge that touched the conflicting files, as the merges that made them: `(#N)` at the
+// end of a subject names one, anything else is named by its sha7.
+function mergesSince(since) {
+  const names = since.map((c) => { const m = /\(#([1-9]\d*)\)\s*$/.exec(c.subject); return m ? `#${m[1]}` : sha7(c.sha); });
+  return [...new Set(names)];
+}
+
+// The take-out's second question: found posted by its marker, else posted; then one move. The old question is replaced and
+// the answer that started the take-out is used up (`lastAnswer`). A kill between the post and the move finds the post by its
+// marker and posts no second. A failed post is a fault of the setup before any move. takeOut: null (an unclean revert: the
+// copy is removed, nothing is on GitHub but the question) | the red record (the revert pull request stays open).
+function askAgain(s, cp, why, { answer, takeOut }) {
+  const n = (cp.asked || 0) + 1;
+  const repoName = s.slug.split('/')[1];
+  if (takeOut === null) workspace.removeCopy(s.itemDir);
+  const text = s.scrub(againText({ repoName, number: s.number, ask: n, why }));
+  const marker = markerLine(repoName, s.number, n);
+  const me = pulls.viewerLogin(s.github);
+  const mine = pulls.comments(s.github, s.slug, s.number).find((c) => c.login === me && String(c.body).split(/\r?\n/).includes(marker));
+  let id;
+  let asked = text;
+  if (mine) { id = mine.id; asked = mine.body; } else {
+    const posted = pulls.postComment(s.github, s.slug, s.number, text);
+    if (!posted.ok) throw new SetupFault(`the second question could not be posted: ${posted.detail}`, ASK);
+    if (!Number.isInteger(posted.id)) throw new SetupFault('the second question could not be posted: GitHub reported no comment id', ASK);
+    id = posted.id;
+  }
+  mv(s, { question: { id, kind: 'accept', offers: [...AGAIN_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n, lastAnswer: answer, takeOut },
+    { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX) });
+  sayColumns(s, `${'accept'.padEnd(21)}asked once more on https://${s.github.host}/${s.slug}/issues/${s.number}`);
+  return { end: 'held', reason: 'accept', text: WAITING };
+}
+
 // ---- the verdict ----
 
 const REPLY_ACCEPT = Object.freeze({
@@ -349,16 +394,10 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
 //   reopened     the end without a merge (end.js): its `stopped` event, its closing comment (the answer's one reply), the
 //                release, the folder removed
 // A failed write is a fault of the setup at `accept · ask`; the next pass repeats the step it is at. A take-out that cannot
-// land (an unclean revert, a red run, no run ten minutes after the open) is asked about once more: cannotLand.
+// land (an unclean revert, a red run, no run ten minutes after the open) is asked about once more: askAgain.
 const takeOutTitle = (s) => s.scrub(`Revert: ${commitMessage(s)}`);
 const latestRun = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b : a), null);
 const sayTakeOut = (s, text) => sayColumns(s, `${'accept'.padEnd(21)}take-out: ${text}`);
-
-// A take-out that cannot land: the question asked once more comes with the next part (#6387 Task 9). Until then it is a
-// fault of the setup at `accept · ask` that writes nothing: no merge, nothing taken off the issue.
-function cannotLand(s, why) {
-  throw new SetupFault(`the take-out cannot land: ${why}`, ASK);
-}
 
 // The answer (and a `pushing` whose branch is not on GitHub: a kill before the push). -> null | a result.
 async function cutRevert(s, cp, { answer, note }) {
@@ -366,7 +405,7 @@ async function cutRevert(s, cp, { answer, note }) {
   if (!Number.isInteger(run)) throw new SetupFault(`the item's branch names no run: ${files.collapse(String(cp.branch), 100)}`, ASK);
   const baseRef = s.github.defaultBranch(s.slug);
   const cut = workspace.revertOnto({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run, baseRef, mergeCommit: cp.mergeCommit });
-  if (cut.state === 'conflict') return cannotLand(s, `the revert of ${sha7(cp.mergeCommit)} conflicts in ${cut.files.map((p) => files.collapse(p, 200)).join(', ')}`);
+  if (cut.state === 'conflict') return askAgain(s, cp, { kind: 'unclean', merges: mergesSince(cut.since) }, { answer, takeOut: null });
   if (await stopped(s.signal)) return interruptedEnd(s);
   put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof note === 'string' ? { note } : {}) } });
   const pushed = workspace.pushRevert({ exec: s.exec, github: s.github, workDir: cut.workDir, branch: cut.branch });
@@ -412,12 +451,12 @@ async function revertCi(s, cp) {
     return waitFor(s, 'setup', 'the card\'s workflow starts on a push; the engine needs CI that starts on a pull request', { scope: 'repo' });
   }
   // main moved onto the same lines after the revert was cut: GitHub starts no run for it, and it would never merge
-  if (pr.mergeable === false) return cannotLand(s, `pull request #${t.pr} no longer merges cleanly into main`);
+  if (pr.mergeable === false) return askAgain(s, cp, { kind: 'red', pr: t.pr, detail: 'main has moved onto the same lines, so it no longer merges cleanly' }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
   const run = latestRun(runs.filter((r) => r.event === 'pull_request'));
   if (!run) {
     const opened = Date.parse(pr.createdAt);
     if (Number.isFinite(opened) && s.now() - opened >= MAX_AGE_MS) {
-      return cannotLand(s, `the card's workflow started no run for pull request #${t.pr}, ${Math.floor(MAX_AGE_MS / 60000)} minutes after it was opened`);
+      return askAgain(s, cp, { kind: 'no-run', pr: t.pr, minutes: Math.floor((s.now() - opened) / 60000) }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
     }
     const text = s.scrub(`waiting for the CI run of the revert, pull request #${t.pr}`);
     sayTakeOut(s, text);
@@ -435,7 +474,7 @@ async function revertCi(s, cp) {
     sayTakeOut(s, `run ${run.id} of pull request #${t.pr} green`);
     return null;
   }
-  return cannotLand(s, `CI run ${run.id} of pull request #${t.pr} did not pass`);
+  return askAgain(s, cp, { kind: 'red', pr: t.pr, detail: `CI run ${run.id} did not pass` }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
 }
 
 function mergeRevert(s, cp) {
@@ -565,5 +604,5 @@ async function runAccept(s, cp, opts = {}) {
 }
 
 module.exports = {
-  ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, markerLine, itemEvents, routeLine, cardFields, questionText, verdictFromLabels, askAccept, takeOutStep, runAccept,
+  ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, verdictFromLabels, askAccept, takeOutStep, runAccept,
 };
