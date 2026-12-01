@@ -124,3 +124,88 @@ test('pauseLines: the maintainer\'s pause counts the answers that wait', () => {
   assert.deepStrictEqual(pause.pauseLines(p, { answers: 1 }), ['paused by you since 10:00 · 1 answer waits · `engine resume` to go on']);
   assert.deepStrictEqual(pause.pauseLines(p, { answers: 2 }), ['paused by you since 10:00 · 2 answers wait · `engine resume` to go on']);
 });
+
+// ---- fix round 1 ----
+
+const checkpointModule = require(path.join(BIN, 'lib', 'engine', 'checkpoint'));
+const ENGINE_PAUSE = { by: 'engine', now: false, at: '2026-11-30T09:00:00.000Z', reason: 'silence', item: 'acme/widgets#7', step: 'build · implement', outputs: '/x/workers', commented: false };
+
+test('a pause that appears between the look and the write is never overwritten and writes no second event', async (t) => {
+  const w = world(t);
+  const { deps, out } = cli(w);
+  // `now` is read after the pause file was looked for and before it is created: the engine's own pause lands in that gap
+  deps.now = () => { if (!fs.existsSync(pauseFile(w))) pause.createPause(w.dir, ENGINE_PAUSE); return new Date(w.now); };
+  assert.strictEqual(await engine.run(['pause'], deps), 0);
+  assert.deepStrictEqual(readJson(pauseFile(w)), ENGINE_PAUSE, 'the engine\'s pause keeps reason, item, outputs and commented');
+  assert.deepStrictEqual(w.events(), [], 'no paused event');
+  assert.strictEqual(text(out), 'already paused: paused by the engine since 09:00 · two silences in a row on build · implement (#7)\n');
+});
+
+test('createPause: the second call loses and leaves the first file; a second resume removes nothing and writes no event', async (t) => {
+  const w = world(t);
+  assert.strictEqual(pause.createPause(w.dir, ENGINE_PAUSE), true);
+  assert.strictEqual(pause.createPause(w.dir, { by: 'maintainer', now: false, at: 'x' }), false);
+  assert.deepStrictEqual(readJson(pauseFile(w)), ENGINE_PAUSE);
+  assert.strictEqual(fs.readdirSync(w.dir).filter((n) => n.includes('.tmp-')).length, 0, 'no temporary file left');
+  assert.strictEqual(await engine.run(['resume'], cli(w).deps), 0);
+  const again = cli(w);
+  assert.strictEqual(await engine.run(['resume'], again.deps), 0);
+  assert.deepStrictEqual(again.out, ['not paused; there is nothing to resume\n']);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'resumed').length, 1);
+  assert.strictEqual(pause.clearPause(w.dir), false);
+});
+
+test('a bootId that throws still writes pause.json and the paused event', async (t) => {
+  const w = world(t);
+  const boom = () => { throw new Error('no boot id'); };
+  const { deps, out } = cli(w, { bootId: boom });
+  assert.strictEqual(await engine.run(['pause'], deps), 0, text(out));
+  assert.ok(fs.existsSync(pauseFile(w)));
+  assert.strictEqual(w.events().filter((e) => e.kind === 'paused').length, 1);
+  assert.strictEqual(await engine.run(['resume'], cli(w, { bootId: boom }).deps), 0);
+  assert.ok(!fs.existsSync(pauseFile(w)));
+});
+
+test('a partial engine pause leaves out what is missing and never prints undefined', () => {
+  const base = { by: 'engine', now: false, at: '2026-11-30T10:00:00.000Z' };
+  assert.deepStrictEqual(pause.pauseLines({ ...base, reason: 'silence' }, { home: '/h' }), ['paused by the engine since 10:00 · two silences in a row', '    mend the setup, then `engine resume`']);
+  assert.deepStrictEqual(pause.pauseLines({ ...base, reason: 'restart' }, { home: '/h' }), ['paused by the engine since 10:00 · two restarts', '    mend the setup, then `engine resume`']);
+  assert.strictEqual(pause.pauseText({ ...base, reason: 'silence', step: 'build · implement' }), 'paused by the engine since 10:00 · two silences in a row on build · implement');
+  for (const l of pause.pauseLines({ ...base }, {})) assert.ok(!l.includes('undefined'), l);
+});
+
+test('already paused with a damaged file says "paused" once', async (t) => {
+  const w = world(t);
+  fs.writeFileSync(pauseFile(w), 'nope');
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['pause'], deps), 0);
+  assert.deepStrictEqual(out, ['already paused: pause.json in the engine\'s folder does not parse; `engine resume` removes it\n']);
+});
+
+test('an event that cannot be appended: pause fails closed with the file standing; resume has removed the file', async (t) => {
+  const w = world(t);
+  fs.mkdirSync(path.join(w.dir, 'events.jsonl')); // appending to a directory fails
+  const p = cli(w);
+  assert.strictEqual(await engine.run(['pause'], p.deps), 1);
+  assert.strictEqual(p.out.length, 1, text(p.out));
+  assert.ok(fs.existsSync(pauseFile(w)), 'the pause stands');
+  const r = cli(w);
+  assert.strictEqual(await engine.run(['resume'], r.deps), 1);
+  assert.strictEqual(r.out.length, 1, text(r.out));
+  assert.ok(!fs.existsSync(pauseFile(w)), 'the file was removed before the event');
+});
+
+test('answersWaiting counts held checkpoints that carry an answer object', async (t) => {
+  const w = world(t);
+  await killMidBuild(w);
+  assert.deepStrictEqual(pause.answersWaiting(w.dir), []);
+  const cp = w.cp();
+  const held = { reason: 'questions', text: 'a question' };
+  const now = () => new Date(w.now);
+  checkpointModule.writeCheckpoint(w.itemDir, { ...cp, held }, now);
+  assert.deepStrictEqual(pause.answersWaiting(w.dir), [], 'held, no answer');
+  checkpointModule.writeCheckpoint(w.itemDir, { ...cp, held, answer: {} }, now);
+  assert.deepStrictEqual(pause.answersWaiting(w.dir), ['acme/widgets#7']);
+  checkpointModule.writeCheckpoint(w.itemDir, { ...cp, held: null, answer: {} }, now);
+  assert.deepStrictEqual(pause.answersWaiting(w.dir), [], 'an answer on an item that is not held does not count');
+});

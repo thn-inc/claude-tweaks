@@ -33,10 +33,29 @@ function readPause(dir) {
 
 const writePause = (dir, pause) => files.writeJsonAtomic(pauseFile(dir), pause);
 
+// Create pause.json only when it is absent (a temporary file hard-linked into place, as lock.js does): true when this call made it.
+function createPause(dir, pause) {
+  const file = pauseFile(dir);
+  files.refuseLink(file);
+  const tmp = files.writeTemp(file, `${JSON.stringify(pause, null, 2)}\n`);
+  try {
+    fs.linkSync(tmp, file);
+    return true;
+  } catch (err) {
+    if (err.code === 'EEXIST') return false;
+    throw err;
+  } finally {
+    try { fs.unlinkSync(tmp); } catch { /* already gone */ }
+  }
+}
+
+// true only for the call that removed the file: a second resume finds it gone.
 function clearPause(dir) {
   if (files.refuseLink(pauseFile(dir)) === 'missing') return false;
-  fs.rmSync(pauseFile(dir), { force: true });
-  return true;
+  try { fs.unlinkSync(pauseFile(dir)); return true; } catch (err) {
+    if (err.code === 'ENOENT') return false;
+    throw err;
+  }
 }
 
 function checkpoints(dir) {
@@ -65,10 +84,11 @@ function pauseText(pause) {
   if (pause.damaged) return 'paused: pause.json in the engine\'s folder does not parse; `engine resume` removes it';
   const since = hhmm(pause.at);
   if (pause.by !== 'engine') return `paused by you since ${since}`;
-  const where = `${pause.step} (#${numberOf(pause.item)})`;
+  const step = typeof pause.step === 'string' && pause.step ? pause.step : null;
+  const where = (word) => (step ? ` ${word} ${step}${typeof pause.item === 'string' ? ` (#${numberOf(pause.item)})` : ''}` : '');
   return pause.reason === 'restart'
-    ? `paused by the engine since ${since} · two restarts in the middle of ${where}`
-    : `paused by the engine since ${since} · two silences in a row on ${where}`;
+    ? `paused by the engine since ${since} · two restarts${where('in the middle of')}`
+    : `paused by the engine since ${since} · two silences in a row${where('on')}`;
 }
 
 function tilde(p, home) {
@@ -83,6 +103,7 @@ function pauseLines(pause, { answers = 0, home } = {}) {
     return [`${text}${part} · \`engine resume\` to go on`];
   }
   if (pause.reason === 'restart') return [text, '    mend the setup, then `engine resume`'];
+  if (typeof pause.outputs !== 'string' || !pause.outputs) return [text, '    mend the setup, then `engine resume`'];
   return [text, `    the two workers' output: ${tilde(pause.outputs, home)}${path.sep} · mend the setup, then \`engine resume\``];
 }
 
@@ -93,10 +114,15 @@ const account = (env) => events.accountName(env).name;
 async function pauseCommand(args, ctx) {
   const { dir, out, now, env } = ctx;
   if (args.some((a) => a !== '--now')) { out(USAGE_PAUSE); return 2; }
+  const already = (p) => out(p.damaged ? 'already paused: pause.json in the engine\'s folder does not parse; `engine resume` removes it' : `already paused: ${pauseText(p)}`);
   const existing = readPause(dir);
-  if (existing) { out(`already paused: ${pauseText(existing)}`); return 0; }
+  if (existing) { already(existing); return 0; }
   const pause = { by: 'maintainer', now: args.includes('--now'), at: files.isoOf(now) };
-  writePause(dir, pause);
+  if (!createPause(dir, pause)) { // a pause made between the look and the write stands: never overwritten, no second event
+    const theirs = readPause(dir);
+    if (theirs) already(theirs); else out('already paused');
+    return 0;
+  }
   events.appendEvent({ dir, event: { kind: 'paused', repo: null, item: null, by: 'maintainer', text: pauseText(pause) }, now, account: account(env) });
   const running = runningStep(dir, ctx);
   out(running
@@ -119,5 +145,5 @@ function resumeCommand(args, ctx) {
 
 module.exports = {
   PAUSE_FILE, PAUSE_POLL_MS, PAUSE_NOW_WAIT_MS, PAUSE_NOW_STEP_MS,
-  readPause, writePause, clearPause, answersWaiting, runningStep, pauseText, pauseLines, pauseCommand, resumeCommand, USAGE_PAUSE, USAGE_RESUME,
+  readPause, writePause, createPause, clearPause, answersWaiting, runningStep, pauseText, pauseLines, pauseCommand, resumeCommand, USAGE_PAUSE, USAGE_RESUME,
 };

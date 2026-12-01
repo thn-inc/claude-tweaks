@@ -345,26 +345,17 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
 }
 
 // `pause` and `resume` (#6388): the pause file's two commands, in lib/engine/pause.js.
-function pauseCtx(deps, out) {
-  const env = deps.env;
-  const dir = lock.engineDir(env);
-  const bootNow = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
-  return { dir, out, now: deps.now, env, bootId: bootNow === undefined ? null : bootNow, alive: deps.alive, sleep: deps.sleep };
-}
-
-async function pauseVerb(args, deps) {
+// The boot id only names the running step: one that cannot be read is unknown (null), and the command still goes on.
+const pauseVerbOf = (command) => async (args, deps) => {
   const out = (line) => deps.stdout(`${line}\n`);
-  let ctx;
-  try { ctx = pauseCtx(deps, out); } catch (err) { out(collapse(err.message, 300)); return 2; }
-  return pause.pauseCommand(args, ctx);
-}
-
-async function resumeVerb(args, deps) {
-  const out = (line) => deps.stdout(`${line}\n`);
-  let ctx;
-  try { ctx = pauseCtx(deps, out); } catch (err) { out(collapse(err.message, 300)); return 2; }
-  return pause.resumeCommand(args, ctx);
-}
+  let dir;
+  try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  let boot = null;
+  try { boot = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId; } catch { /* unknown */ }
+  return command(args, { dir, out, now: deps.now, env: deps.env, bootId: boot === undefined ? null : boot, alive: deps.alive, sleep: deps.sleep });
+};
+const pauseVerb = pauseVerbOf((args, ctx) => pause.pauseCommand(args, ctx));
+const resumeVerb = pauseVerbOf((args, ctx) => pause.resumeCommand(args, ctx));
 
 const VERBS = {
   once: { run: once, usage: USAGE },
