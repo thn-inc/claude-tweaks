@@ -587,6 +587,7 @@ test('AC2.1: change claims the item before it reopens the issue, then builds on 
   assert.ok(labelWrites(w, from).some(([m, l]) => m === 'DELETE' && l === LABELS.ACCEPT_PENDING));
   assert.ok(!w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING));
   assert.strictEqual(cp.mergeCommit, null);
+  assert.strictEqual(cp.guardedTouched, null, 'the earlier cycle\'s guarded list does not survive the change');
   assert.strictEqual(cp.question, null);
   assert.strictEqual(cp.pr, null);
   assert.strictEqual(cp.pushed, false);

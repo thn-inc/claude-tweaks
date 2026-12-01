@@ -304,13 +304,20 @@ function conflictTrip(s, cp, { files: conflicted, where, tripBack, materialOf })
 // shows, a file a merge answer let through among them. The facts judged this diff (the land step pins the head they judged), and
 // a merge answer goes on to land without a facts pass of its own, so the list is read here, not carried from the facts pass.
 // Called before the merge call only: afterwards the default branch's card is the one the change itself may have edited.
-// null when the card or the diff cannot be read: Accept then says the list was not recorded.
+// null when the card or the diff cannot be read: Accept then says the list was not recorded. A read GitHub fails is said in
+// one line naming it; any other throw is a fault of the code and goes on up.
 function guardedOf(s, cp) {
+  let what = 'the project card';
   try {
     const got = cardNow(s);
     if (got.bad) return null;
+    what = `the files of pull request #${cp.pr}`;
     return pathGlobs.matching(pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path), got.card.guarded || []);
-  } catch { return null; }
+  } catch (err) {
+    if (!(err && err.name === 'GithubError')) throw err;
+    say(s, `${word(LAND)}         ${what} could not be read (${files.collapse(err.message, 200)}); Accept says the guarded files were not recorded`);
+    return null;
+  }
 }
 
 async function landStep(s, cp) {
@@ -318,24 +325,26 @@ async function landStep(s, cp) {
   const pr = pulls.pull(s.github, s.slug, cp.pr);
   let mergeCommit = null;
   // read before the merge call: main then still lacks the change, so the card is the one the facts judged the diff against
-  // (after it, a change that edits the card's guarded list would be judged by its own edit). Merged by hand since the facts
-  // step: main holds the change already, so nothing is read and Accept says the list was not recorded.
-  let guardedTouched = null;
+  // (after it, a change that edits the card's guarded list would be judged by its own edit), and recorded before it, so a
+  // kill between the merge and its move keeps the list. Merged by hand since the facts step: main holds the change already,
+  // so nothing is read, and Accept says the list was not recorded unless this land recorded it before a call of its own.
+  let guardedTouched = Array.isArray(cp.guardedTouched) ? cp.guardedTouched : null;
   if (pr.merged) mergeCommit = pr.mergeCommit;
   else {
     if (pr.headSha !== cp.commit) {
       say(s, `${word(LAND)}         the head of pull request #${cp.pr} moved since the facts were checked; they are checked again`);
-      put(s, { last: { ...CI, try: 1 } });
+      put(s, { last: { ...CI, try: 1 }, guardedTouched: null });
       return null;
     }
     guardedTouched = guardedOf(s, cp);
+    put(s, { guardedTouched });
     const r = pulls.squashMerge(s.github, s.slug, cp.pr, { sha: cp.commit, title: titleOf(s) });
     if (!r.ok && r.conflict) {
       // GitHub's 409: the head moved during the call. A head that reads the same still is no move: a fault of the setup,
       // never a loop of merge calls.
       if (pulls.pull(s.github, s.slug, cp.pr).headSha === cp.commit) return waitSetup(s, `GitHub did not merge pull request #${cp.pr}: ${r.detail}`, LAND);
       say(s, `${word(LAND)}         the head of pull request #${cp.pr} moved; the facts are checked again`);
-      put(s, { last: { ...CI, try: 1 } });
+      put(s, { last: { ...CI, try: 1 }, guardedTouched: null });
       return null;
     }
     if (!r.ok) return waitSetup(s, `GitHub did not merge pull request #${cp.pr}: ${r.detail}`, LAND);

@@ -393,6 +393,7 @@ test('a checkpoint left with ending (a release that failed) finishes on the next
 
 test('clean-up removes the working copy and the branch and releases the claim; the item waits at Accept', async (t) => {
   const w = await opened(t);
+  w.labelsTrack = true; // the issue keeps the labels the engine writes, as GitHub does
   const branch = w.cp().branch;
   ciRun(w);
   assert.strictEqual((await go(w)).end, 'merged');
@@ -403,8 +404,7 @@ test('clean-up removes the working copy and the branch and releases the claim; t
   assert.ok(w.labels.some((l) => l.method === 'DELETE' && l.label === 'bot:in-progress'));
   assert.strictEqual(last(w), 'merge · clean-up');
   const writes = w.writes.length;
-  // this world does not keep the labels the engine writes; GitHub would hold accept:pending, and the waiting pass puts a missing one back
-  w.issues.get(7).labels.push(LABELS.ACCEPT_PENDING);
+  assert.ok(w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING));
   const again = await go(w);
   // the clean-up went on into Accept in the first run (#6387): the second pass is the waiting pass
   assert.deepStrictEqual([again.end, again.text, again.before], ['held', 'waiting at Accept for your answer on the issue', true]);
@@ -650,6 +650,56 @@ test('guardedTouched is judged by the card before the merge: a change that edits
   assert.deepStrictEqual(w.cp().guardedTouched, [GUARDED]);
 });
 
+test('the pull request files that cannot be read at land record no guarded list, say so in one line, and the item still lands', async (t) => {
+  const w = await opened(t, { file: GUARDED });
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'guarded-file');
+  comment(w, '/answer merge');
+  // the files read at land only (the facts pass is done): GitHub answers 502
+  const api = (args) => (args.some((a) => /\/pulls\/50\/files$/.test(a)) && w.cp().last.step === 'facts' ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args));
+  w.lines.length = 0;
+  assert.strictEqual((await go(w, { ctx: { github: { ...w.github, api } } })).end, 'merged');
+  assert.strictEqual(w.cp().guardedTouched, null);
+  assert.strictEqual(merges(w).length, 1);
+  assert.strictEqual(w.lines.filter((l) => l.includes('the files of pull request #50 could not be read')).length, 1, w.lines.join('\n'));
+});
+
+test('guardedOf: a throw that is not GitHub\'s goes on up', async (t) => {
+  const w = await opened(t, { file: GUARDED });
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'guarded-file');
+  comment(w, '/answer merge');
+  const api = (args) => { if (args.some((a) => /\/pulls\/50\/files$/.test(a)) && w.cp().last.step === 'facts') throw new TypeError('a fault of the code'); return w.github.api(args); };
+  const r = await go(w, { ctx: { github: { ...w.github, api } } });
+  // a fault of the code ends the run as one, not as a list "not recorded"
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'error'], JSON.stringify(r));
+  assert.match(r.text, /a fault of the code/);
+  assert.strictEqual(merges(w).length, 0);
+});
+
+test('a kill between the merge call and land\'s move keeps the guarded list read before the call', async (t) => {
+  const w = await opened(t, { file: GUARDED });
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'guarded-file');
+  comment(w, '/answer merge');
+  let kills = 0;
+  const api = (args) => {
+    const r = w.github.api(args);
+    if (kills === 0 && args.includes('PUT') && args.some((a) => /\/pulls\/50\/merge$/.test(a))) { kills++; throw new Error('killed after the squash'); }
+    return r;
+  };
+  await go(w, { ctx: { github: { ...w.github, api } } }).catch(() => null);
+  assert.strictEqual(kills, 1);
+  assert.strictEqual(w.pulls.get(PR).merged, true);
+  assert.strictEqual(last(w), 'merge · facts', 'killed before the move');
+  // the card on main is changed afterwards: the list is not read again
+  const CARD = '.claude-tweaks/project-card.yml';
+  w.files.set(CARD, { ...w.files.get(CARD), text: w.files.get(CARD).text.replace(/^guarded:[\s\S]*?\n(?=\S)/m, 'guarded: []\n') });
+  assert.strictEqual((await go(w)).end, 'merged');
+  assert.deepStrictEqual(w.cp().guardedTouched, [GUARDED]);
+  assert.strictEqual(merges(w).length, 1, 'merged once');
+});
+
 test('AC2.2: a merge answer to a guarded-file hold lands it when main has not moved', async (t) => {
   const w = await heldGuarded(t);
   const commit = w.cp().commit;
@@ -752,6 +802,7 @@ test('AC8.1: a hand merge or close by an admin account is taken as merge or stop
     assert.deepStrictEqual(replies(w), ['The pull request was merged by hand: taken as /answer merge.']);
     assert.deepStrictEqual(decisions(w), [['merge', 'maintainer']]);
     assert.deepStrictEqual([w.cp().mergeCommit, merges(w).length], ['d'.repeat(40), 0]);
+    assert.strictEqual(w.cp().guardedTouched, null, 'merged by hand: no guarded list recorded');
     await go(w);
     assert.deepStrictEqual([replies(w).length, decisions(w).length], [1, 1]);
   });
@@ -1138,6 +1189,7 @@ test('engine once goes on with an item at Merge through its CI wait, to merged',
 
 test('engine once takes a granted item through Merge and asks for acceptance in the same run, then reads the issue again', async (t) => {
   const w = await reviewed(t);
+  w.labelsTrack = true; // the issue keeps the labels the engine writes, as GitHub does
   sameMachine(w);
   let added = false;
   const a = cliDeps(w, { sleep: async () => { if (!added) { added = true; ciRun(w); } } });
@@ -1148,7 +1200,7 @@ test('engine once takes a granted item through Merge and asks for acceptance in 
   const lastEvent = w.events().slice(-1)[0];
   assert.deepStrictEqual([lastEvent.kind, lastEvent.station, lastEvent.step], ['held', 'accept', 'ask']);
   const writes = w.writes.length;
-  w.issues.get(7).labels.push(LABELS.ACCEPT_PENDING); // as GitHub holds it (this world does not keep written labels)
+  assert.ok(w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING));
   const b = cliDeps(w);
   assert.strictEqual(await engine.run(['once'], b.deps), 1, b.out.join(''));
   assert.ok(b.out.join('').includes('held (accept)'), b.out.join(''));

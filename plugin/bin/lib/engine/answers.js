@@ -204,7 +204,8 @@ function handAction(s, cp) {
     const pr = pulls.pull(s.github, s.slug, cp.pr);
     if (pr.merged && counts(pr.mergedBy)) {
       replyOnce(`merged-pr${cp.pr}`, REPLY.handMerged);
-      state.mv(s, { held: null, question: null, mergeCommit: pr.mergeCommit, last: { ...shapes.STEPS.LAND, try: 1 } }, decidedEvent(where, 'merge'));
+      // merged by hand: no land of the engine's read the guarded files, so none is recorded (Accept says so)
+      state.mv(s, { held: null, question: null, mergeCommit: pr.mergeCommit, guardedTouched: null, last: { ...shapes.STEPS.LAND, try: 1 } }, decidedEvent(where, 'merge'));
       s.say(s.scrub(`pull request #${cp.pr} was merged by hand: taken as merge`));
       return { taken: true, out: null };
     }
