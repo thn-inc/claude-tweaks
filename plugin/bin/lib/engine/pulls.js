@@ -33,9 +33,9 @@ const num = (n) => {
   return Number(n);
 };
 
-const refused = (what, r) => new GithubError(what, oneLine(r.error || r.failure || `HTTP ${r.status}`), { status: r.status, failure: r.failure });
 const failed = (r) => r.failure !== null || r.status !== null;
 const why = (r) => oneLine(r.error || r.failure || `HTTP ${r.status}`);
+const refused = (what, r) => new GithubError(what, why(r), { status: r.status, failure: r.failure });
 
 function must(github, what, args) {
   const r = github.api(args);

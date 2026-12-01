@@ -99,19 +99,19 @@ function listFact({ diffFiles, globs, allowed, reason, one, many, none }) {
   return fail(`${plural(hit.length, one, many)}: ${hit.map((p) => files.collapse(p, 100)).join(', ')}`);
 }
 
+const noneMatch = (diffFiles, sha7) => `${plural((diffFiles || []).length, 'file', 'files')}, none match the project card on the default branch${sha7 ? `, ${sha7}` : ''}`;
+
 function noGuarded({ files: diffFiles, guarded, allowed, sha7 }) {
-  const n = (diffFiles || []).length;
   return listFact({
     diffFiles, globs: guarded, allowed, reason: 'guarded-file', one: 'guarded file', many: 'guarded files',
-    none: `${plural(n, 'file', 'files')}, none match the project card on the default branch${sha7 ? `, ${sha7}` : ''}`,
+    none: noneMatch(diffFiles, sha7),
   });
 }
 
 function noScreen({ files: diffFiles, screens, allowed, sha7 }) {
-  const n = (diffFiles || []).length;
   return listFact({
     diffFiles, globs: screens, allowed, reason: 'screen-path', one: 'screen path', many: 'screen paths',
-    none: `${plural(n, 'file', 'files')}, none match the project card on the default branch${sha7 ? `, ${sha7}` : ''}`,
+    none: noneMatch(diffFiles, sha7),
   });
 }
 
