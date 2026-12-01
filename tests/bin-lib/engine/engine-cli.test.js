@@ -12,25 +12,9 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE_JS = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engine.js');
 const engine = require(ENGINE_JS);
 const lock = require(path.join(LIB, 'engine', 'lock'));
-const { world, cardText, goodIssue, SLUG } = require('./engine-world');
+const { world, cliDeps: cli, cardText, goodIssue, SLUG } = require('./engine-world');
 
 const edit = (text = 'x') => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${text}\n`), card: cardText('done') });
-
-// The deps `run` takes: the world's fakes, a git remote that is github.com's, every output line collected.
-function cli(w, extra = {}) {
-  const out = [];
-  const state = { slept: [], offCalled: false, handler: null };
-  const deps = {
-    stdout: (text) => out.push(text), cwd: () => w.root,
-    env: { PATH: process.env.PATH, HOME: w.home, CLAUDE_TWEAKS_ENGINE_DIR: w.dir },
-    exec: (file, args, o) => (file === 'git' && args[0] === 'remote' ? { code: 0, signal: null, stdout: 'https://github.com/acme/widgets.git\n', stderr: '', error: null } : w.exec(file, args, o)),
-    createGithub: () => w.github, pid: w.pid, bootId: 'boot-A', alive: (pid) => w.alivePids.has(pid), now: () => new Date(w.now),
-    sleep: async (ms) => { state.slept.push(ms); },
-    onSignal: (handler) => { state.handler = handler; return () => { state.offCalled = true; }; },
-    launchWorker: w.launch, runTestCommand: w.testRunner, workerDeps: w.workerDeps, machine: 'machine-a', ...extra,
-  };
-  return { deps, out, state };
-}
 const text = (out) => out.join('');
 
 test('AC7.1: no allowance file and no --unchecked prints the storyboard 12 refusal and starts no worker', async (t) => {

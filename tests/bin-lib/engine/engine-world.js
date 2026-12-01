@@ -208,4 +208,21 @@ function runWith(w, runItem, { ctx, deps, signal } = {}) {
   return runItem({ ctx: w.ctx(ctx), deps: w.deps(deps), signal });
 }
 
-module.exports = { world, runWith, cardText, goodIssue, SLUG, HOST, MACHINE, START, SKILL_DOC, TOKEN };
+// The deps `run` of plugin/bin/engine.js takes: the world's fakes, a git remote that is github.com's, every output line
+// collected in `out`, a sleep that records instead of waiting and a signal seam the test fires through `state.handler`.
+function cliDeps(w, extra = {}) {
+  const out = [];
+  const state = { slept: [], offCalled: false, handler: null };
+  const deps = {
+    stdout: (text) => out.push(text), cwd: () => w.root,
+    env: { PATH: process.env.PATH, HOME: w.home, CLAUDE_TWEAKS_ENGINE_DIR: w.dir },
+    exec: (file, args, o) => (file === 'git' && args[0] === 'remote' ? { code: 0, signal: null, stdout: 'https://github.com/acme/widgets.git\n', stderr: '', error: null } : w.exec(file, args, o)),
+    createGithub: () => w.github, pid: w.pid, bootId: 'boot-A', alive: (pid) => w.alivePids.has(pid), now: () => new Date(w.now),
+    sleep: async (ms) => { state.slept.push(ms); },
+    onSignal: (handler) => { state.handler = handler; return () => { state.offCalled = true; }; },
+    launchWorker: w.launch, runTestCommand: w.testRunner, workerDeps: w.workerDeps, machine: 'machine-a', ...extra,
+  };
+  return { deps, out, state };
+}
+
+module.exports = { world, runWith, cliDeps, cardText, goodIssue, SLUG, HOST, MACHINE, START, SKILL_DOC, TOKEN };
