@@ -99,6 +99,15 @@ test('a later pass reporting an already-filed defect at the same where takes its
   assert.deepStrictEqual(doc.findings.slice(2).map((f) => [f.id, f.state]), [['f3', 'filed #12'], ['f4', 'filing'], ['f5', 'filing']]);
 });
 
+test('a defect reported twice in one pass is filed once: the second takes the first\'s state', () => {
+  const out = (where) => finding({ inside: false, ship: false, where });
+  const doc = F.mergePass(null, reply([out('src/b.js:9'), out('./src/b.js:9'), out('src/c.js:1')]), { hunks: HUNKS, worker: 'w' });
+  assert.deepStrictEqual(doc.findings.map((f) => [f.id, f.state]), [['f1', 'filing'], ['f2', 'filing'], ['f3', 'filing']]);
+  const filed = { v: 1, readings: READINGS(), pass: { worker: 'w' }, findings: [{ id: 'f1', inside: false, ship: false, where: 'src/b.js:9', text: 'x', state: 'filed #7' }] };
+  const again = F.mergePass(filed, reply([out('src/c.js:1'), out('src/c.js:1')]), { hunks: HUNKS, worker: 'w' });
+  assert.deepStrictEqual(again.findings.slice(1).map((f) => f.state), ['filing', 'filing']);
+});
+
 test('AC3.1: the written file validates against the first part\'s shape, readings included', () => {
   const dir = scratchDir('review-findings-');
   const doc = F.mergePass(null, reply([

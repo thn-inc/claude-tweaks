@@ -104,7 +104,9 @@ function mergePass(prev, reply, { hunks, worker }) {
       state = twin ? twin.state : 'filing';
     }
     next += 1;
-    findings.push({ id: `f${next}`, inside, ship: raw.ship, where: raw.where, text: raw.text, state });
+    const added = { id: `f${next}`, inside, ship: raw.ship, where: raw.where, text: raw.text, state };
+    findings.push(added);
+    if (state === 'filing' || /^filed #\d+$/.test(state)) seen.push(added);
   }
   return { v: 1, readings: reply.readings, findings, pass: { worker } };
 }
