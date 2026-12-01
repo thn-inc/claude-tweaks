@@ -320,3 +320,179 @@ test('AC5.1 go-red: the matcher flags a planted weights import and ignores a com
   assert.strictEqual(scanPoints('tools/review-replay/replay.workflow.js', 'export const x = 1;').length, 0);
   assert.strictEqual(scanPoints('tools/review-replay/replay.workflow.js', 'export const x = pointsOf;').length, 1);
 });
+
+// ---- Task 3: the measure and the guards ----
+const { median: medianOf, THIN_BELOW, validateBaseline, RULE } = require(path.join(LIB, 'engine', 'baseline'));
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+const at = (minutes) => iso(T0 + minutes * MIN);
+// A worker block of `points` weekly points: sonnet output weighs 0.8 per million tokens.
+const work = (item, points, minutes = 1, fields = {}) => ev('finished', {
+  item, station: 'build', step: 'implement', at: at(minutes),
+  worker: worker({ tokens: { input: 0, output: Math.round((points / 0.8) * M), cacheWrite: 0, cacheRead: 0 }, rewritten: 0 }), ...fields,
+});
+const land = (item, minutes = 2) => ev('finished', { item, at: at(minutes) });
+// `count` merged items of `points` each, numbered from `from`.
+const mergedItems = (count, points, { from = 1, mode = 'loop' } = {}) => {
+  const out = [];
+  for (let i = from; i < from + count; i++) out.push(planned(i, 0, mode), work(i, points), land(i));
+  return out;
+};
+const baselineOf = (points, weightsDate = EXAMPLE_WEIGHTS.measured) => {
+  const obj = {
+    v: 1, median: medianOf(points), date: '2026-11-30', rule: RULE, weights: weightsDate,
+    thin: points.length < THIN_BELOW, skipped: [],
+    records: points.map((p, i) => ({
+      record: i + 1, pr: i + 1, mergedAt: at(0), runId: `r${i}`, sessionId: `s${i}`, points: p,
+      tokens: { sonnet: { input: 0, output: 1, cacheWrite: 0, cacheRead: 0 } }, unweighted: [],
+    })),
+  };
+  assert.deepStrictEqual(validateBaseline(obj).errors || [], []);
+  return { ok: obj };
+};
+const tenAt = (v) => Array(10).fill(v);
+const fig = (list, { weights = { ok: EXAMPLE_WEIGHTS }, base = baselineOf(tenAt(1.0)) } = {}) => {
+  const evs = read(list).events;
+  return report.figures({
+    facts: report.itemFacts(evs), weighed: report.weigh(evs, weights.ok || null), weights, baseline: base, process: proc,
+  });
+};
+
+test('AC2.1: named items are not in the median', () => {
+  const f = fig([...mergedItems(10, 0.1), ...mergedItems(2, 5, { from: 50, mode: 'named' })]);
+  near(f.measure.median, 0.1);
+});
+
+test('AC2.2: named items are printed apart', () => {
+  const f = fig([...mergedItems(10, 0.1), ...mergedItems(2, 5, { from: 50, mode: 'named' })]);
+  assert.strictEqual(f.named.count, 2);
+  near(f.named.median, 5);
+  assert.strictEqual(f.engineMerged.size, 12);
+});
+
+for (const [name, end] of [['held', ev('held', { item: 99, at: at(3) })], ['stopped', ev('stopped', { item: 99, at: at(3) })]]) {
+  test(`AC3.1: a ${name} item is in the total spend`, () => {
+    const f = fig([...mergedItems(10, 0.1), planned(99, 0), work(99, 1.0), end]);
+    near(f.guards.totalSpend, 0.2);
+  });
+  test(`AC3.2: a ${name} item is not in the median`, () => {
+    const f = fig([...mergedItems(10, 0.1), planned(99, 0), work(99, 1.0), end]);
+    near(f.measure.median, 0.1);
+  });
+}
+
+test('AC4.1: too few items', () => {
+  const few = fig(mergedItems(9, 0.1));
+  assert.ok(few.measure.notices.includes('too few items to read the bar'));
+  assert.strictEqual(few.measure.verdict, null);
+  const enough = fig(mergedItems(10, 0.1));
+  assert.ok(!enough.measure.notices.includes('too few items to read the bar'));
+  assert.strictEqual(enough.measure.verdict, 'met');
+});
+
+test('AC4.2: thin baseline', () => {
+  const thin = fig(mergedItems(10, 0.1), { base: baselineOf(Array(9).fill(1.0)) });
+  assert.ok(thin.measure.notices.includes('the baseline is thin: 9 records; the bar is not readable'));
+  assert.strictEqual(thin.measure.verdict, null);
+  const full = fig(mergedItems(10, 0.1));
+  assert.ok(!full.measure.notices.some((n) => /thin/.test(n)));
+  assert.strictEqual(full.measure.verdict, 'met');
+});
+
+test('AC4.3: tokens only', () => {
+  const none = fig(mergedItems(10, 0.1), { weights: { missing: true } });
+  assert.ok(none.measure.notices.includes('no weights file: tokens only'));
+  assert.strictEqual(none.measure.unit, 'tokens');
+  assert.strictEqual(none.measure.median, 125000);
+  assert.strictEqual(none.measure.verdict, null);
+  const weighed = fig(mergedItems(10, 0.1));
+  assert.deepStrictEqual(weighed.measure.notices, []);
+  assert.strictEqual(weighed.measure.unit, 'points');
+  const bad = fig(mergedItems(10, 0.1), { weights: { invalid: 'v is required' } });
+  assert.deepStrictEqual(bad.measure.notices, ['weights.json is not valid (v is required): tokens only']);
+});
+
+test('notices print in order', () => {
+  const f = fig(mergedItems(9, 0.1), { weights: { missing: true }, base: baselineOf(Array(9).fill(1.0)) });
+  assert.deepStrictEqual(f.measure.notices, [
+    'no weights file: tokens only', 'too few items to read the bar', 'the baseline is thin: 9 records; the bar is not readable',
+  ]);
+});
+
+test('a baseline weighed with other weights is not read', () => {
+  const other = fig(mergedItems(10, 0.1), { base: baselineOf(tenAt(1.0), '2026-11-01') });
+  assert.deepStrictEqual(other.measure.notices, ['the baseline was weighed with other weights (2026-11-01 against 2026-11-28); the bar is not readable']);
+  assert.strictEqual(other.measure.verdict, null);
+  assert.strictEqual(other.guards.verdict, null);
+  const same = fig(mergedItems(10, 0.1));
+  assert.deepStrictEqual(same.measure.notices, []);
+});
+
+test('the bar: met and missed', () => {
+  const met = fig(mergedItems(10, 0.1));
+  near(met.measure.bar, 0.2);
+  assert.strictEqual(met.measure.verdict, 'met');
+  assert.strictEqual(met.guards.verdict, 'met');
+  const missed = fig(mergedItems(10, 0.3));
+  assert.strictEqual(missed.measure.verdict, 'missed');
+  assert.strictEqual(missed.guards.verdict, 'missed');
+});
+
+test('the loop\'s time is split by the rule', () => {
+  const f = fig([
+    planned(1, 0),
+    ev('paused', { item: null, by: 'maintainer', text: 'p', at: at(0) }),
+    ev('resumed', { item: null, by: 'maintainer', text: 'r', at: at(10) }),
+    ev('started', { item: 1, station: 'build', step: 'implement', try: 1, due: at(50), at: at(10) }),
+    ev('held', { item: 2, at: at(20) }),
+    work(1, 0.1, 40),
+    ev('decided', { item: 2, at: at(60) }),
+    ev('waiting', { item: 3, reason: 'tokens', at: at(60) }),
+    ev('interrupted', { item: 3, at: at(70) }),
+    land(1, 100),
+  ]);
+  assert.deepStrictEqual(f.guards.time, { working: 30, waitingForYou: 20, waitingForTokens: 10, paused: 10, nothingToTake: 30 });
+});
+
+test('a zero-length loop gives no time split', () => {
+  const f = fig([planned(1, 0)]);
+  assert.deepStrictEqual(f.guards.time, { working: null, waitingForYou: null, waitingForTokens: null, paused: null, nothingToTake: null });
+});
+
+test('refused at admit counts each item once under its latest reason', () => {
+  const f = fig([
+    planned(3, 0),
+    ev('refused', { item: 1, reason: 'blocked', at: at(1) }), ev('refused', { item: 1, reason: 'not-small', at: at(2) }),
+    ev('refused', { item: 2, reason: 'blocked', at: at(3) }),
+  ]);
+  assert.deepStrictEqual(f.guards.refused, { count: 2, of: 3, byReason: [['blocked', 1], ['not-small', 1]] });
+});
+
+test('trips back by reason, in the report\'s order, zeros left out', () => {
+  const back = (reason, minutes) => ev('sent-back', { item: 1, to: 'build', reason, at: at(minutes) });
+  const f = fig([planned(1, 0), back('conflict', 1), back('finding', 2), back('tests-failed', 3), back('finding', 4)]);
+  assert.deepStrictEqual(f.guards.tripsBack, [['tests-failed', 1], ['finding', 2], ['conflict', 1]]);
+  assert.strictEqual(f.guards.dearestItem.tripsBack, 4);
+});
+
+test('accepted without a change', () => {
+  const decide = (item, decision, minutes) => ev('decided', { item, station: 'accept', decision, at: at(minutes) });
+  const f = fig([
+    planned(1, 0), planned(2, 0), planned(3, 0),
+    decide(1, 'accept', 1),
+    decide(2, 'change', 1), decide(2, 'accept', 2),
+    ev('held', { item: 3, station: 'accept', at: at(1) }),
+  ]);
+  assert.deepStrictEqual(f.guards.accepted, { withoutChange: 1, answered: 2, waiting: 1 });
+});
+
+test('rewritten share and first turn', () => {
+  const block = (item, firstTurn, minutes) => ev('finished', {
+    item, station: 'build', step: 'implement', at: at(minutes),
+    worker: worker({ firstTurn, rewritten: 50, tokens: { input: 1000, output: 7, cacheWrite: 1000, cacheRead: 3000 } }),
+  });
+  const f = fig([planned(1, 0), block(1, 4, 1), block(1, 8, 2)]);
+  near(f.guards.rewritten.pct, 1);
+  assert.strictEqual(f.guards.rewritten.trialPct, proc.fit.trialRewrittenShare * 100);
+  assert.deepStrictEqual(f.guards.firstTurn, [['build.implement', 6], ['review.read', null]]);
+  assert.strictEqual(f.guards.fixedLoad, proc.fit.fixedLoad);
+});
