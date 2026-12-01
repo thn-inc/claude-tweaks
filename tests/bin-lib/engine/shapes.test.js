@@ -526,13 +526,13 @@ test('the handoff card and project card validate with CRLF line endings', () => 
 });
 
 test('the findings file routes only known states', () => {
-  assert.deepStrictEqual(FINDING_STATES, ['listed', 'open', 'fixed']);
+  assert.deepStrictEqual(FINDING_STATES, ['listed', 'open', 'fixed', 'filing']);
   const withState = (state) => {
     const c = copy(FINDINGS);
     c.findings[1].state = state;
     return validateFindings(c);
   };
-  for (const state of ['listed', 'open', 'fixed', 'filed #7044', 'filed #1']) assert.strictEqual(withState(state).ok, true, state);
+  for (const state of ['listed', 'open', 'fixed', 'filing', 'filed #7044', 'filed #1']) assert.strictEqual(withState(state).ok, true, state);
   for (const state of ['filed', 'closed', 'filed #', 'filed #7044 ', 'filed #x', 7, null]) assert.strictEqual(withState(state).ok, false, String(state));
   const bad = copy(FINDINGS);
   bad.readings.sensitive.yes = 'no';
@@ -683,5 +683,5 @@ test('STEPS: every step the engine names is one of the process data', () => {
   const S = require(path.join(LIB, 'engine', 'shapes'));
   const known = S.knownSteps(S.loadProcess());
   for (const [name, { station, step }] of Object.entries(S.STEPS)) assert.ok(known.has(`${station}.${step}`), name);
-  assert.deepStrictEqual(Object.keys(S.STEPS), ['ADMIT', 'CLAIM', 'WORKSPACE', 'IMPLEMENT', 'COMMIT', 'AFFECTED']);
+  assert.deepStrictEqual(Object.keys(S.STEPS), ['ADMIT', 'CLAIM', 'WORKSPACE', 'IMPLEMENT', 'COMMIT', 'AFFECTED', 'READ']);
 });

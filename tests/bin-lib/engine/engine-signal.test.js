@@ -32,7 +32,7 @@ function signalled(t, where, { git = 'survives', signal = 'SIGINT', late = 0 } =
   });
 }
 
-test('a closed standard output does not end the engine: the item goes on to its tested end and the lock is released', async (t) => {
+test('a closed standard output does not end the engine: the item goes on to its reviewed end and the lock is released', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-closed-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const sentFile = path.join(dir, 'sent');
@@ -44,7 +44,7 @@ test('a closed standard output does not end the engine: the item goes on to its 
   const status = await new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
   assert.ok(fs.existsSync(`${sentFile}.result`), `exit ${status}: ${err}`);
   const r = JSON.parse(fs.readFileSync(`${sentFile}.result`, 'utf8'));
-  assert.deepStrictEqual([status, r.code, r.tested, r.lock], [0, 0, true, false], err);
+  assert.deepStrictEqual([status, r.code, r.reviewed, r.lock], [0, 0, true, false], err);
 });
 
 const skip = process.platform === 'win32' ? 'the engine\'s signals are POSIX ones' : false;
@@ -61,7 +61,7 @@ for (const [name, where, git] of [
     assert.deepStrictEqual([r.status, r.code], [130, 130], JSON.stringify(r));
     assert.ok(!r.kinds.includes('waiting'), JSON.stringify(r.lines));
     assert.strictEqual(r.launches, where === 'clone' ? 0 : 1);
-    assert.strictEqual(r.tested, false);
+    assert.strictEqual(r.reviewed, false);
     assert.strictEqual(r.triedEight, false, 'the next item is not tried');
     assert.strictEqual(r.lock, false);
     assert.strictEqual(r.engine, null);
@@ -97,15 +97,16 @@ test('a real hard kill leaves the lock and the claim; the next engine process ta
   w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// eight\n'), card: cardText('done') });
   const { deps, out } = cliDeps(w, { pid: process.pid, alive: engine.realDeps.alive });
   assert.strictEqual(await engine.run(['once'], deps), 0, out.join(''));
-  assert.deepStrictEqual([w.cp().tested, w.cp().roundTrips], [true, 0]);
+  assert.deepStrictEqual([w.cp().reviewed, w.cp().roundTrips], [true, 0]);
   assert.deepStrictEqual(w.launches.map((l) => l.name), ['build-8-1'], 'the Build that had passed was not run again');
   assert.ok(!fs.existsSync(path.join(w.dir, 'lock')));
 });
 
 test('a real termination signal between steps, seen when the last step of an item ends: the next item is not tried, exit 143', { skip }, async (t) => {
-  const r = await signalled(t, 'test', { signal: 'SIGTERM', late: 2500 });
+  const r = await signalled(t, 'review', { signal: 'SIGTERM', late: 2500 });
   assert.deepStrictEqual([r.sent, r.status], [true, 143], JSON.stringify(r));
-  assert.strictEqual(r.tested, true, 'the step that ended is written');
+  // the reviewer's end is written; its routing is left for the next run
+  assert.deepStrictEqual(r.last, { station: 'review', step: 'read', try: 1 }, 'the step that ended is written');
   assert.strictEqual(r.triedEight, false);
   assert.strictEqual(r.lock, false);
 });

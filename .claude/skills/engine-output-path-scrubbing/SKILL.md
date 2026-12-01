@@ -1,6 +1,6 @@
 ---
 name: engine-output-path-scrubbing
-description: Use when adding or changing engine text that can hold a path on this machine — a `waiting` or `held` event, a printed waiting, held or fault line, a `waitingText` case, a setup fault's message — in `plugin/bin/lib/engine/` or `plugin/bin/engine.js`, or a test that asserts such text. Covers the two audiences (events leave the machine, the terminal line is for the person at the keyboard), which scrubber each uses, why callers hand `waitFor` the unscrubbed text, and how to assert a scrubbed path portably. Keywords - engine, scrub, pathScrubber, sayScrub, <engine folder>, ~, waitFor, waitSetup, waitingText, hold, faulted, event text, terminal line, allowance path.
+description: Use when adding or changing engine text that can hold a path on this machine — a `waiting` or `held` event, a printed waiting, held or fault line, a `waitingText` case, a setup fault's message — in `plugin/bin/lib/engine/` or `plugin/bin/engine.js`, or a test that asserts such text. Covers the two audiences (events leave the machine, the terminal line is for the person at the keyboard), which scrubber each uses, why callers hand `waitFor` the unscrubbed text, and how to assert a scrubbed path portably. Keywords - engine, scrub, pathScrubber, sayScrub, <engine folder>, ~, waitFor, waitSetup, waitingText, hold, faulted, event text, terminal line, allowance path, redact, redactOrWithhold, issue body, readings.
 ---
 
 # Engine output path scrubbing
@@ -32,16 +32,28 @@ One engine text often has two renderings. The `waiting` or `held` event leaves t
 
 The scrubber swaps only the root, so the rest of the path keeps the native separator. Build the expected event text with `path.join('<engine folder>', 'allowance.json')` and the expected line with `path.join(dir, 'allowance.json')`, never a literal `/` (`tests/bin-lib/engine/allowance.test.js`; a literal `/` was red on win32 in #6392's review).
 
+### Model-written text that leaves the machine
+
+A reviewer's or worker's own words can carry a secret or run long, which the path scrub does not touch. Text a model wrote that is published (an outside defect filed as a public issue) or written to an event (the reviewer's readings on a `finished` event) goes through three steps in order: the path scrub, then `redactOrWithhold` from `plugin/bin/lib/walkthrough/redact.js`, then a cut (event text stops at the 300 characters `waitFor` uses). Keep only the fields the shape names; drop any other key the model sent.
+
+Two follow-ons from #6385:
+
+- A text `redactOrWithhold` withholds whole comes back as one fixed string, so two withheld findings would read the same. When an idempotent lookup compares published text, publish the withheld string with a sha256 fingerprint of the original, and compare the redacted form.
+- Text filed on GitHub also passes through the driver's `neutralize` (`plugin/bin/lib/driver/events.js`) so a mention, an issue reference or a closing keyword stays inert. Reuse it; do not write another.
+
+Reference sites: `fileFinding` in `plugin/bin/lib/engine/findings.js`, `eventReadings` in `plugin/bin/lib/engine/run-item.js`.
+
 ## Anti-Patterns
 
 | Pattern | Why It Fails in This Project |
 |---|---|
+| Publishing a model's text with only the path scrub | A secret or a long text in the model's words reaches a public issue or the events file |
 | Scrubbing text before passing it to `waitFor` or `waitSetup` | The terminal line loses the path the person needs; the event was already scrubbed by `waitFor` |
 | Printing `s.sayScrub` text into an event field | The engine folder's real location (and anything outside home, unscrubbed) leaves the machine; events promise `<engine folder>` (`item-state.js` header) |
 | Reading a task brief's "scrubbed like every engine line" as overriding an acceptance criterion that names a path | It decided #6392's Task 3 the wrong way; the criterion wins, and the event and line are scrubbed differently |
 
 ## Reference
 
-- Code: `plugin/bin/lib/engine/item-state.js` (`pathScrubber`, `makeState`, `waitFor`, `waitSetup`, `hold`, `faulted`), `plugin/bin/lib/engine/allowance.js` (`waitingText`, `allowanceWait`), `plugin/bin/lib/engine/run-item.js` (`failure`)
+- Code: `plugin/bin/lib/engine/item-state.js` (`pathScrubber`, `makeState`, `waitFor`, `waitSetup`, `hold`, `faulted`), `plugin/bin/lib/engine/allowance.js` (`waitingText`, `allowanceWait`), `plugin/bin/lib/engine/run-item.js` (`failure`, `eventReadings`), `plugin/bin/lib/engine/findings.js` (`fileFinding`)
 - Tests: `tests/bin-lib/engine/allowance.test.js`, `tests/bin-lib/engine/run-item.test.js`
 - Related skills: `engine-crash-and-signal-tests` (the step machine's stop and crash rules), `windows-checkout-test-parity` (separators in expected paths)
