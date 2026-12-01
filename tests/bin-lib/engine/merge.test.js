@@ -916,12 +916,16 @@ test('a question posted by a hold whose move a kill took is withdrawn in one lin
   await go(w, { ctx: { github } });
   assert.ok(dead, 'killed after the post');
   assert.deepStrictEqual([w.cp().asking, Boolean(w.cp().held), questions(w).length], [{ ask: 1, reason: 'guarded-file' }, false, 1]);
-  // the item goes on without the question: the pull request now conflicts
+  // the item goes on without the question: the pull request now conflicts; a kill after the withdrawing post first
   Object.assign(w.pulls.get(PR), { mergeable: false, mergeableState: 'dirty' });
+  const withdrawn = () => w.comments.filter((c) => c.body.includes('<!-- engine-withdrawn'));
+  let dying = true;
+  const afterWithdraw = { ...w.github, api: (args) => { const res = w.github.api(args); if (dying && args.some((a) => /^body=[\s\S]*engine-withdrawn/.test(a))) { dying = false; throw new Error('killed here'); } return res; } };
+  await go(w, { ctx: { github: afterWithdraw } });
+  assert.deepStrictEqual([dying, withdrawn().length, w.cp().asking], [false, 1, { ask: 1, reason: 'guarded-file' }]);
   w.queue.push(edit('src/a.js', 'redone'));
   const r = await go(w);
   assert.strictEqual(r.end, 'tested', JSON.stringify(r));
-  const withdrawn = () => w.comments.filter((c) => c.body.includes('<!-- engine-withdrawn'));
   assert.deepStrictEqual(withdrawn().map((c) => [c.login, c.body]), [['engine-bot', 'This question was withdrawn: the item went on without an answer.\n<!-- engine-withdrawn widgets#7 q1 -->']]);
   assert.deepStrictEqual([w.cp().asking, w.cp().asked], [null, 1]);
   await go(w);
