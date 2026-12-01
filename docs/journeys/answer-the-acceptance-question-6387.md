@@ -7,6 +7,10 @@ files:
   - plugin/bin/lib/engine/status.js
   - plugin/bin/lib/engine/admit.js
   - plugin/bin/lib/engine/end.js
+  - plugin/bin/lib/engine/workspace.js
+  - plugin/bin/lib/engine/checkpoint.js
+  - plugin/bin/lib/engine/pulls.js
+  - plugin/bin/engine.js
   - tests/bin-lib/engine/accept.test.js
 ---
 
