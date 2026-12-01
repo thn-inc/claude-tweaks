@@ -7,9 +7,10 @@
 //
 //   endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print })
 //     -> { end: 'stopped', reason, text }
-//   An item with a checkpoint. `reason` is the stopped event's reason, `why` the clause the comment gives (WHY[reason]),
-//   `host`/`machine` this machine's name and id (claim.js), `print` one line out (the item's own `say`). Its steps, in
-//   order, are each safe to repeat; `cp.ending` on the checkpoint says the end has begun:
+//   An item with a checkpoint (a call that finds none touches no claim, pull request or label). `reason` is the stopped
+//   event's reason, `why` the clause the comment gives (WHY[reason]), `host`/`machine` this machine's name and id
+//   (claim.js), `print` one line out (the item's own `say`). Its steps, in order, are each safe to repeat; `cp.ending` on
+//   the checkpoint says the end has begun:
 //     1. no `ending`: one move (checkpoint.move) writes `ending: { reason, commented: false }` with the `stopped` event, at
 //        the step the pending question was raised at (`question.where`) when there is one, else at `last`; the same move
 //        clears the question and the hold. With `ending` there already, the end is begun and no second event is written,
@@ -168,12 +169,15 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
   }
   let runId = null;
   let unread = false;
-  if (!superseded) {
+  // With no checkpoint nothing ties a claim on the issue to this end (the end finished, or another run claimed it since):
+  // it is left alone. Every caller holds a checkpoint; a claim with none is endUnheldClaim's.
+  const owns = cp !== null && !superseded;
+  if (owns) {
     try { runId = ownRunId({ github, slug, number, now, host, machine }); } catch (err) { unread = true; print(collapse(oneLine(err && err.message), 300)); }
     // the run id the claim carries is kept on the checkpoint, for the retry of a comment that did not post
     if (postFailed && runId) cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: false, claimRunId: runId } }, now);
   }
-  if (!superseded && (unread || !release({ github, slug, number, now, host, machine, reason, runId, print }))) {
+  if (owns && (unread || !release({ github, slug, number, now, host, machine, reason, runId, print }))) {
     print('the claim is still held; the next run releases it');
     print(text);
     return { end: 'stopped', reason, text };

@@ -136,8 +136,8 @@ test('an issue claimed again since a failed post, with the close failing: nothin
   w.commentsDown = false;
   assert.strictEqual(typeof w.cp().ending.claimRunId, 'string');
   assert.strictEqual(readyRemovals(w).length, 1);
-  // another run of this machine claims the issue again
-  assert.strictEqual(claim.claimIssue({ github: w.github, slug: SLUG, number: 7, runId: 'another-run', now: new Date(w.now), host: MACHINE, machine: MACHINE_ID }).ok, true);
+  // this machine's engine claims the issue again, under another run id: the claim reads as its own, so a release would take it
+  assert.strictEqual(claim.claimIssue({ github: w.github, slug: SLUG, number: 7, runId: claim.mintRunId(7, new Date(w.now + 3600e3)), now: new Date(w.now), host: MACHINE, machine: MACHINE_ID }).ok, true);
   const claimed = w.blobs.get('claims/issue-7.json').content;
   const comments = w.comments.length;
   w.pullsDown = true;
@@ -149,7 +149,9 @@ test('an issue claimed again since a failed post, with the close failing: nothin
   w.pullsDown = false;
   const patches = w.pullPatches.length;
   endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
-  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop'); // a second repeat would find nothing left to do
+  assert.strictEqual(fs.existsSync(w.itemDir), false, 'the repeat finished the end');
+  // a call that finds no checkpoint has nothing tying the new claim to this end: it touches no claim, label or pull request
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
   assert.strictEqual(w.pullPatches.length, patches + 1, 'the repeat closes the pull request once');
   assert.strictEqual(w.pulls.get(52).state, 'closed');
   assert.strictEqual(w.comments.length, comments, 'no comment is posted');
