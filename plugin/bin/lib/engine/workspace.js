@@ -39,6 +39,10 @@
 // (a working copy or item folder could not be moved aside or deleted) and bad-argument. A push that fails is a
 // value, not a throw: { pushed: false, code: 'push-failed', detail }.
 //
+// Bringing a branch up to date. updateFromBase fetches the default branch, merges it (`--no-ff`, the engine's identity)
+// when the branch lacks it, and pushes; a conflict is read from the index (`ls-files --unmerged`, no `diff`), the merge
+// is aborted, and the paths come back as a value, HEAD and the working copy as they were. It never force-pushes.
+//
 // Numbers: nextRun is one more than the highest `item/{N}-{run}` among the remote's branch names for item N, or 1.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -511,7 +515,42 @@ function removeCopy(itemDir) {
   takeAway(path.join(assertItemFolder(itemDir, 'removeCopy'), 'work'));
 }
 
+// Bring the branch up to date with the default branch: fetch `baseRef` into refs/remotes/origin/{baseRef}, and when the
+// branch does not hold it yet, merge it (`--no-ff`, the engine's identity) and push the branch. Never a force push.
+// -> { state: 'current', commit }                      the branch already holds the base; nothing pushed
+//  | { state: 'merged', commit, pushed: true }         a clean merge, pushed
+//  | { state: 'merged', commit, pushed: false, code: 'push-failed', detail }   merged here, the push failed (a value)
+//  | { state: 'conflict', files }                      the merge was aborted; HEAD and the working copy are as they were
+// A merge that fails for another reason is WorkspaceError git-failed (the merge aborted when one was begun).
+function updateFromBase({ exec = defaultRun, github, workDir, branch, baseRef, identity = ENGINE_IDENTITY }) {
+  checkBranch(branch);
+  checkBaseRef(baseRef);
+  const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
+  if (g.out(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${branch}`) throw new WorkspaceError('git-failed', `the working copy is not on ${branch}`);
+  const tracking = `refs/remotes/origin/${baseRef}`;
+  const f = g.call(['fetch', '--end-of-options', 'origin', `+refs/heads/${baseRef}:${tracking}`], { remote: true });
+  if (f.code !== 0 || f.error) throw new WorkspaceError('fetch-failed', `fetch of ${baseRef} failed: ${failText(github, f)}`);
+  const contained = g.call(['merge-base', '--is-ancestor', tracking, 'HEAD']);
+  if (contained.code === null || contained.code === undefined) throw new WorkspaceError('git-failed', 'git merge-base did not run');
+  if (contained.code === 0) return { state: 'current', commit: g.out(['rev-parse', '--verify', 'HEAD']) };
+  if (contained.code !== 1) throw new WorkspaceError('git-failed', `git merge-base failed: ${failText(github, contained)}`);
+  assertNoNestedRepo({ exec, github, workDir });
+  const m = g.call([...identityArgs(identity), 'merge', '--no-ff', '--no-edit', '--end-of-options', tracking]);
+  if (m.code === 0 && !m.error) {
+    const commit = g.out(['rev-parse', '--verify', 'HEAD']);
+    return { state: 'merged', commit, ...push({ exec, github, workDir, branch }) };
+  }
+  const un = g.call(['ls-files', '--unmerged', '-z']);
+  const paths = new Set();
+  if (un.code === 0) for (const rec of un.stdout.split('\0')) if (rec) paths.add(rec.slice(rec.indexOf('\t') + 1));
+  const begun = g.call(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).code === 0;
+  const abort = begun ? g.call(['merge', '--abort']) : null;
+  if (paths.size === 0) throw new WorkspaceError('git-failed', `git merge failed: ${failText(github, m)}`);
+  if (abort && abort.code !== 0) throw new WorkspaceError('git-failed', `git merge --abort failed: ${failText(github, abort)}`);
+  return { state: 'conflict', files: [...paths].sort() };
+}
+
 module.exports = {
   WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, stageTree, indexTree, headTree,
-  commitAndPush, push, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy,
+  commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy,
 };
