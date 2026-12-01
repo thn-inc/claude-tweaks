@@ -25,7 +25,7 @@
 //     and the named items not yet taken keep their place for the next `engine once`.
 //   - The allowance gate. With no fresh allowance file (missing, unreadable, with no reserve, older than ten minutes, or
 //     naming another account) a named item waits like any other (`no-allowance`): the process stays up, reads the file again
-//     once a minute, and the item goes on by itself (storyboard 12). With items named they are saved with them.
+//     once a minute, and the item goes on by itself (storyboard 12).
 //   - Ctrl-C, a termination signal and a hangup (the terminal closed) abort the running worker (its tokens are counted),
 //     release the lock and exit 130 / 143 / 129; a hard kill leaves the lock, which the next engine takes over. An output
 //     nobody reads any more does not end the engine.

@@ -139,7 +139,9 @@ test('AC3.1: a fresh file with room above the reserve appearing during the wait 
   const kinds = w.events().map((e) => e.kind);
   assert.strictEqual(kinds.filter((k) => k === 'waiting').length, 1);
   assert.strictEqual(kinds[0], 'waiting');
-  assert.ok(kinds.length > 1, kinds.join(','));
+  assert.strictEqual(w.events()[0].reason, 'no-allowance');
+  assert.deepStrictEqual(kinds.slice(0, 2), ['waiting', 'planned'], kinds.join(','));
+
 });
 
 test('AC4.1: a long wait never pauses the engine and counts no fault', async (t) => {
@@ -154,6 +156,8 @@ test('AC4.1: a long wait never pauses the engine and counts no fault', async (t)
     assert.strictEqual(waits(w).length, 1, label);
     assert.strictEqual(waits(w)[0].reason, reason, label);
     assert.strictEqual(minutes, 200);
+    // a wait at admit writes no checkpoint, so nothing can count a restart or a silence
+    assert.ok(!fs.existsSync(path.join(w.dir, 'items')), `${label}: no checkpoint`);
   }
 });
 

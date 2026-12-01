@@ -13,7 +13,7 @@
 //   AC5.1  a card over 4,000 characters is refused ...................... 'AC5.1: ...'
 //   AC5.2  an issue body over its limit is refused at admit ............. 'AC5.2: ...'
 //   AC6.1  the claim carries one year and is not stale after 72 hours ... 'AC6.1: ...'
-//   AC1.1  --unchecked is an unknown flag ................................ 'AC1.1: engine once #N --unchecked ...'
+//   #6392 AC1.1  --unchecked is an unknown flag ........................ '#6392 AC1.1: ...'
 //   AC7.1  no allowance file: the hand run waits and says why ........... 'AC7.1: ...'
 //   AC8.1  the engine starts no process for the test command ............ 'AC8.1: ...' (with child_process's start functions throwing)
 //   AC9.1  an engine already runs: exactly one line and exit ............ 'AC9.1: ...'
@@ -230,7 +230,7 @@ test('AC6.1: the claim written for an engine item carries one year and v6\'s isS
 
 // ---- AC7.1, AC7.2 ----
 
-test('AC1.1: engine once #N --unchecked is refused as an unknown flag with the usage line', async (t) => {
+test('#6392 AC1.1: engine once #N --unchecked is refused as an unknown flag with the usage line', async (t) => {
   const w = world(t);
   const { deps, out } = cli(w);
   assert.strictEqual(await engine.run(['once', '#7', '--unchecked'], deps), 2);
