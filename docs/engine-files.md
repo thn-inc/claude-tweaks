@@ -98,8 +98,8 @@ A `refused` or `waiting` event's `reason` must be one of its list, `paused` and 
 | `weights` | `v` | `v`, `measured`, `unit` |
 | `model weights` | — | `input`, `output`, `cacheWrite`, `cacheRead` |
 | `allowance` | `v` | `v`, `account`, `weeklyLeft`, `fiveHourLeft`, `reserve`, `readAt` |
-| `github identity` | `v` | `v`, `source`, `chosenAt` |
 | `allowance.reserve` | — | `weekly`, `fiveHour` |
+| `github identity` | `v` | `v`, `source`, `chosenAt` |
 | `project card` | `card` | `card`, `engine`, `merge-grants-from`, `tests`, `ci`, `guarded`, `screens` |
 | `project card tests` | — | `affected`, `full` |
 | `project card ci` | — | `workflow`, `job`, `starts-on` |
@@ -128,6 +128,7 @@ Card statuses: `done`, `partial`, `gap`
 A handoff card's STATUS line holds one of them.
 
 GitHub identity sources: `hub`
+
 Engine values: `on`, `off`
 
 The project card's `tests.affected` may hold only letters, digits and `._/:=-`, in words one space apart. It becomes an allow rule of a worker with Bash, so a launch of one is refused for any other value (a quote, `&&` or `*`, for example). The card's validator accepts such a value; the part that admits an item checks the rule.

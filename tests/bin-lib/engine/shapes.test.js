@@ -715,6 +715,7 @@ test('isIsoTime accepts Z and offsets, with or without seconds and fractions', (
 });
 test('the identity and repository validators return, never throw, on a non-object', () => {
   for (const bad of [null, [], 'x', 5]) assert.strictEqual(validateGithubIdentity(bad).ok, false);
+  for (const bad of [null, {}, 'x', 5]) assert.strictEqual(validateRepositories(bad).ok, false);
 });
 test('a non-string source fails the identity validator', () => {
   assert.strictEqual(validateGithubIdentity({ ...IDENTITY, source: 5 }).ok, false);
