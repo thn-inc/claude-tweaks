@@ -26,8 +26,12 @@ function headerPath(raw) {
 // Every path a `--- a/…` or `+++ b/…` header names, sorted and unique.
 function mergedFilesOf(diff) {
   const out = new Set();
+  let inHeader = false; // between a `diff --git` line and that file's first hunk
   for (const line of String(diff).split(/\r?\n/)) {
-    const m = /^(?:---|\+\+\+) (.+)$/.exec(line);
+    if (line.startsWith('diff --git ')) { inHeader = true; continue; }
+    if (line.startsWith('@@')) { inHeader = false; continue; }
+    if (!inHeader) continue;
+    const m =/^(?:---|\+\+\+) (.+)$/.exec(line);
     if (!m) continue;
     const p = headerPath(m[1]);
     if (p) out.add(p);

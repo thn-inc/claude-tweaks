@@ -12,7 +12,7 @@ function item(root, name, parts) {
   fs.mkdirSync(d, { recursive: true });
   for (const [f, text] of Object.entries(parts)) fs.writeFileSync(path.join(d, f), text);
 }
-const good = { 'issue.md': '# Fix the thing\nbody\n', base: `${SHA}\n`, 'merged.diff': '--- a/x.js\n+++ b/x.js\n' };
+const good = { 'issue.md': '# Fix the thing\nbody\n', base: `${SHA}\n`, 'merged.diff': 'diff --git a/x.js b/x.js\n--- a/x.js\n+++ b/x.js\n' };
 
 test('AC1.1: a well-formed item is read with its issue, title, base and merged files', () => {
   const root = scratchDir('replay-set-');
@@ -44,13 +44,21 @@ test('AC4.1: each missing or malformed part is a per-item reason, and the other 
 
 test('mergedFilesOf names added, deleted and renamed-by-pair files, and decodes a quoted path', () => {
   const diff = [
-    '--- /dev/null', '+++ b/added.js', '@@ -0,0 +1 @@', '+x',
-    '--- a/gone.js', '+++ /dev/null', '@@ -1 +0,0 @@', '-x',
-    '--- a/old.js', '+++ b/new.js',
-    '--- a/same.js', '+++ b/same.js',
-    '--- "a/sp\\303\\251c.js"', '+++ "b/sp\\303\\251c.js"\t',
+    'diff --git a/added.js b/added.js', '--- /dev/null', '+++ b/added.js', '@@ -0,0 +1 @@', '+x',
+    'diff --git a/gone.js b/gone.js', '--- a/gone.js', '+++ /dev/null', '@@ -1 +0,0 @@', '-x',
+    'diff --git a/old.js b/new.js', '--- a/old.js', '+++ b/new.js',
+    'diff --git a/same.js b/same.js', '--- a/same.js', '+++ b/same.js',
+    'diff --git "a/spéc.js" "b/spéc.js"', '--- "a/sp\\303\\251c.js"', '+++ "b/sp\\303\\251c.js"\t',
   ].join('\n');
   assert.deepStrictEqual(mergedFilesOf(diff), ['added.js', 'gone.js', 'new.js', 'old.js', 'same.js', 'spéc.js']);
+});
+
+test('mergedFilesOf ignores a removed line that looks like a header', () => {
+  const diff = [
+    'diff --git a/real.js b/real.js', '--- a/real.js', '+++ b/real.js',
+    '@@ -1,2 +1 @@', '--- a/ghost.js', ' keep',
+  ].join('\n');
+  assert.deepStrictEqual(mergedFilesOf(diff), ['real.js']);
 });
 
 test('an unreadable replay set throws', () => {
