@@ -675,7 +675,8 @@ const REPORT_LIST = Object.freeze(['ok', 'unreadable']);
 const REPORT_STATES = Object.freeze(['ok', 'hub-unreachable', 'no-hub-token', 'refused']);
 const TOKEN_REPORT_REQUIRED = Object.freeze(['v', 'writtenAt', 'machine', 'list', 'repos']);
 const REPORT_ENTRY_REQUIRED = Object.freeze(['state', 'since', 'at']);
-const REFUSED_ENTRY_REQUIRED = Object.freeze(['status', 'error']);
+// No array here opens with 'status': tests/git-status-optional-locks.test.js reads such an array as git argv.
+const REFUSED_ENTRY_REQUIRED = Object.freeze(['error', 'status']);
 
 function reportEntryErrors(entry, at) {
   if (!isObject(entry)) return [`${at} must be an object`];
@@ -688,7 +689,7 @@ function reportEntryErrors(entry, at) {
     errors.push(`${at}.state must be one of ${REPORT_STATES.join(', ')}`);
   }
   errors.push(...timeErrors(entry, ['since', 'at'], `${at}.`));
-  for (const key of ['status', 'githubStatus']) {
+  for (const key of ['githubStatus', 'status']) {
     if (key in entry && typeof entry[key] !== 'number') errors.push(`${at}.${key} must be a number`);
   }
   if ('error' in entry && typeof entry.error !== 'string') errors.push(`${at}.error must be a string`);

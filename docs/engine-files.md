@@ -110,7 +110,7 @@ A `refused` or `waiting` event's `reason` must be one of its list, `paused` and 
 | `github token file` | `v` | `v`, `host`, `repo`, `login`, `token`, `expiresAt`, `permissions` |
 | `github token report` | `v` | `v`, `writtenAt`, `machine`, `list`, `repos` |
 | `report entry` | — | `state`, `since`, `at` |
-| `refused report entry` | — | `status`, `error` |
+| `refused report entry` | — | `error`, `status` |
 | `project card` | `card` | `card`, `engine`, `merge-grants-from`, `tests`, `ci`, `guarded`, `screens` |
 | `project card tests` | — | `affected`, `full` |
 | `project card ci` | — | `workflow`, `job`, `starts-on` |
