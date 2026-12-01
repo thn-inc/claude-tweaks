@@ -41,7 +41,7 @@ const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
 
 const { ASK } = shapes.STEPS;
-const { ACCEPT_PENDING, ACCEPT_APPROVED, ACCEPT_CHANGES_REQUESTED, READY } = LABELS;
+const { ACCEPT_PENDING, ACCEPT_APPROVED, ACCEPT_CHANGES_REQUESTED, READY, AUTO_BUILD } = LABELS;
 const ACCEPT_OFFERS = Object.freeze(['accept', 'change', 'take-out']);
 // The two lines a take-out that cannot land asks once more (storyboard 9), in their order.
 const AGAIN_OFFERS = Object.freeze(['change', 'accept']);
@@ -362,7 +362,8 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
   return finish(s, verdict);
 }
 
-// `change <note>`, in order: the claim (the issue is the engine's again before it is open, so no queue takes it); the issue
+// `change <note>`, in order: the grant read (an item whose `auto:build` was taken off is not built again: one reply, the
+// question stays, never "Carried out" followed by an end for the removed grant); the claim (the issue is the engine's again before it is open, so no queue takes it); the issue
 // opened again; `accept:pending` off; a red take-out's revert closed (only once the change is going ahead: a refused change
 // leaves it open for reading, as the standing question says); a fresh branch `item/{N}-{run+1}` from main (the
 // run is the checkpoint's branch's); the reply; the trip back to Build with the note, the trip count and the worker bound
@@ -372,9 +373,17 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
 // any move: no reply, the answer read again next pass (the claim is adopted, the reopen and the label removal repeat
 // harmlessly, the reply is found by its marker). -> null: the loop goes on.
 async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replied, refuse }) {
+  const run = workspace.runOf(cp.branch);
+  if (!Number.isInteger(run)) throw new SetupFault(`the item's branch names no run: ${files.collapse(String(cp.branch), 100)}`, ASK);
+  const takes = takesLine(cp.question.offers);
+  if (!issues.issueLabels(s.github, s.slug, s.number).includes(AUTO_BUILD)) {
+    refuse(REPLY.notCarried(`the issue has no ${AUTO_BUILD} grant, so the engine does not build it again`, takes));
+    put(s, { lastAnswer: self });
+    s.say(`the change answer is not carried out: the issue has no ${AUTO_BUILD} grant`);
+    return null;
+  }
   const who = { github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId };
   const claimed = (s.deps.claimIssue || claim.claimIssue)({ ...who, runId: s.ctx.runId, now: s.ctx.now });
-  const takes = takesLine(cp.question.offers);
   if (!claimed.ok) {
     if (claimed.reason !== 'claimed') throw new SetupFault(`the claim could not be written: ${claimed.detail}`, ASK);
     refuse(REPLY.notCarried('the issue is claimed by another run', takes));
@@ -397,7 +406,7 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
   closeRevert(s, cp);
   if (await stopped(s.signal)) return interruptedEnd(s);
   const baseRef = s.github.defaultBranch(s.slug);
-  const made = workspace.create({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run: workspace.runOf(cp.branch) + 1, baseRef });
+  const made = workspace.create({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run: run + 1, baseRef });
   if (made.leftover) s.say(`${made.leftover.length} earlier working copy folder(s) could not be deleted; the next start tries again`);
   const startTree = workspace.headTree({ exec: s.exec, github: s.github, workDir: made.workDir });
   replied();

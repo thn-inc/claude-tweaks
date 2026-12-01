@@ -1386,3 +1386,32 @@ test('T10: pendingAccepts takes the checkpoints and events a caller read; a garb
   assert.deepStrictEqual(accept.pendingAccepts({ dir, now, checkpoints: [{ item: 'acme/widgets#7', last, at: 'garbled' }], events: [] }),
     [{ item: 'acme/widgets#7', since: 'garbled', ageMs: null }]);
 });
+
+// ---- a change answer the engine cannot build ----
+
+test('T7: a change answer with the grant taken off gets one reply and no claim; the question stays', async (t) => {
+  const { w } = await askedChange(t);
+  const question = w.cp().question;
+  w.issues.get(7).labels = w.issues.get(7).labels.filter((l) => l !== LABELS.AUTO_BUILD);
+  const c = answer(w, '/answer change handle the empty list too');
+  assert.strictEqual((await runOn(w)).end, 'held');
+  assert.deepStrictEqual(replies(w).map((x) => x.body.split('\n')[0]), [`${NOT_CARRIED} the issue has no ${LABELS.AUTO_BUILD} grant, so the engine does not build it again. The question is still open. This question takes: /answer accept, /answer change <note>, /answer take-out <note>.`]);
+  assert.ok(!w.writes.some(isClaimWrite), 'no claim');
+  assert.ok(!w.writes.some(isReopen), 'no reopen');
+  assert.deepStrictEqual(w.cp().question, question);
+  assert.strictEqual(w.cp().lastAnswer, c.id);
+  assert.strictEqual(stoppeds(w).length, 0, 'no grant-removed end');
+  assert.strictEqual((await runOn(w)).end, 'held');
+  assert.strictEqual(replies(w).length, 1, 'no second reply');
+});
+
+test('T7: a change answer on a checkpoint whose branch names no run is a fault of the setup before any write', async (t) => {
+  const { w } = await askedChange(t);
+  writeCp(w, { branch: 'not-an-item-branch' });
+  answer(w, '/answer change handle the empty list too');
+  const r = await runOn(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.match(r.text, /names no run/);
+  assert.ok(!w.writes.some(isClaimWrite), 'no claim');
+  assert.strictEqual(replies(w).length, 0);
+});
