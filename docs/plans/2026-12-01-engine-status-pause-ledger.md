@@ -3,3 +3,11 @@
 | # | Phase | Item | Status | Resolution |
 |---|-------|------|--------|------------|
 | 1 | ops | Pre-flight branch-divergence check: origin/main was 4 commits ahead of local HEAD at Step 2.5; the main checkout was fast-forwarded by reconcile before the worktree was cut and post-creation catch-up was a no-op | observation | Informational — worktree cut from origin/main tip 484b9165; no divergence remains |
+| 2 | build | Task 2 parked: a pause landing during the engine once minute sleep (waiting for room) is seen only after the sleep | observation | Observation: nothing moves in that window and the brief asks no more; final review agreed |
+| 3 | build | Task 4 parked: each stop also gets releaseClaim's own agent-claim-release marker comment beside the closing comment (two comments per stop) | observation | Observation: existing v6 claim-protocol behaviour; the brief requires the closing comment once; final review agreed |
+| 4 | build | Task 4 parked: a paused engine leaves a half-done end half done | observation | Observation: storyboard 13 "a paused engine moves nothing" and the spec Planning Decisions; the end finishes on resume; final review agreed |
+| 5 | build | SDD ruling — Self-pause comment retry lives in the paused start (pausedAtStart): ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | open | — |
+| 6 | build | SDD ruling — VERBS one-line table reshaped into a multi-line table: ratify or reverse at the Review Console (staged/sdd-ruling-2.md) | open | — |
+| 7 | build | SDD ruling — pause --now escalates an existing maintainer pause in place: ratify or reverse at the Review Console (staged/sdd-ruling-3.md) | open | — |
+| 8 | build | SDD ruling — A claim blob that does not parse is listed by engine status, exit 1: ratify or reverse at the Review Console (staged/sdd-ruling-4.md) | open | — |
+| 9 | build | SDD ruling — engine check #N maps each admit wait reason to its own verdict line: ratify or reverse at the Review Console (staged/sdd-ruling-5.md) | open | — |
