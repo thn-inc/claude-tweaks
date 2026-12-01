@@ -139,7 +139,7 @@ function world(t, opts = {}) {
   if (opts.allowance !== false) w.allowance();
 
   // The fake worker: really writes a tally (createTally), records a process, edits the working copy, writes the stream.
-  // `behavior`: { act({ workDir, opts }), card, reads: [paths], tokens, outcome, reason, pid, started, hang, noResult }
+  // `behavior`: { act({ workDir, opts }), card, reads: [paths], tokens, outcome, reason, pid, started, hang, survives, noResult }
   w.launch = async (o) => {
     const b = w.queue.shift() || {};
     w.launchCount++;
@@ -169,7 +169,7 @@ function world(t, opts = {}) {
     fs.writeFileSync(outputFile, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
     const outcome = b.outcome || 'ended';
     const reason = b.reason === undefined ? null : b.reason;
-    w.processes = w.processes.filter((p) => p.pid !== pid);
+    if (!b.survives) w.processes = w.processes.filter((p) => p.pid !== pid); // `survives`: the launcher could not see it exit
     const block = tally.close({ outcome, reason });
     w.launchDone = true;
     return { outcome, reason, detail: b.detail || null, block, tallyFile, outputFile };

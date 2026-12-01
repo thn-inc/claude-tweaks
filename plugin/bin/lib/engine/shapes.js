@@ -173,6 +173,15 @@ function stepsWhere(proc, keep) {
 const workerSteps = (proc) => stepsWhere(proc, (s) => s.by === 'worker');
 const knownSteps = (proc) => new Set(stepsWhere(proc, () => true).keys());
 
+// The steps the engine's code moves an item through, by the process data's own names (a test holds each one to it), as
+// the { station, step } an event and a checkpoint's `last` carry. The step machine spells no station itself.
+const STEPS = Object.freeze(Object.fromEntries(Object.entries({
+  ADMIT: 'schedule.admit', CLAIM: 'schedule.claim', WORKSPACE: 'schedule.workspace', IMPLEMENT: 'build.implement', COMMIT: 'build.commit', AFFECTED: 'test.affected',
+}).map(([name, key]) => {
+  const [station, step] = key.split('.');
+  return [name, Object.freeze({ station, step })];
+})));
+
 // ---- the fit rule ----
 
 const tokensFor = (chars, charsPerToken) => Math.ceil(chars / charsPerToken);
@@ -742,7 +751,7 @@ function validateProjectCard(card) {
 module.exports = {
   result, checkVersion,
   PROCESS_PATH, BRIEFS_DIR, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
-  loadProcess, validateProcess, workerSteps, knownSteps,
+  loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
   REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,

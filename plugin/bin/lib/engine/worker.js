@@ -388,7 +388,7 @@ function processRecord(pid, deps) {
 //   killed          it was signalled and has exited, its listed descendants were signalled
 //   not-killed      it was signalled, and was not seen to exit within REAP_DEADLINE_MS of the SIGKILL
 //   not-identified  a process has the pid and its start time is not the recorded one (null never matches), or the
-//                   processes could not be listed: nothing was signalled
+//                   processes could not be listed (`listed: false` then): nothing was signalled
 async function killRecorded(record, deps) {
   const own = withDefaults(deps);
   if (!record || !Number.isInteger(record.pid) || record.pid <= 1) return { result: 'not-identified', notes: [] };
@@ -412,7 +412,8 @@ async function killRecorded(record, deps) {
 
   const first = look();
   if (first.state === 'absent') return { result: 'gone', notes: [] };
-  if (first.state !== 'same') return { result: 'not-identified', notes: first.state === 'unknown' ? ['the processes could not be listed'] : [] };
+  if (first.state === 'unknown') return { result: 'not-identified', notes: ['the processes could not be listed'], listed: false };
+  if (first.state !== 'same') return { result: 'not-identified', notes: [] };
   const tree = killTree(record.pid, 'SIGTERM', own, { record, processes: first.processes });
   let state = await watch(KILL_GRACE_MS);
   tree.finish({ rootAlive: !isOver(state) });
@@ -871,4 +872,4 @@ function takeAway(dir, taken) {
   }
 }
 
-module.exports = { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, checkLaunch, killTree, killRecorded };
+module.exports = { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, checkLaunch, killTree, killRecorded, listProcesses };

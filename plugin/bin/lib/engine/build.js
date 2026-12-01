@@ -387,4 +387,4 @@ function afterBuild({ ctx, workerStreams, status }) {
   return out;
 }
 
-module.exports = { CARD_FILE, buildInput, checkLimits, handedReads, readCardFile, readsFromStream, runBuild, afterBuild, collapse };
+module.exports = { CARD_FILE, buildInput, checkLimits, handedReads, readCardFile, removeCardFile, readsFromStream, runBuild, afterBuild, collapse };

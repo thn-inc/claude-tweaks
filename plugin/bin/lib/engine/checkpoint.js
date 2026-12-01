@@ -15,9 +15,10 @@
 // damaged file.
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
-// starts, startTree, startCard, ends, engine, committing, held, tested, pending; and restarts as a map of
-// "station.step" (plus "silences") to a non-negative integer. `startCard` is the card the running try started from
-// (null: it started with none), written in the same checkpoint write as `startTree` so the two never disagree.
+// starts, startTree, startCard, ends, engine, bootId, committing, held, tested, pending; and restarts as a map of
+// "station.step" (plus "silences") to a non-negative integer. `startCard` is the card the next or running step starts from
+// (null: it starts with none), written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is
+// the boot of the last `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of.
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
@@ -38,6 +39,7 @@ const ADDITIVE = Object.freeze({
   startCard: [orNull(isStr), 'a string or null'],
   ends: [(v) => Array.isArray(v) && v.every((e) => isObject(e) && isStr(e.outcome) && (e.reason === undefined || orNull(isStr)(e.reason)) && (e.card === undefined || orNull(isStr)(e.card))), 'an array of {outcome, reason, card} with string or null reason and card'],
   engine: [orNull((v) => isObject(v) && Number.isInteger(v.pid) && orNull(isStr)(v.bootId)), 'null or {pid, bootId} with a string or null bootId (null: unreadable; lock.js sameBoot)'],
+  bootId: [orNull(isStr), 'a string or null'],
   committing: [orNull((v) => isObject(v) && isStr(v.tree) && isStr(v.parent)), 'null or {tree, parent}'],
   held: [orNull((v) => isObject(v) && isStr(v.reason) && isStr(v.text) && (v.question === undefined || isStr(v.question))), 'null or {reason, text, question?} with a string question'],
   tested: [(v) => typeof v === 'boolean', 'a boolean'],

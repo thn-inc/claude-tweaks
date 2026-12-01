@@ -680,3 +680,10 @@ test('a project card with engine true or a bad date fails', () => {
   assert.strictEqual(validateProjectCard(card({ conventions: 'x' })).ok, false);
   assert.strictEqual(validateProjectCard(card({ guarded: [], screens: [] })).ok, true);
 });
+
+test('STEPS: every step the engine names is one of the process data', () => {
+  const S = require(path.join(LIB, 'engine', 'shapes'));
+  const known = S.knownSteps(S.loadProcess());
+  for (const [name, { station, step }] of Object.entries(S.STEPS)) assert.ok(known.has(`${station}.${step}`), name);
+  assert.deepStrictEqual(Object.keys(S.STEPS), ['ADMIT', 'CLAIM', 'WORKSPACE', 'IMPLEMENT', 'COMMIT', 'AFFECTED']);
+});

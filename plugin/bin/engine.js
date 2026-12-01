@@ -9,13 +9,18 @@
 // GitHub signal is refused before any call); typed outside a checkout it prints one line and exits 2. One engine runs per
 // machine: whichever process holds the lock (lib/engine/lock.js) is the engine.
 //   - An engine already runs: the command writes one request file in the engine's folder, prints one line and exits 0, with
-//     no claim, no checkpoint and no other output. `engine once` with no item prints one line too.
+//     no claim, no checkpoint and no other output. `engine once` with no item prints one line too. A request written while
+//     that engine is letting go is not lost: after writing it the command looks at the lock again and becomes the engine
+//     when it is free, and an engine that has let go looks for requests and takes the lock again when there are any.
 //   - No engine runs: this process becomes it, says so, and works the named items one after another (the list is saved, so
 //     a second `engine once` takes the ones not yet taken), then every checkpoint it holds. Between steps it takes the
 //     requests the other commands wrote. An item that waits for room (`tokens`, `no-allowance`) keeps the process up: the
 //     allowance file is read again once a minute, and the item goes on by itself. An item that waits for something else
-//     (`setup`, `questions`, another item of the repository) ends its own run with one line, and the engine goes on with the
-//     rest; the exit code is then non-zero. A held or tested item is never run again by this part.
+//     (`setup`, `questions`) ends its own run with one line, and the engine goes on with the rest; the exit code is then
+//     non-zero. An item queued behind another of its repository is tried again whenever an item ends, and an item named
+//     again by a request is tried again whatever it ended with. A held or tested item is never run again by this part.
+//     A fault of the setup (two silences in a row, a second restart in the same step) ends the whole run: one line, exit 1,
+//     and the named items not yet taken keep their place for the next `engine once`.
 //   - The allowance gate. With an item named, no allowance file (missing, unreadable, with no reserve) and no `--unchecked`,
 //     the command prints the refusal of storyboard 12 and exits 1 without taking anything: no lock kept, nothing saved.
 //     `--unchecked` overrides those three and nothing else; a valid file without room still waits.
@@ -37,6 +42,7 @@ const checkpoint = require('./lib/engine/checkpoint');
 const shapes = require('./lib/engine/shapes');
 const { readAllowance, noFile } = require('./lib/engine/allowance');
 const { runItem } = require('./lib/engine/run-item');
+const { stopped } = require('./lib/engine/item-state');
 const { collapse } = require('./lib/engine/build');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
@@ -117,24 +123,49 @@ async function once(args, deps) {
   const slug = `${gate.spec.owner}/${gate.spec.repo}`;
   const host = gate.spec.host;
 
-  const boot = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
+  const bootNow = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
+  const boot = bootNow === undefined ? null : bootNow;
+  const take = () => lock.acquire({ dir, pid: deps.pid, bootId: boot, alive: deps.alive, now: deps.now });
   let held;
-  try { held = lock.acquire({ dir, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, now: deps.now }); } catch (err) { out(collapse(err.message, 300)); return 1; }
-  if (!held.held) {
-    const since = hhmm(held.owner && held.owner.since);
-    if (numbers.length === 0) { out(`an engine is already running on this machine (since ${since}) · it goes on with what it holds · watch it with \`engine status\``); return 0; }
-    lock.writeRequest({ dir, request: { repo: slug, numbers, unchecked }, now: deps.now });
-    out(`handed to the running engine (since ${since}) · it is next in ${collapse(slug, 100)} · watch it with \`engine status\``);
-    return 0;
-  }
   try {
-    return await engineMain({ deps, out, dir, slug, host, numbers, unchecked, boot });
-  } finally {
-    try { lock.release({ dir, pid: deps.pid, bootId: boot === undefined ? null : boot, nonce: held.nonce }); } catch { /* a lock that is not ours any more is not ours to remove */ }
+    held = take();
+    if (!held.held) {
+      const since = hhmm(held.owner && held.owner.since);
+      if (numbers.length === 0) { out(`an engine is already running on this machine (since ${since}) · it goes on with what it holds · watch it with \`engine status\``); return 0; }
+      const file = lock.writeRequest({ dir, request: { repo: slug, numbers, unchecked }, now: deps.now });
+      held = take();
+      if (!held.held) {
+        out(`handed to the running engine (since ${since}) · it is next in ${collapse(slug, 100)} · watch it with \`engine status\``);
+        return 0;
+      }
+      fs.rmSync(file, { force: true }); // it let go in the meantime: this process is the engine, and names the items itself
+    }
+  } catch (err) { out(collapse(err.message, 300)); return 1; }
+
+  let code = 0;
+  let named = numbers;
+  for (let before = null; ;) {
+    let ran;
+    try {
+      ran = await engineMain({ deps, out, dir, slug, host, numbers: named, unchecked, boot, again: before !== null });
+    } finally {
+      try { lock.release({ dir, pid: deps.pid, bootId: boot, nonce: held.nonce }); } catch { /* a lock that is not ours any more is not ours to remove */ }
+    }
+    code = Math.max(code, ran.code);
+    // A request that came after the last look and before the lock was free is this process's to take. One that was there
+    // the last time too could not be taken (a file that cannot be deleted): it does not keep the engine up.
+    const left = ran.goOn ? lock.pendingRequests(dir) : [];
+    if (left.length === 0 || (before !== null && left.every((n) => before.includes(n)))) return code;
+    before = left;
+    named = [];
+    try { held = take(); } catch (err) { out(collapse(err.message, 300)); return 1; }
+    if (!held.held) return code; // another engine is up: the requests are its to take
   }
 }
 
-async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, boot }) {
+// One turn at being the engine -> { code, goOn }; `goOn` is false when it must not be one again (refused, stopped, a fault
+// of the setup). `again` is true on a later turn of the same process.
+async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, boot, again }) {
   const account = events.accountName(deps.env);
   const swept = files.sweepEngine(dir);
   for (const p of swept.failed) out(`${collapse(path.basename(p), 80)} in the engine's folder could not be deleted; the next start tries again`);
@@ -143,26 +174,27 @@ async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, boot
     if (!a.ok && noFile(a.reason)) {
       out(`refused: no allowance file. The engine cannot see how much room account ${collapse(account.name, 60)} has.`);
       out(`Run it anyway, against your own share:  engine once ${numbers.map((n) => `#${n}`).join(' ')} --unchecked`);
-      return 1;
+      return { code: 1, goOn: false };
     }
   }
   paths.addRepository(dir, slug);
   if (numbers.length) paths.addNamed(dir, numbers.map((number) => ({ repo: slug, number, unchecked })));
-  out('no engine is running on this machine: this terminal is the engine until it exits');
+  if (!again) out('no engine is running on this machine: this terminal is the engine until it exits');
 
   const controller = new AbortController();
   let stoppedBy = null;
   const off = deps.onSignal ? deps.onSignal((name) => { stoppedBy = name; controller.abort('engine-restart'); }) : () => {};
   try {
-    const failed = await workLoop({ deps, out, dir, slug, host, boot, account, signal: controller.signal });
-    if (stoppedBy) return SIGNAL_CODES[stoppedBy] || 130;
-    return failed ? 1 : 0;
+    const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, account, signal: controller.signal });
+    if (stoppedBy) return { code: SIGNAL_CODES[stoppedBy] || 130, goOn: false };
+    return { code: failed ? 1 : 0, goOn: !fault };
   } finally {
     off();
   }
 }
 
 // Every item the engine holds, then the named ones not yet taken; hand-over requests are taken between steps.
+// -> { failed, fault }: `fault` is a fault of the setup, which ends the engine's run.
 async function workLoop({ deps, out, dir, slug, host, boot, account, signal }) {
   const proc = shapes.loadProcess();
   const hosts = new Map([[slug, host]]);
@@ -175,10 +207,18 @@ async function workLoop({ deps, out, dir, slug, host, boot, account, signal }) {
   const settled = new Set(); // items whose run ended for something only a person can settle, or that are done this run
   const waiting = new Set(); // items that wait for room: tried again once a minute
   const again = new Set(); // those, on the minute after: their wait is not said a second time
+  const queued = new Set(); // items behind another of their repository: tried again when an item ends
   let failed = false;
 
   const takeIn = () => {
-    const taken = lock.takeRequests({ dir, save: (req) => paths.addNamed(dir, paths.namedFromRequest(req)) });
+    const taken = lock.takeRequests({
+      dir,
+      save: (req) => {
+        const entries = paths.namedFromRequest(req);
+        paths.addNamed(dir, entries);
+        for (const e of entries) for (const set of [settled, waiting, queued]) set.delete(`${e.repo}#${e.number}`);
+      },
+    });
     for (const b of taken.bad) out(`a hand-over request was not valid and was removed (${collapse(b.file, 60)}: ${collapse(b.error, 100)})`);
     return taken.length;
   };
@@ -200,18 +240,19 @@ async function workLoop({ deps, out, dir, slug, host, boot, account, signal }) {
       const entry = named.find((e) => e.repo === m[1] && e.number === Number(m[2]));
       return { repo: m[1], number: Number(m[2]), unchecked: entry ? entry.unchecked : false, named: false };
     }
-    const e = named.find((x) => !x.taken && !settled.has(`${x.repo}#${x.number}`) && !waiting.has(`${x.repo}#${x.number}`));
+    const free = (key) => !settled.has(key) && !waiting.has(key) && !queued.has(key);
+    const e = named.find((x) => !x.taken && free(`${x.repo}#${x.number}`));
     return e ? { repo: e.repo, number: e.number, unchecked: e.unchecked, named: true } : null;
   };
 
   for (;;) {
-    if (signal.aborted) return failed;
+    if (await stopped(signal)) return { failed };
     takeIn();
     const item = nextItem();
     if (!item) {
-      if (waiting.size === 0) return failed;
+      if (waiting.size === 0) return { failed: failed || queued.size > 0 };
       await deps.sleep(MINUTE, signal);
-      if (signal.aborted) return failed;
+      if (signal.aborted) return { failed };
       for (const k of waiting) again.add(k);
       waiting.clear();
       continue;
@@ -235,14 +276,17 @@ async function workLoop({ deps, out, dir, slug, host, boot, account, signal }) {
       deps: {
         exec: deps.exec, print: out, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, settingsDir: path.join(dir, 'settings'),
         launchWorker: deps.launchWorker, runTestCommand: deps.runTestCommand, workerDeps: deps.workerDeps, claimIssue: deps.claimIssue, between: takeIn,
-        quietWaits: quiet,
+        quietWaits: quiet, onTaken: () => paths.markTaken(dir, { repo: item.repo, number: item.number }),
       },
       signal,
     });
-    if (result.taken && item.named) paths.markTaken(dir, { repo: item.repo, number: item.number });
-    if (result.end === 'interrupted') return failed;
+    if (result.taken) paths.markTaken(dir, { repo: item.repo, number: item.number });
+    if (result.end === 'interrupted') return { failed };
+    if (result.stop) return { failed: true, fault: true };
     if (result.end === 'waiting' && STAY_UP.has(result.reason)) { waiting.add(key); continue; }
+    if (result.end === 'waiting' && result.reason === 'queued') { queued.add(key); continue; }
     settled.add(key);
+    queued.clear();
     if (result.end === 'faulted' || result.end === 'refused' || result.end === 'waiting') failed = true;
   }
 }

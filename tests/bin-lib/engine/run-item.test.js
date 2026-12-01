@@ -681,7 +681,7 @@ test('a worker with outcome died and reason launch-error is a fault of the setup
   w.queue.push({ outcome: 'died', reason: 'launch-error', card: null, detail: 'sandbox-exec refused the profile' });
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
-  assert.deepStrictEqual(seq(w).slice(-3), ['started:build.implement#1', 'interrupted:build.implement#1:launch-error', 'waiting:./.:setup'.replace('./.', '.')]);
+  assert.deepStrictEqual(seq(w).slice(-3), ['started:build.implement#1', 'interrupted:build.implement#1:launch-error', 'waiting:build.implement:setup']);
   assert.ok(w.events().find((e) => e.kind === 'interrupted').worker);
   assert.deepStrictEqual(w.cp().ends, []);
   assert.ok(w.events().find((e) => e.kind === 'waiting').text.includes('sandbox-exec refused the profile'));
@@ -700,7 +700,7 @@ test('the checks after Build failing is a fault of the setup: one closing event 
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
   const cp = w.cp();
   assert.deepStrictEqual([cp.engine, cp.worker, cp.ends, cp.last], [null, null, [], { station: 'schedule', step: 'workspace', try: 1 }]);
-  assert.deepStrictEqual(seq(w).slice(-3), ['started:build.implement#1', 'interrupted:build.implement#1:launch-error', 'waiting:.:setup']);
+  assert.deepStrictEqual(seq(w).slice(-3), ['started:build.implement#1', 'interrupted:build.implement#1:launch-error', 'waiting:build.implement:setup']);
   assert.strictEqual(w.events().find((e) => e.kind === 'interrupted').worker.tokens.input, 333);
   w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('affected: npm test', 'affected: npm test'), sha7: '3fa9c02' });
   w.queue.push(edit('again'));
@@ -1100,8 +1100,8 @@ test('a kill between the material and the sent-back event (a convention trip, an
   const skill = (extra, reads) => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'plugin', 'skills', 'x.md'), `${extra}\n`), card: cardText('done'), ...(reads ? { reads } : {}) });
   const w = world(t);
   w.queue.push(skill('v1'));
-  let n = 0;
-  const r1 = await go(w, { deps: { exec: dyingExec(w, (f, a) => f === 'git' && a.includes('write-tree') && ++n === 2) } });
+  const onDisk = () => { try { return JSON.parse(readText(path.join(w.itemDir, 'material.json'))).convention.some((d) => d.read === SKILL_DOC); } catch { return false; } };
+  const r1 = await go(w, { ctx: { now: () => { if (onDisk()) throw new Error('killed here'); return new Date(w.now); } } });
   assert.strictEqual(r1.end, 'faulted');
   assert.ok(JSON.parse(readText(path.join(w.itemDir, 'material.json'))).convention.some((d) => d.read === SKILL_DOC), 'the material is on disk');
   assert.ok(!kinds(w).includes('sent-back'));
@@ -1111,13 +1111,20 @@ test('a kill between the material and the sent-back event (a convention trip, an
   assert.strictEqual(kinds(w).filter((k) => k === 'sent-back').length, 1);
   assert.strictEqual(w.cp().roundTrips, 1);
   assert.ok(w.launches[1].input.includes('SKILL TEXT RULES'));
-  // a failed Test: after the runner returned, the second write-tree is the trip's own (the first is the check that HEAD and the index did not move)
+  // a failed Test, killed right after the material was written: what was on disk then is what the next engine finds
   const w2 = world(t);
   w2.queue.push(edit('one'), edit('two'));
   w2.testQueue.push({ result: { outcome: 'failed', output: 'FAILED BEFORE THE KILL\n' } }, {});
-  let after = 0;
-  const r2 = await go(w2, { deps: { exec: dyingExec(w2, (f, a) => f === 'git' && a.includes('write-tree') && w2.testDone === true && ++after === 2) } });
+  const files = [path.join(w2.itemDir, 'checkpoint.json'), path.join(w2.dir, 'events.jsonl')];
+  let left = null;
+  const now = () => {
+    if (w2.testDone === true && left === null && readText(path.join(w2.itemDir, 'material.json')).includes('FAILED BEFORE THE KILL')) left = files.map(readText);
+    if (left) throw new Error('killed here');
+    return new Date(w2.now);
+  };
+  const r2 = await go(w2, { ctx: { now } });
   assert.strictEqual(r2.end, 'faulted');
+  files.forEach((f, i) => fs.writeFileSync(f, left[i]));
   assert.strictEqual(JSON.parse(readText(path.join(w2.itemDir, 'material.json')))['failing-output'], 'FAILED BEFORE THE KILL\n', 'the material is on disk');
   assert.ok(!kinds(w2).includes('sent-back'));
   assert.ok(w2.cp().engine, 'Test is still open');

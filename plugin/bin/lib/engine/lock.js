@@ -189,6 +189,14 @@ function release({ dir, pid, bootId: boot, nonce }) {
 }
 
 const requestsDir = (dir) => path.join(dir, 'requests');
+const REQUEST = /^\d+-[0-9a-f]+\.json$/;
+
+// The names of the hand-over requests that wait, sorted; regular files only (what takeRequests can save and remove).
+function pendingRequests(dir) {
+  let names = [];
+  try { names = fs.readdirSync(requestsDir(dir)); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+  return names.filter((n) => REQUEST.test(n) && lstatType(path.join(requestsDir(dir), n)).type === 'file').sort();
+}
 
 function writeRequest({ dir, request, now }) {
   const stamp = String(typeof now === 'function' ? +now() : Date.now()).padStart(15, '0');
@@ -225,7 +233,7 @@ function takeRequests({ dir, save }) {
     throw err;
   }
   let names = [];
-  try { names = fs.readdirSync(requestsDir(dir)).filter((n) => /^\d+-[0-9a-f]+\.json$/.test(n)).sort(); } catch (err) {
+  try { names = fs.readdirSync(requestsDir(dir)).filter((n) => REQUEST.test(n)).sort(); } catch (err) {
     if (err.code !== 'ENOENT') throw err;
   }
   const good = [];
@@ -257,4 +265,4 @@ function takeRequests({ dir, save }) {
   return out;
 }
 
-module.exports = { engineDir, bootId, sameBoot, acquire, release, writeRequest, takeRequests, parseOwner, TAKE_CHAIN_LIMIT };
+module.exports = { engineDir, bootId, sameBoot, acquire, release, writeRequest, pendingRequests, takeRequests, parseOwner, TAKE_CHAIN_LIMIT };

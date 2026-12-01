@@ -387,6 +387,12 @@ function ranCode0(r, what) {
 
 const hasObject = (g, id, type) => ranCode0(g.call(['cat-file', '-e', `${id}^{${type}}`]), 'cat-file');
 
+// Is the tree object in the working copy's store? A call that did not run throws git-failed, never "absent".
+function hasTree({ exec = defaultRun, github, workDir, tree }) {
+  checkHex('tree', tree);
+  return hasObject(gitIn(workDir, exec, github), tree, 'tree');
+}
+
 // A resume of a commit step whose checkpoint holds `committing` ({tree, parent}). -> { state, commit?, pushed, detail? }
 //   found: HEAD, or the remote branch (fetched), is the commit of that tree on that parent; `pushed` is true when the
 //          remote branch is at it.
@@ -502,5 +508,5 @@ function remove(itemDir) {
 
 module.exports = {
   WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, stageTree, indexTree, headTree,
-  commitAndPush, push, finishCommit, headAt, isTracked, restoreTree, restoreTo, remove,
+  commitAndPush, push, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove,
 };

@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { readText } = require('../../helpers/read-skill');
+const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE_JS = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engine.js');
 const engine = require(ENGINE_JS);
@@ -309,6 +310,189 @@ test('an item of another repository is not worked from a checkout on another hos
   fs.writeFileSync(path.join(w2.dir, 'items', 'other-5', 'checkpoint.json'), JSON.stringify({ ...JSON.parse(readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'checkpoint.json'))), item: 'acme/other#5', held: { reason: 'gap', text: 'q' } }));
   const hub = cli(w2);
   assert.strictEqual(await engine.run(['once'], hub.deps), 0, text(hub.out));
+});
+
+const otherItem = (w) => w.issues.set(8, goodIssue({ number: 8, title: 'Another thing' }));
+const request = (w, req) => lock.writeRequest({ dir: w.dir, request: { repo: SLUG, unchecked: false, ...req }, now: () => new Date(w.now) });
+const takenOf = (w) => JSON.parse(readText(path.join(w.dir, 'named-items.json'))).map((e) => [e.number, e.taken]);
+
+test('an item queued behind one that waits for room is tried again when that one ends', async (t) => {
+  const w = world(t);
+  otherItem(w);
+  // #7's first try ends partial, and there is no room for the second: it waits, and #8 is queued behind it
+  w.queue.push({ ...edit('seven'), card: cardText('partial'), act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// 1\n'); w.allowance({ weeklyLeft: 1 }); } }, edit('seven again'), edit('eight'));
+  const { deps, out } = cli(w, { sleep: async () => { w.allowance(); } });
+  assert.strictEqual(await engine.run(['once', '#7', '#8'], deps), 0, text(out));
+  assert.strictEqual(w.launches.length, 3);
+  assert.ok(text(out).includes('is being worked') && text(out).includes('#8 admitted'));
+  assert.deepStrictEqual(takenOf(w), [[7, true], [8, true]]);
+  // an item that stays queued is not done: exit 1, untaken
+  const w2 = world(t);
+  otherItem(w2);
+  w2.queue.push({ outcome: 'died', reason: 'launch-error', card: null, detail: 'no sandbox' });
+  const b = cli(w2);
+  assert.strictEqual(await engine.run(['once', '#7', '#8'], b.deps), 1);
+  assert.deepStrictEqual(takenOf(w2), [[7, true], [8, false]]);
+});
+
+test('an item named again while the engine runs is worked again, whatever its earlier run ended with', async (t) => {
+  const w = world(t);
+  otherItem(w);
+  w.issues.set(8, { ...w.issues.get(8), labels: ['ready', 'auto:build'] }); // refused: not small
+  w.queue.push({ ...edit('seven'), act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// 7\n'); otherItem(w); request(w, { numbers: [8] }); } }, edit('eight'));
+  const { deps, out } = cli(w);
+  await engine.run(['once', '#8', '#7'], deps);
+  assert.ok(text(out).includes('refused (not-small)'));
+  assert.ok(text(out).includes('#8 admitted'), text(out));
+  assert.strictEqual(w.launches.length, 2);
+});
+
+test('--unchecked is kept per named item: a checked one waits for a file, an unchecked one runs without, before and after its checkpoint', async (t) => {
+  const w = world(t);
+  otherItem(w);
+  let calls = 0;
+  const gone = () => fs.rmSync(path.join(w.dir, 'allowance.json'), { force: true });
+  request(w, { numbers: [8], unchecked: true });
+  w.queue.push(edit('eight'), edit('seven'));
+  const { deps, out, state } = cli(w, { onSignal: (handler) => { state.handler = handler; gone(); return () => {}; }, sleep: async () => { calls++; w.allowance(); } });
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0, text(out));
+  assert.strictEqual(calls, 1, '#7 waited for a file');
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['build-8-1', 'build-7-1'], '#8 ran first, without one');
+  // an item found by its checkpoint keeps its own word
+  for (const unchecked of [true, false]) {
+    const w2 = world(t);
+    const stopped = cli(w2);
+    w2.queue.push({ outcome: 'interrupted', reason: 'engine-restart', card: null, act: () => stopped.state.handler('SIGINT') });
+    assert.strictEqual(await engine.run(['once', '#7', ...(unchecked ? ['--unchecked'] : [])], stopped.deps), 130);
+    fs.rmSync(path.join(w2.dir, 'allowance.json'));
+    w2.queue.push(edit());
+    const again = cli(w2, { sleep: async () => { again.state.handler('SIGINT'); } });
+    assert.strictEqual(await engine.run(['once'], again.deps), unchecked ? 0 : 130, text(again.out));
+    assert.strictEqual(w2.launches.length, unchecked ? 2 : 1);
+  }
+});
+
+test('a stop seen when an item ends: the next one is not tried', async (t) => {
+  const w = world(t);
+  otherItem(w);
+  w.queue.push(edit('seven'));
+  const { deps, state } = cli(w);
+  w.testQueue.push({ act: () => state.handler('SIGINT') });
+  assert.strictEqual(await engine.run(['once', '#7', '#8'], deps), 130);
+  assert.strictEqual(w.cp().tested, true);
+  assert.ok(!w.reads.includes('issue 8'));
+});
+
+test('a fault of the setup stops the engine: one line, the lock released, a non-zero exit, and the other named items keep their place', async (t) => {
+  // two silences in a row
+  const w = world(t);
+  otherItem(w);
+  const quiet = { outcome: 'interrupted', reason: 'silence', card: null };
+  w.queue.push(quiet, quiet);
+  const a = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7', '#8'], a.deps), 1);
+  assert.strictEqual(a.out.filter((l) => /silences in a row/.test(l)).length, 1);
+  assert.ok(!w.reads.includes('issue 8'), 'no other item is worked');
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')));
+  assert.deepStrictEqual(takenOf(w), [[7, true], [8, false]]);
+  w.queue.push(edit('seven'), edit('eight'));
+  const again = cli(w);
+  assert.strictEqual(await engine.run(['once'], again.deps), 0, text(again.out));
+  assert.deepStrictEqual(takenOf(w), [[7, true], [8, true]]);
+  // two silent Tests, and a second restart in the same step
+  const w2 = world(t);
+  otherItem(w2);
+  w2.queue.push(edit());
+  w2.testQueue.push({ result: { outcome: 'interrupted', reason: 'silence' } }, { result: { outcome: 'interrupted', reason: 'silence' } });
+  assert.strictEqual(await engine.run(['once', '#7', '#8'], cli(w2).deps), 1);
+  assert.ok(!w2.reads.includes('issue 8'));
+  const w3 = world(t);
+  otherItem(w3);
+  for (const pid of [4242, 5252]) {
+    w3.pid = pid;
+    const hung = new Promise((resolve) => { w3.queue.push({ hang: true, onHang: resolve, card: null }); });
+    engine.run(['once', '#7', '#8'], cli(w3).deps); // killed
+    await hung;
+  }
+  w3.pid = 6363;
+  const c = cli(w3);
+  assert.strictEqual(await engine.run(['once'], c.deps), 1);
+  assert.strictEqual(c.out.filter((l) => /second restart/.test(l)).length, 1);
+  assert.ok(!w3.reads.includes('issue 8'));
+  assert.ok(!fs.existsSync(path.join(w3.dir, 'lock')));
+});
+
+test('a named item is marked taken at its claim, so a hard kill leaves no entry that is never taken', async (t) => {
+  const w = world(t);
+  const hung = new Promise((resolve) => { w.queue.push({ hang: true, onHang: resolve, card: null }); });
+  engine.run(['once', '#7'], cli(w).deps); // killed
+  await hung;
+  assert.deepStrictEqual(takenOf(w), [[7, true]]);
+  // an entry an older run left untaken is marked when its checkpoint is worked
+  fs.writeFileSync(path.join(w.dir, 'named-items.json'), JSON.stringify([{ repo: SLUG, number: 7, unchecked: false, taken: false }]));
+  w.pid = 5252;
+  w.queue.push(edit());
+  assert.strictEqual(await engine.run(['once'], cli(w).deps), 0);
+  assert.deepStrictEqual(takenOf(w), [[7, true]]);
+});
+
+test('a saved request for a repository name that cannot be worked is said once, and the other items are worked', async (t) => {
+  const w = world(t);
+  request(w, { repo: 'a/b$c', numbers: [3] });
+  w.queue.push(edit());
+  const first = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], first.deps), 1);
+  assert.strictEqual(first.out.filter((l) => l.includes('a/b$c#3')).length, 1);
+  assert.strictEqual(w.cp().tested, true);
+  const later = cli(w);
+  assert.strictEqual(await engine.run(['once'], later.deps), 0, text(later.out));
+});
+
+test('a request written as the running engine lets go of its lock is not lost: the command becomes the engine, or the engine takes it', async (t) => {
+  // the lock is released between the command's first look and its request
+  const w = world(t);
+  w.alivePids.add(7777);
+  const held = lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) });
+  let looks = 0;
+  w.queue.push(edit());
+  const a = cli(w, { now: () => { looks++; if (looks === 2) lock.release({ dir: w.dir, pid: 7777, bootId: 'boot-A', nonce: held.nonce }); return new Date(w.now); } });
+  assert.strictEqual(await engine.run(['once', '#7'], a.deps), 0, text(a.out));
+  assert.ok(!text(a.out).includes('handed to'));
+  assert.strictEqual(w.cp().tested, true);
+  assert.deepStrictEqual(fs.readdirSync(path.join(w.dir, 'requests')), []);
+  // the engine read its requests for the last time, and then one was written before it let go
+  const w2 = world(t);
+  otherItem(w2);
+  w2.queue.push(edit('seven'), edit('eight'));
+  let wrote = false;
+  const b = cli(w2, { onSignal: () => () => { if (!wrote) { wrote = true; request(w2, { numbers: [8] }); } } });
+  assert.strictEqual(await engine.run(['once', '#7'], b.deps), 0, text(b.out));
+  assert.ok(text(b.out).includes('#8 admitted'));
+  assert.deepStrictEqual(fs.readdirSync(path.join(w2.dir, 'requests')), []);
+  assert.strictEqual(b.out.filter((l) => l.startsWith('no engine is running')).length, 1);
+  // the same race with no allowance file: refused, nothing of the request stays for a later engine
+  const w3 = world(t, { allowance: false });
+  w3.alivePids.add(7777);
+  const held3 = lock.acquire({ dir: w3.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w3.now) });
+  let looks3 = 0;
+  const c = cli(w3, { now: () => { looks3++; if (looks3 === 2) lock.release({ dir: w3.dir, pid: 7777, bootId: 'boot-A', nonce: held3.nonce }); return new Date(w3.now); } });
+  assert.strictEqual(await engine.run(['once', '#7'], c.deps), 1);
+  assert.ok(text(c.out).startsWith('refused: no allowance file'));
+  assert.deepStrictEqual(fs.readdirSync(path.join(w3.dir, 'requests')), []);
+});
+
+test('a bad request that cannot be removed does not keep the engine up', chmodDenialSkip('permission bits do not stop this user'), async (t) => {
+  const w = world(t);
+  const folder = path.join(w.dir, 'requests');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, '000000000000001-abcd.json'), '{ not json');
+  fs.chmodSync(folder, 0o500);
+  w.queue.push(edit());
+  let turns = 0;
+  const { deps, out } = cli(w, { onSignal: () => () => { turns++; assert.ok(turns < 5, 'the engine goes on for ever'); } });
+  let code;
+  try { code = await engine.run(['once', '#7'], deps); } finally { fs.chmodSync(folder, 0o700); }
+  assert.deepStrictEqual([code, turns], [0, 2], text(out));
 });
 
 test('realDeps carries every seam run uses, and the verbs are a table', () => {
