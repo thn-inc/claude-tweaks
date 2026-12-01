@@ -687,18 +687,87 @@ test('AC4.1: a change note of 2,001 characters gets one reply and nothing else; 
   assert.deepStrictEqual(decideds(w).map((e) => e.decision), ['change']);
 });
 
-test('change closes a red take-out\'s revert pull request and deletes its branch before the claim', async (t) => {
-  const { w, mergeCommit } = await askedChange(t);
+// A red take-out: its revert pull request #60 open on revert/7-1.
+function redTakeOut(w, mergeCommit) {
   w.sh(w.seed, 'push', 'origin', 'trunk:refs/heads/revert/7-1');
   w.pulls.set(60, { number: 60, state: 'open', head: 'revert/7-1', base: 'trunk' });
   writeCp(w, { takeOut: { step: 'red', branch: 'revert/7-1', commit: mergeCommit, answer: 1, pr: 60 } });
+}
+const isRevertDelete = (x) => x.method === 'DELETE' && x.path === 'repos/acme/widgets/git/refs/heads/revert/7-1';
+
+test('change closes a red take-out\'s revert pull request and deletes its branch once the issue is open again', async (t) => {
+  const { w, mergeCommit } = await askedChange(t);
+  redTakeOut(w, mergeCommit);
   answer(w, '/answer change handle the empty list too');
   assert.strictEqual((await runOn(w)).end, 'at-build');
   assert.strictEqual(w.pulls.get(60).state, 'closed');
-  const gone = w.writes.findIndex((x) => x.method === 'DELETE' && x.path === 'repos/acme/widgets/git/refs/heads/revert/7-1');
-  assert.ok(gone >= 0 && gone < w.writes.findIndex(isClaimWrite), 'the revert branch deleted before the claim');
+  const gone = w.writes.findIndex(isRevertDelete);
+  assert.ok(gone > w.writes.findIndex(isReopen), 'the revert branch deleted after the reopen');
+  assert.strictEqual(w.remoteBranch('revert/7-1'), null);
   assert.strictEqual(w.cp().takeOut, null);
 });
+
+test('a change refused because the reopen fails leaves a red take-out\'s revert pull request open and its branch in place', async (t) => {
+  const { w, mergeCommit } = await askedChange(t);
+  redTakeOut(w, mergeCommit);
+  w.reopenDown = true;
+  answer(w, '/answer change handle the empty list too');
+  assert.strictEqual((await runOn(w)).end, 'held');
+  assert.ok(replies(w)[0].body.startsWith(`${NOT_CARRIED} the issue could not be opened again`));
+  assert.strictEqual(w.pulls.get(60).state, 'open');
+  assert.ok(!w.writes.some(isRevertDelete));
+  assert.ok(w.remoteBranch('revert/7-1'));
+  assert.strictEqual(w.cp().takeOut.step, 'red');
+});
+
+// Every crash point of carryChange before its moves: the claim PUT, the reopen PATCH, the accept:pending DELETE, a stop
+// before the clone, the clone itself, and the reply. Each is killed once (the write done, then the throw; the clone and
+// the stop before it run nothing), and a second engine over the same folder carries the answer once.
+const CRASH_POINTS = [
+  ['after the claim PUT', { api: isClaimWrite }],
+  ['after the reopen PATCH', { api: isReopen }],
+  ['after accept:pending is taken off', { api: (x) => x.method === 'DELETE' && x.path.endsWith(`/labels/${encodeURIComponent(LABELS.ACCEPT_PENDING)}`) }],
+  ['at a stop before the clone', { abortAfter: isReopen }],
+  ['at the clone', { clone: true }],
+  ['after the reply is posted', { api: (x) => x.method === 'POST' && /\/issues\/7\/comments$/.test(x.path) && /Carried out/.test(x.fields.body || '') }],
+];
+for (const [name, at] of CRASH_POINTS) {
+  test(`a kill ${name} carries the change once on the next run`, async (t) => {
+    const { w, mergeCommit } = await askedChange(t);
+    redTakeOut(w, mergeCommit);
+    answer(w, '/answer change handle the empty list too');
+    let kills = 0;
+    const ac = new AbortController();
+    const api = (args) => {
+      const before = w.writes.length;
+      const r = w.github.api(args);
+      const wrote = w.writes.slice(before);
+      if (at.abortAfter && wrote.some(at.abortAfter)) ac.abort();
+      if (at.api && kills === 0 && wrote.some(at.api)) { kills++; throw new Error(`killed ${name}`); }
+      return r;
+    };
+    const exec = (file, args, o) => {
+      if (at.clone && file === 'git' && args.includes('clone') && kills === 0) { kills++; throw new Error('killed at the clone'); }
+      return w.exec(file, args, o);
+    };
+    const first = await runWith(w, runItem, { ctx: { github: { ...w.github, api } }, deps: { beforeStep: toBuild, exec }, signal: ac.signal });
+    if (at.abortAfter) assert.strictEqual(first.end, 'interrupted', JSON.stringify(first));
+    else assert.strictEqual(kills, 1, 'the kill happened');
+    assert.strictEqual(sentBacks(w).length, 0, 'no trip before the kill');
+    assert.ok(w.cp().question, 'the question stands');
+    assert.strictEqual(w.writes.filter(isClaimWrite).length, 1);
+    assert.strictEqual((await runOn(w)).end, 'at-build');
+    assert.strictEqual(w.writes.filter(isClaimWrite).length, 1, 'no second claim PUT');
+    assert.deepStrictEqual(replies(w).map((x) => x.body.split('\n')[0]), ['Carried out: /answer change.']);
+    assert.strictEqual(sentBacks(w).length, 1);
+    assert.deepStrictEqual(decideds(w).map((e) => e.decision), ['change']);
+    assert.strictEqual(w.cp().branch, 'item/7-2');
+    assert.strictEqual(w.cp().question, null);
+    assert.strictEqual(w.issues.get(7).state, 'OPEN');
+    assert.strictEqual(w.pulls.get(60).state, 'closed');
+    assert.strictEqual(w.remoteBranch('revert/7-1'), null);
+  });
+}
 
 test('a kill between the trip back and its decided event writes decided change once', async (t) => {
   const { w } = await askedChange(t);

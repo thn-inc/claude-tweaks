@@ -276,8 +276,9 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
   return finish(s, verdict);
 }
 
-// `change <note>`, in order: a red take-out's revert closed; the claim (the issue is the engine's again before it is open,
-// so no queue takes it); the issue opened again; `accept:pending` off; a fresh branch `item/{N}-{run+1}` from main (the
+// `change <note>`, in order: the claim (the issue is the engine's again before it is open, so no queue takes it); the issue
+// opened again; `accept:pending` off; a red take-out's revert closed (only once the change is going ahead: a refused change
+// leaves it open for reading, as the standing question says); a fresh branch `item/{N}-{run+1}` from main (the
 // run is the checkpoint's branch's); the reply; the trip back to Build with the note, the trip count and the worker bound
 // started again; then the `decided` event (a kill between the two moves is finished by answers.finishDecided in drive).
 // Another run's claim, or a reopen that fails (the claim released first), is one reply: the answer is used up
@@ -285,7 +286,6 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
 // any move: no reply, the answer read again next pass (the claim is adopted, the reopen and the label removal repeat
 // harmlessly, the reply is found by its marker). -> null: the loop goes on.
 async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replied, refuse }) {
-  closeRevert(s, cp);
   const who = { github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId };
   const claimed = (s.deps.claimIssue || claim.claimIssue)({ ...who, runId: s.ctx.runId, now: s.ctx.now });
   const takes = takesLine(cp.question.offers);
@@ -308,6 +308,7 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
   }
   const off = pulls.removeLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
   if (!off.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be taken off: ${off.detail}`, ASK);
+  closeRevert(s, cp);
   if (await stopped(s.signal)) return interruptedEnd(s);
   const baseRef = s.github.defaultBranch(s.slug);
   const made = workspace.create({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run: workspace.runOf(cp.branch) + 1, baseRef });
