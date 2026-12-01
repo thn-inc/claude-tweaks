@@ -19,10 +19,10 @@ const crypto = require('node:crypto');
 const files = require('./files');
 const paths = require('./paths');
 const findings = require('./findings');
+const { isDay } = require('./shapes'); // a real calendar day, as the card's validator reads merge-grants-from
 
 const LABEL = 'auto:merge';
 const BAD_JOB = new Set(['failure', 'cancelled', 'timed_out']);
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ANSWERED = 'allowed by your answer';
 
 const pass = (detail) => ({ ok: true, detail });
@@ -41,7 +41,7 @@ function grant({ events, labels, mergeGrantsFrom, permissionOf }) {
     else if (e.event === 'unlabeled') put = null;
   }
   if (!put) return fail(`no ${LABEL} on the issue`);
-  if (typeof mergeGrantsFrom !== 'string' || !DATE_RE.test(mergeGrantsFrom)) return fail("the card's merge-grants-from could not be read");
+  if (!isDay(mergeGrantsFrom)) return fail("the card's merge-grants-from could not be read");
   const actor = put.actor;
   if (!actor || actor.type !== 'User' || typeof actor.login !== 'string' || actor.login === '') {
     return fail(`${LABEL} was put on by a bot or a deleted account`);
@@ -50,7 +50,7 @@ function grant({ events, labels, mergeGrantsFrom, permissionOf }) {
   try { permission = permissionOf(actor.login); } catch { permission = null; }
   if (permission === null || permission === undefined) return fail("the labeler's permission could not be read");
   if (permission !== 'admin') return fail(`${LABEL} was put on by an account without admin rights`);
-  const at = new Date(put.createdAt);
+  const at = new Date(typeof put.createdAt === 'string' ? put.createdAt : NaN); // new Date(null) is 1970, not unreadable
   if (Number.isNaN(at.getTime())) return fail(`the time ${LABEL} was put on could not be read`);
   const date = at.toISOString().slice(0, 10);
   if (date < mergeGrantsFrom) return fail(`${LABEL} was put on ${date}, before the card's merge-grants-from ${mergeGrantsFrom}`);

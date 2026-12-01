@@ -1,0 +1,327 @@
+'use strict';
+// The Merge station (#6386, storyboard 8): five code steps, read from the checkpoint's `last` like every other step.
+//   last review·read, try > ends.length (a passed try)  -> open      the engine's pull request, ready, never a draft
+//   last merge·open                                      -> ci        wait for the run the pull request started
+//   last merge·ci                                        -> facts     the six facts, against the card on the default branch now
+//   last merge·facts                                     -> land      squash merge, pinned to the commit CI ran and facts checked
+//   last merge·land                                      -> clean-up  the working copy, the branch, the claim
+//   last merge·clean-up                                  -> accept    (the acceptance part goes on from here)
+// Before each of the first four steps the issue's labels are read: an item without `auto:build` ends without a merge
+// (end.js). Clean-up and Accept come after the merge, so a removed grant ends nothing there.
+//
+// The pull request. It is opened when the item reaches Merge, kept open while the item is held here, and closed whenever
+// the item leaves Merge without landing (a red CI run, a conflict); a new one is opened on the next pass. Nothing is pushed
+// while it is open, so CI runs once per pass through Merge.
+//
+// The merge. `land` is the only caller of squashMerge, it runs only after a `merge · facts` move recorded all six facts
+// passing, and it pins the merge to the checkpoint's commit: the commit CI ran on and the facts step read as the pull
+// request's head (the CI fact fails when the head is another commit). A head that moved since is never merged: land sends
+// the item back to the facts step without a merge call, and GitHub's own 409 for a head that moves during the call does
+// the same.
+//
+// Text. Every line this file prints or writes passes s.scrub; a path or a log is collapsed first.
+const path = require('node:path');
+const checkpoint = require('./checkpoint');
+const shapes = require('./shapes');
+const pulls = require('./pulls');
+const facts = require('./facts');
+const files = require('./files');
+const end = require('./end');
+const workspace = require('./workspace');
+const admitMod = require('./admit');
+const { releaseClaim } = require('./claim');
+const { MAX_AGE_MS } = require('./allowance');
+const { FINDINGS_FILE } = require('./findings');
+const { ensureCopy } = require('./step-start');
+const { at, stopped, interruptedEnd, mv, put, waitFor, waitSetup, hold, SetupFault } = require('./item-state');
+
+const { LABELS } = require('../issues/record-vocabulary');
+
+const { REVIEW_READ, OPEN, CI, FACTS, LAND, CLEAN_UP } = shapes.STEPS;
+const AUTO_BUILD = LABELS.AUTO_BUILD;
+// The holds the facts step raises, in the order the first failing one names the question.
+const HOLD_FACTS = [['no guarded file', 'guarded-file'], ['no screen path', 'screen-path'], ['granted to merge', 'no-merge-grant']];
+// The facts that are not a question: failing, they are a fault of the setup (CI was green at the ci step; Review passed).
+const SETUP_FACTS = ['CI green', 'no serious finding open'];
+const NAME_WIDTH = 24;
+
+const is = (cp, where) => cp && cp.last && cp.last.station === where.station && cp.last.step === where.step;
+const word = (where) => `${where.station} · ${where.step}`;
+const sha7 = (sha) => String(sha || '').slice(0, 7);
+
+// A passed `review · read` try: Build's convention (a try above the tries that ended badly).
+function mergeReady(cp) {
+  return is(cp, REVIEW_READ) && cp.last.try > (cp.ends || []).length;
+}
+
+function phaseOfMerge(cp) {
+  if (mergeReady(cp)) return 'open';
+  if (is(cp, OPEN)) return 'ci';
+  if (is(cp, CI)) return 'facts';
+  if (is(cp, FACTS)) return 'land';
+  if (is(cp, LAND)) return 'clean-up';
+  if (is(cp, CLEAN_UP)) return 'accept';
+  return null;
+}
+
+const outputMax = (s) => s.proc.worker.commandOutput;
+const say = (s, text) => s.say(s.scrub(text));
+// The pull request's title, and the squash commit's: the issue's title cut, never the issue number after it.
+function titleOf(s) {
+  const suffix = `(#${s.number})`;
+  return `${files.collapse(checkpoint.readAdmit(s.itemDir).issue.title, 120 - suffix.length - 1)} ${suffix}`.trim();
+}
+const finished = (s, where, began) => ({ kind: 'finished', ...where, try: 1, outcome: 'passed', ms: Math.max(0, s.now() - began) });
+
+function closeOpen(s, number, where) {
+  if (number === null || number === undefined) return;
+  if (pulls.pull(s.github, s.slug, number).state !== 'open') return;
+  const closed = pulls.closePull(s.github, s.slug, number);
+  if (!closed.ok) throw new SetupFault(`the pull request could not be closed: ${closed.detail}`, where);
+}
+
+// ---- open ----
+
+function openStep(s, cp) {
+  const began = s.now();
+  const baseRef = s.github.defaultBranch(s.slug);
+  const ciOnMain = pulls.branchHead(s.github, s.slug, baseRef);
+  let pr = pulls.findOpenPull(s.github, s.slug, cp.branch);
+  const reused = pr !== null;
+  if (!pr) {
+    const body = `Closes #${s.number}.\n\nOpened by the engine at Merge; its diff is the change and its tests.`;
+    const made = pulls.openPull(s.github, s.slug, { branch: cp.branch, base: baseRef, title: titleOf(s), body });
+    if (!made.ok) throw new SetupFault(`the pull request could not be opened: ${made.detail}`, OPEN);
+    pr = made;
+  }
+  mv(s, { pr: pr.number, ciOnMain, allowed: cp.allowed || null, last: { ...OPEN, try: 1 } }, finished(s, OPEN, began));
+  say(s, `${word(OPEN)}         pull request #${pr.number} ${reused ? 'open already' : 'opened'} from ${cp.branch}`);
+  return null;
+}
+
+// ---- ci ----
+
+const latest = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b : a), null);
+
+async function ciStep(s, cp, { tripBack, materialOf }) {
+  const began = s.now();
+  const { ci } = checkpoint.readAdmit(s.itemDir).projectCard;
+  const runs = pulls.runsFor(s.github, s.slug, { workflow: ci.workflow, headSha: cp.commit });
+  if (runs.some((r) => r.event === 'push')) {
+    if (await stopped(s.signal)) return interruptedEnd(s);
+    return waitFor(s, 'setup', 'the card\'s workflow starts on a push; the engine needs CI that starts on a pull request', { scope: 'repo' });
+  }
+  const run = latest(runs.filter((r) => r.event === 'pull_request'));
+  if (!run) {
+    const opened = Date.parse(pulls.pull(s.github, s.slug, cp.pr).createdAt);
+    if (Number.isFinite(opened) && s.now() - opened >= MAX_AGE_MS) {
+      if (await stopped(s.signal)) return interruptedEnd(s);
+      waitFor(s, 'setup', `the card's workflow started no run for pull request #${cp.pr}`, { scope: 'repo' });
+      return hold(s, {
+        reason: 'no-ci-run', where: CI, pr: { number: cp.pr, open: true },
+        found: [`no run of ${files.collapse(ci.workflow, 100)} for pull request #${cp.pr}, ${Math.floor(MAX_AGE_MS / 60000)} minutes after it was opened`],
+        checked: 'the card\'s workflow started no run for this pull request',
+      });
+    }
+    const text = `waiting for the CI run of pull request #${cp.pr}`;
+    say(s, `${word(CI)}           ${text}`);
+    return { end: 'waiting', reason: 'ci', text };
+  }
+  const jobs = run.status === 'completed' ? pulls.jobsOf(s.github, s.slug, run.id) : [];
+  const verdict = facts.ciVerdict({ run, jobs, job: ci.job });
+  if (verdict.state === 'pending') {
+    const text = `CI run ${run.id} of pull request #${cp.pr} has not finished`;
+    say(s, `${word(CI)}           ${text}`);
+    return { end: 'waiting', reason: 'ci', text };
+  }
+  if (verdict.state === 'green') {
+    mv(s, { last: { ...CI, try: 1 } }, finished(s, CI, began));
+    say(s, `${word(CI)}           run ${run.id} green`);
+    return null;
+  }
+  const failing = verdict.failing;
+  const log = failing && Number.isInteger(failing.id) ? pulls.jobLog(s.github, s.slug, failing.id, outputMax(s)) : '';
+  const output = log || `run ${run.id}: ${failing ? `job ${failing.name} ${failing.conclusion || 'did not succeed'}` : `job ${ci.job} did not succeed`}`;
+  closeOpen(s, cp.pr, CI);
+  ensureCopy(s, cp);
+  const startTree = workspace.headTree(at(s));
+  return tripBack(s, cp, {
+    reason: 'ci-red', where: CI, tryNo: 1, startTree, added: [],
+    material: () => ({ ...materialOf(s, cp), 'failing-output': output.slice(-outputMax(s)) }),
+    patch: { pr: null, ciOnMain: null, allowed: null },
+  });
+}
+
+// ---- facts ----
+
+function cardNow(s) {
+  const file = s.github.fileAtMain(s.slug, admitMod.CARD_PATH);
+  if (file === null) return { bad: `the project card is not on the default branch any more (${admitMod.CARD_PATH})` };
+  let card;
+  try { card = shapes.parseProjectCard(file.text); } catch (err) { return { bad: `the project card does not parse (${files.collapse(err.message, 120)})` }; }
+  const verdict = shapes.validateProjectCard(card);
+  if (!verdict.ok) return { bad: `the project card is not valid (${files.collapse(verdict.errors.join('; '), 200)})` };
+  return { card };
+}
+
+// The reviewer's reading of the change, when the findings file holds one: shown in a question, never a check.
+function readingOf(s) {
+  try {
+    const doc = JSON.parse(files.readText(path.join(s.itemDir, FINDINGS_FILE)));
+    return doc && doc.readings && typeof doc.readings.asked === 'string' ? files.collapse(doc.readings.asked, 400) : null;
+  } catch { return null; }
+}
+
+function printFacts(s, rows) {
+  if (!s.deps.print) return;
+  for (const r of rows) {
+    const line = `${r.name.padEnd(NAME_WIDTH)}${(r.ok ? 'yes' : 'no').padEnd(3)}   (${r.detail})`;
+    s.deps.print(files.printable(s.scrub(`#${s.number}  ${line}`)));
+  }
+}
+
+async function factsStep(s, cp, labels, { tripBack, materialOf }) {
+  const began = s.now();
+  const got = cardNow(s);
+  if (got.bad) return waitSetup(s, got.bad, FACTS);
+  const { card } = got;
+  const baseRef = s.github.defaultBranch(s.slug);
+  let mainSha = null;
+  try { mainSha = pulls.branchHead(s.github, s.slug, baseRef); } catch { /* the sha is shown, not checked */ }
+  const pr = pulls.pull(s.github, s.slug, cp.pr);
+  const diff = pulls.pullFiles(s.github, s.slug, cp.pr);
+  const events = pulls.issueEvents(s.github, s.slug, s.number);
+  const run = latest(pulls.runsFor(s.github, s.slug, { workflow: card.ci.workflow, headSha: cp.commit }).filter((r) => r.event === 'pull_request'));
+  const jobs = run && run.status === 'completed' ? pulls.jobsOf(s.github, s.slug, run.id) : [];
+  const rows = facts.check({
+    grant: { events, labels, mergeGrantsFrom: card['merge-grants-from'], permissionOf: (login) => pulls.permissionOf(s.github, s.slug, login) },
+    ci: { run, jobs, job: card.ci.job, headSha: pr.headSha },
+    conflict: { mergeable: pr.mergeable, mergeableState: pr.mergeableState },
+    files: diff,
+    card: { guarded: card.guarded, screens: card.screens, sha7: mainSha ? sha7(mainSha) : null },
+    itemDir: s.itemDir,
+    allowed: cp.allowed || null,
+  });
+  const row = (name) => rows.find((r) => r.name === name);
+  if (row('no conflict with main').unknown) {
+    const text = 'GitHub has not worked out whether the pull request conflicts yet';
+    say(s, `${word(FACTS)}        ${text}`);
+    return { end: 'waiting', reason: 'ci', text };
+  }
+  printFacts(s, rows);
+  if (!row('no conflict with main').ok) {
+    return conflictTrip(s, cp, { files: diff.map((f) => f.path), where: FACTS, tripBack, materialOf });
+  }
+  const broken = SETUP_FACTS.map(row).find((r) => !r.ok);
+  if (broken) return waitSetup(s, `the fact "${broken.name}" fails at the facts step: ${broken.detail}`, FACTS);
+  const failing = HOLD_FACTS.filter(([name]) => !row(name).ok);
+  if (failing.length) {
+    const reading = readingOf(s);
+    return hold(s, {
+      reason: failing[0][1], where: FACTS, atFacts: true, pr: { number: cp.pr, open: true },
+      found: [...failing.map(([name]) => row(name).detail), `pull request #${cp.pr}, open`],
+      checked: rows.filter((r) => r.ok).map((r) => r.name).join(' · '),
+      ...(reading ? { reading } : {}),
+    });
+  }
+  mv(s, { last: { ...FACTS, try: 1 } }, finished(s, FACTS, began));
+  return null;
+}
+
+// ---- the conflict trip ----
+
+// A conflict with the default branch: the pull request is closed, and Build starts again on the next run number's branch
+// from the default branch's head, with the earlier change as its material. The old branch is kept. `tripBack` and
+// `materialOf` are run-item's (this file does not load run-item); a caller hands over the same two runMerge is handed.
+// -> null | a result (the third trip back holds instead).
+function conflictTrip(s, cp, { files: conflicted, where, tripBack, materialOf }) {
+  closeOpen(s, cp.pr, where);
+  const patch = { pr: null, ciOnMain: null, allowed: null };
+  if (cp.roundTrips >= s.proc.roundTrips) {
+    // the trip would hold: nothing is made for a Build that does not run
+    return tripBack(s, cp, { reason: 'conflict', where, tryNo: 1, startTree: cp.startTree, material: () => materialOf(s, cp), added: [], patch });
+  }
+  ensureCopy(s, cp);
+  const earlier = workspace.diffText({ ...at(s), base: cp.base, commit: cp.commit });
+  const intro = `This change conflicts with the default branch in: ${conflicted.map((p) => files.collapse(p, 200)).join(', ')}. Make the same change on the default branch as it is now. The earlier change was:\n`;
+  const output = `${intro}${earlier}`.slice(0, outputMax(s));
+  const baseRef = s.github.defaultBranch(s.slug);
+  const made = workspace.create({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run: workspace.runOf(cp.branch) + 1, baseRef });
+  if (made.leftover) say(s, `${made.leftover.length} earlier working copy folder(s) could not be deleted; the next start tries again`);
+  const startTree = workspace.headTree({ exec: s.exec, github: s.github, workDir: made.workDir });
+  return tripBack(s, cp, {
+    reason: 'conflict', where, tryNo: 1, startTree, added: [],
+    material: () => ({ ...materialOf(s, cp), 'failing-output': output }),
+    patch: { ...patch, branch: made.branch, base: made.base, commit: made.base, pushed: false },
+  });
+}
+
+// ---- land ----
+
+async function landStep(s, cp) {
+  const began = s.now();
+  const pr = pulls.pull(s.github, s.slug, cp.pr);
+  let mergeCommit = null;
+  if (pr.merged) mergeCommit = pr.mergeCommit; // merged by hand since the facts step
+  else {
+    if (pr.headSha !== cp.commit) {
+      say(s, `${word(LAND)}         the head of pull request #${cp.pr} moved since the facts were checked; they are checked again`);
+      put(s, { last: { ...CI, try: 1 } });
+      return null;
+    }
+    const r = pulls.squashMerge(s.github, s.slug, cp.pr, { sha: cp.commit, title: titleOf(s) });
+    if (!r.ok && r.conflict) {
+      // GitHub's 409: the head moved during the call. A head that reads the same still is no move: a fault of the setup,
+      // never a loop of merge calls.
+      if (pulls.pull(s.github, s.slug, cp.pr).headSha === cp.commit) return waitSetup(s, `GitHub did not merge pull request #${cp.pr}: ${r.detail}`, LAND);
+      say(s, `${word(LAND)}         the head of pull request #${cp.pr} moved; the facts are checked again`);
+      put(s, { last: { ...CI, try: 1 } });
+      return null;
+    }
+    if (!r.ok) return waitSetup(s, `GitHub did not merge pull request #${cp.pr}: ${r.detail}`, LAND);
+    mergeCommit = r.sha;
+  }
+  mv(s, { mergeCommit, last: { ...LAND, try: 1 } }, finished(s, LAND, began));
+  say(s, `${word(LAND)}         merged as ${sha7(mergeCommit)} (pull request #${cp.pr})`);
+  return null;
+}
+
+// ---- clean-up ----
+
+function cleanUpStep(s, cp) {
+  const began = s.now();
+  workspace.removeCopy(s.itemDir);
+  const gone = pulls.deleteBranch(s.github, s.slug, cp.branch);
+  if (!gone.ok) say(s, `the branch stays: ${gone.detail}`);
+  const released = releaseClaim({ github: s.github, slug: s.slug, number: s.number, runId: s.ctx.runId, reason: 'merged', now: s.ctx.now, host: s.machine, machine: s.machineId });
+  if (!released.ok) say(s, `the claim stays: ${released.detail}`);
+  else if (released.labelFailed) say(s, `the claim is released; ${released.labelFailed}`);
+  mv(s, { last: { ...CLEAN_UP, try: 1 } }, finished(s, CLEAN_UP, began));
+  const text = s.scrub(`merged as ${sha7(cp.mergeCommit)} (pull request #${cp.pr})`);
+  say(s, `${word(CLEAN_UP)}     ${text}; waiting at Accept`);
+  return { end: 'merged', reason: null, text };
+}
+
+// ---- the station ----
+
+// opts: { phase (phaseOfMerge's), tripBack, materialOf } (run-item's). -> null to go on, else the run's result.
+async function runMerge(s, cp, { phase, tripBack, materialOf }) {
+  if (await stopped(s.signal)) return interruptedEnd(s);
+  if (phase === 'accept') {
+    say(s, 'merged; waiting at Accept');
+    return { end: 'merged', reason: null, text: 'merged; waiting at Accept', before: true };
+  }
+  const where = { open: OPEN, ci: CI, facts: FACTS, land: LAND, 'clean-up': CLEAN_UP }[phase];
+  let labels = null;
+  if (phase !== 'clean-up') {
+    labels = s.github.issue(s.slug, s.number).labels || [];
+    if (!labels.includes(AUTO_BUILD)) return end.endWithoutMerge(s, cp, { why: 'grant-removed', where, removeReady: false });
+  }
+  if (phase === 'open') return openStep(s, cp);
+  if (phase === 'ci') return ciStep(s, cp, { tripBack, materialOf });
+  if (phase === 'facts') return factsStep(s, cp, labels, { tripBack, materialOf });
+  if (phase === 'land') return landStep(s, cp);
+  return cleanUpStep(s, cp);
+}
+
+module.exports = { mergeReady, phaseOfMerge, runMerge, conflictTrip };

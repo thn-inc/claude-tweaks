@@ -75,6 +75,18 @@ test('AC7.1: a card without a readable merge-grants-from fails the grant fact', 
   }
 });
 
+test('AC7.1: an auto:merge labeled event whose time does not parse fails the grant fact', () => {
+  for (const at of ['not a time', '', null, undefined]) {
+    assert.deepEqual(facts.grant(G({ events: [labeled(at)] })), { ok: false, detail: 'the time auto:merge was put on could not be read' }, String(at));
+  }
+});
+
+test('AC7.1: a well-formed but impossible merge-grants-from date fails the grant fact', () => {
+  for (const bad of ['2026-02-30', '2026-13-01', '2026-04-31']) {
+    assert.deepEqual(facts.grant(G({ events: [labeled('2026-05-15T09:00:00Z')], mergeGrantsFrom: bad })), { ok: false, detail: "the card's merge-grants-from could not be read" }, bad);
+  }
+});
+
 test('the deciding grant is the latest by time, whatever order the events come in', () => {
   const old = { ...labeled('2026-12-14T09:00:00Z', user('old')), id: 1 };
   const removed = { ...unlabeled('2026-12-15T09:00:00Z'), id: 2 };

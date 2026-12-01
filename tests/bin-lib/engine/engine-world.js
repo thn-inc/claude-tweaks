@@ -76,16 +76,40 @@ function world(t, opts = {}) {
     root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], launches: [], testRuns: [],
     issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
     reads: [], queue: [], testQueue: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0,
-    commentIds: 1000, commentsDown: false, commentReadsDown: false, commentNoId: false, userDown: false, pulls: new Map(), pullPatches: [], pullsDown: false, ...opts,
+    commentIds: 1000, commentsDown: false, commentReadsDown: false, commentNoId: false, userDown: false, pulls: new Map(), pullPatches: [], pullsDown: false,
+    // Merge (#6386, Task 9): pull requests (w.pulls), workflow runs (w.runs: {id, event, status, conclusion, headSha, workflow?}),
+    // their jobs (w.jobs: run id -> [{id, name, status, conclusion}]) and logs (w.logs: job id -> text), the issue's events
+    // (w.events_: GitHub's raw rows), collaborator permissions (w.permissions: login -> permission), every write gh made
+    // (w.writes: {method, path, fields}) and every git push with the pull requests open at that moment (w.pushes). A pull
+    // request's `headAtMerge` is the head the merge call sees (a head that moves during the call); `w.mergeRefused` a 405.
+    pullIds: 50, runs: [], jobs: new Map(), logs: new Map(), events_: [], permissions: {}, writes: [], pushes: [], mergeRefused: null, ...opts,
   };
   let n = 0;
   const sha = () => String(++n).padStart(40, 'a');
   const URL = `https://${HOST}/${SLUG}.git`;
+  const remoteSha = (branch) => {
+    const r = run('git', ['rev-parse', '--verify', '-q', `refs/heads/${branch}`], { cwd: bare, env: hermetic(home) });
+    return r.code === 0 ? r.stdout.trim() : null;
+  };
+  const headOf = (pr) => pr.headSha || (pr.head ? remoteSha(pr.head) : null) || 'b'.repeat(40);
+  const lineList = (rows) => ok(rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  const pullJson = (pr) => ({
+    number: pr.number, state: pr.state, merged: pr.merged === true, merged_by: pr.mergedBy || null, merge_commit_sha: pr.mergeCommit || null,
+    head: { sha: headOf(pr), ref: pr.head || null }, base: { ref: 'trunk' }, mergeable: pr.mergeable === undefined ? true : pr.mergeable,
+    mergeable_state: pr.mergeableState || 'clean', created_at: pr.createdAt || null, html_url: `https://${HOST}/${SLUG}/pull/${pr.number}`, draft: pr.draft === true,
+  });
+  // The pull request's files: its own `files` when a test set them, else the real diff of its branch against trunk.
+  const filesOf = (pr) => {
+    if (pr.files) return pr.files;
+    const r = run('git', ['diff', '--name-only', `trunk...${headOf(pr)}`], { cwd: bare, env: hermetic(home) });
+    return r.stdout.split('\n').filter(Boolean).map((f) => ({ filename: f, patch: `@@ ${f}`, sha: null }));
+  };
   w.exec = (file, args, o = {}) => {
     w.calls.push({ file, args, env: o.env, cwd: o.cwd });
     if (file === '/usr/bin/security') return ok(`${TOKEN}\n`);
     if (file === 'git') {
       if (args.includes('clone')) w.cloneCount++;
+      if (args.includes('push')) w.pushes.push({ args, open: [...w.pulls.values()].filter((pr) => pr.state === 'open').map((pr) => pr.number) });
       return run(file, ['-c', `url.${bare}.insteadOf=${URL}`, ...args], o);
     }
     if (file === 'gh') {
@@ -94,6 +118,7 @@ function world(t, opts = {}) {
       for (let i = 0; i < a.length; i++) if (a[i] === '-f' || a[i] === '-F') { const [k, ...v] = a[i + 1].split('='); fields[k] = v.join('='); i++; }
       const method = a.includes('--method') ? a[a.indexOf('--method') + 1] : 'GET';
       const p = a.find((x) => x.startsWith('repos/')) || a[0];
+      if (method !== 'GET') w.writes.push({ method, path: p, fields });
       let m = /^repos\/([^/]+\/[^/]+)$/.exec(p);
       if (m) return ok('trunk\n');
       m = /^repos\/[^/]+\/[^/]+\/contents\/(claims\/issue-\d+\.json)(?:\?.*)?$/.exec(p);
@@ -122,12 +147,62 @@ function world(t, opts = {}) {
         w.comments.push({ number: Number(m[1]), body: fields.body, id, login: 'engine-bot' });
         return ok(w.commentNoId ? '{}' : JSON.stringify({ id }));
       }
+      m = /^repos\/[^/]+\/[^/]+\/pulls\?(.*)$/.exec(p);
+      if (m) {
+        const head = new URLSearchParams(m[1]).get('head') || '';
+        const branch = head.slice(head.indexOf(':') + 1);
+        return ok(JSON.stringify([...w.pulls.values()].filter((pr) => pr.state === 'open' && pr.head === branch).map(pullJson)));
+      }
+      if (/^repos\/[^/]+\/[^/]+\/pulls$/.test(p) && method === 'POST') {
+        const number = w.pullIds++;
+        const pr = { number, state: 'open', head: fields.head, base: fields.base, title: fields.title, body: fields.body, draft: fields.draft === 'true', createdAt: new Date(w.now).toISOString() };
+        w.pulls.set(number, pr);
+        return ok(JSON.stringify(pullJson(pr)));
+      }
+      m = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/files$/.exec(p);
+      if (m) { const pr = w.pulls.get(Number(m[1])); return pr ? lineList(filesOf(pr)) : bad('gh: Not Found (HTTP 404)'); }
+      m = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/merge$/.exec(p);
+      if (m && method === 'PUT') {
+        const pr = w.pulls.get(Number(m[1]));
+        if (!pr) return bad('gh: Not Found (HTTP 404)');
+        if (w.mergeRefused) return bad(`gh: ${w.mergeRefused} (HTTP 405)`);
+        if (fields.sha !== (pr.headAtMerge || headOf(pr))) return bad('gh: Head branch was modified. Review and try the merge again. (HTTP 409)');
+        Object.assign(pr, { state: 'closed', merged: true, mergeCommit: sha(), mergeTitle: fields.commit_title, mergeMethod: fields.merge_method });
+        return ok(JSON.stringify({ merged: true, sha: pr.mergeCommit, message: 'Pull Request successfully merged' }));
+      }
       m = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(p);
       if (m) {
         const pr = w.pulls.get(Number(m[1]));
         if (!pr) return bad('gh: Not Found (HTTP 404)');
         if (method === 'PATCH') { w.pullPatches.push({ number: Number(m[1]), ...fields }); if (!w.pullsDown) pr.state = fields.state || pr.state; return w.pullsDown ? bad('gh: Server Error (HTTP 502)') : ok('{}'); }
-        return ok(JSON.stringify({ number: Number(m[1]), state: pr.state, merged: false, head: { sha: pr.headSha || 'b'.repeat(40) }, base: { ref: 'trunk' } }));
+        return ok(JSON.stringify({ ...pullJson(pr), number: Number(m[1]) }));
+      }
+      m = /^repos\/[^/]+\/[^/]+\/actions\/workflows\/([^/]+)\/runs\?(.*)$/.exec(p);
+      if (m) {
+        const want = new URLSearchParams(m[2]).get('head_sha');
+        const workflow = decodeURIComponent(m[1]);
+        const rows = w.runs.filter((r) => r.headSha === want && (!r.workflow || r.workflow === workflow));
+        return ok(JSON.stringify({ workflow_runs: rows.map((r) => ({ id: r.id, event: r.event, status: r.status, conclusion: r.conclusion || null, head_sha: r.headSha, created_at: r.createdAt || null })) }));
+      }
+      m = /^repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/jobs$/.exec(p);
+      if (m) return lineList(w.jobs.get(Number(m[1])) || []);
+      m = /^repos\/[^/]+\/[^/]+\/actions\/jobs\/(\d+)\/logs$/.exec(p);
+      if (m) return w.logs.has(Number(m[1])) ? ok(w.logs.get(Number(m[1]))) : bad('gh: Not Found (HTTP 404)');
+      m = /^repos\/[^/]+\/[^/]+\/git\/ref\/heads\/(.+)$/.exec(p);
+      if (m) { const s = remoteSha(decodeURIComponent(m[1])); return s ? ok(JSON.stringify({ object: { sha: s } })) : bad('gh: Not Found (HTTP 404)'); }
+      m = /^repos\/[^/]+\/[^/]+\/git\/refs\/heads\/(.+)$/.exec(p);
+      if (m && method === 'DELETE') {
+        const branch = decodeURIComponent(m[1]);
+        if (!remoteSha(branch)) return bad('gh: Reference does not exist (HTTP 422)');
+        sh(bare, 'update-ref', '-d', `refs/heads/${branch}`);
+        return ok('');
+      }
+      m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(p);
+      if (m) return lineList(w.events_);
+      m = /^repos\/[^/]+\/[^/]+\/collaborators\/([^/]+)\/permission$/.exec(p);
+      if (m) {
+        const permission = w.permissions[decodeURIComponent(m[1])];
+        return permission ? ok(JSON.stringify({ permission, role_name: permission })) : bad('gh: Not Found (HTTP 404)');
       }
       if (p === 'user') return w.userDown ? bad('gh: Server Error (HTTP 502)') : ok(JSON.stringify({ login: 'engine-bot' }));
       return bad(`fake gh: no route for ${a.join(' ')}`);

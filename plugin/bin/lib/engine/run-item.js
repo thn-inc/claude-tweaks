@@ -11,6 +11,8 @@
 //                                                read from GitHub, and a kill or a failed read among them, costs no worker
 //   last build·commit                         -> Test
 //   last test·affected                        -> done (`tested`)
+//   a passed review·read, and every merge step -> Merge's next step (merge.js phaseOfMerge), before `tested` is read
+//   `ending` set                              -> the end without a merge is repeated (end.js), before `held` is read
 // A trip back sets last to build·implement try 0 with `ends` empty and a new visit. `committing`, `worker` and `engine` on
 // the checkpoint say a commit, a worker step or Test was under way when the run stopped.
 //
@@ -51,6 +53,8 @@ const {
   endWaits, waitFor, waitSetup, allowanceGate, hold, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
+const merge = require('./merge');
+const end = require('./end');
 
 const { collapse, faultText } = require('./files');
 const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED } = shapes.STEPS;
@@ -79,17 +83,19 @@ function materialOf(s, cp) {
 // A trip back to Build: the next step's material is on disk before the event that sends the item back, and the move takes
 // `startTree` (the tree that was judged or tested) and the card as the new start. `material()` is asked here, so whatever
 // fails between Test's end and its move is one fault: `engine` is cleared, and the step is repeated by the next run. A
-// third trip holds the item instead.
-function tripBack(s, cp, { reason, where, tryNo, startTree, material, added }) {
+// third trip holds the item instead. `patch` is more of the same move, applied after the trip's own keys (Merge clears its
+// pull request and `allowed`, a conflict names the new branch); `resetTrips` (a `change` answer only) skips the third-trip
+// check and starts the count again from zero. A trip back always leaves the item not tested.
+function tripBack(s, cp, { reason, where, tryNo, startTree, material, added, patch = {}, resetTrips = false }) {
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
-  if (cp.roundTrips >= s.proc.roundTrips) {
+  if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
     return hold(s, {
       reason: 'third-trip-back', where, found: [`a third trip back to build would be needed (${reason}); it takes a decision from you`],
       checked: `the item has made ${cp.roundTrips} of its ${s.proc.roundTrips} trips back (${reason} would be the next)`,
     });
   }
   const visit = (cp.visit || 1) + 1;
-  const trips = cp.roundTrips + 1;
+  const trips = resetTrips ? 0 : cp.roundTrips + 1;
   let startCard;
   try {
     checkpoint.writeMaterial(s.itemDir, { ...material(), forVisit: visit, added });
@@ -98,8 +104,8 @@ function tripBack(s, cp, { reason, where, tryNo, startTree, material, added }) {
     put(s, { engine: null });
     throw new SetupFault(`the trip back to build could not be prepared: ${messageOf(err)}`, where);
   }
-  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
-  s.say(`${stepWord(where)}    ${reason} → back to build (trip ${trips} of ${s.proc.roundTrips})`);
+  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
+  s.say(`${stepWord(where)}    ${reason} → back to build${resetTrips ? ', the trip count starts again' : ` (trip ${trips} of ${s.proc.roundTrips})`}`);
   return null;
 }
 
@@ -161,6 +167,7 @@ async function workspacePhase(s, cp) {
 
 function phaseOf(cp) {
   const is = (where) => cp.last.station === where.station && cp.last.step === where.step;
+  if (merge.phaseOfMerge(cp) !== null) return 'merge';
   if (is(CLAIM)) return 'workspace';
   if (is(WORKSPACE)) return 'implement';
   if (is(IMPLEMENT)) return cp.last.try > (cp.ends || []).length ? 'checks' : 'implement';
@@ -496,22 +503,33 @@ async function resumePrelude(s) {
 
 // ---- the loop ----
 
+// The end a checkpoint's `ending` records, repeated: at the Merge step the item was at, else at Build (a take-out at Accept
+// is after clean-up, also a Merge step). `ready` goes only on a stop.
+function endAgain(s, cp) {
+  const where = cp.last.station === shapes.STEPS.OPEN.station ? { station: cp.last.station, step: cp.last.step } : IMPLEMENT;
+  return end.endWithoutMerge(s, cp, { why: cp.ending, where, removeReady: cp.ending === 'stop' });
+}
+
 async function drive(s) {
   for (;;) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     if (s.deps.between) s.deps.between();
     const cp = checkpoint.readCheckpoint(s.itemDir);
+    // an end without a merge that did not finish (a failed release keeps the folder and `ending`): it is repeated, not held
+    if (cp.ending) return { ...endAgain(s, cp), taken: true };
     // an item that had ended before this run began (a phase that ends one returns its own result): said, and left as it is
     if (cp.held) { s.say(`held (${cp.held.reason}): ${cp.held.text}`); return { end: 'held', reason: cp.held.reason, text: cp.held.text, taken: true, before: true }; }
-    if (cp.tested) { s.say('already passed Test; a later part goes on from here'); return { end: 'tested', reason: null, taken: true, before: true }; }
+    const mergePhase = merge.phaseOfMerge(cp);
+    if (!mergePhase && cp.tested) { s.say('already passed Test; a later part goes on from here'); return { end: 'tested', reason: null, taken: true, before: true }; }
     const phase = phaseOf(cp);
     let out = null;
-    if (phase === 'workspace') out = await workspacePhase(s, cp);
+    if (phase === 'merge') out = await merge.runMerge(s, cp, { phase: mergePhase, tripBack, materialOf });
+    else if (phase === 'workspace') out = await workspacePhase(s, cp);
     else if (phase === 'implement') out = await implementPhase(s, cp);
     else if (phase === 'checks') out = await checksPhase(s, cp);
     else if (phase === 'test') out = await testPhase(s, cp);
     else out = { end: 'faulted', reason: 'checkpoint', text: `${s.where}: its checkpoint's last step ${collapse(`${cp.last.station} · ${cp.last.step}`)} is not one this engine knows` };
-    if (!out || out.end === 'held' || out.end === 'tested') endWaits(s, 'setup'); // the item moved past the fault, or ended; a wait or a fault leaves the setup wait open
+    if (!out || ['held', 'tested', 'merged', 'stopped'].includes(out.end)) endWaits(s, 'setup'); // the item moved past the fault, or ended; a wait or a fault leaves the setup wait open
     if (out) return { ...out, taken: true };
   }
 }
@@ -538,7 +556,7 @@ async function failure(s, err) {
 
 // ctx: { github, slug, number, dir, account, runId, now, mode, process, unchecked, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main) }
 // deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, workerDeps, claimIssue, between, onTaken, ... }
-// -> { end: 'tested' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused', reason, text, taken, stop?, before? };
+// -> { end: 'tested' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused' | 'merged' | 'stopped', reason, text, taken, stop?, before? };
 //    `stop` is true when the fault is the setup's and ends the engine's run, not only the item's; `before` when the item was
 //    held or tested already.
 async function runItem({ ctx, deps, signal }) {

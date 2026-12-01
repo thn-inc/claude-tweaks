@@ -59,8 +59,8 @@ const HUB = 'github.com';
 const MINUTE = 60 * 1000;
 const SIGNAL_CODES = Object.freeze({ SIGHUP: 129, SIGINT: 130, SIGTERM: 143 });
 const USAGE = 'usage: engine once [#N ...] [--unchecked]';
-// A wait the process stays up for: the allowance comes back by itself.
-const STAY_UP = new Set(['tokens', 'no-allowance']);
+// A wait the process stays up for: the allowance comes back by itself, and a pull request's CI run ends by itself.
+const STAY_UP = new Set(['tokens', 'no-allowance', 'ci']);
 
 const hhmm = (iso) => { const m = /^\d{4}-\d\d-\d\dT(\d\d:\d\d)/.exec(typeof iso === 'string' ? iso : ''); return m ? m[1] : '--:--'; };
 const pick = (env, keys) => Object.fromEntries(keys.filter((k) => typeof env[k] === 'string').map((k) => [k, env[k]]));
