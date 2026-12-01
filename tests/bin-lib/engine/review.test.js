@@ -110,6 +110,20 @@ test('a where with no line is never a twin: two empty, two bare paths, and a pre
   assert.deepStrictEqual(doc.findings.slice(2).map((f) => f.state), ['filing', 'filing', 'filing', 'filing']);
 });
 
+test('an open finding reported again at its where is that finding: no second entry; a where with no line, or a fixed one, gets its own', () => {
+  const prev = { v: 1, readings: READINGS(), pass: { worker: 'w1' }, findings: [
+    { id: 'f1', inside: true, ship: false, where: 'src/a.js:2', text: 'The new line drops the error.', state: 'open' },
+  ] };
+  const merge = (raw, verdicts = {}) => F.mergePass(prev, reply([finding({ ship: false, ...raw })], { verdicts }), { hunks: HUNKS, worker: 'w2' });
+  // the second pass omits the verdict for f1 and reports its defect again
+  const again = merge({ where: './src/a.js:2', text: 'The new line still drops the error.' });
+  assert.deepStrictEqual(again.findings.map((f) => [f.id, f.state]), [['f1', 'open']]);
+  assert.strictEqual(F.openFindings(again).length, 1);
+  assert.strictEqual(F.openSize(again), prev.findings[0].text.length);
+  assert.deepStrictEqual(merge({ where: 'src/a.js' }).findings.map((f) => [f.id, f.state]), [['f1', 'open'], ['f2', 'open']]);
+  assert.deepStrictEqual(merge({ where: 'src/a.js:2' }, { f1: 'fixed' }).findings.map((f) => [f.id, f.state]), [['f1', 'fixed'], ['f2', 'open']]);
+});
+
 // Nothing at mergePass time tells a same-pass repeat from its first: both are 'filing' and each gets its own id, so
 // the filing step (not this module) is what files one issue per where.
 
@@ -140,7 +154,7 @@ test('AC7.1: a yes reading changes no routing', () => {
   assert.deepStrictEqual(route(false), ['listed', 'open', 'filing', 'listed']);
 });
 
-test('noOpenFinding: false for open, true for listed/fixed/filed #N, false when missing or invalid', () => {
+test('noOpenFinding: false for open, true for listed/fixed/filed #N/filing, false when missing or invalid', () => {
   const dir = scratchDir('review-open-');
   assert.strictEqual(F.noOpenFinding(dir), false);
   const put = (states) => F.writeFindings(dir, {
@@ -148,6 +162,9 @@ test('noOpenFinding: false for open, true for listed/fixed/filed #N, false when 
     findings: states.map((state, i) => ({ id: `f${i + 1}`, inside: true, ship: true, where: 'src/a.js:1', text: `t${i}`, state })),
   });
   put(['listed', 'fixed', 'filed #3']);
+  assert.strictEqual(F.noOpenFinding(dir), true);
+  // an outside defect not yet filed is not open: it never sends the item back
+  put(['listed', 'filing']);
   assert.strictEqual(F.noOpenFinding(dir), true);
   put(['listed', 'open']);
   assert.strictEqual(F.noOpenFinding(dir), false);
@@ -243,7 +260,7 @@ test('AC2.1: an outside defect becomes a new issue with the reviewer\'s evidence
   assert.deepStrictEqual(Object.keys(fields).sort(), ['body', 'title']);
 });
 
-test('AC2.2: fileFinding returns the number the fake created, for the state to name', (t) => {
+test('AC2.2: a second finding filed returns the next number the fake created', (t) => {
   const w = world(t);
   fileIt(w);
   assert.strictEqual(fileIt(w, { ...FILED, id: 'f2' }).number, 901);
@@ -458,7 +475,7 @@ test('diffText is the whole branch diff against the base', () => {
 // ---- Review in the step machine (#6385, Task 4) ----
 
 const { runItem } = require(path.join(LIB, 'run-item'));
-const { runWith, cardText } = require('./engine-world');
+const { runWith, cardText, cliDeps } = require('./engine-world');
 
 const goItem = (w, extra) => runWith(w, runItem, extra);
 const editIt = (text = 'x', act) => ({ act: act || (({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${text}\n`)), card: cardText('done') });
@@ -674,7 +691,7 @@ test('inside + ship no sends the item back to Build with the finding as material
   assert.ok(w.lines.includes('#7 review · read finding → back to build (trip 1 of 2)'), w.lines.join('\n'));
 });
 
-test('the sent-back and held lines at review·read are built on the 21-character step column', async (t) => {
+test('the held line at review·read is built on the 21-character step column', async (t) => {
   const { stepColumn } = require(path.join(LIB, 'item-state'));
   assert.strictEqual(stepColumn(shapes.STEPS.READ), 'review · read        ');
   assert.strictEqual(stepColumn(shapes.STEPS.READ).length, 21);
@@ -826,12 +843,81 @@ test('a filed issue cannot mention an account or link an issue from the reviewer
     assert.ok(!/(?<!\w)@[A-Za-z]/.test(s), s);
     assert.ok(s.includes('@\u200Dparam') && s.includes('#\u200D12'), s);
   }
-  assert.ok(body.includes('Mail me@example.com or a.b@example.com, the end.@\u200Doctocat'), 'an email address is left as it is; .@ is a mention');
+  assert.ok(body.includes('Mail [redacted] or [redacted], the [redacted]'), 'an email address is redacted before the text is made inert');
   assert.ok(!/#1[0-9]|#3/.test(body.replace(/\n[^\n]*$/, '')), body);
   assert.ok(body.includes('#\u200D3'));
   assert.strictEqual(body.split('\n').pop(), F.markerOf({ slug: SLUG, number: 7, id: 'f1' }));
   assert.ok(body.startsWith('The engine\'s reviewer of #7 found'), 'the engine\'s own reference to the item stays a link');
   assert.deepStrictEqual(fileIt(w, f), { ok: true, number: 900, found: true }, 'a restart still finds it');
+});
+
+test('a secret-shaped value in an outside finding is redacted from the filed body and title; a second call still finds the issue', (t) => {
+  const w = world(t);
+  // built from parts, so no token-shaped literal sits in this file
+  const secret = ['gh', 'p_', 'A1b2C3d4E5f6G7h8I9j0', 'K1l2M3n4O5p6Q7r8'].join('');
+  const f = { ...FILED, text: `The client logs ${['tok', 'en'].join('')}=${secret} on every retry.` };
+  assert.deepStrictEqual(fileIt(w, f), { ok: true, number: 900, found: false });
+  const { body, title } = w.created[0];
+  for (const s of [body, title]) assert.ok(!s.includes(secret) && !s.includes('A1b2C3d4'), s);
+  assert.ok(body.includes('=[redacted] on every retry.'), body);
+  assert.strictEqual(f.text.includes(secret), true, 'the finding itself is not changed');
+  assert.deepStrictEqual(fileIt(w, f), { ok: true, number: 900, found: true });
+  assert.strictEqual(w.created.length, 1);
+});
+
+test('two findings withheld whole under one marker are two issues: the withheld body keeps a fingerprint of each text', (t) => {
+  const w = world(t);
+  // an unterminated quoted credential is withheld whole by the redactor's screen
+  const withheld = (tail) => ({ ...FILED, text: `${['pass', 'word'].join('')}: "${tail}` });
+  assert.deepStrictEqual(fileIt(w, withheld('first')), { ok: true, number: 900, found: false });
+  assert.ok(/\(text withheld: credential-shaped\) \(fingerprint [0-9a-f]{16}\)/.test(w.created[0].body), w.created[0].body);
+  assert.ok(!w.created[0].body.includes('first'), w.created[0].body);
+  // the same id from a later run of the item, a different text: a new issue, not the first one found again
+  assert.deepStrictEqual(fileIt(w, withheld('second')), { ok: true, number: 901, found: false });
+  assert.deepStrictEqual(fileIt(w, withheld('first')), { ok: true, number: 900, found: true });
+  assert.strictEqual(w.created.length, 2);
+});
+
+test('the readings keep only their three keys, and a long why is cut on the finished event; findings.json validates', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  const base = READINGS();
+  const readings = { ...base, extra: 'not a reading', instruction: { ...base.instruction, why: 'w'.repeat(5000), more: 1 } };
+  w.reviewQueue.push({ reply: JSON.stringify({ readings, findings: [], verdicts: {} }) });
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  const fin = w.events().find((e) => e.kind === 'finished' && e.station === 'review');
+  assert.deepStrictEqual(Object.keys(fin.readings).sort(), ['asked', 'instruction', 'sensitive']);
+  assert.deepStrictEqual(Object.keys(fin.readings.instruction).sort(), ['why', 'yes']);
+  assert.ok(fin.readings.instruction.why.length <= 300, `${fin.readings.instruction.why.length}`);
+  assert.ok(fin.readings.instruction.why.endsWith('...'));
+  assert.deepStrictEqual(shapes.validateEvent(fin), { ok: true, errors: [] });
+  const doc = findingsDoc(w);
+  assert.deepStrictEqual(shapes.validateFindings(doc), { ok: true, errors: [] });
+  assert.deepStrictEqual(Object.keys(doc.readings).sort(), ['asked', 'instruction', 'sensitive']);
+  assert.deepStrictEqual(Object.keys(doc.readings.instruction).sort(), ['why', 'yes']);
+});
+
+test('an item tested under the previous release that waits on its allowance at Review is picked up again by the engine in the same run', async (t) => {
+  const engine = require(path.join(LIB, '..', '..', 'engine'));
+  const w = world(t);
+  w.queue.push(editIt());
+  await goItem(w);
+  const old = { ...w.cp(), tested: true, last: { station: 'test', step: 'affected', try: 1 }, ends: [] };
+  delete old.reviewed;
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify(old));
+  w.allowance({ weeklyLeft: 5 }); // under the reserve: the item waits for tokens
+  const { deps, out } = cliDeps(w);
+  let sleeps = 0;
+  // the minute's wait: the allowance is back after it
+  deps.sleep = async () => { sleeps += 1; w.allowance(); };
+  await engine.run(['once', '#7'], deps);
+  assert.strictEqual(sleeps, 1, out.join(''));
+  assert.ok(w.events().some((e) => e.kind === 'waiting' && e.reason === 'tokens'));
+  const cp = w.cp();
+  assert.strictEqual(cp.tested, false);
+  assert.strictEqual(cp.reviewed, true, out.join(''));
+  assert.strictEqual(w.reviewLaunches.length, 2);
 });
 
 test('a reply with more new outside defects to file than the limit holds the item and files nothing', async (t) => {

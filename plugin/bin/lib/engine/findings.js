@@ -1,6 +1,7 @@
 'use strict';
 // The Review step's findings: a reviewer's reply parsed, each finding routed to a state, and the item's
-// findings.json written and read. Pure apart from the two file functions. Routing is by the finding's own two
+// findings.json written and read. Pure apart from the two file functions, the reads of the working copy that place a
+// where, and fileFinding's GitHub calls. Routing is by the finding's own two
 // booleans and where it points, never by a reading: a yes reading changes the verdict elsewhere, not the route.
 const path = require('node:path');
 const files = require('./files');
@@ -8,6 +9,12 @@ const { collapse } = files;
 const shapes = require('./shapes');
 const { canonicalPath } = require('../issues/blast-radius');
 const { canonicalRealpath, lstatType } = require('../path-guard');
+const crypto = require('node:crypto');
+const { redactOrWithhold } = require('../walkthrough/redact');
+const { WITHHELD_TEXT } = require('../wrap-up/packet-contract');
+
+// 16 hex characters of the text's sha256: tells two withheld findings apart without showing either.
+const fingerprintOf = (t) => crypto.createHash('sha256').update(String(t)).digest('hex').slice(0, 16);
 
 const FINDINGS_FILE = 'findings.json';
 const MAX_REPLY_BYTES = 64 * 1024;
@@ -60,7 +67,10 @@ function parseReply(text, { openIds = [] } = {}) {
       if (openIds.includes(id) && (v === 'fixed' || v === 'still open')) verdicts[id] = v;
     }
   }
-  return { ok: true, reply: { readings: obj.readings, findings, verdicts } };
+  // The three readings and nothing else: they ride on an event that leaves this machine, so no other key of the reply goes with them.
+  const reading = (r) => ({ yes: r.yes, why: r.why });
+  const readings = { instruction: reading(obj.readings.instruction), sensitive: reading(obj.readings.sensitive), asked: obj.readings.asked };
+  return { ok: true, reply: { readings, findings, verdicts } };
 }
 
 // The path a `+++` header names: git C-quotes a path with odd bytes ("b/sp\303\251c.js"); /dev/null names none.
@@ -173,12 +183,17 @@ function mergePass(prev, reply, { hunks, worker, workDir }) {
     return m ? Math.max(max, Number(m[1])) : max;
   }, 0);
   const seen = findings.filter((f) => f.state === 'filing' || isFiled(f.state));
+  const stillOpen = findings.filter((f) => f.state === 'open');
   for (const raw of reply.findings) {
     const inside = insideOf(raw, hunks, { workDir });
     let state;
     if (raw.ship) state = 'listed';
-    else if (inside) state = 'open';
-    else {
+    else if (inside) {
+      // an open finding reported again at its where is that finding: no second entry, so Build is handed it once and
+      // the open size counts it once; a where with no line is never a twin
+      if (stillOpen.some((f) => sameWhere(f.where, raw.where, { hunks, workDir }))) continue;
+      state = 'open';
+    } else {
       const twin = seen.find((f) => sameWhere(f.where, raw.where, { hunks, workDir }));
       state = twin ? twin.state : 'filing';
     }
@@ -250,13 +265,18 @@ function shownText(text, room) {
 
 // Files an outside defect as a new issue, once. Looks first (the list covers a restart seconds after a create, the search
 // one after more than 100 newer issues), and a failed lookup is a failure, never a create: it could file twice.
-// `scrub` names this machine's paths in the reviewer's where and text before either is made public; a where under
-// `workDir` is shown as the diff names it.
+// `scrub` names this machine's paths in the reviewer's where and text before either is made public, and the redactor
+// replaces a secret-shaped value the reviewer read (or withholds the text whole); a where under `workDir` is shown as the
+// diff names it. findings.json keeps the text as the reviewer wrote it: it stays on this machine.
 // -> { ok: true, number, found } | { ok: false, detail }.
 function fileFinding({ github, slug, number, finding, scrub = (t) => String(t), workDir = null }) {
   const marker = markerOf({ slug, number, id: finding.id });
-  const text = inert(scrub(finding.text));
-  const head = [`The engine's reviewer of #${number} found this outside what that item changed.`, '', `Where: ${codeSpan(collapse(scrub(shownWhere(finding.where, { workDir })), 300))}`, ''].join('\n');
+  const safe = (t) => redactOrWithhold(scrub(t)).text;
+  // the lookup below compares this text, the body's own, so a restart finds the issue it filed; a text withheld whole
+  // keeps a fingerprint of what the reviewer wrote, or every withheld finding of an item would match the first one filed
+  const shownBody = safe(finding.text);
+  const text = inert(shownBody === WITHHELD_TEXT ? `${shownBody} (fingerprint ${fingerprintOf(finding.text)})` : shownBody);
+  const head = [`The engine's reviewer of #${number} found this outside what that item changed.`, '', `Where: ${codeSpan(collapse(safe(shownWhere(finding.where, { workDir })), 300))}`, ''].join('\n');
   const shown = shownText(text, MAX_ISSUE_BODY - head.length - marker.length - 4);
   const lf = (s) => s.replace(/\r\n/g, '\n');
   // The marker must be a whole line (f1 is not f10), and the text is compared with line ends normalised.

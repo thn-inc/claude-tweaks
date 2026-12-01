@@ -14,9 +14,7 @@ const checkpoint = require('./checkpoint');
 const findings = require('./findings');
 const { launchWorker } = require('./worker');
 const { workerSteps, BRIEFS_DIR } = require('./shapes');
-const { checkLimits, fillBrief, materialSections, setup } = require('./build');
-
-const CUT_KINDS = Object.freeze(['earlier-try']);
+const { checkLimits, fillBrief, materialSections, setup } = require('./worker-material');
 
 function readStep(proc) {
   const step = workerSteps(proc).get('review.read');
@@ -36,7 +34,7 @@ function reviewInput({ proc, brief, card, material = {} }) {
   const slot = String(card === undefined || card === null ? '' : card);
   const parts = [head, `## Task so far\n${slot}`];
   const sizes = { brief: head.length, card: slot.length, material: {} };
-  const { sections, sizes: kindSizes } = materialSections({ limits: step.material, cutKinds: CUT_KINDS, material });
+  const { sections, sizes: kindSizes } = materialSections({ limits: step.material, material });
   Object.assign(sizes.material, kindSizes);
   if (sections.length) parts.push(`## Material\n${sections.join('\n\n')}`);
   sizes.total = sizes.brief + sizes.card + Object.values(sizes.material).reduce((a, b) => a + b, 0);

@@ -190,7 +190,7 @@ Load the project skill `engine-crash-and-signal-tests` before writing the restar
 - In those eight: a run that reached `tested` now goes on through Review: `end: 'tested'` → `'reviewed'`, `cp.tested === true` → `cp.reviewed === true` with `last` `review · read`, and event lists gain Review's `started`/`finished`. Each edit keeps the test's own point; none is deleted.
 - Test: `tests/bin-lib/engine/review.test.js`
 
-Consumers of the end state (Consumer-enumeration): `run-item.js` `drive`/`resumePrelude` (terminal check moves to `reviewed`); `engine.js` `nextItem` (skip list, additive); `admit.js` `othersIn` (active filter); `checkpoint.js` validator; the tests above. `tested` is no longer written; a checkpoint from the previous release with `tested: true` and `last: test · affected` goes on into Review when named (its review `started` move writes `tested: false`).
+Consumers of the end state (Consumer-enumeration): `run-item.js` `drive`/`resumePrelude` (terminal check moves to `reviewed`); `engine.js` `nextItem` (skip list, additive); `admit.js` `othersIn` (active filter); `checkpoint.js` validator; the tests above. `tested` is no longer written; a checkpoint from the previous release with `tested: true` and `last: test · affected` goes on into Review when named (Review's start writes `tested: false` before anything there can wait, so `nextItem`'s skip does not drop an item that waits).
 
 **Interfaces:**
 - Consumes: Task 3's `runReview`, `diffText`; Task 1's `readFindings`, `openFindings`, `openSize`, `findingMaterial`.
