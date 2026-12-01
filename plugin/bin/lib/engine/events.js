@@ -23,17 +23,13 @@ function accountName(env = process.env) {
 }
 
 const newKey = () => files.hex(8);
-const isoOf = (now) => {
-  const v = typeof now === 'function' ? now() : now;
-  return (v instanceof Date ? v : new Date(v === undefined ? Date.now() : v)).toISOString();
-};
 
 // Fill what the move does not carry. A field the caller set (a replayed event's key, at, account) is kept.
 function completeEvent({ event, now, account }) {
   const out = { ...event };
   out.v = event.v ?? EVENT_VERSION;
   out.key = event.key ?? newKey();
-  out.at = event.at ?? isoOf(now);
+  out.at = event.at ?? files.isoOf(now);
   out.order = event.order ?? null;
   out.account = event.account ?? account;
   return out;

@@ -75,10 +75,6 @@ function itemDir(dir, repoName, number) {
 }
 
 const file = (item, name) => path.join(item, name);
-const isoOf = (now) => {
-  const v = typeof now === 'function' ? now() : now;
-  return (v instanceof Date ? v : new Date(v === undefined ? Date.now() : v)).toISOString();
-};
 
 function readJson(item, name) {
   const text = files.readText(file(item, name));
@@ -97,7 +93,7 @@ function readCheckpoint(item) {
 }
 
 function writeCheckpoint(item, checkpoint, now) {
-  const next = { ...checkpoint, at: isoOf(now) };
+  const next = { ...checkpoint, at: files.isoOf(now) };
   const errors = checkpointErrors(next);
   if (errors.length) throw named('CHECKPOINT_INVALID', `refusing to write an invalid checkpoint: ${errors.join('; ')}`);
   files.writeJsonAtomic(file(item, 'checkpoint.json'), next);

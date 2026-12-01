@@ -60,10 +60,6 @@ function bootId({ platform = process.platform, exec: runCommand, readFile = (f) 
 const sameBoot = (a, b) => a === null || b === null || a === b;
 
 const hashOf = (text) => crypto.createHash('sha1').update(text).digest('hex').slice(0, 16);
-const toIso = (now) => {
-  const v = typeof now === 'function' ? now() : now;
-  return (v instanceof Date ? v : new Date(v === undefined ? Date.now() : v)).toISOString();
-};
 
 function parseOwner(text) {
   try {
@@ -128,7 +124,7 @@ function acquire({ dir, pid, bootId: boot, alive, now }) {
   }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const nonce = files.hex(8);
-  const mine = JSON.stringify({ pid, bootId: boot, since: toIso(now), nonce });
+  const mine = JSON.stringify({ pid, bootId: boot, since: files.isoOf(now), nonce });
   let lost = null;
   for (let attempt = 0; attempt < ACQUIRE_ATTEMPTS; attempt++) {
     files.refuseLink(lockFile(dir));
@@ -148,7 +144,7 @@ function acquire({ dir, pid, bootId: boot, alive, now }) {
 // chain, so freeing this name would let another win it too, and both would rename. The cost: if the caller survives its
 // throw, takeover stays refused until it exits; its own retry also meets its own live take file.
 function takeOver({ dir, stale, mine, pid, bootId: boot, alive, nonce, now }) {
-  const takeText = JSON.stringify({ pid, bootId: boot, since: toIso(now), nonce });
+  const takeText = JSON.stringify({ pid, bootId: boot, since: files.isoOf(now), nonce });
   const dead = [];
   let own = null;
   let name = `lock.take-${hashOf(stale)}`;

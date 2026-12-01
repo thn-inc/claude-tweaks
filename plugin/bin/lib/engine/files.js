@@ -7,6 +7,12 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { lstatType } = require('../path-guard');
 
+// A clock reading (a Date, a time, or a function returning either; absent means now) as an ISO string.
+const isoOf = (now) => {
+  const v = typeof now === 'function' ? now() : now;
+  return (v instanceof Date ? v : new Date(v === undefined ? Date.now() : v)).toISOString();
+};
+
 const hex = (bytes = 8) => crypto.randomBytes(bytes).toString('hex');
 
 // Text from outside the engine (a file's value, a tool's output) as one printable run for a status line: control
@@ -125,4 +131,4 @@ function sweepEngine(dir, opts) {
   return { removed, failed };
 }
 
-module.exports = { hex, oneLine, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine, removeTree };
+module.exports = { isoOf, hex, oneLine, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine, removeTree };
