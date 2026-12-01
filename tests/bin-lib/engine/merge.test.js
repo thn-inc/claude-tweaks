@@ -637,6 +637,19 @@ test('the facts pass that goes on to land records the diff\'s guarded files, as 
   assert.deepStrictEqual(clean.cp().guardedTouched, []);
 });
 
+test('guardedTouched is judged by the card before the merge: a change that edits the guarded list is not judged by its own edit', async (t) => {
+  const w = await opened(t, { file: GUARDED });
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'guarded-file');
+  comment(w, '/answer merge');
+  const CARD = '.claude-tweaks/project-card.yml';
+  // the merge brings the change's own edit of the card: no guarded glob is left on the default branch afterwards
+  w.onMerge = () => w.files.set(CARD, { ...w.files.get(CARD), text: w.files.get(CARD).text.replace(/^guarded:[\s\S]*?\n(?=\S)/m, 'guarded: []\n') });
+  assert.strictEqual((await go(w)).end, 'merged');
+  assert.ok(w.files.get(CARD).text.includes('guarded: []'), 'the hook rewrote the card after the merge');
+  assert.deepStrictEqual(w.cp().guardedTouched, [GUARDED]);
+});
+
 test('AC2.2: a merge answer to a guarded-file hold lands it when main has not moved', async (t) => {
   const w = await heldGuarded(t);
   const commit = w.cp().commit;

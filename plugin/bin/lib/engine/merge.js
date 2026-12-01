@@ -301,6 +301,7 @@ function conflictTrip(s, cp, { files: conflicted, where, tripBack, materialOf })
 // The diff's files that match the card's guarded globs, as the "no guarded file" fact reads them (`paths.matching`): what Accept
 // shows, a file a merge answer let through among them. The facts judged this diff (the land step pins the head they judged), and
 // a merge answer goes on to land without a facts pass of its own, so the list is read here, not carried from the facts pass.
+// Called before the merge call only: afterwards the default branch's card is the one the change itself may have edited.
 // null when the card or the diff cannot be read: Accept then says the list was not recorded.
 function guardedOf(s, cp) {
   try {
@@ -314,13 +315,18 @@ async function landStep(s, cp) {
   const began = s.now();
   const pr = pulls.pull(s.github, s.slug, cp.pr);
   let mergeCommit = null;
-  if (pr.merged) mergeCommit = pr.mergeCommit; // merged by hand since the facts step
+  // read before the merge call: main then still lacks the change, so the card is the one the facts judged the diff against
+  // (after it, a change that edits the card's guarded list would be judged by its own edit). Merged by hand since the facts
+  // step: main holds the change already, so nothing is read and Accept says the list was not recorded.
+  let guardedTouched = null;
+  if (pr.merged) mergeCommit = pr.mergeCommit;
   else {
     if (pr.headSha !== cp.commit) {
       say(s, `${word(LAND)}         the head of pull request #${cp.pr} moved since the facts were checked; they are checked again`);
       put(s, { last: { ...CI, try: 1 } });
       return null;
     }
+    guardedTouched = guardedOf(s, cp);
     const r = pulls.squashMerge(s.github, s.slug, cp.pr, { sha: cp.commit, title: titleOf(s) });
     if (!r.ok && r.conflict) {
       // GitHub's 409: the head moved during the call. A head that reads the same still is no move: a fault of the setup,
@@ -333,7 +339,7 @@ async function landStep(s, cp) {
     if (!r.ok) return waitSetup(s, `GitHub did not merge pull request #${cp.pr}: ${r.detail}`, LAND);
     mergeCommit = r.sha;
   }
-  mv(s, { mergeCommit, guardedTouched: guardedOf(s, cp), last: { ...LAND, try: 1 } }, finished(s, LAND, began));
+  mv(s, { mergeCommit, guardedTouched, last: { ...LAND, try: 1 } }, finished(s, LAND, began));
   say(s, `${word(LAND)}         merged as ${sha7(mergeCommit)} (pull request #${cp.pr})`);
   return null;
 }

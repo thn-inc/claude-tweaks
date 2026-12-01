@@ -217,6 +217,7 @@ function world(t, opts = {}) {
         if (!pr) return bad('gh: Not Found (HTTP 404)');
         if (w.mergeRefused) return bad(`gh: ${w.mergeRefused} (HTTP 405)`);
         if (fields.sha !== (pr.headAtMerge || headOf(pr))) return bad('gh: Head branch was modified. Review and try the merge again. (HTTP 409)');
+        if (w.onMerge) w.onMerge(pr); // a test's hook: what the merge changes on the default branch
         Object.assign(pr, { state: 'closed', merged: true, mergeCommit: sha(), mergeTitle: fields.commit_title, mergeMethod: fields.merge_method });
         return ok(JSON.stringify({ merged: true, sha: pr.mergeCommit, message: 'Pull Request successfully merged' }));
       }
