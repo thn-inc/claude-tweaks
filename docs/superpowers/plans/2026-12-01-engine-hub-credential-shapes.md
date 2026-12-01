@@ -210,7 +210,7 @@ Expected: PASS
   - `permissionsMissing(permissions) → string[]`: in `ENGINE_PERMISSIONS` key order, each name that is not an own key of the input, or whose input value is not `'write'` where the set says `'write'`. A non-object input reads as `{}`.
   - `VERSIONS.githubToken = 1`. Example `github-token.json`: `{"v":1,"host":"github.com","repo":"thn-inc/claude-tweaks","login":"dispatch-hub-5098[bot]","token":"example-token-not-a-real-credential","expiresAt":"2026-12-09T12:39:30Z","permissions":{"actions":"read","checks":"read","contents":"write","issues":"write","metadata":"read","pull_requests":"write"}}`.
 
-Proof(auth): `AC13.1`'s test builds a valid token file whose every string value carries the marker `MARKER-7f3a-secret`, breaks each of the seven fields in turn (removed, given a wrong type, `repo`/`expiresAt`/`permissions.contents` set to the bare marker) and asserts no error from `validateGithubToken` contains the marker; and `credential-scan.test.js` passes with `example-token-not-a-real-credential` in the tree, a value with no `ghs_`/`ghp_` shape.
+Proof(auth): `AC13.1`'s test builds a valid token file whose every string value carries the marker `MARKER-7f3a-secret`, breaks each of the seven fields in turn (removed, given a wrong type, `repo`/`expiresAt`/`permissions.contents` set to the bare marker) and asserts no error from `validateGithubToken` contains the marker; `credential-scan.test.js` passes (it scans `plugin/bin/` code for credential reads, not example files), and AC2.1 asserts the example token matches no GitHub token shape (`gh[pousr]_`, `github_pat_`, 40 hex).
 
 - [ ] **Step 1: Write the failing tests** in `shapes.test.js` (`TOKEN = JSON.parse(readExample('github-token.json'))`):
 

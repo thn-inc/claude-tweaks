@@ -747,6 +747,7 @@ test('a non-string source fails the identity validator', () => {
 });
 test('AC2.1: validateGithubToken fails with any one of its seven fields removed, and for a level not read or write', () => {
   assert.deepStrictEqual(validateGithubToken(TOKEN), { ok: true, errors: [] });
+  assert.doesNotMatch(TOKEN.token, /^(gh[pousr]_|github_pat_)|^[0-9a-f]{40}$/, 'the example token must not be shaped like a GitHub token');
   assert.strictEqual(TOKEN_FILE_REQUIRED.length, 7);
   for (const key of TOKEN_FILE_REQUIRED) { const c = copy(TOKEN); delete c[key]; assert.ok(validateGithubToken(c).errors.includes(`${key} is required`), key); }
   for (const k of ['host', 'login', 'token']) assert.ok(validateGithubToken({ ...TOKEN, [k]: '' }).errors.includes(`${k} must be a non-empty string`), k);
