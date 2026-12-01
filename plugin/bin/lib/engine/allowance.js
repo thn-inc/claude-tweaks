@@ -5,9 +5,8 @@
 //    missing, unreadable (does not parse, fails validateAllowance, or a readAt that is not a date or lies more than a
 //    minute ahead), no-reserve, stale (readAt more than ten minutes before `now`; the file's mtime is never used),
 //    other-account. `now` is injected. An age of exactly ten minutes is not older.
-//  - noFile(reason): missing, unreadable and no-reserve count as "no file". With no file, as with a stale file, no
-//    worker starts and the item waits (storyboard 12); no override exists. A valid file's reserve test (roomFor)
-//    always applies. Every failure result carries `path`, the allowance file's absolute path.
+//  - With no file, as with a stale file, no worker starts and the item waits (storyboard 12); no override exists. A
+//    valid file's reserve test (roomFor) always applies. Every failure result carries `path`, the allowance file's absolute path.
 const path = require('node:path');
 const files = require('./files');
 const { validateAllowance } = require('./shapes');
@@ -15,7 +14,6 @@ const { validateAllowance } = require('./shapes');
 // The ten minutes and the minute of clock skew are the allowance file's own freshness contract, not process data.
 const MAX_AGE_MS = 10 * 60 * 1000;
 const FUTURE_SKEW_MS = 60 * 1000;
-const NO_FILE = new Set(['missing', 'unreadable', 'no-reserve']);
 
 // readAt is an ISO date-time with Z or an offset: Date.parse alone also reads local-time and free-form text.
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -54,8 +52,6 @@ function roomFor(file) {
   return { ok: true, short: null };
 }
 
-const noFile = (reason) => NO_FILE.has(reason);
-
 const SOURCE_NOTE = Object.freeze({
   variable: 'the name came from CLAUDE_TWEAKS_ENGINE_ACCOUNT',
   'config-dir': 'the name came from CLAUDE_CONFIG_DIR and can differ from the launcher\'s form',
@@ -88,4 +84,4 @@ function waitingText(result, account) {
   }
 }
 
-module.exports = { readAllowance, roomFor, noFile, waitingText, MAX_AGE_MS, FUTURE_SKEW_MS };
+module.exports = { readAllowance, roomFor, waitingText, MAX_AGE_MS, FUTURE_SKEW_MS };
