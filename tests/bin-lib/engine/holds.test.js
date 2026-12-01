@@ -136,6 +136,32 @@ test('a question that cannot be posted holds nothing', (t) => {
   heldNothing(w);
 });
 
+test('a post that reports no comment id is not asked', (t) => {
+  const { w, s } = seeded(t);
+  w.commentNoId = true;
+  const holds = require(path.join(LIB, 'engine', 'holds'));
+  const r = holds.ask(s, checkpoint.readCheckpoint(w.itemDir), { ...desc(), where: shapes.STEPS.IMPLEMENT });
+  assert.deepStrictEqual(r, { ok: false, detail: 'GitHub reported no comment id' });
+});
+
+test('a failing clear of the engine does not mask the error that ended the question', (t) => {
+  const { w, s } = seeded(t, RUNNING);
+  w.commentReadsDown = true;
+  fs.chmodSync(w.itemDir, 0o500);
+  try {
+    assert.throws(() => hold(s, desc()), (err) => err.name === 'GithubError');
+  } finally { fs.chmodSync(w.itemDir, 0o700); }
+});
+
+test('a question line printed to the terminal is cut at 300 characters, keeping its spaces', (t) => {
+  const { w, s } = seeded(t);
+  hold(s, desc({ found: ['the worker met a gap it cannot settle: which?', `long  ${'y'.repeat(400)}`] }));
+  const long = w.lines.find((l) => l.includes('long  yyy'));
+  assert.ok(long, w.lines.join('\n'));
+  assert.strictEqual(long.length, 300);
+  assert.ok(long.endsWith('...') && long.includes('long  y'));
+});
+
 test('a question whose comments or own login cannot be read holds nothing: the read\'s GitHub error is thrown', (t) => {
   for (const down of ['commentReadsDown', 'userDown']) {
     const { w, s } = seeded(t, RUNNING);

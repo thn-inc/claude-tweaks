@@ -76,7 +76,7 @@ function world(t, opts = {}) {
     root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], launches: [], testRuns: [],
     issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
     reads: [], queue: [], testQueue: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0,
-    commentIds: 1000, commentsDown: false, commentReadsDown: false, userDown: false, ...opts,
+    commentIds: 1000, commentsDown: false, commentReadsDown: false, commentNoId: false, userDown: false, ...opts,
   };
   let n = 0;
   const sha = () => String(++n).padStart(40, 'a');
@@ -120,7 +120,7 @@ function world(t, opts = {}) {
         if (w.commentsDown) return bad('gh: Server Error (HTTP 502)');
         const id = ++w.commentIds;
         w.comments.push({ number: Number(m[1]), body: fields.body, id, login: 'engine-bot' });
-        return ok(JSON.stringify({ id }));
+        return ok(w.commentNoId ? '{}' : JSON.stringify({ id }));
       }
       if (p === 'user') return w.userDown ? bad('gh: Server Error (HTTP 502)') : ok(JSON.stringify({ login: 'engine-bot' }));
       return bad(`fake gh: no route for ${a.join(' ')}`);

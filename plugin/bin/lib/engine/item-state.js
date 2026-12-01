@@ -159,13 +159,17 @@ function cutAtLine(text, max) {
 // A hold is one question posted on the issue (holds.js), asked before the move: a question that cannot be posted holds
 // nothing. desc: { reason, where (IMPLEMENT when absent), found: [lines], checked, reading?, atFacts?, pr?, extra? (more
 // fields of `held`) }. The checkpoint's `held.text` is the first found line; the event carries the whole question.
+const PRINT_LINE_MAX = 300;
 function hold(s, desc) {
   const { reason, where = IMPLEMENT, found, extra = {} } = desc;
   if (!shapes.HELD_REASONS.includes(reason)) throw new Error(`${reason} is not a held reason`);
   const cp = checkpoint.readCheckpoint(s.itemDir);
   // A question that is not asked leaves no engine behind: the next run must not read a dead one as a restart.
   let asked;
-  try { asked = holds.ask(s, cp, { ...desc, where }); } catch (err) { put(s, { engine: null }); throw err; }
+  try { asked = holds.ask(s, cp, { ...desc, where }); } catch (err) {
+    try { put(s, { engine: null }); } catch { /* the put failure must not mask the error that matters */ }
+    throw err;
+  }
   if (!asked.ok) {
     put(s, { engine: null });
     throw new SetupFault(`the question could not be posted: ${asked.detail}`, where);
@@ -176,7 +180,11 @@ function hold(s, desc) {
   s.say(`${stepWord(where)}    held (${reason}):`);
   // the question's own lines keep their columns (s.say would collapse them); the marker line is the comment's alone
   const lines = asked.text.split('\n');
-  for (const line of lines.slice(0, -1)) if (line.trim() !== '' && s.deps.print) s.deps.print(printable(`#${s.number}  ${line}`));
+  for (const line of lines.slice(0, -1)) {
+    if (line.trim() === '' || !s.deps.print) continue;
+    const shown = printable(`#${s.number}  ${line}`);
+    s.deps.print(shown.length > PRINT_LINE_MAX ? `${shown.slice(0, PRINT_LINE_MAX - 3)}...` : shown);
+  }
   return { end: 'held', reason, text: one };
 }
 

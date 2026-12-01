@@ -22,8 +22,8 @@ function noOpenFinding(itemDir) {
   }
   const check = shapes.validateFindings(doc);
   if (!check.ok) return { ok: false, why: `the findings file is not valid: ${files.collapse(check.errors[0])}` };
-  const open = doc.findings.filter((f) => f.state === 'open').map((f) => f.id);
-  if (open.length) return { ok: false, why: `finding ${open.join(', ')} is open` };
+  const open = doc.findings.filter((f) => f.state === 'open').map((f) => files.collapse(f.id, 60));
+  if (open.length) return { ok: false, why: `${open.length === 1 ? 'finding' : 'findings'} ${open.join(', ')} ${open.length === 1 ? 'is' : 'are'} open` };
   return { ok: true, why: 'findings file: none open' };
 }
 

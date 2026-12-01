@@ -31,7 +31,15 @@ test('noOpenFinding passes for a valid file with no open finding, for each other
 test('noOpenFinding fails for an open finding', () => {
   const r = noOpenFinding(folder(doc([finding('f1', 'listed'), finding('f2', 'open'), finding('f3', 'open')])));
   assert.equal(r.ok, false);
-  assert.equal(r.why, 'finding f2, f3 is open');
+  assert.equal(r.why, 'findings f2, f3 are open');
+  assert.equal(noOpenFinding(folder(doc([finding('f2', 'open')]))).why, 'finding f2 is open');
+});
+
+test('noOpenFinding cuts a long finding id', () => {
+  const r = noOpenFinding(folder(doc([finding(`f${'x'.repeat(100)}`, 'open')])));
+  assert.equal(r.ok, false);
+  assert.ok(r.why.length < 90, r.why);
+  assert.match(r.why, /\.\.\. is open$/);
 });
 
 test('noOpenFinding fails for a missing file', () => {
