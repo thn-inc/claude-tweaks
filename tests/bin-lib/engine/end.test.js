@@ -1,0 +1,136 @@
+'use strict';
+// The one end without a merge (#6386, Task 7).
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
+const { endWithoutMerge } = require(path.join(LIB, 'engine', 'end'));
+const { makeState, SetupFault } = require(path.join(LIB, 'engine', 'item-state'));
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+const workspace = require(path.join(LIB, 'engine', 'workspace'));
+const claim = require(path.join(LIB, 'engine', 'claim'));
+const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+const { world, SLUG, MACHINE, MACHINE_ID } = require('./engine-world');
+
+const COMMIT = '4f2c9d1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const WHERE = { station: 'merge', step: 'facts' };
+
+function seeded(t, { pr = 52, claimed = true } = {}) {
+  const w = world(t);
+  const example = JSON.parse(readText(path.join(ENGINE, 'examples', 'checkpoint.json')));
+  fs.mkdirSync(path.join(w.itemDir, 'work'), { recursive: true });
+  fs.writeFileSync(path.join(w.itemDir, 'work', 'x.txt'), 'x');
+  const cp = { ...example, item: `${SLUG}#7`, branch: 'item/7-1', commit: COMMIT, pr, question: { id: 3, kind: 'guarded-file', offers: ['merge', 'change', 'stop'] } };
+  checkpoint.writeCheckpoint(w.itemDir, cp, new Date(w.now));
+  if (pr !== null) w.pulls.set(pr, { state: 'open' });
+  if (claimed) assert.strictEqual(claim.claimIssue({ github: w.github, slug: SLUG, number: 7, runId: w.ctx().runId, now: new Date(w.now), host: MACHINE, machine: MACHINE_ID }).ok, true);
+  const s = makeState({ ctx: w.ctx(), deps: w.deps() });
+  return { w, s, cp };
+}
+const closing = (w) => w.comments.filter((c) => c.body.includes('<!-- engine-end widgets#7 item/7-1 -->'));
+const stoppedEvents = (w) => w.events().filter((e) => e.kind === 'stopped');
+
+for (const [why, removeReady] of [['stop', true], ['grant-removed', false], ['take-out', false]]) {
+  test(`AC9.1: every end without a merge leaves the same things (${why})`, (t) => {
+    const { w, s, cp } = seeded(t);
+    const r = endWithoutMerge(s, cp, { why, where: WHERE, removeReady });
+    assert.strictEqual(r.end, 'stopped');
+    assert.strictEqual(r.reason, why);
+    assert.match(r.text, /item\/7-1/);
+    assert.match(r.text, /4f2c9d1/);
+    const c = closing(w);
+    assert.strictEqual(c.length, 1);
+    assert.strictEqual(c[0].body, `The engine stopped work on this item. The branch item/7-1 is kept at 4f2c9d1.\n<!-- engine-end widgets#7 item/7-1 -->`);
+    assert.deepStrictEqual(w.pullPatches, [{ number: 52, state: 'closed' }]);
+    assert.strictEqual(w.pulls.get(52).state, 'closed');
+    assert.strictEqual(fs.existsSync(w.itemDir), false);
+    assert.strictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true);
+    const ev = stoppedEvents(w);
+    assert.strictEqual(ev.length, 1);
+    assert.strictEqual(ev[0].reason, why);
+    assert.strictEqual(ev[0].station, 'merge');
+    const readyRemoved = w.labels.filter((l) => l.method === 'DELETE' && l.label === LABELS.READY);
+    assert.strictEqual(readyRemoved.length, removeReady ? 1 : 0);
+  });
+}
+
+test('a repeated end posts one closing comment and closes once', (t) => {
+  const { w, s, cp } = seeded(t);
+  const saved = readText(path.join(w.itemDir, 'checkpoint.json'));
+  endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: true });
+  fs.mkdirSync(path.join(w.itemDir, 'work'), { recursive: true });
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...JSON.parse(saved), ending: 'stop' }));
+  const again = endWithoutMerge(makeState({ ctx: w.ctx(), deps: w.deps() }), cp, { why: 'stop', where: WHERE, removeReady: true });
+  assert.strictEqual(again.end, 'stopped');
+  assert.strictEqual(closing(w).length, 1);
+  assert.strictEqual(w.pullPatches.length, 1);
+  assert.strictEqual(stoppedEvents(w).length, 1, 'the checkpoint already had ending: no second event');
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('a comment by another login with the marker does not count as the engine\'s', (t) => {
+  const { w, s, cp } = seeded(t);
+  w.comments.push({ number: 7, id: 5, login: 'someone', type: 'User', body: 'x\n<!-- engine-end widgets#7 item/7-1 -->' });
+  endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: false });
+  assert.strictEqual(closing(w).length, 2);
+});
+
+test('an end with no pull request closes nothing', (t) => {
+  const { w, s, cp } = seeded(t, { pr: null });
+  endWithoutMerge(s, cp, { why: 'grant-removed', where: WHERE, removeReady: false });
+  assert.deepStrictEqual(w.pullPatches, []);
+  assert.strictEqual(closing(w).length, 1);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('an already closed pull request is not closed again', (t) => {
+  const { w, s, cp } = seeded(t);
+  w.pulls.get(52).state = 'closed';
+  endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: false });
+  assert.deepStrictEqual(w.pullPatches, []);
+});
+
+test('a failed close throws and keeps the checkpoint with ending, so a repeat finishes', (t) => {
+  const { w, s, cp } = seeded(t);
+  w.pullsDown = true;
+  assert.throws(() => endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: true }), (e) => e instanceof SetupFault && /pull request could not be closed/.test(e.message));
+  assert.strictEqual(w.cp().ending, 'stop');
+  assert.strictEqual(w.cp().question, null);
+  assert.strictEqual(closing(w).length, 0);
+  assert.ok(fs.existsSync(w.itemDir));
+  w.pullsDown = false;
+  endWithoutMerge(makeState({ ctx: w.ctx(), deps: w.deps() }), cp, { why: 'stop', where: WHERE, removeReady: true });
+  assert.strictEqual(closing(w).length, 1);
+  assert.strictEqual(stoppedEvents(w).length, 1);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('a failed closing comment throws before the folder is removed', (t) => {
+  const { w, s, cp } = seeded(t);
+  w.commentsDown = true;
+  assert.throws(() => endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: true }), (e) => e instanceof SetupFault && /closing comment/.test(e.message));
+  assert.ok(fs.existsSync(w.itemDir));
+  assert.strictEqual(w.labels.filter((l) => l.method === 'DELETE' && l.label === LABELS.READY).length, 0);
+});
+
+test('a failed release is said, not thrown', (t) => {
+  const { w, s, cp } = seeded(t);
+  const blob = w.blobs.get('claims/issue-7.json');
+  w.blobs.set('claims/issue-7.json', { ...blob, content: 'not json' });
+  const r = endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: false });
+  assert.strictEqual(r.end, 'stopped');
+  assert.ok(w.lines.some((l) => /the claim stays: /.test(l)), w.lines.join('\n'));
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('removeCopy removes only the working copy', (t) => {
+  const { w } = seeded(t, { claimed: false });
+  workspace.removeCopy(w.itemDir);
+  assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'work')), false);
+  assert.ok(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')));
+  workspace.removeCopy(w.itemDir); // absent is fine
+  assert.throws(() => workspace.removeCopy(path.join(w.root, 'elsewhere')), /items\/\{name\}/);
+});

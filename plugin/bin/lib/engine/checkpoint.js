@@ -15,8 +15,8 @@
 // damaged file.
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
-// starts, startTree, startCard, ends, engine, bootId, committing, held, tested, pending, ciOnMain, question, lastAnswer,
-// mergeCommit, allowed, asked; and restarts as a map of
+// starts, startTree, startCard, ends, engine, bootId, committing, held, tested, pending, ciOnMain, question,
+// lastAnswer, mergeCommit, allowed, asked, ending; and restarts as a map of
 // "station.step" (plus "silences") to a non-negative integer. `startCard` is the card the next or running step starts from
 // (null: it starts with none), written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is
 // the boot of the last `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of.
@@ -52,6 +52,7 @@ const ADDITIVE = Object.freeze({
   mergeCommit: [orNull(isStr), 'a string or null'],
   allowed: [orNull((v) => isObject(v) && Array.isArray(v.reasons) && v.reasons.every((r) => HELD_REASONS.includes(r)) && isObject(v.hashes) && Object.entries(v.hashes).every(([r, h]) => HELD_REASONS.includes(r) && isStr(h))), 'null or {reasons, hashes} with held reasons and a string hash per held reason'],
   asked: [isCount, 'a non-negative integer'],
+  ending: [orNull((v) => ['stop', 'grant-removed', 'take-out'].includes(v)), 'null, stop, grant-removed or take-out'],
 });
 
 function checkpointErrors(checkpoint) {

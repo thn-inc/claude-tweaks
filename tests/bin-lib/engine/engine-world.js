@@ -76,7 +76,7 @@ function world(t, opts = {}) {
     root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], launches: [], testRuns: [],
     issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
     reads: [], queue: [], testQueue: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0,
-    commentIds: 1000, commentsDown: false, commentReadsDown: false, commentNoId: false, userDown: false, ...opts,
+    commentIds: 1000, commentsDown: false, commentReadsDown: false, commentNoId: false, userDown: false, pulls: new Map(), pullPatches: [], pullsDown: false, ...opts,
   };
   let n = 0;
   const sha = () => String(++n).padStart(40, 'a');
@@ -121,6 +121,13 @@ function world(t, opts = {}) {
         const id = ++w.commentIds;
         w.comments.push({ number: Number(m[1]), body: fields.body, id, login: 'engine-bot' });
         return ok(w.commentNoId ? '{}' : JSON.stringify({ id }));
+      }
+      m = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(p);
+      if (m) {
+        const pr = w.pulls.get(Number(m[1]));
+        if (!pr) return bad('gh: Not Found (HTTP 404)');
+        if (method === 'PATCH') { w.pullPatches.push({ number: Number(m[1]), ...fields }); if (!w.pullsDown) pr.state = fields.state || pr.state; return w.pullsDown ? bad('gh: Server Error (HTTP 502)') : ok('{}'); }
+        return ok(JSON.stringify({ number: Number(m[1]), state: pr.state, merged: false, head: { sha: pr.headSha || 'b'.repeat(40) }, base: { ref: 'trunk' } }));
       }
       if (p === 'user') return w.userDown ? bad('gh: Server Error (HTTP 502)') : ok(JSON.stringify({ login: 'engine-bot' }));
       return bad(`fake gh: no route for ${a.join(' ')}`);

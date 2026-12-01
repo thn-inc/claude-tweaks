@@ -506,7 +506,12 @@ function remove(itemDir) {
   takeAway(assertItemFolder(itemDir, 'remove'));
 }
 
+// The working copy only (items/{name}/work), through the same rename-aside path; absent is fine. The checkpoint stays.
+function removeCopy(itemDir) {
+  takeAway(path.join(assertItemFolder(itemDir, 'removeCopy'), 'work'));
+}
+
 module.exports = {
   WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, stageTree, indexTree, headTree,
-  commitAndPush, push, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove,
+  commitAndPush, push, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy,
 };
