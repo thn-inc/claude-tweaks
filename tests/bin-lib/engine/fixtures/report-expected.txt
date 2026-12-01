@@ -9,8 +9,7 @@ items the loop took since its first on 2026-12-09 · 1 of 20 · day 1 of 28
                                                        largest value per message, the same weights;
                                                        that lane also plans, documents and reviews in full
   counting rule: The thirty most recently merged size:low records that v6's session lane built one record to a run, each run's session serving that run alone, ordered by their pull request's merge time; tokens by kind and model from the session transcript and its subagent transcripts, the largest value per message, weighted per million tokens with weights.json; tokens of a model weights.json has no entry for are listed but add no points; the median of the records' points.
-  the bar: at most one fifth of the baseline  0.098    not read
-  too few items to read the bar
+  the bar: at most one fifth of the baseline  0.098    too few items to read the bar
 
 guards · read these with the bar; none of them is in the median
   total spend ÷ merged items                  —        every worker and try, held and stopped items included

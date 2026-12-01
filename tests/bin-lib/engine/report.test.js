@@ -45,6 +45,16 @@ test('AC7.1: a malformed line is counted and named', () => {
   assert.strictEqual(out.read, 3);
 });
 
+test('a planned event whose mode is neither loop nor named is malformed', () => {
+  const out = read([planned(1, 0, 'Loop'), planned(2, 0, 'bogus'), planned(3, 0, 'named'), planned(4, 0, 'loop')]);
+  assert.strictEqual(out.malformed.length, 2);
+  assert.match(out.malformed[0].error, /planned mode "Loop" is neither loop nor named/);
+  assert.match(out.malformed[1].error, /planned mode "bogus" is neither loop nor named/);
+  const f = report.itemFacts(out.events);
+  assert.deepStrictEqual(f.named.map((x) => x.number), [3]);
+  assert.deepStrictEqual(f.loop.map((x) => x.number), [4]);
+});
+
 test('a non-object line is malformed, and a known kind that fails validation is not unknown', () => {
   const noOutcome = { ...ev('finished'), outcome: undefined };
   const out = report.readEvents(`42\nnull\n${JSON.stringify(noOutcome)}\n`, { process: proc });
@@ -672,18 +682,38 @@ test('the lane count takes completed closes in the period that the engine did no
 test('GitHub unread: the lane line says so', async () => {
   const lane = (r) => r.text.split('\n').find((l) => l.startsWith('small items merged'));
   const thrown = await runOnce(exampleFolder(), () => { throw new Error('no credential'); });
-  assert.match(lane(thrown), /engine 0 · v6 session lane not read$/);
+  assert.match(lane(thrown), /engine 0 · v6 session lane not read \(no credential\)$/);
   assert.strictEqual(thrown.code, 0);
   for (const bad of [{ stdout: null, failure: 'x', status: null }, { stdout: '', failure: null, status: 403 }, { stdout: 'not json\n', failure: null, status: null }]) {
     const r = await runOnce(exampleFolder(), bad);
-    assert.match(lane(r), /engine 0 · v6 session lane not read$/);
+    assert.match(lane(r), /engine 0 · v6 session lane not read \(.+\)$/);
   }
+});
+
+test('GitHub unread: the reason is named, collapsed, and a fault in the report propagates', async () => {
+  const lane = (r) => r.text.split('\n').find((l) => l.startsWith('small items merged'));
+  const noCred = reportDeps(exampleFolder(), twoIssues);
+  noCred.deps.createGithub = () => { throw new Error('no credential'); };
+  await report.runReport([], noCred.deps);
+  assert.match(noCred.out.join('').split('\n').find((l) => l.startsWith('small items merged')), /not read \(no credential\)$/);
+  assert.match(lane(await runOnce(exampleFolder(), { stdout: null, failure: 'x', status: null })), /not read \(x\)$/);
+  assert.match(lane(await runOnce(exampleFolder(), { stdout: '', failure: null, status: 502 })), /not read \(HTTP 502\)$/);
+  const long = lane(await runOnce(exampleFolder(), () => { throw new Error('y'.repeat(300)); }));
+  assert.ok(long.length < 200, String(long.length));
+  const fault = reportDeps(exampleFolder(), () => { throw new TypeError('bug'); });
+  await assert.rejects(report.runReport([], fault.deps), TypeError);
+  const faultCreate = reportDeps(exampleFolder(), twoIssues);
+  faultCreate.deps.createGithub = () => { throw new ReferenceError('bug'); };
+  await assert.rejects(report.runReport([], faultCreate.deps), ReferenceError);
 });
 
 test('AC4.4: each notice line appears only under its condition', async () => {
   const count = (t, s) => t.split(s).length - 1;
   const base = await runOnce(exampleFolder());
   assert.strictEqual(count(base.text, 'too few items to read the bar'), 1);
+  assert.match(base.text, /^ {2}the bar: .*0\.098 {4}too few items to read the bar$/m);
+  assert.ok(!/^ {2}too few items to read the bar$/m.test(base.text));
+  assert.ok(!/the bar: .*not read/.test(base.text));
   assert.strictEqual(count(base.text, 'no weights file: tokens only'), 0);
   assert.strictEqual(count(base.text, 'the baseline is thin'), 0);
   const noWeights = exampleFolder();
@@ -696,6 +726,32 @@ test('AC4.4: each notice line appears only under its condition', async () => {
   }));
   for (const s of ['no weights file: tokens only', 'too few items to read the bar', 'the baseline is thin']) assert.strictEqual(count(full.text, s), 0, s);
   assert.match(full.text, /met so far/);
+});
+
+test('too few items with another reason keeps not read and prints every notice once', async () => {
+  const thin = await runOnce(exampleFolder({ 'baseline.json': baselineText(TEN_RECORDS.slice(0, 9)) }));
+  assert.match(thin.text, /^ {2}the bar: .*not read$/m);
+  assert.strictEqual(thin.text.split('too few items to read the bar').length - 1, 1);
+  assert.ok(/^ {2}too few items to read the bar$/m.test(thin.text));
+});
+
+test('held and stopped spend is named in the total spend line only when there is some', async () => {
+  const line = (s) => s.split('\n').find((l) => l.startsWith('  total spend'));
+  const heldEvents = [...mergedItems(10, 0.1), planned(99, 0), work(99, 1.0), ev('held', { item: 99, at: at(3) })];
+  near(fig(heldEvents).guards.heldStoppedSpend, 1.0);
+  const stopped = fig([...mergedItems(10, 0.1), planned(99, 0), work(99, 0.5), ev('stopped', { item: 99, at: at(3) })]);
+  near(stopped.guards.heldStoppedSpend, 0.5);
+  assert.strictEqual(fig(mergedItems(10, 0.1)).guards.heldStoppedSpend, null);
+  const dir = (list, withWeights = true) => engineFolder({
+    'events.jsonl': text(list), 'baseline.json': baselineText(),
+    ...(withWeights ? { 'weights.json': readText(path.join(EXAMPLES, 'weights.json')) } : {}),
+  });
+  const held = await runOnce(dir(heldEvents));
+  assert.match(line(held.text), /held and stopped items included · held and stopped items' 1\.000 included/);
+  const none = await runOnce(dir(mergedItems(10, 0.1)));
+  assert.ok(!line(none.text).includes("held and stopped items'"));
+  const tokens = await runOnce(dir(heldEvents, false));
+  assert.match(line(tokens.text), /held and stopped items' 1,250,000 included/);
 });
 
 test('no loop item yet renders without throwing', async () => {

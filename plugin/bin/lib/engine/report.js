@@ -29,6 +29,8 @@ function readEvents(text, { process: proc } = {}) {
       const checked = shapes.validateEvent(entry.event, { process: proc });
       if (checked.ok && Number.isNaN(Date.parse(entry.event.at))) {
         out.malformed.push({ line: entry.line, error: 'at is not a date' });
+      } else if (checked.ok && entry.event.kind === 'planned' && entry.event.mode !== 'loop' && entry.event.mode !== 'named') {
+        out.malformed.push({ line: entry.line, error: `planned mode "${entry.event.mode}" is neither loop nor named` });
       } else if (checked.ok) out.events.push({ ...entry.event, line: entry.line });
       else out.malformed.push({ line: entry.line, error: checked.errors.join('; ') });
     }
@@ -252,11 +254,13 @@ function figures({ facts, weighed, weights, baseline: base, process: proc }) {
   }
   const bar = b ? b.median / 5 : null;
   const readable = Boolean(w && b && !b.thin && !tooFew && !otherWeights);
+  // Too few items is the only reason the verdict is unread: the bar line says so in place of met or missed.
+  const onlyTooFew = tooFew && Boolean(w && b && !b.thin && !otherWeights);
   const verdictOf = (v) => (readable && v !== null ? (v <= bar ? 'met' : 'missed') : null);
   const measure = {
     median, unit,
     baseline: b ? { median: b.median, records: b.records.length, date: b.date, rule: b.rule } : null,
-    bar, verdict: verdictOf(median), notices,
+    bar, verdict: verdictOf(median), notices, onlyTooFew,
   };
 
   const loopEvents = loop.flatMap((f) => f.events);
@@ -328,8 +332,10 @@ function figures({ facts, weighed, weights, baseline: base, process: proc }) {
     if (accept && !decisions.slice(0, decisions.indexOf(accept)).some((e) => e.decision === 'change')) withoutChange += 1;
   }
 
+  const heldStoppedTotal = sum(loop.filter((f) => f.heldNow || f.stopped).map(totalOf));
   const guards = {
     totalSpend, verdict: verdictOf(totalSpend),
+    heldStoppedSpend: heldStoppedTotal > 0 ? heldStoppedTotal : null,
     questions: merged.length ? loopEvents.filter((e) => e.kind === 'held').length / merged.length : null,
     refused: { count: latestRefusal.size, of: looked.size, byReason },
     time: timeSplit(facts.events, startMs, nowMs),
@@ -417,14 +423,17 @@ function render({ figures: fig, readResult, unweighted = [], lanes }) {
   } else {
     out.push('  baseline: no baseline.json yet; the bar is not readable');
   }
-  const verdict = { met: 'met so far', missed: 'missed so far' }[measure.verdict] || 'not read';
+  const verdict = { met: 'met so far', missed: 'missed so far' }[measure.verdict]
+    || (measure.onlyTooFew ? 'too few items to read the bar' : 'not read');
   out.push(cols('  the bar: at most one fifth of the baseline', points(measure.bar), verdict));
-  for (const n of notices) out.push(`  ${n}`);
+  for (const n of notices) if (!(measure.onlyTooFew && n === 'too few items to read the bar')) out.push(`  ${n}`);
   out.push('');
 
   out.push('guards · read these with the bar; none of them is in the median');
   const spendTail = { met: ' · also under the bar', missed: ' · over the bar' }[guards.verdict] || '';
-  out.push(cols('  total spend ÷ merged items', value(guards.totalSpend), `every worker and try, held and stopped items included${spendTail}`));
+  const heldTail = guards.heldStoppedSpend === null || guards.heldStoppedSpend === undefined
+    ? '' : ` · held and stopped items' ${value(guards.heldStoppedSpend)} included`;
+  out.push(cols('  total spend ÷ merged items', value(guards.totalSpend), `every worker and try, held and stopped items included${heldTail}${spendTail}`));
   out.push(cols('  questions asked of you per merged item', count(guards.questions), 'every hold and every acceptance question'));
   const r = guards.refused;
   const reasons = r.byReason.map(([reason, n]) => `${words(reason)} ${n}`).join(' · ');
@@ -450,7 +459,7 @@ function render({ figures: fig, readResult, unweighted = [], lanes }) {
   out.push(row('  old merge check on the merged diffs', 'not run yet: it is run once, when the period ends'));
   out.push('');
 
-  out.push(row('small items merged in the period, by lane', `engine ${fig.engineMerged.size} · v6 session lane ${lanes.v6 === null ? 'not read' : lanes.v6}`));
+  out.push(row('small items merged in the period, by lane', `engine ${fig.engineMerged.size} · v6 session lane ${lanes.v6 === null ? `not read${lanes.reason ? ` (${files.collapse(lanes.reason, 80)})` : ''}` : lanes.v6}`));
   out.push(row('named by the maintainer, not counted above', `${named.count} items, median ${value(named.median)}`));
   out.push('');
 
@@ -472,7 +481,7 @@ function laneCount({ github, repos, since, until, engineMerged }) {
     for (const slug of repos) {
       const r = github.api(['--paginate', `repos/${slug}/issues?state=closed&labels=size:low&since=${encodeURIComponent(since)}&per_page=100`,
         '--jq', '.[] | select(.pull_request == null) | {number, closed_at, state_reason}']);
-      if (r.failure || r.status || typeof r.stdout !== 'string') return { v6: null };
+      if (r.failure || r.status || typeof r.stdout !== 'string') return { v6: null, reason: unreadReason(r) };
       for (const line of r.stdout.split(/\r?\n/)) {
         if (line.trim() === '') continue;
         const issue = JSON.parse(line);
@@ -480,9 +489,23 @@ function laneCount({ github, repos, since, until, engineMerged }) {
         if (issue.state_reason === 'completed' && closed >= from && closed <= to && !engineMerged.has(`${slug}#${issue.number}`)) v6 += 1;
       }
     }
-  } catch { return { v6: null }; }
+  } catch (err) {
+    if (!isExpectedFault(err)) throw err;
+    return { v6: null, reason: err.message };
+  }
   return { v6 };
 }
+
+// A host or credential error (`Error`s from claim.js) and a JSON parse error are expected; a fault in the
+// report's own code (TypeError, ReferenceError, ...) is not and must propagate.
+const PROGRAMMING_FAULTS = [TypeError, ReferenceError, RangeError, EvalError, URIError];
+const isExpectedFault = (err) => err instanceof Error && !PROGRAMMING_FAULTS.some((C) => err instanceof C);
+const unreadReason = (r) => {
+  if (r.failure) return String(r.failure);
+  if (r.status) return `HTTP ${r.status}`;
+  if (r.error) return String(r.error);
+  return 'no output';
+};
 
 async function runReport(args, deps) {
   if (args.length > 0) { deps.stdout(`${USAGE}\n`); return 2; }
@@ -498,7 +521,10 @@ async function runReport(args, deps) {
   let lanes = { v6: null };
   if (facts.period && facts.now !== null) {
     let github = null;
-    try { github = deps.createGithub({ host: 'github.com' }); } catch { github = null; }
+    try { github = deps.createGithub({ host: 'github.com' }); } catch (err) {
+      if (!isExpectedFault(err)) throw err;
+      lanes = { v6: null, reason: err.message };
+    }
     if (github !== null) {
       const repos = [...new Set([...facts.loop.filter((f) => f.inPeriod), ...facts.named].map((f) => f.repo))].sort();
       const until = new Date(Math.min(Date.parse(facts.period.end), Date.parse(facts.now))).toISOString();
