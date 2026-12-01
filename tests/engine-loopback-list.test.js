@@ -13,6 +13,7 @@ const path = require('node:path');
 const { readExcludeList } = require('../tools/run-tests.js');
 const { parseProjectCard, validateProjectCard } = require('../plugin/bin/lib/engine/shapes.js');
 const { scratchDir, removeScratchDir } = require('./helpers/tmp-dir');
+const { readText } = require('./helpers/read-skill');
 
 const ROOT = path.resolve(__dirname, '..');
 const LIST = 'tests/loopback-suites.txt';
@@ -20,7 +21,7 @@ const LIST = 'tests/loopback-suites.txt';
 const AFFECTED = /^[A-Za-z0-9._\/:=-]+( [A-Za-z0-9._\/:=-]+)*$/;
 const LOOPBACK = /\.listen\(|createServer\(|net\.connect\(|createConnection\(|127\.0\.0\.1|['"]::1['"]|localhost/;
 
-const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+const read = (rel) => readText(path.join(ROOT, rel));
 const exists = (rel) => fs.existsSync(path.join(ROOT, rel));
 
 // [{ entry, modules }] — modules are the repo-relative plugin/ paths in the comment lines right above the entry.
@@ -47,7 +48,7 @@ function suiteSources(rel) {
     const base = path.resolve(path.dirname(path.join(ROOT, rel)), m[1]);
     if (!base.startsWith(path.join(ROOT, 'tests') + path.sep)) continue;
     const file = [base, `${base}.js`, path.join(base, 'index.js')].find((p) => fs.existsSync(p) && fs.statSync(p).isFile());
-    if (file) sources.push(fs.readFileSync(file, 'utf8'));
+    if (file) sources.push(readText(file));
   }
   sourceCache.set(rel, sources);
   return sources;
