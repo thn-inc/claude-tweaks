@@ -63,6 +63,7 @@ const EXEC_DIR = path.join(LIB_DIR, 'engine-exec');
 const KNOWN_SPAWNERS = {
   'engine-exec/exec': 'starts every non-worker process; the token is in the child\'s environment',
   'issues/claim-store': 'pure exports and the injected ghApi only; its defaultGhApi is never called (claim.js does not name it)',
+  'policy-schema': 'check.js calls parseFlatLines and resolveValue only, over the policy text read from main through github.fileAtMain; no function of it that starts a process is called',
   'issues/cross-repo-states': 'admit.js hands bodyForeignBlockers every foreign state as `states` read through github.api and a spawn that throws, so its CLI leg never starts (admit.test.js: no process is started)',
 };
 const REQUIRE_REL = /\brequire\(\s*(['"])(\.{1,2}\/[^'"]+)\1\s*\)/g;
@@ -106,6 +107,31 @@ test('no engine file but worker.js requires a lib module that loads child_proces
   assert.ok(spawnSites(readText(path.join(LIB_DIR, 'issues', 'claim-store.js'))).some((s) => s.kind === 'load'));
   assert.ok(!spawnSites(readText(path.join(LIB_DIR, 'issues', 'claims.js'))).some((s) => s.kind === 'load'));
   assert.deepEqual(libRequires("const x = require('../repo-resolve'); const y = require('./files');", path.join(ENGINE_DIR)).map((r) => r.rel), ['repo-resolve']);
+});
+
+// The `policy-schema` entry above rests on check.js taking only parseFlatLines and resolveValue from it. -> what one file takes
+// from policy-schema: { names } per destructuring require, and `other` for each require of it in any other shape (a whole-module
+// binding, a member read off the require call), which could reach a function that starts a process.
+const POLICY_SCHEMA_REQUIRE = /\brequire\(\s*(['"])\.\.\/policy-schema(?:\.js)?\1\s*\)/g;
+const POLICY_SCHEMA_DESTRUCTURE = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*(['"])\.\.\/policy-schema(?:\.js)?\2\s*\)\s*;/g;
+function policySchemaTakes(raw) {
+  const kept = stripComments(raw);
+  const verdict = stripperVerdict(raw, kept);
+  if (verdict !== 'ok') return { verdict, names: [], other: 0 };
+  const names = [...kept.matchAll(POLICY_SCHEMA_DESTRUCTURE)].map((m) => m[1].split(',').map((s) => s.trim()).filter(Boolean).sort());
+  const requires = [...kept.matchAll(POLICY_SCHEMA_REQUIRE)].length;
+  return { verdict, names, other: requires - names.length };
+}
+
+test('check.js takes exactly parseFlatLines and resolveValue from policy-schema, the reason it is a listed spawner (go-red self-test included)', () => {
+  assert.deepEqual(policySchemaTakes(readText(path.join(ENGINE_DIR, 'check.js'))), { verdict: 'ok', names: [['parseFlatLines', 'resolveValue']], other: 0 });
+  // go red: a third name, a whole-module binding, a member read off the call; a commented-out require is not one
+  const take = (src) => policySchemaTakes(src);
+  assert.deepEqual(take("const { parseFlatLines, resolveValue, resolvePolicyKeys } = require('../policy-schema');").names, [['parseFlatLines', 'resolvePolicyKeys', 'resolveValue']]);
+  assert.deepEqual(take("const schema = require('../policy-schema');"), { verdict: 'ok', names: [], other: 1 });
+  assert.deepEqual(take("const { parseFlatLines } = require('../policy-schema');\nconst r = require('../policy-schema').resolvePolicyKeys;"), { verdict: 'ok', names: [['parseFlatLines']], other: 1 });
+  assert.deepEqual(take("// const s = require('../policy-schema');\nconst a = 1;"), { verdict: 'ok', names: [], other: 0 });
+  assert.equal(take("if (a) /'/.test(a); const b = 'p//q'; const c = require('../policy-schema');").verdict, 'misparsed');
 });
 
 test('claim.js hands claim-store its injected ghApi and never names defaultGhApi', () => {

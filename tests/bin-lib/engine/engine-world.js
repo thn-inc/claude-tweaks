@@ -111,6 +111,8 @@ function world(t, opts = {}) {
         return ok('{}');
       }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(p);
+      // a GET of the labels (issues.js's issueLabels, --paginate --slurp): the issue's labels as one page of label objects
+      if (m && method === 'GET' && !m[2]) { w.labelReads = (w.labelReads || 0) + 1; const i = w.issues.get(Number(m[1])); return ok(JSON.stringify([(i ? i.labels : []).map((name) => ({ name }))])); }
       if (m) { w.labels.push({ method, number: Number(m[1]), label: m[2] ? decodeURIComponent(m[2]) : fields['labels[]'] }); return ok('[]'); }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(p);
       if (m) { w.comments.push({ number: Number(m[1]), body: fields.body }); return ok('{}'); }
@@ -187,7 +189,7 @@ function world(t, opts = {}) {
     const tokens = b.tokens || 100;
     const usage = { input_tokens: tokens, output_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 1 };
     tally.observe({ type: 'assistant', parent_tool_use_id: null, message: { id: `msg-${o.name}-1`, model: 'claude-sonnet-x', usage, content: [] } });
-    if (b.act) b.act({ workDir: o.workingCopy, opts: o, w });
+    if (b.act) await b.act({ workDir: o.workingCopy, opts: o, w });
     if (b.card !== undefined && b.card !== null) fs.writeFileSync(path.join(o.workingCopy, 'HANDOFF-CARD.txt'), b.card);
     const lines = [];
     let i = 0;
@@ -209,7 +211,7 @@ function world(t, opts = {}) {
   w.testRunner = async (o) => {
     const b = w.testQueue.shift() || {};
     w.testRuns.push(o);
-    if (b.act) b.act({ opts: o, w });
+    if (b.act) await b.act({ opts: o, w });
     if (b.hang) { b.onHang && b.onHang(); await new Promise(() => {}); }
     w.testDone = true;
     return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null, ...(b.result || {}) };

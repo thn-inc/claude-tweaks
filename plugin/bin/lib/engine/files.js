@@ -16,6 +16,8 @@ function msOf(now) {
   return ms;
 }
 const isoOf = (now) => new Date(msOf(now)).toISOString();
+// The hh:mm (UTC) of an ISO time as the status and pause lines print it; `--:--` when there is none.
+const hhmm = (iso) => { const m = /^\d{4}-\d\d-\d\dT(\d\d:\d\d)/.exec(typeof iso === 'string' ? iso : ''); return m ? m[1] : '--:--'; };
 
 const hex = (bytes = 8) => crypto.randomBytes(bytes).toString('hex');
 
@@ -156,4 +158,4 @@ function sweepEngine(dir, opts) {
   return { removed, failed };
 }
 
-module.exports = { msOf, isoOf, hex, printable, collapse, oneLine, faultText, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine, removeTree };
+module.exports = { msOf, isoOf, hhmm, hex, printable, collapse, oneLine, faultText, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine, removeTree };
