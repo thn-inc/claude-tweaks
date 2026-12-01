@@ -2,7 +2,8 @@
 // The answer words a held item's question takes, and what one comment means (#6386).
 // A comment is an answer word, an unusable answer, or nothing; whose word counts is the
 // commenter's repository permission, read through pulls.permissionOf (never a direct call).
-const { permissionOf } = require('./pulls');
+const pulls = require('./pulls');
+const { permissionOf } = pulls;
 const { loadProcess } = require('./shapes');
 
 const freezeAll = (table) => {
@@ -71,4 +72,244 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
   return permission === null ? 'unreadable' : 'not-admin';
 }
 
-module.exports = { WORDS, NOTE_MAX, parseAnswer, takesLine, whoseWord };
+// ---- carrying answers out ----
+//
+// A held item's question is read on every pass (`carry`): hand actions on the pull request and the issue first, then the
+// comments after max(lastAnswer, question.id). The engine's own comments are never read, nor its own close or merge.
+//
+// Reply once. Every reply ends in a marker naming what it answers (a comment id, a hand action); a reply whose marker the
+// engine's own comments already hold is not posted again. A reply is posted before the move it reports, so a kill between
+// the two repeats the move, never the reply; the move advances `lastAnswer` (or ends the hold), so an answer carried out
+// is never read again.
+//
+// The move of each word leaves a checkpoint that goes on by itself after a kill:
+//   stop    one move: `decided`, `ending: stop`; then the `stopped` event and end.endWithoutMerge (drive repeats an
+//           ending). A kill between the two events loses the `stopped` line, never the end.
+//   change  the trip back first (its move clears the hold and carries `lastAnswer`), then the `decided` event: a kill
+//           between the two loses the `decided` line, never the trip.
+//   merge   one move: `decided`, `allowed`, and `last` merge · facts (main has not moved: the next pass lands) or a passed
+//           review · read with the branch brought up to date (main moved: the next pass opens a new pull request); a
+//           conflict is the decided move, then Merge's conflict trip (facts finishes it after a kill: its pull request is
+//           closed).
+// item-state loads holds, which loads this file: the modules that load item-state are required when first called.
+const lazy = () => ({
+  checkpoint: require('./checkpoint'), shapes: require('./shapes'), facts: require('./facts'), files: require('./files'),
+  merge: require('./merge'), end: require('./end'), workspace: require('./workspace'), admit: require('./admit'),
+  state: require('./item-state'), start: require('./step-start'),
+});
+
+const REPLY = Object.freeze({
+  carried: (word) => `Carried out: /answer ${word}.`,
+  notAdmin: 'Only an account with admin rights on this repository can answer; this /answer was not carried out.',
+  unusable: (why, takes) => `That answer cannot be used: ${why}. ${takes}`,
+  already: 'This question was already answered; this /answer was not carried out.',
+  handMerged: 'The pull request was merged by hand: taken as /answer merge.',
+  handClosed: 'The pull request was closed without merging: taken as /answer stop.',
+  issueClosed: 'The issue was closed: taken as /answer stop. It is left closed.',
+});
+
+const replyMarker = (repoName, number, key) => `<!-- engine-reply ${repoName}#${number} ${key} -->`;
+const whereOf = (cp) => ({ station: cp.last.station, step: cp.last.step });
+const decidedEvent = (where, decision) => ({ kind: 'decided', ...where, decision, by: 'maintainer' });
+
+// -> reply(key, text): posts `text` (scrubbed) with its marker unless `all` (the issue's comments) holds the engine's own
+// comment with it already. A failed post is a fault of the setup at `where`.
+function replier(s, all, me, where) {
+  const repoName = s.slug.split('/')[1];
+  return (key, text) => {
+    const mark = replyMarker(repoName, s.number, key);
+    if (all.some((c) => c.login === me && String(c.body).split(/\r?\n/).includes(mark))) return;
+    const posted = pulls.postComment(s.github, s.slug, s.number, `${s.scrub(text)}\n${mark}`);
+    if (!posted.ok) throw new (lazy().state.SetupFault)(`the reply could not be posted: ${posted.detail}`, where);
+    all.push({ id: posted.id, login: me, body: mark });
+  };
+}
+
+// The end of a stop, an answer or a hand action: one move with `decided` and `ending`, the `stopped` event, then the
+// end every item without a merge has (the pull request closed, `ready` removed, the branch kept).
+function stopItem(s, where, patch = {}) {
+  const { checkpoint, end, state } = lazy();
+  state.mv(s, { held: null, question: null, ending: 'stop', ...patch }, decidedEvent(where, 'stop'));
+  state.mv(s, {}, { kind: 'stopped', ...where, reason: 'stop' });
+  return end.endWithoutMerge(s, checkpoint.readCheckpoint(s.itemDir), { why: 'stop', where, removeReady: true });
+}
+
+function closeIfOpen(s, number, where) {
+  if (number === null || number === undefined) return;
+  if (pulls.pull(s.github, s.slug, number).state !== 'open') return;
+  const closed = pulls.closePull(s.github, s.slug, number);
+  if (!closed.ok) throw new (lazy().state.SetupFault)(`the pull request could not be closed: ${closed.detail}`, where);
+}
+
+const lastClosed = (events) => events.filter((e) => e.event === 'closed').reduce((a, b) => (a === null || (b.id || 0) > (a.id || 0) ? b : a), null);
+
+const NONE = Object.freeze({ taken: false });
+// Hand actions on the pull request and the issue, each counted only when the account is an admin and not the engine's own
+// (a close or merge by the engine, a bot or a non-admin is taken as nothing, so Merge's own recovery runs). Not after
+// land: a merge recorded is not read again. -> { taken: false } | { taken: true, out: null (go on) | a result }.
+function handAction(s, cp) {
+  if (s.ctx.paused === true || cp.mergeCommit) return NONE;
+  const { state, shapes } = lazy();
+  const me = pulls.viewerLogin(s.github);
+  const where = whereOf(cp);
+  const counts = (who) => Boolean(who && who.login && who.login !== me && whoseWord(s.github, s.slug, who) === 'admin');
+  const replyOnce = (key, text) => replier(s, pulls.comments(s.github, s.slug, s.number), me, where)(key, text);
+  if (cp.pr !== null && cp.pr !== undefined) {
+    const pr = pulls.pull(s.github, s.slug, cp.pr);
+    if (pr.merged && counts(pr.mergedBy)) {
+      replyOnce(`merged-pr${cp.pr}`, REPLY.handMerged);
+      state.mv(s, { held: null, question: null, mergeCommit: pr.mergeCommit, last: { ...shapes.STEPS.LAND, try: 1 } }, decidedEvent(where, 'merge'));
+      s.say(s.scrub(`pull request #${cp.pr} was merged by hand: taken as merge`));
+      return { taken: true, out: null };
+    }
+    if (pr.state === 'closed' && !pr.merged) {
+      const closed = lastClosed(pulls.issueEvents(s.github, s.slug, cp.pr));
+      if (closed && counts(closed.actor)) {
+        replyOnce(`closed-pr${cp.pr}-e${closed.id}`, REPLY.handClosed);
+        s.say(s.scrub(`pull request #${cp.pr} was closed by hand: taken as stop`));
+        return { taken: true, out: stopItem(s, where) };
+      }
+    }
+  }
+  const issue = s.github.issue(s.slug, s.number);
+  if (String(issue.state || '').toUpperCase() === 'CLOSED') {
+    const closed = lastClosed(pulls.issueEvents(s.github, s.slug, s.number));
+    if (closed && counts(closed.actor)) {
+      replyOnce(`closed-issue-e${closed.id}`, REPLY.issueClosed);
+      s.say('the issue was closed by hand: taken as stop');
+      return { taken: true, out: stopItem(s, where) };
+    }
+  }
+  return NONE;
+}
+
+// The project card on the default branch now -> the card | null (a fault of the setup, said by the caller).
+function cardNow(s) {
+  const { admit, shapes } = lazy();
+  const file = s.github.fileAtMain(s.slug, admit.CARD_PATH);
+  if (file === null) return null;
+  try {
+    const card = shapes.parseProjectCard(file.text);
+    return shapes.validateProjectCard(card).ok ? card : null;
+  } catch { return null; }
+}
+
+function carryMerge(s, cp, { id, where, tripBack, materialOf }) {
+  const { checkpoint, shapes, facts, merge, workspace, state, start } = lazy();
+  const card = cardNow(s);
+  if (!card) return state.waitSetup(s, 'the project card on the default branch cannot be read, so the merge answer cannot be carried out', where);
+  const diff = pulls.pullFiles(s.github, s.slug, cp.pr);
+  const reasons = [...new Set([...(Array.isArray(cp.held.reasons) ? cp.held.reasons : []), cp.held.reason])].filter((r) => shapes.HELD_REASONS.includes(r));
+  const allowed = { reasons, hashes: { 'guarded-file': facts.partHash(diff, card.guarded), 'screen-path': facts.partHash(diff, card.screens) } };
+  const answered = { lastAnswer: id, held: null, question: null, allowed };
+  const baseRef = s.github.defaultBranch(s.slug);
+  const pr = pulls.pull(s.github, s.slug, cp.pr);
+  if (pr.state === 'open' && pulls.branchHead(s.github, s.slug, baseRef) === cp.ciOnMain) {
+    state.mv(s, { ...answered, last: { ...shapes.STEPS.FACTS, try: 1 } }, decidedEvent(where, 'merge'));
+    s.say(s.scrub(`answer carried out: merge; pull request #${cp.pr} is landed next`));
+    return null;
+  }
+  // Main moved since CI ran: the pull request is closed before anything is pushed, the branch brought up to date, and the
+  // next pass opens a new pull request, whose CI run is the one checked.
+  closeIfOpen(s, cp.pr, where);
+  const remote = pulls.branchHead(s.github, s.slug, cp.branch);
+  if (remote !== cp.commit) {
+    // a kill after the push of an earlier try and before its move: that update is the branch's head, and is taken on
+    // only when it is that update (its first parent the checked commit), never a push by anyone else
+    start.ensureCopy(s, { ...cp, commit: remote, pushed: true });
+    const [first] = workspace.parentsOf({ ...state.at(s), commit: remote });
+    if (first !== cp.commit) throw new state.SetupFault(`the branch ${cp.branch} moved on GitHub since the facts were checked; the merge answer is not carried out`, where);
+  } else start.ensureCopy(s, cp);
+  const r = workspace.updateFromBase({ exec: s.exec, github: s.github, workDir: s.workDir, branch: cp.branch, baseRef });
+  if (r.state === 'conflict') {
+    state.mv(s, answered, decidedEvent(where, 'merge'));
+    s.say('answer carried out: merge; the default branch moved and the branch conflicts with it');
+    return merge.conflictTrip(s, checkpoint.readCheckpoint(s.itemDir), { files: r.files, where, tripBack, materialOf });
+  }
+  if (r.state === 'merged' && r.pushed !== true) return state.waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, where);
+  state.mv(s, { ...answered, pr: null, ciOnMain: null, commit: r.commit, pushed: true, last: { ...shapes.STEPS.REVIEW_READ, try: (cp.ends || []).length + 1 } }, decidedEvent(where, 'merge'));
+  s.say(s.scrub(`answer carried out: merge; the default branch moved, so ${cp.branch} is brought up to date at ${r.commit.slice(0, 7)} and CI runs once more`));
+  return null;
+}
+
+function carryChange(s, cp, { id, note, where, tripBack, materialOf }) {
+  const { workspace, state, start } = lazy();
+  closeIfOpen(s, cp.pr, where);
+  let startTree = cp.startTree;
+  if ((cp.pr !== null && cp.pr !== undefined) || where.station === 'merge') {
+    start.ensureCopy(s, cp); // at Merge the change starts from the commit that was tested
+    startTree = workspace.headTree(state.at(s));
+  }
+  const out = tripBack(s, cp, {
+    reason: 'change', where, tryNo: Math.max(1, cp.last.try || 1), startTree, added: [], resetTrips: true,
+    material: () => ({ ...materialOf(s, cp), note }),
+    patch: { pr: null, ciOnMain: null, allowed: null, lastAnswer: id, held: null, question: null },
+  });
+  state.mv(s, {}, decidedEvent(where, 'change'));
+  return out;
+}
+
+// One held item's pass. -> null when an answer or a hand action moved it (the loop goes on), else a result: the held one,
+// or the end the answer led to.
+async function carry(s, cp, { tripBack, materialOf }) {
+  const { checkpoint, files, state } = lazy();
+  const heldOut = () => {
+    s.say(`held (${cp.held.reason}): ${cp.held.text}`);
+    return { end: 'held', reason: cp.held.reason, text: cp.held.text, before: true };
+  };
+  if (s.ctx.paused === true) return heldOut();
+  const hand = handAction(s, cp);
+  if (hand.taken) return hand.out;
+  if (!cp.question) return heldOut(); // an old checkpoint: no pending question
+  const where = whereOf(cp);
+  const me = pulls.viewerLogin(s.github);
+  const all = pulls.comments(s.github, s.slug, s.number);
+  const after = Math.max(cp.lastAnswer || 0, cp.question.id);
+  const batch = all.filter((c) => c.id > after && c.login !== me);
+  const reply = replier(s, all, me, where);
+  const { offers } = cp.question;
+  let seen = null;
+  for (let i = 0; i < batch.length; i++) {
+    const c = batch[i];
+    const parsed = parseAnswer(c.body, offers);
+    if (parsed.kind !== 'none') {
+      if (whoseWord(s.github, s.slug, { login: c.login, type: c.type }) !== 'admin') reply(`c${c.id}`, REPLY.notAdmin);
+      else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers, { pr: cp.pr !== null && cp.pr !== undefined })));
+      else {
+        if (await state.stopped(s.signal)) return state.interruptedEnd(s);
+        reply(`c${c.id}`, REPLY.carried(parsed.word));
+        // later answers in the same read: the first one won
+        for (const later of batch.slice(i + 1)) if (parseAnswer(later.body, offers).kind !== 'none') reply(`c${later.id}`, REPLY.already);
+        const id = batch[batch.length - 1].id;
+        const fresh = checkpoint.readCheckpoint(s.itemDir);
+        const opts = { id, note: parsed.note, where, tripBack, materialOf };
+        if (parsed.word === 'stop') { s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }); }
+        if (parsed.word === 'change') return carryChange(s, fresh, opts);
+        return carryMerge(s, fresh, opts);
+      }
+    }
+    seen = c.id;
+  }
+  if (seen !== null) state.put(s, { lastAnswer: seen });
+  return heldOut();
+}
+
+// After a question was answered and none is pending: each later `/answer` (any author but the engine) gets one
+// already-answered reply, and `lastAnswer` moves past what was read. A failed read or post is left for the next pass.
+function lateAnswers(s, cp) {
+  if (s.ctx.paused === true || !cp.lastAnswer || cp.question) return;
+  const { state } = lazy();
+  let seen = null;
+  try {
+    const me = pulls.viewerLogin(s.github);
+    const all = pulls.comments(s.github, s.slug, s.number);
+    const reply = replier(s, all, me, whereOf(cp));
+    for (const c of all.filter((x) => x.id > cp.lastAnswer)) {
+      if (c.login !== me && parseAnswer(c.body, Object.keys(WORDS)).kind !== 'none') reply(`c${c.id}`, REPLY.already);
+      seen = c.id;
+    }
+  } catch { /* asked again on the next pass */ }
+  if (seen !== null) state.put(s, { lastAnswer: seen });
+}
+
+module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, carry, handAction, lateAnswers };

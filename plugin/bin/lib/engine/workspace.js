@@ -297,6 +297,12 @@ function diffText({ exec = defaultRun, github, workDir, base, commit }) {
   return gitIn(workDir, exec, github).must(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--end-of-options', base, commit]);
 }
 
+// A commit's parents, the first one first (#6386: a branch brought up to date whose move a kill interrupted).
+function parentsOf({ exec = defaultRun, github, workDir, commit }) {
+  checkHex('commit', commit);
+  return gitIn(workDir, exec, github).must(['rev-list', '--parents', '-n', '1', '--end-of-options', commit]).trim().split(/\s+/).slice(1);
+}
+
 // Stage everything and return the tree id. A nested repository that arrived after the check is staged as a gitlink by
 // `add -A`, so the index is read again before the tree is returned.
 function stageTree({ exec = defaultRun, github, workDir }) {
@@ -562,6 +568,6 @@ function updateFromBase({ exec = defaultRun, github, workDir, branch, baseRef, i
 }
 
 module.exports = {
-  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
+  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, diffText, parentsOf, stageTree, indexTree, headTree,
   commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy,
 };

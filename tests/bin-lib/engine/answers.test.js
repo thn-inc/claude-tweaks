@@ -108,3 +108,171 @@ test('whoseWord: admin only, a bot and an unreadable permission are never admin'
   assert.strictEqual(whoseWord(bot, SLUG, undefined), 'not-admin');
   assert.deepStrictEqual(bot.calls, []);
 });
+
+// ---- carrying answers out (Task 10), over the engine world ----
+
+const fs = require('node:fs');
+const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
+const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+const { world, runWith, cardText } = require('./engine-world');
+
+const GH_CAP = 2000; // a run that loops ends here (engine-world's ghCap) instead of hanging the suite
+async function go(w, extra) {
+  const r = await runWith(w, runItem, extra);
+  assert.strictEqual(w.overCap, false, `the run looped (${JSON.stringify(r)})`);
+  return r;
+}
+const kinds = (w, kind) => w.events().filter((e) => e.kind === kind);
+const replies = (w) => w.comments.filter((c) => c.login === 'engine-bot' && c.body.includes('<!-- engine-reply')).map((c) => c.body.split('\n')[0]);
+const comment = (w, body, login = 'boss', type = 'User') => { const id = ++w.commentIds; w.comments.push({ number: 7, id, login, type, body }); return id; };
+const merges = (w) => w.writes.filter((x) => x.method === 'PUT' && /\/pulls\/\d+\/merge$/.test(x.path)).length;
+const ghCalls = (w, re) => w.calls.filter((c) => c.file === 'gh' && c.args.some((a) => re.test(a)));
+const REFUSED = 'Only an account with admin rights on this repository can answer; this /answer was not carried out.';
+const ALREADY = 'This question was already answered; this /answer was not carried out.';
+
+// Held at Merge's facts step for a guarded file: Build and Test ran, Review passed, the pull request is open, CI green.
+async function held(t) {
+  const w = world(t, { ghCap: GH_CAP });
+  w.queue.push({ act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, '.github', 'workflows'), { recursive: true }); fs.appendFileSync(path.join(workDir, '.github', 'workflows', 'test.yml'), '# the change\n'); }, card: cardText('done') });
+  assert.strictEqual((await go(w)).end, 'tested');
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
+  fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify({ v: 1, readings: { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'The diff changes only what the issue asks.' }, findings: [] }));
+  const issue = w.issues.get(7);
+  issue.labels = [...issue.labels, LABELS.AUTO_MERGE];
+  w.events_.push({ id: 1, event: 'labeled', label: { name: LABELS.AUTO_MERGE }, actor: { login: 'boss', type: 'User' }, created_at: '2026-12-16T09:00:00Z' });
+  w.permissions.boss = 'admin';
+  assert.strictEqual((await go(w)).reason, 'ci');
+  w.runs.push({ id: 4411, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: w.cp().commit, workflow: 'test.yml' });
+  w.jobs.set(4411, [{ id: 9001, name: 'test', status: 'completed', conclusion: 'success' }]);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  return w;
+}
+
+// Nothing was carried out: still held with its question, no decided event, the pull request open and unmerged.
+function unchanged(w, question) {
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.held.reason, cp.question.id], ['guarded-file', question]);
+  assert.deepStrictEqual(kinds(w, 'decided'), []);
+  assert.strictEqual(w.pulls.get(50).state, 'open');
+}
+
+test('AC4.1: a comment that does not start with /answer draws no reply and changes nothing', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  const id = comment(w, 'Looks fine to me, but please /answer merge yourself');
+  const events = w.events().length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), []);
+  assert.strictEqual(w.events().length, events, 'no event');
+  unchanged(w, question.id);
+  assert.strictEqual(w.cp().lastAnswer, id, 'read past it');
+});
+
+test('AC5.1: an /answer from an account without admin rights is refused in one reply and changes nothing', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  w.permissions.dev = 'write';
+  comment(w, '/answer merge', 'dev');
+  comment(w, '/answer stop', 'stranger'); // a permission that cannot be read (404)
+  comment(w, '/answer merge', 'robot[bot]', 'Bot');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), [REFUSED, REFUSED, REFUSED]);
+  unchanged(w, question.id);
+  assert.deepStrictEqual([kinds(w, 'stopped').length, merges(w)], [0, 0]);
+  await go(w);
+  assert.strictEqual(replies(w).length, 3, 'one reply each, not one per pass');
+});
+
+test('an answer that cannot be used gets one reply listing what the question takes', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  comment(w, '/answer merg');
+  comment(w, '/answer change');
+  await go(w);
+  assert.deepStrictEqual(replies(w), [
+    'That answer cannot be used: merg is not an answer word. This question takes: /answer merge, /answer change <note>, /answer stop.',
+    'That answer cannot be used: change needs a note. This question takes: /answer merge, /answer change <note>, /answer stop.',
+  ]);
+  unchanged(w, question.id);
+  await go(w);
+  assert.strictEqual(replies(w).length, 2);
+});
+
+test('first valid answer wins; a later one draws one already-answered reply', async (t) => {
+  const w = await held(t);
+  comment(w, '/answer merge');
+  comment(w, 'great');
+  comment(w, '/answer stop');
+  const r = await go(w);
+  assert.strictEqual(r.end, 'merged', JSON.stringify(r));
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer merge.', ALREADY]);
+  assert.deepStrictEqual(kinds(w, 'decided').map((e) => [e.decision, e.by, e.station, e.step]), [['merge', 'maintainer', 'merge', 'ci']]);
+  assert.strictEqual(kinds(w, 'stopped').length, 0);
+  await go(w);
+  assert.deepStrictEqual([replies(w).length, kinds(w, 'decided').length], [2, 1]);
+});
+
+test('a restart after an answer was carried out does not carry it out twice', async (t) => {
+  await t.test('the checkpoint the move wrote, put back', async (tt) => {
+    const w = await held(tt);
+    comment(w, '/answer merge');
+    let saved = null;
+    const between = () => {
+      const file = path.join(w.itemDir, 'checkpoint.json');
+      if (saved === null && fs.existsSync(file) && w.cp().lastAnswer && !w.cp().held) saved = fs.readFileSync(file, 'utf8');
+    };
+    assert.strictEqual((await go(w, { deps: { between } })).end, 'merged');
+    assert.ok(saved, 'the move was seen');
+    fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), saved);
+    const r = await go(w);
+    assert.strictEqual(r.end, 'merged', JSON.stringify(r));
+    assert.deepStrictEqual([kinds(w, 'decided').length, replies(w).length, merges(w)], [1, 1, 1]);
+  });
+  await t.test('a kill between the reply and the move', async (tt) => {
+    const w = await held(tt);
+    comment(w, '/answer merge');
+    let dead = false;
+    const github = {
+      ...w.github,
+      api: (args) => {
+        if (!dead && args.some((a) => /\/pulls\/50\/files$/.test(a)) && replies(w).length > 0) { dead = true; throw new Error('killed here'); }
+        return w.github.api(args);
+      },
+    };
+    const killed = await go(w, { ctx: { github } });
+    assert.ok(dead, 'killed after the reply');
+    assert.notStrictEqual(killed.end, 'merged');
+    assert.deepStrictEqual([kinds(w, 'decided').length, replies(w).length, w.cp().held.reason], [0, 1, 'guarded-file']);
+    const r = await go(w);
+    assert.strictEqual(r.end, 'merged', JSON.stringify(r));
+    assert.deepStrictEqual([kinds(w, 'decided').length, replies(w).length], [1, 1]);
+  });
+});
+
+test('the engine\'s own comments are never read', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  w.permissions['engine-bot'] = 'admin';
+  comment(w, '/answer merge', 'engine-bot');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), []);
+  unchanged(w, question.id);
+  assert.deepStrictEqual(ghCalls(w, /collaborators\/engine-bot\/permission/), [], 'its permission is never asked');
+});
+
+test('a paused engine carries out no answer', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  comment(w, '/answer stop');
+  const reads = ghCalls(w, /\/comments$/).length;
+  const r = await go(w, { ctx: { paused: true } });
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.strictEqual(ghCalls(w, /\/comments$/).length, reads, 'no comment is read');
+  assert.deepStrictEqual(replies(w), []);
+  unchanged(w, question.id);
+  assert.strictEqual((await go(w)).end, 'stopped', 'carried out once the engine is not paused');
+});

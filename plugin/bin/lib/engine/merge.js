@@ -232,6 +232,8 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
       found: [...failing.map(([name]) => row(name).detail), `pull request #${cp.pr}, ${pr.merged ? 'merged' : pr.state}`],
       checked: rows.filter((r) => r.ok).map((r) => r.name).join(' · '),
       ...(reading ? { reading } : {}),
+      // every hold fact that failed: what a merge answer allows (answers.js), not only the one that names the question
+      extra: { reasons: failing.map(([, reason]) => reason) },
     });
   }
   mv(s, { last: { ...FACTS, try: 1 } }, finished(s, FACTS, began));

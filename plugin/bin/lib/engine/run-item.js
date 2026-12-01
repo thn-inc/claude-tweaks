@@ -55,6 +55,7 @@ const {
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
 const merge = require('./merge');
 const end = require('./end');
+const answers = require('./answers');
 
 const { collapse, faultText } = require('./files');
 const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED } = shapes.STEPS;
@@ -521,9 +522,22 @@ async function drive(s) {
       endWaits(s, 'setup'); // the wait an earlier failed end left is over
       return { ...ended, taken: true };
     }
-    // an item that had ended before this run began (a phase that ends one returns its own result): said, and left as it is
-    if (cp.held) { s.say(`held (${cp.held.reason}): ${cp.held.text}`); return { end: 'held', reason: cp.held.reason, text: cp.held.text, taken: true, before: true }; }
+    // a held item: its answers and the hand actions on it are carried out (answers.js); none, and it is said and left as it is
+    if (cp.held) {
+      const carried = await answers.carry(s, cp, { tripBack, materialOf });
+      if (carried === null) continue;
+      if (['stopped', 'merged'].includes(carried.end)) endWaits(s, 'setup');
+      return { ...carried, taken: true };
+    }
+    // an /answer posted after the question was answered draws one already-answered reply
+    if (cp.lastAnswer && !cp.question) answers.lateAnswers(s, cp);
     const mergePhase = merge.phaseOfMerge(cp);
+    // an admin's merge or close by hand, before every merge step up to land
+    if (['open', 'ci', 'facts', 'land'].includes(mergePhase)) {
+      const hand = answers.handAction(s, cp);
+      if (hand.taken && hand.out === null) continue;
+      if (hand.taken) { endWaits(s, 'setup'); return { ...hand.out, taken: true }; }
+    }
     if (!mergePhase && cp.tested) { s.say('already passed Test; a later part goes on from here'); return { end: 'tested', reason: null, taken: true, before: true }; }
     const phase = phaseOf(cp);
     let out = null;

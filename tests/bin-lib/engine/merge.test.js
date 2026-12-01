@@ -485,3 +485,257 @@ test('a closed and merged pull request at facts is not a conflict trip: no trip 
   assert.deepStrictEqual([closes(w).length, merges(w).length], [0, 0]);
   assert.strictEqual(w.cp().branch, 'item/7-1');
 });
+
+// ---- carrying answers out (Task 10) ----
+
+const GUARDED = '.github/workflows/test.yml';
+const BOSS = { login: 'boss', type: 'User' };
+// A comment on the issue; `boss` is the admin grant() names.
+const comment = (w, body, login = 'boss', type = 'User') => { const id = ++w.commentIds; w.comments.push({ number: 7, id, login, type, body }); return id; };
+const replies = (w) => w.comments.filter((c) => c.login === 'engine-bot' && c.body.includes('<!-- engine-reply')).map((c) => c.body.split('\n')[0]);
+const decisions = (w) => kinds(w, 'decided').map((e) => [e.decision, e.by]);
+const readyRemoved = (w) => w.labels.filter((l) => l.method === 'DELETE' && l.label === LABELS.READY).length;
+const openPushes = (w) => w.pushes.filter((p) => p.open.length > 0);
+
+// Held at facts for a guarded file, the pull request open and its CI green.
+async function heldGuarded(t, opts = {}) {
+  const w = await opened(t, { file: GUARDED, ...opts });
+  ciRun(w);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  return w;
+}
+
+function trunkCommit(w, file = null, text = 'elsewhere\n') {
+  if (file) { fs.mkdirSync(path.dirname(path.join(w.seed, file)), { recursive: true }); fs.writeFileSync(path.join(w.seed, file), text); w.sh(w.seed, 'add', '-A'); }
+  w.sh(w.seed, 'commit', '--allow-empty', '-m', 'elsewhere');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  return w.remoteBranch('trunk');
+}
+
+test('AC2.2: a merge answer to a guarded-file hold lands it when main has not moved', async (t) => {
+  const w = await heldGuarded(t);
+  const commit = w.cp().commit;
+  comment(w, '/answer merge');
+  const r = await go(w);
+  assert.strictEqual(r.end, 'merged', JSON.stringify(r));
+  assert.deepStrictEqual(decisions(w), [['merge', 'maintainer']]);
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer merge.']);
+  assert.deepStrictEqual([merges(w).length, merges(w)[0].fields.sha, opens(w).length], [1, commit, 1]);
+  assert.strictEqual(questions(w).length, 1);
+  assert.deepStrictEqual(w.cp().allowed.reasons, ['guarded-file']);
+  assert.strictEqual(await go(w).then((x) => x.end), 'merged');
+  assert.deepStrictEqual([decisions(w).length, replies(w).length], [1, 1], 'a later pass carries nothing out again');
+});
+
+test('AC2.2: a merge answer after main moved closes the pull request, brings the branch up to date and runs CI once more before landing', async (t) => {
+  const w = await heldGuarded(t);
+  const old = w.cp().commit;
+  const trunk = trunkCommit(w);
+  comment(w, '/answer merge');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
+  assert.deepStrictEqual([w.pulls.get(PR).state, w.pulls.get(PR + 1).state, w.cp().pr], ['closed', 'open', PR + 1]);
+  const cp = w.cp();
+  assert.notStrictEqual(cp.commit, old);
+  assert.deepStrictEqual([w.sh(w.bare, 'rev-parse', `${cp.commit}^1`), w.sh(w.bare, 'rev-parse', `${cp.commit}^2`)], [old, trunk]);
+  assert.strictEqual(w.remoteBranch(cp.branch), cp.commit);
+  assert.deepStrictEqual(openPushes(w), [], 'nothing is pushed while a pull request is open');
+  // the second CI run, on the brought-up-to-date commit, is the one checked
+  w.runs.push({ id: RUN + 1, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: cp.commit, workflow: 'test.yml' });
+  w.jobs.set(RUN + 1, [{ id: JOB + 1, name: 'test', status: 'completed', conclusion: 'success' }]);
+  const landed = await go(w);
+  assert.strictEqual(landed.end, 'merged', JSON.stringify(landed));
+  assert.ok(w.lines.some((l) => l.includes('run 4412, job test, on this commit')), w.lines.join('\n'));
+  assert.ok(w.lines.some((l) => /no guarded file\s+yes\s+\(allowed by your answer\)/.test(l)), w.lines.join('\n'));
+  assert.deepStrictEqual([opens(w).length, questions(w).length, merges(w).length], [2, 1, 1]);
+  assert.deepStrictEqual([merges(w)[0].path.endsWith(`/pulls/${PR + 1}/merge`), merges(w)[0].fields.sha], [true, cp.commit]);
+  assert.deepStrictEqual(decisions(w), [['merge', 'maintainer']]);
+  assert.deepStrictEqual(openPushes(w), []);
+});
+
+test('a merge answer that meets a conflict sends the item back to Build', async (t) => {
+  const w = await heldGuarded(t);
+  trunkCommit(w, GUARDED, 'name: other\n');
+  comment(w, '/answer merge');
+  w.queue.push(edit('src/a.js', 'redone'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.deepStrictEqual(decisions(w), [['merge', 'maintainer']]);
+  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => [e.step, e.reason]), [['ci', 'conflict']]);
+  assert.ok(w.launches[1].input.includes(`This change conflicts with the default branch in: ${GUARDED}.`), w.launches[1].input);
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.branch, cp.pr, cp.allowed, cp.held], ['item/7-2', null, null, null]);
+  assert.strictEqual(w.pulls.get(PR).state, 'closed');
+  assert.deepStrictEqual([merges(w).length, openPushes(w).length], [0, 0]);
+});
+
+test('a change answer closes the pull request and goes back to Build with the note, the trip count from zero', async (t) => {
+  const w = await heldGuarded(t);
+  const before = w.cp();
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...before, roundTrips: 1 }));
+  comment(w, '/answer change keep the workflow as it was\nand say why in the card');
+  w.queue.push(edit('src/a.js', 'changed'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.strictEqual(w.pulls.get(PR).state, 'closed');
+  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => [e.step, e.reason]), [['ci', 'change']]);
+  assert.deepStrictEqual(decisions(w), [['change', 'maintainer']]);
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer change.']);
+  assert.ok(w.launches[1].input.includes('keep the workflow as it was\nand say why in the card'), w.launches[1].input);
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.roundTrips, cp.pr, cp.allowed, cp.held, cp.question], [0, null, null, null, null]);
+  assert.deepStrictEqual([merges(w).length, openPushes(w).length], [0, 0]);
+});
+
+test('a stop answer removes ready and ends as every end without a merge does', async (t) => {
+  const w = await heldGuarded(t);
+  const { branch } = w.cp();
+  comment(w, '/answer stop');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['stopped', 'stop']);
+  assert.deepStrictEqual(decisions(w), [['stop', 'maintainer']]);
+  assert.deepStrictEqual(kinds(w, 'stopped').map((e) => e.reason), ['stop']);
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer stop.']);
+  assert.strictEqual(w.pulls.get(PR).state, 'closed');
+  assert.strictEqual(readyRemoved(w), 1);
+  assert.strictEqual(w.comments.filter((c) => c.body.includes(`<!-- engine-end widgets#7 ${branch} -->`)).length, 1);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.ok(w.remoteBranch(branch), 'the branch is kept');
+  assert.strictEqual(merges(w).length, 0);
+});
+
+test('AC8.1: a hand merge or close by an admin account is taken as merge or stop with one line saying so', async (t) => {
+  await t.test('the pull request merged by hand', async (tt) => {
+    const w = await heldGuarded(tt);
+    Object.assign(w.pulls.get(PR), { state: 'closed', merged: true, mergedBy: BOSS, mergeCommit: 'd'.repeat(40) });
+    const r = await go(w);
+    assert.strictEqual(r.end, 'merged', JSON.stringify(r));
+    assert.deepStrictEqual(replies(w), ['The pull request was merged by hand: taken as /answer merge.']);
+    assert.deepStrictEqual(decisions(w), [['merge', 'maintainer']]);
+    assert.deepStrictEqual([w.cp().mergeCommit, merges(w).length], ['d'.repeat(40), 0]);
+    await go(w);
+    assert.deepStrictEqual([replies(w).length, decisions(w).length], [1, 1]);
+  });
+  await tt2(t, 'the pull request closed without merging', (w) => {
+    w.pulls.get(PR).state = 'closed';
+    w.events_.push({ id: 2, event: 'closed', actor: BOSS, created_at: '2026-12-17T09:00:00Z' });
+  }, 'The pull request was closed without merging: taken as /answer stop.');
+  await tt2(t, 'the issue closed', (w) => {
+    w.issues.get(7).state = 'CLOSED';
+    w.events_.push({ id: 3, event: 'closed', actor: BOSS, created_at: '2026-12-17T09:00:00Z' });
+  }, 'The issue was closed: taken as /answer stop. It is left closed.', (w) => {
+    assert.strictEqual(w.issues.get(7).state, 'CLOSED');
+    assert.strictEqual(w.writes.filter((x) => /\/issues\/7$/.test(x.path)).length, 0, 'the issue is left closed');
+  });
+  for (const [name, actor] of [['the engine\'s own login', { login: 'engine-bot', type: 'User' }], ['a non-admin', { login: 'dev', type: 'User' }]]) {
+    await t.test(`a close by ${name} is taken as nothing`, async (tt) => {
+      const w = await heldGuarded(tt);
+      w.permissions.dev = 'write';
+      w.permissions['engine-bot'] = 'admin'; // even were it an admin, the engine's own close is never an answer
+      w.issues.get(7).state = 'CLOSED';
+      w.events_.push({ id: 2, event: 'closed', actor, created_at: '2026-12-17T09:00:00Z' });
+      const r = await go(w);
+      assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+      assert.deepStrictEqual([replies(w).length, decisions(w).length, kinds(w, 'stopped').length], [0, 0, 0]);
+    });
+  }
+});
+
+// One AC8.1 stop case: the hand action, then one reply line, one decided stop, the end of every stop.
+async function tt2(t, name, act, line, more = () => {}) {
+  await t.test(name, async (tt) => {
+    const w = await heldGuarded(tt);
+    act(w);
+    const r = await go(w);
+    assert.deepStrictEqual([r.end, r.reason], ['stopped', 'stop'], JSON.stringify(r));
+    assert.deepStrictEqual(replies(w), [line]);
+    assert.deepStrictEqual(decisions(w), [['stop', 'maintainer']]);
+    assert.deepStrictEqual(kinds(w, 'stopped').length, 1);
+    assert.strictEqual(readyRemoved(w), 1);
+    assert.strictEqual(fs.existsSync(w.itemDir), false);
+    assert.strictEqual(merges(w).length, 0);
+    more(w);
+  });
+}
+
+test('a pull request merged by hand by an admin before facts is taken as merge, not left waiting', async (t) => {
+  const w = await opened(t);
+  ciRun(w);
+  Object.assign(w.pulls.get(PR), { state: 'closed', merged: true, mergedBy: BOSS, mergeCommit: 'd'.repeat(40) });
+  const r = await go(w);
+  assert.strictEqual(r.end, 'merged', JSON.stringify(r));
+  assert.deepStrictEqual(decisions(w), [['merge', 'maintainer']]);
+  assert.deepStrictEqual(replies(w), ['The pull request was merged by hand: taken as /answer merge.']);
+  assert.deepStrictEqual([w.cp().mergeCommit, merges(w).length, last(w)], ['d'.repeat(40), 0, 'merge · clean-up']);
+});
+
+test('a hand merge by a bot or a non-admin is taken as nothing', async (t) => {
+  for (const by of [{ login: 'robot[bot]', type: 'Bot' }, { login: 'dev', type: 'User' }]) {
+    await t.test(by.login, async (tt) => {
+      const w = await opened(tt);
+      w.permissions.dev = 'write';
+      w.permissions['robot[bot]'] = 'admin';
+      ciRun(w);
+      Object.assign(w.pulls.get(PR), { state: 'closed', merged: true, mergedBy: by, mergeCommit: 'd'.repeat(40) });
+      const r = await go(w);
+      assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci']);
+      assert.deepStrictEqual([decisions(w).length, replies(w).length, w.cp().mergeCommit], [0, 0, undefined]);
+    });
+  }
+});
+
+test('a change answer to a third-trip-back hold reaches Build with the trip count at zero', async (t) => {
+  const w = await opened(t);
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), roundTrips: 2 }));
+  ciRun(w, { conclusion: 'failure' });
+  const held = await go(w);
+  assert.deepStrictEqual([held.end, held.reason], ['held', 'third-trip-back']);
+  assert.deepStrictEqual(w.cp().question.offers, ['change', 'stop']);
+  comment(w, '/answer change split the change in two');
+  w.queue.push(edit('src/a.js', 'split'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => e.reason), ['change']);
+  assert.strictEqual(w.cp().roundTrips, 0);
+  assert.ok(w.launches[1].input.includes('split the change in two'));
+});
+
+test('a trip back after a merge answer clears allowed: the next facts step asks again', async (t) => {
+  const w = await heldGuarded(t);
+  trunkCommit(w);
+  comment(w, '/answer merge');
+  assert.strictEqual((await go(w)).reason, 'ci');
+  assert.deepStrictEqual(w.cp().allowed.reasons, ['guarded-file'], 'the re-opened pull request keeps it');
+  // CI goes red on the second pull request: a trip back to Build
+  const second = w.cp().commit;
+  w.runs.push({ id: RUN + 1, event: 'pull_request', status: 'completed', conclusion: 'failure', headSha: second, workflow: 'test.yml' });
+  w.jobs.set(RUN + 1, [{ id: JOB + 1, name: 'test', status: 'completed', conclusion: 'failure' }]);
+  w.queue.push(edit('src/a.js', 'mended'));
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual(w.cp().allowed, null);
+  // Review passes again, and the guarded file is asked about again
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
+  assert.strictEqual((await go(w)).reason, 'ci');
+  w.runs.push({ id: RUN + 2, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: w.cp().commit, workflow: 'test.yml' });
+  w.jobs.set(RUN + 2, [{ id: JOB + 2, name: 'test', status: 'completed', conclusion: 'success' }]);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.strictEqual(questions(w).length, 2);
+  assert.strictEqual(merges(w).length, 0);
+});
+
+test('an /answer after the question was answered draws one already-answered reply on a later pass', async (t) => {
+  const w = await heldGuarded(t);
+  comment(w, '/answer change use the old name');
+  w.queue.push(edit('src/a.js', 'renamed'));
+  assert.strictEqual((await go(w)).end, 'tested');
+  comment(w, '/answer stop');
+  comment(w, 'thanks');
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer change.', 'This question was already answered; this /answer was not carried out.']);
+  assert.strictEqual(await go(w).then((x) => x.end), 'tested');
+  assert.strictEqual(replies(w).length, 2, 'one reply, not one per pass');
+  assert.deepStrictEqual(decisions(w), [['change', 'maintainer']]);
+  assert.strictEqual(kinds(w, 'stopped').length, 0);
+});
