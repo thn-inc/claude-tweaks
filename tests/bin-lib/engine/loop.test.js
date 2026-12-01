@@ -492,8 +492,9 @@ test('AC1.1: with engine: off the loop takes no new item and still carries out t
   w.issues.set(8, W.goodIssue({ number: 8, title: 'Another thing' }));
   w.permissions.boss = 'admin';
   w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body: '/answer stop' });
-  const c = loopCli(w);
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) }); // two cycles: the note is said once
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 2);
   assert.deepStrictEqual(w.events().filter((e) => e.kind === 'decided').map((e) => [e.item, e.decision]), [[7, 'stop']], textOf(c.out));
   assert.deepStrictEqual(planned(w).map((e) => e.item), [7], 'no planned event for the candidate');
   assert.strictEqual(c.out.filter((l) => l === `switched off in ${W.SLUG}: nothing new is taken\n`).length, 1, textOf(c.out));
