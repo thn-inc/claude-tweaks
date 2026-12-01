@@ -250,6 +250,20 @@ function removeLabel(github, slug, n, label) {
   return { ok: false, detail: `remove label ${label}: ${why(r)}` };
 }
 
+function reopenIssue(github, slug, n) {
+  checkSlug(slug);
+  const r = github.api(['--method', 'PATCH', `repos/${slug}/issues/${num(n)}`, '-f', 'state=open']);
+  return failed(r) ? { ok: false, detail: `reopen issue: ${why(r)}` } : { ok: true };
+}
+
+function addLabel(github, slug, n, label) {
+  checkSlug(slug);
+  const bad = badName(label, { whole: true });
+  if (bad) return { ok: false, detail: `add label: the label ${oneLine(JSON.stringify(label))} ${bad}` };
+  const r = github.api(['--method', 'POST', `repos/${slug}/issues/${num(n)}/labels`, '-f', `labels[]=${label}`]);
+  return failed(r) ? { ok: false, detail: `add label ${label}: ${why(r)}` } : { ok: true };
+}
+
 // Fails closed: any failure, non-JSON, missing field or unknown value is null. `permission` folds `maintain` into
 // `write`, so `role_name` names the maintain role.
 function permissionOf(github, slug, login) {
@@ -266,5 +280,5 @@ function permissionOf(github, slug, login) {
 
 module.exports = {
   viewerLogin, findOpenPull, openPull, pull, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
-  branchHead, deleteBranch, issueEvents, lastClosed, comments, postComment, removeLabel, permissionOf,
+  branchHead, deleteBranch, issueEvents, lastClosed, comments, postComment, removeLabel, reopenIssue, addLabel, permissionOf,
 };

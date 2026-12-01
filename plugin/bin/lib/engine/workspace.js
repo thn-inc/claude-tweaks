@@ -568,7 +568,52 @@ function updateFromBase({ exec = defaultRun, github, workDir, branch, baseRef, i
   return { state: 'conflict', files: [...paths].sort() };
 }
 
+// ---- a take-out's revert (#6387) ----
+// `revert/{N}-{run}`: the branch a take-out's revert goes on. The item-branch checks above stay as they are.
+const REVERT_BRANCH = /^revert\/([1-9]\d*)-([1-9]\d*)$/;
+
+function revertBranchName(number, run) {
+  if (!isCount(number) || !isCount(run)) throw new WorkspaceError('bad-argument', `revertBranchName needs two positive integers, got ${lineOf(null, JSON.stringify([number, run]))}`);
+  return `revert/${number}-${run}`;
+}
+
+// A fresh clone of `baseRef` on a new `revert/{N}-{run}` branch, then `git revert` of `mergeCommit` (the engine's identity).
+// -> { state: 'reverted', branch, commit, workDir }
+//  | { state: 'conflict', files, since }   the revert was aborted; `since` lists the commits after the merge that touched
+//                                          those files, as { sha, subject }, newest first
+// A revert that fails with no conflicted path is WorkspaceError git-failed.
+function revertOnto({ exec = defaultRun, github, slug, itemDir, number, run, baseRef, mergeCommit, identity = ENGINE_IDENTITY }) {
+  checkHex('mergeCommit', mergeCommit);
+  const branch = revertBranchName(number, run);
+  const { workDir } = cloneInto({ exec, github, slug, itemDir, baseRef, finish: (gc) => { gc.must(['checkout', '-b', branch]); } });
+  const g = gitIn(workDir, exec, github);
+  const r = g.call([...identityArgs(identity), 'revert', '--no-edit', '--end-of-options', mergeCommit]);
+  if (r.code === 0 && !r.error) return { state: 'reverted', branch, commit: g.out(['rev-parse', '--verify', 'HEAD']), workDir };
+  const un = g.call(['ls-files', '--unmerged', '-z']);
+  const paths = new Set();
+  if (un.code === 0) for (const rec of un.stdout.split('\0')) if (rec) paths.add(rec.slice(rec.indexOf('\t') + 1));
+  const begun = g.call(['rev-parse', '-q', '--verify', 'REVERT_HEAD']).code === 0;
+  const abort = begun ? g.call(['revert', '--abort']) : null;
+  if (paths.size === 0) throw new WorkspaceError('git-failed', `git revert failed: ${failText(github, r)}`);
+  if (abort && abort.code !== 0) throw new WorkspaceError('git-failed', `git revert --abort failed: ${failText(github, abort)}`);
+  const files = [...paths].sort();
+  const since = g.out(['log', '--format=%H%x09%s', '--end-of-options', `${mergeCommit}..HEAD`, '--', ...files]).split('\n').filter(Boolean).map((l) => {
+    const i = l.indexOf('\t');
+    return { sha: l.slice(0, i), subject: l.slice(i + 1) };
+  });
+  return { state: 'conflict', files, since };
+}
+
+// -> { pushed: true } | { pushed: false, code: 'push-failed', detail }. Never a force push.
+function pushRevert({ exec = defaultRun, github, workDir, branch }) {
+  if (typeof branch !== 'string' || !REVERT_BRANCH.test(branch)) throw new WorkspaceError('bad-argument', `${lineOf(null, JSON.stringify(branch))} is not a revert/{N}-{run} branch`);
+  const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
+  const r = g.call(['push', '--end-of-options', 'origin', `refs/heads/${branch}:refs/heads/${branch}`], { remote: true });
+  if (r.code !== 0 || r.error) return { pushed: false, code: 'push-failed', detail: `push of ${branch} failed: ${failText(github, r)}` };
+  return { pushed: true };
+}
+
 module.exports = {
-  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
+  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
   commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy,
 };

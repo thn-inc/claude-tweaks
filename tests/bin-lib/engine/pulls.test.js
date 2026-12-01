@@ -172,6 +172,24 @@ test('comments returns only ids after the given one, in id order', () => {
   assert.strictEqual(pulls.comments(gh, SLUG, 7, {}).length, 3);
 });
 
+test('reopenIssue sends PATCH state=open; addLabel sends one labels[] field; a refusal is a value', () => {
+  const re = fake(good({}));
+  assert.deepStrictEqual(pulls.reopenIssue(re, SLUG, 7), { ok: true });
+  assert.deepStrictEqual(re.calls, [['--method', 'PATCH', `repos/${SLUG}/issues/7`, '-f', 'state=open']]);
+  const add = fake(good([]));
+  assert.deepStrictEqual(pulls.addLabel(add, SLUG, 7, 'accept:pending'), { ok: true });
+  assert.deepStrictEqual(add.calls, [['--method', 'POST', `repos/${SLUG}/issues/7/labels`, '-f', 'labels[]=accept:pending']]);
+  const denied = pulls.reopenIssue(fake(http(403)), SLUG, 7);
+  assert.strictEqual(denied.ok, false);
+  assert.match(denied.detail, /403/);
+  const deniedLabel = pulls.addLabel(fake(http(403)), SLUG, 7, 'x');
+  assert.strictEqual(deniedLabel.ok, false);
+  assert.match(deniedLabel.detail, /403/);
+  const none = fake(good([]));
+  for (const bad of ['', '.', '..', 'a\nb']) assert.strictEqual(pulls.addLabel(none, SLUG, 7, bad).ok, false, JSON.stringify(bad));
+  assert.deepStrictEqual(none.calls, []);
+});
+
 test('postComment and removeLabel', () => {
   const gh = fake(good({ id: 99 }));
   assert.deepStrictEqual(pulls.postComment(gh, SLUG, 7, 'hello'), { ok: true, id: 99 });
