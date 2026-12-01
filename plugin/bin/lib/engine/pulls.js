@@ -7,20 +7,12 @@
 //  - A paginated read passes `-q '.[]'` (or the array's name) so every item is one JSON value on its own line: the
 //    listBranches pattern in claim.js.
 //  - A slug is checked with claim.js's rule and every path segment taken from a name is encoded.
-const { GithubError } = require('./claim');
+const { GithubError, checkSlug, encodePath } = require('./claim');
 const { oneLine } = require('./files');
 
-const SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const PERMISSIONS = ['admin', 'maintain', 'write', 'triage', 'read', 'none'];
 
-function checkSlug(slug) {
-  if (typeof slug !== 'string' || !SLUG.test(slug) || slug.split('/').some((p) => p === '.' || p === '..')) {
-    throw new GithubError('repository', `${oneLine(JSON.stringify(slug))} is not owner/name`);
-  }
-}
-
 const enc = encodeURIComponent;
-const encodePath = (p) => String(p).split('/').map(enc).join('/');
 const num = (n) => {
   if (!Number.isInteger(Number(n)) || Number(n) < 1) throw new GithubError('number', `${oneLine(JSON.stringify(n))} is not a positive integer`);
   return Number(n);
@@ -138,7 +130,7 @@ function squashMerge(github, slug, n, { sha, title }) {
 function runsFor(github, slug, { workflow, headSha }) {
   checkSlug(slug);
   const what = `runs of ${workflow} for ${headSha} in ${slug}`;
-  const j = obj(what, json(what, must(github, what, [`repos/${slug}/actions/workflows/${enc(workflow)}/runs?head_sha=${enc(headSha)}`])));
+  const j = obj(what, json(what, must(github, what, [`repos/${slug}/actions/workflows/${enc(workflow)}/runs?head_sha=${enc(headSha)}&per_page=100`])));
   if (!Array.isArray(j.workflow_runs)) throw new GithubError(what, 'GitHub answered without a run list');
   return j.workflow_runs.map((r) => ({ id: r.id, event: r.event, status: r.status, conclusion: r.conclusion || null, headSha: r.head_sha, createdAt: r.created_at }));
 }
@@ -150,12 +142,17 @@ function jobsOf(github, slug, runId) {
     .map((j) => ({ id: j.id, name: j.name, status: j.status, conclusion: j.conclusion || null }));
 }
 
-// The last `max` characters of a job's log; a failed read is the empty string (the log is a help, not a fact).
+// The last `max` characters of a job's log, terminal escapes stripped; a failed read is the empty string (the log is a
+// help, not a fact). gh refuses a log with escape sequences unless told otherwise; a gh too old to know the flag is asked again without it.
 function jobLog(github, slug, jobId, max) {
   checkSlug(slug);
-  const r = github.api([`repos/${slug}/actions/jobs/${num(jobId)}/logs`]);
+  const p = `repos/${slug}/actions/jobs/${num(jobId)}/logs`;
+  let r = github.api(['--allow-escape-sequences', p]);
+  if (failed(r) && /unknown flag|unknown shorthand flag/i.test(String(r.error || ''))) r = github.api([p]);
   if (failed(r) || typeof r.stdout !== 'string') return '';
-  return max > 0 && r.stdout.length > max ? r.stdout.slice(-max) : (max > 0 ? r.stdout : '');
+  const text = r.stdout.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b/g, '');
+  if (!(max > 0)) return '';
+  return text.length > max ? text.slice(-max) : text;
 }
 
 function branchHead(github, slug, branch) {

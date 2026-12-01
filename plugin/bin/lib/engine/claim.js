@@ -363,5 +363,5 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
 
 module.exports = {
   ENGINE_RUN_ID, ENGINE_CLAIM_TTL_HOURS, KEYCHAIN_SERVICE, IN_PROGRESS_LABEL,
-  NoCredentialError, GithubError, createGithub, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
+  NoCredentialError, GithubError, checkSlug, encodePath, createGithub, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
 };

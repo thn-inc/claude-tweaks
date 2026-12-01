@@ -92,7 +92,7 @@ test('runsFor reads the runs of one workflow at one head', () => {
     { id: 1, event: 'pull_request', status: 'completed', conclusion: 'failure', headSha: 'h', createdAt: 'c' },
     { id: 2, event: 'push', status: 'queued', conclusion: null, headSha: 'h', createdAt: 'd' },
   ]);
-  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/actions/workflows/ci.yml/runs?head_sha=h`]]);
+  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/actions/workflows/ci.yml/runs?head_sha=h&per_page=100`]]);
 });
 
 test('jobsOf pages the jobs of a run', () => {
@@ -105,8 +105,28 @@ test('jobLog keeps the last max characters and a failed read is empty', () => {
   const gh = fake(good('0123456789'));
   assert.strictEqual(pulls.jobLog(gh, SLUG, 10, 4), '6789');
   assert.strictEqual(pulls.jobLog(gh, SLUG, 10, 100), '0123456789');
-  assert.deepStrictEqual(gh.calls[0], [`repos/${SLUG}/actions/jobs/10/logs`]);
+  assert.deepStrictEqual(gh.calls[0], ['--allow-escape-sequences', `repos/${SLUG}/actions/jobs/10/logs`]);
   assert.strictEqual(pulls.jobLog(fake(http(404)), SLUG, 10, 4), '');
+  assert.strictEqual(pulls.jobLog(fake({ stdout: 'partial log', failure: 'http', status: 500, error: 'HTTP 500' }), SLUG, 10, 100), '');
+  assert.strictEqual(pulls.jobLog(fake({ stdout: null, failure: 'exec', status: null, error: 'boom' }), SLUG, 10, 4), '');
+});
+
+test('jobLog retries without the escape flag only when gh does not know it', () => {
+  const path = `repos/${SLUG}/actions/jobs/10/logs`;
+  const old = fake((args) => (args[0] === '--allow-escape-sequences' ? { stdout: null, failure: 'exec', status: null, error: 'unknown flag: --allow-escape-sequences' } : good('plain log')));
+  assert.strictEqual(pulls.jobLog(old, SLUG, 10, 100), 'plain log');
+  assert.deepStrictEqual(old.calls, [['--allow-escape-sequences', path], [path]]);
+  const shorthand = fake((args) => (args[0] === '--allow-escape-sequences' ? { stdout: null, failure: 'exec', status: null, error: 'unknown shorthand flag' } : good('ok')));
+  assert.strictEqual(pulls.jobLog(shorthand, SLUG, 10, 100), 'ok');
+  const other = fake({ stdout: null, failure: 'http', status: 500, error: 'HTTP 500' });
+  assert.strictEqual(pulls.jobLog(other, SLUG, 10, 100), '');
+  assert.strictEqual(other.calls.length, 1);
+});
+
+test('jobLog strips terminal escapes before it cuts', () => {
+  const log = '\x1b[31;1mERR\x1b[0m ok \x1b[?25l\x1b[2K done\x1b';
+  assert.strictEqual(pulls.jobLog(fake(good(log)), SLUG, 10, 100), 'ERR ok  done');
+  assert.strictEqual(pulls.jobLog(fake(good(log)), SLUG, 10, 4), 'done');
 });
 
 test('branchHead and deleteBranch', () => {
