@@ -105,6 +105,8 @@ test('takesLine lists only the offered words', () => {
     'This question takes: /answer merge, /answer change <note>, /answer stop.');
   assert.strictEqual(takesLine(['stop', 'change']), // in the offers' order (holds' offers are in WORDS order)
     'This question takes: /answer stop, /answer change <note>.');
+  // an offer that is no word is left out, and a repeated one is listed once
+  assert.strictEqual(takesLine(['accept', 'nonsense', 'accept', 'change']), 'This question takes: /answer accept, /answer change <note>.');
 });
 
 test('whoseWord: admin only, a bot and an unreadable permission are never admin', () => {
@@ -344,4 +346,16 @@ test('the decided and stopped events name the step the hold was raised at; a que
   comment(w, '/answer stop');
   assert.strictEqual((await go(w)).end, 'stopped');
   assert.deepStrictEqual([...kinds(w, 'decided'), ...kinds(w, 'stopped')].map((e) => [e.kind, e.step]), [['decided', 'ci'], ['stopped', 'ci']]);
+});
+
+test('a late /answer accept or take-out on a hold question that was answered is told it was answered', async (t) => {
+  const w = await held(t);
+  const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
+  const first = comment(w, '/answer merge');
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), question: null, held: null, lastAnswer: first }));
+  comment(w, '/answer accept');
+  const last = comment(w, '/answer take-out not this');
+  answers.lateAnswers(makeState({ ctx: w.ctx(), deps: w.deps() }), w.cp());
+  assert.deepStrictEqual(replies(w), [ALREADY, ALREADY]);
+  assert.strictEqual(w.cp().lastAnswer, last);
 });

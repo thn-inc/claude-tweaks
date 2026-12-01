@@ -73,7 +73,7 @@ function parseAnswer(body, offers) {
 }
 
 function takesLine(offers) {
-  const usages = offers.filter(isWord).map((w) => WORDS[w].usage); // in the offers' order
+  const usages = [...new Set(offers)].filter(isWord).map((w) => WORDS[w].usage); // in the offers' order, each once, words only
   return `This question takes: ${usages.join(', ')}.`;
 }
 
