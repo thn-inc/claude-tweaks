@@ -436,15 +436,51 @@ test('AC9.1: engine check with an unreadable credential prints the refusal namin
   }
 });
 
-// The issue read `engine check #N` and `engine once` make: GitHub rejects a query whose braces do not balance, which no fake sees.
-test('the engine\'s issue query is well formed: its braces balance (a real GitHub rejects one that does not)', () => {
+// GitHub rejects a query whose braces or parentheses do not balance, and no fake parses GraphQL: the issue query sat broken on
+// main through every fake-backed test (#6388). Every query the engine sends is checked here, counting outside string literals.
+const balanced = (query) => {
+  const open = { '{': '}', '(': ')' };
+  const stack = [];
+  let inString = false;
+  for (let i = 0; i < query.length; i += 1) {
+    const c = query[i];
+    if (inString) { if (c === '\\') i += 1; else if (c === '"') inString = false; continue; }
+    if (c === '"') inString = true;
+    else if (open[c]) stack.push(open[c]);
+    else if (c === '}' || c === ')') { if (stack.pop() !== c) return false; }
+  }
+  return stack.length === 0 && !inString;
+};
+const queriesIn = (calls) => calls.flat().filter((a) => typeof a === 'string' && a.startsWith('query=')).map((a) => a.slice('query='.length));
+
+test('balanced: the checker itself tells a broken query from a good one, and reads braces inside a string as text', () => {
+  assert.strictEqual(balanced('query{ a{ b } }'), true);
+  assert.strictEqual(balanced('query{ a{ b } } }'), false);
+  assert.strictEqual(balanced('query{ a(x:1{ b } }'), false);
+  assert.strictEqual(balanced('query{ a(labels:["size:{x}"]){ b } }'), true);
+});
+
+test('every GraphQL query the engine sends is well formed: braces and parentheses balance (a real GitHub rejects one that does not)', () => {
+  // the literal queries, read from the source: the issue read (claim.js) and a blocker's state in another repository (admit.js)
+  for (const file of ['claim.js', 'admit.js']) {
+    const text = readText(path.join(LIB, 'engine', file));
+    const literals = [...text.matchAll(/'(query\([^']*)'/g)].map((m) => m[1]);
+    assert.ok(literals.length >= 1, `${file}: no query literal found`);
+    for (const q of literals) assert.ok(balanced(q), `${file}: ${q}`);
+  }
+  // the issue read as it is sent
   const sent = [];
   const exec = (file, args) => { sent.push(args); return { code: 0, signal: null, stdout: file === '/usr/bin/security' ? 'tok\n' : JSON.stringify({ data: { repository: { issue: { number: 7, title: 't', body: '', state: 'OPEN', labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } } } } }), stderr: '', error: null }; };
   claim.createGithub({ exec, env: { PATH: process.env.PATH }, platform: 'darwin', host: 'github.com' }).issue(SLUG, 7);
-  const query = sent.flat().find((a) => typeof a === 'string' && a.startsWith('query=')).slice('query='.length);
-  let depth = 0;
-  for (const c of query) { depth += c === '{' ? 1 : c === '}' ? -1 : 0; assert.ok(depth >= 0, 'a closing brace with nothing open'); }
-  assert.strictEqual(depth, 0);
+  // the queries built at run time: the open-issue list (with and without a label filter, one label holding braces) and the
+  // label-history batch
+  const g = grantApi(() => answerOf({ issues: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } }));
+  issuesModule.listOpenIssues(g, SLUG);
+  issuesModule.listOpenIssues(g, SLUG, { labels: ['ready', 'size:{x}'] });
+  issuesModule.grantHistory(g, SLUG, [3, 5], 'auto:merge');
+  const all = [...queriesIn(sent), ...queriesIn(g.calls)];
+  assert.strictEqual(all.length, 4, all.join('\n'));
+  for (const q of all) assert.ok(balanced(q), q);
 });
 
 // ---- grantHistory ----
