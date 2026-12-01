@@ -314,5 +314,5 @@ function validateBaseline(obj) {
 }
 
 module.exports = {
-  RULE, MAX_RECORDS, THIN_BELOW, selectRuns, familyOf, tokensOf, pointsOf, median, computeBaseline, validateBaseline,
+  RULE, MAX_RECORDS, THIN_BELOW, selectRuns, familyOf, tokensOf, pointsOf, weightedKeys, median, computeBaseline, validateBaseline,
 };

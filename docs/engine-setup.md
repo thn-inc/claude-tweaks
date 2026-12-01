@@ -20,13 +20,13 @@ When the identity is a GitHub App rather than an account, it is not a collaborat
 
 ## The weights file
 
-The engine counts a worker's tokens by model and turns them into points with `weights.json`. The maintainer writes it into the engine's folder (`$CLAUDE_TWEAKS_ENGINE_DIR`, else `~/.claude-tweaks/engine`) from the token measurement in `docs/engine-setup-measurements.md`, in the shape of `plugin/engine/examples/weights.json`. Re-measure and rewrite it after a Claude Code upgrade changes the fixed load.
+The engine counts a worker's tokens by model and turns them into points with `weights.json`. The maintainer writes it into the engine's folder (`$CLAUDE_TWEAKS_ENGINE_DIR`, else `~/.claude-tweaks/engine`) from the token measurement in `docs/engine-setup-measurements.md`, in the shape of `plugin/engine/examples/weights.json`. Re-measure and rewrite it after a Claude Code upgrade changes the fixed load. A rewrite gives the file a new `measured` date, and the engine's report reads the bar only against a baseline weighed with the same date: after a rewrite, run the baseline again (below), or the report shows `the baseline was weighed with other weights` and no verdict.
 
 A model the file has no entry for is listed as `unweighted` in the baseline, with its tokens and no points. The baseline keys a Claude model by its family word (`opus`, `sonnet`, `haiku`, `fable`) and any other model by its full model id. If a key shows up as `unweighted`, add an entry under that key to `weights.json`, shaped like the `opus` one: a non-negative number for each of `input`, `output`, `cacheWrite` and `cacheRead` (for example `"haiku": {"input": …, "output": …, "cacheWrite": …, "cacheRead": …}`). Then run the baseline again. An entry missing one of the four, or holding anything but a non-negative number, is ignored and the key stays `unweighted`.
 
 ## The baseline
 
-The baseline is the cost per merged `size:low` record of the session lane before the engine existed. The engine's report compares its own cost per merged item against it. Run it once, before the engine's first item, from the main checkout or any worktree of it:
+The baseline is the cost per merged `size:low` record of the session lane before the engine existed. The engine's report (`node plugin/bin/engine.js report`) compares its own cost per merged item against one fifth of it. Run it once, before the engine's first item, from the main checkout or any worktree of it:
 
 ```
 node tools/engine-baseline.js

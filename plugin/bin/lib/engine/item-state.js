@@ -16,7 +16,7 @@ const checkpoint = require('./checkpoint');
 const events = require('./events');
 const shapes = require('./shapes');
 const holds = require('./holds');
-const { readAllowance, roomFor, noFile, waitingText } = require('./allowance');
+const { allowanceWait } = require('./allowance');
 const { msOf, collapse, printable } = require('./files');
 const { canonicalRealpath } = require('../path-guard');
 
@@ -34,11 +34,11 @@ class SetupFault extends Error {
 const messageOf = (err) => (err && err.message ? err.message : String(err));
 
 // The text with this machine's paths named, longest root first (a home may hold the engine's folder).
-function pathScrubber(dir) {
+function pathScrubber(dir, { engineFolder = true } = {}) {
   const roots = [];
   let home = '';
   try { home = os.homedir(); } catch { /* none to strip */ }
-  for (const [root, name] of [[dir, '<engine folder>'], [home, '~']]) {
+  for (const [root, name] of [...(engineFolder ? [[dir, '<engine folder>']] : []), [home, '~']]) {
     let real = root;
     try { real = canonicalRealpath(root); } catch { /* not there yet */ }
     for (const form of new Set([root, real])) {
@@ -67,8 +67,8 @@ function makeState({ ctx, deps, signal }) {
     ctx, deps, signal, dir: ctx.dir, slug: ctx.slug, number: ctx.number, where: `${ctx.slug}#${ctx.number}`,
     itemDir, workDir: path.join(itemDir, 'work'), outDir: path.join(itemDir, 'workers'),
     settingsDir: deps.settingsDir || path.join(ctx.dir, 'settings'), proc: ctx.process, who: account, account: account.name,
-    exec: deps.exec, github: ctx.github, machine: ctx.machine || deps.machine || os.hostname(), machineId: ctx.machineId, unchecked: ctx.unchecked === true,
-    pid: deps.pid, bootId, alive: deps.alive, scrub: pathScrubber(ctx.dir),
+    exec: deps.exec, github: ctx.github, machine: ctx.machine || deps.machine || os.hostname(), machineId: ctx.machineId,
+    pid: deps.pid, bootId, alive: deps.alive, scrub: pathScrubber(ctx.dir), sayScrub: pathScrubber(ctx.dir, { engineFolder: false }),
   };
   s.say = (text) => { if (deps.print) deps.print(collapse(`#${ctx.number}  ${text}`, 300)); };
   s.now = () => msOf(ctx.now);
@@ -115,13 +115,16 @@ function endWaits(s, ...names) {
 // One `waiting` event per start of a wait (events.startWait), one printed line, and the run's result. `reason` is one of the
 // vocabulary's; `scope` says whose wait it is: the machine's (no allowance), the repository's (questions, a fault of its
 // setup) or the item's (tokens, a fault of the item's step). `where` is the step it waits at.
+// The two are scrubbed differently on purpose (#6392): the event leaves the machine, so `scrub` hides the engine folder too;
+// the printed line is for the person at this terminal, so `sayScrub` shortens only the home to `~` and keeps the real path
+// to act on (the allowance file's, a setup fault's). Callers pass `text` unscrubbed for that reason.
 function waitFor(s, reason, text, { scope, where, taken = true } = {}) {
   if (!shapes.WAITING_REASONS.includes(reason)) throw new Error(`${reason} is not a waiting reason`);
   const mine = scope || (reason === 'no-allowance' ? MACHINE : reason === 'setup' ? 'setup' : 'item');
   const one = collapse(s.scrub(text), 300);
   const fields = mine === MACHINE ? { repo: null, item: null } : mine === 'repo' ? { repo: s.slug, item: null } : { repo: s.slug, item: s.number };
   const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, text: one }, now: s.ctx.now, account: s.account });
-  if (wrote.written || !s.deps.quietWaits) s.say(`waiting (${reason}): ${one}`);
+  if (wrote.written || !s.deps.quietWaits) s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), 300)}`);
   return { end: 'waiting', reason, text: one, taken };
 }
 
@@ -132,13 +135,11 @@ async function waitSetup(s, text, where) {
 }
 
 function allowanceGate(s) {
-  const a = readAllowance({ dir: s.dir, now: s.ctx.now, account: s.who });
-  let wait = null;
-  if (a.ok) { if (!roomFor(a.file).ok) wait = ['tokens', waitingText(a, s.who)]; } else if (!(s.unchecked && noFile(a.reason))) wait = ['no-allowance', waitingText(a, s.who)];
+  const wait = allowanceWait({ dir: s.dir, now: s.ctx.now, account: s.who });
   if (!wait) { endWaits(s, MACHINE, 'item'); return null; }
-  if (wait[0] === 'tokens') { endWaits(s, MACHINE); return waitFor(s, 'tokens', wait[1], { scope: 'item', where: IMPLEMENT }); }
+  if (wait.reason === 'tokens') { endWaits(s, MACHINE); return waitFor(s, 'tokens', wait.text, { scope: 'item', where: IMPLEMENT }); }
   endWaits(s, 'item');
-  return waitFor(s, 'no-allowance', wait[1], { scope: MACHINE });
+  return waitFor(s, 'no-allowance', wait.text, { scope: MACHINE });
 }
 
 // ---- holds and faults ----

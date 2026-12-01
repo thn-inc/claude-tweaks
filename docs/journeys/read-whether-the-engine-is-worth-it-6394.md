@@ -1,0 +1,79 @@
+---
+files:
+  - plugin/bin/engine.js
+  - plugin/bin/lib/engine/report.js
+  - plugin/bin/lib/engine/baseline.js
+  - tests/bin-lib/engine/report.test.js
+  - tests/bin-lib/engine/fixtures/report-expected.txt
+---
+
+# Read Whether the Engine Is Worth It With `engine report`
+
+**Persona:** the maintainer at the end of the engine's trial period, about to answer keep, another period or stop. They are at a terminal on the machine the engine runs on, with `weights.json` written from the token measurement and `baseline.json` written once at setup.
+**Goal:** see the engine's cost per merged small item against one fifth of what v6's session lane cost, and read the guards beside it, so a good median over a few easy items is not taken for a win.
+**Entry point:** `node plugin/bin/engine.js report` (no arguments).
+**Success state:** one page of text ending in `points are worked out here only, …`, exit 0, with nothing written to GitHub or to the engine's folder.
+
+## Steps
+
+### 1. Run it and read the header
+- **URL:** `node plugin/bin/engine.js report`, its first five lines
+- **Action:** type it anywhere on the machine. The engine's folder comes from `CLAUDE_TWEAKS_ENGINE_DIR`, else `~/.claude-tweaks/engine`. The first line reads `items the loop took since its first on {date} · {n} of 20 · day {d} of 28`. Below it come one line per repository, the merged, waiting, held, stopped and taken-out counts, the models per step, and `weights of {date}`.
+- **Should feel:** settled. These are counts the events already hold, not judgments.
+- **Should understand:**
+  - The period starts at the first item the loop took by itself. Items the maintainer named with `engine once #N` never count toward the 20.
+  - With no loop item yet, the first line is `the loop has taken no item yet`, the header's counts are left out, and the median reads `—`. The baseline and the bar still print when `baseline.json` is there.
+- **Red flags:**
+  - Any argument other than none: it prints `usage: engine report` and exits 2.
+  - A change in the folder's files after the run.
+
+### 2. Read the measure against the bar
+- **URL:** the lines `median weekly points per merged item`, `baseline: v6 session lane, small records`, `counting rule: …`, `the bar: at most one fifth of the baseline`
+- **Action:** compare the median with the bar. The verdict reads `met so far` or `missed so far` only when every input is readable.
+- **Should feel:** careful, not triumphant. The baseline is always printed with how it was got: its record count, its date and its counting rule.
+- **Should understand:** when any of these holds, the bar line reads `not read` in place of the verdict, and the reason is printed on a line of its own. When too few items is the only reason, the bar line itself reads `too few items to read the bar`.
+  - `baseline: no baseline.json yet; the bar is not readable`: no `baseline.json` in the engine's folder.
+  - `baseline: baseline.json is not valid ({error}); the bar is not readable`: a `baseline.json` that fails its check.
+  - `too few items to read the bar`: fewer than ten merged loop items.
+  - `the baseline is thin: {n} records; the bar is not readable`: fewer than ten baseline records.
+  - `no weights file: tokens only`: no `weights.json`. The figures are then tokens, not points.
+  - `weights.json is not valid ({error}): tokens only`: a `weights.json` that fails its check.
+  - `the baseline was weighed with other weights (…)`: `baseline.json` was computed with a different `weights.json` date.
+- **Red flags:**
+  - `met so far` beside any of those notices.
+  - A median that moved when a held or stopped item was added.
+
+### 3. Read the guards beside it
+- **URL:** the block under `guards · read these with the bar; none of them is in the median`
+- **Action:** read each line against the bar. Each one asks a question:
+  - Total spend ÷ merged items: did unmerged work cost a lot?
+  - Questions asked of you per merged item: what did it cost the maintainer?
+  - Refused at admit, by reason: how much did the engine refuse?
+  - The loop's time: where did the time go (working, waiting for you, waiting for tokens, paused, nothing to take)?
+  - Dearest item and dearest single step, worker starts per merged item, trips back by reason.
+  - Points by kind of token, context written again, first turn of a worker.
+  - Accepted without a change, held for a gap.
+  - Old merge check: `not run yet` until the period ends.
+- **Should feel:** sober. A guard has no pass line of its own. It is read with the bar.
+- **Should understand:**
+  - Total spend counts every worker and every try, held and stopped items included, and names their spend when there is any.
+  - The time split counts every moment once, in the first class that holds: paused, working, waiting for tokens, waiting for you, nothing to take.
+- **Red flags:**
+  - A time split that hides a long `paused` stretch under `working`.
+  - Trips back named by event reason codes (`tests-failed`) instead of the report's words (`tests failed`).
+
+### 4. Read the lanes, the named items and the footer
+- **URL:** `small items merged in the period, by lane`, `named by the maintainer, not counted above`, and the `events read …` footer
+- **Action:** read how many small items each lane merged, and the named items' own count and median. Then check the footer for malformed lines and events of an unknown kind. Each one is named by its line number.
+- **Should feel:** complete. Nothing in the event file was dropped without a trace.
+- **Should understand:**
+  - The v6 lane's count comes from one read-only list call per repository: closed `size:low` issues the engine did not merge.
+  - When GitHub cannot be read, the line says `v6 session lane not read ({reason})`, and the report still exits 0.
+  - A weight missing for a model prints `no weight for {model}/{kind}`, and those tokens add no points.
+- **Red flags:**
+  - A malformed line that is not listed.
+  - A GitHub call that writes.
+  - `v6 session lane not read` with no reason.
+
+## Origin
+- Created during the build of #6394 (run `2026-12-01T054216-record-6394`). It added `engine report`, the one place the engine's points are worked out.

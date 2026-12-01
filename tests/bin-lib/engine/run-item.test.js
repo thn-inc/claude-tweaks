@@ -348,6 +348,17 @@ test('a missing credential before the claim is a wait that leaves a named item u
   assert.deepStrictEqual([after.end, after.reason, after.taken], ['waiting', 'setup', true]);
 });
 
+test('a setup fault thrown past the claim prints the real engine folder path and keeps the event text scrubbed', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  const bad = Object.assign(new Error(`cannot write ${w.dir}/items/widgets-7/x`), { name: 'WorkspaceError' });
+  const r = await go(w, { ctx: { github: { ...w.github, gitEnv: () => { throw bad; } } } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(w.lines.some((l) => l.includes(`${w.dir}/items/widgets-7/x`)), w.lines.join(' | '));
+  const ev = w.events().find((e) => e.kind === 'waiting');
+  assert.ok(ev.text.includes('<engine folder>/items/widgets-7/x') && !ev.text.includes(w.dir), ev.text);
+});
+
 test('an engine fault names its kind and the line it came from, with no path of this machine', async (t) => {
   const w = world(t);
   const r = await go(w, { ctx: { github: { ...w.github, issue: () => null.labels } } });
@@ -978,12 +989,15 @@ test('the allowance is read before each worker step: no room in the middle of an
   const r = await go(w, { deps: { between } });
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'tokens']);
   assert.strictEqual(w.launches.length, 0);
-  await go(w, { deps: { between } });
+  // a long wait at the checkpoint (#6392): many passes, still one event, and no restart or silence is counted
+  for (let pass = 0; pass < 30; pass++) assert.strictEqual((await go(w, { deps: { between } })).reason, 'tokens');
   assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1);
+  assert.ok(!w.events().some((e) => e.kind === 'paused' || e.kind === 'faulted'), kinds(w).join(','));
+  assert.deepStrictEqual(Object.entries(w.cp().restarts || {}).filter(([, n]) => n > 0), []);
   assert.deepStrictEqual(w.cp().last, { station: 'schedule', step: 'workspace', try: 1 });
 });
 
-test('the allowance file is read by its own readAt: nine minutes old goes on, eleven waits with reason no-allowance; --unchecked skips only a missing file', async (t) => {
+test('the allowance file is read by its own readAt: nine minutes old goes on, eleven waits with reason no-allowance; a missing file waits too', async (t) => {
   const w = world(t, { allowance: false });
   w.allowance({ readAt: new Date(w.now - 9 * 60000).toISOString() });
   w.queue.push(edit());
@@ -995,18 +1009,19 @@ test('the allowance file is read by its own readAt: nine minutes old goes on, el
   const stale = w2.events().find((e) => e.kind === 'waiting');
   assert.deepStrictEqual([stale.repo, stale.item], [null, null], 'a wait of the machine');
   assert.ok(stale.text.includes('11 minutes old'));
-  // unchecked: no file runs; a valid file without room still waits
+  // a missing file waits, even with a stray unchecked in ctx
   const w3 = world(t, { allowance: false });
   w3.queue.push(edit());
-  assert.strictEqual((await go(w3, { ctx: { unchecked: true } })).end, 'tested');
+  const r3 = await go(w3, { ctx: { unchecked: true } });
+  assert.deepStrictEqual([r3.end, r3.reason], ['waiting', 'no-allowance']);
   const w4 = world(t);
   w4.allowance({ weeklyLeft: 1 });
-  const r4 = await go(w4, { ctx: { unchecked: true } });
+  const r4 = await go(w4);
   assert.deepStrictEqual([r4.end, r4.reason], ['waiting', 'tokens']);
-  // a file for another account waits even when unchecked
+  // a file for another account waits
   const w5 = world(t);
   w5.allowance({ account: 'other' });
-  assert.strictEqual((await go(w5, { ctx: { unchecked: true } })).reason, 'no-allowance');
+  assert.strictEqual((await go(w5)).reason, 'no-allowance');
 });
 
 test('admit waits: questions open in the repository wait with one event and end the item\'s run', async (t) => {
