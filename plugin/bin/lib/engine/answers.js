@@ -21,11 +21,22 @@ const WORDS = freezeAll({
     usage: '/answer change <note>',
     withPr: 'close the pull request; back to Build with your note, then Test, Review and Merge again',
     withoutPr: 'back to Build with your note, then Test, Review and Merge again',
+    accepting: 'the issue is opened again; back to Build with your note, on a fresh branch from main;\na second pull request follows',
+    again: 'have a build undo it, with your note',
   },
   stop: {
     usage: '/answer stop',
     withPr: 'close the pull request and remove `ready`: the item returns to Shape. The branch is kept.',
     withoutPr: 'remove `ready`: the item returns to Shape. A branch the engine pushed is kept.', // a hold at Build may come before any push
+  },
+  accept: {
+    usage: '/answer accept',
+    accepting: 'the item is done',
+    again: 'leave it in',
+  },
+  'take-out': {
+    usage: '/answer take-out <note>',
+    accepting: 'the engine reverts the merge through a pull request, opens the issue again,\nremoves `ready`, and the item returns to Shape',
   },
 });
 
@@ -56,13 +67,13 @@ function parseAnswer(body, offers) {
   const note = [afterWord, ...lines.slice(1)].join('\n').trim();
   if (note === '') return { kind: 'unusable', why: `${word} needs a note` };
   if (note.length > NOTE_MAX) {
-    return { kind: 'unusable', why: `the note is ${note.length} characters; the limit is ${NOTE_MAX}` };
+    return { kind: 'unusable', why: `the note is ${note.length} characters; the limit is ${NOTE_MAX}`, length: note.length };
   }
   return { kind: 'answer', word, note };
 }
 
 function takesLine(offers) {
-  const usages = Object.keys(WORDS).filter((w) => offers.includes(w)).map((w) => WORDS[w].usage);
+  const usages = offers.filter(isWord).map((w) => WORDS[w].usage); // in the offers' order
   return `This question takes: ${usages.join(', ')}.`;
 }
 
@@ -369,4 +380,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided };
+module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, replier, decidedEvent };

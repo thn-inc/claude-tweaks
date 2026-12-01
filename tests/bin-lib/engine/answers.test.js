@@ -60,7 +60,7 @@ test('an answer that cannot be used names why', () => {
   }
   assert.deepStrictEqual(why('/answer'), { kind: 'unusable', why: '/answer needs a word' });
   assert.deepStrictEqual(why(`/answer change ${'x'.repeat(2001)}`),
-    { kind: 'unusable', why: 'the note is 2001 characters; the limit is 2000' });
+    { kind: 'unusable', why: 'the note is 2001 characters; the limit is 2000', length: 2001 });
   const edge = parseAnswer(`/answer change ${'x'.repeat(2000)}`, ALL);
   assert.strictEqual(edge.kind, 'answer');
   assert.strictEqual(edge.note.length, 2000);
@@ -80,8 +80,20 @@ test('NOTE_MAX is the process data note limit', () => {
   assert.strictEqual(NOTE_MAX, 2000);
 });
 
-test('WORDS is deeply frozen, in the order merge, change, stop', () => {
-  assert.deepStrictEqual(Object.keys(WORDS), ALL);
+test('accept and take-out parse as answer words; accept takes no note, take-out needs one', () => {
+  const OFFERS = ['accept', 'change', 'take-out'];
+  assert.deepStrictEqual(parseAnswer('/answer accept', OFFERS), { kind: 'answer', word: 'accept', note: '' });
+  assert.deepStrictEqual(parseAnswer('/answer take-out broke the page', OFFERS), { kind: 'answer', word: 'take-out', note: 'broke the page' });
+  assert.deepStrictEqual(parseAnswer('/answer take-out', OFFERS), { kind: 'unusable', why: 'take-out needs a note' });
+  assert.deepStrictEqual(parseAnswer('/answer accept thanks', OFFERS), { kind: 'unusable', why: '`accept` takes no note' });
+  assert.deepStrictEqual(parseAnswer('/answer merge', OFFERS), { kind: 'unusable', why: 'this question does not take merge' });
+  assert.deepStrictEqual(parseAnswer(`/answer take-out ${'x'.repeat(2001)}`, OFFERS), { kind: 'unusable', why: 'the note is 2001 characters; the limit is 2000', length: 2001 });
+  assert.strictEqual(takesLine(['accept', 'change', 'take-out']), 'This question takes: /answer accept, /answer change <note>, /answer take-out <note>.');
+  assert.strictEqual(takesLine(['change', 'accept']), 'This question takes: /answer change <note>, /answer accept.');
+});
+
+test('WORDS is deeply frozen, in the order merge, change, stop, accept, take-out', () => {
+  assert.deepStrictEqual(Object.keys(WORDS), [...ALL, 'accept', 'take-out']);
   assert.ok(Object.isFrozen(WORDS));
   for (const row of Object.values(WORDS)) assert.ok(Object.isFrozen(row));
   assert.strictEqual(WORDS.merge.withoutPr, undefined);
@@ -91,8 +103,8 @@ test('WORDS is deeply frozen, in the order merge, change, stop', () => {
 test('takesLine lists only the offered words', () => {
   assert.strictEqual(takesLine(ALL),
     'This question takes: /answer merge, /answer change <note>, /answer stop.');
-  assert.strictEqual(takesLine(['stop', 'change']),
-    'This question takes: /answer change <note>, /answer stop.');
+  assert.strictEqual(takesLine(['stop', 'change']), // in the offers' order (holds' offers are in WORDS order)
+    'This question takes: /answer stop, /answer change <note>.');
 });
 
 test('whoseWord: admin only, a bot and an unreadable permission are never admin', () => {
