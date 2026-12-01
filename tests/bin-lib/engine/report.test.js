@@ -73,7 +73,7 @@ test('an object with no string kind is malformed, not unknown', () => {
 test('an at that is not a date is malformed and cannot crash itemFacts', () => {
   const out = read([ev('planned', { at: 'not-a-date' }), planned(2, 0)]);
   assert.strictEqual(out.malformed.length, 1);
-  assert.match(out.malformed[0].error, /at/);
+  assert.strictEqual(out.malformed[0].error, 'at is not a date');
   assert.strictEqual(out.events.length, 1);
   assert.doesNotThrow(() => report.itemFacts(out.events));
 });
@@ -127,6 +127,10 @@ test('CRLF reads as LF', () => {
   assert.ok(a.events.length > 0);
   assert.deepStrictEqual(b.events.map((e) => e.key), a.events.map((e) => e.key));
   assert.deepStrictEqual(b.malformed, a.malformed);
+  // A malformed CRLF line is named without its carriage return.
+  const bad = report.readEvents('not json\r\n', { process: proc }).malformed;
+  assert.deepStrictEqual(bad, report.readEvents('not json\n', { process: proc }).malformed);
+  assert.ok(!bad[0].error.includes('\r'), JSON.stringify(bad[0].error));
 });
 
 test('the period counts from the first loop item and named items are apart', () => {
@@ -367,16 +371,21 @@ const fig = (list, { weights = { ok: EXAMPLE_WEIGHTS }, base = baselineOf(tenAt(
   });
 };
 
+// Ten merged loop items with a median of 0.2: counting one more item of 5.0 among them would make it 0.3.
+const tenSplit = () => [...mergedItems(5, 0.1), ...mergedItems(5, 0.3, { from: 6 })];
+
 test('AC2.1: named items are not in the median', () => {
-  const f = fig([...mergedItems(10, 0.1), ...mergedItems(2, 5, { from: 50, mode: 'named' })]);
-  near(f.measure.median, 0.1);
+  const f = fig([...tenSplit(), ...mergedItems(2, 5, { from: 50, mode: 'named' })]);
+  near(f.measure.median, 0.2);
 });
 
-test('AC2.2: named items are printed apart', () => {
+test('AC2.2: named items are printed apart, and the engine count is loop items only', () => {
   const f = fig([...mergedItems(10, 0.1), ...mergedItems(2, 5, { from: 50, mode: 'named' })]);
   assert.strictEqual(f.named.count, 2);
   near(f.named.median, 5);
+  assert.strictEqual(f.engineLoopMerged, 10);
   assert.strictEqual(f.engineMerged.size, 12);
+  assert.ok(f.engineMerged.has('o/r#50') && f.engineMerged.has('o/r#51'));
 });
 
 for (const [name, end] of [['held', ev('held', { item: 99, at: at(3) })], ['stopped', ev('stopped', { item: 99, at: at(3) })]]) {
@@ -385,8 +394,8 @@ for (const [name, end] of [['held', ev('held', { item: 99, at: at(3) })], ['stop
     near(f.guards.totalSpend, 0.2);
   });
   test(`AC3.2: a ${name} item is not in the median`, () => {
-    const f = fig([...mergedItems(10, 0.1), planned(99, 0), work(99, 1.0), end]);
-    near(f.measure.median, 0.1);
+    const f = fig([...tenSplit(), planned(99, 0), work(99, 5.0), end]);
+    near(f.measure.median, 0.2);
   });
 }
 
@@ -609,6 +618,14 @@ test('engine merges count only inside the period window', () => {
   assert.deepStrictEqual([...f.engineMerged], ['o/r#1']);
 });
 
+test('the period end is exclusive for named items and engine merges, as for the loop items', () => {
+  // The 21st loop item is taken at minute 20, so the period ends there; a later event puts now past the end.
+  const f = fig([...twentyOneLoop(), planned(50, 20, 'named'), land(1, 20), land(2, 19), land(3, 30)]);
+  assert.strictEqual(f.named.count, 0);
+  assert.deepStrictEqual([...f.engineMerged], ['o/r#2']);
+  assert.strictEqual(f.engineLoopMerged, 1);
+});
+
 // ---- Task 4: the render, the lane count and `engine report` ----
 const engineCli = require(path.join(ROOT, 'plugin', 'bin', 'engine.js'));
 const EXAMPLES = path.join(ROOT, 'plugin', 'engine', 'examples');
@@ -801,4 +818,70 @@ test('an invalid weights file notice is collapsed to 160 characters', async () =
   const line = r.text.split('\n').find((l) => l.includes('weights.json is not valid'));
   assert.ok(line, r.text);
   assert.ok(line.length < 260, String(line.length));
+});
+
+// ---- review fixes ----
+const laneLine = (t) => t.split('\n').find((l) => l.startsWith('small items merged'));
+const weightsFile = () => readText(path.join(EXAMPLES, 'weights.json'));
+
+test('text from the events file reaches the terminal with no control character', async () => {
+  const list = [
+    ev('planned', { repo: 'o/r\u001b[2J', item: 1, models: { implement: 'son\u001b[31mnet' } }),
+    { ...ev('planned', { item: 2 }), kind: 'da\u001b]0;xnce' },
+  ];
+  const r = await runOnce(engineFolder({ 'events.jsonl': text(list) }));
+  assert.ok(!/[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(r.text), JSON.stringify(r.text));
+  assert.ok(r.text.includes('  line 2: kind da ]0;xnce is not one the report knows'), r.text);
+  assert.ok(r.text.includes('  models: implement son [31mnet'), r.text);
+});
+
+test('a model weights.json has no entry for is printed as no weight for it', async () => {
+  const haiku = ev('finished', {
+    item: 1, station: 'build', step: 'implement', at: at(1),
+    worker: worker({ byModel: { 'claude-haiku-4': { input: 10, output: 0, cacheWrite: 0, cacheRead: 5 } }, rewritten: 0 }),
+  });
+  const r = await runOnce(engineFolder({ 'events.jsonl': text([planned(1, 0), haiku]), 'weights.json': weightsFile() }));
+  const lines = r.text.split('\n');
+  assert.ok(lines.includes('  no weight for haiku/cacheRead'), r.text);
+  assert.ok(lines.includes('  no weight for haiku/input'), r.text);
+});
+
+test('a repository that is not owner/name is not sent to GitHub', async () => {
+  for (const slug of ['../x', 'o/..', 'o/.', '.o/r', 'o/r?state=open', 'o/r/x', 'o', 'o/r x']) {
+    let called = false;
+    const got = report.laneCount({
+      githubFor: () => { called = true; return { api: () => ({ stdout: '', failure: null, status: null }) }; },
+      repos: [slug], since: at(0), until: at(10), engineMerged: new Set(),
+    });
+    assert.strictEqual(got.v6, null, slug);
+    assert.match(got.reason, /is not an owner\/name repository$/, slug);
+    assert.strictEqual(called, false, slug);
+  }
+  const ok = report.laneCount({ github: { api: () => ({ stdout: '', failure: null, status: null }) }, repos: ['my-org/.github'], since: at(0), until: at(10), engineMerged: new Set() });
+  assert.deepStrictEqual(ok, { v6: 0 });
+  const r = await runOnce(engineFolder({ 'events.jsonl': text([ev('planned', { repo: '../x', item: 1 })]) }));
+  assert.match(laneLine(r.text), /v6 session lane not read \(\.\.\/x is not an owner\/name repository\)$/);
+  assert.deepStrictEqual(r.calls.filter((c) => c.args), []);
+});
+
+test('each repository is read on its own host: the checkout\'s, else the one it was named on, else github.com', async () => {
+  const named = JSON.stringify([{ repo: 'thn-inc/claude-tweaks', number: 1, unchecked: false, taken: true, host: 'ghe.example.com' }]);
+  const fromNamed = await runOnce(exampleFolder({ 'named-items.json': named }));
+  assert.deepStrictEqual(fromNamed.calls.filter((c) => c.host), [{ host: 'ghe.example.com' }]);
+  const plain = await runOnce(exampleFolder());
+  assert.deepStrictEqual(plain.calls.filter((c) => c.host), [{ host: 'github.com' }]);
+  const r = reportDeps(exampleFolder({ 'named-items.json': named }), twoIssues);
+  r.deps.checkoutOrigin = () => ({ spec: { owner: 'thn-inc', repo: 'claude-tweaks', host: 'git.example.org' }, refusal: null });
+  await report.runReport([], r.deps);
+  assert.deepStrictEqual(r.calls.filter((c) => c.host), [{ host: 'git.example.org' }]);
+  const bad = await runOnce(exampleFolder({ 'named-items.json': '{' }));
+  assert.match(laneLine(bad.text), /v6 session lane not read \(named-items\.json does not parse/);
+});
+
+test('a named item the engine merged is counted neither as engine nor as v6 session lane', async () => {
+  const list = [...mergedItems(1, 0.1), ...mergedItems(1, 5, { from: 50, mode: 'named' })];
+  const closes = { stdout: `${issueLine(50, at(1))}\n${issueLine(77, at(1))}\n`, failure: null, status: null };
+  const r = await runOnce(engineFolder({ 'events.jsonl': text(list) }), closes);
+  assert.match(laneLine(r.text), /engine 1 · v6 session lane 1$/);
+  assert.match(r.text, /^named by the maintainer, not counted above +1 items,/m);
 });

@@ -127,6 +127,15 @@ const realDeps = {
 
 // ---- the verb ----
 
+// The repository the command is typed in, by its origin remote: gateOriginRepo's { spec, refusal }, or null when the
+// folder is not a checkout with an origin remote.
+function checkoutOrigin(deps) {
+  let remote;
+  try { remote = deps.exec('git', ['remote', 'get-url', 'origin'], { cwd: deps.cwd(), env: childEnv(deps.env) }); } catch { return null; }
+  if (remote.code !== 0) return null;
+  return gateOriginRepo(String(remote.stdout).trim(), { env: deps.env });
+}
+
 async function once(args, deps) {
   const out = (line) => deps.stdout(`${line}\n`); // external text is collapsed where it is put in
   const parsed = parseArgs(args);
@@ -136,10 +145,8 @@ async function once(args, deps) {
   let dir;
   try { dir = lock.engineDir(env); } catch (err) { out(collapse(err.message, 300)); return 2; }
 
-  let remote;
-  try { remote = deps.exec('git', ['remote', 'get-url', 'origin'], { cwd: deps.cwd(), env: childEnv(env) }); } catch { remote = { code: 1, stdout: '' }; }
-  if (remote.code !== 0) { out('engine once: this is not a checkout with an origin remote; type it in the repository the item is in'); return 2; }
-  const gate = gateOriginRepo(String(remote.stdout).trim(), { env });
+  const gate = checkoutOrigin(deps);
+  if (gate === null) { out('engine once: this is not a checkout with an origin remote; type it in the repository the item is in'); return 2; }
   if (!gate.spec) { out(gate.refusal ? `engine once: ${collapse(gate.refusal, 400)}` : 'engine once: the origin remote is not a GitHub repository'); return 2; }
   const slug = `${gate.spec.owner}/${gate.spec.repo}`;
   const host = gate.spec.host;
@@ -344,7 +351,9 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   }
 }
 
-const VERBS = { once: { run: once, usage: USAGE }, report: { run: report.runReport, usage: report.USAGE } };
+// The report is given the checkout's origin so it finds each repository's host the way workLoop does.
+const runReport = (args, deps) => report.runReport(args, { ...deps, checkoutOrigin: () => checkoutOrigin(deps) });
+const VERBS = { once: { run: once, usage: USAGE }, report: { run: runReport, usage: report.USAGE } };
 
 async function run(argv, deps = realDeps) {
   if (deps.guardOutput) deps.guardOutput();

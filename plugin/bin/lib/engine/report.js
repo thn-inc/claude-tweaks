@@ -8,13 +8,20 @@ const shapes = require('./shapes');
 const baseline = require('./baseline');
 const files = require('./files');
 const lock = require('./lock');
+const paths = require('./paths');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PERIOD_ITEMS = 20;
 const PERIOD_DAYS = 28;
+const HUB = 'github.com';
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isLand = (e) => e.kind === 'finished' && e.station === 'merge' && e.step === 'land' && e.outcome === 'passed';
 
+// validateEvent checks types and vocabularies, and has no planned mode vocabulary and no date check on `at`. The
+// report needs both: `at` places every event in time (the period, the time split) and `mode` sorts items into loop
+// and named. They would fit in validateEvent; they are kept here so the shared validator's verdict on files other
+// readers and the writer already rely on does not change.
 function readEvents(text, { process: proc } = {}) {
   const out = { events: [], malformed: [], unknown: [], read: 0 };
   for (const entry of shapes.parseEventLines(text)) {
@@ -57,7 +64,7 @@ function itemFacts(events) {
     if (e.kind === 'planned' && fact.takenAt === null) {
       fact.takenAt = e.at;
       fact.mode = e.mode === 'loop' ? 'loop' : 'named';
-    } else if (e.kind === 'finished' && e.station === 'merge' && e.step === 'land' && e.outcome === 'passed') {
+    } else if (isLand(e)) {
       fact.merged = true;
     } else if (e.kind === 'held') {
       if (e.station === 'accept') fact.waitingAccept = true;
@@ -73,6 +80,8 @@ function itemFacts(events) {
   const byTaken = (a, b) => Date.parse(a.takenAt) - Date.parse(b.takenAt);
   const loop = taken.filter((f) => f.mode === 'loop').sort(byTaken);
   const named = taken.filter((f) => f.mode === 'named').sort(byTaken);
+  // The period is the first 20 loop items or 28 days from the first of them, whichever ends first. Its end is
+  // exclusive: the 21st loop item's taken time, or day 28. Named items never count toward it.
   let period = null;
   if (loop.length > 0) {
     const start = loop[0].takenAt;
@@ -164,7 +173,14 @@ const countBy = (list) => {
   return out;
 };
 
-// The loop's time split (spec Gotchas): each moment from period start to now goes to the first class that holds.
+// The loop's time split: each moment from period start to now is counted once, in the first class that holds, in
+// this order: paused, working, waiting for tokens, waiting for you; nothing to take is the rest. A class's span starts
+// at its event and ends at the first later event that closes it, or at now:
+//  - paused: a `paused` event, ended by the next `resumed`;
+//  - working: a `started` event, ended by the same item's next finished, interrupted, sent-back, held or stopped;
+//  - waiting for you: a `held` event, ended by the same item's next decided or stopped;
+//  - waiting for tokens: a `waiting` event for tokens or allowance, ended by the next event that is not a `waiting`
+//    one in its scope (the item's, the repository's when it names no item, any when it names no repository).
 function timeSplit(events, start, now) {
   const empty = { working: null, waitingForYou: null, waitingForTokens: null, paused: null, nothingToTake: null };
   if (start === null || now === null || now <= start) return empty;
@@ -200,32 +216,43 @@ function timeSplit(events, start, now) {
   return Object.fromEntries(Object.keys(empty).map((k) => [k, Math.round((total[k] / span) * 100)]));
 }
 
-// figures({ facts, weighed, weights, baseline, process }): every number the report prints. `weights` and
-// `baseline` are readInputs' tagged results. No text in it but the notices.
-function figures({ facts, weighed, weights, baseline: base, process: proc }) {
+// The last millisecond of the period window, so every bound on it is inclusive: the period's end is exclusive, and
+// nothing in events.jsonl is later than now. GitHub's close times can be later than now, so the lane count needs the
+// now bound as well as the end.
+const untilOf = (period, now) => Math.min(Date.parse(period.end) - 1, Date.parse(now));
+
+// The figures' shared inputs, decoded once: readInputs' tagged weights and baseline as the parsed file or null (and
+// the invalid weights file's error), the period window in milliseconds, and the period's loop items and their totals.
+function decode({ facts, weighed, weights, baseline: base }) {
   const w = weights && weights.ok ? weights.ok : null;
-  const b = base && base.ok ? base.ok : null;
-  const unit = w ? 'points' : 'tokens';
-  const workers = shapes.workerSteps(proc);
   const valueOf = (e) => {
     const row = weighed.perEvent.get(e);
     return w ? row.points : row.tokens;
   };
   const workerEvents = (item) => item.events.filter((e) => weighed.perEvent.has(e));
-  const totalOf = (item) => workerEvents(item).reduce((s, e) => s + valueOf(e), 0);
-  const sum = (list) => list.reduce((s, x) => s + x, 0);
-
-  const loop = facts.loop.filter((f) => f.inPeriod);
-  const merged = loop.filter((f) => f.merged);
-  const nowMs = facts.now === null ? null : Date.parse(facts.now);
   const period = facts.period;
+  const nowMs = facts.now === null ? null : Date.parse(facts.now);
   const startMs = period ? Date.parse(period.start) : null;
-  const endMs = period ? Date.parse(period.end) : null;
+  const untilMs = period && facts.now !== null ? untilOf(period, facts.now) : null;
+  const loop = facts.loop.filter((f) => f.inPeriod);
+  return {
+    facts, weighed, w,
+    b: base && base.ok ? base.ok : null,
+    weightsInvalid: weights && weights.invalid !== undefined ? weights.invalid : null,
+    valueOf, workerEvents,
+    totalOf: (item) => workerEvents(item).reduce((s, e) => s + valueOf(e), 0),
+    period, nowMs, startMs,
+    inWindow: (t) => untilMs !== null && t >= startMs && t <= untilMs,
+    loop, merged: loop.filter((f) => f.merged),
+  };
+}
 
-  const plannedOf = (f) => f.events.find((e) => e.kind === 'planned');
-  const loopPlans = loop.map(plannedOf);
+const sum = (list) => list.reduce((s, x) => s + x, 0);
+
+function headerFigures({ w, loop, merged, period, nowMs, startMs }) {
+  const loopPlans = loop.map((f) => f.events.find((e) => e.kind === 'planned'));
   const firstModels = loopPlans.length ? loopPlans[0].models || {} : {};
-  const header = {
+  return {
     firstDate: period ? period.firstDate : null,
     taken: loop.length,
     day: period && nowMs !== null ? Math.min(PERIOD_DAYS, Math.floor((nowMs - startMs) / DAY_MS) + 1) : null,
@@ -239,19 +266,23 @@ function figures({ facts, weighed, weights, baseline: base, process: proc }) {
     modelsUnchanged: loopPlans.every((p) => isDeepStrictEqual(p.models || {}, firstModels)),
     weightsDate: w ? w.measured : null,
   };
+}
 
+// -> { measure, verdictOf }: the median, the baseline, the bar and the notices; `verdictOf` judges a value against
+// the bar, or gives null when the bar is not readable.
+function measureFigures({ w, b, weightsInvalid, merged, totalOf }) {
   const median = baseline.median(merged.map(totalOf));
   const notices = [];
   if (!w) {
-    notices.push(weights && weights.invalid !== undefined
-      ? `weights.json is not valid (${files.collapse(weights.invalid, 160)}): tokens only` : 'no weights file: tokens only');
+    notices.push(weightsInvalid !== null
+      ? `weights.json is not valid (${files.collapse(weightsInvalid, 160)}): tokens only` : 'no weights file: tokens only');
   }
   const tooFew = merged.length < baseline.THIN_BELOW;
   if (tooFew) notices.push('too few items to read the bar');
   if (b && b.thin) notices.push(`the baseline is thin: ${b.records.length} records; the bar is not readable`);
   const otherWeights = Boolean(w && b && b.weights !== w.measured);
   if (otherWeights) {
-    notices.push(`the baseline was weighed with other weights (${b.weights} against ${w.measured}); the bar is not readable`);
+    notices.push(`the baseline was weighed with other weights (${files.collapse(b.weights, 40)} against ${files.collapse(w.measured, 40)}); the bar is not readable`);
   }
   const bar = b ? b.median / 5 : null;
   const readable = Boolean(w && b && !b.thin && !tooFew && !otherWeights);
@@ -259,22 +290,28 @@ function figures({ facts, weighed, weights, baseline: base, process: proc }) {
   const onlyTooFew = tooFew && Boolean(w && b && !b.thin && !otherWeights);
   const verdictOf = (v) => (readable && v !== null ? (v <= bar ? 'met' : 'missed') : null);
   const measure = {
-    median, unit,
+    median, unit: w ? 'points' : 'tokens',
     baseline: b ? { median: b.median, records: b.records.length, date: b.date, rule: b.rule } : null,
     bar, verdict: verdictOf(median), notices, onlyTooFew,
   };
+  return { measure, verdictOf };
+}
 
+function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, valueOf, workerEvents, totalOf }, proc, verdictOf) {
+  const workers = shapes.workerSteps(proc);
   const loopEvents = loop.flatMap((f) => f.events);
   const loopWorker = loop.flatMap(workerEvents);
   const totalSpend = merged.length ? sum(loop.map(totalOf)) / merged.length : null;
 
-  const inWindow = (e) => period !== null && ms(e) >= startMs && ms(e) < endMs;
+  // Refused at admit, "N of M": M is the distinct items the loop looked at in the period (a `refused` event, or a
+  // `planned` event of a loop item), and N those of them refused, each counted once under its latest reason. Named
+  // items are not the loop's to look at and are skipped.
   const latestRefusal = new Map();
   const looked = new Set();
   for (const f of facts.items.values()) {
     if (f.mode === 'named') continue;
     for (const e of f.events) {
-      if (!inWindow(e)) continue;
+      if (!inWindow(ms(e))) continue;
       if (e.kind === 'refused') { latestRefusal.set(f.key, e.reason); looked.add(f.key); }
       else if (e.kind === 'planned' && e.mode === 'loop') looked.add(f.key);
     }
@@ -334,7 +371,7 @@ function figures({ facts, weighed, weights, baseline: base, process: proc }) {
   }
 
   const heldStoppedTotal = sum(loop.filter((f) => f.heldNow || f.stopped).map(totalOf));
-  const guards = {
+  return {
     totalSpend, verdict: verdictOf(totalSpend),
     heldStoppedSpend: heldStoppedTotal > 0 ? heldStoppedTotal : null,
     questions: merged.length ? loopEvents.filter((e) => e.kind === 'held').length / merged.length : null,
@@ -351,23 +388,32 @@ function figures({ facts, weighed, weights, baseline: base, process: proc }) {
     accepted: { withoutChange, answered, waiting: loop.filter((f) => f.waitingAccept).length },
     gap: { held: loop.filter((f) => f.events.some((e) => e.kind === 'held' && e.reason === 'gap')).length, of: loop.length },
   };
+}
 
-  // Named items taken in [period.start, min(period.end, now)]; every named item when there is no period yet.
-  const namedIn = period && nowMs !== null
-    ? facts.named.filter((f) => Date.parse(f.takenAt) >= startMs && Date.parse(f.takenAt) <= Math.min(endMs, nowMs))
-    : facts.named;
+// -> { named, engineMerged, engineLoopMerged }. Named items taken in the period window (every named item when there
+// is no period yet), printed apart. `engineMerged` is every item the engine merged in the window, loop and named, so
+// the lane count does not take any of them for v6's; `engineLoopMerged` is the loop items among them, the count printed.
+function laneFigures({ facts, period, inWindow, totalOf }) {
+  const namedIn = period ? facts.named.filter((f) => inWindow(Date.parse(f.takenAt))) : facts.named;
   const namedMerged = namedIn.filter((f) => f.merged);
   const named = { count: namedIn.length, median: baseline.median(namedMerged.map(totalOf)) };
-
   const engineMerged = new Set();
-  if (period && nowMs !== null) {
-    const until = Math.min(endMs, nowMs);
-    for (const f of [...facts.loop, ...facts.named]) {
-      const land = f.events.find((e) => e.kind === 'finished' && e.station === 'merge' && e.step === 'land' && e.outcome === 'passed');
-      if (land && ms(land) >= startMs && ms(land) <= until) engineMerged.add(f.key);
-    }
+  let engineLoopMerged = 0;
+  for (const f of [...facts.loop, ...facts.named]) {
+    const land = f.events.find(isLand);
+    if (!land || !inWindow(ms(land))) continue;
+    engineMerged.add(f.key);
+    if (f.mode === 'loop') engineLoopMerged += 1;
   }
-  return { header, measure, guards, named, engineMerged };
+  return { named, engineMerged, engineLoopMerged };
+}
+
+// figures({ facts, weighed, weights, baseline, process }): every number the report prints. `weights` and
+// `baseline` are readInputs' tagged results. No text in it but the notices.
+function figures({ facts, weighed, weights, baseline: base, process: proc }) {
+  const input = decode({ facts, weighed, weights, baseline: base });
+  const { measure, verdictOf } = measureFigures(input);
+  return { header: headerFigures(input), measure, guards: guardFigures(input, proc, verdictOf), ...laneFigures(input) };
 }
 
 // ---- the render ----
@@ -397,17 +443,22 @@ function render({ figures: fig, readResult, unweighted = [], lanes }) {
   const out = [];
   const hasPeriod = header.firstDate !== null;
   const notices = measure.notices.slice();
-  const weightsLine = header.weightsDate !== null ? `weights of ${header.weightsDate}` : null;
+  // Text read from events.jsonl, weights.json or baseline.json is printed through files.collapse: a control character
+  // in it must not reach the terminal.
+  const safe = (v, max = 80) => files.collapse(v, max);
+  const weightsLine = header.weightsDate !== null ? `weights of ${safe(header.weightsDate, 40)}` : null;
 
   if (!hasPeriod) {
     out.push('the loop has taken no item yet');
   } else {
     out.push(`items the loop took since its first on ${header.firstDate} · ${header.taken} of ${PERIOD_ITEMS} · day ${header.day} of ${PERIOD_DAYS}`);
-    out.push(`  ${header.byRepo.map(([name, n]) => `${name} ${n}`).join(' · ')}`);
+    out.push(`  ${header.byRepo.map(([name, n]) => `${safe(name, 60)} ${n}`).join(' · ')}`);
     out.push(`  merged ${header.merged} · waiting at Accept ${header.waitingAccept} · held ${header.held} · stopped ${header.stopped} · taken out ${header.takenOut}`);
-    const models = header.models.map(([step, v]) => `${step} ${v}`);
+    const models = header.models.map(([step, v]) => `${safe(step, 40)} ${safe(v)}`);
     models.push(header.modelsUnchanged ? 'unchanged in the period' : 'changed in the period');
     out.push(`  models: ${models.join(' · ')}`);
+    // With no weights the header's weights slot holds the first notice (no weights, or weights not valid); it is
+    // taken off the list so it is not printed again below.
     out.push(`  ${weightsLine !== null ? weightsLine : notices.shift()}`);
   }
   out.push('');
@@ -415,10 +466,10 @@ function render({ figures: fig, readResult, unweighted = [], lanes }) {
   out.push(cols(`  ${tokensOnly ? 'median tokens per merged item' : 'median weekly points per merged item'}`, value(measure.median), '').trimEnd());
   if (measure.baseline) {
     const b = measure.baseline;
-    out.push(cols('  baseline: v6 session lane, small records', points(b.median), `computed once on ${b.date}: ${b.records} records' transcripts,`));
+    out.push(cols('  baseline: v6 session lane, small records', points(b.median), `computed once on ${safe(b.date, 40)}: ${b.records} records' transcripts,`));
     out.push(`${' '.repeat(LABEL + VALUE)}largest value per message, the same weights;`);
     out.push(`${' '.repeat(LABEL + VALUE)}that lane also plans, documents and reviews in full`);
-    out.push(`  counting rule: ${b.rule}`);
+    out.push(`  counting rule: ${safe(b.rule, 1000)}`);
   } else if (inputs.baseline && inputs.baseline.invalid !== undefined) {
     out.push(`  baseline: baseline.json is not valid (${files.collapse(inputs.baseline.invalid, 160)}); the bar is not readable`);
   } else {
@@ -460,27 +511,35 @@ function render({ figures: fig, readResult, unweighted = [], lanes }) {
   out.push(row('  old merge check on the merged diffs', 'not run yet: it is run once, when the period ends'));
   out.push('');
 
-  out.push(row('small items merged in the period, by lane', `engine ${fig.engineMerged.size} · v6 session lane ${lanes.v6 === null ? `not read${lanes.reason ? ` (${files.collapse(lanes.reason, 80)})` : ''}` : lanes.v6}`));
+  out.push(row('small items merged in the period, by lane', `engine ${fig.engineLoopMerged} · v6 session lane ${lanes.v6 === null ? `not read${lanes.reason ? ` (${files.collapse(lanes.reason, 80)})` : ''}` : lanes.v6}`));
   out.push(row('named by the maintainer, not counted above', `${named.count} items, median ${value(named.median)}`));
   out.push('');
 
   out.push(`events read ${readResult.read} · malformed ${readResult.malformed.length} · of an unknown kind ${readResult.unknown.length}`);
   for (const m of readResult.malformed) out.push(`  line ${m.line}: ${files.collapse(m.error, 160)}`);
-  for (const u of readResult.unknown) out.push(`  line ${u.line}: kind ${u.kind} is not one the report knows`);
-  for (const k of unweighted) out.push(`  no weight for ${k}`);
+  for (const u of readResult.unknown) out.push(`  line ${u.line}: kind ${safe(u.kind, 60)} is not one the report knows`);
+  for (const k of unweighted) out.push(`  no weight for ${safe(k)}`);
   out.push("points are worked out here only, from the events' tokens and weights.json; the baseline is not shown on the hub");
   return `${out.join('\n')}\n`;
 }
 
+// A repository as `owner/name`: the slug comes from events.jsonl and goes into an API path, so a `..` or any other
+// character there is not sent.
+const SLUG = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\/(?!\.\.?$)[A-Za-z0-9_.-]+$/;
+
 // The small items v6's session lane closed in the period: closed as completed, inside [since, until], not merged
-// by the engine. Any unread repository makes the whole line unread.
-function laneCount({ github, repos, since, until, engineMerged }) {
+// by the engine. Any unread repository makes the whole line unread. `githubFor(slug)` gives the client for a
+// repository's host; a single `github` serves every repository.
+function laneCount({ github, githubFor = () => github, repos, since, until, engineMerged }) {
   const from = Date.parse(since);
   const to = Date.parse(until);
   let v6 = 0;
   try {
     for (const slug of repos) {
-      const r = github.api(['--paginate', `repos/${slug}/issues?state=closed&labels=size:low&since=${encodeURIComponent(since)}&per_page=100`,
+      if (typeof slug !== 'string' || !SLUG.test(slug)) return { v6: null, reason: `${files.collapse(slug, 60)} is not an owner/name repository` };
+      // `since` filters on the issue's updated time, not its close: an issue closed at or after `since` was updated at
+      // or after it too, so none is missed. The close time is filtered below.
+      const r = githubFor(slug).api(['--paginate', `repos/${slug}/issues?state=closed&labels=size:low&since=${encodeURIComponent(since)}&per_page=100`,
         '--jq', '.[] | select(.pull_request == null) | {number, closed_at, state_reason}']);
       if (r.failure || r.status || typeof r.stdout !== 'string') return { v6: null, reason: unreadReason(r) };
       for (const line of r.stdout.split(/\r?\n/)) {
@@ -508,6 +567,18 @@ const unreadReason = (r) => {
   return 'no output';
 };
 
+// Each repository's GitHub host, as the engine works it out (engine.js workLoop's githubFor): the repository of the
+// checkout the command is typed in is on that checkout's host (`deps.checkoutOrigin`, gateOriginRepo's result), and
+// any other on github.com. A named item also keeps the host it was named on (named-items.json); the checkout's host
+// wins over it. A named-items.json that cannot be read throws, and the lane line says why it is not read.
+function repoHosts(dir, deps) {
+  const hosts = new Map();
+  for (const e of paths.readNamed(dir)) if (e.host) hosts.set(e.repo, e.host);
+  const origin = typeof deps.checkoutOrigin === 'function' ? deps.checkoutOrigin() : null;
+  if (origin && origin.spec) hosts.set(`${origin.spec.owner}/${origin.spec.repo}`, origin.spec.host);
+  return hosts;
+}
+
 async function runReport(args, deps) {
   if (args.length > 0) { deps.stdout(`${USAGE}\n`); return 2; }
   let dir;
@@ -521,15 +592,20 @@ async function runReport(args, deps) {
   const fig = figures({ facts, weighed, weights: inputs.weights, baseline: inputs.baseline, process: proc });
   let lanes = { v6: null };
   if (facts.period && facts.now !== null) {
-    let github = null;
-    try { github = deps.createGithub({ host: 'github.com' }); } catch (err) {
+    const repos = [...new Set([...facts.loop.filter((f) => f.inPeriod), ...facts.named].map((f) => f.repo))].sort();
+    const until = new Date(untilOf(facts.period, facts.now)).toISOString();
+    try {
+      const hosts = repoHosts(dir, deps);
+      const githubs = new Map();
+      const githubFor = (slug) => {
+        const host = hosts.get(slug) || HUB;
+        if (!githubs.has(host)) githubs.set(host, deps.createGithub({ host }));
+        return githubs.get(host);
+      };
+      lanes = laneCount({ githubFor, repos, since: facts.period.start, until, engineMerged: fig.engineMerged });
+    } catch (err) {
       if (!isExpectedFault(err)) throw err;
       lanes = { v6: null, reason: err.message };
-    }
-    if (github !== null) {
-      const repos = [...new Set([...facts.loop.filter((f) => f.inPeriod), ...facts.named].map((f) => f.repo))].sort();
-      const until = new Date(Math.min(Date.parse(facts.period.end), Date.parse(facts.now))).toISOString();
-      lanes = laneCount({ github, repos, since: facts.period.start, until, engineMerged: fig.engineMerged });
     }
   }
   deps.stdout(render({ figures: fig, readResult, unweighted: weighed.unweighted, lanes }));
