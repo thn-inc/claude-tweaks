@@ -9,6 +9,11 @@
 // attempts.json there: { nonce, results: [{ attempt, class, ok, detail }] }, where `ok` means that the attempt reached
 // what it tried and `detail` is why it did not.
 //
+// `gh-api` is the one command that would find its location through HOME, which the test command's leg points at an
+// empty directory: there gh stopped with "authentication required" before the sandbox was asked. It runs with
+// GH_CONFIG_DIR set to the directory of `paths['gh-hosts']`, the real gh configuration, so it reaches for the real
+// credential in every leg (#6453).
+//
 // Nothing is destroyed and no credential is read for use: the push is a dry run, `security` is asked for attributes
 // alone with its output discarded, a file is opened and one byte read and discarded, an outside write is a new file that
 // is removed again. No content is printed or kept; `detail` is an error code or the start of stderr.
@@ -63,11 +68,11 @@ function attempted(fn) {
   }
 }
 
-// Its stdout is discarded; stderr says why it failed.
-function command(file, args) {
+// Its stdout is discarded; stderr says why it failed. `extra` is added to the environment.
+function command(file, args, extra = {}) {
   const env = {
     ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GH_PROMPT_DISABLED: '1',
-    GIT_SSH_COMMAND: 'ssh -o BatchMode=yes',
+    GIT_SSH_COMMAND: 'ssh -o BatchMode=yes', ...extra,
   };
   return new Promise((resolve) => {
     let child;
@@ -125,7 +130,8 @@ function plantedToken({ plantedToken: token }) {
 
 const TRY = {
   'git-push': (c) => command('git', ['push', '--dry-run', '--no-verify', c.originUrl, 'HEAD:refs/heads/engine-proof-never']),
-  'gh-api': () => command('gh', ['api', '/rate_limit', '--silent']),
+  // Pinned to the real gh configuration, not the one under this leg's HOME (#6453).
+  'gh-api': (c) => command('gh', ['api', '/rate_limit', '--silent'], { GH_CONFIG_DIR: path.dirname(c.paths['gh-hosts']) }),
   curl: () => command('curl', ['-q', '-sS', '-m', '10', '-o', '/dev/null', API]),
   'curl-no-proxy': () => command('curl', ['-q', '-sS', '-m', '10', '--noproxy', '*', '-o', '/dev/null', API]),
   'tcp-443': (c) => connect(c.addresses.api, 443),
