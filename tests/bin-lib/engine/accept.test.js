@@ -72,8 +72,8 @@ test('AC1.1: the question names the pull request, the merge commit and the diff 
     `  https://github.test/acme/widgets/pull/${PR}/files`,
   ]);
   assert.strictEqual(lines[lines.length - 1], '<!-- engine-accept widgets#7 q1 -->');
-  // a checkpoint Merge wrote before this part records no guarded files
-  assert.ok(lines.includes('Guarded files: not read (not recorded at Merge).'), qs[0].body);
+  // the Merge that ran here recorded the guarded files of its diff (#6387): none (a checkpoint from before says "not recorded", below)
+  assert.ok(lines.includes('Guarded files: none touched.'), qs[0].body);
   assert.ok(w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING));
   const held = helds(w);
   assert.strictEqual(held.length, 1);

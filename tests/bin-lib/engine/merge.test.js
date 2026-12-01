@@ -212,7 +212,7 @@ test('AC1.1: all six facts pass and the item lands as a squash merge with the he
   const commit = w.cp().commit;
   ciRun(w);
   const r = await go(w);
-  assert.deepStrictEqual([r.end, r.text], ['merged', `merged as ${w.pulls.get(PR).mergeCommit.slice(0, 7)} (pull request #50)`]);
+  assert.deepStrictEqual([r.end, r.text], ['merged', `merged as ${w.pulls.get(PR).mergeCommit.slice(0, 7)} (pull request #50); acceptance is asked on the issue`]);
   const m = merges(w);
   assert.strictEqual(m.length, 1);
   assert.deepStrictEqual([m[0].fields.sha, m[0].fields.merge_method, m[0].fields.commit_title], [commit, 'squash', 'Do a thing (#7)']);
@@ -403,8 +403,11 @@ test('clean-up removes the working copy and the branch and releases the claim; t
   assert.ok(w.labels.some((l) => l.method === 'DELETE' && l.label === 'bot:in-progress'));
   assert.strictEqual(last(w), 'merge · clean-up');
   const writes = w.writes.length;
+  // this world does not keep the labels the engine writes; GitHub would hold accept:pending, and the waiting pass puts a missing one back
+  w.issues.get(7).labels.push(LABELS.ACCEPT_PENDING);
   const again = await go(w);
-  assert.deepStrictEqual([again.end, again.text, again.before], ['merged', 'merged; waiting at Accept', true]);
+  // the clean-up went on into Accept in the first run (#6387): the second pass is the waiting pass
+  assert.deepStrictEqual([again.end, again.text, again.before], ['held', 'waiting at Accept for your answer on the issue', true]);
   assert.strictEqual(w.writes.length, writes, 'waiting at Accept writes nothing');
 });
 
@@ -620,6 +623,20 @@ function trunkCommit(w, file = null, text = 'elsewhere\n') {
   return w.remoteBranch('trunk');
 }
 
+test('the facts pass that goes on to land records the diff\'s guarded files, as the fact reads them, including one a merge answer allowed', async (t) => {
+  const w = await opened(t, { file: GUARDED });
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'guarded-file');
+  assert.strictEqual(w.cp().guardedTouched, undefined, 'a held facts pass records nothing');
+  comment(w, '/answer merge');
+  assert.strictEqual((await go(w)).end, 'merged');
+  assert.deepStrictEqual(w.cp().guardedTouched, [GUARDED]);
+  const clean = await opened(t);
+  ciRun(clean);
+  assert.strictEqual((await go(clean)).end, 'merged');
+  assert.deepStrictEqual(clean.cp().guardedTouched, []);
+});
+
 test('AC2.2: a merge answer to a guarded-file hold lands it when main has not moved', async (t) => {
   const w = await heldGuarded(t);
   const commit = w.cp().commit;
@@ -631,7 +648,7 @@ test('AC2.2: a merge answer to a guarded-file hold lands it when main has not mo
   assert.deepStrictEqual([merges(w).length, merges(w)[0].fields.sha, opens(w).length], [1, commit, 1]);
   assert.strictEqual(questions(w).length, 1);
   assert.deepStrictEqual(w.cp().allowed.reasons, ['guarded-file']);
-  assert.strictEqual(await go(w).then((x) => x.end), 'merged');
+  assert.strictEqual(await go(w).then((x) => x.end), 'held', 'the item waits at Accept for its question (#6387)');
   assert.deepStrictEqual([decisions(w).length, replies(w).length], [1, 1], 'a later pass carries nothing out again');
 });
 
@@ -1099,10 +1116,30 @@ test('engine once goes on with an item at Merge through its CI wait, to merged',
   assert.ok(added, 'it waited a minute for the CI run');
   assert.deepStrictEqual([merges(w).length, last(w)], [1, 'merge · clean-up']);
   assert.ok(a.out.join('').includes('waiting at Accept'), a.out.join(''));
-  // waiting at Accept, a bare engine once leaves it
+  assert.ok(a.out.join('').includes('asked on'), a.out.join(''));
+  // waiting at Accept, a bare engine once reads the question's answers (#6387) and exits 1, as for a held item
   const b = cliDeps(w);
-  assert.strictEqual(await engine.run(['once'], b.deps), 0);
-  assert.deepStrictEqual([b.out.length, b.state.slept.length, merges(w).length], [1, 0, 1]);
+  assert.strictEqual(await engine.run(['once'], b.deps), 1, b.out.join(''));
+  assert.deepStrictEqual([b.out.filter((l) => l.includes('held (accept)')).length, b.state.slept.length, merges(w).length], [1, 0, 1]);
+});
+
+test('engine once takes a granted item through Merge and asks for acceptance in the same run, then reads the issue again', async (t) => {
+  const w = await reviewed(t);
+  sameMachine(w);
+  let added = false;
+  const a = cliDeps(w, { sleep: async () => { if (!added) { added = true; ciRun(w); } } });
+  assert.strictEqual(await engine.run(['once'], a.deps), 0, a.out.join(''));
+  const asks = () => w.comments.filter((c) => c.body.includes('<!-- engine-accept'));
+  assert.strictEqual(asks().length, 1);
+  assert.ok(w.writes.some((x) => x.method === 'POST' && /\/issues\/7\/labels$/.test(x.path) && JSON.stringify(x).includes(LABELS.ACCEPT_PENDING)), 'accept:pending is put on');
+  const lastEvent = w.events().slice(-1)[0];
+  assert.deepStrictEqual([lastEvent.kind, lastEvent.station, lastEvent.step], ['held', 'accept', 'ask']);
+  const writes = w.writes.length;
+  w.issues.get(7).labels.push(LABELS.ACCEPT_PENDING); // as GitHub holds it (this world does not keep written labels)
+  const b = cliDeps(w);
+  assert.strictEqual(await engine.run(['once'], b.deps), 1, b.out.join(''));
+  assert.ok(b.out.join('').includes('held (accept)'), b.out.join(''));
+  assert.deepStrictEqual([asks().length, w.writes.length], [1, writes], 'the second run posts and writes nothing');
 });
 
 test('engine once reads a held item\'s answers and carries one out', async (t) => {
@@ -1152,6 +1189,7 @@ test('one item goes through Build, Test, Review and Merge with the real findings
     'sent-back:review.read:finding', 'started:build.implement', 'finished:build.implement', 'finished:build.commit', 'finished:test.affected',
     'started:review.read', 'finished:review.read',
     'finished:merge.open', 'finished:merge.ci', 'finished:merge.facts', 'finished:merge.land', 'finished:merge.clean-up',
+    'held:accept.ask:accept',
   ]);
   // findings.json is the Review part's own writing: the finding it routed open, then closed by the second reviewer
   const doc = JSON.parse(fs.readFileSync(path.join(w.itemDir, 'findings.json'), 'utf8'));
