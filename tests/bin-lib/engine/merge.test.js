@@ -758,21 +758,41 @@ function foreignPush(w, branch) {
   return w.sh(c, 'rev-parse', 'HEAD');
 }
 
-test('a push by anyone else onto the held branch is never merged: the merge answer after main moved waits on the setup, the pull request open', async (t) => {
+test('a push by anyone else onto the held branch is never merged: the merge answer after main moved is used up with one reply, the hold stays open', async (t) => {
   const w = await heldGuarded(t);
   const cp = w.cp();
   const foreign = foreignPush(w, cp.branch);
   trunkCommit(w);
-  comment(w, '/answer merge');
+  const answer = comment(w, '/answer merge');
   const pushes = w.pushes.length;
+  const NOT_CARRIED = 'This /answer could not be carried out: the branch moved on GitHub since the facts were checked, and not by the engine. The question is still open. This question takes: /answer merge, /answer change <note>, /answer stop.';
   for (let pass = 0; pass < 2; pass++) {
     const r = await go(w);
-    assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
-    assert.match(r.text, /moved on GitHub since the facts were checked, and not by the engine/);
+    assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file'], JSON.stringify(r));
   }
+  assert.ok(w.lines.some((l) => /the merge answer is not carried out: the branch item\/7-1 moved on GitHub/.test(l)), w.lines.join('\n'));
   assert.strictEqual(w.pulls.get(PR).state, 'open', 'nothing is closed');
-  assert.deepStrictEqual([replies(w), decisions(w), merges(w).length, opens(w).length, w.pushes.length], [[], [], 0, 1, pushes]);
-  assert.deepStrictEqual([w.cp().held.reason, w.cp().commit, w.remoteBranch(cp.branch)], ['guarded-file', cp.commit, foreign]);
+  assert.deepStrictEqual([replies(w), decisions(w), merges(w).length, opens(w).length, w.pushes.length], [[NOT_CARRIED], [], 0, 1, pushes]);
+  assert.deepStrictEqual([w.cp().held.reason, w.cp().commit, w.cp().lastAnswer, w.remoteBranch(cp.branch)], ['guarded-file', cp.commit, answer, foreign]);
+  // the hold takes another answer
+  comment(w, '/answer stop');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['stopped', 'stop'], JSON.stringify(r));
+  assert.deepStrictEqual([replies(w), decisions(w), merges(w).length], [[NOT_CARRIED, 'Carried out: /answer stop.'], [['stop', 'maintainer']], 0]);
+});
+
+test('a merge answer that cannot be carried out leaves a later answer of the same read to be read', async (t) => {
+  const w = await heldGuarded(t);
+  foreignPush(w, w.cp().branch);
+  trunkCommit(w);
+  comment(w, '/answer merge');
+  comment(w, '/answer stop');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['stopped', 'stop'], JSON.stringify(r));
+  assert.deepStrictEqual(decisions(w), [['stop', 'maintainer']]);
+  assert.strictEqual(replies(w).length, 2);
+  assert.strictEqual(replies(w)[1], 'Carried out: /answer stop.');
+  assert.strictEqual(merges(w).length, 0);
 });
 
 test('a kill after the engine pushed its own update takes that update on: it was recorded as updating before the push', async (t) => {

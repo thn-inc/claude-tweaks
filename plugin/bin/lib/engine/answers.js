@@ -94,7 +94,8 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
 //           conflict is the decided move, then Merge's conflict trip (facts finishes it after a kill: its pull request is
 //           closed). When main moved, the branch's head on GitHub must be the commit that was checked, or `updating`: the
 //           commit the engine recorded just before it pushed it (a kill after that push). Any other head is someone else's
-//           push and is never merged: a fault of the setup, said before anything is closed.
+//           push and is never merged: before anything is closed, the answer is used up with one reply saying why
+//           (`lastAnswer` moves past it) and the hold stays open for another answer.
 // item-state loads holds, which loads this file: the modules that load item-state are required when first called.
 const lazy = () => ({
   checkpoint: require('./checkpoint'), shapes: require('./shapes'), facts: require('./facts'), files: require('./files'),
@@ -106,6 +107,7 @@ const REPLY = Object.freeze({
   carried: (word) => `Carried out: /answer ${word}.`,
   notAdmin: 'Only an account with admin rights on this repository can answer; this /answer was not carried out.',
   unusable: (why, takes) => `That answer cannot be used: ${why}. ${takes}`,
+  notCarried: (why, takes) => `This /answer could not be carried out: ${why}. The question is still open. ${takes}`,
   edited: (takes) => `An edited comment is not an answer; this /answer was not carried out. Post a new /answer comment. ${takes}`,
   already: 'This question was already answered; this /answer was not carried out.',
   handMerged: 'The pull request was merged by hand: taken as /answer merge.',
@@ -208,7 +210,7 @@ function cardNow(s) {
 }
 
 // In order: the card read, the branch's head checked, then the pull request closed, the push, the reply and the move.
-async function carryMerge(s, cp, { id, where, tripBack, materialOf, replied }) {
+async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replied, refuse }) {
   const { checkpoint, shapes, facts, merge, workspace, state, start } = lazy();
   const card = cardNow(s);
   if (!card) return state.waitSetup(s, 'the project card on the default branch cannot be read, so the merge answer cannot be carried out', where);
@@ -230,7 +232,13 @@ async function carryMerge(s, cp, { id, where, tripBack, materialOf, replied }) {
   const remote = pulls.branchHead(s.github, s.slug, cp.branch);
   const ours = remote !== cp.commit && typeof cp.updating === 'string' && remote === cp.updating;
   if (remote !== cp.commit && !ours) {
-    return state.waitSetup(s, `the branch ${cp.branch} moved on GitHub since the facts were checked, and not by the engine; the merge answer is not carried out`, where);
+    // never carried out, whatever later pass reads it: the answer is used up with one reply saying why, and the hold stays
+    // open, so a later stop or change is read (lastAnswer moves past this comment only, not past later ones of the read)
+    const why = 'the branch moved on GitHub since the facts were checked, and not by the engine';
+    refuse(REPLY.notCarried(why, takesLine(cp.question.offers)));
+    state.put(s, { lastAnswer: self });
+    s.say(s.scrub(`the merge answer is not carried out: the branch ${cp.branch} moved on GitHub since the facts were checked, and not by the engine`));
+    return null;
   }
   closeIfOpen(s, cp.pr, where);
   start.ensureCopy(s, ours ? { ...cp, commit: remote, pushed: true } : cp);
@@ -314,7 +322,8 @@ async function carry(s, cp, { tripBack, materialOf }) {
         };
         const id = batch[batch.length - 1].id;
         const fresh = checkpoint.readCheckpoint(s.itemDir);
-        const opts = { id, note: parsed.note, where, tripBack, materialOf, replied };
+        const refuse = (text) => reply(`c${c.id}`, text);
+        const opts = { id, self: c.id, note: parsed.note, where, tripBack, materialOf, replied, refuse };
         if (parsed.word === 'stop') { replied(); s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }); }
         if (parsed.word === 'change') return carryChange(s, fresh, opts);
         return carryMerge(s, fresh, opts);
