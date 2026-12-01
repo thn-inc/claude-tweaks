@@ -131,7 +131,7 @@ function makePicker({ items, cooldown, waited, strikes = new Map(), now }) {
       const t = now().getTime();
       for (const item of items) {
         const key = keyOf(item);
-        if (cooldown.get(key) <= t) cooldown.delete(key); // its thirty minutes are over
+        if (cooldown.get(key) <= t) cooldown.delete(key); // its cooldown (thirty minutes, or longer after refusals in a row) is over
         if (usedRepos.has(item.repo) || !free(key) || cooldown.get(key) > t) continue;
         usedRepos.add(item.repo);
         picked.add(key);
@@ -254,8 +254,9 @@ async function runLoop(args, deps, engine) {
       if (turn.signal) return turn.code;
       const now = pause.readPause(dir);
       if (now) pauseSaid = pauseKey(now); // the turn printed it as it ended
-      // a fault of the setup whose self-pause could not be written: the next cycle would carry the same item into it again
-      if (!turn.goOn && !now) { out('the loop stops: a fault of the setup could not be paused, so it would come back every cycle · see `engine status`'); return turn.code || 1; }
+      // a fault of the setup whose self-pause could not be written: the next cycle would carry the same item into it again.
+      // A turn that ended on a pause is none, even when the pause was resumed before this read.
+      if (!turn.goOn && !turn.signal && !turn.paused && !now) { out('the loop stops: a fault of the setup could not be paused, so it would come back every cycle · see `engine status`'); return turn.code || 1; }
       if (halt()) return exit();
       if (!picker.progressed()) {
         const by = await nap();

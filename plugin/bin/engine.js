@@ -222,7 +222,7 @@ async function engineMain({ deps, out, dir, slug, host, numbers, boot, said, loo
     const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, machineId, account, signal: controller.signal, loop });
     if (stoppedBy) return { code: SIGNAL_CODES[stoppedBy] || 130, goOn: false, signal: stoppedBy };
     const paused = fault ? null : pause.readPause(dir);
-    if (paused) { for (const l of pauseLinesOf(paused, dir, deps)) out(l); return { code: failed ? 1 : 0, goOn: false, signal: null }; }
+    if (paused) { for (const l of pauseLinesOf(paused, dir, deps)) out(l); return { code: failed ? 1 : 0, goOn: false, signal: null, paused: true }; }
     return { code: failed ? 1 : 0, goOn: !fault, signal: null };
   } finally {
     stopLiveness();

@@ -863,3 +863,50 @@ test('a key refused again cools down twice as long each time, up to a day; an ad
   const from = c.ms;
   assert.strictEqual(cycle('refused') - from, loop.COOLDOWN_MS, 'the next refusal starts at thirty minutes again');
 });
+
+const pauseModule = require(path.join(LIB, 'engine', 'pause'));
+const STOP_LINE = /^the loop stops: a fault of the setup could not be paused/;
+
+test('a turn that ends on a written pause keeps the loop up: it sleeps on the pause, with no stop line', async (t) => {
+  // a setup fault whose self-pause was written: the turn says goOn false, and pause.json is there
+  const w = loopWorld(t);
+  const quiet = { outcome: 'interrupted', reason: 'silence', card: null };
+  w.queue.push(quiet, quiet);
+  const c = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(pauseModule.readPause(w.dir).by, 'engine', 'the self-pause was written');
+  assert.strictEqual(c.state.slept.length, 1, textOf(c.out));
+  assert.ok(!c.out.some((l) => STOP_LINE.test(l)), textOf(c.out));
+  assert.strictEqual(w.launches.length, 2);
+
+  // a pause typed during the turn: engineMain says so in its result
+  const w2 = loopWorld(t);
+  w2.queue.push({ ...edit(), act: ({ workDir }) => { pauseModule.createPause(w2.dir, { by: 'maintainer', now: false, at: new Date(w2.now).toISOString() }); fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'); } });
+  const c2 = W.cliDeps(w2);
+  let picked = false;
+  const ran = await engineCli.engineMain({
+    deps: c2.deps, out: (l) => c2.out.push(`${l}\n`), dir: w2.dir, slug: W.SLUG, host: 'github.com', numbers: [], boot: 'boot-A', said: true,
+    loop: { pick: () => { if (picked) return null; picked = true; return { repo: W.SLUG, number: 7 }; }, ended: () => {}, quiet: () => false, halt: () => false },
+  });
+  assert.deepStrictEqual(ran, { code: 0, goOn: false, signal: null, paused: true }, textOf(c2.out));
+});
+
+test('a turn that ended paused, with the pause resumed before the loop reads it, is no unpaused fault: the loop stays up', async (t) => {
+  const w = loopWorld(t);
+  const c = loopCli(w);
+  const turns = [];
+  const fake = { engineMain: async () => { turns.push(1); return { code: 0, goOn: false, signal: null, paused: true }; }, pauseLinesOf: () => [] };
+  assert.strictEqual(await loop.runLoop([], c.deps, fake), 130, textOf(c.out));
+  assert.deepStrictEqual([turns.length, c.state.slept.length], [1, 1], textOf(c.out));
+  assert.ok(!c.out.some((l) => STOP_LINE.test(l)), textOf(c.out));
+});
+
+test('a version change during a turn that makes no progress exits at once, with no sleep first', async (t) => {
+  const w = loopWorld(t);
+  w.issues.set(7, W.goodIssue({ labels: [...W.goodIssue().labels, 'auto:merge'], body: 'x'.repeat(200000) }));
+  const c = loopCli(w, { watched: true, version: () => (w.events().some((e) => e.kind === 'refused') ? NEW : OLD) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 0, textOf(c.out));
+  assert.ok(c.out.some((l) => l.includes('refused (body-too-long)')), textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 0, textOf(c.out));
+  assert.strictEqual(c.out[c.out.length - 1], `the installed plugin version changed (${OLD} → ${NEW}): the loop exits at this step's end so the machine agent starts the new one\n`);
+});
