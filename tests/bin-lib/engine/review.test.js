@@ -99,14 +99,18 @@ test('a later pass reporting an already-filed defect at the same where takes its
   assert.deepStrictEqual(doc.findings.slice(2).map((f) => [f.id, f.state]), [['f3', 'filed #12'], ['f4', 'filing'], ['f5', 'filing']]);
 });
 
-test('a defect reported twice in one pass is filed once: the second takes the first\'s state', () => {
+test('a where with no line is never a twin: two empty, two bare paths, and a prev filed one stay their own filing', () => {
   const out = (where) => finding({ inside: false, ship: false, where });
-  const doc = F.mergePass(null, reply([out('src/b.js:9'), out('./src/b.js:9'), out('src/c.js:1')]), { hunks: HUNKS, worker: 'w' });
-  assert.deepStrictEqual(doc.findings.map((f) => [f.id, f.state]), [['f1', 'filing'], ['f2', 'filing'], ['f3', 'filing']]);
-  const filed = { v: 1, readings: READINGS(), pass: { worker: 'w' }, findings: [{ id: 'f1', inside: false, ship: false, where: 'src/b.js:9', text: 'x', state: 'filed #7' }] };
-  const again = F.mergePass(filed, reply([out('src/c.js:1'), out('src/c.js:1')]), { hunks: HUNKS, worker: 'w' });
-  assert.deepStrictEqual(again.findings.slice(1).map((f) => f.state), ['filing', 'filing']);
+  const prev = { v: 1, readings: READINGS(), pass: { worker: 'w' }, findings: [
+    { id: 'f1', inside: false, ship: false, where: '', text: 'x', state: 'filed #7' },
+    { id: 'f2', inside: false, ship: false, where: 'src/q.js', text: 'y', state: 'filed #8' },
+  ] };
+  const doc = F.mergePass(prev, reply([out(''), out(''), out('src/q.js'), out('src/q.js')]), { hunks: HUNKS, worker: 'w' });
+  assert.deepStrictEqual(doc.findings.slice(2).map((f) => f.state), ['filing', 'filing', 'filing', 'filing']);
 });
+
+// Nothing at mergePass time tells a same-pass repeat from its first: both are 'filing' and each gets its own id, so
+// the filing step (not this module) is what files one issue per where.
 
 test('AC3.1: the written file validates against the first part\'s shape, readings included', () => {
   const dir = scratchDir('review-findings-');
@@ -168,7 +172,9 @@ test('parseReply: bare JSON, a ```json fence after prose, and the last fence win
   const bad = (o) => F.parseReply(JSON.stringify(o), opts);
   assert.strictEqual(F.parseReply(null, opts).ok, false);
   assert.strictEqual(F.parseReply('not json', opts).ok, false);
-  assert.strictEqual(F.parseReply('x'.repeat(F.MAX_REPLY_BYTES + 1), opts).ok, false);
+  const big = F.parseReply(JSON.stringify(reply([finding({ text: 'x'.repeat(F.MAX_REPLY_BYTES) })])), opts);
+  assert.strictEqual(big.ok, false);
+  assert.match(big.why, /65536 bytes/);
   assert.strictEqual(bad({ ...body, readings: { asked: 'x' } }).ok, false);
   assert.strictEqual(bad({ ...body, findings: 'no' }).ok, false);
   assert.strictEqual(bad(reply([finding({ inside: 'yes' })])).ok, false);
@@ -191,4 +197,30 @@ test('hunksOf: two files, a pure deletion hunk (+c,0) adds no range, a new file'
   assert.deepStrictEqual(h.get('src/a.js'), [[1, 3], [30, 30]]);
   assert.deepStrictEqual(h.get('src/new.js'), [[1, 5]]);
   assert.strictEqual(F.hunksOf('').size, 0);
+});
+
+test('parseReply: a js fence before the json fence, and a finding text holding a fence, both parse', () => {
+  const opts = { openIds: [] };
+  const body = JSON.stringify(reply([finding()]));
+  const withJs = 'Look:\n```js\nconst a = 1;\n```\nThen:\n```json\n' + body + '\n```\n';
+  const got = F.parseReply(withJs, opts);
+  assert.strictEqual(got.ok, true);
+  assert.strictEqual(got.reply.findings.length, 1);
+  const tricky = JSON.stringify(reply([finding({ text: 'Use ``` fences here' })]), null, 2);
+  const fenced = F.parseReply('```json\n' + tricky + '\n```\n', opts);
+  assert.strictEqual(fenced.ok, true);
+  assert.strictEqual(fenced.reply.findings[0].text, 'Use ``` fences here');
+});
+
+test('hunksOf: an added line that reads like a header, and a C-quoted path', () => {
+  const diff = [
+    'diff --git a/src/a.js b/src/a.js', '--- a/src/a.js', '+++ b/src/a.js',
+    '@@ -1,2 +1,3 @@', ' x', '+++ b/src/evil.js', ' z',
+    'diff --git "a/sp\\303\\251c.js" "b/sp\\303\\251c.js"', '--- "a/sp\\303\\251c.js"', '+++ "b/sp\\303\\251c.js"',
+    '@@ -1 +1,2 @@', ' a', '+b',
+  ].join('\n');
+  const h = F.hunksOf(diff);
+  assert.deepStrictEqual(h.get('src/a.js'), [[1, 3]]);
+  assert.strictEqual(h.has('src/evil.js'), false);
+  assert.deepStrictEqual(h.get('spéc.js'), [[1, 2]]);
 });

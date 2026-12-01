@@ -532,7 +532,7 @@ test('the findings file routes only known states', () => {
     c.findings[1].state = state;
     return validateFindings(c);
   };
-  for (const state of ['listed', 'open', 'fixed', 'filed #7044', 'filed #1']) assert.strictEqual(withState(state).ok, true, state);
+  for (const state of ['listed', 'open', 'fixed', 'filing', 'filed #7044', 'filed #1']) assert.strictEqual(withState(state).ok, true, state);
   for (const state of ['filed', 'closed', 'filed #', 'filed #7044 ', 'filed #x', 7, null]) assert.strictEqual(withState(state).ok, false, String(state));
   const bad = copy(FINDINGS);
   bad.readings.sensitive.yes = 'no';

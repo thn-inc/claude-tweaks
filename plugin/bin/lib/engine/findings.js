@@ -14,8 +14,20 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 // The JSON the reply holds: the last fenced block when there is one, else the whole text.
 function jsonText(text) {
-  const fences = [...text.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/g)];
-  return fences.length > 0 ? fences[fences.length - 1][1].trim() : text.trim();
+  // Fences are lines: an opening line of backticks and an info string, a closing line of backticks alone.
+  const blocks = [];
+  let open = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (open === null) {
+      const m = /^```[ \t]*([A-Za-z0-9_-]*)[ \t]*$/.exec(line);
+      if (m) open = { info: m[1].toLowerCase(), lines: [] };
+    } else if (/^```[ \t]*$/.test(line)) {
+      blocks.push(open);
+      open = null;
+    } else open.lines.push(line);
+  }
+  const json = blocks.filter((b) => b.info === 'json' || b.info === '');
+  return json.length > 0 ? json[json.length - 1].lines.join('\n').trim() : text.trim();
 }
 
 function parseReply(text, { openIds = [] } = {}) {
@@ -45,21 +57,49 @@ function parseReply(text, { openIds = [] } = {}) {
   return { ok: true, reply: { readings: obj.readings, findings, verdicts } };
 }
 
+// The path a `+++` header names: git C-quotes a path with odd bytes ("b/sp\303\251c.js"); /dev/null names none.
+function newSidePath(raw) {
+  let p = raw.replace(/\t.*$/, '');
+  if (p.length >= 2 && p.startsWith('"') && p.endsWith('"')) {
+    const bytes = [];
+    const esc = { n: 10, t: 9, r: 13, '"': 34, '\\': 92 };
+    const body = p.slice(1, -1);
+    for (let i = 0; i < body.length; i += 1) {
+      const c = body[i];
+      if (c !== '\\') { bytes.push(...Buffer.from(c, 'utf8')); continue; }
+      const oct = /^[0-7]{3}/.exec(body.slice(i + 1));
+      if (oct) { bytes.push(parseInt(oct[0], 8)); i += 3; } else { i += 1; bytes.push(esc[body[i]] === undefined ? body.charCodeAt(i) : esc[body[i]]); }
+    }
+    p = Buffer.from(bytes).toString('utf8');
+  }
+  return p.startsWith('b/') ? canonicalPath(p.slice(2)) : null;
+}
+
 // The new-side line ranges of each changed file's hunks, from a unified diff.
 function hunksOf(diff) {
   const out = new Map();
   let current = null;
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const line of String(diff).split(/\r?\n/)) {
-    const file = /^\+\+\+ b\/(.+)$/.exec(line);
-    if (file) { current = canonicalPath(file[1]); continue; }
-    if (line.startsWith('--- ') || line.startsWith('+++ ')) { if (line.startsWith('+++ ')) current = null; continue; }
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
-    if (!hunk || current === null) continue;
-    const first = Number(hunk[1]);
-    const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
-    if (count === 0) continue;
+    if (oldLeft > 0 || newLeft > 0) {
+      // Inside a hunk body: count lines, never read a header.
+      if (line.startsWith('\\')) continue;
+      if (line.startsWith('+')) newLeft -= 1;
+      else if (line.startsWith('-')) oldLeft -= 1;
+      else { oldLeft -= 1; newLeft -= 1; }
+      continue;
+    }
+    const file = /^\+\+\+ (.+)$/.exec(line);
+    if (file) { current = newSidePath(file[1]); continue; }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (!hunk) continue;
+    oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1]);
+    newLeft = hunk[3] === undefined ? 1 : Number(hunk[3]);
+    if (current === null || newLeft === 0) continue;
+    const first = Number(hunk[2]);
     if (!out.has(current)) out.set(current, []);
-    out.get(current).push([first, first + count - 1]);
+    out.get(current).push([first, first + newLeft - 1]);
   }
   return out;
 }
@@ -77,10 +117,11 @@ function insideOf({ inside, where }, hunks) {
   return inside && ranges.some(([first, last]) => at.line >= first && at.line <= last);
 }
 
+// Two wheres name one defect only when both are file:line and equal; a bare path or nothing says too little.
 const sameWhere = (a, b) => {
   const x = whereOf(a);
   const y = whereOf(b);
-  return x && y ? x.file === y.file && x.line === y.line : a === b;
+  return x !== null && y !== null && x.file === y.file && x.line === y.line;
 };
 
 function mergePass(prev, reply, { hunks, worker }) {
