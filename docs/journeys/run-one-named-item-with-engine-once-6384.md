@@ -6,17 +6,21 @@ files:
   - plugin/bin/lib/engine/admit.js
   - plugin/bin/lib/engine/allowance.js
   - plugin/bin/lib/engine/lock.js
+  - plugin/bin/lib/engine/review.js
+  - plugin/bin/lib/engine/findings.js
   - plugin/engine/briefs/implement.md
+  - plugin/engine/briefs/review.md
   - tests/bin-lib/engine/once.test.js
   - tests/bin-lib/engine/engine-signal.test.js
+  - tests/bin-lib/engine/review.test.js
 ---
 
-# Run One Named Item Through Build and Test With `engine once`
+# Run One Named Item Through Build, Test and Review With `engine once`
 
 **Persona:** the maintainer of a repository that has a project card on main, sitting at a terminal in a checkout of it on the machine the engine is set up on (macOS, with the engine's GitHub credential in the keychain).
-**Goal:** take one small, ready, granted issue from Schedule to a passed Test without steering the work, and be able to close the lid at any moment and lose no more than the running step.
+**Goal:** take one small, ready, granted issue from Schedule to a passed Review without steering the work, and be able to close the lid at any moment and lose no more than the running step.
 **Entry point:** `node plugin/bin/engine.js once #N --unchecked` (or `once #N` when a fresh allowance file exists).
-**Success state:** the last line of the item reads `test · affected      passed`, the branch `item/{N}-{run}` is on GitHub, the issue is claimed for a year, and the exit code is 0.
+**Success state:** the last line of the item reads `review · read passed`, the branch `item/{N}-{run}` is on GitHub, `findings.json` in the item's folder holds the reviewer's readings and findings, the issue is claimed for a year, and the exit code is 0.
 
 ## Steps
 
@@ -47,9 +51,22 @@ files:
   - A change under a card `screens` path that reached Test.
   - A local path, a token or a person's name in `events.jsonl`.
 
-### 4. Stop it and go on
+### 4. Read what the reviewer found
+- **URL:** the lines `review · read worker started ...` and `review · read passed`, the `finished` event of `review · read` in `events.jsonl`, and `items/{name}-{N}/findings.json` in the engine's folder
+- **Action:** after Test passes, a read-only reviewer reads the whole diff. Read its three readings (does the change alter an instruction an agent follows, does it touch something sensitive, does it do what the issue asks and only that) and each finding's state. An inside finding you would not ship sends the item back to Build with the finding (`finding → back to build`). A defect outside the item becomes a new issue with no labels, its number in the finding's state (`filed #N`).
+- **Should feel:** informed, not blocked. The readings say what to look at when the item is later asked about. They never hold the item.
+- **Should understand:**
+  - A diff over 60,000 characters, open findings over 4,000 characters, or more than five new outside defects in one pass hold the item instead of being cut or filed.
+  - Two replies with no valid JSON hold it as `no-valid-card`.
+  - An item that passed Test under the previous release goes on into Review when it is named again.
+- **Red flags:**
+  - A `ready` or grant label on an issue the reviewer filed.
+  - A local path, an `@` mention that notifies someone, or the same defect filed twice.
+  - A reviewer that edited a file or ran a command.
+
+### 5. Stop it and go on
 - **URL:** Ctrl-C (exit 130), a closed terminal (129), a reboot; then `engine once` with no item
-- **Action:** stop it in the middle of Build. Type `engine once` again: it kills a worker that is still alive, counts its tokens once, restores the working copy and repeats only that step.
+- **Action:** stop it in the middle of Build or Review. Type `engine once` again: it kills a worker that is still alive, counts its tokens once, restores the working copy and repeats only that step. A reviewer's reply that was already accepted is routed without starting a new reviewer.
 - **Should feel:** boring. Going on is the same command as starting.
 - **Should understand:** a restart uses no try and no trip. A second restart in the middle of the same step stops the engine with one line naming the fault; the next `engine once` tries again.
 - **Red flags:**
@@ -58,3 +75,4 @@ files:
 
 ## Origin
 - Created during the build of #6384 (run `2026-11-30T184001-spec-6384`), which added the `engine once` command, the lock, the checkpoints and events, admit, the claim, the working copy, the Build and Test steps and the resume.
+- Updated during the build of #6385 (run `2026-12-01T054203-spec-6385`), which added the Review step: the read-only reviewer, `findings.json` and the routing of each finding.
