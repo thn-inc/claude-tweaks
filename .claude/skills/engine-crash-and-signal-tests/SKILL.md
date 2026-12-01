@@ -26,6 +26,12 @@ The whole enumeration is a scratch check for a review. Commit the points that we
 
 `checkpoint.move` writes the checkpoint with `pending`, appends the event by its key, then clears `pending`; `replayPending` completes it. A new move goes through `mv`, never a checkpoint write followed by its own event append. Every path that starts an engine replays the pending event of every item, the held and tested ones too (`e0b2307af0`).
 
+### A second worker step shares the start, the close and the restart
+
+#6385 added Review's `review·read` as a second worker step beside Build. It goes through the same two functions in `plugin/bin/lib/engine/run-item.js`: `startWorker` (the `started` move, which records the step in `worker.step`) and `afterWorker` (the closing move). `recoverRestart` takes the step to repeat from `cp.worker.step`, so a kill during the reviewer repeats Review, not Build. A new worker step uses both functions and adds its own crash points to the enumeration: a kill after its `started` move must restart that step.
+
+A phase that acts on a passed worker after its closing move (Review's `route`) rebuilds its inputs from disk rather than carrying them. `lastReview` finds the passed reviewer's stream by `cp.starts`, which nothing bumps between the pass and the route. `findings.json` records the reviewer it merged (`pass.worker`), so a kill between the pass and the route, or partway through it, routes again with no new worker and no second merge. Each outside defect's state is written as soon as it is filed, and `fileFinding` looks for its marker before it creates an issue, so a stop between filings files none twice. Pins: `tests/bin-lib/engine/review.test.js` ("a kill after the pass was merged and before the route ended does not merge it twice", "an engine restart in the middle of Review uses no try", and the restart-between-create-and-write filing cases).
+
 ### Two in-process kills, and what each hides
 
 | Fake | How | What it hides |
