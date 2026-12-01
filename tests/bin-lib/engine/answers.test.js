@@ -32,6 +32,16 @@ test('each answer word parses, CRLF and LF alike', () => {
     { kind: 'answer', word: 'change', note: 'note on line two' });
 });
 
+test('later lines of a merge or stop answer are discussion, not part of it', () => {
+  for (const word of ['merge', 'stop']) {
+    for (const eol of ['\n', '\r\n']) {
+      assert.deepStrictEqual(parseAnswer(`/answer ${word}${eol}${eol}Thanks, looks good.${eol}More.`, ALL),
+        { kind: 'answer', word, note: '' }, `${word} ${JSON.stringify(eol)}`);
+    }
+  }
+  assert.strictEqual(parseAnswer('/answer stop now\nthanks', ALL).kind, 'unusable');
+});
+
 test('an answer that cannot be used names why', () => {
   const why = (body) => parseAnswer(body, ALL);
   assert.deepStrictEqual(why('/answer stop now'), { kind: 'unusable', why: '`stop` takes no note' });

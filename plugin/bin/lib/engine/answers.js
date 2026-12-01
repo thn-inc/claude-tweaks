@@ -46,7 +46,7 @@ function parseAnswer(body, offers) {
   if (!offers.includes(word)) return { kind: 'unusable', why: `this question does not take ${word}` };
   const afterWord = rest.slice(word.length);
   if (!takesNote(word)) {
-    if (afterWord.trim() !== '' || lines.slice(1).some((l) => l.trim() !== '')) {
+    if (afterWord.trim() !== '') { // later lines are discussion, not part of the answer
       return { kind: 'unusable', why: `\`${word}\` takes no note` };
     }
     return { kind: 'answer', word, note: '' };
