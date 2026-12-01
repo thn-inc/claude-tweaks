@@ -1035,6 +1035,7 @@ test('the merges that changed the same lines are named #19, #19 and #23, #19, #2
   assert.strictEqual(text(['#19']), `${head}#19${tail}`);
   assert.strictEqual(text(['#19', '#23']), `${head}#19 and #23${tail}`);
   assert.strictEqual(text(['#19', '#23', '#31']), `${head}#19, #23 and #31${tail}`);
+  assert.strictEqual(text([]), `${head}other changes on main${tail}`);
   assert.ok(accept.againText({ repoName: 'widgets', number: 7, ask: 2, why: { kind: 'unclean', merges: ['#19'] } }).endsWith('<!-- engine-accept widgets#7 q2 -->'));
 });
 
@@ -1115,17 +1116,36 @@ test('a revert with no CI run ten minutes after it was opened is asked about onc
   assert.strictEqual(w.cp().takeOut.step, 'red');
 });
 
-test('a revert that no longer merges cleanly is the red question too', async (t) => {
-  const { w } = await askedTakeOut(t);
-  w.autoCi = false;
-  answer(w, '/answer take-out it broke the empty list');
-  assert.strictEqual((await runOut(w)).end, 'waiting');
-  const pr = [...w.pulls.values()].find((p) => p.head === 'revert/7-1');
+// A revert pull request GitHub calls unmergeable (trunk moved onto its lines after it was opened).
+async function unmergeable(t, { moves }) {
+  const got = await askedTakeOut(t);
+  got.w.autoCi = false;
+  answer(got.w, '/answer take-out it broke the empty list');
+  assert.strictEqual((await runOut(got.w)).end, 'waiting');
+  if (moves) trunkMovesOn(got.w);
+  const pr = [...got.w.pulls.values()].find((p) => p.head === 'revert/7-1');
   pr.mergeable = false;
-  assert.strictEqual((await runOut(w)).end, 'held');
-  assert.ok(againQuestions(w)[0].body.startsWith(`The revert of #7's merge did not pass its CI run: pull request #${pr.number}, main has moved onto the same lines`));
-  assert.strictEqual(w.writes.filter(isMergeCall).length, 0);
+  const pushes = got.w.pushes.length;
+  assert.strictEqual((await runOut(got.w)).end, 'held');
+  assert.strictEqual(got.w.pushes.length, pushes, 'no push');
+  assert.strictEqual(got.w.writes.filter(isMergeCall).length, 0);
+  assert.strictEqual(pr.state, 'open', 'the revert stays open');
+  assert.strictEqual(got.w.cp().takeOut.step, 'red');
+  assert.strictEqual(fs.existsSync(path.join(got.w.itemDir, 'work')), false, 'the probe copy is removed');
+  return againQuestions(got.w)[0].body.split('\n');
+}
+
+test('a revert that no longer merges cleanly asks the unclean question, naming the merges since', async (t) => {
+  const lines = await unmergeable(t, { moves: true });
+  assert.strictEqual(lines[0], 'The merge of #7 can no longer be taken out cleanly: #19 changed the same lines since.');
+  assert.deepStrictEqual(lines.slice(1, 3), AGAIN_LINES);
 });
+
+test('with no merge to name, the unclean question says other changes on main changed the lines', async (t) => {
+  const lines = await unmergeable(t, { moves: false });
+  assert.strictEqual(lines[0], 'The merge of #7 can no longer be taken out cleanly: other changes on main changed the same lines since.');
+});
+
 
 test('the second question does not take take-out', async (t) => {
   const { w } = await askedTakeOut(t);

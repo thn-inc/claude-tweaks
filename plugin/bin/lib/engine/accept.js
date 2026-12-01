@@ -211,7 +211,8 @@ function askAccept(s, cp) {
 
 // The second question, pure: a take-out that cannot land. why: { kind: 'unclean', merges: ['#19', ...] }
 // | { kind: 'red', pr, detail } | { kind: 'no-run', pr, minutes }. Every input is already scrubbed.
-const joinAnd = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+// No merge named (a rename, history the pathspec does not follow): the sentence still names who changed the lines.
+const joinAnd = (xs) => (xs.length === 0 ? 'other changes on main' : xs.length === 1 ? xs[0] : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 function againText({ repoName, number, ask, why }) {
   let first;
   if (why.kind === 'unclean') first = `The merge of #${number} can no longer be taken out cleanly: ${joinAnd(why.merges)} changed the same lines since.`;
@@ -226,6 +227,17 @@ function againText({ repoName, number, ask, why }) {
 function mergesSince(since) {
   const names = since.map((c) => { const m = /\(#([1-9]\d*)\)\s*$/.exec(c.subject); return m ? `#${m[1]}` : sha7(c.sha); });
   return [...new Set(names)];
+}
+
+// The merges that changed the same lines, for a revert pull request GitHub calls unmergeable: a fresh revert of the merge on
+// main as it is now conflicts the same way and names them. The probe's copy is removed; a revert that applies after all
+// names none. Nothing is pushed or written on GitHub.
+function mergesOnMain(s, cp) {
+  const run = workspace.runOf(cp.branch);
+  if (!Number.isInteger(run)) return [];
+  const cut = workspace.revertOnto({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run, baseRef: s.github.defaultBranch(s.slug), mergeCommit: cp.mergeCommit });
+  workspace.removeCopy(s.itemDir);
+  return cut.state === 'conflict' ? mergesSince(cut.since) : [];
 }
 
 // The take-out's second question: found posted by its marker, else posted; then one move. The old question is replaced and
@@ -451,7 +463,7 @@ async function revertCi(s, cp) {
     return waitFor(s, 'setup', 'the card\'s workflow starts on a push; the engine needs CI that starts on a pull request', { scope: 'repo' });
   }
   // main moved onto the same lines after the revert was cut: GitHub starts no run for it, and it would never merge
-  if (pr.mergeable === false) return askAgain(s, cp, { kind: 'red', pr: t.pr, detail: 'main has moved onto the same lines, so it no longer merges cleanly' }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
+  if (pr.mergeable === false) return askAgain(s, cp, { kind: 'unclean', merges: mergesOnMain(s, cp) }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
   const run = latestRun(runs.filter((r) => r.event === 'pull_request'));
   if (!run) {
     const opened = Date.parse(pr.createdAt);
