@@ -9,10 +9,12 @@
 // GitHub signal is refused before any call); typed outside a checkout it prints one line and exits 2. One engine runs per
 // machine: whichever process holds the lock (lib/engine/lock.js) is the engine.
 //   - An engine already runs: the command writes one request file in the engine's folder, prints one line and exits 0, with
-//     no claim, no checkpoint and no other output. `engine once` with no item prints one line too. A request written while
+//     no claim, no checkpoint and no other output. `engine once` with no item prints one line too (with `--unchecked` it says
+//     the flag was not taken: that engine began without it). A request written while
 //     that engine is letting go is not lost: after writing it the command looks at the lock again and becomes the engine
 //     when it is free, and an engine that has let go looks for requests and takes the lock again when there are any.
-//   - No engine runs: this process becomes it, says so, and works the named items one after another (the list is saved, so
+//   - No engine runs: this process becomes it, says so, writes the events that moves of a killed engine left unwritten (of
+//     every item, the held and the tested ones too), and works the named items one after another (the list is saved, so
 //     a second `engine once` takes the ones not yet taken), then every checkpoint it holds. Between steps it takes the
 //     requests the other commands wrote. An item that waits for room (`tokens`, `no-allowance`) keeps the process up: the
 //     allowance file is read again once a minute, and the item goes on by itself. An item that waits for something else
@@ -145,7 +147,7 @@ async function once(args, deps) {
     held = take();
     if (!held.held) {
       const since = hhmm(held.owner && held.owner.since);
-      if (numbers.length === 0) { out(`an engine is already running on this machine (since ${since}) · it goes on with what it holds · watch it with \`engine status\``); return 0; }
+      if (numbers.length === 0) { out(`an engine is already running on this machine (since ${since}) · it goes on with what it holds${unchecked ? ' · --unchecked was not taken: name the items it is for' : ''} · watch it with \`engine status\``); return 0; }
       const file = lock.writeRequest({ dir, request: { repo: slug, numbers, unchecked }, now: deps.now });
       held = take();
       if (!held.held) {
@@ -242,6 +244,20 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   const again = new Set(); // those, on the minute after: their wait is not said a second time
   const queued = new Set(); // items behind another of their repository: tried again when an item ends
   let failed = false;
+
+  // A move a killed engine left half-written is completed before anything is taken: a held or tested item is never run again,
+  // so nothing later would write its last event. A folder whose checkpoint is another item's is left alone.
+  for (const name of itemFolders(dir)) {
+    const item = path.join(dir, 'items', name);
+    let cp;
+    try { cp = checkpoint.readCheckpoint(item); } catch { continue; } // nextItem says it
+    if (!cp || !cp.pending || cp.item.slice(cp.item.indexOf('/') + 1).replace('#', '-') !== name) continue;
+    try { checkpoint.replayPending({ dir, itemDir: item, now: deps.now, account: account.name }); } catch (err) {
+      settled.add(cp.item);
+      failed = true;
+      out(`${collapse(name, 60)}: the event of its last move could not be written (${collapse(err.message, 160)}); it was left as it is`);
+    }
+  }
 
   const takeIn = () => {
     const taken = lock.takeRequests({

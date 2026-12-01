@@ -71,6 +71,20 @@ test('AC9.1: when an engine already runs, engine once #N prints exactly one line
   assert.ok(fs.existsSync(path.join(w.dir, 'lock')), 'the running engine keeps its lock');
 });
 
+test('engine once --unchecked with no item while an engine runs prints one line, which says the flag was not taken', async (t) => {
+  const w = world(t);
+  w.alivePids.add(7777);
+  lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) });
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '--unchecked'], deps), 0);
+  assert.strictEqual(out.length, 1);
+  assert.ok(/^an engine is already running on this machine \(since 10:00\)/.test(out[0]) && out[0].includes('--unchecked was not taken') && out[0].split('\n').length === 2, out[0]);
+  const plain = cli(w);
+  await engine.run(['once'], plain.deps);
+  assert.ok(!plain.out[0].includes('--unchecked'));
+  assert.ok(!fs.existsSync(path.join(w.dir, 'requests')));
+});
+
 test('engine once with no item while an engine runs prints one line and exits', async (t) => {
   const w = world(t);
   w.alivePids.add(7777);
@@ -295,6 +309,72 @@ test('a held item named again says why it is held, exit 1; a tested one says so,
   assert.strictEqual(await engine.run(['once', '#7'], done.deps), 0);
   assert.deepStrictEqual(done.out.slice(1), ['#7 already passed Test; a later part goes on from here\n']);
   assert.strictEqual(w2.launches.length, 1);
+});
+
+// The first engine is killed between the checkpoint write of a move that ends the item and that move's event.
+async function killedAtLastEvent(t, w, isLast) {
+  const real = fs.appendFileSync;
+  const mock = t.mock.method(fs, 'appendFileSync', (f, text, ...rest) => { if (path.basename(f) === 'events.jsonl' && isLast(JSON.parse(text))) throw new Error('killed here'); return real(f, text, ...rest); });
+  assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 1);
+  mock.mock.restore();
+  assert.ok(w.cp().pending && !w.events().some((e) => e.key === w.cp().pending.key));
+  w.pid = 5252;
+  return w.cp().pending;
+}
+const heldEvent = (e) => e.kind === 'held';
+const testedEvent = (e) => e.kind === 'finished' && e.step === 'affected';
+const gapCard = () => ({ ...edit(), card: cardText('gap', { open: 'Which?', reading: 'this' }) });
+
+test('a kill between the write that holds or ends an item and its event: a bare engine once writes the event once and starts nothing', async (t) => {
+  for (const [isLast, key, queue] of [[heldEvent, 'held', gapCard], [testedEvent, 'tested', edit]]) {
+    const w = world(t);
+    w.queue.push(queue());
+    const pending = await killedAtLastEvent(t, w, isLast);
+    assert.ok(w.cp()[key]);
+    const before = [w.launches.length, w.testRuns.length, w.reads.length];
+    const bare = cli(w);
+    assert.strictEqual(await engine.run(['once'], bare.deps), 0, text(bare.out));
+    assert.deepStrictEqual(w.events().slice(-1), [pending], key);
+    assert.strictEqual(w.cp().pending, undefined);
+    assert.deepStrictEqual([w.launches.length, w.testRuns.length, w.reads.length], before, 'nothing is started or read');
+    assert.strictEqual(await engine.run(['once'], cli(w).deps), 0);
+    assert.strictEqual(w.events().filter((e) => e.key === pending.key).length, 1);
+  }
+});
+
+test('pending events are replayed before any item is taken; a damaged checkpoint, one whose event cannot be written and a folder that is another item\'s are each left, and stop nothing', async (t) => {
+  const w = world(t);
+  otherItem(w);
+  w.queue.push(gapCard());
+  const pending = await killedAtLastEvent(t, w, heldEvent);
+  const folder = (name, textOf) => { const d = path.join(w.dir, 'items', name); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'checkpoint.json'), textOf); return path.join(d, 'checkpoint.json'); };
+  folder('aaa-1', '{ not json');
+  const bad = folder('aab-2', JSON.stringify({ ...w.cp(), item: 'acme/aab#2', pending: { key: 'k', kind: 'nonsense' } }));
+  const foreign = folder('aac-3', JSON.stringify({ ...w.cp(), item: 'acme/elsewhere#3', pending: { ...pending, key: 'foreignforeignfo' } }));
+  const kept = [bad, foreign].map((f) => readText(f));
+  let seen = null;
+  w.queue.push({ ...edit('eight'), act: ({ workDir }) => { seen = w.events().map((e) => e.key); fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// 8\n'); } });
+  const issue = w.github.issue;
+  let atRead = null;
+  w.github.issue = (...a) => { atRead = w.events().some((e) => e.key === pending.key); return issue(...a); };
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['once', '#8'], c.deps), 1, 'what could not be read is a fault');
+  assert.strictEqual(atRead, true, 'before #8 was taken');
+  assert.ok(seen && seen.includes(pending.key));
+  for (const name of ['aaa-1', 'aab-2']) assert.strictEqual(c.out.filter((l) => l.startsWith(`${name}: `)).length, 1, `${name}: ${text(c.out)}`);
+  assert.deepStrictEqual([bad, foreign].map((f) => readText(f)), kept);
+  assert.ok(!w.events().some((e) => e.key === 'foreignforeignfo'));
+  // each alone is a fault; an item that goes on is not worked past an event that cannot be written
+  const { held, ...live } = w.cp();
+  assert.ok(held);
+  for (const bytes of ['{ not json', JSON.stringify({ ...live, item: 'acme/aab#2', pending: { key: 'k', kind: 'nonsense' } })]) {
+    const w2 = world(t);
+    fs.mkdirSync(path.join(w2.dir, 'items', 'aab-2'), { recursive: true });
+    fs.writeFileSync(path.join(w2.dir, 'items', 'aab-2', 'checkpoint.json'), bytes);
+    const d = cli(w2);
+    assert.strictEqual(await engine.run(['once'], d.deps), 1);
+    assert.deepStrictEqual(d.out.slice(1).map((l) => l.startsWith('aab-2: ')), [true], text(d.out));
+  }
 });
 
 test('the claim carries this machine\'s id, so an engine restarted under another machine name adopts its claim', async (t) => {
