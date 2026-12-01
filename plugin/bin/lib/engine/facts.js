@@ -115,9 +115,17 @@ function noScreen({ files: diffFiles, screens, allowed, sha7 }) {
   });
 }
 
+// The pass or fail is findings.js's noOpenFinding (the Review part's reader); the detail says why from the same file, and a
+// read that fails here is the invalid file noOpenFinding already failed.
 function noOpenFindingFact({ itemDir }) {
-  const r = findings.noOpenFinding(itemDir);
-  return { ok: r.ok, detail: r.why };
+  if (findings.noOpenFinding(itemDir)) return { ok: true, detail: 'findings file: none open' };
+  let doc;
+  try { doc = findings.readFindings(itemDir); } catch (err) {
+    return { ok: false, detail: `the findings file is not valid: ${files.collapse(err && err.message)}` };
+  }
+  if (doc === null) return { ok: false, detail: "no findings file in the item's folder" };
+  const open = findings.openFindings(doc).map((f) => files.collapse(f.id, 60));
+  return { ok: false, detail: `${open.length === 1 ? 'finding' : 'findings'} ${open.join(', ')} ${open.length === 1 ? 'is' : 'are'} open` };
 }
 
 function check(inputs) {

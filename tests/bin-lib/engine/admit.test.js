@@ -8,7 +8,7 @@ const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
-const { admit, recordRefusal, plannedFields, plannedEvent } = require(path.join(LIB, 'engine', 'admit'));
+const { admit, recordRefusal, plannedFields, plannedEvent, POLICY_PATH } = require(path.join(LIB, 'engine', 'admit'));
 const { GithubError } = require(path.join(LIB, 'engine', 'claim'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
@@ -299,12 +299,12 @@ test('a checkpoint with a pending question counts toward the five', () => {
   assert.deepStrictEqual(eventLines(w), []);
 });
 
-test('queued: a tested item at a Merge step is still being worked; one waiting at Accept is not', () => {
-  const at = (step) => ({ tested: true, ends: [], last: { station: 'merge', step, try: 1 } });
+test('queued: a reviewed item at a Merge step is still being worked; one waiting at Accept is not', () => {
+  const at = (step) => ({ reviewed: true, ends: [], last: { station: 'merge', step, try: 1 } });
   const w = world();
   seedItem(w, 60, at('clean-up'));
   assert.strictEqual(run(w).ok, true, 'merged and waiting at Accept');
-  for (const [number, cp] of [[61, at('ci')], [62, { tested: true, ends: [], last: { station: 'review', step: 'read', try: 1 } }]]) {
+  for (const [number, cp] of [[61, at('ci')], [62, { reviewed: true, ends: [], last: { station: 'review', step: 'read', try: 1 } }], [63, { tested: true, ends: [], last: { station: 'merge', step: 'ci', try: 1 } }]]) {
     const one = world();
     seedItem(one, number, cp);
     const r = run(one);
@@ -313,10 +313,11 @@ test('queued: a tested item at a Merge step is still being worked; one waiting a
   }
 });
 
-test('queued: another item in the repository that is neither held nor tested; no event', () => {
+test('queued: another item in the repository that is neither held nor tested nor reviewed; no event', () => {
   const w = world();
   seedItem(w, 50, { held: heldQ });
   seedItem(w, 51, { tested: true });
+  seedItem(w, 53, { reviewed: true });
   assert.strictEqual(run(w).ok, true);
   seedItem(w, 52, {});
   const r = run(w);
@@ -544,7 +545,6 @@ test('the blocked text is one printable line whatever the body holds', () => {
 
 // ---- the policy: read from main, like the project card ----
 
-const POLICY_PATH = '.claude-tweaks/policy.yml';
 const fromMain = (w, extra = {}) => run(w, { policy: undefined, ...extra });
 const modelsWith = (stance) => Object.fromEntries([...shapes.workerSteps(proc).values()].map((s) => { const r = resolve(s.tier, { policy: { 'model-stance': stance } }); return [s.step, r.effort ? `${r.model}/${r.effort}` : r.model]; }));
 

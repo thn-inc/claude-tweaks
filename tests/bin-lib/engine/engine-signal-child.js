@@ -32,6 +32,7 @@ const exec = (file, args, o) => {
   return w.exec(file, args, o);
 };
 w.testQueue.push({ act: () => { if (where === 'test') block(); } });
+w.reviewQueue.push({ act: () => { if (where === 'review') block(); } });
 
 const lines = [];
 engine.run(['once', '#7', '#8'], {
@@ -43,7 +44,7 @@ engine.run(['once', '#7', '#8'], {
   const cp = fs.existsSync(path.join(w.itemDir, 'checkpoint.json')) ? w.cp() : null;
   const line = `${JSON.stringify({
     code, lines, launches: w.launches.length, kinds: w.events().map((e) => e.kind), triedEight: w.reads.includes('issue 8'),
-    engine: cp && cp.engine, tested: Boolean(cp && cp.tested), lock: fs.existsSync(path.join(w.dir, 'lock')),
+    engine: cp && cp.engine, reviewed: Boolean(cp && cp.reviewed), last: cp && cp.last, lock: fs.existsSync(path.join(w.dir, 'lock')),
   })}\n`;
   if (git === 'closed') fs.writeFileSync(`${sentFile}.result`, line); else fs.writeSync(1, line);
   fs.rmSync(w.root, { recursive: true, force: true });

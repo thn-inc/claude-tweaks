@@ -8,6 +8,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
 const { HOLDS } = require(path.join(LIB, 'engine', 'holds'));
 const merge = require(path.join(LIB, 'engine', 'merge'));
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { readWaiting } = require(path.join(LIB, 'engine', 'events'));
 const os = require('node:os');
@@ -17,9 +18,14 @@ const engine = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', '
 // Every world here caps its fake gh calls (engine-world's `ghCap`): a run that loops ends at the cap and fails here, cleanly,
 // instead of hanging the suite. The largest test makes well under a tenth of the cap.
 const GH_CAP = 2000;
-const bounded = (t, opts) => { const w = world(t, { ghCap: GH_CAP, ...opts }); return w; };
-async function go(w, extra) {
-  const r = await runWith(w, runItem, extra);
+// The world's repository merges by default (autoCi, granted); these tests set the runs and the grant themselves.
+const bounded = (t, opts) => { const w = world(t, { ghCap: GH_CAP, autoCi: false, granted: false, untilMerge: false, ...opts }); return w; };
+// Since #6385 a passed Test goes on into Review, and Review into Merge, in the same run. A run here ends where Test has
+// passed (the step machine's gate before each step, where the pause is asked), so a trip back reads as Build and Test
+// again; an item forged at a routed Review pass (`reviewed`) goes on into Merge.
+const afterTest = (s, cp) => (checkpoint.phaseOf(cp) === 'review' ? { end: 'tested', reason: null } : null);
+async function go(w, extra = {}) {
+  const r = await runWith(w, runItem, { ...extra, deps: { beforeStep: afterTest, ...(extra.deps || {}) } });
   assert.strictEqual(w.overCap, false, `the run made more than ${GH_CAP} gh calls: it looped (${JSON.stringify(r)})`);
   return r;
 }
@@ -36,6 +42,9 @@ const merges = (w) => w.writes.filter((x) => x.method === 'PUT' && /\/pulls\/\d+
 const opens = (w) => w.writes.filter((x) => x.method === 'POST' && /\/pulls$/.test(x.path));
 const questions = (w) => w.comments.filter((c) => c.body.includes('<!-- engine-question'));
 const kinds = (w, kind) => w.events().filter((e) => e.kind === kind);
+const closingComments = (w) => w.comments.filter((c) => c.body.startsWith('The engine has stopped this item: '));
+// a claim whose write fails while it still reads as this machine's: its release fails, and the end keeps the folder
+const claimWriteDown = (w) => ({ ...w.github, api: (args) => (args.includes('--method') && args.some((a) => /\/contents\/claims\//.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args)) });
 const last = (w) => { const l = w.cp().last; return `${l.station} · ${l.step}`; };
 
 function grant(w, at = '2026-12-16T09:00:00Z') {
@@ -53,7 +62,7 @@ async function reviewed(t, { file, granted = true, ends = [], title } = {}) {
   w.queue.push(edit(file));
   assert.strictEqual((await go(w)).end, 'tested');
   const cp = w.cp();
-  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...cp, last: { station: 'review', step: 'read', try: 1 }, ends }));
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...cp, reviewed: true, last: { station: 'review', step: 'read', try: 1 }, ends }));
   fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify(FINDINGS));
   if (granted) grant(w);
   return w;
@@ -92,10 +101,10 @@ test('an item with no passed review · read since its last Build does not start 
 test('phaseOfMerge reads the next step from last', () => {
   const at = (station, step, tryNo = 1, ends = []) => ({ last: { station, step, try: tryNo }, ends });
   assert.deepStrictEqual(
-    [at('review', 'read'), at('merge', 'open'), at('merge', 'ci'), at('merge', 'facts'), at('merge', 'land'), at('merge', 'clean-up'), at('test', 'affected'), at('review', 'read', 0)].map(merge.phaseOfMerge),
-    ['open', 'ci', 'facts', 'land', 'clean-up', 'accept', null, null],
+    [{ ...at('review', 'read'), reviewed: true }, at('merge', 'open'), at('merge', 'ci'), at('merge', 'facts'), at('merge', 'land'), at('merge', 'clean-up'), at('test', 'affected'), at('review', 'read', 0), at('review', 'read')].map(merge.phaseOfMerge),
+    ['open', 'ci', 'facts', 'land', 'clean-up', 'accept', null, null, null],
   );
-  assert.strictEqual(merge.mergeReady(at('review', 'read', 2, [{ outcome: 'ended' }])), true);
+  assert.strictEqual(merge.mergeReady({ ...at('review', 'read', 2, [{ outcome: 'ended' }]), reviewed: true }), true);
 });
 
 test('open opens one ready pull request from the item branch, never a draft, and a repeat reuses it', async (t) => {
@@ -153,7 +162,7 @@ test('ci red closes the pull request and sends the item back with the failing jo
   assert.deepStrictEqual(back.map((e) => [e.station, e.step, e.reason, e.to]), [['merge', 'ci', 'ci-red', 'build']]);
   assert.ok(w.launches[1].input.includes('not ok 1 - the pinned test'), 'the failing output is the next worker\'s material');
   const cp = w.cp();
-  assert.deepStrictEqual([cp.pr, cp.ciOnMain, cp.allowed, cp.roundTrips, cp.tested], [null, null, null, 1, true]);
+  assert.deepStrictEqual([cp.pr, cp.ciOnMain, cp.allowed, cp.roundTrips, cp.reviewed], [null, null, null, 1, false]);
   assert.deepStrictEqual(w.pushes.filter((p) => p.open.length > 0), [], 'the mended commit is pushed with no pull request open');
   assert.strictEqual(merges(w).length, 0);
 });
@@ -313,9 +322,9 @@ test('removing auto:build stops the item at the next merge step with the end of 
   ciRun(w);
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['stopped', 'grant-removed']);
-  assert.deepStrictEqual(kinds(w, 'stopped').map((e) => [e.station, e.step, e.reason]), [['merge', 'ci', 'grant-removed']]);
+  assert.deepStrictEqual(kinds(w, 'stopped').map((e) => [e.station, e.step, e.reason]), [['merge', 'open', 'grant-removed']]);
   assert.strictEqual(w.pulls.get(PR).state, 'closed');
-  assert.strictEqual(w.comments.filter((c) => c.body.includes(`<!-- engine-end widgets#7 ${cp.branch} -->`)).length, 1);
+  assert.strictEqual(closingComments(w).length, 1);
   assert.strictEqual(fs.existsSync(w.itemDir), false);
   assert.strictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true);
   assert.strictEqual(w.labels.filter((l) => l.method === 'DELETE' && l.label === LABELS.READY).length, 0, 'a removed grant keeps ready');
@@ -326,18 +335,15 @@ test('a checkpoint left with ending (a release that failed) finishes on the next
   const w = await opened(t);
   const issue = w.issues.get(7);
   issue.labels = issue.labels.filter((l) => l !== LABELS.AUTO_BUILD);
-  const blob = w.blobs.get('claims/issue-7.json');
-  w.blobs.set('claims/issue-7.json', { ...blob, content: 'not json' });
-  assert.strictEqual((await go(w)).end, 'stopped');
+  assert.strictEqual((await go(w, { ctx: { github: claimWriteDown(w) } })).end, 'stopped');
   assert.ok(fs.existsSync(w.itemDir), 'the folder stays while the claim does');
-  assert.strictEqual(w.cp().ending, 'grant-removed');
-  w.blobs.set('claims/issue-7.json', blob);
+  assert.deepStrictEqual(w.cp().ending, { reason: 'grant-removed', commented: true });
   issue.labels.push(LABELS.AUTO_BUILD); // the repeat ends what was begun, whatever the labels say now
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['stopped', 'grant-removed']);
   assert.strictEqual(fs.existsSync(w.itemDir), false);
   assert.strictEqual(kinds(w, 'stopped').length, 1);
-  assert.strictEqual(w.comments.filter((c) => c.body.includes('<!-- engine-end widgets#7')).length, 1);
+  assert.strictEqual(closingComments(w).length, 1);
   assert.strictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true);
 });
 
@@ -493,16 +499,19 @@ test('the pull request\'s title and body and the squash title are scrubbed of th
   assert.strictEqual(merges(w)[0].fields.commit_title, 'Fix ~/notes (#7)');
 });
 
-test('an end repeated from ending closes the setup wait the failed end left', async (t) => {
+test('an end whose closing comment failed is repeated from ending, posts it once and ends the waits', async (t) => {
   const w = await opened(t);
   const issue = w.issues.get(7);
   issue.labels = issue.labels.filter((l) => l !== LABELS.AUTO_BUILD);
   w.commentsDown = true;
   const r1 = await go(w);
-  assert.deepStrictEqual([r1.end, r1.reason], ['waiting', 'setup']);
-  assert.ok(readWaiting(w.dir)['setup:acme/widgets#7'], 'the failed end waits on the setup');
+  assert.deepStrictEqual([r1.end, r1.reason], ['stopped', 'grant-removed']);
+  assert.ok(fs.existsSync(w.itemDir), 'the checkpoint is what the repeat posts from');
   w.commentsDown = false;
   assert.strictEqual((await go(w)).end, 'stopped');
+  assert.strictEqual(closingComments(w).length, 1);
+  assert.strictEqual(kinds(w, 'stopped').length, 1);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
   assert.strictEqual(readWaiting(w.dir)['setup:acme/widgets#7'], undefined);
 });
 
@@ -650,7 +659,7 @@ test('a stop answer removes ready and ends as every end without a merge does', a
   assert.deepStrictEqual(replies(w), ['Carried out: /answer stop.']);
   assert.strictEqual(w.pulls.get(PR).state, 'closed');
   assert.strictEqual(readyRemoved(w), 1);
-  assert.strictEqual(w.comments.filter((c) => c.body.includes(`<!-- engine-end widgets#7 ${branch} -->`)).length, 1);
+  assert.strictEqual(closingComments(w).length, 1);
   assert.strictEqual(fs.existsSync(w.itemDir), false);
   assert.ok(w.remoteBranch(branch), 'the branch is kept');
   assert.strictEqual(merges(w).length, 0);
@@ -767,7 +776,7 @@ test('a trip back after a merge answer clears allowed: the next facts step asks 
   assert.strictEqual((await go(w)).end, 'tested');
   assert.strictEqual(w.cp().allowed, null);
   // Review passes again, and the guarded file is asked about again
-  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), reviewed: true, last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
   assert.strictEqual((await go(w)).reason, 'ci');
   w.runs.push({ id: RUN + 2, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: w.cp().commit, workflow: 'test.yml' });
   w.jobs.set(RUN + 2, [{ id: JOB + 2, name: 'test', status: 'completed', conclusion: 'success' }]);
@@ -782,11 +791,13 @@ test('an /answer after the question was answered draws one already-answered repl
   comment(w, '/answer change use the old name');
   w.queue.push(edit('src/a.js', 'renamed'));
   assert.strictEqual((await go(w)).end, 'tested');
+  // Review passes again: the later passes are Merge's
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), reviewed: true, last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
   comment(w, '/answer stop');
   comment(w, 'thanks');
-  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual((await go(w)).reason, 'ci');
   assert.deepStrictEqual(replies(w), ['Carried out: /answer change.', 'This question was already answered; this /answer was not carried out.']);
-  assert.strictEqual(await go(w).then((x) => x.end), 'tested');
+  assert.strictEqual(await go(w).then((x) => x.reason), 'ci');
   assert.strictEqual(replies(w).length, 2, 'one reply, not one per pass');
   assert.deepStrictEqual(decisions(w), [['change', 'maintainer']]);
   assert.strictEqual(kinds(w, 'stopped').length, 0);
@@ -876,7 +887,7 @@ test('a merge answer approves the parts of the diff the question was asked about
   // one change to a guarded file and one to a file the card does not guard yet
   w.queue.push({ act: ({ workDir }) => { for (const f of [GUARDED, 'src/a.js']) { fs.mkdirSync(path.dirname(path.join(workDir, f)), { recursive: true }); fs.appendFileSync(path.join(workDir, f), '# the change\n'); } }, card: cardText('done') });
   assert.strictEqual((await go(w)).end, 'tested');
-  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), reviewed: true, last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
   fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify(FINDINGS));
   grant(w);
   assert.strictEqual((await go(w)).reason, 'ci');
@@ -934,7 +945,7 @@ test('a kill between an answer\'s two moves loses no event', async (t) => {
     assert.strictEqual(w.cp().held, undefined);
     const killed = await go(w, { ctx: { now: dyingNow(w, () => decisions(w).length === 1 && kinds(w, 'stopped').length === 0) } });
     assert.notStrictEqual(killed.end, 'stopped');
-    assert.deepStrictEqual([decisions(w).length, kinds(w, 'stopped').length, w.cp().ending, w.cp().stopPending], [1, 0, 'stop', true]);
+    assert.deepStrictEqual([decisions(w).length, kinds(w, 'stopped').length, w.cp().ending], [1, 0, { reason: 'stop', commented: false, eventDue: true }]);
     const r = await go(w);
     assert.deepStrictEqual([r.end, r.reason], ['stopped', 'stop'], JSON.stringify(r));
     assert.deepStrictEqual(kinds(w, 'stopped').map((e) => [e.reason, e.step]), [['stop', 'open']]);
@@ -1060,13 +1071,15 @@ test('a fault of the code while reading late answers is not swallowed; a failed 
   comment(w, '/answer change use the old name');
   w.queue.push(edit('src/a.js', 'renamed'));
   assert.strictEqual((await go(w)).end, 'tested');
+  // Review passes again: the later passes are Merge's
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), reviewed: true, last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
   comment(w, '/answer stop');
   w.commentReadsDown = true;
-  assert.strictEqual((await go(w)).end, 'tested', 'a failed read is asked again on the next pass');
+  assert.strictEqual((await go(w)).reason, 'ci', 'a failed read is asked again on the next pass');
   w.commentReadsDown = false;
   const github = { ...w.github, api: (args) => { if (args.some((a) => /\/issues\/7\/comments$/.test(a))) throw new TypeError('a fault of the code'); return w.github.api(args); } };
   const r = await go(w, { ctx: { github } });
   assert.deepStrictEqual([r.end, r.reason], ['faulted', 'error'], JSON.stringify(r));
-  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual((await go(w)).reason, 'ci');
   assert.deepStrictEqual(replies(w), ['Carried out: /answer change.', 'This question was already answered; this /answer was not carried out.']);
 });

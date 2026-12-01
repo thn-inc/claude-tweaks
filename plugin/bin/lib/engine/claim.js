@@ -156,7 +156,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     try { return JSON.parse(out); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
   }
 
-  const ISSUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ number title body state labels(first:100){ nodes{ name } } parent{ number } subIssues(first:1){ totalCount } blockedBy(first:25){ totalCount nodes{ number state repository{ nameWithOwner } } } } } } }';
+  const ISSUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ number title body state labels(first:100){ nodes{ name } } parent{ number } subIssues(first:1){ totalCount } blockedBy(first:25){ totalCount nodes{ number state repository{ nameWithOwner } } } } } }';
 
   // Why a graphql call failed. gh exits 1 for a GraphQL error and prints the whole answer on stdout, the issue's own title
   // and body among it, so stdout is never searched as text: its error entries decide. NOT_FOUND at exactly

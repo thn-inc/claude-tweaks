@@ -1,6 +1,6 @@
 'use strict';
 // The Merge station (#6386, storyboard 8): five code steps, read from the checkpoint's `last` like every other step.
-//   last review·read, try > ends.length (a passed try)  -> open      the engine's pull request, ready, never a draft
+//   last review·read, routed (`reviewed`)             -> open      the engine's pull request, ready, never a draft
 //   last merge·open                                      -> ci        wait for the run the pull request started
 //   last merge·ci                                        -> facts     the six facts, against the card on the default branch now
 //   last merge·facts                                     -> land      squash merge, pinned to the commit CI ran and facts checked
@@ -38,7 +38,7 @@ const { at, commitMessage, stopped, interruptedEnd, mv, put, waitFor, waitSetup,
 
 const { LABELS } = require('../issues/record-vocabulary');
 
-const { REVIEW_READ, OPEN, CI, FACTS, LAND, CLEAN_UP } = shapes.STEPS;
+const { OPEN, CI, FACTS, LAND, CLEAN_UP } = shapes.STEPS;
 const AUTO_BUILD = LABELS.AUTO_BUILD;
 // The holds the facts step raises, in the order the first failing one names the question.
 const HOLD_FACTS = [['no guarded file', 'guarded-file'], ['no screen path', 'screen-path'], ['granted to merge', 'no-merge-grant']];
@@ -46,24 +46,20 @@ const HOLD_FACTS = [['no guarded file', 'guarded-file'], ['no screen path', 'scr
 const SETUP_FACTS = ['CI green', 'no serious finding open'];
 const NAME_WIDTH = 24;
 
-const is = (cp, where) => cp && cp.last && cp.last.station === where.station && cp.last.step === where.step;
 const word = (where) => `${where.station} · ${where.step}`;
 const sha7 = (sha) => String(sha || '').slice(0, 7);
 
-// A passed `review · read` try: Build's convention (a try above the tries that ended badly).
-function mergeReady(cp) {
-  return is(cp, REVIEW_READ) && cp.last.try > (cp.ends || []).length;
+const MERGE_PHASES = Object.freeze(['open', 'ci', 'facts', 'land', 'clean-up', 'accept']);
+
+// The Merge phase checkpoint.phaseOf reads from `last` (a routed Review pass, `reviewed`, is `open`), or null before Merge.
+function phaseOfMerge(cp) {
+  if (!cp || !cp.last) return null;
+  const phase = checkpoint.phaseOf(cp);
+  return MERGE_PHASES.includes(phase) ? phase : null;
 }
 
-function phaseOfMerge(cp) {
-  if (mergeReady(cp)) return 'open';
-  if (is(cp, OPEN)) return 'ci';
-  if (is(cp, CI)) return 'facts';
-  if (is(cp, FACTS)) return 'land';
-  if (is(cp, LAND)) return 'clean-up';
-  if (is(cp, CLEAN_UP)) return 'accept';
-  return null;
-}
+// A Review pass routed with no finding open: Merge's `open` comes next.
+const mergeReady = (cp) => phaseOfMerge(cp) === 'open';
 
 // At a Merge step still to run (not yet waiting at Accept): the item is being worked, tested or not.
 const atMerge = (cp) => !['accept', null].includes(phaseOfMerge(cp));
@@ -350,13 +346,12 @@ async function runMerge(s, cp, { phase, tripBack, materialOf }) {
     say(s, 'merged; waiting at Accept');
     return { end: 'merged', reason: null, text: 'merged; waiting at Accept', before: true };
   }
-  const where = { open: OPEN, ci: CI, facts: FACTS, land: LAND, 'clean-up': CLEAN_UP }[phase];
   let labels = null;
   // a pull request merged already (a kill between the merge call and its move) is recorded, whatever the labels say now
   const merged = phase === 'land' && pulls.pull(s.github, s.slug, cp.pr).merged;
   if (phase !== 'clean-up' && !merged) {
     labels = s.github.issue(s.slug, s.number).labels || [];
-    if (!labels.includes(AUTO_BUILD)) return end.endWithoutMerge(s, cp, { why: 'grant-removed', where, removeReady: false });
+    if (!labels.includes(AUTO_BUILD)) return end.endFor(s, 'grant-removed');
   }
   if (phase === 'open') return openStep(s, cp);
   if (phase === 'ci') return ciStep(s, cp, { tripBack, materialOf });

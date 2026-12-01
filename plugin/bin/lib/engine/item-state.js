@@ -81,6 +81,8 @@ function makeState({ ctx, deps, signal }) {
 const at = (s) => ({ exec: s.exec, github: s.github, workDir: s.workDir });
 const ev = (s, fields) => ({ repo: s.slug, item: s.number, ...fields });
 const stepWord = (where) => `${where.station} · ${where.step}`;
+// A step's words padded to the 21-character column the step lines print in.
+const stepColumn = (where) => stepWord(where).padEnd(21);
 
 // The commit's subject, and the pull request's and the squash commit's title: at most 120 characters, the issue's title cut,
 // never the issue number after it.
@@ -142,10 +144,11 @@ async function waitSetup(s, text, where) {
   return waitFor(s, 'setup', text, { where });
 }
 
-function allowanceGate(s) {
+// `where` is the step the item's `tokens` wait is at.
+function allowanceGate(s, where = IMPLEMENT) {
   const wait = allowanceWait({ dir: s.dir, now: s.ctx.now, account: s.who });
   if (!wait) { endWaits(s, MACHINE, 'item'); return null; }
-  if (wait.reason === 'tokens') { endWaits(s, MACHINE); return waitFor(s, 'tokens', wait.text, { scope: 'item', where: IMPLEMENT }); }
+  if (wait.reason === 'tokens') { endWaits(s, MACHINE); return waitFor(s, 'tokens', wait.text, { scope: 'item', where }); }
   endWaits(s, 'item');
   return waitFor(s, 'no-allowance', wait.text, { scope: MACHINE });
 }
@@ -171,7 +174,8 @@ function cutAtLine(text, max) {
 // `asking` names the question before it is posted and the move clears it: a kill between the two leaves a posted question
 // with no hold, which the next pass withdraws (withdrawAsking) before it goes on; a hold raised again then asks anew.
 const PRINT_LINE_MAX = 300;
-function hold(s, desc) {
+function hold(s, desc, legacyText, legacyOpts) {
+  if (typeof desc === 'string') return heldUnasked(s, desc, legacyText, legacyOpts);
   const { reason, where = IMPLEMENT, found, extra = {} } = desc;
   if (!shapes.HELD_REASONS.includes(reason)) throw new Error(`${reason} is not a held reason`);
   const cp = checkpoint.readCheckpoint(s.itemDir);
@@ -190,7 +194,7 @@ function hold(s, desc) {
   const question = { id: asked.id, kind: reason, offers: asked.offers, where: { station: where.station, step: where.step } };
   mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null },
     { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX) });
-  s.say(`${stepWord(where)}    held (${reason}):`);
+  s.say(`${stepColumn(where)}held (${reason}):`);
   // the question's own lines keep their columns (s.say would collapse them); the marker line is the comment's alone
   const lines = asked.text.split('\n');
   for (const line of lines.slice(0, -1)) {
@@ -198,6 +202,16 @@ function hold(s, desc) {
     const shown = printable(`#${s.number}  ${line}`);
     s.deps.print(shown.length > PRINT_LINE_MAX ? `${shown.slice(0, PRINT_LINE_MAX - 3)}...` : shown);
   }
+  return { end: 'held', reason, text: one };
+}
+
+// The Review step's holds as #6385 wrote them, before this file's question: a held event whose text is the kind's name,
+// no question posted. Kept only until Review raises its holds through holds.js (the second-built part's obligation).
+function heldUnasked(s, reason, text, { where = IMPLEMENT, extra = {} } = {}) {
+  if (!shapes.HELD_REASONS.includes(reason)) throw new Error(`${reason} is not a held reason`);
+  const one = collapse(s.scrub(text), 400);
+  mv(s, { held: { reason, text: one, ...extra }, worker: null, engine: null }, { kind: 'held', ...where, reason, text: one });
+  s.say(`${stepColumn(where)}held (${reason}): ${one}`);
   return { end: 'held', reason, text: one };
 }
 
@@ -226,6 +240,6 @@ function faulted(s, reason, text, { stop = false } = {}) {
 }
 
 module.exports = {
-  MACHINE, SetupFault, messageOf, makeState, at, stepWord, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, closePullIfOpen, faulted,
 };

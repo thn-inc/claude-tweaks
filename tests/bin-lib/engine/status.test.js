@@ -1,0 +1,569 @@
+'use strict';
+// `engine status` (#6388, Task 6): the machine's items, its quiet floor and its claims. The state it reads comes from the
+// engine's real writers over the world of engine-world.js: `engine once` runs (checkpoints, events, waits), `engine pause`,
+// `selfPause` and `claim.claimIssue`. The one hand-made fixture is a held checkpoint that carries `answer`.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
+const ROOT = path.join(__dirname, '..', '..', '..');
+const BIN = path.join(ROOT, 'plugin', 'bin');
+const LIB = path.join(BIN, 'lib');
+const engine = require(path.join(BIN, 'engine.js'));
+const status = require(path.join(LIB, 'engine', 'status'));
+const issuesModule = require(path.join(LIB, 'engine', 'issues'));
+const claim = require(path.join(LIB, 'engine', 'claim'));
+const lock = require(path.join(LIB, 'engine', 'lock'));
+const pause = require(path.join(LIB, 'engine', 'pause'));
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { world, cliDeps: cli, cardText, goodIssue, SLUG, MACHINE, SKILL_DOC } = require('./engine-world');
+
+const VERSION = JSON.parse(readText(path.join(ROOT, 'plugin', '.claude-plugin', 'plugin.json'))).version;
+const CARD = '.claude-tweaks/project-card.yml';
+const edit = (card = cardText('done')) => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'), card });
+const gap = () => edit(cardText('gap', { open: 'Which API?', reading: 'docs/api.md' }));
+const now = (w) => () => new Date(w.now);
+
+// The world's GitHub with `api` wrapped: the open-issue list is answered from w.issues, a repos/ call goes on to the world's,
+// anything else is a wrong endpoint and throws. Every call is recorded; the assertions run after.
+function fake(w) {
+  const calls = [];
+  const github = {
+    ...w.github,
+    api: (args) => {
+      calls.push(args);
+      if (args[0] === 'graphql') {
+        if (args.includes('--paginate') || args.includes('--slurp')) throw new Error(`unexpected ${args.join(' ')}`); // the list pages by hand
+        const query = args.find((a) => a.startsWith('query=')).slice('query='.length);
+        const m = /labels:(\[[^\]]*\])/.exec(query);
+        const want = m ? JSON.parse(m[1]) : [];
+        const nodes = [...w.issues.values()].filter((i) => i.state === 'OPEN' && want.every((l) => i.labels.includes(l))).map((i) => ({
+          number: i.number, title: i.title, labels: { nodes: i.labels.map((name) => ({ name })) }, parent: i.parent === null ? null : { number: i.parent }, subIssues: { totalCount: i.subIssues },
+        }));
+        return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), failure: null, status: null };
+      }
+      if (args.some((a) => typeof a === 'string' && a.startsWith('repos/'))) return w.github.api(args);
+      throw new Error(`unexpected ${args.join(' ')}`);
+    },
+  };
+  return { github, calls };
+}
+
+function ask(w, extra = {}) {
+  const g = extra.github || fake(w).github;
+  return status.statusLines({
+    dir: w.dir, github: g, now: now(w), env: { HOME: w.home }, bootId: 'boot-A', alive: (pid) => w.alivePids.has(pid), machine: MACHINE, proc: shapes.loadProcess(), ...extra, github: g,
+  });
+}
+
+// The lines split at the blank line: the header, the quiet floor, then the sections.
+function parts(result) {
+  const i = result.lines.indexOf('');
+  return { header: result.lines[0], floor: result.lines.slice(1, i), sections: result.lines.slice(i + 1) };
+}
+
+// A live engine and a fresh allowance file with room: the rest of the floor is quiet.
+function quiet(w) {
+  assert.ok(lock.acquire({ dir: w.dir, pid: 777, bootId: 'boot-A', alive: () => false, now: now(w) }).held);
+  w.alivePids.add(777);
+  w.allowance();
+}
+
+const HEADER = `engine ${VERSION} · running since 10:00 · account primary · room above your reserve: 40 weekly points, 30 five-hour points`;
+const quietFloor = (w) => { quiet(w); return parts(ask(w)); };
+
+async function holdItems(w, numbers) {
+  for (const n of numbers) { if (!w.issues.has(n)) w.issues.set(n, goodIssue({ number: n, title: `Thing ${n}` })); w.queue.push(gap()); }
+  await engine.run(['once', ...numbers.map((n) => `#${n}`)], cli(w).deps);
+}
+
+function killMidBuild(w, number) {
+  return new Promise((resolve) => {
+    w.queue.push({ ...edit(cardText('partial')), hang: true, onHang: () => resolve() });
+    engine.run(['once', `#${number}`], cli(w).deps); // never settles
+  });
+}
+
+function snapshot(root) {
+  const out = {};
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { out[`${path.relative(root, p)}${path.sep}`] = null; walk(p); } else out[path.relative(root, p)] = fs.readFileSync(p, 'utf8'); } };
+  walk(root);
+  return out;
+}
+
+test('the snapshot of a folder shows an empty directory made in it', (t) => {
+  const w = world(t);
+  const before = snapshot(w.dir);
+  fs.mkdirSync(path.join(w.dir, 'empty-dir'));
+  assert.notDeepStrictEqual(snapshot(w.dir), before);
+});
+
+// ---- the quiet floor: one line, one state ----
+
+test('AC1.1: a convention document over its limit gives its setup line', (t) => {
+  const w = world(t);
+  w.files.set(SKILL_DOC, { text: 'x'.repeat(19400), sha7: 'aaaaaaa' });
+  paths_add(w);
+  const { header, floor } = quietFloor(w);
+  assert.strictEqual(header, HEADER);
+  assert.deepStrictEqual(floor, ['setup: docs/workers/skill-text.md is 19,400 characters; a convention document must fit 16,000']);
+});
+
+function paths_add(w) { require(path.join(LIB, 'engine', 'paths')).addRepository(w.dir, SLUG); }
+
+test('AC1.1: a convention document is counted on its LF text: a CRLF checkout of 15,800 characters fits', (t) => {
+  const w = world(t);
+  const lf = `${'x'.repeat(19)}\n`.repeat(790);
+  w.files.set(SKILL_DOC, { text: lf.replace(/\n/g, '\r\n'), sha7: 'aaaaaaa' });
+  paths_add(w);
+  assert.ok(lf.replace(/\n/g, '\r\n').length > 16000 && lf.length < 16000);
+  assert.deepStrictEqual(quietFloor(w).floor, ['setup: complete']);
+});
+
+test('AC1.1: an open setup wait gives its setup line', async (t) => {
+  const w = world(t);
+  w.files.get(CARD).text = 'card: 1\n   broken';
+  w.queue.push(edit());
+  await engine.run(['once', '#7'], cli(w).deps);
+  const wait = Object.values(JSON.parse(readText(path.join(w.dir, 'waiting.json')))).find((r) => r.event.reason === 'setup');
+  assert.ok(wait, 'a real setup wait was written');
+  const { floor } = quietFloor(w);
+  assert.deepStrictEqual(floor, [`setup: ${wait.event.text}`]);
+});
+
+test('switched off: a card with engine: off gives its line', (t) => {
+  const w = world(t);
+  w.files.get(CARD).text = w.files.get(CARD).text.replace('engine: on', 'engine: off');
+  paths_add(w);
+  assert.deepStrictEqual(quietFloor(w).floor, ['switched off in acme/widgets: nothing new is taken']);
+});
+
+test('switched off: a CRLF card reads the same as an LF one', (t) => {
+  const w = world(t);
+  const lf = w.files.get(CARD).text.replace('engine: on', 'engine: off');
+  w.files.get(CARD).text = lf.replace(/\n/g, '\r\n');
+  paths_add(w);
+  assert.deepStrictEqual(quietFloor(w).floor, ['switched off in acme/widgets: nothing new is taken']);
+});
+
+test('AC1.1: paused by you gives its line', async (t) => {
+  const w = world(t);
+  quiet(w);
+  assert.strictEqual(await engine.run(['pause'], cli(w).deps), 0);
+  assert.deepStrictEqual(parts(ask(w)).floor, ['paused by you since 10:00 · `engine resume` to go on']);
+});
+
+test('AC1.1: paused by the engine gives its two lines', (t) => {
+  const w = world(t);
+  quiet(w);
+  const outputs = path.join(w.home, 'outputs');
+  pause.selfPause({ dir: w.dir, fault: { reason: 'silences', item: 'acme/widgets#7', step: 'build · implement', outputs, text: 'two silences', host: 'github.test' }, github: w.github, now: now(w), account: 'primary' });
+  assert.deepStrictEqual(parts(ask(w)).floor, [
+    'paused by the engine since 10:00 · two silences in a row on build · implement (#7)',
+    `    the two workers' output: ${path.join('~', 'outputs')}${path.sep} · mend the setup, then \`engine resume\``,
+  ]);
+});
+
+test('AC1.1: a damaged pause.json says it does not parse', (t) => {
+  const w = world(t);
+  quiet(w);
+  fs.writeFileSync(path.join(w.dir, 'pause.json'), '{ not json');
+  assert.deepStrictEqual(parts(ask(w)).floor, ['paused: pause.json in the engine\'s folder does not parse; `engine resume` removes it']);
+});
+
+test('AC1.1: an allowance file eleven minutes old gives its line', (t) => {
+  const w = world(t);
+  quiet(w);
+  w.allowance({ readAt: new Date(w.now - 11 * 60000).toISOString() });
+  const r = parts(ask(w));
+  assert.deepStrictEqual(r.floor, ['starting no worker: the allowance file is 11 minutes old']);
+  assert.strictEqual(r.header, `engine ${VERSION} · running since 10:00 · account primary · room above your reserve: unknown`);
+});
+
+test('AC1.1: an allowance file with no room gives its line, and the header still says the room', (t) => {
+  const w = world(t);
+  quiet(w);
+  w.allowance({ weeklyLeft: 4.5 });
+  const r = parts(ask(w));
+  assert.deepStrictEqual(r.floor, ['starting no worker: 4.5 weekly points are left and the reserve is 10']);
+  assert.strictEqual(r.header, `engine ${VERSION} · running since 10:00 · account primary · room above your reserve: -5.5 weekly points, 30 five-hour points`);
+});
+
+test('AC1.1: five questions waiting in a repository gives its line', async (t) => {
+  const w = world(t);
+  await holdItems(w, [7, 8, 9, 10, 11]);
+  assert.strictEqual(fs.readdirSync(path.join(w.dir, 'items')).filter((n) => JSON.parse(readText(path.join(w.dir, 'items', n, 'checkpoint.json'))).held).length, 5);
+  assert.deepStrictEqual(quietFloor(w).floor, ['not admitting in acme/widgets: 5 questions wait for you']);
+});
+
+test('AC1.1: four questions waiting gives no line', async (t) => {
+  const w = world(t);
+  await holdItems(w, [7, 8, 9, 10]);
+  assert.deepStrictEqual(quietFloor(w).floor, ['setup: complete']);
+});
+
+test('AC1.1: no engine running gives its line, without a silent-since time', (t) => {
+  const w = world(t);
+  w.allowance();
+  const r = parts(ask(w));
+  assert.deepStrictEqual(r.floor, ['no engine is running on this machine']);
+  assert.ok(r.header.includes('not running'), r.header);
+});
+
+test('a quiet floor with nothing to say prints setup: complete', (t) => {
+  const w = world(t);
+  const r = quietFloor(w);
+  assert.deepStrictEqual(r.floor, ['setup: complete']);
+  assert.strictEqual(r.header, HEADER);
+  assert.deepStrictEqual(r.sections, ['working', '  (none)', '', 'waiting for tokens', '  (none)', '', 'waiting for you · answer in a comment on the issue, as its first line', '  (none)', '', 'claimed by the engine, with no checkpoint on this machine', '  (none)']);
+});
+
+// ---- answers ----
+
+async function twoAnswers(w) {
+  await holdItems(w, [7, 8]);
+  for (const name of ['widgets-7', 'widgets-8']) {
+    const item = path.join(w.dir, 'items', name);
+    checkpoint.writeCheckpoint(item, { ...checkpoint.readCheckpoint(item), answer: {} }, now(w));
+  }
+}
+
+test('AC3.1: a paused engine: engine status says how many answers wait', async (t) => {
+  const w = world(t);
+  await twoAnswers(w);
+  quiet(w);
+  assert.strictEqual(await engine.run(['pause'], cli(w).deps), 0);
+  assert.deepStrictEqual(parts(ask(w)).floor, ['paused by you since 10:00 · 2 answers wait · `engine resume` to go on']);
+});
+
+test('answers wait with no engine running: the line names them', async (t) => {
+  const w = world(t);
+  await twoAnswers(w);
+  w.allowance();
+  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine · 2 answers wait on #7, #8 and are carried out when one next runs']);
+  fs.rmSync(path.join(w.dir, 'items', 'widgets-8'), { recursive: true });
+  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine · 1 answer waits on #7 and is carried out when one next runs']);
+});
+
+// ---- the sections ----
+
+test('the working, waiting-for-tokens and waiting-for-you sections show each item at its step', async (t) => {
+  const w = world(t);
+  [8, 9].forEach((n) => w.issues.set(n, goodIssue({ number: n, title: `Thing ${n}` })));
+  const orig = w.github.issue;
+  w.github.issue = (slug, n) => { if (n === 9) w.allowance(); return orig(slug, n); }; // room comes back when #9 is read
+  w.queue.push({ ...gap(), act: (o) => { gap().act(o); w.allowance({ weeklyLeft: 1 }); } }); // #7 is held, then the room goes
+  const hung = new Promise((resolve) => { w.queue.push({ ...edit(cardText('partial')), hang: true, onHang: resolve }); });
+  const c = cli(w);
+  engine.run(['once', '#7', '#8', '#9'], c.deps); // never settles: #9's worker hangs
+  await hung;
+  w.alivePids.add(w.pid);
+  const started = w.events().filter((e) => e.kind === 'started' && e.item === 9).pop();
+  const hh = (iso) => iso.slice(11, 16);
+  const r = parts(ask(w));
+  assert.deepStrictEqual(r.sections, [
+    'working',
+    `  acme/widgets #9   build · implement   try 1   started ${hh(started.at)}, due by ${hh(started.due)}`,
+    '',
+    'waiting for tokens',
+    '  acme/widgets #8   since 10:00',
+    '',
+    'waiting for you · answer in a comment on the issue, as its first line',
+    '  acme/widgets #7   held at build   gap, since 10:00',
+    '',
+    'claimed by the engine, with no checkpoint on this machine',
+    '  (none)',
+  ]);
+});
+
+test('a checkpoint with the engine set and no worker is running the affected tests; an idle one shows its next step', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  w.alivePids.add(w.pid); // the engine that left the checkpoint runs
+  const item = w.itemDir;
+  const cp = w.cp();
+  checkpoint.writeCheckpoint(item, { ...cp, worker: null }, now(w));
+  assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   test · affected   running']);
+  checkpoint.writeCheckpoint(item, { ...cp, worker: null, engine: null, last: { ...cp.last, station: 'build', step: 'implement', try: 0 } }, now(w));
+  assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   build · implement   at its checkpoint']);
+});
+
+// ---- claims ----
+
+function claimed(w, number = 7) {
+  const r = claim.claimIssue({ github: w.github, slug: SLUG, number, runId: claim.mintRunId(number, now(w)), now: now(w), host: MACHINE, machine: lock.machineId(w.dir) });
+  assert.ok(r.ok);
+  w.issues.get(number).labels.push(claim.IN_PROGRESS_LABEL);
+}
+
+test('AC5.1: an issue the engine claimed with no checkpoint here is listed and never released', (t) => {
+  const w = world(t);
+  paths_add(w);
+  claimed(w);
+  const before = { blobs: JSON.stringify([...w.blobs]), writes: w.claimWrites, labels: w.labels.length, comments: w.comments.length };
+  const f = fake(w);
+  const r = parts(ask(w, { github: f.github }));
+  assert.deepStrictEqual(r.sections.slice(-2), ['claimed by the engine, with no checkpoint on this machine', '  acme/widgets #7']);
+  assert.deepStrictEqual({ blobs: JSON.stringify([...w.blobs]), writes: w.claimWrites, labels: w.labels.length, comments: w.comments.length }, before);
+  for (const args of f.calls) assert.ok(!args.some((a) => a === 'PUT' || a === 'DELETE' || a === 'POST' || a === 'PATCH'), args.join(' '));
+  const list = f.calls.find((a) => a[0] === 'graphql');
+  assert.ok(list.some((a) => a.includes('labels:["bot:in-progress"]')), 'the list asks for the label');
+  assert.ok(!list.some((a) => /\bbody\b/.test(a)), 'the list never names body');
+  assert.strictEqual(r.header.includes('claimed'), false);
+  assert.strictEqual(ask(w).code, 0);
+});
+
+test('AC5.1: another machine\'s claim, a claim of no engine and an item with a checkpoint are not listed', async (t) => {
+  const w = world(t);
+  paths_add(w);
+  w.issues.set(8, goodIssue({ number: 8, labels: [claim.IN_PROGRESS_LABEL] })); // labelled, no blob
+  w.issues.set(9, goodIssue({ number: 9, labels: [claim.IN_PROGRESS_LABEL] }));
+  lock.machineId(w.dir);
+  claim.claimIssue({ github: w.github, slug: SLUG, number: 9, runId: claim.mintRunId(9, now(w)), now: now(w), host: 'machine-b', machine: '99999999-2222-4333-8444-555555555555' });
+  assert.deepStrictEqual(parts(ask(w)).sections.slice(-2), ['claimed by the engine, with no checkpoint on this machine', '  (none)']);
+  await holdItems(w, [7]);
+  w.issues.get(7).labels.push(claim.IN_PROGRESS_LABEL);
+  assert.deepStrictEqual(parts(ask(w)).sections.slice(-2), ['claimed by the engine, with no checkpoint on this machine', '  (none)']);
+});
+
+test('a failed list read says so and the exit code is 1', (t) => {
+  const w = world(t);
+  paths_add(w);
+  lock.machineId(w.dir);
+  const github = { ...w.github, api: () => ({ stdout: null, failure: 'network-failure', status: null, error: 'connection reset' }) };
+  const r = ask(w, { github });
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(parts(r).sections.slice(-2), ['claimed by the engine, with no checkpoint on this machine', '  (could not be read: open issues of acme/widgets: connection reset)']);
+});
+
+test('AC5.2: engine once #N adopts it at Build under the same claim', async (t) => {
+  const w = world(t, { granted: false }); // held at Merge's facts step, before a clean-up would release the claim
+  claimed(w);
+  const writes = w.claimWrites;
+  const blob = JSON.stringify([...w.blobs]);
+  w.queue.push(edit());
+  const c = cli(w);
+  await engine.run(['once', '#7'], c.deps);
+  assert.strictEqual(w.claimWrites, writes, c.out.join(''));
+  assert.strictEqual(JSON.stringify([...w.blobs]), blob);
+  assert.ok(w.events().some((e) => e.kind === 'started' && e.station === 'build' && e.step === 'implement'), c.out.join(''));
+});
+
+const CLAIMED = 'claimed by the engine, with no checkpoint on this machine';
+
+test('AC5.1: a claim-blob read that fails is listed with its detail and the code is 1', (t) => {
+  const w = world(t);
+  paths_add(w);
+  claimed(w);
+  const f = fake(w);
+  const github = { ...f.github, api: (args) => (args.some((a) => typeof a === 'string' && a.includes('/contents/') && a.includes('claims')) ? { stdout: null, failure: 'network-failure', status: null, error: 'connection reset' } : f.github.api(args)) };
+  const r = ask(w, { github });
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(parts(r).sections.slice(-2), [CLAIMED, '  acme/widgets #7   (could not be read: reading the claim failed (network-failure))']);
+});
+
+test('AC5.1: a claim blob that does not parse is listed, never dropped, and the code is 1', (t) => {
+  const w = world(t);
+  paths_add(w);
+  claimed(w);
+  w.blobs.set('claims/issue-7.json', { content: 'not json', sha: 'bbbb' });
+  const r = ask(w);
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(parts(r).sections.slice(-2), [CLAIMED, '  acme/widgets #7   (its claim could not be read: the claim blob does not parse)']);
+});
+
+test('a list that fails in one repository does not hide the claims of the next', (t) => {
+  const w = world(t);
+  const repos = require(path.join(LIB, 'engine', 'paths'));
+  repos.addRepository(w.dir, SLUG);
+  repos.addRepository(w.dir, 'acme/gadgets');
+  const r0 = claim.claimIssue({ github: w.github, slug: 'acme/gadgets', number: 7, runId: claim.mintRunId(7, now(w)), now: now(w), host: MACHINE, machine: lock.machineId(w.dir) });
+  assert.ok(r0.ok);
+  w.issues.get(7).labels.push(claim.IN_PROGRESS_LABEL);
+  const f = fake(w);
+  const github = { ...f.github, api: (args) => (args[0] === 'graphql' && args.includes('name=widgets') ? { stdout: null, failure: 'network-failure', status: null, error: 'boom' } : f.github.api(args)) };
+  const r = ask(w, { github });
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(parts(r).sections.slice(-3), [CLAIMED, '  (could not be read: open issues of acme/widgets: boom)', '  acme/gadgets #7']);
+});
+
+test('an item whose checkpoint is damaged still counts as having one: its claim is not listed', (t) => {
+  const w = world(t);
+  paths_add(w);
+  claimed(w);
+  fs.mkdirSync(w.itemDir, { recursive: true });
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), '{ broken');
+  const r = ask(w);
+  assert.deepStrictEqual(parts(r).sections.slice(-2), [CLAIMED, '  (none)']);
+});
+
+test('a checkpoint that cannot be read is named on the floor, never "setup: complete", and the code is 1', (t) => {
+  const w = world(t);
+  fs.mkdirSync(w.itemDir, { recursive: true });
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), '{ broken');
+  const r = quietFloor(w);
+  assert.strictEqual(r.floor.length, 1, r.floor.join('\n'));
+  assert.ok(/^widgets-7: its checkpoint cannot be read \(checkpoint\.json does not parse: .+\); it was left as it is$/.test(r.floor[0]), r.floor[0]);
+  assert.strictEqual(ask(w).code, 1);
+});
+
+test('a held checkpoint with an answer whose item is not owner/repo#N does not break status', async (t) => {
+  const w = world(t);
+  await holdItems(w, [7]);
+  checkpoint.writeCheckpoint(w.itemDir, { ...checkpoint.readCheckpoint(w.itemDir), item: 'foo', answer: {} }, now(w));
+  w.allowance();
+  const r = ask(w);
+  assert.deepStrictEqual(parts(r).floor, ['no engine is running on this machine']);
+});
+
+test('rows of a dead engine are not shown as running: the step the checkpoint is at', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7); // a real checkpoint with worker and engine set; no pid is alive
+  const cp = w.cp();
+  assert.ok(cp.worker && cp.engine, 'the real writer left worker and engine');
+  assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   build · implement   at its checkpoint']);
+  w.alivePids.add(w.pid);
+  assert.ok(parts(ask(w)).sections[1].includes('   try 1   started 10:00, due by '), 'with the engine alive it is running');
+});
+
+test('a worker row left by a dead engine is not running while a different engine runs: the step the checkpoint is at', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  const cp = w.cp();
+  quiet(w); // another engine (pid 777) took the lock; the one that left the checkpoint (w.pid) is dead
+  assert.notStrictEqual(cp.engine.pid, 777);
+  assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   build · implement   at its checkpoint']);
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, engine: { ...cp.engine, pid: 777 } }, now(w));
+  assert.ok(parts(ask(w)).sections[1].includes('   try 1   started 10:00, due by '), 'the engine that holds the lock is the one the checkpoint names: running');
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, worker: null, engine: { ...cp.engine, pid: 778 } }, now(w));
+  assert.ok(parts(ask(w)).sections[1].endsWith('at its checkpoint'), 'a test row of another engine likewise');
+});
+
+test('a card read that fails names the card; a convention document read that fails names the document, and the code is 1', (t) => {
+  const w = world(t);
+  paths_add(w);
+  w.files.get(CARD).down = true;
+  const a = ask(w);
+  assert.strictEqual(a.code, 1);
+  assert.ok(a.lines.includes('setup: the project card of acme/widgets could not be read (CARD_PLACEHOLDER)'.replace('CARD_PLACEHOLDER', `${CARD} at acme/widgets: HTTP 502`)), a.lines.join('\n'));
+  delete w.files.get(CARD).down;
+  w.files.get(SKILL_DOC).down = true;
+  const b = ask(w);
+  assert.strictEqual(b.code, 1);
+  assert.ok(b.lines.includes(`setup: the convention document ${SKILL_DOC} of acme/widgets could not be read (${SKILL_DOC} at acme/widgets: HTTP 502)`), b.lines.join('\n'));
+});
+
+// ---- listOpenIssues ----
+
+test('listOpenIssues: one graphql read of a page, newest first, the labels in the query, every field reduced to plain values', (t) => {
+  const w = world(t, { granted: false });
+  w.issues.set(8, goodIssue({ number: 8, title: 'Child', parent: 7, subIssues: 0 }));
+  w.issues.get(7).subIssues = 2;
+  const f = fake(w);
+  const all = issuesModule.listOpenIssues(f.github, SLUG);
+  assert.strictEqual(f.calls.length, 1);
+  assert.strictEqual(f.calls[0][0], 'graphql');
+  assert.deepStrictEqual(f.calls[0].slice(-4), ['-f', 'owner=acme', '-f', 'name=widgets']);
+  assert.ok(!f.calls[0].some((a) => /\bbody\b/.test(a)));
+  assert.strictEqual(all.total, 2);
+  assert.deepStrictEqual(all.issues.map((i) => [i.number, i.title, i.parent, i.subIssues]), [[7, 'Do a thing', null, 2], [8, 'Child', 7, 0]]);
+  assert.deepStrictEqual(all.issues[0].labels, ['ready', 'size:low', 'auto:build']);
+  assert.ok(f.calls[0].find((a) => a.startsWith('query=')).includes('issues(states:OPEN, first:100, after:$endCursor, orderBy:{field:CREATED_AT,direction:DESC})'));
+  const some = issuesModule.listOpenIssues(f.github, SLUG, { labels: ['auto:build', 'x'] });
+  assert.deepStrictEqual(some.issues, []);
+  assert.ok(f.calls[1].find((a) => a.startsWith('query=')).includes('orderBy:{field:CREATED_AT,direction:DESC}, labels:["auto:build","x"])'));
+});
+
+// A paged list: `size` nodes per page, newest first, the answer a page at a time as `gh api graphql` gives it with no --paginate.
+function pagedGithub(count, size) {
+  const calls = [];
+  const nodes = Array.from({ length: count }, (_, k) => ({ number: count - k, title: `T${count - k}`, labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 } }));
+  const api = (args) => {
+    calls.push(args);
+    if (args[0] !== 'graphql' || args.includes('--paginate') || args.includes('--slurp')) throw new Error(`unexpected ${args.join(' ')}`);
+    const cursorArg = args.find((a) => a.startsWith('endCursor='));
+    const from = cursorArg ? Number(cursorArg.slice('endCursor='.length)) : 0;
+    const page = nodes.slice(from, from + size);
+    const next = from + size;
+    return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: count, pageInfo: { hasNextPage: next < count, endCursor: next < count ? String(next) : null }, nodes: page } } } }), failure: null, status: null };
+  };
+  return { github: { api }, calls };
+}
+
+test('listOpenIssues: pages by hand on the cursor and stops once the limit is in hand; the total stays the repository\'s', () => {
+  const all = pagedGithub(7, 2);
+  const whole = issuesModule.listOpenIssues(all.github, SLUG);
+  assert.deepStrictEqual(whole.issues.map((i) => i.number), [7, 6, 5, 4, 3, 2, 1], 'every page, newest first');
+  assert.strictEqual(all.calls.length, 4);
+  assert.ok(!all.calls[0].some((a) => a.startsWith('endCursor=')) && all.calls[1].includes('endCursor=2'), 'the cursor is sent from the second page');
+  const some = pagedGithub(7, 2);
+  const limited = issuesModule.listOpenIssues(some.github, SLUG, { limit: 3 });
+  assert.deepStrictEqual(limited.issues.map((i) => i.number), [7, 6, 5, 4], 'the page that reaches the limit is kept whole');
+  assert.strictEqual(some.calls.length, 2, 'no page past the limit is fetched');
+  assert.strictEqual(limited.total, 7);
+  for (const args of some.calls) assert.ok(!args.some((a) => /\bbody\b/.test(a)));
+});
+
+test('listOpenIssues: a page that says there is more with no new cursor throws instead of looping', () => {
+  const api = () => ({ stdout: JSON.stringify({ data: { repository: { issues: { totalCount: 9, pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } } }), failure: null, status: null });
+  assert.throws(() => issuesModule.listOpenIssues({ api }, SLUG), claim.GithubError);
+});
+
+test('listOpenIssues: a failed call and an answer that is not a list of pages throw GithubError', () => {
+  const bad = (api) => () => issuesModule.listOpenIssues({ api }, SLUG);
+  assert.throws(bad(() => ({ stdout: null, failure: 'network-failure', status: null, error: 'down' })), (e) => e instanceof claim.GithubError && e.message === 'open issues of acme/widgets: down');
+  assert.throws(bad(() => ({ stdout: 'text', failure: null, status: null })), claim.GithubError);
+  assert.throws(bad(() => ({ stdout: '{}', failure: null, status: null })), claim.GithubError);
+  assert.throws(bad(() => ({ stdout: '[]', failure: null, status: null })), claim.GithubError);
+  assert.throws(bad(() => ({ stdout: JSON.stringify({ errors: [{ message: 'boom' }] }), failure: null, status: null })), /boom/);
+});
+
+// ---- a fresh machine, and the refusal ----
+
+test('a fresh machine: no engine folder prints the header and every section empty, exit 0, and creates no file', async (t) => {
+  const w = world(t);
+  const missing = path.join(w.root, 'no-engine-here');
+  const before = snapshot(w.root);
+  const c = cli(w, { env: { PATH: process.env.PATH, HOME: w.home, CLAUDE_TWEAKS_ENGINE_DIR: missing } });
+  assert.strictEqual(await engine.run(['status'], c.deps), 0);
+  assert.deepStrictEqual(c.out.join('').split('\n'), [
+    `engine ${VERSION} · not running · account primary · room above your reserve: unknown`,
+    `starting no worker: there is no allowance file at ${path.join(fs.realpathSync(w.root), 'no-engine-here', 'allowance.json')}; the engine cannot see how much room account primary has`,
+    'no engine is running on this machine',
+    '',
+    'working', '  (none)', '', 'waiting for tokens', '  (none)', '', 'waiting for you · answer in a comment on the issue, as its first line', '  (none)', '',
+    'claimed by the engine, with no checkpoint on this machine', '  (none)', '',
+  ]);
+  assert.ok(!fs.existsSync(missing), 'no folder made');
+  assert.deepStrictEqual(snapshot(w.root), before);
+});
+
+test('engine status: any argument prints the usage and returns 2', async (t) => {
+  const w = world(t);
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['status', 'now'], c.deps), 2);
+  assert.deepStrictEqual(c.out, ['usage: engine status\n']);
+});
+
+test('engine status through run prints the lines and returns the code', async (t) => {
+  const w = world(t);
+  quiet(w);
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['status'], c.deps), 0);
+  assert.strictEqual(c.out.join('').split('\n')[0], HEADER);
+});
+
+test('AC9.1: engine status with an unreadable credential prints the refusal naming it and writes nothing', async (t) => {
+  const w = world(t);
+  await engine.run(['pause'], cli(w).deps);
+  const spawned = [];
+  const exec = (file) => { spawned.push(file); return { code: 44, signal: null, stdout: '', stderr: '', error: 'exited with 44' }; };
+  const before = snapshot(w.dir);
+  const c = cli(w, { createGithub: ({ host }) => claim.createGithub({ exec, env: { PATH: process.env.PATH }, platform: 'darwin', host }) });
+  assert.strictEqual(await engine.run(['status'], c.deps), 1);
+  assert.deepStrictEqual(c.out, [`engine status: refused · ${new claim.NoCredentialError('the keychain has no item').message}\n`]);
+  assert.deepStrictEqual(spawned, ['/usr/bin/security'], 'no gh call');
+  assert.deepStrictEqual(snapshot(w.dir), before);
+});

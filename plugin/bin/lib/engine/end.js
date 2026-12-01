@@ -1,66 +1,202 @@
 'use strict';
-// The end without a merge (#6386): every way an item ends with no merge (a `stop` answer, a removed `auto:build` grant,
-// a take-out at Accept) runs this one routine, in one fixed order, each step safe to repeat:
-//   1. one move: `ending` is the why, `question` and `stopPending` are cleared, one `stopped` event (skipped when `ending`
-//      is already set and `stopPending` is not: a stop sets `ending` with `stopPending` first, and leaves the event to this move);
-//   2. the pull request is closed when there is one and it is open;
-//   3. one closing comment naming the kept branch and its last commit (or saying the branch was never pushed, so none
-//      is kept), unless the engine's own marked one is there;
-//   4. `ready` is removed when the end asks for it;
-//   5. the claim is released; a release that fails is said (`the claim stays: ...`), never thrown, and the folder stays; a
-//      release whose label or comment failed is said too (`the claim is released; ...`);
-//   6. the item's folder is removed (the working copy and the checkpoint with it), only after the release went through.
-// A failed step 2-4 throws, and the checkpoint's `ending` is still there, so the next run repeats from step 2. The folder
-// goes last for that reason: once it is gone no checkpoint is left to repeat from, so a kill or a failed release before
-// that point must still find `ending` and repeat the release (safe to repeat: a released claim skips the write, the label
-// DELETE takes a 404). A repeat uses the `ending` the checkpoint already records as the why, not the caller's; `removeReady`
-// stays the caller's argument, so a caller resuming from `ending` passes the same one.
+// Every end without a merge leaves the same things (storyboard 11, #6388): one `stopped` event, one closing comment naming
+// the kept branch and its last commit, the pull request closed when there is one, the claim released, the item's waits
+// ended and its folder (the working copy and the checkpoint) removed. A grant removed from the issue (storyboard 13) is
+// the first caller; the Merge part (#6386) reuses this for `stop` and a take-out. Keep the API small:
+//
+//   endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print })
+//     -> { end: 'stopped', reason, text }
+//   An item with a checkpoint. `reason` is the stopped event's reason, `why` the clause the comment gives (WHY[reason]),
+//   `host`/`machine` this machine's name and id (claim.js), `print` one line out (the item's own `say`). Its steps, in
+//   order, are each safe to repeat; `cp.ending` on the checkpoint says the end has begun:
+//     1. no `ending`: one move (checkpoint.move) writes `ending: { reason, commented: false }` with the `stopped` event, at
+//        the step the pending question was raised at (`question.where`) when there is one, else at `last`; the same move
+//        clears the question and the hold. With `ending` there already, the end is begun and no second event is written,
+//        unless `ending.eventDue` is true: a `stop` (an answer or a hand action, answers.js) records the end with its
+//        `decided` event in its own move, and this move writes the `stopped` event and drops `eventDue`, so a kill
+//        between the two moves loses neither event and a repeat writes neither twice.
+//     2. `ending.commented` false: `commented: true` is written first, then the comment posted, so a stop between the two
+//        never posts it twice; a failed post writes `commented: false` back and says so. On a retry whose checkpoint has
+//        `ending.claimRunId` (step 4 recorded it), the claim is read first: when another live claim stands (the engine's own
+//        with another run id, or another machine's; never a tombstone, a stale or an absent one) the issue is active again, so
+//        the post and the release (step 4) are skipped, `commented: true` is written and step 5 finishes. A claim that cannot
+//        be read keeps the folder for the next run.
+//     3. a pull request on the checkpoint is closed; a failure is said and the end goes on. A `stop` then removes `ready`
+//        (the item returns to Shape); a removal that fails is said, and the claim and the folder are kept, so the next run
+//        repeats the end from here.
+//     4. the claim is released (claim.releaseClaim never throws). When that fails and the claim is still this machine's,
+//        or cannot be read, the folder is left: the next run finds `ending` and repeats from here.
+//        When the post failed, the claim's own run id (read before the release) is kept on the checkpoint as
+//        `ending.claimRunId`, for step 2's retry; a checkpoint with none retries the post without the claim check.
+//        A closing comment that was not posted keeps the folder after the release (step 5 is skipped): its checkpoint is what
+//        the next run's step 2 retries from.
+//     5. the item's waits are ended and its folder removed (workspace.remove); a throw is said, and the next run finishes.
+//
+//   endUnheldClaim({ github, slug, number, dir, account, now, host, machine, claimRunId, print })
+//     -> { end: 'stopped', reason: 'grant-removed', text }
+//   An engine claim of this machine with no checkpoint on it, whose grant was removed, named with `engine once #N`
+//   (storyboard 2: "Removing its grant ends it and releases the claim"). The caller has read the claim as this machine's
+//   own; `claimRunId` is its run id. One `stopped` event with no station or step (none was reached), one closing comment,
+//   then the release. The event's key is made from the item and the claim's run id, so a stop before the release repeats
+//   on the next naming without a second event; a second comment in that narrow window is accepted. A comment that did not post
+//   keeps the claim (no release), so the next naming ends it again; a release that fails says the claim is still held.
+const crypto = require('node:crypto');
 const checkpoint = require('./checkpoint');
+const events = require('./events');
+const claim = require('./claim');
+const issues = require('./issues');
 const pulls = require('./pulls');
 const workspace = require('./workspace');
-const { releaseClaim } = require('./claim');
-const { mv, closePullIfOpen, SetupFault } = require('./item-state');
+const { collapse, oneLine } = require('./files');
 const { LABELS } = require('../issues/record-vocabulary');
 
-const marker = (repoName, number, branch) => `<!-- engine-end ${repoName}#${number} ${branch} -->`;
+const WHY = Object.freeze({
+  'grant-removed': 'its `auto:build` grant was removed',
+  stop: 'it was answered with `stop`, so `ready` is removed and it returns to Shape',
+  'take-out': 'it was taken out at Accept',
+});
+const AGAIN = 'If it is admitted again, it starts on a fresh branch from main.';
 
-// What is kept: the branch at its last commit, when the engine pushed it; a branch never pushed is not on GitHub to keep.
-const keptText = (branch, commit, pushed) => (pushed ? `The branch ${branch} is kept at ${String(commit).slice(0, 7)}.` : `The branch ${branch} was never pushed, so it is not kept.`);
+const lineOf = (why) => `stopped: ${why.replace(/`/g, '')}; nothing was merged`;
+const opening = (why) => `The engine has stopped this item: ${why}. Nothing was merged.`;
 
-function closingText(repoName, number, branch, commit, pushed = true) {
-  return `The engine stopped work on this item. ${keptText(branch, commit, pushed)}\n${marker(repoName, number, branch)}`;
+function closingComment(cp, why) {
+  const lines = [opening(why)];
+  lines.push(cp.pushed && cp.commit ? `Its branch \`${cp.branch}\` is kept, at ${cp.commit.slice(0, 7)}.` : 'No commit of it was pushed.');
+  if (Number.isInteger(cp.pr)) lines.push(`Pull request #${cp.pr} is closed.`);
+  lines.push(AGAIN);
+  return lines.join('\n');
 }
 
-function endWithoutMerge(s, cp, { why: passedWhy, where, removeReady }) {
-  const [, repoName] = s.slug.split('/');
-  const fault = (what, r) => new SetupFault(`${what}: ${r.detail}`, where);
-  const current = checkpoint.readCheckpoint(s.itemDir) || cp;
-  const recorded = current.ending !== undefined && current.ending !== null;
-  const why = recorded ? current.ending : passedWhy;
-  // a stop's move sets `ending` with `stopPending`, which this move clears: a repeat that still finds it writes the
-  // `stopped` event a kill took
-  if (!recorded || current.stopPending === true) {
-    mv(s, { ending: why, question: null, stopPending: null }, { kind: 'stopped', ...where, reason: s.scrub(why) });
+// Release the claim. -> true when the end may go on to remove the folder.
+function release({ github, slug, number, now, host, machine, reason, runId, print }) {
+  const r = claim.releaseClaim({ github, slug, number, runId: runId || claim.mintRunId(number, now), reason, now, host, machine });
+  if (r.ok) {
+    if (r.labelFailed) print(`the claim was released; ${collapse(r.labelFailed, 200)}`);
+    return true;
   }
-  closePullIfOpen(s, current.pr, where);
-  const pushed = current.pushed === true;
-  const mark = marker(repoName, s.number, current.branch);
-  const me = pulls.viewerLogin(s.github);
-  if (!pulls.comments(s.github, s.slug, s.number).some((c) => c.login === me && c.body.split(/\r?\n/).includes(mark))) {
-    const posted = pulls.postComment(s.github, s.slug, s.number, closingText(repoName, s.number, current.branch, current.commit, pushed));
-    if (!posted.ok) throw fault('the closing comment could not be posted', posted);
-  }
-  if (removeReady) {
-    const removed = pulls.removeLabel(s.github, s.slug, s.number, LABELS.READY);
-    if (!removed.ok) throw fault('the ready label could not be removed', removed);
-  }
-  const released = releaseClaim({ github: s.github, slug: s.slug, number: s.number, runId: s.ctx.runId, reason: why, now: s.ctx.now, host: s.machine, machine: s.machineId });
-  if (released.ok) {
-    workspace.remove(s.itemDir);
-    if (released.labelFailed) s.say(s.scrub(`the claim is released; ${released.labelFailed}`));
-  } else s.say(s.scrub(`the claim stays: ${released.detail}`));
-  const kept = pushed ? `the branch ${current.branch} is kept at ${String(current.commit).slice(0, 7)}` : `the branch ${current.branch} was never pushed`;
-  return { end: 'stopped', reason: why, text: s.scrub(`stopped; ${kept}`) };
+  print(collapse(r.detail, 300));
+  let seen;
+  try { seen = claim.readClaim({ github, slug, number, host, machine, now }); } catch { return false; }
+  return !(seen.state === 'own' || (seen.state === 'unreadable' && seen.transport));
 }
 
-module.exports = { endWithoutMerge, closingText, marker };
+// The run id the claim carries now, for the tombstone and v6's release marker; a claim that is not the engine's own, or whose read
+// fails without throwing, has none (the release then mints one and says what it finds). A throw is the caller's.
+function ownRunId({ github, slug, number, now, host, machine }) {
+  const seen = claim.readClaim({ github, slug, number, host, machine, now });
+  return seen.state === 'own' ? seen.runId : null;
+}
+
+// Whether another live claim now stands on the issue: a claim whose run id is not the recorded one and that is not a tombstone
+// (the engine's own with another run id, or one of another machine). An absent, stale or released claim is not one: nothing
+// claimed the issue again, so the closing comment is still true and is posted.
+function supersededBy(seen, runId) {
+  if (seen.state === 'own') return seen.runId !== runId;
+  return seen.state === 'foreign';
+}
+
+function endWaits({ dir, slug, number, now, account }) {
+  for (const scope of [`item:${slug}#${number}`, `setup:${slug}#${number}`]) events.endWait({ dir, scope, now, account });
+}
+
+function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print }) {
+  const text = lineOf(why);
+  let cp = checkpoint.readCheckpoint(itemDir);
+  const retry = Boolean(cp && cp.ending);
+  if (cp && (!cp.ending || cp.ending.eventDue === true)) {
+    const begun = cp.ending ? Object.fromEntries(Object.entries(cp.ending).filter(([k]) => k !== 'eventDue')) : { reason, commented: false };
+    const at = cp.question && cp.question.where ? cp.question.where : cp.last;
+    cp = checkpoint.move({
+      dir, itemDir, checkpoint: cp,
+      patch: { ending: begun, ...(cp.question ? { question: null } : {}), ...(cp.held ? { held: null } : {}), worker: null, engine: null },
+      event: { kind: 'stopped', repo: slug, item: number, station: at.station, step: at.step, reason }, now, account,
+    }).checkpoint;
+  }
+  let postFailed = false; // the checkpoint is what the next run retries the post from: it is kept
+  let superseded = false; // the claim this end belonged to is gone and another stands: nothing is said, nothing is released
+  if (retry && !cp.ending.commented && typeof cp.ending.claimRunId === 'string') {
+    const seen = claim.readClaim({ github, slug, number, host, machine, now });
+    if (seen.state === 'unreadable') {
+      print(`${collapse(seen.detail, 300)}; the next run finishes the end`);
+      print(text);
+      return { end: 'stopped', reason, text };
+    }
+    if (supersededBy(seen, cp.ending.claimRunId)) {
+      superseded = true;
+      cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: true } }, now); // nothing left to say
+      print('the closing comment is not posted: the issue has been claimed again since');
+    }
+  }
+  if (cp && !cp.ending.commented) {
+    cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: true } }, now);
+    const notPosted = () => checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: false } }, now);
+    let posted;
+    // a throw (a credential that cannot be read) is not a post either: the flag is put back before it goes on up
+    try { posted = issues.postComment(github, slug, number, closingComment(cp, why)); } catch (err) { notPosted(); throw err; }
+    if (!posted.ok) {
+      notPosted();
+      postFailed = true;
+      print(`the closing comment could not be posted (${collapse(posted.detail, 200)}); the next run tries again`);
+    }
+  }
+  if (cp && Number.isInteger(cp.pr)) {
+    const closed = issues.closePull(github, slug, cp.pr);
+    if (!closed.ok) print(collapse(closed.detail, 300));
+  }
+  if (cp && reason === 'stop' && !superseded) { // an issue claimed again since is not this end's to take `ready` from
+    const removed = pulls.removeLabel(github, slug, number, LABELS.READY);
+    if (!removed.ok) {
+      print(`${collapse(removed.detail, 200)}; the claim is kept, and the next run removes \`ready\` again`);
+      print(text);
+      return { end: 'stopped', reason, text };
+    }
+  }
+  let runId = null;
+  let unread = false;
+  if (!superseded) {
+    try { runId = ownRunId({ github, slug, number, now, host, machine }); } catch (err) { unread = true; print(collapse(oneLine(err && err.message), 300)); }
+    // the run id the claim carries is kept on the checkpoint, for the retry of a comment that did not post
+    if (postFailed && runId) cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: false, claimRunId: runId } }, now);
+  }
+  if (!superseded && (unread || !release({ github, slug, number, now, host, machine, reason, runId, print }))) {
+    print('the claim is still held; the next run releases it');
+    print(text);
+    return { end: 'stopped', reason, text };
+  }
+  if (postFailed) { print(text); return { end: 'stopped', reason, text }; }
+  endWaits({ dir, slug, number, now, account });
+  try { workspace.remove(itemDir); } catch (err) {
+    print(`the item's folder could not be removed (${collapse(oneLine(err && err.message), 200)}); the next run finishes the end`);
+  }
+  print(text);
+  return { end: 'stopped', reason, text };
+}
+
+function endUnheldClaim({ github, slug, number, dir, account, now, host, machine, claimRunId, print }) {
+  const reason = 'grant-removed';
+  const why = WHY[reason];
+  const text = lineOf(why);
+  const key = crypto.createHash('sha256').update(`stopped:${slug}#${number}:${claimRunId}`).digest('hex').slice(0, 16);
+  events.appendEvent({ dir, event: { kind: 'stopped', key, repo: slug, item: number, reason }, now, account });
+  const body = [opening(why), 'No checkpoint of it was on this machine, so no branch is named.', AGAIN].join('\n');
+  const posted = issues.postComment(github, slug, number, body);
+  if (!posted.ok) {
+    // the claim is what makes the next naming end it again (the event's key keeps that to one event), so it stays
+    print(`the closing comment could not be posted (${collapse(posted.detail, 200)}); the claim is kept, so the next \`engine once #${number}\` ends it again`);
+    print(text);
+    return { end: 'stopped', reason, text };
+  }
+  if (!release({ github, slug, number, now, host, machine, reason, runId: claimRunId, print })) print('the claim is still held; the next run releases it');
+  print(text);
+  return { end: 'stopped', reason, text };
+}
+
+// endWithoutMerge for the step machine's item state `s` (item-state.js makeState): the call run-item.js, merge.js and
+// answers.js make, with `why` from WHY.
+const endFor = (s, reason) => endWithoutMerge({
+  github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now,
+  host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say,
+});
+
+module.exports = { WHY, endWithoutMerge, endUnheldClaim, endFor };

@@ -85,8 +85,9 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
 // never the reply. The move advances `lastAnswer` (or ends the hold), so an answer carried out is never read again.
 //
 // The move of each word leaves a checkpoint that goes on by itself after a kill, and a kill between two moves loses no event:
-//   stop    one move: `decided`, `ending: stop`, `stopPending`, the hold cleared; then end.endWithoutMerge, whose move writes
-//           `stopped` and clears both (drive repeats an ending, and a repeat that still finds `stopPending` writes that event).
+//   stop    one move: `decided`, `ending` {reason: stop, commented: false, eventDue: true}, the hold cleared; then end.js's
+//           endWithoutMerge, whose first move writes `stopped` at the question's step, clears the question and drops
+//           `eventDue` (drive repeats an ending, and a repeat that still finds `eventDue` writes that event).
 //   change  the trip back first (its move clears the hold and carries `lastAnswer`), then the `decided` event, which clears
 //           `question` (a pass that finds `question` with no hold and no ending writes that `decided`: finishDecided).
 //   merge   one move: `decided`, `allowed` (the held reasons, and the part hashes the question was asked about), and
@@ -98,9 +99,9 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
 //           push and is never merged: before anything is closed, the answer is used up with one reply saying why
 //           (`lastAnswer` moves past it) and the hold stays open for another answer.
 //
-// A paused engine carries out no answer (spec: "A paused engine carries out no answer"): handAction, carry and lateAnswers
-// read nothing while `s.ctx.paused` is true. The pause control (the part "Show the engine's status and pause or stop it")
-// sets ctx.paused; nothing sets it yet.
+// A paused engine carries out no answer (spec: "A paused engine carries out no answer"): the step machine asks the pause
+// gate (engine.js beforeStep, pause.js) before it carries anything out, and handAction, carry and lateAnswers also read
+// nothing while `s.ctx.paused` is true (a caller's own seam; the pause gate sets nothing on ctx).
 // item-state loads holds, which loads this file: the modules that load item-state are required when first called.
 const lazy = () => ({
   checkpoint: require('./checkpoint'), shapes: require('./shapes'), files: require('./files'),
@@ -145,13 +146,14 @@ function replier(s, all, me, where) {
 }
 
 // The end of a stop, an answer or a hand action: one move with `decided` and `ending`, then the end every item without a
-// merge has (its `stopped` event, the pull request closed, `ready` removed, the branch kept). The first move sets
-// `stopPending` and the end's own move, which writes `stopped`, clears it: a repeat of the ending that still finds it set
-// writes the `stopped` event a kill took between the two, held item or not.
+// merge has (end.js: its `stopped` event, the closing comment, the pull request closed, `ready` removed, the branch kept).
+// The first move records `ending.eventDue` and the end's own move, which writes `stopped`, drops it: a repeat of the ending
+// that still finds it writes the `stopped` event a kill took between the two, held item or not. The question stays for
+// the end's move, which names its step and clears it.
 function stopItem(s, where, patch = {}) {
-  const { checkpoint, end, state } = lazy();
-  state.mv(s, { held: null, ending: 'stop', stopPending: true, ...patch }, decidedEvent(where, 'stop'));
-  return end.endWithoutMerge(s, checkpoint.readCheckpoint(s.itemDir), { why: 'stop', where, removeReady: true });
+  const { end, state } = lazy();
+  state.mv(s, { held: null, ending: { reason: 'stop', commented: false, eventDue: true }, ...patch }, decidedEvent(where, 'stop'));
+  return end.endFor(s, 'stop');
 }
 
 const NONE = Object.freeze({ taken: false });
@@ -242,7 +244,7 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
   }
   if (r.state === 'merged' && r.pushed !== true) return state.waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, where);
   replied();
-  state.mv(s, { ...answered, pr: null, ciOnMain: null, commit: r.commit, pushed: true, last: { ...shapes.STEPS.REVIEW_READ, try: (cp.ends || []).length + 1 } }, decidedEvent(where, 'merge'));
+  state.mv(s, { ...answered, pr: null, ciOnMain: null, commit: r.commit, pushed: true, last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 } }, decidedEvent(where, 'merge'));
   s.say(s.scrub(`answer carried out: merge; the default branch moved, so ${cp.branch} is brought up to date at ${r.commit.slice(0, 7)} and CI runs once more`));
   return null;
 }

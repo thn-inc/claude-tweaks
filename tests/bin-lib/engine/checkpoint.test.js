@@ -66,13 +66,13 @@ test('the additive keys round trip and a wrong type is refused with the key name
   const extra = {
     base: 'abc', visit: 1, starts: 2, startTree: 'tree1', startCard: 'CARD 1\nSTATUS: partial\n', ends: [{ outcome: 'ended', reason: null, card: 'done' }],
     engine: { pid: 5, bootId: 'b' }, committing: { tree: 't', parent: 'p' }, held: { reason: 'gap', text: 'why' },
-    tested: true, pending: null,
+    tested: true, reviewed: true, pending: null,
   };
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, extra), NOW);
   assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...extra, at: undefined });
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { startCard: null }), NOW);
   assert.strictEqual(cp.readCheckpoint(i).startCard, null, 'a null startCard is a value: the try started with no card');
-  for (const [key, bad] of [['visit', 'x'], ['starts', -1], ['startCard', 5], ['startTree', 5], ['engine', { pid: 'x' }], ['ends', [1]], ['tested', 'yes'], ['held', { reason: 1 }]]) {
+  for (const [key, bad] of [['visit', 'x'], ['starts', -1], ['startCard', 5], ['startTree', 5], ['engine', { pid: 'x' }], ['ends', [1]], ['tested', 'yes'], ['reviewed', 'yes'], ['held', { reason: 1 }]]) {
     assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), new RegExp(`${key} must be`));
   }
 });
@@ -118,23 +118,24 @@ test('an old checkpoint without the merge keys loads', () => {
   const { i } = item();
   cp.writeCheckpoint(i, EXAMPLE, NOW);
   const read = cp.readCheckpoint(i);
-  for (const key of ['ciOnMain', 'question', 'lastAnswer', 'mergeCommit', 'allowed', 'asked', 'updating', 'stopPending', 'asking']) assert.ok(!(key in read), key);
+  for (const key of ['ciOnMain', 'question', 'lastAnswer', 'mergeCommit', 'allowed', 'asked', 'updating', 'asking']) assert.ok(!(key in read), key);
   // a question written before it named its step loads as it is
   const old = { id: 12, kind: 'gap', offers: ['change', 'stop'] };
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { question: old }), NOW);
   assert.deepStrictEqual(cp.readCheckpoint(i).question, old);
 });
 
-test('updating, asking and a question\'s where round trip; a wrong one is refused with the key named', () => {
+test('updating, asking, a question\'s where and an ending\'s eventDue round trip; a wrong one is refused with the key named', () => {
   const { i } = item();
-  const extra = { updating: 'abc', stopPending: true, asking: { ask: 2, reason: 'guarded-file' }, question: { id: 12, kind: 'guarded-file', offers: ['merge', 'change', 'stop'], where: { station: 'merge', step: 'facts' } } };
+  const extra = { updating: 'abc', ending: { reason: 'stop', commented: false, eventDue: true }, asking: { ask: 2, reason: 'guarded-file' }, question: { id: 12, kind: 'guarded-file', offers: ['merge', 'change', 'stop'], where: { station: 'merge', step: 'facts' } } };
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, extra), NOW);
   assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...extra, at: undefined });
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { updating: null, asking: null }), NOW);
   assert.deepStrictEqual([cp.readCheckpoint(i).updating, cp.readCheckpoint(i).asking], [null, null]);
   const refused = [
     ['updating', 5, /updating must be/],
-    ['stopPending', false, /stopPending must be/],
+    ['ending', { reason: 'stop', commented: false, eventDue: false }, /ending must be/],
+    ['ending', 'stop', /ending must be/],
     ['asking', { ask: 0, reason: 'gap' }, /asking must be/],
     ['asking', { ask: 1, reason: 'nope' }, /asking must be/],
     ['asking', 'q1', /asking must be/],
@@ -342,4 +343,19 @@ test('sweepEngine returns the .gone-* folders it could not delete, by path, and 
   fs.rmSync = (p, o) => { if (String(p) === stuck) throw Object.assign(new Error('locked'), { code: 'EPERM' }); return real(p, o); };
   assert.deepStrictEqual(files.sweepEngine(dir), { removed: 1, failed: [stuck] });
   assert.ok(fs.existsSync(stuck) && !fs.existsSync(fine));
+});
+
+test('readAll lists the readable checkpoints in folder order, skips hidden and empty folders, names the damaged ones and applies the caller filter', () => {
+  const dir = tmp();
+  const write = (name, body) => { const i = path.join(dir, 'items', name); fs.mkdirSync(i, { recursive: true }); if (body !== null) fs.writeFileSync(path.join(i, 'checkpoint.json'), body); };
+  cp.writeCheckpoint(cp.itemDir(dir, 'a', 2), EXAMPLE, () => new Date(EXAMPLE.at));
+  cp.writeCheckpoint(cp.itemDir(dir, 'b', 1), { ...EXAMPLE, item: 'acme/b#1' }, () => new Date(EXAMPLE.at));
+  write('c', '{ nope');
+  write('d', null);
+  write('.hidden', JSON.stringify(EXAMPLE));
+  const damaged = new Set();
+  assert.deepStrictEqual(cp.readAll(dir, { damaged }).map((c) => c.item), [EXAMPLE.item, 'acme/b#1']);
+  assert.deepStrictEqual([...damaged], ['c']);
+  assert.deepStrictEqual(cp.readAll(dir, { accept: (c) => c.item === 'acme/b#1' }).map((c) => c.item), ['acme/b#1']);
+  assert.deepStrictEqual(cp.readAll(path.join(dir, 'none')), []);
 });

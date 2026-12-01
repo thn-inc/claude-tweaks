@@ -13,6 +13,7 @@ const claimModule = require(path.join(LIB, 'engine', 'claim'));
 const { createTally } = require(path.join(LIB, 'engine', 'tally'));
 const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { phaseOf } = require(path.join(LIB, 'engine', 'checkpoint'));
 const { LABELS, TIERS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 
 const SLUG = 'acme/widgets';
@@ -44,6 +45,10 @@ function cardText(status = 'done', { open = 'nothing.', reading = null, tag = ''
 const readLine = (id, file) => ({ type: 'assistant', parent_tool_use_id: null, message: { id, model: 'claude-sonnet-x', usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: 'tool_use', id: `t${id}`, name: 'Read', input: { file_path: file } }] } });
 const readResult = (id) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `t${id}`, content: 'text' }] } });
 const RESULT = { type: 'result', subtype: 'success', is_error: false };
+const CLEAN_REPLY = JSON.stringify({
+  readings: { instruction: { yes: false, why: 'none seen' }, sensitive: { yes: false, why: 'none seen' }, asked: 'what the item asked for' },
+  findings: [], verdicts: {},
+});
 
 function world(t, opts = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-world-')));
@@ -74,8 +79,8 @@ function world(t, opts = {}) {
 
   const w = {
     root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], launches: [], testRuns: [],
-    issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
-    reads: [], queue: [], testQueue: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0,
+    created: [], issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
+    reads: [], queue: [], testQueue: [], reviewQueue: [], reviewLaunches: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0,
     commentIds: 1000, commentsDown: false, commentReadsDown: false, commentNoId: false, userDown: false, pulls: new Map(), pullPatches: [], pullsDown: false,
     // Merge (#6386, Task 9): pull requests (w.pulls), workflow runs (w.runs: {id, event, status, conclusion, headSha, workflow?}),
     // their jobs (w.jobs: run id -> [{id, name, status, conclusion}]) and logs (w.logs: job id -> text), the issue's events
@@ -86,8 +91,20 @@ function world(t, opts = {}) {
     // `ghCap`: past this many fake gh calls the world throws and sets `overCap`, so an engine that loops (a step that never
     // moves, in a loop with no real await, which no test timeout can cut) ends the run instead of hanging the suite.
     pullIds: 50, runs: [], jobs: new Map(), logs: new Map(), events_: [], prEvents: new Map(), eventIds: 5000, permissions: {}, writes: [], pushes: [], mergeRefused: null,
-    ghCalls: 0, ghCap: Infinity, overCap: false, ...opts,
+    ghCalls: 0, ghCap: Infinity, overCap: false,
+    // A repository that merges by default (#6386, after #6385's Review): `autoCi` starts a green pull_request run of the card's
+    // workflow and job for a pull request's head when it is opened, and `granted` puts `auto:merge` on #7 by an admin on a
+    // day after the card's merge-grants-from. Off, the Merge tests set runs and grants themselves.
+    // `untilMerge` (runWith only; `engine once` hands runItem its own gate): a run ends where Review has routed its pass, as
+    // it did before Merge was in the tree, through the step machine's gate before each step (where the pause is asked).
+    autoCi: true, granted: true, untilMerge: true, ...opts,
   };
+  if (w.granted) {
+    const issue = w.issues.get(7);
+    if (issue) issue.labels = [...issue.labels, 'auto:merge'];
+    w.events_.push({ id: 1, event: 'labeled', label: { name: 'auto:merge' }, actor: { login: 'boss', type: 'User' }, created_at: '2026-12-16T09:00:00Z' });
+    w.permissions.boss = 'admin';
+  }
   let n = 0;
   const sha = () => String(++n).padStart(40, 'a');
   const URL = `https://${HOST}/${SLUG}.git`;
@@ -139,6 +156,8 @@ function world(t, opts = {}) {
         return ok('{}');
       }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(p);
+      // a GET of the labels (issues.js's issueLabels, --paginate --slurp): the issue's labels as one page of label objects
+      if (m && method === 'GET' && !m[2]) { w.labelReads = (w.labelReads || 0) + 1; const i = w.issues.get(Number(m[1])); return ok(JSON.stringify([(i ? i.labels : []).map((name) => ({ name }))])); }
       if (m) { w.labels.push({ method, number: Number(m[1]), label: m[2] ? decodeURIComponent(m[2]) : fields['labels[]'] }); return ok('[]'); }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(p);
       if (m && method === 'GET') {
@@ -167,6 +186,11 @@ function world(t, opts = {}) {
         const number = w.pullIds++;
         const pr = { number, state: 'open', head: fields.head, base: fields.base, title: fields.title, body: fields.body, draft: fields.draft === 'true', createdAt: new Date(w.now).toISOString() };
         w.pulls.set(number, pr);
+        if (w.autoCi) {
+          const id = 7000 + number;
+          w.runs.push({ id, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: headOf(pr), workflow: 'test.yml' });
+          w.jobs.set(id, [{ id: id + 1, name: 'test', status: 'completed', conclusion: 'success' }]);
+        }
         return ok(JSON.stringify(pullJson(pr)));
       }
       m = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/files$/.exec(p);
@@ -225,6 +249,24 @@ function world(t, opts = {}) {
         return permission ? ok(JSON.stringify({ permission, role_name: permission })) : bad('gh: Not Found (HTTP 404)');
       }
       if (p === 'user') return w.userDown ? bad('gh: Server Error (HTTP 502)') : ok(JSON.stringify({ login: 'engine-bot' }));
+      // Issues filed by the engine (#6385): list, create, and the search that reaches past the list's newest 100.
+      if (p.startsWith('search/issues')) {
+        if (w.searchFails) return bad('HTTP 503 search is down');
+        const q = decodeURIComponent(p.split('q=')[1] || '');
+        const text = (/"([^"]*)"/.exec(q) || [])[1] || '';
+        return ok(JSON.stringify({ items: w.created.slice(0, Math.max(0, w.created.length - (w.searchLag || 0))).filter((i) => i.body.includes(text)).map(({ number, body }) => ({ number, body })) }));
+      }
+      m = /^repos\/[^/]+\/[^/]+\/issues(?:\?.*)?$/.exec(p);
+      if (m && method === 'GET') {
+        if (w.listFails) return bad('HTTP 502 list is down');
+        return ok(JSON.stringify(w.created.slice().reverse().slice(0, 100).map(({ number, body }) => ({ number, body }))));
+      }
+      if (m && method === 'POST') {
+        if (w.createFails) return bad('HTTP 500 create failed');
+        const number = 900 + w.created.length;
+        w.created.push({ number, title: fields.title, body: fields.body, fields: { ...fields } });
+        return ok(JSON.stringify({ number }));
+      }
       return bad(`fake gh: no route for ${a.join(' ')}`);
     }
     return bad(`unexpected process ${file}`);
@@ -258,22 +300,29 @@ function world(t, opts = {}) {
 
   // The fake worker: really writes a tally (createTally), records a process, edits the working copy, writes the stream.
   // `behavior`: { act({ workDir, opts }), card, reads: [paths], tokens, outcome, reason, pid, started, hang, survives, noResult }
+  // A name starting `review-` is the reviewer (#6385): its behavior comes from `w.reviewQueue`, it is recorded in
+  // `w.reviewLaunches` (not `w.launches` nor `w.launchCount`), and its pid counts from 95000. By default its result line is
+  // a valid reply with no findings and both readings no; `reply: string|null` replaces that result text.
   w.launch = async (o) => {
-    const b = w.queue.shift() || {};
-    w.launchCount++;
-    w.launches.push({ opts: o, input: o.input, name: o.name });
+    const review = String(o.name).startsWith('review-');
+    const b = (review ? w.reviewQueue.shift() : w.queue.shift()) || {};
+    if (review) w.reviewLaunches.push({ opts: o, input: o.input, name: o.name });
+    else {
+      w.launchCount++;
+      w.launches.push({ opts: o, input: o.input, name: o.name });
+    }
     if (b.early) { b.onHang && b.onHang(); await new Promise(() => {}); } // killed before the launcher wrote anything
     fs.mkdirSync(o.outDir, { recursive: true });
     const tallyFile = path.join(o.outDir, `${o.name}.tally.jsonl`);
     const outputFile = path.join(o.outDir, `${o.name}.out.jsonl`);
     const tally = createTally(tallyFile, { model: o.model, effort: o.effort, account: o.account });
-    const pid = b.pid || 91000 + w.launchCount;
+    const pid = b.pid || (review ? 95000 + w.reviewLaunches.length : 91000 + w.launchCount);
     tally.recordProcess({ pid, started: b.started === undefined ? `started-${pid}` : b.started });
     if (b.alive !== false) { w.processes.push({ pid, ppid: 1, started: b.started === undefined ? `started-${pid}` : b.started }); }
     const tokens = b.tokens || 100;
     const usage = { input_tokens: tokens, output_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 1 };
     tally.observe({ type: 'assistant', parent_tool_use_id: null, message: { id: `msg-${o.name}-1`, model: 'claude-sonnet-x', usage, content: [] } });
-    if (b.act) b.act({ workDir: o.workingCopy, opts: o, w });
+    if (b.act) await b.act({ workDir: o.workingCopy, opts: o, w });
     if (b.card !== undefined && b.card !== null) fs.writeFileSync(path.join(o.workingCopy, 'HANDOFF-CARD.txt'), b.card);
     const lines = [];
     let i = 0;
@@ -283,7 +332,7 @@ function world(t, opts = {}) {
       b.onHang && b.onHang({ tallyFile, pid });
       await new Promise(() => {}); // the engine is killed here: nothing after this line runs
     }
-    if (!b.noResult) lines.push(RESULT);
+    if (!b.noResult) lines.push(review ? { ...RESULT, result: b.reply === undefined ? CLEAN_REPLY : b.reply } : RESULT);
     fs.writeFileSync(outputFile, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
     const outcome = b.outcome || 'ended';
     const reason = b.reason === undefined ? null : b.reason;
@@ -295,7 +344,7 @@ function world(t, opts = {}) {
   w.testRunner = async (o) => {
     const b = w.testQueue.shift() || {};
     w.testRuns.push(o);
-    if (b.act) b.act({ opts: o, w });
+    if (b.act) await b.act({ opts: o, w });
     if (b.hang) { b.onHang && b.onHang(); await new Promise(() => {}); }
     w.testDone = true;
     return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null, ...(b.result || {}) };
@@ -305,9 +354,18 @@ function world(t, opts = {}) {
     kill: (pid, signal) => { w.kills.push([pid, signal]); w.processes = w.processes.filter((p) => p.pid !== pid); },
     timers: { setTimeout: (fn) => setImmediate(fn), clearTimeout: () => {} },
   };
+  // The end a run had at a routed Review pass before Merge: `reviewed`, and `before` when no step of this run came first.
+  const gated = new WeakSet();
+  const reviewedEnd = (s, cp) => {
+    const first = !gated.has(s);
+    gated.add(s);
+    if (phaseOf(cp) !== 'open') return null;
+    if (first) s.say('already passed Review; a later part goes on from here');
+    return { end: 'reviewed', reason: null, ...(first ? { before: true } : {}) };
+  };
   w.deps = (extra = {}) => ({
     exec: w.exec, print: (l) => w.lines.push(l), pid: w.pid, bootId: w.bootId, alive: (pid) => w.alivePids.has(pid), settingsDir: path.join(dir, 'settings'),
-    launchWorker: w.launch, runTestCommand: w.testRunner, workerDeps: w.workerDeps, ...extra,
+    launchWorker: w.launch, runTestCommand: w.testRunner, workerDeps: w.workerDeps, ...(w.untilMerge ? { beforeStep: reviewedEnd } : {}), ...extra,
   });
   w.ctx = (extra = {}) => ({
     github: w.github, slug: SLUG, number: 7, dir, account: { name: 'primary', source: 'default' }, runId: '2026-11-30T100000-engine-7', now: () => new Date(w.now),

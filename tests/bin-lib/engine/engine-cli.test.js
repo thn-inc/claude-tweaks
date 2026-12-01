@@ -98,14 +98,21 @@ test('a request that arrives in the last step of an item is taken when the item 
   assert.deepStrictEqual(fs.readdirSync(path.join(w.dir, 'requests')), []);
 });
 
-test('an unknown verb prints the usage line, exit 2; a bad argument too; typed outside a checkout prints one line, exit 2', async (t) => {
+// Every verb's own usage line, one per line: what an unknown verb prints (`engine.USAGE` alone is `once`'s).
+const ALL_USAGE = Object.values(engine.VERBS).map((v) => `${v.usage}\n`);
+
+test('an unknown verb prints every verb\'s usage, exit 2; a bad argument too; typed outside a checkout prints one line, exit 2', async (t) => {
   const w = world(t);
   const a = cli(w);
   assert.strictEqual(await engine.run(['bogus'], a.deps), 2);
-  assert.deepStrictEqual(a.out, [`${engine.USAGE}\n`]);
+  assert.ok(ALL_USAGE.length >= 5 && ALL_USAGE.every((l) => l.startsWith('usage: engine ')), ALL_USAGE.join(''));
+  assert.deepStrictEqual(a.out, ALL_USAGE);
+  const foo = cli(w);
+  assert.strictEqual(await engine.run(['foo'], foo.deps), 2);
+  for (const verb of ['once', 'status', 'pause', 'resume', 'check']) assert.ok(foo.out.some((l) => l.startsWith(`usage: engine ${verb}`)), `${verb}: ${text(foo.out)}`);
   const none = cli(w);
   assert.strictEqual(await engine.run([], none.deps), 2);
-  assert.deepStrictEqual(none.out, [`${engine.USAGE}\n`]);
+  assert.deepStrictEqual(none.out, ALL_USAGE);
   assert.strictEqual(await engine.run(['toString'], cli(w).deps), 2, 'a verb is looked up as an own key');
   const b = cli(w);
   assert.strictEqual(await engine.run(['once', 'seven'], b.deps), 2);
@@ -124,12 +131,13 @@ test('an unknown verb prints the usage line, exit 2; a bad argument too; typed o
 test('the real file as a child: an unknown verb prints the usage line and exits 2', () => {
   const r = spawnSync(process.execPath, [ENGINE_JS, 'bogus'], { encoding: 'utf8', env: { ...process.env, CT_TEST_SUITE_SLOT_HELD: '1' }, timeout: 20000, killSignal: 'SIGKILL' });
   assert.strictEqual(r.status, 2);
-  assert.strictEqual(r.stdout, `${engine.USAGE}\n`);
+  assert.strictEqual(r.stdout, ALL_USAGE.join(''));
 });
 
 test('the named list resumes: a second engine once takes the items not yet taken', async (t) => {
   const w = world(t);
-  w.issues.set(8, goodIssue({ number: 8, title: 'Another thing' }));
+  // granted to merge like #7 (the world's grant), so both go through Merge to Accept
+  w.issues.set(8, goodIssue({ number: 8, title: 'Another thing', labels: [...goodIssue().labels, 'auto:merge'] }));
   w.allowance({ weeklyLeft: 1 }); // no room: both wait
   const first = cli(w, { sleep: async () => { first.state.handler('SIGINT'); } });
   assert.strictEqual(await engine.run(['once', '#7', '#8'], first.deps), 130);
@@ -158,7 +166,7 @@ test('an item that waits for room keeps the process up: one event, one line, the
   assert.deepStrictEqual(state.slept, [60000, 60000, 60000]);
   assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1, 'one event for the wait');
   assert.strictEqual(out.filter((l) => l.includes('waiting (tokens)')).length, 1, 'said once');
-  assert.strictEqual(w.cp().tested, true);
+  assert.strictEqual(w.cp().reviewed, true);
 });
 
 test('a request that arrives while an item waits for room is taken on the next minute', async (t) => {
@@ -229,7 +237,7 @@ test('a hard kill leaves the lock, and the next engine takes it over and goes on
   const second = cli(w);
   const code = await engine.run(['once'], second.deps);
   assert.strictEqual(code, 0, text(second.out));
-  assert.strictEqual(w.cp().tested, true);
+  assert.strictEqual(w.cp().reviewed, true);
   assert.strictEqual(w.events().filter((e) => e.kind === 'planned').length, 1);
 });
 
@@ -258,7 +266,7 @@ test('a held item is read again for its answers by a bare engine once, runs no w
   assert.deepStrictEqual([w.launches.length, second.state.slept.length], [1, 0]);
 });
 
-test('a held item named again says why it is held, exit 1; a tested one says so, exit 0; neither runs again', async (t) => {
+test('a held item named again says why it is held, exit 1; a merged one says so, exit 0; neither runs again', async (t) => {
   const w = world(t);
   w.queue.push({ ...edit(), card: cardText('gap', { open: 'Which?', reading: 'this' }) });
   assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 0);
@@ -279,7 +287,8 @@ test('a held item named again says why it is held, exit 1; a tested one says so,
   assert.strictEqual(await engine.run(['once', '#7'], cli(w2).deps), 0);
   const done = cli(w2);
   assert.strictEqual(await engine.run(['once', '#7'], done.deps), 0);
-  assert.deepStrictEqual(done.out.slice(1), ['#7 already passed Test; a later part goes on from here\n']);
+  // since #6386 a reviewed item goes on through Merge in the same run, and waits at Accept
+  assert.deepStrictEqual(done.out.slice(1), ['#7 merged; waiting at Accept\n']);
   assert.strictEqual(w2.launches.length, 1);
 });
 
@@ -294,16 +303,18 @@ async function killedAtLastEvent(t, w, isLast) {
   return w.cp().pending;
 }
 const heldEvent = (e) => e.kind === 'held';
-const testedEvent = (e) => e.kind === 'finished' && e.step === 'affected';
+// The last event of a merged item is its clean-up's finished one (#6386): it waits at Accept after it.
+const mergedEvent = (e) => e.kind === 'finished' && e.station === 'merge' && e.step === 'clean-up';
 const gapCard = () => ({ ...edit(), card: cardText('gap', { open: 'Which?', reading: 'this' }) });
 
 test('a kill between the write that holds or ends an item and its event: a bare engine once writes the event once and starts nothing', async (t) => {
-  for (const [isLast, key, queue] of [[heldEvent, 'held', gapCard], [testedEvent, 'tested', edit]]) {
+  for (const [isLast, key, queue] of [[heldEvent, 'held', gapCard], [mergedEvent, 'merged', edit]]) {
     const w = world(t);
     w.queue.push(queue());
     const pending = await killedAtLastEvent(t, w, isLast);
-    assert.ok(w.cp()[key]);
-    // a held item's answers are read again (exit 1, it waits for a person); a tested one is not touched
+    if (key === 'held') assert.ok(w.cp().held);
+    else assert.deepStrictEqual(w.cp().last, { station: 'merge', step: 'clean-up', try: 1 });
+    // a held item's answers are read again (exit 1, it waits for a person); a merged one is not touched
     const code = key === 'held' ? 1 : 0;
     const before = [w.launches.length, w.testRuns.length, ...(key === 'held' ? [] : [w.reads.length])];
     const bare = cli(w);
@@ -353,7 +364,7 @@ test('pending events are replayed before any item is taken; a damaged checkpoint
 
 test('the claim carries this machine\'s id, so an engine restarted under another machine name adopts its claim', async (t) => {
   const real = require(path.join(LIB, 'engine', 'claim')).claimIssue;
-  const w = world(t);
+  const w = world(t, { granted: false }); // held at Merge's facts step: the claim stays, for the other machine to meet
   const first = cli(w, { machine: 'name-one', claimIssue: (o) => { real(o); throw new Error('killed here'); } }); // claimed, no checkpoint
   assert.strictEqual(await engine.run(['once', '#7'], first.deps), 1);
   const blob = JSON.parse(w.blobs.get('claims/issue-7.json').content);
@@ -401,7 +412,7 @@ test('an item keeps the host it was named on: handed over from another host it i
   // its own host's engine works it; named again on github.com it is github.com's
   w.queue.push(edit());
   assert.strictEqual(await engine.run(['once'], cli(w, onGhe).deps), 0);
-  assert.strictEqual(w.cp().tested, true);
+  assert.strictEqual(w.cp().reviewed, true);
   assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 0);
   assert.ok(!('host' in named()[0]));
   // a request with a host that is no host name is removed, not taken
@@ -440,7 +451,7 @@ test('an item of another repository is not worked from a checkout on another hos
   assert.strictEqual(await engine.run(['once', '#7'], ghe.deps), 1, text(ghe.out));
   assert.ok(text(ghe.out).includes('acme/other#5') && text(ghe.out).includes('will not guess'));
   assert.deepStrictEqual(hosts, ['ghe.test'], 'only the typed-in repository got a client, on its own host');
-  assert.strictEqual(w.cp().tested, true, 'the typed-in item was worked');
+  assert.strictEqual(w.cp().reviewed, true, 'the typed-in item was worked');
   // the same checkpoint from a github.com checkout is taken as github.com's
   const w2 = world(t);
   fs.mkdirSync(path.join(w2.dir, 'items', 'other-5'), { recursive: true });
@@ -489,9 +500,10 @@ test('a stop seen when an item ends: the next one is not tried', async (t) => {
   otherItem(w);
   w.queue.push(edit('seven'));
   const { deps, state } = cli(w);
-  w.testQueue.push({ act: () => state.handler('SIGINT') });
+  w.reviewQueue.push({ act: () => state.handler('SIGINT') });
   assert.strictEqual(await engine.run(['once', '#7', '#8'], deps), 130);
-  assert.strictEqual(w.cp().tested, true);
+  // the reviewer's end is written; its routing is left for the next run, like any step after a stop
+  assert.deepStrictEqual(w.cp().last, { station: 'review', step: 'read', try: 1 });
   assert.ok(!w.reads.includes('issue 8'));
 });
 
@@ -503,11 +515,13 @@ test('a fault of the setup stops the engine: one line, the lock released, a non-
   w.queue.push(quiet, quiet);
   const a = cli(w);
   assert.strictEqual(await engine.run(['once', '#7', '#8'], a.deps), 1);
-  assert.strictEqual(a.out.filter((l) => /silences in a row/.test(l)).length, 1);
+  assert.strictEqual(a.out.filter((l) => /#7: two silences in a row/.test(l)).length, 1);
+  assert.strictEqual(a.out.filter((l) => /^paused by the engine since/.test(l)).length, 1, 'the faulting terminal says the machine is paused');
   assert.ok(!w.reads.includes('issue 8'), 'no other item is worked');
   assert.ok(!fs.existsSync(path.join(w.dir, 'lock')));
   assert.deepStrictEqual(takenOf(w), [[7, true], [8, false]]);
   w.queue.push(edit('seven'), edit('eight'));
+  assert.strictEqual(await engine.run(['resume'], cli(w).deps), 0); // the self-pause holds the next start back
   const again = cli(w);
   assert.strictEqual(await engine.run(['once'], again.deps), 0, text(again.out));
   assert.deepStrictEqual(takenOf(w), [[7, true], [8, true]]);
@@ -555,7 +569,7 @@ test('a saved request for a repository name that cannot be worked is said once, 
   const first = cli(w);
   assert.strictEqual(await engine.run(['once', '#7'], first.deps), 1);
   assert.strictEqual(first.out.filter((l) => l.includes('a/b$c#3')).length, 1);
-  assert.strictEqual(w.cp().tested, true);
+  assert.strictEqual(w.cp().reviewed, true);
   const later = cli(w);
   assert.strictEqual(await engine.run(['once'], later.deps), 0, text(later.out));
 });
@@ -570,7 +584,7 @@ test('a request written as the running engine lets go of its lock is not lost: t
   const a = cli(w, { now: () => { looks++; if (looks === 2) lock.release({ dir: w.dir, pid: 7777, bootId: 'boot-A', nonce: held.nonce }); return new Date(w.now); } });
   assert.strictEqual(await engine.run(['once', '#7'], a.deps), 0, text(a.out));
   assert.ok(!text(a.out).includes('handed to'));
-  assert.strictEqual(w.cp().tested, true);
+  assert.strictEqual(w.cp().reviewed, true);
   assert.deepStrictEqual(fs.readdirSync(path.join(w.dir, 'requests')), []);
   // the engine read its requests for the last time, and then one was written before it let go
   const w2 = world(t);
@@ -609,9 +623,9 @@ test('a bad request that cannot be removed does not keep the engine up', chmodDe
 
 test('realDeps carries every seam run uses, and the verbs are a table', () => {
   for (const key of ['stdout', 'guardOutput', 'cwd', 'env', 'exec', 'createGithub', 'pid', 'bootId', 'alive', 'now', 'sleep', 'onSignal']) assert.ok(key in engine.realDeps, key);
-  assert.deepStrictEqual(Object.keys(engine.VERBS), ['once', 'report']);
-  for (const verb of ['once', 'report']) {
-    assert.strictEqual(typeof engine.VERBS[verb].run, 'function', verb);
-    assert.strictEqual(typeof engine.VERBS[verb].usage, 'string', verb);
+  for (const v of ['once', 'report', 'status', 'pause', 'resume', 'check']) {
+    assert.ok(Object.hasOwn(engine.VERBS, v), v);
+    assert.strictEqual(typeof engine.VERBS[v].run, 'function', v);
+    assert.strictEqual(typeof engine.VERBS[v].usage, 'string', v);
   }
 });

@@ -21,9 +21,8 @@
 //     goes on with the rest; the exit code is then non-zero. An item queued behind another of its repository is tried again
 //     whenever an item ends, and an item named again by a request is tried again whatever it ended with. A held item with a
 //     question has its answers read on every start and once a minute while the process is up for another item, but it does
-//     not keep the process up itself; it makes the exit code non-zero. A tested item goes on only while it is at Merge;
-//     past Test with no Merge step ahead (or waiting at Accept) it is never run again by this part: named again, it prints
-//     one line saying so.
+//     not keep the process up itself; it makes the exit code non-zero. A tested or reviewed item goes on only while it is at
+//     Merge; past it (waiting at Accept) it is never run again by this part: named again, it prints one line saying so.
 //     A fault of the setup (two silences in a row, a second restart in the same step) ends the whole run: one line, exit 1,
 //     and the named items not yet taken keep their place for the next `engine once`.
 //   - The allowance gate. With no fresh allowance file (missing, unreadable, with no reserve, older than ten minutes, or
@@ -48,9 +47,13 @@ const claim = require('./lib/engine/claim');
 const checkpoint = require('./lib/engine/checkpoint');
 const shapes = require('./lib/engine/shapes');
 const report = require('./lib/engine/report');
-const { runItem } = require('./lib/engine/run-item');
+const { runItem, grantStep } = require('./lib/engine/run-item');
 const { atMerge } = require('./lib/engine/merge');
 const { stopped } = require('./lib/engine/item-state');
+const pause = require('./lib/engine/pause');
+const selfPause = require('./lib/engine/self-pause');
+const statusModule = require('./lib/engine/status');
+const checkModule = require('./lib/engine/check');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
@@ -140,6 +143,8 @@ async function once(args, deps) {
   const env = deps.env;
   let dir;
   try { dir = lock.engineDir(env); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  const heldBack = pausedAtStart(dir, deps, out);
+  if (heldBack !== null) return heldBack;
 
   const gate = checkoutOrigin(deps);
   if (gate === null) { out('engine once: this is not a checkout with an origin remote; type it in the repository the item is in'); return 2; }
@@ -207,11 +212,17 @@ async function engineMain({ deps, out, dir, slug, host, numbers, boot, said }) {
   const controller = new AbortController();
   let stoppedBy = null;
   const off = deps.onSignal ? deps.onSignal((name) => { stoppedBy = name; controller.abort('engine-restart'); }) : () => {};
+  // `engine pause --now` (#6388): the pause file says `now`, so the worker that runs is stopped; its end counts no try.
+  const pauseTimer = setInterval(() => { try { const p = pause.readPause(dir); if (p && p.now) controller.abort('pause'); } catch { /* read again next tick */ } }, deps.pausePollMs || pause.PAUSE_POLL_MS);
+  pauseTimer.unref();
   try {
     const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, machineId, account, signal: controller.signal });
     if (stoppedBy) return { code: SIGNAL_CODES[stoppedBy] || 130, goOn: false };
+    const paused = fault ? null : pause.readPause(dir);
+    if (paused) { for (const l of pauseLinesOf(paused, dir, deps)) out(l); return { code: failed ? 1 : 0, goOn: false }; }
     return { code: failed ? 1 : 0, goOn: !fault };
   } finally {
+    clearInterval(pauseTimer);
     off();
   }
 }
@@ -234,8 +245,8 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   const asked = new Set(); // held items whose answers were read: read again on the minute, which they do not keep up
   let failed = false;
 
-  // A move a killed engine left half-written is completed before anything is taken: a held or tested item may not be run
-  // again, so nothing later would write its last event. A folder whose checkpoint is another item's is left alone.
+  // A move a killed engine left half-written is completed before anything is taken: a held, tested or reviewed item may not
+  // be run again, so nothing later would write its last event. A folder whose checkpoint is another item's is left alone.
   for (const name of itemFolders(dir)) {
     const item = path.join(dir, 'items', name);
     let cp;
@@ -271,8 +282,8 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
         continue;
       }
       const m = cp && typeof cp.item === 'string' ? /^([^#\s]+\/[^#\s]+)#([1-9]\d*)$/.exec(cp.item) : null;
-      // a held item with a question is read again (its answers), a tested one only while it is at Merge
-      const idle = cp && (cp.held ? !cp.question : cp.tested === true && !atMerge(cp));
+      // a held item with a question is read again (its answers), a tested or reviewed one only while it is at Merge
+      const idle = cp && (cp.held ? !cp.question : (cp.tested === true || cp.reviewed === true) && !atMerge(cp));
       if (!m || idle || settled.has(cp.item) || waiting.has(cp.item) || asked.has(cp.item)) continue;
       const entry = named.find((e) => e.repo === m[1] && e.number === Number(m[2]));
       return { repo: m[1], number: Number(m[2]), named: false, host: entry ? entry.host || HUB : null };
@@ -284,6 +295,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
 
   for (;;) {
     if (await stopped(signal)) return { failed };
+    if (pause.readPause(dir)) return { failed };
     takeIn();
     const item = nextItem();
     if (!item) {
@@ -317,12 +329,23 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
         exec: deps.exec, print: out, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, settingsDir: path.join(dir, 'settings'),
         launchWorker: deps.launchWorker, runTestCommand: deps.runTestCommand, workerDeps: deps.workerDeps, claimIssue: deps.claimIssue, between: takeIn,
         quietWaits: quiet, onTaken: () => paths.markTaken(dir, { repo: item.repo, number: item.number }),
+        beforeStep: (s, cp) => beforeStep(dir, s, cp),
       },
       signal,
     });
     if (result.taken) paths.markTaken(dir, { repo: item.repo, number: item.number });
+    if (result.end === 'paused') return { failed };
     if (result.end === 'interrupted') return { failed };
-    if (result.stop) return { failed: true, fault: true };
+    // the self-pause (storyboard 13) is written before the run returns; one that could not be written is printed, and the run
+    // still ends as a fault of the setup
+    if (result.stop) {
+      try {
+        for (const line of selfPause.selfPause({ dir, fault: { reason: result.reason, item: result.item, step: result.step, outputs: result.outputs, text: result.text, host: itemHost }, github: githubFor(item.repo), now: deps.now, account: account.name })) out(line);
+        const now = pause.readPause(dir);
+        if (now) for (const l of pauseLinesOf(now, dir, deps)) out(l);
+      } catch (err) { out(`the engine could not pause itself (${collapse(err.message, 200)}); the item stays at its checkpoint`); }
+      return { failed: true, fault: true };
+    }
     if (result.end === 'waiting' && STAY_UP.has(result.reason)) { waiting.add(key); continue; }
     if (result.end === 'waiting' && result.reason === 'queued') { queued.add(key); continue; }
     if (result.end === 'held') asked.add(key); else settled.add(key);
@@ -331,15 +354,126 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   }
 }
 
+// The pause lines, as every place that says "paused" prints them (each through `out`): all of `pauseLines`, with the answers that wait.
+const pauseLinesOf = (p, dir, deps) => pause.pauseLines(p, { answers: pause.answersWaiting(dir).length, home: deps.env.HOME });
+
+// The engine's own pause whose comment did not land (#6388): posted on the next engine start, before anything else is touched -> lines.
+// pause.json is a file on disk, not the engine's word: its item is posted on only when its repository is one the engine knows
+// (repositories.json) and reads as owner/name, so a file someone else wrote cannot point the post at another repository.
+const SLUG = /^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
+function postMissingComment(dir, p, deps) {
+  try {
+    const m = /^([^#\s]+)#[1-9]\d*$/.exec(typeof p.item === 'string' ? p.item : '');
+    if (m && !(SLUG.test(m[1]) && paths.readRepositories(dir).includes(m[1]))) {
+      return ['the pause names an item this engine does not know, so its comment is not posted; `engine status` shows the pause'];
+    }
+    return selfPause.postSelfComment({ dir, pause: p, github: deps.createGithub({ host: typeof p.host === 'string' && p.host ? p.host : HUB }), own: true });
+  } catch (err) {
+    const n = /#(\d+)$/.exec(typeof p.item === 'string' ? p.item : '');
+    return [`the engine could not post its pause${n ? ` on #${n[1]}` : ''} (${collapse(err.message, 200)}); \`engine status\` shows the pause`];
+  }
+}
+
+// `engine once` while paused: the line and exit 0, before the remote, the lock or the named list is touched -> exit code | null.
+function pausedAtStart(dir, deps, out) {
+  const p = pause.readPause(dir);
+  if (!p) return null;
+  const retry = p.by === 'engine' && !p.damaged && p.commented !== true ? postMissingComment(dir, p, deps) : [];
+  for (const l of pauseLinesOf(p, dir, deps)) out(l);
+  for (const line of retry) out(line);
+  return 0;
+}
+
+// Asked by `runItem` before every step: a pause ends the item's run there, at the checkpoint -> a result | null. Then the
+// grant and the ending are run-item.js's (`grantStep`).
+async function beforeStep(dir, s, cp) {
+  const p = pause.readPause(dir);
+  if (p) return { end: 'paused', reason: 'pause', text: pause.pauseText(p) };
+  return grantStep(s, cp);
+}
+
+// The boot id for `pause`, `resume` and `status`, which only use it to name the running step: one that cannot be read is
+// unknown (null), and the command still goes on -> string | null.
+function bootOrNull(deps) {
+  try {
+    const boot = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
+    return boot === undefined ? null : boot;
+  } catch { return null; }
+}
+
+// `pause` and `resume` (#6388): the pause file's two commands, in lib/engine/pause.js.
+const pauseVerbOf = (command) => async (args, deps) => {
+  const out = (line) => deps.stdout(`${line}\n`);
+  let dir;
+  try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  return command(args, { dir, out, now: deps.now, env: deps.env, bootId: bootOrNull(deps), alive: deps.alive, sleep: deps.sleep });
+};
+const pauseVerb = pauseVerbOf(pause.pauseCommand);
+const resumeVerb = pauseVerbOf(pause.resumeCommand);
+
+// `status` (#6388): read-only. A credential that cannot be read is refused before the engine's folder is touched.
+async function statusVerb(args, deps) {
+  const out = (line) => deps.stdout(`${line}\n`);
+  if (args.length) { out(statusModule.USAGE_STATUS); return 2; }
+  let dir;
+  try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  const github = deps.createGithub({ host: HUB });
+  try { github.token(); } catch (err) {
+    if (err instanceof claim.NoCredentialError) { out(`engine status: refused · ${collapse(err.message, 300)}`); return 1; }
+    throw err;
+  }
+  const result = statusModule.statusLines({ dir, github, now: deps.now, env: deps.env, bootId: bootOrNull(deps), alive: deps.alive, machine: deps.machine || os.hostname(), proc: shapes.loadProcess() });
+  for (const line of result.lines) out(line);
+  return result.code;
+}
+
+// `check [#N]` (#6388): reads the backlog's labels, or admit's verdict for one item; claims nothing. The origin gate is `once`'s;
+// a credential that cannot be read is refused before anything is written, then the repository is added to repositories.json.
+async function checkVerb(args, deps) {
+  const out = (line) => deps.stdout(`${line}\n`);
+  const number = args.length === 1 && /^#?[1-9]\d*$/.test(args[0]) ? Number(args[0].replace('#', '')) : null;
+  if (args.length > 1 || (args.length === 1 && !(number !== null && number <= GRAPHQL_INT_MAX))) { out(checkModule.USAGE_CHECK); return 2; }
+  const env = deps.env;
+  let dir;
+  try { dir = lock.engineDir(env); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  const gate = checkoutOrigin(deps);
+  if (gate === null) { out('engine check: this is not a checkout with an origin remote; type it in the repository to check'); return 2; }
+  if (!gate.spec) { out(gate.refusal ? `engine check: ${collapse(gate.refusal, 400)}` : 'engine check: the origin remote is not a GitHub repository'); return 2; }
+  const slug = `${gate.spec.owner}/${gate.spec.repo}`;
+  const github = deps.createGithub({ host: gate.spec.host });
+  try { github.token(); } catch (err) {
+    if (err instanceof claim.NoCredentialError) { out(`engine check: refused · ${collapse(err.message, 300)}`); return 1; }
+    throw err;
+  }
+  paths.addRepository(dir, slug);
+  const proc = shapes.loadProcess();
+  const result = number === null
+    ? checkModule.checkRepository({ github, slug, dir })
+    : checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), proc });
+  for (const line of result.lines) out(line);
+  return result.code;
+}
+
 // The report is given the checkout's origin so it finds each repository's host the way workLoop does.
 const runReport = (args, deps) => report.runReport(args, { ...deps, checkoutOrigin: () => checkoutOrigin(deps) });
-const VERBS = { once: { run: once, usage: USAGE }, report: { run: runReport, usage: report.USAGE } };
+
+const VERBS = {
+  once: { run: once, usage: USAGE },
+  report: { run: runReport, usage: report.USAGE },
+  status: { run: statusVerb, usage: statusModule.USAGE_STATUS },
+  pause: { run: pauseVerb, usage: pause.USAGE_PAUSE },
+  resume: { run: resumeVerb, usage: pause.USAGE_RESUME },
+  check: { run: checkVerb, usage: checkModule.USAGE_CHECK },
+};
+
+// One usage line per verb, from the rows of VERBS: what a command that names no verb, or an unknown one, prints. `USAGE` stays `once`'s.
+const usageLinesOf = () => Object.values(VERBS).map((v) => v.usage);
 
 async function run(argv, deps = realDeps) {
   if (deps.guardOutput) deps.guardOutput();
   const verb = argv[0];
   const entry = typeof verb === 'string' && Object.hasOwn(VERBS, verb) ? VERBS[verb] : null;
-  if (!entry) { deps.stdout(`${USAGE}\n`); return 2; }
+  if (!entry) { for (const line of usageLinesOf()) deps.stdout(`${line}\n`); return 2; }
   try { return await entry.run(argv.slice(1), deps); } catch (err) {
     deps.stdout(`${collapse(faultText(err), 300)}\n`);
     return 1;

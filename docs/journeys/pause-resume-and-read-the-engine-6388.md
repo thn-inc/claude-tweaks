@@ -1,0 +1,83 @@
+---
+files:
+  - plugin/bin/engine.js
+  - plugin/bin/lib/engine/pause.js
+  - plugin/bin/lib/engine/self-pause.js
+  - plugin/bin/lib/engine/status.js
+  - plugin/bin/lib/engine/check.js
+  - plugin/bin/lib/engine/end.js
+  - plugin/bin/lib/engine/liveness.js
+  - plugin/bin/lib/engine/run-item.js
+  - tests/bin-lib/engine/pause.test.js
+  - tests/bin-lib/engine/status.test.js
+  - tests/bin-lib/engine/check.test.js
+---
+
+# Pause, Resume and Read the Engine With `engine pause`, `status` and `check`
+
+**Persona:** the maintainer of a repository the engine works on. They are at a terminal on the machine the engine runs on and are about to close the lid, change a convention document, or find out why an issue has sat untouched since morning.
+**Goal:** stop new work without losing any, see in one screen what the engine holds and why it starts nothing, and learn before granting an issue whether the engine would take it.
+**Entry point:** `node plugin/bin/engine.js status` (then `pause`, `pause --now`, `resume`, `check`, `check #N`).
+**Success state:** `engine status` shows `setup: complete` and nothing under `waiting for you`, and after `engine resume` the line reads `resumed. The running engine goes on (since {HH:MM}).`
+
+## Steps
+
+### 1. Read what the engine holds
+- **URL:** `engine status`
+- **Action:** type it. A header line (`engine {version} · running since {HH:MM} | not running · account {name} · room above your reserve: ...`) is followed by the quiet floor: every reason nothing new starts, one per line (`paused by you since ...`, `setup: ...`, `switched off in {owner/name}: nothing new is taken`, `not admitting in {owner/name}: {k} questions wait for you`, `no engine is running on this machine · 1 answer waits on #N ...`), or `setup: complete` when there is none. Four sections follow: `working`, `waiting for tokens`, `waiting for you · answer in a comment on the issue, as its first line`, and `claimed by the engine, with no checkpoint on this machine`.
+- **Should feel:** like reading a ward board. Each item sits under exactly one heading, and the floor says why nothing starts before the maintainer has to ask.
+- **Should understand:**
+  - `status` never starts, stops, writes or creates anything. It works with no engine running and before the machine was ever set up.
+  - A claim it cannot read is listed with the error and the command exits 1, so the list is never silently short.
+- **Red flags:**
+  - An item under two headings.
+  - A floor that is empty while nothing runs.
+  - A file or folder created in the engine's folder by `status`.
+
+### 2. Pause before leaving
+- **URL:** `engine pause`, then `engine pause --now`
+- **Action:** type `engine pause`. The running step finishes; nothing new starts: `paused. The running step finishes ({step} on #N); nothing new starts. Survives a restart and a login.` When it cannot wait, type `engine pause --now` (also on an existing `pause`). The worker is stopped, its tokens are counted, and the step starts again on resume.
+- **Should feel:** safe to type at any moment. A second `pause` says `already paused: ...` and changes nothing.
+- **Should understand:**
+  - The pause is a file, so it survives a reboot and a login. An engine meeting it ends its run after the step and exits 0.
+  - `--now` never replaces a pause the engine took itself. It only escalates one the maintainer typed.
+- **Red flags:**
+  - A second `paused` event for one pause.
+  - A worker started after `paused.` was printed.
+  - A step's tokens counted twice after `--now`.
+
+### 3. Read and mend a pause the engine took itself
+- **URL:** the floor line `paused by the engine since {HH:MM} · two silences in a row on {step} (#N)` (or `· two restarts in the middle of {step}`), and the comment on the issue
+- **Action:** read the next line (`the two workers' output: ~/... · mend the setup, then \`engine resume\``), mend the setup, then type `engine resume`.
+- **Should feel:** told, not surprised. Exactly one comment on the issue says the engine paused itself and that nothing moves in any repository until `engine resume`.
+- **Should understand:**
+  - A comment that failed to post is posted on the next start that meets the pause, exactly once.
+  - `engine resume` with nothing paused says `not paused; there is nothing to resume` and exits 0.
+- **Red flags:**
+  - Two self-pause comments on one issue.
+  - No comment at all after a start that met the pause.
+  - A local path in the comment.
+
+### 4. Ask before granting
+- **URL:** `engine check` in a checkout, then `engine check #N`
+- **Action:** `engine check` counts the repository's open single issues into one row each (would be taken, the reasons it refuses, held), says `switched off in {owner/name}` when the card says `engine: off`, compares its count with the v6 driver's on the same labels, and lists the guarded paths that differ between the card and `merge-sensitive-paths`. `engine check #N` gives one line: `would be taken`, `would be taken when its turn comes`, `would be taken · it waits for room: ...`, `would be taken once a question is answered · ...`, `not taken until its repository's setup is mended · ...`, or `refused · {reason}: ...`.
+- **Should feel:** decisive. One line per issue, naming the reason that decided it.
+- **Should understand:**
+  - The card, the convention documents and the policy are read from main on GitHub, so an edit in the checkout changes nothing until it is merged.
+  - A refused or unmended issue exits 1. One that would be taken (now or later) exits 0.
+- **Red flags:**
+  - `check` claiming, labelling or commenting on anything.
+  - A refusal with no reason named.
+
+### 5. Watch a removed grant end its claim
+- **URL:** `engine status` after the maintainer removes `auto:build` (or `ready`, or the size label) from an issue the engine claimed but holds no checkpoint for
+- **Action:** name the issue to `engine once #N`. It is refused (`not-granted`, `not-ready` or `not-small`), and the claim is ended with one closing comment. The issue leaves the `claimed by the engine` section.
+- **Should feel:** tidy. Taking the grant back is enough, and nothing needs releasing by hand.
+- **Should understand:** an end interrupted halfway (a paused engine, a failed comment) keeps its checkpoint. The next run finishes it without a second comment.
+- **Red flags:**
+  - A claim that stays after the grant is gone.
+  - Two closing comments.
+  - A closing comment posted after a later run re-claimed the issue.
+
+## Origin
+- Created during the build of #6388 (run `2026-12-01T054210-spec-6388`), which added `engine pause [--now]`, `engine resume`, `engine status`, `engine check [#N]`, the engine's self-pause with its comment, and the end of an unheld claim whose grant was removed.

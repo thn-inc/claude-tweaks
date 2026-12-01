@@ -4,7 +4,7 @@
 // written for workers. Each short document's first line names its long source and the SHA-256 of that source,
 // so a change to the long document shows up as a stale short one; and the documents one item can be handed
 // together must stay within the process data's `convention` material limit. A test runs this check, and
-// `engine status` reads the same check.
+// `engine status` reads its size rule (`normalise`, `conventionLimit`) over each card's documents on main.
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');

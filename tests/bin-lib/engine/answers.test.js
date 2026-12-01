@@ -134,10 +134,11 @@ const ALREADY = 'This question was already answered; this /answer was not carrie
 
 // Held at Merge's facts step for a guarded file: Build and Test ran, Review passed, the pull request is open, CI green.
 async function held(t) {
-  const w = world(t, { ghCap: GH_CAP });
+  const w = world(t, { ghCap: GH_CAP, autoCi: false, granted: false });
   w.queue.push({ act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, '.github', 'workflows'), { recursive: true }); fs.appendFileSync(path.join(workDir, '.github', 'workflows', 'test.yml'), '# the change\n'); }, card: cardText('done') });
-  assert.strictEqual((await go(w)).end, 'tested');
-  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  w.untilMerge = false; // on into Merge from here
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), reviewed: true, last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
   fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify({ v: 1, readings: { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'The diff changes only what the issue asks.' }, findings: [] }));
   const issue = w.issues.get(7);
   issue.labels = [...issue.labels, LABELS.AUTO_MERGE];
@@ -234,7 +235,7 @@ test('a change answer to a gap hold hands the next worker the start it was held 
   comment(w, '/answer change take the first reading');
   let seen = null;
   w.queue.push({ act: ({ workDir }) => { seen = fs.readFileSync(a(workDir), 'utf8'); fs.appendFileSync(a(workDir), '// the change\n'); }, card: cardText('done') });
-  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual((await go(w)).end, 'reviewed'); // Build, Test and Review again
   // the held try started from the base with no card: its edits are not in the tree, so its card is not handed over
   assert.strictEqual(seen, 'module.exports = 1;\n');
   const input = w.launches[1].input;
