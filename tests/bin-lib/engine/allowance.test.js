@@ -144,3 +144,17 @@ test('waitingText for a valid file with no room names which allowance is short',
   assert.match(al.waitingText(both, ACCOUNT), /weekly/);
   assert.strictEqual(al.waitingText(read(setup(good())), ACCOUNT), '');
 });
+
+test('waitingText for no file names the allowance file and the account', () => {
+  const dir = setup();
+  const file = path.join(dir, 'allowance.json');
+  assert.strictEqual(read(dir).path, file);
+  assert.strictEqual(al.waitingText(read(dir), ACCOUNT), `starting no worker: there is no allowance file at ${file}; the engine cannot see how much room account primary has`);
+  const f = good(); delete f.reserve;
+  const nr = setup(f);
+  assert.strictEqual(al.waitingText(read(nr), ACCOUNT), `starting no worker: the allowance file at ${path.join(nr, 'allowance.json')} has no reserve; the engine cannot see how much room account primary has`);
+  const bad = setup(undefined, '{ no');
+  assert.strictEqual(al.waitingText(read(bad), ACCOUNT), `starting no worker: the allowance file at ${path.join(bad, 'allowance.json')} cannot be read (allowance.json does not parse); the engine cannot see how much room account primary has`);
+  // storyboard 2's stale line is unchanged
+  assert.strictEqual(al.waitingText(read(setup(good({ readAt: minutesBefore(14) }))), ACCOUNT), 'starting no worker: the allowance file is 14 minutes old');
+});

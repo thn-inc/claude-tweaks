@@ -5,9 +5,9 @@
 //    missing, unreadable (does not parse, fails validateAllowance, or a readAt that is not a date or lies more than a
 //    minute ahead), no-reserve, stale (readAt more than ten minutes before `now`; the file's mtime is never used),
 //    other-account. `now` is injected. An age of exactly ten minutes is not older.
-//  - noFile(reason): missing, unreadable and no-reserve count as "no file" (storyboard 12): a hand run prints the
-//    refusal and starts no worker, and --unchecked overrides these and nothing else. stale and other-account wait
-//    with or without --unchecked, and a valid file's reserve test (roomFor) always applies.
+//  - noFile(reason): missing, unreadable and no-reserve count as "no file". With no file, as with a stale file, no
+//    worker starts and the item waits (storyboard 12); no override exists. A valid file's reserve test (roomFor)
+//    always applies. Every failure result carries `path`, the allowance file's absolute path.
 const path = require('node:path');
 const files = require('./files');
 const { validateAllowance } = require('./shapes');
@@ -23,13 +23,15 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\
 const { oneLine } = files;
 
 const allowanceFile = (dir) => path.join(dir, 'allowance.json');
-const no = (reason, detail, extra = {}) => ({ ok: false, reason, detail, ...extra });
+const noAt = (file, reason, detail, extra = {}) => ({ ok: false, reason, detail, path: file, ...extra });
 
 // `account` is the engine's account name, or { name, source } as events.js's accountName gives it.
 function readAllowance({ dir, now, account }) {
   const name = account && typeof account === 'object' ? account.name : account;
+  const file0 = allowanceFile(dir);
+  const no = (reason, detail, extra = {}) => noAt(file0, reason, detail, extra);
   let text;
-  try { text = files.readText(allowanceFile(dir)); } catch (err) { return no('unreadable', oneLine(err.message)); }
+  try { text = files.readText(file0); } catch (err) { return no('unreadable', oneLine(err.message)); }
   if (text === null) return no('missing', 'there is no allowance file');
   let file;
   try { file = JSON.parse(text); } catch (err) { return no('unreadable', 'allowance.json does not parse'); }
@@ -69,10 +71,13 @@ function waitingText(result, account) {
     return `starting no worker: ${oneLine(result.file[key + 'Left'])} ${room.short === 'weekly' ? 'weekly' : 'five-hour'} points are left and the reserve is ${oneLine(result.file.reserve[key])}`;
   }
   const lead = 'starting no worker:';
+  const accName = oneLine(account && typeof account === 'object' ? account.name : account);
+  const where = files.collapse(result.path); // a path is worth more than oneLine's 80 characters
+  const blind = `; the engine cannot see how much room account ${accName} has`;
   switch (result.reason) {
-    case 'missing': return `${lead} there is no allowance file`;
-    case 'no-reserve': return `${lead} the allowance file has no reserve`;
-    case 'unreadable': return `${lead} the allowance file cannot be read (${oneLine(result.detail)})`;
+    case 'missing': return `${lead} there is no allowance file at ${where}${blind}`;
+    case 'no-reserve': return `${lead} the allowance file at ${where} has no reserve${blind}`;
+    case 'unreadable': return `${lead} the allowance file at ${where} cannot be read (${oneLine(result.detail)})${blind}`;
     case 'stale': return `${lead} the allowance file is ${result.ageMinutes} minutes old`;
     case 'other-account': {
       const acc = account && typeof account === 'object' ? account : { name: account, source: null };
