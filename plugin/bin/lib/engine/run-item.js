@@ -1,5 +1,5 @@
 'use strict';
-// The engine's step machine (#6384, #6385): one item from admit to a passed Review, and the same path after a stop. The loop keeps
+// The engine's step machine (#6384, #6385): one item from admit through Review and Merge (#6386), and the same path after a stop. The loop keeps
 // nothing between steps that is not on disk: every pass reads the checkpoint, decides the next step from it, and writes the
 // move; resuming after a stop is the same path as going on. The step is read from `last` ({station, step, try}) and `ends`
 // (the visit's tries that ended badly):
@@ -151,10 +151,13 @@ function endUnheld(s, lacksGrant = null) {
 // an end begun earlier is finished, and an item whose `auto:build` grant was removed is stopped (storyboard 13; end.js). A
 // failed label read throws GithubError: runItem's `failure` ends the run with nothing changed (fail closed). At Merge the
 // station reads the grant itself before each step up to land (merge.js runMerge), and after the merge a removed grant ends
-// nothing, so a Merge step is left to it.
+// nothing, so a Merge step is left to it. The exception is a HELD item at a Merge step before land: runMerge never runs for a
+// held item (its answers are carried instead), so the grant is read here, and a removal is a stop, never a hold.
+const BEFORE_LAND = ['open', 'ci', 'facts', 'land'];
 function grantStep(s, cp) {
   if (cp.ending) return endMod.endFor(s, cp.ending.reason);
-  if (merge.phaseOfMerge(cp) !== null) return null;
+  const mergePhase = merge.phaseOfMerge(cp);
+  if (mergePhase !== null && !(cp.held && !cp.mergeCommit && BEFORE_LAND.includes(mergePhase))) return null;
   if (!issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD)) return endMod.endFor(s, 'grant-removed');
   return null;
 }
@@ -638,7 +641,8 @@ function lastReview(s, cp) {
 
 // The routing of a pass, from disk, so going on and resuming are one path. The reply is merged into findings.json once
 // (`pass.worker` names the reviewer it came from); outside defects are filed one by one, each state written at once, so a
-// stop between them files none twice; then the open findings send the item back to Build, or none ends it reviewed.
+// stop between them files none twice; then the open findings send the item back to Build, or none marks it `reviewed` and the
+// loop goes on into Merge.
 async function routePhase(s, cp) {
   let doc = readDoc(s);
   const last = lastReview(s, cp);
@@ -724,13 +728,14 @@ async function drive(s) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     if (s.deps.between) s.deps.between();
     const cp = checkpoint.readCheckpoint(s.itemDir);
-    // a question posted by a hold whose move a kill cut off, and no hold now: withdrawn in one line
-    if (cp.asking && !cp.held) { withdrawAsking(s, cp); continue; }
-    // an end without a merge that did not finish (a failed release keeps the folder and `ending`): it is repeated, not held
-    if (cp.ending) return { ...endMod.endFor(s, cp.ending.reason), taken: true };
-    // the pause and the grant (engine.js beforeStep), before an answer is carried out or a step is run
+    // the pause first, then the grant and an unfinished end (engine.js beforeStep -> grantStep), before anything is written
     const gate = s.deps.beforeStep ? await s.deps.beforeStep(s, cp) : null;
     if (gate) return { ...gate, taken: true };
+    // a question posted by a hold whose move a kill cut off, and no hold now: withdrawn in one line
+    if (cp.asking && !cp.held) { withdrawAsking(s, cp); continue; }
+    // an end without a merge that did not finish (a failed release keeps the folder and `ending`): it is repeated, not held;
+    // grantStep does it for a caller with a gate, so this is for one whose deps have no beforeStep
+    if (cp.ending) return { ...endMod.endFor(s, cp.ending.reason), taken: true };
     // a held item: its answers and the hand actions on it are carried out (answers.js); none, and it is said and left as it is
     if (cp.held) {
       const carried = await answers.carry(s, cp, { tripBack, materialOf });
@@ -790,7 +795,7 @@ async function failure(s, err) {
 //    `beforeStep(s, cp)` is asked before every step of the loop: a result it returns ends the run with that result (end 'paused').
 // -> { end: 'merged' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused' | 'stopped', reason, text, taken, stop?, before? };
 //    `stop` is true when the fault is the setup's and ends the engine's run, not only the item's; `before` when the item was
-//    held or reviewed already.
+//    held already, or merged and waiting at Accept.
 //    The types also include 'paused' (the pause file is there) and 'stopped' (its grant was removed: end.js).
 async function runItem({ ctx, deps, signal }) {
   let s;
