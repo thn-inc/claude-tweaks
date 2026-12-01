@@ -721,3 +721,28 @@ test('engine report takes no argument', async () => {
   assert.strictEqual(code, 2);
   assert.strictEqual(out.join(''), 'usage: engine report\n');
 });
+
+test('the example run makes one lane read, with the period start encoded', async () => {
+  const r = await runOnce(exampleFolder());
+  const argvs = r.calls.filter((c) => c.args).map((c) => c.args);
+  assert.deepStrictEqual(argvs, [[
+    '--paginate',
+    `repos/thn-inc/claude-tweaks/issues?state=closed&labels=size:low&since=${encodeURIComponent('2026-12-09T09:08:01.120Z')}&per_page=100`,
+    '--jq', '.[] | select(.pull_request == null) | {number, closed_at, state_reason}',
+  ]]);
+});
+
+test('laneCount encodes a since with an offset', () => {
+  const seen = [];
+  const github = { api: (a) => { seen.push(a); return { stdout: '', failure: null, status: null }; } };
+  report.laneCount({ github, repos: ['o/r'], since: '2026-12-09T09:00:00+01:00', until: '2026-12-10T00:00:00Z', engineMerged: new Set() });
+  assert.ok(seen[0][1].includes('since=2026-12-09T09%3A00%3A00%2B01%3A00&'), seen[0][1]);
+});
+
+test('an invalid weights file notice is collapsed to 160 characters', async () => {
+  const dir = exampleFolder({ 'weights.json': JSON.stringify({ v: 1, junk: 'x'.repeat(400) }) });
+  const r = await runOnce(dir);
+  const line = r.text.split('\n').find((l) => l.includes('weights.json is not valid'));
+  assert.ok(line, r.text);
+  assert.ok(line.length < 260, String(line.length));
+});

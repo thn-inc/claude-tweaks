@@ -241,7 +241,7 @@ function figures({ facts, weighed, weights, baseline: base, process: proc }) {
   const notices = [];
   if (!w) {
     notices.push(weights && weights.invalid !== undefined
-      ? `weights.json is not valid (${weights.invalid}): tokens only` : 'no weights file: tokens only');
+      ? `weights.json is not valid (${files.collapse(weights.invalid, 160)}): tokens only` : 'no weights file: tokens only');
   }
   const tooFew = merged.length < baseline.THIN_BELOW;
   if (tooFew) notices.push('too few items to read the bar');
@@ -470,7 +470,7 @@ function laneCount({ github, repos, since, until, engineMerged }) {
   let v6 = 0;
   try {
     for (const slug of repos) {
-      const r = github.api(['--paginate', `repos/${slug}/issues?state=closed&labels=size:low&since=${since}&per_page=100`,
+      const r = github.api(['--paginate', `repos/${slug}/issues?state=closed&labels=size:low&since=${encodeURIComponent(since)}&per_page=100`,
         '--jq', '.[] | select(.pull_request == null) | {number, closed_at, state_reason}']);
       if (r.failure || r.status || typeof r.stdout !== 'string') return { v6: null };
       for (const line of r.stdout.split(/\r?\n/)) {
@@ -497,12 +497,13 @@ async function runReport(args, deps) {
   const fig = figures({ facts, weighed, weights: inputs.weights, baseline: inputs.baseline, process: proc });
   let lanes = { v6: null };
   if (facts.period && facts.now !== null) {
-    try {
-      const github = deps.createGithub({ host: 'github.com' });
+    let github = null;
+    try { github = deps.createGithub({ host: 'github.com' }); } catch { github = null; }
+    if (github !== null) {
       const repos = [...new Set([...facts.loop.filter((f) => f.inPeriod), ...facts.named].map((f) => f.repo))].sort();
       const until = new Date(Math.min(Date.parse(facts.period.end), Date.parse(facts.now))).toISOString();
       lanes = laneCount({ github, repos, since: facts.period.start, until, engineMerged: fig.engineMerged });
-    } catch { lanes = { v6: null }; }
+    }
   }
   deps.stdout(render({ figures: fig, readResult, unweighted: weighed.unweighted, lanes }));
   return 0;
