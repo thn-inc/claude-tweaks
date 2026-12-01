@@ -33,6 +33,7 @@ const workspace = require('./workspace');
 const claim = require('./claim');
 const facts = require('./facts');
 const end = require('./end');
+const { latest, PUSH_WAIT } = require('./merge');
 const { MAX_AGE_MS } = require('./allowance');
 const { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, readComment, answerBatch, replier, decidedEvent } = require('./answers');
 const { stopped, interruptedEnd, mv, put, endWaits, waitFor, commitMessage, closePullIfOpen, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
@@ -212,7 +213,8 @@ function askAccept(s, cp) {
 // The second question, pure: a take-out that cannot land. why: { kind: 'unclean', merges: ['#19', ...], pr? } (pr: the revert
 // pull request main moved under, left open)
 // | { kind: 'red', pr, detail } | { kind: 'no-run', pr, minutes } | { kind: 'hand' } (merged by hand, not as one commit the
-// engine can revert). Every input is already scrubbed.
+// engine can revert) | { kind: 'refused', pr, detail } (GitHub answered the merge call and did not merge) | { kind: 'closed', pr }
+// (the revert pull request closed without a merge, by someone). Every input is already scrubbed.
 // No merge named (a rename, history the pathspec does not follow): the sentence still names who changed the lines.
 const joinAnd = (xs) => (xs.length === 0 ? 'other changes on main' : xs.length === 1 ? xs[0] : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 function againText({ repoName, number, ask, why }) {
@@ -220,6 +222,8 @@ function againText({ repoName, number, ask, why }) {
   if (why.kind === 'hand') first = `The merge of #${number} cannot be taken out by the engine: it was merged by hand, not as a single commit the engine can revert cleanly.`;
   else if (why.kind === 'unclean' && Number.isInteger(why.pr)) first = `The merge of #${number} can no longer be taken out cleanly: ${joinAnd(why.merges)} changed the same lines since its revert, pull request #${why.pr}, was cut. It is left open for reading.`;
   else if (why.kind === 'unclean') first = `The merge of #${number} can no longer be taken out cleanly: ${joinAnd(why.merges)} changed the same lines since.`;
+  else if (why.kind === 'refused') first = `GitHub did not merge the revert of #${number}'s merge: pull request #${why.pr}, ${why.detail}. It is left open for reading.`;
+  else if (why.kind === 'closed') first = `The revert of #${number}'s merge was closed without a merge: pull request #${why.pr}. Nothing was taken out.`;
   else if (why.kind === 'red') first = `The revert of #${number}'s merge did not pass its CI run: pull request #${why.pr}, ${why.detail}. It is left open for reading.`;
   else first = `The revert of #${number}'s merge started no CI run: pull request #${why.pr}, ${why.minutes} minutes after it was opened. It is left open for reading.`;
   const offers = AGAIN_OFFERS.map((w) => `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)}${WORDS[w].again}`);
@@ -428,7 +432,6 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
 // A failed write is a fault of the setup at `accept · ask`; the next pass repeats the step it is at. A take-out that cannot
 // land (an unclean revert, a red run, no run ten minutes after the open) is asked about once more: askAgain.
 const takeOutTitle = (s) => s.scrub(`Revert: ${commitMessage(s)}`);
-const latestRun = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b : a), null);
 const sayTakeOut = (s, text) => sayColumns(s, `${'accept'.padEnd(21)}take-out: ${text}`);
 
 // The answer (and a `pushing` whose branch is not on GitHub: a kill before the push). -> null | a result.
@@ -478,11 +481,12 @@ async function openRevert(s, cp) {
 async function revertCi(s, cp) {
   const t = cp.takeOut;
   const pr = pulls.pull(s.github, s.slug, t.pr);
+  if (pr.state === 'closed' && !pr.merged) return askAgain(s, cp, { kind: 'closed', pr: t.pr }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
   const { ci } = checkpoint.readAdmit(s.itemDir).projectCard;
   const runs = pulls.runsFor(s.github, s.slug, { workflow: ci.workflow, headSha: t.commit });
   if (runs.some((r) => r.event === 'push')) {
     if (await stopped(s.signal)) return interruptedEnd(s);
-    return waitFor(s, 'setup', 'the card\'s workflow starts on a push; the engine needs CI that starts on a pull request', { scope: 'repo' });
+    return waitFor(s, 'setup', PUSH_WAIT, { scope: 'repo' });
   }
   // main moved onto the same lines after the revert was cut: GitHub starts no run for it, and it would never merge
   if (pr.mergeable === false) {
@@ -495,7 +499,7 @@ async function revertCi(s, cp) {
       put(s, { takeOut: { ...t, probed: head } });
     }
   }
-  const run = latestRun(runs.filter((r) => r.event === 'pull_request'));
+  const run = latest(runs.filter((r) => r.event === 'pull_request'));
   if (!run) {
     const opened = Date.parse(pr.createdAt);
     if (Number.isFinite(opened) && s.now() - opened >= MAX_AGE_MS) {
@@ -520,12 +524,18 @@ async function revertCi(s, cp) {
   return askAgain(s, cp, { kind: 'red', pr: t.pr, detail: `CI run ${run.id} did not pass` }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
 }
 
+// A pull request merged already (a kill after the merge call, or a merge by hand) is read back, never merged twice, and is
+// recorded only when its head is the engine's revert commit. One closed without a merge is asked about once more, as is a
+// merge GitHub answered and refused (a required review, a branch that must be up to date): nothing the next pass repeats.
 function mergeRevert(s, cp) {
   const t = cp.takeOut;
   const pr = pulls.pull(s.github, s.slug, t.pr);
-  let mergeCommit = pr.merged ? pr.mergeCommit : null; // a kill after the merge call: read back, never merged twice
+  if (pr.state === 'closed' && !pr.merged) return askAgain(s, cp, { kind: 'closed', pr: t.pr }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
+  if (pr.merged && pr.headSha !== t.commit) throw new SetupFault(`pull request #${t.pr} was merged at ${sha7(pr.headSha)}, not at the engine's revert ${sha7(t.commit)}; the engine records only its own`, ASK);
+  let mergeCommit = pr.merged ? pr.mergeCommit : null;
   if (!pr.merged) {
     const r = pulls.squashMerge(s.github, s.slug, t.pr, { sha: t.commit, title: takeOutTitle(s) });
+    if (!r.ok && r.refusal) return askAgain(s, cp, { kind: 'refused', pr: t.pr, detail: files.collapse(r.detail, 200) }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
     if (!r.ok) throw new SetupFault(`GitHub did not merge the revert, pull request #${t.pr}: ${r.detail}`, ASK);
     mergeCommit = r.sha;
   }

@@ -1312,3 +1312,53 @@ test('AC5.2: nothing accepts by silence: 400 days, a paused engine, a switched-o
   await engineRun(['once', '#7'], cliDeps(w).deps);
   unchanged();
 });
+
+// ---- the revert pull request after its open: refused, closed or merged by someone else ----
+
+// A take-out run up to `step` (the gate stops the run there) -> the world, the revert pull request and the take-out record.
+async function takeOutAt(t, step, opts = {}) {
+  const { w } = await askedTakeOut(t);
+  Object.assign(w, opts);
+  answer(w, '/answer take-out it broke the empty list');
+  const gate = (s, cp) => (cp.takeOut && cp.takeOut.step === step ? { end: 'stopped-here' } : null);
+  assert.strictEqual((await runOut(w, { deps: { beforeStep: gate } })).end, 'stopped-here');
+  return { w, pr: [...w.pulls.values()].find((p) => p.head === 'revert/7-1'), takeOut: w.cp().takeOut };
+}
+
+test('M4: a merge GitHub refuses is asked about once more with GitHub\'s detail, not a setup wait every pass', async (t) => {
+  const { w, pr } = await takeOutAt(t, 'ci-green');
+  w.mergeRefused = 'At least 1 approving review is required';
+  const r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'accept'], JSON.stringify(r));
+  assert.strictEqual(againQuestions(w)[0].body.split('\n')[0], `GitHub did not merge the revert of #7's merge: pull request #${pr.number}, merge: exited with 1 gh: At least 1 approving review is required (HTTP 405). It is left open for reading.`);
+  assert.strictEqual(w.cp().takeOut.step, 'red');
+  assert.strictEqual(pr.state, 'open');
+  assert.deepStrictEqual(w.cp().question.offers, ['change', 'accept']);
+  assert.strictEqual((await runOut(w)).end, 'held', 'no second merge call: the question stands');
+  assert.strictEqual(w.writes.filter(isMergeCall).length, 1);
+});
+
+for (const step of ['opened', 'ci-green']) {
+  test(`T8: a revert pull request closed without a merge at ${step} is asked about once more, never waited on`, async (t) => {
+    const { w, pr } = await takeOutAt(t, step, { autoCi: step !== 'opened' });
+    pr.state = 'closed';
+    const r = await runOut(w);
+    assert.deepStrictEqual([r.end, r.reason], ['held', 'accept'], JSON.stringify(r));
+    assert.strictEqual(againQuestions(w)[0].body.split('\n')[0], `The revert of #7's merge was closed without a merge: pull request #${pr.number}. Nothing was taken out.`);
+    assert.strictEqual(w.cp().takeOut.step, 'red');
+    assert.strictEqual(w.writes.filter(isMergeCall).length, 0);
+  });
+}
+
+test('T8: a revert merged by hand is recorded only at the engine\'s revert commit', async (t) => {
+  const { w, pr, takeOut } = await takeOutAt(t, 'ci-green');
+  Object.assign(pr, { state: 'closed', merged: true, mergedBy: { login: 'boss', type: 'User' }, mergeCommit: 'e'.repeat(40), headSha: 'f'.repeat(40) });
+  const r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.ok(r.text.includes('fffffff') && r.text.includes(takeOut.commit.slice(0, 7)), r.text);
+  assert.strictEqual(w.cp().takeOut.step, 'ci-green');
+  pr.headSha = takeOut.commit;
+  assert.strictEqual((await runOut(w)).end, 'stopped');
+  assert.strictEqual(w.writes.filter(isMergeCall).length, 0, 'merged by hand: no merge call');
+  assert.ok(closings(w)[0].body.includes('merged as eeeeeee'), closings(w)[0].body);
+});

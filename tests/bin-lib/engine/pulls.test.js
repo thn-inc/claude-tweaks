@@ -261,7 +261,12 @@ test('squashMerge through the real createGithub: a 409 is a conflict, a 405 is r
     const o = merge(text);
     assert.strictEqual(o.conflict, false, text);
     assert.strictEqual(o.refused, undefined, text);
+    assert.strictEqual(o.refusal, false, text);
   }
+  // GitHub answered and did not merge: a refusal, whatever the code; a 5xx or a failure with no answer is not one
+  for (const text of ['gh: Pull Request is not mergeable (HTTP 405)', 'gh: Head branch was modified. (HTTP 409)', 'gh: Base branch was modified (HTTP 422)']) assert.strictEqual(merge(text).refusal, true, text);
+  assert.strictEqual(merge('error connecting to api.github.test').refusal, false);
+  assert.strictEqual(pulls.squashMerge(fake(good({ merged: false, message: 'nope' })), SLUG, 4, { sha: 'h', title: 'S' }).refusal, true);
 });
 
 test('squashMerge: a 200 answer that does not say merged is a failure, not a merge', () => {

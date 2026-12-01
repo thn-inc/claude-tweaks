@@ -99,6 +99,8 @@ function openStep(s, cp) {
 // ---- ci ----
 
 const latest = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b : a), null);
+// The setup wait for a workflow that starts on a push: Merge's and a take-out's revert (accept.js) say the same.
+const PUSH_WAIT = 'the card\'s workflow starts on a push; the engine needs CI that starts on a pull request';
 
 // ci and facts read the pull request first. A closed one is the engine's own close whose trip back a kill interrupted
 // (an admin's close or merge by hand is read as an answer before this, answers.handAction): ci repeats a red verdict's
@@ -125,7 +127,7 @@ async function ciStep(s, cp, { tripBack, materialOf }) {
   // no Build worker can mend (spec Non-Goals: no change to any workflow file).
   if (runs.some((r) => r.event === 'push')) {
     if (await stopped(s.signal)) return interruptedEnd(s);
-    return waitFor(s, 'setup', 'the card\'s workflow starts on a push; the engine needs CI that starts on a pull request', { scope: 'repo' });
+    return waitFor(s, 'setup', PUSH_WAIT, { scope: 'repo' });
   }
   const run = latest(runs.filter((r) => r.event === 'pull_request'));
   if (!run) {
@@ -387,4 +389,4 @@ async function runMerge(s, cp, { phase, tripBack, materialOf }) {
   return cleanUpStep(s, cp);
 }
 
-module.exports = { mergeReady, phaseOfMerge, atMerge, runMerge, conflictTrip };
+module.exports = { mergeReady, phaseOfMerge, atMerge, runMerge, conflictTrip, latest, PUSH_WAIT };

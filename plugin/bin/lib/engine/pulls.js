@@ -141,18 +141,22 @@ function closePull(github, slug, n) {
 
 // The merge is pinned to `sha`. -> { ok, sha } | { ok: false, conflict: true, detail } (409: the head moved, Build can redo it)
 // | { ok: false, refused: true, conflict: false, detail } (405: GitHub will not merge it, such as a required review or check,
-// which Build cannot fix) | { ok: false, conflict: false, detail } (any other failure).
+// which Build cannot fix) | { ok: false, conflict: false, detail } (any other failure). Every failure carries `refusal`: true when
+// GitHub itself answered and did not merge (a 4xx, or a 200 that does not say merged), false for a transport failure or a 5xx.
 function squashMerge(github, slug, n, { sha, title }) {
   checkSlug(slug);
   const r = github.api(['--method', 'PUT', `repos/${slug}/pulls/${num(n)}/merge`, '-f', 'merge_method=squash', '-f', `sha=${sha}`, '-f', `commit_title=${title}`]);
   if (failed(r)) {
     const said = (code) => r.status === code || new RegExp(`\\bHTTP ${code}\\b`).test(String(r.error || ''));
+    const m = /\bHTTP (\d{3})\b/.exec(String(r.error || ''));
+    const status = Number.isInteger(r.status) ? r.status : m ? Number(m[1]) : null;
+    const refusal = status !== null && status >= 400 && status < 500;
     // 409: the head moved (Build can redo it). 405: GitHub will not merge it (a required review or check): Build cannot fix that.
-    return { ok: false, ...(said(405) ? { refused: true } : {}), conflict: said(409) && !said(405), detail: `merge: ${why(r)}` };
+    return { ok: false, ...(said(405) ? { refused: true } : {}), conflict: said(409) && !said(405), refusal, detail: `merge: ${why(r)}` };
   }
   let j = null;
   try { j = JSON.parse(r.stdout); } catch { /* handled below */ }
-  if (!j || j.merged !== true || typeof j.sha !== 'string') return { ok: false, conflict: false, detail: `merge: ${oneLine((j && j.message) || 'GitHub did not report the merge')}` };
+  if (!j || j.merged !== true || typeof j.sha !== 'string') return { ok: false, conflict: false, refusal: true, detail: `merge: ${oneLine((j && j.message) || 'GitHub did not report the merge')}` };
   return { ok: true, sha: j.sha };
 }
 

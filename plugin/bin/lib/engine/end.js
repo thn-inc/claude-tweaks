@@ -14,7 +14,8 @@
 //   (claim.js), `print` one line out (the item's own `say`). Its steps, in order, are each safe to repeat; `cp.ending` on
 //   the checkpoint says the end has begun:
 //     1. no `ending`: one move (checkpoint.move) writes `ending: { reason, commented: false }` with the `stopped` event, at
-//        the step the pending question was raised at (`question.where`) when there is one, else at `last`; the same move
+//        `accept · ask` for a take-out (always asked there), else the step the pending question was raised at
+//        (`question.where`) when there is one, else at `last`; the same move
 //        clears the question and the hold. With `ending` there already, the end is begun and no second event is written,
 //        unless `ending.eventDue` is true: a `stop` (an answer or a hand action, answers.js) records the end with its
 //        `decided` event in its own move, and this move writes the `stopped` event and drops `eventDue`, so a kill
