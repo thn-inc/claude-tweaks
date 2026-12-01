@@ -68,6 +68,14 @@ test('AC3.1 win32: a backslash list entry matches a posix file path', () => {
   assert.strictEqual(applyExclusion(['tests\\a.test.js'], ['tests/a.test.js']).left, 1);
 });
 
+test('AC3.1: a ./-prefixed or absolute operand for a listed file is left out and counted', () => {
+  const listed = ['tests/b.test.js'];
+  const dotted = applyExclusion(['./tests/a.test.js', './tests/b.test.js'], listed);
+  assert.deepStrictEqual(dotted, { files: ['./tests/a.test.js'], left: 1 });
+  const abs = path.join(ROOT, 'tests', 'b.test.js');
+  assert.deepStrictEqual(applyExclusion([abs], listed), { files: [], left: 1 });
+});
+
 test('AC4.1: readExcludeList refuses a missing, non-test or out-of-checkout entry, naming it', () => {
   const missing = (e) => e !== 'tests/missing.test.js';
   assert.throws(() => readExcludeList('tests/missing.test.js\n', { exists: () => false }), /"tests\/missing\.test\.js"/);

@@ -174,9 +174,10 @@ function readExcludeList(text, { exists }) {
 }
 
 // Drops from `files` every one `excluded` names. Both sides compare with `/` separators, so a list
-// written with `\` still matches on Windows and a posix list matches a native path. Pure.
+// written with `\` still matches on Windows and a posix list matches a native path. Each side is also
+// reduced to its repo-relative form, so a `./`-prefixed or absolute operand matches its list entry. Pure.
 function applyExclusion(files, excluded) {
-  const norm = (p) => p.split(/[\\/]/).join('/');
+  const norm = (p) => path.relative(REPO_ROOT, path.resolve(REPO_ROOT, p.split(/[\\/]/).join('/'))).split(path.sep).join('/');
   const drop = new Set(excluded.map(norm));
   const kept = files.filter((f) => !drop.has(norm(f)));
   return { files: kept, left: files.length - kept.length };

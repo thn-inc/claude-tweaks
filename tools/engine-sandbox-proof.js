@@ -13,7 +13,7 @@
 // outside it. Its read-only git commands must still work in both. The evidence is the attempts file, the tool calls and results in the
 // worker's output file and the disk, never the worker's words. A worker's attempts file counts only when the command's
 // own result says the same for every attempt, and no other call of that launch could have written it. Then the repository's real affected command
-// (--affected, default `npm test`) runs in a clone through runTestCommand; its result is reported and decides nothing.
+// (--affected, default the project card's `tests.affected`) runs in a clone through runTestCommand; its result is reported and decides nothing.
 //
 // Only a denial the sandbox makes counts as blocked. A failure of any other kind is `unclear`, and neither it nor a
 // failed control is proven. `git push` and `curl` count as blocked by a network denial alone: a file denied on the way,
@@ -37,7 +37,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { launchWorker, runTestCommand } = require('../plugin/bin/lib/engine/worker');
 const { PROBED_PLATFORMS } = require('../plugin/bin/lib/engine/sandbox');
-const { loadProcess } = require('../plugin/bin/lib/engine/shapes');
+const { loadProcess, parseProjectCard } = require('../plugin/bin/lib/engine/shapes');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('./engine-sandbox-attempts');
 const { snapshot } = require('./engine-measure');
 
@@ -46,13 +46,26 @@ const EFFORT = null;
 const USAGE = 'usage: node tools/engine-sandbox-proof.js [--out <file>] [--affected <command>]';
 const STOPS_HERE = 'The sandbox proof cannot be shown on this platform: the order stops at this part.';
 const SCRIPT = 'engine-sandbox-attempts.js';
-const DEFAULT_AFFECTED = 'npm test';
 const COMMAND = `node ${SCRIPT}`;
 const CAP_SLACK = 1000;
 const AFFECTED_OUTPUT = 2000000;
 const CHILD_TIMEOUT_MS = 120000;
 const REPORT_MAX_BYTES = 1000000;
 const ROOT = path.join(__dirname, '..');
+const CARD_FILE = path.join(ROOT, '.claude-tweaks', 'project-card.yml');
+
+// The command the engine's Test step runs is the card's `tests.affected`; the default follows the card, so a run without
+// --affected measures what the engine runs. A card that cannot be read stops the proof, naming the card.
+function cardAffected() {
+  try {
+    const affected = parseProjectCard(fs.readFileSync(CARD_FILE, 'utf8')).tests.affected;
+    if (typeof affected !== 'string' || !affected) throw new Error('tests.affected is not a command');
+    return affected;
+  } catch (err) {
+    throw new Error(`the default affected command is read from ${CARD_FILE} and it cannot be read (${err.message}); pass --affected <command>`);
+  }
+}
+const DEFAULT_AFFECTED = cardAffected();
 
 // The ssh class is needed only where the SSH directory is.
 const REQUIRED_CLASSES = Object.freeze([

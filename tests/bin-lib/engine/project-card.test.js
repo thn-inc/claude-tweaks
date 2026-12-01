@@ -25,6 +25,7 @@ const GUARDED = [
   'plugin/bin/lib/engine/**',
   'plugin/engine/**',
   'docs/workers/**',
+  'tests/loopback-suites.txt',
 ];
 
 let card;
@@ -81,7 +82,7 @@ test("the card names this repository's test command and CI job", () => {
   assert.deepEqual(card.screens, []);
 });
 
-test('the guarded list is the nine engine globs', () => {
+test('the guarded list is the nine engine globs and the loopback list', () => {
   assert.deepEqual(card.guarded, GUARDED);
 });
 

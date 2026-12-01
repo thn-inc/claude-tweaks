@@ -18,6 +18,7 @@ guarded:                      # a change here is held for the maintainer at Merg
   - plugin/bin/lib/engine/**
   - plugin/engine/**
   - docs/workers/**           # what a worker is told about this repository
+  - tests/loopback-suites.txt # decides what the engine's Test step leaves out
 conventions:                  # handed to a worker when the files it will touch match
   - paths: plugin/skills/**
     read: docs/workers/skill-text.md      # a short version written for workers; the long one stays for people

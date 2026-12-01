@@ -12,13 +12,13 @@ const path = require('node:path');
 
 const { readExcludeList } = require('../tools/run-tests.js');
 const { parseProjectCard, validateProjectCard } = require('../plugin/bin/lib/engine/shapes.js');
+const { AFFECTED } = require('../plugin/bin/lib/engine/admit.js');
+const { stripComments, stripperVerdict } = require('./helpers/strip-comments');
 const { scratchDir, removeScratchDir } = require('./helpers/tmp-dir');
 const { readText } = require('./helpers/read-skill');
 
 const ROOT = path.resolve(__dirname, '..');
 const LIST = 'tests/loopback-suites.txt';
-// Copied from plugin/bin/lib/engine/admit.js:42 (AFFECTED, not exported): what a test command may hold.
-const AFFECTED = /^[A-Za-z0-9._\/:=-]+( [A-Za-z0-9._\/:=-]+)*$/;
 const LOOPBACK = /\.listen\(|createServer\(|net\.connect\(|createConnection\(|127\.0\.0\.1|['"]::1['"]|localhost/;
 
 const read = (rel) => readText(path.join(ROOT, rel));
@@ -36,6 +36,13 @@ function listEntries(text) {
     comments = [];
   }
   return out;
+}
+
+// Does a plugin/bin listener module's code (comments blanked) reach loopback? A comment naming `localhost`
+// never counts, and a file the stripper mis-parses or cannot compile does not pass.
+function listenerHasLoopback(src) {
+  const stripped = stripComments(src);
+  return stripperVerdict(src, stripped) === 'ok' && LOOPBACK.test(stripped);
 }
 
 // The source of `rel` plus the tests/ helpers it requires by a relative path, one level.
@@ -71,7 +78,7 @@ function entriesWithoutLoopback(text) {
     // `cli` would find in "client". The file name may not continue a word, `.` or `-` on its left.
     const mentioned = modules.some((m) => own.includes(m)
       || new RegExp(`(^|[^\\w.-])${path.basename(m).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(own));
-    if (listener && exists(listener) && LOOPBACK.test(read(listener)) && mentioned) continue;
+    if (listener && exists(listener) && listenerHasLoopback(read(listener)) && mentioned) continue;
     bad.push(entry);
   }
   return bad;
@@ -109,6 +116,12 @@ test('AC6.2: a suite that only says "client" does not mention cli.js', () => {
   assert.ok(/client/.test(read(rel)), 'the padded suite holds the word client');
   const text = `# listens via plugin/bin/lib/visual-decide/cli.js\n${rel}\n`;
   assert.deepEqual(entriesWithoutLoopback(text), [rel]);
+});
+
+test('AC6.2: a loopback word only in a listener module comment does not count', () => {
+  assert.equal(listenerHasLoopback("// binds localhost and 127.0.0.1\n/* net.connect( */\nmodule.exports = 1;\n"), false);
+  assert.equal(listenerHasLoopback("// note\nconst host = '127.0.0.1';\n"), true);
+  assert.equal(listenerHasLoopback('const x = ;'), false);
 });
 
 test('AC6.2: a listed file that does not exist throws', () => {

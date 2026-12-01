@@ -10,7 +10,7 @@ integration-model: pr-first
 housekeeping-auto-merge: true
 express-lane: true
 # merge-sensitive-paths (#6389): the project card's guarded list and the settings file itself; v6's merge check, grant gate, express lane and driver treat these paths as sensitive. The card holds the list: change both together.
-merge-sensitive-paths: .github/**, .claude-tweaks/policy.yml, .claude-tweaks/project-card.yml, CLAUDE.md, .claude/**, plugin/bin/engine.js, plugin/bin/lib/engine/**, plugin/engine/**, docs/workers/**
+merge-sensitive-paths: .github/**, .claude-tweaks/policy.yml, .claude-tweaks/project-card.yml, CLAUDE.md, .claude/**, plugin/bin/engine.js, plugin/bin/lib/engine/**, plugin/engine/**, docs/workers/**, tests/loopback-suites.txt
 express-driver: on
 # express-driver-runner (#6120): the driver trial is parked (Factory v7 answers its question from the replay set); `session` keeps driver-routable records with the session drain. To resume the trial, set this to `script` and run the job per docs/driver.md "Running it as a script job".
 express-driver-runner: session
