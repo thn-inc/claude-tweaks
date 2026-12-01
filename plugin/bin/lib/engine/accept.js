@@ -209,7 +209,8 @@ function askAccept(s, cp) {
   return { end: 'merged', reason: null, text: s.scrub(`merged as ${sha7(cp.mergeCommit)} (pull request #${cp.pr}); acceptance is asked on the issue`) };
 }
 
-// The second question, pure: a take-out that cannot land. why: { kind: 'unclean', merges: ['#19', ...] }
+// The second question, pure: a take-out that cannot land. why: { kind: 'unclean', merges: ['#19', ...], pr? } (pr: the revert
+// pull request main moved under, left open)
 // | { kind: 'red', pr, detail } | { kind: 'no-run', pr, minutes } | { kind: 'hand' } (merged by hand, not as one commit the
 // engine can revert). Every input is already scrubbed.
 // No merge named (a rename, history the pathspec does not follow): the sentence still names who changed the lines.
@@ -217,6 +218,7 @@ const joinAnd = (xs) => (xs.length === 0 ? 'other changes on main' : xs.length =
 function againText({ repoName, number, ask, why }) {
   let first;
   if (why.kind === 'hand') first = `The merge of #${number} cannot be taken out by the engine: it was merged by hand, not as a single commit the engine can revert cleanly.`;
+  else if (why.kind === 'unclean' && Number.isInteger(why.pr)) first = `The merge of #${number} can no longer be taken out cleanly: ${joinAnd(why.merges)} changed the same lines since its revert, pull request #${why.pr}, was cut. It is left open for reading.`;
   else if (why.kind === 'unclean') first = `The merge of #${number} can no longer be taken out cleanly: ${joinAnd(why.merges)} changed the same lines since.`;
   else if (why.kind === 'red') first = `The revert of #${number}'s merge did not pass its CI run: pull request #${why.pr}, ${why.detail}. It is left open for reading.`;
   else first = `The revert of #${number}'s merge started no CI run: pull request #${why.pr}, ${why.minutes} minutes after it was opened. It is left open for reading.`;
@@ -486,7 +488,7 @@ async function revertCi(s, cp) {
     const head = pulls.branchHead(s.github, s.slug, base);
     if (t.probed !== head) {
       const merges = mergesOnMain(s, cp, base);
-      if (merges !== null) return askAgain(s, cp, { kind: 'unclean', merges }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
+      if (merges !== null) return askAgain(s, cp, { kind: 'unclean', merges, pr: t.pr }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
       put(s, { takeOut: { ...t, probed: head } });
     }
   }

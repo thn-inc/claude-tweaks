@@ -1202,7 +1202,8 @@ async function unmergeable(t, { moves }) {
 
 test('a revert that no longer merges cleanly asks the unclean question, naming the merges since', async (t) => {
   const lines = await unmergeable(t, { moves: true });
-  assert.strictEqual(lines[0], 'The merge of #7 can no longer be taken out cleanly: #19 changed the same lines since.');
+  // the revert pull request main moved under is named and left open, as the red and no-run questions say theirs is
+  assert.strictEqual(lines[0], `The merge of #7 can no longer be taken out cleanly: #19 changed the same lines since its revert, pull request #${PR + 1}, was cut. It is left open for reading.`);
   assert.deepStrictEqual(lines.slice(1, 3), AGAIN_LINES);
 });
 
