@@ -71,7 +71,7 @@ Waived tools/review-replay.js: prior art read while planning; `tools/engine-meas
   - `AC2.1: rewriting the stamp after the edit makes it hold again` — edit, `writeStamp`, `assertStampHolds(tmp)`.
   - `AC5.1: CRLF contents hash like LF` — build CRLF copies from the LF text (`text.replace(/\n/g, '\r\n')`) of every scored file in a temp root; `stampHash` over both roots is equal; a stamp written on the LF root holds on the CRLF root.
   - `AC5.1: the hash is fixed for fixed input` — two temp roots with identical contents give the same `stampHash`; `scoredFiles` names use `/` (`assert.ok(names.every((n) => !n.includes('\\')))`).
-  - `AC3.1: the stamp and the stamp test name no absolute path` — `readText` of `tests/bin-lib/engine/scored-stamp.test.js` and, when it exists, `plugin/engine/scored.json`: neither matches `/(^|[\s"'`(])(\/Users\/|\/home\/|[A-Za-z]:\\)/m`. Control in the same test: the matcher matches the literal `'"/Users/someone/replay"'`.
+  - `AC3.1: the stamp and the stamp test name no absolute path` — `readText` of `tests/bin-lib/engine/scored-stamp.test.js` and, when it exists, `plugin/engine/scored.json`: neither matches `ABSOLUTE = /(^|[\s"'`(])(\/Users\/|\/home\/|[A-Za-z]:\\)/m`. Control in the same test: the matcher matches a string built at run time, `'"' + '/' + 'Users/someone/replay"'`, so the test file itself never holds the literal it scans for (the same rule for every control that scans its own file, Task 4 included).
   - `the card guards the stamp test and merge-sensitive-paths lists it` — `parseProjectCard` of `.claude-tweaks/project-card.yml` has `tests/bin-lib/engine/scored-stamp.test.js` in `guarded`, and the `merge-sensitive-paths` line of `.claude-tweaks/policy.yml` lists it.
 
 - [ ] **Step 2: Run to verify they fail**
@@ -139,7 +139,9 @@ Steps of `scoreItem` (each failure returns `{ notRun }` with the reason passed t
 5. `build.builtTree({ ctx: { github, workDir, base }, workerStreams: [outputFile] })`: `incompleteStream` → `the Build worker's stream is incomplete`; `noChange` → `the Build worker changed nothing`.
 6. Commit the tree locally (no push): `git commit-tree {tree} -p {base} -m "replay {n}"` with a fixed author/committer (`replay`, `replay@localhost`) in the env, then `git update-ref HEAD {commit}`. Then `testStep.runTest({ ctx: { github, workDir, itemDir, outDir: itemDir, proc, projectCard }, tree, signal, runTestCommand: deps.runTestCommand })`: `setupFault` → `the test command could not run on its commit: {detail}`; `interrupted` → `the test command was stopped ({reason})`. `testsFirstTime = outcome === 'passed'`.
 7. Review: `diff = workspace.diffText({ github, workDir, base, commit })` (`too-large` or over `review.read`'s `material.diff` → `the diff is over the review material limit`), then `review.runReview({ ctx: { …build ctx, model/effort of read, card: build card text when valid else null }, try: 1, material: { diff } })`: setup fault, `outcome !== 'ended'`, or `reply.ok === false` → `the Review worker gave no usable reply ({why or outcome})`. `findings = findings.mergePass(null, reply.reply, { hunks: findings.hunksOf(diff), worker: name, workDir })`.
-8. `line = { item: name, testsFirstTime, filesChanged: changed, filesBesideMerged: changed.filter((f) => !item.mergedFiles.includes(f)), tokens, findings }`, `tokens` the per-kind sum of the Build and Review launches' `block.tokens` (`input, output, cacheWrite, cacheRead`).
+8. `line = { item: name, testsFirstTime, filesChanged: changed, filesBesideMerged: changed.filter((f) => !item.mergedFiles.includes(f)), tokens, findings }`, `tokens` the per-kind sum of the Build and Review launches' `block.tokens` (`input, output, cacheWrite, cacheRead`). Every string in `line` (the findings' `where` and `text`, the readings' `why` and `asked`) passes `scrub` before it is returned: `scrubDeep(value)` walks arrays and plain objects and scrubs each string.
+
+A throw from any step is a reason too, never a throw out of `scoreItem`: each step is wrapped and a throw becomes `{ notRun }` with the step named and the error's first line, scrubbed: `the replay clone failed: {msg}` (step 1's clone), `the worker's tree could not be staged: {msg}` (step 5), `the local commit failed: {msg}` (step 6), `git diff failed: {msg}` (step 7, any `WorkspaceError` but `too-large`), and `the {step} step threw: {msg}` for any other.
 
 Git calls from the harness go through `node:child_process` `execFileSync('git', ['-c', 'core.hooksPath=', '-c', 'init.templateDir=', …])` with an env stripped of `GIT_*`, as `tools/engine-measure.js` does; the engine's own calls go through its modules.
 
@@ -149,6 +151,8 @@ Git calls from the harness go through `node:child_process` `execFileSync('git', 
   - `the test command comes from the card at the base commit, else the current card` — record the `command` the fake `runTestCommand` receives: the base commit's card's value; with the card file deleted from the fixture commit, the current card's value.
   - `the workers get today's briefs` — the build fake's `opts.input` contains the first line of `plugin/engine/briefs/implement.md` from the repository; the review fake's contains the first line of `review.md`.
   - `AC4.1: each failure is a reason, never a throw` — one test per reason of steps 1, 2, 4, 5, 6 and 7 (a base not in the fixture repo; a base-commit card with no `tests.affected`; build fake `died`; build fake that edits nothing; `runTestCommand` resolving `failed` with reason `launch-error`; review fake with a non-JSON reply), each asserting the exact `notRun` text.
+  - `AC4.1: a throw inside a step is a reason` — a fixture `root` that is not a git repository gives `the replay clone failed: …`; a `launchWorker` fake that leaves a `.git` directory under `src/` in the working copy gives `the worker's tree could not be staged: …` (nested repository); neither throws out of `scoreItem`.
+  - `AC3.1: a finding's text is scrubbed` — the review fake's finding text names `{workDir}/src/a.js`; the returned `line.findings.findings[0].text` holds `<scratch>` and not the scratch path.
   - `AC3.1: a reason carries no scratch or home path` — a build fake resolving `{ outcome: 'died', reason: 'exit', detail: '<scratch dir>/x failed' }` surfaces through `the Build step …`/`ended died (exit)` with no `scratch` absolute path in it (assert `!notRun.includes(scratch)`), and `scrubOf` maps `{home}/a`, `{scratch}/b` and `{replayDir}/c` to `~/a`, `<scratch>/b`, `<replay set>/c`.
 
 - [ ] **Step 2: Run to verify they fail**: `node --test tests/engine-replay-score/score-item.test.js` → FAIL (module not found).
@@ -162,6 +166,7 @@ Git calls from the harness go through `node:child_process` `execFileSync('git', 
 ### Task 4: The CLI
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `tools/engine-replay-score.js`
@@ -175,7 +180,7 @@ Git calls from the harness go through `node:child_process` `execFileSync('git', 
 Behaviour of `run`:
 - Usage: `node tools/engine-replay-score.js <replay set>`; `--help`/`-h` prints it (exit 0); no argument, more than one, or a `-`-led one prints it to stderr (exit 2).
 - Refuses on a platform outside `PROBED_PLATFORMS` (`plugin/bin/lib/engine/sandbox.js`): stderr `engine-replay-score.js: the sandbox is not available on this platform`, exit 1. A replay set that cannot be read, or one with no items: stderr one line, exit 1, no stamp.
-- Makes one throwaway directory with `fs.mkdtempSync` under the real home directory (the sandbox refuses a working copy under /tmp), scores the items in order, prints each result as one JSON line on stdout as soon as it is known (`line` as is, or `{ item, notRun }`), and removes the throwaway directory with the rename-then-remove `takeAway` of `tools/engine-measure.js` in a `finally`.
+- Makes one throwaway directory with `fs.mkdtempSync` under the real home directory (the sandbox refuses a working copy under /tmp), scores the items in order (a throw out of `scoreItem` is caught and becomes `{ item, notRun: 'the harness failed on this item: {first line, scrubbed}' }`, and the next item still runs), prints each result as one JSON line on stdout as soon as it is known (`line` as is, or `{ item, notRun }`), and removes the throwaway directory with the rename-then-remove `takeAway` of `tools/engine-measure.js` in a `finally`.
 - Models: `admit.modelsFor(loadProcess(), parsePolicyModelConfig(<root>/.claude-tweaks/policy.yml text))` split on `/` into `{ model, effort }`; current card: `parseProjectCard` of `<root>/.claude-tweaks/project-card.yml`.
 - SIGINT/SIGTERM/SIGHUP abort the run through an `AbortController` (as `engine-measure.js` does); a stopped run writes no stamp and exits 1.
 - After the loop: when every item gave a `line`, `writeStamp(root, { items: n, date: deps.now().toISOString().slice(0, 10) })` and stderr `scored {n} of {n} items; stamp written to plugin/engine/scored.json`, exit 0; otherwise stderr `scored {k} of {n} items; {n-k} could not run; no stamp written`, exit 1.
@@ -189,6 +194,7 @@ Behaviour of `run`:
   - `AC2.1: a run in which every item ran writes the stamp` — exit 0, `checkStamp(scratchRoot).ok === true`, `items` equals the item count, `date` from `deps.now`.
   - `AC3.1: nothing printed names the replay set, the scratch directory or the home directory` — fake returns a `notRun` containing `scrub`'s input from a raw path; the joined stdout and stderr contain neither the replay set's absolute path nor `homeDir`.
   - `AC3.1: the harness, the stamp module and the tests hold no absolute path` — `readText` of `tools/engine-replay-score.js` and every file under `tools/engine-replay-score/` and `tests/engine-replay-score/` matched against the same pattern Task 1 uses, with its control.
+  - `AC4.1: a scoreItem that throws is reported and the next item still runs` — the fake throws for the first of two items; stdout has `{"item":"…","notRun":"the harness failed on this item: …"}` then the second item's line; exit 1, no stamp.
   - `usage: no argument is exit 2, --help is exit 0`, and `an empty replay set is exit 1 with no stamp`.
   - `a signal stops the run with no stamp` — the fake `scoreItem` emits `SIGINT` on `deps.signals` and then resolves; exit 1, no stamp.
 
