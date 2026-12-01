@@ -253,6 +253,13 @@ test('the verdicts of the checks are the same after a kill among them: a screens
   }
 });
 
+test('a convention document the second visit was handed counts as read: no further trip', async (t) => {
+  const w = world(t);
+  w.queue.push(skill('v1'), skill('v2'));
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.deepStrictEqual([w.launches.length, w.cp().roundTrips], [2, 1]);
+});
+
 test('a working copy put back or written to after the worker passed: what is committed is the tree that passed', async (t) => {
   for (const [how, tamper] of [
     ['a survivor wrote to it', (w) => { append(w.workDir, 'survivor'); fs.writeFileSync(path.join(w.workDir, 'extra.txt'), 'x'); }],

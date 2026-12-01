@@ -361,6 +361,15 @@ test('engine once --unchecked with no item covers what this run takes with no nu
   request(w4, { numbers: [7] });
   assert.strictEqual(await engine.run(['once', '--unchecked'], stopping(w4).deps), 130);
   assert.strictEqual(w4.launches.length, 0);
+  // and keeps it on a later turn of the same command: #8 was queued behind #7 when the engine let go
+  const w6 = noFile();
+  otherItem(w6);
+  list(w6, 7);
+  w6.queue.push({ outcome: 'died', reason: 'launch-error', card: null, act: () => request(w6, { numbers: [8] }) }, edit('seven'), edit('eight'));
+  let offs = 0;
+  const e = stopping(w6, { onSignal: (handler) => { e.state.handler = handler; return () => { if (offs++ === 0) request(w6, { numbers: [9] }); }; } });
+  assert.strictEqual(await engine.run(['once', '--unchecked'], e.deps), 130, text(e.out));
+  assert.deepStrictEqual(w6.launches.map((l) => l.name), ['build-7-1', 'build-7-2'], text(e.out));
   // with a number typed, it is that number's alone
   const w5 = noFile();
   otherItem(w5);

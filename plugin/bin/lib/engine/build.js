@@ -365,8 +365,8 @@ function builtTree({ ctx, workerStreams }) {
   workspace.assertNoNestedRepo({ exec, github, workDir });
   const tree = workspace.stageTree({ exec, github, workDir });
   const changed = workspace.changedFiles({ exec, github, workDir, base, tree });
-  const last = Array.isArray(workerStreams) ? workerStreams[workerStreams.length - 1] : undefined;
-  if (last === undefined || !readsFromStream(last, { workDir }).complete) return { incompleteStream: true };
+  const last = workerStreams[workerStreams.length - 1]; // none: a stream that cannot be read is not whole
+  if (!readsFromStream(last, { workDir }).complete) return { incompleteStream: true };
   return { tree, changed, noChange: changed.length === 0 };
 }
 

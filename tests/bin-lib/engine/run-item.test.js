@@ -785,6 +785,15 @@ test('a stream with no result line from a worker that ended is not used: the ste
   assert.deepStrictEqual(w.events().filter((e) => e.kind === 'started').map((e) => e.try), [1, 2]);
 });
 
+test('a done card over a working copy with no change is no pass: it uses a try, and the second holds the item', async (t) => {
+  const w = world(t);
+  w.queue.push({ card: cardText('done') }, { card: cardText('done') });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'no-valid-card']);
+  assert.strictEqual(w.launches.length, 2);
+  assert.deepStrictEqual(w.cp().ends.map((e) => [e.outcome, e.card]), [['ended', 'none'], ['ended', 'none']]);
+});
+
 test('a card of 4,000 characters passes and one of 4,001 is too long and uses a try', async (t) => {
   const pad = (n) => { const base = cardText('done'); return base.replace('Did: a change.', `Did: ${'x'.repeat(n - base.length + 'a change.'.length)}`); };
   assert.strictEqual(pad(4000).length, 4000);
