@@ -13,7 +13,7 @@ A shape that other repositories copy (the engine's event, checkpoint, findings, 
 
 ### Freeze the files and the vocabulary, both as literals
 
-- The fixture directory holds byte copies of `plugin/engine/examples/`, plus a `README.md` that states the freeze rule. The test excludes the README by name and asserts the directory's other files equal `EXAMPLE_TABLE`'s file list (`tests/bin-lib/engine/example-table.js`, shared with `shapes.test.js`), so a new example with no frozen copy fails.
+- The fixture directory holds byte copies of `plugin/engine/examples/`, plus a `README.md` that states the freeze rule. The test excludes the README by name and asserts each of the directory's other files has a row in `EXAMPLE_TABLE` (`tests/bin-lib/engine/example-table.js`, shared with `shapes.test.js`) and each table row is either frozen there or named in the test's `AFTER_RELEASE_1` list, so a new example still fails until it is named there.
 - The snapshots (`REQUIRED_1`, `EVENT_KIND_REQUIRED_1`, `PROJECT_CARD_SECTIONS_1`, `EVENT_KINDS_1`, `VALUE_SETS_1`, `FIELD_TYPES_1`) are typed out in the test. Importing them from `shapes.js` would compare the code with itself.
 - Each frozen file is read through `tests/helpers/read-skill.js`'s `readText` and must validate as `{ ok: true, errors: [] }`.
 
@@ -30,7 +30,7 @@ These pins check one direction: today's validators accept every frozen release's
 
 ### Before and after the release ships
 
-- Before release 1 ships, `release-1/` stays a byte copy of the live examples: when an example changes, copy it again. No test compares the two directories, so check by hand (Common Operations).
+- Release 1 has shipped (v6.182.0), so `release-1/` is frozen: never edit or re-copy it. An example added later is listed in `AFTER_RELEASE_1` instead of copied, until the release that adds `release-2/` freezes it and empties the list.
 - After it ships, never edit `release-1/` or its literals. A later release adds `release-2/` beside it with its own snapshot literals. The test names `RELEASE_1` only, so adding `release-2/` means extending it to check every release.
 
 ## Decision Framework

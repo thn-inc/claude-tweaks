@@ -133,12 +133,26 @@ function assertValueSetsKept(current, snapshot) {
 
 const visibleFiles = (dir) => fs.readdirSync(dir).filter((f) => !f.startsWith('.')).sort();
 
+// Examples added after release 1 have no frozen copy: release 1 has shipped, so nothing is copied into release-1/.
+// The release that adds release-2/ freezes them and empties this list.
+const AFTER_RELEASE_1 = [];
+
+// Every release-1 file has a table row, and every table row is frozen in release 1 or named in `after`.
+function assertReleaseFilesCovered(releaseFiles, tableFiles, after) {
+  for (const f of releaseFiles) assert.ok(tableFiles.includes(f), `release-1 file ${f} has no validator in the example table`);
+  for (const f of tableFiles) {
+    if (releaseFiles.includes(f)) {
+      assert.ok(!after.includes(f), `${f} is frozen in release 1 and also listed in AFTER_RELEASE_1`);
+    } else {
+      assert.ok(after.includes(f), `example ${f} has no frozen copy: list it in AFTER_RELEASE_1 until a release freezes it`);
+    }
+  }
+}
+
 test('every release-1 example still validates against the current validators', () => {
-  assert.deepStrictEqual(
-    visibleFiles(RELEASE_1).filter((f) => f !== 'README.md'),
-    EXAMPLE_TABLE.map(([file]) => file).sort(),
-  );
-  for (const [file, validate] of EXAMPLE_TABLE) {
+  const frozen = visibleFiles(RELEASE_1).filter((f) => f !== 'README.md');
+  assertReleaseFilesCovered(frozen, EXAMPLE_TABLE.map(([file]) => file), AFTER_RELEASE_1);
+  for (const [file, validate] of EXAMPLE_TABLE.filter(([f]) => frozen.includes(f))) {
     assert.deepStrictEqual(validate(readText(path.join(RELEASE_1, file))), { ok: true, errors: [] }, file);
   }
 });
@@ -168,4 +182,9 @@ test('the compatibility pins go red on a gained field, a changed type and a remo
   assert.throws(() => assertTypesUnchanged({ ...S.FIELD_TYPES, worker: undefined }, FIELD_TYPES_1), /worker still exists/);
   assert.throws(() => assertValueSetsKept({ ...S, PAUSE_BY: ['maintainer'] }, VALUE_SETS_1), /PAUSE_BY lost value engine/);
   assert.throws(() => assertValueSetsKept({ ...S, TOKEN_KINDS: undefined }, VALUE_SETS_1), /TOKEN_KINDS is still exported/);
+  const rel = ['a.json', 'b.json'];
+  assert.throws(() => assertReleaseFilesCovered(rel, ['a.json', 'b.json', 'c.json'], []), /example c\.json has no frozen copy/);
+  assert.throws(() => assertReleaseFilesCovered(rel, ['a.json'], []), /release-1 file b\.json has no validator/);
+  assert.throws(() => assertReleaseFilesCovered(rel, ['a.json', 'b.json'], ['b.json']), /b\.json is frozen in release 1 and also listed/);
+  assert.doesNotThrow(() => assertReleaseFilesCovered(rel, ['a.json', 'b.json', 'c.json'], ['c.json']));
 });
