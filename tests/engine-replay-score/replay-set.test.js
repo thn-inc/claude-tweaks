@@ -61,6 +61,56 @@ test('mergedFilesOf ignores a removed line that looks like a header', () => {
   assert.deepStrictEqual(mergedFilesOf(diff), ['real.js']);
 });
 
+test('mergedFilesOf lists a pure rename, a pure copy, a binary change and a mode-only change', () => {
+  assert.deepStrictEqual(mergedFilesOf([
+    'diff --git a/old.js b/new.js', 'similarity index 100%', 'rename from old.js', 'rename to new.js',
+  ].join('\n')), ['new.js', 'old.js']);
+  assert.deepStrictEqual(mergedFilesOf([
+    'diff --git a/src.js b/dup.js', 'similarity index 100%', 'copy from src.js', 'copy to dup.js',
+  ].join('\n')), ['dup.js', 'src.js']);
+  assert.deepStrictEqual(mergedFilesOf([
+    'diff --git a/img.png b/img.png', 'index 111..222 100644', 'Binary files a/img.png and b/img.png differ',
+  ].join('\n')), ['img.png']);
+  assert.deepStrictEqual(mergedFilesOf([
+    'diff --git a/run.sh b/run.sh', 'old mode 100644', 'new mode 100755',
+  ].join('\n')), ['run.sh']);
+});
+
+test('mergedFilesOf lists a rename with spaces and quoted paths from the rename lines', () => {
+  assert.deepStrictEqual(mergedFilesOf([
+    'diff --git "a/sp\\303\\251c.js" "b/n\\303\\251w.js"', 'rename from "sp\\303\\251c.js"', 'rename to "n\\303\\251w.js"',
+    'diff --git a/a b.js b/a b.js', 'old mode 100644', 'new mode 100755',
+  ].join('\n')), ['a b.js', 'néw.js', 'spéc.js']);
+});
+
+test('mergedFilesOf decodes the quote, backslash and tab escapes of a quoted path', () => {
+  assert.deepStrictEqual(mergedFilesOf([
+    'diff --git "a/q\\"x\\\\y\\tz.js" "b/q\\"x\\\\y\\tz.js"', 'old mode 100644', 'new mode 100755',
+  ].join('\n')), ['q"x\\y\tz.js']);
+});
+
+test('an empty issue.md and a merged.diff naming no file are per-item reasons', () => {
+  const root = scratchDir('replay-set-');
+  item(root, '1', { ...good, 'issue.md': ' \n\n' });
+  item(root, '2', { ...good, 'merged.diff': 'not a diff\n' });
+  const by = Object.fromEntries(readReplaySet(root).items.map((i) => [i.name, i]));
+  assert.strictEqual(by['1'].notRun, 'issue.md is empty');
+  assert.strictEqual(by['2'].notRun, 'merged.diff names no file');
+});
+
+test('a symlinked item folder is read; a dangling link or a link to a file is ignored', () => {
+  const root = scratchDir('replay-set-');
+  const real = scratchDir('replay-set-real-');
+  item(real, '7', good);
+  fs.symlinkSync(path.join(real, '7'), path.join(root, '7'), 'dir');
+  fs.symlinkSync(path.join(real, 'gone'), path.join(root, '8'));
+  fs.writeFileSync(path.join(real, 'f'), 'x');
+  fs.symlinkSync(path.join(real, 'f'), path.join(root, '9'));
+  const { items } = readReplaySet(root);
+  assert.deepStrictEqual(items.map((i) => i.name), ['7']);
+  assert.strictEqual(items[0].title, 'Fix the thing');
+});
+
 test('an unreadable replay set throws', () => {
   assert.throws(() => readReplaySet(path.join(scratchDir('replay-set-'), 'nope')), /the replay set cannot be read/);
 });
