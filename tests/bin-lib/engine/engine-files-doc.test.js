@@ -25,6 +25,7 @@ const SHAPE_ROWS = {
   weights: { list: S.WEIGHTS_REQUIRED, version: 'v' },
   'model weights': { list: S.MODEL_WEIGHT_REQUIRED, version: '—' },
   allowance: { list: S.ALLOWANCE_REQUIRED, version: 'v' },
+  'github identity': { list: S.GITHUB_IDENTITY_REQUIRED, version: 'v' },
   'allowance.reserve': { list: S.RESERVE_REQUIRED, version: '—' },
   'project card': { list: S.PROJECT_CARD_REQUIRED, version: 'card' },
   'project card tests': { list: S.PROJECT_CARD_SECTIONS.tests, version: '—' },
@@ -98,6 +99,7 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Required fields', 'Token kinds:'), [...S.TOKEN_KINDS], 'token kinds');
   assert.deepStrictEqual(lineNames(text, 'Required fields', 'Finding states:'), [...S.FINDING_STATES, 'filed #N'], 'finding states');
   assert.deepStrictEqual(lineNames(text, 'Required fields', 'Card statuses:'), [...S.CARD_STATUSES], 'card statuses');
+  assert.deepStrictEqual(lineNames(text, 'Required fields', 'GitHub identity sources:'), [...S.GITHUB_IDENTITY_SOURCES], 'github identity sources');
   assert.deepStrictEqual(lineNames(text, 'Required fields', 'Engine values:'), [...S.ENGINE_VALUES], 'engine values');
   const fields = section(text, 'Required fields').join('\n');
   assert.ok(fields.includes('merge-grants-from is a YYYY-MM-DD date'), 'the document states the merge-grants-from format');
@@ -165,6 +167,7 @@ test('the pin goes red when a kind or field drifts', () => {
     'starts-on removed from the project card ci row': text.split('\n')
       .map((l) => (l.startsWith('| `project card ci` |') ? l.replace(', `starts-on`', '') : l)).join('\n'),
     'cacheRead removed from the token kinds': text.replace('`cacheWrite`, `cacheRead`\n', '`cacheWrite`\n'),
+    'a github identity source added': text.replace('GitHub identity sources: `hub`', 'GitHub identity sources: `hub`, `keychain`'),
     'the filed state removed': text.replace(', `filed #N`', ''),
     'the optional-conventions sentence removed': text.replace('conventions list is optional', 'conventions list is required'),
   };

@@ -22,6 +22,15 @@ function checkVersion(value, key) {
   return isPosInt(value) ? [] : [`${key} must be an integer >= 1`];
 }
 
+// A time in a file is ISO 8601 with a zone; the same regex allowance.js uses for readAt. Anchored, single pass.
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+const SLUG = /^[^/\s]+\/[^/\s]+$/;
+const isIsoTime = (v) => typeof v === 'string' && ISO_TIME.test(v) && Number.isFinite(Date.parse(v));
+const isSlug = (v) => typeof v === 'string' && SLUG.test(v);
+const timeErrors = (obj, keys, prefix = '') => keys
+  .filter((key) => key in obj && !isIsoTime(obj[key]))
+  .map((key) => `${prefix}${key} must be an ISO 8601 time with a time zone`);
+
 // ---- process data ----
 
 const PROCESS_PATH = path.join(ENGINE_DIR, 'process.json');
@@ -213,7 +222,7 @@ function checkFit(proc, { measuredBriefs = {} } = {}) {
 
 const EXAMPLES_DIR = path.join(ENGINE_DIR, 'examples');
 // The version each shape's examples carry (a validator accepts any integer >= 1).
-const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1 };
+const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1, githubIdentity: 1, repositories: 1 };
 
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
@@ -295,6 +304,7 @@ const FIELD_TYPES = Object.freeze({
     v: ['integer'], account: ['string'], weeklyLeft: ['number'], fiveHourLeft: ['number'],
     reserve: ['object'], readAt: ['string'],
   }),
+  githubIdentity: Object.freeze({ v: ['integer'], source: ['string'], chosenAt: ['string'] }),
   projectCard: Object.freeze({
     card: ['integer'], engine: ['string'], 'merge-grants-from': ['string'], tests: ['object'], ci: ['object'],
     guarded: ['array'], conventions: ['array'], screens: ['array'],
@@ -576,6 +586,31 @@ function validateAllowance(obj) {
   return result(errors);
 }
 
+// ---- the hub credential ----
+
+const GITHUB_IDENTITY_SOURCES = Object.freeze(['hub']);
+const GITHUB_IDENTITY_REQUIRED = Object.freeze(['v', 'source', 'chosenAt']);
+
+function validateGithubIdentity(obj) {
+  if (!isObject(obj)) return result(['github identity file must be an object']);
+  const errors = [];
+  for (const key of GITHUB_IDENTITY_REQUIRED) {
+    if (!(key in obj)) errors.push(`${key} is required`);
+  }
+  if ('v' in obj) errors.push(...checkVersion(obj.v, 'v'));
+  errors.push(...typeErrors('githubIdentity', obj));
+  if (typeof obj.source === 'string' && !GITHUB_IDENTITY_SOURCES.includes(obj.source)) {
+    errors.push(`source must be one of ${GITHUB_IDENTITY_SOURCES.join(', ')}`);
+  }
+  errors.push(...timeErrors(obj, ['chosenAt']));
+  return result(errors);
+}
+
+function validateRepositories(arr) {
+  if (!Array.isArray(arr)) return result(['repositories must be an array']);
+  return result(arr.flatMap((entry, i) => (isSlug(entry) ? [] : [`repositories[${i}] must be "owner/name"`])));
+}
+
 // ---- the project card ----
 
 const PROJECT_CARD_REQUIRED = Object.freeze(['card', 'engine', 'merge-grants-from', 'tests', 'ci', 'guarded', 'screens']);
@@ -750,7 +785,7 @@ function validateProjectCard(card) {
 }
 
 module.exports = {
-  result, checkVersion,
+  result, checkVersion, isIsoTime, isSlug, timeErrors,
   PROCESS_PATH, BRIEFS_DIR, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
@@ -761,5 +796,6 @@ module.exports = {
   CARD_LABELS, CARD_STATUSES, validateHandoffCard,
   FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
+  GITHUB_IDENTITY_SOURCES, GITHUB_IDENTITY_REQUIRED, validateGithubIdentity, validateRepositories,
   PROJECT_CARD_REQUIRED, PROJECT_CARD_SECTIONS, CONVENTION_REQUIRED, ENGINE_VALUES, parseProjectCard, validateProjectCard, isDay,
 };

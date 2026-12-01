@@ -11,6 +11,7 @@ const {
   validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
+  validateGithubIdentity, validateRepositories, isIsoTime,
   validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
@@ -25,6 +26,7 @@ const CARD_TEXT = readExample('handoff-card.txt');
 const FINDINGS = JSON.parse(readExample('findings.json'));
 const WEIGHTS = JSON.parse(readExample('weights.json'));
 const ALLOWANCE = JSON.parse(readExample('allowance.json'));
+const IDENTITY = JSON.parse(readExample('github-identity.json'));
 const PROJECT_CARD_TEXT = readExample('project-card.yml');
 const PROJECT_CARD = parseProjectCard(PROJECT_CARD_TEXT);
 const crlf = (text) => text.replace(/\n/g, '\r\n');
@@ -684,4 +686,36 @@ test('STEPS: every step the engine names is one of the process data', () => {
   const known = S.knownSteps(S.loadProcess());
   for (const [name, { station, step }] of Object.entries(S.STEPS)) assert.ok(known.has(`${station}.${step}`), name);
   assert.deepStrictEqual(Object.keys(S.STEPS), ['ADMIT', 'CLAIM', 'WORKSPACE', 'IMPLEMENT', 'COMMIT', 'AFFECTED', 'READ', 'OPEN', 'CI', 'FACTS', 'LAND', 'CLEAN_UP']);
+});
+
+test('AC5.1: validateGithubIdentity fails for source keychain and for a missing chosenAt', () => {
+  assert.deepStrictEqual(validateGithubIdentity(IDENTITY), { ok: true, errors: [] });
+  assert.ok(validateGithubIdentity({ ...IDENTITY, source: 'keychain' }).errors.includes('source must be one of hub'));
+  const c = copy(IDENTITY); delete c.chosenAt;
+  assert.ok(validateGithubIdentity(c).errors.includes('chosenAt is required'));
+});
+test('AC6.1: validateRepositories fails for a bare name and a non-array, passes for an empty array', () => {
+  assert.deepStrictEqual(validateRepositories(['claude-tweaks']).errors, ['repositories[0] must be "owner/name"']);
+  for (const bad of [{}, 'thn-inc/claude-tweaks', null]) assert.deepStrictEqual(validateRepositories(bad).errors, ['repositories must be an array']);
+  assert.deepStrictEqual(validateRepositories([]), { ok: true, errors: [] });
+  assert.strictEqual(validateRepositories(['a/b', 'a/b/c']).ok, false);
+});
+test('AC12.1: identity times must be ISO with a zone; unknown fields pass; the version rule holds', () => {
+  for (const t of ['tomorrow', 1765280345000, '2026-12-09T11:39:05', '2026-13-45T25:00Z']) {
+    assert.ok(validateGithubIdentity({ ...IDENTITY, chosenAt: t }).errors.some((e) => e.startsWith('chosenAt')), String(t));
+  }
+  assert.strictEqual(validateGithubIdentity({ ...IDENTITY, extra: { a: 1 } }).ok, true);
+  for (const v of [undefined, 0, 1.5, '1']) { const c = copy(IDENTITY); if (v === undefined) delete c.v; else c.v = v; assert.strictEqual(validateGithubIdentity(c).ok, false); }
+  assert.strictEqual(validateGithubIdentity({ ...IDENTITY, v: 2 }).ok, true);
+  assert.strictEqual(IDENTITY.v, VERSIONS.githubIdentity);
+});
+test('isIsoTime accepts Z and offsets, with or without seconds and fractions', () => {
+  for (const t of ['2026-12-09T11:39:05Z', '2026-12-09T11:39Z', '2026-12-09T11:39:05.123+01:00']) assert.strictEqual(isIsoTime(t), true, t);
+  for (const t of ['2026-12-09', '2026-12-09 11:39:05Z', '', null, 5]) assert.strictEqual(isIsoTime(t), false, String(t));
+});
+test('the identity and repository validators return, never throw, on a non-object', () => {
+  for (const bad of [null, [], 'x', 5]) assert.strictEqual(validateGithubIdentity(bad).ok, false);
+});
+test('a non-string source fails the identity validator', () => {
+  assert.strictEqual(validateGithubIdentity({ ...IDENTITY, source: 5 }).ok, false);
 });

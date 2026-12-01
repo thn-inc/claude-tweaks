@@ -135,7 +135,7 @@ const visibleFiles = (dir) => fs.readdirSync(dir).filter((f) => !f.startsWith('.
 
 // Examples added after release 1 have no frozen copy: release 1 has shipped, so nothing is copied into release-1/.
 // The release that adds release-2/ freezes them and empties this list.
-const AFTER_RELEASE_1 = [];
+const AFTER_RELEASE_1 = ['github-identity.json', 'repositories.json'];
 
 // Every release-1 file has a table row, and every table row is frozen in release 1 or named in `after`.
 function assertReleaseFilesCovered(releaseFiles, tableFiles, after) {

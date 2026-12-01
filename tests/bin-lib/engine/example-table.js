@@ -12,8 +12,10 @@ const EXAMPLE_TABLE = [
     return { ok: errors.length === 0, errors };
   }],
   ['findings.json', (t) => S.validateFindings(JSON.parse(t))],
+  ['github-identity.json', (t) => S.validateGithubIdentity(JSON.parse(t))],
   ['handoff-card.txt', (t) => S.validateHandoffCard(t)],
   ['project-card.yml', (t) => S.validateProjectCard(S.parseProjectCard(t))],
+  ['repositories.json', (t) => S.validateRepositories(JSON.parse(t))],
   ['weights.json', (t) => S.validateWeights(JSON.parse(t))],
 ];
 
