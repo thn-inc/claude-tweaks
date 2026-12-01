@@ -216,11 +216,12 @@ test('hunksOf: an added line that reads like a header, and a C-quoted path', () 
   const diff = [
     'diff --git a/src/a.js b/src/a.js', '--- a/src/a.js', '+++ b/src/a.js',
     '@@ -1,2 +1,3 @@', ' x', '+++ b/src/evil.js', ' z',
+    '@@ -10 +11 @@', '-a', '+b',
     'diff --git "a/sp\\303\\251c.js" "b/sp\\303\\251c.js"', '--- "a/sp\\303\\251c.js"', '+++ "b/sp\\303\\251c.js"',
     '@@ -1 +1,2 @@', ' a', '+b',
   ].join('\n');
   const h = F.hunksOf(diff);
-  assert.deepStrictEqual(h.get('src/a.js'), [[1, 3]]);
+  assert.deepStrictEqual(h.get('src/a.js'), [[1, 3], [11, 11]]);
   assert.strictEqual(h.has('src/evil.js'), false);
   assert.deepStrictEqual(h.get('spéc.js'), [[1, 2]]);
 });

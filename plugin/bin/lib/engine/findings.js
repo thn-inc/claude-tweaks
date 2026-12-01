@@ -62,7 +62,7 @@ function newSidePath(raw) {
   let p = raw.replace(/\t.*$/, '');
   if (p.length >= 2 && p.startsWith('"') && p.endsWith('"')) {
     const bytes = [];
-    const esc = { n: 10, t: 9, r: 13, '"': 34, '\\': 92 };
+    const esc = { a: 7, b: 8, f: 12, v: 11, n: 10, t: 9, r: 13, '"': 34, '\\': 92 };
     const body = p.slice(1, -1);
     for (let i = 0; i < body.length; i += 1) {
       const c = body[i];
