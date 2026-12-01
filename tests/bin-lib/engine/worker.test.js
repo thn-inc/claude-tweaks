@@ -1232,7 +1232,7 @@ test('a test command runs sandbox-exec over /bin/sh -c with the engine profile, 
   assert.deepStrictEqual(args, ['-p', seatbeltProfile({ workingCopy: copy, tmpDir, home: homes, readPaths: [] }), '/bin/sh', '-c', COMMAND]);
   assert.equal(opts.cwd, copy);
   assert.deepStrictEqual(opts.env, testEnv(r.opts.env, { tmpDir }));
-  assert.equal(opts.env.HOME, tmpDir);
+  assert.equal(opts.env.HOME, path.join(tmpDir, 'home'));
   assert.ok(!('GH_TOKEN' in opts.env));
   assert.ok(tmpDir.startsWith(`${r.outDir}${path.sep}`));
   assert.equal(mode, 0o700);

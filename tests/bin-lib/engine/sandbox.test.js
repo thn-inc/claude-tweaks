@@ -119,9 +119,12 @@ test('AC1.1 AC1.2: testEnv pins HOME and TMPDIR to the private directory, an emp
     GH_TOKEN: 'x', GITHUB_TOKEN: 'x', ANTHROPIC_API_KEY: 'x', GIT_CONFIG_GLOBAL: '/evil',
   };
   assert.deepStrictEqual(testEnv(parent, { tmpDir: '/srv/run/tmp' }), {
-    PATH: '/bin', HOME: '/srv/run/tmp', USER: 'ann', LANG: 'C', TMPDIR: '/srv/run/tmp',
+    PATH: '/bin', HOME: path.join('/srv/run/tmp', 'home'), USER: 'ann', LANG: 'C', TMPDIR: '/srv/run/tmp',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   });
+  const env = testEnv(parent, { tmpDir: '/srv/run/tmp' });
+  assert.ok(!env.TMPDIR.startsWith(env.HOME), 'TMPDIR is not under HOME');
+  assert.ok(env.HOME.startsWith(env.TMPDIR), 'HOME is under the private directory');
   assert.deepStrictEqual(
     Object.keys(testEnv({ ...parent, GIT_DIR: '/x', GIT_WORK_TREE: '/y' }, { tmpDir: '/t' })).filter((k) => k.startsWith('GIT_')).sort(),
     ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'],

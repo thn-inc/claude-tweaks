@@ -32,10 +32,11 @@
 // - Test command. The CLI has no command that runs a command in its sandbox, and `sandbox-exec` inside
 //   `sandbox-exec` is refused, so a test command runs under seatbeltProfile, which reaches no more than a worker's
 //   command: default deny, no network rule, no SecurityServer lookup. It blocked the same attempts, `.gitconfig`
-//   included, so git dies without testEnv's empty configuration. The command's HOME is its private temporary
-//   directory, so `$HOME/.gitconfig` is absent: git started without the GIT_* variables (a test that builds its own
-//   env) reads no global configuration instead of dying on a denied read (#6453); npm's cache and logs land there
-//   too. The whole `npm test` of this repository ran under these rules through tools/engine-sandbox-proof.js on
+//   included, so git dies without testEnv's empty configuration. The command's HOME is the `home` directory
+//   under its private temporary directory (not that directory itself, so TMPDIR is not under HOME and the engine's
+//   path scrubbing, which reads os.homedir(), leaves the temporary path alone), so `$HOME/.gitconfig` is absent: git
+//   started without the GIT_* variables (a test that builds its own env) reads no global configuration instead of
+//   dying on a denied read (#6453); npm's cache and logs land there too. The whole `npm test` of this repository ran under these rules through tools/engine-sandbox-proof.js on
 //   2026-11-30 and exited 1: a setup fault of its suite, with denials of git configuration files (2108 lines),
 //   loopback listens, an mkdtemp, a stat and 22 lines of other denials. The failures were not traced one by one.
 // - Reads. The closed roots are those of the CLI's `blockReadsOutsideWorkingDirectories` (every user directory and
@@ -235,7 +236,7 @@ function workerEnv(parentEnv, { commandOutput }) {
 }
 
 function testEnv(parentEnv, { tmpDir }) {
-  return { ...pick(parentEnv, TEST_ENV), HOME: tmpDir, TMPDIR: tmpDir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  return { ...pick(parentEnv, TEST_ENV), HOME: path.join(tmpDir, 'home'), TMPDIR: tmpDir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 }
 
 const filters = (kind, paths) => paths.map((p) => `(${kind} ${JSON.stringify(p)})`).join(' ');
