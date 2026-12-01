@@ -126,9 +126,12 @@ test('AC3.1: killing the engine in the middle of Build and running again repeats
   const { deps, out } = cli(w);
   assert.strictEqual(await engine.run(['once'], deps), 0, text(out));
   assert.ok(w.kills.some(([pid, sig2]) => pid === 91001 && sig2 === 'SIGTERM'), 'the recorded worker was signalled');
-  // the one claim write after the kill is its release at Merge's clean-up; admit (one planned event) and the working copy ran once
-  assert.deepStrictEqual([w.cloneCount, w.claimWrites], [before.clones, before.claims + 1], 'nothing of admit, claim or the working copy ran again');
-  assert.ok(before.issueReads >= 1);
+  // the one claim write after the kill is its release at Merge's clean-up; admit (one planned event) and the working copy ran once.
+  // Before the kill the issue was read once, by admit; after it, only by Merge: twice at each step before clean-up (open, ci,
+  // facts, land), the hand-action check and the grant check. Admit run again would read it once more.
+  assert.strictEqual(before.issueReads, 1, 'admit read the issue once');
+  const MERGE_ISSUE_READS = 4 * 2;
+  assert.deepStrictEqual([w.cloneCount, w.claimWrites, w.reads.filter((r) => r === 'issue 7').length], [before.clones, before.claims + 1, before.issueReads + MERGE_ISSUE_READS], 'nothing of admit, claim or the working copy ran again');
   assert.deepStrictEqual(seq(w).slice(2), ['started:build.implement#1', 'interrupted:build.implement#1:engine-restart', 'started:build.implement#1', 'finished:build.implement#1', 'finished:build.commit#1', 'finished:test.affected#1', 'started:review.read#1', 'finished:review.read#1', 'finished:merge.open#1', 'finished:merge.ci#1', 'finished:merge.facts#1', 'finished:merge.land#1', 'finished:merge.clean-up#1']);
   const dead = w.events().find((e) => e.kind === 'interrupted');
   assert.deepStrictEqual(dead.worker.tokens, { input: 777, output: 10, cacheWrite: 5, cacheRead: 1 });
