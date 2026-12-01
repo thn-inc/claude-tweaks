@@ -191,7 +191,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
       working.push(row(name, NEXT_STEP[phase] || phase, 'at its checkpoint'));
     }
   }
-  for (const p of pendingAccepts({ dir, now })) you.push(row(label(itemOf(p.item)), `waiting at Accept, since ${hhmm(p.since)} (${ageText(p.ageMs)})`));
+  for (const p of pendingAccepts({ dir, now, checkpoints: cps, events: log })) you.push(row(label(itemOf(p.item)), `waiting at Accept, since ${hhmm(p.since)}${p.ageMs === null ? '' : ` (${ageText(p.ageMs)})`}`));
   const tokens = tokenKeys.map((k) => { const it = itemOf(k.slice('item:'.length)); return it ? row(label(it), `since ${hhmm(waits[k].since)}`) : null; }).filter(Boolean);
   const claimed = claimedRows({ github, dir, repos, held: new Set(cps.map((cp) => cp.item)), damaged, now, machine });
   if (claimed.failed) code = 1;

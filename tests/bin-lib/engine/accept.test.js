@@ -1362,3 +1362,32 @@ test('T8: a revert merged by hand is recorded only at the engine\'s revert commi
   assert.strictEqual(w.writes.filter(isMergeCall).length, 0, 'merged by hand: no merge call');
   assert.ok(closings(w)[0].body.includes('merged as eeeeeee'), closings(w)[0].body);
 });
+
+test('M5: after a change, a cycle whose question is not posted yet counts from the checkpoint, not the earlier cycle\'s question', async (t) => {
+  const { w } = await asked(t);
+  const first = helds(w)[0].at;
+  w.tick(86400000);
+  const decidedAt = new Date(w.now).toISOString();
+  fs.appendFileSync(path.join(w.dir, 'events.jsonl'), `${JSON.stringify({ v: 2, key: 'decided000000001', at: decidedAt, repo: 'acme/widgets', item: 7, order: null, account: 'primary', kind: 'decided', station: 'accept', step: 'ask', decision: 'change', by: 'maintainer' })}\n`);
+  w.tick(3600000);
+  const cpAt = new Date(w.now).toISOString();
+  writeCp(w, { question: null, at: cpAt }); // Merge done again, the new question not posted yet
+  w.tick(60000);
+  const [p] = accept.pendingAccepts({ dir: w.dir, now: () => new Date(w.now) });
+  assert.notStrictEqual(p.since, first);
+  assert.deepStrictEqual(p, { item: 'acme/widgets#7', since: cpAt, ageMs: 60000 });
+});
+
+test('T10: pendingAccepts takes the checkpoints and events a caller read; a garbled time gives no age, never NaN', () => {
+  const last = { station: 'merge', step: 'clean-up', try: 1 };
+  const now = () => new Date('2026-12-01T12:00:00.000Z');
+  const held = { kind: 'held', station: 'accept', step: 'ask', repo: 'acme/widgets', item: 7, at: '2026-12-01T11:00:00.000Z' };
+  // dir names nowhere: everything comes from the inputs
+  const dir = path.join(os.tmpdir(), 'no-such-engine-folder-6387');
+  assert.deepStrictEqual(accept.pendingAccepts({ dir, now, checkpoints: [{ item: 'acme/widgets#7', last, at: '2026-12-01T10:00:00.000Z' }], events: [held] }),
+    [{ item: 'acme/widgets#7', since: held.at, ageMs: 3600000 }]);
+  assert.deepStrictEqual(accept.pendingAccepts({ dir, now, checkpoints: [{ item: 'acme/widgets#7', last, at: '2026-12-01T10:00:00.000Z' }], events: [{ ...held, at: 'garbled' }] }),
+    [{ item: 'acme/widgets#7', since: '2026-12-01T10:00:00.000Z', ageMs: 7200000 }]);
+  assert.deepStrictEqual(accept.pendingAccepts({ dir, now, checkpoints: [{ item: 'acme/widgets#7', last, at: 'garbled' }], events: [] }),
+    [{ item: 'acme/widgets#7', since: 'garbled', ageMs: null }]);
+});

@@ -62,8 +62,12 @@ const capital = (word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
 function itemEvents(dir, slug, number) {
   const text = files.readText(path.join(dir, 'events.jsonl'));
   if (text === null) return [];
-  const mine = shapes.parseEventLines(text).map((l) => l.event)
-    .filter((e) => e && typeof e === 'object' && e.repo === slug && e.item === number);
+  return itemEventsOf(shapes.parseEventLines(text).map((l) => l.event), slug, number);
+}
+
+// The same, from events already read (every item's, in file order).
+function itemEventsOf(all, slug, number) {
+  const mine = all.filter((e) => e && typeof e === 'object' && e.repo === slug && e.item === number);
   let from = 0;
   mine.forEach((e, i) => { if (e.kind === 'planned') from = i; });
   return mine.slice(from);
@@ -659,18 +663,27 @@ async function runAccept(s, cp, opts = {}) {
 
 // ---- what waits for the maintainer ----
 
-// Every item waiting at Accept (checkpoint.atAccept) -> [{ item, since, ageMs }]. `since` is when the question was posted (the
-// item's last `held` event at accept), else the checkpoint's own time. `now` is read here only for the age shown; nothing
-// in this module answers a question because of how long it has waited.
-function pendingAccepts({ dir, now }) {
+// Every item waiting at Accept (checkpoint.atAccept) -> [{ item, since, ageMs }]. `since` is when this cycle's question was
+// posted (the item's last `held` event at accept after its last `change` answer: an earlier cycle's question is not this
+// one), else the checkpoint's own time; `ageMs` is null when neither time reads. `now` is read here only for the age shown;
+// nothing in this module answers a question because of how long it has waited. `checkpoints` and `events` (every item's, in
+// file order), when given, are what the caller read already (engine status); otherwise they are read here.
+function pendingAccepts({ dir, now, checkpoints = null, events = null }) {
   const at = files.msOf(now);
+  const all = events || shapes.parseEventLines(files.readText(path.join(dir, 'events.jsonl')) || '').map((l) => l.event);
   const out = [];
-  for (const cp of checkpoint.readItems(dir)) {
+  for (const cp of checkpoints || checkpoint.readItems(dir)) {
     if (!checkpoint.atAccept(cp)) continue;
     const it = checkpoint.itemOf(cp.item);
-    const held = itemEvents(dir, it.repo, it.number).filter((e) => e.kind === 'held' && e.station === 'accept').pop();
-    const since = held && typeof held.at === 'string' ? held.at : cp.at;
-    out.push({ item: cp.item, since, ageMs: at - Date.parse(since) });
+    if (!it) continue;
+    const mine = itemEventsOf(all, it.repo, it.number);
+    let from = 0;
+    mine.forEach((e, i) => { if (e.kind === 'decided' && e.decision === 'change') from = i + 1; });
+    const held = mine.slice(from).filter((e) => e.kind === 'held' && e.station === 'accept').pop();
+    const timeOf = (v) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : null);
+    const since = timeOf(held && held.at) || timeOf(cp.at) || (typeof cp.at === 'string' ? cp.at : null);
+    const ms = since === null ? NaN : at - Date.parse(since);
+    out.push({ item: cp.item, since, ageMs: Number.isFinite(ms) ? ms : null });
   }
   return out;
 }
