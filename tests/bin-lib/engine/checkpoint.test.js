@@ -77,6 +77,47 @@ test('the additive keys round trip and a wrong type is refused with the key name
   }
 });
 
+test('the merge keys round trip: ciOnMain, question, lastAnswer, mergeCommit, allowed, asked', () => {
+  const { i } = item();
+  const extra = {
+    ciOnMain: 'abc', question: { id: 12, kind: 'guarded-file', offers: ['merge', 'change', 'stop'] }, lastAnswer: 13, mergeCommit: 'def',
+    allowed: { reasons: ['guarded-file'], hashes: { 'guarded-file': 'h' } }, asked: 2,
+  };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, extra), NOW);
+  assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...extra, at: undefined });
+  const cleared = { ciOnMain: null, question: null, lastAnswer: null, mergeCommit: null, allowed: null };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, cleared), NOW);
+  assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...cleared, at: undefined });
+});
+
+test('a wrong merge key is refused with the key named', () => {
+  const { i } = item();
+  const refused = [
+    ['question', { id: 'x' }, /question must be/],
+    ['question', { id: 0, kind: 'guarded-file', offers: [] }, /question must be/],
+    ['question', { id: 1, kind: 'nope', offers: [] }, /question must be/],
+    ['question', { id: 1, kind: 'guarded-file', offers: ['maybe'] }, /question must be/],
+    ['lastAnswer', -1, /lastAnswer must be/],
+    ['allowed', { reasons: ['nope'], hashes: {} }, /allowed must be/],
+    ['allowed', { reasons: [], hashes: { 'guarded-file': 5 } }, /allowed must be/],
+    ['allowed', { reasons: [] }, /allowed must be/],
+    ['asked', -1, /asked must be/],
+    ['asked', null, /asked must be/],
+    ['ciOnMain', 5, /ciOnMain must be/],
+    ['mergeCommit', 5, /mergeCommit must be/],
+  ];
+  for (const [key, bad, re] of refused) {
+    assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), re, `${key} ${JSON.stringify(bad)}`);
+  }
+});
+
+test('an old checkpoint without the merge keys loads', () => {
+  const { i } = item();
+  cp.writeCheckpoint(i, EXAMPLE, NOW);
+  const read = cp.readCheckpoint(i);
+  for (const key of ['ciOnMain', 'question', 'lastAnswer', 'mergeCommit', 'allowed', 'asked']) assert.ok(!(key in read), key);
+});
+
 test('engine takes a null boot id (unreadable) and refuses a missing or non-string one', () => {
   const { i } = item();
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { engine: { pid: 5, bootId: null } }), NOW);

@@ -15,20 +15,22 @@
 // damaged file.
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
-// starts, startTree, startCard, ends, engine, bootId, committing, held, tested, pending; and restarts as a map of
+// starts, startTree, startCard, ends, engine, bootId, committing, held, tested, pending, ciOnMain, question, lastAnswer,
+// mergeCommit, allowed, asked; and restarts as a map of
 // "station.step" (plus "silences") to a non-negative integer. `startCard` is the card the next or running step starts from
 // (null: it starts with none), written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is
 // the boot of the last `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of.
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
-const { validateCheckpoint, validateEvent } = require('./shapes');
+const { validateCheckpoint, validateEvent, HELD_REASONS } = require('./shapes');
 const { completeEvent, appendEvent } = require('./events');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isCount = (v) => Number.isInteger(v) && v >= 0;
 const isStr = (v) => typeof v === 'string';
 const orNull = (check) => (v) => v === null || check(v);
+const ANSWERS = ['merge', 'change', 'stop'];
 
 // key -> [check, description]; a key is checked only when present.
 const ADDITIVE = Object.freeze({
@@ -44,6 +46,12 @@ const ADDITIVE = Object.freeze({
   held: [orNull((v) => isObject(v) && isStr(v.reason) && isStr(v.text) && (v.question === undefined || isStr(v.question))), 'null or {reason, text, question?} with a string question'],
   tested: [(v) => typeof v === 'boolean', 'a boolean'],
   pending: [orNull((v) => isObject(v) && isStr(v.key)), 'null or an event with a string key'],
+  ciOnMain: [orNull(isStr), 'a string or null'],
+  question: [orNull((v) => isObject(v) && Number.isInteger(v.id) && v.id >= 1 && HELD_REASONS.includes(v.kind) && Array.isArray(v.offers) && v.offers.every((o) => ANSWERS.includes(o))), 'null or {id, kind, offers} with an integer id of 1 or more, a held reason as kind and offers from merge, change, stop'],
+  lastAnswer: [orNull((v) => Number.isInteger(v) && v >= 1), 'an integer of 1 or more or null'],
+  mergeCommit: [orNull(isStr), 'a string or null'],
+  allowed: [orNull((v) => isObject(v) && Array.isArray(v.reasons) && v.reasons.every((r) => HELD_REASONS.includes(r)) && isObject(v.hashes) && Object.entries(v.hashes).every(([r, h]) => HELD_REASONS.includes(r) && isStr(h))), 'null or {reasons, hashes} with held reasons and a string hash per held reason'],
+  asked: [isCount, 'a non-negative integer'],
 });
 
 function checkpointErrors(checkpoint) {
