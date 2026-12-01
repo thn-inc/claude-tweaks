@@ -162,6 +162,7 @@ const READY_PATH_ROSTER = {
   'bin/lib/engine/admit.js': 'not a ready path: reads the label (a record must be ready to be admitted)',
   'bin/lib/engine/end.js': "not a ready path: removes the label, only on a maintainer's stop answer that ends the item",
   'bin/lib/engine/check.js': 'not a ready path: reads the label to count the issues that are ready (engine check)',
+  'bin/lib/engine/loop.js': 'not a ready path: reads the label to keep only ready issues among the loop\'s candidates (engine run)',
   'bin/lib/issues/build-authority.js': 'not a ready path: reads the label',
   'bin/lib/issues/record-vocabulary.js': 'not a ready path: names the label',
   'bin/lib/station-events/stations.js': 'not a ready path: names the label',

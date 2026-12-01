@@ -44,7 +44,8 @@ test('the default liveness timer keeps touching while the main thread is blocked
   const stop = liveness.startLiveness({ dir, now: () => new Date(), ms: 50 });
   t.after(() => stop());
   const began = Date.now();
-  while (Date.now() - began < 400) { /* a synchronous chain, as the engine's execFileSync calls are */ }
+  // block this thread for 400 ms, as the engine's synchronous execFileSync calls do
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
   // read before the first await: only another thread can have touched the file while this one was blocked
   assert.ok(mtime(dir) > began, 'the file was touched while the main thread was blocked');
   stop();
