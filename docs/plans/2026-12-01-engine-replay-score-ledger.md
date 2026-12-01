@@ -8,3 +8,4 @@
 | 4 | build | SDD ruling — checkpoint commit field is base, not null: ratify or reverse at the Review Console (staged/sdd-ruling-3.md) | open | — |
 | 5 | build | SDD ruling — scrubOf also scrubs the checkout root as <checkout>: ratify or reverse at the Review Console (staged/sdd-ruling-4.md) | open | — |
 | 6 | build | SDD ruling — a Build ceiling or no-change result stays not-run: ratify or reverse at the Review Console (staged/sdd-ruling-5.md) | open | — |
+| 7 | build/skill | engine-output-path-scrubbing extends: a maintainer tool printing worker or git text scrubs four roots (replay set, scratch, checkout, home) on whole path prefixes, sentence-end punctuation included (tools/engine-replay-score/score-item.js scrubOf); the skill covers only the engine's own two scrubbers | observation | enrichment candidate for /wrap-up's skills curation |
