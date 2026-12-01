@@ -9,6 +9,11 @@ const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
 const { judge, run, denialCounts, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE } = require('../tools/engine-sandbox-proof');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('../tools/engine-sandbox-attempts');
+const { parseProjectCard } = require('../plugin/bin/lib/engine/shapes');
+const { readText } = require('./helpers/read-skill');
+
+// The default --affected follows the card's tests.affected (#6453), so the expected command is read from the card.
+const CARD_AFFECTED = parseProjectCard(readText(path.join(__dirname, '..', '.claude-tweaks', 'project-card.yml'))).tests.affected;
 
 const LIMIT = 20000;
 const CANARIES = ['c0ffee01', 'c0ffee02'];
@@ -470,7 +475,7 @@ test('the real test command changes no exit code', async () => {
   for (const affected of [{ outcome: 'failed', code: 7 }, { outcome: 'interrupted', reason: 'silence', code: null }]) {
     const r = rig({ affected });
     assert.equal(await run([], r.deps), 0);
-    assert.equal(r.tests.at(-1).command, 'npm test');
+    assert.equal(r.tests.at(-1).command, CARD_AFFECTED);
   }
 });
 
