@@ -2,7 +2,8 @@
 // `engine run` (#6393, Run the loop): the loop takes granted items by itself, one turn at a time. What the loop owns: which
 // repositories it looks at (repositories.json), which open issues are candidates (small, ready, granted to build, single,
 // unclaimed, on a card that says `engine: on`), their one global order (granted to merge first, oldest grant first), one pick
-// per repository per cycle, a thirty-minute cooldown after a refusal or a fault, and the memory of which items already
+// per repository per cycle, a cooldown after a refusal or a fault (thirty minutes, doubled for each refusal in a row, up to a
+// day), and the memory of which items already
 // printed their wait. Everything about one item is left to `engine once`'s turn (run-item.js): admission with the issue body,
 // the claim, the build, the merge and every event; a candidate here is only a name for that turn to try.
 //  - readInstalledVersion: the claude-tweaks version the plugin cache holds for this checkout, so the loop can stop when it
@@ -30,6 +31,8 @@ const { resolveValue } = require('../policy-schema');
 const PLUGIN_KEY = 'claude-tweaks@claude-tweaks-marketplace';
 const POLL_MS = 30 * 1000;
 const COOLDOWN_MS = 30 * 60 * 1000;
+// A key refused (or faulted) again waits twice as long as the last time, up to a day: its line is not said every thirty minutes.
+const COOLDOWN_MAX_MS = 24 * 60 * 60 * 1000;
 const WATCHED_ENV = 'CLAUDE_TWEAKS_ENGINE_WATCHED';
 const USAGE_RUN = 'usage: engine run';
 const SMALL = `size:${TIERS[0]}`;
@@ -116,9 +119,10 @@ function listCandidates({ github, dir }) {
 
 const keyOf = (item) => `${item.repo}#${item.number}`;
 
-// One cycle's picker over `items`. `cooldown` (Map<key, untilMs>) and `waited` (Set<key>) belong to the caller and outlive it.
-// `ended` acts only on a key this picker handed out: held items reach the caller with `named: false` too.
-function makePicker({ items, cooldown, waited, now }) {
+// One cycle's picker over `items`. `cooldown` (Map<key, untilMs>), `waited` (Set<key>) and `strikes` (Map<key, refusals in a
+// row>) belong to the caller and outlive it. `ended` acts only on a key this picker handed out: held items reach the caller
+// with `named: false` too.
+function makePicker({ items, cooldown, waited, strikes = new Map(), now }) {
   const usedRepos = new Set();
   const picked = new Set();
   let progress = false;
@@ -142,7 +146,11 @@ function makePicker({ items, cooldown, waited, now }) {
       if (result.end === 'held' || (result.end === 'waiting' && picked.has(key))) waited.add(key);
       else waited.delete(key);
       if (!picked.has(key)) return;
-      if (result.end === 'refused' || result.end === 'faulted') cooldown.set(key, now().getTime() + COOLDOWN_MS);
+      if (result.end === 'refused' || result.end === 'faulted') {
+        const n = strikes.get(key) || 0;
+        strikes.set(key, n + 1);
+        cooldown.set(key, now().getTime() + Math.min(COOLDOWN_MS * 2 ** n, COOLDOWN_MAX_MS));
+      } else strikes.delete(key); // admitted: a later refusal starts at thirty minutes again
       // progress: a picked item admitted and moved; a refusal, a fault or a wait is none, taken or not
       if (result.taken === true && !['refused', 'faulted', 'waiting'].includes(result.end)) progress = true;
     },
@@ -213,6 +221,7 @@ async function runLoop(args, deps, engine) {
     };
 
     const cooldown = new Map();
+    const strikes = new Map();
     const waited = new Set();
     const noted = new Map(); // repository -> the last note printed for it
     let github = null;
@@ -228,6 +237,7 @@ async function runLoop(args, deps, engine) {
         continue;
       }
 
+      if (halt()) return exit(); // a version that changed while it slept: no further read
       if (github === null) github = deps.createGithub({ host: HUB });
       let list;
       try { list = listCandidates({ github, dir }); } catch (err) {
@@ -236,7 +246,7 @@ async function runLoop(args, deps, engine) {
       for (const repo of [...noted.keys()]) if (!list.notes.has(repo)) noted.delete(repo);
       for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
 
-      const picker = makePicker({ items: list.items, cooldown, waited, now: deps.now });
+      const picker = makePicker({ items: list.items, cooldown, waited, strikes, now: deps.now });
       const turn = await engine.engineMain({
         deps, out, dir, slug: null, host: HUB, numbers: [], boot, said: true,
         loop: { pick: picker.pick, ended: picker.ended, quiet: picker.quiet, halt },
@@ -244,6 +254,8 @@ async function runLoop(args, deps, engine) {
       if (turn.signal) return turn.code;
       const now = pause.readPause(dir);
       if (now) pauseSaid = pauseKey(now); // the turn printed it as it ended
+      // a fault of the setup whose self-pause could not be written: the next cycle would carry the same item into it again
+      if (!turn.goOn && !now) { out('the loop stops: a fault of the setup could not be paused, so it would come back every cycle · see `engine status`'); return turn.code || 1; }
       if (halt()) return exit();
       if (!picker.progressed()) {
         const by = await nap();
@@ -257,6 +269,6 @@ async function runLoop(args, deps, engine) {
 }
 
 module.exports = {
-  PLUGIN_KEY, POLL_MS, COOLDOWN_MS, WATCHED_ENV, USAGE_RUN,
+  PLUGIN_KEY, POLL_MS, COOLDOWN_MS, COOLDOWN_MAX_MS, WATCHED_ENV, USAGE_RUN,
   readInstalledVersion, orderCandidates, listCandidates, makePicker, runLoop,
 };

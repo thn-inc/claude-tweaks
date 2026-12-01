@@ -279,6 +279,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   // -> { repo, number, named, host: the one it was named on, null when nothing says } | null
   const nextItem = () => {
     const named = paths.readNamed(dir);
+    const own = new Set(); // every item with a checkpoint here: the loop's picker never hands one out (its label may be gone)
     for (const name of itemFolders(dir)) {
       let cp;
       try { cp = checkpoint.readCheckpoint(path.join(dir, 'items', name)); } catch (err) {
@@ -286,6 +287,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
         continue;
       }
       const m = cp && typeof cp.item === 'string' ? /^([^#\s]+\/[^#\s]+)#([1-9]\d*)$/.exec(cp.item) : null;
+      if (m) own.add(cp.item);
       // a held item with a question is read again (its answers), a tested or reviewed one only while it is at Merge
       const idle = cp && (cp.held ? !cp.question : (cp.tested === true || cp.reviewed === true) && !atMerge(cp));
       if (!m || idle || settled.has(cp.item) || waiting.has(cp.item) || asked.has(cp.item)) continue;
@@ -294,7 +296,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     }
     const free = (key) => !settled.has(key) && !waiting.has(key) && !queued.has(key);
     const e = named.find((x) => !x.taken && free(`${x.repo}#${x.number}`));
-    if (!e && loop) { const p = loop.pick(free); if (p) return { repo: p.repo, number: p.number, named: false, host: null }; }
+    if (!e && loop) { const p = loop.pick((k) => free(k) && !own.has(k)); if (p) return { repo: p.repo, number: p.number, named: false, host: null }; }
     return e ? { repo: e.repo, number: e.number, named: true, host: e.host || HUB } : null;
   };
 

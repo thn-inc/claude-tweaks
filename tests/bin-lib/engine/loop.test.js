@@ -785,3 +785,81 @@ test('a watched loop that cannot read the version keeps running and says so once
   assert.ok(reads >= 3, `read ${reads} times`);
   assert.strictEqual(c2.out.filter((l) => l === 'the installed plugin version cannot be read; the loop keeps running\n').length, 1, textOf(c2.out));
 });
+
+// ---- the final review's fix wave ----
+
+test('a held item whose issue lost bot:in-progress is not picked again, and the loop sleeps between cycles', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  w.queue.push(gap());
+  const first = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['once', '#7'], first.deps), 0, textOf(first.out));
+  assert.ok(w.cp().held && w.cp().question, 'held with a question');
+  const issue = w.issues.get(7);
+  issue.labels = issue.labels.filter((l) => l !== claimModule.IN_PROGRESS_LABEL);
+  assert.ok(issue.labels.includes('auto:build') && issue.labels.includes('ready'), `still a candidate by its labels: ${issue.labels}`);
+  w.ghCap = w.ghCalls + 400; // a loop that spins with no sleep ends here instead of hanging the suite
+  const cardReads = () => w.reads.filter((r) => r === `file ${CARD_PATH}`).length;
+  const before = cardReads();
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 2 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 3, textOf(c.out));
+  assert.strictEqual(cardReads() - before, 3, 'one list a cycle');
+  assert.strictEqual(w.overCap, false);
+});
+
+test('a setup fault whose self-pause cannot be written stops the loop with one line, a non-zero exit and the lock released', async (t) => {
+  const w = loopWorld(t);
+  const quiet = { outcome: 'interrupted', reason: 'silence', card: null };
+  w.queue.push(quiet, quiet, quiet, quiet);
+  const real = lock.createExclusive;
+  t.mock.method(lock, 'createExclusive', (file, text) => {
+    if (path.basename(file) === 'pause.json') throw new Error('the disk is read-only');
+    return real(file, text);
+  });
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 2 ? 'stop' : null) });
+  const code = await engineCli.run(['run'], c.deps);
+  assert.notStrictEqual(code, 0, textOf(c.out));
+  assert.notStrictEqual(code, 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 0, textOf(c.out));
+  assert.strictEqual(c.out.filter((l) => l.startsWith('the engine could not pause itself')).length, 1, textOf(c.out));
+  assert.strictEqual(c.out.filter((l) => l.includes('`engine status`') && l.includes('the loop stops')).length, 1, textOf(c.out));
+  assert.strictEqual(w.launches.length, 2, 'no worker launched after the fault');
+  assert.ok(!fs.existsSync(path.join(w.dir, 'pause.json')));
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released');
+});
+
+test('a version change during the idle sleep exits before any further read', async (t) => {
+  const w = loopWorld(t);
+  w.issues.delete(7);
+  let version = OLD;
+  const c = loopCli(w, { watched: true, version: () => version, onSleep: () => { version = NEW; return null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 0, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 1);
+  assert.strictEqual(w.reads.filter((r) => r === `file ${CARD_PATH}`).length, 1, 'only the first cycle read the card');
+  assert.strictEqual(c.out[c.out.length - 1], `the installed plugin version changed (${OLD} → ${NEW}): the loop exits at this step's end so the machine agent starts the new one\n`);
+});
+
+test('a key refused again cools down twice as long each time, up to a day; an admission resets it', () => {
+  const c = clock('2026-12-01T10:00:00.000Z');
+  const cooldown = new Map();
+  const waited = new Set();
+  const strikes = new Map();
+  const one = [{ repo: 'acme/a', number: 1 }];
+  const cycle = (end) => {
+    const p = loop.makePicker({ items: one, cooldown, waited, strikes, now: c.now });
+    const got = p.pick(() => true);
+    assert.ok(got, 'picked once its cooldown is over');
+    p.ended({ ...got, named: false }, { end, reason: 'x', text: 'x', taken: false });
+    const until = cooldown.get('acme/a#1');
+    if (until !== undefined) c.ms = until; // to the end of its cooldown
+    return until === undefined ? null : until;
+  };
+  const steps = [];
+  for (let i = 0; i < 8; i++) { const from = c.ms; steps.push(cycle(i % 2 ? 'faulted' : 'refused') - from); }
+  const M = 60 * 1000;
+  assert.deepStrictEqual(steps, [30, 60, 120, 240, 480, 960, 1440, 1440].map((m) => m * M));
+  assert.strictEqual(loop.COOLDOWN_MAX_MS, 24 * 60 * M);
+  assert.strictEqual(cycle('merged'), null, 'admitted: no cooldown');
+  const from = c.ms;
+  assert.strictEqual(cycle('refused') - from, loop.COOLDOWN_MS, 'the next refusal starts at thirty minutes again');
+});
