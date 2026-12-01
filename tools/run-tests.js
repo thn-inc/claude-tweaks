@@ -51,7 +51,8 @@
 // so on Windows an excluding run whose file list overflows the command line exits 1 rather than falling back
 // to the full suite: `node --test` root globs cannot leave a file out, and the engine runs test commands only
 // on darwin (plugin/bin/lib/engine/sandbox.js PROBED_PLATFORMS), so Windows is never its platform. The list
-// is read and checked before impact selection, so a broken list exits 1 on every path.
+// is read and checked before impact selection, so a broken list exits 1 on every path. `--record-durations`
+// cannot be combined with it: the durations file would lack the excluded suites, so the combination exits 1.
 //
 // `--shard <i>/<n>` runs only the i-th of n disjoint slices of the root set, so CI can spread the suite
 // across parallel jobs (`.github/workflows/test.yml`). Every shard computes the same partition from the
@@ -856,6 +857,9 @@ if (require.main === module) {
     if (shard && argv.includes('--files-from')) throw new Error('--shard cannot be combined with --files-from');
     if (recordDurations !== null && (shard || argv.includes('--files-from'))) {
       throw new Error('--record-durations needs the whole root set, so it cannot be combined with --shard or --files-from');
+    }
+    if (recordDurations !== null && excludeFrom !== null) {
+      throw new Error('--record-durations needs the whole root set, so it cannot be combined with --exclude-from');
     }
     // --record-durations puts its own reporter pairs on the command line, so a typed one cannot ride along.
     if (recordDurations !== null) {

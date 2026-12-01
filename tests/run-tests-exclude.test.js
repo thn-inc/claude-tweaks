@@ -132,8 +132,10 @@ let fixtureDir;
 let fixtureRel;
 let slotDir;
 let listDir;
+let childTmp;
 
 before(() => {
+  childTmp = scratchDir('ct-exclude-childtmp-');
   fixtureDir = scratchDir('.ct-exclude-fixture-', { parent: ROOT, realpath: true });
   fixtureRel = path.basename(fixtureDir);
   for (const [file, name] of [['keep.test.js', 'fixture-kept-case'], ['drop.test.js', 'fixture-dropped-case']]) {
@@ -147,7 +149,7 @@ before(() => {
 });
 
 after(() => {
-  for (const dir of [fixtureDir, slotDir, listDir]) if (dir) removeScratchDir(dir);
+  for (const dir of [fixtureDir, slotDir, listDir, childTmp]) if (dir) removeScratchDir(dir);
 });
 
 const posix = (rel) => rel.split(path.sep).join('/');
@@ -160,9 +162,11 @@ function writeList(name, lines) {
 }
 
 // The runner's own env contract (suite-slot-test-env): HELD and the slot-count knobs stripped, a private
-// slot dir, and CI cleared so a bare run could never fall into the impact path by accident.
+// slot dir, and CI cleared so a bare run could never fall into the impact path by accident. The child gets a
+// private TMPDIR too: the runner leaves its `ct-test-runs` entry in the TMPDIR it ran under, and the parent's
+// would collect one per spawn (and trip the runner's own leftover-entries warning).
 function run(args) {
-  const env = slotEnv(slotDir);
+  const env = slotEnv(slotDir, { TMPDIR: childTmp, TMP: childTmp, TEMP: childTmp });
   delete env.CI;
   return spawnSync(process.execPath, [RUNNER, ...args], { cwd: ROOT, env, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL' });
 }
@@ -229,6 +233,16 @@ test('AC4.1 bare run: a bad list exits 1 naming the entry before impact selectio
   assert.strictEqual(r.status, 1, r.stderr + r.stdout);
   assert.match(r.stderr, /--exclude-from .*bare-bad\.txt: .*"tests\/does-not-exist\.test\.js"/);
   assert.doesNotMatch(r.stderr, /impact|selected/i);
+  assert.doesNotMatch(r.stdout, /^1\.\.\d+/m);
+});
+
+test('--record-durations with --exclude-from exits 1: a durations file must cover the whole root set', () => {
+  const list = writeList('durations.txt', [fixtureFile('drop.test.js')]);
+  const out = path.join(listDir, 'durations.json');
+  const r = run(['--exclude-from', list, '--record-durations', out]);
+  assert.strictEqual(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stderr, /--record-durations needs the whole root set, so it cannot be combined with --exclude-from/);
+  assert.ok(!fs.existsSync(out), 'no durations file written');
   assert.doesNotMatch(r.stdout, /^1\.\.\d+/m);
 });
 

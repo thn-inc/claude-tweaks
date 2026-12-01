@@ -93,7 +93,7 @@ The cap is 20000 characters (`worker.commandOutput`). The attempts script printe
 
 ## The real `npm test`
 
-The repository's own `npm test`, run as a test command in a clone, still FAILS inside the sandbox, with 30 failures in 17 files. It was measured on 2026-12-01 at commit abc8107ed7, with Claude Code 2.1.325. The code measured is the code of the branch's head: the later commits change only `tests/engine-loopback-list.test.js` (its reads go through `readText`) and this document.
+The repository's own `npm test`, run as a test command in a clone, still FAILS inside the sandbox, with 30 failures in 17 files. It was measured on 2026-12-01 at commit abc8107ed7, with Claude Code 2.1.325. The measured code (abc8107ed7) matches the head except `tests/engine-loopback-list.test.js`, whose raw reads were fixed after the measurement (34a7fb53e), so 29 failures in 16 files are expected at head (the `raw-markdown-read-conformance` row is the one the fix clears).
 
 Two runs, both through `runTestCommand`:
 
