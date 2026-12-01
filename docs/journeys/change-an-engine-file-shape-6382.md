@@ -42,7 +42,7 @@ files:
   - A release-1 file name with a `{ ok: false, errors: [...] }` diff: an old example no longer validates.
   - `example {file} has no frozen copy: list it in AFTER_RELEASE_1 until a release freezes it`: a new example's table row has no matching entry in `AFTER_RELEASE_1`.
   - `AFTER_RELEASE_1 lists {file}, which is not in the example table`: a stale name was left behind after an example was renamed or removed.
-  - `{file} is frozen in release 1 and also listed in AFTER_RELEASE_1`: the release that froze the file did not empty the list.
+  - `{file} is frozen in release 1 and also listed in AFTER_RELEASE_1`: a new example was copied into `release-1/`. Delete that copy and keep the name listed.
   - `release-1 file {file} has no validator in the example table`: a frozen file lost its table row.
 - **Should feel:** Pinpointed. Each message names the list, shape or set and the field or value.
 - **Should understand:** The event kinds are a closed set of twelve. A new kind is a contract change: it needs a release note, and a copy of the validator in another repository rejects it until that copy is updated. A later release adds its own `release-2/` fixture directory beside `release-1/`; it never edits the release-1 snapshot.
