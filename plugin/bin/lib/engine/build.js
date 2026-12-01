@@ -44,12 +44,10 @@ const { workerSteps, validateHandoffCard, BRIEFS_DIR } = require('./shapes');
 const { canonicalPath } = require('../issues/blast-radius');
 const { canonicalRealpath } = require('../path-guard');
 const { isPathContained } = require('../shared-primitives');
+const { itemsOf, checkLimits, fillBrief, materialSections, setup } = require('./worker-material');
 
 const CARD_FILE = 'HANDOFF-CARD.txt';
 const MAX_CARD_BYTES = 64 * 1024;
-// Kinds that are cut, not refused: the end of a failing output or of an earlier try is what matters.
-const CUT_KINDS = Object.freeze(['failing-output', 'earlier-try']);
-const TOKEN = /\{([^{}]*)\}/g;
 
 const { printable, collapse } = files;
 
@@ -61,34 +59,6 @@ function implementStep(proc) {
 
 // ---- material ----
 
-const isEmpty = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
-const itemsOf = (v) => (Array.isArray(v) ? v : [v]);
-const textOf = (item) => (item !== null && typeof item === 'object' ? String(item.text === undefined || item.text === null ? '' : item.text) : String(item));
-const sizeOf = (v) => itemsOf(v).reduce((n, item) => n + textOf(item).length, 0);
-
-// -> { ok, over: [{ kind, size, limit }] }; a kind that is cut is never over, and a kind the step has no limit for is over 0.
-function checkLimits(material, limits) {
-  const over = [];
-  for (const [kind, value] of Object.entries(material || {})) {
-    if (isEmpty(value)) continue;
-    if (CUT_KINDS.includes(kind) && kind in limits) continue;
-    const size = sizeOf(value);
-    const limit = kind in limits ? limits[kind] : 0;
-    if (size > limit) over.push({ kind, size, limit });
-  }
-  return { ok: over.length === 0, over };
-}
-
-// A cut kind as its last `limit` characters under a first line that says how many were cut.
-function cutTail(kind, value, limit) {
-  const text = itemsOf(value).map(textOf).join('\n\n');
-  if (text.length <= limit) return { text, size: text.length };
-  const tail = text.slice(-limit);
-  return { text: `[${kind}: the first ${text.length - limit} characters are cut; the last ${limit} follow]\n${tail}`, size: tail.length };
-}
-
-const renderItem = (item) => (item !== null && typeof item === 'object' && typeof item.read === 'string' ? `#### ${printable(item.read)}\n${textOf(item)}` : textOf(item));
-
 // The documents a worker was handed (material.convention entries with a `read` path), by comparison form.
 function handedReads(material) {
   const out = new Set();
@@ -99,12 +69,6 @@ function handedReads(material) {
 }
 
 // ---- the input ----
-
-function fillBrief(brief, values) {
-  const unknown = [...String(brief).matchAll(TOKEN)].map((m) => m[1]).find((k) => !Object.hasOwn(values, k));
-  if (unknown !== undefined) throw new Error(`the brief holds an unknown {${unknown}}`);
-  return String(brief).replace(TOKEN, (_, k) => String(values[k]));
-}
 
 function conventionMap(conventions) {
   const list = Array.isArray(conventions) ? conventions : [];
@@ -130,19 +94,8 @@ function buildInput({ proc, brief, card, material = {}, projectCard }) {
   if (map) parts.push(map);
   parts.push(`## Task so far\n${slot}`);
   const sizes = { brief: head.length + map.length, card: slot.length, material: {} };
-  const sections = [];
-  for (const kind of Object.keys(step.material)) {
-    const value = material[kind];
-    if (isEmpty(value)) continue;
-    if (CUT_KINDS.includes(kind)) {
-      const cut = cutTail(kind, value, step.material[kind]);
-      sections.push(`### ${kind}\n${cut.text}`);
-      sizes.material[kind] = cut.size;
-    } else {
-      sections.push(`### ${kind}\n${itemsOf(value).map(renderItem).join('\n\n')}`);
-      sizes.material[kind] = sizeOf(value);
-    }
-  }
+  const { sections, sizes: kindSizes } = materialSections({ limits: step.material, material });
+  Object.assign(sizes.material, kindSizes);
   if (sections.length) parts.push(`## Material\n${sections.join('\n\n')}`);
   sizes.total = sizes.brief + sizes.card + Object.values(sizes.material).reduce((a, b) => a + b, 0);
   return { text: `${parts.join('\n\n')}\n`, sizes };
@@ -284,8 +237,6 @@ function readsFromStream(outputFile, { workDir } = {}) {
 }
 
 // ---- running a visit ----
-
-function setup(detail, extra = {}) { return { setupFault: true, detail: collapse(detail, 400), ...extra }; }
 
 // ctx (the caller's): proc, projectCard, itemDir, workDir, settingsDir, number, title, account, model, exec, github;
 //   optional effort, outDir (default itemDir), readPaths, brief (default the shipped brief), launchWorker and deps (the

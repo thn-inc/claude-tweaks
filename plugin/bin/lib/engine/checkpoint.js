@@ -45,6 +45,7 @@ const ADDITIVE = Object.freeze({
   committing: [orNull((v) => isObject(v) && isStr(v.tree) && isStr(v.parent)), 'null or {tree, parent}'],
   held: [orNull((v) => isObject(v) && isStr(v.reason) && isStr(v.text) && (v.question === undefined || isStr(v.question))), 'null or {reason, text, question?} with a string question'],
   tested: [(v) => typeof v === 'boolean', 'a boolean'],
+  reviewed: [(v) => typeof v === 'boolean', 'a boolean'],
   pending: [orNull((v) => isObject(v) && isStr(v.key)), 'null or an event with a string key'],
   ending: [orNull((v) => isObject(v) && isStr(v.reason) && typeof v.commented === 'boolean' && (v.claimRunId === undefined || isStr(v.claimRunId))), 'null or {reason, commented, claimRunId?}'],
 });
@@ -160,13 +161,14 @@ const readItems = (dir, damaged = new Set()) => readAll(dir, { accept: (cp) => i
 // Which step a checkpoint's `last` leads to next (#6384): a pure function of the checkpoint, read by the step machine
 // (run-item.js) and by `engine status`.
 function phaseOf(cp) {
-  const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED } = STEPS;
+  const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED, READ } = STEPS;
   const is = (where) => cp.last.station === where.station && cp.last.step === where.step;
   if (is(CLAIM)) return 'workspace';
   if (is(WORKSPACE)) return 'implement';
   if (is(IMPLEMENT)) return cp.last.try > (cp.ends || []).length ? 'checks' : 'implement';
   if (is(COMMIT)) return 'test';
-  if (is(AFFECTED)) return 'done';
+  if (is(AFFECTED)) return 'review';
+  if (is(READ)) return cp.last.try > (cp.ends || []).length ? 'route' : 'review'; // #6385
   return 'unknown';
 }
 

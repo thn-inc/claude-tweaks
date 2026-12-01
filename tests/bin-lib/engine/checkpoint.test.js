@@ -66,13 +66,13 @@ test('the additive keys round trip and a wrong type is refused with the key name
   const extra = {
     base: 'abc', visit: 1, starts: 2, startTree: 'tree1', startCard: 'CARD 1\nSTATUS: partial\n', ends: [{ outcome: 'ended', reason: null, card: 'done' }],
     engine: { pid: 5, bootId: 'b' }, committing: { tree: 't', parent: 'p' }, held: { reason: 'gap', text: 'why' },
-    tested: true, pending: null,
+    tested: true, reviewed: true, pending: null,
   };
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, extra), NOW);
   assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...extra, at: undefined });
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { startCard: null }), NOW);
   assert.strictEqual(cp.readCheckpoint(i).startCard, null, 'a null startCard is a value: the try started with no card');
-  for (const [key, bad] of [['visit', 'x'], ['starts', -1], ['startCard', 5], ['startTree', 5], ['engine', { pid: 'x' }], ['ends', [1]], ['tested', 'yes'], ['held', { reason: 1 }]]) {
+  for (const [key, bad] of [['visit', 'x'], ['starts', -1], ['startCard', 5], ['startTree', 5], ['engine', { pid: 'x' }], ['ends', [1]], ['tested', 'yes'], ['reviewed', 'yes'], ['held', { reason: 1 }]]) {
     assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), new RegExp(`${key} must be`));
   }
 });

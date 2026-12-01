@@ -21,7 +21,7 @@ const { CARD_PATH } = require('./admit');
 const { itemOf, phaseOf } = checkpoint;
 const USAGE_STATUS = 'usage: engine status';
 const PLUGIN_JSON = path.join(__dirname, '..', '..', '..', '.claude-plugin', 'plugin.json');
-const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', implement: 'build · implement', checks: 'build · commit', test: 'test · affected' });
+const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', implement: 'build · implement', checks: 'build · commit', test: 'test · affected', review: 'review · read', route: 'review · read' });
 const NONE = '  (none)';
 const SECTIONS = Object.freeze({
   working: 'working',
@@ -169,7 +169,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
       you.push(row(name, `held at ${collapse(station, 40)}   ${collapse(cp.held.reason, 80).replace(/-/g, ' ')}, since ${hhmm(held ? held.at : cp.at)}`));
       continue;
     }
-    if (cp.tested === true || tokenItems.has(cp.item)) continue;
+    if (cp.tested === true || cp.reviewed === true || tokenItems.has(cp.item)) continue;
     const ours = live.running && cp.engine && live.owner && cp.engine.pid === live.owner.pid && lock.sameBoot(cp.engine.bootId, live.owner.bootId);
     if (cp.worker && ours) {
       const started = lastOf(log, 'started', it);
@@ -178,7 +178,6 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
       working.push(row(name, 'test · affected', 'running'));
     } else {
       const phase = phaseOf(cp);
-      if (phase === 'done') continue;
       working.push(row(name, NEXT_STEP[phase] || phase, 'at its checkpoint'));
     }
   }

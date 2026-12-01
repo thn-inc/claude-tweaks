@@ -1,5 +1,5 @@
 'use strict';
-// The engine's step machine (#6384): one item from admit to a passed Test, and the same path after a stop. The loop keeps
+// The engine's step machine (#6384, #6385): one item from admit to a passed Review, and the same path after a stop. The loop keeps
 // nothing between steps that is not on disk: every pass reads the checkpoint, decides the next step from it, and writes the
 // move; resuming after a stop is the same path as going on. The step is read from `last` ({station, step, try}) and `ends`
 // (the visit's tries that ended badly):
@@ -10,17 +10,21 @@
 //                                                judged from the tree and the stream alone and recorded first; what the checks
 //                                                read from GitHub, and a kill or a failed read among them, costs no worker
 //   last build·commit                         -> Test
-//   last test·affected                        -> done (`tested`)
+//   last test·affected                        -> Review, try 1 (`ends` are emptied by Test's pass)
+//   last review·read, try = ends.length       -> another try (or the hold the ends add up to)
+//   last review·read, try > ends.length       -> the last try replied: its reply is merged into findings.json once,
+//                                                outside defects are filed, open findings hold (over the limit) or
+//                                                trip back to Build, and none open is `reviewed`
 // A trip back sets last to build·implement try 0 with `ends` empty and a new visit. `committing`, `worker` and `engine` on
 // the checkpoint say a commit, a worker step or Test was under way when the run stopped.
 //
 // Writes. Every move is checkpoint.move (the checkpoint with `pending` first, the event, the checkpoint again), so a stop
 // between its writes replays the event by its key; a resume calls replayPending first. The moves that write no event write
 // the checkpoint alone and are named where they are: the intent to commit (`committing`), `engine` before Test and its
-// clearing after a fault of the setup there, the reset after a fault line, and a Build that starts again (a changed process
-// version, a commit that cannot be finished, a start that is gone). A stop between any two writes of a step leaves a state
-// this file reads again. What throws between the end of a worker, or of Test, and its move is one guard's (afterWorker,
-// tripBack): the step is closed, `engine` cleared, a wait of the setup written, and the next run repeats the step.
+// clearing after a fault of the setup there, the reset after a fault line, a Build that starts again (a changed process
+// version, a commit that cannot be finished, a start that is gone), and the previous release's `tested` cleared as Review
+// starts. A stop between any two writes of a step leaves a state this file reads again. What throws between the end of a
+// worker, or of Test, and its move is one guard's (afterWorker, tripBack): the step is closed, `engine` cleared, a wait of the setup written, and the next run repeats the step.
 //
 // Restarts. A checkpoint with `engine` set belongs to the process that was running a worker step or Test (isRestart in
 // resume.js). The resume kills what the checkpoint's tally and the pid files record, removes the leftovers
@@ -51,13 +55,17 @@ const { isRestart, sweepLeftovers } = require('./resume');
 const { closeTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
-  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stepColumn, stopped, stopReason, interruptedEnd, mv, put, running,
   endWaits, waitFor, waitSetup, allowanceGate, hold, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
 
 const { collapse, faultText } = require('./files');
-const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED } = shapes.STEPS;
+const findings = require('./findings');
+const { readStep, replyText, runReview } = require('./review');
+const { redactOrWithhold } = require('../walkthrough/redact');
+
+const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED, READ } = shapes.STEPS;
 const keyOf = (where) => `${where.station}.${where.step}`;
 
 const without = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !keys.includes(k)));
@@ -100,7 +108,7 @@ function tripBack(s, cp, { reason, where, tryNo, startTree, material, added }) {
     throw new SetupFault(`the trip back to build could not be prepared: ${messageOf(err)}`, where);
   }
   mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
-  s.say(`${stepWord(where)}    ${reason} → back to build (trip ${trips} of ${s.proc.roundTrips})`);
+  s.say(`${stepColumn(where)}${reason} → back to build (trip ${trips} of ${s.proc.roundTrips})`);
   return null;
 }
 
@@ -191,6 +199,23 @@ async function workspacePhase(s, cp) {
 
 // ---- Build ----
 
+// A changed process version: the tiers are resolved again, with the policy on main now, and Build starts again (no trip
+// counted). A policy that cannot be had leaves the item as it is. -> undefined when the version is the installed one.
+async function processChanged(s, cp, where) {
+  if (cp.process === s.installed) return undefined;
+  let models;
+  try {
+    const got = s.ctx.policy === undefined ? admitMod.readPolicy(s.github, s.slug) : { policy: s.ctx.policy };
+    if (got.bad) return waitSetup(s, got.bad, where);
+    models = admitMod.modelsFor(s.proc, got.policy);
+  } catch (err) {
+    return waitSetup(s, `the policy file could not be used to resolve the tiers again (${collapse(err.message, 200)})`, where);
+  }
+  buildAgain(s, { process: s.installed, models });
+  s.say(`the process data changed (${cp.process} → ${s.installed}): build starts again, no trip counted`);
+  return null;
+}
+
 // Before any launch, and before Test: no process an earlier one started may still write. The last worker's tally and every
 // pid file are accounted for (a worker the launcher could not see exit leaves its record there); else the step is held.
 // -> null to go on, else a result
@@ -200,24 +225,30 @@ async function accountFor(s, cp, where, { all = false } = {}) {
   return swept.hold ? waitSetup(s, swept.text, where) : null;
 }
 
+// The start of a worker step, one path for Build and Review: its name, the started move (with `extra` in the same
+// checkpoint write), its line, and the launch context both launchers share, so a launch field reaches both.
+function startWorker(s, cp, where, { prefix, tryNo, step, extra = {} }) {
+  const admitted = checkpoint.readAdmit(s.itemDir); // read before the started move, as a failed read must start nothing
+  const name = `${prefix}-${s.number}-${(cp.starts || 0) + 1}`;
+  const startedAt = s.now();
+  const { model, effort } = splitModel(cp.models[where.step]);
+  const due = startedAt + step.due * 1000;
+  mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl` }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString() });
+  s.say(`${stepColumn(where)}worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(due)}`);
+  const ctx = {
+    proc: s.proc, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
+    account: s.account, model, effort, exec: s.exec, github: s.github, outDir: s.outDir, readPaths: s.deps.readPaths || [], launchWorker: s.deps.launchWorker,
+    deps: s.deps.workerDeps, now: s.ctx.now, ...(s.deps.platform ? { platform: s.deps.platform } : {}), ...(s.deps.env ? { env: s.deps.env } : {}), ...(s.deps.bin ? { bin: s.deps.bin } : {}),
+  };
+  return { name, startedAt, model, effort, ctx, admitted };
+}
+
 function gapText(s, end) { return `${s.where}: the worker met a gap it cannot settle: ${end.question || 'see its card'}${end.reading ? ` (its reading: ${end.reading})` : ''}`; }
 
 async function implementPhase(s, cp) {
   const { step } = s;
-  if (cp.process !== s.installed) {
-    // the tiers are resolved again, with the policy on main now; a policy that cannot be had leaves the item as it is
-    let models;
-    try {
-      const got = s.ctx.policy === undefined ? admitMod.readPolicy(s.github, s.slug) : { policy: s.ctx.policy };
-      if (got.bad) return waitSetup(s, got.bad, IMPLEMENT);
-      models = admitMod.modelsFor(s.proc, got.policy);
-    } catch (err) {
-      return waitSetup(s, `the policy file could not be used to resolve the tiers again (${collapse(err.message, 200)})`, IMPLEMENT);
-    }
-    buildAgain(s, { process: s.installed, models });
-    s.say(`the process data changed (${cp.process} → ${s.installed}): build starts again, no trip counted`);
-    return null;
-  }
+  const again = await processChanged(s, cp, IMPLEMENT);
+  if (again !== undefined) return again;
   const verdict = tries.afterEnds({ ends: cp.ends, silences: cp.restarts.silences || 0, tries: step.tries });
   if (verdict.kind === 'fault') return silenceFault(s, cp, IMPLEMENT);
   if (verdict.kind === 'gap') return hold(s, 'gap', gapText(s, verdict.end), { extra: { question: s.scrub(verdict.end.question || '') } });
@@ -237,22 +268,10 @@ async function implementPhase(s, cp) {
   if (!establish(s, cp)) return null;
   if (await stopped(s.signal)) return interruptedEnd(s);
 
-  const admitted = checkpoint.readAdmit(s.itemDir);
-  const name = `build-${s.number}-${(cp.starts || 0) + 1}`;
-  const startedAt = s.now();
-  const { model, effort } = splitModel(cp.models[IMPLEMENT.step]);
-  mv(s, { worker: { name, step: keyOf(IMPLEMENT), try: tryNo, tally: `workers/${name}.tally.jsonl` }, ...running(s) }, { kind: 'started', ...IMPLEMENT, try: tryNo, due: new Date(startedAt + step.due * 1000).toISOString() });
-  s.say(`build · implement    worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(startedAt + step.due * 1000)}`);
+  const { name, startedAt, ctx, admitted } = startWorker(s, cp, IMPLEMENT, { prefix: 'build', tryNo, step });
   let r;
   try {
-    r = await build.runBuild({
-      ctx: {
-        proc: s.proc, projectCard: admitted.projectCard, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
-        account: s.account, model, effort, exec: s.exec, github: s.github, outDir: s.outDir, readPaths: s.deps.readPaths || [], launchWorker: s.deps.launchWorker,
-        deps: s.deps.workerDeps, now: s.ctx.now, ...(s.deps.platform ? { platform: s.deps.platform } : {}), ...(s.deps.env ? { env: s.deps.env } : {}), ...(s.deps.bin ? { bin: s.deps.bin } : {}),
-      },
-      try: tryNo, material, signal: s.signal,
-    });
+    r = await build.runBuild({ ctx: { ...ctx, projectCard: admitted.projectCard }, try: tryNo, material, signal: s.signal });
   } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
   return afterWorker(s, cp, r, { tryNo, startedAt, name });
 }
@@ -263,14 +282,49 @@ function tallyBlock(s, tally, end) {
   return lstatType(file).type === 'file' ? workerBlock(closeTally(file, end)) : null;
 }
 
-// What a worker's end was -> { fault } | { interrupted: reason } | { passed: true, patch } | { entry, patch }.
-// It may throw: whatever fails between a worker's end and its closing move fails here, under afterWorker's one guard. It
-// reads nothing from GitHub: a failed read must not cost a worker that finished.
-function judge(s, cp, r) {
+// What a launch's end says before any card or reply is read: a fault of the setup, or a stop. -> null when neither.
+function launchEnd(r) {
   if (r.setupFault) return { fault: r.detail };
   if (r.refused) return { fault: `a material kind is over its limit (${r.refused.join(', ')})` };
   if (r.outcome === 'died' && r.reason === 'launch-error') return { fault: r.detail || 'the worker could not be started' };
   if (r.outcome === 'interrupted' && r.reason !== 'silence') return { interrupted: r.reason };
+  return null;
+}
+
+// The readings as the `finished` event carries them: the reviewer's text is a model's and leaves this machine with the
+// event, so each line has this machine's paths named and a secret-shaped value redacted, and is cut as a waiting event's text is.
+function eventReadings(s, readings) {
+  const line = (t) => collapse(redactOrWithhold(s.scrub(t)).text, 300);
+  const reading = (r) => ({ yes: r.yes, why: line(r.why) });
+  return { instruction: reading(readings.instruction), sensitive: reading(readings.sensitive), asked: line(readings.asked) };
+}
+
+// The reviewer's end. It edits nothing, so a try that is to be continued takes no start: a valid reply is the pass, an
+// invalid or missing one an end with card `invalid`, a ceiling an end with card `none`. `ends` are the visit's review ends.
+function judgeReview(s, cp, r, ends) {
+  const early = launchEnd(r);
+  if (early) return early;
+  let entry;
+  if (r.outcome === 'interrupted') entry = { outcome: 'interrupted', reason: 'silence', card: null };
+  else if (r.outcome === 'died') entry = { outcome: 'died', reason: r.reason, card: null };
+  else if (r.outcome === 'ceiling') entry = { outcome: 'ceiling', reason: r.reason, card: 'none' };
+  else if (r.reply && r.reply.ok) return { passed: true, patch: {}, readings: eventReadings(s, r.reply.reply.readings) };
+  else entry = { outcome: 'ended', reason: null, card: 'invalid' };
+  const keep = without(cp.restarts, [keyOf(READ), 'silences']);
+  const next = [...ends, entry];
+  const patch = { ends: next, last: { ...READ, try: next.length }, restarts: entry.reason === 'silence' ? { ...keep, silences: (cp.restarts.silences || 0) + 1 } : keep };
+  if (tries.familyOf(entry) === 'ceiling' && next.length < readStep(s.proc).tries) {
+    entry.account = tries.accountOf({ outputFile: r.outputFile, workDir: s.workDir, outcome: entry.outcome, reason: entry.reason, card: entry.card, block: r.block });
+  }
+  return { entry, patch };
+}
+
+// What a worker's end was -> { fault } | { interrupted: reason } | { passed: true, patch } | { entry, patch }.
+// It may throw: whatever fails between a worker's end and its closing move fails here, under afterWorker's one guard. It
+// reads nothing from GitHub: a failed read must not cost a worker that finished.
+function judge(s, cp, r) {
+  const early = launchEnd(r);
+  if (early) return early;
   const card = r.card || { status: 'none' };
   let entry;
   if (r.outcome === 'interrupted') entry = { outcome: 'interrupted', reason: 'silence', card: null };
@@ -297,8 +351,13 @@ function judge(s, cp, r) {
 // whatever the judging of it came to: `finished` for ended and ceiling, else `interrupted` with the launcher's reason. A
 // launcher that gave no outcome, or an end whose tokens cannot be read (a `finished` event needs them), is `interrupted`
 // `launch-error`, or the stop's word when the engine was stopped.
-async function afterWorker(s, cp, r, { tryNo, startedAt, name }) {
-  const base = { ...IMPLEMENT, try: tryNo };
+// `where` is Build's implement or Review's read (`ends` then the visit's review ends); a valid reply's readings ride on
+// its finished event.
+async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT, ends = cp.ends }) {
+  const review = where === READ;
+  const word = stepColumn(where);
+  const allTries = review ? readStep(s.proc).tries : s.step.tries;
+  const base = { ...where, try: tryNo };
   const ms = Math.max(0, s.now() - startedAt);
   const ended = r.outcome === 'ended' || r.outcome === 'ceiling';
   let block = null;
@@ -306,39 +365,44 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name }) {
   try {
     block = r.block ? workerBlock(r.block) : tallyBlock(s, `workers/${name}.tally.jsonl`, { outcome: 'died', reason: 'launch-error' });
     if (!block && ended) throw new Error('its tokens could not be read');
-    end = judge(s, cp, r);
-  } catch (err) { end = { fault: `the checks after build could not be made: ${messageOf(err)}` }; }
+    end = review ? judgeReview(s, cp, r, ends) : judge(s, cp, r);
+  } catch (err) { end = { fault: `the checks after ${review ? 'review' : 'build'} could not be made: ${messageOf(err)}` }; }
   const closing = (kind, extra) => ({ kind, ...base, ...(block ? { worker: block } : {}), ...extra });
   const over = { worker: null, engine: null };
   let closer;
-  if (ended && block) closer = closing('finished', { outcome: r.outcome, ms, ...(r.reason ? { reason: r.reason } : {}) });
+  if (ended && block) closer = closing('finished', { outcome: r.outcome, ms, ...(r.reason ? { reason: r.reason } : {}), ...(end.readings ? { readings: end.readings } : {}) });
   else if (r.outcome && !ended) closer = closing('interrupted', { reason: r.reason });
   else closer = closing('interrupted', { reason: await stopped(s.signal) ? stopReason(s.signal) : 'launch-error' });
   if (end.fault !== undefined) {
     // the worker is over and its tokens are counted by this event; the step is repeated by the next run, no try used
     mv(s, over, closer);
-    return waitSetup(s, end.fault, IMPLEMENT);
+    return waitSetup(s, end.fault, where);
   }
   if (end.interrupted) {
     mv(s, over, closer);
-    s.say(`build · implement    stopped (${end.interrupted}); the tokens so far are counted`);
+    s.say(`${word}stopped (${end.interrupted}); the tokens so far are counted`);
     return { end: 'interrupted', reason: end.interrupted };
   }
   if (end.passed) {
-    mv(s, { ...over, ...end.patch, last: { ...IMPLEMENT, try: tryNo }, restarts: without(cp.restarts, [keyOf(IMPLEMENT), 'silences']) }, closer);
-    s.say(`build · implement    passed · ${block ? block.turns : 0} turns · ${minutes(ms)}`);
+    mv(s, { ...over, ...end.patch, last: { ...where, try: tryNo }, restarts: without(cp.restarts, [keyOf(where), 'silences']) }, closer);
+    s.say(`${word}${review ? 'replied' : 'passed'} · ${block ? block.turns : 0} turns · ${minutes(ms)}`);
     return null;
   }
   const { entry } = end;
   mv(s, { ...over, ...end.patch }, closer);
-  s.say(`build · implement    ${entry.outcome}${entry.reason ? ` (${entry.reason})` : ''}${entry.card ? ` · card ${entry.card}` : ''} · try ${tryNo} of ${s.step.tries}`);
+  s.say(`${word}${entry.outcome}${entry.reason ? ` (${entry.reason})` : ''}${entry.card ? ` · card ${entry.card}` : ''} · try ${tryNo} of ${allTries}`);
   return null;
 }
 
 // Two silences in a row: a fault of the setup, which stops the engine. One line, the count reset so the next run tries the
 // step again.
 function silenceFault(s, cp, where) {
-  put(s, { restarts: without(cp.restarts, ['silences']), ...(where === IMPLEMENT ? { ends: [], last: { ...IMPLEMENT, try: 0 } } : {}) });
+  let reset = {};
+  if (where === IMPLEMENT) reset = { ends: [], last: { ...IMPLEMENT, try: 0 } };
+  // Review has no try 0 of its own: its visit starts where Test's pass leaves `last` (test·affected, no ends), so the
+  // rewind is to that state, and the next run starts Review at try 1 on the commit Test passed, running neither again.
+  else if (where === READ) reset = { ends: [], last: { ...AFFECTED, try: 1 } };
+  put(s, { restarts: without(cp.restarts, ['silences']), ...reset });
   return { ...faulted(s, 'silences', `${s.where}: two silences in a row in ${stepWord(where)}; the engine pauses itself, the item stays at its checkpoint, and the first run after \`engine resume\` tries the step again`, { stop: true }), item: s.where, step: stepWord(where), outputs: s.outDir };
 }
 
@@ -468,9 +532,122 @@ async function testPhase(s, cp) {
   if (r.outcome === 'failed') {
     return tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output }), added: [] });
   }
-  mv(s, { engine: null, tested: true, last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']) }, { kind: 'finished', ...base, outcome: 'passed', ms });
+  mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']) }, { kind: 'finished', ...base, outcome: 'passed', ms });
   s.say(`test · affected      passed · ${minutes(ms)}`);
-  return { end: 'tested', reason: null };
+  return null;
+}
+
+// ---- Review ----
+
+// The reviewer reads the diff of the visit's commit against the base, and the findings still open; it edits nothing. Its
+// ends are the visit's review ends: none while `last` is Test's (an item tested under the previous release may still
+// carry Build's).
+async function reviewPhase(s, cp) {
+  // The previous release's `tested` ended an item at Test, and the engine's scan for the next item still skips one that
+  // carries it: it is retired before anything here can wait (the allowance, a changed process version's policy read), so
+  // a tested item that waits is picked up again in the same run and goes on into Review.
+  if (cp.tested) put(s, { tested: false });
+  const again = await processChanged(s, cp, READ);
+  if (again !== undefined) return again;
+  const step = readStep(s.proc);
+  const atRead = cp.last.station === READ.station && cp.last.step === READ.step;
+  const ends = atRead ? cp.ends : [];
+  const verdict = tries.afterEnds({ ends, silences: cp.restarts.silences || 0, tries: step.tries });
+  if (verdict.kind === 'fault') return silenceFault(s, cp, READ);
+  if (verdict.kind === 'hold' || verdict.kind === 'gap') {
+    const reason = verdict.kind === 'gap' ? 'no-valid-card' : verdict.reason;
+    return hold(s, reason, `${s.where}: review · read used its ${step.tries} tries, each ending ${reason === 'ceiling' ? 'at a ceiling' : 'with no valid reply or a dead process'}`, { where: READ });
+  }
+  const tryNo = ends.length + 1;
+  const gate = allowanceGate(s, READ);
+  if (gate) return gate;
+  ensureCopy(s, cp); // the diff is read from the working copy
+  const doc = readDoc(s);
+  const open = findings.openFindings(doc);
+  let diff;
+  // Two ways a diff is too large, one hold: git's output overflows the buffer it is read into, or the text it gave is over
+  // the material's limit. A diff is never cut (a reviewer shown part of a change finds less). The held text is the kind's
+  // name alone until the Merge part's holds.js, which writes the rule texts, is in the tree (the spec says so).
+  try { diff = workspace.diffText({ ...at(s), base: cp.base, commit: cp.commit }); } catch (err) {
+    if (err && err.code === 'too-large') return hold(s, 'diff-too-large', 'diff-too-large', { where: READ });
+    throw err;
+  }
+  if (diff.length > step.material.diff) return hold(s, 'diff-too-large', 'diff-too-large', { where: READ });
+  if (findings.openSize(doc) > step.material.finding) return hold(s, 'findings-over-limit', 'findings-over-limit', { where: READ });
+  const material = { diff };
+  if (open.length) material.finding = findings.findingMaterial(doc);
+  const earlier = ends[ends.length - 1];
+  if (verdict.continued && earlier && earlier.account) material['earlier-try'] = earlier.account;
+  const held = await accountFor(s, cp, READ);
+  if (held) return held;
+  if (await stopped(s.signal)) return interruptedEnd(s);
+
+  const { name, startedAt, ctx } = startWorker(s, cp, READ, { prefix: 'review', tryNo, step, extra: { ends } });
+  let r;
+  try {
+    r = await runReview({ ctx: { ...ctx, card: cp.startCard === undefined ? null : cp.startCard }, try: tryNo, material, openIds: open.map((f) => f.id), signal: s.signal });
+  } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
+  return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: READ, ends });
+}
+
+// The item's findings.json, or null when there is none; one that is there but unreadable is a fault of the setup at review·read.
+function readDoc(s) {
+  try { return findings.readFindings(s.itemDir); } catch (err) { throw new SetupFault(messageOf(err), READ); }
+}
+
+// The passed reviewer's stream: runReview bumps `starts` before the launch, and nothing bumps it between the pass and the route.
+// A missing file reads as no reply (replyText's null).
+function lastReview(s, cp) {
+  const name = `review-${s.number}-${cp.starts}`;
+  return { name, file: path.join(s.outDir, `${name}.out.jsonl`) };
+}
+
+// The routing of a pass, from disk, so going on and resuming are one path. The reply is merged into findings.json once
+// (`pass.worker` names the reviewer it came from); outside defects are filed one by one, each state written at once, so a
+// stop between them files none twice; then the open findings send the item back to Build, or none ends it reviewed.
+async function routePhase(s, cp) {
+  let doc = readDoc(s);
+  const last = lastReview(s, cp);
+  const merged = doc && doc.pass && doc.pass.worker === last.name;
+  let parsed = null;
+  if (!merged) {
+    const text = replyText(last.file);
+    parsed = text === null ? { ok: false } : findings.parseReply(text, { openIds: findings.openFindings(doc).map((f) => f.id) });
+    if (!parsed.ok) return faulted(s, 'incomplete-stream', `${s.where}: the reviewer's stream is gone or its reply no longer parses, so it cannot be routed; nothing was changed`);
+  }
+  ensureCopy(s, cp); // the diff is read from the working copy
+  // the hunks place a where, and tell a changed b/ file from the diff's b/ prefix in the twin checks too
+  const place = { hunks: findings.hunksOf(workspace.diffText({ ...at(s), base: cp.base, commit: cp.commit })), workDir: s.workDir };
+  if (!merged) {
+    doc = findings.mergePass(doc, parsed.reply, { ...place, worker: last.name });
+    findings.writeFindings(s.itemDir, doc);
+  }
+  const due = findings.filingsDue(doc, place);
+  if (due > findings.MAX_NEW_FILINGS) {
+    return hold(s, 'findings-over-limit', `${s.where}: the reviewer reported ${due} outside defects to file; the limit is ${findings.MAX_NEW_FILINGS} a pass, so none was filed`, { where: READ });
+  }
+  for (const f of doc.findings) {
+    if (f.state !== 'filing') continue;
+    // two outside defects at one path:line are one issue
+    const twin = doc.findings.find((o) => o !== f && findings.isFiled(o.state) && findings.sameWhere(o.where, f.where, place));
+    if (twin) f.state = twin.state;
+    else {
+      const filed = findings.fileFinding({ github: s.github, slug: s.slug, number: s.number, finding: f, scrub: s.scrub, workDir: s.workDir });
+      if (!filed.ok) return waitSetup(s, `an outside defect could not be filed: ${filed.detail}`, READ);
+      f.state = `filed #${filed.number}`;
+    }
+    findings.writeFindings(s.itemDir, doc);
+  }
+  if (findings.openFindings(doc).length > 0) {
+    // Review checked the open size before it launched, but this pass's new open findings are merged in since: the next
+    // Build would be handed them all, so the limit is asked again here and never cut (AC5).
+    if (findings.openSize(doc) > readStep(s.proc).material.finding) return hold(s, 'findings-over-limit', 'findings-over-limit', { where: READ });
+    ensureCopy(s, cp);
+    return tripBack(s, cp, { reason: 'finding', where: READ, tryNo: cp.last.try, startTree: workspace.headTree(at(s)), material: () => ({ ...materialOf(s, cp), finding: findings.findingMaterial(doc) }), added: [] });
+  }
+  put(s, { reviewed: true });
+  s.say(`${stepColumn(READ)}passed`);
+  return { end: 'reviewed', reason: null };
 }
 
 // ---- resuming ----
@@ -479,7 +656,7 @@ async function testPhase(s, cp) {
 // event, one more on the count, and repeat that step. -> null to go on, else a result.
 async function recoverRestart(s, cp) {
   const isTest = !cp.worker;
-  const where = isTest ? AFFECTED : IMPLEMENT;
+  const where = isTest ? AFFECTED : cp.worker.step === keyOf(READ) ? READ : IMPLEMENT;
   const key = keyOf(where);
   const held = await accountFor(s, cp, where, { all: true });
   if (held) return held;
@@ -490,13 +667,13 @@ async function recoverRestart(s, cp) {
     put(s, { restarts: without(checkpoint.readCheckpoint(s.itemDir).restarts, [key]) });
     return { ...faulted(s, 'restarts', `${s.where}: a second restart in ${stepWord(where)}; the engine pauses itself, the item stays at its checkpoint, and the first run after \`engine resume\` tries the step again`, { stop: true }), item: s.where, step: stepWord(where), outputs: s.outDir };
   }
-  s.say(`${stepWord(where)}    the engine was stopped here; the step starts again, no try and no trip counted`);
+  s.say(`${stepColumn(where)}the engine was stopped here; the step starts again, no try and no trip counted`);
   return null;
 }
 
 async function resumePrelude(s) {
   const { checkpoint: cp } = checkpoint.replayPending({ dir: s.dir, itemDir: s.itemDir, now: s.ctx.now, account: s.account });
-  if (cp.held || cp.tested || !cp.engine) return null;
+  if (cp.held || cp.reviewed || !cp.engine) return null;
   const kind = isRestart(cp, { pid: s.pid, bootId: s.bootId, alive: s.alive });
   if (kind === 'live') return faulted(s, 'engine-running', `${s.where}: another engine process (pid ${cp.engine.pid}) is working on it; nothing was changed`);
   return kind ? recoverRestart(s, cp) : null;
@@ -511,7 +688,7 @@ async function drive(s) {
     const cp = checkpoint.readCheckpoint(s.itemDir);
     // an item that had ended before this run began (a phase that ends one returns its own result): said, and left as it is
     if (cp.held) { s.say(`held (${cp.held.reason}): ${cp.held.text}`); return { end: 'held', reason: cp.held.reason, text: cp.held.text, taken: true, before: true }; }
-    if (cp.tested) { s.say('already passed Test; a later part goes on from here'); return { end: 'tested', reason: null, taken: true, before: true }; }
+    if (cp.reviewed) { s.say('already passed Review; a later part goes on from here'); return { end: 'reviewed', reason: null, taken: true, before: true }; }
     const gate = s.deps.beforeStep ? await s.deps.beforeStep(s, cp) : null;
     if (gate) return { ...gate, taken: true };
     const phase = phaseOf(cp);
@@ -520,8 +697,10 @@ async function drive(s) {
     else if (phase === 'implement') out = await implementPhase(s, cp);
     else if (phase === 'checks') out = await checksPhase(s, cp);
     else if (phase === 'test') out = await testPhase(s, cp);
+    else if (phase === 'review') out = await reviewPhase(s, cp);
+    else if (phase === 'route') out = await routePhase(s, cp);
     else out = { end: 'faulted', reason: 'checkpoint', text: `${s.where}: its checkpoint's last step ${collapse(`${cp.last.station} · ${cp.last.step}`)} is not one this engine knows` };
-    if (!out || out.end === 'held' || out.end === 'tested') endWaits(s, 'setup'); // the item moved past the fault, or ended; a wait or a fault leaves the setup wait open
+    if (!out || out.end === 'held' || out.end === 'reviewed') endWaits(s, 'setup'); // the item moved past the fault, or ended; a wait or a fault leaves the setup wait open
     if (out) return { ...out, taken: true };
   }
 }
@@ -550,9 +729,9 @@ async function failure(s, err) {
 // ctx: { github, slug, number, dir, account, runId, now, mode, process, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main) }
 // deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, workerDeps, claimIssue, between, beforeStep, onTaken, ... }
 //    `beforeStep(s, cp)` is asked before every step of the loop: a result it returns ends the run with that result (end 'paused').
-// -> { end: 'tested' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused', reason, text, taken, stop?, before? };
+// -> { end: 'reviewed' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused', reason, text, taken, stop?, before? };
 //    `stop` is true when the fault is the setup's and ends the engine's run, not only the item's; `before` when the item was
-//    held or tested already.
+//    held or reviewed already.
 //    The types also include 'paused' (the pause file is there) and 'stopped' (its grant was removed: end.js).
 async function runItem({ ctx, deps, signal }) {
   let s;

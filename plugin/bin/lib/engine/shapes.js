@@ -176,7 +176,7 @@ const knownSteps = (proc) => new Set(stepsWhere(proc, () => true).keys());
 // The steps the engine's code moves an item through, by the process data's own names (a test holds each one to it), as
 // the { station, step } an event and a checkpoint's `last` carry. The step machine spells no station itself.
 const STEPS = Object.freeze(Object.fromEntries(Object.entries({
-  ADMIT: 'schedule.admit', CLAIM: 'schedule.claim', WORKSPACE: 'schedule.workspace', IMPLEMENT: 'build.implement', COMMIT: 'build.commit', AFFECTED: 'test.affected',
+  ADMIT: 'schedule.admit', CLAIM: 'schedule.claim', WORKSPACE: 'schedule.workspace', IMPLEMENT: 'build.implement', COMMIT: 'build.commit', AFFECTED: 'test.affected', READ: 'review.read',
 }).map(([name, key]) => {
   const [station, step] = key.split('.');
   return [name, Object.freeze({ station, step })];
@@ -493,7 +493,7 @@ function validateHandoffCard(text, { limit = shippedProcessOnce().handoffCard } 
 
 // ---- findings, weights and allowance ----
 
-const FINDING_STATES = Object.freeze(['listed', 'open', 'fixed']);
+const FINDING_STATES = Object.freeze(['listed', 'open', 'fixed', 'filing']);
 const FINDINGS_REQUIRED = Object.freeze(['v', 'readings', 'findings']);
 const FINDING_REQUIRED = Object.freeze(['id', 'inside', 'ship', 'where', 'text', 'state']);
 const WEIGHTS_REQUIRED = Object.freeze(['v', 'measured', 'unit']);

@@ -165,7 +165,7 @@ test('an item that waits for room keeps the process up: one event, one line, the
   assert.deepStrictEqual(state.slept, [60000, 60000, 60000]);
   assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1, 'one event for the wait');
   assert.strictEqual(out.filter((l) => l.includes('waiting (tokens)')).length, 1, 'said once');
-  assert.strictEqual(w.cp().tested, true);
+  assert.strictEqual(w.cp().reviewed, true);
 });
 
 test('a request that arrives while an item waits for room is taken on the next minute', async (t) => {
@@ -236,7 +236,7 @@ test('a hard kill leaves the lock, and the next engine takes it over and goes on
   const second = cli(w);
   const code = await engine.run(['once'], second.deps);
   assert.strictEqual(code, 0, text(second.out));
-  assert.strictEqual(w.cp().tested, true);
+  assert.strictEqual(w.cp().reviewed, true);
   assert.strictEqual(w.events().filter((e) => e.kind === 'planned').length, 1);
 });
 
@@ -264,7 +264,7 @@ test('a held item is not run again, and the engine exits 0 with nothing left', a
   assert.strictEqual(w.launches.length, 1);
 });
 
-test('a held item named again says why it is held, exit 1; a tested one says so, exit 0; neither runs again', async (t) => {
+test('a held item named again says why it is held, exit 1; a reviewed one says so, exit 0; neither runs again', async (t) => {
   const w = world(t);
   w.queue.push({ ...edit(), card: cardText('gap', { open: 'Which?', reading: 'this' }) });
   assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 0);
@@ -285,7 +285,7 @@ test('a held item named again says why it is held, exit 1; a tested one says so,
   assert.strictEqual(await engine.run(['once', '#7'], cli(w2).deps), 0);
   const done = cli(w2);
   assert.strictEqual(await engine.run(['once', '#7'], done.deps), 0);
-  assert.deepStrictEqual(done.out.slice(1), ['#7 already passed Test; a later part goes on from here\n']);
+  assert.deepStrictEqual(done.out.slice(1), ['#7 already passed Review; a later part goes on from here\n']);
   assert.strictEqual(w2.launches.length, 1);
 });
 
@@ -300,15 +300,17 @@ async function killedAtLastEvent(t, w, isLast) {
   return w.cp().pending;
 }
 const heldEvent = (e) => e.kind === 'held';
-const testedEvent = (e) => e.kind === 'finished' && e.step === 'affected';
+// The last event of a reviewed item is its reviewer's finished one; `reviewed` is written after it, with no event.
+const reviewedEvent = (e) => e.kind === 'finished' && e.step === 'read';
 const gapCard = () => ({ ...edit(), card: cardText('gap', { open: 'Which?', reading: 'this' }) });
 
 test('a kill between the write that holds or ends an item and its event: a bare engine once writes the event once and starts nothing', async (t) => {
-  for (const [isLast, key, queue] of [[heldEvent, 'held', gapCard], [testedEvent, 'tested', edit]]) {
+  for (const [isLast, key, queue] of [[heldEvent, 'held', gapCard], [reviewedEvent, 'reviewed', edit]]) {
     const w = world(t);
     w.queue.push(queue());
     const pending = await killedAtLastEvent(t, w, isLast);
-    assert.ok(w.cp()[key]);
+    if (key === 'held') assert.ok(w.cp().held);
+    else assert.deepStrictEqual(w.cp().last, { station: 'review', step: 'read', try: 1 });
     const before = [w.launches.length, w.testRuns.length, w.reads.length];
     const bare = cli(w);
     assert.strictEqual(await engine.run(['once'], bare.deps), 0, text(bare.out));
@@ -405,7 +407,7 @@ test('an item keeps the host it was named on: handed over from another host it i
   // its own host's engine works it; named again on github.com it is github.com's
   w.queue.push(edit());
   assert.strictEqual(await engine.run(['once'], cli(w, onGhe).deps), 0);
-  assert.strictEqual(w.cp().tested, true);
+  assert.strictEqual(w.cp().reviewed, true);
   assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 0);
   assert.ok(!('host' in named()[0]));
   // a request with a host that is no host name is removed, not taken
@@ -444,7 +446,7 @@ test('an item of another repository is not worked from a checkout on another hos
   assert.strictEqual(await engine.run(['once', '#7'], ghe.deps), 1, text(ghe.out));
   assert.ok(text(ghe.out).includes('acme/other#5') && text(ghe.out).includes('will not guess'));
   assert.deepStrictEqual(hosts, ['ghe.test'], 'only the typed-in repository got a client, on its own host');
-  assert.strictEqual(w.cp().tested, true, 'the typed-in item was worked');
+  assert.strictEqual(w.cp().reviewed, true, 'the typed-in item was worked');
   // the same checkpoint from a github.com checkout is taken as github.com's
   const w2 = world(t);
   fs.mkdirSync(path.join(w2.dir, 'items', 'other-5'), { recursive: true });
@@ -493,9 +495,10 @@ test('a stop seen when an item ends: the next one is not tried', async (t) => {
   otherItem(w);
   w.queue.push(edit('seven'));
   const { deps, state } = cli(w);
-  w.testQueue.push({ act: () => state.handler('SIGINT') });
+  w.reviewQueue.push({ act: () => state.handler('SIGINT') });
   assert.strictEqual(await engine.run(['once', '#7', '#8'], deps), 130);
-  assert.strictEqual(w.cp().tested, true);
+  // the reviewer's end is written; its routing is left for the next run, like any step after a stop
+  assert.deepStrictEqual(w.cp().last, { station: 'review', step: 'read', try: 1 });
   assert.ok(!w.reads.includes('issue 8'));
 });
 
@@ -561,7 +564,7 @@ test('a saved request for a repository name that cannot be worked is said once, 
   const first = cli(w);
   assert.strictEqual(await engine.run(['once', '#7'], first.deps), 1);
   assert.strictEqual(first.out.filter((l) => l.includes('a/b$c#3')).length, 1);
-  assert.strictEqual(w.cp().tested, true);
+  assert.strictEqual(w.cp().reviewed, true);
   const later = cli(w);
   assert.strictEqual(await engine.run(['once'], later.deps), 0, text(later.out));
 });
@@ -576,7 +579,7 @@ test('a request written as the running engine lets go of its lock is not lost: t
   const a = cli(w, { now: () => { looks++; if (looks === 2) lock.release({ dir: w.dir, pid: 7777, bootId: 'boot-A', nonce: held.nonce }); return new Date(w.now); } });
   assert.strictEqual(await engine.run(['once', '#7'], a.deps), 0, text(a.out));
   assert.ok(!text(a.out).includes('handed to'));
-  assert.strictEqual(w.cp().tested, true);
+  assert.strictEqual(w.cp().reviewed, true);
   assert.deepStrictEqual(fs.readdirSync(path.join(w.dir, 'requests')), []);
   // the engine read its requests for the last time, and then one was written before it let go
   const w2 = world(t);

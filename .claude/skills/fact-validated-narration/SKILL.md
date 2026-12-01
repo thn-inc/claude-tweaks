@@ -1,6 +1,6 @@
 ---
 name: fact-validated-narration
-description: Use when a skill emits LLM-written prose that cites external facts — a report, a digest, a dashboard — and a fabricated citation would be indistinguishable from a real one. Splits the work into gather / narrate / render, validates every citation against the gathered fact set, and names the free-text channels that must be neutralized before anything renders. Keywords - fact pack, narration, citation validation, refs, injection, neutralize, truncated, partial gather, never invent, agent verdict, evidence quote, tiebreak.
+description: Use when a skill emits LLM-written prose that cites external facts — a report, a digest, a dashboard — and a fabricated citation would be indistinguishable from a real one. Splits the work into gather / narrate / render, validates every citation against the gathered fact set, and names the free-text channels that must be neutralized before anything renders. Also use, for the free-text channel rules alone, when code publishes model-written text to GitHub that cites nothing — an issue it files, a comment, a pull request body. Keywords - fact pack, narration, citation validation, refs, injection, neutralize, truncated, partial gather, never invent, agent verdict, evidence quote, tiebreak, issue body, filed issue, autolink, backlink, mention, inert.
 ---
 
 # Fact-Validated Narration — Gather, Narrate, Validated Render

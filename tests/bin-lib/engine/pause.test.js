@@ -317,7 +317,7 @@ test('AC2.2: after engine resume, engine once starts the step again with both tr
   const starts = w.events().filter((e) => e.kind === 'started' && e.step === 'implement');
   assert.deepStrictEqual(starts.map((e) => e.try), [1, 1], seq.join(' '));
   assert.ok(seq.includes('finished:build.implement#1'), seq.join(' '));
-  assert.ok(w.cp().tested);
+  assert.strictEqual(w.cp().reviewed, true, seq.join(' ')); // since #6385 a passed Test goes on into Review
 });
 
 test('pause --now between steps does not wait: no worker was running', async (t) => {

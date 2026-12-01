@@ -35,7 +35,8 @@
 // (node_modules and the like) survive, and so does anything a worker-written .gitignore hides.
 //
 // Failures a caller tells apart are WorkspaceError with a `code`: nested-repository, clone-failed, fetch-failed, lost
-// (an object the resume needs is gone), git-failed (any other local git failure, and a git call that did not run), remove-failed
+// (an object the resume needs is gone), too-large (a diff over the exec's output buffer), git-failed (any other local git
+// failure, and a git call that did not run), remove-failed
 // (a working copy or item folder could not be moved aside or deleted) and bad-argument. A push that fails is a
 // value, not a throw: { pushed: false, code: 'push-failed', detail }.
 //
@@ -282,6 +283,17 @@ function changedFiles({ exec = defaultRun, github, workDir, base, tree }) {
   return [...new Set(out.split('\0').filter(Boolean))].sort();
 }
 
+// The whole diff of `commit` against `base` as text: no colour, no external diff or text filter, no rename pairing, so the
+// reviewer and the routing of hunks read one text. A diff over the exec's output buffer throws too-large.
+function diffText({ exec = defaultRun, github, workDir, base, commit }) {
+  checkHex('base', base);
+  checkHex('commit', commit);
+  const r = gitIn(workDir, exec, github).call(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', base, commit, '--']);
+  if (r.error === 'ENOBUFS') throw new WorkspaceError('too-large', 'the diff is larger than the output git may hand back');
+  if (r.code !== 0 || r.error) throw new WorkspaceError('git-failed', `git diff failed: ${failText(github, r)}`);
+  return r.stdout;
+}
+
 // Stage everything and return the tree id. A nested repository that arrived after the check is staged as a gitlink by
 // `add -A`, so the index is read again before the tree is returned.
 function stageTree({ exec = defaultRun, github, workDir }) {
@@ -507,6 +519,6 @@ function remove(itemDir) {
 }
 
 module.exports = {
-  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, stageTree, indexTree, headTree,
+  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
   commitAndPush, push, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove,
 };

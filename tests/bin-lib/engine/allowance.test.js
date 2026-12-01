@@ -148,7 +148,7 @@ test('AC3.1: a fresh file with room above the reserve appearing during the wait 
   const c = cliDeps(w, { sleep: async () => { w.allowance(); } });
   assert.strictEqual(await engine.run(['once', '#7'], c.deps), 0, c.out.join(''));
   assert.strictEqual(w.launches.length, 1);
-  assert.strictEqual(w.cp().tested, true);
+  assert.strictEqual(w.cp().reviewed, true);
   // endWait settles the machine's wait and writes no event of its own: the one waiting event is followed by the run's own
   const kinds = w.events().map((e) => e.kind);
   assert.strictEqual(kinds.filter((k) => k === 'waiting').length, 1);
