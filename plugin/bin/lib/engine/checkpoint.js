@@ -179,13 +179,18 @@ function readAll(dir, { accept = () => true, damaged = new Set() } = {}) {
 // A checkpoint's `item` ("owner/repo#N") -> { repo, number }, or null when it is not shaped so.
 const itemOf = (key) => { const m = /^(.+)#(\d+)$/.exec(typeof key === 'string' ? key : ''); return m ? { repo: m[1], number: Number(m[2]) } : null; };
 
-// An item waiting for the maintainer at Accept, asked or about to be: its last step is Merge's clean-up, no verdict is
-// recorded, and either a question is pending or no take-out has begun. A take-out under way with no question does not wait.
-const atAccept = (cp) => Boolean(cp && cp.last && phaseOf(cp) === 'accept' && !cp.verdict && (cp.question || !cp.takeOut));
+// A take-out under way: the engine's own work at Accept, whatever `question` still holds (the question stays until the
+// revert pull request is opened). A red one is a question again.
+const takingOut = (cp) => Boolean(cp && cp.takeOut && cp.takeOut.step !== 'red');
 
-// Whether an item waits for the maintainer: held, at Accept, or with a pending question (held or not). What admit counts against
-// `waitingForYou` and what `engine status`'s "not admitting" line counts: one predicate, so the two never differ.
-const waitsForYou = (cp) => Boolean(cp && (cp.held || cp.question || atAccept(cp)));
+// An item waiting for the maintainer at Accept, asked or about to be: its last step is Merge's clean-up, no verdict is
+// recorded, and no take-out is under way.
+const atAccept = (cp) => Boolean(cp && cp.last && phaseOf(cp) === 'accept' && !cp.verdict && !takingOut(cp));
+
+// Whether an item waits for the maintainer: held, at Accept, or with a pending question (held or not), and no take-out under
+// way. What admit counts against `waitingForYou` and what `engine status`'s "not admitting" line counts: one predicate, so
+// the two never differ.
+const waitsForYou = (cp) => Boolean(cp && !takingOut(cp) && (cp.held || cp.question || atAccept(cp)));
 
 // Every readable checkpoint whose item is shaped "owner/repo#N" (itemOf), in folder order: what `engine status`, `engine
 // check` and `engine pause` read. `damaged` collects the folder names whose checkpoint cannot be read; they still hold one.
@@ -255,6 +260,6 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, waitsForYou, atAccept, TAKE_OUT_STEPS, phaseOf,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, waitsForYou, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };

@@ -338,6 +338,16 @@ test('atAccept and waitsForYou: an item at merge · clean-up waits for you until
   assert.strictEqual(cp.waitsForYou({ last, verdict: 'accept' }), false);
   assert.strictEqual(cp.waitsForYou({ last, takeOut: takeOut('merged'), question: null }), false);
   assert.strictEqual(cp.waitsForYou({ last, takeOut: takeOut('red'), question }), true);
+  assert.strictEqual(cp.atAccept({ last, takeOut: takeOut('red'), question }), true);
+  assert.strictEqual(cp.atAccept({ last, takeOut: takeOut('merged'), question: null }), false);
+  // a take-out at `pushing` keeps the question until the revert is opened: it is the engine's work, not a question
+  for (const step of cp.TAKE_OUT_STEPS.filter((x) => x !== 'red')) {
+    assert.strictEqual(cp.atAccept({ last, takeOut: takeOut(step), question }), false, step);
+    assert.strictEqual(cp.waitsForYou({ last, takeOut: takeOut(step), question }), false, step);
+    assert.strictEqual(cp.takingOut({ takeOut: takeOut(step) }), true, step);
+  }
+  assert.strictEqual(cp.takingOut({ takeOut: takeOut('red') }), false);
+  assert.strictEqual(cp.takingOut({ takeOut: null }), false);
   assert.strictEqual(cp.atAccept({ question: false, held: false }), false);
   assert.strictEqual(cp.waitsForYou({ question: false, held: false }), false);
 });

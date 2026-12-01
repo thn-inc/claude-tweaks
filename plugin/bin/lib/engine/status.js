@@ -168,7 +168,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   for (const cp of cps) {
     const it = itemOf(cp.item);
     const name = label(it);
-    if (cp.takeOut && cp.takeOut.step !== 'red' && !cp.question && !cp.verdict) { // a take-out under way: the engine's own work, not a question
+    if (checkpoint.takingOut(cp) && !cp.verdict) { // a take-out under way: the engine's own work, not a question
       working.push(row(name, `taking out at Accept: ${collapse(cp.takeOut.step, 20)}${Number.isInteger(cp.takeOut.pr) ? ` · revert pull request #${cp.takeOut.pr}` : ''}`));
       continue;
     }

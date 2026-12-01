@@ -664,3 +664,25 @@ test('a take-out with no revert pull request yet prints its step alone', async (
   const { sections } = quietFloor(w);
   assert.ok(sections.includes('  acme/widgets #7   taking out at Accept: pushing'), sections.join('\n'));
 });
+
+test('a take-out at pushing, its question still set, is the engine\'s work: not counted in the five, not waiting at Accept', async (t) => {
+  const w = world(t);
+  await holdItems(w, [8, 9, 10, 11]);
+  await atAccept(w, { question: { id: 9007, kind: 'accept', offers: ['accept', 'change', 'take-out'] }, takeOut: { step: 'pushing', branch: 'revert/7-1', commit: 'abc1234', answer: 1 } });
+  const { floor, sections } = quietFloor(w);
+  assert.deepStrictEqual(floor, ['setup: complete'], 'four questions wait, not five');
+  const mine = sections.filter((l) => l.includes('#7'));
+  assert.deepStrictEqual(mine, ['  acme/widgets #7   taking out at Accept: pushing']);
+});
+
+test('the take-out answer of a take-out under way is not an answer that waits; a red one\'s question is read', async (t) => {
+  const w = world(t);
+  const question = { id: 1, kind: 'accept', offers: ['accept', 'change', 'take-out'] };
+  await atAccept(w, { question, takeOut: { step: 'pushing', branch: 'revert/7-1', commit: 'abc1234', answer: 2 } });
+  answer(w, 7, '/answer take-out it broke the empty list');
+  w.allowance();
+  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine']);
+  await atAccept(w, { question: { ...question, offers: ['change', 'accept'] }, takeOut: { step: 'red', branch: 'revert/7-1', commit: 'abc1234', answer: 2, pr: 61 } });
+  answer(w, 7, '/answer accept');
+  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine · 1 answer waits on #7 and is carried out when one next runs']);
+});
