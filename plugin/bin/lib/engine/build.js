@@ -113,6 +113,26 @@ function conventionMap(conventions) {
   return [head, ...list.map((c) => `- ${printable(c.paths)}: read ${printable(c.read)}`)].join('\n');
 }
 
+// The material sections of an input, in the order of the step's limits: a cut kind as its tail, any other whole.
+// -> { sections: string[], sizes: { kind: size } }
+function materialSections({ limits, cutKinds, material }) {
+  const sections = [];
+  const sizes = {};
+  for (const kind of Object.keys(limits)) {
+    const value = material[kind];
+    if (isEmpty(value)) continue;
+    if (cutKinds.includes(kind)) {
+      const cut = cutTail(kind, value, limits[kind]);
+      sections.push(`### ${kind}\n${cut.text}`);
+      sizes[kind] = cut.size;
+    } else {
+      sections.push(`### ${kind}\n${itemsOf(value).map(renderItem).join('\n\n')}`);
+      sizes[kind] = sizeOf(value);
+    }
+  }
+  return { sections, sizes };
+}
+
 // -> { text, sizes: { brief, card, material: { kind: size }, total } }. Throws when a kind that is not cut is over its limit.
 function buildInput({ proc, brief, card, material = {}, projectCard }) {
   const step = implementStep(proc);
@@ -130,19 +150,8 @@ function buildInput({ proc, brief, card, material = {}, projectCard }) {
   if (map) parts.push(map);
   parts.push(`## Task so far\n${slot}`);
   const sizes = { brief: head.length + map.length, card: slot.length, material: {} };
-  const sections = [];
-  for (const kind of Object.keys(step.material)) {
-    const value = material[kind];
-    if (isEmpty(value)) continue;
-    if (CUT_KINDS.includes(kind)) {
-      const cut = cutTail(kind, value, step.material[kind]);
-      sections.push(`### ${kind}\n${cut.text}`);
-      sizes.material[kind] = cut.size;
-    } else {
-      sections.push(`### ${kind}\n${itemsOf(value).map(renderItem).join('\n\n')}`);
-      sizes.material[kind] = sizeOf(value);
-    }
-  }
+  const { sections, sizes: kindSizes } = materialSections({ limits: step.material, cutKinds: CUT_KINDS, material });
+  Object.assign(sizes.material, kindSizes);
   if (sections.length) parts.push(`## Material\n${sections.join('\n\n')}`);
   sizes.total = sizes.brief + sizes.card + Object.values(sizes.material).reduce((a, b) => a + b, 0);
   return { text: `${parts.join('\n\n')}\n`, sizes };
@@ -385,4 +394,4 @@ function afterBuild({ ctx, workerStreams }) {
   return { ...built, screens, missingConventions };
 }
 
-module.exports = { CARD_FILE, buildInput, checkLimits, handedReads, readCardFile, removeCardFile, readsFromStream, runBuild, builtTree, afterBuild };
+module.exports = { CARD_FILE, buildInput, checkLimits, fillBrief, materialSections, setup, handedReads, readCardFile, removeCardFile, readsFromStream, runBuild, builtTree, afterBuild };

@@ -379,6 +379,40 @@ test('Proof(auth): the reviewer is launched read-only: Read, Grep, Glob; Edit an
   assert.strictEqual(args[args.indexOf('--tools') + 1], 'Read,Grep,Glob');
 });
 
+test('Proof(auth), real launcher: the settings file and args the launcher produces are read-only', { skip: process.platform === 'win32' && 'the launcher\'s sandbox path rules are POSIX' }, async () => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const w = rvWorld();
+  const seen = [];
+  const deps = {
+    spawn: (file, args, opts) => {
+      const settingsFile = args[args.indexOf('--settings') + 1];
+      seen.push({ args, settings: JSON.parse(fs.readFileSync(settingsFile, 'utf8')) });
+      const child = Object.assign(new EventEmitter(), { pid: 4242, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), unref() {} });
+      child.stdin.resume();
+      setImmediate(async () => {
+        child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: '{}' })}\n`);
+        for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+        child.emit('exit', 0, null);
+        child.stdout.end();
+        child.stderr.end();
+        child.emit('close', 0, null);
+      });
+      return child;
+    },
+    listProcesses: () => [{ pid: 4242, ppid: 1, started: 's' }],
+    sandboxExecPresent: () => true,
+    toolchain: { lookup: () => null, realpath: (p) => p, firstLine: () => '', isExecutable: () => false },
+  };
+  const r = await review.runReview({ ctx: w.ctx({ deps, platform: 'darwin', env: { PATH: '/usr/bin', HOME: w.itemDir }, bin: '/opt/claude-fake' }), try: 1, material: { diff: 'D' } });
+  assert.strictEqual(r.outcome, 'ended');
+  assert.strictEqual(seen.length, 1);
+  const { args, settings } = seen[0];
+  assert.strictEqual(args[args.indexOf('--tools') + 1], 'Read,Grep,Glob');
+  assert.ok(!settings.permissions.allow.some((a) => a.startsWith('Bash')));
+  assert.ok(settings.permissions.deny.includes('Edit') && settings.permissions.deny.includes('Write'));
+});
+
 test('runReview bumps starts and names the worker review-7-{starts}; a reply is parsed from the result line', async () => {
   const w = rvWorld();
   const body = JSON.stringify({ readings: READINGS(), findings: [finding()], verdicts: {} });

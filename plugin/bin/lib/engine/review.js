@@ -10,40 +10,18 @@
 // never used twice. A reply is read only from a worker that ended.
 const fs = require('node:fs');
 const path = require('node:path');
-const files = require('./files');
 const checkpoint = require('./checkpoint');
 const findings = require('./findings');
 const { launchWorker } = require('./worker');
 const { workerSteps, BRIEFS_DIR } = require('./shapes');
-const { checkLimits } = require('./build');
+const { checkLimits, fillBrief, materialSections, setup } = require('./build');
 
 const CUT_KINDS = Object.freeze(['earlier-try']);
-const TOKEN = /\{([^{}]*)\}/g;
 
 function readStep(proc) {
   const step = workerSteps(proc).get('review.read');
   if (!step) throw new Error('the process data has no review.read worker step');
   return step;
-}
-
-const isEmpty = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
-const itemsOf = (v) => (Array.isArray(v) ? v : [v]);
-const textOf = (item) => (item !== null && typeof item === 'object' ? String(item.text === undefined || item.text === null ? '' : item.text) : String(item));
-const sizeOf = (v) => itemsOf(v).reduce((n, item) => n + textOf(item).length, 0);
-const renderItem = (item) => (item !== null && typeof item === 'object' && typeof item.read === 'string' ? `#### ${files.printable(item.read)}\n${textOf(item)}` : textOf(item));
-
-function fillBrief(brief, values) {
-  const unknown = [...String(brief).matchAll(TOKEN)].map((m) => m[1]).find((k) => !Object.hasOwn(values, k));
-  if (unknown !== undefined) throw new Error(`the brief holds an unknown {${unknown}}`);
-  return String(brief).replace(TOKEN, (_, k) => String(values[k]));
-}
-
-// A cut kind as its last `limit` characters under a first line that says how many were cut.
-function cutTail(kind, value, limit) {
-  const text = itemsOf(value).map(textOf).join('\n\n');
-  if (text.length <= limit) return { text, size: text.length };
-  const tail = text.slice(-limit);
-  return { text: `[${kind}: the first ${text.length - limit} characters are cut; the last ${limit} follow]\n${tail}`, size: tail.length };
 }
 
 // -> { text, sizes: { brief, card, material: { kind: size }, total } }. Throws when a kind that is not cut is over its limit.
@@ -58,19 +36,8 @@ function reviewInput({ proc, brief, card, material = {} }) {
   const slot = String(card === undefined || card === null ? '' : card);
   const parts = [head, `## Task so far\n${slot}`];
   const sizes = { brief: head.length, card: slot.length, material: {} };
-  const sections = [];
-  for (const kind of Object.keys(step.material)) {
-    const value = material[kind];
-    if (isEmpty(value)) continue;
-    if (CUT_KINDS.includes(kind)) {
-      const cut = cutTail(kind, value, step.material[kind]);
-      sections.push(`### ${kind}\n${cut.text}`);
-      sizes.material[kind] = cut.size;
-    } else {
-      sections.push(`### ${kind}\n${itemsOf(value).map(renderItem).join('\n\n')}`);
-      sizes.material[kind] = sizeOf(value);
-    }
-  }
+  const { sections, sizes: kindSizes } = materialSections({ limits: step.material, cutKinds: CUT_KINDS, material });
+  Object.assign(sizes.material, kindSizes);
   if (sections.length) parts.push(`## Material\n${sections.join('\n\n')}`);
   sizes.total = sizes.brief + sizes.card + Object.values(sizes.material).reduce((a, b) => a + b, 0);
   return { text: `${parts.join('\n\n')}\n`, sizes };
@@ -89,8 +56,6 @@ function replyText(outputFile) {
   }
   return out;
 }
-
-function setup(detail, extra = {}) { return { setupFault: true, detail: files.collapse(detail, 400), ...extra }; }
 
 // ctx: proc, itemDir, workDir, settingsDir, number, title, account, model, exec, github, card (a string, or null: the slot holds
 //   `#{number} {title}`); optional effort, outDir (default itemDir), readPaths, brief, launchWorker and deps, platform, env, bin, now.
