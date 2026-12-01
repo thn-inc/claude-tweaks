@@ -813,17 +813,19 @@ test('a filed body and title hold no local path: the item state\'s scrub runs ov
   const { body, title } = w.created[0];
   for (const local of [w.dir, w.workDir, home]) assert.ok(!body.includes(local) && !title.includes(local), `${body}\n${title}`);
   assert.ok(body.includes('<engine folder>/cache'), body);
+  assert.ok(body.includes('Where: ` src/other.js:9 `'), 'an absolute where is shown as the diff names it');
 });
 
 test('a filed issue cannot mention an account or link an issue from the reviewer\'s text; its marker is exact', (t) => {
   const w = world(t);
-  const f = { ...FILED, text: 'The @param of @types/node is wrong; see #12 and acme/x#3. Mail a@b.example.' };
+  const f = { ...FILED, text: 'The @param of @types/node is wrong; see #12 and acme/x#3. Mail me@example.com or a.b@example.com.' };
   fileIt(w, f);
   const { body, title } = w.created[0];
   for (const s of [body, title]) {
-    assert.ok(!/@[A-Za-z]/.test(s), s);
+    assert.ok(!/(?<![\w.])@[A-Za-z]/.test(s), s);
     assert.ok(s.includes('@\u200Dparam') && s.includes('#\u200D12'), s);
   }
+  assert.ok(body.includes('Mail me@example.com or a.b@example.com.'), 'an email address is left as it is');
   assert.ok(!/#1[0-9]|#3/.test(body.replace(/\n[^\n]*$/, '')), body);
   assert.ok(body.includes('#\u200D3'));
   assert.strictEqual(body.split('\n').pop(), F.markerOf({ slug: SLUG, number: 7, id: 'f1' }));
@@ -910,4 +912,73 @@ test('a finding near the reply limit is cut in the issue body, which stays under
   assert.strictEqual(body.split('\n').pop(), F.markerOf({ slug: SLUG, number: 7, id: 'f1' }));
   assert.strictEqual(f.text.length, 64000);
   assert.deepStrictEqual(fileIt(w, f), { ok: true, number: 900, found: true }, 'a restart finds the cut body');
+});
+
+// ---- the re-review's residuals ----
+
+const appendA = (workDir) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// y\n');
+
+test('Review that starts with open findings over the limit already in findings.json holds at review·read, launches no reviewer, cuts nothing', async (t) => {
+  const w = world(t);
+  // the second Build grows the open finding past the 4000-character limit
+  const grow = ({ workDir }) => {
+    appendA(workDir);
+    const file = path.join(path.dirname(workDir), 'findings.json');
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    doc.findings[0].text = 'g'.repeat(4100);
+    fs.writeFileSync(file, JSON.stringify(doc));
+  };
+  w.queue.push(editIt(), editIt('y', grow));
+  w.reviewQueue.push(passWith([INSIDE_NO]));
+  const r = await goItem(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'findings-over-limit']);
+  assert.strictEqual(w.reviewLaunches.length, 1, 'no reviewer after the trip back');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, 1);
+  const held = w.events().find((e) => e.kind === 'held');
+  assert.deepStrictEqual([held.station, held.step], ['review', 'read']);
+  assert.strictEqual(findingsDoc(w).findings[0].text.length, 4100);
+});
+
+test('a findings.json that is there but invalid before Review starts waits (setup) at review·read; no reviewer, the file left as it is', async (t) => {
+  for (const bad of ['not json{', '{"v":1,"findings":"x"}']) {
+    const w = world(t);
+    w.queue.push(editIt('x', ({ workDir }) => { appendA(workDir); fs.writeFileSync(path.join(path.dirname(workDir), 'findings.json'), bad); }));
+    const r = await goItem(w);
+    assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], bad);
+    assert.match(r.text, /findings\.json/);
+    assert.strictEqual(fs.readFileSync(path.join(w.itemDir, 'findings.json'), 'utf8'), bad);
+    assert.strictEqual(w.reviewLaunches.length, 0);
+    const waiting = w.events().find((e) => e.kind === 'waiting');
+    assert.deepStrictEqual([waiting.station, waiting.step], ['review', 'read']);
+  }
+});
+
+test('a real top-level b/ keeps its own identity: b/src/a.js is not src/a.js', (t) => {
+  const root = scratchDir('review-bdir-');
+  fs.mkdirSync(path.join(root, 'b', 'src'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'b', 'src', 'a.js'), 'x\n');
+  const hunks = new Map([['src/a.js', [[1, 3]]]]);
+  const state = (where, workDir) => F.mergePass(null, reply([finding({ ship: false, where })]), { hunks, worker: 'w', workDir }).findings[0].state;
+  assert.strictEqual(state('b/src/a.js:2', root), 'filing', 'the real b/src/a.js is unchanged, so outside');
+  assert.strictEqual(state('b/src/a.js:2', scratchDir('review-nob-')), 'open', 'with no b/ there it is the diff\'s prefix');
+  assert.strictEqual(F.sameWhere('b/src/a.js:2', 'src/a.js:2', { workDir: root }), false);
+});
+
+test('a diff touching both b/src/a.js and src/a.js: outside defects at the same line of each are two issues', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt('x', ({ workDir }) => {
+    appendA(workDir);
+    fs.mkdirSync(path.join(workDir, 'b', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(workDir, 'b', 'src', 'a.js'), 'one\ntwo\n');
+  }));
+  w.reviewQueue.push(passWith([
+    { ...OUTSIDE, where: 'b/src/a.js:40', text: 'The b copy overflows.' },
+    { ...OUTSIDE, where: 'src/a.js:40', text: 'The root copy overflows.' },
+    { inside: true, ship: false, where: 'b/src/a.js:2', text: 'The new b line is wrong.' },
+  ]), passWith([], { f3: 'fixed' }));
+  w.queue.push(editIt('z'));
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.created.length, 2);
+  assert.deepStrictEqual(findingsDoc(w).findings.map((f) => f.state), ['filed #900', 'filed #901', 'fixed']);
 });

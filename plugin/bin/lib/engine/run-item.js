@@ -584,7 +584,7 @@ async function routePhase(s, cp) {
     const twin = doc.findings.find((o) => o !== f && findings.isFiled(o.state) && findings.sameWhere(o.where, f.where, { workDir: s.workDir }));
     if (twin) f.state = twin.state;
     else {
-      const filed = findings.fileFinding({ github: s.github, slug: s.slug, number: s.number, finding: f, scrub: s.scrub });
+      const filed = findings.fileFinding({ github: s.github, slug: s.slug, number: s.number, finding: f, scrub: s.scrub, workDir: s.workDir });
       if (!filed.ok) return waitSetup(s, `an outside defect could not be filed: ${filed.detail}`, READ);
       f.state = `filed #${filed.number}`;
     }

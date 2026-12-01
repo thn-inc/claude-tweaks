@@ -7,7 +7,7 @@ const files = require('./files');
 const { collapse } = files;
 const shapes = require('./shapes');
 const { canonicalPath } = require('../issues/blast-radius');
-const { canonicalRealpath } = require('../path-guard');
+const { canonicalRealpath, lstatType } = require('../path-guard');
 
 const FINDINGS_FILE = 'findings.json';
 const MAX_REPLY_BYTES = 64 * 1024;
@@ -117,32 +117,46 @@ const rootsOf = (workDir) => {
   return [...forms].filter((p) => p.length > 1);
 };
 
-// A where as the diff's path and its line: the working copy's prefix dropped. -> { file, bare, line } | null, where `bare`
-// is the file without a diff's leading a/ or b/ (a repository can hold a real top-level a/ or b/, so both are kept).
-const whereOf = (where, roots = []) => {
+// A path with the working copy's prefix dropped, as the diff names it; any other path as it is.
+const underRoot = (p, roots) => {
+  const c = canonicalPath(p);
+  const root = roots.find((r) => c.startsWith(`${r}/`));
+  return root ? c.slice(root.length + 1) : null;
+};
+
+// A where as the diff's path and its line. -> { file, line } | null. The working copy's prefix is dropped, and a diff's
+// leading a/ or b/ too, unless the path with it is a changed file or is there in the working copy: a repository can hold
+// a real top-level a/ or b/.
+const whereOf = (where, { roots = [], hunks = null, workDir = null } = {}) => {
   const m = /^(.+):(\d+)$/.exec(where);
   if (!m) return null;
-  let file = canonicalPath(m[1]);
-  const root = roots.find((r) => file.startsWith(`${r}/`));
-  if (root) file = file.slice(root.length + 1);
-  const bare = /^[ab]\//.test(file) ? file.slice(2) : file;
-  return { file, bare, line: Number(m[2]) };
+  const file = underRoot(m[1], roots) || canonicalPath(m[1]);
+  const own = !/^[ab]\//.test(file) || (hunks && hunks.has(file))
+    || (workDir && lstatType(path.join(workDir, ...file.split('/'))).type !== 'missing');
+  return { file: own ? file : file.slice(2), line: Number(m[2]) };
 };
 
 // Inside the diff only if the reviewer said so and, where the finding names a line, a hunk holds that line.
 function insideOf({ inside, where }, hunks, { workDir } = {}) {
-  const at = whereOf(where, rootsOf(workDir));
+  const at = whereOf(where, { roots: rootsOf(workDir), hunks, workDir });
   if (at === null) return inside;
-  const ranges = hunks.get(at.file) || hunks.get(at.bare) || [];
+  const ranges = hunks.get(at.file) || [];
   return inside && ranges.some(([first, last]) => at.line >= first && at.line <= last);
 }
 
 // Two wheres name one defect only when both are file:line and equal; a bare path or nothing says too little.
 const sameWhere = (a, b, { workDir } = {}) => {
-  const roots = rootsOf(workDir);
-  const x = whereOf(a, roots);
-  const y = whereOf(b, roots);
-  return x !== null && y !== null && x.bare === y.bare && x.line === y.line;
+  const opts = { roots: rootsOf(workDir), workDir };
+  const x = whereOf(a, opts);
+  const y = whereOf(b, opts);
+  return x !== null && y !== null && x.file === y.file && x.line === y.line;
+};
+
+// The where an issue shows: the path the diff names when the reviewer wrote the working copy's absolute path.
+const shownWhere = (where, { workDir } = {}) => {
+  const m = /^(.+?)(:\d+)?$/.exec(String(where));
+  const rel = m ? underRoot(m[1], rootsOf(workDir)) : null;
+  return rel === null ? String(where) : `${rel}${m[2] || ''}`;
 };
 
 // A state that names the issue an outside defect was filed as.
@@ -221,9 +235,9 @@ const parseJson = (text) => { try { return JSON.parse(text); } catch { return nu
 // A code span no backtick in the value can close: a fence longer than the value's longest backtick run, padded with spaces.
 const codeSpan = (v) => { const fence = '`'.repeat(Math.max(0, ...(String(v).match(/`+/g) || []).map((m) => m.length)) + 1); return `${fence} ${v} ${fence}`; };
 
-// The reviewer's text made inert for a public issue: a zero-width joiner after an @ that starts a mention and after a #
+// The reviewer's text made inert for a public issue: a zero-width joiner after an @ that starts a mention (not one inside an email address) and after a #
 // before digits, so it notifies no account and links no issue.
-const inert = (t) => String(t).replace(/@(?=[A-Za-z0-9_-])/g, '@\u200D').replace(/#(?=\d)/g, '#\u200D');
+const inert = (t) => String(t).replace(/(?<![\w.])@(?=[A-Za-z0-9_-])/g, '@\u200D').replace(/#(?=\d)/g, '#\u200D');
 
 // The finding's text as the body shows it: cut, with a line saying so, when the body would be over MAX_ISSUE_BODY.
 function shownText(text, room) {
@@ -236,12 +250,13 @@ function shownText(text, room) {
 
 // Files an outside defect as a new issue, once. Looks first (the list covers a restart seconds after a create, the search
 // one after more than 100 newer issues), and a failed lookup is a failure, never a create: it could file twice.
-// `scrub` names this machine's paths in the reviewer's where and text before either is made public.
+// `scrub` names this machine's paths in the reviewer's where and text before either is made public; a where under
+// `workDir` is shown as the diff names it.
 // -> { ok: true, number, found } | { ok: false, detail }.
-function fileFinding({ github, slug, number, finding, scrub = (t) => String(t) }) {
+function fileFinding({ github, slug, number, finding, scrub = (t) => String(t), workDir = null }) {
   const marker = markerOf({ slug, number, id: finding.id });
   const text = inert(scrub(finding.text));
-  const head = [`The engine's reviewer of #${number} found this outside what that item changed.`, '', `Where: ${codeSpan(collapse(scrub(finding.where), 300))}`, ''].join('\n');
+  const head = [`The engine's reviewer of #${number} found this outside what that item changed.`, '', `Where: ${codeSpan(collapse(scrub(shownWhere(finding.where, { workDir })), 300))}`, ''].join('\n');
   const shown = shownText(text, MAX_ISSUE_BODY - head.length - marker.length - 4);
   const lf = (s) => s.replace(/\r\n/g, '\n');
   // The marker must be a whole line (f1 is not f10), and the text is compared with line ends normalised.
@@ -266,6 +281,6 @@ function fileFinding({ github, slug, number, finding, scrub = (t) => String(t) }
 }
 
 module.exports = {
-  markerOf, fileFinding, FINDINGS_FILE, MAX_REPLY_BYTES, MAX_NEW_FILINGS, MAX_ISSUE_BODY, parseReply, hunksOf, insideOf, sameWhere,
+  markerOf, fileFinding, FINDINGS_FILE, MAX_REPLY_BYTES, MAX_NEW_FILINGS, MAX_ISSUE_BODY, parseReply, hunksOf, insideOf, sameWhere, shownWhere,
   isFiled, mergePass, openFindings, openSize, findingMaterial, readFindings, writeFindings, noOpenFinding, filingsDue,
 };
