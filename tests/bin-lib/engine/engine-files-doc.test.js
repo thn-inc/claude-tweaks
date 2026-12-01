@@ -142,9 +142,20 @@ test('AC5.1: the document names every decided shared-file path', () => {
     '.claude-tweaks/project-card.yml', '~/.claude-tweaks/engine/', 'events.jsonl', 'allowance.json', 'weights.json',
     'baseline.json', '`lock`', 'items/{repository name}-{issue number}/', 'checkpoint.json', 'handoff-card.txt',
     'findings.json', 'workers/', 'pause.json',
+    'github-identity.json', 'github-tokens/{host}/{owner}/{name}.json', 'github-tokens/report.json',
   ]) {
     assert.ok(paths.includes(p), `the Paths section names ${p}`);
   }
+});
+
+test('AC8.1: the document states the hub-credential shapes\' change rules and field rules', () => {
+  const text = docText();
+  const versions = section(text, 'Versions and change').join('\n');
+  for (const s of ['`githubIdentity`, `githubToken`, `githubTokenReport` and `repositories` follow these rules', 'a change of type or meaning is a new field, never the old name under a new `v`', 'The release that first carries these four examples is the named release']) assert.ok(versions.includes(s), s);
+  const fields = section(text, 'Required fields').join('\n');
+  for (const s of ['is a string in ISO 8601 with a time zone', '`no-entry`: a report written in the last 3 minutes that does not name the repository', '`silent`: a report that is older than that or missing', 'No error of the token file\'s validator holds a value from the file']) assert.ok(fields.includes(s), s);
+  const repos = text.split(/\r?\n/).find((l) => l.startsWith('| `repositories.json` |'));
+  assert.ok(repos.includes('cc-router\'s agent') && !repos.includes('the loop part'), repos);
 });
 
 test('the document\'s credential row names the keychain service the code reads', () => {

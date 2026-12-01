@@ -21,7 +21,10 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `named-items.json` | In the engine's folder; the saved list of named items with its position, entries `{repo, number, taken}`, and `host` when it is not github.com; an `unchecked` key written by an older `engine once` is ignored | `engine once` | the engine; `engine report`, read-only, for the host of each repository it reads (#6394) |
 | `pause.json` | In the engine's folder; present while the machine is paused: `{by: 'maintainer'\|'engine', now, at}`, and for the engine's own pause `reason` (`silence`\|`restart`), `cause` (the fault's text), `item`, `host` (the item's host, always written; the retry of the comment builds its client from it), `step`, `commented` and, for a silence, `outputs`. Survives a restart and a login. A file that does not parse reads as a pause | `engine pause`, and the engine for its own pause | every `engine` command; `engine resume` removes it |
 | `comment-posting` | In the engine's folder, for the moment an engine posts the self-pause comment: a create-only marker so two starts never both post it. Removed after the post; one a kill stranded is taken over once it is five minutes old | the engine | the engine |
-| `repositories.json` | In the engine's folder; `owner/name` entries | the engine | the loop part |
+| `repositories.json` | In the engine's folder; `owner/name` entries | the engine | the loop; cc-router's agent, which asks the hub for a token for each listed repository |
+| `github-identity.json` | In the engine's folder; the identity the maintainer chose, `{v, source, chosenAt}`. No file means the keychain | the engine | the engine; cc-router's agent |
+| `github-tokens/{host}/{owner}/{name}.json` | In the engine's folder, under the agent's own `github-tokens/` (0700); one token file per repository, the hub's answer as it came, readable by the user alone (0600) | cc-router's agent | the engine |
+| `github-tokens/report.json` | Beside the token files; the agent's report, rewritten every pass | cc-router's agent | the engine |
 | GitHub credential | The machine's keychain, service `claude-tweaks-engine-github` | setup | the engine; the setup part reads the service name from here |
 | `items/{repository name}-{issue number}/` | In the engine's folder, one per item; `{repository name}` is the bare repository name, without the owner | the engine | the engine |
 | `items/.gone-{hex}` | In the engine's folder, for a moment; an item's folder, renamed to be removed. One a kill stranded is removed when the next engine starts | the engine | nothing |
@@ -155,6 +158,8 @@ The project card's merge-grants-from is a YYYY-MM-DD date. Its conventions list 
 
 Weight models: `sonnet`, `opus`. Validator rule: at least one of sonnet, opus is required; each one present is checked for the four model-weight fields, and every other key passes unvalidated.
 
+A time (`chosenAt`, `expiresAt`, `writtenAt`, `since`, `at`) is a string in ISO 8601 with a time zone; anything else fails. A report entry needs `state`, `since` and `at`, whatever its state; `refused` needs `status` and `error` besides, and `githubStatus` (a number) may stand beside them. `error` is the hub's own code, any string. `repositories.json` is an array whose every entry is `owner/name`; the engine's own reader of it is not this strict. The token file's `permissions` may name any permission: the engine refuses a file that carries one beyond Engine permissions and uses one that lacks one, a rule of the reader built from that set, not of the shape. The values of a `waiting` event's `agent` are the four report states as the report had them at the time of the wait, plus two the engine sets itself — `no-entry`: a report written in the last 3 minutes that does not name the repository; `silent`: a report that is older than that or missing. No error of the token file's validator holds a value from the file: an error names the field and what was expected.
+
 ## The launcher's words and files
 
 What `launchWorker` and `runTestCommand` in `plugin/bin/lib/engine/worker.js` return and write. These words are the launcher's own; no validator in `shapes.js` checks them.
@@ -196,6 +201,7 @@ A hard kill of the engine can leave `test-{tag}/`, `gone-{tag}/` and `test-{tag}
 - The reviewer's `readings` ride on the `finished` event of the Review step's read step, and are validated when present.
 - Text read from a file is split on `\r?\n`, so a Windows checkout with CRLF line endings reads the same as an LF one.
 - A release that changes an example says so in its release note. The other two repositories, `thn-inc/terminal-config` and `thn-inc/dispatch`, copy the examples from a named release.
+- `githubIdentity`, `githubToken`, `githubTokenReport` and `repositories` follow these rules: a reader accepts any integer `v` of at least 1, including one larger than it knows; a shape only gains fields, and every validator accepts unknown extra fields; a known field keeps its type and meaning, so a change of type or meaning is a new field, never the old name under a new `v`. Three of the four are written by the other two repositories and decided here; a shape one of them cannot meet is changed here first, in a release, and copied from it. The release that first carries these four examples is the named release: its release note lists them, and the hub and the agent write that release's tag and each file's git blob beside their copy, as they do for the event examples. Until it exists, the storyboard's examples are the copy.
 
 Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `weights` 1, `allowance` 1, `projectCard` 1, `githubIdentity` 1, `githubToken` 1, `githubTokenReport` 1, `repositories` 1.
 
