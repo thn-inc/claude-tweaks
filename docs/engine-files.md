@@ -31,7 +31,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `admit.json` | In the item's folder; what admit read: title, body, key files, the convention documents, the card | the engine | the engine |
 | `material.json` | In the item's folder; the next worker step's material | the engine | the engine |
 | `work/` | In the item's folder; the working copy. A worker writes its card to `HANDOFF-CARD.txt` at the root of it (the engine copies it to `handoff-card.txt` and never stages it) | the engine, and a worker for the card | the engine |
-| `findings.json` | In the item's folder; the text is the reviewer's, written by the engine | the engine | the engine |
+| `findings.json` | In the item's folder; the text is the reviewer's, written by the engine; also carries `pass`, the worker whose reply it holds | the engine | the engine |
 | `workers/` | In the item's folder; the workers' output | the engine | the engine |
 | `settings/` | In the engine's folder; the launcher's `worker-{engine pid}-{hex}.settings.json` while a worker runs (a hard kill leaves them; the resume removes those of a dead engine) | the launcher | the launcher |
 | `workers/{name}.tally.jsonl` | In the item's folder; one worker's running token tally, appended after every message | the engine | the engine, which reads a partial one after a restart |
@@ -112,7 +112,7 @@ Token kinds: `input`, `output`, `cacheWrite`, `cacheRead`
 
 A worker block's tokens carry each kind as a non-negative integer.
 
-Finding states: `listed`, `open`, `fixed`, `filed #N`
+Finding states: `listed`, `open`, `fixed`, `filing`, `filed #N`
 
 In `filed #N`, N is an issue number.
 

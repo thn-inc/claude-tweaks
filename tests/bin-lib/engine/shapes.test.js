@@ -526,7 +526,7 @@ test('the handoff card and project card validate with CRLF line endings', () => 
 });
 
 test('the findings file routes only known states', () => {
-  assert.deepStrictEqual(FINDING_STATES, ['listed', 'open', 'fixed']);
+  assert.deepStrictEqual(FINDING_STATES, ['listed', 'open', 'fixed', 'filing']);
   const withState = (state) => {
     const c = copy(FINDINGS);
     c.findings[1].state = state;
@@ -683,5 +683,5 @@ test('STEPS: every step the engine names is one of the process data', () => {
   const S = require(path.join(LIB, 'engine', 'shapes'));
   const known = S.knownSteps(S.loadProcess());
   for (const [name, { station, step }] of Object.entries(S.STEPS)) assert.ok(known.has(`${station}.${step}`), name);
-  assert.deepStrictEqual(Object.keys(S.STEPS), ['ADMIT', 'CLAIM', 'WORKSPACE', 'IMPLEMENT', 'COMMIT', 'AFFECTED']);
+  assert.deepStrictEqual(Object.keys(S.STEPS), ['ADMIT', 'CLAIM', 'WORKSPACE', 'IMPLEMENT', 'COMMIT', 'AFFECTED', 'READ']);
 });
