@@ -161,6 +161,10 @@ What each part holds, by the storyboard's sections:
 Status: done
 Approved: 2026-12-01 — digest sha256:fe8281fe2a65e943e876eae6bb49440166484f88b8fad62e984cd6660745ef43
 
+## Filing
+Status: done
+Parent: thn-inc/claude-tweaks#6454
+
 ## Decisions
 
 - 2026-12-01 — The engine acts on GitHub as the Dispatch app (`dispatch-hub-5098`), not as a separate bot account or a new app; the hub mints a short-lived token narrowed to one repository, cc-router's agent hands it to the engine, and the fixed keychain token stays as the fallback for a machine with no hub (decided before this session, in the handoff this design starts from) — by: maintainer
@@ -193,3 +197,6 @@ Approved: 2026-12-01 — digest sha256:fe8281fe2a65e943e876eae6bb49440166484f88b
 - 2026-12-01 — the seven parts confirmed as listed in the Parts section: five in thn-inc/claude-tweaks, one in thn-inc/dispatch, one in thn-inc/terminal-config; the loop's refusal of a fixed token of a login with admin rights is first and the identity proof with the setup document's first day is last — by: maintainer
 - 2026-12-01 — the design approved for filing: the frame, approach A, the seven parts and the estimate — by: maintainer
 - 2026-12-01 — the parts approved again after the filing step's file-overlap check, before any record was created: part 5 also waits for part 1, and part 7 also waits for #6387; #6440 shares the command's usage line with part 5 and does not block it — by: maintainer
+- 2026-12-01 — risk flags kept on the filed records as classified: `auth` on all five, `public-contract` on the shapes part and `irreversible-side-effect` on the identity proof's part; none removed — by: maintainer
+- 2026-12-01 — filed in thn-inc/claude-tweaks: parent #6454 with parts 1, 2, 5, 6 and 7 as #6455, #6456, #6457, #6458 and #6459; parts 3 and 4 are left for thn-inc/dispatch and thn-inc/terminal-config; #6459 is without `ready` until its two blockers in those repositories are records — by: model
+- 2026-12-01 — the review of the filed records raised 26 questions; each was answered in its record from the storyboard, and no part's name, size or blockers changed. Small rules settled there and not drawn in the storyboard: a permission read that stays unreadable for 10 minutes becomes a `setup` wait of its own (#6455); a 401 and the missing-permission 403 are the credential fault on the keychain path too, with nothing removed (#6457); `engine status` on the keychain path says when unexpired token files from the hub lie unused (#6457); the failed token's expiry is kept in `waiting.json` (#6457); the loop's try at start reads `github-identity.json` and the sandbox proof plants files of its own under names nothing else reads (#6458); the identity proof starts only in a repository that holds a `.engine-scratch` marker file (#6459) — by: model
