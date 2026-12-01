@@ -38,14 +38,14 @@ function sayColumns(s, line) {
 
 // The second question, pure: a take-out that cannot land. why: { kind: 'unclean', merges: ['#19', ...], pr? } (pr: the revert
 // pull request main moved under, left open)
-// | { kind: 'red', pr, detail } | { kind: 'no-run', pr, minutes } | { kind: 'hand' } (merged by hand, not as one commit the
-// engine can revert) | { kind: 'refused', pr, detail } (GitHub answered the merge call and did not merge) | { kind: 'closed', pr }
+// | { kind: 'red', pr, detail } | { kind: 'no-run', pr, minutes } | { kind: 'hand' } (no record that the engine made the merge
+// as one squash commit: by hand, or found merged after a kill) | { kind: 'refused', pr, detail } (GitHub answered the merge call and did not merge) | { kind: 'closed', pr }
 // (the revert pull request closed without a merge, by someone). Every input is already scrubbed.
 // No merge named (a rename, history the pathspec does not follow): the sentence still names who changed the lines.
 const joinAnd = (xs) => (xs.length === 0 ? 'other changes on main' : xs.length === 1 ? xs[0] : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 function againText({ repoName, number, ask, why }) {
   let first;
-  if (why.kind === 'hand') first = `The merge of #${number} cannot be taken out by the engine: it was merged by hand, not as a single commit the engine can revert cleanly.`;
+  if (why.kind === 'hand') first = `The merge of #${number} cannot be taken out by the engine: the engine has no record of making this merge as one squash commit, so it cannot revert it cleanly.`;
   else if (why.kind === 'unclean' && Number.isInteger(why.pr)) first = `The merge of #${number} can no longer be taken out cleanly: ${joinAnd(why.merges)} changed the same lines since its revert, pull request #${why.pr}, was cut. It is left open for reading.`;
   else if (why.kind === 'unclean') first = `The merge of #${number} can no longer be taken out cleanly: ${joinAnd(why.merges)} changed the same lines since.`;
   else if (why.kind === 'refused') first = `GitHub did not merge the revert of #${number}'s merge: pull request #${why.pr}, ${why.detail}. It is left open for reading.`;
