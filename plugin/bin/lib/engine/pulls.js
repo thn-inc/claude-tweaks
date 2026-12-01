@@ -13,6 +13,19 @@ const { oneLine } = require('./files');
 const PERMISSIONS = ['admin', 'maintain', 'write', 'triage', 'read', 'none'];
 
 const enc = encodeURIComponent;
+// Why a caller-supplied name may not go into a path: GitHub normalizes `.` and `..` segments, so encoding is not enough.
+// -> null when the name is fit, else the reason.
+function badName(name) {
+  if (typeof name !== 'string' || name === '') return 'is empty';
+  if (/[\u0000-\u001f\u007f]/.test(name)) return 'holds a control character';
+  if (name.split('/').some((p) => p === '' || p === '.' || p === '..')) return 'has an empty, . or .. segment';
+  return null;
+}
+const checkName = (what, kind, name) => {
+  const bad = badName(name);
+  if (bad) throw new GithubError(what, `the ${kind} ${oneLine(JSON.stringify(name))} ${bad}`);
+};
+
 const num = (n) => {
   if (!Number.isInteger(Number(n)) || Number(n) < 1) throw new GithubError('number', `${oneLine(JSON.stringify(n))} is not a positive integer`);
   return Number(n);
@@ -34,7 +47,11 @@ function json(what, out) {
 
 // One JSON value per non-empty line.
 function lines(what, out) {
-  return String(out).split('\n').filter((l) => l.trim() !== '').map((l) => json(what, l));
+  return String(out).split('\n').filter((l) => l.trim() !== '').map((l) => {
+    const v = json(what, l);
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new GithubError(what, 'GitHub answered with an entry that is not an object');
+    return v;
+  });
 }
 
 const obj = (what, v) => {
@@ -81,10 +98,11 @@ function pull(github, slug, n) {
   checkSlug(slug);
   const what = `pull request ${slug}#${n}`;
   const j = obj(what, json(what, must(github, what, [`repos/${slug}/pulls/${num(n)}`])));
+  if (j.state !== 'open' && j.state !== 'closed') throw new GithubError(what, `GitHub answered with the state ${oneLine(JSON.stringify(j.state))}`);
   const mb = actor(j.merged_by);
   return {
     number: j.number,
-    state: j.state === 'open' ? 'open' : 'closed',
+    state: j.state,
     merged: j.merged === true,
     mergedBy: mb,
     mergeCommit: typeof j.merge_commit_sha === 'string' && j.merge_commit_sha !== '' ? j.merge_commit_sha : null,
@@ -120,7 +138,7 @@ function closePull(github, slug, n) {
 function squashMerge(github, slug, n, { sha, title }) {
   checkSlug(slug);
   const r = github.api(['--method', 'PUT', `repos/${slug}/pulls/${num(n)}/merge`, '-f', 'merge_method=squash', '-f', `sha=${sha}`, '-f', `commit_title=${title}`]);
-  if (failed(r)) return { ok: false, conflict: r.status === 409 || r.status === 405, detail: `merge: ${why(r)}` };
+  if (failed(r)) return { ok: false, conflict: r.status === 405 || r.status === 409 || /\bHTTP 40[59]\b/.test(String(r.error || '')), detail: `merge: ${why(r)}` };
   let j = null;
   try { j = JSON.parse(r.stdout); } catch { /* handled below */ }
   if (!j || j.merged !== true || typeof j.sha !== 'string') return { ok: false, conflict: false, detail: `merge: ${oneLine((j && j.message) || 'GitHub did not report the merge')}` };
@@ -130,6 +148,7 @@ function squashMerge(github, slug, n, { sha, title }) {
 function runsFor(github, slug, { workflow, headSha }) {
   checkSlug(slug);
   const what = `runs of ${workflow} for ${headSha} in ${slug}`;
+  checkName(what, 'workflow', workflow);
   const j = obj(what, json(what, must(github, what, [`repos/${slug}/actions/workflows/${enc(workflow)}/runs?head_sha=${enc(headSha)}&per_page=100`])));
   if (!Array.isArray(j.workflow_runs)) throw new GithubError(what, 'GitHub answered without a run list');
   return j.workflow_runs.map((r) => ({ id: r.id, event: r.event, status: r.status, conclusion: r.conclusion || null, headSha: r.head_sha, createdAt: r.created_at }));
@@ -158,6 +177,7 @@ function jobLog(github, slug, jobId, max) {
 function branchHead(github, slug, branch) {
   checkSlug(slug);
   const what = `head of ${branch} in ${slug}`;
+  checkName(what, 'branch', branch);
   const j = obj(what, json(what, must(github, what, [`repos/${slug}/git/ref/heads/${encodePath(branch)}`])));
   if (!j.object || typeof j.object.sha !== 'string') throw new GithubError(what, 'GitHub answered without a sha');
   return j.object.sha;
@@ -166,6 +186,8 @@ function branchHead(github, slug, branch) {
 // A branch that is already gone is deleted.
 function deleteBranch(github, slug, branch) {
   checkSlug(slug);
+  const bad = badName(branch);
+  if (bad) return { ok: false, detail: `delete branch: the branch ${oneLine(JSON.stringify(branch))} ${bad}` };
   const r = github.api(['--method', 'DELETE', `repos/${slug}/git/refs/heads/${encodePath(branch)}`]);
   if (!failed(r)) return { ok: true };
   if (r.status === 404 || (r.status === 422 && /Reference does not exist/i.test(String(r.error || '')))) return { ok: true };
@@ -203,6 +225,8 @@ function postComment(github, slug, n, body) {
 
 function removeLabel(github, slug, n, label) {
   checkSlug(slug);
+  const bad = badName(label);
+  if (bad) return { ok: false, detail: `remove label: the label ${oneLine(JSON.stringify(label))} ${bad}` };
   const r = github.api(['--method', 'DELETE', `repos/${slug}/issues/${num(n)}/labels/${enc(label)}`]);
   if (!failed(r) || r.status === 404) return { ok: true };
   return { ok: false, detail: `remove label ${label}: ${why(r)}` };
@@ -212,6 +236,7 @@ function removeLabel(github, slug, n, label) {
 // `write`, so `role_name` names the maintain role.
 function permissionOf(github, slug, login) {
   checkSlug(slug);
+  if (badName(login)) return null;
   const r = github.api([`repos/${slug}/collaborators/${enc(login)}/permission`]);
   if (failed(r)) return null;
   let j;

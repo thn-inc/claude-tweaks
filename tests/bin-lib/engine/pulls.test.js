@@ -216,3 +216,80 @@ test('a slug that is not owner/name is refused before any call', () => {
   assert.throws(() => pulls.closePull(gh, 'a/b/c', 1), GithubError);
   assert.strictEqual(gh.calls.length, 0);
 });
+
+test('squashMerge through the real createGithub: a 405 and a 409 on stderr are conflicts, another failure is not', () => {
+  const { createGithub } = require(path.join(LIB, 'engine', 'claim'));
+  const os = require('node:os');
+  const seam = (stderr) => createGithub({
+    exec: (file) => (file === '/usr/bin/security'
+      ? { code: 0, stdout: 'tok\n', stderr: '', signal: null, error: null }
+      : { code: 1, stdout: '', stderr, signal: null, error: 'exited with 1' }),
+    env: { PATH: process.env.PATH, HOME: os.tmpdir() }, platform: 'darwin', host: 'github.test',
+  });
+  const merge = (stderr) => pulls.squashMerge(seam(stderr), SLUG, 4, { sha: 'h1', title: 'S' });
+  const a = merge('gh: Pull Request is not mergeable (HTTP 405)');
+  assert.strictEqual(a.ok, false);
+  assert.strictEqual(a.conflict, true);
+  assert.strictEqual(merge('gh: Head branch was modified. Review and try the merge again. (HTTP 409)').conflict, true);
+  assert.strictEqual(merge('gh: Server Error (HTTP 500)').conflict, false);
+  assert.strictEqual(merge('gh: not found (HTTP 4050)').conflict, false);
+});
+
+test('a name with a dot segment, an empty segment or a control character never reaches a path', () => {
+  const gh = fake(good({}));
+  assert.strictEqual(pulls.deleteBranch(gh, SLUG, 'x/../../../hooks/1').ok, false);
+  assert.match(pulls.deleteBranch(gh, SLUG, 'x/../../../hooks/1').detail, /\.\. segment/);
+  assert.strictEqual(pulls.deleteBranch(gh, SLUG, 'a//b').ok, false);
+  assert.strictEqual(pulls.deleteBranch(gh, SLUG, 'a\nb').ok, false);
+  assert.strictEqual(pulls.deleteBranch(gh, SLUG, '').ok, false);
+  assert.throws(() => pulls.runsFor(gh, SLUG, { workflow: '..', headSha: 'h' }), (e) => e instanceof GithubError && /runs of \.\./.test(e.message) && /workflow/.test(e.message));
+  assert.throws(() => pulls.branchHead(gh, SLUG, '../x'), GithubError);
+  assert.strictEqual(pulls.removeLabel(gh, SLUG, 7, '.').ok, false);
+  assert.strictEqual(pulls.permissionOf(gh, SLUG, '..'), null);
+  assert.strictEqual(pulls.permissionOf(gh, SLUG, ''), null);
+  assert.strictEqual(gh.calls.length, 0);
+});
+
+test('special characters in a workflow, login, label and branch are encoded', () => {
+  const gh = fake(good({ workflow_runs: [], permission: 'read', object: { sha: 's' } }));
+  pulls.runsFor(gh, SLUG, { workflow: 'ci #1.yml', headSha: 'h' });
+  pulls.permissionOf(gh, SLUG, 'a b');
+  pulls.branchHead(gh, SLUG, 'item/7-1#x');
+  pulls.removeLabel(gh, SLUG, 7, 'a b#');
+  assert.deepStrictEqual(gh.calls.map((c) => c[c.length - 1]), [
+    `repos/${SLUG}/actions/workflows/ci%20%231.yml/runs?head_sha=h&per_page=100`,
+    `repos/${SLUG}/collaborators/a%20b/permission`,
+    `repos/${SLUG}/git/ref/heads/item/7-1%23x`,
+    `repos/${SLUG}/issues/7/labels/a%20b%23`,
+  ]);
+});
+
+test('pull reads only open and closed; any other state is a failed read', () => {
+  for (const state of ['merged', 'OPEN', undefined, null]) {
+    assert.throws(() => pulls.pull(fake(good({ number: 9, state, merged: false })), SLUG, 9), (e) => e instanceof GithubError && /state/.test(e.message));
+  }
+  assert.strictEqual(pulls.pull(fake(good({ number: 9, state: 'closed', merged: false })), SLUG, 9).state, 'closed');
+});
+
+test('a null or non-object entry in a paginated stream is a GithubError, not a TypeError', () => {
+  for (const [name, call] of [
+    ['pullFiles', (g) => pulls.pullFiles(g, SLUG, 3)],
+    ['jobsOf', (g) => pulls.jobsOf(g, SLUG, 7)],
+    ['issueEvents', (g) => pulls.issueEvents(g, SLUG, 7)],
+    ['comments', (g) => pulls.comments(g, SLUG, 7, {})],
+  ]) {
+    assert.throws(() => call(fake(good('null'))), (e) => e instanceof GithubError && /not an object/.test(e.message), name);
+    assert.throws(() => call(fake(good('3'))), (e) => e instanceof GithubError && /not an object/.test(e.message), name);
+  }
+});
+
+test('a failed read of the files, jobs or events throws a GithubError naming what was read', () => {
+  for (const [name, call, re] of [
+    ['pullFiles', (g) => pulls.pullFiles(g, SLUG, 3), /files of acme\/widgets#3/],
+    ['jobsOf', (g) => pulls.jobsOf(g, SLUG, 77), /jobs of run 77/],
+    ['issueEvents', (g) => pulls.issueEvents(g, SLUG, 7), /events of acme\/widgets#7/],
+  ]) {
+    assert.throws(() => call(fake(http(502))), (e) => e instanceof GithubError && re.test(e.message) && e.status === 502, name);
+    assert.throws(() => call(fake(good('{oops'))), (e) => e instanceof GithubError && /not JSON/.test(e.message), `${name} non-JSON`);
+  }
+});
