@@ -841,23 +841,25 @@ test('a filed issue cannot mention an account or link an issue from the reviewer
   const { body, title } = w.created[0];
   for (const s of [body, title]) {
     assert.ok(!/(?<!\w)@[A-Za-z]/.test(s), s);
-    assert.ok(s.includes('@\u200Dparam') && s.includes('#\u200D12'), s);
+    assert.ok(s.includes('@\u200Bparam') && !s.includes('#12') && !s.includes('acme/x#3'), s);
   }
-  assert.ok(body.includes('Mail [redacted] or [redacted], the [redacted]'), 'an email address is redacted before the text is made inert');
+  assert.ok(body.includes('Mail [redacted] or [redacted], the [redacted]'), 'an email address is redacted before the text is neutralized');
   assert.ok(!/#1[0-9]|#3/.test(body.replace(/\n[^\n]*$/, '')), body);
-  assert.ok(body.includes('#\u200D3'));
   assert.strictEqual(body.split('\n').pop(), F.markerOf({ slug: SLUG, number: 7, id: 'f1' }));
   assert.ok(body.startsWith('The engine\'s reviewer of #7 found'), 'the engine\'s own reference to the item stays a link');
   assert.deepStrictEqual(fileIt(w, f), { ok: true, number: 900, found: true }, 'a restart still finds it');
 });
 
-test('a filed issue cannot link an issue or pull request by its URL, bare or in a markdown link or image', (t) => {
+test('a filed issue cannot link or close an issue by URL, bare path, GH-N or keyword, nor hide its body behind a comment opener', (t) => {
   const w = world(t);
-  const f = { ...FILED, text: 'Same as https://github.com/acme/x/issues/12 and [the fix](https://github.com/acme/x/pull/3), ![shot](http://example.com/a.png).' };
+  const f = { ...FILED, text: 'Same as https://github.com/acme/x/issues/12, acme/x/issues/13, GH-14 and [the fix](https://github.com/acme/x/pull/3); fixes #4. <!-- the rest' };
   fileIt(w, f);
   const { body, title } = w.created[0];
-  for (const s of [body, title]) assert.ok(!s.includes('://'), s);
-  assert.ok(body.includes('https:‍//github.com/acme/x/issues/12') && body.includes('(http:‍//example.com/a.png)'), body);
+  const text = body.split('\n').slice(0, -1).join('\n'); // without the marker line
+  for (const s of [text, title]) {
+    for (const gone of ['://', 'issues/12', 'issues/13', 'GH-14', 'pull/3', '#4', 'fixes']) assert.ok(!s.includes(gone), `${gone} in ${s}`);
+  }
+  assert.ok(!text.includes('<!--') && text.includes('<\\!--'), text);
   assert.deepStrictEqual(fileIt(w, f), { ok: true, number: 900, found: true }, 'a restart still finds it');
 });
 

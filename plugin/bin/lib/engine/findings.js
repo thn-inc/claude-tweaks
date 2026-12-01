@@ -11,6 +11,7 @@ const shapes = require('./shapes');
 const { canonicalPath } = require('../issues/blast-radius');
 const { canonicalRealpath, lstatType } = require('../path-guard');
 const { redactOrWithhold } = require('../walkthrough/redact');
+const { neutralize } = require('../driver/events');
 const { WITHHELD_TEXT } = require('../wrap-up/packet-contract');
 
 // 16 hex characters of the text's sha256: tells two withheld findings apart without showing either.
@@ -250,12 +251,6 @@ const parseJson = (text) => { try { return JSON.parse(text); } catch { return nu
 // A code span no backtick in the value can close: a fence longer than the value's longest backtick run, padded with spaces.
 const codeSpan = (v) => { const fence = '`'.repeat(Math.max(0, ...(String(v).match(/`+/g) || []).map((m) => m.length)) + 1); return `${fence} ${v} ${fence}`; };
 
-// The reviewer's text made inert for a public issue: a zero-width joiner after an @ that starts a mention (not one inside an email address) and after a #
-// before digits, so it notifies no account and links no issue.
-// A URL is broken after its scheme the same way: GitHub would otherwise link it, and a link to an issue or pull request
-// backlinks it as `#N` does (a markdown link or image goes dead with it).
-const inert = (t) => String(t).replace(/(?<!\w)@(?=[A-Za-z0-9_-])/g, '@\u200D').replace(/#(?=\d)/g, '#\u200D').replace(/:\/\//g, ':\u200D//');
-
 // The finding's text as the body shows it: cut, with a line saying so, when the body would be over MAX_ISSUE_BODY.
 function shownText(text, room) {
   if (text.length <= room) return text;
@@ -278,7 +273,10 @@ function fileFinding({ github, slug, number, finding, scrub = (t) => String(t), 
   // keeps a fingerprint of what the reviewer wrote, or every withheld finding of an item would match the first one filed
   const shownBody = safe(finding.text);
   const withheld = `${shownBody} (fingerprint ${fingerprintOf(finding.text)})\n\n[The full text is in the engine's ${FINDINGS_FILE} for the item.]`;
-  const text = inert(shownBody === WITHHELD_TEXT ? withheld : shownBody);
+  // The driver's neutralize, not a list of our own: it removes every reference GitHub would link or backlink (#N, GH-N,
+  // owner/repo#N, a bare owner/repo/issues/N path, a URL, a closing keyword), stops @ mentions and escapes a comment
+  // opener that would hide the rest of the body. It makes the text one line, which a finding's one paragraph is.
+  const text = shownBody === WITHHELD_TEXT ? withheld : neutralize(shownBody);
   const head = [`The engine's reviewer of #${number} found this outside what that item changed.`, '', `Where: ${codeSpan(collapse(safe(shownWhere(finding.where, { workDir })), 300))}`, ''].join('\n');
   const shown = shownText(text, MAX_ISSUE_BODY - head.length - marker.length - 4);
   const lf = (s) => s.replace(/\r\n/g, '\n');
