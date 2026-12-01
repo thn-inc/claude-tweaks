@@ -122,7 +122,7 @@ test('AC1.1: an open setup wait gives its setup line', async (t) => {
   const wait = Object.values(JSON.parse(readText(path.join(w.dir, 'waiting.json')))).find((r) => r.event.reason === 'setup');
   assert.ok(wait, 'a real setup wait was written');
   const { floor } = quietFloor(w);
-  assert.deepStrictEqual(floor.filter((l) => l.startsWith('setup:')), [`setup: ${wait.event.text}`]);
+  assert.deepStrictEqual(floor, [`setup: ${wait.event.text}`]);
 });
 
 test('switched off: a card with engine: off gives its line', (t) => {
@@ -273,6 +273,7 @@ test('the working, waiting-for-tokens and waiting-for-you sections show each ite
 test('a checkpoint with the engine set and no worker is running the affected tests; an idle one shows its next step', async (t) => {
   const w = world(t);
   await killMidBuild(w, 7);
+  w.alivePids.add(w.pid); // the engine that left the checkpoint runs
   const item = w.itemDir;
   const cp = w.cp();
   checkpoint.writeCheckpoint(item, { ...cp, worker: null }, now(w));
@@ -340,6 +341,79 @@ test('AC5.2: engine once #N adopts it at Build under the same claim', async (t) 
   assert.strictEqual(w.claimWrites, writes, c.out.join(''));
   assert.strictEqual(JSON.stringify([...w.blobs]), blob);
   assert.ok(w.events().some((e) => e.kind === 'started' && e.station === 'build' && e.step === 'implement'), c.out.join(''));
+});
+
+const CLAIMED = 'claimed by the engine, with no checkpoint on this machine';
+
+test('AC5.1: a claim-blob read that fails is listed with its detail and the code is 1', (t) => {
+  const w = world(t);
+  paths_add(w);
+  claimed(w);
+  const f = fake(w);
+  const github = { ...f.github, api: (args) => (args.some((a) => typeof a === 'string' && a.includes('/contents/') && a.includes('claims')) ? { stdout: null, failure: 'network-failure', status: null, error: 'connection reset' } : f.github.api(args)) };
+  const r = ask(w, { github });
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(parts(r).sections.slice(-2), [CLAIMED, '  acme/widgets #7   (could not be read: reading the claim failed (network-failure))']);
+});
+
+test('AC5.1: a claim blob that does not parse is listed, never dropped, and the code is 1', (t) => {
+  const w = world(t);
+  paths_add(w);
+  claimed(w);
+  w.blobs.set('claims/issue-7.json', { content: 'not json', sha: 'bbbb' });
+  const r = ask(w);
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(parts(r).sections.slice(-2), [CLAIMED, '  acme/widgets #7   (its claim could not be read: the claim blob does not parse)']);
+});
+
+test('a list that fails in one repository does not hide the claims of the next', (t) => {
+  const w = world(t);
+  const repos = require(path.join(LIB, 'engine', 'paths'));
+  repos.addRepository(w.dir, SLUG);
+  repos.addRepository(w.dir, 'acme/gadgets');
+  const r0 = claim.claimIssue({ github: w.github, slug: 'acme/gadgets', number: 7, runId: claim.mintRunId(7, now(w)), now: now(w), host: MACHINE, machine: lock.machineId(w.dir) });
+  assert.ok(r0.ok);
+  w.issues.get(7).labels.push(claim.IN_PROGRESS_LABEL);
+  const f = fake(w);
+  const github = { ...f.github, api: (args) => (args[0] === 'graphql' && args.includes('name=widgets') ? { stdout: null, failure: 'network-failure', status: null, error: 'boom' } : f.github.api(args)) };
+  const r = ask(w, { github });
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(parts(r).sections.slice(-3), [CLAIMED, '  (could not be read: open issues of acme/widgets: boom)', '  acme/gadgets #7']);
+});
+
+test('an item whose checkpoint is damaged still counts as having one: its claim is not listed', (t) => {
+  const w = world(t);
+  paths_add(w);
+  claimed(w);
+  fs.mkdirSync(w.itemDir, { recursive: true });
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), '{ broken');
+  const r = ask(w);
+  assert.strictEqual(r.code, 0);
+  assert.deepStrictEqual(parts(r).sections.slice(-2), [CLAIMED, '  (none)']);
+});
+
+test('rows of a dead engine are not shown as running: the step the checkpoint is at', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7); // a real checkpoint with worker and engine set; no pid is alive
+  const cp = w.cp();
+  assert.ok(cp.worker && cp.engine, 'the real writer left worker and engine');
+  assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   build · implement   at its checkpoint']);
+  w.alivePids.add(w.pid);
+  assert.ok(parts(ask(w)).sections[1].includes('   try 1   started 10:00, due by '), 'with the engine alive it is running');
+});
+
+test('a card read that fails names the card; a convention document read that fails names the document, and the code is 1', (t) => {
+  const w = world(t);
+  paths_add(w);
+  w.files.get(CARD).down = true;
+  const a = ask(w);
+  assert.strictEqual(a.code, 1);
+  assert.ok(a.lines.includes('setup: the project card of acme/widgets could not be read (CARD_PLACEHOLDER)'.replace('CARD_PLACEHOLDER', `${CARD} at acme/widgets: HTTP 502`)), a.lines.join('\n'));
+  delete w.files.get(CARD).down;
+  w.files.get(SKILL_DOC).down = true;
+  const b = ask(w);
+  assert.strictEqual(b.code, 1);
+  assert.ok(b.lines.includes(`setup: the convention document ${SKILL_DOC} of acme/widgets could not be read (${SKILL_DOC} at acme/widgets: HTTP 502)`), b.lines.join('\n'));
 });
 
 // ---- listOpenIssues ----

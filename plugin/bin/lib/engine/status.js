@@ -42,12 +42,13 @@ function version() {
 }
 
 // Every readable checkpoint, in folder order; a damaged one is `engine once`'s to say.
-function checkpoints(dir) {
+// `damaged` collects the folder names of the ones that cannot be read: they still count as holding a checkpoint.
+function checkpoints(dir, damaged = new Set()) {
   let names;
   try { names = fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
   const out = [];
   for (const name of names) {
-    try { const cp = checkpoint.readCheckpoint(path.join(dir, 'items', name)); if (cp && itemOf(cp.item)) out.push(cp); } catch { /* damaged */ }
+    try { const cp = checkpoint.readCheckpoint(path.join(dir, 'items', name)); if (cp && itemOf(cp.item)) out.push(cp); } catch { damaged.add(name); }
   }
   return out;
 }
@@ -66,6 +67,7 @@ function cardLines(github, repos, proc) {
   let failed = false;
   const limit = conventionLimit(proc);
   for (const repo of repos) {
+    let what = `the project card`;
     try {
       const found = github.fileAtMain(repo, CARD_PATH);
       if (found === null) continue; // a missing card is the setup wait's to say
@@ -74,6 +76,7 @@ function cardLines(github, repos, proc) {
       if (card.engine === 'off') off.push(`switched off in ${repo}: nothing new is taken`);
       const reads = [...new Set((Array.isArray(card.conventions) ? card.conventions : []).map((c) => c && c.read).filter((r) => typeof r === 'string'))];
       for (const read of reads) {
+        what = `the convention document ${collapse(read, 120)}`;
         const doc = github.fileAtMain(repo, read);
         if (doc === null) continue;
         const n = normalise(doc.text).length;
@@ -81,28 +84,34 @@ function cardLines(github, repos, proc) {
       }
     } catch (err) {
       failed = true;
-      setup.push(`setup: ${collapse(repo, 100)}'s project card could not be read (${collapse(err.message, 200)})`);
+      setup.push(`setup: ${what} of ${collapse(repo, 100)} could not be read (${collapse(err.message, 200)})`);
     }
   }
   return { setup, off, failed };
 }
 
 // The items the engine claimed on this machine and holds no checkpoint for -> { rows, failed, detail }
-function claimedRows({ github, dir, repos, held, now, machine }) {
+function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
   const text = files.readText(path.join(dir, 'machine-id'));
   const id = text === null ? '' : text.trim();
   if (!UUID.test(id) || repos.length === 0) return { rows: [] };
   const rows = [];
+  let failed = false;
   for (const repo of repos) {
     try {
       for (const issue of issues.listOpenIssues(github, repo, { labels: [claim.IN_PROGRESS_LABEL] }).issues) {
-        if (held.has(`${repo}#${issue.number}`)) continue;
+        if (held.has(`${repo}#${issue.number}`) || damaged.has(`${repo.slice(repo.indexOf('/') + 1)}-${issue.number}`)) continue;
         const seen = claim.readClaim({ github, slug: repo, number: issue.number, host: machine, machine: id, now });
-        if (seen.state === 'own') rows.push(row(label({ repo, number: issue.number })));
+        const name = label({ repo, number: issue.number });
+        if (seen.state === 'own') rows.push(row(name));
+        else if (seen.state === 'unreadable') {
+          failed = true;
+          rows.push(row(name, seen.transport ? `(could not be read: ${collapse(seen.detail, 200)})` : `(its claim could not be read: ${collapse(seen.detail, 200)})`));
+        }
       }
-    } catch (err) { return { rows, failed: true, detail: collapse(err.message, 200) }; }
+    } catch (err) { failed = true; rows.push(`  (could not be read: ${collapse(err.message, 200)})`); }
   }
-  return { rows };
+  return { rows, failed };
 }
 
 // -> { lines, code }: code 1 when something could not be read.
@@ -121,7 +130,8 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   ].join(' · ');
 
   const repos = paths.readRepositories(dir);
-  const cps = checkpoints(dir);
+  const damaged = new Set();
+  const cps = checkpoints(dir, damaged);
   const log = eventsOf(dir);
   const waits = events.readWaiting(dir);
   const answers = pause.answersWaiting(dir);
@@ -164,10 +174,10 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
       continue;
     }
     if (cp.tested === true || tokenItems.has(cp.item)) continue;
-    if (cp.worker) {
+    if (cp.worker && live.running) {
       const started = lastOf(log, 'started', it);
       working.push(row(name, collapse(cp.worker.step, 60).replace('.', ' · '), `try ${cp.worker.try}`, `started ${hhmm(started && started.at)}, due by ${hhmm(started && started.due)}`));
-    } else if (cp.engine) {
+    } else if (cp.engine && live.running) {
       working.push(row(name, 'test · affected', 'running'));
     } else {
       const phase = phaseOf(cp);
@@ -176,9 +186,9 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
     }
   }
   const tokens = tokenKeys.map((k) => { const it = itemOf(k.slice('item:'.length)); return it ? row(label(it), `since ${hhmm(waits[k].since)}`) : null; }).filter(Boolean);
-  const claimed = claimedRows({ github, dir, repos, held: new Set(cps.map((cp) => cp.item)), now, machine });
+  const claimed = claimedRows({ github, dir, repos, held: new Set(cps.map((cp) => cp.item)), damaged, now, machine });
   if (claimed.failed) code = 1;
-  const claimedLines = claimed.failed ? [...claimed.rows, `  (could not be read: ${claimed.detail})`] : claimed.rows;
+  const claimedLines = claimed.rows;
 
   const section = (title, list) => ['', title, ...(list.length ? list : [NONE])];
   const lines = [header, ...floor, ...section(SECTIONS.working, working), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
