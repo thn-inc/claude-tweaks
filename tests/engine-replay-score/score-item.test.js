@@ -172,6 +172,24 @@ test("Review's tries: a ceiling is continued with the earlier try's account; a s
   assert.strictEqual(stopped.calls.filter((c) => c.name.startsWith('review-')).length, 1);
 });
 
+test("Review's tries: a launch error or a launcher that throws is never tried again; two silences are the engine's fault", async () => {
+  const reviewsOf = (l) => l.calls.filter((c) => c.name.startsWith('review-')).length;
+  const launchError = fakeLauncher({ review: { outcome: 'died', reason: 'launch-error', detail: 'no sandbox' } });
+  assert.deepStrictEqual((await score({ launcher: launchError })).r, { notRun: 'the Review worker gave no usable reply (no sandbox)' });
+  assert.strictEqual(reviewsOf(launchError), 1);
+  const inner = fakeLauncher();
+  const throwing = async (opts) => {
+    if (opts.name.startsWith('review-')) { inner.calls.push(opts); throw new Error('spawn failed'); }
+    return inner(opts);
+  };
+  throwing.calls = inner.calls;
+  assert.deepStrictEqual((await score({ launcher: throwing })).r, { notRun: 'the Review worker gave no usable reply (spawn failed)' });
+  assert.strictEqual(reviewsOf(inner), 1);
+  const silent = fakeLauncher({ review: { outcome: 'interrupted', reason: 'silence' } });
+  assert.deepStrictEqual((await score({ launcher: silent })).r, { notRun: 'the Review worker printed nothing in two tries in a row' });
+  assert.strictEqual(reviewsOf(silent), 2);
+});
+
 test('AC4.1: a throw inside a step is a reason', async () => {
   const notRepo = { root: scratchDir('replay-score-bare-', { realpath: true }), base: 'a'.repeat(40) };
   const clone = await score({ fx: notRepo });

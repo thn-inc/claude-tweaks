@@ -109,6 +109,7 @@ async function reviewTries({ reviewCtx, diff, workDir, signal, stepTries, overLi
   let why = null;
   for (;;) {
     const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepTries });
+    if (verdict.kind === 'fault') stop('the Review worker printed nothing in two tries in a row');
     if (verdict.kind !== 'next') stop(`the Review worker gave no usable reply in ${ends.length} tries (${why})`);
     const material = { diff };
     const earlier = ends[ends.length - 1];
