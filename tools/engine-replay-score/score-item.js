@@ -102,21 +102,21 @@ function sumTokens(...blocks) {
 
 // The Build step as the engine runs it (run-item's implementPhase and judge, step-start's establish and takeStart): up
 // to the step's `tries`. A dead worker, a silence, or an end with no valid card (a done card with no change included)
-// uses a try and the next starts fresh from the base's tree with no card; a ceiling or a partial card hands the next try
+// uses a try and the next starts fresh from the recorded start (the base's tree and no card, until a try is continued); a ceiling or a partial card hands the next try
 // that worker's edits and card, and the earlier try's account; a gap card, a fault or a stop is never tried again.
 // -> { built, tree, blocks }: the passing try, the tree it left, and every try's worker block.
 async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries }) {
   const ends = [];
   const blocks = [];
   const streams = [];
-  const baseTree = git(['-C', workDir, 'rev-parse', `${base}^{tree}`]);
+  let start = { tree: git(['-C', workDir, 'rev-parse', `${base}^{tree}`]), card: null }; // the recorded start: the base's, until a try is continued
   let why = null;
   for (;;) {
     const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepTries });
     if (verdict.kind === 'fault') stop('the Build worker printed nothing in two tries in a row');
     if (verdict.kind !== 'next') stop(`the Build worker had no usable end in ${ends.length} tries (${why})`);
     const earlier = ends[ends.length - 1];
-    await step('Build', () => startFrom({ itemDir, workDir, github, now: ctx.now, start: verdict.continued ? earlier.start : { tree: baseTree, card: null } }));
+    await step('Build', () => startFrom({ itemDir, workDir, github, now: ctx.now, start }));
     const handed = verdict.continued && earlier.account ? { ...material, 'earlier-try': earlier.account } : material;
     const built = await step('Build', () => build.runBuild({ ctx, try: ends.length + 1, material: handed, signal }));
     if (built.refused) stop(`the ${built.refused.join(', ')} material is over its limit`);
@@ -141,7 +141,7 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
     ends.push(entry);
     if (tries.familyOf(entry) === 'ceiling' && ends.length < stepTries) {
       entry.account = tries.accountOf({ outputFile: built.outputFile, workDir, outcome: entry.outcome, reason: entry.reason, card: entry.card, block: built.block });
-      entry.start = await step('Build', () => {
+      start = await step('Build', () => {
         const stuck = build.removeCardFile(workDir);
         if (stuck) throw new Error(stuck);
         return { tree: workspace.stageTree({ github, workDir }), card: checkpoint.readCard(itemDir) };

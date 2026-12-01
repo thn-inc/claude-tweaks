@@ -85,11 +85,11 @@ function fakeRunner(result = { outcome: 'passed', output: '' }) {
   return fn;
 }
 
-async function score({ fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub } = {}) {
+async function score({ fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC } = {}) {
   const dir = scratch || scratchDir('replay-score-scratch-');
   const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles };
   const r = await scoreItem({
-    item, root: fx.root, scratch: dir, proc: PROC, card: CARD, models: MODELS,
+    item, root: fx.root, scratch: dir, proc, card: CARD, models: MODELS,
     scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }),
     deps: { launchWorker: launcher, runTestCommand: runner, now: NOW },
   });
@@ -170,6 +170,23 @@ test("Build's tries: a fresh try starts from the base tree, whatever the earlier
   assert.strictEqual(r.notRun, undefined, r.notRun);
   assert.deepStrictEqual(seen, ['one\n', 'one\n']);
   assert.deepStrictEqual(r.line.filesChanged, ['src/a.js']);
+});
+
+test("Build's tries: a fresh try after a continued one starts from the recorded start, not the base", async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  proc.stations.build.find((s) => s.step === 'implement').tries = 3;
+  const seen = [];
+  const launcher = fakeLauncher({
+    build: (n) => (n === 1 ? { outcome: 'ceiling', reason: 'turns' } : n === 2 ? { outcome: 'died', reason: 'exit' } : {}),
+    card: (n) => (n === 1 ? 'partial' : n === 2 ? null : 'done'),
+    act: (opts) => seen.push(fs.readFileSync(path.join(opts.workingCopy, 'src', 'a.js'), 'utf8')),
+  });
+  const { r } = await score({ launcher, proc });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(seen, ['one\n', 'one\ntwo\n', 'one\ntwo\n'], "try 3 starts from try 1's staged tree, not try 2's edits or the base");
+  const builds = launcher.calls.filter((c) => c.name.startsWith('build-'));
+  assert.ok(builds[2].input.includes('STATUS: partial'), "try 3 is handed try 1's card");
+  assert.ok(!builds[2].input.includes('### earlier-try'), 'a try after a dead worker gets no earlier-try account');
 });
 
 test("Build's tries: a ceiling or a partial card is continued from the worker's edits and card, with the earlier try's account", async () => {
