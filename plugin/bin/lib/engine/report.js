@@ -35,8 +35,7 @@ function readEvents(text, { process: proc } = {}) {
       else out.malformed.push({ line: entry.line, error: checked.errors.join('; ') });
     }
   }
-  const time = (e) => Date.parse(e.at);
-  out.events.sort((a, b) => (time(a) - time(b)) || (a.line - b.line));
+  out.events.sort((a, b) => (ms(a) - ms(b)) || (a.line - b.line));
   return out;
 }
 
@@ -86,17 +85,19 @@ function itemFacts(events) {
   return { now, events, period, loop, named, loopKeys: new Set(loop.map((f) => f.key)), items };
 }
 
+const zeroTokens = () => Object.fromEntries(shapes.TOKEN_KINDS.map((k) => [k, 0]));
+
 // A worker block's tokens, keyed the way the weights are: by model family. `byModel` (full model ids) wins when it
 // holds a key, else the block's alias model carries the block-level tokens.
 function blockTokens(worker) {
   const out = {};
   const add = (id, tokens) => {
     const key = baseline.familyOf(id) || id;
-    const t = out[key] || (out[key] = Object.fromEntries(shapes.TOKEN_KINDS.map((k) => [k, 0])));
+    const t = out[key] || (out[key] = zeroTokens());
     for (const k of shapes.TOKEN_KINDS) t[k] += (tokens && tokens[k]) || 0;
   };
   const by = worker.byModel;
-  if (by !== null && typeof by === 'object' && !Array.isArray(by) && Object.keys(by).length > 0) {
+  if (isObject(by) && Object.keys(by).length > 0) {
     for (const id of Object.keys(by)) add(id, by[id]);
   } else add(worker.model, worker.tokens);
   return out;
@@ -119,7 +120,7 @@ function weigh(events, weights) {
       if (weights === null) byKind[kind] = sum;
       else {
         const one = {};
-        for (const key of Object.keys(tokens)) one[key] = { ...Object.fromEntries(shapes.TOKEN_KINDS.map((k) => [k, 0])), [kind]: tokens[key][kind] };
+        for (const key of Object.keys(tokens)) one[key] = { ...zeroTokens(), [kind]: tokens[key][kind] };
         byKind[kind] = baseline.pointsOf(one, weights);
       }
     }
