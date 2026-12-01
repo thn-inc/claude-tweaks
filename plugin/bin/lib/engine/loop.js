@@ -137,11 +137,14 @@ function makePicker({ items, cooldown, waited, now }) {
     },
     ended(item, result) {
       const key = keyOf(item);
+      // Its line was said once: a held item (picked or one the item folders hand the turn) or a picked item's wait stays quiet
+      // on later cycles, until it ends any other way.
+      if (result.end === 'held' || (result.end === 'waiting' && picked.has(key))) waited.add(key);
+      else waited.delete(key);
       if (!picked.has(key)) return;
       if (result.end === 'refused' || result.end === 'faulted') cooldown.set(key, now().getTime() + COOLDOWN_MS);
-      if (result.end === 'waiting') waited.add(key);
-      else waited.delete(key);
-      if (result.taken === true) progress = true;
+      // progress: a picked item admitted and moved; a refusal, a fault or a wait is none, taken or not
+      if (result.taken === true && !['refused', 'faulted', 'waiting'].includes(result.end)) progress = true;
     },
     quiet: (key) => waited.has(key),
     progressed: () => progress,

@@ -287,7 +287,17 @@ test('the picker gives one item per repository per cycle and skips an item cooli
   assert.strictEqual(p1.progressed(), false);
   p1.ended({ repo: 'acme/b', number: 3, named: false }, { end: 'faulted', reason: 'x', text: 'x', taken: true });
   assert.strictEqual(cooldown.get('acme/b#3'), c.ms + loop.COOLDOWN_MS, 'a fault cools down too');
-  assert.strictEqual(p1.progressed(), true, 'an item taken is progress');
+  assert.strictEqual(p1.progressed(), false, 'a refusal or a fault is no progress, taken or not');
+  for (const end of ['refused', 'waiting']) {
+    const p = loop.makePicker({ items: ITEMS, cooldown: new Map(), waited: new Set(), now: c.now });
+    p.ended({ ...p.pick(all), named: false }, { end, reason: 'x', text: 'x', taken: true });
+    assert.strictEqual(p.progressed(), false, `${end} with taken: true is no progress`);
+  }
+  for (const end of ['held', 'merged', 'tested']) {
+    const p = loop.makePicker({ items: ITEMS, cooldown: new Map(), waited: new Set(), now: c.now });
+    p.ended({ ...p.pick(all), named: false }, { end, reason: null, text: '', taken: true });
+    assert.strictEqual(p.progressed(), true, `${end}: admitted and moved`);
+  }
 
   c.ms += 60 * 1000;
   const p2 = loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now });
@@ -322,9 +332,17 @@ test('ended ignores an item the picker did not hand out, and quiet remembers a w
   assert.strictEqual(p2.quiet('acme/a#1'), true);
   assert.strictEqual(p2.quiet('acme/a#2'), false);
   assert.deepStrictEqual(p2.pick(() => true), picked);
-  p2.ended({ ...picked, named: false }, { end: 'held', taken: true });
+  p2.ended({ ...picked, named: false }, { end: 'merged', taken: true });
   const p3 = loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now });
-  assert.strictEqual(p3.quiet('acme/a#1'), false);
+  assert.strictEqual(p3.quiet('acme/a#1'), false, 'any other end forgets the wait');
+
+  // a held item, picked or not (the item folders hand the turn their held items), is quiet on later cycles until it ends otherwise
+  p3.ended({ repo: 'acme/z', number: 40, named: false }, { end: 'held', reason: 'gap', taken: true });
+  const p4 = loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now });
+  assert.strictEqual(p4.quiet('acme/z#40'), true);
+  assert.deepStrictEqual([cooldown.size, p3.progressed()], [0, false], 'an item it did not hand out sets no cooldown and is no progress');
+  p4.ended({ repo: 'acme/z', number: 40, named: false }, { end: 'stopped', taken: true });
+  assert.strictEqual(loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now }).quiet('acme/z#40'), false);
 });
 
 test('readInstalledVersion reads the selected entry and is null for a missing, malformed or keyless file', () => {
@@ -521,6 +539,9 @@ test('AC2.1: with five questions open in a repository the loop admits nothing th
   const waits = w.events().filter((e) => e.kind === 'waiting' && e.reason === 'questions');
   assert.deepStrictEqual(waits.map((e) => e.repo), [W.SLUG]);
   assert.strictEqual(c.out.filter((l) => l.includes('waiting (questions)')).length, 1, textOf(c.out));
+  // each held item's line is said once across the cycles, not once a cycle, and no held event is added
+  for (const n of held) assert.strictEqual(c.out.filter((l) => l.includes('held (gap)') && new RegExp(`#${n}\\b`).test(l)).length, 1, `#${n}: ${textOf(c.out)}`);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held' && held.includes(e.item)).length, 5);
 });
 
 test('AC3.1: engine once #N while the loop runs prints exactly one line and exits, and the loop takes that item next with mode named', async (t) => {
@@ -670,13 +691,51 @@ test('a refused candidate cools down and does not starve its repository', async 
   w.issues.set(7, W.goodIssue({ labels: [...W.goodIssue().labels, 'auto:merge'], body: 'x'.repeat(200000) }));
   w.issues.set(9, W.goodIssue({ number: 9 }));
   w.queue.push(edit());
-  const c = loopCli(w, { onSleep: (_c, n) => { if (n === 1) { w.tick(loop.COOLDOWN_MS + 1000); return null; } return 'stop'; } });
+  // cycle 1: #7 (granted to merge, first) is refused and cools down; no progress, so the loop sleeps (1). Cycle 2: #7 cools,
+  // #9 is taken: progress, no sleep. Cycle 3: nothing to take, sleep (2), past the thirty minutes. Cycle 4: #7 is tried and
+  // refused again; sleep (3) ends the loop.
+  const takenAtSleep = [];
+  const c = loopCli(w, { onSleep: (_c, n) => { takenAtSleep.push(planned(w).length); if (n === 2) w.tick(loop.COOLDOWN_MS + 1000); return n === 3 ? 'stop' : null; } });
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(takenAtSleep, [0, 1, 1], 'a refusal is no progress: the loop sleeps after it, before #9 is taken');
   assert.deepStrictEqual(planned(w).map((e) => e.item), [9], 'the next candidate of its repository is taken');
   assert.strictEqual(w.events().filter((e) => e.kind === 'refused' && e.item === 7).length, 1, 'one refused event (admit writes a refusal once)');
   // admitted again only after the thirty minutes: refused, #9 taken in the next cycle, then refused again past the cooldown
   const seen = c.out.filter((l) => l.includes('refused (body-too-long)') || l.includes('#9 admitted')).map((l) => (l.includes('#9') ? 'admitted #9' : 'refused #7'));
   assert.deepStrictEqual(seen, ['refused #7', 'admitted #9', 'refused #7'], textOf(c.out));
+});
+
+test('a signal during a turn ends the loop with its code: the lock released, the timer cancelled, nothing more taken', async (t) => {
+  const w = loopWorld(t);
+  w.issues.set(9, W.goodIssue({ number: 9, repo: OTHER }));
+  paths.addRepository(w.dir, OTHER);
+  let c = null;
+  w.queue.push({ outcome: 'interrupted', reason: 'engine-restart', card: null, act: () => c.state.handler('SIGTERM') });
+  w.queue.push(edit('never'));
+  c = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 143, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 0, 'it ended inside the turn, not in the loop\'s sleep');
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released');
+  assert.strictEqual(c.every.cancelled, true, 'the liveness timer is cancelled');
+  assert.strictEqual(planned(w).length, 1, 'no item is taken after the signal');
+  assert.strictEqual(w.launches.length, 1);
+});
+
+// The loop's exit code for each signal, through its own sleep, is engine once's for the same signal (engine.js's SIGNAL_CODES).
+test('each signal ends engine run with the code engine once ends with: SIGHUP 129, SIGINT 130, SIGTERM 143', async (t) => {
+  for (const [name, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
+    const w = loopWorld(t);
+    w.issues.delete(7);
+    const c = loopCli(w, { onSleep: (cc) => { cc.state.handler(name); return null; } });
+    const viaLoop = await engineCli.run(['run'], c.deps);
+    assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), `${name}: the lock is released`);
+
+    const w2 = W.world(t);
+    const o = W.cliDeps(w2);
+    w2.queue.push({ outcome: 'interrupted', reason: 'engine-restart', card: null, act: () => o.state.handler(name) });
+    const viaOnce = await engineCli.run(['once', '#7'], o.deps);
+    assert.deepStrictEqual([viaLoop, viaOnce], [code, code], name);
+  }
 });
 
 test('the claim limit stays at least one year', () => {
