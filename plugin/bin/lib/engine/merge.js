@@ -320,14 +320,19 @@ async function landStep(s, cp) {
 
 // ---- clean-up ----
 
-function cleanUpStep(s, cp) {
+// As end.js: clean-up is recorded finished only once the branch is deleted and the claim released. A failed delete or
+// release is said, and the step is repeated by the next run before the item counts as waiting at Accept; each part is safe
+// to repeat (the working copy may be gone already, a gone branch counts as deleted, a released claim skips the write).
+async function cleanUpStep(s, cp) {
   const began = s.now();
   workspace.removeCopy(s.itemDir);
+  const left = [];
   const gone = pulls.deleteBranch(s.github, s.slug, cp.branch);
-  if (!gone.ok) say(s, `the branch stays: ${gone.detail}`);
+  if (!gone.ok) { say(s, `the branch stays: ${gone.detail}`); left.push(gone.detail); }
   const released = releaseClaim({ github: s.github, slug: s.slug, number: s.number, runId: s.ctx.runId, reason: 'merged', now: s.ctx.now, host: s.machine, machine: s.machineId });
-  if (!released.ok) say(s, `the claim stays: ${released.detail}`);
+  if (!released.ok) { say(s, `the claim stays: ${released.detail}`); left.push(released.detail); }
   else if (released.labelFailed) say(s, `the claim is released; ${released.labelFailed}`);
+  if (left.length) return waitSetup(s, `merged as ${sha7(cp.mergeCommit)}; clean-up is repeated on the next run: ${left.join('; ')}`, CLEAN_UP);
   mv(s, { last: { ...CLEAN_UP, try: 1 } }, finished(s, CLEAN_UP, began));
   const text = s.scrub(`merged as ${sha7(cp.mergeCommit)} (pull request #${cp.pr})`);
   say(s, `${word(CLEAN_UP)}     ${text}; waiting at Accept`);

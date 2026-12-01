@@ -341,6 +341,37 @@ test('clean-up removes the working copy and the branch and releases the claim; t
   assert.strictEqual(w.writes.length, writes, 'waiting at Accept writes nothing');
 });
 
+test('a failed claim release or branch delete at clean-up is repeated by the next run before the item waits at Accept', async (t) => {
+  await t.test('the claim release', async (tt) => {
+    const w = await opened(tt);
+    ciRun(w);
+    const blob = w.blobs.get('claims/issue-7.json');
+    w.blobs.set('claims/issue-7.json', { ...blob, content: 'not json' });
+    const r = await go(w);
+    assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+    assert.match(r.text, /clean-up is repeated on the next run/);
+    assert.strictEqual(last(w), 'merge · land', 'clean-up is not recorded finished');
+    w.blobs.set('claims/issue-7.json', blob);
+    const again = await go(w);
+    assert.deepStrictEqual([again.end, last(w)], ['merged', 'merge · clean-up']);
+    assert.strictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true);
+    assert.strictEqual(kinds(w, 'finished').filter((e) => e.step === 'clean-up').length, 1);
+  });
+  await t.test('the branch delete', async (tt) => {
+    const w = await opened(tt);
+    const { branch } = w.cp();
+    ciRun(w);
+    let down = true;
+    const github = { ...w.github, api: (args) => (down && args.includes('DELETE') && args.some((a) => /\/git\/refs\/heads\//.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args)) };
+    const r = await go(w, { ctx: { github } });
+    assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+    assert.deepStrictEqual([last(w), Boolean(w.remoteBranch(branch))], ['merge · land', true]);
+    down = false;
+    assert.strictEqual((await go(w, { ctx: { github } })).end, 'merged');
+    assert.deepStrictEqual([last(w), w.remoteBranch(branch)], ['merge · clean-up', null]);
+  });
+});
+
 test('land pins the head sha: a moved head is not merged', async (t) => {
   const w = await opened(t);
   ciRun(w);
