@@ -45,7 +45,7 @@ Scope keywords: --unchecked, noFile, refused: no allowance file
 | AC5.1 no document names `--unchecked` as a working flag | Task 4, scratch grep with AC evidence |
 | Deliverable: update the storyboard-12 refusal text and its tests to the waiting text | Task 1 (text), Task 3 (tests) |
 
-Recorded deviation from the record: the record's Gotchas say the hand run re-reads the file every 30 seconds. Storyboard 12 says a hand run "waits and says so, like the loop", the loop re-reads once a minute (`MINUTE` in `engine.js`, storyboard section 2 "looking once a minute"), and the record's Technical Approach says "this part makes the hand run take the same path". This plan takes the loop's path and its minute; a comment on #6392 records it.
+Settled at plan review (the spec's `## Plan Review Clarifications`, comments on #6392): the hand run re-reads the file once a minute through the loop's own wait, not every 30 seconds (storyboard 12 "like the loop", storyboard 2 "looking once a minute"); the path and the account are named in the waiting text of the three no-file reasons only, and storyboard 2's stale line stays byte-exact.
 
 ---
 
@@ -87,6 +87,7 @@ assert.strictEqual(al.waitingText(read(setup(good({ readAt: minutesBefore(14) })
 ### Task 2: No `unchecked` in the step machine, the named list or a request
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/admit.js` (lines 207-208, 288-289) (drop the `unchecked` parameter and the override)
@@ -109,7 +110,7 @@ assert.strictEqual(al.waitingText(read(setup(good({ readAt: minutesBefore(14) })
 
 - [ ] **Step 2: Run them**: `node --test tests/bin-lib/engine/admit.test.js tests/bin-lib/engine/run-item.test.js tests/bin-lib/engine/paths.test.js tests/bin-lib/engine/lock.test.js` — Expected: FAIL on the missing-file override cases, the `paths` shapes and the legacy-entry test.
 
-- [ ] **Step 3: Implement** the deletions listed in Files. In `admit.js` the allowance block becomes `if (!allowance.ok) return wait('no-allowance', waitingText(allowance, who));`; in `item-state.js` `else wait = ['no-allowance', waitingText(a, s.who)];`. Drop `noFile` from those two modules' imports. Update `paths.js`'s and `lock.js`'s header comments to the new entry/request shapes and add one clause to the `lock.js` request comment: an `unchecked` key written by an older `engine once` is ignored.
+- [ ] **Step 3: Implement** the deletions listed in Files. In `admit.js` the allowance block becomes `if (!allowance.ok) return wait('no-allowance', waitingText(allowance, who));`; in `item-state.js` `else wait = ['no-allowance', waitingText(a, s.who)];`. Drop `noFile` from those two modules' imports. `addNamed` writes only `{ repo, number, taken, host? }` whatever keys the caller passes, so `engine.js`'s `unchecked` (until Task 3) never reaches the file. Update `paths.js`'s and `lock.js`'s header comments to the new entry/request shapes and add one clause to the `lock.js` request comment: an `unchecked` key written by an older `engine once` is ignored.
 
 - [ ] **Step 4: Run them** (same command) — Expected: PASS. Then `node --test tests/bin-lib/engine/engine-cli.test.js tests/bin-lib/engine/once.test.js` — Expected: the `--unchecked` tests in those two files FAIL (they are Task 3's to rewrite); every other test passes. Record which ones failed in the task report.
 
@@ -152,7 +153,7 @@ assert.strictEqual(al.waitingText(read(setup(good({ readAt: minutesBefore(14) })
 
 ### Task 4: No document names `--unchecked` as a working flag
 
-**Role:** transcription
+**Role:** integration
 
 **Files:**
 - Modify: `docs/plugin-structure.md` (lines 22, 332)
@@ -163,7 +164,7 @@ assert.strictEqual(al.waitingText(read(setup(good({ readAt: minutesBefore(14) })
 - Consumes: Task 3's behavior (the words the docs now state).
 
 - [ ] **Step 1: Run the sweep grep** (the retirement sweep's file list comes from its output, not from the list above):
-  `git grep -n -i -e '--unchecked' -e 'unchecked:' -e '{repo, numbers, unchecked}' -e 'unchecked, taken' -e 'refused: no allowance file' -- plugin docs tests ':!docs/superpowers'`
+  `git grep -n -F -e '--unchecked' -e 'refused: no allowance file' -- plugin docs tests ':!docs/superpowers'` (the AC5.1 sweep), plus, for the docs' shape rows only, `git grep -n -F -e '{repo, numbers, unchecked}' -e 'unchecked, taken' -- docs ':!docs/superpowers'`. The legacy-key test fixtures Tasks 2 and 3 keep (`unchecked: true` in admit, run-item, paths, lock and allowance tests) are not hits of either grep and are not edited.
   Control, run on the base before any change (per the absence-grep control check): `git grep -n -F -e '--unchecked' 484b9165b7 -- plugin docs tests ':!docs/superpowers'` matched 42 lines on the base, among them `docs/plugin-structure.md:22`, `plugin/bin/engine.js:61` and `tests/bin-lib/engine/once.test.js:248`, so the search can match its target.
 
 - [ ] **Step 2: Edit every hit outside Task 3's refusal test.** `plugin-structure.md:22` → `` `engine once [#N ...]` ``; `:332` → the command line without `[--unchecked]`, and its sentence "With items named and no usable allowance file it refuses unless `--unchecked`; a valid file without room still waits." becomes "With no fresh allowance file a named item waits, like any other, and goes on by itself when a fresh file with room appears." The journey file: the entry point is `node plugin/bin/engine.js once #N`; the action bullet says that with no allowance file the run prints that it waits, naming the file and the account, and stays up until a fresh file appears or Ctrl-C (exit 130); the `--unchecked` sub-bullet is deleted. `engine-files.md:20-21`: requests are `{repo, numbers}`, named-items entries `{repo, number, taken}`; add "an `unchecked` key written by an older `engine once` is ignored".
