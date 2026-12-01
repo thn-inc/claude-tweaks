@@ -36,7 +36,7 @@ const end = require('./end');
 const { latest, PUSH_WAIT } = require('./merge');
 const { MAX_AGE_MS } = require('./allowance');
 const { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, readComment, answerBatch, replier, decidedEvent } = require('./answers');
-const { stopped, interruptedEnd, mv, put, endWaits, waitFor, commitMessage, closePullIfOpen, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
+const { stopped, interruptedEnd, mv, put, endWaits, waitFor, commitMessage, closePullIfOpen, SetupFault, cutAtLine, HELD_EVENT_MAX, printLine } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
 
@@ -48,7 +48,6 @@ const AGAIN_OFFERS = Object.freeze(['change', 'accept']);
 // Storyboard 9's column: an answer's usage padded to it, two spaces in.
 const USAGE_WIDTH = 28;
 const WAITING = 'waiting at Accept for your answer on the issue';
-const PRINT_LINE_MAX = 300;
 
 const markerLine = (repoName, number, ask) => `<!-- engine-accept ${repoName}#${number} q${ask} -->`;
 const sha7 = (sha) => String(sha || '').slice(0, 7);
@@ -180,9 +179,7 @@ function gather(s, cp, ask) {
 
 // A line with its columns kept (s.say would collapse them), scrubbed and cut as hold's question lines are.
 function sayColumns(s, line) {
-  if (!s.deps.print) return;
-  const shown = files.printable(s.scrub(`#${s.number}  ${line}`));
-  s.deps.print(shown.length > PRINT_LINE_MAX ? `${shown.slice(0, PRINT_LINE_MAX - 3)}...` : shown);
+  printLine(s, s.scrub(`#${s.number}  ${line}`));
 }
 
 // ---- ask ----

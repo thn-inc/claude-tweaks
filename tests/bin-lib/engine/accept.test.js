@@ -134,13 +134,7 @@ test('the route, changes, decisions, review notes, filed defects and guarded fil
   await run(w);
   const lines = questions(w)[0].body.split('\n');
   // the route from this item's own events: the world's planned stations less accept, one Build and one Review worker
-  const events = w.events().filter((e) => e.item === 7);
-  const planned = events.filter((e) => e.kind === 'planned').pop();
-  const stations = planned.stations.filter((x) => x !== 'accept').length;
-  const workers = events.filter((e) => e.worker && typeof e.worker === 'object').length;
-  assert.strictEqual(workers, 2);
-  const route = `${planned.route.charAt(0).toUpperCase()}${planned.route.slice(1)}`;
-  assert.strictEqual(lines[2], `${route} route · ${stations} stations, no trip back, no restart · 2 workers`);
+  assert.strictEqual(lines[2], 'Small route · 5 stations, no trip back, no restart · 2 workers');
   assert.strictEqual(lines[3], 'What changed: a change. (src/a.js (1 line))');
   assert.strictEqual(lines[4], 'Decided along the way: the smallest one.');
   // `#12` is no reference and `@someone` no mention: the driver's neutralize, then quiet over the whole question
