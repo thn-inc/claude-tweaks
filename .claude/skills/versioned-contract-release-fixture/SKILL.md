@@ -30,8 +30,7 @@ These pins check one direction: today's validators accept every frozen release's
 
 ### Before and after the release ships
 
-- Release 1 has shipped (v6.182.0), so `release-1/` is frozen: never edit or re-copy it. An example added later is listed in `AFTER_RELEASE_1` instead of copied, until the release that adds `release-2/` freezes it and empties the list.
-- After it ships, never edit `release-1/` or its literals. A later release adds `release-2/` beside it with its own snapshot literals. The test names `RELEASE_1` only, so adding `release-2/` means extending it to check every release.
+- Release 1 has shipped (v6.182.0), so `release-1/` and its literals are frozen: never edit or re-copy them. An example added later is listed in `AFTER_RELEASE_1` instead of copied, until the release that adds `release-2/` freezes it and empties the list. A later release adds `release-2/` beside it with its own snapshot literals. The test names `RELEASE_1` only, so adding `release-2/` means extending it to check every release.
 
 ## Decision Framework
 
@@ -41,6 +40,8 @@ These pins check one direction: today's validators accept every frozen release's
 | `FIELD_TYPES.{shape}.{field} changed` | Add a new field beside the old one; the old one keeps its type |
 | `{SET} lost value V` | Keep V and add the new value beside it |
 | A release-1 file's `{ ok: false, errors }` | The validator rejects an old file: fix the validator |
+| `example {f} has no frozen copy` | A new example: list it in `AFTER_RELEASE_1` (never copy it into `release-1/`) |
+| `AFTER_RELEASE_1 lists {f}…` | Remove the stale name: the example was renamed or deleted |
 | The closed set of kinds | A contract change: a release note, and `docs/engine-files.md`'s twelve-kind line |
 
 ## Project Conventions
@@ -51,10 +52,10 @@ These pins check one direction: today's validators accept every frozen release's
 
 ## Common Operations
 
-    node --test tests/bin-lib/engine/release-compat.test.js tests/bin-lib/engine/engine-files-doc.test.js
+    node tools/run-tests.js tests/bin-lib/engine/release-compat.test.js tests/bin-lib/engine/engine-files-doc.test.js
     git diff --no-index --stat plugin/engine/examples tests/fixtures/engine/release-1
 
-Before release 1 ships, the second command lists only `README.md`.
+The second command lists the files that differ since the freeze (a live example changed after release 1, e.g. `events.jsonl`) plus each example listed in `AFTER_RELEASE_1`, all expected until release 2 freezes them.
 
 ## Anti-Patterns
 

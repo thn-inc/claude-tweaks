@@ -140,6 +140,7 @@ const AFTER_RELEASE_1 = [];
 // Every release-1 file has a table row, and every table row is frozen in release 1 or named in `after`.
 function assertReleaseFilesCovered(releaseFiles, tableFiles, after) {
   for (const f of releaseFiles) assert.ok(tableFiles.includes(f), `release-1 file ${f} has no validator in the example table`);
+  for (const f of after) assert.ok(tableFiles.includes(f), `AFTER_RELEASE_1 lists ${f}, which is not in the example table`);
   for (const f of tableFiles) {
     if (releaseFiles.includes(f)) {
       assert.ok(!after.includes(f), `${f} is frozen in release 1 and also listed in AFTER_RELEASE_1`);
@@ -186,5 +187,6 @@ test('the compatibility pins go red on a gained field, a changed type and a remo
   assert.throws(() => assertReleaseFilesCovered(rel, ['a.json', 'b.json', 'c.json'], []), /example c\.json has no frozen copy/);
   assert.throws(() => assertReleaseFilesCovered(rel, ['a.json'], []), /release-1 file b\.json has no validator/);
   assert.throws(() => assertReleaseFilesCovered(rel, ['a.json', 'b.json'], ['b.json']), /b\.json is frozen in release 1 and also listed/);
+  assert.throws(() => assertReleaseFilesCovered(rel, ['a.json', 'b.json'], ['c.json']), /AFTER_RELEASE_1 lists c\.json, which is not in the example table/);
   assert.doesNotThrow(() => assertReleaseFilesCovered(rel, ['a.json', 'b.json', 'c.json'], ['c.json']));
 });
