@@ -385,15 +385,21 @@ async function beforeStep(dir, s, cp) {
   return grantStep(s, cp);
 }
 
+// The boot id for `pause`, `resume` and `status`, which only use it to name the running step: one that cannot be read is
+// unknown (null), and the command still goes on -> string | null.
+function bootOrNull(deps) {
+  try {
+    const boot = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
+    return boot === undefined ? null : boot;
+  } catch { return null; }
+}
+
 // `pause` and `resume` (#6388): the pause file's two commands, in lib/engine/pause.js.
-// The boot id only names the running step: one that cannot be read is unknown (null), and the command still goes on.
 const pauseVerbOf = (command) => async (args, deps) => {
   const out = (line) => deps.stdout(`${line}\n`);
   let dir;
   try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
-  let boot = null;
-  try { boot = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId; } catch { /* unknown */ }
-  return command(args, { dir, out, now: deps.now, env: deps.env, bootId: boot === undefined ? null : boot, alive: deps.alive, sleep: deps.sleep });
+  return command(args, { dir, out, now: deps.now, env: deps.env, bootId: bootOrNull(deps), alive: deps.alive, sleep: deps.sleep });
 };
 const pauseVerb = pauseVerbOf(pause.pauseCommand);
 const resumeVerb = pauseVerbOf(pause.resumeCommand);
@@ -409,9 +415,7 @@ async function statusVerb(args, deps) {
     if (err instanceof claim.NoCredentialError) { out(`engine status: refused · ${collapse(err.message, 300)}`); return 1; }
     throw err;
   }
-  let boot = null;
-  try { boot = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId; } catch { /* unknown */ }
-  const result = statusModule.statusLines({ dir, github, now: deps.now, env: deps.env, bootId: boot === undefined ? null : boot, alive: deps.alive, machine: deps.machine || os.hostname(), proc: shapes.loadProcess() });
+  const result = statusModule.statusLines({ dir, github, now: deps.now, env: deps.env, bootId: bootOrNull(deps), alive: deps.alive, machine: deps.machine || os.hostname(), proc: shapes.loadProcess() });
   for (const line of result.lines) out(line);
   return result.code;
 }
