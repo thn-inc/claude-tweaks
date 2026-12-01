@@ -180,9 +180,11 @@ function askAccept(s, cp) {
   const marker = markerLine(repoName, s.number, n);
   const me = pulls.viewerLogin(s.github);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => c.login === me && String(c.body).split(/\r?\n/).includes(marker));
+  // a question found posted is the one asked: its own text goes on the event, not one composed again (a restart since the
+  // kill adds an event the route line would count)
   let id;
-  if (mine) id = mine.id;
-  else {
+  let asked = text;
+  if (mine) { id = mine.id; asked = mine.body; } else {
     const posted = pulls.postComment(s.github, s.slug, s.number, text);
     if (!posted.ok) throw new SetupFault(`the acceptance question could not be posted: ${posted.detail}`, ASK);
     if (!Number.isInteger(posted.id)) throw new SetupFault('the acceptance question could not be posted: GitHub reported no comment id', ASK);
@@ -191,7 +193,7 @@ function askAccept(s, cp) {
   const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
   if (!labelled.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be put on: ${labelled.detail}`, ASK);
   mv(s, { question: { id, kind: 'accept', offers: [...ACCEPT_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n },
-    { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(text, HELD_EVENT_MAX) });
+    { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX) });
   sayColumns(s, `${'accept'.padEnd(21)}asked on https://${s.github.host}/${s.slug}/issues/${s.number}`);
   return { end: 'merged', reason: null, text: s.scrub(`merged as ${sha7(cp.mergeCommit)} (pull request #${cp.pr}); acceptance is asked on the issue`) };
 }

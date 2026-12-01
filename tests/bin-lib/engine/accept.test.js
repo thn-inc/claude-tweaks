@@ -212,10 +212,15 @@ test('a kill between the post and its move posts no second question', async (t) 
   assert.strictEqual(questions(w).length, 1);
   assert.strictEqual(helds(w).length, 0);
   assert.strictEqual(w.cp().question, undefined);
+  // the restart that follows the kill is an event of the item: the question composed now would count one more restart
+  fs.appendFileSync(path.join(w.dir, 'events.jsonl'), `${JSON.stringify({ v: 2, key: 'restart0000000001', at: '2026-11-30T10:05:00.000Z', repo: 'acme/widgets', item: 7, order: null, account: 'primary', kind: 'interrupted', station: 'accept', step: 'ask', try: 1, reason: 'engine-restart' })}\n`);
   const r = await run(w);
   assert.strictEqual(r.end, 'merged');
   assert.strictEqual(questions(w).length, 1);
   assert.strictEqual(helds(w).length, 1);
+  // the event records the question that was asked, not one composed again after the restart
+  assert.ok(questions(w)[0].body.includes('no restart'), questions(w)[0].body);
+  assert.strictEqual(helds(w)[0].text, questions(w)[0].body);
   assert.strictEqual(w.cp().question.id, questions(w)[0].id);
   assert.strictEqual(w.labels.filter((l) => l.method === 'POST' && l.label === LABELS.ACCEPT_PENDING).length, 1);
 });
