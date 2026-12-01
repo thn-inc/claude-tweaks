@@ -720,6 +720,40 @@ test('a claim with no checkpoint whose grant was removed together with ready is 
   assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused'), []);
 });
 
+const HTTP_502 = { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' };
+
+test('a claim with no checkpoint whose closing comment does not post keeps the claim; the next naming ends it once', async (t) => {
+  const w = world(t);
+  ownClaim(w, lockLib.machineId(w.dir));
+  ungrant(w);
+  let failed = 0;
+  wrapExec(w, (base, file, args, o) => (file === 'gh' && args.some((a) => a.startsWith('body=The engine has stopped this item')) && failed++ === 0 ? HTTP_502 : base(file, args, o)));
+  const before = w.blobs.get(CLAIM_BLOB).content;
+  const first = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], first.deps), 0, text(first.out));
+  assert.ok(first.out.some((l) => l.includes('the closing comment could not be posted') && l.includes('the claim is kept, so the next `engine once #7` ends it again')), text(first.out));
+  assert.ok(!text(first.out).includes('the claim was released'), text(first.out));
+  assert.strictEqual(w.blobs.get(CLAIM_BLOB).content, before, 'the claim was not released');
+  assert.deepStrictEqual(closings(w), []);
+  const second = cli(w, { pid: 5151 });
+  assert.strictEqual(await engine.run(['once', '#7'], second.deps), 0, text(second.out));
+  assert.strictEqual(stops(w).length, 1, 'the stopped event is not written twice');
+  assert.deepStrictEqual(closings(w).map((c) => c.body), [closing(['No checkpoint of it was on this machine, so no branch is named.'])]);
+  assert.strictEqual(blob(w).released, true);
+});
+
+test('a claim with no checkpoint whose release fails says the claim is still held', async (t) => {
+  const w = world(t);
+  ownClaim(w, lockLib.machineId(w.dir));
+  ungrant(w);
+  wrapExec(w, (base, file, args, o) => (file === 'gh' && args.includes('PUT') && args.some((a) => /contents\/claims\/issue-7\.json/.test(a)) ? HTTP_502 : base(file, args, o)));
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0, text(out));
+  assert.ok(out.includes('#7 the claim is still held; the next run releases it\n'), text(out));
+  assert.notStrictEqual(blob(w).released, true);
+  assert.strictEqual(closings(w).length, 1);
+});
+
 test('a ready-less issue that still has its grant keeps its not-ready refusal and its claim', async (t) => {
   const w = world(t);
   ownClaim(w, lockLib.machineId(w.dir));
@@ -921,6 +955,23 @@ test('a createGithub that throws at the retry says it on #N, exits 0 and leaves 
   assert.strictEqual(await engine.run(['once'], b.deps), 0);
   assert.ok(b.out.some((l) => l.startsWith('the engine could not post its pause on #7 (no credential); `engine status` shows the pause')), text(b.out));
   assert.strictEqual(readJson(pauseFile(w)).commented, false);
+});
+
+test('a pause.json naming a repository the engine does not know, or one that is not owner/name, posts nothing at the retry', async (t) => {
+  const paths = require(path.join(BIN, 'lib', 'engine', 'paths'));
+  for (const item of ['someone/else#7', 'acme/..#7']) {
+    const w = world(t);
+    paths.addRepository(w.dir, SLUG);
+    paths.addRepository(w.dir, 'acme/..');
+    pause.createPause(w.dir, { ...ENGINE_PAUSE, item });
+    const hosts = [];
+    const c = cli(w, { createGithub: ({ host }) => { hosts.push(host); return w.github; } });
+    assert.strictEqual(await engine.run(['once'], c.deps), 0);
+    assert.ok(c.out.includes('the pause names an item this engine does not know, so its comment is not posted; `engine status` shows the pause\n'), `${item}: ${text(c.out)}`);
+    assert.deepStrictEqual(hosts, [], `${item}: no GitHub client was made`);
+    assert.deepStrictEqual(w.comments, [], `${item}: nothing was posted`);
+    assert.strictEqual(readJson(pauseFile(w)).commented, false);
+  }
 });
 
 test('a second failed post at the retry says it, exits 0 and the comment still lands at the start after', async (t) => {

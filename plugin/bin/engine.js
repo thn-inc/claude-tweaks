@@ -45,14 +45,12 @@ const claim = require('./lib/engine/claim');
 const checkpoint = require('./lib/engine/checkpoint');
 const shapes = require('./lib/engine/shapes');
 const report = require('./lib/engine/report');
-const { runItem } = require('./lib/engine/run-item');
+const { runItem, grantStep } = require('./lib/engine/run-item');
 const { stopped } = require('./lib/engine/item-state');
 const pause = require('./lib/engine/pause');
-const end = require('./lib/engine/end');
-const issues = require('./lib/engine/issues');
+const selfPause = require('./lib/engine/self-pause');
 const statusModule = require('./lib/engine/status');
 const checkModule = require('./lib/engine/check');
-const { LABELS } = require('./lib/issues/record-vocabulary');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
@@ -331,14 +329,16 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     if (result.taken) paths.markTaken(dir, { repo: item.repo, number: item.number });
     if (result.end === 'paused') return { failed };
     if (result.end === 'interrupted') return { failed };
+    // the self-pause (storyboard 13) is written before the run returns; one that could not be written is printed, and the run
+    // still ends as a fault of the setup
     if (result.stop) {
       try {
-        for (const line of pause.selfPause({ dir, fault: { reason: result.reason, item: result.item, step: result.step, outputs: result.outputs, text: result.text, host: itemHost }, github: githubFor(item.repo), now: deps.now, account: account.name })) out(line);
+        for (const line of selfPause.selfPause({ dir, fault: { reason: result.reason, item: result.item, step: result.step, outputs: result.outputs, text: result.text, host: itemHost }, github: githubFor(item.repo), now: deps.now, account: account.name })) out(line);
         const now = pause.readPause(dir);
         if (now) for (const l of pauseLinesOf(now, dir, deps)) out(l);
       } catch (err) { out(`the engine could not pause itself (${collapse(err.message, 200)}); the item stays at its checkpoint`); }
+      return { failed: true, fault: true };
     }
-    if (result.stop) return { failed: true, fault: true };
     if (result.end === 'waiting' && STAY_UP.has(result.reason)) { waiting.add(key); continue; }
     if (result.end === 'waiting' && result.reason === 'queued') { queued.add(key); continue; }
     settled.add(key);
@@ -351,8 +351,17 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
 const pauseLinesOf = (p, dir, deps) => pause.pauseLines(p, { answers: pause.answersWaiting(dir).length, home: deps.env.HOME });
 
 // The engine's own pause whose comment did not land (#6388): posted on the next engine start, before anything else is touched -> lines.
+// pause.json is a file on disk, not the engine's word: its item is posted on only when its repository is one the engine knows
+// (repositories.json) and reads as owner/name, so a file someone else wrote cannot point the post at another repository.
+const SLUG = /^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 function postMissingComment(dir, p, deps) {
-  try { return pause.postSelfComment({ dir, pause: p, github: deps.createGithub({ host: typeof p.host === 'string' && p.host ? p.host : HUB }), own: true }); } catch (err) {
+  try {
+    const m = /^([^#\s]+)#[1-9]\d*$/.exec(typeof p.item === 'string' ? p.item : '');
+    if (m && !(SLUG.test(m[1]) && paths.readRepositories(dir).includes(m[1]))) {
+      return ['the pause names an item this engine does not know, so its comment is not posted; `engine status` shows the pause'];
+    }
+    return selfPause.postSelfComment({ dir, pause: p, github: deps.createGithub({ host: typeof p.host === 'string' && p.host ? p.host : HUB }), own: true });
+  } catch (err) {
     const n = /#(\d+)$/.exec(typeof p.item === 'string' ? p.item : '');
     return [`the engine could not post its pause${n ? ` on #${n[1]}` : ''} (${collapse(err.message, 200)}); \`engine status\` shows the pause`];
   }
@@ -368,16 +377,12 @@ function pausedAtStart(dir, deps, out) {
   return 0;
 }
 
-// Asked by `runItem` before every step: a pause ends the item's run there, at the checkpoint -> a result | null.
-// Then an end begun earlier is finished, and an item whose `auto:build` grant was removed is stopped (storyboard 13). A
-// failed label read throws GithubError: runItem's `failure` ends the run with nothing changed (fail closed).
+// Asked by `runItem` before every step: a pause ends the item's run there, at the checkpoint -> a result | null. Then the
+// grant and the ending are run-item.js's (`grantStep`).
 async function beforeStep(dir, s, cp) {
   const p = pause.readPause(dir);
   if (p) return { end: 'paused', reason: 'pause', text: pause.pauseText(p) };
-  const endItem = (reason) => end.endWithoutMerge({ github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now, host: s.machine, machine: s.machineId, reason, why: end.WHY[reason], print: s.say });
-  if (cp.ending) return endItem(cp.ending.reason);
-  if (!issues.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD)) return endItem('grant-removed');
-  return null;
+  return grantStep(s, cp);
 }
 
 // `pause` and `resume` (#6388): the pause file's two commands, in lib/engine/pause.js.
@@ -390,8 +395,8 @@ const pauseVerbOf = (command) => async (args, deps) => {
   try { boot = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId; } catch { /* unknown */ }
   return command(args, { dir, out, now: deps.now, env: deps.env, bootId: boot === undefined ? null : boot, alive: deps.alive, sleep: deps.sleep });
 };
-const pauseVerb = pauseVerbOf((args, ctx) => pause.pauseCommand(args, ctx));
-const resumeVerb = pauseVerbOf((args, ctx) => pause.resumeCommand(args, ctx));
+const pauseVerb = pauseVerbOf(pause.pauseCommand);
+const resumeVerb = pauseVerbOf(pause.resumeCommand);
 
 // `status` (#6388): read-only. A credential that cannot be read is refused before the engine's folder is touched.
 async function statusVerb(args, deps) {
@@ -433,7 +438,7 @@ async function checkVerb(args, deps) {
   const proc = shapes.loadProcess();
   const result = number === null
     ? checkModule.checkRepository({ github, slug, dir })
-    : checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: statusModule.readMachineId(dir), proc });
+    : checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), proc });
   for (const line of result.lines) out(line);
   return result.code;
 }

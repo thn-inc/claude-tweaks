@@ -396,8 +396,26 @@ test('an item whose checkpoint is damaged still counts as having one: its claim 
   fs.mkdirSync(w.itemDir, { recursive: true });
   fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), '{ broken');
   const r = ask(w);
-  assert.strictEqual(r.code, 0);
   assert.deepStrictEqual(parts(r).sections.slice(-2), [CLAIMED, '  (none)']);
+});
+
+test('a checkpoint that cannot be read is named on the floor, never "setup: complete", and the code is 1', (t) => {
+  const w = world(t);
+  fs.mkdirSync(w.itemDir, { recursive: true });
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), '{ broken');
+  const r = quietFloor(w);
+  assert.strictEqual(r.floor.length, 1, r.floor.join('\n'));
+  assert.ok(/^widgets-7: its checkpoint cannot be read \(checkpoint\.json does not parse: .+\); it was left as it is$/.test(r.floor[0]), r.floor[0]);
+  assert.strictEqual(ask(w).code, 1);
+});
+
+test('a held checkpoint with an answer whose item is not owner/repo#N does not break status', async (t) => {
+  const w = world(t);
+  await holdItems(w, [7]);
+  checkpoint.writeCheckpoint(w.itemDir, { ...checkpoint.readCheckpoint(w.itemDir), item: 'foo', answer: {} }, now(w));
+  w.allowance();
+  const r = ask(w);
+  assert.deepStrictEqual(parts(r).floor, ['no engine is running on this machine']);
 });
 
 test('rows of a dead engine are not shown as running: the step the checkpoint is at', async (t) => {

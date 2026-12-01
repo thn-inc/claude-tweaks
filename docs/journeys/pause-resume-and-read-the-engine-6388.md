@@ -2,6 +2,7 @@
 files:
   - plugin/bin/engine.js
   - plugin/bin/lib/engine/pause.js
+  - plugin/bin/lib/engine/self-pause.js
   - plugin/bin/lib/engine/status.js
   - plugin/bin/lib/engine/check.js
   - plugin/bin/lib/engine/end.js

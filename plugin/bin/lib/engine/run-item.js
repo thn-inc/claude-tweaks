@@ -37,6 +37,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const workspace = require('./workspace');
 const checkpoint = require('./checkpoint');
+const { phaseOf } = checkpoint;
 const claimMod = require('./claim');
 const admitMod = require('./admit');
 const endMod = require('./end');
@@ -127,6 +128,16 @@ function endUnheld(s, lacksGrant = null) {
   return { ...ended, taken: true };
 }
 
+// An item with a checkpoint, before each of its steps (the engine's `beforeStep`, after its pause check) -> a result | null:
+// an end begun earlier is finished, and an item whose `auto:build` grant was removed is stopped (storyboard 13; end.js). A
+// failed label read throws GithubError: runItem's `failure` ends the run with nothing changed (fail closed).
+function grantStep(s, cp) {
+  const endItem = (reason) => endMod.endWithoutMerge({ github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now, host: s.machine, machine: s.machineId, reason, why: endMod.WHY[reason], print: s.say });
+  if (cp.ending) return endItem(cp.ending.reason);
+  if (!issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD)) return endItem('grant-removed');
+  return null;
+}
+
 async function admitPath(s) {
   const { ctx } = s;
   const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named' });
@@ -179,16 +190,6 @@ async function workspacePhase(s, cp) {
 }
 
 // ---- Build ----
-
-function phaseOf(cp) {
-  const is = (where) => cp.last.station === where.station && cp.last.step === where.step;
-  if (is(CLAIM)) return 'workspace';
-  if (is(WORKSPACE)) return 'implement';
-  if (is(IMPLEMENT)) return cp.last.try > (cp.ends || []).length ? 'checks' : 'implement';
-  if (is(COMMIT)) return 'test';
-  if (is(AFFECTED)) return 'done';
-  return 'unknown';
-}
 
 // Before any launch, and before Test: no process an earlier one started may still write. The last worker's tally and every
 // pid file are accounted for (a worker the launcher could not see exit leaves its record there); else the step is held.
@@ -574,4 +575,4 @@ async function runItem({ ctx, deps, signal }) {
   }
 }
 
-module.exports = { runItem, sweepLeftovers, isRestart, phaseOf };
+module.exports = { runItem, grantStep, sweepLeftovers, isRestart, phaseOf };

@@ -96,6 +96,14 @@ function machineId(dir) {
   return id;
 }
 
+// -> the id in `machine-id` when the file holds one, else null: read as text and tested, never created (`engine status` and
+// `engine check` read it without making it).
+function readMachineId(dir) {
+  const text = files.readText(path.join(dir, 'machine-id'));
+  const id = text === null ? '' : text.trim();
+  return UUID.test(id) ? id : null;
+}
+
 const ownerView = (o) => (o ? { pid: o.pid, bootId: o.bootId, since: o.since } : { pid: null, bootId: null, since: null });
 
 function readLock(dir) {
@@ -274,4 +282,4 @@ function takeRequests({ dir, save }) {
   return out;
 }
 
-module.exports = { engineDir, bootId, sameBoot, machineId, acquire, release, writeRequest, pendingRequests, takeRequests, parseOwner, TAKE_CHAIN_LIMIT };
+module.exports = { engineDir, bootId, sameBoot, machineId, readMachineId, createExclusive, acquire, release, writeRequest, pendingRequests, takeRequests, parseOwner, TAKE_CHAIN_LIMIT };

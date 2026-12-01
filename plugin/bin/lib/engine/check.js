@@ -3,7 +3,8 @@
 // call that never names an issue body, and what one named item would do. It claims nothing and writes no event; the only
 // file the command writes is repositories.json, from the verb. `machine-id` is read as text and tested, never created.
 //  - checkRepository: the card and `.claude-tweaks/policy.yml` are read from main; each open single issue lands in one count
-//    row; the v6 driver's own admission check is run over the labels with its bounds and reviewer rule from the policy text.
+//    row; the v6 driver's own eligibility and admission checks are run over the labels with its bounds and reviewer rule from
+//    the policy text.
 //  - checkItem: admit's verdict for one issue, `named`: its refusals and waits as lines.
 const { collapse } = require('./files');
 const claim = require('./claim');
@@ -11,10 +12,11 @@ const issues = require('./issues');
 const { CARD_PATH, POLICY_PATH, admit } = require('./admit');
 const { matchesAny } = require('./paths');
 const { parseProjectCard, validateProjectCard } = require('./shapes');
-const { checkpoints, readMachineId } = require('./status');
+const { readItems } = require('./checkpoint');
 const { evaluateAdmission } = require('../driver/admission');
-const { laneBounds } = require('../driver/lane-bounds');
+const { laneBounds, eligibilityOptions } = require('../driver/lane-bounds');
 const { reviewRequired } = require('../driver/review');
+const { evaluateRecordEligibility, widenedByFor, REASONS: ELIGIBILITY } = require('../express/eligibility');
 const { parseFlatLines, resolveValue } = require('../policy-schema');
 const { LABELS, TIERS } = require('../issues/record-vocabulary');
 
@@ -22,7 +24,15 @@ const USAGE_CHECK = 'usage: engine check [#N]';
 const SMALL = `size:${TIERS[0]}`;
 const MEDIUM = `size:${TIERS[1]}`;
 const LARGE = `size:${TIERS[2]}`;
-const LANE_KEYS = ['express-driver-max-size', 'express-driver-max-key-files', 'express-driver-review'];
+// The policy keys the driver's eligibility and admission read (lane-bounds.js's eligibilityOptions and laneBounds, reviewRequired).
+const LANE_KEYS = [
+  'express-driver-max-size', 'express-driver-max-key-files', 'express-driver-review', 'express-driver-max-risk', 'express-driver-protected-paths',
+  'merge-sensitive-paths', 'protected-paths', 'integration-model',
+];
+// The eligibility reasons an issue body gives (its Key Files, its shape, its surface, its risk flags): with no body read they
+// fire for every issue, so they are left to the per-item check the line names; the label reasons (size, risk, ceremony, type,
+// a pending merge grant, the integration model) refuse here.
+const BODY_REASONS = new Set([ELIGIBILITY.noKeyFiles, ELIGIBILITY.notShaped, ELIGIBILITY.frontend, ELIGIBILITY.riskFlags]);
 const ROWS = Object.freeze({
   granted: { label: 'small, ready and granted', note: '(each is checked in full when its turn comes)' },
   ungranted: { label: 'small and ready, not granted', note: '(grant them to add supply)' },
@@ -60,7 +70,7 @@ function checkRepository({ github, slug, dir }) {
 
   const all = issues.listOpenIssues(github, slug, { limit });
   const damaged = new Set();
-  const held = new Set(checkpoints(dir, damaged).map((cp) => cp.item));
+  const held = new Set(readItems(dir, damaged).map((cp) => cp.item));
   const repoName = slug.slice(slug.indexOf('/') + 1);
   const singles = all.issues.slice(0, limit).filter((i) => i.parent === null && i.subIssues === 0);
   const total = Math.max(all.total, all.issues.length);
@@ -84,14 +94,22 @@ function checkRepository({ github, slug, dir }) {
     }
   }
 
-  // the v6 driver's own admission check, over the labels alone: its bounds and its reviewer rule come from the policy text on main
-  const policy = Object.fromEntries(LANE_KEYS.map((k) => [k, { value: resolveValue(k, flat[k]) }]));
+  // the v6 driver's own check, over the labels alone: its eligibility step, then its admission (plan-lane.js insideDriverBounds,
+  // steps.js), with its bounds and reviewer rule from the policy text on main. `source` says whether the policy sets a key
+  // (protectedPathGlobsOf keeps the shipped list for one it does not); a GitHub repository with no integration model set is pr-first.
+  const policy = Object.fromEntries(LANE_KEYS.map((k) => [k, { value: resolveValue(k, flat[k]), source: flat[k] === undefined ? 'default' : 'policy' }]));
+  if (policy['integration-model'].value === undefined) policy['integration-model'].value = 'pr-first';
+  const opts = eligibilityOptions(policy);
   const bounds = laneBounds(policy);
   const routing = resolveValue('express-driver', flat['express-driver']);
-  const admitted = singles.filter((i) => evaluateAdmission({
-    number: i.number, state: 'OPEN', labels: i.labels, openBlockerRefs: [], openLinkedPRs: [], routing, driverEscalated: false, keyFiles: [], bounds,
-    reviewerOn: reviewRequired({ issue: { labels: i.labels }, keyFiles: [], policyValue: policy['express-driver-review'].value, widenedBy: [] }).on,
-  }).admitted);
+  const eligible = (i) => evaluateRecordEligibility({ number: i.number, labels: i.labels, body: '' }, { ...opts, escalated: false }).reasons.every((r) => BODY_REASONS.has(r));
+  const admitted = singles.filter(eligible).filter((i) => {
+    const widenedBy = widenedByFor(i.labels, [], opts);
+    return evaluateAdmission({
+      number: i.number, state: 'OPEN', labels: i.labels, openBlockerRefs: [], openLinkedPRs: [], routing, driverEscalated: false, keyFiles: [], bounds, widenedBy,
+      reviewerOn: reviewRequired({ issue: { labels: i.labels }, keyFiles: [], policyValue: policy['express-driver-review'].value, widenedBy }).on,
+    }).admitted;
+  });
   const n = admitted.length;
   const m = admitted.filter((i) => rows.granted.includes(i)).length;
   lines.push(`the v6 driver's own check admits ${n} of these issues on their labels (blockers, open pull requests and key files are checked per item); the engine would take ${m === n && n > 0 ? `all ${n}` : m}`);

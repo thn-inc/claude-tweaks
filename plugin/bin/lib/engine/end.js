@@ -32,7 +32,8 @@
 //   (storyboard 2: "Removing its grant ends it and releases the claim"). The caller has read the claim as this machine's
 //   own; `claimRunId` is its run id. One `stopped` event with no station or step (none was reached), one closing comment,
 //   then the release. The event's key is made from the item and the claim's run id, so a stop before the release repeats
-//   on the next naming without a second event; a second comment in that narrow window is accepted.
+//   on the next naming without a second event; a second comment in that narrow window is accepted. A comment that did not post
+//   keeps the claim (no release), so the next naming ends it again; a release that fails says the claim is still held.
 const crypto = require('node:crypto');
 const checkpoint = require('./checkpoint');
 const events = require('./events');
@@ -157,8 +158,13 @@ function endUnheldClaim({ github, slug, number, dir, account, now, host, machine
   events.appendEvent({ dir, event: { kind: 'stopped', key, repo: slug, item: number, reason }, now, account });
   const body = [opening(why), 'No checkpoint of it was on this machine, so no branch is named.', AGAIN].join('\n');
   const posted = issues.postComment(github, slug, number, body);
-  if (!posted.ok) print(`the closing comment could not be posted (${collapse(posted.detail, 200)})`);
-  release({ github, slug, number, now, host, machine, reason, runId: claimRunId, print });
+  if (!posted.ok) {
+    // the claim is what makes the next naming end it again (the event's key keeps that to one event), so it stays
+    print(`the closing comment could not be posted (${collapse(posted.detail, 200)}); the claim is kept, so the next \`engine once #${number}\` ends it again`);
+    print(text);
+    return { end: 'stopped', reason, text };
+  }
+  if (!release({ github, slug, number, now, host, machine, reason, runId: claimRunId, print })) print('the claim is still held; the next run releases it');
   print(text);
   return { end: 'stopped', reason, text };
 }

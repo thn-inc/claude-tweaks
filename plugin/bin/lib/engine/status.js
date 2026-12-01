@@ -16,11 +16,10 @@ const { engineRunning } = require('./liveness');
 const { readAllowance, roomFor, waitingText } = require('./allowance');
 const { parseEventLines, parseProjectCard } = require('./shapes');
 const { normalise, conventionLimit } = require('./conventions');
-const { phaseOf } = require('./run-item');
 const { CARD_PATH } = require('./admit');
 
+const { itemOf, phaseOf } = checkpoint;
 const USAGE_STATUS = 'usage: engine status';
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PLUGIN_JSON = path.join(__dirname, '..', '..', '..', '.claude-plugin', 'plugin.json');
 const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', implement: 'build · implement', checks: 'build · commit', test: 'test · affected' });
 const NONE = '  (none)';
@@ -35,15 +34,20 @@ const { hhmm } = files;
 const points = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
 const row = (...cells) => `  ${cells.join('   ')}`;
 const label = (it) => `${it.repo} #${it.number}`;
-const itemOf = (key) => { const m = /^(.+)#(\d+)$/.exec(typeof key === 'string' ? key : ''); return m ? { repo: m[1], number: Number(m[2]) } : null; };
 
 function version() {
   try { return JSON.parse(files.readText(PLUGIN_JSON)).version; } catch { return 'unknown'; }
 }
 
-// Every readable checkpoint, in folder order; a damaged one is `engine once`'s to say.
-// `damaged` collects the folder names of the ones that cannot be read: they still count as holding a checkpoint.
-const checkpoints = (dir, damaged = new Set()) => checkpoint.readAll(dir, { accept: (cp) => itemOf(cp.item) !== null, damaged });
+// One line per item folder whose checkpoint cannot be read, as `engine once` says it (engine.js nextItem); the read is
+// made again for its error, and a folder that reads now is still named, with no detail.
+function damagedLines(dir, damaged) {
+  return [...damaged].sort().map((name) => {
+    let detail = '';
+    try { checkpoint.readCheckpoint(path.join(dir, 'items', name)); } catch (err) { detail = ` (${collapse(err.message, 160)})`; }
+    return `${collapse(name, 60)}: its checkpoint cannot be read${detail}; it was left as it is`;
+  });
+}
 
 function eventsOf(dir) {
   const text = files.readText(path.join(dir, 'events.jsonl'));
@@ -82,16 +86,9 @@ function cardLines(github, repos, proc) {
   return { setup, off, failed };
 }
 
-// The id this machine's claims carry, if the engine has ever run here: the file's text when it is a UUID, else null. Never creates it.
-function readMachineId(dir) {
-  const text = files.readText(path.join(dir, 'machine-id'));
-  const id = text === null ? '' : text.trim();
-  return UUID.test(id) ? id : null;
-}
-
 // The items the engine claimed on this machine and holds no checkpoint for -> { rows, failed, detail }
 function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
-  const id = readMachineId(dir);
+  const id = lock.readMachineId(dir); // the id this machine's claims carry, if the engine has ever run here; never created
   if (id === null || repos.length === 0) return { rows: [] };
   const rows = [];
   let failed = false;
@@ -129,7 +126,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
 
   const repos = paths.readRepositories(dir);
   const damaged = new Set();
-  const cps = checkpoints(dir, damaged);
+  const cps = checkpoint.readItems(dir, damaged);
   const log = eventsOf(dir);
   const waits = events.readWaiting(dir);
   const answers = pause.answersWaiting(dir);
@@ -138,7 +135,8 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   // the quiet floor, in order
   const cards = cardLines(github, repos, proc);
   if (cards.failed) code = 1;
-  const floor = [];
+  const floor = damagedLines(dir, damaged);
+  if (floor.length) code = 1;
   for (const key of Object.keys(waits).sort()) if (waits[key].event && waits[key].event.reason === 'setup') floor.push(`setup: ${collapse(waits[key].event.text, 300)}`);
   floor.push(...cards.setup, ...cards.off);
   const paused = pause.readPause(dir);
@@ -194,4 +192,4 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   return { lines, code };
 }
 
-module.exports = { statusLines, USAGE_STATUS, checkpoints, readMachineId };
+module.exports = { statusLines, USAGE_STATUS };

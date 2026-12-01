@@ -22,7 +22,9 @@ const { world, cliDeps: cli, goodIssue, SLUG, MACHINE } = require('./engine-worl
 
 const CARD = '.claude-tweaks/project-card.yml';
 const POLICY = '.claude-tweaks/policy.yml';
-const issue = (number, labels, extra = {}) => ({ number, title: `Thing ${number}`, body: 'a body that must not be read', state: 'OPEN', labels, parent: null, subIssues: 0, blockedBy: { nodes: [], totalCount: 0 }, ...extra });
+// Every fixture issue also carries the labels the v6 driver's eligibility asks for (a type, risk low); `extra.labels` replaces them all.
+const DRIVER_LABELS = ['type:feature', 'risk:low'];
+const issue = (number, labels, extra = {}) => ({ number, title: `Thing ${number}`, body: 'a body that must not be read', state: 'OPEN', labels: [...labels, ...DRIVER_LABELS], parent: null, subIssues: 0, blockedBy: { nodes: [], totalCount: 0 }, ...extra });
 const SHAPED = ['ready', 'size:low'];
 
 // One issue per count row, a granted-to-merge pair either side of the card's `merge-grants-from` (2026-12-15), and a parent
@@ -217,14 +219,23 @@ test('the v6 comparison counts what evaluateAdmission admits on labels: express-
   const v6 = (policy) => { const { w, f } = fixture(t, { policy }); return direct(w, f).lines.find((l) => l.startsWith("the v6 driver's")); };
   assert.strictEqual(v6(''), V6(0, 0)); // express-driver defaults to off
   assert.strictEqual(v6('express-driver: off\n'), V6(0, 0));
-  // #10, #11, #12 (small, granted), #15 (medium, granted, beyond the express bounds so the reviewer is on) and #17 (claimed is no gate)
-  assert.strictEqual(v6('express-driver: on\n'), V6(5, 3));
+  // #10, #11, #12 (small, granted) and #17 (claimed is no gate); #15 (medium) is outside the default low lane: eligibility refuses it
+  assert.strictEqual(v6('express-driver: on\n'), V6(4, 3));
+});
+
+test('the v6 comparison runs the driver\'s eligibility first: a granted size:high issue, or one with no type label, is not counted', async (t) => {
+  const v6 = (issues, policy = 'express-driver: on\n') => { const { w, f } = fixture(t, { policy, issues, history: {} }); return direct(w, f).lines.find((l) => l.startsWith("the v6 driver's")); };
+  const granted = issue(10, [...SHAPED, 'auto:build']);
+  assert.strictEqual(v6([granted, issue(16, ['ready', 'size:high', 'auto:build'])]), V6(1, 'all 1'), 'size:high is outside every lane bound');
+  assert.strictEqual(v6([granted, issue(16, ['ready', 'size:high', 'auto:build'])], 'express-driver: on\nexpress-driver-max-size: medium\n'), V6(1, 'all 1'), 'and outside a medium lane too');
+  assert.strictEqual(v6([granted, issue(18, [], { labels: [...SHAPED, 'auto:build', 'risk:low'] })]), V6(1, 'all 1'), 'no type:* label');
+  assert.strictEqual(v6([granted, issue(19, [], { labels: [...SHAPED, 'auto:build', 'type:bug', 'risk:high'] })]), V6(1, 'all 1'), 'risk above the default ceiling');
 });
 
 test('the v6 comparison follows express-driver-review and express-driver-max-size from the policy text on main', async (t) => {
   const v6 = (policy) => { const { w, f } = fixture(t, { policy }); return direct(w, f).lines.find((l) => l.startsWith("the v6 driver's")); };
   const on = 'express-driver: on\n';
-  assert.strictEqual(v6(`${on}express-driver-review: off\n`), V6(5, 3), 'the reviewer off alone changes nothing: #15 is beyond the lane bounds');
+  assert.strictEqual(v6(`${on}express-driver-review: off\n`), V6(4, 3), 'the reviewer off alone changes nothing: #15 is outside the low lane');
   assert.strictEqual(v6(`${on}express-driver-max-size: medium\n`), V6(5, 3), 'a medium lane with the reviewer on admits #15');
   assert.strictEqual(v6(`${on}express-driver-review: off\nexpress-driver-max-size: medium\n`), V6(4, 3), '#15 is inside a medium lane and the reviewer is off: refused');
   assert.strictEqual(v6(`${on}express-driver-review: off\r\nexpress-driver-max-size: medium\r\n`), V6(4, 3), 'the same in CRLF');
@@ -259,7 +270,7 @@ test('AC7.1: the same list on both says so, in LF and in CRLF', async (t) => {
   const crlf = fixture(t, { policy: policy.replace(/\n/g, '\r\n'), card: card.replace(/\n/g, '\r\n') });
   const lines = direct(crlf.w, crlf.f).lines;
   assert.ok(lines.includes(same), lines.join('\n'));
-  assert.ok(lines.includes(V6(5, 3)), 'the CRLF policy text is read as the LF one is');
+  assert.ok(lines.includes(V6(4, 3)), 'the CRLF policy text is read as the LF one is');
   assert.ok(lines.every((l) => !l.includes('\r')));
 });
 

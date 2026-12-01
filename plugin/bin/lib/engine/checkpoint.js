@@ -24,7 +24,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
-const { validateCheckpoint, validateEvent } = require('./shapes');
+const { validateCheckpoint, validateEvent, STEPS } = require('./shapes');
 const { completeEvent, appendEvent } = require('./events');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -150,6 +150,26 @@ function readAll(dir, { accept = () => true, damaged = new Set() } = {}) {
   return out;
 }
 
+// A checkpoint's `item` ("owner/repo#N") -> { repo, number }, or null when it is not shaped so.
+const itemOf = (key) => { const m = /^(.+)#(\d+)$/.exec(typeof key === 'string' ? key : ''); return m ? { repo: m[1], number: Number(m[2]) } : null; };
+
+// Every readable checkpoint whose item is shaped "owner/repo#N" (itemOf), in folder order: what `engine status`, `engine
+// check` and `engine pause` read. `damaged` collects the folder names whose checkpoint cannot be read; they still hold one.
+const readItems = (dir, damaged = new Set()) => readAll(dir, { accept: (cp) => itemOf(cp.item) !== null, damaged });
+
+// Which step a checkpoint's `last` leads to next (#6384): a pure function of the checkpoint, read by the step machine
+// (run-item.js) and by `engine status`.
+function phaseOf(cp) {
+  const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED } = STEPS;
+  const is = (where) => cp.last.station === where.station && cp.last.step === where.step;
+  if (is(CLAIM)) return 'workspace';
+  if (is(WORKSPACE)) return 'implement';
+  if (is(IMPLEMENT)) return cp.last.try > (cp.ends || []).length ? 'checks' : 'implement';
+  if (is(COMMIT)) return 'test';
+  if (is(AFFECTED)) return 'done';
+  return 'unknown';
+}
+
 // Every resume calls this first. -> { replayed, written, checkpoint } (checkpoint null when the item has none).
 function replayPending({ dir, itemDir: item, now, account, validate }) {
   const checkpoint = readCheckpoint(item);
@@ -191,6 +211,6 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, phaseOf,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };
