@@ -1,0 +1,196 @@
+// tests/run-tests-exclude.test.js
+//
+// #6453: `tools/run-tests.js --exclude-from <list>` leaves the listed test files out of whatever file set
+// the run would otherwise run — impact-selected, whole (roots, `--full`), `--files-from`, file operands, a
+// shard. The engine runs this repository's test command as `npm test -- --exclude-from <list>`, so the flag
+// has to reach every mode. The pure helpers are tested directly; the spawn tests run the real runner over two
+// tiny fixture test files in a directory under the checkout root (a file operand must be inside the checkout,
+// and the directory sits outside the suite's own roots, so a real run never walks it).
+'use strict';
+const { test, before, after } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { slotEnv } = require('./helpers/suite-slot-env');
+const { scratchDir, removeScratchDir } = require('./helpers/tmp-dir');
+
+const ROOT = path.join(__dirname, '..');
+const RUNNER = path.join(ROOT, 'tools', 'run-tests.js');
+const {
+  extractRunFlags, resolveRunMode, applyExclusion, readExcludeList, excludeRunFiles, testArgRoots, buildTestArgs,
+  applyDefaultSelection,
+} = require(RUNNER);
+
+test('AC3.1 mode-unchanged: --exclude-from is a run flag and leaves the run mode alone', () => {
+  const flags = extractRunFlags(['--exclude-from', 'l.txt']);
+  assert.deepStrictEqual(flags, { rest: [], shard: null, recordDurations: null, full: false, excludeFrom: 'l.txt' });
+  assert.strictEqual(resolveRunMode({ ...flags, env: {} }), 'select');
+  assert.throws(() => extractRunFlags(['--exclude-from']), /--exclude-from needs a value/);
+});
+
+test('AC3.1: applyExclusion drops every listed file and counts them', () => {
+  const files = ['tests/a.test.js', 'tests/b.test.js', 'tests/c.test.js'];
+  assert.deepStrictEqual(applyExclusion(files, ['tests/b.test.js']), { files: ['tests/a.test.js', 'tests/c.test.js'], left: 1 });
+  assert.deepStrictEqual(applyExclusion(files, ['tests/zzz.test.js']), { files, left: 0 });
+});
+
+test('AC3.1 win32: a backslash list entry matches a posix file path', () => {
+  assert.strictEqual(applyExclusion(['tests/a.test.js'], ['tests\\a.test.js']).left, 1);
+  assert.strictEqual(applyExclusion(['tests\\a.test.js'], ['tests/a.test.js']).left, 1);
+});
+
+test('AC4.1: readExcludeList refuses a missing, non-test or out-of-checkout entry, naming it', () => {
+  const missing = (e) => e !== 'tests/missing.test.js';
+  assert.throws(() => readExcludeList('tests/missing.test.js\n', { exists: () => false }), /"tests\/missing\.test\.js"/);
+  assert.throws(() => readExcludeList('tests/a.js\n', { exists: () => true }), /"tests\/a\.js" is not a \*\.test\.js file/);
+  assert.throws(() => readExcludeList('../out/a.test.js\n', { exists: () => true }), /"\.\.\/out\/a\.test\.js" is not a repo-relative path/);
+  assert.throws(() => readExcludeList('tests/ok.test.js\ntests/missing.test.js\n', { exists: missing }), /"tests\/missing\.test\.js"/);
+});
+
+test('crlf-list: comments, blank lines and CRLF endings read like the LF list', () => {
+  assert.deepStrictEqual(readExcludeList('# why\r\ntests/a.test.js\r\n\r\n', { exists: () => true }), ['tests/a.test.js']);
+  assert.deepStrictEqual(readExcludeList('  # indented comment\n# x.js\ntests/a.test.js\n', { exists: () => true }), ['tests/a.test.js']);
+  assert.throws(() => readExcludeList('# only a comment\n', { exists: () => true }), /names no test files/);
+});
+
+test('AC3.3: excludeRunFiles is a no-op with no list', () => {
+  const lines = [];
+  const out = excludeRunFiles({ files: ['x.test.js'], excludeFrom: null, readList: () => { throw new Error('read'); }, log: (l) => lines.push(l) });
+  assert.deepStrictEqual(out, { files: ['x.test.js'], empty: false });
+  assert.deepStrictEqual(lines, []);
+});
+
+test('excludeRunFiles: reports the count, flags an empty remainder, and lets a list error propagate', () => {
+  const lines = [];
+  const log = (l) => lines.push(l);
+  const all = excludeRunFiles({ files: ['a.test.js'], excludeFrom: 'l.txt', readList: () => ['a.test.js'], log });
+  assert.deepStrictEqual(all, { files: [], empty: true });
+  assert.deepStrictEqual(lines, ['run-tests.js: --exclude-from l.txt left out 1 of 1 test files — nothing left to run']);
+  assert.throws(() => excludeRunFiles({ files: ['a.test.js'], excludeFrom: 'l.txt', readList: () => { throw new Error('boom'); }, log }), /boom/);
+});
+
+test('AC3.1 AC3.2 impact-selected mode: a selected subset passes through the same exclusion step', () => {
+  const lines = [];
+  const log = (l) => lines.push(l);
+  const subset = applyDefaultSelection({
+    select: () => ({ files: ['tests/a.test.js', 'tests/b.test.js'], reason: null, base: 'a'.repeat(40), total: 9, otherSuites: [] }),
+    log,
+    exit: () => { throw new Error('exit'); },
+  });
+  lines.length = 0;
+  const out = excludeRunFiles({ files: subset, excludeFrom: 'l.txt', readList: () => ['tests/b.test.js'], log });
+  assert.deepStrictEqual(out.files, ['tests/a.test.js']);
+  assert.strictEqual(out.empty, false);
+  assert.deepStrictEqual(lines, ['run-tests.js: --exclude-from l.txt left out 1 of 2 test files']);
+});
+
+test('win32-whole-run-passes-explicit-list', () => {
+  const opts = { platform: 'win32', nodeMajor: 22, concurrency: 1 };
+  assert.strictEqual(testArgRoots({ roots: ['tests'], shard: null, excluding: true }), null);
+  assert.strictEqual(testArgRoots({ roots: ['tests'], shard: { index: 1, total: 2 }, excluding: false }), null);
+  assert.deepStrictEqual(testArgRoots({ roots: ['tests'], shard: null, excluding: false }), ['tests']);
+  const args = buildTestArgs(['tests/a.test.js'], testArgRoots({ roots: ['tests'], shard: null, excluding: true }), opts);
+  assert.strictEqual(args[args.length - 1], 'tests/a.test.js');
+  assert.ok(!args.some((a) => a.includes('**')), `no root glob in ${JSON.stringify(args)}`);
+  // Without the exclusion the same whole run on win32 passes the root globs, which is what an excluding run must avoid.
+  const globbed = buildTestArgs(['tests/a.test.js'], testArgRoots({ roots: ['tests'], shard: null, excluding: false }), opts);
+  assert.ok(globbed.some((a) => a.includes('**')), `root glob expected in ${JSON.stringify(globbed)}`);
+});
+
+// --- real runs ---------------------------------------------------------------------------------------
+
+let fixtureDir;
+let fixtureRel;
+let slotDir;
+let listDir;
+
+before(() => {
+  fixtureDir = scratchDir('.ct-exclude-fixture-', { parent: ROOT, realpath: true });
+  fixtureRel = path.basename(fixtureDir);
+  for (const [file, name] of [['keep.test.js', 'fixture-kept-case'], ['drop.test.js', 'fixture-dropped-case']]) {
+    fs.writeFileSync(
+      path.join(fixtureDir, file),
+      `'use strict';\nrequire('node:test').test(${JSON.stringify(name)}, () => {});\n`,
+    );
+  }
+  slotDir = scratchDir('ct-exclude-slots-');
+  listDir = scratchDir('ct-exclude-lists-');
+});
+
+after(() => {
+  for (const dir of [fixtureDir, slotDir, listDir]) if (dir) removeScratchDir(dir);
+});
+
+const posix = (rel) => rel.split(path.sep).join('/');
+const fixtureFile = (name) => posix(path.join(fixtureRel, name));
+
+function writeList(name, lines) {
+  const file = path.join(listDir, name);
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+  return file;
+}
+
+// The runner's own env contract (suite-slot-test-env): HELD and the slot-count knobs stripped, a private
+// slot dir, and CI cleared so a bare run could never fall into the impact path by accident.
+function run(args) {
+  const env = slotEnv(slotDir);
+  delete env.CI;
+  return spawnSync(process.execPath, [RUNNER, ...args], { cwd: ROOT, env, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL' });
+}
+
+const excludeLines = (stderr) => stderr.split('\n').filter((l) => /--exclude-from .* left out/.test(l));
+
+test('AC3.2 AC3.3 AC3.1: a real run with file operands leaves the listed file out', () => {
+  const list = writeList('operands.txt', ['# fixture', fixtureFile('drop.test.js')]);
+  const r = run(['--exclude-from', list, fixtureFile('keep.test.js'), fixtureFile('drop.test.js')]);
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /fixture-kept-case/);
+  assert.doesNotMatch(r.stdout, /fixture-dropped-case/);
+  assert.strictEqual(excludeLines(r.stderr).length, 1, r.stderr);
+  assert.match(excludeLines(r.stderr)[0], /--exclude-from .* left out 1 of 2 test files/);
+});
+
+test('AC3.2 AC3.3 AC3.1: a real run with --files-from leaves the listed file out', () => {
+  const subset = writeList('subset.txt', [fixtureFile('keep.test.js'), fixtureFile('drop.test.js')]);
+  const list = writeList('from.txt', [fixtureFile('drop.test.js')]);
+  const r = run(['--files-from', subset, '--exclude-from', list]);
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /fixture-kept-case/);
+  assert.doesNotMatch(r.stdout, /fixture-dropped-case/);
+  assert.strictEqual(excludeLines(r.stderr).length, 1, r.stderr);
+  assert.match(excludeLines(r.stderr)[0], /--exclude-from .* left out 1 of 2 test files/);
+});
+
+test('AC3.1 AC3.2 whole mode: a root-operand run over a fixture directory leaves the listed file out', () => {
+  const list = writeList('whole.txt', [fixtureFile('drop.test.js')]);
+  const r = run(['--exclude-from', list, fixtureRel]);
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /fixture-kept-case/);
+  assert.doesNotMatch(r.stdout, /fixture-dropped-case/);
+  assert.strictEqual(excludeLines(r.stderr).length, 1, r.stderr);
+  assert.match(excludeLines(r.stderr)[0], /left out 1 of 2 test files/);
+});
+
+test('AC4.1: a bad list exits 1 before any test runs', () => {
+  const list = writeList('bad.txt', ['tests/does-not-exist.test.js']);
+  const r = run(['--exclude-from', list, fixtureFile('keep.test.js')]);
+  assert.strictEqual(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stderr, /tests\/does-not-exist\.test\.js/);
+  assert.doesNotMatch(r.stdout, /^1\.\.\d+/m);
+  assert.doesNotMatch(r.stdout, /fixture-kept-case/);
+});
+
+test('AC4.1: a missing list file exits 1 naming the list', () => {
+  const r = run(['--exclude-from', path.join(listDir, 'absent.txt'), fixtureFile('keep.test.js')]);
+  assert.strictEqual(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stderr, /--exclude-from .*absent\.txt/);
+});
+
+test('excluded-to-empty: a run whose every file is excluded exits 0 and says so', () => {
+  const list = writeList('all.txt', [fixtureFile('drop.test.js')]);
+  const r = run(['--exclude-from', list, fixtureFile('drop.test.js')]);
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stderr, /left out 1 of 1 test files — nothing left to run/);
+  assert.doesNotMatch(r.stdout, /fixture-dropped-case/);
+});
