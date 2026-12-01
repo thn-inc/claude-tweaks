@@ -72,6 +72,16 @@ gained `PATH_REF`. Probe against a repository that exists: #5269 pinned
 `xhttps://github.com/o/r/issues/5` as surviving from a probe against one that does not, and #5352
 had to flip that pin.
 
+Reuse `neutralize` in `plugin/bin/lib/driver/events.js` before writing another neutralizer, even
+where the text cites nothing: model text filed as a public issue body or comment is the same
+channel. A neutralizer written from memory starts the round-by-round discovery again. #6385's
+engine files a reviewer's outside defect as a new issue; its spec listed only `@` mentions and `#N`,
+and `inert` in `plugin/bin/lib/engine/findings.js` was written for those two. A later review round
+found full issue and pull request URLs still live (`9c46773c7d`), a shape `neutralize` had handled
+since #5269, along with `GH-12`, the bare `owner/repo/issues/N` path and `<!--`. When a caller
+cannot use `neutralize` as it is (it flattens line breaks, which a multi-paragraph issue body
+needs), take its patterns and its tests, not a fresh list.
+
 ## A partial gather is never an empty period
 
 `failures.length === 0` belongs in the "nothing happened in this period" predicate. Without it, a
