@@ -98,6 +98,7 @@ A file the driver tells the worker to write goes under `.claude-tweaks/pipelines
 | A live smoke or probe prompt that leaves the worker to phrase its own Bash commands | The model rewrites them (haiku appended an exit-status echo to each, #5268), so an exact allow rule stops matching and an allowed step is denied unrun; tell it to run each command exactly as written, as the `AC7` prompt does |
 | Defanging only the exact closing marker of an untrusted wrap | Format characters and look-alike brackets forge it (#5228); neutralise the punctuation runs structurally, and fence diffs with `fenceFor` |
 | A second home-or-ancestor check for a new source of read paths | `reopensHome` in `roles.js` is the one rule for derived roots and caller `readPaths`, home real paths included; a hand-written copy (#5268's first review fix) drifts from it. Call it |
+| Setting the test command's `HOME` to its temp dir, or to any ancestor of its `TMPDIR` | Every temp path then sits under `~`, so `pathScrubber` prints it as `~/...` and engine suites that assert scrubbed text fail (allowance, once, run-item in #6453). Keep `HOME` a child of the temp dir (`testEnv` uses `<tmpDir>/home`, never created) so `TMPDIR` is never under `HOME` |
 
 ## Reference
 
