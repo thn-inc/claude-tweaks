@@ -274,3 +274,18 @@ test('sweepEngine returns the .gone-* folders it could not delete, by path, and 
   assert.deepStrictEqual(files.sweepEngine(dir), { removed: 1, failed: [stuck] });
   assert.ok(fs.existsSync(stuck) && !fs.existsSync(fine));
 });
+
+test('readAll lists the readable checkpoints in folder order, skips hidden and empty folders, names the damaged ones and applies the caller filter', () => {
+  const dir = tmp();
+  const write = (name, body) => { const i = path.join(dir, 'items', name); fs.mkdirSync(i, { recursive: true }); if (body !== null) fs.writeFileSync(path.join(i, 'checkpoint.json'), body); };
+  cp.writeCheckpoint(cp.itemDir(dir, 'a', 2), EXAMPLE, () => new Date(EXAMPLE.at));
+  cp.writeCheckpoint(cp.itemDir(dir, 'b', 1), { ...EXAMPLE, item: 'acme/b#1' }, () => new Date(EXAMPLE.at));
+  write('c', '{ nope');
+  write('d', null);
+  write('.hidden', JSON.stringify(EXAMPLE));
+  const damaged = new Set();
+  assert.deepStrictEqual(cp.readAll(dir, { damaged }).map((c) => c.item), [EXAMPLE.item, 'acme/b#1']);
+  assert.deepStrictEqual([...damaged], ['c']);
+  assert.deepStrictEqual(cp.readAll(dir, { accept: (c) => c.item === 'acme/b#1' }).map((c) => c.item), ['acme/b#1']);
+  assert.deepStrictEqual(cp.readAll(path.join(dir, 'none')), []);
+});

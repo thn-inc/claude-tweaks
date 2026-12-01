@@ -41,8 +41,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const workspace = require('./workspace');
 const checkpoint = require('./checkpoint');
+const { phaseOf } = checkpoint;
 const claimMod = require('./claim');
 const admitMod = require('./admit');
+const endMod = require('./end');
+const issuesMod = require('./issues');
+const { LABELS } = require('../issues/record-vocabulary');
 const build = require('./build');
 const { runTest } = require('./test-step');
 const shapes = require('./shapes');
@@ -116,11 +120,42 @@ function refused(s, event, text) {
   return { end: 'refused', reason: event.reason, text: collapse(text), taken: true };
 }
 
+// A not-granted item this machine's engine still claims, with no checkpoint here: naming it is asking, so it is ended (one
+// `stopped` event, one closing comment, the claim released; end.js). Another claim, or none, keeps the refusal -> result | null.
+// `lacksGrant`: for a refusal that is not itself not-granted (admit checks size and ready first), the claim is read first and the
+// labels only when the claim is this machine's own; a label read that fails keeps the refusal as it was, with nothing said.
+function endUnheld(s, lacksGrant = null) {
+  const seen = claimMod.readClaim({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, now: s.ctx.now });
+  if (seen.state !== 'own') return null;
+  if (lacksGrant) {
+    let granted;
+    try { granted = issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD); } catch { return null; }
+    if (granted) return null;
+  }
+  const ended = endMod.endUnheldClaim({ github: s.github, slug: s.slug, number: s.number, dir: s.dir, account: s.account, now: s.ctx.now, host: s.machine, machine: s.machineId, claimRunId: seen.runId, print: s.say });
+  return { ...ended, taken: true };
+}
+
+// An item with a checkpoint, before each of its steps (the engine's `beforeStep`, after its pause check) -> a result | null:
+// an end begun earlier is finished, and an item whose `auto:build` grant was removed is stopped (storyboard 13; end.js). A
+// failed label read throws GithubError: runItem's `failure` ends the run with nothing changed (fail closed).
+function grantStep(s, cp) {
+  const endItem = (reason) => endMod.endWithoutMerge({ github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now, host: s.machine, machine: s.machineId, reason, why: endMod.WHY[reason], print: s.say });
+  if (cp.ending) return endItem(cp.ending.reason);
+  if (!issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD)) return endItem('grant-removed');
+  return null;
+}
+
 async function admitPath(s) {
   const { ctx } = s;
   const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named' });
   if (await stopped(s.signal)) return interruptedEnd(s, false);
   if (a.gone) { s.say(a.text); return { end: 'refused', reason: 'gone', text: collapse(a.text), taken: true }; }
+  // admit checks the size and ready labels before the grant: a grant removed together with one of them is a removed grant too
+  if (a.refused === 'not-granted' || a.refused === 'not-small' || a.refused === 'not-ready') {
+    const ended = endUnheld(s, a.refused !== 'not-granted');
+    if (ended) return ended;
+  }
   if (a.refused) return refused(s, a.event, a.text);
   if (a.queued) { s.say(a.text); return { end: 'waiting', reason: 'queued', text: collapse(a.text), taken: false }; }
   if (a.waiting) {
@@ -163,17 +198,6 @@ async function workspacePhase(s, cp) {
 }
 
 // ---- Build ----
-
-function phaseOf(cp) {
-  const is = (where) => cp.last.station === where.station && cp.last.step === where.step;
-  if (is(CLAIM)) return 'workspace';
-  if (is(WORKSPACE)) return 'implement';
-  if (is(IMPLEMENT)) return cp.last.try > (cp.ends || []).length ? 'checks' : 'implement';
-  if (is(COMMIT)) return 'test';
-  if (is(AFFECTED)) return 'review';
-  if (is(READ)) return cp.last.try > (cp.ends || []).length ? 'route' : 'review';
-  return 'unknown';
-}
 
 // A changed process version: the tiers are resolved again, with the policy on main now, and Build starts again (no trip
 // counted). A policy that cannot be had leaves the item as it is. -> undefined when the version is the installed one.
@@ -379,7 +403,7 @@ function silenceFault(s, cp, where) {
   // rewind is to that state, and the next run starts Review at try 1 on the commit Test passed, running neither again.
   else if (where === READ) reset = { ends: [], last: { ...AFFECTED, try: 1 } };
   put(s, { restarts: without(cp.restarts, ['silences']), ...reset });
-  return faulted(s, 'silences', `${s.where}: two silences in a row in ${stepWord(where)}; the engine stops, the item stays at its checkpoint, and the next run tries the step again`, { stop: true });
+  return { ...faulted(s, 'silences', `${s.where}: two silences in a row in ${stepWord(where)}; the engine pauses itself, the item stays at its checkpoint, and the first run after \`engine resume\` tries the step again`, { stop: true }), item: s.where, step: stepWord(where), outputs: s.outDir };
 }
 
 // ---- the checks after Build, and the commit ----
@@ -641,7 +665,7 @@ async function recoverRestart(s, cp) {
   mv(s, { worker: null, engine: null, restarts: { ...cp.restarts, [key]: count } }, { kind: 'interrupted', ...where, try: isTest ? 1 : (cp.worker.try || cp.ends.length + 1), reason: 'engine-restart', ...(block ? { worker: block } : {}) });
   if (count >= 2) {
     put(s, { restarts: without(checkpoint.readCheckpoint(s.itemDir).restarts, [key]) });
-    return faulted(s, 'restarts', `${s.where}: a second restart in ${stepWord(where)}; the engine stops, the item stays at its checkpoint, and the next run tries the step again`, { stop: true });
+    return { ...faulted(s, 'restarts', `${s.where}: a second restart in ${stepWord(where)}; the engine pauses itself, the item stays at its checkpoint, and the first run after \`engine resume\` tries the step again`, { stop: true }), item: s.where, step: stepWord(where), outputs: s.outDir };
   }
   s.say(`${stepColumn(where)}the engine was stopped here; the step starts again, no try and no trip counted`);
   return null;
@@ -665,6 +689,8 @@ async function drive(s) {
     // an item that had ended before this run began (a phase that ends one returns its own result): said, and left as it is
     if (cp.held) { s.say(`held (${cp.held.reason}): ${cp.held.text}`); return { end: 'held', reason: cp.held.reason, text: cp.held.text, taken: true, before: true }; }
     if (cp.reviewed) { s.say('already passed Review; a later part goes on from here'); return { end: 'reviewed', reason: null, taken: true, before: true }; }
+    const gate = s.deps.beforeStep ? await s.deps.beforeStep(s, cp) : null;
+    if (gate) return { ...gate, taken: true };
     const phase = phaseOf(cp);
     let out = null;
     if (phase === 'workspace') out = await workspacePhase(s, cp);
@@ -701,10 +727,12 @@ async function failure(s, err) {
 }
 
 // ctx: { github, slug, number, dir, account, runId, now, mode, process, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main) }
-// deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, workerDeps, claimIssue, between, onTaken, ... }
+// deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, workerDeps, claimIssue, between, beforeStep, onTaken, ... }
+//    `beforeStep(s, cp)` is asked before every step of the loop: a result it returns ends the run with that result (end 'paused').
 // -> { end: 'reviewed' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused', reason, text, taken, stop?, before? };
 //    `stop` is true when the fault is the setup's and ends the engine's run, not only the item's; `before` when the item was
 //    held or reviewed already.
+//    The types also include 'paused' (the pause file is there) and 'stopped' (its grant was removed: end.js).
 async function runItem({ ctx, deps, signal }) {
   let s;
   try { s = makeState({ ctx, deps, signal }); } catch (err) {
@@ -726,4 +754,4 @@ async function runItem({ ctx, deps, signal }) {
   }
 }
 
-module.exports = { runItem, sweepLeftovers, isRestart, phaseOf };
+module.exports = { runItem, grantStep, sweepLeftovers, isRestart, phaseOf };

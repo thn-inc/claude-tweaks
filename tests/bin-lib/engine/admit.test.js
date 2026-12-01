@@ -8,7 +8,7 @@ const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
-const { admit, recordRefusal, plannedFields, plannedEvent } = require(path.join(LIB, 'engine', 'admit'));
+const { admit, recordRefusal, plannedFields, plannedEvent, POLICY_PATH } = require(path.join(LIB, 'engine', 'admit'));
 const { GithubError } = require(path.join(LIB, 'engine', 'claim'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
@@ -519,7 +519,6 @@ test('the blocked text is one printable line whatever the body holds', () => {
 
 // ---- the policy: read from main, like the project card ----
 
-const POLICY_PATH = '.claude-tweaks/policy.yml';
 const fromMain = (w, extra = {}) => run(w, { policy: undefined, ...extra });
 const modelsWith = (stance) => Object.fromEntries([...shapes.workerSteps(proc).values()].map((s) => { const r = resolve(s.tier, { policy: { 'model-stance': stance } }); return [s.step, r.effort ? `${r.model}/${r.effort}` : r.model]; }));
 

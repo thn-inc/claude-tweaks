@@ -73,7 +73,7 @@ files:
 - **URL:** Ctrl-C (exit 130), a closed terminal (129), a reboot; then `engine once` with no item
 - **Action:** stop it in the middle of Build or Review. Type `engine once` again: it kills a worker that is still alive, counts its tokens once, restores the working copy and repeats only that step. A reviewer's reply that was already accepted is routed without starting a new reviewer.
 - **Should feel:** boring. Going on is the same command as starting.
-- **Should understand:** a restart uses no try and no trip. A second restart in the middle of the same step stops the engine with one line naming the fault; the next `engine once` tries again.
+- **Should understand:** a restart uses no try and no trip. A second restart in the middle of the same step (or two silences in a row) stops the engine with one line naming the fault, and the engine pauses itself. Until `engine resume`, `engine once` prints the pause and exits 0 without touching anything (`pause-resume-and-read-the-engine-6388.md`, step 3).
 - **Red flags:**
   - Two `planned` events, two claims or two commits for one item.
   - A worker started while an earlier one may still be alive.
@@ -82,3 +82,4 @@ files:
 - Created during the build of #6384 (run `2026-11-30T184001-spec-6384`), which added the `engine once` command, the lock, the checkpoints and events, admit, the claim, the working copy, the Build and Test steps and the resume.
 - Updated during the build of #6392 (run `2026-12-01T054207-spec-6392`), which removed `--unchecked`: a hand run with no fresh allowance file now waits like the loop and names the file and the account.
 - Updated during the build of #6385 (run `2026-12-01T054203-spec-6385`), which added the Review step: the read-only reviewer, `findings.json` and the routing of each finding.
+- Updated during the build of #6388 (run `2026-12-01T054210-spec-6388`), which made a fault of the setup pause the engine: the next `engine once` meets the pause instead of trying the step again.
