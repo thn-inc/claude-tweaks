@@ -4,8 +4,12 @@
 const path = require('node:path');
 const files = require('./files');
 const lock = require('./lock');
+// The allowance file's age threshold (ten minutes), named here beside LIVENESS_MS so the two "no engine running" thresholds live in
+// one module (the spec's Gotcha); allowance.js's readAllowance applies it.
 const { MAX_AGE_MS: ALLOWANCE_MAX_AGE_MS } = require('./allowance');
 
+// The liveness file's age threshold, the machine agent's two-minute rule: `engine status` and the loop read it once the part
+// "Run the loop" writes the liveness file. Until then status decides from the lock alone (engineRunning below).
 const LIVENESS_MS = 2 * 60 * 1000;
 
 // -> { running, owner: { pid, bootId, since } | null }
