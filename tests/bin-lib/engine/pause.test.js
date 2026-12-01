@@ -616,7 +616,8 @@ test('AC4.1: two silences in a row pause the machine and post the storyboard 13 
   w.queue.push(quiet, quiet);
   const a = cli(w);
   assert.strictEqual(await engine.run(['once', '#7', '#8'], a.deps), 1);
-  assert.strictEqual(a.out.filter((l) => /silences in a row/.test(l)).length, 1);
+  assert.strictEqual(a.out.filter((l) => /#7: two silences in a row/.test(l)).length, 1);
+  assert.strictEqual(a.out.filter((l) => /^paused by the engine since/.test(l)).length, 1, 'the faulting terminal says the machine is paused');
   assert.deepStrictEqual(w.comments.filter((c) => c.body.startsWith('The engine')).map((c) => [c.number, c.body]), [[7, SILENCE_COMMENT]]);
   const p = readJson(pauseFile(w));
   assert.deepStrictEqual([p.by, p.reason, p.item, p.step, p.commented], ['engine', 'silence', 'acme/widgets#7', 'build · implement', true]);
@@ -689,4 +690,70 @@ test('engine resume after a self-pause lets engine once go on from the checkpoin
   const c = cli(w);
   assert.strictEqual(await engine.run(['once'], c.deps), 0, text(c.out));
   assert.ok(w.events().some((e) => e.step === 'commit'), w.events().map((e) => e.kind).join(' '));
+});
+
+// ---- Task 5 fix round: the retry's host, and its failure lines ----
+
+const gheOver = (w, hosts, extra = {}) => cli(w, {
+  env: { PATH: process.env.PATH, HOME: w.home, CLAUDE_TWEAKS_ENGINE_DIR: w.dir, GH_HOST: 'ghe.test' },
+  exec: (file, args, o) => (file === 'git' && args[0] === 'remote' ? { code: 0, signal: null, stdout: 'https://ghe.test/acme/widgets.git\n', stderr: '', error: null } : w.exec(file, args, o)),
+  createGithub: ({ host }) => { hosts.push(host); return w.github; },
+  ...extra,
+});
+
+test('AC4.1: an item on another host: the pause records the host, and the retry posts on that host, exactly once', async (t) => {
+  const w = world(t);
+  failFirstComment(w);
+  w.queue.push(quiet, quiet);
+  const first = [];
+  assert.strictEqual(await engine.run(['once', '#7'], gheOver(w, first).deps), 1);
+  assert.strictEqual(readJson(pauseFile(w)).host, 'ghe.test');
+  assert.strictEqual(readJson(pauseFile(w)).commented, false);
+  const second = [];
+  const b = gheOver(w, second);
+  assert.strictEqual(await engine.run(['once'], b.deps), 0);
+  assert.deepStrictEqual(second, ['ghe.test']);
+  assert.strictEqual(selfComments(w).length, 1);
+  assert.strictEqual(await engine.run(['once'], gheOver(w, []).deps), 0);
+  assert.strictEqual(selfComments(w).length, 1);
+});
+
+test('a createGithub that throws at the retry says it on #N, exits 0 and leaves the pause as it was', async (t) => {
+  const w = world(t);
+  failFirstComment(w);
+  w.queue.push(quiet, quiet);
+  assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 1);
+  const b = cli(w, { createGithub: () => { throw new Error('no credential'); } });
+  assert.strictEqual(await engine.run(['once'], b.deps), 0);
+  assert.ok(b.out.some((l) => l.startsWith('the engine could not post its pause on #7 (no credential); `engine status` shows the pause')), text(b.out));
+  assert.strictEqual(readJson(pauseFile(w)).commented, false);
+});
+
+test('a second failed post at the retry says it, exits 0 and the comment still lands at the start after', async (t) => {
+  const w = world(t);
+  w.queue.push(quiet, quiet);
+  let fail = 2;
+  wrapExec(w, (base, file, args, o) => {
+    if (file === 'gh' && args.some((a) => a.startsWith('body=The engine has paused itself')) && fail-- > 0) return { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' };
+    return base(file, args, o);
+  });
+  assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 1);
+  const b = cli(w);
+  assert.strictEqual(await engine.run(['once'], b.deps), 0);
+  assert.ok(b.out.some((l) => l.startsWith('the engine could not post its pause on #7 (')), text(b.out));
+  assert.strictEqual(selfComments(w).length, 0);
+  assert.strictEqual(await engine.run(['once'], cli(w).deps), 0);
+  assert.strictEqual(selfComments(w).length, 1);
+});
+
+test('a paused event that cannot be written is said and the pause stands', async (t) => {
+  const w = world(t);
+  const events = require(path.join(BIN, 'lib', 'engine', 'events'));
+  const real = events.appendEvent;
+  events.appendEvent = () => { throw new Error('disk full'); };
+  let lines;
+  try { lines = callSelfPause(w); } finally { events.appendEvent = real; }
+  assert.deepStrictEqual(lines, ['the engine could not write its paused event (disk full); the pause stands']);
+  assert.ok(fs.existsSync(pauseFile(w)));
+  assert.strictEqual(selfComments(w).length, 1);
 });

@@ -611,7 +611,8 @@ test('a fault of the setup stops the engine: one line, the lock released, a non-
   w.queue.push(quiet, quiet);
   const a = cli(w);
   assert.strictEqual(await engine.run(['once', '#7', '#8'], a.deps), 1);
-  assert.strictEqual(a.out.filter((l) => /silences in a row/.test(l)).length, 1);
+  assert.strictEqual(a.out.filter((l) => /#7: two silences in a row/.test(l)).length, 1);
+  assert.strictEqual(a.out.filter((l) => /^paused by the engine since/.test(l)).length, 1, 'the faulting terminal says the machine is paused');
   assert.ok(!w.reads.includes('issue 8'), 'no other item is worked');
   assert.ok(!fs.existsSync(path.join(w.dir, 'lock')));
   assert.deepStrictEqual(takenOf(w), [[7, true], [8, false]]);

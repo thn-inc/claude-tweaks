@@ -209,10 +209,11 @@ function postSelfComment({ dir, pause, github, own }) {
 function selfPause({ dir, fault, github, now, account: accountName }) {
   const reason = SELF_REASON[fault.reason];
   if (!reason) return [];
-  const pause = { by: 'engine', now: false, reason, cause: fault.text, at: files.isoOf(now), item: fault.item, step: fault.step, outputs: fault.outputs, commented: false };
+  const pause = { by: 'engine', now: false, reason, cause: fault.text, at: files.isoOf(now), item: fault.item, step: fault.step, outputs: fault.outputs, ...(fault.host ? { host: fault.host } : {}), commented: false };
   if (createPause(dir, pause)) {
-    try { events.appendEvent({ dir, event: { kind: 'paused', repo: null, item: null, by: 'engine', reason, text: pauseText(pause) }, now, account: accountName }); } catch { /* the file stands: the pause fails closed */ }
-    return postSelfComment({ dir, pause, github, own: true });
+    const said = [];
+    try { events.appendEvent({ dir, event: { kind: 'paused', repo: null, item: null, by: 'engine', reason, text: pauseText(pause) }, now, account: accountName }); } catch (err) { said.push(`the engine could not write its paused event (${err && err.message ? err.message : err}); the pause stands`); }
+    return [...said, ...postSelfComment({ dir, pause, github, own: true })];
   }
   const there = readPause(dir);
   if (!there) return [];

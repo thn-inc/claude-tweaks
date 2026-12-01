@@ -349,7 +349,13 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     if (result.taken) paths.markTaken(dir, { repo: item.repo, number: item.number });
     if (result.end === 'paused') return { failed };
     if (result.end === 'interrupted') return { failed };
-    if (result.stop) { for (const line of pause.selfPause({ dir, fault: { reason: result.reason, item: result.item, step: result.step, outputs: result.outputs, text: result.text }, github: githubFor(item.repo), now: deps.now, account: account.name })) out(line); }
+    if (result.stop) {
+      try {
+        for (const line of pause.selfPause({ dir, fault: { reason: result.reason, item: result.item, step: result.step, outputs: result.outputs, text: result.text, host: itemHost }, github: githubFor(item.repo), now: deps.now, account: account.name })) out(line);
+        const now = pause.readPause(dir);
+        if (now) out(pauseLineOf(now, dir, deps));
+      } catch (err) { out(`the engine could not pause itself (${collapse(err.message, 200)}); the item stays at its checkpoint`); }
+    }
     if (result.stop) return { failed: true, fault: true };
     if (result.end === 'waiting' && STAY_UP.has(result.reason)) { waiting.add(key); continue; }
     if (result.end === 'waiting' && result.reason === 'queued') { queued.add(key); continue; }
@@ -364,7 +370,10 @@ const pauseLineOf = (p, dir, deps) => pause.pauseLines(p, { answers: pause.answe
 
 // The engine's own pause whose comment did not land (#6388): posted on the next engine start, before anything else is touched -> lines.
 function postMissingComment(dir, p, deps) {
-  try { return pause.postSelfComment({ dir, pause: p, github: deps.createGithub({ host: HUB }), own: true }); } catch (err) { return [`the engine could not post its pause (${collapse(err.message, 200)}); \`engine status\` shows the pause`]; }
+  try { return pause.postSelfComment({ dir, pause: p, github: deps.createGithub({ host: typeof p.host === 'string' && p.host ? p.host : HUB }), own: true }); } catch (err) {
+    const n = /#(\d+)$/.exec(typeof p.item === 'string' ? p.item : '');
+    return [`the engine could not post its pause${n ? ` on #${n[1]}` : ''} (${collapse(err.message, 200)}); \`engine status\` shows the pause`];
+  }
 }
 
 // `engine once` while paused: the line and exit 0, before the remote, the lock or the named list is touched -> exit code | null.
