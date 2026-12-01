@@ -1,0 +1,59 @@
+---
+name: engine-crash-and-signal-tests
+description: Use when adding or changing a move, a phase, a checkpoint or event write, or a stop check in the engine's step machine (`plugin/bin/lib/engine/`, `plugin/bin/engine.js`), or a test that claims a killed or signalled engine resumes correctly. Covers killing at every write and process start, the two ways to fake a kill in-process and what each hides, why an abort flag stays false through synchronous git phases, and sending a real signal to a real child with a handshake file. Keywords - engine, checkpoint, pending event, resume, SIGKILL, SIGINT, SIGHUP, crash window, kill between writes, signal.aborted, setImmediate, stopped, engine-world, engine-signal.
+---
+
+# Engine crash and signal tests
+
+## Overview
+
+The engine's promise is that a stop at any point costs at most the step it was in: one event per move, one commit, one worker, tokens counted once. A test that calls a handler, or that kills only in the middle of a worker, cannot show it. In #6384 the final review's end-to-end runs and kills at each write found what the per-task suites had not.
+
+## Key Patterns
+
+### Enumerate the crash points, do not choose them
+
+A crash point is every atomic write and every process start (`git`, `gh`, the worker, the test command). For a new or changed move, number them by wrapping the injected seams (`exec`, `launchWorker`, `runTestCommand`, and the `fs` write, rename and link calls under `files.js`), run once to count, then run once per number: stop there, start a second engine over the same folder, and assert
+
+- one `planned`, one `finished` and one commit per thing that happened once, and no event without its move;
+- no second worker once a pass is on disk; before that, at most one repeat of Build;
+- `restarts`, `ends` and `roundTrips` in the checkpoint, not only the run's result;
+- each worker's tokens in exactly one event (`eventTokens` equals `tallyTokens` in `tests/bin-lib/engine/run-item.test.js`).
+
+The whole enumeration is a scratch check for a review. Commit the points that were red, beside their neighbours in `run-item.test.js`.
+
+### A move is one checkpoint write that carries its event
+
+`checkpoint.move` writes the checkpoint with `pending`, appends the event by its key, then clears `pending`; `replayPending` completes it. A new move goes through `mv`, never a checkpoint write followed by its own event append. Every path that starts an engine replays the pending event of every item, the held and tested ones too (`e0b2307af0`).
+
+### Two in-process kills, and what each hides
+
+| Fake | How | What it hides |
+|---|---|---|
+| The run never settles | `hang: true` on the fake worker or test runner (`killMidBuild`) | Nothing after the point runs, as after SIGKILL; it reaches only the awaits |
+| A seam throws once | `dyingExec`, or a `now` that throws | Reaches synchronous points, but the engine's own `catch` may still write. Assert that the files are those of the kill, or copy them at the throw and put them back, as the failed-Test case does |
+
+Then set another pid (`secondEngine`) and run again in the same world. Keep one real SIGKILL of a real child (`tests/bin-lib/engine/engine-signal.test.js`): only it shows the lock and the claim a dead process leaves.
+
+### A stop is not seen inside a synchronous phase
+
+Every engine phase but the worker, the test command and the minute's wait is synchronous. An `await` that resolves at once runs microtasks only, so no signal handler runs and `signal.aborted` stays false. Ask `await stopped(signal)` (`plugin/bin/lib/engine/item-state.js`), which takes two whole event loop turns (`setImmediate`) first: before each phase, before each launch, and before anything is called a fault of the setup. A terminal's Ctrl-C also reaches the `git` or `gh` child, and its death must not be read as a setup fault.
+
+### A signal test sends a real signal, with a handshake
+
+Calling the handler, or aborting a controller, proves nothing about whether the engine lets the handler run. `engine-signal-child.js` runs the real command over `engine-world.js`, writes `ready`, then blocks its whole process until the parent has sent the signal and made a file. The parent asserts the exit code, that nothing more was launched, that no `waiting` event was written, and that the lock is gone. Cover the child that dies with the signal and the one that survives it. Never sleep for a guessed time: the handshake replaced one in `5ecc7c7f65`.
+
+## Anti-Patterns
+
+| Pattern | Why It Fails in This Project |
+|---|---|
+| Reading `signal.aborted` after a resolved `await` | Only microtasks ran; the next phase starts after Ctrl-C |
+| Asserting only the second run's result | A duplicate event, a second worker or a lost token block still ends `tested` |
+| Reading GitHub between a worker's end and its closing event | A failed read throws the paid worker away (#6384, `b2e69871c6`; `headless-worker-launch`) |
+| Asserting a signal name on win32 | The engine's signals are POSIX ones; skip there, as the suite does |
+
+## Reference
+
+- Code: `plugin/bin/lib/engine/checkpoint.js` (`move`, `replayPending`), `plugin/bin/lib/engine/item-state.js` (`mv`, `stopped`), `plugin/bin/lib/engine/step-start.js` (`establish`), `plugin/bin/lib/engine/resume.js`
+- Tests: `tests/bin-lib/engine/run-item.test.js`, `tests/bin-lib/engine/once.test.js`, `tests/bin-lib/engine/engine-signal.test.js`, `tests/bin-lib/engine/engine-world.js`
+- Related skills: `lock-race-test-seam` (a lock or a compare-and-swap), `headless-worker-launch` (what a worker may do and what its consumer owes), `driver-step-addition` (the v6 driver's own interrupt rules)
