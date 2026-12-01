@@ -23,6 +23,16 @@ test('claimPayload builds owner/repo/claimPath and the marker file content', () 
   });
 });
 
+test('claimPayload writes an optional machine id into the blob and the comment marker; with none, the keys are as before', () => {
+  const p = claimPayload({ issueNumber: 1, runId: 'r', sessionId: 's', host: 'h', machine: 'id-1', now: T0 });
+  const blob = JSON.parse(p.fileContent);
+  assert.deepStrictEqual([blob.host, blob.machine], ['h', 'id-1']);
+  assert.ok(p.commentBody.includes('"machine":"id-1"'));
+  assert.deepStrictEqual(Object.keys(JSON.parse(claimPayload({ issueNumber: 1, runId: 'r', sessionId: 's', now: T0 }).fileContent)), ['runId', 'sessionId', 'claimedAt', 'ttlHours', 'host']);
+  const at = (hours, extra = {}) => classifyClaimBlob(JSON.stringify({ ...blob, ...extra }), T0 + hours * 3600 * 1000).state;
+  assert.deepStrictEqual([at(1), at(72), at(1, { released: true })], ['live', 'stale', 'tombstone'], 'a reader that does not know the key');
+});
+
 test('claimFilePath formats the claims-registry-branch file path', () => {
   assert.strictEqual(claimFilePath(123), 'claims/issue-123.json');
 });

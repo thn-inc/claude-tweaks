@@ -16,16 +16,18 @@ function claimFilePath(issueNumber) {
   return `claims/issue-${issueNumber}.json`;
 }
 
-// opts: { issueNumber, runId, sessionId, ttlHours?, host?, owner?, repo?, note?, now }
+// opts: { issueNumber, runId, sessionId, ttlHours?, host?, machine?, owner?, repo?, note?, now }
+// `machine` (the engine's own id of its machine, #6384) is written only when given; every reader here ignores it.
 // owner/repo default to gh's {owner}/{repo} placeholders (auto-filled from the current repo).
 // Returns { owner, repo, claimPath, fileContent, commentBody }.
 // Both transports write `fileContent` to `claimPath` on `CLAIMS_BRANCH`
 // (create-only when absent, conditional-update with the blob's current sha
 // when reclaiming a tombstone/stale claim — see `_shared/issue-claims.md`'s
 // "The lock" section for the full read-classify-write procedure).
-function claimPayload({ issueNumber, runId, sessionId, ttlHours = DEFAULT_TTL_HOURS, host = '', owner = '{owner}', repo = '{repo}', note, now }) {
+function claimPayload({ issueNumber, runId, sessionId, ttlHours = DEFAULT_TTL_HOURS, host = '', machine, owner = '{owner}', repo = '{repo}', note, now }) {
   const claimedAt = new Date(now).toISOString();
   const marker = { runId, sessionId, claimedAt, ttlHours, host };
+  if (machine) marker.machine = machine;
   const humanLines = [`Claimed by claude-tweaks run ${runId} at ${claimedAt} (TTL ${ttlHours}h).`];
   if (note) humanLines.push(note);
   return {

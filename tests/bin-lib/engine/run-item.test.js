@@ -1,0 +1,1215 @@
+'use strict';
+// The engine's step machine (#6384, Task 9): one item from admit to a passed Test, and the same path after a stop.
+// Real git against a bare repository, the engine's own GitHub module over an in-memory gh, a fake worker that really
+// writes a tally, a fake test runner. A "kill" is an engine whose run never settles: nothing after the point it reached
+// runs, as after SIGKILL. The `engine-world.js` helper holds the fakes.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const { runItem, sweepLeftovers, isRestart } = require(path.join(LIB, 'engine', 'run-item'));
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { readTally } = require(path.join(LIB, 'engine', 'tally'));
+const { isStale } = require(path.join(LIB, 'issues', 'claims'));
+const { world, runWith, cardText, goodIssue, SLUG, MACHINE, MACHINE_ID, SKILL_DOC } = require('./engine-world');
+
+const go = (w, extra) => runWith(w, runItem, extra);
+const edit = (text = 'x', card = cardText('done')) => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${text}\n`), card });
+const sig = (e) => `${e.kind}:${e.station || ''}.${e.step || ''}${e.try !== undefined ? `#${e.try}` : ''}${e.reason ? `:${e.reason}` : ''}${e.outcome ? `=${e.outcome}` : ''}`;
+const seq = (w) => w.events().map(sig);
+const kinds = (w) => w.events().map((e) => e.kind);
+
+// Every worker block of every event, summed; and the tally files' own sum (the largest value per message id).
+const KINDS = ['input', 'output', 'cacheWrite', 'cacheRead'];
+function eventTokens(w) {
+  const sum = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 };
+  for (const e of w.events()) if (e.worker) for (const k of KINDS) sum[k] += e.worker.tokens[k];
+  return sum;
+}
+function tallyTokens(w) {
+  const sum = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 };
+  const dir = path.join(w.itemDir, 'workers');
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.tally.jsonl'))) {
+    const best = new Map();
+    for (const line of readText(path.join(dir, f)).split('\n').filter(Boolean)) {
+      const o = JSON.parse(line);
+      if (typeof o.id !== 'string') continue;
+      const cur = best.get(o.id) || { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 };
+      for (const k of KINDS) cur[k] = Math.max(cur[k], o.u[k]);
+      best.set(o.id, cur);
+    }
+    for (const u of best.values()) for (const k of KINDS) sum[k] += u[k];
+  }
+  return sum;
+}
+
+// An engine that is killed in the middle of a worker: the fake worker hangs, and the run is left where it is.
+function killMidBuild(w, behavior = {}) {
+  return new Promise((resolve) => {
+    w.queue.push({ ...edit('partial work', cardText('partial', { tag: ' KILLED' })), ...behavior, hang: true, onHang: () => resolve() });
+    go(w); // never settles
+  });
+}
+const secondEngine = (w, pid = 5252) => { w.pid = pid; };
+
+// ---- AC1.1, AC2.1 ----
+
+test('AC1.1: a named small item goes from admit to a passed Test, code moving it, one fresh worker per Build visit', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('first'), edit('second'));
+  w.testQueue.push({ result: { outcome: 'failed', output: 'not ok 1 - the pinned test\n' } }, {});
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested');
+  assert.strictEqual(w.launches.length, 2, 'one worker per Build visit');
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['build-7-1', 'build-7-2']);
+  assert.ok(!w.launches[1].input.includes(readText(path.join(w.itemDir, 'workers', 'build-7-1.out.jsonl')).slice(0, 40)), 'the second worker is handed no transcript of the first');
+  assert.ok(w.launches[1].input.includes('not ok 1 - the pinned test'), 'the failing output is its material');
+  assert.strictEqual(w.testRuns.length, 2);
+  assert.strictEqual(w.testRuns[0].workingCopy, w.workDir);
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.last, { station: 'test', step: 'affected', try: 1 });
+  assert.strictEqual(cp.tested, true);
+  assert.strictEqual(cp.roundTrips, 1);
+  assert.strictEqual(cp.pushed, true);
+  assert.strictEqual(w.remoteBranch(cp.branch), cp.commit);
+  // the claim exists with the engine's one-year limit, and v6's isStale does not see it as stale after 72 hours
+  const blob = JSON.parse(w.blobs.get('claims/issue-7.json').content);
+  assert.strictEqual(blob.ttlHours, 8760);
+  assert.strictEqual(isStale(blob, w.now + 73 * 3600e3), false);
+  assert.deepStrictEqual(w.labels.map((l) => [l.method, l.label]).slice(0, 1), [['POST', 'bot:in-progress']]);
+  assert.strictEqual(w.github.host, 'github.test');
+  assert.strictEqual(r.taken, true);
+});
+
+test('AC2.1: every event the run wrote validates against validateEvent, and every kind this part writes was written', async (t) => {
+  const w = world(t);
+  // planned, started, finished, sent-back, interrupted: a trip, and a worker stopped gracefully on the way
+  const ctl = new AbortController();
+  w.queue.push({ ...edit('a'), outcome: 'interrupted', reason: 'engine-restart', act: () => ctl.abort('engine-restart'), card: null });
+  await go(w, { signal: ctl.signal });
+  w.queue.push(edit('a'), edit('b'));
+  w.testQueue.push({ result: { outcome: 'failed', output: 'not ok\n' } }, {});
+  await go(w);
+  // held: a gap card, in a second item of the same world is not possible (one at a time), so use a second world below
+  const lines = readText(path.join(w.dir, 'events.jsonl')).split('\n').filter(Boolean);
+  assert.ok(lines.length >= 8);
+  const seen = new Set();
+  for (const line of lines) {
+    const e = JSON.parse(line);
+    assert.deepStrictEqual(shapes.validateEvent(e), { ok: true, errors: [] }, line);
+    seen.add(e.kind);
+  }
+  const w2 = world(t, { allowance: false });
+  w2.issues.set(8, goodIssue({ number: 8, labels: ['ready', 'auto:build'] }));
+  await go(w2, { ctx: { number: 8 } }); // refused: not-small
+  await go(w2); // waiting: no allowance file
+  w2.allowance();
+  w2.queue.push({ ...edit('g'), card: cardText('gap', { open: 'Which of the two readings?', reading: 'the first' }) });
+  await go(w2); // held: gap
+  for (const line of readText(path.join(w2.dir, 'events.jsonl')).split('\n').filter(Boolean)) {
+    const e = JSON.parse(line);
+    assert.deepStrictEqual(shapes.validateEvent(e), { ok: true, errors: [] }, line);
+    seen.add(e.kind);
+  }
+  assert.deepStrictEqual([...seen].sort(), ['finished', 'held', 'interrupted', 'planned', 'refused', 'sent-back', 'started', 'waiting']);
+  assert.strictEqual(w.events().find((e) => e.kind === 'planned').mode, 'named');
+});
+
+test('admit order: the claim comes before the checkpoint, the checkpoint before the working copy, and a planned event is written once', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  await go(w);
+  const order = w.calls.filter((c) => c.file === 'gh' || (c.file === 'git' && c.args.includes('clone'))).map((c) => (c.file === 'git' ? 'clone' : (c.args.find((a) => a.startsWith('repos/')) || '').replace(/^repos\/[^/]+\/[^/]+\/?/, '').replace(/issue-\d+/, 'issue-N').split('?')[0]));
+  assert.ok(order.indexOf('contents/claims/issue-N.json') < order.indexOf('clone'), JSON.stringify(order));
+  assert.strictEqual(kinds(w).filter((k) => k === 'planned').length, 1);
+  assert.strictEqual(seq(w)[0], 'planned:schedule.admit');
+  assert.strictEqual(seq(w)[1], 'finished:schedule.workspace#1=passed');
+  const admit = JSON.parse(readText(path.join(w.itemDir, 'admit.json')));
+  assert.strictEqual(admit.issue.title, 'Do a thing');
+});
+
+test('a claim lost to another run is a refused event with reason claimed and no planned event; a transport failure is one line and no state', async (t) => {
+  const w = world(t);
+  const lost = await go(w, { deps: { claimIssue: () => ({ ok: false, reason: 'claimed', detail: 'another claim landed first' }) } });
+  assert.strictEqual(lost.end, 'refused');
+  assert.deepStrictEqual(seq(w), ['refused:schedule.admit:claimed']);
+  await go(w, { deps: { claimIssue: () => ({ ok: false, reason: 'claimed', detail: 'another claim landed first' }) } });
+  assert.strictEqual(w.events().length, 1, 'the same refusal is written once');
+  assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), false);
+  const w2 = world(t);
+  const down = await go(w2, { deps: { claimIssue: () => ({ ok: false, reason: 'transport', detail: 'the claims branch is missing' }) } });
+  assert.strictEqual(down.end, 'faulted');
+  assert.deepStrictEqual(w2.events(), []);
+  assert.strictEqual(fs.existsSync(w2.itemDir), false, 'nothing was created');
+  assert.ok(w2.lines.some((l) => l.includes('the claims branch is missing')));
+});
+
+test('a closed or missing issue is one line, no event, nothing claimed', async (t) => {
+  const w = world(t);
+  w.issues.set(7, goodIssue({ state: 'CLOSED' }));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['refused', 'gone']);
+  assert.deepStrictEqual(w.events(), []);
+  assert.strictEqual(w.blobs.size, 0);
+  assert.ok(w.lines.some((l) => l.includes('closed')));
+});
+
+// ---- AC3.1: a kill in the middle of Build ----
+
+test('AC3.1: killing the engine in the middle of Build and running again repeats only that step, and the dead worker\'s tokens are counted once', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, { tokens: 777, pid: 91001 });
+  const readsBefore = w.reads.filter((r) => r === 'issue 7').length;
+  const clonesBefore = w.cloneCount;
+  const claimsBefore = w.claimWrites;
+  assert.strictEqual(w.cp().engine.pid, 4242);
+  secondEngine(w);
+  w.processes.push(); // the hung worker's process is still alive, with the start time its tally recorded
+  w.queue.push(edit('after the kill'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested');
+  assert.deepStrictEqual(w.kills.filter(([pid]) => pid === 91001).map(([, s]) => s)[0], 'SIGTERM', 'the recorded process was signalled');
+  // only that step repeated: nothing of admit, claim or the working copy ran again
+  assert.strictEqual(w.reads.filter((x) => x === 'issue 7').length, readsBefore);
+  assert.strictEqual(w.cloneCount, clonesBefore);
+  assert.strictEqual(w.claimWrites, claimsBefore);
+  assert.strictEqual(kinds(w).filter((k) => k === 'planned').length, 1);
+  assert.deepStrictEqual(seq(w), [
+    'planned:schedule.admit', 'finished:schedule.workspace#1=passed',
+    'started:build.implement#1', 'interrupted:build.implement#1:engine-restart',
+    'started:build.implement#1', 'finished:build.implement#1=ended', 'finished:build.commit#1=passed', 'finished:test.affected#1=passed',
+  ]);
+  const dead = w.events().find((e) => e.kind === 'interrupted');
+  assert.deepStrictEqual(dead.worker.tokens, { input: 777, output: 10, cacheWrite: 5, cacheRead: 1 });
+  // an independent count: the tally files hold what the events hold, so nothing is counted twice or lost
+  assert.deepStrictEqual(eventTokens(w), tallyTokens(w));
+  assert.strictEqual(readTally(path.join(w.itemDir, 'workers', 'build-7-1.tally.jsonl')).closed.reason, 'engine-restart');
+  // the repeat is the same try of the same visit: no try used, no trip counted, one restart on the checkpoint's own map
+  const started = w.events().filter((e) => e.kind === 'started');
+  assert.deepStrictEqual(started.map((e) => e.try), [1, 1]);
+  const cp = w.cp();
+  assert.strictEqual(cp.roundTrips, 0);
+  assert.deepStrictEqual(cp.ends, []);
+  assert.strictEqual(cp.engine, null);
+  assert.strictEqual(cp.worker, null);
+});
+
+test('AC3.1 (hard kill): the dead engine wrote nothing after the kill; the repeat starts from the recorded tree, not from the dead worker\'s edits', async (t) => {
+  const w = world(t);
+  await killMidBuild(w);
+  const before = w.events().length;
+  assert.ok(w.cp().worker && w.cp().worker.name === 'build-7-1');
+  assert.ok(fs.readFileSync(path.join(w.workDir, 'src', 'a.js'), 'utf8').includes('partial work'));
+  secondEngine(w);
+  let seenAtStart = null;
+  w.queue.push({ ...edit('fresh'), act: ({ workDir }) => { seenAtStart = readText(path.join(workDir, 'src', 'a.js')); fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// fresh\n'); } });
+  await go(w);
+  assert.ok(w.events().length > before);
+  assert.strictEqual(seenAtStart, 'module.exports = 1;\n', 'the working copy was put back at the try\'s own start tree');
+  assert.ok(!fs.existsSync(path.join(w.workDir, 'HANDOFF-CARD.txt')));
+});
+
+test('AC3.1 (graceful stop): the abort signal stops the worker, its tokens are counted once, and the next run repeats the step, no restart counted', async (t) => {
+  const w = world(t);
+  const ctl = new AbortController();
+  w.queue.push({ ...edit('half'), tokens: 300, outcome: 'interrupted', reason: 'engine-restart', card: null, act: () => ctl.abort('engine-restart') });
+  const r = await go(w, { signal: ctl.signal });
+  assert.strictEqual(r.end, 'interrupted');
+  let cp = w.cp();
+  assert.strictEqual(cp.engine, null);
+  assert.strictEqual(cp.worker, null);
+  assert.deepStrictEqual(cp.restarts, {});
+  assert.deepStrictEqual(seq(w).slice(-2), ['started:build.implement#1', 'interrupted:build.implement#1:engine-restart']);
+  w.queue.push(edit('again'));
+  const r2 = await go(w);
+  assert.strictEqual(r2.end, 'tested');
+  assert.deepStrictEqual(eventTokens(w), tallyTokens(w));
+  cp = w.cp();
+  assert.deepStrictEqual(cp.restarts, {}, 'a graceful stop is not a restart');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'started').length, 2);
+});
+
+test('Ctrl-C twice is no fault: two graceful stops in a row, then the step runs', async (t) => {
+  const w = world(t);
+  for (let i = 0; i < 2; i++) {
+    const ctl = new AbortController();
+    w.queue.push({ outcome: 'interrupted', reason: 'engine-restart', card: null, act: () => ctl.abort('engine-restart') });
+    assert.strictEqual((await go(w, { signal: ctl.signal })).end, 'interrupted');
+  }
+  w.queue.push(edit());
+  assert.strictEqual((await go(w)).end, 'tested');
+});
+
+// ---- AC4.1: a restart is no try and no trip ----
+
+test('AC4.1: a restart in the middle of a step uses no try and counts no trip; a second restart in the same step stops with one line and writes no held event', async (t) => {
+  const w = world(t);
+  await killMidBuild(w);
+  secondEngine(w, 5252);
+  const stopped = new Promise((resolve) => { w.queue.push({ hang: true, onHang: resolve, card: null }); });
+  go(w); // the second engine is killed in the same step
+  await stopped;
+  assert.strictEqual(w.cp().restarts['build.implement'], 1);
+  secondEngine(w, 6363);
+  w.lines.length = 0;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'restarts']);
+  assert.ok(!kinds(w).includes('held'));
+  assert.strictEqual(w.lines.filter((l) => /restart/.test(l)).length, 1, `one line: ${w.lines.join(' | ')}`);
+  assert.ok(w.lines.some((l) => l.includes('build · implement')));
+  const cp = w.cp();
+  assert.strictEqual(cp.held, undefined);
+  assert.deepStrictEqual(cp.last, { station: 'schedule', step: 'workspace', try: 1 });
+  assert.strictEqual(cp.roundTrips, 0);
+  assert.deepStrictEqual(cp.ends, []);
+  assert.strictEqual(cp.restarts['build.implement'] || 0, 0, 'the count is reset once the line is printed, so the next run tries the step again');
+  assert.strictEqual(cp.engine, null);
+  w.queue.push(edit());
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.deepStrictEqual(eventTokens(w), tallyTokens(w));
+});
+
+test('an engine entry of another live process of this boot is one line and the item is left alone', async (t) => {
+  const w = world(t);
+  await killMidBuild(w);
+  w.alivePids.add(4242); // the first engine is still there
+  secondEngine(w);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'engine-running']);
+  assert.ok(w.lines.some((l) => l.includes('4242')));
+  assert.strictEqual(w.cp().engine.pid, 4242);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'interrupted').length, 0);
+});
+
+test('one restart in visit 1 and one in visit 2 is no fault: the count is per visit', async (t) => {
+  const w = world(t);
+  await killMidBuild(w);
+  secondEngine(w, 5252);
+  w.queue.push(edit('visit one'));
+  w.testQueue.push({ result: { outcome: 'failed', output: 'not ok\n' } });
+  const crashed = new Promise((resolve) => { w.queue.push({ hang: true, onHang: resolve }); });
+  go(w); // visit 1 completes, Test fails, visit 2's worker is killed
+  await crashed;
+  assert.strictEqual(w.cp().visit, 2);
+  secondEngine(w, 6363);
+  w.queue.push(edit('visit two'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested');
+  assert.strictEqual(w.cp().roundTrips, 1);
+});
+
+test('a second restart in Test stops the engine like one in Build: one line, the count reset, Build not run again', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  for (const pid of [4242, 5252]) {
+    if (pid !== 4242) secondEngine(w, pid);
+    const stopped = new Promise((resolve) => { w.testQueue.push({ hang: true, onHang: resolve }); });
+    go(w);
+    await stopped;
+  }
+  secondEngine(w, 6363);
+  w.lines.length = 0;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason, r.stop], ['faulted', 'restarts', true]);
+  assert.strictEqual(w.lines.filter((l) => /restart/.test(l) && l.includes('test · affected')).length, 1, w.lines.join(' | '));
+  assert.strictEqual(w.cp().restarts['test.affected'] || 0, 0);
+  assert.ok(!kinds(w).includes('held'));
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual(w.launches.length, 1);
+});
+
+test('a missing credential before the claim is a wait that leaves a named item untaken; the same fault past the claim does not', async (t) => {
+  const w = world(t);
+  const gone = Object.assign(new Error('no credential'), { name: 'NoCredentialError' });
+  const before = await go(w, { ctx: { github: { ...w.github, issue: () => { throw gone; } } } });
+  assert.deepStrictEqual([before.end, before.reason, before.taken], ['waiting', 'setup', false]);
+  assert.strictEqual(w.blobs.size, 0);
+  w.queue.push(edit());
+  const after = await go(w, { ctx: { github: { ...w.github, gitEnv: () => { throw gone; } } } });
+  assert.deepStrictEqual([after.end, after.reason, after.taken], ['waiting', 'setup', true]);
+});
+
+test('an engine fault names its kind and the line it came from, with no path of this machine', async (t) => {
+  const w = world(t);
+  const r = await go(w, { ctx: { github: { ...w.github, issue: () => null.labels } } });
+  assert.deepStrictEqual([r.end, r.reason, r.taken], ['faulted', 'error', false]);
+  assert.match(r.text, /TypeError: .*\(at run-item\.test\.js:\d+\)/);
+  assert.ok(!r.text.includes(path.sep + 'tests'), r.text);
+});
+
+test('a restart in Test is counted, and Test runs again', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  const stopped = new Promise((resolve) => { w.testQueue.push({ hang: true, onHang: resolve }); });
+  go(w);
+  await stopped;
+  assert.strictEqual(w.cp().engine.pid, 4242);
+  secondEngine(w);
+  let counted = null;
+  w.testQueue.push({ act: () => { counted = w.cp().restarts['test.affected']; } });
+  const r = await go(w);
+  assert.strictEqual(counted, 1);
+  assert.strictEqual(r.end, 'tested');
+  assert.deepStrictEqual(seq(w).slice(-3), ['finished:build.commit#1=passed', 'interrupted:test.affected#1:engine-restart', 'finished:test.affected#1=passed']);
+  assert.strictEqual(w.launches.length, 1, 'Build did not run again');
+  assert.strictEqual(w.testRuns.length, 2);
+  assert.strictEqual(w.cp().roundTrips, 0);
+});
+
+test('isRestart: another process\'s engine entry is a restart; this process\'s own is not; a live other process is not one either', () => {
+  const cp = { engine: { pid: 10, bootId: 'b1' } };
+  assert.strictEqual(isRestart(cp, { pid: 11, bootId: 'b1', alive: () => false }), true);
+  assert.strictEqual(isRestart(cp, { pid: 11, bootId: 'b2', alive: () => true }), true, 'another boot: its pid says nothing');
+  assert.strictEqual(isRestart(cp, { pid: 11, bootId: null, alive: () => false }), true);
+  assert.strictEqual(isRestart(cp, { pid: 10, bootId: 'b1', alive: () => true }), false);
+  assert.strictEqual(isRestart({ engine: null }, { pid: 11, bootId: 'b1', alive: () => false }), false);
+  assert.strictEqual(isRestart({}, { pid: 11, bootId: 'b1', alive: () => false }), false);
+  assert.strictEqual(isRestart(cp, { pid: 11, bootId: 'b1', alive: () => true }), 'live');
+});
+
+// ---- AC4.2: trips ----
+
+test('AC4.2: a third trip back holds the item; tries reset per visit; trips are counted per item across steps, a convention-not-read trip counting toward the two', async (t) => {
+  const w = world(t);
+  // visit 1: try 1 partial, try 2 done, the skill file edited without reading its document: trip 1 (convention-not-read)
+  const skill = (extra) => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'plugin', 'skills', 'x.md'), `${extra}\n`), card: cardText('done') });
+  w.queue.push({ ...edit('p', cardText('partial', { tag: ' ONE' })) }, skill('v1'));
+  // visit 2: reads the document, Test fails: trip 2 (tests-failed)
+  w.queue.push({ ...skill('v2'), reads: [SKILL_DOC] });
+  w.testQueue.push({ result: { outcome: 'failed', output: 'not ok 2\n' } });
+  // visit 3: Test fails again: the third trip back is a hold
+  w.queue.push({ ...skill('v3'), reads: [SKILL_DOC] });
+  w.testQueue.push({ result: { outcome: 'failed', output: 'not ok 3\n' } });
+  // the convention check needs the item to touch skills: the first partial edit is src/a.js, so the second try brings the skill edit
+  const r = await go(w);
+  // trip 1 happened after visit 1 (convention), the worker of visit 2 was handed the document
+  assert.ok(w.launches[2].input.includes('SKILL TEXT RULES'), 'the document is handed on the trip back');
+  assert.deepStrictEqual(seq(w).filter((s) => /sent-back|held/.test(s)), ['sent-back:build.implement#2:convention-not-read', 'sent-back:test.affected#1:tests-failed', 'held:test.affected:third-trip-back']);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
+  const held = w.events().find((e) => e.kind === 'held');
+  assert.ok(held.text.includes('a third trip back'), held.text);
+  const cp = w.cp();
+  assert.strictEqual(cp.roundTrips, 2);
+  assert.strictEqual(cp.held.reason, 'third-trip-back');
+  assert.ok(fs.existsSync(path.join(w.workDir, '.git')), 'a hold keeps the working copy');
+  assert.ok(w.blobs.has('claims/issue-7.json') && !JSON.parse(w.blobs.get('claims/issue-7.json').content).released, 'and the claim');
+  // tries reset per visit: visit 2's first worker is try 1 again
+  const starts = w.events().filter((e) => e.kind === 'started').map((e) => e.try);
+  assert.deepStrictEqual(starts, [1, 2, 1, 1]);
+  // the material of visit 2 holds the document, and visit 3 still does
+  assert.ok(w.launches[3].input.includes('SKILL TEXT RULES'));
+  // a held item is not run again by this part
+  const again = await go(w);
+  assert.strictEqual(again.end, 'held');
+  assert.strictEqual(w.launches.length, 4);
+});
+
+test('a trip back keeps the edits and takes a new start tree and start card; the failing output is in material.json before the event', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('kept'), edit('more'));
+  w.testQueue.push({ result: { outcome: 'failed', output: 'FAILING OUTPUT LINE\n' } });
+  await go(w);
+  assert.ok(readText(path.join(w.workDir, 'src', 'a.js')).includes('kept'));
+  assert.ok(w.launches[1].input.includes('FAILING OUTPUT LINE'));
+  const material = JSON.parse(readText(path.join(w.itemDir, 'material.json')));
+  assert.strictEqual(material['failing-output'], 'FAILING OUTPUT LINE\n');
+  assert.ok(material.issue.includes('A body.'));
+  assert.ok(w.launches[1].input.includes('Item: acme/widgets#7'), 'the card of visit 1 is the next worker\'s card');
+});
+
+test('a hard kill during visit 2 after a convention trip resumes with the same material, the card and visit 1\'s edits', async (t) => {
+  const w = world(t);
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'plugin', 'skills', 'x.md'), 'v1\n'), card: cardText('done', { tag: ' VISIT-ONE' }) });
+  await killMidBuildAfterQueue(w);
+  secondEngine(w);
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'plugin', 'skills', 'x.md'), 'v2\n'), card: cardText('done'), reads: [SKILL_DOC] });
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested');
+  const second = w.launches[1].input;
+  const third = w.launches[2].input;
+  assert.ok(second.includes('SKILL TEXT RULES') && third.includes('SKILL TEXT RULES'));
+  assert.ok(second.includes('VISIT-ONE') && third.includes('VISIT-ONE'), 'the card of visit 1 is the same for the repeat');
+  assert.ok(readText(path.join(w.workDir, 'plugin', 'skills', 'x.md')).includes('v1'), 'visit 1\'s edits are kept');
+});
+
+function killMidBuildAfterQueue(w) {
+  return new Promise((resolve) => { w.queue.push({ hang: true, onHang: resolve, card: null }); go(w); });
+}
+
+// ---- the commit window ----
+
+test('a kill before the commit is made, after the local commit, and after the push, each end in one commit and one finished build · commit event', async (t) => {
+  for (const when of ['before-commit', 'before-push', 'after-push']) {
+    const w = world(t);
+    w.queue.push(edit(when));
+    let pushed = false;
+    let killed = false;
+    const exec = (file, args, o) => {
+      if (file === 'git' && !killed && ((args.includes('push') && when === 'before-push') || (args.includes('commit-tree') && when === 'before-commit'))) { killed = true; throw new Error('killed'); }
+      const r = w.exec(file, args, o);
+      if (file === 'git' && args.includes('push')) pushed = true;
+      return r;
+    };
+    const now = () => { if (when === 'after-push' && pushed && !killed) { killed = true; throw new Error('killed'); } return new Date(w.now); };
+    const r1 = await go(w, { ctx: { now }, deps: { exec } });
+    assert.strictEqual(r1.end, 'faulted', `${when}: the run stopped where it was killed`);
+    assert.ok(w.cp().committing, `${when}: the intent is on the checkpoint`);
+    secondEngine(w);
+    const r2 = await go(w);
+    assert.strictEqual(r2.end, 'tested', when);
+    const commits = w.sh(w.bare, 'rev-list', '--count', `trunk..${w.cp().branch}`);
+    assert.strictEqual(commits, '1', `${when}: one commit`);
+    assert.strictEqual(w.events().filter((e) => e.kind === 'finished' && e.step === 'commit').length, 1, when);
+    assert.strictEqual(w.remoteBranch(w.cp().branch), w.cp().commit);
+    assert.strictEqual(w.cp().committing, null);
+  }
+});
+
+// ---- leftovers and the process records ----
+
+test('a hard kill leaves the launcher\'s leftovers and the resume removes them: the recorded processes are killed first', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, { pid: 91001 });
+  const workers = path.join(w.itemDir, 'workers');
+  fs.mkdirSync(path.join(workers, 'test-aaaa'), { recursive: true });
+  fs.writeFileSync(path.join(workers, 'test-aaaa', 'scratch'), 'x');
+  fs.mkdirSync(path.join(workers, 'gone-bbbb'));
+  fs.writeFileSync(path.join(workers, 'test-aaaa.pid.json'), JSON.stringify({ pid: 92002, started: 'started-92002' }));
+  w.processes.push({ pid: 92002, ppid: 1, started: 'started-92002' });
+  const settings = path.join(w.dir, 'settings');
+  fs.mkdirSync(settings, { recursive: true });
+  fs.writeFileSync(path.join(settings, 'worker-9999-abcdef.settings.json'), '{}');
+  fs.writeFileSync(path.join(settings, 'unrelated.json'), '{}');
+  fs.writeFileSync(path.join(settings, 'worker-5252-abcdef.settings.json'), '{}'); // the second engine's own worker's file
+  secondEngine(w);
+  const atKill = [];
+  const realKill = w.workerDeps.kill;
+  w.workerDeps.kill = (pid, signal) => { atKill.push([pid, fs.existsSync(path.join(workers, 'test-aaaa')), fs.existsSync(path.join(settings, 'worker-9999-abcdef.settings.json'))]); realKill(pid, signal); };
+  w.queue.push(edit());
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested');
+  assert.ok(atKill.length >= 2 && atKill.every(([, dir, file]) => dir && file), `killRecorded ran before any removal: ${JSON.stringify(atKill)}`);
+  assert.deepStrictEqual(w.kills.map(([pid]) => pid).filter((p, i, a) => a.indexOf(p) === i).sort(), [91001, 92002]);
+  for (const gone of ['test-aaaa', 'gone-bbbb', 'test-aaaa.pid.json']) assert.ok(!fs.existsSync(path.join(workers, gone)), gone);
+  assert.ok(!fs.existsSync(path.join(settings, 'worker-9999-abcdef.settings.json')));
+  assert.ok(fs.existsSync(path.join(settings, 'unrelated.json')), 'only a worker settings file of a dead engine is removed');
+  assert.ok(fs.existsSync(path.join(settings, 'worker-5252-abcdef.settings.json')), 'the running engine\'s own is never removed');
+  assert.ok(w.lines.some((l) => l.includes('92002')), 'each result is one line of the log');
+});
+
+test('a pid file whose process killRecorded reports not-killed is left in place and the step is held, no worker starting', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, { pid: 91001 });
+  const workers = path.join(w.itemDir, 'workers');
+  fs.writeFileSync(path.join(workers, 'test-cccc.pid.json'), JSON.stringify({ pid: 92003, started: 'started-92003' }));
+  fs.mkdirSync(path.join(workers, 'test-cccc'));
+  w.processes.push({ pid: 92003, ppid: 1, started: 'started-92003' });
+  w.workerDeps.kill = (pid, signal) => { w.kills.push([pid, signal]); if (pid === 91001) w.processes = w.processes.filter((p) => p.pid !== pid); }; // 92003 survives its signals
+  secondEngine(w);
+  w.queue.push(edit());
+  const launched = w.launches.length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.strictEqual(w.launches.length, launched);
+  assert.ok(fs.existsSync(path.join(workers, 'test-cccc.pid.json')));
+  assert.ok(fs.existsSync(path.join(workers, 'test-cccc')), 'nothing is removed while a process may still write there');
+  assert.ok(w.lines.some((l) => l.includes('92003')), 'one line names the pid');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'waiting' && e.reason === 'setup').length, 1);
+  assert.strictEqual(w.cp().engine.pid, 4242, 'the item stays at its checkpoint');
+});
+
+// killRecorded's result decides, not `started`
+for (const [name, setup, expectHold] of [
+  ['a recorded process that is gone goes on', (w) => { w.processes = []; }, false],
+  ['a process with another start time is not the recorded one: it goes on', (w) => { w.processes = [{ pid: 91001, ppid: 1, started: 'someone else' }]; }, false],
+  ['a recorded process without a start time, under the same boot, holds the step', (w) => { w.processes = [{ pid: 91001, ppid: 1, started: 'x' }]; w.nullStarted = true; }, true],
+  ['a failed process listing holds the step', (w) => { w.workerDeps.listProcesses = () => { throw new Error('ps failed'); }; }, true],
+]) {
+  test(`killRecorded decides: ${name}`, async (t) => {
+    const w = world(t);
+    await killMidBuild(w, { pid: 91001, started: name.includes('without a start time') ? null : undefined });
+    setup(w);
+    secondEngine(w);
+    w.queue.push(edit());
+    const r = await go(w);
+    if (expectHold) {
+      assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+      assert.ok(w.lines.some((l) => l.includes('91001')));
+      assert.strictEqual(w.launches.length, 1);
+    } else {
+      assert.strictEqual(r.end, 'tested');
+    }
+  });
+}
+
+test('a recorded process with no start time under another boot goes on: its pid says nothing', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, { pid: 91001, started: null });
+  w.bootId = 'boot-B';
+  secondEngine(w);
+  w.queue.push(edit());
+  assert.strictEqual((await go(w)).end, 'tested');
+});
+
+test('sweepLeftovers: a missing tally and no pid files remove nothing and hold nothing', async (t) => {
+  const w = world(t);
+  fs.mkdirSync(path.join(w.itemDir, 'workers'), { recursive: true });
+  const r = await sweepLeftovers({ itemDir: w.itemDir, settingsDir: path.join(w.dir, 'settings'), cp: { engine: { pid: 1, bootId: 'boot-A' }, worker: { name: 'build-7-1', tally: 'workers/build-7-1.tally.jsonl' } }, deps: { workerDeps: w.workerDeps, pid: 4242 }, bootId: 'boot-A' });
+  assert.deepStrictEqual([r.hold, r.lines], [false, []]);
+});
+
+// ---- the tries table ----
+
+const manyReads = Array.from({ length: 120 }, (_, i) => `docs/long/a-rather-long-file-name-${String(i).padStart(4, '0')}.md`); // 3,000+ characters of paths
+
+test('partial then done passes with the second try\'s input holding the card and an account of at most 2000 characters', async (t) => {
+  const w = world(t);
+  w.queue.push({ ...edit('one', cardText('partial', { tag: ' TRY-ONE-CARD' })), reads: manyReads, tokens: 50 }, edit('two'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested');
+  assert.strictEqual(w.launches.length, 2);
+  const input = w.launches[1].input;
+  assert.ok(input.includes('TRY-ONE-CARD'), 'the card the first try left');
+  const account = input.split('### earlier-try\n')[1].split('\n### ')[0].replace(/\n+$/, '');
+  assert.ok(account.length > 500 && account.length <= 2000, `the account is ${account.length} characters`);
+  assert.ok(account.includes('docs/long/a-rather-long-file-name-0000.md'));
+  assert.ok(!account.startsWith('['), 'it was built to fit, not cut');
+  // the edits of try 1 are kept
+  assert.ok(readText(path.join(w.workDir, 'src', 'a.js')).includes('one'));
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'started').map((e) => e.try), [1, 2]);
+});
+
+test('ceiling (turns) and ceiling (context) both start try 2 from the card', async (t) => {
+  for (const reason of ['turns', 'context']) {
+    const w = world(t);
+    w.queue.push({ ...edit('one', cardText('partial', { tag: ` CEILING-${reason}` })), outcome: 'ceiling', reason }, edit('two'));
+    const r = await go(w);
+    assert.strictEqual(r.end, 'tested', reason);
+    assert.ok(w.launches[1].input.includes(`CEILING-${reason}`), reason);
+    assert.ok(w.launches[1].input.includes('### earlier-try'), reason);
+    const ev = w.events().find((e) => e.kind === 'finished' && e.step === 'implement');
+    assert.deepStrictEqual([ev.outcome, typeof ev.worker.rewritten], ['ceiling', 'number'], 'a ceiling is a finished worker with its own word');
+  }
+});
+
+test('two ends of the ceiling-or-partial family hold with reason ceiling', async (t) => {
+  for (const order of [['partial', 'ceiling'], ['ceiling', 'partial'], ['partial', 'partial']]) {
+    const w = world(t);
+    for (const kind of order) w.queue.push(kind === 'partial' ? edit('p', cardText('partial')) : { ...edit('c', cardText('partial')), outcome: 'ceiling', reason: 'turns' });
+    const r = await go(w);
+    assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling'], order.join());
+    assert.strictEqual(w.launches.length, 2);
+    assert.strictEqual(w.events().filter((e) => e.kind === 'held')[0].reason, 'ceiling');
+    assert.strictEqual(w.testRuns.length, 0);
+  }
+});
+
+test('two ends with outcome died or card status none hold with reason no-valid-card; a worker with outcome died writes an interrupted event with its worker block and no finished event, and one that ended writes finished', async (t) => {
+  const w = world(t);
+  w.queue.push({ outcome: 'died', reason: 'exit', card: null, tokens: 222 }, { card: null }); // died, then ended with no card
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'no-valid-card']);
+  assert.deepStrictEqual(seq(w).slice(2, 7), ['started:build.implement#1', 'interrupted:build.implement#1:exit', 'started:build.implement#2', 'finished:build.implement#2=ended', 'held:build.implement:no-valid-card']);
+  const died = w.events().find((e) => e.kind === 'interrupted');
+  assert.strictEqual(died.worker.tokens.input, 222);
+  assert.ok(!w.events().some((e) => e.kind === 'finished' && e.try === 1 && e.step === 'implement'));
+  // a mix: family 1 then family 2 holds with the reason of the last end
+  const w2 = world(t);
+  w2.queue.push(edit('p', cardText('partial')), { card: null });
+  assert.strictEqual((await go(w2)).reason, 'no-valid-card');
+  const w3 = world(t);
+  w3.queue.push({ card: null }, edit('p', cardText('partial')));
+  assert.strictEqual((await go(w3)).reason, 'ceiling');
+});
+
+test('ended with a none card starts try 2 fresh: the same input, the working copy at the try\'s start tree, no earlier-try', async (t) => {
+  const w = world(t);
+  let seen = null;
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// dropped\n'), card: null }, { ...edit('two'), act: ({ workDir }) => { seen = readText(path.join(workDir, 'src', 'a.js')); fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// two\n'); } });
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual(seen, 'module.exports = 1;\n');
+  assert.ok(!w.launches[1].input.includes('earlier-try'));
+  assert.ok(w.launches[1].input.includes('#7 Do a thing'), 'the issue number and title stand in for a card');
+});
+
+test('a gap card holds at once with reason gap, naming its question', async (t) => {
+  const w = world(t);
+  w.queue.push({ ...edit(), card: cardText('gap', { open: 'Should   it\nwrap?', reading: 'yes, wrap' }) });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'gap']);
+  assert.strictEqual(w.launches.length, 1);
+  const held = w.events().find((e) => e.kind === 'held');
+  assert.ok(held.text.includes('Should it wrap?'), held.text);
+  assert.ok(!/\n/.test(held.text));
+  assert.strictEqual(w.cp().held.reason, 'gap');
+  assert.strictEqual(w.testRuns.length, 0);
+});
+
+test('silence twice stops with the fault line; each silence uses a try and writes an interrupted event; after the line the step has both tries again', async (t) => {
+  const w = world(t);
+  w.queue.push({ outcome: 'interrupted', reason: 'silence', card: null }, { outcome: 'interrupted', reason: 'silence', card: null });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'silences']);
+  assert.deepStrictEqual(seq(w).slice(-4), ['started:build.implement#1', 'interrupted:build.implement#1:silence', 'started:build.implement#2', 'interrupted:build.implement#2:silence']);
+  assert.ok(!kinds(w).includes('held'));
+  assert.ok(w.lines.some((l) => /silen/.test(l) && l.includes('build · implement')));
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.ends, []);
+  assert.strictEqual(cp.restarts.silences || 0, 0);
+  w.queue.push(edit());
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'started').map((e) => e.try), [1, 2, 1]);
+});
+
+test('one silence and one other bad end hold the item with the reason of the end that was not a silence; any other end resets the silence count', async (t) => {
+  const w = world(t);
+  w.queue.push({ outcome: 'interrupted', reason: 'silence', card: null }, edit('p', cardText('partial')));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  const w2 = world(t);
+  w2.queue.push({ outcome: 'interrupted', reason: 'silence', card: null }, edit());
+  assert.strictEqual((await go(w2)).end, 'tested');
+  assert.strictEqual(w2.cp().restarts.silences || 0, 0);
+});
+
+test('silences are counted in a row: one, a passed worker, a trip back and another is no fault', async (t) => {
+  const w = world(t);
+  const quiet = { outcome: 'interrupted', reason: 'silence', card: null };
+  w.queue.push(quiet, edit('one'), quiet, edit('two'));
+  w.testQueue.push({ result: { outcome: 'failed', output: 'not ok\n' } }, {});
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual(w.cp().restarts.silences || 0, 0);
+});
+
+test('a silence, then a passed worker, then a silent Test: the passed worker reset the count, so it is one silence and no fault', async (t) => {
+  const w = world(t);
+  w.queue.push({ outcome: 'interrupted', reason: 'silence', card: null }, edit());
+  w.testQueue.push({ result: { outcome: 'interrupted', reason: 'silence' } }, {});
+  assert.strictEqual((await go(w)).end, 'tested');
+});
+
+test('a partial card then a silence holds with reason ceiling: the reason is the last end that was not a silence', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('p', cardText('partial')), { outcome: 'interrupted', reason: 'silence', card: null });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+});
+
+test('a setup wait ends when the item makes progress, so the same fault later is a new wait with its own event', async (t) => {
+  const w = world(t);
+  w.queue.push({ outcome: 'died', reason: 'launch-error', card: null, detail: 'first fault' }, edit());
+  assert.strictEqual((await go(w)).reason, 'setup');
+  w.testQueue.push({ result: { outcome: 'failed', reason: 'launch-error', detail: 'second fault' } });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'waiting').map((e) => e.text), ['first fault', 'second fault']);
+});
+
+test('the silence count is read from the checkpoint after an engine restart between the two silences, so the second still stops', async (t) => {
+  const w = world(t);
+  w.queue.push({ outcome: 'interrupted', reason: 'silence', card: null });
+  await killMidBuildAfterQueue(w); // try 2 hangs and the engine dies
+  assert.strictEqual(w.cp().restarts.silences, 1);
+  secondEngine(w);
+  w.queue.push({ outcome: 'interrupted', reason: 'silence', card: null });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'silences']);
+});
+
+test('a worker with outcome died and reason launch-error is a fault of the setup, not a try: its interrupted event with the worker block, then waiting setup; the item stays', async (t) => {
+  const w = world(t);
+  w.queue.push({ outcome: 'died', reason: 'launch-error', card: null, detail: 'sandbox-exec refused the profile' });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.deepStrictEqual(seq(w).slice(-3), ['started:build.implement#1', 'interrupted:build.implement#1:launch-error', 'waiting:build.implement:setup']);
+  assert.ok(w.events().find((e) => e.kind === 'interrupted').worker);
+  assert.deepStrictEqual(w.cp().ends, []);
+  assert.ok(w.events().find((e) => e.kind === 'waiting').text.includes('sandbox-exec refused the profile'));
+  // the same fault again writes no second waiting event, and the next run tries the same try
+  w.queue.push({ outcome: 'died', reason: 'launch-error', card: null });
+  await go(w);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1);
+  w.queue.push(edit());
+  assert.strictEqual((await go(w)).end, 'tested');
+});
+
+test('a check after Build that cannot be made is a wait of the setup at that step: the worker\'s end is recorded, and the next run goes on from its tree with no second worker', async (t) => {
+  const w = world(t);
+  w.queue.push({ ...edit('checked'), tokens: 333, act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// c\n'); w.files.delete('.claude-tweaks/project-card.yml'); } });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(r.text.includes('not on the default branch any more'), r.text);
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.engine, cp.worker, cp.ends, cp.last], [null, null, [], { station: 'build', step: 'implement', try: 1 }]);
+  assert.deepStrictEqual(seq(w).slice(-3), ['started:build.implement#1', 'finished:build.implement#1=ended', 'waiting:build.implement:setup']);
+  assert.strictEqual(w.events().find((e) => e.step === 'implement' && e.kind === 'finished').worker.tokens.input, 333);
+  w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('affected: npm test', 'affected: npm test'), sha7: '3fa9c02' });
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual(w.launches.length, 1);
+  assert.ok(!w.events().some((e) => e.reason === 'engine-restart'));
+  assert.deepStrictEqual(w.cp().restarts, {});
+  assert.deepStrictEqual(eventTokens(w), tallyTokens(w));
+});
+
+test('a throw from the launcher or from the test runner is waiting setup with the detail', async (t) => {
+  const w = world(t);
+  const r = await go(w, { deps: { launchWorker: async () => { throw new Error('the sandbox is not there'); } } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(w.events().find((e) => e.kind === 'waiting').text.includes('the sandbox is not there'));
+  assert.deepStrictEqual(w.cp().ends, []);
+  const w2 = world(t);
+  w2.queue.push(edit());
+  const r2 = await go(w2, { deps: { runTestCommand: async () => { throw new Error('no runner'); } } });
+  assert.deepStrictEqual([r2.end, r2.reason], ['waiting', 'setup']);
+  assert.strictEqual(w2.cp().engine, null);
+  assert.deepStrictEqual(w2.cp().last, { station: 'build', step: 'commit', try: 1 });
+});
+
+test('a Test that fails with reason launch-error is a fault of the setup, not a trip; a test that moved HEAD stops with one line', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  w.testQueue.push({ result: { outcome: 'failed', reason: 'launch-error', detail: 'sandbox-exec exit 71' } });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.strictEqual(w.cp().roundTrips, 0);
+  assert.ok(!kinds(w).includes('sent-back'));
+  const w2 = world(t);
+  w2.queue.push(edit());
+  w2.testQueue.push({ act: () => w2.sh(w2.workDir, 'commit', '--allow-empty', '-m', 'moved'), result: {} });
+  const r2 = await go(w2);
+  assert.deepStrictEqual([r2.end, r2.reason], ['faulted', 'tree-moved']);
+  assert.ok(!kinds(w2).includes('sent-back'));
+  assert.strictEqual(w2.lines.filter((l) => /moved/.test(l)).length, 1);
+});
+
+test('an interrupted Test writes an interrupted event and repeats the step with no trip', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  w.testQueue.push({ result: { outcome: 'interrupted', reason: 'silence' } });
+  const r = await go(w, { deps: {} });
+  // a silence is a count too: the first one runs the step again in this run
+  assert.strictEqual(r.end, 'tested');
+  assert.deepStrictEqual(seq(w).slice(-3), ['finished:build.commit#1=passed', 'interrupted:test.affected#1:silence', 'finished:test.affected#1=passed']);
+  assert.strictEqual(w.cp().roundTrips, 0);
+  // two silences in a row in Test are the fault of the setup too: one line, and the item stays at Test, not sent anywhere
+  const w2 = world(t);
+  w2.queue.push(edit());
+  w2.testQueue.push({ result: { outcome: 'interrupted', reason: 'silence' } }, { result: { outcome: 'interrupted', reason: 'silence' } });
+  const r2 = await go(w2);
+  assert.deepStrictEqual([r2.end, r2.reason], ['faulted', 'silences']);
+  assert.deepStrictEqual(w2.cp().last, { station: 'build', step: 'commit', try: 1 });
+  assert.strictEqual(w2.cp().restarts.silences || 0, 0);
+  assert.strictEqual(w2.launches.length, 1);
+  w2.queue.push(edit());
+  assert.strictEqual((await go(w2)).end, 'tested');
+});
+
+test('a changed screens file holds the item with reason screen-path before Test runs', async (t) => {
+  const w = world(t);
+  w.issues.set(7, goodIssue({ body: 'B.\n\n### Key Files\n\n- `a.txt`\n' }));
+  w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('screens: []', 'screens:\n  - src/**'), sha7: '3fa9c02' });
+  w.queue.push(edit('screen'));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'screen-path']);
+  assert.strictEqual(w.testRuns.length, 0);
+  assert.strictEqual(w.events().find((e) => e.kind === 'held').reason, 'screen-path');
+  assert.ok(w.events().find((e) => e.kind === 'held').text.includes('src/a.js'));
+  assert.strictEqual(w.cp().pushed, false, 'nothing was pushed');
+});
+
+test('a stream with no result line from a worker that ended is not used: the step starts again as the next try', async (t) => {
+  const w = world(t);
+  w.queue.push({ ...edit('cut'), noResult: true }, edit('whole'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested');
+  assert.strictEqual(w.launches.length, 2);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'started').map((e) => e.try), [1, 2]);
+});
+
+test('a done card over a working copy with no change is no pass: it uses a try, and the second holds the item', async (t) => {
+  const w = world(t);
+  w.queue.push({ card: cardText('done') }, { card: cardText('done') });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'no-valid-card']);
+  assert.strictEqual(w.launches.length, 2);
+  assert.deepStrictEqual(w.cp().ends.map((e) => [e.outcome, e.card]), [['ended', 'none'], ['ended', 'none']]);
+});
+
+test('a card of 4,000 characters passes and one of 4,001 is too long and uses a try', async (t) => {
+  const pad = (n) => { const base = cardText('done'); return base.replace('Did: a change.', `Did: ${'x'.repeat(n - base.length + 'a change.'.length)}`); };
+  assert.strictEqual(pad(4000).length, 4000);
+  const w = world(t);
+  w.queue.push(edit('ok', pad(4000)));
+  assert.strictEqual((await go(w)).end, 'tested');
+  const w2 = world(t);
+  w2.queue.push(edit('long', pad(4001)), edit('ok'));
+  assert.strictEqual((await go(w2)).end, 'tested');
+  assert.strictEqual(w2.launches.length, 2);
+});
+
+// ---- the process version ----
+
+test('a changed process version starts again at Build with no trip counted; a code-only step goes on from the checkpoint under a changed version', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('p', cardText('partial')));
+  await killMidBuildAfterQueue(w);
+  const cpFile = path.join(w.itemDir, 'checkpoint.json');
+  const set = (fn) => { const cp = JSON.parse(readText(cpFile)); fn(cp); fs.writeFileSync(cpFile, JSON.stringify(cp)); };
+  set((cp) => { cp.process = 'build-an-item@0'; cp.models = { implement: 'old/model', read: 'old/model' }; });
+  secondEngine(w);
+  w.queue.push(edit('after'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested');
+  const cp = w.cp();
+  assert.strictEqual(cp.process, 'build-an-item@1');
+  assert.notStrictEqual(cp.models.implement, 'old/model', 'tiers are resolved again');
+  assert.strictEqual(cp.roundTrips, 0);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'started').at(-1).try, 1, 'a new visit: both tries again');
+  assert.ok(!kinds(w).includes('sent-back'));
+  // a code-only step goes on
+  const w2 = world(t);
+  w2.queue.push(edit());
+  const stopped = new Promise((resolve) => { w2.testQueue.push({ hang: true, onHang: resolve }); });
+  go(w2);
+  await stopped;
+  const f2 = path.join(w2.itemDir, 'checkpoint.json');
+  const cp2 = JSON.parse(readText(f2));
+  cp2.process = 'build-an-item@0';
+  fs.writeFileSync(f2, JSON.stringify(cp2));
+  secondEngine(w2);
+  assert.strictEqual((await go(w2)).end, 'tested');
+  assert.strictEqual(w2.launches.length, 1, 'no new Build');
+  assert.strictEqual(w2.cp().process, 'build-an-item@0');
+});
+
+test('a changed process version resolves the tiers again from the policy on main; a policy that cannot be read waits setup and the item stays', async (t) => {
+  const POLICY = '.claude-tweaks/policy.yml';
+  const w = world(t);
+  w.files.set(POLICY, { text: 'model-stance: economy\n', sha7: 'abcdef0' });
+  w.queue.push(edit('p', cardText('partial')));
+  await killMidBuildAfterQueue(w);
+  const economy = w.cp().models;
+  const file = path.join(w.itemDir, 'checkpoint.json');
+  const set = (fn) => { const cp = JSON.parse(readText(file)); fn(cp); fs.writeFileSync(file, JSON.stringify(cp)); };
+  set((cp) => { cp.process = 'build-an-item@0'; cp.models = { implement: 'old/model', read: 'old/model' }; });
+  w.files.set(POLICY, { down: true });
+  secondEngine(w);
+  const launched = w.launches.length;
+  const r = await go(w, { deps: { fileAtMain: undefined } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(/policy/.test(w.events().find((e) => e.kind === 'waiting').text));
+  assert.strictEqual(w.launches.length, launched, 'no worker starts');
+  assert.strictEqual(w.cp().process, 'build-an-item@0', 'the item stays as it was');
+  w.files.set(POLICY, { text: 'model-stance: max-rigor\n', sha7: 'abcdef1' });
+  w.queue.push(edit('after'));
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.notDeepStrictEqual(w.cp().models, economy, 'the tiers follow the policy on main now');
+  assert.strictEqual(w.cp().process, 'build-an-item@1');
+});
+
+// ---- the allowance ----
+
+test('no room starts nothing and writes one waiting event with reason tokens, and a second pass writes none', async (t) => {
+  const w = world(t);
+  w.allowance({ weeklyLeft: 5 });
+  const a = await go(w);
+  assert.deepStrictEqual([a.end, a.reason], ['waiting', 'tokens']);
+  const b = await go(w);
+  assert.deepStrictEqual([b.end, b.reason], ['waiting', 'tokens']);
+  assert.deepStrictEqual(kinds(w), ['waiting']);
+  assert.strictEqual(w.launches.length, 0);
+  assert.strictEqual(w.blobs.size, 0, 'nothing was claimed');
+  // room again: it goes on by itself, and a later wait is a new event
+  w.allowance();
+  w.queue.push(edit());
+  assert.strictEqual((await go(w)).end, 'tested');
+});
+
+test('the allowance is read before each worker step: no room in the middle of an item waits at its checkpoint', async (t) => {
+  const w = world(t);
+  let first = true;
+  const between = () => { if (first && fs.existsSync(path.join(w.itemDir, 'checkpoint.json')) && w.cp().last.step === 'workspace') { first = false; w.allowance({ fiveHourLeft: 1 }); } };
+  const r = await go(w, { deps: { between } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'tokens']);
+  assert.strictEqual(w.launches.length, 0);
+  await go(w, { deps: { between } });
+  assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1);
+  assert.deepStrictEqual(w.cp().last, { station: 'schedule', step: 'workspace', try: 1 });
+});
+
+test('the allowance file is read by its own readAt: nine minutes old goes on, eleven waits with reason no-allowance; --unchecked skips only a missing file', async (t) => {
+  const w = world(t, { allowance: false });
+  w.allowance({ readAt: new Date(w.now - 9 * 60000).toISOString() });
+  w.queue.push(edit());
+  assert.strictEqual((await go(w)).end, 'tested');
+  const w2 = world(t, { allowance: false });
+  w2.allowance({ readAt: new Date(w2.now - 11 * 60000).toISOString() });
+  const r = await go(w2);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'no-allowance']);
+  const stale = w2.events().find((e) => e.kind === 'waiting');
+  assert.deepStrictEqual([stale.repo, stale.item], [null, null], 'a wait of the machine');
+  assert.ok(stale.text.includes('11 minutes old'));
+  // unchecked: no file runs; a valid file without room still waits
+  const w3 = world(t, { allowance: false });
+  w3.queue.push(edit());
+  assert.strictEqual((await go(w3, { ctx: { unchecked: true } })).end, 'tested');
+  const w4 = world(t);
+  w4.allowance({ weeklyLeft: 1 });
+  const r4 = await go(w4, { ctx: { unchecked: true } });
+  assert.deepStrictEqual([r4.end, r4.reason], ['waiting', 'tokens']);
+  // a file for another account waits even when unchecked
+  const w5 = world(t);
+  w5.allowance({ account: 'other' });
+  assert.strictEqual((await go(w5, { ctx: { unchecked: true } })).reason, 'no-allowance');
+});
+
+test('admit waits: questions open in the repository wait with one event and end the item\'s run', async (t) => {
+  const w = world(t);
+  for (let n = 1; n <= 5; n++) {
+    const dir = path.join(w.dir, 'items', `widgets-${100 + n}`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'checkpoint.json'), JSON.stringify({ ...JSON.parse(readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'checkpoint.json'))), item: `${SLUG}#${100 + n}`, held: { reason: 'gap', text: 'q' } }));
+  }
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'questions']);
+  const ev = w.events().find((e) => e.kind === 'waiting');
+  assert.deepStrictEqual([ev.repo, ev.item, ev.reason], [SLUG, null, 'questions']);
+  await go(w);
+  assert.strictEqual(w.events().length, 1);
+});
+
+test('the machine name reaches the claim: an own engine claim on another machine is refused as claimed', async (t) => {
+  const w = world(t);
+  w.blobs.set('claims/issue-7.json', { content: JSON.stringify({ runId: '2026-11-29T090000-engine-7', claimedAt: new Date(w.now - 3600e3).toISOString(), ttlHours: 8760, host: 'another-machine' }), sha: 'a'.repeat(40) });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['refused', 'claimed']);
+  assert.strictEqual(MACHINE, 'machine-a');
+});
+
+test('the machine id reaches admit and the claim: a claim of this machine under another name is adopted, one of another machine is refused', async (t) => {
+  const seeded = (machine, host) => ({ content: JSON.stringify({ runId: '2026-11-29T090000-engine-7', claimedAt: '2026-11-30T09:00:00.000Z', ttlHours: 8760, host, machine }), sha: 'a'.repeat(40) });
+  const w = world(t);
+  w.blobs.set('claims/issue-7.json', seeded(MACHINE_ID, 'an-earlier-name'));
+  w.queue.push(edit());
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual(w.claimWrites, undefined, 'adopted, not written again');
+  const w2 = world(t);
+  w2.blobs.set('claims/issue-7.json', seeded('another-id', MACHINE));
+  assert.deepStrictEqual([(await go(w2)).reason, w2.launches.length], ['claimed', 0]);
+  const w3 = world(t);
+  w3.queue.push(edit());
+  await go(w3);
+  const blob = JSON.parse(w3.blobs.get('claims/issue-7.json').content);
+  assert.deepStrictEqual([blob.machine, blob.host], [MACHINE_ID, MACHINE]);
+});
+
+test('what the engine prints is one line each, with text from the issue collapsed', async (t) => {
+  const w = world(t);
+  w.issues.set(7, goodIssue({ title: 'Do a\nthing\u001b[31m' }));
+  w.queue.push(edit());
+  await go(w);
+  assert.ok(w.lines.length >= 4);
+  for (const l of w.lines) assert.ok(!/[\x00-\x1f\x7f]/.test(l), JSON.stringify(l));
+});
+
+test('a crash between the claim and the first checkpoint is the adoption case: the claim is kept, no second claim is written, planned is written once', async (t) => {
+  const w = world(t);
+  // the first engine got as far as the claim
+  const real = require(path.join(LIB, 'engine', 'claim'));
+  const c = real.claimIssue({ github: w.github, slug: SLUG, number: 7, runId: '2026-11-29T090000-engine-7', now: w.now, host: MACHINE });
+  assert.strictEqual(c.ok, true);
+  const writes = w.claimWrites;
+  w.queue.push(edit());
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested');
+  assert.strictEqual(w.claimWrites, writes, 'the claim is not written again');
+  assert.strictEqual(kinds(w).filter((k) => k === 'planned').length, 1);
+  assert.ok(w.labels.length >= 2, 'the label is put back (idempotent)');
+});
+
+test('convention documents that would not fit when a trip hands one over: waiting setup, no worker starts, the item stays', async (t) => {
+  const w = world(t);
+  w.files.set(SKILL_DOC, { text: 'x'.repeat(17000), sha7: 'bbbbbbb' });
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'plugin', 'skills', 'x.md'), 'v1\n'), card: cardText('done') });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.strictEqual(w.launches.length, 1);
+  assert.strictEqual(w.testRuns.length, 0);
+  assert.ok(w.events().find((e) => e.kind === 'waiting').text.includes('17000'));
+  assert.deepStrictEqual(w.cp().last, { station: 'build', step: 'implement', try: 1 }, 'the item stays at its checkpoint');
+  assert.strictEqual(w.cp().roundTrips, 0);
+});
+
+test('a damaged checkpoint is one line and the item is left as it is', async (t) => {
+  const w = world(t);
+  fs.mkdirSync(w.itemDir, { recursive: true });
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), '{ not json');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'checkpoint-damaged']);
+  assert.strictEqual(w.lines.length, 1);
+  assert.strictEqual(readText(path.join(w.itemDir, 'checkpoint.json')), '{ not json');
+  assert.deepStrictEqual(w.events(), []);
+});
+
+test('a commit whose tree is gone starts Build again with no trip counted', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('first'));
+  const stopped = new Promise((resolve) => { w.testQueue.push({ hang: true, onHang: resolve }); });
+  go(w);
+  await stopped;
+  const file = path.join(w.itemDir, 'checkpoint.json');
+  const cp = JSON.parse(readText(file));
+  Object.assign(cp, { last: { station: 'build', step: 'implement', try: 1 }, committing: { tree: 'a'.repeat(40), parent: cp.base }, engine: null });
+  fs.writeFileSync(file, JSON.stringify(cp));
+  secondEngine(w);
+  w.queue.push(edit('again'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested');
+  assert.strictEqual(w.launches.length, 2);
+  assert.strictEqual(w.cp().roundTrips, 0);
+  assert.ok(w.lines.some((l) => l.includes('build starts again')));
+});
+
+test('a resume checks the working copy is at the checkpoint\'s commit, and rebuilds it from the pushed branch when it is not or is gone', async (t) => {
+  for (const [how, clones, tamper] of [
+    ['another commit', 1, (w) => w.sh(w.workDir, 'reset', '--hard', w.cp().base)],
+    ['gone', 2, (w) => fs.rmSync(w.workDir, { recursive: true, force: true })],
+  ]) {
+    const w = world(t);
+    w.queue.push(edit('pushed'));
+    const stopped = new Promise((resolve) => { w.testQueue.push({ hang: true, onHang: resolve }); });
+    go(w);
+    await stopped;
+    const pushedCommit = w.cp().commit;
+    tamper(w);
+    secondEngine(w);
+    let headWhenTested = null;
+    w.testQueue.push({ act: () => { headWhenTested = w.sh(w.workDir, 'rev-parse', 'HEAD'); } });
+    const r = await go(w);
+    assert.strictEqual(r.end, 'tested', how);
+    assert.strictEqual(headWhenTested, pushedCommit, `${how}: put back at the checkpoint's commit`);
+    assert.strictEqual(w.cloneCount, clones, `${how}: ${clones === 1 ? 'repaired in place' : 'cloned again'}`);
+    assert.strictEqual(w.launches.length, 1, `${how}: Build did not run again`);
+  }
+});
+
+// ---- a kill between two writes: each leaves a state the next run reads again ----
+
+// An exec that dies once, at the first call `when` accepts: the run throws there, and nothing the engine does on a throw writes.
+const dyingExec = (w, when) => { let done = false; return (file, args, o) => { if (!done && when(file, args)) { done = true; throw new Error('killed here'); } return w.exec(file, args, o); }; };
+
+test('a kill between the planned event and the working copy, and between the clone and its event, is read again: one planned, one workspace event, one claim', async (t) => {
+  for (const [name, when] of [['clone', (f, a) => f === 'git' && a.includes('clone')], ['tree', (f, a) => f === 'git' && a.includes('HEAD^{tree}')]]) {
+    const w = world(t);
+    w.queue.push(edit());
+    const r1 = await go(w, { deps: { exec: dyingExec(w, when) } });
+    assert.strictEqual(r1.end, 'faulted', name);
+    assert.deepStrictEqual(w.cp().last, { station: 'schedule', step: 'claim', try: 1 }, name);
+    assert.deepStrictEqual(seq(w), ['planned:schedule.admit'], name);
+    secondEngine(w);
+    assert.strictEqual((await go(w)).end, 'tested', name);
+    assert.strictEqual(kinds(w).filter((k) => k === 'planned').length, 1, name);
+    assert.strictEqual(w.events().filter((e) => e.step === 'workspace').length, 1, name);
+    assert.strictEqual(w.claimWrites, 1, name);
+  }
+});
+
+test('a kill after the started event and before the launcher wrote anything: an interrupted event with no worker block closes it, and the step starts again', async (t) => {
+  const w = world(t);
+  const stopped = new Promise((resolve) => { w.queue.push({ early: true, onHang: resolve }); });
+  go(w);
+  await stopped;
+  assert.ok(w.cp().worker && w.cp().engine);
+  secondEngine(w);
+  w.queue.push(edit());
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested');
+  const dead = w.events().find((e) => e.kind === 'interrupted');
+  assert.deepStrictEqual([dead.reason, dead.worker], ['engine-restart', undefined]);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'started').map((e) => e.try), [1, 1]);
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['build-7-1', 'build-7-2'], 'the dead step\'s count was spent, so no tally name is used twice');
+});
+
+test('a kill after the launcher closed its tally and before the closing event: the tokens are counted once, by an interrupted event, and the step is repeated', async (t) => {
+  const w = world(t);
+  w.queue.push({ ...edit('lost'), tokens: 640 });
+  const now = () => { if (w.launchDone) throw new Error('killed here'); return new Date(w.now); };
+  const r1 = await go(w, { ctx: { now } });
+  assert.strictEqual(r1.end, 'faulted');
+  assert.ok(w.cp().engine, 'the worker step was still open');
+  w.launchDone = false;
+  secondEngine(w);
+  w.queue.push(edit('again'));
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual(w.events().find((e) => e.kind === 'interrupted').worker.tokens.input, 640);
+  assert.deepStrictEqual(eventTokens(w), tallyTokens(w));
+});
+
+test('a move that stopped between its checkpoint and its event is completed first: the pending event is appended once, by its key', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  const stopped = new Promise((resolve) => { w.testQueue.push({ hang: true, onHang: resolve }); });
+  go(w);
+  await stopped;
+  const file = path.join(w.itemDir, 'checkpoint.json');
+  const cp = JSON.parse(readText(file));
+  const pending = { v: 2, key: 'feedfeedfeedfeed', at: new Date(w.now).toISOString(), repo: SLUG, item: 7, order: null, account: 'primary', kind: 'waiting', reason: 'tokens', text: 'room is short' };
+  fs.writeFileSync(file, JSON.stringify({ ...cp, pending }));
+  secondEngine(w);
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual(w.events().filter((e) => e.key === 'feedfeedfeedfeed').length, 1);
+  assert.strictEqual(w.cp().pending, undefined);
+  assert.ok(seq(w).indexOf('waiting:.:tokens') < seq(w).indexOf('interrupted:test.affected#1:engine-restart'), 'before anything else of the resume');
+});
+
+test('a kill between the material and the sent-back event (a convention trip, and a failed Test) is read again: one trip, the same material', async (t) => {
+  // convention trip: the second write-tree of the run is the trip's own
+  const skill = (extra, reads) => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'plugin', 'skills', 'x.md'), `${extra}\n`), card: cardText('done'), ...(reads ? { reads } : {}) });
+  const w = world(t);
+  w.queue.push(skill('v1'));
+  const onDisk = () => { try { return JSON.parse(readText(path.join(w.itemDir, 'material.json'))).convention.some((d) => d.read === SKILL_DOC); } catch { return false; } };
+  const r1 = await go(w, { ctx: { now: () => { if (onDisk()) throw new Error('killed here'); return new Date(w.now); } } });
+  assert.strictEqual(r1.end, 'faulted');
+  assert.ok(JSON.parse(readText(path.join(w.itemDir, 'material.json'))).convention.some((d) => d.read === SKILL_DOC), 'the material is on disk');
+  assert.ok(!kinds(w).includes('sent-back'));
+  secondEngine(w);
+  w.queue.push(skill('v2', [SKILL_DOC]));
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual(kinds(w).filter((k) => k === 'sent-back').length, 1);
+  assert.strictEqual(w.cp().roundTrips, 1);
+  assert.ok(w.launches[1].input.includes('SKILL TEXT RULES'));
+  // a failed Test, killed right after the material was written: what was on disk then is what the next engine finds
+  const w2 = world(t);
+  w2.queue.push(edit('one'), edit('two'));
+  w2.testQueue.push({ result: { outcome: 'failed', output: 'FAILED BEFORE THE KILL\n' } }, {});
+  const files = [path.join(w2.itemDir, 'checkpoint.json'), path.join(w2.dir, 'events.jsonl')];
+  let left = null;
+  const now = () => {
+    if (w2.testDone === true && left === null && readText(path.join(w2.itemDir, 'material.json')).includes('FAILED BEFORE THE KILL')) left = files.map(readText);
+    if (left) throw new Error('killed here');
+    return new Date(w2.now);
+  };
+  const r2 = await go(w2, { ctx: { now } });
+  assert.strictEqual(r2.end, 'faulted');
+  files.forEach((f, i) => fs.writeFileSync(f, left[i]));
+  assert.strictEqual(JSON.parse(readText(path.join(w2.itemDir, 'material.json')))['failing-output'], 'FAILED BEFORE THE KILL\n', 'the material is on disk');
+  assert.ok(!kinds(w2).includes('sent-back'));
+  assert.ok(w2.cp().engine, 'Test is still open');
+  w2.testDone = false;
+  secondEngine(w2);
+  assert.strictEqual((await go(w2)).end, 'tested', 'Test runs again, and passes: the stale material is never used');
+  assert.strictEqual(w2.launches.length, 1);
+  assert.strictEqual(w2.cp().roundTrips, 0);
+});
+
+test('AC8.1: the test command is started only through the runner handed in, from the working copy\'s root, with the card\'s command', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  await go(w);
+  assert.strictEqual(w.testRuns.length, 1);
+  assert.strictEqual(w.testRuns[0].command, 'npm test');
+  assert.strictEqual(w.testRuns[0].workingCopy, w.workDir);
+  assert.ok(/runTestCommand:\s*s\.deps\.runTestCommand/.test(readText(path.join(LIB, 'engine', 'run-item.js'))), 'the runner is the injected one, whose default is worker.js\'s');
+});

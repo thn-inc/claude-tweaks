@@ -13,11 +13,27 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `weights.json` | In the engine's folder | the maintainer | `engine report` only |
 | `baseline.json` | In the engine's folder | setup, once | `engine report` |
 | `lock` | In the engine's folder | the engine process that holds it | every `engine` command |
+| `lock.take-{hash}` | Beside the lock, for the moment of a takeover; when a takeover failed it stays until a later takeover settles | the engine | the engine |
+| `machine-id` | In the engine's folder, private to the user; this machine's id, a random uuid made once by whichever command comes first and never replaced by the engine. Without it a claim this machine made before is another machine's, and is released by hand | the engine | the engine |
+| `claims/issue-{n}.json` | In the repository, on the branch `claims-registry`: v6's claim blob (`_shared/issue-claims.md`), with the engine's one additive key `machine` (the `machine-id`) beside `host` (the machine's name, which changes with its network). An engine claim is this machine's when `machine` is its own; one with no `machine` is judged by `host` | the engine (`claim.js`), v6 | the engine, v6's claim tools, which ignore `machine` |
+| `waiting.json` | In the engine's folder; the waits that have started and not ended, so an event is written once per wait; each entry is `{since, event, appended}`, and a new reason for the same scope is a new wait | the engine | the engine |
+| `requests/` | In the engine's folder; one JSON file per hand-over request, `{repo, numbers, unchecked}`, and `host` when the checkout it was typed in is not on github.com | `engine once` | the running engine, which consumes it |
+| `named-items.json` | In the engine's folder; the saved list of named items with its position, entries `{repo, number, unchecked, taken}`, and `host` when it is not github.com | `engine once` | the engine |
+| `repositories.json` | In the engine's folder; `owner/name` entries | the engine | the loop part |
+| GitHub credential | The machine's keychain, service `claude-tweaks-engine-github` | setup | the engine; the setup part reads the service name from here |
 | `items/{repository name}-{issue number}/` | In the engine's folder, one per item; `{repository name}` is the bare repository name, without the owner | the engine | the engine |
+| `items/.gone-{hex}` | In the engine's folder, for a moment; an item's folder, renamed to be removed. One a kill stranded is removed when the next engine starts | the engine | nothing |
+| `items/{item}/.gone-{hex}` | In the item's folder, for a moment; a replaced working copy, or a directory a worker left where its card belongs, renamed to be removed. One a kill stranded is removed at the item's next clone | the engine | nothing |
+| `items/{item}/.cloning-{hex}` | In the item's folder while a clone is made, then renamed to `work/`. One a kill stranded is removed at the item's next clone | the engine | the engine |
+| `.{name}.tmp-{pid}-{hex}` | Beside any file of the engine's folder, its `requests/` and an item's folder, for the moment before it is renamed or linked into place. One a kill stranded is removed when an engine starts, a minute or more later | the engine, and a command that hands over | nothing |
 | `checkpoint.json` | In the item's folder | the engine | the engine |
 | `handoff-card.txt` | In the item's folder | the engine | the engine |
+| `admit.json` | In the item's folder; what admit read: title, body, key files, the convention documents, the card | the engine | the engine |
+| `material.json` | In the item's folder; the next worker step's material | the engine | the engine |
+| `work/` | In the item's folder; the working copy. A worker writes its card to `HANDOFF-CARD.txt` at the root of it (the engine copies it to `handoff-card.txt` and never stages it) | the engine, and a worker for the card | the engine |
 | `findings.json` | In the item's folder; the text is the reviewer's, written by the engine | the engine | the engine |
 | `workers/` | In the item's folder; the workers' output | the engine | the engine |
+| `settings/` | In the engine's folder; the launcher's `worker-{engine pid}-{hex}.settings.json` while a worker runs (a hard kill leaves them; the resume removes those of a dead engine) | the launcher | the launcher |
 | `workers/{name}.tally.jsonl` | In the item's folder; one worker's running token tally, appended after every message | the engine | the engine, which reads a partial one after a restart |
 | `workers/{name}.out.jsonl` | In the item's folder; every line one worker printed, without the `stream_event` lines | the engine; the text is the worker's | the engine |
 | `workers/test-{tag}/` | In the item's folder, while a test command runs; its private temporary directory | the test command | the test command |
@@ -43,6 +59,8 @@ The closed set of twelve kinds. A line of `events.jsonl` is one JSON object with
 | `paused` | `by`, `text` |
 | `resumed` | `by`, `text` |
 
+Every worker that was started ends in one event, the one the launcher's own outcome names: `finished` with `outcome` `ended` or `ceiling`, else `interrupted` with the launcher's reason. A check after it that cannot be made is a `waiting` event of its own.
+
 Every event requires: `v`, `key`, `at`, `repo`, `item`, `order`, `account`, `kind`.
 
 `repo` and `item` are present on every event but may be null: `item` is null for an event about a repository, and `repo` and `item` are both null for an event about the machine. A null `repo` with an `item` fails. A `refused` event is about one item, so its `repo` and `item` must not be null. This supersedes the earlier rule that `repo` and `item` are never null. `order` is null or an integer, as before.
@@ -57,7 +75,11 @@ Pause by: `maintainer`, `engine`
 
 Pause reasons: `silence`, `restart`
 
-A `refused` or `waiting` event's `reason` must be one of its list, `paused` and `resumed` carry `by` from Pause by, and a `paused` event's `reason`, when present, is one of Pause reasons. The reasons of `held` and `sent-back` events are free text until a later part closes them.
+Held reasons: `guarded-file`, `no-merge-grant`, `screen-path`, `findings-over-limit`, `third-trip-back`, `gap`, `ceiling`, `no-valid-card`, `diff-too-large`, `no-ci-run`, `accept`
+
+Sent-back reasons: `tests-failed`, `convention-not-read`, `finding`, `ci-red`, `conflict`, `change`
+
+A `refused` or `waiting` event's `reason` must be one of its list, `paused` and `resumed` carry `by` from Pause by, and a `paused` event's `reason`, when present, is one of Pause reasons. The reasons of `held` and `sent-back` events are closed by Held reasons and Sent-back reasons; a `held` event's `reason` is optional, for readers of older files that have none, and a `sent-back` event's `reason` is required as before.
 
 ## Required fields
 
@@ -83,6 +105,8 @@ A `refused` or `waiting` event's `reason` must be one of its list, `paused` and 
 | `worker step` | — | `brief`, `tier`, `tools`, `turns`, `context`, `tries`, `due` |
 
 The finished worker block's `rewritten` is in addition to the worker block's fields. The handoff card's labels each start a line, in this order, once.
+
+The checkpoint's `restarts` holds counts keyed `{station}.{step}`, per visit, and one additive key `silences`: consecutive silent ends, reset by any other end. The checkpoint also carries these additive keys, each optional for a reader: `base`, `visit`, `starts`, `startTree`, `startCard`, `ends`, `engine`, `bootId`, `committing`, `held`, `tested`, `pending`. `startTree` and `startCard` are what the running or next step starts from: the tree of the working copy, and the card, `null` when there is none. They are written in the same checkpoint write: at a visit's start, at a try that continues an earlier one, and when a worker passed. A worker's pass is judged from its tree and its stream and recorded before anything is read from GitHub; the checks after Build start from that record, so a failed read or a kill among them costs no second worker. `engine` is `null` or `{pid, bootId}`; `bootId` is `null` when the machine's boot id could not be read, and a reader compares boots with `sameBoot` in `lock.js`, which treats `null` as unknown. The checkpoint's own `bootId` is the boot of the last `engine` entry and stays when `engine` is cleared: the boot of the processes the item's files record. While a worker step runs, `worker` is `{name, step, try, tally}` (`tally` is the path of its tally file inside the item's folder) and `engine` is set; while Test runs, only `engine` is. `last` is the last step that ended, and with `ends` (the visit's tries that ended badly, each `{outcome, reason, card}` and, where the next try needs it, `account`, `question` and `reading`) it says what comes next: `last.try` above the number of `ends` is a Build whose last try passed, and `build · implement` with try 0 is a visit that has not started a worker.
 
 Token kinds: `input`, `output`, `cacheWrite`, `cacheRead`
 
@@ -151,7 +175,7 @@ Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `wei
 ## Where the shapes live
 
 - `plugin/engine/process.json` — the process data: stations, steps, limits, material kinds and the fit numbers. `fit.fixedLoad` is measured, not pictured, and `fit.trialRewrittenShare` (optional, a number from 0 to 1) is the re-written share of the trial worker's tokens; both come from `tools/engine-measure.js` and are written down in `docs/engine-setup-measurements.md`.
-- `plugin/engine/briefs/{brief}.md` — where a later part puts the worker briefs; the fit test measures each against its pinned size in `fit.briefs`.
+- `plugin/engine/briefs/{brief}.md` — the worker briefs, named by the process data's worker steps. `implement.md` (Build) is here; a later part adds the others. The fit test measures each against its pinned size in `fit.briefs`.
 - `plugin/engine/examples/` — one versioned example per shared file shape.
 - `tests/fixtures/engine/release-1/` — the first release's examples, frozen. A later release adds a `release-2/` beside it, and `tests/bin-lib/engine/release-compat.test.js` checks every release against the current validators.
 - `plugin/bin/lib/engine/shapes.js` — one validator per shape, the project-card reader and the fit check.

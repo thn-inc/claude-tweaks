@@ -44,14 +44,15 @@ const ROW = {
   6: 'a kept item/7-1 branch',
 };
 // The engine's runId is deliberately not v6's RUN_ID_SHAPE: a v6 reader must cope with a foreign one.
-const ENGINE = { login: 'engine-fixture[bot]', runId: 'engine-item-7-1', sessionId: 'engine-session-fixture', issue: 7, branch: 'item/7-1' };
+const ENGINE = { login: 'engine-fixture[bot]', runId: 'engine-item-7-1', sessionId: 'engine-session-fixture', machine: '11111111-2222-4333-8444-555555555555', issue: 7, branch: 'item/7-1' };
 const CLAIMED_AT = Date.parse('2026-12-01T00:00:00.000Z');
 const NOW = CLAIMED_AT + 100 * 3600 * 1000; // past the 72-hour default, under the engine's one-year TTL
 
 function engineClaim(issueNumber) {
   const { fileContent, claimPath } = claimPayload({
-    issueNumber, runId: ENGINE.runId, sessionId: ENGINE.sessionId, ttlHours: 8760, now: CLAIMED_AT,
+    issueNumber, runId: ENGINE.runId, sessionId: ENGINE.sessionId, ttlHours: 8760, machine: ENGINE.machine, now: CLAIMED_AT,
   });
+  assert.strictEqual(JSON.parse(fileContent).machine, ENGINE.machine, 'every row below reads a claim with the engine\'s additive key');
   return { fileContent, claimPath };
 }
 

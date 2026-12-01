@@ -7,7 +7,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, CHECKPOINT_REQUIRED, FIELD_TYPES, typeErrors,
-  REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS,
+  REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
   validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
@@ -163,10 +163,30 @@ test('the closed reason and by vocabularies are enforced', () => {
   const noReason = copy(pausedLine());
   delete noReason.reason;
   assert.strictEqual(validateEvent(noReason).ok, true);
-  // Held and sent-back reasons, and a decided event's by, stay free text: a later part owns them.
-  assert.strictEqual(validateEvent(withField(lineOf('sent-back'), 'reason', 'anything')).ok, true);
+  // A decided event's by stays free text: a later part owns it.
   assert.strictEqual(validateEvent(withField(lineOf('decided'), 'by', 'anyone')).ok, true);
   assert.strictEqual(validateEvent(withField(lineOf('stopped'), 'reason', 'anything')).ok, true);
+});
+
+test('held and sent-back reasons are closed lists; a held event with no reason still passes', () => {
+  assert.deepStrictEqual(HELD_REASONS, [
+    'guarded-file', 'no-merge-grant', 'screen-path', 'findings-over-limit', 'third-trip-back', 'gap', 'ceiling',
+    'no-valid-card', 'diff-too-large', 'no-ci-run', 'accept',
+  ]);
+  assert.deepStrictEqual(SENT_BACK_REASONS, ['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
+  const withField = (e, field, value) => ({ ...copy(e), [field]: value });
+  for (const reason of HELD_REASONS) assert.strictEqual(validateEvent(withField(lineOf('held'), 'reason', reason)).ok, true, reason);
+  assert.deepStrictEqual(
+    validateEvent(withField(lineOf('held'), 'reason', 'nonsense')).errors, [notOneOf('reason', 'nonsense', HELD_REASONS)],
+  );
+  const noReason = copy(lineOf('held'));
+  delete noReason.reason;
+  assert.strictEqual(validateEvent(noReason).ok, true);
+  for (const reason of SENT_BACK_REASONS) assert.strictEqual(validateEvent(withField(lineOf('sent-back'), 'reason', reason)).ok, true, reason);
+  assert.deepStrictEqual(
+    validateEvent(withField(lineOf('sent-back'), 'reason', 'tests-failed-ish')).errors,
+    [notOneOf('reason', 'tests-failed-ish', SENT_BACK_REASONS)],
+  );
 });
 
 test('repo and item may be null; a null repo with an item fails', () => {
@@ -657,4 +677,11 @@ test('a project card with engine true or a bad date fails', () => {
   assert.strictEqual(validateProjectCard(card({ conventions: [{ paths: 'a' }] })).ok, false);
   assert.strictEqual(validateProjectCard(card({ conventions: 'x' })).ok, false);
   assert.strictEqual(validateProjectCard(card({ guarded: [], screens: [] })).ok, true);
+});
+
+test('STEPS: every step the engine names is one of the process data', () => {
+  const S = require(path.join(LIB, 'engine', 'shapes'));
+  const known = S.knownSteps(S.loadProcess());
+  for (const [name, { station, step }] of Object.entries(S.STEPS)) assert.ok(known.has(`${station}.${step}`), name);
+  assert.deepStrictEqual(Object.keys(S.STEPS), ['ADMIT', 'CLAIM', 'WORKSPACE', 'IMPLEMENT', 'COMMIT', 'AFFECTED']);
 });

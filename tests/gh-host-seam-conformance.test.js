@@ -43,8 +43,12 @@ const SEAM = /\bghOptions\b/;
 const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'typeof', 'void', 'await',
   'in', 'of', 'case', 'delete', 'throw', 'yield', 'instanceof', 'else', 'do', 'new']);
 
+// The engine's own gh seam (claim.js): the engine starts a process only through engine-exec/exec.js (tests/bin-lib/engine/spawn-scan.test.js
+// bars every module that loads child_process, repo-resolve.js included), so it names the host itself on every call (`--hostname`
+// and the call's env), with a credential scoped to that one host.
+const ENGINE_GH = 'lib/engine/claim.js';
 // The seam itself: `ghAvailable`'s `gh --version` probe asks no host.
-const EXEMPT = new Set(['lib/repo-resolve.js']);
+const EXEMPT = new Set(['lib/repo-resolve.js', ENGINE_GH]);
 
 // Non-spawn `gh` literals the matcher flags, keyed file -> exact offender count. Each
 // count was settled by reading the line. A spawn site is never listed here.
@@ -352,7 +356,7 @@ test('AC3.1 (#4795): no file under plugin/bin but repo-resolve.js builds or assi
   const offenders = [];
   for (const file of walk(BIN_ROOT)) {
     const rel = path.relative(BIN_ROOT, file).replace(/\\/g, '/');
-    if (rel === 'lib/repo-resolve.js') continue;
+    if (rel === 'lib/repo-resolve.js' || rel === ENGINE_GH) continue;
     for (const where of ghHostBuilders(readText(file))) offenders.push(`${rel}: ${where}`);
   }
   assert.deepEqual(offenders, [], 'route the host through ghOptions (an explicit --repo: pinExplicitRepoHost, or deps.explicitHost for one call) instead of building GH_HOST by hand');
@@ -407,7 +411,7 @@ const NOT_ORIGIN = {
 };
 
 // The files whose code calls gateOriginRepo(, the defining lib/repo-resolve.js excluded.
-const ORIGIN_GATED = ['materialize.js', 'lib/compose-subject.js', 'release-claim.js', 'repair-claim.js', 'preflight-records.js',
+const ORIGIN_GATED = ['engine.js', 'materialize.js', 'lib/compose-subject.js', 'release-claim.js', 'repair-claim.js', 'preflight-records.js',
   'parent-gate.js', 'resolved-refusal.js', 'link-records.js', 'fetch-sub-issues.js', 'backlog-grant-gate.js',
   'apply-refine-labels.js', 'file-feedback.js', 'list-claims.js', 'lib/number-list-cli.js', 'lib/wrap-up/pack.js', 'lib/wrap-up/engine-verify.js', 'lib/hooks/git-exec.js', 'stuck-open-prs.js', 'lib/driver/steps.js', 'accept-park.js', 'lib/ci-audit/source.js', 'release-block.js', 'release-state.js', 'lib/reconcile/plan-refs.js', 'design-session.js'];
 

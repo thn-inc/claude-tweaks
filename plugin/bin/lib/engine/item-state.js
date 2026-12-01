@@ -1,0 +1,162 @@
+'use strict';
+// What every phase of the step machine shares (#6384): the state of one item's run, its moves, its waits, its holds, and
+// what a stop of the engine means to all of them. run-item.js and step-start.js are the callers.
+//
+// A stop. Every phase but the worker, the test command and the minute's wait is synchronous, and an await that resolves at
+// once runs microtasks only, so a signal's handler cannot run inside them and `signal.aborted` stays false. `stopped` lets
+// the event loop take two whole turns (one can end in the turn it began in, before the loop polled) and then reads the
+// signal. It is asked before every phase, before every launch, and before anything is called a fault of the setup: a
+// terminal's Ctrl-C reaches a git or gh child too, and its death must not be read as one. A stop wins over a setup wait.
+//
+// Text. A `waiting` or `held` event's text holds no path of this machine: the engine's folder reads `<engine folder>`, the
+// home directory `~`, and what is left of either where a lower module cut its text (`...`) is dropped.
+const os = require('node:os');
+const path = require('node:path');
+const checkpoint = require('./checkpoint');
+const events = require('./events');
+const shapes = require('./shapes');
+const { readAllowance, roomFor, noFile, waitingText } = require('./allowance');
+const { msOf, collapse } = require('./files');
+const { canonicalRealpath } = require('../path-guard');
+
+const { IMPLEMENT } = shapes.STEPS;
+const MACHINE = 'machine';
+
+// A fault of the setup found by a phase; runItem makes it a `waiting` `setup`, at the step it names.
+class SetupFault extends Error {
+  constructor(message, where) {
+    super(message);
+    this.where = where;
+  }
+}
+
+const messageOf = (err) => (err && err.message ? err.message : String(err));
+
+// The text with this machine's paths named, longest root first (a home may hold the engine's folder).
+function pathScrubber(dir) {
+  const roots = [];
+  let home = '';
+  try { home = os.homedir(); } catch { /* none to strip */ }
+  for (const [root, name] of [[dir, '<engine folder>'], [home, '~']]) {
+    let real = root;
+    try { real = canonicalRealpath(root); } catch { /* not there yet */ }
+    for (const form of new Set([root, real])) {
+      if (form.length > 1) roots.push([form, new RegExp(`${form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_-])`, 'g'), name]);
+    }
+  }
+  roots.sort((a, b) => b[0].length - a[0].length);
+  // The end of `part` that is the beginning of a root, at least two characters of it, dropped.
+  const uncut = (part) => {
+    let n = 0;
+    for (const [form] of roots) for (let k = Math.min(form.length - 1, part.length); k > Math.max(n, 1); k--) if (part.endsWith(form.slice(0, k))) n = k;
+    return part.slice(0, part.length - n);
+  };
+  return (text) => {
+    const parts = String(text).split('...');
+    const whole = parts.map((p, i) => (i < parts.length - 1 ? uncut(p) : p)).join('...');
+    return roots.reduce((t, [, re, name]) => t.replace(re, () => name), whole);
+  };
+}
+
+function makeState({ ctx, deps, signal }) {
+  const account = ctx.account && typeof ctx.account === 'object' ? ctx.account : { name: ctx.account, source: null };
+  const itemDir = checkpoint.itemDir(ctx.dir, ctx.slug.split('/')[1], ctx.number);
+  const bootId = typeof deps.bootId === 'function' ? deps.bootId() : (deps.bootId === undefined ? null : deps.bootId);
+  const s = {
+    ctx, deps, signal, dir: ctx.dir, slug: ctx.slug, number: ctx.number, where: `${ctx.slug}#${ctx.number}`,
+    itemDir, workDir: path.join(itemDir, 'work'), outDir: path.join(itemDir, 'workers'),
+    settingsDir: deps.settingsDir || path.join(ctx.dir, 'settings'), proc: ctx.process, who: account, account: account.name,
+    exec: deps.exec, github: ctx.github, machine: ctx.machine || deps.machine || os.hostname(), machineId: ctx.machineId, unchecked: ctx.unchecked === true,
+    pid: deps.pid, bootId, alive: deps.alive, scrub: pathScrubber(ctx.dir),
+  };
+  s.say = (text) => { if (deps.print) deps.print(collapse(`#${ctx.number}  ${text}`, 300)); };
+  s.now = () => msOf(ctx.now);
+  s.installed = `${ctx.process.process}@${ctx.process.version}`;
+  s.step = shapes.workerSteps(ctx.process).get(`${IMPLEMENT.station}.${IMPLEMENT.step}`);
+  return s;
+}
+
+const at = (s) => ({ exec: s.exec, github: s.github, workDir: s.workDir });
+const ev = (s, fields) => ({ repo: s.slug, item: s.number, ...fields });
+const stepWord = (where) => `${where.station} · ${where.step}`;
+
+// ---- a stop of the engine ----
+
+const turn = () => new Promise((resolve) => { setImmediate(resolve); });
+async function stopped(signal) {
+  if (!signal) return false;
+  if (!signal.aborted) { await turn(); await turn(); }
+  return signal.aborted;
+}
+const stopReason = (signal) => (signal && signal.reason === 'pause' ? 'pause' : 'engine-restart');
+const interruptedEnd = (s, taken = true) => ({ end: 'interrupted', reason: stopReason(s.signal), taken });
+
+// ---- moves ----
+
+// One move: the checkpoint is read from disk first, so a stale copy is never written back (runBuild writes `starts`).
+function mv(s, patch, event) {
+  return checkpoint.move({ dir: s.dir, itemDir: s.itemDir, checkpoint: checkpoint.readCheckpoint(s.itemDir), patch, event: ev(s, event), now: s.ctx.now, account: s.account });
+}
+// The checkpoint alone, for the writes that carry no event.
+function put(s, patch) {
+  return checkpoint.writeCheckpoint(s.itemDir, checkpoint.bump(checkpoint.readCheckpoint(s.itemDir), patch), s.ctx.now);
+}
+// `engine` says who runs a worker step or Test; `bootId` stays when `engine` is cleared: the boot the recorded processes are of.
+const running = (s) => ({ engine: { pid: s.pid, bootId: s.bootId }, bootId: s.bootId });
+
+// ---- waits ----
+
+const scopeOf = (s, name) => (name === MACHINE ? MACHINE : name === 'repo' ? `repo:${s.slug}` : name === 'setup' ? `setup:${s.where}` : `item:${s.where}`);
+function endWaits(s, ...names) {
+  for (const n of names) events.endWait({ dir: s.dir, scope: scopeOf(s, n), now: s.ctx.now, account: s.account });
+}
+
+// One `waiting` event per start of a wait (events.startWait), one printed line, and the run's result. `reason` is one of the
+// vocabulary's; `scope` says whose wait it is: the machine's (no allowance), the repository's (questions, a fault of its
+// setup) or the item's (tokens, a fault of the item's step). `where` is the step it waits at.
+function waitFor(s, reason, text, { scope, where, taken = true } = {}) {
+  if (!shapes.WAITING_REASONS.includes(reason)) throw new Error(`${reason} is not a waiting reason`);
+  const mine = scope || (reason === 'no-allowance' ? MACHINE : reason === 'setup' ? 'setup' : 'item');
+  const one = collapse(s.scrub(text), 300);
+  const fields = mine === MACHINE ? { repo: null, item: null } : mine === 'repo' ? { repo: s.slug, item: null } : { repo: s.slug, item: s.number };
+  const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, text: one }, now: s.ctx.now, account: s.account });
+  if (wrote.written || !s.deps.quietWaits) s.say(`waiting (${reason}): ${one}`);
+  return { end: 'waiting', reason, text: one, taken };
+}
+
+// A fault of the setup at the item's own step. A stop of the engine wins: what failed may have been stopped with it.
+async function waitSetup(s, text, where) {
+  if (await stopped(s.signal)) return interruptedEnd(s);
+  return waitFor(s, 'setup', text, { where });
+}
+
+function allowanceGate(s) {
+  const a = readAllowance({ dir: s.dir, now: s.ctx.now, account: s.who });
+  let wait = null;
+  if (a.ok) { if (!roomFor(a.file).ok) wait = ['tokens', waitingText(a, s.who)]; } else if (!(s.unchecked && noFile(a.reason))) wait = ['no-allowance', waitingText(a, s.who)];
+  if (!wait) { endWaits(s, MACHINE, 'item'); return null; }
+  if (wait[0] === 'tokens') { endWaits(s, MACHINE); return waitFor(s, 'tokens', wait[1], { scope: 'item', where: IMPLEMENT }); }
+  endWaits(s, 'item');
+  return waitFor(s, 'no-allowance', wait[1], { scope: MACHINE });
+}
+
+// ---- holds and faults ----
+
+function hold(s, reason, text, { where = IMPLEMENT, extra = {} } = {}) {
+  if (!shapes.HELD_REASONS.includes(reason)) throw new Error(`${reason} is not a held reason`);
+  const one = collapse(s.scrub(text), 400);
+  mv(s, { held: { reason, text: one, ...extra }, worker: null, engine: null }, { kind: 'held', ...where, reason, text: one });
+  s.say(`${stepWord(where)}    held (${reason}): ${one}`);
+  return { end: 'held', reason, text: one };
+}
+
+// One line and a result. `stop` is true for a fault that ends the whole engine run, not only the item's (storyboard 13).
+function faulted(s, reason, text, { stop = false } = {}) {
+  s.say(text);
+  return { end: 'faulted', reason, text, ...(stop ? { stop: true } : {}) };
+}
+
+module.exports = {
+  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stopped, stopReason, interruptedEnd, mv, put, running,
+  endWaits, waitFor, waitSetup, allowanceGate, hold, faulted,
+};

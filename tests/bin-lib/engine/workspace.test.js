@@ -1,0 +1,863 @@
+'use strict';
+// The engine's working copy (#6384): real git against a local bare repository standing in for the remote. The exec seam
+// only prepends a `url.{bare}.insteadOf` pair, so the clone keeps the plain https URL and every call, local or remote,
+// goes through the engine's own argument list and environment, which the tests read back from the recorded calls.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const ws = require(path.join(LIB, 'engine', 'workspace'));
+const { createGithub } = require(path.join(LIB, 'engine', 'claim'));
+const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
+
+const TOKEN = 'tok_WORKSPACE_SECRET_0123456789';
+const HOST = 'github.test';
+const SLUG = 'acme/widgets';
+const URL = `https://${HOST}/${SLUG}.git`;
+const POSIX = process.platform !== 'win32';
+const { chmodDenialSkip } = require('../../helpers/root');
+
+// Setup git (the ground truth): hermetic, an identity, no host configuration (git-ground-truth-test-env).
+function hermetic(home) {
+  return { PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+}
+
+function world(t, { workDirName = 'widgets-7' } = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ws-test-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home);
+  const sh = (cwd, ...args) => {
+    const r = run('git', ['-c', 'user.name=Tester', '-c', 'user.email=tester@example.invalid', '-c', 'init.defaultBranch=trunk', '-c', 'commit.gpgsign=false', ...args], { cwd, env: hermetic(home) });
+    assert.strictEqual(r.code, 0, `git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const bare = path.join(root, 'remote.git');
+  fs.mkdirSync(bare);
+  sh(bare, 'init', '--bare');
+  const seed = path.join(root, 'seed');
+  fs.mkdirSync(seed);
+  sh(seed, 'init');
+  fs.writeFileSync(path.join(seed, 'a.txt'), 'a\n');
+  fs.writeFileSync(path.join(seed, 'b.txt'), 'b\n');
+  fs.writeFileSync(path.join(seed, '.gitignore'), 'ignored.log\nnode_modules/\n');
+  sh(seed, 'add', '-A');
+  sh(seed, 'commit', '-m', 'seed');
+  sh(seed, 'remote', 'add', 'origin', bare);
+  sh(seed, 'push', 'origin', 'trunk');
+  const nope = path.join(root, 'nope.git');
+  const calls = [];
+  const exec = (file, args, o) => {
+    calls.push({ file, args, env: o.env, cwd: o.cwd });
+    if (file !== 'git') return run(file, args, o);
+    const pairs = ['-c', `url.${bare}.insteadOf=${URL}`, '-c', `url.${nope}.insteadOf=https://${HOST}/acme/missing.git`];
+    return run(file, [...pairs, ...args], o);
+  };
+  const github = createGithub({
+    exec: (f, a, o) => (f === '/usr/bin/security' ? { code: 0, signal: null, stdout: `${TOKEN}\n`, stderr: '', error: null } : run(f, a, o)),
+    env: { PATH: process.env.PATH, HOME: home, SSH_ASKPASS: '/bin/false', GIT_ASKPASS: '/bin/false', GH_TOKEN: 'ambient-token', GIT_DIR: path.join(root, 'nowhere') },
+    platform: 'darwin',
+    host: HOST,
+  });
+  const itemDir = path.join(root, 'engine', 'items', workDirName);
+  const w = {
+    root, bare, seed, sh, calls, exec, github, itemDir, home,
+    base: () => sh(bare, 'rev-parse', 'refs/heads/trunk'),
+    make: (run_ = 1) => ws.create({ exec, github, slug: SLUG, itemDir, number: 7, run: run_, baseRef: 'trunk' }),
+    git: (workDir, ...args) => sh(workDir, ...args),
+    ctx: (workDir) => ({ exec, github, workDir }),
+    remoteBranch: (b) => { try { return sh(bare, 'rev-parse', `refs/heads/${b}`); } catch { return null; } },
+  };
+  return w;
+}
+
+const sub = (c) => { for (let i = 0; i < c.args.length; i++) { if (c.args[i] === '-c') { i++; continue; } return c.args[i]; } return null; };
+const REMOTE = new Set(['clone', 'fetch', 'push', 'ls-remote']);
+const BASE64_TOKEN = Buffer.from(`x-access-token:${TOKEN}`).toString('base64');
+
+function everyFile(dir, out = []) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) everyFile(p, out); else if (e.isFile()) out.push(p);
+  }
+  return out;
+}
+const mentions = (dir, needles) => everyFile(dir).filter((f) => { const b = fs.readFileSync(f); return needles.some((n) => b.includes(n)); });
+
+test('nextRun is 1 with no branch and highest+1 otherwise, ignoring item/7-x for another item', () => {
+  assert.strictEqual(ws.nextRun([], 7), 1);
+  assert.strictEqual(ws.nextRun(['trunk', 'item/8-4', 'item/70-9', 'item/7-x', 'item/7-', 'xitem/7-3'], 7), 1);
+  assert.strictEqual(ws.nextRun(['item/7-1', 'item/7-3', 'item/7-2', 'item/8-9'], 7), 4);
+  assert.strictEqual(ws.nextRun(['item/7-10', 'item/7-9'], 7), 11);
+  assert.strictEqual(ws.branchName(7, 3), 'item/7-3');
+  assert.strictEqual(ws.runOf('item/7-3'), 3);
+  assert.strictEqual(ws.runOf('item/7-x'), null);
+  assert.strictEqual(ws.runOf('main'), null);
+  assert.throws(() => ws.branchName(0, 1), { code: 'bad-argument' });
+  assert.throws(() => ws.branchName(7, 1.5), { code: 'bad-argument' });
+});
+
+test('create makes the branch at main\'s commit and leaves the engine token in no file under the clone', (t) => {
+  const w = world(t);
+  const r = w.make();
+  assert.strictEqual(r.workDir, path.join(w.itemDir, 'work'));
+  assert.strictEqual(r.branch, 'item/7-1');
+  assert.strictEqual(r.base, w.base());
+  assert.strictEqual(w.git(r.workDir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'item/7-1');
+  assert.strictEqual(w.git(r.workDir, 'rev-parse', 'refs/engine/base'), r.base);
+  assert.strictEqual(w.git(r.workDir, 'rev-parse', 'origin/trunk'), r.base);
+  assert.strictEqual(w.git(r.workDir, 'config', 'remote.origin.url'), URL);
+  const needles = [Buffer.from(TOKEN), Buffer.from(BASE64_TOKEN), Buffer.from(encodeURIComponent(TOKEN))];
+  assert.deepStrictEqual(mentions(path.join(r.workDir, '.git'), needles), [], 'the token is in no file of the clone');
+  // the control: the same search finds a deliberately planted token
+  fs.writeFileSync(path.join(r.workDir, '.git', 'planted'), `x ${TOKEN} y`);
+  assert.deepStrictEqual(mentions(path.join(r.workDir, '.git'), needles), [path.join(r.workDir, '.git', 'planted')]);
+  assert.deepStrictEqual(mentions(r.workDir, [Buffer.from(TOKEN)]).filter((f) => !f.includes(`${path.sep}.git${path.sep}`)), []);
+  // a second create for the same item replaces a leftover clone
+  fs.writeFileSync(path.join(r.workDir, 'leftover.txt'), 'x');
+  const again = w.make(2);
+  assert.strictEqual(again.branch, 'item/7-2');
+  assert.strictEqual(fs.existsSync(path.join(r.workDir, 'leftover.txt')), false);
+});
+
+test('only a remote call carries the credential; every call has the engine\'s git configuration and a scrubbed environment', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'edited\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  ws.changedFiles({ ...w.ctx(r.workDir), base: r.base, tree });
+  ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Edit a', tree });
+  ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Edit a', tree }); // an equal tree reads the remote with ls-remote
+  ws.restoreTree({ ...w.ctx(r.workDir), tree });
+  const git = w.calls.filter((c) => c.file === 'git');
+  assert.ok(git.length >= 8);
+  assert.ok(git.some((c) => sub(c) === 'ls-remote'), 'the equal-tree commit made an ls-remote call');
+  for (const c of git) {
+    const s = sub(c);
+    const env = JSON.stringify(c.env);
+    if (REMOTE.has(s)) assert.ok(env.includes(BASE64_TOKEN), `${s} carries the credential`);
+    else { assert.ok(!env.includes(BASE64_TOKEN) && !env.includes(TOKEN), `${s} carries none`); assert.ok(!Object.keys(c.env).some((k) => /^GIT_CONFIG_(COUNT|KEY|VALUE)/.test(k)), `${s} has no inline configuration`); }
+    assert.ok(!c.args.join('\0').includes(TOKEN) && !c.args.join('\0').includes(BASE64_TOKEN), 'the token is in no argument');
+    assert.ok(c.args.includes('core.fsmonitor=false'), `${s} disables fsmonitor`);
+    assert.ok(c.args.includes('core.askPass='), `${s} empties askPass`);
+    for (const a of ['core.excludesFile=/dev/null', 'core.attributesFile=/dev/null', 'gc.auto=0', 'maintenance.auto=false']) assert.ok(c.args.includes(a), `${s} passes ${a}`);
+    assert.strictEqual(c.env.GIT_ATTR_NOSYSTEM, '1');
+    const hooks = c.args.find((a) => a.startsWith('core.hooksPath='));
+    assert.ok(hooks, `${s} sets hooksPath`);
+    const dir = hooks.slice('core.hooksPath='.length);
+    assert.deepStrictEqual(fs.readdirSync(dir), []);
+    assert.ok(!dir.startsWith(r.workDir), 'the empty hooks directory is outside the working copy');
+    assert.strictEqual(c.env.GIT_CONFIG_GLOBAL, '/dev/null');
+    assert.strictEqual(c.env.GIT_CONFIG_SYSTEM, '/dev/null');
+    for (const k of ['GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_DIR', 'GH_TOKEN']) assert.ok(!(k in c.env), `${s} has no ${k}`);
+    assert.ok(c.cwd, `${s} has an explicit cwd`);
+    assert.ok(Object.keys(c.env).filter((k) => k.startsWith('GIT_')).every((k) => /^GIT_(CONFIG_(GLOBAL|SYSTEM|COUNT|KEY_\d+|VALUE_\d+)|TERMINAL_PROMPT|ATTR_NOSYSTEM|CEILING_DIRECTORIES)$/.test(k)), `${s} has no other GIT_ variable`);
+  }
+});
+
+test('changedFiles lists what the tree changes against base (edited, added, deleted), never the working copy', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'edited\n');
+  fs.rmSync(path.join(r.workDir, 'b.txt'));
+  fs.writeFileSync(path.join(r.workDir, 'new.txt'), 'n\n');
+  fs.mkdirSync(path.join(r.workDir, 'sub', 'dir'), { recursive: true });
+  fs.writeFileSync(path.join(r.workDir, 'sub', 'dir', 'sp ace é.txt'), 'n\n');
+  fs.writeFileSync(path.join(r.workDir, 'ignored.log'), 'x');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  // written after the tree was captured: not in the list, because the list is the tree's
+  fs.writeFileSync(path.join(r.workDir, 'late.txt'), 'late\n');
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'edited again\n');
+  fs.rmSync(path.join(r.workDir, 'new.txt'));
+  const expected = ['a.txt', 'b.txt', 'new.txt', 'sub/dir/sp ace é.txt'];
+  assert.deepStrictEqual(ws.changedFiles({ ...w.ctx(r.workDir), base: r.base, tree }), expected);
+  // a committed change still differs from base
+  ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Change', tree });
+  assert.deepStrictEqual(ws.changedFiles({ ...w.ctx(r.workDir), base: r.base, tree }), expected);
+  assert.throws(() => ws.changedFiles({ ...w.ctx(r.workDir), base: '--output=x', tree }), { code: 'bad-argument' });
+  assert.throws(() => ws.changedFiles({ ...w.ctx(r.workDir), base: r.base, tree: '--output=x' }), { code: 'bad-argument' });
+});
+
+test('commitAndPush pushes exactly the tree, as the engine\'s identity, and records its intent first', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'staged\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  // a descendant of a worker writes after the tree was captured
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'written later\n');
+  fs.writeFileSync(path.join(r.workDir, 'late.txt'), 'late\n');
+  const intents = [];
+  const res = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Do the thing', tree, onIntent: (i) => intents.push({ ...i, remote: w.remoteBranch(r.branch) }) });
+  assert.deepStrictEqual([res.made, res.pushed], [true, true]);
+  assert.deepStrictEqual(intents, [{ tree, parent: r.base, remote: null }]);
+  assert.strictEqual(w.remoteBranch(r.branch), res.commit);
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', `${res.commit}^{tree}`), tree);
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', `${res.commit}^`), r.base);
+  assert.strictEqual(w.sh(w.bare, 'show', '-s', '--format=%an <%ae>|%cn|%s', res.commit), `${ws.ENGINE_IDENTITY.name} <${ws.ENGINE_IDENTITY.email}>|${ws.ENGINE_IDENTITY.name}|Do the thing`);
+  assert.strictEqual(w.sh(w.bare, 'show', `${res.commit}:a.txt`), 'staged');
+  assert.strictEqual(w.sh(w.bare, 'ls-tree', '--name-only', res.commit).includes('late.txt'), false);
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), res.commit);
+  // a tree equal to HEAD's makes no commit, and no intent
+  const none = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Again', tree, onIntent: () => assert.fail('no intent for an empty commit') });
+  assert.deepStrictEqual([none.made, none.pushed, none.commit], [false, true, res.commit]);
+});
+
+test('commitAndPush moves the branch only from the parent it read: a branch that moved meanwhile is refused, not overwritten', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  let moved = null;
+  assert.throws(() => ws.commitAndPush({
+    ...w.ctx(r.workDir), branch: r.branch, message: 'Do it', tree,
+    onIntent: () => { moved = w.sh(r.workDir, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'someone else'); w.sh(r.workDir, 'update-ref', `refs/heads/${r.branch}`, moved); },
+  }), { name: 'WorkspaceError', code: 'git-failed' });
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), moved);
+  assert.strictEqual(w.remoteBranch(r.branch), null);
+});
+
+test('a push that fails is a value: the commit stays, the detail is one line without the token, and a later push lands it', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const hook = path.join(w.bare, 'hooks', 'pre-receive');
+  fs.writeFileSync(hook, `#!/bin/sh\necho "refused ${TOKEN}"\nexit 1\n`, { mode: 0o755 });
+  const res = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Do it', tree });
+  assert.deepStrictEqual([res.made, res.pushed, res.code], [true, false, 'push-failed']);
+  assert.match(res.detail, /^[^\n]+$/);
+  assert.ok(!res.detail.includes(TOKEN));
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), res.commit);
+  assert.strictEqual(w.remoteBranch(r.branch), null);
+  fs.rmSync(hook);
+  const found = ws.finishCommit({ ...w.ctx(r.workDir), branch: r.branch, committing: { tree, parent: r.base } });
+  assert.deepStrictEqual([found.state, found.commit, found.pushed], ['found', res.commit, false]);
+  assert.deepStrictEqual(ws.push({ ...w.ctx(r.workDir), branch: r.branch }), { pushed: true });
+  assert.strictEqual(w.remoteBranch(r.branch), res.commit);
+});
+
+test('finishCommit: a commit made again from the tree, one found on the remote branch, and a lost tree', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const made = ws.finishCommit({ ...w.ctx(r.workDir), branch: r.branch, committing: { tree, parent: r.base } });
+  assert.deepStrictEqual([made.state, made.pushed], ['made', false]);
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', `${made.commit}^{tree}`), tree);
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), made.commit);
+  // pushed, then the local branch lost the commit: the remote branch is the commit
+  assert.deepStrictEqual(ws.push({ ...w.ctx(r.workDir), branch: r.branch }), { pushed: true });
+  w.sh(r.workDir, 'reset', '--hard', r.base); // a clone made again at base
+  fs.writeFileSync(path.join(r.workDir, 'stray.txt'), 'stray\n');
+  const found = ws.finishCommit({ ...w.ctx(r.workDir), branch: r.branch, committing: { tree, parent: r.base } });
+  assert.deepStrictEqual([found.state, found.commit, found.pushed], ['found', made.commit, true]);
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), made.commit);
+  // the files and the index are the commit's too, so the next step does not revert the pushed work
+  assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'a.txt'), 'utf8'), 'x\n');
+  assert.strictEqual(fs.existsSync(path.join(r.workDir, 'stray.txt')), false);
+  assert.strictEqual(ws.stageTree(w.ctx(r.workDir)), tree);
+  assert.deepStrictEqual(ws.changedFiles({ ...w.ctx(r.workDir), base: r.base, tree }), ['a.txt']);
+  // the tree is gone: lost, and nothing moves
+  const lost = ws.finishCommit({ ...w.ctx(r.workDir), branch: r.branch, committing: { tree: '1'.repeat(40), parent: made.commit } });
+  assert.deepStrictEqual([lost.state, lost.code, lost.pushed], ['lost', 'lost', false]);
+  assert.match(lost.detail, /^[^\n]+$/);
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), made.commit);
+});
+
+test('a hook in the clone\'s .git/hooks does not run', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const marker = path.join(w.root, 'hook-ran');
+  fs.mkdirSync(path.join(r.workDir, '.git', 'hooks'), { recursive: true }); // the clone takes no template, so none exists yet
+  for (const h of ['pre-commit', 'pre-push', 'post-checkout', 'post-commit', 'reference-transaction']) {
+    fs.writeFileSync(path.join(r.workDir, '.git', 'hooks', h), `#!/bin/sh\ntouch "${marker}.${h}"\n`, { mode: 0o755 });
+  }
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const res = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Hooks', tree });
+  assert.strictEqual(res.pushed, true);
+  ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: r.base, pushed: false, base: r.base, baseRef: 'trunk' });
+  assert.deepStrictEqual(fs.readdirSync(w.root).filter((n) => n.startsWith('hook-ran')), []);
+  // the control: the same hook does run under plain git
+  w.sh(r.workDir, '-c', 'core.hooksPath=.git/hooks', 'checkout', '-q', '-B', 'control');
+  assert.ok(fs.existsSync(`${marker}.post-checkout`));
+});
+
+function nestedCases(w, workDir) {
+  const marker = path.join(w.root, 'fsmonitor-ran');
+  const cases = [];
+  const nested = path.join(workDir, 'vendor', 'dep');
+  fs.mkdirSync(nested, { recursive: true });
+  w.sh(nested, 'init');
+  const script = path.join(w.root, 'fsm.sh');
+  fs.writeFileSync(script, `#!/bin/sh\ntouch "${marker}"\nexit 1\n`, { mode: 0o755 });
+  w.sh(nested, 'config', 'core.fsmonitor', script);
+  fs.writeFileSync(path.join(nested, 'f.txt'), 'x');
+  cases.push(['a nested repository', () => {}]);
+  const upper = path.join(workDir, 'x', '.GIT');
+  cases.push(['a nested .GIT directory', () => { fs.rmSync(path.join(workDir, 'vendor'), { recursive: true }); fs.mkdirSync(upper, { recursive: true }); }]);
+  cases.push(['a nested .git file', () => { fs.rmSync(path.join(workDir, 'x'), { recursive: true }); fs.mkdirSync(path.join(workDir, 'y')); fs.writeFileSync(path.join(workDir, 'y', '.git'), 'gitdir: ../.git\n'); }]);
+  if (POSIX) cases.push(['a .git link', () => { fs.rmSync(path.join(workDir, 'y'), { recursive: true }); fs.mkdirSync(path.join(workDir, 'z')); fs.symlinkSync(path.join(workDir, '.git'), path.join(workDir, 'z', '.git')); }]);
+  cases.push(['a gitlink in the index', () => {
+    fs.rmSync(path.join(workDir, 'z'), { recursive: true, force: true });
+    w.sh(workDir, 'update-index', '--add', '--cacheinfo', `160000,${w.base()},sub`);
+  }]);
+  return { cases, marker };
+}
+
+test('a nested repository, a nested .git of any kind or a gitlink is refused before any git call touches the tree; no fsmonitor, no marker', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const { cases, marker } = nestedCases(w, r.workDir);
+  const attempts = (label) => [
+    () => ws.assertNoNestedRepo(w.ctx(r.workDir)),
+    () => ws.stageTree(w.ctx(r.workDir)),
+    () => ws.restoreTree({ ...w.ctx(r.workDir), tree: w.sh(r.workDir, 'rev-parse', 'HEAD^{tree}') }),
+    () => ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: r.base, pushed: false }),
+  ].map((f) => [label, f]);
+  for (const [label, setup] of cases) {
+    setup();
+    for (const [, f] of attempts(label)) {
+      assert.throws(f, (err) => err.name === 'WorkspaceError' && err.code === 'nested-repository' && /^[^\n]+$/.test(err.message) && !err.message.includes(TOKEN), label);
+    }
+    assert.strictEqual(fs.existsSync(marker), false, `${label}: no fsmonitor program ran`);
+  }
+});
+
+test('a working copy whose own .git is a gitfile, not a directory, is refused', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const moved = path.join(w.itemDir, 'gitdir');
+  fs.renameSync(path.join(r.workDir, '.git'), moved);
+  fs.writeFileSync(path.join(r.workDir, '.git'), `gitdir: ${moved}\n`);
+  assert.throws(() => ws.assertNoNestedRepo(w.ctx(r.workDir)), { name: 'WorkspaceError', code: 'nested-repository' });
+  assert.throws(() => ws.stageTree(w.ctx(r.workDir)), { code: 'nested-repository' });
+});
+
+test('an unreadable directory is refused, not skipped; a clean tree, an ignored install and a link to a directory are no refusal', chmodDenialSkip('root reads through mode 0'), (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.mkdirSync(path.join(r.workDir, 'node_modules', 'pkg'), { recursive: true });
+  fs.writeFileSync(path.join(r.workDir, 'node_modules', 'pkg', 'i.js'), 'x');
+  fs.symlinkSync(w.root, path.join(r.workDir, 'out')); // not followed: the root holds a .git of the remote
+  ws.assertNoNestedRepo(w.ctx(r.workDir));
+  const locked = path.join(r.workDir, 'locked');
+  fs.mkdirSync(locked);
+  fs.chmodSync(locked, 0o000);
+  try { assert.throws(() => ws.assertNoNestedRepo(w.ctx(r.workDir)), { code: 'nested-repository' }); } finally { fs.chmodSync(locked, 0o700); }
+});
+
+test('restoreTree puts the tracked files back, removes untracked ones, and keeps what the repository ignores', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'good\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'bad\n');
+  fs.rmSync(path.join(r.workDir, 'b.txt'));
+  fs.mkdirSync(path.join(r.workDir, 'junk', 'deep'), { recursive: true });
+  fs.writeFileSync(path.join(r.workDir, 'junk', 'deep', 'x.txt'), 'x');
+  fs.writeFileSync(path.join(r.workDir, 'ignored.log'), 'kept');
+  fs.mkdirSync(path.join(r.workDir, 'node_modules', 'p'), { recursive: true });
+  fs.writeFileSync(path.join(r.workDir, 'node_modules', 'p', 'i.js'), 'kept');
+  ws.restoreTree({ ...w.ctx(r.workDir), tree });
+  assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'a.txt'), 'utf8'), 'good\n');
+  assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'b.txt'), 'utf8'), 'b\n');
+  assert.strictEqual(fs.existsSync(path.join(r.workDir, 'junk')), false);
+  assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'ignored.log'), 'utf8'), 'kept');
+  assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'node_modules', 'p', 'i.js'), 'utf8'), 'kept');
+  assert.strictEqual(w.sh(r.workDir, 'write-tree'), tree);
+  assert.throws(() => ws.restoreTree({ ...w.ctx(r.workDir), tree: 'not-a-tree' }), { code: 'bad-argument' });
+});
+
+test('restoreTo repairs a working copy at the wrong commit from the pushed branch, fetching what it lacks', (t) => {
+  const w = world(t);
+  const r = w.make();
+  // a commit the clone has never seen, pushed to the item's branch by someone else
+  fs.writeFileSync(path.join(w.seed, 'a.txt'), 'from elsewhere\n');
+  w.sh(w.seed, 'commit', '-am', 'elsewhere');
+  w.sh(w.seed, 'push', 'origin', `HEAD:refs/heads/${r.branch}`);
+  const x = w.remoteBranch(r.branch);
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'dirty\n');
+  const out = ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: x, pushed: true, base: r.base, baseRef: 'trunk' });
+  assert.deepStrictEqual(out, { cloned: false, repaired: true, commit: x, clearedLock: false });
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), x);
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', '--abbrev-ref', 'HEAD'), r.branch);
+  assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'a.txt'), 'utf8'), 'from elsewhere\n');
+  // at the commit already: nothing to do
+  assert.deepStrictEqual(ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: x, pushed: true, base: r.base, baseRef: 'trunk' }), { cloned: false, repaired: false, commit: x, clearedLock: false });
+});
+
+test('restoreTo clones again when the folder is gone: at base for a commit never pushed, at the pushed commit otherwise', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.rmSync(r.workDir, { recursive: true, force: true });
+  const a = ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: r.base, pushed: false, base: r.base, baseRef: 'trunk' });
+  assert.deepStrictEqual(a, { cloned: true, repaired: true, commit: r.base, clearedLock: false });
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), r.base);
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', '--abbrev-ref', 'HEAD'), r.branch);
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', 'refs/engine/base'), r.base);
+  // pushed
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const res = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Pushed', tree });
+  fs.rmSync(r.workDir, { recursive: true, force: true });
+  const b = ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: res.commit, pushed: true, base: r.base, baseRef: 'trunk' });
+  assert.deepStrictEqual(b, { cloned: true, repaired: true, commit: res.commit, clearedLock: false });
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), res.commit);
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', 'refs/engine/base'), r.base);
+  assert.strictEqual(w.sh(r.workDir, 'config', 'remote.origin.url'), URL);
+  // a commit never pushed and not in the working copy is lost, not invented
+  assert.throws(() => ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: '2'.repeat(40), pushed: false }), { code: 'lost', message: /never pushed/ });  // with the copy intact (as here), a pushed one whose branch is missing is a fetch failure; after a fresh clone it is `lost`
+  assert.throws(() => ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: 'item/7-9', commit: '3'.repeat(40), pushed: true }), (err) => err.code === 'fetch-failed' && /^[^\n]+$/.test(err.message) && !err.message.includes(TOKEN));
+});
+
+test('a clone that fails is clone-failed, one line, without the token', (t) => {
+  const w = world(t);
+  assert.throws(() => ws.create({ exec: w.exec, github: w.github, slug: 'acme/missing', itemDir: w.itemDir, number: 7, run: 1, baseRef: 'trunk' }), (err) => err.name === 'WorkspaceError' && err.code === 'clone-failed' && /^[^\n]+$/.test(err.message) && !err.message.includes(TOKEN));
+  assert.throws(() => ws.create({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, number: 7, run: 1, baseRef: '--upload-pack=x' }), { code: 'bad-argument' });
+  assert.throws(() => ws.create({ exec: w.exec, github: w.github, slug: '../x/y', itemDir: w.itemDir, number: 7, run: 1, baseRef: 'trunk' }), { code: 'bad-argument' });
+  assert.throws(() => ws.create({ exec: w.exec, github: w.github, slug: SLUG, itemDir: path.join(w.root, 'elsewhere'), number: 7, run: 1, baseRef: 'trunk' }), { code: 'CHECKPOINT_BAD_ITEM' });
+});
+
+test('remove deletes the item\'s folder, and only an items/{name} folder', (t) => {
+  const w = world(t);
+  const r = w.make();
+  ws.remove(w.itemDir);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.strictEqual(fs.existsSync(r.workDir), false);
+  const other = path.join(w.root, 'not-items', 'x');
+  fs.mkdirSync(other, { recursive: true });
+  assert.throws(() => ws.remove(other), { code: 'CHECKPOINT_BAD_ITEM' });
+  assert.ok(fs.existsSync(other));
+});
+
+// ---- fix round 1 ----
+
+// Replace fs functions for one test; restored afterwards. -> the real ones
+function spyFs(names, t) {
+  const real = {};
+  for (const n of names) real[n] = fs[n];
+  t.after(() => { for (const n of names) fs[n] = real[n]; });
+  return real;
+}
+
+test('remove and a fresh clone take the working copy away by rename before deleting it, and delete nothing when it cannot be taken away', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const real = spyFs(['rmSync', 'renameSync'], t);
+  const removed = [];
+  fs.rmSync = (p, o) => { removed.push(String(p)); return real.rmSync(p, o); };
+  w.make(2); // a second create over the existing copy
+  assert.ok(removed.length > 0 && !removed.includes(r.workDir), 'create never deletes the copy by the name a survivor can swap');
+  assert.ok(removed.some((p) => path.basename(p).startsWith('.gone-')));
+  removed.length = 0;
+  ws.remove(w.itemDir);
+  assert.ok(removed.length > 0 && !removed.includes(r.workDir), 'remove never deletes it by that name either');
+  assert.ok(removed.some((p) => path.basename(p).startsWith('.gone-')));
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  // a rename that fails: nothing is removed, and the error says so in one line
+  w.make(3);
+  removed.length = 0;
+  fs.renameSync = () => { throw Object.assign(new Error('nope'), { code: 'EXDEV' }); };
+  for (const f of [() => ws.remove(w.itemDir), () => w.make(4)]) {
+    assert.throws(f, (err) => err.name === 'WorkspaceError' && err.code === 'remove-failed' && /^[^\n]+$/.test(err.message));
+  }
+  assert.deepStrictEqual(removed.filter((p) => !path.basename(p).startsWith('.cloning-')), [], 'only the half-made new clone is cleaned up'); // the old copy is taken away after the new clone is whole
+  assert.ok(fs.existsSync(path.join(w.itemDir, 'work', 'a.txt')));
+});
+
+test('remove deletes a working copy that holds a read-only directory (a module cache), without a raw error', { skip: !POSIX || (process.getuid && process.getuid() === 0) }, (t) => {
+  const w = world(t);
+  const r = w.make();
+  const ro = path.join(r.workDir, 'cache', 'mod');
+  fs.mkdirSync(ro, { recursive: true });
+  fs.writeFileSync(path.join(ro, 'f.go'), 'x');
+  fs.chmodSync(ro, 0o555);
+  fs.chmodSync(path.join(r.workDir, 'cache'), 0o555);
+  ws.remove(w.itemDir);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('the refusal of a nested .git says what to do first, so a long path cuts the path and not the remedy', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const deep = path.join(r.workDir, 'a'.repeat(90), 'b'.repeat(90), '.git');
+  fs.mkdirSync(deep, { recursive: true });
+  assert.throws(() => ws.assertNoNestedRepo(w.ctx(r.workDir)), (e) => e.message.includes('remove it from the item\'s work/ folder: aaaa') && e.message.length <= 200);
+});
+
+test('stageTree refuses a nested repository that arrived between the check and `add -A`: the tree holds no gitlink', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const exec = (file, args, o) => {
+    if (file === 'git' && sub({ args }) === 'add') {
+      const late = path.join(r.workDir, 'late');
+      fs.mkdirSync(late);
+      w.sh(late, 'init');
+      fs.writeFileSync(path.join(late, 'f.txt'), 'x');
+      w.sh(late, 'add', '-A');
+      w.sh(late, 'commit', '-m', 'late');
+    }
+    return w.exec(file, args, o);
+  };
+  assert.throws(() => ws.stageTree({ exec, github: w.github, workDir: r.workDir }), { name: 'WorkspaceError', code: 'nested-repository' });
+});
+
+test('finishCommit: a failed fetch is fetch-failed and makes no second commit; a branch the remote lacks still goes on', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const down = (file, args, o) => w.exec(file, file === 'git' && sub({ args }) === 'fetch' ? args.map((a) => (a === 'origin' ? path.join(w.root, 'nowhere.git') : a)) : args, o);
+  assert.throws(() => ws.finishCommit({ exec: down, github: w.github, workDir: r.workDir, branch: r.branch, committing: { tree, parent: r.base } }), (err) => err.code === 'fetch-failed' && /^[^\n]+$/.test(err.message) && !err.message.includes(TOKEN));
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), r.base);
+  assert.strictEqual(ws.finishCommit({ ...w.ctx(r.workDir), branch: r.branch, committing: { tree, parent: r.base } }).state, 'made');
+});
+
+test('a clone killed half way, or one that lost refs/engine/base, is not intact: restoreTo clones again; create leaves no half-made copy', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const args = { exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: r.base, pushed: false, base: r.base, baseRef: 'trunk' };
+  // an unusable .git directory inside an enclosing repository that does hold the ref: discovery must not climb into it
+  w.sh(w.root, 'init');
+  w.sh(w.root, 'commit', '--allow-empty', '-m', 'outer');
+  w.sh(w.root, 'update-ref', 'refs/engine/base', 'HEAD');
+  fs.rmSync(r.workDir, { recursive: true, force: true });
+  fs.mkdirSync(path.join(r.workDir, '.git'), { recursive: true });
+  assert.strictEqual(ws.restoreTo(args).cloned, true);
+  // a .git directory with no objects: what a killed clone leaves
+  fs.rmSync(r.workDir, { recursive: true, force: true });
+  fs.mkdirSync(r.workDir);
+  w.sh(r.workDir, 'init');
+  assert.deepStrictEqual(ws.restoreTo(args), { cloned: true, repaired: true, commit: r.base, clearedLock: false });
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), r.base);
+  // a copy without the base ref
+  w.sh(r.workDir, 'update-ref', '-d', 'refs/engine/base');
+  assert.strictEqual(ws.restoreTo(args).cloned, true);
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', 'refs/engine/base'), r.base);
+  // a copy that is whole is left alone
+  assert.strictEqual(ws.restoreTo(args).cloned, false);
+  // create stopped after the clone: no work folder, no half-made sibling
+  fs.rmSync(r.workDir, { recursive: true, force: true });
+  const stopped = (file, a, o) => (file === 'git' && sub({ args: a }) === 'checkout' ? { code: 1, signal: null, stdout: '', stderr: 'killed', error: 'exited with 1' } : w.exec(file, a, o));
+  assert.throws(() => ws.create({ exec: stopped, github: w.github, slug: SLUG, itemDir: w.itemDir, number: 7, run: 1, baseRef: 'trunk' }), { code: 'git-failed' });
+  assert.strictEqual(fs.existsSync(r.workDir), false);
+  assert.deepStrictEqual(fs.readdirSync(w.itemDir).filter((n) => n.startsWith('.cloning-')), []);
+  assert.strictEqual(ws.restoreTo(args).cloned, true);
+});
+
+test('the maintainer\'s own git files do not steer the engine: a global ignore file hides nothing, a global attributes file converts nothing', (t) => {
+  const w = world(t);
+  const cfg = path.join(w.home, '.config', 'git');
+  fs.mkdirSync(cfg, { recursive: true });
+  fs.writeFileSync(path.join(cfg, 'ignore'), 'secret.js\n');
+  fs.writeFileSync(path.join(cfg, 'attributes'), '*.txt text\n');
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'secret.js'), 'x');
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\r\ny\r\n');
+  assert.strictEqual(w.sh(r.workDir, 'status', '--porcelain', '--', 'secret.js'), '', 'the control: plain git does hide it');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  assert.ok(w.sh(r.workDir, 'ls-tree', '--name-only', tree).split('\n').includes('secret.js'));
+  assert.ok(w.sh(r.workDir, 'cat-file', '-p', `${tree}:a.txt`).includes('\r'));
+});
+
+test('a tree equal to HEAD\'s reports whether the remote branch is at it; a stale index.lock is removed and said so', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const hook = path.join(w.bare, 'hooks', 'pre-receive');
+  fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const first = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Do it', tree });
+  assert.strictEqual(first.pushed, false);
+  const again = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Do it', tree });
+  assert.deepStrictEqual([again.made, again.pushed, again.commit], [false, false, first.commit]);
+  fs.rmSync(hook);
+  assert.deepStrictEqual(ws.push({ ...w.ctx(r.workDir), branch: r.branch }), { pushed: true });
+  const done = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Do it', tree });
+  assert.deepStrictEqual([done.made, done.pushed, done.commit], [false, true, first.commit]);
+  // a remote that cannot be read is not "pushed"
+  const broken = (file, args, o) => w.exec(file, file === 'git' && sub({ args }) === 'ls-remote' ? args.map((a) => (a === 'origin' ? path.join(w.root, 'nowhere.git') : a)) : args, o);
+  const unread = ws.commitAndPush({ exec: broken, github: w.github, workDir: r.workDir, branch: r.branch, message: 'Do it', tree });
+  assert.deepStrictEqual([unread.made, unread.pushed], [false, false]);
+  assert.match(unread.detail, /^[^\n]+$/);
+  assert.ok(!unread.detail.includes(TOKEN));
+  // a crash during add left the lock
+  const lock = path.join(r.workDir, '.git', 'index.lock');
+  fs.writeFileSync(lock, '');
+  assert.deepStrictEqual(ws.restoreTree({ ...w.ctx(r.workDir), tree }), { clearedLock: true });
+  assert.strictEqual(fs.existsSync(lock), false);
+  assert.deepStrictEqual(ws.restoreTree({ ...w.ctx(r.workDir), tree }), { clearedLock: false });
+  fs.writeFileSync(lock, '');
+  const out = ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: r.base, pushed: false, base: r.base, baseRef: 'trunk' });
+  assert.deepStrictEqual([out.cloned, out.repaired, out.clearedLock, out.commit], [false, true, true, r.base]);
+});
+
+test('restoreTo names the commit it landed on: a never-pushed commit lands at base', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.rmSync(r.workDir, { recursive: true, force: true });
+  const out = ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: '2'.repeat(40), pushed: false, base: r.base, baseRef: 'trunk' });
+  assert.deepStrictEqual([out.cloned, out.repaired, out.commit], [true, true, r.base]);
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), r.base);
+});
+
+// ---- fix round 2 ----
+
+test('remove takes the whole item folder away by rename: nothing is deleted under its old name, a survivor\'s test-<tag> directory included', (t) => {
+  const w = world(t);
+  w.make();
+  const survivor = path.join(w.itemDir, 'test-abc123');
+  fs.mkdirSync(path.join(survivor, 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(survivor, 'sub', 'f'), 'x');
+  const real = spyFs(['rmSync'], t);
+  const removed = [];
+  fs.rmSync = (p, o) => { removed.push(String(p)); return real.rmSync(p, o); };
+  ws.remove(w.itemDir);
+  assert.ok(removed.length > 0);
+  for (const p of removed) {
+    assert.ok(p !== w.itemDir && !p.startsWith(w.itemDir + path.sep), `${p} is not the item folder or under it`);
+    assert.strictEqual(path.dirname(p), path.dirname(w.itemDir), `${p} is a sibling of the item folder`);
+    assert.ok(path.basename(p).startsWith('.gone-'), `${p} is a fresh .gone- name`);
+  }
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(w.itemDir)).filter((n) => n.startsWith('.gone-')), []);
+});
+
+test('remove whose rename fails deletes nothing and says so in one line: the survivor\'s directory is still there', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const survivor = path.join(w.itemDir, 'test-abc123');
+  fs.mkdirSync(survivor);
+  const real = spyFs(['rmSync', 'renameSync'], t);
+  const removed = [];
+  fs.rmSync = (p, o) => { removed.push(String(p)); return real.rmSync(p, o); };
+  fs.renameSync = () => { throw Object.assign(new Error('nope'), { code: 'EXDEV' }); };
+  assert.throws(() => ws.remove(w.itemDir), (err) => err.name === 'WorkspaceError' && err.code === 'remove-failed' && /^[^\n]+$/.test(err.message));
+  assert.deepStrictEqual(removed, []);
+  assert.ok(fs.existsSync(survivor) && fs.existsSync(path.join(r.workDir, 'a.txt')));
+});
+
+// HEAD at a commit that is neither the parent of the commit to finish nor that commit
+const thirdCommit = (w, r) => {
+  fs.writeFileSync(path.join(r.workDir, 'c.txt'), 'third\n');
+  w.sh(r.workDir, 'add', '-A');
+  w.sh(r.workDir, 'commit', '-m', 'third');
+  return ws.headAt(w.ctx(r.workDir));
+};
+const untouched = (w, r) => ({
+  head: ws.headAt(w.ctx(r.workDir)), status: w.sh(r.workDir, 'status', '--porcelain'), files: fs.readdirSync(r.workDir).sort(),
+  a: fs.readFileSync(path.join(r.workDir, 'a.txt'), 'utf8'),
+});
+
+test('finishCommit with the working copy at a third commit and the commit on the remote branch is lost: HEAD, files and index are left alone', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const done = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Do it', tree });
+  assert.strictEqual(done.pushed, true);
+  w.sh(r.workDir, 'reset', '--hard', r.base);
+  const third = thirdCommit(w, r);
+  fs.writeFileSync(path.join(r.workDir, 'dirty.txt'), 'untracked\n');
+  const before = untouched(w, r);
+  const out = ws.finishCommit({ ...w.ctx(r.workDir), branch: r.branch, committing: { tree, parent: r.base } });
+  assert.deepStrictEqual([out.state, out.code, out.pushed], ['lost', 'lost', false]);
+  assert.match(out.detail, /^[^\n]+$/);
+  assert.strictEqual(before.head, third);
+  assert.deepStrictEqual(untouched(w, r), before);
+  assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'dirty.txt'), 'utf8'), 'untracked\n');
+  assert.strictEqual(w.remoteBranch(r.branch), done.commit);
+});
+
+test('finishCommit with the working copy at a third commit and no remote branch is lost: no commit is made on the wrong parent', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const third = thirdCommit(w, r);
+  const before = untouched(w, r);
+  const out = ws.finishCommit({ ...w.ctx(r.workDir), branch: r.branch, committing: { tree, parent: r.base } });
+  assert.deepStrictEqual([out.state, out.code, out.pushed], ['lost', 'lost', false]);
+  assert.match(out.detail, /^[^\n]+$/);
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', `refs/heads/${r.branch}`), third);
+  assert.deepStrictEqual(untouched(w, r), before);
+  assert.strictEqual(w.remoteBranch(r.branch), null);
+});
+
+test('a git call that did not run (spawn failure, timeout) while checking the working copy is git-failed: the copy is not mistaken for a broken one and replaced', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'leftover.txt'), 'never pushed work');
+  const args = { exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: r.base, pushed: false, base: r.base, baseRef: 'trunk' };
+  for (const failure of [{ code: null, signal: null, stdout: '', stderr: '', error: 'ENOENT' }, { code: null, signal: 'SIGTERM', stdout: '', stderr: '', error: 'ETIMEDOUT' }]) {
+    // only the intactness probe fails; the clone a wrong verdict would start must be able to finish
+    const flaky = (file, a, o) => (file === 'git' && sub({ args: a }) === 'rev-parse' && a.some((x) => x.includes('refs/engine/base')) ? failure : w.exec(file, a, o));
+    assert.throws(() => ws.restoreTo({ ...args, exec: flaky }), (err) => err.name === 'WorkspaceError' && err.code === 'git-failed' && /^[^\n]+$/.test(err.message), failure.error);
+    assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'leftover.txt'), 'utf8'), 'never pushed work');
+  }
+  // the control: a real exit 1 (no such ref) is a copy that is not intact
+  w.sh(r.workDir, 'update-ref', '-d', 'refs/engine/base');
+  assert.strictEqual(ws.restoreTo(args).cloned, true);
+});
+
+test('the old working copy is taken away only once the new clone is whole: a clone that fails or stops leaves it as it was', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'leftover.txt'), 'never pushed work');
+  const keep = () => {
+    assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'leftover.txt'), 'utf8'), 'never pushed work');
+    assert.strictEqual(ws.headAt(w.ctx(r.workDir)), r.base);
+    assert.deepStrictEqual(fs.readdirSync(w.itemDir).filter((n) => /^\.(cloning|gone)-/.test(n)), []);
+  };
+  assert.throws(() => ws.create({ exec: w.exec, github: w.github, slug: 'acme/missing', itemDir: w.itemDir, number: 7, run: 2, baseRef: 'trunk' }), { code: 'clone-failed' });
+  keep();
+  const stopped = (file, a, o) => (file === 'git' && sub({ args: a }) === 'checkout' ? { code: 1, signal: null, stdout: '', stderr: 'killed', error: 'exited with 1' } : w.exec(file, a, o));
+  assert.throws(() => ws.create({ exec: stopped, github: w.github, slug: SLUG, itemDir: w.itemDir, number: 7, run: 2, baseRef: 'trunk' }), { code: 'git-failed' });
+  keep();
+  // a restoreTo whose commit cannot be had leaves the copy that is not intact where it was, too
+  w.sh(r.workDir, 'update-ref', '-d', 'refs/engine/base');
+  assert.throws(() => ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: '2'.repeat(40), pushed: false, baseRef: 'trunk' }), { code: 'lost' });
+  assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'leftover.txt'), 'utf8'), 'never pushed work');
+  // and a clone that is whole replaces it
+  w.make(2);
+  assert.strictEqual(fs.existsSync(path.join(r.workDir, 'leftover.txt')), false);
+});
+
+test('restoreTo never invents refs/engine/base: a given base the clone lacks is lost, an absent base is the commit it lands on', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const args = { exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: r.base, pushed: false, base: r.base, baseRef: 'trunk' };
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const pushed = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Pushed', tree: ws.stageTree(w.ctx(r.workDir)) });
+  fs.rmSync(r.workDir, { recursive: true, force: true });
+  assert.throws(() => ws.restoreTo({ ...args, base: '4'.repeat(40) }), (err) => err.code === 'lost' && /^[^\n]+$/.test(err.message) && /base commit/.test(err.message));
+  assert.strictEqual(fs.existsSync(r.workDir), false);
+  assert.deepStrictEqual(fs.readdirSync(w.itemDir).filter((n) => n.startsWith('.cloning-')), []);
+  // a pushed commit that is there, with a base that is not
+  assert.throws(() => ws.restoreTo({ ...args, commit: pushed.commit, pushed: true, base: '4'.repeat(40) }), (err) => err.code === 'lost' && /base commit/.test(err.message));
+  assert.strictEqual(fs.existsSync(r.workDir), false);
+  // main moved on since: the base ref must still be the commit the item was branched at, not main's new tip
+  fs.writeFileSync(path.join(w.seed, 'a.txt'), 'main moved\n');
+  w.sh(w.seed, 'commit', '-am', 'main moved');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  assert.notStrictEqual(w.base(), r.base);
+  const out = ws.restoreTo({ ...args, base: undefined });
+  assert.deepStrictEqual([out.cloned, out.commit], [true, r.base]);
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', 'refs/engine/base'), r.base);
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), r.base);
+});
+
+test('a fresh clone of a pushed commit does not fetch again: the clone already holds every branch', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const res = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Pushed', tree });
+  fs.rmSync(r.workDir, { recursive: true, force: true });
+  const mark = w.calls.length;
+  const out = ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: res.commit, pushed: true, base: r.base, baseRef: 'trunk' });
+  assert.deepStrictEqual([out.cloned, out.commit], [true, res.commit]);
+  const subs = w.calls.slice(mark).filter((c) => c.file === 'git').map(sub);
+  assert.ok(subs.includes('clone'));
+  assert.ok(!subs.includes('fetch'), 'no fetch after a clone');
+  // a pushed branch the remote does not hold is still lost
+  fs.rmSync(r.workDir, { recursive: true, force: true });
+  assert.throws(() => ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: 'item/7-9', commit: res.commit, pushed: true, base: r.base, baseRef: 'trunk' }), { code: 'lost' });
+});
+
+// ---- Task 6's carried minors ----
+
+test('restoreTo: a pushed branch the clone holds but whose commit is missing is lost, not a failed checkout', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Pushed', tree });
+  fs.rmSync(r.workDir, { recursive: true, force: true });
+  assert.throws(() => ws.restoreTo({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, commit: '3'.repeat(40), pushed: true, base: r.base, baseRef: 'trunk' }), (err) => err.code === 'lost' && /does not hold/.test(err.message));
+});
+
+test('a new clone moves in before the old copy is deleted: a delete that fails leaves the new copy, names the leftover, and never blocks the next attempt', (t) => {
+  const w = world(t);
+  w.make();
+  const real = spyFs(['rmSync'], t);
+  fs.rmSync = (p, o) => { if (path.basename(String(p)).startsWith('.gone-')) throw Object.assign(new Error('locked'), { code: 'EPERM' }); return real.rmSync(p, o); };
+  const second = w.make(2);
+  assert.strictEqual(w.sh(second.workDir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'item/7-2');
+  assert.strictEqual(second.leftover.length, 1);
+  assert.ok(path.basename(second.leftover[0]).startsWith('.gone-') && fs.existsSync(second.leftover[0]));
+  const third = w.make(3); // the stranded .gone-* of the second attempt does not make this one throw
+  assert.strictEqual(w.sh(third.workDir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'item/7-3');
+  assert.ok(third.leftover.length >= 1);
+});
+
+test('a git call that did not run is git-failed, never read as an absent object', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const down = (match) => (file, args, o) => (file === 'git' && match(args) ? { code: null, signal: null, stdout: '', stderr: '', error: 'spawn failed' } : w.exec(file, args, o));
+  const base = { github: w.github, slug: SLUG, itemDir: w.itemDir, branch: r.branch, baseRef: 'trunk' };
+  // an intact copy, a commit it lacks: cat-file did not run
+  assert.throws(() => ws.restoreTo({ ...base, exec: down((a) => a.includes('cat-file')), commit: '2'.repeat(40), pushed: false }), (err) => err.code === 'git-failed' && /did not run/.test(err.message));
+  // a fresh clone, the pushed branch's rev-parse did not run
+  fs.rmSync(r.workDir, { recursive: true, force: true });
+  assert.throws(() => ws.restoreTo({ ...base, exec: down((a) => a.includes('rev-parse') && a.some((x) => x.startsWith('refs/remotes/origin/'))), commit: r.base, pushed: true, base: r.base }), (err) => err.code === 'git-failed' && /did not run/.test(err.message));
+});
+
+test('isTracked says whether a path of the working copy root is in the index, by exact name', (t) => {
+  const w = world(t);
+  const r = w.make();
+  assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: 'a.txt' }), true);
+  fs.writeFileSync(path.join(r.workDir, 'HANDOFF-CARD.txt'), 'x');
+  assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: 'HANDOFF-CARD.txt' }), false); // untracked
+  w.sh(r.workDir, 'add', 'HANDOFF-CARD.txt');
+  assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: 'HANDOFF-CARD.txt' }), true);
+  assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: '*.txt' }), false); // a pathspec is not a glob here
+  assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: 'handoff-card.TXT' }), true, 'the name is matched without regard to letter case (the engine\'s delete is, on macOS)');
+  assert.strictEqual(ws.isTracked({ ...w.ctx(r.workDir), file: 'A.TXT' }), true);
+});
+
+test('a new clone that cannot be moved into place puts the old copy back where it was', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const real = spyFs(['renameSync'], t);
+  fs.renameSync = (from, to) => { if (path.basename(String(from)).startsWith('.cloning-')) throw Object.assign(new Error('nope'), { code: 'EXDEV' }); return real.renameSync(from, to); };
+  assert.throws(() => w.make(2), (err) => err.code === 'git-failed' && /moved into place/.test(err.message));
+  assert.ok(fs.existsSync(path.join(r.workDir, 'a.txt')), 'the old working copy is back');
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', '--abbrev-ref', 'HEAD'), r.branch);
+  assert.deepStrictEqual(fs.readdirSync(w.itemDir).filter((n) => /^\.(?:cloning|gone)-/.test(n)), [], 'no half-made clone or aside folder stays');
+});
+
+test('finishCommit: a rev-list, or the remote branch\'s rev-parse, that did not run is git-failed, not "no such commit"', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const res = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Pushed', tree });
+  const down = (match) => (file, args, o) => (file === 'git' && match(args) ? { code: null, signal: null, stdout: '', stderr: '', error: 'spawn failed' } : w.exec(file, args, o));
+  const args = { github: w.github, workDir: r.workDir, branch: r.branch, committing: { tree, parent: r.base } };
+  assert.throws(() => ws.finishCommit({ ...args, exec: down((a) => a.includes('rev-list')) }), (err) => err.code === 'git-failed' && /did not run/.test(err.message));
+  assert.throws(() => ws.finishCommit({ ...args, exec: down((a) => a.includes('rev-parse') && a.some((x) => x.startsWith('refs/remotes/origin/'))) }), (err) => err.code === 'git-failed' && /did not run/.test(err.message));
+  assert.strictEqual(ws.finishCommit({ ...args, exec: w.exec }).state, 'found', 'with every call running, the commit is found');
+  assert.strictEqual(res.pushed, true);
+});
+
+test('finishCommit: a tree rev-parse that did not run, after a rev-list that did, is git-failed, not "no such commit"', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Pushed', tree });
+  const down = (match) => (file, args, o) => (file === 'git' && match(args) ? { code: null, signal: null, stdout: '', stderr: '', error: 'spawn failed' } : w.exec(file, args, o));
+  const args = { github: w.github, workDir: r.workDir, branch: r.branch, committing: { tree, parent: r.base } };
+  assert.throws(() => ws.finishCommit({ ...args, exec: down((a) => a.includes('rev-parse') && a.some((x) => /\^\{tree\}$/.test(x))) }), (err) => err.code === 'git-failed' && /did not run/.test(err.message));
+});
+
+test('the clone call keeps its empty hooks directory inside the item folder: items/ holds only the item', (t) => {
+  const w = world(t);
+  w.make();
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(w.itemDir)), [path.basename(w.itemDir)]);
+  assert.ok(fs.existsSync(path.join(w.itemDir, 'empty-hooks')));
+});
