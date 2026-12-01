@@ -260,6 +260,23 @@ test('AC7.1: a grant put on before merge-grants-from holds and asks merge it', a
   assert.deepStrictEqual(w.cp().question.offers, ['merge', 'change', 'stop']);
 });
 
+test('AC7.2: a grant put on by an account without admin rights holds and asks merge it', async (t) => {
+  const w = await opened(t, { granted: false });
+  const issue = w.issues.get(7);
+  issue.labels = [...issue.labels, LABELS.AUTO_MERGE];
+  w.events_.push({ id: 1, event: 'labeled', label: { name: LABELS.AUTO_MERGE }, actor: { login: 'dev', type: 'User' }, created_at: '2026-12-16T09:00:00Z' });
+  w.permissions.dev = 'write';
+  ciRun(w);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'no-merge-grant']);
+  assert.strictEqual(merges(w).length, 0);
+  const q = questions(w)[0].body;
+  assert.ok(q.includes('CI is green and the pull request is open; merge it?'), q);
+  assert.ok(q.includes('auto:merge was put on by an account without admin rights'), q);
+  assert.ok(!/\bdev\b/.test(q), 'the question names no account');
+  assert.deepStrictEqual(w.cp().question.offers, ['merge', 'change', 'stop']);
+});
+
 test('a conflict with main closes the pull request and sends the item back to Build on a fresh branch', async (t) => {
   const w = await opened(t);
   const old = w.cp();
