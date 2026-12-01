@@ -23,7 +23,7 @@ const path = require('node:path');
 const files = require('./files');
 const { GithubError, readClaim } = require('./claim');
 const { allowanceWait } = require('./allowance');
-const { readCheckpoint } = require('./checkpoint');
+const { readCheckpoint, waitsForYou } = require('./checkpoint');
 const { appendEvent } = require('./events');
 const { STEPS, workerSteps, parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
 const { conventionsFor, matchesAny } = require('./paths');
@@ -283,9 +283,9 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
 
   const others = siblings(dir, slug, number);
   // an item with a pending question, held or not, waits for the maintainer: it gives up its place and counts as a question
-  const active = others.filter((o) => !o.held && !o.question && !o.tested && !o.reviewed);
+  const active = others.filter((o) => !waitsForYou(o) && !o.tested && !o.reviewed);
   if (active.length) return { ok: false, queued: true, text: `${active[0].item} is being worked in ${slug}` };
-  const questions = others.filter((o) => o.held || o.question).length;
+  const questions = others.filter(waitsForYou).length;
   if (questions >= proc.waitingForYou) return wait('questions', `${questions} questions wait for you in ${slug}`);
 
   const allowance = allowanceWait({ dir, now, account: who });

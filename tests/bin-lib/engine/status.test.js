@@ -18,6 +18,7 @@ const lock = require(path.join(LIB, 'engine', 'lock'));
 const pause = require(path.join(LIB, 'engine', 'pause'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const admitModule = require(path.join(LIB, 'engine', 'admit'));
 const { world, cliDeps: cli, cardText, goodIssue, SLUG, MACHINE, SKILL_DOC } = require('./engine-world');
 
 const VERSION = JSON.parse(readText(path.join(ROOT, 'plugin', '.claude-plugin', 'plugin.json'))).version;
@@ -196,6 +197,20 @@ test('AC1.1: five questions waiting in a repository gives its line', async (t) =
   await holdItems(w, [7, 8, 9, 10, 11]);
   assert.strictEqual(fs.readdirSync(path.join(w.dir, 'items')).filter((n) => JSON.parse(readText(path.join(w.dir, 'items', n, 'checkpoint.json'))).held).length, 5);
   assert.deepStrictEqual(quietFloor(w).floor, ['not admitting in acme/widgets: 5 questions wait for you']);
+});
+
+test('AC1.1: a pending question that is not held counts, as admit counts it: status and admit say the same number', async (t) => {
+  const w = world(t);
+  await holdItems(w, [7, 8, 9, 10, 11]);
+  // #11 as a change answer's trip back leaves it before its decided event (answers.js finishDecided): no hold, the question kept
+  const item = path.join(w.dir, 'items', 'widgets-11');
+  const cp11 = checkpoint.readCheckpoint(item);
+  assert.ok(cp11.held && cp11.question, 'a real hold with its question');
+  checkpoint.writeCheckpoint(item, { ...cp11, held: null }, now(w));
+  assert.deepStrictEqual(quietFloor(w).floor, ['not admitting in acme/widgets: 5 questions wait for you']);
+  w.issues.set(12, goodIssue({ number: 12, title: 'Thing 12' }));
+  const r = admitModule.admit({ github: w.github, slug: SLUG, number: 12, host: MACHINE, machine: lock.machineId(w.dir), dir: w.dir, process: shapes.loadProcess(), account: { name: 'primary', source: 'default' }, now: now(w), policy: {}, named: true });
+  assert.deepStrictEqual([r.waiting, r.text], ['questions', '5 questions wait for you in acme/widgets']);
 });
 
 test('AC1.1: four questions waiting gives no line', async (t) => {

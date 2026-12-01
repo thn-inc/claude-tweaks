@@ -146,7 +146,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   if (paused) floor.push(...pause.pauseLines(paused, { answers: answers.length, home: env.HOME }));
   if (!allowance.ok || !room.ok) floor.push(waitingText(allowance, account));
   for (const repo of repos) {
-    const k = cps.filter((cp) => cp.held && cp.item.startsWith(`${repo}#`)).length;
+    const k = cps.filter((cp) => checkpoint.waitsForYou(cp) && cp.item.startsWith(`${repo}#`)).length; // admit's own count
     if (k >= proc.waitingForYou) floor.push(`not admitting in ${collapse(repo, 100)}: ${k} questions wait for you`);
   }
   if (!live.running) {

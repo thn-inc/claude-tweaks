@@ -171,6 +171,10 @@ function readAll(dir, { accept = () => true, damaged = new Set() } = {}) {
 // A checkpoint's `item` ("owner/repo#N") -> { repo, number }, or null when it is not shaped so.
 const itemOf = (key) => { const m = /^(.+)#(\d+)$/.exec(typeof key === 'string' ? key : ''); return m ? { repo: m[1], number: Number(m[2]) } : null; };
 
+// Whether an item waits for the maintainer: held, or with a pending question (held or not). What admit counts against
+// `waitingForYou` and what `engine status`'s "not admitting" line counts: one predicate, so the two never differ.
+const waitsForYou = (cp) => Boolean(cp && (cp.held || cp.question));
+
 // Every readable checkpoint whose item is shaped "owner/repo#N" (itemOf), in folder order: what `engine status`, `engine
 // check` and `engine pause` read. `damaged` collects the folder names whose checkpoint cannot be read; they still hold one.
 const readItems = (dir, damaged = new Set()) => readAll(dir, { accept: (cp) => itemOf(cp.item) !== null, damaged });
@@ -239,6 +243,6 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, phaseOf,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, waitsForYou, phaseOf,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };
