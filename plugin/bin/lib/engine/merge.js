@@ -1,7 +1,7 @@
 'use strict';
 // The Merge station (#6386, storyboard 8): five code steps, read from the checkpoint's `last` like every other step.
 //   last review·read, routed (`reviewed`)             -> open      the engine's pull request, ready, never a draft
-//   last merge·open                                      -> ci        wait for the run the pull request started
+//   last merge·open                                      -> ci        wait for the run the pull request started (none starts for a conflict: that is the conflict trip, and its repeat)
 //   last merge·ci                                        -> facts     the six facts, against the card on the default branch now
 //   last merge·facts                                     -> land      squash merge, pinned to the commit CI ran and facts checked
 //   last merge·land                                      -> clean-up  the working copy, the branch, the claim
@@ -101,7 +101,8 @@ const latest = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b : 
 
 // ci and facts read the pull request first. A closed one is the engine's own close whose trip back a kill interrupted
 // (an admin's close or merge by hand is read as an answer before this, answers.handAction): ci repeats a red verdict's
-// trip, facts finishes the conflict trip; neither closes it again. A pull request merged, or closed by anyone but the
+// trip, or finishes the conflict trip when it has no run (a conflict starts none), and facts finishes the conflict trip;
+// none closes it again. A pull request merged, or closed by anyone but the
 // engine, that was not an admin's hand action is a fault of the setup naming it: never a trip, never an endless wait.
 function closedByOther(s, cp, pr) {
   if (pr.state === 'open') return null;
@@ -128,8 +129,10 @@ async function ciStep(s, cp, { tripBack, materialOf }) {
   const run = latest(runs.filter((r) => r.event === 'pull_request'));
   if (!run) {
     // GitHub starts no pull_request run for a pull request that conflicts with its base: a conflict is the conflict trip
-    // facts takes, not a missing run (a mergeability GitHub has not worked out yet waits as before)
-    if (pr.mergeable === false) {
+    // facts takes, not a missing run (a mergeability GitHub has not worked out yet waits as before). A closed pull request
+    // with no run is the engine's own close whose trip a kill interrupted (closedByOther sent every other close away, and a
+    // red verdict's trip still has its red run): GitHub reports no mergeability for it, so it is finished here.
+    if (pr.mergeable === false || pr.state === 'closed') {
       const paths = pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path);
       return conflictTrip(s, cp, { files: paths, where: CI, tripBack, materialOf });
     }

@@ -329,6 +329,24 @@ test('a pull request that conflicts when it opens starts no CI run: the conflict
   assert.ok(w.launches[1].input.includes('This change conflicts with the default branch in: src/a.js.'), w.launches[1].input);
 });
 
+test('a kill after the conflict trip closed the pull request at ci and before its move: the repeat finishes the trip, no no-ci-run hold', async (t) => {
+  const w = await opened(t);
+  w.sh(w.seed, 'commit', '--allow-empty', '-m', 'elsewhere');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  // the engine's own close (the fake's viewer), mergeable null as GitHub reports it for a closed pull request, no run, `last` still at ci's start
+  w.pulls.get(PR).state = 'closed';
+  w.prEvents.set(PR, [{ id: 7, event: 'closed', actor: { login: 'engine-bot', type: 'Bot' }, created_at: new Date(w.now).toISOString() }]);
+  w.tick(11 * 60 * 1000);
+  w.allowance(); // read again at the new time: the Build the trip starts needs a fresh allowance file
+  w.queue.push(edit('src/a.js', 'redone'));
+  assert.strictEqual(last(w), 'merge · open');
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => [e.step, e.reason]), [['ci', 'conflict']]);
+  assert.deepStrictEqual([kinds(w, 'held').length, kinds(w, 'waiting').length, merges(w).length], [0, 0, 0]);
+  assert.strictEqual(w.cp().branch, 'item/7-2');
+});
+
 test('removing auto:build stops the item at the next merge step with the end of every stop', async (t) => {
   const w = await opened(t);
   const cp = w.cp();
