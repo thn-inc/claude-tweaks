@@ -243,18 +243,19 @@ function finish(s, verdict) {
   return { end: 'accepted', reason: verdict, text };
 }
 
-// A verdict carried out. In order: a red take-out's revert pull request closed and its branch deleted (accept only), the
+// A verdict carried out. In order: a red take-out's revert pull request closed and its branch deleted (either verdict), the
 // label writes (accept only: accept:approved unless an admin's label is the verdict, then accept:pending off), the reply,
 // then one move. A failed write is a fault of the setup at `accept · ask` before the move: no reply, the question kept and
 // `lastAnswer` where it was, so the next pass carries the same verdict again (each write is safe to repeat, the reply is
 // found by its marker).
 function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
+  // either verdict ends the item, and an end leaves no pull request of its own open: the folder holds its only record
+  if (cp.takeOut && cp.takeOut.step === 'red') {
+    closePullIfOpen(s, cp.takeOut.pr, ASK);
+    const gone = pulls.deleteBranch(s.github, s.slug, cp.takeOut.branch);
+    if (!gone.ok) throw new SetupFault(`the revert branch could not be deleted: ${gone.detail}`, ASK);
+  }
   if (verdict === 'accept') {
-    if (cp.takeOut && cp.takeOut.step === 'red') {
-      closePullIfOpen(s, cp.takeOut.pr, ASK);
-      const gone = pulls.deleteBranch(s.github, s.slug, cp.takeOut.branch);
-      if (!gone.ok) throw new SetupFault(`the revert branch could not be deleted: ${gone.detail}`, ASK);
-    }
     if (!byLabel) {
       const on = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_APPROVED);
       if (!on.ok) throw new SetupFault(`the label ${ACCEPT_APPROVED} could not be put on: ${on.detail}`, ASK);
@@ -263,7 +264,7 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
     if (!off.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be taken off: ${off.detail}`, ASK);
   }
   replied();
-  mv(s, { question: null, verdict, ...(lastAnswer ? { lastAnswer } : {}), ...(verdict === 'accept' ? { takeOut: null } : {}) }, decidedEvent(ASK, verdict));
+  mv(s, { question: null, verdict, ...(lastAnswer ? { lastAnswer } : {}), takeOut: null }, decidedEvent(ASK, verdict));
   return finish(s, verdict);
 }
 

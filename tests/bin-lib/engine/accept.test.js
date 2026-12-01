@@ -521,6 +521,20 @@ test('accept closes a red take-out\'s revert pull request and deletes its branch
   assert.strictEqual(decideds(w).length, 1);
 });
 
+test('changes-requested closes a red take-out\'s revert pull request and deletes its branch too: nothing is left open', async (t) => {
+  const { w, mergeCommit } = await asked(t);
+  w.sh(w.seed, 'push', 'origin', 'trunk:refs/heads/revert/7-1');
+  w.pulls.set(60, { number: 60, state: 'open', head: 'revert/7-1', base: 'trunk' });
+  writeCp(w, { takeOut: { step: 'red', branch: 'revert/7-1', commit: mergeCommit, answer: 1, pr: 60 } });
+  const from = w.labels.length;
+  labelled(w, LABELS.ACCEPT_CHANGES_REQUESTED);
+  assert.strictEqual((await run(w)).reason, 'changes-requested');
+  assert.strictEqual(w.pulls.get(60).state, 'closed');
+  assert.ok(w.writes.some((x) => x.method === 'DELETE' && x.path === 'repos/acme/widgets/git/refs/heads/revert/7-1'));
+  assert.deepStrictEqual(labelWrites(w, from), [], 'labels left as v6 set them');
+  assert.deepStrictEqual(decideds(w).map((e) => e.decision), ['changes-requested']);
+});
+
 test('verdictFromLabels: the latest labeled row per label, an admin\'s and not the engine\'s, at or after the question, on the issue now', () => {
   const admin = (a) => a.login === 'boss' || a.login === 'engine-bot';
   const row = (id, name, login, at = AFTER) => ({ id, event: 'labeled', label: name, actor: { login, type: 'User' }, createdAt: at });
