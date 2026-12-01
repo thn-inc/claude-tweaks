@@ -554,3 +554,168 @@ test('verdictFromLabels: the latest labeled row per label, an admin\'s and not t
   assert.strictEqual(v({ events: [{ ...row(1, A, 'boss'), createdAt: null }], labels: [A] }), null);
   assert.strictEqual(v({ events: [{ ...row(1, A, 'boss'), actor: null }], labels: [A] }), null);
 });
+
+// ---- change ----
+
+// Through runItem, as the engine runs it: runMerge hands run-item's tripBack and materialOf to Accept. A run ends where Build
+// would start, once no question is left (a question kept on Build's start is a decided event still to write).
+const toBuild = (s, cp) => (checkpoint.phaseOf(cp) === 'implement' && !cp.question ? { end: 'at-build' } : null);
+const runOn = (w, { ctx, deps } = {}) => runWith(w, runItem, { ctx, deps: { beforeStep: toBuild, ...deps } });
+const sentBacks = (w) => w.events().filter((e) => e.kind === 'sent-back');
+const isClaimWrite = (x) => x.method === 'PUT' && /\/contents\/claims\/issue-7\.json/.test(x.path);
+const isReopen = (x) => x.method === 'PATCH' && x.path === 'repos/acme/widgets/issues/7' && x.fields.state === 'open';
+const NOT_CARRIED = 'This /answer could not be carried out:';
+// The question asked, and the writes so far (the admit's claim among them) forgotten.
+async function askedChange(t) {
+  const got = await asked(t);
+  got.w.writes.length = 0;
+  return got;
+}
+
+test('AC2.1: change claims the item before it reopens the issue, then builds on item/7-2 from main with the note', async (t) => {
+  const { w } = await askedChange(t);
+  const from = w.labels.length;
+  const c = answer(w, '/answer change handle the empty list too');
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  const claimAt = w.writes.findIndex(isClaimWrite);
+  const reopenAt = w.writes.findIndex(isReopen);
+  assert.ok(claimAt >= 0 && reopenAt > claimAt, `the claim (${claimAt}) before the reopen (${reopenAt})`);
+  assert.strictEqual(w.issues.get(7).state, 'OPEN');
+  const cp = w.cp();
+  assert.strictEqual(cp.branch, 'item/7-2');
+  assert.strictEqual(cp.base, w.sh(w.bare, 'rev-parse', 'refs/heads/trunk'), 'from main\'s head');
+  assert.strictEqual(cp.commit, cp.base);
+  assert.deepStrictEqual(cp.last, { station: 'build', step: 'implement', try: 0 });
+  assert.strictEqual(checkpoint.readMaterial(w.itemDir).note, 'handle the empty list too');
+  assert.deepStrictEqual(sentBacks(w).map((e) => [e.station, e.step, e.to, e.reason]), [['accept', 'ask', 'build', 'change']]);
+  assert.deepStrictEqual(decideds(w).map((e) => [e.station, e.step, e.decision, e.by]), [['accept', 'ask', 'change', 'maintainer']]);
+  assert.deepStrictEqual(replies(w).map((x) => x.body.split('\n')[0]), ['Carried out: /answer change.']);
+  assert.ok(labelWrites(w, from).some(([m, l]) => m === 'DELETE' && l === LABELS.ACCEPT_PENDING));
+  assert.ok(!w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING));
+  assert.strictEqual(cp.mergeCommit, null);
+  assert.strictEqual(cp.question, null);
+  assert.strictEqual(cp.pr, null);
+  assert.strictEqual(cp.pushed, false);
+  assert.strictEqual(cp.lastAnswer, c.id);
+  assert.strictEqual(cp.verdict ?? null, null);
+  assert.ok(fs.existsSync(w.itemDir), 'the item goes on');
+});
+
+test('a change answer starts the trip count and the worker bound again', async (t) => {
+  const { w } = await askedChange(t);
+  const ended = { outcome: 'ended', reason: null, card: 'done' };
+  writeCp(w, { roundTrips: 2, ends: [ended, ended, ended], restarts: { 'build.implement': 1 } });
+  answer(w, '/answer change once more');
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  const cp = w.cp();
+  assert.strictEqual(cp.roundTrips, 0);
+  assert.deepStrictEqual(cp.ends, []);
+  assert.deepStrictEqual(cp.restarts, {});
+  assert.strictEqual(sentBacks(w).length, 1, 'no third-trip hold');
+});
+
+test('a reopen that fails after the claim releases the claim and says so once', async (t) => {
+  const { w } = await askedChange(t);
+  const question = w.cp().question;
+  w.reopenDown = true;
+  const c = answer(w, '/answer change handle the empty list too');
+  assert.strictEqual((await runOn(w)).end, 'held');
+  assert.ok(w.writes.some(isClaimWrite), 'claimed first');
+  assert.strictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true);
+  const rs = replies(w).map((x) => x.body.split('\n')[0]);
+  assert.strictEqual(rs.length, 1, rs.join('\n'));
+  assert.ok(rs[0].startsWith(`${NOT_CARRIED} the issue could not be opened again (`), rs[0]);
+  assert.ok(rs[0].includes('The question is still open.'), rs[0]);
+  assert.strictEqual(sentBacks(w).length, 0);
+  assert.strictEqual(decideds(w).length, 0);
+  assert.deepStrictEqual(w.cp().question, question);
+  assert.strictEqual(w.cp().lastAnswer, c.id);
+  assert.strictEqual(w.issues.get(7).state, 'CLOSED');
+  const claims = w.writes.filter(isClaimWrite).length;
+  assert.strictEqual((await runOn(w)).end, 'held');
+  assert.strictEqual(w.writes.filter(isClaimWrite).length, claims, 'no second claim');
+  assert.strictEqual(replies(w).length, 1, 'no second reply');
+});
+
+test('a change answer while another run claims the issue gets one reply, and the question stays', async (t) => {
+  const { w } = await askedChange(t);
+  const question = w.cp().question;
+  const claimIssue = () => ({ ok: false, reason: 'claimed', detail: 'claimed by run elsewhere' });
+  const c = answer(w, '/answer change handle the empty list too');
+  assert.strictEqual((await runOn(w, { deps: { claimIssue } })).end, 'held');
+  const rs = replies(w).map((x) => x.body.split('\n')[0]);
+  assert.strictEqual(rs.length, 1);
+  assert.ok(rs[0].startsWith(`${NOT_CARRIED} the issue is claimed by another run.`), rs[0]);
+  assert.ok(!w.writes.some(isReopen));
+  assert.deepStrictEqual(w.cp().question, question);
+  assert.strictEqual(w.cp().lastAnswer, c.id);
+  assert.strictEqual((await runOn(w, { deps: { claimIssue } })).end, 'held');
+  assert.strictEqual(replies(w).length, 1, 'no second reply');
+  assert.strictEqual(decideds(w).length, 0);
+});
+
+test('a claim that cannot be written is a fault of the setup at accept · ask, with no reply and the answer kept', async (t) => {
+  const { w } = await askedChange(t);
+  const claimIssue = () => ({ ok: false, reason: 'transport', detail: 'reading the claim failed (HTTP 502)' });
+  answer(w, '/answer change handle the empty list too');
+  const r = await runOn(w, { deps: { claimIssue } });
+  assert.strictEqual(r.end, 'waiting', JSON.stringify(r));
+  assert.strictEqual(replies(w).length, 0);
+  assert.ok(!w.writes.some(isReopen));
+  assert.ok(w.cp().question);
+  assert.strictEqual(w.cp().lastAnswer ?? null, null);
+  assert.strictEqual((await runOn(w)).end, 'at-build', 'the next run carries it');
+  assert.deepStrictEqual(replies(w).map((x) => x.body.split('\n')[0]), ['Carried out: /answer change.']);
+});
+
+test('AC4.1: a change note of 2,001 characters gets one reply and nothing else; 2,000 is carried out', async (t) => {
+  const { w } = await askedChange(t);
+  const events = w.events().length;
+  answer(w, `/answer change ${'x'.repeat(2001)}`);
+  assert.strictEqual((await runOn(w)).end, 'held');
+  assert.deepStrictEqual(replies(w).map((x) => x.body.split('\n')[0]), [
+    'Your note is 2,001 characters; a worker is handed at most 2,000. Put the detail in a comment of its own, which the worker is not handed, or on the issue\'s body, and answer again with a shorter note.',
+  ]);
+  assert.ok(!w.writes.some(isClaimWrite), 'no claim');
+  assert.ok(!w.writes.some(isReopen), 'no reopen');
+  assert.strictEqual(w.events().length, events, 'no event');
+  assert.strictEqual((await runOn(w)).end, 'held');
+  assert.strictEqual(replies(w).length, 1, 'no second reply');
+  answer(w, `/answer change ${'y'.repeat(2000)}`);
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  assert.strictEqual(checkpoint.readMaterial(w.itemDir).note.length, 2000);
+  assert.deepStrictEqual(decideds(w).map((e) => e.decision), ['change']);
+});
+
+test('change closes a red take-out\'s revert pull request and deletes its branch before the claim', async (t) => {
+  const { w, mergeCommit } = await askedChange(t);
+  w.sh(w.seed, 'push', 'origin', 'trunk:refs/heads/revert/7-1');
+  w.pulls.set(60, { number: 60, state: 'open', head: 'revert/7-1', base: 'trunk' });
+  writeCp(w, { takeOut: { step: 'red', branch: 'revert/7-1', commit: mergeCommit, answer: 1, pr: 60 } });
+  answer(w, '/answer change handle the empty list too');
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  assert.strictEqual(w.pulls.get(60).state, 'closed');
+  const gone = w.writes.findIndex((x) => x.method === 'DELETE' && x.path === 'repos/acme/widgets/git/refs/heads/revert/7-1');
+  assert.ok(gone >= 0 && gone < w.writes.findIndex(isClaimWrite), 'the revert branch deleted before the claim');
+  assert.strictEqual(w.cp().takeOut, null);
+});
+
+test('a kill between the trip back and its decided event writes decided change once', async (t) => {
+  const { w } = await askedChange(t);
+  answer(w, '/answer change handle the empty list too');
+  let kills = 0;
+  const print = (l) => { if (l.includes('change → back to build') && kills++ === 0) throw new Error('killed after the trip back'); w.lines.push(l); };
+  await runOn(w, { deps: { print } });
+  assert.strictEqual(kills, 1, 'the kill happened');
+  assert.strictEqual(sentBacks(w).length, 1);
+  assert.strictEqual(decideds(w).length, 0);
+  assert.ok(w.cp().question, 'the question is kept on Build\'s start');
+  assert.deepStrictEqual(w.cp().last, { station: 'build', step: 'implement', try: 0 });
+  const claims = w.writes.filter(isClaimWrite).length;
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  assert.deepStrictEqual(decideds(w).map((e) => [e.station, e.step, e.decision]), [['accept', 'ask', 'change']]);
+  assert.strictEqual(sentBacks(w).length, 1);
+  assert.strictEqual(replies(w).length, 1);
+  assert.strictEqual(w.writes.filter(isClaimWrite).length, claims, 'nothing carried again');
+  assert.strictEqual(w.cp().question, null);
+});

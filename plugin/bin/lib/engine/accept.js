@@ -6,7 +6,9 @@
 //                                  `held` event
 //   a question        -> wait      read the answers on the issue, then v6's verdict labels; `accept` (or an admin's
 //                                  `accept:approved`) and an admin's `accept:changes-requested` are carried out: one move
-//                                  with `verdict` and a `decided` event, then the folder removed. With neither, an
+//                                  with `verdict` and a `decided` event, then the folder removed. `change <note>` claims
+//                                  the item, opens the issue again and sends it back to Build on a fresh branch from
+//                                  main (carryChange). With none of these, an
 //                                  `accept:pending` taken off by hand is put back once. No clock, nothing accepts by silence.
 //   a verdict         -> finish    a kill after the verdict's move: the folder removed, no second event or reply
 //
@@ -27,6 +29,7 @@ const files = require('./files');
 const findings = require('./findings');
 const holds = require('./holds');
 const workspace = require('./workspace');
+const claim = require('./claim');
 const { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, readComment, answerBatch, replier, decidedEvent } = require('./answers');
 const { stopped, interruptedEnd, mv, put, endWaits, closePullIfOpen, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
@@ -248,13 +251,18 @@ function finish(s, verdict) {
 // then one move. A failed write is a fault of the setup at `accept · ask` before the move: no reply, the question kept and
 // `lastAnswer` where it was, so the next pass carries the same verdict again (each write is safe to repeat, the reply is
 // found by its marker).
+// A red take-out's revert pull request closed and its branch deleted (both safe to repeat): an answer that ends the item, or
+// sends it back to Build, leaves no pull request of its own open.
+function closeRevert(s, cp) {
+  if (!cp.takeOut || cp.takeOut.step !== 'red') return;
+  closePullIfOpen(s, cp.takeOut.pr, ASK);
+  const gone = pulls.deleteBranch(s.github, s.slug, cp.takeOut.branch);
+  if (!gone.ok) throw new SetupFault(`the revert branch could not be deleted: ${gone.detail}`, ASK);
+}
+
 function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
   // either verdict ends the item, and an end leaves no pull request of its own open: the folder holds its only record
-  if (cp.takeOut && cp.takeOut.step === 'red') {
-    closePullIfOpen(s, cp.takeOut.pr, ASK);
-    const gone = pulls.deleteBranch(s.github, s.slug, cp.takeOut.branch);
-    if (!gone.ok) throw new SetupFault(`the revert branch could not be deleted: ${gone.detail}`, ASK);
-  }
+  closeRevert(s, cp);
   if (verdict === 'accept') {
     if (!byLabel) {
       const on = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_APPROVED);
@@ -268,6 +276,57 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
   return finish(s, verdict);
 }
 
+// `change <note>`, in order: a red take-out's revert closed; the claim (the issue is the engine's again before it is open,
+// so no queue takes it); the issue opened again; `accept:pending` off; a fresh branch `item/{N}-{run+1}` from main (the
+// run is the checkpoint's branch's); the reply; the trip back to Build with the note, the trip count and the worker bound
+// started again; then the `decided` event (a kill between the two moves is finished by answers.finishDecided in drive).
+// Another run's claim, or a reopen that fails (the claim released first), is one reply: the answer is used up
+// (`lastAnswer` past it), the question stays. A failed write otherwise is a fault of the setup at `accept · ask` before
+// any move: no reply, the answer read again next pass (the claim is adopted, the reopen and the label removal repeat
+// harmlessly, the reply is found by its marker). -> null: the loop goes on.
+async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replied, refuse }) {
+  closeRevert(s, cp);
+  const who = { github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId };
+  const claimed = (s.deps.claimIssue || claim.claimIssue)({ ...who, runId: s.ctx.runId, now: s.ctx.now });
+  const takes = takesLine(cp.question.offers);
+  if (!claimed.ok) {
+    if (claimed.reason !== 'claimed') throw new SetupFault(`the claim could not be written: ${claimed.detail}`, ASK);
+    refuse(REPLY.notCarried('the issue is claimed by another run', takes));
+    put(s, { lastAnswer: self });
+    s.say(s.scrub(`the change answer is not carried out: ${claimed.detail}`));
+    return null;
+  }
+  if (claimed.labelFailed) s.say(s.scrub(`the claim stands; ${claimed.labelFailed}`));
+  const opened = pulls.reopenIssue(s.github, s.slug, s.number);
+  if (!opened.ok) {
+    const released = claim.releaseClaim({ ...who, runId: s.ctx.runId, reason: 'reopen-failed', now: s.ctx.now });
+    if (!released.ok) s.say(s.scrub(`the claim stays: ${released.detail}`));
+    refuse(REPLY.notCarried(`the issue could not be opened again (${files.collapse(opened.detail, 200)})`, takes));
+    put(s, { lastAnswer: self });
+    s.say(s.scrub(`the change answer is not carried out: the issue could not be opened again (${opened.detail})`));
+    return null;
+  }
+  const off = pulls.removeLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
+  if (!off.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be taken off: ${off.detail}`, ASK);
+  if (await stopped(s.signal)) return interruptedEnd(s);
+  const baseRef = s.github.defaultBranch(s.slug);
+  const made = workspace.create({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run: workspace.runOf(cp.branch) + 1, baseRef });
+  if (made.leftover) s.say(`${made.leftover.length} earlier working copy folder(s) could not be deleted; the next start tries again`);
+  const startTree = workspace.headTree({ exec: s.exec, github: s.github, workDir: made.workDir });
+  replied();
+  // `question` stays until the decided event below clears it
+  const out = tripBack(s, cp, {
+    reason: 'change', where: ASK, tryNo: 1, startTree, added: [], resetTrips: true,
+    material: () => ({ ...materialOf(s, cp), note }),
+    patch: {
+      branch: made.branch, base: made.base, commit: made.base, pushed: false, pr: null, ciOnMain: null, allowed: null, mergeCommit: null,
+      lastAnswer: id, takeOut: null,
+    },
+  });
+  mv(s, { question: null }, decidedEvent(ASK, 'change'));
+  return out;
+}
+
 // ---- wait ----
 
 // A pass over an item whose question is asked. In order: the comments after the last one read (as answers.carry reads a
@@ -275,7 +334,7 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
 // told it was answered), then v6's verdict labels, and only then `accept:pending` put back when it was taken off by hand:
 // an admin who swapped it for a verdict label is read first, so the put-back never sets it beside a verdict. Nothing else
 // is written; no clock is read and nothing accepts by silence.
-async function waitingPass(s, cp) {
+async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
   const me = pulls.viewerLogin(s.github);
   const all = pulls.comments(s.github, s.slug, s.number);
   const batch = answerBatch(all, cp, me);
@@ -291,14 +350,20 @@ async function waitingPass(s, cp) {
     else if (parsed.kind === 'unusable' && Number.isInteger(parsed.length)) reply(`c${c.id}`, REPLY_ACCEPT.noteTooLong(parsed.length, NOTE_MAX));
     else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
     else if (parsed.kind === 'answer') {
-      // change and take-out are not carried out at Accept yet: the comment is left unread, and no label is read past it
-      if (parsed.word !== 'accept') { unread = true; break; }
+      // take-out is not carried out at Accept yet: the comment is left unread, and no label is read past it
+      if (parsed.word === 'take-out') { unread = true; break; }
       if (await stopped(s.signal)) return interruptedEnd(s);
       const replied = () => {
-        reply(`c${c.id}`, REPLY_ACCEPT.accepted(s.number));
+        reply(`c${c.id}`, parsed.word === 'accept' ? REPLY_ACCEPT.accepted(s.number) : REPLY.carried(parsed.word));
         for (const later of batch.slice(i + 1)) if (parseAnswer(later.body, offers).kind !== 'none') reply(`c${later.id}`, REPLY.already);
       };
-      return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: batch[batch.length - 1].id });
+      // past the newest comment of the read: the later answers in it were replied to as "already answered" by replied()
+      const id = batch[batch.length - 1].id;
+      if (parsed.word === 'change') {
+        const refuse = (text) => reply(`c${c.id}`, text);
+        return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse });
+      }
+      return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: id });
     }
     seen = c.id;
   }
@@ -329,11 +394,11 @@ async function waitingPass(s, cp) {
 
 // The third argument, { tripBack, materialOf } (run-item's, handed on by runMerge), is for the answers.
 // -> null to go on, else the run's result.
-async function runAccept(s, cp) {
+async function runAccept(s, cp, opts = {}) {
   if (await stopped(s.signal)) return interruptedEnd(s);
   if (cp.verdict) return finish(s, cp.verdict);
   if (!cp.question) return askAccept(s, cp);
-  return waitingPass(s, cp);
+  return waitingPass(s, cp, opts);
 }
 
 module.exports = {
