@@ -79,12 +79,13 @@ function world(t, opts = {}) {
     commentIds: 1000, commentsDown: false, commentReadsDown: false, commentNoId: false, userDown: false, pulls: new Map(), pullPatches: [], pullsDown: false,
     // Merge (#6386, Task 9): pull requests (w.pulls), workflow runs (w.runs: {id, event, status, conclusion, headSha, workflow?}),
     // their jobs (w.jobs: run id -> [{id, name, status, conclusion}]) and logs (w.logs: job id -> text), the issue's events
-    // (w.events_: GitHub's raw rows), collaborator permissions (w.permissions: login -> permission), every write gh made
+    // (w.events_: GitHub's raw rows, of every issue in w.issues), a pull request's own events (w.prEvents: number -> rows; the
+    // engine's own close adds one, as GitHub does), collaborator permissions (w.permissions: login -> permission), every write gh made
     // (w.writes: {method, path, fields}) and every git push with the pull requests open at that moment (w.pushes). A pull
     // request's `headAtMerge` is the head the merge call sees (a head that moves during the call); `w.mergeRefused` a 405.
     // `ghCap`: past this many fake gh calls the world throws and sets `overCap`, so an engine that loops (a step that never
     // moves, in a loop with no real await, which no test timeout can cut) ends the run instead of hanging the suite.
-    pullIds: 50, runs: [], jobs: new Map(), logs: new Map(), events_: [], permissions: {}, writes: [], pushes: [], mergeRefused: null,
+    pullIds: 50, runs: [], jobs: new Map(), logs: new Map(), events_: [], prEvents: new Map(), eventIds: 5000, permissions: {}, writes: [], pushes: [], mergeRefused: null,
     ghCalls: 0, ghCap: Infinity, overCap: false, ...opts,
   };
   let n = 0;
@@ -179,7 +180,17 @@ function world(t, opts = {}) {
       if (m) {
         const pr = w.pulls.get(Number(m[1]));
         if (!pr) return bad('gh: Not Found (HTTP 404)');
-        if (method === 'PATCH') { w.pullPatches.push({ number: Number(m[1]), ...fields }); if (!w.pullsDown) pr.state = fields.state || pr.state; return w.pullsDown ? bad('gh: Server Error (HTTP 502)') : ok('{}'); }
+        if (method === 'PATCH') {
+          w.pullPatches.push({ number: Number(m[1]), ...fields });
+          if (w.pullsDown) return bad('gh: Server Error (HTTP 502)');
+          if (fields.state === 'closed' && pr.state !== 'closed') {
+            const rows = w.prEvents.get(Number(m[1])) || [];
+            rows.push({ id: ++w.eventIds, event: 'closed', actor: { login: 'engine-bot', type: 'Bot' }, created_at: new Date(w.now).toISOString() });
+            w.prEvents.set(Number(m[1]), rows);
+          }
+          pr.state = fields.state || pr.state;
+          return ok('{}');
+        }
         return ok(JSON.stringify({ ...pullJson(pr), number: Number(m[1]) }));
       }
       m = /^repos\/[^/]+\/[^/]+\/actions\/workflows\/([^/]+)\/runs\?(.*)$/.exec(p);
@@ -203,7 +214,7 @@ function world(t, opts = {}) {
         return ok('');
       }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(p);
-      if (m) return lineList(w.events_);
+      if (m) return lineList(w.issues.has(Number(m[1])) ? w.events_ : (w.prEvents.get(Number(m[1])) || []));
       m = /^repos\/[^/]+\/[^/]+\/collaborators\/([^/]+)\/permission$/.exec(p);
       if (m) {
         const permission = w.permissions[decodeURIComponent(m[1])];

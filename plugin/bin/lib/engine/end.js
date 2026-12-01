@@ -1,11 +1,13 @@
 'use strict';
 // The end without a merge (#6386): every way an item ends with no merge (a `stop` answer, a removed `auto:build` grant,
 // a take-out at Accept) runs this one routine, in one fixed order, each step safe to repeat:
-//   1. one move: `ending` is the why, `question` is cleared, one `stopped` event (skipped when `ending` is already set);
+//   1. one move: `ending` is the why, `question` is cleared, one `stopped` event (skipped when `ending` is already set and
+//      `question` is clear: a stop answer sets `ending` first and leaves `question` for this move);
 //   2. the pull request is closed when there is one and it is open;
 //   3. one closing comment naming the kept branch and its last commit, unless the engine's own marked one is there;
 //   4. `ready` is removed when the end asks for it;
-//   5. the claim is released; a release that fails is said (`the claim stays: ...`), never thrown, and the folder stays;
+//   5. the claim is released; a release that fails is said (`the claim stays: ...`), never thrown, and the folder stays; a
+//      release whose label or comment failed is said too (`the claim is released; ...`);
 //   6. the item's folder is removed (the working copy and the checkpoint with it), only after the release went through.
 // A failed step 2-4 throws, and the checkpoint's `ending` is still there, so the next run repeats from step 2. The folder
 // goes last for that reason: once it is gone no checkpoint is left to repeat from, so a kill or a failed release before
@@ -31,7 +33,10 @@ function endWithoutMerge(s, cp, { why: passedWhy, where, removeReady }) {
   const current = checkpoint.readCheckpoint(s.itemDir) || cp;
   const recorded = current.ending !== undefined && current.ending !== null;
   const why = recorded ? current.ending : passedWhy;
-  if (!recorded) {
+  // a stop answer's move sets `ending` and leaves `question` for this move to clear: a repeat that still finds it writes
+  // the `stopped` event a kill took
+  const hasQuestion = current.question !== null && current.question !== undefined;
+  if (!recorded || hasQuestion) {
     mv(s, { ending: why, question: null }, { kind: 'stopped', ...where, reason: s.scrub(why) });
   }
   if (current.pr !== null && current.pr !== undefined && pulls.pull(s.github, s.slug, current.pr).state === 'open') {
@@ -49,8 +54,10 @@ function endWithoutMerge(s, cp, { why: passedWhy, where, removeReady }) {
     if (!removed.ok) throw fault('the ready label could not be removed', removed);
   }
   const released = releaseClaim({ github: s.github, slug: s.slug, number: s.number, runId: s.ctx.runId, reason: why, now: s.ctx.now, host: s.machine, machine: s.machineId });
-  if (released.ok) workspace.remove(s.itemDir);
-  else s.say(s.scrub(`the claim stays: ${released.detail}`));
+  if (released.ok) {
+    workspace.remove(s.itemDir);
+    if (released.labelFailed) s.say(s.scrub(`the claim is released; ${released.labelFailed}`));
+  } else s.say(s.scrub(`the claim stays: ${released.detail}`));
   return { end: 'stopped', reason: why, text: s.scrub(`stopped; the branch ${current.branch} is kept at ${current.commit.slice(0, 7)}`) };
 }
 

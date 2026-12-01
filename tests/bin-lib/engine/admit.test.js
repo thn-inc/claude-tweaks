@@ -299,6 +299,20 @@ test('a checkpoint with a pending question counts toward the five', () => {
   assert.deepStrictEqual(eventLines(w), []);
 });
 
+test('queued: a tested item at a Merge step is still being worked; one waiting at Accept is not', () => {
+  const at = (step) => ({ tested: true, ends: [], last: { station: 'merge', step, try: 1 } });
+  const w = world();
+  seedItem(w, 60, at('clean-up'));
+  assert.strictEqual(run(w).ok, true, 'merged and waiting at Accept');
+  for (const [number, cp] of [[61, at('ci')], [62, { tested: true, ends: [], last: { station: 'review', step: 'read', try: 1 } }]]) {
+    const one = world();
+    seedItem(one, number, cp);
+    const r = run(one);
+    assert.deepStrictEqual([r.ok, r.queued], [false, true], JSON.stringify(cp.last));
+    assert.match(r.text, new RegExp(`acme/widgets#${number} is being worked`));
+  }
+});
+
 test('queued: another item in the repository that is neither held nor tested; no event', () => {
   const w = world();
   seedItem(w, 50, { held: heldQ });

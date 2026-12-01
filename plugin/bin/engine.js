@@ -15,12 +15,15 @@
 //   - No engine runs: this process becomes it, says so, writes the events that moves of a killed engine left unwritten (of
 //     every item, the held and the tested ones too), and works the named items one after another (the list is saved, so
 //     a second `engine once` takes the ones not yet taken), then every checkpoint it holds. Between steps it takes the
-//     requests the other commands wrote. An item that waits for room (`tokens`, `no-allowance`) keeps the process up: the
-//     allowance file is read again once a minute, and the item goes on by itself. An item that waits for something else
-//     (`setup`, `questions`) ends its own run with one line, and the engine goes on with the rest; the exit code is then
-//     non-zero. An item queued behind another of its repository is tried again whenever an item ends, and an item named
-//     again by a request is tried again whatever it ended with. A held or tested item is never run again by this part: named
-//     again, it prints one line saying so, and a held one makes the exit code non-zero.
+//     requests the other commands wrote. An item that waits for room (`tokens`, `no-allowance`) or for its pull request's CI
+//     run (`ci`) keeps the process up: the allowance file and the run are read again once a minute, and the item goes on by
+//     itself. An item that waits for something else (`setup`, `questions`) ends its own run with one line, and the engine
+//     goes on with the rest; the exit code is then non-zero. An item queued behind another of its repository is tried again
+//     whenever an item ends, and an item named again by a request is tried again whatever it ended with. A held item with a
+//     question has its answers read on every start and once a minute while the process is up for another item, but it does
+//     not keep the process up itself; it makes the exit code non-zero. A tested item goes on only while it is at Merge;
+//     past Test with no Merge step ahead (or waiting at Accept) it is never run again by this part: named again, it prints
+//     one line saying so.
 //     A fault of the setup (two silences in a row, a second restart in the same step) ends the whole run: one line, exit 1,
 //     and the named items not yet taken keep their place for the next `engine once`.
 //   - The allowance gate. With no fresh allowance file (missing, unreadable, with no reserve, older than ten minutes, or
@@ -46,6 +49,7 @@ const checkpoint = require('./lib/engine/checkpoint');
 const shapes = require('./lib/engine/shapes');
 const report = require('./lib/engine/report');
 const { runItem } = require('./lib/engine/run-item');
+const { atMerge } = require('./lib/engine/merge');
 const { stopped } = require('./lib/engine/item-state');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
@@ -227,10 +231,11 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   const waiting = new Set(); // items that wait for room: tried again once a minute
   const again = new Set(); // those, on the minute after: their wait is not said a second time
   const queued = new Set(); // items behind another of their repository: tried again when an item ends
+  const asked = new Set(); // held items whose answers were read: read again on the minute, which they do not keep up
   let failed = false;
 
-  // A move a killed engine left half-written is completed before anything is taken: a held or tested item is never run again,
-  // so nothing later would write its last event. A folder whose checkpoint is another item's is left alone.
+  // A move a killed engine left half-written is completed before anything is taken: a held or tested item may not be run
+  // again, so nothing later would write its last event. A folder whose checkpoint is another item's is left alone.
   for (const name of itemFolders(dir)) {
     const item = path.join(dir, 'items', name);
     let cp;
@@ -249,7 +254,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       save: (req) => {
         const entries = paths.namedFromRequest(req);
         paths.addNamed(dir, entries);
-        for (const e of entries) for (const set of [settled, waiting, queued]) set.delete(`${e.repo}#${e.number}`);
+        for (const e of entries) for (const set of [settled, waiting, queued, asked]) set.delete(`${e.repo}#${e.number}`);
       },
     });
     for (const b of taken.bad) out(`a hand-over request was not valid and was removed (${collapse(b.file, 60)}: ${collapse(b.error, 100)})`);
@@ -266,7 +271,9 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
         continue;
       }
       const m = cp && typeof cp.item === 'string' ? /^([^#\s]+\/[^#\s]+)#([1-9]\d*)$/.exec(cp.item) : null;
-      if (!m || cp.held || cp.tested === true || settled.has(cp.item) || waiting.has(cp.item)) continue;
+      // a held item with a question is read again (its answers), a tested one only while it is at Merge
+      const idle = cp && (cp.held ? !cp.question : cp.tested === true && !atMerge(cp));
+      if (!m || idle || settled.has(cp.item) || waiting.has(cp.item) || asked.has(cp.item)) continue;
       const entry = named.find((e) => e.repo === m[1] && e.number === Number(m[2]));
       return { repo: m[1], number: Number(m[2]), named: false, host: entry ? entry.host || HUB : null };
     }
@@ -282,8 +289,9 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     if (!item) {
       if (waiting.size === 0) return { failed: failed || queued.size > 0 };
       await deps.sleep(MINUTE, signal);
-      for (const k of waiting) again.add(k);
+      for (const k of [...waiting, ...asked]) again.add(k);
       waiting.clear();
+      asked.clear();
       continue;
     }
     const key = `${item.repo}#${item.number}`;
@@ -317,7 +325,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     if (result.stop) return { failed: true, fault: true };
     if (result.end === 'waiting' && STAY_UP.has(result.reason)) { waiting.add(key); continue; }
     if (result.end === 'waiting' && result.reason === 'queued') { queued.add(key); continue; }
-    settled.add(key);
+    if (result.end === 'held') asked.add(key); else settled.add(key);
     queued.clear();
     if (result.end === 'faulted' || result.end === 'refused' || result.end === 'waiting' || (result.end === 'held' && result.before)) failed = true;
   }

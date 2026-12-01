@@ -34,7 +34,8 @@ const { releaseClaim } = require('./claim');
 const { MAX_AGE_MS } = require('./allowance');
 const { FINDINGS_FILE } = require('./findings');
 const { ensureCopy } = require('./step-start');
-const { at, stopped, interruptedEnd, mv, put, waitFor, waitSetup, hold, SetupFault } = require('./item-state');
+const { at, commitMessage, stopped, interruptedEnd, mv, put, waitFor, waitSetup, hold, SetupFault } = require('./item-state');
+const { lastClosed } = require('./answers');
 
 const { LABELS } = require('../issues/record-vocabulary');
 
@@ -65,13 +66,13 @@ function phaseOfMerge(cp) {
   return null;
 }
 
+// At a Merge step still to run (not yet waiting at Accept): the item is being worked, tested or not.
+const atMerge = (cp) => !['accept', null].includes(phaseOfMerge(cp));
+
 const outputMax = (s) => s.proc.worker.commandOutput;
 const say = (s, text) => s.say(s.scrub(text));
-// The pull request's title, and the squash commit's: the issue's title cut, never the issue number after it; scrubbed.
-function titleOf(s) {
-  const suffix = `(#${s.number})`;
-  return s.scrub(`${files.collapse(checkpoint.readAdmit(s.itemDir).issue.title, 120 - suffix.length - 1)} ${suffix}`.trim());
-}
+// The pull request's title, and the squash commit's: Build's commit subject, scrubbed.
+const titleOf = (s) => s.scrub(commitMessage(s));
 const finished = (s, where, began) => ({ kind: 'finished', ...where, try: 1, outcome: 'passed', ms: Math.max(0, s.now() - began) });
 
 function closeOpen(s, number, where) {
@@ -83,10 +84,16 @@ function closeOpen(s, number, where) {
 
 // ---- open ----
 
+// The default branch's head is recorded before the pull request is opened: a kill between the open and its move finds the
+// pull request open and keeps the head its CI ran against (a later head would hide a move of main from the merge answer).
 function openStep(s, cp) {
   const began = s.now();
   const baseRef = s.github.defaultBranch(s.slug);
-  const ciOnMain = pulls.branchHead(s.github, s.slug, baseRef);
+  let { ciOnMain } = cp;
+  if (typeof ciOnMain !== 'string') {
+    ciOnMain = pulls.branchHead(s.github, s.slug, baseRef);
+    put(s, { ciOnMain });
+  }
   let pr = pulls.findOpenPull(s.github, s.slug, cp.branch);
   const reused = pr !== null;
   if (!pr) {
@@ -105,11 +112,22 @@ function openStep(s, cp) {
 const latest = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b : a), null);
 
 // ci and facts read the pull request first. A closed one is the engine's own close whose trip back a kill interrupted
-// (an admin's close by hand is read as an answer before this, Task 10): ci repeats a red verdict's trip, facts finishes
-// the conflict trip; neither closes it again.
+// (an admin's close or merge by hand is read as an answer before this, answers.handAction): ci repeats a red verdict's
+// trip, facts finishes the conflict trip; neither closes it again. A pull request merged, or closed by anyone but the
+// engine, that was not an admin's hand action is a fault of the setup naming it: never a trip, never an endless wait.
+function closedByOther(s, cp, pr) {
+  if (pr.state === 'open') return null;
+  if (pr.merged) return `pull request #${cp.pr} was merged, not by the engine and not by an account with admin rights; the engine does not go on from it`;
+  const closed = lastClosed(pulls.issueEvents(s.github, s.slug, cp.pr));
+  if (closed && closed.actor && closed.actor.login === pulls.viewerLogin(s.github)) return null;
+  return `pull request #${cp.pr} was closed, not by the engine and not by an account with admin rights; the engine does not go on from it`;
+}
+
 async function ciStep(s, cp, { tripBack, materialOf }) {
   const began = s.now();
   const pr = pulls.pull(s.github, s.slug, cp.pr);
+  const other = closedByOther(s, cp, pr);
+  if (other) return waitSetup(s, other, CI);
   const { ci } = checkpoint.readAdmit(s.itemDir).projectCard;
   const runs = pulls.runsFor(s.github, s.slug, { workflow: ci.workflow, headSha: cp.commit });
   if (runs.some((r) => r.event === 'push')) {
@@ -188,7 +206,9 @@ function printFacts(s, rows) {
 async function factsStep(s, cp, labels, { tripBack, materialOf }) {
   const began = s.now();
   const pr = pulls.pull(s.github, s.slug, cp.pr);
-  if (pr.state === 'closed' && !pr.merged) {
+  const other = closedByOther(s, cp, pr);
+  if (other) return waitSetup(s, other, FACTS);
+  if (pr.state === 'closed') {
     // only the conflict trip closes the pull request here: a kill before its move left it closed, so it is finished
     const paths = pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path);
     return conflictTrip(s, cp, { files: paths, where: FACTS, tripBack, materialOf });
@@ -338,4 +358,4 @@ async function runMerge(s, cp, { phase, tripBack, materialOf }) {
   return cleanUpStep(s, cp);
 }
 
-module.exports = { mergeReady, phaseOfMerge, runMerge, conflictTrip };
+module.exports = { mergeReady, phaseOfMerge, atMerge, runMerge, conflictTrip };

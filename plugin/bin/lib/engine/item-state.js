@@ -81,6 +81,13 @@ const at = (s) => ({ exec: s.exec, github: s.github, workDir: s.workDir });
 const ev = (s, fields) => ({ repo: s.slug, item: s.number, ...fields });
 const stepWord = (where) => `${where.station} · ${where.step}`;
 
+// The commit's subject, and the pull request's and the squash commit's title: at most 120 characters, the issue's title cut,
+// never the issue number after it.
+function commitMessage(s) {
+  const suffix = `(#${s.number})`;
+  return `${collapse(checkpoint.readAdmit(s.itemDir).issue.title, 120 - suffix.length - 1)} ${suffix}`.trim();
+}
+
 // ---- a stop of the engine ----
 
 const turn = () => new Promise((resolve) => { setImmediate(resolve); });
@@ -160,11 +167,14 @@ function cutAtLine(text, max) {
 // A hold is one question posted on the issue (holds.js), asked before the move: a question that cannot be posted holds
 // nothing. desc: { reason, where (IMPLEMENT when absent), found: [lines], checked, reading?, atFacts?, pr?, extra? (more
 // fields of `held`) }. The checkpoint's `held.text` is the first found line; the event carries the whole question.
+// `asking` names the question before it is posted and the move clears it: a kill between the two leaves a posted question
+// with no hold, which the next pass withdraws (withdrawAsking) before it goes on; a hold raised again then asks anew.
 const PRINT_LINE_MAX = 300;
 function hold(s, desc) {
   const { reason, where = IMPLEMENT, found, extra = {} } = desc;
   if (!shapes.HELD_REASONS.includes(reason)) throw new Error(`${reason} is not a held reason`);
   const cp = checkpoint.readCheckpoint(s.itemDir);
+  put(s, { asking: { ask: ((cp && cp.asked) || 0) + 1, reason } });
   // A question that is not asked leaves no engine behind: the next run must not read a dead one as a restart.
   let asked;
   try { asked = holds.ask(s, cp, { ...desc, where }); } catch (err) {
@@ -176,7 +186,8 @@ function hold(s, desc) {
     throw new SetupFault(`the question could not be posted: ${asked.detail}`, where);
   }
   const one = collapse(s.scrub(found[0]), 400);
-  mv(s, { held: { reason, text: one, ...extra }, question: { id: asked.id, kind: reason, offers: asked.offers }, asked: asked.ask, worker: null, engine: null },
+  const question = { id: asked.id, kind: reason, offers: asked.offers, where: { station: where.station, step: where.step } };
+  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null },
     { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX) });
   s.say(`${stepWord(where)}    held (${reason}):`);
   // the question's own lines keep their columns (s.say would collapse them); the marker line is the comment's alone
@@ -189,6 +200,15 @@ function hold(s, desc) {
   return { end: 'held', reason, text: one };
 }
 
+// A question `asking` names with no hold after it: withdrawn in one marked line when it was posted, and the next question
+// takes a number of its own. A post that fails is a fault of the setup at the item's last step.
+function withdrawAsking(s, cp) {
+  const r = holds.withdraw(s, cp.asking);
+  if (!r.ok) throw new SetupFault(`the question could not be withdrawn: ${r.detail}`, { station: cp.last.station, step: cp.last.step });
+  put(s, { asking: null, ...(r.found ? { asked: Math.max(cp.asked || 0, cp.asking.ask) } : {}) });
+  if (r.posted) s.say(`question ${cp.asking.ask} (${cp.asking.reason}) was withdrawn: the item went on without it`);
+}
+
 // One line and a result. `stop` is true for a fault that ends the whole engine run, not only the item's (storyboard 13).
 function faulted(s, reason, text, { stop = false } = {}) {
   s.say(text);
@@ -196,6 +216,6 @@ function faulted(s, reason, text, { stop = false } = {}) {
 }
 
 module.exports = {
-  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stopped, stopReason, interruptedEnd, mv, put, running,
-  endWaits, waitFor, waitSetup, allowanceGate, hold, faulted,
+  MACHINE, SetupFault, messageOf, makeState, at, stepWord, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, faulted,
 };

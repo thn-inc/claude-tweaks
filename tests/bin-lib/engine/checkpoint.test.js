@@ -118,7 +118,31 @@ test('an old checkpoint without the merge keys loads', () => {
   const { i } = item();
   cp.writeCheckpoint(i, EXAMPLE, NOW);
   const read = cp.readCheckpoint(i);
-  for (const key of ['ciOnMain', 'question', 'lastAnswer', 'mergeCommit', 'allowed', 'asked']) assert.ok(!(key in read), key);
+  for (const key of ['ciOnMain', 'question', 'lastAnswer', 'mergeCommit', 'allowed', 'asked', 'updating', 'asking']) assert.ok(!(key in read), key);
+  // a question written before it named its step loads as it is
+  const old = { id: 12, kind: 'gap', offers: ['change', 'stop'] };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { question: old }), NOW);
+  assert.deepStrictEqual(cp.readCheckpoint(i).question, old);
+});
+
+test('updating, asking and a question\'s where round trip; a wrong one is refused with the key named', () => {
+  const { i } = item();
+  const extra = { updating: 'abc', asking: { ask: 2, reason: 'guarded-file' }, question: { id: 12, kind: 'guarded-file', offers: ['merge', 'change', 'stop'], where: { station: 'merge', step: 'facts' } } };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, extra), NOW);
+  assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...extra, at: undefined });
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { updating: null, asking: null }), NOW);
+  assert.deepStrictEqual([cp.readCheckpoint(i).updating, cp.readCheckpoint(i).asking], [null, null]);
+  const refused = [
+    ['updating', 5, /updating must be/],
+    ['asking', { ask: 0, reason: 'gap' }, /asking must be/],
+    ['asking', { ask: 1, reason: 'nope' }, /asking must be/],
+    ['asking', 'q1', /asking must be/],
+    ['question', { id: 1, kind: 'gap', offers: [], where: { station: 'merge' } }, /question must be/],
+    ['question', { id: 1, kind: 'gap', offers: [], where: 'merge · facts' }, /question must be/],
+  ];
+  for (const [key, bad, re] of refused) {
+    assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), re, `${key} ${JSON.stringify(bad)}`);
+  }
 });
 
 test('engine takes a null boot id (unreadable) and refuses a missing or non-string one', () => {

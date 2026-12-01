@@ -147,13 +147,15 @@ test('a post that reports no comment id is not asked', (t) => {
 test('a failing clear of the engine does not mask the error that ended the question', (t) => {
   const { w, s } = seeded(t, RUNNING);
   w.commentReadsDown = true;
-  fs.chmodSync(w.itemDir, 0o500);
+  // the folder turns read-only at the comments read: `asking` was written before it, the clear after it is refused
+  const real = s.github;
+  s.github = { ...real, api: (args) => { if (args.some((a) => /\/comments$/.test(a))) fs.chmodSync(w.itemDir, 0o500); return real.api(args); } };
   try {
+    assert.throws(() => hold(s, desc()), (err) => err.name === 'GithubError');
     // the injected failure must be real: a write into the folder is refused (a root user, or a platform without modes, is not)
     let refused = false;
     try { fs.writeFileSync(path.join(w.itemDir, 'probe'), 'x'); fs.rmSync(path.join(w.itemDir, 'probe')); } catch { refused = true; }
-    if (!refused) { t.skip('the folder stays writable here (root or no file modes): the clear cannot be made to fail'); return; }
-    assert.throws(() => hold(s, desc()), (err) => err.name === 'GithubError');
+    if (!refused) t.skip('the folder stays writable here (root or no file modes): the clear could not be made to fail');
   } finally { fs.chmodSync(w.itemDir, 0o700); }
 });
 
@@ -214,8 +216,20 @@ test('a second hold of the same reason in the same visit posts a new question', 
   assert.strictEqual(w.cp().asked, 2);
   const posted = questions(w);
   assert.deepStrictEqual(posted.map((c) => c.body.split('\n').pop()), ['<!-- engine-question widgets#7 q1 gap -->', '<!-- engine-question widgets#7 q2 gap -->']);
-  assert.deepStrictEqual([w.cp().question, posted[1].id !== firstId], [{ id: posted[1].id, kind: 'gap', offers: ['change', 'stop'] }, true]);
+  assert.deepStrictEqual([w.cp().question, posted[1].id !== firstId], [{ id: posted[1].id, kind: 'gap', offers: ['change', 'stop'], where: { station: 'build', step: 'implement' } }, true]);
   const held = w.events().filter((e) => e.kind === 'held');
   assert.deepStrictEqual(held.map((e) => e.text), posted.map((c) => c.body), 'each held event carries its posted question');
   assert.ok(w.lines.some((l) => l === '#7  The rule for this kind of hold: change, with the worker\'s own suggested reading as the note, named as the worker\'s.'), w.lines.join('\n'));
+});
+
+test('a model\'s text posted in a question notifies no one: each @word is in a code span', (t) => {
+  const { w, s } = seeded(t);
+  hold(s, desc({
+    found: ['the worker met a gap it cannot settle: ask @someone first?', "the worker's own suggested reading: as @org/team said"],
+    reading: '@someone wrote it; mail a@b.example; `@kept` stays',
+  }));
+  const body = questions(w)[0].body;
+  assert.ok(body.includes('ask `@someone` first?') && body.includes('as `@org/team` said'), body);
+  assert.ok(body.includes('"`@someone` wrote it; mail a@b.example; `@kept` stays"'), body);
+  assert.doesNotMatch(body, /(^|[^`A-Za-z0-9_])@(someone|org)/m, 'no bare @word left');
 });

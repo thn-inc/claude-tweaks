@@ -246,15 +246,16 @@ test('the start of an engine sweeps what a killed one left: a stranded temporary
   assert.ok(!fs.existsSync(tmp));
 });
 
-test('a held item is not run again, and the engine exits 0 with nothing left', async (t) => {
+test('a held item is read again for its answers by a bare engine once, runs no worker, and does not keep the engine up', async (t) => {
   const w = world(t);
   w.queue.push({ ...edit(), card: cardText('gap', { open: 'Which?', reading: 'this' }) });
   const first = cli(w);
   assert.strictEqual(await engine.run(['once', '#7'], first.deps), 0, 'a hold is a stop that names its reason, not a fault');
   assert.ok(text(first.out).includes('held (gap)'));
   const second = cli(w);
-  assert.strictEqual(await engine.run(['once'], second.deps), 0);
-  assert.strictEqual(w.launches.length, 1);
+  assert.strictEqual(await engine.run(['once'], second.deps), 1, 'a held item makes the exit code non-zero');
+  assert.ok(text(second.out).includes('held (gap)'), text(second.out));
+  assert.deepStrictEqual([w.launches.length, second.state.slept.length], [1, 0]);
 });
 
 test('a held item named again says why it is held, exit 1; a tested one says so, exit 0; neither runs again', async (t) => {
@@ -302,13 +303,15 @@ test('a kill between the write that holds or ends an item and its event: a bare 
     w.queue.push(queue());
     const pending = await killedAtLastEvent(t, w, isLast);
     assert.ok(w.cp()[key]);
-    const before = [w.launches.length, w.testRuns.length, w.reads.length];
+    // a held item's answers are read again (exit 1, it waits for a person); a tested one is not touched
+    const code = key === 'held' ? 1 : 0;
+    const before = [w.launches.length, w.testRuns.length, ...(key === 'held' ? [] : [w.reads.length])];
     const bare = cli(w);
-    assert.strictEqual(await engine.run(['once'], bare.deps), 0, text(bare.out));
+    assert.strictEqual(await engine.run(['once'], bare.deps), code, text(bare.out));
     assert.deepStrictEqual(w.events().slice(-1), [pending], key);
     assert.strictEqual(w.cp().pending, undefined);
-    assert.deepStrictEqual([w.launches.length, w.testRuns.length, w.reads.length], before, 'nothing is started or read');
-    assert.strictEqual(await engine.run(['once'], cli(w).deps), 0);
+    assert.deepStrictEqual([w.launches.length, w.testRuns.length, ...(key === 'held' ? [] : [w.reads.length])], before, 'nothing is started');
+    assert.strictEqual(await engine.run(['once'], cli(w).deps), code);
     assert.strictEqual(w.events().filter((e) => e.key === pending.key).length, 1);
   }
 });

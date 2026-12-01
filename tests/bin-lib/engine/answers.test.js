@@ -54,8 +54,10 @@ test('an answer that cannot be used names why', () => {
   assert.deepStrictEqual(why('/answer merge please'), { kind: 'unusable', why: '`merge` takes no note' });
   assert.deepStrictEqual(why('/answer change'), { kind: 'unusable', why: 'change needs a note' });
   assert.deepStrictEqual(why('/answer change  \r\n  '), { kind: 'unusable', why: 'change needs a note' });
-  assert.deepStrictEqual(why('/answer merg'), { kind: 'unusable', why: 'merg is not an answer word' });
-  assert.deepStrictEqual(why('/answer Merge'), { kind: 'unusable', why: 'Merge is not an answer word' });
+  // the comment's own word is never repeated: an @word there would notify an account from the engine's reply
+  for (const body of ['/answer merg', '/answer Merge', '/answer @someone', '/answer @someone merge']) {
+    assert.deepStrictEqual(why(body), { kind: 'unusable', why: 'the word after /answer is not an answer word' }, body);
+  }
   assert.deepStrictEqual(why('/answer'), { kind: 'unusable', why: '/answer needs a word' });
   assert.deepStrictEqual(why(`/answer change ${'x'.repeat(2001)}`),
     { kind: 'unusable', why: 'the note is 2001 characters; the limit is 2000' });
@@ -69,7 +71,7 @@ test('a word the question does not offer cannot be used', () => {
     { kind: 'unusable', why: 'this question does not take merge' });
   assert.strictEqual(parseAnswer('/answer stop', ['change', 'stop']).kind, 'answer');
   assert.deepStrictEqual(parseAnswer('/answer constructor', ALL),
-    { kind: 'unusable', why: 'constructor is not an answer word' });
+    { kind: 'unusable', why: 'the word after /answer is not an answer word' });
 });
 
 test('NOTE_MAX is the process data note limit', () => {
@@ -191,14 +193,18 @@ test('an answer that cannot be used gets one reply listing what the question tak
   const { question } = w.cp();
   comment(w, '/answer merg');
   comment(w, '/answer change');
+  comment(w, '/answer @someone');
   await go(w);
   assert.deepStrictEqual(replies(w), [
-    'That answer cannot be used: merg is not an answer word. This question takes: /answer merge, /answer change <note>, /answer stop.',
+    'That answer cannot be used: the word after /answer is not an answer word. This question takes: /answer merge, /answer change <note>, /answer stop.',
     'That answer cannot be used: change needs a note. This question takes: /answer merge, /answer change <note>, /answer stop.',
+    'That answer cannot be used: the word after /answer is not an answer word. This question takes: /answer merge, /answer change <note>, /answer stop.',
   ]);
+  const mine = w.comments.filter((c) => c.login === 'engine-bot').map((c) => c.body);
+  assert.ok(mine.every((b) => !b.includes('@someone')), 'no engine comment names the account');
   unchanged(w, question.id);
   await go(w);
-  assert.strictEqual(replies(w).length, 2);
+  assert.strictEqual(replies(w).length, 3);
 });
 
 test('first valid answer wins; a later one draws one already-answered reply', async (t) => {
@@ -209,7 +215,8 @@ test('first valid answer wins; a later one draws one already-answered reply', as
   const r = await go(w);
   assert.strictEqual(r.end, 'merged', JSON.stringify(r));
   assert.deepStrictEqual(replies(w), ['Carried out: /answer merge.', ALREADY]);
-  assert.deepStrictEqual(kinds(w, 'decided').map((e) => [e.decision, e.by, e.station, e.step]), [['merge', 'maintainer', 'merge', 'ci']]);
+  // the step the hold was raised at, not the item's last step (merge · ci)
+  assert.deepStrictEqual(kinds(w, 'decided').map((e) => [e.decision, e.by, e.station, e.step]), [['merge', 'maintainer', 'merge', 'facts']]);
   assert.strictEqual(kinds(w, 'stopped').length, 0);
   await go(w);
   assert.deepStrictEqual([replies(w).length, kinds(w, 'decided').length], [2, 1]);
@@ -235,14 +242,12 @@ test('a restart after an answer was carried out does not carry it out twice', as
     const w = await held(tt);
     comment(w, '/answer merge');
     let dead = false;
-    const github = {
-      ...w.github,
-      api: (args) => {
-        if (!dead && args.some((a) => /\/pulls\/50\/files$/.test(a)) && replies(w).length > 0) { dead = true; throw new Error('killed here'); }
-        return w.github.api(args);
-      },
+    // the clock is read first by the move's event: a throw there is a kill after the reply, before anything is written
+    const now = () => {
+      if (!dead && replies(w).length > 0 && kinds(w, 'decided').length === 0) { dead = true; throw new Error('killed here'); }
+      return new Date(w.now);
     };
-    const killed = await go(w, { ctx: { github } });
+    const killed = await go(w, { ctx: { now } });
     assert.ok(dead, 'killed after the reply');
     assert.notStrictEqual(killed.end, 'merged');
     assert.deepStrictEqual([kinds(w, 'decided').length, replies(w).length, w.cp().held.reason], [0, 1, 'guarded-file']);
@@ -275,4 +280,19 @@ test('a paused engine carries out no answer', async (t) => {
   assert.deepStrictEqual(replies(w), []);
   unchanged(w, question.id);
   assert.strictEqual((await go(w)).end, 'stopped', 'carried out once the engine is not paused');
+});
+
+test('the decided and stopped events name the step the hold was raised at; a question written before it had one, the last step', async (t) => {
+  const named = await held(t);
+  assert.deepStrictEqual(named.cp().question.where, { station: 'merge', step: 'facts' });
+  comment(named, '/answer stop');
+  assert.strictEqual((await go(named)).end, 'stopped');
+  assert.deepStrictEqual([...kinds(named, 'decided'), ...kinds(named, 'stopped')].map((e) => [e.kind, e.step]), [['decided', 'facts'], ['stopped', 'facts']]);
+  const w = await held(t);
+  const cp = w.cp();
+  const { where, ...old } = cp.question; // eslint-disable-line no-unused-vars
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...cp, question: old }));
+  comment(w, '/answer stop');
+  assert.strictEqual((await go(w)).end, 'stopped');
+  assert.deepStrictEqual([...kinds(w, 'decided'), ...kinds(w, 'stopped')].map((e) => [e.kind, e.step]), [['decided', 'ci'], ['stopped', 'ci']]);
 });

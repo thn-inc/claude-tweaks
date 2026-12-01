@@ -63,13 +63,33 @@ test('a repeated end posts one closing comment and closes once', (t) => {
   const saved = readText(path.join(w.itemDir, 'checkpoint.json'));
   endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: true });
   fs.mkdirSync(path.join(w.itemDir, 'work'), { recursive: true });
-  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...JSON.parse(saved), ending: 'stop' }));
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...JSON.parse(saved), ending: 'stop', question: null }));
   const again = endWithoutMerge(makeState({ ctx: w.ctx(), deps: w.deps() }), cp, { why: 'stop', where: WHERE, removeReady: true });
   assert.strictEqual(again.end, 'stopped');
   assert.strictEqual(closing(w).length, 1);
   assert.strictEqual(w.pullPatches.length, 1);
   assert.strictEqual(stoppedEvents(w).length, 1, 'the checkpoint already had ending: no second event');
   assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('an ending whose question is still set (a stop answer\'s move, then a kill) writes the stopped event once', (t) => {
+  const { w, s, cp } = seeded(t);
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...checkpoint.readCheckpoint(w.itemDir), ending: 'stop' }));
+  const r = endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: true });
+  assert.strictEqual(r.end, 'stopped');
+  assert.deepStrictEqual(stoppedEvents(w).map((e) => [e.reason, e.step]), [['stop', 'facts']]);
+});
+
+test('a release whose label could not be removed is said in one line, and the folder goes', (t) => {
+  const { w, cp } = seeded(t);
+  const github = { ...w.github, api: (args) => (args.some((a) => /\/labels\/bot%3Ain-progress$/.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args)) };
+  const s = makeState({ ctx: w.ctx({ github }), deps: w.deps() });
+  const r = endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: false });
+  assert.strictEqual(r.end, 'stopped');
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  const said = w.lines.filter((l) => /the claim is released; /.test(l));
+  assert.strictEqual(said.length, 1, w.lines.join('\n'));
+  assert.match(said[0], /label bot:in-progress: HTTP 502/);
 });
 
 test('a comment by another login with the marker does not count as the engine\'s', (t) => {

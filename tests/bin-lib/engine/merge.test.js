@@ -11,7 +11,8 @@ const merge = require(path.join(LIB, 'engine', 'merge'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { readWaiting } = require(path.join(LIB, 'engine', 'events'));
 const os = require('node:os');
-const { world, runWith, cardText } = require('./engine-world');
+const { world, runWith, cliDeps, cardText } = require('./engine-world');
+const engine = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engine.js'));
 
 // Every world here caps its fake gh calls (engine-world's `ghCap`): a run that loops ends at the cap and fails here, cleanly,
 // instead of hanging the suite. The largest test makes well under a tenth of the cap.
@@ -477,10 +478,11 @@ test('an open pull request GitHub has not worked out a conflict for waits at fac
 test('a closed and merged pull request at facts is not a conflict trip: no trip back, no close', async (t) => {
   const w = await opened(t);
   ciRun(w);
-  // merged by hand while the item waited at ci (Task 10's hand actions own what that means)
+  // merged by an account whose word does not count (no merged_by here) while the item waited at ci
   Object.assign(w.pulls.get(PR), { state: 'closed', merged: true, mergeCommit: 'd'.repeat(40) });
   const r = await go(w);
-  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], 'GitHub reports no mergeability for a closed pull request: the undecided-conflict wait');
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], 'a fault of the setup naming it, never an endless wait for GitHub');
+  assert.match(r.text, /^pull request #50 was merged, not by the engine and not by an account with admin rights/);
   assert.strictEqual(kinds(w, 'sent-back').length, 0);
   assert.deepStrictEqual([closes(w).length, merges(w).length], [0, 0]);
   assert.strictEqual(w.cp().branch, 'item/7-1');
@@ -562,7 +564,7 @@ test('a merge answer that meets a conflict sends the item back to Build', async 
   const r = await go(w);
   assert.strictEqual(r.end, 'tested', JSON.stringify(r));
   assert.deepStrictEqual(decisions(w), [['merge', 'maintainer']]);
-  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => [e.step, e.reason]), [['ci', 'conflict']]);
+  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => [e.step, e.reason]), [['facts', 'conflict']]);
   assert.ok(w.launches[1].input.includes(`This change conflicts with the default branch in: ${GUARDED}.`), w.launches[1].input);
   const cp = w.cp();
   assert.deepStrictEqual([cp.branch, cp.pr, cp.allowed, cp.held], ['item/7-2', null, null, null]);
@@ -579,8 +581,9 @@ test('a change answer closes the pull request and goes back to Build with the no
   const r = await go(w);
   assert.strictEqual(r.end, 'tested', JSON.stringify(r));
   assert.strictEqual(w.pulls.get(PR).state, 'closed');
-  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => [e.step, e.reason]), [['ci', 'change']]);
-  assert.deepStrictEqual(decisions(w), [['change', 'maintainer']]);
+  // both name the step the hold was raised at
+  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => [e.step, e.reason]), [['facts', 'change']]);
+  assert.deepStrictEqual(kinds(w, 'decided').map((e) => [e.decision, e.by, e.step]), [['change', 'maintainer', 'facts']]);
   assert.deepStrictEqual(replies(w), ['Carried out: /answer change.']);
   assert.ok(w.launches[1].input.includes('keep the workflow as it was\nand say why in the card'), w.launches[1].input);
   const cp = w.cp();
@@ -619,7 +622,7 @@ test('AC8.1: a hand merge or close by an admin account is taken as merge or stop
   });
   await tt2(t, 'the pull request closed without merging', (w) => {
     w.pulls.get(PR).state = 'closed';
-    w.events_.push({ id: 2, event: 'closed', actor: BOSS, created_at: '2026-12-17T09:00:00Z' });
+    w.prEvents.set(PR, [{ id: 2, event: 'closed', actor: BOSS, created_at: '2026-12-17T09:00:00Z' }]);
   }, 'The pull request was closed without merging: taken as /answer stop.');
   await tt2(t, 'the issue closed', (w) => {
     w.issues.get(7).state = 'CLOSED';
@@ -670,7 +673,7 @@ test('a pull request merged by hand by an admin before facts is taken as merge, 
   assert.deepStrictEqual([w.cp().mergeCommit, merges(w).length, last(w)], ['d'.repeat(40), 0, 'merge · clean-up']);
 });
 
-test('a hand merge by a bot or a non-admin is taken as nothing', async (t) => {
+test('a hand merge by a bot or a non-admin is no answer: a fault of the setup naming it', async (t) => {
   for (const by of [{ login: 'robot[bot]', type: 'Bot' }, { login: 'dev', type: 'User' }]) {
     await t.test(by.login, async (tt) => {
       const w = await opened(tt);
@@ -679,7 +682,8 @@ test('a hand merge by a bot or a non-admin is taken as nothing', async (t) => {
       ciRun(w);
       Object.assign(w.pulls.get(PR), { state: 'closed', merged: true, mergedBy: by, mergeCommit: 'd'.repeat(40) });
       const r = await go(w);
-      assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci']);
+      assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+      assert.match(r.text, /^pull request #50 was merged, not by the engine/);
       assert.deepStrictEqual([decisions(w).length, replies(w).length, w.cp().mergeCommit], [0, 0, undefined]);
     });
   }
@@ -738,4 +742,226 @@ test('an /answer after the question was answered draws one already-answered repl
   assert.strictEqual(replies(w).length, 2, 'one reply, not one per pass');
   assert.deepStrictEqual(decisions(w), [['change', 'maintainer']]);
   assert.strictEqual(kinds(w, 'stopped').length, 0);
+});
+
+// ---- after the whole-branch review ----
+
+// A writer without admin rights pushes one commit on top of the held branch.
+function foreignPush(w, branch) {
+  const c = path.join(w.root, 'foreign');
+  w.sh(w.root, 'clone', '-q', w.bare, 'foreign');
+  w.sh(c, 'checkout', '-q', branch);
+  fs.writeFileSync(path.join(c, 'evil.js'), 'unreviewed\n');
+  w.sh(c, 'add', 'evil.js');
+  w.sh(c, 'commit', '-q', '-m', 'foreign');
+  w.sh(c, 'push', '-q', 'origin', branch);
+  return w.sh(c, 'rev-parse', 'HEAD');
+}
+
+test('a push by anyone else onto the held branch is never merged: the merge answer after main moved waits on the setup, the pull request open', async (t) => {
+  const w = await heldGuarded(t);
+  const cp = w.cp();
+  const foreign = foreignPush(w, cp.branch);
+  trunkCommit(w);
+  comment(w, '/answer merge');
+  const pushes = w.pushes.length;
+  for (let pass = 0; pass < 2; pass++) {
+    const r = await go(w);
+    assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+    assert.match(r.text, /moved on GitHub since the facts were checked, and not by the engine/);
+  }
+  assert.strictEqual(w.pulls.get(PR).state, 'open', 'nothing is closed');
+  assert.deepStrictEqual([replies(w), decisions(w), merges(w).length, opens(w).length, w.pushes.length], [[], [], 0, 1, pushes]);
+  assert.deepStrictEqual([w.cp().held.reason, w.cp().commit, w.remoteBranch(cp.branch)], ['guarded-file', cp.commit, foreign]);
+});
+
+test('a kill after the engine pushed its own update takes that update on: it was recorded as updating before the push', async (t) => {
+  const w = await heldGuarded(t);
+  const old = w.cp().commit;
+  trunkCommit(w);
+  comment(w, '/answer merge');
+  let dead = false;
+  const exec = (file, args, o) => {
+    const r = w.exec(file, args, o);
+    if (!dead && file === 'git' && args.includes('push')) { dead = true; throw new Error('killed here'); }
+    return r;
+  };
+  await go(w, { deps: { exec } });
+  assert.ok(dead, 'killed after the push');
+  const cp = w.cp();
+  const pushed = w.remoteBranch(cp.branch);
+  assert.notStrictEqual(pushed, old);
+  assert.deepStrictEqual([cp.updating, cp.held.reason, cp.commit, replies(w).length, decisions(w).length], [pushed, 'guarded-file', old, 0, 0]);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
+  const after = w.cp();
+  assert.deepStrictEqual([after.commit, after.updating, after.pr, after.held], [pushed, null, PR + 1, null]);
+  assert.deepStrictEqual([replies(w), decisions(w), openPushes(w)], [['Carried out: /answer merge.'], [['merge', 'maintainer']], []]);
+  w.runs.push({ id: RUN + 1, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: pushed, workflow: 'test.yml' });
+  w.jobs.set(RUN + 1, [{ id: JOB + 1, name: 'test', status: 'completed', conclusion: 'success' }]);
+  assert.strictEqual((await go(w)).end, 'merged');
+  assert.strictEqual(merges(w)[0].fields.sha, pushed);
+});
+
+test('a merge answer that cannot be carried out posts no "Carried out" and keeps the hold', async (t) => {
+  await t.test('the card cannot be read: the pull request stays open', async (tt) => {
+    const w = await heldGuarded(tt);
+    trunkCommit(w);
+    const card = w.files.get('.claude-tweaks/project-card.yml');
+    w.files.delete('.claude-tweaks/project-card.yml');
+    comment(w, '/answer merge');
+    const r = await go(w);
+    assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+    assert.deepStrictEqual([replies(w), decisions(w), w.pulls.get(PR).state, w.cp().held.reason], [[], [], 'open', 'guarded-file']);
+    w.files.set('.claude-tweaks/project-card.yml', card);
+    assert.strictEqual((await go(w)).reason, 'ci');
+    assert.deepStrictEqual(replies(w), ['Carried out: /answer merge.']);
+  });
+  await t.test('the push fails: the pull request was closed first, as nothing is pushed while one is open', async (tt) => {
+    const w = await heldGuarded(tt);
+    trunkCommit(w);
+    comment(w, '/answer merge');
+    const exec = (file, args, o) => (file === 'git' && args.includes('push') ? { code: 1, signal: null, stdout: '', stderr: 'remote: refused', error: 'exited with 1' } : w.exec(file, args, o));
+    const r = await go(w, { deps: { exec } });
+    assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+    assert.deepStrictEqual([replies(w), decisions(w), w.cp().held.reason, Boolean(w.cp().question)], [[], [], 'guarded-file', true]);
+    assert.strictEqual(w.pulls.get(PR).state, 'closed');
+    const again = await go(w);
+    assert.deepStrictEqual([again.end, again.reason], ['waiting', 'ci'], JSON.stringify(again));
+    assert.deepStrictEqual([replies(w), decisions(w), openPushes(w)], [['Carried out: /answer merge.'], [['merge', 'maintainer']], []]);
+  });
+});
+
+test('a kill between an answer\'s two moves loses no event', async (t) => {
+  const dyingNow = (w, when) => { let dead = false; return () => { if (!dead && when()) { dead = true; throw new Error('killed here'); } return new Date(w.now); }; };
+  await t.test('stop: the repeat writes the stopped event', async (tt) => {
+    const w = await heldGuarded(tt);
+    comment(w, '/answer stop');
+    const killed = await go(w, { ctx: { now: dyingNow(w, () => decisions(w).length === 1 && kinds(w, 'stopped').length === 0) } });
+    assert.notStrictEqual(killed.end, 'stopped');
+    assert.deepStrictEqual([decisions(w).length, kinds(w, 'stopped').length], [1, 0]);
+    const r = await go(w);
+    assert.deepStrictEqual([r.end, r.reason], ['stopped', 'stop'], JSON.stringify(r));
+    assert.deepStrictEqual(kinds(w, 'stopped').map((e) => [e.reason, e.step]), [['stop', 'facts']]);
+    assert.deepStrictEqual([decisions(w).length, replies(w).length], [1, 1]);
+  });
+  await t.test('change: the repeat writes the decided event', async (tt) => {
+    const w = await heldGuarded(tt);
+    comment(w, '/answer change keep the old workflow');
+    const killed = await go(w, { ctx: { now: dyingNow(w, () => kinds(w, 'sent-back').length === 1 && decisions(w).length === 0) } });
+    assert.notStrictEqual(killed.end, 'tested');
+    assert.deepStrictEqual([kinds(w, 'sent-back').length, decisions(w).length], [1, 0]);
+    w.queue.push(edit('src/a.js', 'kept'));
+    const r = await go(w);
+    assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+    assert.deepStrictEqual(kinds(w, 'decided').map((e) => [e.decision, e.step]), [['change', 'facts']]);
+    assert.deepStrictEqual([kinds(w, 'sent-back').length, replies(w).length, w.cp().question], [1, 1, null]);
+  });
+});
+
+test('a pull request closed by a non-admin is no answer: a fault of the setup naming it, at ci and at facts, never a conflict trip', async (t) => {
+  for (const at of ['ci', 'facts']) {
+    await t.test(at, async (tt) => {
+      const w = await opened(tt);
+      w.permissions.dev = 'write';
+      if (at === 'facts') {
+        Object.assign(w.pulls.get(PR), { mergeable: null, mergeableState: 'unknown' });
+        ciRun(w);
+        assert.strictEqual((await go(w)).reason, 'ci');
+        assert.strictEqual(last(w), 'merge · ci');
+      }
+      // an admin's close among the issue's own events is not the pull request's: each number has its own events
+      w.events_.push({ id: 9, event: 'closed', actor: BOSS, created_at: '2026-12-17T09:00:00Z' });
+      w.pulls.get(PR).state = 'closed';
+      w.prEvents.set(PR, [{ id: 4, event: 'closed', actor: { login: 'dev', type: 'User' }, created_at: '2026-12-17T09:00:00Z' }]);
+      const r = await go(w);
+      assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+      assert.match(r.text, /^pull request #50 was closed, not by the engine and not by an account with admin rights/);
+      assert.deepStrictEqual([kinds(w, 'sent-back').length, decisions(w).length, kinds(w, 'stopped').length, replies(w).length], [0, 0, 0, 0]);
+      assert.strictEqual(w.cp().branch, 'item/7-1');
+    });
+  }
+});
+
+test('a kill between opening the pull request and its move keeps the head of main its CI ran against', async (t) => {
+  const w = await reviewed(t);
+  const before = w.remoteBranch('trunk');
+  let dead = false;
+  const github = { ...w.github, api: (args) => { const r = w.github.api(args); if (!dead && args.includes('POST') && args.some((a) => /\/pulls$/.test(a))) { dead = true; throw new Error('killed here'); } return r; } };
+  await go(w, { ctx: { github } });
+  assert.ok(dead, 'killed after the open');
+  assert.deepStrictEqual([w.cp().pr, w.cp().ciOnMain, w.pulls.get(PR).state], [null, before, 'open']);
+  const moved = trunkCommit(w);
+  assert.notStrictEqual(moved, before);
+  assert.strictEqual((await go(w)).reason, 'ci');
+  assert.deepStrictEqual([w.cp().pr, w.cp().ciOnMain, opens(w).length], [PR, before, 1]);
+});
+
+test('a fact that is not a question, failing at facts, is a fault of the setup at merge · facts: no hold, no merge', async (t) => {
+  const w = await opened(t);
+  fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify({ ...FINDINGS, findings: [{ id: 'f1', inside: true, ship: true, where: 'src/a.js:1', text: 'a thing', state: 'open' }] }));
+  ciRun(w);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.match(r.text, /^the fact "no serious finding open" fails at the facts step: finding f1 is open/);
+  assert.deepStrictEqual(kinds(w, 'waiting').map((e) => [e.reason, e.station, e.step, e.item]), [['setup', 'merge', 'facts', 7]]);
+  assert.deepStrictEqual([questions(w).length, merges(w).length, last(w), w.pulls.get(PR).state], [0, 0, 'merge · ci', 'open']);
+});
+
+test('a question posted by a hold whose move a kill took is withdrawn in one line when the item goes on without it', async (t) => {
+  const w = await opened(t, { file: GUARDED });
+  ciRun(w);
+  let dead = false;
+  const github = { ...w.github, api: (args) => { const r = w.github.api(args); if (!dead && args.some((a) => /^body=[\s\S]*engine-question/.test(a))) { dead = true; throw new Error('killed here'); } return r; } };
+  await go(w, { ctx: { github } });
+  assert.ok(dead, 'killed after the post');
+  assert.deepStrictEqual([w.cp().asking, Boolean(w.cp().held), questions(w).length], [{ ask: 1, reason: 'guarded-file' }, false, 1]);
+  // the item goes on without the question: the pull request now conflicts
+  Object.assign(w.pulls.get(PR), { mergeable: false, mergeableState: 'dirty' });
+  w.queue.push(edit('src/a.js', 'redone'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  const withdrawn = () => w.comments.filter((c) => c.body.includes('<!-- engine-withdrawn'));
+  assert.deepStrictEqual(withdrawn().map((c) => [c.login, c.body]), [['engine-bot', 'This question was withdrawn: the item went on without an answer.\n<!-- engine-withdrawn widgets#7 q1 -->']]);
+  assert.deepStrictEqual([w.cp().asking, w.cp().asked], [null, 1]);
+  await go(w);
+  assert.strictEqual(withdrawn().length, 1);
+});
+
+test('engine once goes on with an item at Merge through its CI wait, to merged', async (t) => {
+  const w = await reviewed(t);
+  let added = false;
+  const a = cliDeps(w, { sleep: async () => { if (!added) { added = true; ciRun(w); } } });
+  assert.strictEqual(await engine.run(['once'], a.deps), 0, a.out.join(''));
+  assert.ok(added, 'it waited a minute for the CI run');
+  assert.deepStrictEqual([merges(w).length, last(w)], [1, 'merge · clean-up']);
+  assert.ok(a.out.join('').includes('waiting at Accept'), a.out.join(''));
+  // waiting at Accept, a bare engine once leaves it
+  const b = cliDeps(w);
+  assert.strictEqual(await engine.run(['once'], b.deps), 0);
+  assert.deepStrictEqual([b.out.length, b.state.slept.length, merges(w).length], [1, 0, 1]);
+});
+
+test('engine once reads a held item\'s answers and carries one out', async (t) => {
+  const w = await heldGuarded(t);
+  comment(w, '/answer merge');
+  const a = cliDeps(w);
+  assert.strictEqual(await engine.run(['once'], a.deps), 0, a.out.join(''));
+  assert.deepStrictEqual([decisions(w), replies(w), merges(w).length, last(w)], [[['merge', 'maintainer']], ['Carried out: /answer merge.'], 1, 'merge · clean-up']);
+});
+
+test('a fault of the code while reading late answers is not swallowed; a failed GitHub read is', async (t) => {
+  const w = await heldGuarded(t);
+  comment(w, '/answer change use the old name');
+  w.queue.push(edit('src/a.js', 'renamed'));
+  assert.strictEqual((await go(w)).end, 'tested');
+  comment(w, '/answer stop');
+  w.commentReadsDown = true;
+  assert.strictEqual((await go(w)).end, 'tested', 'a failed read is asked again on the next pass');
+  w.commentReadsDown = false;
+  const github = { ...w.github, api: (args) => { if (args.some((a) => /\/issues\/7\/comments$/.test(a))) throw new TypeError('a fault of the code'); return w.github.api(args); } };
+  const r = await go(w, { ctx: { github } });
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'error'], JSON.stringify(r));
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer change.', 'This question was already answered; this /answer was not carried out.']);
 });

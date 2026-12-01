@@ -140,7 +140,8 @@ function blockers({ github, slug, issue }) {
   return [...new Set(refs)];
 }
 
-// The checkpoints of other items in this repository: [{ item, held, question, tested }].
+// The checkpoints of other items in this repository: [{ item, held, question, tested }]; `tested` is false for an item at
+// a Merge step, which is active.
 function siblings(dir, slug, number) {
   const root = path.join(dir, 'items');
   let names;
@@ -157,7 +158,8 @@ function siblings(dir, slug, number) {
       continue;
     }
     if (!cp || typeof cp.item !== 'string' || !cp.item.startsWith(`${slug}#`) || cp.item === `${slug}#${number}`) continue;
-    out.push({ item: cp.item, held: Boolean(cp.held), question: Boolean(cp.question), tested: cp.tested === true });
+    // a tested item at a Merge step before Accept is still being worked (merge.js loads this file: required when called)
+    out.push({ item: cp.item, held: Boolean(cp.held), question: Boolean(cp.question), tested: cp.tested === true && !require('./merge').atMerge(cp) });
   }
   return out;
 }

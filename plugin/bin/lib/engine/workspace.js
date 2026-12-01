@@ -297,12 +297,6 @@ function diffText({ exec = defaultRun, github, workDir, base, commit }) {
   return gitIn(workDir, exec, github).must(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--end-of-options', base, commit]);
 }
 
-// A commit's parents, the first one first (#6386: a branch brought up to date whose move a kill interrupted).
-function parentsOf({ exec = defaultRun, github, workDir, commit }) {
-  checkHex('commit', commit);
-  return gitIn(workDir, exec, github).must(['rev-list', '--parents', '-n', '1', '--end-of-options', commit]).trim().split(/\s+/).slice(1);
-}
-
 // Stage everything and return the tree id. A nested repository that arrived after the check is staged as a gitlink by
 // `add -A`, so the index is read again before the tree is returned.
 function stageTree({ exec = defaultRun, github, workDir }) {
@@ -539,7 +533,9 @@ function removeCopy(itemDir) {
 //  | { state: 'merged', commit, pushed: false, code: 'push-failed', detail }   merged here, the push failed (a value)
 //  | { state: 'conflict', files }                      the merge was aborted; HEAD and the working copy are as they were
 // A merge that fails for another reason is WorkspaceError git-failed (the merge aborted when one was begun).
-function updateFromBase({ exec = defaultRun, github, workDir, branch, baseRef, identity = ENGINE_IDENTITY }) {
+// `beforePush(commit)`, when given, is called with the merge commit before it is pushed: the caller records it, so a kill
+// after the push still knows the branch's new head is its own.
+function updateFromBase({ exec = defaultRun, github, workDir, branch, baseRef, identity = ENGINE_IDENTITY, beforePush }) {
   checkBranch(branch);
   checkBaseRef(baseRef);
   const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
@@ -555,6 +551,7 @@ function updateFromBase({ exec = defaultRun, github, workDir, branch, baseRef, i
   const m = g.call([...identityArgs(identity), 'merge', '--no-ff', '--no-edit', '--end-of-options', tracking]);
   if (m.code === 0 && !m.error) {
     const commit = g.out(['rev-parse', '--verify', 'HEAD']);
+    if (typeof beforePush === 'function') beforePush(commit);
     return { state: 'merged', commit, ...push({ exec, github, workDir, branch }) };
   }
   const un = g.call(['ls-files', '--unmerged', '-z']);
@@ -568,6 +565,6 @@ function updateFromBase({ exec = defaultRun, github, workDir, branch, baseRef, i
 }
 
 module.exports = {
-  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, diffText, parentsOf, stageTree, indexTree, headTree,
+  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
   commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy,
 };

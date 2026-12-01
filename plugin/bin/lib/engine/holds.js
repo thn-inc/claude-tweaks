@@ -37,7 +37,13 @@ function offersFor(reason, { atFacts = false } = {}) {
 
 const USAGE_WIDTH = 24;
 const markerLine = (repoName, number, ask, reason) => `<!-- engine-question ${repoName}#${number} q${ask} ${reason} -->`;
+const withdrawnLine = (repoName, number, ask) => `<!-- engine-withdrawn ${repoName}#${number} q${ask} -->`;
+const WITHDRAWN = 'This question was withdrawn: the item went on without an answer.';
 const stationName = (station) => `${String(station).charAt(0).toUpperCase()}${String(station).slice(1)}`;
+
+// Text a model wrote (the reviewer's reading, a worker's gap line) is posted with each @word in a code span, so GitHub
+// notifies no one and the engine's comment names no account. An @ inside a word (an address) or a code span is left.
+const quiet = (text) => String(text).replace(/(^|[^A-Za-z0-9_`])@([A-Za-z0-9][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_.-]+)?)/g, '$1`@$2`');
 
 function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null }) {
   const { title, rule } = rowOf(reason);
@@ -48,9 +54,9 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
   });
   return [
     `Held at ${stationName(station)} · ${repoName} #${number} · ${title}`,
-    ...found.map((f) => `  ${f}`),
+    ...found.map((f) => `  ${quiet(f)}`),
     `Checked by code: ${checked}`,
-    ...(typeof reading === 'string' ? [`The reviewer's reading, a model's and not a check: "${reading}"`] : []),
+    ...(typeof reading === 'string' ? [`The reviewer's reading, a model's and not a check: "${quiet(reading)}"`] : []),
     `The rule for this kind of hold: ${rule}`,
     '',
     'Answer as the first line of a comment on this issue:',
@@ -78,4 +84,18 @@ function ask(s, cp, desc) {
   return { ok: true, id: posted.id, text, offers, ask: n };
 }
 
-module.exports = { HOLDS, offersFor, questionText, ask };
+// The question `asking` ({ask, reason}) names, withdrawn in one marked line when the engine posted it and has not withdrawn
+// it yet. -> { ok: true, found, posted } | { ok: false, detail }. Throws the read's GithubError.
+function withdraw(s, asking) {
+  const repoName = s.slug.split('/')[1];
+  const me = pulls.viewerLogin(s.github);
+  const all = pulls.comments(s.github, s.slug, s.number);
+  const mine = (mark) => all.some((c) => c.login === me && String(c.body).split(/\r?\n/).includes(mark));
+  if (!mine(markerLine(repoName, s.number, asking.ask, asking.reason))) return { ok: true, found: false, posted: false };
+  const mark = withdrawnLine(repoName, s.number, asking.ask);
+  if (mine(mark)) return { ok: true, found: true, posted: false };
+  const posted = pulls.postComment(s.github, s.slug, s.number, `${s.scrub(WITHDRAWN)}\n${mark}`);
+  return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
+}
+
+module.exports = { HOLDS, WITHDRAWN, offersFor, questionText, quiet, ask, withdraw };

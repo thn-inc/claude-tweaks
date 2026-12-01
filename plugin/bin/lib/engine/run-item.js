@@ -49,8 +49,8 @@ const { isRestart, sweepLeftovers } = require('./resume');
 const { closeTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
-  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stopped, stopReason, interruptedEnd, mv, put, running,
-  endWaits, waitFor, waitSetup, allowanceGate, hold, faulted,
+  MACHINE, SetupFault, messageOf, makeState, at, stepWord, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
 const merge = require('./merge');
@@ -397,12 +397,6 @@ function conventionTrip(s, cp, chk) {
 
 const intentWriter = (s) => ({ tree, parent }) => put(s, { committing: { tree, parent } });
 
-// The commit's subject, at most 120 characters: the title is cut, never the issue number after it.
-function commitMessage(s) {
-  const suffix = `(#${s.number})`;
-  return `${collapse(checkpoint.readAdmit(s.itemDir).issue.title, 120 - suffix.length - 1)} ${suffix}`.trim();
-}
-
 function commit(s, cp, tree) {
   const message = commitMessage(s);
   const began = s.now();
@@ -504,10 +498,12 @@ async function resumePrelude(s) {
 
 // ---- the loop ----
 
-// The end a checkpoint's `ending` records, repeated: at the Merge step the item was at, else at Build (a take-out at Accept
-// is after clean-up, also a Merge step). `ready` goes only on a stop.
+// The end a checkpoint's `ending` records, repeated: at the step its question was raised at while one is still recorded,
+// else at the Merge step the item was at, else at Build (a take-out at Accept is after clean-up, also a Merge step).
+// `ready` goes only on a stop.
 function endAgain(s, cp) {
-  const where = cp.last.station === shapes.STEPS.OPEN.station ? { station: cp.last.station, step: cp.last.step } : IMPLEMENT;
+  const where = cp.question && cp.question.where ? { station: cp.question.where.station, step: cp.question.where.step }
+    : cp.last.station === shapes.STEPS.OPEN.station ? { station: cp.last.station, step: cp.last.step } : IMPLEMENT;
   return end.endWithoutMerge(s, cp, { why: cp.ending, where, removeReady: cp.ending === 'stop' });
 }
 
@@ -516,6 +512,8 @@ async function drive(s) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     if (s.deps.between) s.deps.between();
     const cp = checkpoint.readCheckpoint(s.itemDir);
+    // a question posted by a hold whose move a kill cut off, and no hold now: withdrawn in one line
+    if (cp.asking && !cp.held) { withdrawAsking(s, cp); continue; }
     // an end without a merge that did not finish (a failed release keeps the folder and `ending`): it is repeated, not held
     if (cp.ending) {
       const ended = endAgain(s, cp);
@@ -529,6 +527,8 @@ async function drive(s) {
       if (['stopped', 'merged'].includes(carried.end)) endWaits(s, 'setup');
       return { ...carried, taken: true };
     }
+    // a change answer whose `decided` event a kill took after its trip back (a question kept on a visit's start): written now
+    if (cp.question && cp.last.station === IMPLEMENT.station && cp.last.step === IMPLEMENT.step && cp.last.try === 0) { answers.finishDecided(s, cp); continue; }
     // an /answer posted after the question was answered draws one already-answered reply
     if (cp.lastAnswer && !cp.question) answers.lateAnswers(s, cp);
     const mergePhase = merge.phaseOfMerge(cp);
