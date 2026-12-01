@@ -316,14 +316,14 @@ test('the Accept keys round trip; a wrong one is refused with the key named', ()
   const takeOut = { step: 'pushing', branch: 'b', commit: 'c', answer: 5 };
   const ok = (patch) => { cp.writeCheckpoint(i, cp.bump(EXAMPLE, patch), NOW); return cp.readCheckpoint(i); };
   assert.deepStrictEqual(ok({ question: { id: 3, kind: 'accept', offers: ['accept', 'change', 'take-out'] } }).question.offers, ['accept', 'change', 'take-out']);
-  for (const step of cp.TAKE_OUT_STEPS) assert.strictEqual(ok({ takeOut: { ...takeOut, step, note: 'n', pr: 9, mergeCommit: 'm' } }).takeOut.step, step);
+  for (const step of cp.TAKE_OUT_STEPS) assert.strictEqual(ok({ takeOut: { ...takeOut, step, note: 'n', pr: 9, mergeCommit: 'm', probed: 'p' } }).takeOut.step, step);
   assert.strictEqual(ok({ takeOut: null }).takeOut, null);
   assert.strictEqual(ok({ verdict: 'accept' }).verdict, 'accept');
   assert.strictEqual(ok({ verdict: 'changes-requested' }).verdict, 'changes-requested');
   assert.deepStrictEqual(ok({ guardedTouched: ['a.js'] }).guardedTouched, ['a.js']);
   assert.strictEqual(ok({ guardedTouched: null }).guardedTouched, null);
   const { answer, ...noAnswer } = takeOut;
-  for (const [key, bad] of [['takeOut', { ...takeOut, step: 'later' }], ['takeOut', noAnswer], ['verdict', 'yes'], ['guardedTouched', 'a.js']]) {
+  for (const [key, bad] of [['takeOut', { ...takeOut, step: 'later' }], ['takeOut', noAnswer], ['takeOut', { ...takeOut, probed: 7 }], ['verdict', 'yes'], ['guardedTouched', 'a.js']]) {
     assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), new RegExp(`${key} must be`));
   }
 });

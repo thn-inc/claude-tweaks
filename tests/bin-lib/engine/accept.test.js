@@ -1141,9 +1141,42 @@ test('a revert that no longer merges cleanly asks the unclean question, naming t
   assert.deepStrictEqual(lines.slice(1, 3), AGAIN_LINES);
 });
 
-test('with no merge to name, the unclean question says other changes on main changed the lines', async (t) => {
-  const lines = await unmergeable(t, { moves: false });
-  assert.strictEqual(lines[0], 'The merge of #7 can no longer be taken out cleanly: other changes on main changed the same lines since.');
+test('a clean probe asks no unclean question, clones once per main head, and a missing run still ends in the no-run question', async (t) => {
+  const { w } = await askedTakeOut(t);
+  w.autoCi = false;
+  answer(w, '/answer take-out it broke the empty list');
+  assert.strictEqual((await runOut(w)).end, 'waiting');
+  const pr = [...w.pulls.values()].find((p) => p.head === 'revert/7-1');
+  pr.mergeable = false; // GitHub's word is stale: a fresh revert on main applies
+  const clones = w.cloneCount;
+  let r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
+  assert.strictEqual(againQuestions(w).length, 0, 'no question on a clean probe');
+  assert.strictEqual(w.cloneCount, clones + 1, 'one probe');
+  assert.strictEqual(w.cp().takeOut.step, 'opened');
+  assert.strictEqual(w.cp().takeOut.probed, w.remoteBranch('trunk'), 'recorded against main\'s head');
+  assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'work')), false, 'the probe copy is removed');
+  r = await runOut(w);
+  assert.strictEqual(r.end, 'waiting');
+  assert.strictEqual(w.cloneCount, clones + 1, 'no second clone while main has not moved');
+  w.tick(MAX_AGE_MS);
+  assert.deepStrictEqual([(await runOut(w)).end, againQuestions(w).length], ['held', 1]);
+  assert.ok(againQuestions(w)[0].body.startsWith(`The revert of #7's merge started no CI run: pull request #${pr.number}, 10 minutes`));
+});
+
+test('a probe that throws leaves no copy behind', async (t) => {
+  const { w } = await askedTakeOut(t);
+  w.autoCi = false;
+  answer(w, '/answer take-out it broke the empty list');
+  assert.strictEqual((await runOut(w)).end, 'waiting');
+  [...w.pulls.values()].find((p) => p.head === 'revert/7-1').mergeable = false;
+  const exec = (file, args, o) => {
+    if (file === 'git' && args.includes('revert')) throw new Error('git-failed: the probe\'s revert died');
+    return w.exec(file, args, o);
+  };
+  await runOut(w, { deps: { exec } }).catch(() => null);
+  assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'work')), false, 'the copy is gone after the throw');
+  assert.strictEqual(againQuestions(w).length, 0);
 });
 
 

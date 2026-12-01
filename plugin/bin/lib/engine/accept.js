@@ -230,14 +230,18 @@ function mergesSince(since) {
 }
 
 // The merges that changed the same lines, for a revert pull request GitHub calls unmergeable: a fresh revert of the merge on
-// main as it is now conflicts the same way and names them. The probe's copy is removed; a revert that applies after all
-// names none. Nothing is pushed or written on GitHub.
-function mergesOnMain(s, cp) {
+// main as it is now conflicts the same way and names them. -> the merges (an array, possibly empty) | null when the revert
+// applies after all (GitHub's word is stale or not about lines: no question). The probe's copy is removed even when it
+// throws. Nothing is pushed or written on GitHub.
+function mergesOnMain(s, cp, baseRef) {
   const run = workspace.runOf(cp.branch);
-  if (!Number.isInteger(run)) return [];
-  const cut = workspace.revertOnto({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run, baseRef: s.github.defaultBranch(s.slug), mergeCommit: cp.mergeCommit });
-  workspace.removeCopy(s.itemDir);
-  return cut.state === 'conflict' ? mergesSince(cut.since) : [];
+  if (!Number.isInteger(run)) return null;
+  try {
+    const cut = workspace.revertOnto({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run, baseRef, mergeCommit: cp.mergeCommit });
+    return cut.state === 'conflict' ? mergesSince(cut.since) : null;
+  } finally {
+    workspace.removeCopy(s.itemDir);
+  }
 }
 
 // The take-out's second question: found posted by its marker, else posted; then one move. The old question is replaced and
@@ -463,7 +467,16 @@ async function revertCi(s, cp) {
     return waitFor(s, 'setup', 'the card\'s workflow starts on a push; the engine needs CI that starts on a pull request', { scope: 'repo' });
   }
   // main moved onto the same lines after the revert was cut: GitHub starts no run for it, and it would never merge
-  if (pr.mergeable === false) return askAgain(s, cp, { kind: 'unclean', merges: mergesOnMain(s, cp) }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
+  if (pr.mergeable === false) {
+    // a clean probe is recorded against main's head (`probed`): a pass where the flag stays false clones again only once main moves
+    const base = s.github.defaultBranch(s.slug);
+    const head = pulls.branchHead(s.github, s.slug, base);
+    if (t.probed !== head) {
+      const merges = mergesOnMain(s, cp, base);
+      if (merges !== null) return askAgain(s, cp, { kind: 'unclean', merges }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
+      put(s, { takeOut: { ...t, probed: head } });
+    }
+  }
   const run = latestRun(runs.filter((r) => r.event === 'pull_request'));
   if (!run) {
     const opened = Date.parse(pr.createdAt);
