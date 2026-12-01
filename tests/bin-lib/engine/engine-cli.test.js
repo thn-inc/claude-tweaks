@@ -481,6 +481,39 @@ test('a request written as the running engine lets go of its lock is not lost: t
   assert.deepStrictEqual(fs.readdirSync(path.join(w3.dir, 'requests')), []);
 });
 
+test('a request handed to a command that is about to refuse is taken when it lets go; the refused command starts nothing for its own item', async (t) => {
+  const w = world(t, { allowance: false });
+  otherItem(w);
+  w.queue.push(edit('eight'));
+  const late = (extra) => {
+    const c = cli(w, { stdout: (line) => { c.out.push(line); if (/^refused/.test(line)) request(w, extra); } });
+    return c;
+  };
+  const a = late({ numbers: [8], unchecked: true });
+  assert.strictEqual(await engine.run(['once', '#7'], a.deps), 1, text(a.out));
+  assert.ok(text(a.out).startsWith('refused: no allowance file') && text(a.out).includes('#8 admitted'));
+  assert.strictEqual(a.out.filter((l) => l.startsWith('no engine is running')).length, 1);
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['build-8-1']);
+  assert.deepStrictEqual(takenOf(w), [[8, true]], '#7 was not saved');
+  assert.deepStrictEqual(fs.readdirSync(path.join(w.dir, 'requests')), []);
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')));
+  // its own item, begun unchecked earlier, stays where it is
+  const w2 = world(t, { allowance: false });
+  otherItem(w2);
+  const begun = cli(w2);
+  w2.queue.push({ outcome: 'interrupted', reason: 'engine-restart', card: null, act: () => begun.state.handler('SIGINT') });
+  assert.strictEqual(await engine.run(['once', '#7', '--unchecked'], begun.deps), 130);
+  const b = cli(w2, { stdout: (line) => { b.out.push(line); if (/^refused/.test(line)) request(w2, { numbers: [9], unchecked: true }); } });
+  await engine.run(['once', '#7'], b.deps);
+  assert.strictEqual(w2.launches.length, 1, text(b.out));
+  assert.deepStrictEqual(fs.readdirSync(path.join(w2.dir, 'requests')), []);
+  // unless the request names it: that command was typed after
+  w2.queue.push(edit('seven'));
+  const c = cli(w2, { stdout: (line) => { c.out.push(line); if (/^refused/.test(line)) request(w2, { numbers: [7], unchecked: true }); } });
+  await engine.run(['once', '#7'], c.deps);
+  assert.strictEqual(w2.cp().tested, true, text(c.out));
+});
+
 test('a bad request that cannot be removed does not keep the engine up', chmodDenialSkip('permission bits do not stop this user'), async (t) => {
   const w = world(t);
   const folder = path.join(w.dir, 'requests');

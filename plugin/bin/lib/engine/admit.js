@@ -1,8 +1,9 @@
 'use strict';
 // The engine's admit step (#6384): every condition a named or picked item must meet before the engine claims it.
-//  - admit(...) -> { ok: true, plan } | { ok: false, refused: reason, text } | { ok: false, waiting, text } |
+//  - admit(...) -> { ok: true, plan } | { ok: false, refused: reason, text, event } | { ok: false, waiting, text } |
 //    { ok: false, queued: true, text } | { ok: false, gone: true, text }. It claims nothing (run-item.js calls claimIssue
-//    after it succeeded) and writes no waiting event (Task 9 uses events.startWait). A refusal is appended as one `refused`
+//    after it succeeded) and writes no event at all: a refusal carries its own, and the caller appends it with recordRefusal
+//    once it knows the engine was not being stopped (a read a Ctrl-C took down fails closed and is no refusal). One `refused`
 //    event per (repository, item, reason): an earlier line of events.jsonl with the same three stops a second one.
 //  - A closed issue, a missing one and a pull request number are `gone`: no event, no claim; the named entry is taken.
 //    Any other GithubError of a read (and of the claim read) propagates: the caller prints one line and changes nothing.
@@ -24,7 +25,7 @@ const { GithubError, readClaim } = require('./claim');
 const { readAllowance, roomFor, noFile, waitingText } = require('./allowance');
 const { readCheckpoint } = require('./checkpoint');
 const { appendEvent } = require('./events');
-const { workerSteps, parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
+const { STEPS, workerSteps, parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
 const { conventionsFor, matchesAny } = require('./paths');
 const { parseDependencies, partitionByOpenBodyBlockers } = require('../issues/record-dependencies');
 const { parseCrossRepoDependencies, parseCrossRepoRef, GRAPHQL_INT_MAX } = require('../issues/cross-repo-refs');
@@ -44,7 +45,6 @@ const NATIVE_UNREADABLE = 'native blockers (state unreadable)';
 const { oneLine } = files;
 
 const hasLabel = (issue, name) => issue.labels.includes(name);
-const refuse = (reason, text) => ({ ok: false, refused: reason, text });
 const wait = (waiting, text) => ({ ok: false, waiting, text });
 
 // The materials limits of the process data's implement step: { issue, convention }.
@@ -169,11 +169,14 @@ function alreadyRefused(dir, slug, number, reason) {
   return parseEventLines(text).some((l) => l.event && l.event.kind === 'refused' && l.event.repo === slug && l.event.item === number && l.event.reason === reason);
 }
 
-function refusal({ dir, slug, number, now, accountName }, reason, text) {
-  if (!alreadyRefused(dir, slug, number, reason)) {
-    appendEvent({ dir, event: { kind: 'refused', repo: slug, item: number, station: 'schedule', step: 'admit', reason }, now, account: accountName });
-  }
-  return refuse(reason, text);
+function refusedEvent({ slug, number }, reason) {
+  return { kind: 'refused', repo: slug, item: number, ...STEPS.ADMIT, reason };
+}
+const refusal = (item, reason, text) => ({ ok: false, refused: reason, text, event: refusedEvent(item, reason) });
+
+// Appends a refusal's event, unless this repository, item and reason has one.
+function recordRefusal({ dir, event, now, account }) {
+  if (!alreadyRefused(dir, event.repo, event.item, event.reason)) appendEvent({ dir, event, now, account });
 }
 
 // The fields of a plan's `planned` event; Task 9's move adds repo and item.
@@ -203,9 +206,8 @@ function modelsFor(proc, policy) {
 
 // { github, slug, number, host, dir, process, account, now, policy, named, unchecked }
 function admit({ github, slug, number, host, dir, process: proc, account, now, policy, named = false, unchecked = false }) {
-  const accountName = account && typeof account === 'object' ? account.name : account;
   const who = account && typeof account === 'object' ? account : { name: account, source: null };
-  const ctx = { dir, slug, number, now, accountName };
+  const ctx = { slug, number };
   const where = `${slug}#${number}`;
 
   let issue;
@@ -305,4 +307,4 @@ function admit({ github, slug, number, host, dir, process: proc, account, now, p
   };
 }
 
-module.exports = { admit, plannedFields, plannedEvent, modelsFor, readPolicy, alreadyRefused, CARD_PATH };
+module.exports = { admit, plannedFields, plannedEvent, modelsFor, readPolicy, refusedEvent, recordRefusal, CARD_PATH };

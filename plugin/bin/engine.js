@@ -22,7 +22,9 @@
 //     A fault of the setup (two silences in a row, a second restart in the same step) ends the whole run: one line, exit 1,
 //     and the named items not yet taken keep their place for the next `engine once`.
 //   - The allowance gate. With an item named, no allowance file (missing, unreadable, with no reserve) and no `--unchecked`,
-//     the command prints the refusal of storyboard 12 and exits 1 without taking anything: no lock kept, nothing saved.
+//     the command prints the refusal of storyboard 12 and exits 1 without taking anything of its own: no lock kept, nothing
+//     saved. A request that was handed to it while it held the lock is taken as after any run, and it starts nothing for an
+//     item it refused unless that request names it.
 //     `--unchecked` overrides those three and nothing else; a valid file without room still waits.
 //   - Ctrl-C and a termination signal abort the running worker (its tokens are counted), release the lock and exit 130 /
 //     143; a hard kill leaves the lock, which the next engine takes over.
@@ -144,14 +146,17 @@ async function once(args, deps) {
 
   let code = 0;
   let named = numbers;
+  let refused = []; // the items this command was refused for: a later turn leaves them alone
+  let said = false;
   for (let before = null; ;) {
     let ran;
     try {
-      ran = await engineMain({ deps, out, dir, slug, host, numbers: named, unchecked, boot, again: before !== null });
+      ran = await engineMain({ deps, out, dir, slug, host, numbers: named, unchecked, boot, refused, said });
     } finally {
       try { lock.release({ dir, pid: deps.pid, bootId: boot, nonce: held.nonce }); } catch { /* a lock that is not ours any more is not ours to remove */ }
     }
     code = Math.max(code, ran.code);
+    if (ran.refused) refused = numbers.map((n) => `${slug}#${n}`); else said = true;
     // A request that came after the last look and before the lock was free is this process's to take. One that was there
     // the last time too could not be taken (a file that cannot be deleted): it does not keep the engine up.
     const left = ran.goOn ? lock.pendingRequests(dir) : [];
@@ -163,9 +168,9 @@ async function once(args, deps) {
   }
 }
 
-// One turn at being the engine -> { code, goOn }; `goOn` is false when it must not be one again (refused, stopped, a fault
-// of the setup). `again` is true on a later turn of the same process.
-async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, boot, again }) {
+// One turn at being the engine -> { code, goOn, refused? }; `goOn` is false when it must not be one again (stopped, a fault
+// of the setup). `said`: an earlier turn of this process said that it is the engine.
+async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, boot, refused, said }) {
   const account = events.accountName(deps.env);
   const swept = files.sweepEngine(dir);
   for (const p of swept.failed) out(`${collapse(path.basename(p), 80)} in the engine's folder could not be deleted; the next start tries again`);
@@ -174,18 +179,18 @@ async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, boot
     if (!a.ok && noFile(a.reason)) {
       out(`refused: no allowance file. The engine cannot see how much room account ${collapse(account.name, 60)} has.`);
       out(`Run it anyway, against your own share:  engine once ${numbers.map((n) => `#${n}`).join(' ')} --unchecked`);
-      return { code: 1, goOn: false };
+      return { code: 1, goOn: true, refused: true };
     }
   }
   paths.addRepository(dir, slug);
   if (numbers.length) paths.addNamed(dir, numbers.map((number) => ({ repo: slug, number, unchecked })));
-  if (!again) out('no engine is running on this machine: this terminal is the engine until it exits');
+  if (!said) out('no engine is running on this machine: this terminal is the engine until it exits');
 
   const controller = new AbortController();
   let stoppedBy = null;
   const off = deps.onSignal ? deps.onSignal((name) => { stoppedBy = name; controller.abort('engine-restart'); }) : () => {};
   try {
-    const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, account, signal: controller.signal });
+    const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, account, refused, signal: controller.signal });
     if (stoppedBy) return { code: SIGNAL_CODES[stoppedBy] || 130, goOn: false };
     return { code: failed ? 1 : 0, goOn: !fault };
   } finally {
@@ -195,7 +200,7 @@ async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, boot
 
 // Every item the engine holds, then the named ones not yet taken; hand-over requests are taken between steps.
 // -> { failed, fault }: `fault` is a fault of the setup, which ends the engine's run.
-async function workLoop({ deps, out, dir, slug, host, boot, account, signal }) {
+async function workLoop({ deps, out, dir, slug, host, boot, account, refused, signal }) {
   const proc = shapes.loadProcess();
   const hosts = new Map([[slug, host]]);
   const githubs = new Map();
@@ -204,7 +209,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, account, signal }) {
     if (!githubs.has(h)) githubs.set(h, deps.createGithub({ host: h }));
     return githubs.get(h);
   };
-  const settled = new Set(); // items whose run ended for something only a person can settle, or that are done this run
+  const settled = new Set(refused); // items whose run ended for something only a person can settle, or that are done this run
   const waiting = new Set(); // items that wait for room: tried again once a minute
   const again = new Set(); // those, on the minute after: their wait is not said a second time
   const queued = new Set(); // items behind another of their repository: tried again when an item ends

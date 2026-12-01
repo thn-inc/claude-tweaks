@@ -528,6 +528,17 @@ test('a stop during admit claims nothing, and one that takes the claim\'s call d
   r = await go(w, { signal: ctl.signal, deps: { claimIssue: () => { ctl.abort('engine-restart'); return { ok: false, reason: 'transport', detail: 'killed' }; } } });
   assert.deepStrictEqual([r.end, r.taken], ['interrupted', false]);
   assert.deepStrictEqual(w.lines, []);
+  // the blocker read it took down fails closed; that is no refusal: no event, and a later real one is written
+  w = world(t);
+  ctl = new AbortController();
+  w.issues.set(7, goodIssue({ body: 'Blocked by other/repo#9\n\n### Key Files\n\n- `src/a.js`\n' }));
+  const api = w.github.api;
+  w.github.api = (args) => { if (args[0] !== 'graphql') return api(args); ctl.abort('engine-restart'); return { stdout: null, failure: 'network-failure', status: null }; };
+  r = await go(w, { signal: ctl.signal });
+  assert.deepStrictEqual([r.end, r.taken], ['interrupted', false]);
+  assert.deepStrictEqual(w.events(), []);
+  assert.deepStrictEqual([(await go(w)).reason, (await go(w)).reason], ['blocked', 'blocked']);
+  assert.deepStrictEqual(w.events().map((e) => [e.kind, e.reason]), [['refused', 'blocked']], 'once per item and reason');
   // a read of GitHub the stop took down: no line, and the item is taken only once it has a checkpoint
   for (const [call, taken] of [['issue', false], ['defaultBranch', true]]) {
     w = world(t);
@@ -576,6 +587,15 @@ test('the text of a waiting and of a held event holds no path of this machine', 
   const held = w.events().find((e) => e.kind === 'held');
   assert.ok(held.text.includes('<engine folder>/x') && !held.text.includes(w.dir), held.text);
   assert.ok(!w.cp().held.question.includes(w.dir));
+});
+
+test('a path a lower module cut in its middle leaves no piece in the text of an event', async (t) => {
+  const w = world(t);
+  const home = os.homedir();
+  const cuts = [home.slice(0, -1), `${w.dir}`.slice(0, -2), home.slice(0, 3)];
+  w.queue.push({ outcome: 'died', reason: 'launch-error', card: null, detail: `one ${cuts[0]}...; two ${cuts[1]}...; three file://${cuts[2]}...; src/... stays; four ${cuts[0]}...` });
+  await go(w);
+  assert.strictEqual(w.events().find((e) => e.kind === 'waiting').text, 'one ...; two ...; three file://...; src/... stays; four ...');
 });
 
 test('a setup wait ends with the step that ends the item, and its event names the step it waited at', async (t) => {

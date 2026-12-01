@@ -3,18 +3,24 @@
 // A handler that is called directly cannot show whether the engine ever lets it run.
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const CHILD = path.join(__dirname, 'engine-signal-child.js');
 
-function signalled(where, git = 'survives', signal = 'SIGINT') {
+// `late`: how long the test lets the child wait for the signal, as a busy machine does.
+function signalled(t, where, { git = 'survives', signal = 'SIGINT', late = 0 } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-signal-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sentFile = path.join(dir, 'sent');
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CHILD, where, git], { env: { ...process.env, CT_TEST_SUITE_SLOT_HELD: '1' }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, killSignal: 'SIGKILL', windowsHide: true });
+    const child = spawn(process.execPath, [CHILD, where, git, sentFile], { env: { ...process.env, CT_TEST_SUITE_SLOT_HELD: '1' }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, killSignal: 'SIGKILL', windowsHide: true });
     let out = '';
     let err = '';
     let sent = false;
-    child.stdout.on('data', (d) => { out += d; if (!sent && out.includes('ready\n')) { sent = true; child.kill(signal); } });
+    child.stdout.on('data', (d) => { out += d; if (!sent && out.includes('ready\n')) { sent = true; setTimeout(() => { child.kill(signal); fs.writeFileSync(sentFile, ''); }, late); } });
     child.stderr.on('data', (d) => { err += d; });
     child.on('error', reject);
     child.on('close', (code) => {
@@ -31,8 +37,8 @@ for (const [name, where, git] of [
   ['during a push that dies with it', 'push', 'dies'],
   ['during a push that survives it', 'push', 'survives'],
 ]) {
-  test(`a real Ctrl-C ${name}: exit 130, no setup wait, nothing more is started, the lock is released`, { skip }, async () => {
-    const r = await signalled(where, git);
+  test(`a real Ctrl-C ${name}: exit 130, no setup wait, nothing more is started, the lock is released`, { skip }, async (t) => {
+    const r = await signalled(t, where, { git });
     assert.strictEqual(r.sent, true);
     assert.deepStrictEqual([r.status, r.code], [130, 130], JSON.stringify(r));
     assert.ok(!r.kinds.includes('waiting'), JSON.stringify(r.lines));
@@ -44,8 +50,8 @@ for (const [name, where, git] of [
   });
 }
 
-test('a real termination signal between steps, seen when the last step of an item ends: the next item is not tried, exit 143', { skip }, async () => {
-  const r = await signalled('test', 'survives', 'SIGTERM');
+test('a real termination signal between steps, seen when the last step of an item ends: the next item is not tried, exit 143', { skip }, async (t) => {
+  const r = await signalled(t, 'test', { signal: 'SIGTERM', late: 2500 });
   assert.deepStrictEqual([r.sent, r.status], [true, 143], JSON.stringify(r));
   assert.strictEqual(r.tested, true, 'the step that ended is written');
   assert.strictEqual(r.triedEight, false);

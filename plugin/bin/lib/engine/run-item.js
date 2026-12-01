@@ -35,7 +35,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const workspace = require('./workspace');
 const checkpoint = require('./checkpoint');
-const events = require('./events');
 const claimMod = require('./claim');
 const admitMod = require('./admit');
 const build = require('./build');
@@ -46,13 +45,13 @@ const { isRestart, sweepLeftovers } = require('./resume');
 const { closeTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
-  MACHINE, SetupFault, messageOf, makeState, at, ev, stepWord, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stopped, stopReason, interruptedEnd, mv, put, running,
   endWaits, waitFor, waitSetup, allowanceGate, hold, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
 
 const { collapse } = build;
-const { ADMIT, CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED } = shapes.STEPS;
+const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED } = shapes.STEPS;
 const keyOf = (where) => `${where.station}.${where.step}`;
 
 const without = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !keys.includes(k)));
@@ -101,12 +100,18 @@ function tripBack(s, cp, { reason, where, tryNo, startTree, material, added }) {
 
 // ---- admit and claim ----
 
+function refused(s, event, text) {
+  admitMod.recordRefusal({ dir: s.dir, event, now: s.ctx.now, account: s.account });
+  s.say(`refused (${event.reason}): ${collapse(text)}`);
+  return { end: 'refused', reason: event.reason, text: collapse(text), taken: true };
+}
+
 async function admitPath(s) {
   const { ctx } = s;
   const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', unchecked: s.unchecked });
   if (await stopped(s.signal)) return interruptedEnd(s, false);
   if (a.gone) { s.say(a.text); return { end: 'refused', reason: 'gone', text: collapse(a.text), taken: true }; }
-  if (a.refused) { s.say(`refused (${a.refused}): ${collapse(a.text)}`); return { end: 'refused', reason: a.refused, text: collapse(a.text), taken: true }; }
+  if (a.refused) return refused(s, a.event, a.text);
   if (a.queued) { s.say(a.text); return { end: 'waiting', reason: 'queued', text: collapse(a.text), taken: false }; }
   if (a.waiting) {
     const scope = a.waiting === 'no-allowance' ? MACHINE : a.waiting === 'tokens' ? 'item' : 'repo';
@@ -119,13 +124,7 @@ async function admitPath(s) {
   const claimed = (s.deps.claimIssue || claimMod.claimIssue)({ github: s.github, slug: s.slug, number: s.number, runId: ctx.runId, now: ctx.now, host: s.machine });
   if (!claimed.ok) {
     if (await stopped(s.signal)) return interruptedEnd(s, false);
-    if (claimed.reason === 'claimed') {
-      if (!admitMod.alreadyRefused(s.dir, s.slug, s.number, 'claimed')) {
-        events.appendEvent({ dir: s.dir, event: ev(s, { kind: 'refused', ...ADMIT, reason: 'claimed' }), now: ctx.now, account: s.account });
-      }
-      s.say(`refused (claimed): ${collapse(claimed.detail)}`);
-      return { end: 'refused', reason: 'claimed', text: collapse(claimed.detail), taken: true };
-    }
+    if (claimed.reason === 'claimed') return refused(s, admitMod.refusedEvent(s, 'claimed'), claimed.detail);
     s.say(`the claim could not be written (${collapse(claimed.detail)}); nothing was changed`);
     return { end: 'faulted', reason: 'transport', text: collapse(claimed.detail), taken: false };
   }

@@ -9,7 +9,7 @@
 // terminal's Ctrl-C reaches a git or gh child too, and its death must not be read as one. A stop wins over a setup wait.
 //
 // Text. A `waiting` or `held` event's text holds no path of this machine: the engine's folder reads `<engine folder>`, the
-// home directory `~`.
+// home directory `~`, and what is left of either where a lower module cut its text (`...`) is dropped.
 const os = require('node:os');
 const path = require('node:path');
 const checkpoint = require('./checkpoint');
@@ -46,7 +46,17 @@ function pathScrubber(dir) {
     }
   }
   roots.sort((a, b) => b[0].length - a[0].length);
-  return (text) => roots.reduce((t, [, re, name]) => t.replace(re, () => name), String(text));
+  // The end of `part` that is the beginning of a root, at least two characters of it, dropped.
+  const uncut = (part) => {
+    let n = 0;
+    for (const [form] of roots) for (let k = Math.min(form.length - 1, part.length); k > Math.max(n, 1); k--) if (part.endsWith(form.slice(0, k))) n = k;
+    return part.slice(0, part.length - n);
+  };
+  return (text) => {
+    const parts = String(text).split('...');
+    const whole = parts.map((p, i) => (i < parts.length - 1 ? uncut(p) : p)).join('...');
+    return roots.reduce((t, [, re, name]) => t.replace(re, () => name), whole);
+  };
 }
 
 function makeState({ ctx, deps, signal }) {
@@ -148,6 +158,6 @@ function faulted(s, reason, text, { stop = false } = {}) {
 }
 
 module.exports = {
-  MACHINE, SetupFault, messageOf, makeState, at, ev, stepWord, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stopped, stopReason, interruptedEnd, mv, put, running,
   endWaits, waitFor, waitSetup, allowanceGate, hold, faulted,
 };

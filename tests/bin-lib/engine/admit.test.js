@@ -8,7 +8,7 @@ const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
-const { admit, plannedFields, plannedEvent } = require(path.join(LIB, 'engine', 'admit'));
+const { admit, recordRefusal, plannedFields, plannedEvent } = require(path.join(LIB, 'engine', 'admit'));
 const { GithubError } = require(path.join(LIB, 'engine', 'claim'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
@@ -87,7 +87,12 @@ function world(opts = {}) {
   };
   return w;
 }
-const run = (w, extra = {}) => admit({ github: w.github, slug: SLUG, number: 7, host: HOST, dir: w.dir, process: proc, account: ACCOUNT, now: () => NOW, policy: {}, named: true, ...extra });
+// admit, and what its caller does with a refusal.
+const run = (w, extra = {}) => {
+  const r = admit({ github: w.github, slug: SLUG, number: 7, host: HOST, dir: w.dir, process: proc, account: ACCOUNT, now: () => NOW, policy: {}, named: true, ...extra });
+  if (r.refused) recordRefusal({ dir: w.dir, event: r.event, now: () => NOW, account: ACCOUNT.name });
+  return r;
+};
 const withIssue = (w, extra) => { w.issues.set(7, goodIssue(extra)); return w; };
 const eventLines = (w) => { try { return readText(path.join(w.dir, 'events.jsonl')).split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 const refusedOf = (r) => [r.ok, r.refused];

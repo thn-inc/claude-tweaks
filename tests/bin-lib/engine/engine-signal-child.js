@@ -1,13 +1,13 @@
 'use strict';
 // The child of engine-signal.test.js: the real command with its real signal handlers, over engine-world.js's fakes. It blocks
 // the whole process in the phase named on its command line, as a synchronous git call does, after writing `ready`; the test
-// sends the signal then. argv: {where} {git: dies | survives}. At the end it prints one JSON line of what the run left.
+// sends the signal then. argv: {where} {git: dies | survives} {the file the test writes once it has sent the signal}. At the end it prints one JSON line of what the run left.
 const fs = require('node:fs');
 const path = require('node:path');
 const engine = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engine.js'));
 const { world, cardText, goodIssue } = require('./engine-world');
 
-const [where, git] = process.argv.slice(2);
+const [where, git, sentFile] = process.argv.slice(2);
 const w = world({ after: () => {} });
 w.issues.set(8, goodIssue({ number: 8, title: 'Another thing' }));
 for (let i = 0; i < 2; i++) w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'), card: cardText('done') });
@@ -18,7 +18,9 @@ function block() {
   if (blocked) return false;
   blocked = true;
   fs.writeSync(1, 'ready\n');
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+  const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  for (let waited = 0; !fs.existsSync(sentFile) && waited < 45000; waited += 10) pause(10);
+  pause(50); // the signal was sent before the file was made; a moment for it to reach this process
   return true;
 }
 const exec = (file, args, o) => {
