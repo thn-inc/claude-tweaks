@@ -198,6 +198,24 @@ async function accountFor(s, cp, where, { all = false } = {}) {
   return swept.hold ? waitSetup(s, swept.text, where) : null;
 }
 
+// The start of a worker step, one path for Build and Review: its name, the started move (with `extra` in the same
+// checkpoint write), its line, and the launch context both launchers share, so a launch field reaches both.
+function startWorker(s, cp, where, { prefix, tryNo, step, extra = {} }) {
+  const admitted = checkpoint.readAdmit(s.itemDir); // read before the started move, as a failed read must start nothing
+  const name = `${prefix}-${s.number}-${(cp.starts || 0) + 1}`;
+  const startedAt = s.now();
+  const { model, effort } = splitModel(cp.models[where.step]);
+  const due = startedAt + step.due * 1000;
+  mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl` }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString() });
+  s.say(`${stepWord(where)}    worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(due)}`);
+  const ctx = {
+    proc: s.proc, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
+    account: s.account, model, effort, exec: s.exec, github: s.github, outDir: s.outDir, readPaths: s.deps.readPaths || [], launchWorker: s.deps.launchWorker,
+    deps: s.deps.workerDeps, now: s.ctx.now, ...(s.deps.platform ? { platform: s.deps.platform } : {}), ...(s.deps.env ? { env: s.deps.env } : {}), ...(s.deps.bin ? { bin: s.deps.bin } : {}),
+  };
+  return { name, startedAt, model, effort, ctx, admitted };
+}
+
 function gapText(s, end) { return `${s.where}: the worker met a gap it cannot settle: ${end.question || 'see its card'}${end.reading ? ` (its reading: ${end.reading})` : ''}`; }
 
 async function implementPhase(s, cp) {
@@ -223,22 +241,10 @@ async function implementPhase(s, cp) {
   if (!establish(s, cp)) return null;
   if (await stopped(s.signal)) return interruptedEnd(s);
 
-  const admitted = checkpoint.readAdmit(s.itemDir);
-  const name = `build-${s.number}-${(cp.starts || 0) + 1}`;
-  const startedAt = s.now();
-  const { model, effort } = splitModel(cp.models[IMPLEMENT.step]);
-  mv(s, { worker: { name, step: keyOf(IMPLEMENT), try: tryNo, tally: `workers/${name}.tally.jsonl` }, ...running(s) }, { kind: 'started', ...IMPLEMENT, try: tryNo, due: new Date(startedAt + step.due * 1000).toISOString() });
-  s.say(`build · implement    worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(startedAt + step.due * 1000)}`);
+  const { name, startedAt, ctx, admitted } = startWorker(s, cp, IMPLEMENT, { prefix: 'build', tryNo, step });
   let r;
   try {
-    r = await build.runBuild({
-      ctx: {
-        proc: s.proc, projectCard: admitted.projectCard, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
-        account: s.account, model, effort, exec: s.exec, github: s.github, outDir: s.outDir, readPaths: s.deps.readPaths || [], launchWorker: s.deps.launchWorker,
-        deps: s.deps.workerDeps, now: s.ctx.now, ...(s.deps.platform ? { platform: s.deps.platform } : {}), ...(s.deps.env ? { env: s.deps.env } : {}), ...(s.deps.bin ? { bin: s.deps.bin } : {}),
-      },
-      try: tryNo, material, signal: s.signal,
-    });
+    r = await build.runBuild({ ctx: { ...ctx, projectCard: admitted.projectCard }, try: tryNo, material, signal: s.signal });
   } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
   return afterWorker(s, cp, r, { tryNo, startedAt, name });
 }
@@ -526,23 +532,10 @@ async function reviewPhase(s, cp) {
   if (held) return held;
   if (await stopped(s.signal)) return interruptedEnd(s);
 
-  const admitted = checkpoint.readAdmit(s.itemDir);
-  const name = `review-${s.number}-${(cp.starts || 0) + 1}`;
-  const startedAt = s.now();
-  const { model, effort } = splitModel(cp.models[READ.step]);
-  mv(s, { worker: { name, step: keyOf(READ), try: tryNo, tally: `workers/${name}.tally.jsonl` }, ...running(s), ends, ...(cp.tested ? { tested: false } : {}) }, { kind: 'started', ...READ, try: tryNo, due: new Date(startedAt + step.due * 1000).toISOString() });
-  s.say(`review · read       worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(startedAt + step.due * 1000)}`);
+  const { name, startedAt, ctx } = startWorker(s, cp, READ, { prefix: 'review', tryNo, step, extra: { ends, ...(cp.tested ? { tested: false } : {}) } });
   let r;
   try {
-    r = await runReview({
-      ctx: {
-        proc: s.proc, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
-        account: s.account, model, effort, exec: s.exec, github: s.github, outDir: s.outDir, readPaths: s.deps.readPaths || [], launchWorker: s.deps.launchWorker,
-        deps: s.deps.workerDeps, now: s.ctx.now, card: cp.startCard === undefined ? null : cp.startCard,
-        ...(s.deps.platform ? { platform: s.deps.platform } : {}), ...(s.deps.env ? { env: s.deps.env } : {}), ...(s.deps.bin ? { bin: s.deps.bin } : {}),
-      },
-      try: tryNo, material, openIds: open.map((f) => f.id), signal: s.signal,
-    });
+    r = await runReview({ ctx: { ...ctx, card: cp.startCard === undefined ? null : cp.startCard }, try: tryNo, material, openIds: open.map((f) => f.id), signal: s.signal });
   } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
   return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: READ, ends });
 }

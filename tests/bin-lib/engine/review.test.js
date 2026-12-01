@@ -561,10 +561,13 @@ test('an item tested under the previous release goes on into Review when named',
   const w = world(t);
   w.queue.push(editIt());
   await goItem(w);
-  const old = { ...w.cp(), tested: true, last: { station: 'test', step: 'affected', try: 1 } };
+  // the previous release left Build's ends on a tested checkpoint; they are not Review's
+  const old = { ...w.cp(), tested: true, last: { station: 'test', step: 'affected', try: 1 }, ends: [{ outcome: 'ended', reason: null, card: 'invalid' }] };
   delete old.reviewed;
   fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify(old));
+  const eventsBefore = w.events().length;
   const r = await goItem(w);
+  assert.strictEqual(w.events().slice(eventsBefore).find((e) => e.kind === 'started').try, 1);
   assert.strictEqual(r.end, 'reviewed');
   assert.strictEqual(r.before, undefined);
   assert.strictEqual(w.reviewLaunches.length, 2);
