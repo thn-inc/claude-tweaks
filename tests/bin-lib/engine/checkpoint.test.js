@@ -323,8 +323,9 @@ test('the Accept keys round trip; a wrong one is refused with the key named', ()
   assert.strictEqual(ok({ verdict: 'changes-requested' }).verdict, 'changes-requested');
   assert.deepStrictEqual(ok({ guardedTouched: ['a.js'] }).guardedTouched, ['a.js']);
   assert.strictEqual(ok({ guardedTouched: null }).guardedTouched, null);
+  for (const v of [true, false, null]) assert.strictEqual(ok({ squashedByEngine: v }).squashedByEngine, v);
   const { answer, ...noAnswer } = takeOut;
-  for (const [key, bad] of [['takeOut', { ...takeOut, step: 'later' }], ['takeOut', noAnswer], ['takeOut', { ...takeOut, probed: 7 }], ['takeOut', { ...takeOut, pr: '9' }], ['verdict', 'yes'], ['guardedTouched', 'a.js']]) {
+  for (const [key, bad] of [['takeOut', { ...takeOut, step: 'later' }], ['takeOut', noAnswer], ['takeOut', { ...takeOut, probed: 7 }], ['takeOut', { ...takeOut, pr: '9' }], ['verdict', 'yes'], ['guardedTouched', 'a.js'], ['squashedByEngine', 'yes']]) {
     assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), new RegExp(`${key} must be`));
   }
 });

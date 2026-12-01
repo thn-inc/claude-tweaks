@@ -868,7 +868,7 @@ function handMergeCommit(w) {
   w.sh(w.seed, 'merge', '--no-ff', '-m', 'Merge pull request #50 from item/7-1', 'topic');
   w.sh(w.seed, 'push', '--force', 'origin', 'trunk');
   const mergeCommit = w.sh(w.seed, 'rev-parse', 'HEAD');
-  writeCp(w, { mergeCommit });
+  writeCp(w, { mergeCommit, squashedByEngine: false });
   Object.assign(w.pulls.get(PR), { mergedBy: BOSS, commits: 2 });
   return { mergeCommit, mainline };
 }
@@ -888,6 +888,7 @@ test('I1: a merge commit made by hand is reverted against its first parent, and 
 test('I1: a rebase merge by hand of two commits is never reverted in part: the second question, nothing pushed', async (t) => {
   const { w } = await askedTakeOut(t);
   // the planted merge commit stands for the last of the rebased commits: one parent, a pull request of two, merged by hand
+  writeCp(w, { squashedByEngine: false });
   Object.assign(w.pulls.get(PR), { mergedBy: { login: 'boss', type: 'User' }, commits: 2 });
   answer(w, '/answer take-out it broke the empty list');
   w.writes.length = 0;
@@ -905,11 +906,13 @@ test('I1: a rebase merge by hand of two commits is never reverted in part: the s
   assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'work')), false, 'the copy is removed');
   // a squash by hand of a pull request of one commit is the whole change: reverted
   const other = await askedTakeOut(t);
+  writeCp(other.w, { squashedByEngine: false });
   Object.assign(other.w.pulls.get(PR), { mergedBy: { login: 'boss', type: 'User' }, commits: 1 });
   answer(other.w, '/answer take-out it broke the empty list');
   assert.strictEqual((await runOut(other.w)).end, 'stopped');
-  // a merger GitHub does not report: fail closed
+  // a checkpoint from before the key, and a merger GitHub does not report: fail closed
   const third = await askedTakeOut(t);
+  writeCp(third.w, { squashedByEngine: undefined });
   Object.assign(third.w.pulls.get(PR), { mergedBy: null });
   answer(third.w, '/answer take-out it broke the empty list');
   assert.strictEqual((await runOut(third.w)).end, 'held');
@@ -1521,3 +1524,54 @@ for (const [name, when] of [
     assert.strictEqual(fs.existsSync(w.itemDir), false);
   });
 }
+
+// ---- targeted fix: a rate limit is no refusal (N1); who squashed is what land recorded (N2) ----
+
+for (const [status, error] of [[429, 'HTTP 429 API rate limit exceeded'], [403, 'HTTP 403 API rate limit exceeded for installation'], [401, 'HTTP 401 Bad credentials']]) {
+  test(`N1: a ${status} on the revert's merge is a setup wait at its step, retried next pass, never the second question`, async (t) => {
+    const { w } = await takeOutAt(t, 'ci-green');
+    let refused = 0;
+    const api = (args) => {
+      if (refused === 0 && args.includes('PUT') && args.some((a) => /\/pulls\/\d+\/merge$/.test(a))) { refused++; return { stdout: null, failure: 'http', status, error }; }
+      return w.github.api(args);
+    };
+    const r = await runOut(w, { ctx: { github: { ...w.github, api } } });
+    assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+    assert.strictEqual(w.cp().takeOut.step, 'ci-green');
+    assert.strictEqual(againQuestions(w).length, 0, 'no second question');
+    assert.strictEqual((await runOut(w)).end, 'stopped', 'the next pass merges it');
+  });
+}
+
+test('N1: a genuine refusal (422, not mergeable) still asks once more', async (t) => {
+  const { w } = await takeOutAt(t, 'ci-green');
+  const api = (args) => (args.includes('PUT') && args.some((a) => /\/pulls\/\d+\/merge$/.test(a)) ? { stdout: null, failure: 'http', status: 422, error: 'HTTP 422 Base branch was modified' } : w.github.api(args));
+  const r = await runOut(w, { ctx: { github: { ...w.github, api } } });
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'accept'], JSON.stringify(r));
+  assert.strictEqual(w.cp().takeOut.step, 'red');
+});
+
+test('N2: land records that the engine made the squash; a change clears it', async (t) => {
+  const { w } = await asked(t);
+  assert.strictEqual(w.cp().squashedByEngine, true);
+  answer(w, '/answer change once more');
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  assert.strictEqual(w.cp().squashedByEngine, null);
+});
+
+test('N2: a checkpoint recording a hand merge fails closed even when GitHub names the engine\'s own login as the merger', async (t) => {
+  const { w } = await askedTakeOut(t);
+  writeCp(w, { squashedByEngine: false });
+  Object.assign(w.pulls.get(PR), { mergedBy: { login: 'engine-bot', type: 'Bot' }, commits: 2 });
+  answer(w, '/answer take-out it broke the empty list');
+  const r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'accept'], JSON.stringify(r));
+  assert.ok(againQuestions(w)[0].body.startsWith('The merge of #7 cannot be taken out by the engine: it was merged by hand'));
+  assert.strictEqual(w.pushes.length, 0);
+  // a checkpoint written before the key falls back to GitHub's merger: the engine's own login reverts
+  const old = await askedTakeOut(t);
+  writeCp(old.w, { squashedByEngine: undefined });
+  Object.assign(old.w.pulls.get(PR), { commits: 2 });
+  answer(old.w, '/answer take-out it broke the empty list');
+  assert.strictEqual((await runOut(old.w)).end, 'stopped');
+});

@@ -266,6 +266,8 @@ test('squashMerge through the real createGithub: a 409 is a conflict, a 405 is r
   // GitHub answered and did not merge: a refusal, whatever the code; a 5xx or a failure with no answer is not one
   for (const text of ['gh: Pull Request is not mergeable (HTTP 405)', 'gh: Head branch was modified. (HTTP 409)', 'gh: Base branch was modified (HTTP 422)']) assert.strictEqual(merge(text).refusal, true, text);
   assert.strictEqual(merge('error connecting to api.github.test').refusal, false);
+  // a credential or a rate limit: a later call may go through, so none is a refusal
+  for (const text of ['gh: Bad credentials (HTTP 401)', 'gh: API rate limit exceeded (HTTP 403)', 'gh: too many requests (HTTP 429)']) assert.strictEqual(merge(text).refusal, false, text);
   assert.strictEqual(pulls.squashMerge(fake(good({ merged: false, message: 'nope' })), SLUG, 4, { sha: 'h', title: 'S' }).refusal, true);
 });
 

@@ -63,11 +63,13 @@ function mergesSince(since) {
   return [...new Set(names)];
 }
 
-// Whether the item's merge commit, when it has one parent, is the whole pull request: the engine merged it itself (its own
-// squash), or the pull request has exactly one commit. A rebase merge by hand of more commits, a merger or a count GitHub does
-// not report: no (fail closed).
+// Whether the item's merge commit, when it has one parent, is the whole pull request: the engine made the squash itself, or
+// the pull request has exactly one commit. Who squashed is what land recorded (`squashedByEngine`); only a checkpoint written
+// before that key falls back to GitHub's merger compared with the engine's own login. A rebase merge by hand of more commits,
+// a merger or a count GitHub does not report: no (fail closed).
 function singleMerge(s, cp) {
   const pr = pulls.pull(s.github, s.slug, cp.pr);
+  if (typeof cp.squashedByEngine === 'boolean') return cp.squashedByEngine || pr.commits === 1;
   if (pr.mergedBy && pr.mergedBy.login === pulls.viewerLogin(s.github)) return true;
   return pr.commits === 1;
 }

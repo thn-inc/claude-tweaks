@@ -142,7 +142,8 @@ function closePull(github, slug, n) {
 // The merge is pinned to `sha`. -> { ok, sha } | { ok: false, conflict: true, detail } (409: the head moved, Build can redo it)
 // | { ok: false, refused: true, conflict: false, detail } (405: GitHub will not merge it, such as a required review or check,
 // which Build cannot fix) | { ok: false, conflict: false, detail } (any other failure). Every failure carries `refusal`: true when
-// GitHub itself answered and did not merge (a 4xx, or a 200 that does not say merged), false for a transport failure or a 5xx.
+// GitHub itself answered and did not merge (a 4xx, or a 200 that does not say merged), false for a transport failure, a 5xx,
+// and a 401, 403 or 429 (a credential or a rate limit: a later call may go through).
 function squashMerge(github, slug, n, { sha, title }) {
   checkSlug(slug);
   const r = github.api(['--method', 'PUT', `repos/${slug}/pulls/${num(n)}/merge`, '-f', 'merge_method=squash', '-f', `sha=${sha}`, '-f', `commit_title=${title}`]);
@@ -150,7 +151,7 @@ function squashMerge(github, slug, n, { sha, title }) {
     const said = (code) => r.status === code || new RegExp(`\\bHTTP ${code}\\b`).test(String(r.error || ''));
     const m = /\bHTTP (\d{3})\b/.exec(String(r.error || ''));
     const status = Number.isInteger(r.status) ? r.status : m ? Number(m[1]) : null;
-    const refusal = status !== null && status >= 400 && status < 500;
+    const refusal = status !== null && status >= 400 && status < 500 && ![401, 403, 429].includes(status);
     // 409: the head moved (Build can redo it). 405: GitHub will not merge it (a required review or check): Build cannot fix that.
     return { ok: false, ...(said(405) ? { refused: true } : {}), conflict: said(409) && !said(405), refusal, detail: `merge: ${why(r)}` };
   }

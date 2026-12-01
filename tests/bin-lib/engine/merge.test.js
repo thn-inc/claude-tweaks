@@ -631,6 +631,7 @@ test('the facts pass that goes on to land records the diff\'s guarded files, as 
   comment(w, '/answer merge');
   assert.strictEqual((await go(w)).end, 'merged');
   assert.deepStrictEqual(w.cp().guardedTouched, [GUARDED]);
+  assert.strictEqual(w.cp().squashedByEngine, true, 'the engine made the squash');
   const clean = await opened(t);
   ciRun(clean);
   assert.strictEqual((await go(clean)).end, 'merged');
@@ -697,6 +698,7 @@ test('a kill between the merge call and land\'s move keeps the guarded list read
   w.files.set(CARD, { ...w.files.get(CARD), text: w.files.get(CARD).text.replace(/^guarded:[\s\S]*?\n(?=\S)/m, 'guarded: []\n') });
   assert.strictEqual((await go(w)).end, 'merged');
   assert.deepStrictEqual(w.cp().guardedTouched, [GUARDED]);
+  assert.strictEqual(w.cp().squashedByEngine, false, 'found merged already: not counted as the engine\'s (fail closed)');
   assert.strictEqual(merges(w).length, 1, 'merged once');
 });
 
@@ -803,6 +805,7 @@ test('AC8.1: a hand merge or close by an admin account is taken as merge or stop
     assert.deepStrictEqual(decisions(w), [['merge', 'maintainer']]);
     assert.deepStrictEqual([w.cp().mergeCommit, merges(w).length], ['d'.repeat(40), 0]);
     assert.strictEqual(w.cp().guardedTouched, null, 'merged by hand: no guarded list recorded');
+    assert.strictEqual(w.cp().squashedByEngine, false, 'merged by hand: not a squash of the engine');
     await go(w);
     assert.deepStrictEqual([replies(w).length, decisions(w).length], [1, 1]);
   });

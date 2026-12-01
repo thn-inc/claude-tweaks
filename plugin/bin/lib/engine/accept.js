@@ -324,7 +324,7 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
     reason: 'change', where: ASK, tryNo: 1, startTree, added: [], resetTrips: true,
     material: () => ({ ...materialOf(s, cp), note }),
     patch: {
-      branch: made.branch, base: made.base, commit: made.base, pushed: false, pr: null, ciOnMain: null, allowed: null, mergeCommit: null, guardedTouched: null,
+      branch: made.branch, base: made.base, commit: made.base, pushed: false, pr: null, ciOnMain: null, allowed: null, mergeCommit: null, guardedTouched: null, squashedByEngine: null,
       lastAnswer: id, takeOut: null,
     },
   });

@@ -329,6 +329,9 @@ async function landStep(s, cp) {
   // kill between the merge and its move keeps the list. Merged by hand since the facts step: main holds the change already,
   // so nothing is read, and Accept says the list was not recorded unless this land recorded it before a call of its own.
   let guardedTouched = Array.isArray(cp.guardedTouched) ? cp.guardedTouched : null;
+  // who made the squash, for a take-out at Accept: a pull request found merged already is not counted as the engine's, even
+  // after a kill between its own merge call and this move (fail closed: a take-out then asks rather than guess)
+  let squashedByEngine = false;
   if (pr.merged) mergeCommit = pr.mergeCommit;
   else {
     if (pr.headSha !== cp.commit) {
@@ -349,8 +352,9 @@ async function landStep(s, cp) {
     }
     if (!r.ok) return waitSetup(s, `GitHub did not merge pull request #${cp.pr}: ${r.detail}`, LAND);
     mergeCommit = r.sha;
+    squashedByEngine = true;
   }
-  mv(s, { mergeCommit, guardedTouched, last: { ...LAND, try: 1 } }, finished(s, LAND, began));
+  mv(s, { mergeCommit, guardedTouched, squashedByEngine, last: { ...LAND, try: 1 } }, finished(s, LAND, began));
   say(s, `${word(LAND)}         merged as ${sha7(mergeCommit)} (pull request #${cp.pr})`);
   return null;
 }
