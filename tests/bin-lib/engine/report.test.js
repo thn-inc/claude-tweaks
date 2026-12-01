@@ -232,6 +232,7 @@ test('no weights: tokens only', () => {
   assert.strictEqual(row.points, null);
   assert.deepStrictEqual(row.byKind, { input: 3, output: 4, cacheWrite: 0, cacheRead: 5 });
   assert.strictEqual(row.tokens, 12);
+  assert.deepStrictEqual(report.weigh([e], null).unweighted, []);
 });
 
 test('an event with no worker block is not weighed', () => {
@@ -285,7 +286,12 @@ function scanPoints(name, raw) {
 }
 
 test('AC5.1: points are computed in one function only', () => {
-  const files = [...walkJs(path.join(ROOT, 'plugin', 'bin')), ...walkJs(path.join(ROOT, 'tools'))];
+  const binFiles = walkJs(path.join(ROOT, 'plugin', 'bin'));
+  const toolFiles = walkJs(path.join(ROOT, 'tools'));
+  const files = [...binFiles, ...toolFiles];
+  // Floors sit just under today's counts (748 and 55); raise them when files are added, never lower them.
+  assert.ok(binFiles.length >= 740, `only ${binFiles.length} plugin/bin files walked; the walk stopped finding the tree`);
+  assert.ok(toolFiles.length >= 50, `only ${toolFiles.length} tools files walked; the walk stopped finding the tree`);
   const offenders = [];
   const texts = new Map();
   for (const file of files) {
@@ -295,7 +301,10 @@ test('AC5.1: points are computed in one function only', () => {
     offenders.push(...scanPoints(name, raw));
   }
   assert.deepStrictEqual(offenders, []);
-  assert.ok(files.length >= 100, `only ${files.length} files walked; the walk stopped finding the tree`);
+  for (const name of RAW_SCANNED) {
+    assert.ok(texts.has(name), `${name} is raw-scanned but the walk did not read it`);
+    assert.strictEqual(stripperVerdict(texts.get(name), stripComments(texts.get(name))), 'unparseable', `${name} no longer needs the raw-scan carve-out`);
+  }
   const mine = stripComments(texts.get('plugin/bin/lib/engine/report.js'));
   assert.match(mine, /\bvalidateWeights\b/);
   assert.match(mine, /\bpointsOf\b/);
@@ -306,4 +315,8 @@ test('AC5.1 go-red: the matcher flags a planted weights import and ignores a com
   assert.strictEqual(scanPoints('plugin/bin/lib/engine/status.js', "const { validateWeights } = require('./shapes');").length, 1);
   assert.strictEqual(scanPoints('plugin/bin/lib/engine/status.js', '/* validateWeights */').length, 0);
   assert.strictEqual(scanPoints('plugin/bin/lib/engine/status.js', 'const p = pointsOf(t, w);').length, 1);
+  // An unparseable file outside RAW_SCANNED is an offender; inside it, it is scanned as raw text instead.
+  assert.strictEqual(scanPoints('plugin/bin/lib/engine/status.js', 'export const x = 1;').length, 1);
+  assert.strictEqual(scanPoints('tools/review-replay/replay.workflow.js', 'export const x = 1;').length, 0);
+  assert.strictEqual(scanPoints('tools/review-replay/replay.workflow.js', 'export const x = pointsOf;').length, 1);
 });
