@@ -1,0 +1,194 @@
+'use strict';
+// The one end without a merge (#6388's end.js), as the Merge part (#6386) uses it: a `stop` answer, a removed grant and a
+// take-out, through `endFor` and an item state. The grant-removed path's own cases are in pause.test.js.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
+const { endFor, WHY } = require(path.join(LIB, 'engine', 'end'));
+const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+const workspace = require(path.join(LIB, 'engine', 'workspace'));
+const claim = require(path.join(LIB, 'engine', 'claim'));
+const events = require(path.join(LIB, 'engine', 'events'));
+const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+const { world, SLUG, MACHINE, MACHINE_ID } = require('./engine-world');
+
+const COMMIT = '4f2c9d1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const WHERE = { station: 'merge', step: 'facts' };
+
+function seeded(t, { pr = 52, claimed = true, extra = {} } = {}) {
+  const w = world(t);
+  const example = JSON.parse(readText(path.join(ENGINE, 'examples', 'checkpoint.json')));
+  fs.mkdirSync(path.join(w.itemDir, 'work'), { recursive: true });
+  fs.writeFileSync(path.join(w.itemDir, 'work', 'x.txt'), 'x');
+  const cp = {
+    ...example, item: `${SLUG}#7`, branch: 'item/7-1', commit: COMMIT, pushed: true, pr, last: { station: 'merge', step: 'ci', try: 1 },
+    question: { id: 3, kind: 'guarded-file', offers: ['merge', 'change', 'stop'], where: WHERE }, ...extra,
+  };
+  checkpoint.writeCheckpoint(w.itemDir, cp, new Date(w.now));
+  if (pr !== null) w.pulls.set(pr, { state: 'open' });
+  if (claimed) assert.strictEqual(claim.claimIssue({ github: w.github, slug: SLUG, number: 7, runId: w.ctx().runId, now: new Date(w.now), host: MACHINE, machine: MACHINE_ID }).ok, true);
+  const s = makeState({ ctx: w.ctx(), deps: w.deps() });
+  return { w, s };
+}
+const closing = (w) => w.comments.filter((c) => c.body.startsWith('The engine has stopped this item: '));
+const stoppedEvents = (w) => w.events().filter((e) => e.kind === 'stopped');
+const readyRemovals = (w) => w.labels.filter((l) => l.method === 'DELETE' && l.label === LABELS.READY);
+
+for (const reason of ['stop', 'grant-removed', 'take-out']) {
+  test(`AC9: every end without a merge leaves the same things (${reason})`, (t) => {
+    const { w, s } = seeded(t);
+    const r = endFor(s, reason);
+    assert.deepStrictEqual([r.end, r.reason], ['stopped', reason]);
+    assert.strictEqual(r.text, `stopped: ${WHY[reason].replace(/`/g, '')}; nothing was merged`);
+    assert.deepStrictEqual(closing(w).map((c) => c.body), [[
+      `The engine has stopped this item: ${WHY[reason]}. Nothing was merged.`,
+      'Its branch `item/7-1` is kept, at 4f2c9d1.',
+      'Pull request #52 is closed.',
+      'If it is admitted again, it starts on a fresh branch from main.',
+    ].join('\n')]);
+    assert.strictEqual(w.pulls.get(52).state, 'closed');
+    assert.strictEqual(fs.existsSync(w.itemDir), false);
+    assert.strictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true);
+    // one stopped event, at the step the pending question was raised at
+    assert.deepStrictEqual(stoppedEvents(w).map((e) => [e.reason, e.station, e.step]), [[reason, 'merge', 'facts']]);
+    // `ready` goes only on a stop: the item returns to Shape
+    assert.strictEqual(readyRemovals(w).length, reason === 'stop' ? 1 : 0);
+  });
+}
+
+test('an end with no question names the last step, and one never pushed names no branch', (t) => {
+  const { w, s } = seeded(t, { pr: null, extra: { question: null, pushed: false } });
+  endFor(s, 'stop');
+  assert.deepStrictEqual(stoppedEvents(w).map((e) => [e.station, e.step]), [['merge', 'ci']]);
+  assert.deepStrictEqual(closing(w).map((c) => c.body.split('\n')[1]), ['No commit of it was pushed.']);
+  assert.deepStrictEqual(w.pullPatches, []);
+});
+
+test('a stop recorded with its decided event (eventDue), then a kill: the end writes the stopped event once', (t) => {
+  const { w, s } = seeded(t);
+  const cp = checkpoint.readCheckpoint(w.itemDir);
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, held: null, ending: { reason: 'stop', commented: false, eventDue: true } }, new Date(w.now));
+  // a kill before anything of the end: the next run's end writes the stopped event, clears the question, drops eventDue
+  const failing = { ...w.github, api: (args) => (args.some((a) => /\/comments$/.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args)) };
+  endFor(makeState({ ctx: w.ctx({ github: failing }), deps: w.deps() }), 'stop');
+  assert.deepStrictEqual(stoppedEvents(w).map((e) => [e.reason, e.step]), [['stop', 'facts']]);
+  const kept = w.cp();
+  assert.deepStrictEqual([kept.ending.eventDue, kept.ending.commented, kept.question], [undefined, false, null], 'the post failed: the folder is kept');
+  endFor(s, 'stop');
+  assert.strictEqual(stoppedEvents(w).length, 1, 'the repeat writes no second stopped');
+  assert.strictEqual(closing(w).length, 1);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('an ending without eventDue writes no stopped event on the repeat', (t) => {
+  const { w, s } = seeded(t);
+  const cp = checkpoint.readCheckpoint(w.itemDir);
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, ending: { reason: 'stop', commented: true } }, new Date(w.now));
+  endFor(s, 'stop');
+  assert.strictEqual(stoppedEvents(w).length, 0);
+  assert.strictEqual(closing(w).length, 0, 'commented: the comment is not posted again');
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('a ready label that cannot be removed keeps the claim and the folder; the repeat finishes with one comment', (t) => {
+  const { w } = seeded(t);
+  const failing = { ...w.github, api: (args) => (args.some((a) => /\/labels\/ready$/.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args)) };
+  const r = endFor(makeState({ ctx: w.ctx({ github: failing }), deps: w.deps() }), 'stop');
+  assert.strictEqual(r.end, 'stopped');
+  assert.ok(fs.existsSync(w.itemDir), 'the folder stays');
+  assert.notStrictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true, 'the claim stays');
+  assert.ok(w.lines.some((l) => /the next run removes `?ready`? again/.test(l)), w.lines.join('\n'));
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  assert.strictEqual(readyRemovals(w).length, 1);
+  assert.strictEqual(closing(w).length, 1);
+  assert.strictEqual(stoppedEvents(w).length, 1);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('a pull request that cannot be closed keeps the claim and the folder and posts nothing; the repeat closes it, then comments once', (t) => {
+  const { w } = seeded(t);
+  w.pullsDown = true;
+  const r = endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  assert.strictEqual(r.end, 'stopped');
+  assert.strictEqual(w.pulls.get(52).state, 'open');
+  assert.ok(fs.existsSync(w.itemDir), 'the folder stays');
+  assert.notStrictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true, 'the claim stays');
+  assert.strictEqual(closing(w).length, 0, 'no comment says the pull request is closed while it is open');
+  assert.strictEqual(w.cp().ending.reason, 'stop');
+  w.pullsDown = false;
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  assert.strictEqual(w.pulls.get(52).state, 'closed');
+  assert.strictEqual(closing(w).length, 1);
+  assert.strictEqual(stoppedEvents(w).length, 1);
+  assert.strictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('an issue claimed again since a failed post, with the close failing: nothing of the new claim is touched, and the repeat retries only the close', (t) => {
+  const { w } = seeded(t);
+  w.commentsDown = true; // the post fails after the close: the claim is released and its run id kept as claimRunId
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  w.commentsDown = false;
+  assert.strictEqual(typeof w.cp().ending.claimRunId, 'string');
+  assert.strictEqual(readyRemovals(w).length, 1);
+  // this machine's engine claims the issue again, under another run id: the claim reads as its own, so a release would take it
+  assert.strictEqual(claim.claimIssue({ github: w.github, slug: SLUG, number: 7, runId: claim.mintRunId(7, new Date(w.now + 3600e3)), now: new Date(w.now), host: MACHINE, machine: MACHINE_ID }).ok, true);
+  const claimed = w.blobs.get('claims/issue-7.json').content;
+  const comments = w.comments.length;
+  w.pullsDown = true;
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  assert.strictEqual(w.cp().ending.commented, false, 'a failed close leaves commented false, so the next run finds the new claim again');
+  assert.strictEqual(readyRemovals(w).length, 1, 'ready is not taken from the issue claimed again');
+  assert.strictEqual(w.blobs.get('claims/issue-7.json').content, claimed, 'the new claim is untouched');
+  assert.ok(fs.existsSync(w.itemDir));
+  w.pullsDown = false;
+  const patches = w.pullPatches.length;
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  assert.strictEqual(fs.existsSync(w.itemDir), false, 'the repeat finished the end');
+  // a call that finds no checkpoint has nothing tying the new claim to this end: it touches no claim, label or pull request
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  assert.strictEqual(w.pullPatches.length, patches + 1, 'the repeat closes the pull request once');
+  assert.strictEqual(w.pulls.get(52).state, 'closed');
+  assert.strictEqual(w.comments.length, comments, 'no comment is posted');
+  assert.strictEqual(readyRemovals(w).length, 1, 'no ready is removed');
+  assert.strictEqual(w.blobs.get('claims/issue-7.json').content, claimed, 'the new claim is not released');
+  assert.strictEqual(fs.existsSync(w.itemDir), false, 'the end finished');
+});
+
+test('an end that found the issue claimed again records it: a repeat after a kill past that point neither removes ready nor releases the new claim', (t) => {
+  const { w } = seeded(t);
+  const again = () => endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  w.commentsDown = true; // the post fails after the close: the claim is released and its run id kept as claimRunId
+  again();
+  w.commentsDown = false;
+  assert.strictEqual(readyRemovals(w).length, 1);
+  // this machine's engine claims the issue again, under another run id
+  assert.strictEqual(claim.claimIssue({ github: w.github, slug: SLUG, number: 7, runId: claim.mintRunId(7, new Date(w.now + 3600e3)), now: new Date(w.now), host: MACHINE, machine: MACHINE_ID }).ok, true);
+  const claimed = w.blobs.get('claims/issue-7.json').content;
+  // a kill after the end found the new claim, closed the pull request and wrote that down, before the folder was removed
+  const real = events.endWait;
+  t.after(() => { events.endWait = real; });
+  events.endWait = () => { throw new Error('killed'); };
+  assert.throws(again, /killed/);
+  events.endWait = real;
+  assert.deepStrictEqual([w.cp().ending.commented, w.cp().ending.superseded], [true, true]);
+  again();
+  assert.strictEqual(readyRemovals(w).length, 1, 'ready is not taken from the issue claimed again');
+  assert.strictEqual(w.blobs.get('claims/issue-7.json').content, claimed, 'the new claim is neither released nor tombstoned');
+  assert.strictEqual(closing(w).length, 0);
+  assert.strictEqual(fs.existsSync(w.itemDir), false, 'the repeat finished the end');
+});
+
+test('removeCopy removes only the working copy', (t) => {
+  const { w } = seeded(t, { claimed: false });
+  workspace.removeCopy(w.itemDir);
+  assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'work')), false);
+  assert.ok(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')));
+  workspace.removeCopy(w.itemDir); // absent is fine
+  assert.throws(() => workspace.removeCopy(path.join(w.root, 'elsewhere')), /items\/\{name\}/);
+});

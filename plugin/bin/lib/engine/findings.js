@@ -6,13 +6,12 @@
 const crypto = require('node:crypto');
 const path = require('node:path');
 const files = require('./files');
-const { collapse } = files;
+const { collapse, codeSpan } = files;
 const shapes = require('./shapes');
 const { canonicalPath } = require('../issues/blast-radius');
 const { canonicalRealpath, lstatType } = require('../path-guard');
-const { redactOrWithhold } = require('../walkthrough/redact');
+const { redactOrWithhold, WITHHELD_TEXT } = require('../walkthrough/redact');
 const { neutralize } = require('../driver/events');
-const { WITHHELD_TEXT } = require('../wrap-up/packet-contract');
 
 // 16 hex characters of the text's sha256: tells two withheld findings apart without showing either.
 const fingerprintOf = (t) => crypto.createHash('sha256').update(String(t)).digest('hex').slice(0, 16);
@@ -248,8 +247,6 @@ const markerOf = ({ slug, number, id }) => `engine-finding: ${slug}#${number} ${
 
 const parseJson = (text) => { try { return JSON.parse(text); } catch { return null; } };
 
-// A code span no backtick in the value can close: a fence longer than the value's longest backtick run, padded with spaces.
-const codeSpan = (v) => { const fence = '`'.repeat(Math.max(0, ...(String(v).match(/`+/g) || []).map((m) => m.length)) + 1); return `${fence} ${v} ${fence}`; };
 
 // The finding's text as the body shows it: cut, with a line saying so, when the body would be over MAX_ISSUE_BODY.
 function shownText(text, room) {

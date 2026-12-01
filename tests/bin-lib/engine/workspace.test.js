@@ -861,3 +861,143 @@ test('the clone call keeps its empty hooks directory inside the item folder: ite
   assert.deepStrictEqual(fs.readdirSync(path.dirname(w.itemDir)), [path.basename(w.itemDir)]);
   assert.ok(fs.existsSync(path.join(w.itemDir, 'empty-hooks')));
 });
+
+// ---- updateFromBase ----
+// A branch with one pushed commit of its own, and a default branch that moved on afterwards.
+function branched(w, file, content) {
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, file), content);
+  w.sh(r.workDir, 'commit', '-am', 'branch work');
+  assert.deepStrictEqual(ws.push({ ...w.ctx(r.workDir), branch: r.branch }), { pushed: true });
+  return r;
+}
+function moveBase(w, file, content) {
+  fs.writeFileSync(path.join(w.seed, file), content);
+  w.sh(w.seed, 'commit', '-am', 'base moved');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  return w.base();
+}
+const up = (w, r) => ws.updateFromBase({ ...w.ctx(r.workDir), branch: r.branch, baseRef: 'trunk' });
+
+test('updateFromBase merges a moved base and pushes', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  const moved = moveBase(w, 'b.txt', 'moved\n');
+  const res = up(w, r);
+  assert.deepStrictEqual([res.state, res.pushed], ['merged', true]);
+  assert.strictEqual(res.commit, ws.headAt(w.ctx(r.workDir)));
+  assert.strictEqual(w.remoteBranch(r.branch), res.commit);
+  assert.strictEqual(w.sh(w.bare, 'rev-list', '--parents', '-n', '1', res.commit).split(' ').length, 3);
+  assert.strictEqual(w.sh(w.bare, 'merge-base', '--is-ancestor', moved, res.commit), '');
+  assert.strictEqual(w.sh(w.bare, 'show', '-s', '--format=%an <%ae>', res.commit), `${ws.ENGINE_IDENTITY.name} <${ws.ENGINE_IDENTITY.email}>`);
+  assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'b.txt'), 'utf8'), 'moved\n');
+  const pushes = w.calls.filter((c) => sub(c) === 'push');
+  assert.ok(pushes.every((c) => !c.args.some((a) => /^(?:--force|-f|--force-with-lease)/.test(a))));
+});
+
+test('updateFromBase makes a merge commit even when the branch could fast-forward', (t) => {
+  const w = world(t);
+  const r = w.make();
+  moveBase(w, 'b.txt', 'moved\n');
+  const res = up(w, r);
+  assert.deepStrictEqual([res.state, res.pushed], ['merged', true]);
+  assert.strictEqual(w.sh(w.bare, 'rev-list', '--parents', '-n', '1', res.commit).split(' ').length, 3);
+});
+
+test('updateFromBase on a branch that already contains the base is current and pushes nothing', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  const head = ws.headAt(w.ctx(r.workDir));
+  const before = w.calls.filter((c) => sub(c) === 'push').length;
+  assert.deepStrictEqual(up(w, r), { state: 'current', commit: head });
+  assert.strictEqual(w.calls.filter((c) => sub(c) === 'push').length, before);
+  assert.strictEqual(w.remoteBranch(r.branch), head);
+});
+
+test('updateFromBase on a conflict aborts and names the files', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  fs.writeFileSync(path.join(r.workDir, 'b.txt'), 'branch b\n');
+  w.sh(r.workDir, 'commit', '-am', 'second');
+  ws.push({ ...w.ctx(r.workDir), branch: r.branch });
+  fs.writeFileSync(path.join(w.seed, 'b.txt'), 'base b\n');
+  moveBase(w, 'a.txt', 'base\n');
+  const head = ws.headAt(w.ctx(r.workDir));
+  const pushed = w.remoteBranch(r.branch);
+  assert.deepStrictEqual(up(w, r), { state: 'conflict', files: ['a.txt', 'b.txt'] });
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), head);
+  assert.strictEqual(w.sh(r.workDir, 'status', '--porcelain'), '');
+  assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'a.txt'), 'utf8'), 'branch\n');
+  assert.strictEqual(fs.existsSync(path.join(r.workDir, '.git', 'MERGE_HEAD')), false);
+  assert.strictEqual(w.remoteBranch(r.branch), pushed);
+});
+
+test('updateFromBase whose push is refused is a value: merged here, pushed false, one line without the token', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  moveBase(w, 'b.txt', 'moved\n');
+  const pushed = w.remoteBranch(r.branch);
+  fs.writeFileSync(path.join(w.bare, 'hooks', 'pre-receive'), `#!/bin/sh\necho "refused ${TOKEN}"\nexit 1\n`, { mode: 0o755 });
+  const res = up(w, r);
+  assert.deepStrictEqual([res.state, res.pushed, res.code], ['merged', false, 'push-failed']);
+  assert.match(res.detail, /^[^\n]+$/);
+  assert.ok(!res.detail.includes(TOKEN));
+  assert.strictEqual(res.commit, ws.headAt(w.ctx(r.workDir)));
+  assert.strictEqual(w.remoteBranch(r.branch), pushed);
+});
+
+test('updateFromBase hands the merge commit to beforePush before the push, and calls it for no current branch', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  moveBase(w, 'b.txt', 'moved\n');
+  const seen = [];
+  const res = ws.updateFromBase({ ...w.ctx(r.workDir), branch: r.branch, baseRef: 'trunk', beforePush: (commit) => seen.push([commit, w.remoteBranch(r.branch)]) });
+  const pushedBefore = seen.length ? seen[0][1] : null;
+  assert.deepStrictEqual([seen.length, seen[0][0], res.commit, w.remoteBranch(r.branch)], [1, res.commit, res.commit, res.commit]);
+  assert.notStrictEqual(pushedBefore, res.commit, 'called before the push');
+  const again = [];
+  assert.strictEqual(ws.updateFromBase({ ...w.ctx(r.workDir), branch: r.branch, baseRef: 'trunk', beforePush: (c) => again.push(c) }).state, 'current');
+  assert.deepStrictEqual(again, []);
+});
+
+// One git subcommand (and, when given, an argument it carries) answered with `result` instead of running.
+const stubbed = (w, name, result, arg = null) => (file, a, o) => (file === 'git' && sub({ args: a }) === name && (arg === null || a.includes(arg)) ? result : w.exec(file, a, o));
+const exited = (code, stderr = 'boom') => ({ code, signal: null, stdout: '', stderr, error: `exited with ${code}` });
+
+test('updateFromBase: a failed fetch is fetch-failed; a merge-base exit other than 0 or 1 is git-failed; nothing is merged', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  moveBase(w, 'b.txt', 'moved\n');
+  const head = ws.headAt(w.ctx(r.workDir));
+  const call = (exec) => ws.updateFromBase({ exec, github: w.github, workDir: r.workDir, branch: r.branch, baseRef: 'trunk' });
+  assert.throws(() => call(stubbed(w, 'fetch', exited(128, 'fatal: unable to access'))), (e) => e.name === 'WorkspaceError' && e.code === 'fetch-failed' && /^fetch of trunk failed: /.test(e.message));
+  assert.throws(() => call(stubbed(w, 'merge-base', exited(128, 'fatal: Not a valid object name'))), (e) => e.name === 'WorkspaceError' && e.code === 'git-failed' && /^git merge-base failed: /.test(e.message));
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), head);
+  assert.strictEqual(fs.existsSync(path.join(r.workDir, '.git', 'MERGE_HEAD')), false);
+});
+
+test('updateFromBase: a merge that fails with no conflicted path is git-failed; a conflict whose abort fails is git-failed', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  moveBase(w, 'b.txt', 'moved\n');
+  const call = (exec) => ws.updateFromBase({ exec, github: w.github, workDir: r.workDir, branch: r.branch, baseRef: 'trunk' });
+  // the merge did not run at all: no MERGE_HEAD, no unmerged entry
+  assert.throws(() => call(stubbed(w, 'merge', exited(1, 'error: could not merge'), '--no-ff')), (e) => e.name === 'WorkspaceError' && e.code === 'git-failed' && /^git merge failed: /.test(e.message));
+  assert.strictEqual(fs.existsSync(path.join(r.workDir, '.git', 'MERGE_HEAD')), false);
+  // a real conflict, and an abort that fails
+  const c = world(t);
+  const rc = branched(c, 'a.txt', 'branch\n');
+  moveBase(c, 'a.txt', 'base\n');
+  assert.throws(() => ws.updateFromBase({ exec: stubbed(c, 'merge', exited(128, 'fatal: abort refused'), '--abort'), github: c.github, workDir: rc.workDir, branch: rc.branch, baseRef: 'trunk' }),
+    (e) => e.name === 'WorkspaceError' && e.code === 'git-failed' && /^git merge --abort failed: /.test(e.message));
+});
+
+test('updateFromBase refuses a working copy that is not on the branch, before any fetch or merge', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  moveBase(w, 'b.txt', 'moved\n');
+  w.sh(r.workDir, 'checkout', '-b', 'item/7-9');
+  const before = w.calls.length;
+  assert.throws(() => up(w, r), { name: 'WorkspaceError', code: 'git-failed' });
+  assert.deepStrictEqual(w.calls.slice(before).filter((c) => ['fetch', 'merge'].includes(sub(c))), []);
+});

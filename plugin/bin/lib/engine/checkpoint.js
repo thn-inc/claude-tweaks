@@ -15,22 +15,28 @@
 // damaged file.
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
-// starts, startTree, startCard, ends, engine, bootId, committing, held, tested, pending, ending; and restarts as a map of
-// "station.step" (plus "silences") to a non-negative integer. `startCard` is the card the next or running step starts from
-// (null: it starts with none), written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is
-// the boot of the last `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of. `ending` is
-// null or {reason, commented, claimRunId?}: an end without a merge has begun (end.js); `claimRunId`, when present, is the run id
-// of the claim it began under, kept so the retry of a closing comment that did not post can tell a later claim from its own.
+// starts, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
+// lastAnswer, mergeCommit, allowed, asked, updating, asking; and restarts as a map of "station.step" (plus "silences") to a
+// non-negative integer. `startCard` is the card the next or running step starts from (null: it starts with none),
+// written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is the boot of the last
+// `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of. `ending` is
+// null or {reason, commented, claimRunId?, eventDue?, superseded?}: an end without a merge has begun (end.js); `claimRunId`, when
+// present, is the run id of the claim it began under, kept so the retry of a closing comment that did not post can tell a later
+// claim from its own; `eventDue`, when present, is true: a stop's `decided` move recorded the end, and its `stopped` event is
+// still to be written; `superseded`, when present, is true: that retry found the issue claimed again, so no repeat of the end
+// removes `ready` or releases a claim.
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
-const { validateCheckpoint, validateEvent, STEPS } = require('./shapes');
+const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS } = require('./shapes');
 const { completeEvent, appendEvent } = require('./events');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isCount = (v) => Number.isInteger(v) && v >= 0;
 const isStr = (v) => typeof v === 'string';
 const orNull = (check) => (v) => v === null || check(v);
+const ANSWERS = ['merge', 'change', 'stop'];
+const isWhere = (v) => isObject(v) && isStr(v.station) && isStr(v.step);
 
 // key -> [check, description]; a key is checked only when present.
 const ADDITIVE = Object.freeze({
@@ -47,7 +53,18 @@ const ADDITIVE = Object.freeze({
   tested: [(v) => typeof v === 'boolean', 'a boolean'],
   reviewed: [(v) => typeof v === 'boolean', 'a boolean'],
   pending: [orNull((v) => isObject(v) && isStr(v.key)), 'null or an event with a string key'],
-  ending: [orNull((v) => isObject(v) && isStr(v.reason) && typeof v.commented === 'boolean' && (v.claimRunId === undefined || isStr(v.claimRunId))), 'null or {reason, commented, claimRunId?}'],
+  ending: [orNull((v) => isObject(v) && isStr(v.reason) && typeof v.commented === 'boolean' && (v.claimRunId === undefined || isStr(v.claimRunId))
+    && (v.eventDue === undefined || v.eventDue === true) && (v.superseded === undefined || v.superseded === true)),
+  'null or {reason, commented, claimRunId?, eventDue?, superseded?} with eventDue and superseded true when present'],
+  ciOnMain: [orNull(isStr), 'a string or null'],
+  question: [orNull((v) => isObject(v) && Number.isInteger(v.id) && v.id >= 1 && HELD_REASONS.includes(v.kind) && Array.isArray(v.offers) && v.offers.every((o) => ANSWERS.includes(o))
+    && (v.where === undefined || isWhere(v.where))), 'null or {id, kind, offers, where?} with an integer id of 1 or more, a held reason as kind, offers from merge, change, stop and a where of {station, step}'],
+  lastAnswer: [orNull((v) => Number.isInteger(v) && v >= 1), 'an integer of 1 or more or null'],
+  mergeCommit: [orNull(isStr), 'a string or null'],
+  allowed: [orNull((v) => isObject(v) && Array.isArray(v.reasons) && v.reasons.every((r) => HELD_REASONS.includes(r)) && isObject(v.hashes) && Object.entries(v.hashes).every(([r, h]) => HELD_REASONS.includes(r) && isStr(h))), 'null or {reasons, hashes} with held reasons and a string hash per held reason'],
+  asked: [isCount, 'a non-negative integer'],
+  updating: [orNull(isStr), 'a string or null'],
+  asking: [orNull((v) => isObject(v) && Number.isInteger(v.ask) && v.ask >= 1 && HELD_REASONS.includes(v.reason)), 'null or {ask, reason} with an integer ask of 1 or more and a held reason'],
 });
 
 function checkpointErrors(checkpoint) {
@@ -154,21 +171,34 @@ function readAll(dir, { accept = () => true, damaged = new Set() } = {}) {
 // A checkpoint's `item` ("owner/repo#N") -> { repo, number }, or null when it is not shaped so.
 const itemOf = (key) => { const m = /^(.+)#(\d+)$/.exec(typeof key === 'string' ? key : ''); return m ? { repo: m[1], number: Number(m[2]) } : null; };
 
+// Whether an item waits for the maintainer: held, or with a pending question (held or not). What admit counts against
+// `waitingForYou` and what `engine status`'s "not admitting" line counts: one predicate, so the two never differ.
+const waitsForYou = (cp) => Boolean(cp && (cp.held || cp.question));
+
 // Every readable checkpoint whose item is shaped "owner/repo#N" (itemOf), in folder order: what `engine status`, `engine
 // check` and `engine pause` read. `damaged` collects the folder names whose checkpoint cannot be read; they still hold one.
 const readItems = (dir, damaged = new Set()) => readAll(dir, { accept: (cp) => itemOf(cp.item) !== null, damaged });
 
 // Which step a checkpoint's `last` leads to next (#6384): a pure function of the checkpoint, read by the step machine
-// (run-item.js) and by `engine status`.
+// (run-item.js), by Merge (merge.js phaseOfMerge) and by `engine status`. A routed Review pass (`reviewed`) leads to
+// Merge's `open` (#6386), each Merge step to the next, and the last, clean-up, to `accept` (the acceptance part's).
 function phaseOf(cp) {
-  const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED, READ } = STEPS;
+  const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED, READ, OPEN, CI, FACTS, LAND, CLEAN_UP } = STEPS;
   const is = (where) => cp.last.station === where.station && cp.last.step === where.step;
   if (is(CLAIM)) return 'workspace';
   if (is(WORKSPACE)) return 'implement';
   if (is(IMPLEMENT)) return cp.last.try > (cp.ends || []).length ? 'checks' : 'implement';
   if (is(COMMIT)) return 'test';
   if (is(AFFECTED)) return 'review';
-  if (is(READ)) return cp.last.try > (cp.ends || []).length ? 'route' : 'review'; // #6385
+  if (is(READ)) {
+    if (cp.last.try <= (cp.ends || []).length) return 'review';
+    return cp.reviewed === true ? 'open' : 'route'; // #6385, #6386
+  }
+  if (is(OPEN)) return 'ci';
+  if (is(CI)) return 'facts';
+  if (is(FACTS)) return 'land';
+  if (is(LAND)) return 'clean-up';
+  if (is(CLEAN_UP)) return 'accept';
   return 'unknown';
 }
 
@@ -213,6 +243,6 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, phaseOf,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, waitsForYou, phaseOf,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };

@@ -10,6 +10,7 @@ files:
   - plugin/bin/lib/engine/review.js
   - plugin/bin/lib/engine/findings.js
   - plugin/bin/lib/engine/worker-material.js
+  - plugin/bin/lib/engine/answers.js
   - plugin/engine/briefs/implement.md
   - plugin/engine/briefs/review.md
   - tests/bin-lib/engine/once.test.js
@@ -50,7 +51,7 @@ files:
 - **URL:** the lines `admitted · claimed · branch ...`, `build · implement    worker started ...`, `build · commit       pushed ...`, `test · affected      passed ...`
 - **Action:** watch or walk away. A failing test prints `→ back to build (trip N of 2)` and a fresh worker starts with the failing output.
 - **Should feel:** unhurried. Every line is a move that is already on disk. A line the run of an item prints starts with `#{N}` and two spaces, which the lines quoted in these steps leave out.
-- **Should understand:** a visit has two tries, an item has two trips back, and a third holds it (`third-trip-back`). A held item is never run again by this command: naming it prints `held ({reason}): ...` and exits 1.
+- **Should understand:** a visit has two tries, an item has two trips back, and a third holds it (`third-trip-back`). A held item with a question has its answers read on every start, named or not, and starts no worker until an answer moves it: with none, it prints `held ({reason}): ...` and exits 1.
 - **Red flags:**
   - A change under a card `screens` path that reached Test.
   - A local path, a token or a person's name in `events.jsonl`.
@@ -83,3 +84,4 @@ files:
 - Updated during the build of #6392 (run `2026-12-01T054207-spec-6392`), which removed `--unchecked`: a hand run with no fresh allowance file now waits like the loop and names the file and the account.
 - Updated during the build of #6385 (run `2026-12-01T054203-spec-6385`), which added the Review step: the read-only reviewer, `findings.json` and the routing of each finding.
 - Updated during the build of #6388 (run `2026-12-01T054210-spec-6388`), which made a fault of the setup pause the engine: the next `engine once` meets the pause instead of trying the step again.
+- Updated during the build of #6386 (run `2026-12-01T054217-spec-6386`), which added the Merge station: a held item with a question has its answers read on every start of `engine once`, named or not.

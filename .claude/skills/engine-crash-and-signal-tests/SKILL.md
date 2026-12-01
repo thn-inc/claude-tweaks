@@ -26,6 +26,15 @@ The whole enumeration is a scratch check for a review. Commit the points that we
 
 `checkpoint.move` writes the checkpoint with `pending`, appends the event by its key, then clears `pending`; `replayPending` completes it. A new move goes through `mv`, never a checkpoint write followed by its own event append. Every path that starts an engine replays the pending event of every item, the held and tested ones too (`e0b2307af0`).
 
+### A GitHub write before its move names itself first, or is read back
+
+A post, a push or a close on GitHub is not part of a move, so a kill between the write and the move that records it repeats the write or loses it. #6386's Merge station closes each such window one of two ways, and a new write picks one:
+
+- **Write the intent first.** `hold` in `item-state.js` puts `asking` before `holds.ask` posts the question; the next pass withdraws a posted question that has no hold (`withdrawAsking`). The merge answer's update in `answers.js` puts `updating` (through `beforePush`) before the push, so a branch head equal to it is the engine's own push and not a hand change. `end.js` sets `ending.commented` before the closing comment, so a repeat never posts it twice; a kill between them loses the comment instead, and a failed post writes it back false.
+- **Read the remote state back.** `holds.ask` and `fileFinding` look for their marker line among the engine's own comments or issues before they post, and a repeat of a Merge trip reads the pull request's state rather than closing or opening it again.
+
+Each such call is a crash point in the enumeration above: stop after it and before its move, and assert one comment, one push and one closed or opened pull request. Pins: `tests/bin-lib/engine/merge.test.js` (the "kill between ... and its move" and "recorded as updating before the push" cases, and "a question posted by a hold whose move a kill took is withdrawn"), `tests/bin-lib/engine/end.test.js`.
+
 ### A second worker step shares the start, the close and the restart
 
 #6385 added Review's `review·read` as a second worker step beside Build. It goes through the same two functions in `plugin/bin/lib/engine/run-item.js`: `startWorker` (the `started` move, which records the step in `worker.step`) and `afterWorker` (the closing move). `recoverRestart` takes the step to repeat from `cp.worker.step`, so a kill during the reviewer repeats Review, not Build. A new worker step uses both functions and adds its own crash points to the enumeration: a kill after its `started` move must restart that step.

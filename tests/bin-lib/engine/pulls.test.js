@@ -1,0 +1,335 @@
+'use strict';
+// Merge's GitHub calls (#6386): a fake `github.api` records every argv and answers canned text.
+const test = require('node:test');
+const assert = require('node:assert');
+const path = require('node:path');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const { GithubError } = require(path.join(LIB, 'engine', 'claim'));
+const pulls = require(path.join(LIB, 'engine', 'pulls'));
+
+const SLUG = 'acme/widgets';
+const BRANCH = 'item/7-1';
+const good = (out) => ({ stdout: typeof out === 'string' ? out : JSON.stringify(out), failure: null, status: null });
+const http = (status) => ({ stdout: null, failure: 'http', status, error: `HTTP ${status}` });
+const ndjson = (items) => items.map((i) => JSON.stringify(i)).join('\n');
+
+function fake(answer) {
+  const calls = [];
+  return { calls, api(args) { calls.push(args); return typeof answer === 'function' ? answer(args) : answer; } };
+}
+
+test('viewerLogin reads GET user once per github object', () => {
+  const gh = fake(good({ login: 'engine-bot' }));
+  assert.strictEqual(pulls.viewerLogin(gh), 'engine-bot');
+  assert.strictEqual(pulls.viewerLogin(gh), 'engine-bot');
+  assert.deepStrictEqual(gh.calls, [['user']]);
+  const other = fake(good({ login: 'second' }));
+  assert.strictEqual(pulls.viewerLogin(other), 'second');
+});
+
+test('findOpenPull filters on the slug owner and the branch, null when none', () => {
+  const gh = fake(good([{ number: 12, html_url: 'https://x/pull/12', head: { sha: 'abc' }, created_at: '2026-12-01T00:00:00Z' }]));
+  assert.deepStrictEqual(pulls.findOpenPull(gh, SLUG, BRANCH), { number: 12, url: 'https://x/pull/12', headSha: 'abc', createdAt: '2026-12-01T00:00:00Z' });
+  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/pulls?state=open&head=acme%3Aitem%2F7-1`]]);
+  assert.strictEqual(pulls.findOpenPull(fake(good([])), SLUG, BRANCH), null);
+});
+
+test('openPull never opens a draft', () => {
+  const gh = fake(good({ number: 5, html_url: 'u', head: { sha: 's' }, created_at: 't' }));
+  const r = pulls.openPull(gh, SLUG, { branch: BRANCH, base: 'trunk', title: 'T', body: 'B' });
+  assert.deepStrictEqual(r, { ok: true, number: 5, url: 'u', headSha: 's', createdAt: 't' });
+  assert.deepStrictEqual(gh.calls, [['--method', 'POST', `repos/${SLUG}/pulls`, '-f', 'title=T', '-f', 'body=B', '-f', `head=${BRANCH}`, '-f', 'base=trunk', '-F', 'draft=false']]);
+  assert.deepStrictEqual(pulls.openPull(fake(http(422)), SLUG, { branch: BRANCH, base: 'trunk', title: 'T', body: 'B' }), { ok: false, detail: 'open pull request: HTTP 422' });
+});
+
+test('pull parses state, merger (login and type), mergeability', () => {
+  const gh = fake(good({
+    number: 9, state: 'closed', merged: true, merged_by: { login: 'maint', type: 'User' }, merge_commit_sha: 'm1', head: { sha: 'h1' }, base: { ref: 'trunk' },
+    mergeable: null, mergeable_state: 'unknown', created_at: 'c', html_url: 'u',
+  }));
+  assert.deepStrictEqual(pulls.pull(gh, SLUG, 9), {
+    number: 9, state: 'closed', merged: true, mergedBy: { login: 'maint', type: 'User' }, mergeCommit: 'm1', headSha: 'h1', baseRef: 'trunk',
+    mergeable: null, mergeableState: 'unknown', createdAt: 'c', url: 'u',
+  });
+  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/pulls/9`]]);
+  const open = pulls.pull(fake(good({ number: 9, state: 'open', merged: false, merged_by: null, merge_commit_sha: null, head: { sha: 'h' }, base: { ref: 'trunk' }, mergeable: true, mergeable_state: 'clean' })), SLUG, 9);
+  assert.strictEqual(open.state, 'open');
+  assert.strictEqual(open.mergedBy, null);
+  assert.strictEqual(open.mergeCommit, null);
+  assert.strictEqual(open.mergeable, true);
+});
+
+test('pullFiles lists a rename under both names', () => {
+  const gh = fake(good(ndjson([{ filename: 'a.js', patch: '@@ x', sha: 's1' }, { filename: 'new.js', previous_filename: 'old.js', patch: '@@ y\n+z', sha: 's2' }, { filename: 'bin.png', sha: 's3' }, { filename: 'c.js', sha: '' }])));
+  assert.deepStrictEqual(pulls.pullFiles(gh, SLUG, 3), [
+    { path: 'a.js', patch: '@@ x', sha: 's1' }, { path: 'new.js', patch: '@@ y\n+z', sha: 's2' }, { path: 'old.js', patch: '@@ y\n+z', sha: 's2' },
+    { path: 'bin.png', patch: '', sha: 's3' }, { path: 'c.js', patch: '', sha: null },
+  ]);
+  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/pulls/3/files`, '--paginate', '-q', '.[]']]);
+});
+
+test('closePull patches the state to closed', () => {
+  const gh = fake(good({}));
+  assert.deepStrictEqual(pulls.closePull(gh, SLUG, 4), { ok: true });
+  assert.deepStrictEqual(gh.calls, [['--method', 'PATCH', `repos/${SLUG}/pulls/4`, '-f', 'state=closed']]);
+});
+
+test('squashMerge sends the pinned head sha and a 409 is a conflict', () => {
+  const gh = fake(good({ merged: true, sha: 'mm' }));
+  assert.deepStrictEqual(pulls.squashMerge(gh, SLUG, 4, { sha: 'h1', title: 'Subject' }), { ok: true, sha: 'mm' });
+  assert.deepStrictEqual(gh.calls, [['--method', 'PUT', `repos/${SLUG}/pulls/4/merge`, '-f', 'merge_method=squash', '-f', 'sha=h1', '-f', 'commit_title=Subject']]);
+  const moved = pulls.squashMerge(fake(http(409)), SLUG, 4, { sha: 'h1', title: 'S' });
+  assert.strictEqual(moved.ok, false);
+  assert.strictEqual(moved.conflict, true);
+  assert.match(moved.detail, /409/);
+  const refused = pulls.squashMerge(fake(http(405)), SLUG, 4, { sha: 'h1', title: 'S' });
+  assert.strictEqual(refused.refused, true);
+  assert.strictEqual(refused.conflict, false);
+  assert.strictEqual(moved.refused, undefined);
+  assert.strictEqual(pulls.squashMerge(fake(http(500)), SLUG, 4, { sha: 'h1', title: 'S' }).conflict, false);
+  assert.strictEqual(pulls.squashMerge(fake(good({ merged: false, message: 'nope' })), SLUG, 4, { sha: 'h', title: 'S' }).ok, false);
+});
+
+test('runsFor reads the runs of one workflow at one head', () => {
+  const gh = fake(good({ workflow_runs: [{ id: 1, event: 'pull_request', status: 'completed', conclusion: 'failure', head_sha: 'h', created_at: 'c' }, { id: 2, event: 'push', status: 'queued', conclusion: null, head_sha: 'h', created_at: 'd' }] }));
+  assert.deepStrictEqual(pulls.runsFor(gh, SLUG, { workflow: 'ci.yml', headSha: 'h' }), [
+    { id: 1, event: 'pull_request', status: 'completed', conclusion: 'failure', headSha: 'h', createdAt: 'c' },
+    { id: 2, event: 'push', status: 'queued', conclusion: null, headSha: 'h', createdAt: 'd' },
+  ]);
+  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/actions/workflows/ci.yml/runs?head_sha=h&per_page=100`]]);
+});
+
+test('jobsOf pages the jobs of a run', () => {
+  const gh = fake(good(ndjson([{ id: 10, name: 'unit', status: 'completed', conclusion: 'failure' }, { id: 11, name: 'lint', status: 'in_progress', conclusion: null }])));
+  assert.deepStrictEqual(pulls.jobsOf(gh, SLUG, 77), [{ id: 10, name: 'unit', status: 'completed', conclusion: 'failure' }, { id: 11, name: 'lint', status: 'in_progress', conclusion: null }]);
+  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/actions/runs/77/jobs`, '--paginate', '-q', '.jobs[]']]);
+});
+
+test('jobLog keeps the last max characters and a failed read is empty', () => {
+  const gh = fake(good('0123456789'));
+  assert.strictEqual(pulls.jobLog(gh, SLUG, 10, 4), '6789');
+  assert.strictEqual(pulls.jobLog(gh, SLUG, 10, 100), '0123456789');
+  assert.deepStrictEqual(gh.calls[0], ['--allow-escape-sequences', `repos/${SLUG}/actions/jobs/10/logs`]);
+  assert.strictEqual(pulls.jobLog(fake(http(404)), SLUG, 10, 4), '');
+  assert.strictEqual(pulls.jobLog(fake({ stdout: 'partial log', failure: 'http', status: 500, error: 'HTTP 500' }), SLUG, 10, 100), '');
+  assert.strictEqual(pulls.jobLog(fake({ stdout: null, failure: 'exec', status: null, error: 'boom' }), SLUG, 10, 4), '');
+});
+
+test('jobLog retries without the escape flag only when gh does not know it', () => {
+  const path = `repos/${SLUG}/actions/jobs/10/logs`;
+  const old = fake((args) => (args[0] === '--allow-escape-sequences' ? { stdout: null, failure: 'exec', status: null, error: 'unknown flag: --allow-escape-sequences' } : good('plain log')));
+  assert.strictEqual(pulls.jobLog(old, SLUG, 10, 100), 'plain log');
+  assert.deepStrictEqual(old.calls, [['--allow-escape-sequences', path], [path]]);
+  const shorthand = fake((args) => (args[0] === '--allow-escape-sequences' ? { stdout: null, failure: 'exec', status: null, error: 'unknown shorthand flag' } : good('ok')));
+  assert.strictEqual(pulls.jobLog(shorthand, SLUG, 10, 100), 'ok');
+  const other = fake({ stdout: null, failure: 'http', status: 500, error: 'HTTP 500' });
+  assert.strictEqual(pulls.jobLog(other, SLUG, 10, 100), '');
+  assert.strictEqual(other.calls.length, 1);
+});
+
+test('jobLog strips terminal escapes before it cuts', () => {
+  const log = '\x1b[31;1mERR\x1b[0m ok \x1b[?25l\x1b[2K done\x1b';
+  assert.strictEqual(pulls.jobLog(fake(good(log)), SLUG, 10, 100), 'ERR ok  done');
+  assert.strictEqual(pulls.jobLog(fake(good(log)), SLUG, 10, 4), 'done');
+});
+
+test('branchHead and deleteBranch', () => {
+  const gh = fake(good({ object: { sha: 'abc123' } }));
+  assert.strictEqual(pulls.branchHead(gh, SLUG, BRANCH), 'abc123');
+  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/git/ref/heads/item/7-1`]]);
+  const del = fake(good(''));
+  assert.deepStrictEqual(pulls.deleteBranch(del, SLUG, BRANCH), { ok: true });
+  assert.deepStrictEqual(del.calls, [['--method', 'DELETE', `repos/${SLUG}/git/refs/heads/item/7-1`]]);
+  assert.deepStrictEqual(pulls.deleteBranch(fake(http(404)), SLUG, BRANCH), { ok: true });
+  assert.deepStrictEqual(pulls.deleteBranch(fake({ stdout: null, failure: 'http', status: 422, error: 'HTTP 422: Reference does not exist' }), SLUG, BRANCH), { ok: true });
+  assert.strictEqual(pulls.deleteBranch(fake(http(422)), SLUG, BRANCH).ok, false);
+  assert.strictEqual(pulls.deleteBranch(fake(http(403)), SLUG, BRANCH).ok, false);
+});
+
+test('issueEvents maps the actor (null when deleted) and the label name', () => {
+  const gh = fake(good(ndjson([
+    { id: 1, event: 'labeled', label: { name: 'bot:merge' }, actor: { login: 'maint', type: 'User' }, created_at: 'c1' },
+    { id: 2, event: 'closed', actor: null, created_at: 'c2' },
+  ])));
+  assert.deepStrictEqual(pulls.issueEvents(gh, SLUG, 7), [
+    { id: 1, event: 'labeled', label: 'bot:merge', actor: { login: 'maint', type: 'User' }, createdAt: 'c1' },
+    { id: 2, event: 'closed', label: null, actor: null, createdAt: 'c2' },
+  ]);
+  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/issues/7/events`, '--paginate', '-q', '.[]']]);
+});
+
+test('comments returns only ids after the given one, in id order', () => {
+  const gh = fake(good(ndjson([
+    { id: 30, user: { login: 'b', type: 'Bot' }, body: 'three', created_at: 't1', updated_at: 't2' },
+    { id: 10, user: { login: 'a', type: 'User' }, body: 'one' },
+    { id: 20, user: null, body: 'two', created_at: 't1', updated_at: 't1' },
+  ])));
+  assert.deepStrictEqual(pulls.comments(gh, SLUG, 7, { after: 10 }), [
+    { id: 20, login: null, type: null, body: 'two', createdAt: 't1', updatedAt: 't1' },
+    { id: 30, login: 'b', type: 'Bot', body: 'three', createdAt: 't1', updatedAt: 't2' },
+  ]);
+  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/issues/7/comments`, '--paginate', '-q', '.[]']]);
+  assert.strictEqual(pulls.comments(gh, SLUG, 7, {}).length, 3);
+});
+
+test('postComment and removeLabel', () => {
+  const gh = fake(good({ id: 99 }));
+  assert.deepStrictEqual(pulls.postComment(gh, SLUG, 7, 'hello'), { ok: true, id: 99 });
+  assert.deepStrictEqual(gh.calls, [['--method', 'POST', `repos/${SLUG}/issues/7/comments`, '-f', 'body=hello']]);
+  const rm = fake(good([]));
+  assert.deepStrictEqual(pulls.removeLabel(rm, SLUG, 7, 'bot:merge'), { ok: true });
+  assert.deepStrictEqual(rm.calls, [['--method', 'DELETE', `repos/${SLUG}/issues/7/labels/bot%3Amerge`]]);
+  assert.deepStrictEqual(pulls.removeLabel(fake(http(404)), SLUG, 7, 'x'), { ok: true });
+  assert.strictEqual(pulls.removeLabel(fake(http(403)), SLUG, 7, 'x').ok, false);
+});
+
+test('a failed read throws a GithubError naming what was read', () => {
+  for (const [name, call, re] of [
+    ['pull', (g) => pulls.pull(g, SLUG, 9), /pull request acme\/widgets#9/],
+    ['runsFor', (g) => pulls.runsFor(g, SLUG, { workflow: 'ci.yml', headSha: 'h' }), /runs of ci\.yml/],
+    ['comments', (g) => pulls.comments(g, SLUG, 7, {}), /comments of acme\/widgets#7/],
+  ]) {
+    assert.throws(() => call(fake(http(500))), (e) => e instanceof GithubError && re.test(e.message) && e.status === 500, name);
+    assert.throws(() => call(fake(good('not json at all'))), (e) => e instanceof GithubError && /not JSON/.test(e.message), `${name} non-JSON`);
+  }
+});
+
+test('a failed write returns ok false with the detail', () => {
+  const c = pulls.closePull(fake(http(500)), SLUG, 4);
+  assert.deepStrictEqual(c, { ok: false, detail: 'close pull request: HTTP 500' });
+  assert.deepStrictEqual(pulls.postComment(fake(http(403)), SLUG, 7, 'x'), { ok: false, detail: 'comment: HTTP 403' });
+});
+
+test('permissionOf fails closed', () => {
+  const asked = fake(good({ permission: 'admin', role_name: 'admin' }));
+  assert.strictEqual(pulls.permissionOf(asked, SLUG, 'maint'), 'admin');
+  assert.deepStrictEqual(asked.calls, [[`repos/${SLUG}/collaborators/maint/permission`]]);
+  assert.strictEqual(pulls.permissionOf(fake(good({ permission: 'write', role_name: 'maintain' })), SLUG, 'm'), 'maintain');
+  assert.strictEqual(pulls.permissionOf(fake(good({ permission: 'read' })), SLUG, 'm'), 'read');
+  assert.strictEqual(pulls.permissionOf(fake(http(404)), SLUG, 'm'), null);
+  assert.strictEqual(pulls.permissionOf(fake(http(403)), SLUG, 'm'), null);
+  assert.strictEqual(pulls.permissionOf(fake({ stdout: '{"permission":"admin"}', failure: 'http', status: 500, error: 'HTTP 500' }), SLUG, 'm'), null);
+  assert.strictEqual(pulls.permissionOf(fake(good('<html>')), SLUG, 'm'), null);
+  assert.strictEqual(pulls.permissionOf(fake(good({ role_name: 'admin' })), SLUG, 'm'), null);
+  assert.strictEqual(pulls.permissionOf(fake(good({ permission: 'superuser' })), SLUG, 'm'), null);
+});
+
+test('a slug that is not owner/name is refused before any call', () => {
+  const gh = fake(good({}));
+  assert.throws(() => pulls.pull(gh, '../etc', 1), GithubError);
+  assert.throws(() => pulls.closePull(gh, 'a/b/c', 1), GithubError);
+  assert.strictEqual(gh.calls.length, 0);
+});
+
+test('squashMerge through the real createGithub: a 409 is a conflict, a 405 is refused, another failure is neither', () => {
+  const { createGithub } = require(path.join(LIB, 'engine', 'claim'));
+  const os = require('node:os');
+  const seam = (stderr) => createGithub({
+    exec: (file) => (file === '/usr/bin/security'
+      ? { code: 0, stdout: 'tok\n', stderr: '', signal: null, error: null }
+      : { code: 1, stdout: '', stderr, signal: null, error: 'exited with 1' }),
+    env: { PATH: process.env.PATH, HOME: os.tmpdir() }, platform: 'darwin', host: 'github.test',
+  });
+  const merge = (stderr) => pulls.squashMerge(seam(stderr), SLUG, 4, { sha: 'h1', title: 'S' });
+  const a = merge('gh: Pull Request is not mergeable (HTTP 405)');
+  assert.strictEqual(a.ok, false);
+  assert.strictEqual(a.refused, true);
+  assert.strictEqual(a.conflict, false);
+  const c = merge('gh: Head branch was modified. Review and try the merge again. (HTTP 409)');
+  assert.strictEqual(c.conflict, true);
+  assert.strictEqual(c.refused, undefined);
+  for (const text of ['gh: Server Error (HTTP 500)', 'gh: not found (HTTP 4050)']) {
+    const o = merge(text);
+    assert.strictEqual(o.conflict, false, text);
+    assert.strictEqual(o.refused, undefined, text);
+  }
+});
+
+test('squashMerge: a 200 answer that does not say merged is a failure, not a merge', () => {
+  const r = pulls.squashMerge(fake(good({ merged: false, sha: 's', message: 'x' })), SLUG, 4, { sha: 'h', title: 'S' });
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.conflict, false);
+  assert.match(r.detail, /x/);
+  assert.strictEqual(pulls.squashMerge(fake(good({ merged: 'true', sha: 's' })), SLUG, 4, { sha: 'h', title: 'S' }).ok, false);
+});
+
+test('checks behind the name guard: no run list, no sha, encoded branch on delete, strict merged and mergeable', () => {
+  assert.throws(() => pulls.runsFor(fake(good({})), SLUG, { workflow: 'ci.yml', headSha: 'h' }), (e) => e instanceof GithubError && /run list/.test(e.message));
+  assert.throws(() => pulls.branchHead(fake(good({ object: {} })), SLUG, BRANCH), (e) => e instanceof GithubError && /sha/.test(e.message));
+  const del = fake(good(''));
+  pulls.deleteBranch(del, SLUG, 'item/7-1#x');
+  assert.deepStrictEqual(del.calls, [['--method', 'DELETE', `repos/${SLUG}/git/refs/heads/item/7-1%23x`]]);
+  const p = pulls.pull(fake(good({ number: 9, state: 'closed', merged: 'yes', mergeable: 'true' })), SLUG, 9);
+  assert.strictEqual(p.merged, false);
+  assert.strictEqual(p.mergeable, null);
+});
+
+test('a label is one encoded segment: a slash is fine, an empty or dot name is not', () => {
+  const gh = fake(good([]));
+  assert.deepStrictEqual(pulls.removeLabel(gh, SLUG, 7, 'status/x'), { ok: true });
+  assert.deepStrictEqual(gh.calls, [['--method', 'DELETE', `repos/${SLUG}/issues/7/labels/status%2Fx`]]);
+  assert.deepStrictEqual(pulls.removeLabel(gh, SLUG, 7, 'a//b./..'), { ok: true });
+  assert.strictEqual(gh.calls[1][2], `repos/${SLUG}/issues/7/labels/a%2F%2Fb.%2F..`);
+  gh.calls.length = 1;
+  for (const bad of ['', '.', '..', 'a\nb']) assert.strictEqual(pulls.removeLabel(gh, SLUG, 7, bad).ok, false, JSON.stringify(bad));
+  assert.strictEqual(gh.calls.length, 1);
+});
+
+test('a name with a dot segment, an empty segment or a control character never reaches a path', () => {
+  const gh = fake(good({}));
+  assert.strictEqual(pulls.deleteBranch(gh, SLUG, 'x/../../../hooks/1').ok, false);
+  assert.match(pulls.deleteBranch(gh, SLUG, 'x/../../../hooks/1').detail, /\.\. segment/);
+  assert.strictEqual(pulls.deleteBranch(gh, SLUG, 'a//b').ok, false);
+  assert.strictEqual(pulls.deleteBranch(gh, SLUG, 'a\nb').ok, false);
+  assert.strictEqual(pulls.deleteBranch(gh, SLUG, '').ok, false);
+  assert.throws(() => pulls.runsFor(gh, SLUG, { workflow: '..', headSha: 'h' }), (e) => e instanceof GithubError && /runs of \.\./.test(e.message) && /workflow/.test(e.message));
+  assert.throws(() => pulls.branchHead(gh, SLUG, '../x'), GithubError);
+  assert.strictEqual(pulls.removeLabel(gh, SLUG, 7, '.').ok, false);
+  assert.strictEqual(pulls.permissionOf(gh, SLUG, '..'), null);
+  assert.strictEqual(pulls.permissionOf(gh, SLUG, ''), null);
+  assert.strictEqual(gh.calls.length, 0);
+});
+
+test('special characters in a workflow, login, label and branch are encoded', () => {
+  const gh = fake(good({ workflow_runs: [], permission: 'read', object: { sha: 's' } }));
+  pulls.runsFor(gh, SLUG, { workflow: 'ci #1.yml', headSha: 'h' });
+  pulls.permissionOf(gh, SLUG, 'a b');
+  pulls.branchHead(gh, SLUG, 'item/7-1#x');
+  pulls.removeLabel(gh, SLUG, 7, 'a b#');
+  assert.deepStrictEqual(gh.calls.map((c) => c[c.length - 1]), [
+    `repos/${SLUG}/actions/workflows/ci%20%231.yml/runs?head_sha=h&per_page=100`,
+    `repos/${SLUG}/collaborators/a%20b/permission`,
+    `repos/${SLUG}/git/ref/heads/item/7-1%23x`,
+    `repos/${SLUG}/issues/7/labels/a%20b%23`,
+  ]);
+});
+
+test('pull reads only open and closed; any other state is a failed read', () => {
+  for (const state of ['merged', 'OPEN', undefined, null]) {
+    assert.throws(() => pulls.pull(fake(good({ number: 9, state, merged: false })), SLUG, 9), (e) => e instanceof GithubError && /state/.test(e.message));
+  }
+  assert.strictEqual(pulls.pull(fake(good({ number: 9, state: 'closed', merged: false })), SLUG, 9).state, 'closed');
+});
+
+test('a null or non-object entry in a paginated stream is a GithubError, not a TypeError', () => {
+  for (const [name, call] of [
+    ['pullFiles', (g) => pulls.pullFiles(g, SLUG, 3)],
+    ['jobsOf', (g) => pulls.jobsOf(g, SLUG, 7)],
+    ['issueEvents', (g) => pulls.issueEvents(g, SLUG, 7)],
+    ['comments', (g) => pulls.comments(g, SLUG, 7, {})],
+  ]) {
+    assert.throws(() => call(fake(good('null'))), (e) => e instanceof GithubError && /not an object/.test(e.message), name);
+    assert.throws(() => call(fake(good('3'))), (e) => e instanceof GithubError && /not an object/.test(e.message), name);
+  }
+});
+
+test('a failed read of the files, jobs or events throws a GithubError naming what was read', () => {
+  for (const [name, call, re] of [
+    ['pullFiles', (g) => pulls.pullFiles(g, SLUG, 3), /files of acme\/widgets#3/],
+    ['jobsOf', (g) => pulls.jobsOf(g, SLUG, 77), /jobs of run 77/],
+    ['issueEvents', (g) => pulls.issueEvents(g, SLUG, 7), /events of acme\/widgets#7/],
+  ]) {
+    assert.throws(() => call(fake(http(502))), (e) => e instanceof GithubError && re.test(e.message) && e.status === 502, name);
+    assert.throws(() => call(fake(good('{oops'))), (e) => e instanceof GithubError && /not JSON/.test(e.message), `${name} non-JSON`);
+  }
+});

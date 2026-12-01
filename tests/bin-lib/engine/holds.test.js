@@ -1,0 +1,293 @@
+'use strict';
+// The table of holds and the one question every hold asks on the issue (#6386, Task 5; storyboard 11).
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
+const { chmodDenialSkip } = require('../../helpers/root');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
+const { HOLDS, offersFor, questionText } = require(path.join(LIB, 'engine', 'holds'));
+const { makeState, hold, SetupFault } = require(path.join(LIB, 'engine', 'item-state'));
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { world, SLUG } = require('./engine-world');
+
+// The fixed rule texts, written out here so a change to the table is a change to this test.
+const RULES = {
+  'guarded-file': 'merge, if the diff is what you asked for. Nobody has judged that for you.',
+  'no-merge-grant': 'none: CI is green and the pull request is open; merge it?',
+  'screen-path': 'stop: there is no screen route yet.',
+  'findings-over-limit': 'stop, to split it.',
+  'third-trip-back': 'stop.',
+  gap: "change, with the worker's own suggested reading as the note, named as the worker's.",
+  ceiling: 'stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.',
+  'no-valid-card': 'stop.',
+  'diff-too-large': 'stop, to split it.',
+  'no-ci-run': 'stop.',
+};
+
+const input = (reason, extra = {}) => ({
+  reason, station: 'build', repoName: 'widgets', number: 7, ask: 1, found: ['one thing found'], checked: 'a check',
+  reading: null, offers: offersFor(reason, { atFacts: false }), pr: null, ...extra,
+});
+
+test('AC6.1: each row of the holds table produces its fixed rule text, identical on every run', () => {
+  assert.deepStrictEqual(Object.keys(HOLDS).sort(), shapes.HELD_REASONS.filter((r) => r !== 'accept').sort());
+  assert.ok(Object.isFrozen(HOLDS) && Object.values(HOLDS).every(Object.isFrozen));
+  for (const [reason, rule] of Object.entries(RULES)) {
+    assert.strictEqual(HOLDS[reason].rule, rule, reason);
+    const once = questionText(input(reason));
+    assert.strictEqual(questionText(input(reason)), once, reason);
+    assert.ok(once.split('\n').includes(`The rule for this kind of hold: ${rule}`), reason);
+  }
+});
+
+test('AC2.1: the guarded-file question is the storyboard 11 question', () => {
+  const text = questionText({
+    reason: 'guarded-file', station: 'merge', repoName: 'widgets', number: 7, ask: 1,
+    found: ['.github/workflows/test.yml  (+1 −1)        pull request #52, open'],
+    checked: 'tests passed · CI green · no conflict · this is the only guarded file in the diff',
+    reading: 'The diff changes only node-version, as the issue asks.',
+    offers: offersFor('guarded-file', { atFacts: true }), pr: { number: 52, open: true },
+  });
+  assert.strictEqual(text, `Held at Merge · widgets #7 · a granted item changed a guarded file
+  .github/workflows/test.yml  (+1 −1)        pull request #52, open
+Checked by code: tests passed · CI green · no conflict · this is the only guarded file in the diff
+The reviewer's reading, a model's and not a check: "The diff changes only node-version, as the issue asks."
+The rule for this kind of hold: merge, if the diff is what you asked for. Nobody has judged that for you.
+
+Answer as the first line of a comment on this issue:
+  /answer merge            merge it. If main has moved since CI ran, the branch is brought up to date and CI runs once more first.
+  /answer change <note>    close the pull request; back to Build with your note, then Test, Review and Merge again
+  /answer stop             close the pull request and remove \`ready\`: the item returns to Shape. The branch is kept.
+Your answer is carried out when the engine next runs on the machine. It replies here when it has.
+<!-- engine-question widgets#7 q1 guarded-file -->`);
+});
+
+// References GitHub would link, and add a backlink to the issue they name: a bare #N, owner/repo#N, an issue URL.
+const LINKING = ['#123', 'acme/widgets#4', 'https://github.com/acme/widgets/issues/5'];
+
+test('the reviewer\'s reading posts with no reference that can link; the rule text and the /answer lines are as without it', () => {
+  const reading = `It fixes ${LINKING[0]}, like ${LINKING[1]} (see ${LINKING[2]}) and @someone said.`;
+  const facts = { reason: 'guarded-file', offers: offersFor('guarded-file', { atFacts: true }), pr: { number: 52, open: true }, station: 'merge' };
+  const text = questionText(input('guarded-file', { ...facts, reading }));
+  const line = text.split('\n').find((l) => l.startsWith("The reviewer's reading"));
+  for (const ref of LINKING) assert.ok(!line.includes(ref), `${ref} is left in: ${line}`);
+  assert.ok(!/#\d|issues\/\d|https?:/.test(line), line);
+  assert.ok(line.includes('@​someone') && !line.includes('@​​'), 'quiet runs once over the whole question');
+  // every other line is the same as the question's with a plain reading
+  const plain = questionText(input('guarded-file', { ...facts, reading: 'plain' })).split('\n');
+  const others = (lines) => lines.filter((l) => !l.startsWith("The reviewer's reading"));
+  assert.deepStrictEqual(others(text.split('\n')), others(plain));
+  assert.ok(text.includes(`The rule for this kind of hold: ${RULES['guarded-file']}`));
+  assert.ok(text.includes('  /answer change <note>    close the pull request;'));
+});
+
+test('a reviewer\'s reading made only of references says so instead of an empty quote', () => {
+  const facts = { offers: offersFor('guarded-file', { atFacts: true }), pr: { number: 52, open: true }, station: 'merge' };
+  const line = (reading) => questionText(input('guarded-file', { ...facts, reading })).split('\n').find((l) => l.startsWith("The reviewer's reading"));
+  assert.strictEqual(line(`${LINKING[0]}? ${LINKING[2]}.`), "The reviewer's reading, a model's and not a check: (it held only references to issues or pull requests, which are not shown)");
+  assert.strictEqual(line('See #12 for it.'), "The reviewer's reading, a model's and not a check: \"See for it.\"", 'words left: the reading is shown');
+});
+
+test('merge is offered only at the facts step, for the three facts that hold', () => {
+  for (const reason of Object.keys(HOLDS)) {
+    const fact = ['guarded-file', 'no-merge-grant', 'screen-path'].includes(reason);
+    assert.deepStrictEqual(offersFor(reason, { atFacts: true }), fact ? ['merge', 'change', 'stop'] : ['change', 'stop'], reason);
+    assert.deepStrictEqual(offersFor(reason, { atFacts: false }), ['change', 'stop'], reason);
+  }
+  assert.throws(() => offersFor('accept', { atFacts: true }), /no row/);
+});
+
+test('a question without a pull request offers change and stop with their no-pull-request texts', () => {
+  const text = questionText(input('third-trip-back', { station: 'test' }));
+  const lines = text.split('\n');
+  assert.strictEqual(lines[0], 'Held at Test · widgets #7 · a third trip back to Build would be needed');
+  assert.ok(!text.includes('/answer merge'));
+  assert.ok(lines.includes('  /answer change <note>    back to Build with your note, then Test, Review and Merge again'), text);
+  assert.ok(lines.includes('  /answer stop             remove `ready`: the item returns to Shape. A branch the engine pushed is kept.'), text);
+  assert.ok(!text.includes('close the pull request'));
+  assert.ok(!text.includes("The reviewer's reading"), 'no reading line without a reading');
+  // a closed pull request is no open one
+  assert.strictEqual(questionText(input('third-trip-back', { pr: { number: 52, open: false } })), questionText(input('third-trip-back')));
+});
+
+// An item's checkpoint in the fake world, and the step machine's state over it.
+function seeded(t, patch = {}) {
+  const w = world(t);
+  const example = JSON.parse(readText(path.join(ENGINE, 'examples', 'checkpoint.json')));
+  fs.mkdirSync(w.itemDir, { recursive: true });
+  checkpoint.writeCheckpoint(w.itemDir, { ...example, item: `${SLUG}#7`, ...patch }, new Date(w.now));
+  const s = makeState({ ctx: w.ctx(), deps: w.deps() });
+  return { w, s };
+}
+const desc = (extra = {}) => ({ reason: 'gap', found: ['the worker met a gap it cannot settle: which?'], checked: "the worker's card says STATUS: gap", ...extra });
+const questions = (w) => w.comments.filter((c) => c.body.includes('<!-- engine-question'));
+
+test('ask posts once: a repeat finds its own marked comment', (t) => {
+  const { w, s } = seeded(t);
+  const holds = require(path.join(LIB, 'engine', 'holds'));
+  const cp = checkpoint.readCheckpoint(w.itemDir);
+  // a comment by another login carrying the same marker is not the engine's
+  const first = holds.questionText({ ...input('gap'), found: desc().found, checked: desc().checked, station: 'build' });
+  w.comments.push({ number: 7, body: first, id: 5, login: 'someone', type: 'User' });
+  const a = holds.ask(s, cp, { ...desc(), where: shapes.STEPS.IMPLEMENT });
+  assert.strictEqual(a.text, first);
+  assert.notStrictEqual(a.id, 5);
+  assert.strictEqual(questions(w).length, 2);
+  // the repeat after a crash (the checkpoint not moved yet) posts nothing and takes the first id
+  const b = holds.ask(s, cp, { ...desc(), where: shapes.STEPS.IMPLEMENT });
+  assert.strictEqual(b.id, a.id);
+  assert.strictEqual(questions(w).length, 2);
+  // the next question of the item has the next marker, so it is posted
+  const c = holds.ask(s, { ...cp, asked: 1 }, { ...desc(), where: shapes.STEPS.IMPLEMENT });
+  assert.notStrictEqual(c.id, a.id);
+  assert.ok(c.text.endsWith('<!-- engine-question widgets#7 q2 gap -->'));
+});
+
+// Nothing was held: no event, no question, no count, and the engine that ran the step is cleared.
+function heldNothing(w) {
+  assert.ok(!w.events().some((e) => e.kind === 'held'));
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.held, cp.question, cp.asked, cp.engine], [undefined, undefined, undefined, null]);
+  assert.deepStrictEqual(questions(w), []);
+}
+const RUNNING = { engine: { pid: 4242, bootId: 'boot-A' } };
+
+test('a question that cannot be posted holds nothing', (t) => {
+  const { w, s } = seeded(t, RUNNING);
+  w.commentsDown = true;
+  assert.throws(() => hold(s, desc()), (err) => err instanceof SetupFault && /the question could not be posted: comment: /.test(err.message) && err.where === shapes.STEPS.IMPLEMENT);
+  heldNothing(w);
+});
+
+test('a post that reports no comment id is not asked', (t) => {
+  const { w, s } = seeded(t);
+  w.commentNoId = true;
+  const holds = require(path.join(LIB, 'engine', 'holds'));
+  const r = holds.ask(s, checkpoint.readCheckpoint(w.itemDir), { ...desc(), where: shapes.STEPS.IMPLEMENT });
+  assert.deepStrictEqual(r, { ok: false, detail: 'GitHub reported no comment id' });
+});
+
+test('a failing clear of the engine does not mask the error that ended the question', chmodDenialSkip('permission bits do not stop this user'), (t) => {
+  const { w, s } = seeded(t, RUNNING);
+  w.commentReadsDown = true;
+  // the folder turns read-only at the comments read: `asking` was written before it, the clear after it is refused
+  const real = s.github;
+  s.github = { ...real, api: (args) => { if (args.some((a) => /\/comments$/.test(a))) fs.chmodSync(w.itemDir, 0o500); return real.api(args); } };
+  try {
+    assert.throws(() => hold(s, desc()), (err) => err.name === 'GithubError');
+  } finally { fs.chmodSync(w.itemDir, 0o700); }
+});
+
+test('a question line printed to the terminal is cut at 300 characters, keeping its spaces', (t) => {
+  const { w, s } = seeded(t);
+  hold(s, desc({ found: ['the worker met a gap it cannot settle: which?', `long  ${'y'.repeat(400)}`] }));
+  const long = w.lines.find((l) => l.includes('long  yyy'));
+  assert.ok(long, w.lines.join('\n'));
+  assert.strictEqual(long.length, 300);
+  assert.ok(long.endsWith('...') && long.includes('long  y'));
+});
+
+test('a question whose comments or own login cannot be read holds nothing: the read\'s GitHub error is thrown', (t) => {
+  for (const down of ['commentReadsDown', 'userDown']) {
+    const { w, s } = seeded(t, RUNNING);
+    w[down] = true;
+    assert.throws(() => hold(s, desc()), (err) => err.name === 'GithubError', down);
+    heldNothing(w);
+  }
+});
+
+test('an event text over 4,000 characters is cut at a whole line, and the event validates', (t) => {
+  const { w, s } = seeded(t);
+  const found = Array.from({ length: 30 }, (_, i) => `${String(i).padStart(2, '0')} ${'x'.repeat(196)}`);
+  hold(s, desc({ found }));
+  const held = w.events().find((e) => e.kind === 'held');
+  const posted = questions(w)[0].body;
+  assert.ok(posted.length > 4000 && held.text.length <= 4000 && held.text.length > 3500, `${posted.length} ${held.text.length}`);
+  assert.ok(posted.startsWith(`${held.text}\n`), 'the event is the question up to a whole line');
+  assert.ok(posted.split('\n').includes(held.text.split('\n').pop()), 'its last line is whole');
+  assert.strictEqual(shapes.validateEvent(held).ok, true);
+});
+
+test('the terminal shows the question with its columns, and not its marker', (t) => {
+  const { w, s } = seeded(t);
+  hold(s, desc());
+  assert.ok(w.lines.includes('#7    /answer change <note>    back to Build with your note, then Test, Review and Merge again'), w.lines.join('\n'));
+  assert.ok(w.lines.includes('#7  Held at Build · widgets #7 · the worker met a gap it cannot settle'), w.lines.join('\n'));
+  assert.ok(!w.lines.some((l) => l.includes('engine-question')), w.lines.join('\n'));
+});
+
+test('the question names no local path', (t) => {
+  const { w, s } = seeded(t);
+  const r = hold(s, desc({ found: [`the worker met a gap it cannot settle: is ${w.dir}/x right?`] }));
+  const held = w.events().find((e) => e.kind === 'held');
+  for (const text of [held.text, questions(w)[0].body, r.text, w.cp().held.text]) {
+    assert.ok(text.includes('<engine folder>/x') && !text.includes(w.dir), text);
+  }
+});
+
+test('a second hold of the same reason in the same visit posts a new question', (t) => {
+  const { w, s } = seeded(t);
+  const r = hold(s, desc());
+  assert.deepStrictEqual([r.end, r.reason, r.text], ['held', 'gap', 'the worker met a gap it cannot settle: which?']);
+  assert.strictEqual(w.cp().asked, 1);
+  const firstId = w.cp().question.id;
+  hold(s, desc());
+  assert.strictEqual(w.cp().asked, 2);
+  const posted = questions(w);
+  assert.deepStrictEqual(posted.map((c) => c.body.split('\n').pop()), ['<!-- engine-question widgets#7 q1 gap -->', '<!-- engine-question widgets#7 q2 gap -->']);
+  assert.deepStrictEqual([w.cp().question, posted[1].id !== firstId], [{ id: posted[1].id, kind: 'gap', offers: ['change', 'stop'], where: { station: 'build', step: 'implement' } }, true]);
+  const held = w.events().filter((e) => e.kind === 'held');
+  assert.deepStrictEqual(held.map((e) => e.text), posted.map((c) => c.body), 'each held event carries its posted question');
+  assert.ok(w.lines.some((l) => l === '#7  The rule for this kind of hold: change, with the worker\'s own suggested reading as the note, named as the worker\'s.'), w.lines.join('\n'));
+});
+
+// Every @ that could start a mention: one followed by a character other than a space or the zero-width space. Whether
+// GitHub would pair backticks around it does not matter: none is left.
+const live = (text) => [...String(text).matchAll(/@(?=[^\s\u200B])/g)].map((m) => m.index);
+
+test('quiet leaves no @ that could start a mention, whatever the backticks, lines or other @s around it', () => {
+  const { quiet } = require(path.join(LIB, 'engine', 'holds'));
+  const Z = '\u200B';
+  const cases = [
+    ['ask @someone first', `ask @${Z}someone first`], // outside backticks
+    ['see `git blame @someone` here', `see \`git blame @${Z}someone\` here`], // inside a code span: quieted too
+    ['@a@b', `@${Z}a@${Z}b`], // chained: the second @ follows a letter, and is quieted too
+    ['ping @alice@mastodon.social', `ping @${Z}alice@${Z}mastodon.social`],
+    ['a ` b @someone', `a \` b @${Z}someone`], // an unbalanced backtick
+    ['a `x\n\nask @x `c', `a \`x\n\nask @${Z}x \`c`], // backticks around a blank line
+    ['as @org/team said', `as @${Z}org/team said`],
+    ['@_x @-y @9', `@${Z}_x @${Z}-y @${Z}9`],
+    ['mail a@b.example', `mail a@${Z}b.example`], // an address gets one too
+    ['an @ alone, and @ at the end @', 'an @ alone, and @ at the end @'],
+  ];
+  for (const [input, want] of cases) {
+    const got = quiet(input);
+    assert.strictEqual(got, want, JSON.stringify(input));
+    assert.deepStrictEqual(live(got), [], JSON.stringify(got));
+    assert.strictEqual(quiet(got), got, 'quiet twice is quiet once');
+  }
+  // the checker itself sees the live ones
+  assert.deepStrictEqual(live('ask @someone, `@other`, a@b'), [4, 15, 25]);
+});
+
+test('a model\'s text posted in a question notifies no one: every @ is quieted, once, over the joined lines', (t) => {
+  const Z = '\u200B';
+  // found lines whose backticks pair across the join: quieting each piece apart left `@x` live here
+  const joined = questionText({ ...input('gap'), found: ['a ` b', 'ask @x `c'], reading: '@a@b; `@kept`; mail a@b.example' });
+  assert.deepStrictEqual(live(joined), [], joined);
+  // the reading is a model's text, so it went through neutralize first: its backticks are plain quotes
+  assert.ok(joined.includes(`  ask @${Z}x \`c`) && joined.includes(`"@${Z}a@${Z}b; '@${Z}kept'; mail a@${Z}b.example"`), joined);
+  assert.ok(joined.endsWith('\n<!-- engine-question widgets#7 q1 gap -->'), 'the marker line stays byte-exact');
+  const { w, s } = seeded(t);
+  hold(s, desc({
+    found: ['the worker met a gap it cannot settle: ask @someone first?', "the worker's own suggested reading: as @org/team said"],
+    reading: 'ping @alice@mastodon.social',
+  }));
+  const body = questions(w)[0].body;
+  assert.deepStrictEqual(live(body), [], body);
+  assert.ok(body.includes(`ask @${Z}someone first?`) && body.includes(`as @${Z}org/team said`) && body.includes(`ping @${Z}alice@${Z}mastodon.social`), body);
+});

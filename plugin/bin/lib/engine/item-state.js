@@ -15,8 +15,10 @@ const path = require('node:path');
 const checkpoint = require('./checkpoint');
 const events = require('./events');
 const shapes = require('./shapes');
+const holds = require('./holds');
+const pulls = require('./pulls');
 const { allowanceWait } = require('./allowance');
-const { msOf, collapse } = require('./files');
+const { msOf, collapse, printable } = require('./files');
 const { canonicalRealpath } = require('../path-guard');
 
 const { IMPLEMENT } = shapes.STEPS;
@@ -82,6 +84,13 @@ const stepWord = (where) => `${where.station} · ${where.step}`;
 // A step's words padded to the 21-character column the step lines print in.
 const stepColumn = (where) => stepWord(where).padEnd(21);
 
+// The commit's subject, and the pull request's and the squash commit's title: at most 120 characters, the issue's title cut,
+// never the issue number after it.
+function commitMessage(s) {
+  const suffix = `(#${s.number})`;
+  return `${collapse(checkpoint.readAdmit(s.itemDir).issue.title, 120 - suffix.length - 1)} ${suffix}`.trim();
+}
+
 // ---- a stop of the engine ----
 
 const turn = () => new Promise((resolve) => { setImmediate(resolve); });
@@ -146,12 +155,71 @@ function allowanceGate(s, where = IMPLEMENT) {
 
 // ---- holds and faults ----
 
-function hold(s, reason, text, { where = IMPLEMENT, extra = {} } = {}) {
+// The event's text: the question, cut at a whole line when it is longer than this.
+const HELD_EVENT_MAX = 4000;
+function cutAtLine(text, max) {
+  if (text.length <= max) return text;
+  const lines = text.split('\n');
+  let kept = lines[0].slice(0, max);
+  for (const l of lines.slice(1)) {
+    if (kept.length + 1 + l.length > max) break;
+    kept += `\n${l}`;
+  }
+  return kept;
+}
+
+// A hold is one question posted on the issue (holds.js), asked before the move: a question that cannot be posted holds
+// nothing. desc: { reason, where (IMPLEMENT when absent), found: [lines], checked, reading?, atFacts?, pr?, extra? (more
+// fields of `held`) }. The checkpoint's `held.text` is the first found line; the event carries the whole question.
+// `asking` names the question before it is posted and the move clears it: a kill between the two leaves a posted question
+// with no hold, which the next pass withdraws (withdrawAsking) before it goes on; a hold raised again then asks anew.
+const PRINT_LINE_MAX = 300;
+function hold(s, desc) {
+  const { reason, where = IMPLEMENT, found, extra = {} } = desc;
   if (!shapes.HELD_REASONS.includes(reason)) throw new Error(`${reason} is not a held reason`);
-  const one = collapse(s.scrub(text), 400);
-  mv(s, { held: { reason, text: one, ...extra }, worker: null, engine: null }, { kind: 'held', ...where, reason, text: one });
-  s.say(`${stepColumn(where)}held (${reason}): ${one}`);
+  const cp = checkpoint.readCheckpoint(s.itemDir);
+  put(s, { asking: { ask: ((cp && cp.asked) || 0) + 1, reason } });
+  // A question that is not asked leaves no engine behind: the next run must not read a dead one as a restart.
+  let asked;
+  try { asked = holds.ask(s, cp, { ...desc, where }); } catch (err) {
+    try { put(s, { engine: null }); } catch { /* the put failure must not mask the error that matters */ }
+    throw err;
+  }
+  if (!asked.ok) {
+    put(s, { engine: null });
+    throw new SetupFault(`the question could not be posted: ${asked.detail}`, where);
+  }
+  const one = collapse(s.scrub(found[0]), 400);
+  const question = { id: asked.id, kind: reason, offers: asked.offers, where: { station: where.station, step: where.step } };
+  mv(s, { held: { reason, text: one, ...extra }, question, asked: asked.ask, asking: null, worker: null, engine: null },
+    { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX) });
+  s.say(`${stepColumn(where)}held (${reason}):`);
+  // the question's own lines keep their columns (s.say would collapse them); the marker line is the comment's alone
+  const lines = asked.text.split('\n');
+  for (const line of lines.slice(0, -1)) {
+    if (line.trim() === '' || !s.deps.print) continue;
+    const shown = printable(`#${s.number}  ${line}`);
+    s.deps.print(shown.length > PRINT_LINE_MAX ? `${shown.slice(0, PRINT_LINE_MAX - 3)}...` : shown);
+  }
   return { end: 'held', reason, text: one };
+}
+
+// A question `asking` names with no hold after it: withdrawn in one marked line when it was posted, and the next question
+// takes a number of its own. A post that fails is a fault of the setup at the item's last step.
+function withdrawAsking(s, cp) {
+  const r = holds.withdraw(s, cp.asking);
+  if (!r.ok) throw new SetupFault(`the question could not be withdrawn: ${r.detail}`, { station: cp.last.station, step: cp.last.step });
+  put(s, { asking: null, ...(r.found ? { asked: Math.max(cp.asked || 0, cp.asking.ask) } : {}) });
+  if (r.posted) s.say(`question ${cp.asking.ask} (${cp.asking.reason}) was withdrawn: the item went on without it`);
+}
+
+// The pull request `number` closed when there is one and it is open: Merge's trips, an answer and the end without a merge
+// close it the same way. A failed close is a fault of the setup at `where`; a closed one is not closed again.
+function closePullIfOpen(s, number, where) {
+  if (number === null || number === undefined) return;
+  if (pulls.pull(s.github, s.slug, number).state !== 'open') return;
+  const closed = pulls.closePull(s.github, s.slug, number);
+  if (!closed.ok) throw new SetupFault(`the pull request could not be closed: ${closed.detail}`, where);
 }
 
 // One line and a result. `stop` is true for a fault that ends the whole engine run, not only the item's (storyboard 13).
@@ -161,6 +229,6 @@ function faulted(s, reason, text, { stop = false } = {}) {
 }
 
 module.exports = {
-  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stepColumn, stopped, stopReason, interruptedEnd, mv, put, running,
-  endWaits, waitFor, waitSetup, allowanceGate, hold, faulted,
+  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, closePullIfOpen, faulted,
 };

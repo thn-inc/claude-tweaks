@@ -223,7 +223,7 @@ Git tags (created by release-please under `pr-first`, by `bin/release-local.js` 
 
 ## Merge conflict resolution
 
-If you encounter a merge conflict, resolve it — do not reset or discard. Read both sides of the conflict, understand the intent of each change, and produce a merged result that preserves both. After resolving, run verification to confirm the resolution didn't break anything. If the conflict is too complex to resolve confidently, present both versions to the user and ask which to keep.
+If you encounter a merge conflict, resolve it — do not reset or discard. Read both sides of the conflict, understand the intent of each change, and produce a merged result that preserves both. After resolving, run verification to confirm the resolution didn't break anything. If the conflict is too complex to resolve confidently, present both versions to the user and ask which to keep. When the resolution takes one side's version of a file whole (an add/add conflict, or a ruling that one side wins), list every test the other side's branch has for that file before committing, and port each one or state in the merge commit why its behaviour no longer applies. Once the tests that guard a behaviour are dropped, a green suite proves nothing about it.
 
 ## Commit message style
 

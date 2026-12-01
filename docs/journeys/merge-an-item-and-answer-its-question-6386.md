@@ -1,0 +1,90 @@
+---
+files:
+  - plugin/bin/engine.js
+  - plugin/bin/lib/engine/merge.js
+  - plugin/bin/lib/engine/facts.js
+  - plugin/bin/lib/engine/holds.js
+  - plugin/bin/lib/engine/answers.js
+  - plugin/bin/lib/engine/end.js
+  - plugin/bin/lib/engine/pulls.js
+  - plugin/bin/lib/engine/run-item.js
+  - tests/bin-lib/engine/merge.test.js
+  - tests/bin-lib/engine/answers.test.js
+  - tests/bin-lib/engine/end.test.js
+---
+
+# Merge an Item on Six Facts and Answer Its Question on the Issue
+
+**Persona:** the maintainer of a repository with a project card on main. An item the engine built has passed Test and Review on this machine. The maintainer reads the item's issue on GitHub from a phone or a browser, away from the terminal.
+**Goal:** let the engine land the item as one squash merge when six facts hold. When one does not, answer the engine's one question on the issue and have it carried out, without touching the branch or the terminal.
+**Entry point:** `node plugin/bin/engine.js once` (or `once #N`) with an item past `review · read`.
+**Success state:** the item's line reads `merged as {sha7} (pull request #{n})`, then `merged; waiting at Accept`. The squash commit is on main, the item branch is deleted, the working copy is gone and the claim is released.
+
+## Steps
+
+### 1. Watch the pull request open and CI run
+- **URL:** the lines `merge · open`, then a CI wait, then `merge · ci` with `finished`
+- **Action:** watch or walk away. The engine opens one ready (never draft) pull request from `item/{N}-{run}`, titled from the issue, with `Closes #N.` in its body. It waits for the card's workflow run on that commit and checks again once a minute while it stays up.
+- **Should feel:** hands-off. One pull request, one CI run per pass, and nothing pushed to the branch while the pull request is open.
+- **Should understand:**
+  - A red, cancelled or timed-out run closes the pull request and sends the item back to Build with the failing job's output: `ci-red → back to build`.
+  - No run ten minutes after the pull request opened holds the item (`no-ci-run`).
+  - A workflow that starts on a push instead of a pull request is a fault of the setup, named once.
+- **Red flags:**
+  - A second pull request on the same pass.
+  - A push while a pull request is open.
+  - The engine exiting while the CI run is still pending.
+
+### 2. Read the six facts
+- **URL:** the facts table, six lines of the form `{fact}  yes|no   ({detail})`: granted to merge, CI green, no conflict with main, no guarded file, no screen path, no serious finding open
+- **Action:** read it. All six `yes` lands the item as one squash merge, pinned to the head the facts were checked on.
+- **Should feel:** checkable. Every `no` names the file, the run or the label that decided it.
+- **Should understand:**
+  - The card, the guarded globs and the screen globs are read from main as it is now.
+  - A conflict with main closes the pull request and starts Build again on a fresh branch from main (`conflict`).
+  - A head that moved after the facts were read is never merged.
+- **Red flags:**
+  - A merge with any fact `no`.
+  - A merge of a commit other than the one the facts saw.
+
+### 3. Answer the question on the issue
+- **URL:** the issue on GitHub. Its question comment starts `Held at Merge · {repo} #{N} · {title}`, lists what was found and what code checked, then the rule for that kind of hold and the answers it takes.
+- **Action:** the **maintainer**, with admin rights on the repository, posts a comment whose first line is `/answer merge`, `/answer change <note>` or `/answer stop`. The engine reads it the next time it runs on the machine, and once a minute while it stays up for a waiting item.
+- **Should feel:** like a short reply, not a procedure. One comment settles it, and the engine replies once saying what it did.
+- **Should understand:**
+  - `merge` lands the item. If main moved since CI ran, the engine first closes the pull request, brings the branch up to date and runs CI once more on a new pull request, without asking the same question again.
+  - `change <note>` closes the pull request and sends the item back to Build with the note, its trip count back at zero.
+  - `stop` ends the item without a merge and removes `ready`.
+  - An `/answer` from an account without admin rights draws one refusal reply and changes nothing. A second answer to the same question draws `This question was already answered; this /answer was not carried out.`
+- **Red flags:**
+  - An answer from a non-admin carried out.
+  - Two `Carried out` replies, or one carried out twice after a restart.
+  - A reply that names an account or mentions anyone.
+
+### 4. Act by hand instead
+- **URL:** the pull request or the issue on GitHub
+- **Action:** the **maintainer** merges the pull request, closes it without merging, or closes the issue.
+- **Should feel:** respected. The engine takes it as the matching answer and says so in one line, for example `The pull request was merged by hand: taken as /answer merge.`
+- **Should understand:**
+  - Only an admin's hand action counts. The engine's own closes, a bot's and a non-admin's are never taken as an answer.
+  - A pull request closed or merged by someone else is a fault of the setup, and the engine names it.
+- **Red flags:**
+  - A non-admin's close read as `stop`.
+  - The engine rebuilding after someone else closed its pull request.
+
+### 5. See the item end
+- **URL:** the line `merged as {sha7} (pull request #{n})`, or for an end without a merge a closing comment on the issue
+- **Action:** read the issue. A merge goes on to Accept. Every end without a merge (`stop`, or a removed `auto:build`) first closes the pull request when there is one, then posts one closing comment: `The engine has stopped this item: {why}. Nothing was merged.`, then `Its branch {branch} is kept, at {sha7}.` (or `No commit of it was pushed.`), `Pull request #{n} is closed.` when there was one, and `If it is admitted again, it starts on a fresh branch from main.` The item's line reads `stopped: {why}; nothing was merged`.
+- **Should feel:** final and tidy. After an end without a merge nothing of the item is left on the machine, and the branch is kept for a human to pick up. After a merge only the checkpoint stays, for Accept.
+- **Should understand:**
+  - A kill at any point in an end is finished by the next run, with one closing comment, one close and one claim release.
+  - A pull request that fails to close, or a `ready` that fails to come off after `stop`, keeps the claim and the item's folder. The line says so (`…; the next run closes it again`), and the next run repeats the end from there.
+  - An end repeated after its closing comment failed to post, which finds the issue claimed again by another run since, posts no comment and leaves `ready` and the new claim alone: `the closing comment is not posted: the issue has been claimed again since`.
+- **Red flags:**
+  - A second closing comment.
+  - This end's claim still on the issue after the end.
+  - `ready` removed, or a claim released, on an issue another run has claimed since.
+  - A working copy left in the engine folder after a merge.
+
+## Origin
+- Created during the build of #6386 (run `2026-12-01T054217-spec-6386`). That build added the Merge station (open, ci, facts, land, clean-up), the questions held items post on the issue, the `/answer` words, hand actions, "main moved" and the one end without a merge.
