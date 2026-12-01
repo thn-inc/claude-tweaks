@@ -86,8 +86,10 @@ function materialOf(s, cp) {
 // fails between Test's end and its move is one fault: `engine` is cleared, and the step is repeated by the next run. A
 // third trip holds the item instead. `patch` is more of the same move, applied after the trip's own keys (Merge clears its
 // pull request and `allowed`, a conflict names the new branch); `resetTrips` (a `change` answer only) skips the third-trip
-// check and starts the count again from zero. A trip back always leaves the item not tested.
-function tripBack(s, cp, { reason, where, tryNo, startTree, material, added, patch = {}, resetTrips = false }) {
+// check and starts the count again from zero. A trip back always leaves the item not tested. `startCard` is the card that
+// belongs to `startTree` when the caller keeps a recorded start (a `change` answer to a hold raised at Build keeps both as
+// recorded); absent, the card the last worker left, which belongs to a tree that was judged or tested.
+function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false }) {
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
   if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
     return hold(s, {
@@ -100,7 +102,7 @@ function tripBack(s, cp, { reason, where, tryNo, startTree, material, added, pat
   let startCard;
   try {
     checkpoint.writeMaterial(s.itemDir, { ...material(), forVisit: visit, added });
-    startCard = checkpoint.readCard(s.itemDir);
+    startCard = keptCard === undefined ? checkpoint.readCard(s.itemDir) : keptCard;
   } catch (err) {
     put(s, { engine: null });
     throw new SetupFault(`the trip back to build could not be prepared: ${messageOf(err)}`, where);

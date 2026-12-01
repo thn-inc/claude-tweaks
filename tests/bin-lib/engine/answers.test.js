@@ -224,6 +224,25 @@ test('an /answer comment edited after it was posted is not carried out: one repl
   assert.strictEqual((await go(w)).end, 'stopped');
 });
 
+test('a change answer to a gap hold hands the next worker the start it was held at: tree and card together', async (t) => {
+  const w = world(t, { ghCap: GH_CAP });
+  const a = (workDir) => path.join(workDir, 'src', 'a.js');
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(a(workDir), '// the gap try\n'), card: cardText('gap', { open: 'Which of the two readings?', reading: 'the first' }) });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'gap']);
+  w.permissions.boss = 'admin';
+  comment(w, '/answer change take the first reading');
+  let seen = null;
+  w.queue.push({ act: ({ workDir }) => { seen = fs.readFileSync(a(workDir), 'utf8'); fs.appendFileSync(a(workDir), '// the change\n'); }, card: cardText('done') });
+  assert.strictEqual((await go(w)).end, 'tested');
+  // the held try started from the base with no card: its edits are not in the tree, so its card is not handed over
+  assert.strictEqual(seen, 'module.exports = 1;\n');
+  const input = w.launches[1].input;
+  assert.ok(!input.includes('Which of the two readings?'), 'the gap worker\'s card describes edits not in this tree');
+  assert.ok(input.includes('#7 Do a thing'), 'the issue number and title stand in for a card');
+  assert.ok(input.includes('take the first reading'));
+});
+
 test('first valid answer wins; a later one draws one already-answered reply', async (t) => {
   const w = await held(t);
   comment(w, '/answer merge');

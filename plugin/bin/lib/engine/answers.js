@@ -253,15 +253,17 @@ async function carryMerge(s, cp, { id, where, tripBack, materialOf, replied }) {
 function carryChange(s, cp, { id, note, where, tripBack, materialOf, replied }) {
   const { workspace, state, start } = lazy();
   closeIfOpen(s, cp.pr, where);
-  let startTree = cp.startTree;
+  // Before Merge (a hold raised at Build or Test) the new visit keeps the recorded start, tree and card together
+  // (step-start.js: "everything else keeps both as recorded"): the card the held worker left is not the card of that tree.
+  let from = { startTree: cp.startTree, startCard: cp.startCard === undefined ? null : cp.startCard };
   if ((cp.pr !== null && cp.pr !== undefined) || where.station === 'merge') {
-    start.ensureCopy(s, cp); // at Merge the change starts from the commit that was tested
-    startTree = workspace.headTree(state.at(s));
+    start.ensureCopy(s, cp); // at Merge the change starts from the commit that was tested, and the card of the worker that passed
+    from = { startTree: workspace.headTree(state.at(s)) };
   }
   replied();
   // `question` stays until the decided event below clears it (finishDecided writes that event after a kill)
   const out = tripBack(s, cp, {
-    reason: 'change', where, tryNo: Math.max(1, cp.last.try || 1), startTree, added: [], resetTrips: true,
+    reason: 'change', where, tryNo: Math.max(1, cp.last.try || 1), ...from, added: [], resetTrips: true,
     material: () => ({ ...materialOf(s, cp), note }),
     patch: { pr: null, ciOnMain: null, allowed: null, lastAnswer: id, held: null },
   });
