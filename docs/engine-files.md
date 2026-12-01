@@ -10,7 +10,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `~/.claude-tweaks/engine/` | The engine's folder on a machine | the engine | the engine |
 | `events.jsonl` | In the engine's folder, one per machine | the engine | cc-router's agent, which carries it |
 | `allowance.json` | In the engine's folder | cc-router's agent | the engine; a file with no `reserve` fails its validator, while the engine's reader treats an invalid or missing file as no file |
-| `weights.json` | In the engine's folder | the maintainer | `engine report` only |
+| `weights.json` | In the engine's folder | the maintainer | `engine report`, the one place points are worked out from events; and `tools/engine-baseline.js` once at setup, which weighs the baseline with the same weights through `baseline.js`'s `pointsOf` (a test pins that no other module reads it, #6394) |
 | `baseline.json` | In the engine's folder | setup, once | `engine report` |
 | `lock` | In the engine's folder | the engine process that holds it | every `engine` command |
 | `lock.take-{hash}` | Beside the lock, for the moment of a takeover; when a takeover failed it stays until a later takeover settles | the engine | the engine |
