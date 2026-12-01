@@ -1,0 +1,188 @@
+'use strict';
+// `engine status` (#6388): what this machine's engine holds, why it starts nothing (the quiet floor), and the issues it
+// claimed that no checkpoint here accounts for. It reads and prints; it writes nothing, and it never takes the lock or
+// creates a file: `machine-id` is read as text and tested, never through lock.machineId (which creates it).
+const fs = require('node:fs');
+const path = require('node:path');
+const files = require('./files');
+const { collapse } = files;
+const paths = require('./paths');
+const events = require('./events');
+const claim = require('./claim');
+const checkpoint = require('./checkpoint');
+const pause = require('./pause');
+const issues = require('./issues');
+const { engineRunning } = require('./liveness');
+const { readAllowance, roomFor, waitingText } = require('./allowance');
+const { parseEventLines, parseProjectCard } = require('./shapes');
+const { normalise, conventionLimit } = require('./conventions');
+const { phaseOf } = require('./run-item');
+const { CARD_PATH } = require('./admit');
+
+const USAGE_STATUS = 'usage: engine status';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PLUGIN_JSON = path.join(__dirname, '..', '..', '..', '.claude-plugin', 'plugin.json');
+const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', implement: 'build · implement', checks: 'build · commit', test: 'test · affected' });
+const NONE = '  (none)';
+const SECTIONS = Object.freeze({
+  working: 'working',
+  tokens: 'waiting for tokens',
+  you: 'waiting for you · answer in a comment on the issue, as its first line',
+  claimed: 'claimed by the engine, with no checkpoint on this machine',
+});
+
+const hhmm = (iso) => { const m = /^\d{4}-\d\d-\d\dT(\d\d:\d\d)/.exec(typeof iso === 'string' ? iso : ''); return m ? m[1] : '--:--'; };
+const points = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+const row = (...cells) => `  ${cells.join('   ')}`;
+const label = (it) => `${it.repo} #${it.number}`;
+const itemOf = (key) => { const m = /^(.+)#(\d+)$/.exec(typeof key === 'string' ? key : ''); return m ? { repo: m[1], number: Number(m[2]) } : null; };
+
+function version() {
+  try { return JSON.parse(files.readText(PLUGIN_JSON)).version; } catch { return 'unknown'; }
+}
+
+// Every readable checkpoint, in folder order; a damaged one is `engine once`'s to say.
+function checkpoints(dir) {
+  let names;
+  try { names = fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
+  const out = [];
+  for (const name of names) {
+    try { const cp = checkpoint.readCheckpoint(path.join(dir, 'items', name)); if (cp && itemOf(cp.item)) out.push(cp); } catch { /* damaged */ }
+  }
+  return out;
+}
+
+function eventsOf(dir) {
+  const text = files.readText(path.join(dir, 'events.jsonl'));
+  return text === null ? [] : parseEventLines(text).filter((e) => e.event).map((e) => e.event);
+}
+
+const lastOf = (list, kind, it) => list.filter((e) => e.kind === kind && e.repo === it.repo && e.item === it.number).pop() || null;
+
+// The card and its convention documents on main, per repository -> { lines (floor lines 1 and 2), failed }
+function cardLines(github, repos, proc) {
+  const setup = [];
+  const off = [];
+  let failed = false;
+  const limit = conventionLimit(proc);
+  for (const repo of repos) {
+    try {
+      const found = github.fileAtMain(repo, CARD_PATH);
+      if (found === null) continue; // a missing card is the setup wait's to say
+      let card;
+      try { card = parseProjectCard(found.text); } catch { continue; } // an unreadable card likewise
+      if (card.engine === 'off') off.push(`switched off in ${repo}: nothing new is taken`);
+      const reads = [...new Set((Array.isArray(card.conventions) ? card.conventions : []).map((c) => c && c.read).filter((r) => typeof r === 'string'))];
+      for (const read of reads) {
+        const doc = github.fileAtMain(repo, read);
+        if (doc === null) continue;
+        const n = normalise(doc.text).length;
+        if (n > limit) setup.push(`setup: ${collapse(read, 120)} is ${n.toLocaleString('en-US')} characters; a convention document must fit ${limit.toLocaleString('en-US')}`);
+      }
+    } catch (err) {
+      failed = true;
+      setup.push(`setup: ${collapse(repo, 100)}'s project card could not be read (${collapse(err.message, 200)})`);
+    }
+  }
+  return { setup, off, failed };
+}
+
+// The items the engine claimed on this machine and holds no checkpoint for -> { rows, failed, detail }
+function claimedRows({ github, dir, repos, held, now, machine }) {
+  const text = files.readText(path.join(dir, 'machine-id'));
+  const id = text === null ? '' : text.trim();
+  if (!UUID.test(id) || repos.length === 0) return { rows: [] };
+  const rows = [];
+  for (const repo of repos) {
+    try {
+      for (const issue of issues.listOpenIssues(github, repo, { labels: [claim.IN_PROGRESS_LABEL] }).issues) {
+        if (held.has(`${repo}#${issue.number}`)) continue;
+        const seen = claim.readClaim({ github, slug: repo, number: issue.number, host: machine, machine: id, now });
+        if (seen.state === 'own') rows.push(row(label({ repo, number: issue.number })));
+      }
+    } catch (err) { return { rows, failed: true, detail: collapse(err.message, 200) }; }
+  }
+  return { rows };
+}
+
+// -> { lines, code }: code 1 when something could not be read.
+function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine, proc }) {
+  const account = events.accountName(env);
+  const live = engineRunning({ dir, bootId, alive });
+  const allowance = readAllowance({ dir, now, account });
+  const room = allowance.ok ? roomFor(allowance.file) : { ok: false };
+  const header = [
+    `engine ${version()}`,
+    live.running ? `running since ${hhmm(live.owner && live.owner.since)}` : 'not running',
+    `account ${collapse(account.name, 60)}`,
+    allowance.ok
+      ? `room above your reserve: ${points(allowance.file.weeklyLeft - allowance.file.reserve.weekly)} weekly points, ${points(allowance.file.fiveHourLeft - allowance.file.reserve.fiveHour)} five-hour points`
+      : 'room above your reserve: unknown',
+  ].join(' · ');
+
+  const repos = paths.readRepositories(dir);
+  const cps = checkpoints(dir);
+  const log = eventsOf(dir);
+  const waits = events.readWaiting(dir);
+  const answers = pause.answersWaiting(dir);
+  let code = 0;
+
+  // the quiet floor, in order
+  const cards = cardLines(github, repos, proc);
+  if (cards.failed) code = 1;
+  const floor = [];
+  for (const key of Object.keys(waits).sort()) if (waits[key].event && waits[key].event.reason === 'setup') floor.push(`setup: ${collapse(waits[key].event.text, 300)}`);
+  floor.push(...cards.setup, ...cards.off);
+  const paused = pause.readPause(dir);
+  if (paused) floor.push(...pause.pauseLines(paused, { answers: answers.length, home: env.HOME }));
+  if (!allowance.ok || !room.ok) floor.push(waitingText(allowance, account));
+  for (const repo of repos) {
+    const k = cps.filter((cp) => cp.held && cp.item.startsWith(`${repo}#`)).length;
+    if (k >= proc.waitingForYou) floor.push(`not admitting in ${collapse(repo, 100)}: ${k} questions wait for you`);
+  }
+  if (!live.running) {
+    const numbers = answers.map((a) => `#${itemOf(a).number}`);
+    const tail = numbers.length === 0 ? '' : numbers.length === 1
+      ? ` · 1 answer waits on ${numbers[0]} and is carried out when one next runs`
+      : ` · ${numbers.length} answers wait on ${numbers.join(', ')} and are carried out when one next runs`;
+    floor.push(`no engine is running on this machine${tail}`);
+  }
+  if (floor.length === 0) floor.push('setup: complete');
+
+  // the sections
+  const tokenKeys = Object.keys(waits).sort().filter((k) => k.startsWith('item:') && waits[k].event && waits[k].event.reason === 'tokens');
+  const tokenItems = new Set(tokenKeys.map((k) => k.slice('item:'.length)));
+  const working = [];
+  const you = [];
+  for (const cp of cps) {
+    const it = itemOf(cp.item);
+    const name = label(it);
+    if (cp.held) {
+      const held = lastOf(log, 'held', it);
+      const station = held && typeof held.station === 'string' ? held.station : cp.last.station;
+      you.push(row(name, `held at ${collapse(station, 40)}   ${collapse(cp.held.reason, 80).replace(/-/g, ' ')}, since ${hhmm(held ? held.at : cp.at)}`));
+      continue;
+    }
+    if (cp.tested === true || tokenItems.has(cp.item)) continue;
+    if (cp.worker) {
+      const started = lastOf(log, 'started', it);
+      working.push(row(name, collapse(cp.worker.step, 60).replace('.', ' · '), `try ${cp.worker.try}`, `started ${hhmm(started && started.at)}, due by ${hhmm(started && started.due)}`));
+    } else if (cp.engine) {
+      working.push(row(name, 'test · affected', 'running'));
+    } else {
+      const phase = phaseOf(cp);
+      if (phase === 'done') continue;
+      working.push(row(name, NEXT_STEP[phase] || phase, 'at its checkpoint'));
+    }
+  }
+  const tokens = tokenKeys.map((k) => { const it = itemOf(k.slice('item:'.length)); return it ? row(label(it), `since ${hhmm(waits[k].since)}`) : null; }).filter(Boolean);
+  const claimed = claimedRows({ github, dir, repos, held: new Set(cps.map((cp) => cp.item)), now, machine });
+  if (claimed.failed) code = 1;
+  const claimedLines = claimed.failed ? [...claimed.rows, `  (could not be read: ${claimed.detail})`] : claimed.rows;
+
+  const section = (title, list) => ['', title, ...(list.length ? list : [NONE])];
+  const lines = [header, ...floor, ...section(SECTIONS.working, working), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
+  return { lines, code };
+}
+
+module.exports = { statusLines, USAGE_STATUS };

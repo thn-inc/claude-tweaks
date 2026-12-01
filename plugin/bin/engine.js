@@ -55,6 +55,7 @@ const { stopped } = require('./lib/engine/item-state');
 const pause = require('./lib/engine/pause');
 const end = require('./lib/engine/end');
 const issues = require('./lib/engine/issues');
+const statusModule = require('./lib/engine/status');
 const { LABELS } = require('./lib/issues/record-vocabulary');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
@@ -411,8 +412,27 @@ const pauseVerbOf = (command) => async (args, deps) => {
 const pauseVerb = pauseVerbOf((args, ctx) => pause.pauseCommand(args, ctx));
 const resumeVerb = pauseVerbOf((args, ctx) => pause.resumeCommand(args, ctx));
 
+// `status` (#6388): read-only. A credential that cannot be read is refused before the engine's folder is touched.
+async function statusVerb(args, deps) {
+  const out = (line) => deps.stdout(`${line}\n`);
+  if (args.length) { out(statusModule.USAGE_STATUS); return 2; }
+  let dir;
+  try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  const github = deps.createGithub({ host: HUB });
+  try { github.token(); } catch (err) {
+    if (err instanceof claim.NoCredentialError) { out(`engine status: refused · ${collapse(err.message, 300)}`); return 1; }
+    throw err;
+  }
+  let boot = null;
+  try { boot = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId; } catch { /* unknown */ }
+  const result = statusModule.statusLines({ dir, github, now: deps.now, env: deps.env, bootId: boot === undefined ? null : boot, alive: deps.alive, machine: deps.machine || os.hostname(), proc: shapes.loadProcess() });
+  for (const line of result.lines) out(line);
+  return result.code;
+}
+
 const VERBS = {
   once: { run: once, usage: USAGE },
+  status: { run: statusVerb, usage: statusModule.USAGE_STATUS },
   pause: { run: pauseVerb, usage: pause.USAGE_PAUSE },
   resume: { run: resumeVerb, usage: pause.USAGE_RESUME },
 };
