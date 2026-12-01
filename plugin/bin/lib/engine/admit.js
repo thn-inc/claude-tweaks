@@ -140,7 +140,7 @@ function blockers({ github, slug, issue }) {
   return [...new Set(refs)];
 }
 
-// The checkpoints of other items in this repository: [{ item, held, question, tested, reviewed }]; `tested` and `reviewed`
+// The checkpoints of other items in this repository: [{ item, held, question, takeOut, tested, reviewed }]; `tested` and `reviewed`
 // are false for an item at a Merge step, which is active.
 function siblings(dir, slug, number) {
   const root = path.join(dir, 'items');
@@ -160,7 +160,8 @@ function siblings(dir, slug, number) {
     if (!cp || typeof cp.item !== 'string' || !cp.item.startsWith(`${slug}#`) || cp.item === `${slug}#${number}`) continue;
     // a tested or reviewed item at a Merge step before Accept is still being worked (merge.js loads this file: required when called)
     const working = require('./merge').atMerge(cp);
-    out.push({ item: cp.item, held: Boolean(cp.held), question: Boolean(cp.question) || atAccept(cp), tested: cp.tested === true && !working, reviewed: cp.reviewed === true && !working });
+    // `takeOut` rides along: checkpoint.waitsForYou reads it, so admit and `engine status` count a take-out the same way
+    out.push({ item: cp.item, held: Boolean(cp.held), question: Boolean(cp.question) || atAccept(cp), takeOut: cp.takeOut || null, tested: cp.tested === true && !working, reviewed: cp.reviewed === true && !working });
   }
   return out;
 }

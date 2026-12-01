@@ -316,6 +316,20 @@ test('questions: an item waiting at Accept counts, asked or not yet asked', () =
   assert.deepStrictEqual(eventLines(w), []);
 });
 
+test('questions: a take-out past red is not a question waiting for the maintainer, even with its question still set; one at red is', () => {
+  const w = world();
+  for (let n = 100; n < 104; n++) seedItem(w, n, { held: heldQ, tested: true });
+  const ask = { id: 9104, kind: 'accept', offers: ['accept', 'change', 'take-out'] };
+  const takeOut = (step) => ({ step, branch: 'take-out/104', commit: 'a'.repeat(40), answer: 1 });
+  const merged = { reviewed: true, ends: [], last: { station: 'merge', step: 'clean-up', try: 1 }, question: ask };
+  seedItem(w, 104, { ...merged, takeOut: takeOut('pushing') }); // question clears only at `opened`
+  assert.strictEqual(run(w).ok, true, 'at pushing it is being taken out, not waiting: four questions only');
+  seedItem(w, 104, { ...merged, takeOut: takeOut('red') });
+  const r = run(w);
+  assert.deepStrictEqual([r.ok, r.waiting], [false, 'questions'], 'at red the maintainer is asked again');
+  assert.match(r.text, /5 questions/);
+});
+
 test('queued: a reviewed item at a Merge step is still being worked; one waiting at Accept is not', () => {
   const at = (step) => ({ reviewed: true, ends: [], last: { station: 'merge', step, try: 1 } });
   const w = world();
