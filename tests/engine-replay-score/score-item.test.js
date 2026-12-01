@@ -177,11 +177,11 @@ test('AC3.1: a reason that names a scratch path is scrubbed', async () => {
 });
 
 test('AC3.1: a root is replaced only as a whole path prefix', () => {
-  const scrub = scrubOf({ home: '/Users/a' });
-  assert.strictEqual(scrub('/Users/ab/x'), '/Users/ab/x');
-  assert.strictEqual(scrub('/Users/a/x'), '~/x');
-  assert.strictEqual(scrub('at /Users/a: gone'), 'at ~: gone');
-  assert.strictEqual(scrub("'/Users/a'"), "'~'");
+  const scrub = scrubOf({ home: '/H/a' });
+  assert.strictEqual(scrub('/H/ab/x'), '/H/ab/x');
+  assert.strictEqual(scrub('/H/a/x'), '~/x');
+  assert.strictEqual(scrub('at /H/a: gone'), 'at ~: gone');
+  assert.strictEqual(scrub("'/H/a'"), "'~'");
 });
 
 test('AC3.1: a root that ends a sentence is scrubbed, and a period that continues a name is not an end', () => {

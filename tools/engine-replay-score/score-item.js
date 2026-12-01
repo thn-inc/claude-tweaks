@@ -30,7 +30,7 @@ const ROOT_END = '(?=$|[/\\s\'"`),:]|[.;\\]>]+(?:\\s|$))';
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Replaces each root, by its given and its real spelling, longest first: a root inside another is replaced as itself.
-// A root is replaced only as a whole path prefix, so home /Users/a leaves /Users/ab alone.
+// A root is replaced only as a whole path prefix, so home /H/a leaves /H/ab alone.
 function scrubOf({ replayDir, scratch, home, root }) {
   const pairs = [];
   for (const [dir, label] of [[replayDir, '<replay set>'], [scratch, '<scratch>'], [home, '~'], [root, '<checkout>']]) {

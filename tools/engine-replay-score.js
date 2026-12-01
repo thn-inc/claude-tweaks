@@ -1,0 +1,174 @@
+#!/usr/bin/env node
+'use strict';
+// tools/engine-replay-score.js: scores the engine's process data on a replay set, and writes the scoring stamp
+// (plugin/engine/scored.json) only when every item ran (#6390). Run it after a change to the engine's process data, briefs
+// or convention documents, which is what the stamp test fails on:
+//
+//   node tools/engine-replay-score.js <replay set>
+//
+// The replay set is a folder outside this repository, one subfolder per item, named by the issue number. Each holds
+// `issue.md` (the issue text; its first `# ` heading is the title), `base` (one full commit id of this checkout, the
+// state the item was built from) and `merged.diff` (the diff the item merged as, from which the merged files are read).
+// An item is built, tested and reviewed by the engine's own steps in a throwaway clone at its base; nothing is pushed.
+//
+// Each item prints one JSON line on stdout as soon as it is known: either the scoring line, whose six keys are `item`,
+// `testsFirstTime` (the affected tests passed on Build's tree), `filesChanged`, `filesBesideMerged` (changed files the
+// merged diff did not touch), `tokens` (input, output, cache read and write, summed over Build and Review) and `findings`
+// (what Review found); or `{ "item": ..., "notRun": "<reason>" }`. The stamp says the files were scored, not that the
+// result was acceptable: the maintainer compares these lines against the previous run's lines, which are kept outside the
+// repository. Everything printed passes the path scrubber, so no local path, home directory or account name leaves here.
+//
+// Exit codes: 0 every item ran and the stamp was written; 1 an item could not run, the replay set cannot be used, the
+// platform has no sandbox, or the run was stopped (no stamp); 2 usage. Seam: run(argv, deps).
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { PROBED_PLATFORMS } = require('../plugin/bin/lib/engine/sandbox');
+const { loadProcess, parseProjectCard } = require('../plugin/bin/lib/engine/shapes');
+const { modelsFor } = require('../plugin/bin/lib/engine/admit');
+const { parsePolicyModelConfig } = require('../plugin/bin/lib/model-profiles/policy-fragment');
+const { readReplaySet } = require('./engine-replay-score/replay-set');
+const { scoreItem, scrubOf } = require('./engine-replay-score/score-item');
+const { writeStamp, STAMP_PATH } = require('./engine-replay-score/stamp');
+
+const ROOT = path.join(__dirname, '..');
+const USAGE = 'usage: node tools/engine-replay-score.js <replay set>';
+const NAME = 'engine-replay-score.js';
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
+const realDeps = () => ({
+  stdout: (s) => process.stdout.write(`${s}\n`),
+  stderr: (s) => process.stderr.write(`${s}\n`),
+  env: process.env,
+  platform: process.platform,
+  homeDir: os.userInfo().homedir,
+  now: () => new Date(),
+  rename: fs.renameSync,
+  signals: process,
+  root: ROOT,
+  scoreItem,
+});
+
+class ScoreError extends Error {}
+
+// Renames the throwaway directory before it is removed: a process that outlived its worker can write by the old path
+// alone, and could otherwise lead a removal by path elsewhere. A failed rename removes nothing.
+function takeAway(dir, { homeDir, rename = fs.renameSync }) {
+  const taken = path.join(homeDir, `.ct-engine-replay-gone-${crypto.randomBytes(8).toString('hex')}`);
+  try {
+    rename(dir, taken);
+  } catch {
+    return 'the throwaway directory could not be taken away and was left in the home directory';
+  }
+  try {
+    fs.rmSync(taken, { recursive: true, force: true, maxRetries: 3 });
+    return null;
+  } catch {
+    return 'the throwaway directory could not be removed and was left in the home directory';
+  }
+}
+
+const firstLineOf = (err) => String((err && err.message) || (err && err.code) || err).split('\n')[0];
+
+function setupOf(root) {
+  const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+  const proc = loadProcess(path.join(root, 'plugin', 'engine', 'process.json'));
+  let policyText = '';
+  try { policyText = read(path.join('.claude-tweaks', 'policy.yml')); } catch { /* no policy file: the defaults */ }
+  const models = {};
+  for (const [step, value] of Object.entries(modelsFor(proc, parsePolicyModelConfig(policyText)))) {
+    const [model, effort = null] = value.split('/');
+    models[step] = { model, effort };
+  }
+  const card = parseProjectCard(read(path.join('.claude-tweaks', 'project-card.yml')));
+  return { proc, models, card };
+}
+
+async function run(argv, given = {}) {
+  const deps = { ...realDeps(), ...given };
+  if (argv.includes('--help') || argv.includes('-h')) {
+    deps.stdout(USAGE);
+    return 0;
+  }
+  if (argv.length !== 1 || argv[0].startsWith('-')) {
+    deps.stderr(USAGE);
+    return 2;
+  }
+  const replayDir = path.resolve(argv[0]);
+  const root = deps.root;
+  let scratch = null;
+  const scrubFor = () => scrubOf({ replayDir, scratch, home: deps.homeDir, root });
+  let scrub = scrubFor();
+  const say = (s) => deps.stdout(scrub(s));
+  const warn = (s) => deps.stderr(scrub(s));
+
+  const controller = new AbortController();
+  const onSignal = () => controller.abort('engine-restart');
+  for (const name of SIGNALS) deps.signals.on(name, onSignal);
+  let ran = 0;
+  let total = 0;
+  let finished = false;
+  try {
+    if (!PROBED_PLATFORMS.includes(deps.platform)) throw new ScoreError('the sandbox is not available on this platform');
+    let items;
+    try { ({ items } = readReplaySet(replayDir)); } catch { throw new ScoreError('the replay set cannot be read'); }
+    if (items.length === 0) throw new ScoreError('the replay set holds no items');
+    let setup;
+    try { setup = setupOf(root); } catch { throw new ScoreError('the process data, policy or project card cannot be read'); }
+    const homeDir = fs.realpathSync(deps.homeDir);
+    scratch = fs.mkdtempSync(path.join(homeDir, '.ct-engine-replay-'));
+    scrub = scrubFor();
+    total = items.length;
+    for (const item of items) {
+      if (controller.signal.aborted) break;
+      let out;
+      if (item.notRun) {
+        out = { item: item.name, notRun: item.notRun };
+      } else {
+        let got;
+        try {
+          got = await deps.scoreItem({ item, root, scratch, proc: setup.proc, card: setup.card, models: setup.models, scrub,
+            deps: {}, signal: controller.signal });
+        } catch (err) {
+          got = { notRun: `the harness failed on this item: ${scrub(firstLineOf(err))}` };
+        }
+        out = got && got.line ? got.line : { item: item.name, notRun: (got && got.notRun) || 'the harness gave no result' };
+      }
+      if (controller.signal.aborted) break;
+      if (!out.notRun) ran += 1;
+      say(JSON.stringify(out));
+    }
+    finished = !controller.signal.aborted;
+  } catch (err) {
+    // The kind alone: a message can hold a local path, and what this prints is copied into a public document.
+    let why = `an unexpected error (${(err && (err.code || err.name)) || typeof err})`;
+    if (controller.signal.aborted) why = 'stopped by a signal';
+    else if (err instanceof ScoreError) why = err.message;
+    else if (err && err.code === 'SANDBOX_UNAVAILABLE') why = 'the sandbox is not available';
+    warn(`${NAME}: ${why}`);
+    finished = false;
+    total = -1;
+  } finally {
+    const left = scratch === null ? null : takeAway(scratch, { homeDir: fs.realpathSync(deps.homeDir), rename: deps.rename });
+    if (left) warn(`${NAME}: ${left}`);
+    for (const name of SIGNALS) deps.signals.off(name, onSignal);
+  }
+  if (total < 0) return 1;
+  if (!finished) {
+    warn(`${NAME}: stopped by a signal; no stamp written`);
+    return 1;
+  }
+  if (ran !== total) {
+    warn(`scored ${ran} of ${total} items; ${total - ran} could not run; no stamp written`);
+    return 1;
+  }
+  writeStamp(root, { items: total, date: deps.now().toISOString().slice(0, 10) });
+  warn(`scored ${total} of ${total} items; stamp written to ${STAMP_PATH}`);
+  return 0;
+}
+
+module.exports = { run };
+
+if (require.main === module) run(process.argv.slice(2)).then((code) => { process.exitCode = code; });
