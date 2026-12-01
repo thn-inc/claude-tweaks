@@ -1,0 +1,223 @@
+'use strict';
+// The Accept station (#6387, storyboard 9): the item's last question, the maintainer's, asked after the merge on the issue the
+// merge closed. One code step, `accept · ask`, read from the checkpoint's `question`:
+//   no question       -> ask       compose the question from the card, the findings, the events and what Merge recorded,
+//                                  post it (or find it posted), put on `accept:pending`, then one move: `question` and a
+//                                  `held` event
+//   a question        -> wait      read the issue's labels; an `accept:pending` taken off by hand is put back once. Nothing
+//                                  else is written: no answer, no clock, nothing accepts by silence.
+//
+// The question is the engine's own comment, found again by its own marker line (`engine-accept`), never through `asking`:
+// a kill between the post and the move finds the comment on the next pass and posts no second one. The marker has its own
+// prefix: `engine-question` markers are a hold's, and `drive` withdraws an `asking` with no hold.
+//
+// Text. What a model wrote (the card's lines, the findings' texts, the reviewer's reasons) passes s.scrub, then
+// redactOrWithhold, then the driver's neutralize (holds.modelWords), then a cut at 200; the whole question passes holds.quiet
+// before its marker line, and s.scrub once more as every posted text does. GitHub is read through the labels and comments
+// only, never `github.issue`.
+const path = require('node:path');
+const checkpoint = require('./checkpoint');
+const shapes = require('./shapes');
+const pulls = require('./pulls');
+const issues = require('./issues');
+const files = require('./files');
+const findings = require('./findings');
+const holds = require('./holds');
+const { WORDS } = require('./answers');
+const { stopped, interruptedEnd, mv, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
+const { redactOrWithhold } = require('../walkthrough/redact');
+const { LABELS } = require('../issues/record-vocabulary');
+
+const { ASK } = shapes.STEPS;
+const ACCEPT_PENDING = LABELS.ACCEPT_PENDING;
+const ACCEPT_OFFERS = Object.freeze(['accept', 'change', 'take-out']);
+// The two lines a take-out that cannot land asks once more (storyboard 9), in their order.
+const AGAIN_OFFERS = Object.freeze(['change', 'accept']);
+// Storyboard 9's column: an answer's usage padded to it, two spaces in.
+const USAGE_WIDTH = 28;
+const WAITING = 'waiting at Accept for your answer on the issue';
+const PRINT_LINE_MAX = 300;
+
+const markerLine = (repoName, number, ask) => `<!-- engine-accept ${repoName}#${number} q${ask} -->`;
+const sha7 = (sha) => String(sha || '').slice(0, 7);
+const counted = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+const capital = (word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+
+// ---- what the question is made of ----
+
+// This item's events from its last `planned` on (a new run of the item starts with one), in file order; every event of the
+// item when there is none. An unreadable line is skipped.
+function itemEvents(dir, slug, number) {
+  const text = files.readText(path.join(dir, 'events.jsonl'));
+  if (text === null) return [];
+  const mine = shapes.parseEventLines(text).map((l) => l.event)
+    .filter((e) => e && typeof e === 'object' && e.repo === slug && e.item === number);
+  let from = 0;
+  mine.forEach((e, i) => { if (e.kind === 'planned') from = i; });
+  return mine.slice(from);
+}
+
+// `{Route} route · {S} stations, {trips}, {restarts} · {W} workers`, from the item's events: the planned stations less
+// Accept, the trips back with their reasons in first-seen order, the restarts, and the workers (every started worker ends
+// in exactly one event carrying a `worker` block, docs/engine-files.md). `route` defaults to the planned event's.
+function routeLine(events, route) {
+  const planned = events.filter((e) => e.kind === 'planned').pop() || null;
+  const name = String(route ?? (planned && planned.route) ?? 'unknown');
+  const stations = planned && Array.isArray(planned.stations) ? planned.stations.filter((x) => x !== 'accept').length : 0;
+  const reasons = [];
+  let trips = 0;
+  for (const e of events.filter((x) => x.kind === 'sent-back')) {
+    trips += 1;
+    const reason = String(e.reason ?? '').replace(/-/g, ' ');
+    if (!reasons.includes(reason)) reasons.push(reason);
+  }
+  const restarts = events.filter((e) => e.kind === 'interrupted' && e.reason === 'engine-restart').length;
+  const workers = events.filter((e) => e.worker !== null && typeof e.worker === 'object').length;
+  const trip = trips === 0 ? 'no trip back' : `${trips} ${trips === 1 ? 'trip' : 'trips'} back (${reasons.join(', ')})`;
+  const restart = restarts === 0 ? 'no restart' : counted(restarts, 'restart');
+  return `${capital(name)} route · ${counted(stations, 'station')}, ${trip}, ${restart} · ${counted(workers, 'worker')}`;
+}
+
+// The handoff card's Did, Changed and Decided lines: the text after each label, or null. Lines split on \r?\n.
+function cardFields(text) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const field = (label) => { const l = lines.find((x) => x.startsWith(label)); return l === undefined ? null : l.slice(label.length).trim(); };
+  return { did: field('Did:'), changed: field('Changed:'), decided: field('Decided:') };
+}
+
+// The question, pure: every input is already scrubbed and, where a model wrote it, neutralized by the caller.
+// card: { did, changed, decided } | null; notes: the texts left as is; filed: the outside defects' issue numbers;
+// guarded: { touched: [paths], allowed } | { why }.
+function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, routeLine: route, yes = [], readings = null, card = null, notes = [], filed = [], guarded }) {
+  const said = { instruction: 'changing an instruction an agent follows', sensitive: 'touching something sensitive' };
+  const yesLines = ['instruction', 'sensitive'].flatMap((kind) => yes.filter((y) => y.kind === kind)
+    .map((y) => `The reviewer reads this change as ${said[kind]}: ${y.why === null ? '(its reason held nothing that can be shown)' : `"${y.why}"`}`));
+  const changed = card === null ? ['What changed: no card was kept.'] : [
+    `What changed: ${card.did ?? 'not said on the card'}${card.changed ? ` (${card.changed})` : ''}`,
+    ...(card.decided ? [`Decided along the way: ${card.decided}`] : []),
+  ];
+  const trimDot = (t) => (t.endsWith('.') ? t.slice(0, -1) : t);
+  const notePart = notes.length ? `${counted(notes.length, 'note')} left as is: ${notes.map(trimDot).join('; ')}` : 'no note left as is';
+  const filedPart = filed.length ? `${counted(filed.length, 'defect')} found outside this item, filed as ${filed.map((n) => `#${n}`).join(', ')}` : 'No defect found outside this item';
+  const readingLine = readings === null ? [] : [
+    `The reviewer's readings, a model's and not a check: ${readings.instruction ? 'changes an' : 'changes no'} instruction an agent follows · ${readings.sensitive ? 'touches something' : 'touches nothing'} sensitive.`,
+  ];
+  let guardedLine;
+  if (guarded.why) guardedLine = `Guarded files: not read (${guarded.why}).`;
+  else if (guarded.touched.length === 0) guardedLine = 'Guarded files: none touched.';
+  else guardedLine = `Guarded files: ${guarded.touched.map(files.codeSpan).join(', ')}${guarded.allowed ? ', allowed by your answer at Merge' : ''}.`;
+  const indent = `\n${' '.repeat(USAGE_WIDTH + 2)}`;
+  const answerLines = ACCEPT_OFFERS.map((w) => `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)}${WORDS[w].accepting.split('\n').join(indent)}`);
+  const body = [
+    ...yesLines,
+    ...(yesLines.length ? ['  That is a model\'s reading and not a check. Nothing was held for it.'] : []),
+    `Built by the engine and already on main: pull request #${pr}, merged as ${sha7(mergeCommit)}`,
+    `  https://${host}/${slug}/pull/${pr}/files`,
+    route,
+    ...changed,
+    `Review: ${notePart}. ${filedPart}.`,
+    ...readingLine,
+    guardedLine,
+    '',
+    'Your verdict, as the first line of a comment on this issue:',
+    ...answerLines,
+    'Your answer is carried out when the engine next runs on the machine. It replies here when it has.',
+  ].join('\n');
+  return `${holds.quiet(body)}\n${markerLine(repoName, number, ask)}`;
+}
+
+// A model's text as the question shows it, or null when nothing of it is left to read.
+function modelLine(s, text) {
+  if (typeof text !== 'string') return null;
+  const words = holds.modelWords(redactOrWithhold(s.scrub(text)).text);
+  return words === null ? null : files.collapse(words, 200);
+}
+
+// Everything the question is made of, read from the item's folder and the checkpoint (never the card on main as it is now:
+// the merged change may itself have edited its guarded list).
+function gather(s, cp, ask) {
+  const events = itemEvents(s.dir, s.slug, s.number);
+  const read = events.filter((e) => e.kind === 'finished' && e.station === 'review' && e.step === 'read' && e.readings && typeof e.readings === 'object').pop();
+  const said = read ? read.readings : null;
+  const isYes = (r) => Boolean(r && r.yes === true);
+  const yes = said ? ['instruction', 'sensitive'].filter((k) => isYes(said[k])).map((kind) => ({ kind, why: modelLine(s, said[kind].why) })) : [];
+  const cardText = checkpoint.readCard(s.itemDir);
+  let card = null;
+  if (cardText !== null) {
+    const f = cardFields(cardText);
+    card = { did: modelLine(s, f.did), changed: modelLine(s, f.changed), decided: modelLine(s, f.decided) };
+  }
+  const doc = findings.readFindings(s.itemDir);
+  const all = (doc && doc.findings) || [];
+  const notes = all.filter((f) => f.inside && f.state === 'listed').map((f) => modelLine(s, f.text)).filter((t) => t !== null);
+  const filed = [...new Set(all.filter((f) => !f.inside && findings.isFiled(f.state)).map((f) => Number(f.state.slice('filed #'.length))))];
+  const touched = cp.guardedTouched;
+  const guarded = Array.isArray(touched)
+    ? { touched: touched.map((p) => files.collapse(s.scrub(p), 200)), allowed: Boolean(cp.allowed && Array.isArray(cp.allowed.reasons) && cp.allowed.reasons.includes('guarded-file')) }
+    : { why: 'not recorded at Merge' };
+  return {
+    repoName: s.slug.split('/')[1], number: s.number, ask, host: s.github.host, slug: s.slug, pr: cp.pr, mergeCommit: cp.mergeCommit,
+    routeLine: routeLine(events), yes, readings: said ? { instruction: isYes(said.instruction), sensitive: isYes(said.sensitive) } : null,
+    card, notes, filed, guarded,
+  };
+}
+
+// A line with its columns kept (s.say would collapse them), scrubbed and cut as hold's question lines are.
+function sayColumns(s, line) {
+  if (!s.deps.print) return;
+  const shown = files.printable(s.scrub(`#${s.number}  ${line}`));
+  s.deps.print(shown.length > PRINT_LINE_MAX ? `${shown.slice(0, PRINT_LINE_MAX - 3)}...` : shown);
+}
+
+// ---- ask ----
+
+// The question posted (or found posted), `accept:pending` put on, then one move. A post or label write that fails is a fault
+// of the setup at `accept · ask`, before the move: the next pass finds the posted comment by its marker.
+function askAccept(s, cp) {
+  const n = (cp.asked || 0) + 1;
+  const repoName = s.slug.split('/')[1];
+  const text = s.scrub(questionText(gather(s, cp, n)));
+  const marker = markerLine(repoName, s.number, n);
+  const me = pulls.viewerLogin(s.github);
+  const mine = pulls.comments(s.github, s.slug, s.number).find((c) => c.login === me && String(c.body).split(/\r?\n/).includes(marker));
+  let id;
+  if (mine) id = mine.id;
+  else {
+    const posted = pulls.postComment(s.github, s.slug, s.number, text);
+    if (!posted.ok) throw new SetupFault(`the acceptance question could not be posted: ${posted.detail}`, ASK);
+    if (!Number.isInteger(posted.id)) throw new SetupFault('the acceptance question could not be posted: GitHub reported no comment id', ASK);
+    id = posted.id;
+  }
+  const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
+  if (!labelled.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be put on: ${labelled.detail}`, ASK);
+  mv(s, { question: { id, kind: 'accept', offers: [...ACCEPT_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n },
+    { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(text, HELD_EVENT_MAX) });
+  sayColumns(s, `${'accept'.padEnd(21)}asked on https://${s.github.host}/${s.slug}/issues/${s.number}`);
+  return { end: 'merged', reason: null, text: s.scrub(`merged as ${sha7(cp.mergeCommit)} (pull request #${cp.pr}); acceptance is asked on the issue`) };
+}
+
+// ---- wait ----
+
+// A pass over an item whose question is asked: the labels read, `accept:pending` put back when it was taken off by hand (the
+// item is still pending), and nothing else written.
+function waitingPass(s) {
+  const labels = issues.issueLabels(s.github, s.slug, s.number);
+  if (!labels.includes(ACCEPT_PENDING)) {
+    const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
+    if (!labelled.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be put back: ${labelled.detail}`, ASK);
+  }
+  if (!s.deps.quietWaits) s.say(`held (accept): ${WAITING}`); // the engine's minute retries say it once
+  return { end: 'held', reason: 'accept', text: WAITING, before: true };
+}
+
+// ---- the station ----
+
+// The third argument, { tripBack, materialOf } (run-item's, handed on by runMerge), is for the answers.
+// -> null to go on, else the run's result.
+async function runAccept(s, cp) {
+  if (await stopped(s.signal)) return interruptedEnd(s);
+  if (!cp.question) return askAccept(s, cp);
+  return waitingPass(s);
+}
+
+module.exports = { ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, markerLine, itemEvents, routeLine, cardFields, questionText, askAccept, runAccept };

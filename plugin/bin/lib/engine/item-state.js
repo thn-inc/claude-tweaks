@@ -230,5 +230,5 @@ function faulted(s, reason, text, { stop = false } = {}) {
 
 module.exports = {
   MACHINE, SetupFault, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
-  endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, closePullIfOpen, faulted,
+  endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, closePullIfOpen, faulted, cutAtLine, HELD_EVENT_MAX,
 };
