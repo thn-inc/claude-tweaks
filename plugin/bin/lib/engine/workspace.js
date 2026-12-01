@@ -603,9 +603,9 @@ function revertOnto({ exec = defaultRun, github, slug, itemDir, number, run, bas
   if (un.code === 0) for (const rec of un.stdout.split('\0')) if (rec) paths.add(rec.slice(rec.indexOf('\t') + 1));
   const begun = g.call(['rev-parse', '-q', '--verify', 'REVERT_HEAD']).code === 0;
   // main no longer carries the change (a revert by GitHub's button, a later merge that undid it): git finds nothing to
-  // commit, begins no revert and leaves the copy clean
-  if (paths.size === 0 && !begun && r.code === 1 && !r.error) {
-    const st = g.call(['status', '--porcelain', '-z']);
+  // commit, begins no revert and leaves the copy clean (git's exit 1 is carried as `error` too: a spawn failure has no code)
+  if (paths.size === 0 && !begun && r.code === 1) {
+    const st = g.call(['--no-optional-locks', 'status', '--porcelain', '-z']);
     if (st.code === 0 && !st.error && st.stdout === '') return { state: 'empty' };
   }
   const abort = begun ? g.call(['revert', '--abort']) : null;
