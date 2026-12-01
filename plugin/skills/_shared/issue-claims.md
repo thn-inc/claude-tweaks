@@ -378,6 +378,8 @@ content itself carries, so the comment is a legible copy of the blob, not a seco
 <!-- agent-claim-release: {"runId":"...","reason":"...","releasedAt":"<ISO>"} -->
 ```
 
+An engine claim (#6384) adds one key to both, `machine`: a random id of its machine, which no reader here uses.
+
 A sweep release (`release-claim.js --sweep`, #2090) adds one field to both the blob and the
 comment marker: `sweptFrom` — the original holder's `runId`. `runId` in the marker is still the
 releasing (sweep) run's own identity, never the holder's; `sweptFrom` is what distinguishes "I

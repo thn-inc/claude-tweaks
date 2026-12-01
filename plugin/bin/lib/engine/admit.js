@@ -204,8 +204,8 @@ function modelsFor(proc, policy) {
   return out;
 }
 
-// { github, slug, number, host, dir, process, account, now, policy, named, unchecked }
-function admit({ github, slug, number, host, dir, process: proc, account, now, policy, named = false, unchecked = false }) {
+// { github, slug, number, host, machine, dir, process, account, now, policy, named, unchecked }
+function admit({ github, slug, number, host, machine, dir, process: proc, account, now, policy, named = false, unchecked = false }) {
   const who = account && typeof account === 'object' ? account : { name: account, source: null };
   const ctx = { slug, number };
   const where = `${slug}#${number}`;
@@ -232,7 +232,7 @@ function admit({ github, slug, number, host, dir, process: proc, account, now, p
     return refusal(ctx, 'body-too-long', `${where} has a body of ${issue.body.length} characters; the limit is ${max.issue}`);
   }
 
-  const seen = readClaim({ github, slug, number, host, now });
+  const seen = readClaim({ github, slug, number, host, machine, now });
   if (seen.state === 'foreign') return refusal(ctx, 'claimed', `${where} is claimed: ${oneLine(seen.detail)}`);
   if (seen.state === 'unreadable') throw new GithubError(`claim of ${where}`, oneLine(seen.detail));
 

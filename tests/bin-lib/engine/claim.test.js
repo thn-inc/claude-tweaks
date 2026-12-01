@@ -157,6 +157,38 @@ test('a v6 claim (runId without -engine-), and an engine id naming another issue
   }
 });
 
+test('a claim with a machine id is judged by it: the same machine under another name is the engine\'s own, another machine under the same name is not', () => {
+  const ID = '11111111-2222-4333-8444-555555555555';
+  const w = world();
+  assert.deepStrictEqual(go(w, gh(w), { machine: ID }), { ok: true });
+  const blob = JSON.parse(w.blobs.get('claims/issue-7.json').content);
+  assert.deepStrictEqual([blob.machine, blob.host], [ID, HOST], 'both are written');
+  const seeded = (machine, host) => { const w2 = world(); w2.seed(7, { ...liveClaim(engineId(7), host), machine }); return w2; };
+  const release = (w2, extra) => claim.releaseClaim({ github: gh(w2), slug: SLUG, number: 7, runId: engineId(7), reason: 'done', now: T0, host: HOST, ...extra }).ok;
+  for (const [what, machine, host, mine, own] of [
+    ['the same machine, renamed', ID, 'machine-b', ID, true],
+    ['another machine of the same name', 'other-id', HOST, ID, false],
+    ['no id to compare with', ID, HOST, undefined, false],
+    ['an id that is no string', 5, HOST, ID, false],
+    ['an empty id', '', HOST, '', false],
+  ]) {
+    const w2 = seeded(machine, host);
+    const g = gh(w2);
+    assert.strictEqual(claim.readClaim({ github: g, slug: SLUG, number: 7, host: HOST, machine: mine, now: T0 }).state, own ? 'own' : 'foreign', what);
+    assert.deepStrictEqual(go(w2, g, { machine: mine }).ok, own, what);
+    assert.strictEqual(puts(w2), 0, what);
+    assert.strictEqual(release(w2, { machine: mine }), own, what);
+  }
+  // a claim of an earlier version has no id: its host decides, as before
+  for (const [host, own] of [[HOST, true], ['machine-b', false]]) {
+    const w2 = world();
+    w2.seed(7, liveClaim(engineId(7), host));
+    assert.strictEqual(claim.readClaim({ github: gh(w2), slug: SLUG, number: 7, host: HOST, machine: ID, now: T0 }).state, own ? 'own' : 'foreign');
+    assert.strictEqual(release(w2, { machine: ID }), own);
+  }
+  assert.strictEqual(go(seeded(ID, 'machine-b'), gh(seeded(ID, 'machine-b')), { machine: 'other-id' }).ok, false);
+});
+
 test('no host given means nothing is adopted', () => {
   const w = world();
   w.seed(7, { ...liveClaim(engineId(7)), host: '' });

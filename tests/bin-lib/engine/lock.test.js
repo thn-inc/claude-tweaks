@@ -295,6 +295,44 @@ test('the winner finding the lock replaced by a different dead owner retries and
   assert.deepStrictEqual(folder(dir), ['lock']);
 });
 
+test('machineId is a random uuid, made once in a private file; every later call reads the same one', () => {
+  const dir = path.join(tmp(), 'engine'); // not there yet
+  const id = lock.machineId(dir);
+  assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  const file = path.join(dir, 'machine-id');
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), `${id}\n`);
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+  assert.strictEqual(lock.machineId(dir), id);
+  assert.deepStrictEqual(folder(dir), ['machine-id'], 'no temporary file stays');
+  assert.notStrictEqual(lock.machineId(path.join(tmp(), 'engine')), id);
+});
+
+test('machineId: the command that loses the race to create the file reads the winner\'s id', () => {
+  const dir = tmp();
+  const real = fs.linkSync;
+  let winner = null;
+  fs.linkSync = (from, to) => { fs.linkSync = real; winner = lock.machineId(dir); return real(from, to); };
+  let mine;
+  try { mine = lock.machineId(dir); } finally { fs.linkSync = real; }
+  assert.ok(winner);
+  assert.strictEqual(mine, winner);
+  assert.strictEqual(lock.machineId(dir), winner);
+  assert.deepStrictEqual(folder(dir), ['machine-id']);
+});
+
+test('machineId: a file that holds no id, or a link, is a named error and is left as it is', () => {
+  for (const text of ['', 'not an id\n']) {
+    const dir = tmp();
+    fs.writeFileSync(path.join(dir, 'machine-id'), text);
+    assert.throws(() => lock.machineId(dir), (e) => e.code === 'ENGINE_MACHINE_ID' && e.message.includes('machine-id') && !/[\r\n]/.test(e.message));
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'machine-id'), 'utf8'), text);
+  }
+  if (process.platform === 'win32') return;
+  const dir = tmp();
+  fs.symlinkSync(path.join(dir, 'elsewhere'), path.join(dir, 'machine-id'));
+  assert.throws(() => lock.machineId(dir), { code: 'ENGINE_FILE_IS_LINK' });
+});
+
 test('sameBoot: null is the only unknown; a missing field is not', () => {
   assert.deepStrictEqual([lock.sameBoot(null, 'a'), lock.sameBoot('a', null), lock.sameBoot(null, null), lock.sameBoot('a', 'a')], [true, true, true, true]);
   assert.deepStrictEqual([lock.sameBoot('a', 'b'), lock.sameBoot(undefined, 'a'), lock.sameBoot('a', undefined)], [false, false, false]);

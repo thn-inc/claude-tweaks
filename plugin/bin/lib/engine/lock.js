@@ -11,6 +11,8 @@
 //    No "unlink then create".
 //  - release removes the lock only when pid, boot id and nonce are the caller's own.
 // Hand-over requests live in `requests/`, one JSON file each; the lock holder reads, saves, then deletes each one.
+// `machine-id` is this machine's id, the one thing of it the engine's claims name (claim.js): random, never a hardware id
+// (claims are public), made once by whichever command comes first, and read by every later one.
 // `bootId` reads the machine's boot through injected deps (no child_process here); a boot id counts as different only
 // when both sides are known. Windows is not a target for the
 // lock; the module loads and the pure parts work anywhere.
@@ -85,6 +87,16 @@ function createExclusive(file, text) {
   } finally {
     try { fs.unlinkSync(tmp); } catch { /* already gone */ }
   }
+}
+
+// -> the id in `machine-id`, which is created when it is absent. A file that holds no id is refused, never replaced: the
+// claims of the id it held would then be nobody's.
+function machineId(dir) {
+  const file = path.join(dir, 'machine-id');
+  if (files.refuseLink(file) === 'missing') createExclusive(file, `${crypto.randomUUID()}\n`); // lost: the winner's is read
+  const id = files.readText(file).trim();
+  if (!UUID.test(id)) throw files.fileError('ENGINE_MACHINE_ID', 'machine-id in the engine\'s folder holds no id; put it back, or remove it (claims made with the old one are then released by hand)');
+  return id;
 }
 
 const ownerView = (o) => (o ? { pid: o.pid, bootId: o.bootId, since: o.since } : { pid: null, bootId: null, since: null });
@@ -265,4 +277,4 @@ function takeRequests({ dir, save }) {
   return out;
 }
 
-module.exports = { engineDir, bootId, sameBoot, acquire, release, writeRequest, pendingRequests, takeRequests, parseOwner, TAKE_CHAIN_LIMIT };
+module.exports = { engineDir, bootId, sameBoot, machineId, acquire, release, writeRequest, pendingRequests, takeRequests, parseOwner, TAKE_CHAIN_LIMIT };

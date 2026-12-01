@@ -19,10 +19,12 @@
 //    claim's own ttlHours, so a long build is never broken at 72 hours, and the cost is that an abandoned claim is
 //    released by the engine (releaseClaim) or by hand, not by the clock. claim-store gets `{ ghApi: github.api }` and no
 //    gitRunner: its git leg would use ambient git credentials.
-//  - A live claim is the engine's own only when its runId is an engine run id of THIS issue and its blob `host` is this
-//    machine's (`host` of claimIssue/readClaim/releaseClaim: the machine name, not the forge's). A restarted engine mints
-//    a new run id, so an exact match never happens; every v6 claim and an engine claim from another host or for another
-//    issue is `claimed`, and releaseClaim leaves it alone. Adopting an own claim puts the label back (idempotent).
+//  - A live claim is the engine's own only when its runId is an engine run id of THIS issue and it is this machine's. The
+//    blob's `machine` says which machine: the random id of the engine's folder (lock.js machineId), since a machine's name
+//    changes with its network. `host` is that name, for people and v6's readers; it decides only for a claim with no
+//    `machine` key (an earlier version's). A restarted engine mints a new run id, so an exact match never happens; every
+//    v6 claim and an engine claim from another machine or for another issue is `claimed`, and releaseClaim leaves it
+//    alone. Adopting an own claim puts the label back (idempotent).
 const { run } = require('../engine-exec/exec');
 const { oneLine } = require('./files');
 const { claimPayload, releasePayload, classifyClaimBlob } = require('../issues/claims');
@@ -271,13 +273,17 @@ const isOwnRunId = (runId, number) => {
   return m !== null && Number(m[1]) === Number(number);
 };
 
-// The one rule for "this live claim is the engine's own": an engine run id of this issue, minted on this machine.
-const isMine = (blob, number, host) => isOwnRunId(blob.runId, number) && typeof host === 'string' && host !== '' && blob.host === host;
+// The one rule for "this live claim is the engine's own": an engine run id of this issue, minted on this machine (its id
+// when the claim has one, else its name).
+const isMine = (blob, number, { host, machine }) => {
+  const [theirs, ours] = 'machine' in blob ? [blob.machine, machine] : [blob.host, host];
+  return isOwnRunId(blob.runId, number) && typeof ours === 'string' && ours !== '' && theirs === ours;
+};
 
 // What the claim blob says now, writing nothing. -> { state: 'absent' | 'own' | 'foreign' | 'unreadable', detail, ... }
 // A tombstone or a stale claim is `absent` (reclaimable, with `kind` and the blob's `sha` for the conditional write);
 // `unreadable` is a failed read (`transport: true`) or a blob that does not parse (a claim nobody may break).
-function readClaim({ github, slug, number, host, now }) {
+function readClaim({ github, slug, number, host, machine, now }) {
   checkSlug(slug);
   const r = readClaimBlob({ ghApi: github.api }, slug, number);
   if (r.failure) return { state: 'unreadable', transport: true, detail: `reading the claim failed (${oneLine(r.failure)})` };
@@ -286,24 +292,24 @@ function readClaim({ github, slug, number, host, now }) {
   if (c.state === 'tombstone' || c.state === 'stale') return { state: 'absent', kind: c.state, sha: r.sha, content: r.content, detail: `the earlier claim is ${c.state}` };
   if (c.state === 'unreadable') return { state: 'unreadable', transport: false, detail: 'the claim blob does not parse' };
   const blob = JSON.parse(r.content);
-  if (isMine(blob, number, host)) return { state: 'own', detail: `an engine claim of this machine (${oneLine(blob.runId)})`, runId: blob.runId };
+  if (isMine(blob, number, { host, machine })) return { state: 'own', detail: `an engine claim of this machine (${oneLine(blob.runId)})`, runId: blob.runId };
   return { state: 'foreign', detail: `claimed by run ${oneLine(blob.runId)}` };
 }
 
 // -> { ok: true, adopted?: true, labelFailed?: detail } | { ok: false, reason: 'claimed' | 'transport', detail }
 // A thrown NoCredentialError is not a result: it is the setup's fault and propagates.
-function claimIssue({ github, slug, number, runId, now, host }) {
+function claimIssue({ github, slug, number, runId, now, host, machine }) {
   checkSlug(slug);
   const t = toMs(now);
   const [owner, repo] = slug.split('/');
-  const seen = readClaim({ github, slug, number, host, now: t });
+  const seen = readClaim({ github, slug, number, host, machine, now: t });
   if (seen.state === 'own') {
     const label = ensureLabel({ github, slug, number }); // a restart can have lost it; no new blob, no second comment
     return label.ok ? { ok: true, adopted: true } : { ok: true, adopted: true, labelFailed: label.detail };
   }
   if (seen.state === 'foreign') return { ok: false, reason: 'claimed', detail: seen.detail };
   if (seen.state === 'unreadable') return { ok: false, reason: seen.transport ? 'transport' : 'claimed', detail: seen.detail };
-  const payload = claimPayload({ issueNumber: number, runId, ttlHours: ENGINE_CLAIM_TTL_HOURS, host, owner, repo, now: t });
+  const payload = claimPayload({ issueNumber: number, runId, ttlHours: ENGINE_CLAIM_TTL_HOURS, host, machine, owner, repo, now: t });
   const deps = { ghApi: github.api };
   const write = () => writeClaimBlob(deps, slug, number, {
     content: payload.fileContent,
@@ -331,8 +337,9 @@ function claimIssue({ github, slug, number, runId, now, host }) {
 // Writes the tombstone (conditional on the blob's current sha) and removes the label. Never throws: the failures are
 // returned, and a failed tombstone names the one-year TTL, which is all that is left to expire the claim.
 // -> { ok: true, labelFailed?: detail } | { ok: false, detail }
-// `host` is this machine's name, as for claimIssue: a live claim is released only when it is this machine's engine claim.
-function releaseClaim({ github, slug, number, runId, reason, now, host }) {
+// `host` and `machine` are this machine's name and id, as for claimIssue: a live claim is released only when it is this
+// machine's engine claim.
+function releaseClaim({ github, slug, number, runId, reason, now, host, machine }) {
   const stuck = (d) => ({ ok: false, detail: `${d}; the claim stays until released by hand or its ${ENGINE_CLAIM_TTL_HOURS}-hour TTL ends` });
   try {
     checkSlug(slug);
@@ -345,7 +352,7 @@ function releaseClaim({ github, slug, number, runId, reason, now, host }) {
       try { blob = JSON.parse(r.content); } catch { /* stays null */ }
       if (blob === null || typeof blob !== 'object' || Array.isArray(blob)) return stuck('the claim blob does not parse');
       if (blob.released !== true) {
-        if (!isMine(blob, number, host)) return stuck(`the claim is not the engine's (run ${oneLine(blob.runId)})`);
+        if (!isMine(blob, number, { host, machine })) return stuck(`the claim is not the engine's (run ${oneLine(blob.runId)})`);
         const p = releasePayload({ issueNumber: number, runId, reason, owner, repo, now: toMs(now) });
         const w = writeClaimBlob({ ghApi: github.api }, slug, number, { content: p.tombstoneContent, sha: r.sha, expectedContent: r.content, message: `Release #${number} for ${runId}` });
         if (!w.ok) return stuck(w.conflict ? 'the claim changed under the release' : `writing the tombstone failed (${oneLine(w.failure || 'unknown')})`);
