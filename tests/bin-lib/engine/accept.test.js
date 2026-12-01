@@ -1191,3 +1191,43 @@ test('the second question does not take take-out', async (t) => {
   assert.deepStrictEqual(said, ['That answer cannot be used: this question does not take take-out. This question takes: /answer change <note>, /answer accept.']);
   assert.strictEqual(w.cp().takeOut ?? null, null);
 });
+
+// ---- the pending list: nothing accepts by silence ----
+
+test('AC5.1: an unanswered item stays accept:pending and pendingAccepts returns it with its age', async (t) => {
+  const { w } = await asked(t);
+  const at = helds(w)[0].at;
+  w.tick(3 * 86400000);
+  assert.strictEqual((await run(w)).end, 'held');
+  assert.ok(w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING));
+  assert.deepStrictEqual(accept.pendingAccepts({ dir: w.dir, now: () => new Date(w.now) }), [{ item: 'acme/widgets#7', since: at, ageMs: 3 * 86400000 }]);
+});
+
+test('ageText: minutes under an hour, hours under 48, then days', () => {
+  const cases = [[0, '0 min'], [59 * 60000, '59 min'], [60 * 60000, '1 h'], [47 * 3600000, '47 h'], [48 * 3600000, '2 days'], [3 * 86400000, '3 days'], [-5, '0 min']];
+  for (const [ms, text] of cases) assert.strictEqual(accept.ageText(ms), text, String(ms));
+});
+
+test('AC5.2: nothing accepts by silence: 400 days, a paused engine, a switched-off card', async (t) => {
+  const { w } = await asked(t);
+  const { run: engineRun } = require(path.join(LIB, '..', 'engine.js'));
+  const { cliDeps } = require('./engine-world');
+  const question = w.cp().question;
+  const unchanged = () => {
+    assert.strictEqual(decideds(w).length, 0, 'no decided event');
+    assert.ok(!w.issues.get(7).labels.includes(LABELS.ACCEPT_APPROVED));
+    assert.deepStrictEqual(w.cp().question, question);
+  };
+  w.tick(400 * 86400000);
+  await run(w);
+  unchanged();
+  assert.strictEqual(await engineRun(['pause'], cliDeps(w).deps), 0);
+  await engineRun(['once', '#7'], cliDeps(w).deps);
+  unchanged();
+  assert.strictEqual(await engineRun(['resume'], cliDeps(w).deps), 0);
+  const card = w.files.get('.claude-tweaks/project-card.yml');
+  card.text = card.text.replace('engine: on', 'engine: off');
+  assert.ok(card.text.includes('engine: off'));
+  await engineRun(['once', '#7'], cliDeps(w).deps);
+  unchanged();
+});

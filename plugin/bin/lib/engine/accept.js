@@ -628,6 +628,32 @@ async function runAccept(s, cp, opts = {}) {
   return waitingPass(s, cp, opts);
 }
 
+// ---- what waits for the maintainer ----
+
+// Every item waiting at Accept (checkpoint.atAccept) -> [{ item, since, ageMs }]. `since` is when the question was posted (the
+// item's last `held` event at accept), else the checkpoint's own time. `now` is read here only for the age shown; nothing
+// in this module answers a question because of how long it has waited.
+function pendingAccepts({ dir, now }) {
+  const at = files.msOf(now);
+  const out = [];
+  for (const cp of checkpoint.readItems(dir)) {
+    if (!checkpoint.atAccept(cp)) continue;
+    const it = checkpoint.itemOf(cp.item);
+    const held = itemEvents(dir, it.repo, it.number).filter((e) => e.kind === 'held' && e.station === 'accept').pop();
+    const since = held && typeof held.at === 'string' ? held.at : cp.at;
+    out.push({ item: cp.item, since, ageMs: at - Date.parse(since) });
+  }
+  return out;
+}
+
+// Under an hour `N min`, under 48 hours `N h`, else `N days`.
+function ageText(ms) {
+  const min = Math.floor(Math.max(0, ms) / 60000);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  return h < 48 ? `${h} h` : `${Math.floor(h / 24)} days`;
+}
+
 module.exports = {
-  ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, verdictFromLabels, askAccept, takeOutStep, runAccept,
+  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, verdictFromLabels, askAccept, takeOutStep, runAccept,
 };
