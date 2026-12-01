@@ -226,6 +226,9 @@ async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, cove
   const controller = new AbortController();
   let stoppedBy = null;
   const off = deps.onSignal ? deps.onSignal((name) => { stoppedBy = name; controller.abort('engine-restart'); }) : () => {};
+  // `engine pause --now` (#6388): the pause file says `now`, so the worker that runs is stopped; its end counts no try.
+  const pauseTimer = setInterval(() => { try { const p = pause.readPause(dir); if (p && p.now) controller.abort('pause'); } catch { /* read again next tick */ } }, deps.pausePollMs || pause.PAUSE_POLL_MS);
+  pauseTimer.unref();
   try {
     const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, machineId, account, covered, refused, signal: controller.signal });
     if (stoppedBy) return { code: SIGNAL_CODES[stoppedBy] || 130, goOn: false };
@@ -233,6 +236,7 @@ async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, cove
     if (paused) { out(pauseLineOf(paused, dir, deps)); return { code: failed ? 1 : 0, goOn: false }; }
     return { code: failed ? 1 : 0, goOn: !fault };
   } finally {
+    clearInterval(pauseTimer);
     off();
   }
 }

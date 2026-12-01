@@ -111,19 +111,45 @@ const USAGE_PAUSE = 'usage: engine pause [--now]';
 const USAGE_RESUME = 'usage: engine resume';
 const account = (env) => events.accountName(env).name;
 
+// `pause --now` after the file says `now: true`: the running engine's timer aborts its worker; wait, at most PAUSE_NOW_WAIT_MS, until that step's checkpoint has no engine or no engine runs.
+async function stopWorker(ctx) {
+  const { dir, out, bootId, alive, sleep } = ctx;
+  if (!engineRunning({ dir, bootId, alive }).running) {
+    out('paused. No engine is running on this machine, so no worker was stopped; nothing starts until `engine resume`.');
+    return 0;
+  }
+  const running = runningStep(dir, ctx);
+  if (!running) { out('paused. No worker was running; nothing new starts. Survives a restart and a login.'); return 0; }
+  const where = `${running.step} (#${numberOf(running.item)})`;
+  const stillRunning = () => runningStep(dir, ctx) !== null && engineRunning({ dir, bootId, alive }).running;
+  const until = Date.now() + PAUSE_NOW_WAIT_MS;
+  while (stillRunning() && Date.now() < until) await sleep(PAUSE_NOW_STEP_MS);
+  out(stillRunning()
+    ? `paused. The worker on ${where} was told to stop and has not yet; \`engine status\` shows when it has.`
+    : `paused. The worker on ${where} was stopped; its tokens are counted and the step starts again on resume.`);
+  return 0;
+}
+
 async function pauseCommand(args, ctx) {
   const { dir, out, now, env } = ctx;
   if (args.some((a) => a !== '--now')) { out(USAGE_PAUSE); return 2; }
   const already = (p) => out(p.damaged ? 'already paused: pause.json in the engine\'s folder does not parse; `engine resume` removes it' : `already paused: ${pauseText(p)}`);
+  const wantNow = args.includes('--now');
   const existing = readPause(dir);
-  if (existing) { already(existing); return 0; }
-  const pause = { by: 'maintainer', now: args.includes('--now'), at: files.isoOf(now) };
+  if (existing) {
+    // `--now` over the maintainer's own plain pause escalates it in place (no second event); an engine pause, a damaged one or one already `now` stands.
+    if (!(wantNow && existing.by === 'maintainer' && !existing.now && !existing.damaged)) { already(existing); return 0; }
+    writePause(dir, { ...existing, now: true });
+    return stopWorker(ctx);
+  }
+  const pause = { by: 'maintainer', now: wantNow, at: files.isoOf(now) };
   if (!createPause(dir, pause)) { // a pause made between the look and the write stands: never overwritten, no second event
     const theirs = readPause(dir);
     if (theirs) already(theirs); else out('already paused');
     return 0;
   }
   events.appendEvent({ dir, event: { kind: 'paused', repo: null, item: null, by: 'maintainer', text: pauseText(pause) }, now, account: account(env) });
+  if (wantNow) return stopWorker(ctx);
   const running = runningStep(dir, ctx);
   out(running
     ? `paused. The running step finishes (${running.step} on #${numberOf(running.item)}); nothing new starts. Survives a restart and a login.`
