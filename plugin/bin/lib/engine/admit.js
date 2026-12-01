@@ -285,11 +285,8 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   if (questions >= proc.waitingForYou) return wait('questions', `${questions} questions wait for you in ${slug}`);
 
   const allowance = readAllowance({ dir, now, account: who });
-  if (!allowance.ok) {
-    return wait('no-allowance', waitingText(allowance, who));
-  } else if (!roomFor(allowance.file).ok) {
-    return wait('tokens', waitingText(allowance, who));
-  }
+  if (!allowance.ok) return wait('no-allowance', waitingText(allowance, who));
+  if (!roomFor(allowance.file).ok) return wait('tokens', waitingText(allowance, who));
 
   return {
     ok: true,
