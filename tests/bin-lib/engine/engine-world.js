@@ -95,8 +95,9 @@ function world(t, opts = {}) {
   const lineList = (rows) => ok(rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
   const pullJson = (pr) => ({
     number: pr.number, state: pr.state, merged: pr.merged === true, merged_by: pr.mergedBy || null, merge_commit_sha: pr.mergeCommit || null,
-    head: { sha: headOf(pr), ref: pr.head || null }, base: { ref: 'trunk' }, mergeable: pr.mergeable === undefined ? true : pr.mergeable,
-    mergeable_state: pr.mergeableState || 'clean', created_at: pr.createdAt || null, html_url: `https://${HOST}/${SLUG}/pull/${pr.number}`, draft: pr.draft === true,
+    // GitHub reports no mergeability for a closed pull request
+    head: { sha: headOf(pr), ref: pr.head || null }, base: { ref: 'trunk' }, mergeable: pr.state === 'closed' ? null : (pr.mergeable === undefined ? true : pr.mergeable),
+    mergeable_state: pr.state === 'closed' ? 'unknown' : (pr.mergeableState || 'clean'), created_at: pr.createdAt || null, html_url: `https://${HOST}/${SLUG}/pull/${pr.number}`, draft: pr.draft === true,
   });
   // The pull request's files: its own `files` when a test set them, else the real diff of its branch against trunk.
   const filesOf = (pr) => {

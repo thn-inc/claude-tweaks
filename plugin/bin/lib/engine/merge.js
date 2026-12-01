@@ -7,7 +7,8 @@
 //   last merge·land                                      -> clean-up  the working copy, the branch, the claim
 //   last merge·clean-up                                  -> accept    (the acceptance part goes on from here)
 // Before each of the first four steps the issue's labels are read: an item without `auto:build` ends without a merge
-// (end.js). Clean-up and Accept come after the merge, so a removed grant ends nothing there.
+// (end.js). Clean-up and Accept come after the merge, and so does a land whose pull request is merged already, so a
+// removed grant ends nothing there.
 //
 // The pull request. It is opened when the item reaches Merge, kept open while the item is held here, and closed whenever
 // the item leaves Merge without landing (a red CI run, a conflict); a new one is opened on the next pass. Nothing is pushed
@@ -66,10 +67,10 @@ function phaseOfMerge(cp) {
 
 const outputMax = (s) => s.proc.worker.commandOutput;
 const say = (s, text) => s.say(s.scrub(text));
-// The pull request's title, and the squash commit's: the issue's title cut, never the issue number after it.
+// The pull request's title, and the squash commit's: the issue's title cut, never the issue number after it; scrubbed.
 function titleOf(s) {
   const suffix = `(#${s.number})`;
-  return `${files.collapse(checkpoint.readAdmit(s.itemDir).issue.title, 120 - suffix.length - 1)} ${suffix}`.trim();
+  return s.scrub(`${files.collapse(checkpoint.readAdmit(s.itemDir).issue.title, 120 - suffix.length - 1)} ${suffix}`.trim());
 }
 const finished = (s, where, began) => ({ kind: 'finished', ...where, try: 1, outcome: 'passed', ms: Math.max(0, s.now() - began) });
 
@@ -89,7 +90,7 @@ function openStep(s, cp) {
   let pr = pulls.findOpenPull(s.github, s.slug, cp.branch);
   const reused = pr !== null;
   if (!pr) {
-    const body = `Closes #${s.number}.\n\nOpened by the engine at Merge; its diff is the change and its tests.`;
+    const body = s.scrub(`Closes #${s.number}.\n\nOpened by the engine at Merge; its diff is the change and its tests.`);
     const made = pulls.openPull(s.github, s.slug, { branch: cp.branch, base: baseRef, title: titleOf(s), body });
     if (!made.ok) throw new SetupFault(`the pull request could not be opened: ${made.detail}`, OPEN);
     pr = made;
@@ -103,8 +104,12 @@ function openStep(s, cp) {
 
 const latest = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b : a), null);
 
+// ci and facts read the pull request first. A closed one is the engine's own close whose trip back a kill interrupted
+// (an admin's close by hand is read as an answer before this, Task 10): ci repeats a red verdict's trip, facts finishes
+// the conflict trip; neither closes it again.
 async function ciStep(s, cp, { tripBack, materialOf }) {
   const began = s.now();
+  const pr = pulls.pull(s.github, s.slug, cp.pr);
   const { ci } = checkpoint.readAdmit(s.itemDir).projectCard;
   const runs = pulls.runsFor(s.github, s.slug, { workflow: ci.workflow, headSha: cp.commit });
   if (runs.some((r) => r.event === 'push')) {
@@ -113,12 +118,12 @@ async function ciStep(s, cp, { tripBack, materialOf }) {
   }
   const run = latest(runs.filter((r) => r.event === 'pull_request'));
   if (!run) {
-    const opened = Date.parse(pulls.pull(s.github, s.slug, cp.pr).createdAt);
+    const opened = Date.parse(pr.createdAt);
     if (Number.isFinite(opened) && s.now() - opened >= MAX_AGE_MS) {
       if (await stopped(s.signal)) return interruptedEnd(s);
       waitFor(s, 'setup', `the card's workflow started no run for pull request #${cp.pr}`, { scope: 'repo' });
       return hold(s, {
-        reason: 'no-ci-run', where: CI, pr: { number: cp.pr, open: true },
+        reason: 'no-ci-run', where: CI, pr: { number: cp.pr, open: pr.state === 'open' },
         found: [`no run of ${files.collapse(ci.workflow, 100)} for pull request #${cp.pr}, ${Math.floor(MAX_AGE_MS / 60000)} minutes after it was opened`],
         checked: 'the card\'s workflow started no run for this pull request',
       });
@@ -142,7 +147,7 @@ async function ciStep(s, cp, { tripBack, materialOf }) {
   const failing = verdict.failing;
   const log = failing && Number.isInteger(failing.id) ? pulls.jobLog(s.github, s.slug, failing.id, outputMax(s)) : '';
   const output = log || `run ${run.id}: ${failing ? `job ${failing.name} ${failing.conclusion || 'did not succeed'}` : `job ${ci.job} did not succeed`}`;
-  closeOpen(s, cp.pr, CI);
+  if (pr.state === 'open') closeOpen(s, cp.pr, CI);
   ensureCopy(s, cp);
   const startTree = workspace.headTree(at(s));
   return tripBack(s, cp, {
@@ -182,13 +187,18 @@ function printFacts(s, rows) {
 
 async function factsStep(s, cp, labels, { tripBack, materialOf }) {
   const began = s.now();
+  const pr = pulls.pull(s.github, s.slug, cp.pr);
+  if (pr.state === 'closed' && !pr.merged) {
+    // only the conflict trip closes the pull request here: a kill before its move left it closed, so it is finished
+    const paths = pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path);
+    return conflictTrip(s, cp, { files: paths, where: FACTS, tripBack, materialOf });
+  }
   const got = cardNow(s);
   if (got.bad) return waitSetup(s, got.bad, FACTS);
   const { card } = got;
   const baseRef = s.github.defaultBranch(s.slug);
   let mainSha = null;
   try { mainSha = pulls.branchHead(s.github, s.slug, baseRef); } catch { /* the sha is shown, not checked */ }
-  const pr = pulls.pull(s.github, s.slug, cp.pr);
   const diff = pulls.pullFiles(s.github, s.slug, cp.pr);
   const events = pulls.issueEvents(s.github, s.slug, s.number);
   const run = latest(pulls.runsFor(s.github, s.slug, { workflow: card.ci.workflow, headSha: cp.commit }).filter((r) => r.event === 'pull_request'));
@@ -218,8 +228,8 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
   if (failing.length) {
     const reading = readingOf(s);
     return hold(s, {
-      reason: failing[0][1], where: FACTS, atFacts: true, pr: { number: cp.pr, open: true },
-      found: [...failing.map(([name]) => row(name).detail), `pull request #${cp.pr}, open`],
+      reason: failing[0][1], where: FACTS, atFacts: true, pr: { number: cp.pr, open: pr.state === 'open' },
+      found: [...failing.map(([name]) => row(name).detail), `pull request #${cp.pr}, ${pr.merged ? 'merged' : pr.state}`],
       checked: rows.filter((r) => r.ok).map((r) => r.name).join(' · '),
       ...(reading ? { reading } : {}),
     });
@@ -313,7 +323,9 @@ async function runMerge(s, cp, { phase, tripBack, materialOf }) {
   }
   const where = { open: OPEN, ci: CI, facts: FACTS, land: LAND, 'clean-up': CLEAN_UP }[phase];
   let labels = null;
-  if (phase !== 'clean-up') {
+  // a pull request merged already (a kill between the merge call and its move) is recorded, whatever the labels say now
+  const merged = phase === 'land' && pulls.pull(s.github, s.slug, cp.pr).merged;
+  if (phase !== 'clean-up' && !merged) {
     labels = s.github.issue(s.slug, s.number).labels || [];
     if (!labels.includes(AUTO_BUILD)) return end.endWithoutMerge(s, cp, { why: 'grant-removed', where, removeReady: false });
   }

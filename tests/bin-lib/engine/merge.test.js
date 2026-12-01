@@ -9,6 +9,8 @@ const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
 const { HOLDS } = require(path.join(LIB, 'engine', 'holds'));
 const merge = require(path.join(LIB, 'engine', 'merge'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+const { readWaiting } = require(path.join(LIB, 'engine', 'events'));
+const os = require('node:os');
 const { world, runWith, cardText } = require('./engine-world');
 
 const go = (w, extra) => runWith(w, runItem, extra);
@@ -36,8 +38,9 @@ function grant(w, at = '2026-12-16T09:00:00Z') {
 
 // An item that passed `review · read`: Build and Test ran for real, then the checkpoint and findings file the Review part
 // leaves (a passed try 1, nothing open).
-async function reviewed(t, { file, granted = true, ends = [] } = {}) {
+async function reviewed(t, { file, granted = true, ends = [], title } = {}) {
   const w = world(t);
+  if (title) w.issues.get(7).title = title;
   w.queue.push(edit(file));
   assert.strictEqual((await go(w)).end, 'tested');
   const cp = w.cp();
@@ -362,4 +365,86 @@ test('a merge GitHub refuses (405) is a fault of the setup at merge · land, nev
   assert.deepStrictEqual([wait.station, wait.step], ['merge', 'land']);
   assert.match(wait.text, /Required status check/);
   assert.strictEqual(last(w), 'merge · facts');
+});
+
+// ---- fix round 1 ----
+
+// An exec that throws once, at the first git call `when` names: a kill there.
+const dyingExec = (w, when) => { let done = false; return (file, args, o) => { if (!done && file === 'git' && when(args)) { done = true; throw new Error('killed here'); } return w.exec(file, args, o); }; };
+
+test('a kill between the conflict trip\'s close and its move: the next run finishes the trip, with no wait', async (t) => {
+  const w = await opened(t);
+  w.pulls.get(PR).mergeable = false;
+  w.pulls.get(PR).mergeableState = 'dirty';
+  ciRun(w);
+  const killed = await go(w, { deps: { exec: dyingExec(w, (args) => args.includes('clone')) } });
+  assert.notStrictEqual(killed.end, 'tested');
+  assert.strictEqual(w.pulls.get(PR).state, 'closed');
+  assert.deepStrictEqual([last(w), w.cp().pr], ['merge · ci', PR], 'the kill left the move undone');
+  w.queue.push(edit('src/a.js', 'redone'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => [e.step, e.reason]), [['facts', 'conflict']]);
+  assert.strictEqual(w.cp().branch, 'item/7-2');
+  assert.strictEqual(kinds(w, 'waiting').length, 0);
+  assert.strictEqual(w.pullPatches.length, 1, 'the pull request is closed once');
+  assert.ok(w.launches[1].input.includes('This change conflicts with the default branch in: src/a.js.'));
+});
+
+test('a kill between the ci-red trip\'s close and its move: the next run repeats the trip, with no wait', async (t) => {
+  const w = await opened(t);
+  ciRun(w, { conclusion: 'failure' });
+  w.logs.set(JOB, 'not ok 1 - boom\n');
+  const killed = await go(w, { deps: { exec: dyingExec(w, (args) => args.includes('HEAD^{tree}')) } });
+  assert.notStrictEqual(killed.end, 'tested');
+  assert.strictEqual(w.pulls.get(PR).state, 'closed');
+  assert.deepStrictEqual([last(w), w.cp().pr], ['merge · open', PR]);
+  w.queue.push(edit('src/a.js', 'mended'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => [e.step, e.reason]), [['ci', 'ci-red']]);
+  assert.strictEqual(kinds(w, 'waiting').length, 0);
+  assert.strictEqual(w.pullPatches.length, 1, 'the pull request is closed once');
+  assert.ok(w.launches[1].input.includes('not ok 1 - boom'));
+});
+
+test('a pull request merged before land\'s move is recorded at land even when auto:build was removed since', async (t) => {
+  const w = await opened(t);
+  ciRun(w);
+  // a kill between a merge call that went through and its move: the pull request is merged, the checkpoint at merge · facts
+  const between = () => {
+    if (!fs.existsSync(path.join(w.itemDir, 'checkpoint.json')) || last(w) !== 'merge · facts') return;
+    Object.assign(w.pulls.get(PR), { state: 'closed', merged: true, mergeCommit: 'd'.repeat(40) });
+    const issue = w.issues.get(7);
+    issue.labels = issue.labels.filter((l) => l !== LABELS.AUTO_BUILD);
+  };
+  const r = await go(w, { deps: { between } });
+  assert.strictEqual(r.end, 'merged', JSON.stringify(r));
+  assert.strictEqual(w.cp().mergeCommit, 'd'.repeat(40));
+  assert.strictEqual(kinds(w, 'stopped').length, 0);
+  assert.strictEqual(merges(w).length, 0);
+});
+
+test('the pull request\'s title and body and the squash title are scrubbed of this machine\'s paths', async (t) => {
+  const home = os.homedir();
+  const w = await opened(t, { title: `Fix ${home}/notes` });
+  ciRun(w);
+  assert.strictEqual((await go(w)).end, 'merged');
+  const f = opens(w)[0].fields;
+  assert.strictEqual(f.title, 'Fix ~/notes (#7)');
+  assert.ok(!f.body.includes(home));
+  assert.strictEqual(merges(w)[0].fields.commit_title, 'Fix ~/notes (#7)');
+});
+
+test('an end repeated from ending closes the setup wait the failed end left', async (t) => {
+  const w = await opened(t);
+  const issue = w.issues.get(7);
+  issue.labels = issue.labels.filter((l) => l !== LABELS.AUTO_BUILD);
+  w.commentsDown = true;
+  const r1 = await go(w);
+  assert.deepStrictEqual([r1.end, r1.reason], ['waiting', 'setup']);
+  assert.ok(readWaiting(w.dir)['setup:acme/widgets#7'], 'the failed end waits on the setup');
+  w.commentsDown = false;
+  assert.strictEqual((await go(w)).end, 'stopped');
+  assert.strictEqual(readWaiting(w.dir)['setup:acme/widgets#7'], undefined);
 });

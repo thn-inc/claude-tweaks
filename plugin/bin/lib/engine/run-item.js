@@ -516,7 +516,11 @@ async function drive(s) {
     if (s.deps.between) s.deps.between();
     const cp = checkpoint.readCheckpoint(s.itemDir);
     // an end without a merge that did not finish (a failed release keeps the folder and `ending`): it is repeated, not held
-    if (cp.ending) return { ...endAgain(s, cp), taken: true };
+    if (cp.ending) {
+      const ended = endAgain(s, cp);
+      endWaits(s, 'setup'); // the wait an earlier failed end left is over
+      return { ...ended, taken: true };
+    }
     // an item that had ended before this run began (a phase that ends one returns its own result): said, and left as it is
     if (cp.held) { s.say(`held (${cp.held.reason}): ${cp.held.text}`); return { end: 'held', reason: cp.held.reason, text: cp.held.text, taken: true, before: true }; }
     const mergePhase = merge.phaseOfMerge(cp);
