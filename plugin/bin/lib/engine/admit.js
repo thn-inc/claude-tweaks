@@ -308,4 +308,4 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   };
 }
 
-module.exports = { admit, plannedFields, plannedEvent, modelsFor, readPolicy, refusedEvent, recordRefusal, CARD_PATH, POLICY_PATH };
+module.exports = { admit, plannedFields, plannedEvent, modelsFor, readPolicy, refusedEvent, recordRefusal, CARD_PATH, POLICY_PATH, AFFECTED };
