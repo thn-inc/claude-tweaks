@@ -1,0 +1,51 @@
+# Engine setup steps
+
+The steps the maintainer carries out by hand before the engine takes its first item (#6389). Nothing here is created by the plugin: the identity, its credential, the weights file and the baseline live on the maintainer's machine or in GitHub's settings, never in a repository. Names are placeholders in braces.
+
+## The engine's GitHub identity
+
+The engine acts on GitHub as its own identity, a bot account or an app, so every comment, push and merge it makes is attributable to it and not to the maintainer.
+
+1. Create the identity. Give it **write** access to `{owner}/{repo}` and nothing more: no **admin** rights on the repository, and no organisation scope (no organisation-level role, token scope or app installation beyond the one repository).
+2. Keep its credential in the machine's keychain. Never put it in a file inside a repository, in `.claude-tweaks/`, or in a shell profile that is committed anywhere.
+3. Verify the permission before the first item. The collaborator role GitHub shows for the identity must read `write`:
+
+```
+gh api repos/{owner}/{repo}/collaborators/{identity}/permission --jq .role_name
+```
+
+Any other answer (`admin`, `maintain`, `read`, `triage`) means the grant is wrong: fix it in the repository's collaborator settings and run the check again. The check reads `.role_name`, not `.permission`: the older `.permission` field folds `maintain` into `write` and `triage` into `read`, so it cannot tell a maintain grant from a write one.
+
+When the identity is a GitHub App rather than an account, it is not a collaborator and this check does not apply. Check instead, in the app's settings, that its installation is limited to the one repository, with Contents and Pull requests write permission and no Administration permission.
+
+## The weights file
+
+The engine counts a worker's tokens by model and turns them into points with `weights.json`. The maintainer writes it into the engine's folder (`$CLAUDE_TWEAKS_ENGINE_DIR`, else `~/.claude-tweaks/engine`) from the token measurement in `docs/engine-setup-measurements.md`, in the shape of `plugin/engine/examples/weights.json`. Re-measure and rewrite it after a Claude Code upgrade changes the fixed load.
+
+A model the file has no entry for is listed as `unweighted` in the baseline, with its tokens and no points. The baseline keys a Claude model by its family word (`opus`, `sonnet`, `haiku`, `fable`) and any other model by its full model id. If a key shows up as `unweighted`, add an entry under that key to `weights.json`, shaped like the `opus` one: a non-negative number for each of `input`, `output`, `cacheWrite` and `cacheRead` (for example `"haiku": {"input": …, "output": …, "cacheWrite": …, "cacheRead": …}`). Then run the baseline again. An entry missing one of the four, or holding anything but a non-negative number, is ignored and the key stays `unweighted`.
+
+## The baseline
+
+The baseline is the cost per merged `size:low` record of the session lane before the engine existed. The engine's report compares its own cost per merged item against it. Run it once, before the engine's first item, from the main checkout or any worktree of it:
+
+```
+node tools/engine-baseline.js
+```
+
+Defaults and overrides:
+
+- `--archive {dir}`: the archive of finished runs it reads; default the main checkout's `.claude-tweaks/pipelines/archive`.
+- `--config-dir {dir}`: a Claude config folder whose session transcripts it reads. Pass it once per account's config folder; default `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
+- `--engine-dir {dir}`: the engine's folder; default `$CLAUDE_TWEAKS_ENGINE_DIR`, else `~/.claude-tweaks/engine`.
+
+It reads the archive, the transcripts and GitHub (through `gh`), reads `weights.json` from the engine's folder, and writes `baseline.json` there. It stops with exit 1 naming this document when `weights.json` is missing, and with exit 1 naming the problem when `weights.json` cannot be read, is not valid JSON, or does not match the weights shape; it also stops with exit 1 when it cannot find the main checkout or its archive. The file records the records counted, the date, the counting rule, and every record it left out with the reason.
+
+A result of fewer than ten records is thin: `baseline.json` says so, and the report shows the comparison as thin until the number is larger. `baseline.json` is written once, into the engine's folder on the maintainer's machine. It is never committed.
+
+## Switching the loop on
+
+The project card ships `engine: off`, and `merge-grants-from: 9999-12-31`, a date later than any grant can be, so every grant to merge is asked at Merge until the loop is on.
+
+When the identity, the weights file and the baseline are in place, edit `.claude-tweaks/project-card.yml`: set `engine: on`, and set `merge-grants-from` to that day (`{YYYY-MM-DD}`). Grants given on or after that day may merge without asking; earlier ones are still asked.
+
+Make the change through a pull request a human merges. The card is on its own guarded list, so the engine never edits it and a merge-sensitive-paths check holds the pull request for review.
