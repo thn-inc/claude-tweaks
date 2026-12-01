@@ -314,3 +314,108 @@ test('a failed list or search is {ok:false} and creates nothing', (t) => {
     assert.strictEqual(w.created.length, 0);
   }
 });
+
+// ---- the review brief and the read-only launch ----
+
+const os = require('node:os');
+const { run: runCmd } = require(path.join(LIB, '..', 'engine-exec', 'exec'));
+const review = require(path.join(LIB, 'review'));
+const workspace = require(path.join(LIB, 'workspace'));
+const sandbox = require(path.join(LIB, 'sandbox'));
+const checkpointLib = require(path.join(LIB, 'checkpoint'));
+const RV_PROC = shapes.loadProcess();
+const RV_BRIEF = fs.readFileSync(path.join(shapes.BRIEFS_DIR, 'review.md'), 'utf8');
+const RV_EXAMPLE = JSON.parse(fs.readFileSync(path.join(LIB, '..', '..', '..', 'engine', 'examples', 'checkpoint.json'), 'utf8'));
+const RV_ROOTS = [];
+test.after(() => RV_ROOTS.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+
+function rvWorld() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-review-')));
+  RV_ROOTS.push(root);
+  const itemDir = path.join(root, 'items', 'widgets-7');
+  fs.mkdirSync(path.join(itemDir, 'work'), { recursive: true });
+  checkpointLib.writeCheckpoint(itemDir, { ...RV_EXAMPLE, item: 'acme/widgets#7', startCard: null });
+  const launches = [];
+  const launcher = (stream) => async (opts) => {
+    launches.push(opts);
+    const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
+    fs.writeFileSync(outputFile, stream.map((o) => `${JSON.stringify(o)}\n`).join(''));
+    return { outcome: 'ended', reason: null, detail: null, block: null, tallyFile: null, outputFile };
+  };
+  const ctx = (extra = {}) => ({
+    proc: RV_PROC, itemDir, workDir: path.join(itemDir, 'work'), settingsDir: path.join(root, 's'), number: 7, title: 'Do a thing',
+    account: 'primary', model: 'sonnet', exec: null, github: null, card: null, now: () => 1, ...extra,
+  });
+  return { itemDir, launches, launcher, ctx };
+}
+
+test('the brief fits its pin and holds only known tokens', () => {
+  assert.ok(RV_BRIEF.length <= RV_PROC.fit.briefs.review * RV_PROC.fit.charsPerToken);
+  const { text } = review.reviewInput({ proc: RV_PROC, brief: RV_BRIEF, card: 'c', material: {} });
+  assert.ok(text.includes('30 turns'));
+  assert.ok(!/[{}]/.test(text));
+  assert.throws(() => review.reviewInput({ proc: RV_PROC, brief: 'a {nope}', card: 'c' }), /unknown \{nope\}/);
+});
+
+test('the input: brief, the card, then diff, finding, earlier-try in that order', () => {
+  const material = { 'earlier-try': 'E', finding: [{ read: 'f1', text: 'F' }], diff: 'D' };
+  const { text } = review.reviewInput({ proc: RV_PROC, brief: 'B {turns}', card: '#7 Do a thing', material });
+  assert.strictEqual(text, 'B 30\n\n## Task so far\n#7 Do a thing\n\n## Material\n### diff\nD\n\n### finding\n#### f1\nF\n\n### earlier-try\nE\n');
+  const cut = review.reviewInput({ proc: RV_PROC, brief: 'B', card: 'c', material: { 'earlier-try': 'x'.repeat(2500) } });
+  assert.match(cut.text, /\[earlier-try: the first 500 characters are cut/);
+  assert.throws(() => review.reviewInput({ proc: RV_PROC, brief: 'B', card: 'c', material: { diff: 'x'.repeat(60001) } }), /diff is 60001/);
+});
+
+test('Proof(auth): the reviewer is launched read-only: Read, Grep, Glob; Edit and Write denied; no Bash rule; no test command', async () => {
+  const w = rvWorld();
+  await review.runReview({ ctx: w.ctx({ launchWorker: w.launcher([]) }), try: 1, material: { diff: 'D' } });
+  const opts = w.launches[0];
+  assert.deepStrictEqual(opts.step.tools, ['Read', 'Grep', 'Glob']);
+  assert.strictEqual(opts.testCommand, null);
+  const s = sandbox.workerSettings({ tools: opts.step.tools, testCommand: null, denyWrite: [] });
+  assert.ok(!s.permissions.allow.some((r) => r.startsWith('Bash(')));
+  assert.ok(s.permissions.deny.includes('Edit') && s.permissions.deny.includes('Write'));
+  const args = sandbox.workerArgs({ tools: opts.step.tools, settingsFile: 'x', model: 'm' });
+  assert.strictEqual(args[args.indexOf('--tools') + 1], 'Read,Grep,Glob');
+});
+
+test('runReview bumps starts and names the worker review-7-{starts}; a reply is parsed from the result line', async () => {
+  const w = rvWorld();
+  const body = JSON.stringify({ readings: READINGS(), findings: [finding()], verdicts: {} });
+  const stream = [{ type: 'assistant', message: {} }, { type: 'result', subtype: 'success', is_error: false, result: body }];
+  const r = await review.runReview({ ctx: w.ctx({ launchWorker: w.launcher(stream) }), try: 1, material: { diff: 'D' } });
+  assert.strictEqual(r.name, `review-7-${r.starts}`);
+  assert.strictEqual(checkpointLib.readCheckpoint(w.itemDir).starts, r.starts);
+  assert.strictEqual(w.launches[0].name, r.name);
+  assert.match(w.launches[0].input, /## Task so far\n#7 Do a thing\n/);
+  assert.strictEqual(r.reply.ok, true);
+  assert.strictEqual(review.replyText(r.outputFile), body);
+  const r2 = await review.runReview({ ctx: w.ctx({ launchWorker: w.launcher(stream) }), try: 2, material: {} });
+  assert.strictEqual(r2.starts, r.starts + 1);
+  const dead = await review.runReview({ ctx: w.ctx({ launchWorker: async () => ({ outcome: 'died', reason: 'x', detail: 'd', block: null, outputFile: null, tallyFile: null }) }), try: 3 });
+  assert.strictEqual(dead.reply, null);
+  const over = await review.runReview({ ctx: w.ctx({ launchWorker: w.launcher([]) }), try: 4, material: { diff: 'x'.repeat(60001) } });
+  assert.deepStrictEqual(over, { refused: ['diff'] });
+});
+
+test('diffText is the whole branch diff against the base', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-diff-')));
+  RV_ROOTS.push(root);
+  const work = path.join(root, 'work');
+  fs.mkdirSync(work);
+  const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const sh = (...a) => runCmd('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=trunk', '-c', 'commit.gpgsign=false', ...a], { cwd: work, env }).stdout.trim();
+  sh('init');
+  fs.writeFileSync(path.join(work, 'seed.txt'), 'seed\n');
+  sh('add', '-A'); sh('commit', '-m', 'seed');
+  const base = sh('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(work, 'one.txt'), 'one\n');
+  sh('add', '-A'); sh('commit', '-m', 'one');
+  fs.writeFileSync(path.join(work, 'two.txt'), 'two\n');
+  sh('add', '-A'); sh('commit', '-m', 'two');
+  const commit = sh('rev-parse', 'HEAD');
+  const text = workspace.diffText({ github: { gitEnv: () => env, scrub: (s) => String(s) }, workDir: work, base, commit });
+  assert.ok(text.includes('+++ b/one.txt') && text.includes('+++ b/two.txt'));
+  assert.ok(!text.includes('seed.txt'));
+  assert.throws(() => workspace.diffText({ github: null, workDir: work, base: 'HEAD', commit }), /not a full object id/);
+});

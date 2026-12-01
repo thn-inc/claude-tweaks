@@ -282,6 +282,14 @@ function changedFiles({ exec = defaultRun, github, workDir, base, tree }) {
   return [...new Set(out.split('\0').filter(Boolean))].sort();
 }
 
+// The whole diff of `commit` against `base` as text: no colour, no external diff or text filter, no rename pairing, so the
+// reviewer and the routing of hunks read one text.
+function diffText({ exec = defaultRun, github, workDir, base, commit }) {
+  checkHex('base', base);
+  checkHex('commit', commit);
+  return gitIn(workDir, exec, github).must(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', base, commit, '--']);
+}
+
 // Stage everything and return the tree id. A nested repository that arrived after the check is staged as a gitlink by
 // `add -A`, so the index is read again before the tree is returned.
 function stageTree({ exec = defaultRun, github, workDir }) {
@@ -507,6 +515,6 @@ function remove(itemDir) {
 }
 
 module.exports = {
-  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, stageTree, indexTree, headTree,
+  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
   commitAndPush, push, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove,
 };
