@@ -9,6 +9,7 @@ files:
   - plugin/bin/lib/engine/lock.js
   - plugin/bin/lib/engine/review.js
   - plugin/bin/lib/engine/findings.js
+  - plugin/bin/lib/engine/worker-material.js
   - plugin/engine/briefs/implement.md
   - plugin/engine/briefs/review.md
   - tests/bin-lib/engine/once.test.js
@@ -61,7 +62,8 @@ files:
 - **Should understand:**
   - A diff over 60,000 characters, open findings over 4,000 characters, or more than five new outside defects in one pass hold the item instead of being cut or filed.
   - Two replies with no valid JSON hold it as `no-valid-card`.
-  - An item that passed Test under the previous release goes on into Review when it is named again.
+  - Before `review · read passed`, the reviewer's own line reads `review · read replied · {n} turns · {minutes}`: the reply was accepted and is being routed.
+  - An item that passed Test under the previous release goes on into Review when it is named again. One that already passed Review prints `already passed Review; a later part goes on from here`.
 - **Red flags:**
   - A `ready` or grant label on an issue the reviewer filed.
   - A local path, an `@` mention that notifies someone, or the same defect filed twice.
