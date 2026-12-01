@@ -31,6 +31,7 @@ files:
 - **Should feel:** slow but legible. Each line arrives on its own; nothing is pushed and the repository is untouched until the end.
 - **Should understand:**
   - A scoring line holds `item`, `testsFirstTime`, `filesChanged`, `filesBesideMerged`, `tokens` (input, output, cacheWrite, cacheRead) and `findings`.
+  - Build and Review each get the engine's own tries, so a worker that ends without a usable result is tried again as the engine would try it, and the line's tokens count every try.
   - No line names the replay set's location, the scratch folder, the checkout or the home folder: they print as `<replay set>`, `<scratch>`, `<checkout>` and `~`.
 - **Red flags:** an absolute path in any printed line; a line missing one of the six keys.
 
@@ -43,7 +44,7 @@ files:
 
 ### 4. Handle an item that could not run
 - **URL:** a line `{"item":"…","notRun":"<reason>"}` and the stderr line `scored {k} of {n} items; {n-k} could not run; no stamp written`
-- **Action:** read the reason, then fix the item in the replay set, for example by fixing its `base`, filling an empty `issue.md`, or replacing a `merged.diff` that names no file. Alternatively, accept a worker outcome such as `the Build worker ended ceiling (turns)`. Then run again.
+- **Action:** read the reason, then fix the item in the replay set, for example by fixing its `base`, filling an empty `issue.md`, or replacing a `merged.diff` that names no file. Alternatively, accept a worker outcome such as `the Build worker had no usable end in 2 tries (a partial card)`. Then run again.
 - **Should feel:** firm. No item is skipped quietly, and the exit code is 1 until every item has run.
 - **Should understand:** the stamp is also withheld when a scored file changes during the run, cannot be read, or the run is stopped by a signal. Each of these prints its own line.
 - **Red flags:** a stamp written after any not-run item.
