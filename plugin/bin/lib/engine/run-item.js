@@ -6,7 +6,9 @@
 //   last schedule·claim                       -> make the working copy
 //   last schedule·workspace                   -> Build, visit 1, try 1
 //   last build·implement, try = ends.length   -> another try (or the hold the ends add up to); try 0 is a visit's start
-//   last build·implement, try > ends.length   -> the last try passed: the checks after Build, then commit and push
+//   last build·implement, try > ends.length   -> the last try passed: the checks after Build, then commit and push. A pass is
+//                                                judged from the tree and the stream alone and recorded first; what the checks
+//                                                read from GitHub, and a kill or a failed read among them, costs no worker
 //   last build·commit                         -> Test
 //   last test·affected                        -> done (`tested`)
 // A trip back sets last to build·implement try 0 with `ends` empty and a new visit. `committing`, `worker` and `engine` on
@@ -108,7 +110,7 @@ function refused(s, event, text) {
 
 async function admitPath(s) {
   const { ctx } = s;
-  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', unchecked: s.unchecked });
+  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', unchecked: s.unchecked });
   if (await stopped(s.signal)) return interruptedEnd(s, false);
   if (a.gone) { s.say(a.text); return { end: 'refused', reason: 'gone', text: collapse(a.text), taken: true }; }
   if (a.refused) return refused(s, a.event, a.text);
@@ -121,7 +123,7 @@ async function admitPath(s) {
   const { plan } = a;
   const run = workspace.nextRun(s.github.listBranches(s.slug, `item/${s.number}-`), s.number);
   const branch = workspace.branchName(s.number, run);
-  const claimed = (s.deps.claimIssue || claimMod.claimIssue)({ github: s.github, slug: s.slug, number: s.number, runId: ctx.runId, now: ctx.now, host: s.machine });
+  const claimed = (s.deps.claimIssue || claimMod.claimIssue)({ github: s.github, slug: s.slug, number: s.number, runId: ctx.runId, now: ctx.now, host: s.machine, machine: s.machineId });
   if (!claimed.ok) {
     if (await stopped(s.signal)) return interruptedEnd(s, false);
     if (claimed.reason === 'claimed') return refused(s, admitMod.refusedEvent(s, 'claimed'), claimed.detail);
@@ -236,8 +238,9 @@ function tallyBlock(s, tally, end) {
   return lstatType(file).type === 'file' ? workerBlock(closeTally(file, end)) : null;
 }
 
-// What a worker's end was -> { fault } | { interrupted: reason } | { passed: the checks' result, patch } | { entry, patch }.
-// It may throw: whatever fails between a worker's end and its closing move fails here, under afterWorker's one guard.
+// What a worker's end was -> { fault } | { interrupted: reason } | { passed: true, patch } | { entry, patch }.
+// It may throw: whatever fails between a worker's end and its closing move fails here, under afterWorker's one guard. It
+// reads nothing from GitHub: a failed read must not cost a worker that finished.
 function judge(s, cp, r) {
   if (r.setupFault) return { fault: r.detail };
   if (r.refused) return { fault: `a material kind is over its limit (${r.refused.join(', ')})` };
@@ -250,8 +253,8 @@ function judge(s, cp, r) {
   else if (card.status === 'gap') entry = { outcome: r.outcome, reason: r.reason, card: 'gap', question: card.question || '', reading: card.reading || null };
   else if (r.outcome === 'ceiling') entry = { outcome: 'ceiling', reason: r.reason, card: card.status };
   else if (card.status === 'done') {
-    const chk = checksOf(s, cp, r);
-    if (!chk.incompleteStream && chk.status !== 'none') return { passed: chk, patch: { startTree: chk.tree, startCard: checkpoint.readCard(s.itemDir) } };
+    const built = build.builtTree({ ctx: { ...at(s), base: cp.base }, workerStreams: streamsOf(s) });
+    if (!built.incompleteStream && !built.noChange) return { passed: true, patch: { startTree: built.tree, startCard: checkpoint.readCard(s.itemDir) } };
     entry = { outcome: 'ended', reason: null, card: 'none' };
   } else entry = { outcome: 'ended', reason: null, card: card.status };
   const keep = without(cp.restarts, [keyOf(IMPLEMENT), 'silences']);
@@ -264,38 +267,44 @@ function judge(s, cp, r) {
   return { entry, patch };
 }
 
-// The closing move of a worker step: one event with the worker block, whatever the end (every started worker ends in
-// exactly one event with its tokens), and the checkpoint's `ends`, `last`, counts and start.
+// The closing move of a worker step: one event with the worker block (every started worker ends in exactly one event with
+// its tokens), and the checkpoint's `ends`, `last`, counts and start. The event is the one the launcher's own outcome names,
+// whatever the judging of it came to: `finished` for ended and ceiling, else `interrupted` with the launcher's reason. A
+// launcher that gave no outcome, or an end whose tokens cannot be read (a `finished` event needs them), is `interrupted`
+// `launch-error`, or the stop's word when the engine was stopped.
 async function afterWorker(s, cp, r, { tryNo, startedAt, name }) {
   const base = { ...IMPLEMENT, try: tryNo };
   const ms = Math.max(0, s.now() - startedAt);
+  const ended = r.outcome === 'ended' || r.outcome === 'ceiling';
   let block = null;
   let end;
   try {
     block = r.block ? workerBlock(r.block) : tallyBlock(s, `workers/${name}.tally.jsonl`, { outcome: 'died', reason: 'launch-error' });
+    if (!block && ended) throw new Error('its tokens could not be read');
     end = judge(s, cp, r);
   } catch (err) { end = { fault: `the checks after build could not be made: ${messageOf(err)}` }; }
-  const closing = (kind, extra = {}) => ({ kind, ...base, ...(block ? { worker: block } : {}), ...extra });
+  const closing = (kind, extra) => ({ kind, ...base, ...(block ? { worker: block } : {}), ...extra });
   const over = { worker: null, engine: null };
+  let closer;
+  if (ended && block) closer = closing('finished', { outcome: r.outcome, ms, ...(r.reason ? { reason: r.reason } : {}) });
+  else if (r.outcome && !ended) closer = closing('interrupted', { reason: r.reason });
+  else closer = closing('interrupted', { reason: await stopped(s.signal) ? stopReason(s.signal) : 'launch-error' });
   if (end.fault !== undefined) {
     // the worker is over and its tokens are counted by this event; the step is repeated by the next run, no try used
-    const stop = await stopped(s.signal);
-    mv(s, over, closing('interrupted', { reason: stop ? stopReason(s.signal) : 'launch-error' }));
+    mv(s, over, closer);
     return waitSetup(s, end.fault, IMPLEMENT);
   }
   if (end.interrupted) {
-    mv(s, over, closing('interrupted', { reason: end.interrupted }));
+    mv(s, over, closer);
     s.say(`build · implement    stopped (${end.interrupted}); the tokens so far are counted`);
     return { end: 'interrupted', reason: end.interrupted };
   }
   if (end.passed) {
-    s.chk = end.passed;
-    mv(s, { ...over, ...end.patch, last: { ...IMPLEMENT, try: tryNo }, restarts: without(cp.restarts, [keyOf(IMPLEMENT), 'silences']) }, closing('finished', { outcome: 'ended', ms }));
+    mv(s, { ...over, ...end.patch, last: { ...IMPLEMENT, try: tryNo }, restarts: without(cp.restarts, [keyOf(IMPLEMENT), 'silences']) }, closer);
     s.say(`build · implement    passed · ${block ? block.turns : 0} turns · ${minutes(ms)}`);
     return null;
   }
   const { entry } = end;
-  const closer = entry.outcome === 'ended' || entry.outcome === 'ceiling' ? closing('finished', { outcome: entry.outcome, ms, ...(entry.reason ? { reason: entry.reason } : {}) }) : closing('interrupted', { reason: entry.reason });
   mv(s, { ...over, ...end.patch }, closer);
   s.say(`build · implement    ${entry.outcome}${entry.reason ? ` (${entry.reason})` : ''}${entry.card ? ` · card ${entry.card}` : ''} · try ${tryNo} of ${s.step.tries}`);
   return null;
@@ -312,11 +321,11 @@ function silenceFault(s, cp, where) {
 
 function freshCard(s, admitted) {
   const file = s.github.fileAtMain(s.slug, admitMod.CARD_PATH);
-  if (file === null) throw new SetupFault(`the project card is not on the default branch any more (${admitMod.CARD_PATH})`);
+  if (file === null) throw new SetupFault(`the project card is not on the default branch any more (${admitMod.CARD_PATH})`, IMPLEMENT);
   let card;
-  try { card = shapes.parseProjectCard(file.text); } catch (err) { throw new SetupFault(`the project card does not parse (${collapse(err.message, 120)})`); }
+  try { card = shapes.parseProjectCard(file.text); } catch (err) { throw new SetupFault(`the project card does not parse (${collapse(err.message, 120)})`, IMPLEMENT); }
   const verdict = shapes.validateProjectCard(card);
-  if (!verdict.ok) throw new SetupFault(`the project card is not valid (${collapse(verdict.errors.join('; '), 200)})`);
+  if (!verdict.ok) throw new SetupFault(`the project card is not valid (${collapse(verdict.errors.join('; '), 200)})`, IMPLEMENT);
   return { ...admitted, screens: card.screens };
 }
 
@@ -326,19 +335,13 @@ function streamsOf(s) {
   return names.map((n) => /^build-\d+-(\d+)\.out\.jsonl$/.exec(n)).filter(Boolean).sort((a, b) => Number(a[1]) - Number(b[1])).map((m) => path.join(s.outDir, m[0]));
 }
 
-function checksOf(s, cp, r) {
-  const admitted = checkpoint.readAdmit(s.itemDir);
-  return build.afterBuild({
-    ctx: { ...at(s), base: cp.base, projectCard: freshCard(s, admitted.projectCard), material: materialOf(s, cp) },
-    workerStreams: streamsOf(s), status: (r && r.card && r.card.status) || 'done',
-  });
-}
-
+// The checks of a worker that passed, always from what is on disk: going straight on from the worker and resuming are one
+// path, and it writes nothing before its verdict, so whatever fails here is asked again by the next run.
 async function checksPhase(s, cp) {
   if (cp.committing) return commitResume(s, cp);
-  if (!s.chk && !establish(s, cp)) return null;
-  const chk = s.chk || checksOf(s, cp, null);
-  s.chk = null;
+  if (!establish(s, cp)) return null;
+  const projectCard = freshCard(s, checkpoint.readAdmit(s.itemDir).projectCard);
+  const chk = build.afterBuild({ ctx: { ...at(s), base: cp.base, projectCard, material: materialOf(s, cp) }, workerStreams: streamsOf(s) });
   if (chk.incompleteStream) return faulted(s, 'incomplete-stream', `${s.where}: the worker's stream is gone, so what it read cannot be checked; nothing was changed`);
   if (chk.noChange) {
     newStart(s);
@@ -481,8 +484,9 @@ async function drive(s) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     if (s.deps.between) s.deps.between();
     const cp = checkpoint.readCheckpoint(s.itemDir);
-    if (cp.held) return { end: 'held', reason: cp.held.reason, text: cp.held.text, taken: true };
-    if (cp.tested) return { end: 'tested', reason: null, taken: true };
+    // an item that had ended before this run began (a phase that ends one returns its own result): said, and left as it is
+    if (cp.held) { s.say(`held (${cp.held.reason}): ${cp.held.text}`); return { end: 'held', reason: cp.held.reason, text: cp.held.text, taken: true, before: true }; }
+    if (cp.tested) { s.say('already passed Test; a later part goes on from here'); return { end: 'tested', reason: null, taken: true, before: true }; }
     const phase = phaseOf(cp);
     let out = null;
     if (phase === 'workspace') out = await workspacePhase(s, cp);
@@ -514,10 +518,11 @@ async function failure(s, err) {
   return { ...faulted(s, github ? 'github' : 'error', `${github ? 'GitHub could not be read' : 'stopped'}: ${text}; nothing was changed`), taken: false };
 }
 
-// ctx: { github, slug, number, dir, account, runId, now, mode, process, unchecked, machine, policy (a test seam: absent, the policy is read from main) }
+// ctx: { github, slug, number, dir, account, runId, now, mode, process, unchecked, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main) }
 // deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, workerDeps, claimIssue, between, onTaken, ... }
-// -> { end: 'tested' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused', reason, text, taken, stop? }; `stop` is
-//    true when the fault is the setup's and ends the engine's run, not only the item's.
+// -> { end: 'tested' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused', reason, text, taken, stop?, before? };
+//    `stop` is true when the fault is the setup's and ends the engine's run, not only the item's; `before` when the item was
+//    held or tested already.
 async function runItem({ ctx, deps, signal }) {
   let s;
   try { s = makeState({ ctx, deps, signal }); } catch (err) {

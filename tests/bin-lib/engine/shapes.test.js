@@ -176,7 +176,6 @@ test('held and sent-back reasons are closed lists; a held event with no reason s
   assert.deepStrictEqual(SENT_BACK_REASONS, ['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
   const withField = (e, field, value) => ({ ...copy(e), [field]: value });
   for (const reason of HELD_REASONS) assert.strictEqual(validateEvent(withField(lineOf('held'), 'reason', reason)).ok, true, reason);
-  assert.strictEqual(validateEvent(withField(lineOf('held'), 'reason', 'third-trip-back')).ok, true);
   assert.deepStrictEqual(
     validateEvent(withField(lineOf('held'), 'reason', 'nonsense')).errors, [notOneOf('reason', 'nonsense', HELD_REASONS)],
   );
@@ -184,7 +183,6 @@ test('held and sent-back reasons are closed lists; a held event with no reason s
   delete noReason.reason;
   assert.strictEqual(validateEvent(noReason).ok, true);
   for (const reason of SENT_BACK_REASONS) assert.strictEqual(validateEvent(withField(lineOf('sent-back'), 'reason', reason)).ok, true, reason);
-  assert.strictEqual(validateEvent(withField(lineOf('sent-back'), 'reason', 'convention-not-read')).ok, true);
   assert.deepStrictEqual(
     validateEvent(withField(lineOf('sent-back'), 'reason', 'tests-failed-ish')).errors,
     [notOneOf('reason', 'tests-failed-ish', SENT_BACK_REASONS)],

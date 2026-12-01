@@ -9,7 +9,7 @@ const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
-const { createGithub, GithubError } = require(path.join(LIB, 'engine', 'claim'));
+const claimModule = require(path.join(LIB, 'engine', 'claim'));
 const { createTally } = require(path.join(LIB, 'engine', 'tally'));
 const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
@@ -18,6 +18,7 @@ const { LABELS, TIERS } = require(path.join(LIB, 'issues', 'record-vocabulary'))
 const SLUG = 'acme/widgets';
 const HOST = 'github.test';
 const MACHINE = 'machine-a';
+const MACHINE_ID = '11111111-2222-4333-8444-555555555555';
 const TOKEN = 'tok_WORLD_SECRET_0123456789';
 const START = Date.parse('2026-11-30T10:00:00.000Z');
 const SKILL_DOC = 'docs/workers/skill-text.md';
@@ -113,26 +114,28 @@ function world(t, opts = {}) {
     }
     return bad(`unexpected process ${file}`);
   };
-  const real = createGithub({ exec: w.exec, env: { PATH: process.env.PATH, HOME: home }, platform: 'darwin', host: HOST });
-  w.github = {
-    ...real,
+  // The engine's own GitHub module over w.exec. `mod` is the claim.js to build it from: a test that loads the engine's modules
+  // again hands the fresh one over, so the GitHub object is not one of an earlier load.
+  w.makeGithub = (mod = claimModule) => ({
+    ...mod.createGithub({ exec: w.exec, env: { PATH: process.env.PATH, HOME: home }, platform: 'darwin', host: HOST }),
     issue: (slug, number) => {
       w.reads.push(`issue ${number}`);
       const i = w.issues.get(number);
-      if (!i) throw new GithubError(`issue ${slug}#${number}`, 'GitHub has no such issue', { status: 404 });
+      if (!i) throw new mod.GithubError(`issue ${slug}#${number}`, 'GitHub has no such issue', { status: 404 });
       return i;
     },
     fileAtMain: (slug, p) => {
       w.reads.push(`file ${p}`);
       const f = w.files.get(p);
-      if (f && f.down) throw new GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
+      if (f && f.down) throw new mod.GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
       return f || null;
     },
     listBranches: (slug, prefix) => {
       const r = run('git', ['for-each-ref', '--format=%(refname:short)', `refs/heads/${prefix}`], { cwd: bare, env: hermetic(home) });
       return r.stdout.split('\n').filter(Boolean);
     },
-  };
+  });
+  w.github = w.makeGithub();
 
   w.tick = (ms) => { w.now += ms; };
   w.allowance = (extra = {}) => fs.writeFileSync(path.join(dir, 'allowance.json'), JSON.stringify({ v: 1, account: 'primary', weeklyLeft: 50, fiveHourLeft: 40, reserve: { weekly: 10, fiveHour: 10 }, readAt: new Date(w.now - 60000).toISOString(), ...extra }));
@@ -193,7 +196,7 @@ function world(t, opts = {}) {
   });
   w.ctx = (extra = {}) => ({
     github: w.github, slug: SLUG, number: 7, dir, account: { name: 'primary', source: 'default' }, runId: '2026-11-30T100000-engine-7', now: () => new Date(w.now),
-    mode: 'named', process: shapes.loadProcess(), unchecked: false, machine: MACHINE, ...extra,
+    mode: 'named', process: shapes.loadProcess(), unchecked: false, machine: MACHINE, machineId: MACHINE_ID, ...extra,
   });
   w.itemDir = path.join(dir, 'items', 'widgets-7');
   w.workDir = path.join(w.itemDir, 'work');
@@ -209,7 +212,9 @@ function runWith(w, runItem, { ctx, deps, signal } = {}) {
 }
 
 // The deps `run` of plugin/bin/engine.js takes: the world's fakes, a git remote that is github.com's, every output line
-// collected in `out`, a sleep that records instead of waiting and a signal seam the test fires through `state.handler`.
+// collected in `out`, a sleep that records instead of waiting (and throws after SLEEPS_MAX, so a run that waits for ever fails
+// instead of hanging) and a signal seam the test fires through `state.handler`.
+const SLEEPS_MAX = 20;
 function cliDeps(w, extra = {}) {
   const out = [];
   const state = { slept: [], offCalled: false, handler: null };
@@ -218,11 +223,11 @@ function cliDeps(w, extra = {}) {
     env: { PATH: process.env.PATH, HOME: w.home, CLAUDE_TWEAKS_ENGINE_DIR: w.dir },
     exec: (file, args, o) => (file === 'git' && args[0] === 'remote' ? { code: 0, signal: null, stdout: 'https://github.com/acme/widgets.git\n', stderr: '', error: null } : w.exec(file, args, o)),
     createGithub: () => w.github, pid: w.pid, bootId: 'boot-A', alive: (pid) => w.alivePids.has(pid), now: () => new Date(w.now),
-    sleep: async (ms) => { state.slept.push(ms); },
+    sleep: async (ms) => { if (state.slept.push(ms) > SLEEPS_MAX) throw new Error(`the engine slept more than ${SLEEPS_MAX} times`); },
     onSignal: (handler) => { state.handler = handler; return () => { state.offCalled = true; }; },
     launchWorker: w.launch, runTestCommand: w.testRunner, workerDeps: w.workerDeps, machine: 'machine-a', ...extra,
   };
   return { deps, out, state };
 }
 
-module.exports = { world, runWith, cliDeps, cardText, goodIssue, SLUG, HOST, MACHINE, START, SKILL_DOC, TOKEN };
+module.exports = { world, runWith, cliDeps, cardText, goodIssue, SLUG, HOST, MACHINE, MACHINE_ID, START, SKILL_DOC, TOKEN };

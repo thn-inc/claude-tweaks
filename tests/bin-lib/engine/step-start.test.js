@@ -178,6 +178,81 @@ test('a working copy lost after the worker passed is no empty change: Build star
   assert.strictEqual(w2.cp().roundTrips, 1);
 });
 
+const CARD = '.claude-tweaks/project-card.yml';
+const went = (w) => w.events().map((e) => `${e.kind}:${e.step || ''}${e.reason ? `:${e.reason}` : ''}`);
+const ONE_BUILD = ['planned:admit', 'finished:workspace', 'started:implement', 'finished:implement', 'finished:commit', 'finished:affected'];
+const commitsOf = (w) => w.sh(w.bare, 'rev-list', '--count', `${w.cp().base}..${w.cp().branch}`);
+
+test('a failed read of GitHub after Build keeps the finished worker: the pass is recorded, one line, and the next run goes on with no second worker', async (t) => {
+  const w = world(t);
+  w.queue.push({ ...edit(), act: ({ workDir }) => { append(workDir, 'kept'); w.files.get(CARD).down = true; } });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'github'], JSON.stringify(r));
+  assert.strictEqual(w.lines.filter((l) => l.includes('GitHub could not be read')).length, 1);
+  assert.ok(passedUnchecked(w.cp()));
+  assert.deepStrictEqual([w.cp().engine, w.cp().worker, w.cp().ends], [null, null, []]);
+  assert.deepStrictEqual(went(w), ONE_BUILD.slice(0, 4), 'the worker finished, and nothing waits');
+  await go(w); // still down
+  assert.strictEqual(w.launches.length, 1);
+  delete w.files.get(CARD).down;
+  second(w);
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual(w.launches.length, 1);
+  assert.deepStrictEqual(went(w), ONE_BUILD);
+  assert.strictEqual(commitsOf(w), '1');
+});
+
+test('a kill after the pass is recorded, before, during and after the checks: no second worker, one commit, one event per move', async (t) => {
+  const passed = (w) => fs.existsSync(path.join(w.itemDir, 'checkpoint.json')) && passedUnchecked(w.cp());
+  const die = () => { throw new Error('killed here'); };
+  const atGit = (word) => (w) => ({ deps: { exec: (f, a, o) => (f === 'git' && a.includes(word) && passed(w) ? die() : w.exec(f, a, o)) } });
+  const windows = {
+    'before the checks': (w) => ({ deps: { between: () => { if (passed(w)) die(); } } }),
+    'as the start is established': atGit('read-tree'),
+    'as the tree is staged': atGit('write-tree'),
+    'at the read of the project card': (w) => { const real = w.github.fileAtMain; return { ctx: { github: { ...w.github, fileAtMain: (...a) => (passed(w) ? die() : real(...a)) } } }; },
+    'after the checks, before the intent to commit': atGit('symbolic-ref'),
+    'after the intent to commit': atGit('commit-tree'),
+  };
+  for (const [name, how] of Object.entries(windows)) {
+    const w = world(t);
+    w.queue.push(edit('kept'));
+    const r = await go(w, how(w));
+    assert.strictEqual(r.end, 'faulted', name);
+    assert.ok(passed(w), name);
+    assert.deepStrictEqual(went(w), ONE_BUILD.slice(0, 4), name);
+    const tree = w.cp().startTree;
+    second(w);
+    assert.strictEqual((await go(w)).end, 'tested', name);
+    assert.strictEqual(w.launches.length, 1, name);
+    assert.strictEqual(commitsOf(w), '1', name);
+    assert.strictEqual(w.sh(w.bare, 'rev-parse', `${w.cp().branch}^{tree}`), tree, name);
+    assert.deepStrictEqual(went(w), ONE_BUILD, name);
+  }
+});
+
+test('the verdicts of the checks are the same after a kill among them: a screens hold, and one trip for a convention not read', async (t) => {
+  const down = (w, file) => { w.files.get(file).down = true; return () => { delete w.files.get(file).down; }; };
+  const w = world(t);
+  w.queue.push({ ...edit(), act: ({ workDir }) => { append(workDir, 'x'); const f = w.files.get(CARD); w.files.set(CARD, { ...f, text: f.text.replace('screens: []', 'screens:\n  - src/**'), down: true }); } });
+  assert.strictEqual((await go(w)).reason, 'github');
+  delete w.files.get(CARD).down;
+  second(w);
+  assert.strictEqual((await go(w)).reason, 'screen-path');
+  assert.deepStrictEqual(went(w).slice(3), ['finished:implement', 'held:implement:screen-path']);
+  for (const file of [CARD, SKILL_DOC]) {
+    const w2 = world(t);
+    let up;
+    w2.queue.push({ ...skill('v1'), act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'plugin', 'skills', 'x.md'), 'v1\n'); up = down(w2, file); } }, skill('v2', [SKILL_DOC]));
+    assert.strictEqual((await go(w2)).reason, 'github', file);
+    up();
+    second(w2);
+    assert.strictEqual((await go(w2)).end, 'tested', file);
+    assert.deepStrictEqual([w2.launches.length, w2.cp().roundTrips], [2, 1], file);
+    assert.deepStrictEqual(went(w2).filter((x) => x.startsWith('sent-back')), ['sent-back:implement:convention-not-read'], file);
+  }
+});
+
 test('a working copy put back or written to after the worker passed: what is committed is the tree that passed', async (t) => {
   for (const [how, tamper] of [
     ['a survivor wrote to it', (w) => { append(w.workDir, 'survivor'); fs.writeFileSync(path.join(w.workDir, 'extra.txt'), 'x'); }],
@@ -301,8 +376,8 @@ test('a checkpoint whose commit was never pushed and is gone waits for a person:
 
 // ---- a throw between the end of a worker, or of Test, and its move (I5) ----
 
-test('a nested repository after a ceiling or a partial card: one closing event with the tokens, waiting setup, no try used, and no restart is counted later', async (t) => {
-  for (const end of [{ outcome: 'ceiling', reason: 'turns' }, {}]) {
+test('a nested repository after a ceiling or a partial card: one closing event with the tokens, waiting setup with what to do, no try used, and no restart is counted later', async (t) => {
+  for (const end of [{ outcome: 'ceiling', reason: 'turns' }, {}, { card: cardText('done') }]) {
     const w = world(t);
     const nested = path.join(w.workDir, 'sub', '.git');
     w.queue.push({ act: () => fs.mkdirSync(nested, { recursive: true }), card: cardText('partial'), tokens: 321, ...end });
@@ -310,8 +385,12 @@ test('a nested repository after a ceiling or a partial card: one closing event w
     assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
     const cp = w.cp();
     assert.deepStrictEqual([cp.engine, cp.worker, cp.ends], [null, null, []]);
-    const closing = w.events().filter((e) => e.kind === 'interrupted');
-    assert.deepStrictEqual(closing.map((e) => [e.reason, e.worker.tokens.input]), [['launch-error', 321]]);
+    // the worker's own end, then the wait: what failed is the check, and the launcher said nothing of an error
+    const [closing, after] = w.events().slice(-2);
+    assert.deepStrictEqual([closing.kind, closing.outcome, closing.reason, closing.worker.tokens.input, after.kind], ['finished', end.outcome || 'ended', end.reason, 321, 'waiting']);
+    assert.ok(!kinds(w).includes('interrupted'));
+    assert.ok(r.text.includes('remove it from the item\'s work/ folder') && r.text.includes('sub/.git'), r.text);
+    assert.ok(w.lines.some((l) => l.includes('remove it from the item\'s work/ folder')));
     const wait = w.events().find((e) => e.kind === 'waiting');
     assert.deepStrictEqual([wait.station, wait.step], ['build', 'implement']);
     fs.rmSync(path.dirname(nested), { recursive: true });
@@ -321,6 +400,16 @@ test('a nested repository after a ceiling or a partial card: one closing event w
     assert.ok(!w.events().some((e) => e.reason === 'engine-restart'));
     assert.deepStrictEqual(tryNumbers(w), [1, 1]);
   }
+});
+
+test('a worker that ended with no readable account of its tokens is closed with no block, as a fault of the setup: a finished event would need one', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  const r = await go(w, { deps: { launchWorker: async (o) => { const l = await w.launch(o); fs.rmSync(l.tallyFile); fs.symlinkSync(path.join(w.root, 'elsewhere'), l.tallyFile); w.queue.push({}); return { ...l, block: null }; } } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.strictEqual(w.cp().engine, null);
+  const last = w.events().filter((e) => e.step === 'implement' && e.kind !== 'started' && e.kind !== 'waiting');
+  assert.deepStrictEqual(last.map((e) => [e.kind, e.reason, e.worker]), [['interrupted', 'launch-error', undefined]]);
 });
 
 test('a launcher that answers with nothing after its worker wrote a tally: the tokens are counted from the tally', async (t) => {
@@ -497,15 +586,21 @@ test('a stop of the engine is seen before the next phase, before a launch and be
   }
 });
 
-test('a stop that takes down the checks after a worker, or the restore after Test, is the stop: the interrupted event says engine-restart', async (t) => {
+test('a stop that takes down the checks after a worker, or the restore after Test, is the stop, not a fault: the worker\'s own end is recorded, and Test\'s interrupted event says engine-restart', async (t) => {
   const dies = { code: null, signal: 'SIGINT', stdout: '', stderr: '', error: 'killed by SIGINT' };
   let w = world(t);
   let ctl = new AbortController();
   w.queue.push({ ...edit(), tokens: 400 });
   let r = await go(w, { signal: ctl.signal, deps: { exec: (f, a, o) => { if (f === 'git' && a.includes('add')) { ctl.abort('engine-restart'); return dies; } return w.exec(f, a, o); } } });
   assert.strictEqual(r.end, 'interrupted');
-  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'interrupted').map((e) => [e.reason, e.worker.tokens.input]), [['engine-restart', 400]]);
+  assert.deepStrictEqual(w.events().slice(-1).map((e) => [e.kind, e.outcome, e.worker.tokens.input]), [['finished', 'ended', 400]]);
   assert.strictEqual(w.cp().engine, null);
+  // a launcher that says nothing because the stop took it down: the stop's word
+  w = world(t);
+  ctl = new AbortController();
+  r = await go(w, { signal: ctl.signal, deps: { launchWorker: async () => { ctl.abort('engine-restart'); throw new Error('killed'); } } });
+  assert.strictEqual(r.end, 'interrupted');
+  assert.deepStrictEqual(w.events().slice(-1).map((e) => [e.kind, e.reason]), [['interrupted', 'engine-restart']]);
   w = world(t);
   ctl = new AbortController();
   w.queue.push(edit());

@@ -693,7 +693,7 @@ test('afterBuild: a stream cut mid-line returns incompleteStream and reports no 
   assert.deepStrictEqual(r, { incompleteStream: true });
 });
 
-test('afterBuild: assertNoNestedRepo runs first, before any add; the card file is removed; done with no change reads as none', () => {
+test('afterBuild: assertNoNestedRepo runs first, before any add; the card file is removed; no change is said', () => {
   const w = world();
   fs.mkdirSync(path.join(w.workDir, 'nested', '.git'), { recursive: true });
   const mark = w.calls.length;
@@ -701,12 +701,22 @@ test('afterBuild: assertNoNestedRepo runs first, before any add; the card file i
   assert.ok(!w.calls.slice(mark).includes('add'), 'no add ran over a nested repository');
   fs.rmSync(path.join(w.workDir, 'nested'), { recursive: true, force: true });
   fs.writeFileSync(path.join(w.workDir, CARD_FILE), cardText());
-  const none = build.afterBuild({ ctx: w.ctx(), workerStreams: [streamFile(w, [RESULT])], status: 'done' });
+  const none = after(w, streamFile(w, [RESULT]));
   assert.deepStrictEqual(none.changed, [], 'the card is in no diff');
-  assert.strictEqual(none.status, 'none');
   assert.strictEqual(none.noChange, true);
   edit(w, 'a.txt');
-  const done = build.afterBuild({ ctx: w.ctx(), workerStreams: [streamFile(w, [RESULT])], status: 'done' });
-  assert.strictEqual(done.status, 'done');
-  assert.strictEqual(build.afterBuild({ ctx: w.ctx(), workerStreams: [streamFile(w, [RESULT])], status: 'partial' }).status, 'partial');
+  assert.strictEqual(after(w, streamFile(w, [RESULT])).noChange, false);
+});
+
+test('builtTree: the tree, its changes and whether the last stream is whole, with no project card and no material', () => {
+  const w = world();
+  const { exec, github, workDir, base } = w.ctx();
+  const ctx = { exec, github, workDir, base };
+  const whole = streamFile(w, [RESULT]);
+  assert.deepStrictEqual([build.builtTree({ ctx, workerStreams: [whole] }).noChange, build.builtTree({ ctx, workerStreams: [] })], [true, { incompleteStream: true }]);
+  edit(w, 'a.txt');
+  const built = build.builtTree({ ctx, workerStreams: [whole] });
+  assert.deepStrictEqual([built.changed, built.noChange], [['a.txt'], false]);
+  assert.strictEqual(built.tree, after(w, whole).tree);
+  assert.deepStrictEqual(build.builtTree({ ctx, workerStreams: [whole, path.join(workDir, 'no-such-stream')] }), { incompleteStream: true });
 });

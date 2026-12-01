@@ -170,7 +170,7 @@ function assertNoNestedRepo({ exec, github, workDir }) {
       const here = rel ? `${rel}/${e.name}` : e.name;
       if (e.name.toLowerCase() === '.git') {
         if (rel === '' && e.name === '.git') continue; // the clone's own
-        refuse(`${here} is a nested git repository, link or file`);
+        refuse(`a nested git repository, link or file; remove it from the item's work/ folder: ${here}`); // the path last: it may be cut
       }
       let dir = e.isDirectory();
       if (!dir && !e.isFile() && !e.isSymbolicLink()) {

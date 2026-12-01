@@ -13,7 +13,7 @@ const { runItem, sweepLeftovers, isRestart } = require(path.join(LIB, 'engine', 
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
-const { world, runWith, cardText, goodIssue, SLUG, MACHINE, SKILL_DOC } = require('./engine-world');
+const { world, runWith, cardText, goodIssue, SLUG, MACHINE, MACHINE_ID, SKILL_DOC } = require('./engine-world');
 
 const go = (w, extra) => runWith(w, runItem, extra);
 const edit = (text = 'x', card = cardText('done')) => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${text}\n`), card });
@@ -693,18 +693,18 @@ test('a worker with outcome died and reason launch-error is a fault of the setup
   assert.strictEqual((await go(w)).end, 'tested');
 });
 
-test('the checks after Build failing is a fault of the setup: one closing event with the tokens, waiting setup, the item stays, and the next run does not count a restart', async (t) => {
+test('a check after Build that cannot be made is a wait of the setup at that step: the worker\'s end is recorded, and the next run goes on from its tree with no second worker', async (t) => {
   const w = world(t);
   w.queue.push({ ...edit('checked'), tokens: 333, act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// c\n'); w.files.delete('.claude-tweaks/project-card.yml'); } });
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
   const cp = w.cp();
-  assert.deepStrictEqual([cp.engine, cp.worker, cp.ends, cp.last], [null, null, [], { station: 'schedule', step: 'workspace', try: 1 }]);
-  assert.deepStrictEqual(seq(w).slice(-3), ['started:build.implement#1', 'interrupted:build.implement#1:launch-error', 'waiting:build.implement:setup']);
-  assert.strictEqual(w.events().find((e) => e.kind === 'interrupted').worker.tokens.input, 333);
+  assert.deepStrictEqual([cp.engine, cp.worker, cp.ends, cp.last], [null, null, [], { station: 'build', step: 'implement', try: 1 }]);
+  assert.deepStrictEqual(seq(w).slice(-3), ['started:build.implement#1', 'finished:build.implement#1=ended', 'waiting:build.implement:setup']);
+  assert.strictEqual(w.events().find((e) => e.step === 'implement' && e.kind === 'finished').worker.tokens.input, 333);
   w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('affected: npm test', 'affected: npm test'), sha7: '3fa9c02' });
-  w.queue.push(edit('again'));
   assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual(w.launches.length, 1);
   assert.ok(!w.events().some((e) => e.reason === 'engine-restart'));
   assert.deepStrictEqual(w.cp().restarts, {});
   assert.deepStrictEqual(eventTokens(w), tallyTokens(w));
@@ -934,6 +934,23 @@ test('the machine name reaches the claim: an own engine claim on another machine
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['refused', 'claimed']);
   assert.strictEqual(MACHINE, 'machine-a');
+});
+
+test('the machine id reaches admit and the claim: a claim of this machine under another name is adopted, one of another machine is refused', async (t) => {
+  const seeded = (machine, host) => ({ content: JSON.stringify({ runId: '2026-11-29T090000-engine-7', claimedAt: '2026-11-30T09:00:00.000Z', ttlHours: 8760, host, machine }), sha: 'a'.repeat(40) });
+  const w = world(t);
+  w.blobs.set('claims/issue-7.json', seeded(MACHINE_ID, 'an-earlier-name'));
+  w.queue.push(edit());
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual(w.claimWrites, undefined, 'adopted, not written again');
+  const w2 = world(t);
+  w2.blobs.set('claims/issue-7.json', seeded('another-id', MACHINE));
+  assert.deepStrictEqual([(await go(w2)).reason, w2.launches.length], ['claimed', 0]);
+  const w3 = world(t);
+  w3.queue.push(edit());
+  await go(w3);
+  const blob = JSON.parse(w3.blobs.get('claims/issue-7.json').content);
+  assert.deepStrictEqual([blob.machine, blob.host], [MACHINE_ID, MACHINE]);
 });
 
 test('what the engine prints is one line each, with text from the issue collapsed', async (t) => {

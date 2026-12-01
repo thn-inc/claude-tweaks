@@ -480,6 +480,14 @@ test('remove deletes a working copy that holds a read-only directory (a module c
   assert.strictEqual(fs.existsSync(w.itemDir), false);
 });
 
+test('the refusal of a nested .git says what to do first, so a long path cuts the path and not the remedy', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const deep = path.join(r.workDir, 'a'.repeat(90), 'b'.repeat(90), '.git');
+  fs.mkdirSync(deep, { recursive: true });
+  assert.throws(() => ws.assertNoNestedRepo(w.ctx(r.workDir)), (e) => e.message.includes('remove it from the item\'s work/ folder: aaaa') && e.message.length <= 200);
+});
+
 test('stageTree refuses a nested repository that arrived between the check and `add -A`: the tree holds no gitlink', (t) => {
   const w = world(t);
   const r = w.make();

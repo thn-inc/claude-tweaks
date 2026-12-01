@@ -354,37 +354,43 @@ async function runBuild({ ctx, try: tryNo, material = {}, signal }) {
   };
 }
 
-// The checks after a worker. The order is the contract: assertNoNestedRepo, stageTree, changedFiles({ base, tree }) (one
-// snapshot, the tree being the only one a commit may hold), then the screens and the convention checks over exactly those
-// paths. ctx: exec, github, workDir, base, projectCard, material (what was handed). `workerStreams` are the output files
-// of every worker of the item, oldest first: the change list covers the whole item, so a document read on an earlier
-// visit counts. A stream with no `result` line (a worker stopped at a ceiling or killed, its last line perhaps cut) is
-// still evidence when it is an earlier worker's: each complete line is read, a Read counts when its tool_result is also
-// in the stream and is not an error, and a cut or unparseable line is ignored; an absent or unreadable earlier stream
-// adds nothing. The last worker's stream with no `result` line is `incompleteStream`, and so is no stream at all.
-// `status` is the card's word; `done` with no change against `base`
-// is returned as `none` (the worker built nothing).
-// -> { changed, tree, screens, missingConventions: [{ read, paths }], noChange, status? } | { incompleteStream: true }
-function afterBuild({ ctx, workerStreams, status }) {
-  const { exec, github, workDir, base, projectCard = {} } = ctx;
+// What a worker built, from the working copy and its stream alone (no read of GitHub): assertNoNestedRepo, stageTree,
+// changedFiles({ base, tree }) (one snapshot, the tree being the only one a commit may hold), and whether the last
+// worker's stream is whole. It is all that decides whether a worker passed.
+// -> { tree, changed, noChange } | { incompleteStream: true }
+function builtTree({ ctx, workerStreams }) {
+  const { exec, github, workDir, base } = ctx;
   const stuck = removeCardFile(workDir);
   if (stuck) throw new Error(stuck);
   workspace.assertNoNestedRepo({ exec, github, workDir });
   const tree = workspace.stageTree({ exec, github, workDir });
   const changed = workspace.changedFiles({ exec, github, workDir, base, tree });
-  const screens = paths.matching(changed, projectCard.screens || []);
-  const streams = Array.isArray(workerStreams) ? workerStreams : [];
-  const have = handedReads(ctx.material);
-  for (let i = 0; i < streams.length; i++) {
-    const seen = readsFromStream(streams[i], { workDir });
-    if (!seen.complete && i === streams.length - 1) return { incompleteStream: true };
-    for (const r of seen.complete ? seen.reads : seen.confirmed) have.add(r);
-  }
-  if (streams.length === 0) return { incompleteStream: true };
-  const missingConventions = paths.conventionsFor(changed, projectCard.conventions).filter((c) => !have.has(canonicalPath(c.read)));
-  const out = { changed, tree, screens, missingConventions, noChange: changed.length === 0 };
-  if (status !== undefined) out.status = status === 'done' && changed.length === 0 ? 'none' : status;
-  return out;
+  const last = Array.isArray(workerStreams) ? workerStreams[workerStreams.length - 1] : undefined;
+  if (last === undefined || !readsFromStream(last, { workDir }).complete) return { incompleteStream: true };
+  return { tree, changed, noChange: changed.length === 0 };
 }
 
-module.exports = { CARD_FILE, buildInput, checkLimits, handedReads, readCardFile, removeCardFile, readsFromStream, runBuild, afterBuild, collapse };
+// The checks after a worker: builtTree, then the screens and the convention checks over exactly its paths.
+// ctx: exec, github, workDir, base, projectCard, material (what was handed). `workerStreams` are the output files
+// of every worker of the item, oldest first: the change list covers the whole item, so a document read on an earlier
+// visit counts. A stream with no `result` line (a worker stopped at a ceiling or killed, its last line perhaps cut) is
+// still evidence when it is an earlier worker's: each complete line is read, a Read counts when its tool_result is also
+// in the stream and is not an error, and a cut or unparseable line is ignored; an absent or unreadable earlier stream
+// adds nothing. The last worker's stream with no `result` line is `incompleteStream`, and so is no stream at all.
+// -> { changed, tree, screens, missingConventions: [{ read, paths }], noChange } | { incompleteStream: true }
+function afterBuild({ ctx, workerStreams }) {
+  const { workDir, projectCard = {} } = ctx;
+  const built = builtTree({ ctx, workerStreams });
+  if (built.incompleteStream) return built;
+  const { changed } = built;
+  const have = handedReads(ctx.material);
+  for (const stream of workerStreams) {
+    const seen = readsFromStream(stream, { workDir });
+    for (const r of seen.complete ? seen.reads : seen.confirmed) have.add(r);
+  }
+  const screens = paths.matching(changed, projectCard.screens || []);
+  const missingConventions = paths.conventionsFor(changed, projectCard.conventions).filter((c) => !have.has(canonicalPath(c.read)));
+  return { ...built, screens, missingConventions };
+}
+
+module.exports = { CARD_FILE, buildInput, checkLimits, handedReads, readCardFile, removeCardFile, readsFromStream, runBuild, builtTree, afterBuild, collapse };

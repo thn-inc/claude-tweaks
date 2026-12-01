@@ -67,8 +67,8 @@ function makeState({ ctx, deps, signal }) {
     ctx, deps, signal, dir: ctx.dir, slug: ctx.slug, number: ctx.number, where: `${ctx.slug}#${ctx.number}`,
     itemDir, workDir: path.join(itemDir, 'work'), outDir: path.join(itemDir, 'workers'),
     settingsDir: deps.settingsDir || path.join(ctx.dir, 'settings'), proc: ctx.process, who: account, account: account.name,
-    exec: deps.exec, github: ctx.github, machine: ctx.machine || deps.machine || os.hostname(), unchecked: ctx.unchecked === true,
-    pid: deps.pid, bootId, alive: deps.alive, chk: null, scrub: pathScrubber(ctx.dir),
+    exec: deps.exec, github: ctx.github, machine: ctx.machine || deps.machine || os.hostname(), machineId: ctx.machineId, unchecked: ctx.unchecked === true,
+    pid: deps.pid, bootId, alive: deps.alive, scrub: pathScrubber(ctx.dir),
   };
   s.say = (text) => { if (deps.print) deps.print(collapse(`#${ctx.number}  ${text}`, 300)); };
   s.now = () => toMs(ctx.now);
