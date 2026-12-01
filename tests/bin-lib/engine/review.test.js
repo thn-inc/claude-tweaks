@@ -255,6 +255,27 @@ test('a second call finds the marked issue and creates none (a restart between c
   assert.strictEqual(w.created.length, 1);
 });
 
+test('a restart right after the create is found by the list while the search index lags', (t) => {
+  const w = world(t, { searchLag: 1 });
+  fileIt(w);
+  assert.deepStrictEqual(fileIt(w), { ok: true, number: 900, found: true });
+  assert.strictEqual(w.created.length, 1);
+});
+
+test('an older issue with the same marker but another finding text is not a hit', (t) => {
+  const w = world(t);
+  fileIt(w, { ...FILED, text: 'An older run found something else.' });
+  const r = fileIt(w);
+  assert.deepStrictEqual(r, { ok: true, number: 901, found: false });
+  assert.strictEqual(w.created.length, 2);
+});
+
+test('a backtick in where cannot close the Where code span', (t) => {
+  const w = world(t);
+  fileIt(w, { ...FILED, where: 'src/a`b.js:3' });
+  assert.ok(w.created[0].body.includes('Where: `` src/a`b.js:3 ``'));
+});
+
 test('a marked issue older than the newest 100 is found by the search and none is created', (t) => {
   const w = world(t);
   fileIt(w);

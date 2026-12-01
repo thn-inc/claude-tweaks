@@ -115,7 +115,7 @@ function world(t, opts = {}) {
         if (w.searchFails) return bad('HTTP 503 search is down');
         const q = decodeURIComponent(p.split('q=')[1] || '');
         const text = (/"([^"]*)"/.exec(q) || [])[1] || '';
-        return ok(JSON.stringify({ items: w.created.filter((i) => i.body.includes(text)).map(({ number, body }) => ({ number, body })) }));
+        return ok(JSON.stringify({ items: w.created.slice(0, Math.max(0, w.created.length - (w.searchLag || 0))).filter((i) => i.body.includes(text)).map(({ number, body }) => ({ number, body })) }));
       }
       m = /^repos\/[^/]+\/[^/]+\/issues(?:\?.*)?$/.exec(p);
       if (m && method === 'GET') {
