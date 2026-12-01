@@ -57,7 +57,10 @@ function readInstalledVersion({ env, homedir, readFile, realpath, cwd }) {
   }
 }
 
-const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+function byText(a, b) {
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+}
 
 // A new array: every merge grant before every build-only grant; within each, the oldest grant first (ISO text compares as
 // time), an unknown grant time last; ties by issue number, then repository.

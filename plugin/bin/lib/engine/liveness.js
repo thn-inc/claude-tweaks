@@ -47,7 +47,6 @@ function startLiveness({ dir, now, every, ms = TOUCH_MS, Worker }) {
     if (typeof timer.unref === 'function') timer.unref();
     return () => clearInterval(timer);
   };
-  let cancel;
   try {
     const WorkerClass = Worker || require('node:worker_threads').Worker;
     const worker = new WorkerClass(path.join(__dirname, 'liveness-worker.js'), { workerData: { dir, ms } });
@@ -57,15 +56,13 @@ function startLiveness({ dir, now, every, ms = TOUCH_MS, Worker }) {
     const lost = () => { if (!stopped && !fallback) fallback = mainThread(); };
     worker.on('error', lost);
     worker.on('exit', lost);
-    cancel = () => {
+    return () => {
       stopped = true;
       if (fallback) { fallback(); fallback = null; }
       worker.terminate().catch(() => {});
     };
-    return cancel;
   } catch {
-    cancel = mainThread();
-    return cancel;
+    return mainThread();
   }
 }
 
