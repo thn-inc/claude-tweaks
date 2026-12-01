@@ -177,7 +177,7 @@ const knownSteps = (proc) => new Set(stepsWhere(proc, () => true).keys());
 // the { station, step } an event and a checkpoint's `last` carry. The step machine spells no station itself.
 const STEPS = Object.freeze(Object.fromEntries(Object.entries({
   ADMIT: 'schedule.admit', CLAIM: 'schedule.claim', WORKSPACE: 'schedule.workspace', IMPLEMENT: 'build.implement', COMMIT: 'build.commit', AFFECTED: 'test.affected', READ: 'review.read',
-  OPEN: 'merge.open', CI: 'merge.ci', FACTS: 'merge.facts', LAND: 'merge.land', CLEAN_UP: 'merge.clean-up',
+  OPEN: 'merge.open', CI: 'merge.ci', FACTS: 'merge.facts', LAND: 'merge.land', CLEAN_UP: 'merge.clean-up', ASK: 'accept.ask',
 }).map(([name, key]) => {
   const [station, step] = key.split('.');
   return [name, Object.freeze({ station, step })];
