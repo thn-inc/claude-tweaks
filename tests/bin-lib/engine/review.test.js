@@ -772,3 +772,142 @@ test('a kill after the pass was merged and before the route ended does not merge
   assert.strictEqual(w.created.length, 1);
   assert.strictEqual(w.reviewLaunches.length, 1);
 });
+
+// ---- the final review's fixes ----
+
+test('a where written as the working copy\'s absolute path, its real path, or with the diff\'s b/ is inside its hunk', { skip: process.platform === 'win32' && 'a directory symlink needs privileges on Windows' }, () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-where-')));
+  RV_ROOTS.push(root);
+  const real = path.join(root, 'real-work');
+  fs.mkdirSync(real);
+  const link = path.join(root, 'work');
+  fs.symlinkSync(real, link, 'dir');
+  const state = (where) => F.mergePass(null, reply([finding({ ship: false, where })]), { hunks: HUNKS, worker: 'w', workDir: link }).findings[0].state;
+  assert.strictEqual(state(`${link}/src/a.js:2`), 'open');
+  assert.strictEqual(state(`${real}/src/a.js:2`), 'open');
+  assert.strictEqual(state('b/src/a.js:2'), 'open');
+  assert.strictEqual(state('a/src/a.js:2'), 'open');
+  assert.strictEqual(state(`${link}/src/a.js:9`), 'filing', 'a line outside the hunk is still outside');
+  assert.ok(F.sameWhere(`${real}/src/other.js:4`, 'src/other.js:4', { workDir: link }), 'one defect however its path is written');
+});
+
+test('an inside ship-no finding at the working copy\'s absolute path is sent back, never filed', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt(), editIt('y'));
+  w.reviewQueue.push(passWith([{ ...INSIDE_NO, where: `${w.workDir}/src/a.js:2` }]), passWith([], { f1: 'fixed' }));
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.created.length, 0);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, 1);
+  assert.strictEqual(findingsDoc(w).findings[0].state, 'fixed');
+});
+
+test('a filed body and title hold no local path: the item state\'s scrub runs over where and text', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  const home = os.homedir();
+  w.reviewQueue.push(passWith([{ ...OUTSIDE, where: `${w.workDir}/src/other.js:9`, text: `The cache at ${w.dir}/cache and ${home}/x ignore the locale.` }]));
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.created.length, 1);
+  const { body, title } = w.created[0];
+  for (const local of [w.dir, w.workDir, home]) assert.ok(!body.includes(local) && !title.includes(local), `${body}\n${title}`);
+  assert.ok(body.includes('<engine folder>/cache'), body);
+});
+
+test('a filed issue cannot mention an account or link an issue from the reviewer\'s text; its marker is exact', (t) => {
+  const w = world(t);
+  const f = { ...FILED, text: 'The @param of @types/node is wrong; see #12 and acme/x#3. Mail a@b.example.' };
+  fileIt(w, f);
+  const { body, title } = w.created[0];
+  for (const s of [body, title]) {
+    assert.ok(!/@[A-Za-z]/.test(s), s);
+    assert.ok(s.includes('@‍param') && s.includes('#‍12'), s);
+  }
+  assert.ok(!/#1[0-9]|#3/.test(body.replace(/\n[^\n]*$/, '')), body);
+  assert.ok(body.includes('#‍3'));
+  assert.strictEqual(body.split('\n').pop(), F.markerOf({ slug: SLUG, number: 7, id: 'f1' }));
+  assert.ok(body.startsWith('The engine\'s reviewer of #7 found'), 'the engine\'s own reference to the item stays a link');
+  assert.deepStrictEqual(fileIt(w, f), { ok: true, number: 900, found: true }, 'a restart still finds it');
+});
+
+test('a reply with more new outside defects to file than the limit holds the item and files nothing', async (t) => {
+  assert.strictEqual(F.MAX_NEW_FILINGS, 5);
+  const six = Array.from({ length: 6 }, (_, i) => ({ ...OUTSIDE, where: `src/other.js:${i + 1}`, text: `Outside defect ${i + 1}.` }));
+  const w = world(t);
+  w.queue.push(editIt());
+  w.reviewQueue.push(passWith(six));
+  const r = await goItem(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'findings-over-limit']);
+  assert.match(r.text, /6 outside defects to file; the limit is 5/);
+  assert.strictEqual(w.created.length, 0);
+  const held = w.events().find((e) => e.kind === 'held');
+  assert.deepStrictEqual([held.station, held.step], ['review', 'read']);
+  // five, and two at one path:line counting once, are within it
+  const w2 = world(t);
+  w2.queue.push(editIt());
+  w2.reviewQueue.push(passWith([...six.slice(0, 5), { ...six[0], text: 'The same line again.' }]));
+  assert.strictEqual((await goItem(w2)).end, 'reviewed');
+  assert.strictEqual(w2.created.length, 5);
+});
+
+test('a diff over git\'s output buffer holds diff-too-large and starts no worker, not a fault', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  const real = w.exec;
+  w.exec = (file, args, o) => (file === 'git' && args.includes('diff') && args.includes('--no-ext-diff')
+    ? { code: null, signal: 'SIGTERM', stdout: 'x'.repeat(10), stderr: '', error: 'ENOBUFS' }
+    : real(file, args, o));
+  const r = await goItem(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'diff-too-large']);
+  assert.strictEqual(w.reviewLaunches.length, 0);
+});
+
+test('readFindings: a findings.json that does not parse, or has the wrong shape, throws naming the file', () => {
+  const dir = scratchDir('review-bad-');
+  assert.strictEqual(F.readFindings(dir), null);
+  fs.writeFileSync(path.join(dir, F.FINDINGS_FILE), 'not json{');
+  assert.throws(() => F.readFindings(dir), /findings\.json does not parse/);
+  fs.writeFileSync(path.join(dir, F.FINDINGS_FILE), '{"v":1,"findings":"x"}');
+  assert.throws(() => F.readFindings(dir), /findings\.json is not valid/);
+});
+
+test('an unparseable or wrong-shaped findings.json waits (setup) at review·read and is never written over', async (t) => {
+  for (const bad of ['not json{', '{"v":1,"findings":"x"}']) {
+    const w = world(t);
+    w.queue.push(editIt());
+    // written while the reviewer runs: the route finds it
+    w.reviewQueue.push({ act: () => fs.writeFileSync(path.join(w.itemDir, 'findings.json'), bad) });
+    const r = await goItem(w);
+    assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], bad);
+    assert.match(r.text, /findings\.json/);
+    assert.strictEqual(fs.readFileSync(path.join(w.itemDir, 'findings.json'), 'utf8'), bad);
+    const waiting = w.events().find((e) => e.kind === 'waiting');
+    assert.deepStrictEqual([waiting.station, waiting.step], ['review', 'read']);
+    assert.notStrictEqual(w.cp().reviewed, true);
+  }
+});
+
+test('the hold after the last try names the process data\'s tries count', async (t) => {
+  const proc = JSON.parse(JSON.stringify(shapes.loadProcess()));
+  proc.stations.review[0].tries = 3;
+  const w = world(t);
+  w.queue.push(editIt());
+  w.reviewQueue.push({ reply: 'no' }, { reply: 'no' }, { reply: 'no' });
+  const r = await goItem(w, { ctx: { process: proc } });
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'no-valid-card']);
+  assert.strictEqual(w.reviewLaunches.length, 3);
+  assert.match(r.text, /review · read used its 3 tries, each ending with no valid reply/);
+});
+
+test('a finding near the reply limit is cut in the issue body, which stays under 60000 characters; the finding keeps it whole', (t) => {
+  const w = world(t);
+  const f = { ...FILED, text: 'x'.repeat(64000) };
+  fileIt(w, f);
+  const { body } = w.created[0];
+  assert.ok(body.length < 60000, `${body.length}`);
+  assert.match(body, /\[The rest of this finding is cut here; the full text is in the engine's findings\.json for the item\.\]/);
+  assert.strictEqual(body.split('\n').pop(), F.markerOf({ slug: SLUG, number: 7, id: 'f1' }));
+  assert.strictEqual(f.text.length, 64000);
+  assert.deepStrictEqual(fileIt(w, f), { ok: true, number: 900, found: true }, 'a restart finds the cut body');
+});

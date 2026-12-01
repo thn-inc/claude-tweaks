@@ -8,7 +8,7 @@ Rules
 - Report a defect only when you can point to the line and say what goes wrong. No style remarks, no guesses.
 
 A finding has
-- where: path:line of the defect.
+- where: path:line of the defect, the path relative to the repository root as the diff names it, without its a/ or b/ (src/a.js:12).
 - text: one paragraph with the evidence: what the code does, and what goes wrong.
 - inside: true when the defect is in what this change touched, false when it was there before and is outside it.
 - ship: true when the maintainer would ship with it as it is, false when it must be fixed first.

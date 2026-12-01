@@ -515,15 +515,19 @@ async function reviewPhase(s, cp) {
   if (verdict.kind === 'fault') return silenceFault(s, cp, READ);
   if (verdict.kind === 'hold' || verdict.kind === 'gap') {
     const reason = verdict.kind === 'gap' ? 'no-valid-card' : verdict.reason;
-    return hold(s, reason, `${s.where}: review · read used both tries, each ending ${reason === 'ceiling' ? 'at a ceiling' : 'with no valid reply or a dead process'}`, { where: READ });
+    return hold(s, reason, `${s.where}: review · read used its ${step.tries} tries, each ending ${reason === 'ceiling' ? 'at a ceiling' : 'with no valid reply or a dead process'}`, { where: READ });
   }
   const tryNo = ends.length + 1;
   const gate = allowanceGate(s, READ);
   if (gate) return gate;
   ensureCopy(s, cp); // the diff is read from the working copy
-  const doc = findings.readFindings(s.itemDir);
+  const doc = readDoc(s);
   const open = findings.openFindings(doc);
-  const diff = workspace.diffText({ ...at(s), base: cp.base, commit: cp.commit });
+  let diff;
+  try { diff = workspace.diffText({ ...at(s), base: cp.base, commit: cp.commit }); } catch (err) {
+    if (err && err.code === 'too-large') return hold(s, 'diff-too-large', 'diff-too-large', { where: READ });
+    throw err;
+  }
   if (diff.length > step.material.diff) return hold(s, 'diff-too-large', 'diff-too-large', { where: READ });
   if (findings.openSize(doc) > step.material.finding) return hold(s, 'findings-over-limit', 'findings-over-limit', { where: READ });
   const material = { diff };
@@ -542,6 +546,11 @@ async function reviewPhase(s, cp) {
   return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: READ, ends });
 }
 
+// The item's findings.json, or null when there is none; one that is there but unreadable is a fault of the setup at review·read.
+function readDoc(s) {
+  try { return findings.readFindings(s.itemDir); } catch (err) { throw new SetupFault(messageOf(err), READ); }
+}
+
 // The passed reviewer's stream: runReview bumps `starts` before the launch, and nothing bumps it between the pass and the route.
 // A missing file reads as no reply (replyText's null).
 function lastReview(s, cp) {
@@ -553,7 +562,7 @@ function lastReview(s, cp) {
 // (`pass.worker` names the reviewer it came from); outside defects are filed one by one, each state written at once, so a
 // stop between them files none twice; then the open findings send the item back to Build, or none ends it reviewed.
 async function routePhase(s, cp) {
-  let doc = findings.readFindings(s.itemDir);
+  let doc = readDoc(s);
   const last = lastReview(s, cp);
   const merged = doc && doc.pass && doc.pass.worker === last.name;
   if (!merged) {
@@ -562,16 +571,20 @@ async function routePhase(s, cp) {
     if (!parsed.ok) return faulted(s, 'incomplete-stream', `${s.where}: the reviewer's stream is gone or its reply no longer parses, so it cannot be routed; nothing was changed`);
     ensureCopy(s, cp); // the diff is read from the working copy
     const hunks = findings.hunksOf(workspace.diffText({ ...at(s), base: cp.base, commit: cp.commit }));
-    doc = findings.mergePass(doc, parsed.reply, { hunks, worker: last.name });
+    doc = findings.mergePass(doc, parsed.reply, { hunks, worker: last.name, workDir: s.workDir });
     findings.writeFindings(s.itemDir, doc);
+  }
+  const due = findings.filingsDue(doc, { workDir: s.workDir });
+  if (due > findings.MAX_NEW_FILINGS) {
+    return hold(s, 'findings-over-limit', `${s.where}: the reviewer reported ${due} outside defects to file; the limit is ${findings.MAX_NEW_FILINGS} a pass, so none was filed`, { where: READ });
   }
   for (const f of doc.findings) {
     if (f.state !== 'filing') continue;
     // two outside defects at one path:line are one issue
-    const twin = doc.findings.find((o) => o !== f && findings.isFiled(o.state) && findings.sameWhere(o.where, f.where));
+    const twin = doc.findings.find((o) => o !== f && findings.isFiled(o.state) && findings.sameWhere(o.where, f.where, { workDir: s.workDir }));
     if (twin) f.state = twin.state;
     else {
-      const filed = findings.fileFinding({ github: s.github, slug: s.slug, number: s.number, finding: f });
+      const filed = findings.fileFinding({ github: s.github, slug: s.slug, number: s.number, finding: f, scrub: s.scrub });
       if (!filed.ok) return waitSetup(s, `an outside defect could not be filed: ${filed.detail}`, READ);
       f.state = `filed #${filed.number}`;
     }

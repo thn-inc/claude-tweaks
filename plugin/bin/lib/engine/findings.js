@@ -7,9 +7,14 @@ const files = require('./files');
 const { collapse } = files;
 const shapes = require('./shapes');
 const { canonicalPath } = require('../issues/blast-radius');
+const { canonicalRealpath } = require('../path-guard');
 
 const FINDINGS_FILE = 'findings.json';
 const MAX_REPLY_BYTES = 64 * 1024;
+// At most this many new issues from one pass: a reply over it holds the item before anything is filed.
+const MAX_NEW_FILINGS = 5;
+// An issue body stays under this many characters (GitHub refuses one over 65,536): a longer finding is cut in the body.
+const MAX_ISSUE_BODY = 60000;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -105,30 +110,45 @@ function hunksOf(diff) {
   return out;
 }
 
-const whereOf = (where) => {
+// The working copy's path and its real path, the forms an absolute where can start with (the reviewer's Read takes absolute paths).
+const rootsOf = (workDir) => {
+  if (!workDir) return [];
+  const forms = new Set([workDir, canonicalRealpath(workDir)].filter(Boolean).map((p) => canonicalPath(p).replace(/\/+$/, '')));
+  return [...forms].filter((p) => p.length > 1);
+};
+
+// A where as the diff's path and its line: the working copy's prefix dropped. -> { file, bare, line } | null, where `bare`
+// is the file without a diff's leading a/ or b/ (a repository can hold a real top-level a/ or b/, so both are kept).
+const whereOf = (where, roots = []) => {
   const m = /^(.+):(\d+)$/.exec(where);
-  return m ? { file: canonicalPath(m[1]), line: Number(m[2]) } : null;
+  if (!m) return null;
+  let file = canonicalPath(m[1]);
+  const root = roots.find((r) => file.startsWith(`${r}/`));
+  if (root) file = file.slice(root.length + 1);
+  const bare = /^[ab]\//.test(file) ? file.slice(2) : file;
+  return { file, bare, line: Number(m[2]) };
 };
 
 // Inside the diff only if the reviewer said so and, where the finding names a line, a hunk holds that line.
-function insideOf({ inside, where }, hunks) {
-  const at = whereOf(where);
+function insideOf({ inside, where }, hunks, { workDir } = {}) {
+  const at = whereOf(where, rootsOf(workDir));
   if (at === null) return inside;
-  const ranges = hunks.get(at.file) || [];
+  const ranges = hunks.get(at.file) || hunks.get(at.bare) || [];
   return inside && ranges.some(([first, last]) => at.line >= first && at.line <= last);
 }
 
 // Two wheres name one defect only when both are file:line and equal; a bare path or nothing says too little.
-const sameWhere = (a, b) => {
-  const x = whereOf(a);
-  const y = whereOf(b);
-  return x !== null && y !== null && x.file === y.file && x.line === y.line;
+const sameWhere = (a, b, { workDir } = {}) => {
+  const roots = rootsOf(workDir);
+  const x = whereOf(a, roots);
+  const y = whereOf(b, roots);
+  return x !== null && y !== null && x.bare === y.bare && x.line === y.line;
 };
 
 // A state that names the issue an outside defect was filed as.
 const isFiled = (state) => /^filed #\d+$/.test(String(state));
 
-function mergePass(prev, reply, { hunks, worker }) {
+function mergePass(prev, reply, { hunks, worker, workDir }) {
   const findings = ((prev && prev.findings) || []).map((f) => ({ ...f }));
   for (const f of findings) {
     if (f.state !== 'open') continue;
@@ -140,12 +160,12 @@ function mergePass(prev, reply, { hunks, worker }) {
   }, 0);
   const seen = findings.filter((f) => f.state === 'filing' || isFiled(f.state));
   for (const raw of reply.findings) {
-    const inside = insideOf(raw, hunks);
+    const inside = insideOf(raw, hunks, { workDir });
     let state;
     if (inside) state = raw.ship ? 'listed' : 'open';
     else if (raw.ship) state = 'listed';
     else {
-      const twin = seen.find((f) => sameWhere(f.where, raw.where));
+      const twin = seen.find((f) => sameWhere(f.where, raw.where, { workDir }));
       state = twin ? twin.state : 'filing';
     }
     next += 1;
@@ -160,10 +180,16 @@ const openFindings = (doc) => ((doc && doc.findings) || []).filter((f) => f.stat
 const openSize = (doc) => openFindings(doc).reduce((sum, f) => sum + f.text.length, 0);
 const findingMaterial = (doc) => openFindings(doc).map((f) => ({ read: `${f.id} at ${f.where}`, text: f.text }));
 
+// -> the file's document, or null when there is none. A file that is there but does not parse or has the wrong shape
+// throws: read as absent, the next pass would write over the states it holds.
 function readFindings(itemDir) {
   const text = files.readText(path.join(itemDir, FINDINGS_FILE));
   if (text === null) return null;
-  try { return JSON.parse(text); } catch { return null; }
+  let doc;
+  try { doc = JSON.parse(text); } catch (err) { throw new Error(`the item's ${FINDINGS_FILE} does not parse (${collapse(err.message, 120)})`); }
+  const checked = shapes.validateFindings(doc);
+  if (!checked.ok) throw new Error(`the item's ${FINDINGS_FILE} is not valid (${collapse(checked.errors.join('; '), 200)})`);
+  return doc;
 }
 
 function writeFindings(itemDir, doc) {
@@ -174,8 +200,16 @@ function writeFindings(itemDir, doc) {
 
 // True when the file is there, valid, and holds no open finding.
 function noOpenFinding(itemDir) {
-  const doc = readFindings(itemDir);
-  return doc !== null && shapes.validateFindings(doc).ok && openFindings(doc).length === 0;
+  let doc;
+  try { doc = readFindings(itemDir); } catch { return false; }
+  return doc !== null && openFindings(doc).length === 0;
+}
+
+// The issues a route would create: each `filing` finding, less those at the path:line of an earlier one or of a filed one.
+function filingsDue(doc, { workDir } = {}) {
+  const all = (doc && doc.findings) || [];
+  return all.filter((f, i) => f.state === 'filing'
+    && !all.some((o, j) => o !== f && (isFiled(o.state) || (o.state === 'filing' && j < i)) && sameWhere(o.where, f.where, { workDir }))).length;
 }
 
 // The marker that makes filing idempotent: it is the body's last line, visible so GitHub's search indexes it, and a restart finds the issue instead of filing again.
@@ -187,14 +221,31 @@ const parseJson = (text) => { try { return JSON.parse(text); } catch { return nu
 // A code span no backtick in the value can close: a fence longer than the value's longest backtick run, padded with spaces.
 const codeSpan = (v) => { const fence = '`'.repeat(Math.max(0, ...(String(v).match(/`+/g) || []).map((m) => m.length)) + 1); return `${fence} ${v} ${fence}`; };
 
+// The reviewer's text made inert for a public issue: a zero-width joiner after an @ that starts a mention and after a #
+// before digits, so it notifies no account and links no issue.
+const inert = (t) => String(t).replace(/@(?=[A-Za-z0-9_-])/g, '@‍').replace(/#(?=\d)/g, '#‍');
+
+// The finding's text as the body shows it: cut, with a line saying so, when the body would be over MAX_ISSUE_BODY.
+function shownText(text, room) {
+  if (text.length <= room) return text;
+  const note = `[The rest of this finding is cut here; the full text is in the engine's ${FINDINGS_FILE} for the item.]`;
+  let cut = text.slice(0, Math.max(0, room - note.length - 2));
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  return `${cut}\n\n${note}`;
+}
+
 // Files an outside defect as a new issue, once. Looks first (the list covers a restart seconds after a create, the search
 // one after more than 100 newer issues), and a failed lookup is a failure, never a create: it could file twice.
+// `scrub` names this machine's paths in the reviewer's where and text before either is made public.
 // -> { ok: true, number, found } | { ok: false, detail }.
-function fileFinding({ github, slug, number, finding }) {
+function fileFinding({ github, slug, number, finding, scrub = (t) => String(t) }) {
   const marker = markerOf({ slug, number, id: finding.id });
+  const text = inert(scrub(finding.text));
+  const head = [`The engine's reviewer of #${number} found this outside what that item changed.`, '', `Where: ${codeSpan(collapse(scrub(finding.where), 300))}`, ''].join('\n');
+  const shown = shownText(text, MAX_ISSUE_BODY - head.length - marker.length - 4);
   const lf = (s) => s.replace(/\r\n/g, '\n');
   // The marker must be a whole line (f1 is not f10), and the text is compared with line ends normalised.
-  const holds = (body) => lf(body).split('\n').some((l) => l.trim() === marker) && lf(body).includes(lf(finding.text));
+  const holds = (body) => lf(body).split('\n').some((l) => l.trim() === marker) && lf(body).includes(lf(shown));
   const hit = (items) => (Array.isArray(items) ? items.find((i) => i && !i.pull_request && typeof i.body === 'string' && holds(i.body)) : null);
   const list = github.api([`repos/${slug}/issues?state=all&sort=created&direction=desc&per_page=100`]);
   if (list.failure || list.status) return { ok: false, detail: collapse(`listing issues failed: ${list.error || list.failure || list.status}`, 200) };
@@ -205,8 +256,8 @@ function fileFinding({ github, slug, number, finding }) {
   if (search.failure || search.status) return { ok: false, detail: collapse(`searching issues failed: ${search.error || search.failure || search.status}`, 200) };
   const found = hit((parseJson(search.stdout) || {}).items);
   if (found) return { ok: true, number: found.number, found: true };
-  const title = `Seen while reviewing #${number}: ${collapse(finding.text, 80)}`;
-  const body = [`The engine's reviewer of #${number} found this outside what that item changed.`, '', `Where: ${codeSpan(finding.where)}`, '', finding.text, '', marker].join('\n');
+  const title = `Seen while reviewing #${number}: ${collapse(text, 80)}`;
+  const body = [head, shown, '', marker].join('\n');
   const made = github.api([`repos/${slug}/issues`, '--method', 'POST', '-f', `title=${title}`, '-f', `body=${body}`]);
   if (made.failure || made.status) return { ok: false, detail: collapse(`creating the issue failed: ${made.error || made.failure || made.status}`, 200) };
   const n = (parseJson(made.stdout) || {}).number;
@@ -215,6 +266,6 @@ function fileFinding({ github, slug, number, finding }) {
 }
 
 module.exports = {
-  markerOf, fileFinding, FINDINGS_FILE, MAX_REPLY_BYTES, parseReply, hunksOf, insideOf, sameWhere, isFiled, mergePass,
-  openFindings, openSize, findingMaterial, readFindings, writeFindings, noOpenFinding,
+  markerOf, fileFinding, FINDINGS_FILE, MAX_REPLY_BYTES, MAX_NEW_FILINGS, MAX_ISSUE_BODY, parseReply, hunksOf, insideOf, sameWhere,
+  isFiled, mergePass, openFindings, openSize, findingMaterial, readFindings, writeFindings, noOpenFinding, filingsDue,
 };
