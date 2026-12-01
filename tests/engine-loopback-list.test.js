@@ -60,10 +60,11 @@ function entriesWithoutLoopback(text) {
   const named = new Map(listEntries(text).map((e) => [e.entry, e.modules]));
   const bad = [];
   for (const entry of entries) {
-    if (suiteSources(entry).some((s) => LOOPBACK.test(s))) continue;
+    const sources = suiteSources(entry);
+    if (sources.some((s) => LOOPBACK.test(s))) continue;
     const modules = named.get(entry) || [];
     const listener = modules[modules.length - 1];
-    const own = suiteSources(entry).join('\n');
+    const own = sources.join('\n');
     // Chain semantics: the comment names a chain of modules from what the suite touches to the one that
     // listens. The LAST one must hold the loopback call; the suite must mention at least one of the chain,
     // by its repo-relative path or its file name with extension (`ports.js`), never the bare stem, which
