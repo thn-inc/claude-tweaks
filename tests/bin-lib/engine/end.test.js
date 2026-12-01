@@ -128,6 +128,35 @@ test('a pull request that cannot be closed keeps the claim and the folder and po
   assert.strictEqual(fs.existsSync(w.itemDir), false);
 });
 
+test('an issue claimed again since a failed post, with the close failing: nothing of the new claim is touched, and the repeat retries only the close', (t) => {
+  const { w } = seeded(t);
+  w.commentsDown = true; // the post fails after the close: the claim is released and its run id kept as claimRunId
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  w.commentsDown = false;
+  assert.strictEqual(typeof w.cp().ending.claimRunId, 'string');
+  assert.strictEqual(readyRemovals(w).length, 1);
+  // another run of this machine claims the issue again
+  assert.strictEqual(claim.claimIssue({ github: w.github, slug: SLUG, number: 7, runId: 'another-run', now: new Date(w.now), host: MACHINE, machine: MACHINE_ID }).ok, true);
+  const claimed = w.blobs.get('claims/issue-7.json').content;
+  const comments = w.comments.length;
+  w.pullsDown = true;
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  assert.strictEqual(w.cp().ending.commented, false, 'a failed close leaves commented false, so the next run finds the new claim again');
+  assert.strictEqual(readyRemovals(w).length, 1, 'ready is not taken from the issue claimed again');
+  assert.strictEqual(w.blobs.get('claims/issue-7.json').content, claimed, 'the new claim is untouched');
+  assert.ok(fs.existsSync(w.itemDir));
+  w.pullsDown = false;
+  const patches = w.pullPatches.length;
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop'); // a second repeat would find nothing left to do
+  assert.strictEqual(w.pullPatches.length, patches + 1, 'the repeat closes the pull request once');
+  assert.strictEqual(w.pulls.get(52).state, 'closed');
+  assert.strictEqual(w.comments.length, comments, 'no comment is posted');
+  assert.strictEqual(readyRemovals(w).length, 1, 'no ready is removed');
+  assert.strictEqual(w.blobs.get('claims/issue-7.json').content, claimed, 'the new claim is not released');
+  assert.strictEqual(fs.existsSync(w.itemDir), false, 'the end finished');
+});
+
 test('removeCopy removes only the working copy', (t) => {
   const { w } = seeded(t, { claimed: false });
   workspace.removeCopy(w.itemDir);

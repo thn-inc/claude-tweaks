@@ -20,10 +20,10 @@
 //        never posts it twice; a failed post writes `commented: false` back and says so. On a retry whose checkpoint has
 //        `ending.claimRunId` (step 4 recorded it), the claim is read first: when another live claim stands (the engine's own
 //        with another run id, or another machine's; never a tombstone, a stale or an absent one) the issue is active again, so
-//        the post and the release (step 4) are skipped, `commented: true` is written and step 5 finishes. A claim that cannot
-//        be read keeps the folder for the next run.
-//     3. a pull request on the checkpoint is closed, before step 2's comment that says it is; a failure keeps the claim and
-//        the folder (nothing more is done), and the next run repeats the end from here. A `stop` then removes `ready`
+//        the post, the removal of `ready` and the release (step 4) are skipped, `commented: true` is written once step 3's
+//        close went through, and step 5 finishes. A claim that cannot be read keeps the folder for the next run.
+//     3. a pull request on the checkpoint is closed, before step 2's comment that says it is; a failure does nothing more
+//        (the claim, when the end still holds it, and the folder stay), and the next run repeats the end from here. A `stop` then removes `ready`
 //        (the item returns to Shape); a removal that fails is said, and the claim and the folder are kept, so the next run
 //        repeats the end from here.
 //     4. the claim is released (claim.releaseClaim never throws). When that fails and the claim is still this machine's,
@@ -126,20 +126,23 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
     }
     if (supersededBy(seen, cp.ending.claimRunId)) {
       superseded = true;
-      cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: true } }, now); // nothing left to say
       print('the closing comment is not posted: the issue has been claimed again since');
     }
   }
-  // the pull request is closed before the comment that says so: a close that fails keeps the claim and the folder, and the
-  // next run repeats the end from here (a PATCH to a pull request already closed is harmless)
+  // the pull request is closed before the comment that says so: a close that fails changes nothing more (the claim, when
+  // this end still holds it, and the folder stay), and the next run repeats the end from here (a PATCH to a pull request
+  // already closed is harmless)
   if (cp && Number.isInteger(cp.pr)) {
     const closed = issues.closePull(github, slug, cp.pr);
     if (!closed.ok) {
-      print(`${collapse(closed.detail, 200)}; the claim is kept, and the next run closes it again`);
+      print(`${collapse(closed.detail, 200)}; the next run closes it again`);
       print(text);
       return { end: 'stopped', reason, text };
     }
   }
+  // superseded: nothing is left to say. Written only once the close went through, so a close that failed leaves
+  // `commented: false` and `claimRunId`, and the next run finds the issue claimed again and retries only the close.
+  if (superseded) cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: true } }, now);
   if (cp && !cp.ending.commented) {
     cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: true } }, now);
     const notPosted = () => checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: false } }, now);
