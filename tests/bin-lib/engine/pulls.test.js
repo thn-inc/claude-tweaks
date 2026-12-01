@@ -220,7 +220,7 @@ test('a slug that is not owner/name is refused before any call', () => {
   assert.strictEqual(gh.calls.length, 0);
 });
 
-test('squashMerge through the real createGithub: a 405 and a 409 on stderr are conflicts, another failure is not', () => {
+test('squashMerge through the real createGithub: a 409 is a conflict, a 405 is refused, another failure is neither', () => {
   const { createGithub } = require(path.join(LIB, 'engine', 'claim'));
   const os = require('node:os');
   const seam = (stderr) => createGithub({
