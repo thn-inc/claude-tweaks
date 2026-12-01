@@ -282,7 +282,8 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   }
 
   const others = siblings(dir, slug, number);
-  // an item with a pending question, held or not, waits for the maintainer: it gives up its place and counts as a question
+  // an item that waits for the maintainer (held, waiting at Accept, or with a pending question: checkpoint.waitsForYou)
+  // gives up its place and counts as a question
   const active = others.filter((o) => !waitsForYou(o) && !o.tested && !o.reviewed);
   if (active.length) return { ok: false, queued: true, text: `${active[0].item} is being worked in ${slug}` };
   const questions = others.filter(waitsForYou).length;

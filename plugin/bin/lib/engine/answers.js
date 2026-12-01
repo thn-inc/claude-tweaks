@@ -149,14 +149,18 @@ function readComment(github, slug, c, offers) {
   if (edited(c)) return { kind: 'edited' };
   return parsed;
 }
-// Whether the next pass of a held item with a pending question carries out an answer from its issue: one comment of
-// answerBatch that readComment reads as an answer. For `engine status` and the pause line, read while no engine carries
-// anything out (storyboard 2: an answer written while no engine runs waits on the issue). A failed read of the engine's
-// own account or the comments throws (GithubError); a permission that cannot be read is not an answer, as in carry.
+// Whether the next pass of an item with a pending question, held or waiting at Accept, carries out an answer from its issue:
+// one comment of answerBatch that readComment reads as an answer, or, at Accept, a verdict label of v6's an admin put on
+// (accept.js labelVerdict, the waiting pass's own reading). For `engine status` and the pause line, read while no engine
+// carries anything out (storyboard 2: an answer written while no engine runs waits on the issue). A failed read of the
+// engine's own account, the comments or the labels throws (GithubError); a permission that cannot be read is not an answer,
+// as in carry. accept.js is required when first called: it loads this file.
 function answerWaits(github, slug, number, cp) {
   if (!cp || !cp.question || !(cp.held || lazy().checkpoint.atAccept(cp))) return false;
   const me = pulls.viewerLogin(github);
-  return answerBatch(pulls.comments(github, slug, number), cp, me).some((c) => readComment(github, slug, c, cp.question.offers).kind === 'answer');
+  const all = pulls.comments(github, slug, number);
+  if (answerBatch(all, cp, me).some((c) => readComment(github, slug, c, cp.question.offers).kind === 'answer')) return true;
+  return !cp.held && require('./accept').labelVerdict(github, slug, number, cp, all, me).verdict !== null;
 }
 // The step the hold was raised at (the question's `where`); a question written before it had one, the item's last step.
 const whereOf = (cp) => {

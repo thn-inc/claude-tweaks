@@ -55,10 +55,11 @@ function clearPause(dir) {
 }
 
 // The checkpoints are checkpoint.readItems's (an item shaped "owner/repo#N"); a damaged one is the loop's to say.
-// The held items whose issue holds an answer the next pass carries out (answers.js answerWaits: carry's own reading of the
-// comments), read from GitHub, since a paused engine or none at all records nothing (storyboard 2). `githubOf(repo)` is
-// the GitHub of a repository. -> { items: [item], unread: [{ item, detail }] }: an item whose read failed is not counted and
-// is named in `unread`; nothing throws. answers.js is required here, when first called: it loads the modules that load this one.
+// The items with a pending question, held or waiting at Accept, whose issue holds an answer the next pass carries out
+// (answers.js answerWaits: carry's and the Accept waiting pass's own reading of the comments and verdict labels), read from
+// GitHub, since a paused engine or none at all records nothing (storyboard 2). `githubOf(repo)` is the GitHub of a
+// repository. -> { items: [item], unread: [{ item, detail }] }: an item whose read failed is not counted and is named in
+// `unread`; nothing throws. answers.js is required here, when first called: it loads the modules that load this one.
 function answersWaiting(dir, githubOf) {
   const { answerWaits } = require('./answers');
   const items = [];

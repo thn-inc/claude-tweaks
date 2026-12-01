@@ -686,3 +686,38 @@ test('the take-out answer of a take-out under way is not an answer that waits; a
   answer(w, 7, '/answer accept');
   assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine · 1 answer waits on #7 and is carried out when one next runs']);
 });
+
+// An item waiting at Accept with its question posted (the engine's own comment, so the verdict labels have a question time).
+const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+async function askedAtAccept(w) {
+  const id = ++w.commentIds;
+  w.comments.push({ number: 7, id, login: 'engine-bot', type: 'Bot', body: 'the question\n<!-- engine-accept widgets#7 q1 -->' });
+  await atAccept(w, { question: { id, kind: 'accept', offers: ['accept', 'change', 'take-out'] } });
+  w.permissions.boss = 'admin';
+}
+
+test('T11: a paused engine counts an /answer accept on an item waiting at Accept among the answers that wait', async (t) => {
+  const w = world(t);
+  await askedAtAccept(w);
+  quiet(w);
+  assert.strictEqual(await engine.run(['pause'], cli(w).deps), 0);
+  assert.deepStrictEqual(parts(ask(w)).floor, [pausedLine(0)]);
+  answer(w, 7, '/answer accept');
+  assert.deepStrictEqual(parts(ask(w)).floor, [pausedLine(1)]);
+});
+
+test('T11: an admin\'s verdict label put on while paused is an answer that waits; one of a non-admin is not', async (t) => {
+  const w = world(t);
+  await askedAtAccept(w);
+  quiet(w);
+  assert.strictEqual(await engine.run(['pause'], cli(w).deps), 0);
+  w.permissions.dev = 'write';
+  const label = (name, login) => {
+    w.issues.get(7).labels = [...w.issues.get(7).labels.filter((l) => l !== name), name];
+    w.events_.push({ id: ++w.eventIds, event: 'labeled', label: { name }, actor: { login, type: 'User' }, created_at: '2026-12-17T10:00:00Z' });
+  };
+  label(LABELS.ACCEPT_APPROVED, 'dev');
+  assert.deepStrictEqual(parts(ask(w)).floor, [pausedLine(0)]);
+  label(LABELS.ACCEPT_CHANGES_REQUESTED, 'boss');
+  assert.deepStrictEqual(parts(ask(w)).floor, [pausedLine(1)]);
+});

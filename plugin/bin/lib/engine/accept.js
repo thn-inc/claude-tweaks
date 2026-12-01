@@ -324,6 +324,20 @@ function verdictFromLabels({ events, labels, me, since, admin }) {
   return null;
 }
 
+// v6's verdict labels on the issue now, read for the question `cp.question` (its createdAt from `all`, the issue's comments)
+// -> { labels, verdict: 'accept' | 'changes-requested' | null }. The timeline is read only when a verdict label is on the
+// issue. The waiting pass and `engine status` (answers.answerWaits) read it the same way.
+function labelVerdict(github, slug, number, cp, all, me) {
+  const labels = issues.issueLabels(github, slug, number);
+  if (!labels.includes(ACCEPT_APPROVED) && !labels.includes(ACCEPT_CHANGES_REQUESTED)) return { labels, verdict: null };
+  const question = all.find((c) => c.id === cp.question.id);
+  const verdict = verdictFromLabels({
+    events: pulls.issueEvents(github, slug, number), labels, me, since: question ? question.createdAt : null,
+    admin: (actor) => whoseWord(github, slug, actor) === 'admin',
+  });
+  return { labels, verdict };
+}
+
 // The item's end at Accept, once its verdict is recorded: its waits ended and its folder removed. A pass that finds the
 // verdict recorded (a kill after the move) does only this: no event, no reply.
 function finish(s, verdict) {
@@ -635,19 +649,11 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
     seen = c.id;
   }
   if (seen !== null) put(s, { lastAnswer: seen });
-  const labels = issues.issueLabels(s.github, s.slug, s.number);
-  // the timeline is read only when a verdict label is on the issue
-  if (labels.includes(ACCEPT_APPROVED) || labels.includes(ACCEPT_CHANGES_REQUESTED)) {
-    const question = all.find((c) => c.id === cp.question.id);
-    const verdict = verdictFromLabels({
-      events: pulls.issueEvents(s.github, s.slug, s.number), labels, me, since: question ? question.createdAt : null,
-      admin: (actor) => whoseWord(s.github, s.slug, actor) === 'admin',
-    });
-    if (verdict !== null) {
-      if (await stopped(s.signal)) return interruptedEnd(s);
-      const [key, text] = verdict === 'accept' ? ['approved', REPLY_ACCEPT.approvedLabel(s.number)] : ['changes-requested', REPLY_ACCEPT.changesLabel];
-      return carryVerdict(s, cp, { verdict, byLabel: true, replied: () => reply(`q${cp.question.id}-${key}`, text) });
-    }
+  const { labels, verdict } = labelVerdict(s.github, s.slug, s.number, cp, all, me);
+  if (verdict !== null) {
+    if (await stopped(s.signal)) return interruptedEnd(s);
+    const [key, text] = verdict === 'accept' ? ['approved', REPLY_ACCEPT.approvedLabel(s.number)] : ['changes-requested', REPLY_ACCEPT.changesLabel];
+    return carryVerdict(s, cp, { verdict, byLabel: true, replied: () => reply(`q${cp.question.id}-${key}`, text) });
   }
   if (!labels.includes(ACCEPT_PENDING)) {
     const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
@@ -706,5 +712,5 @@ function ageText(ms) {
 }
 
 module.exports = {
-  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, verdictFromLabels, askAccept, takeOutStep, runAccept,
+  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept,
 };
