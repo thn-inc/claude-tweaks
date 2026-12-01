@@ -222,7 +222,7 @@ function checkFit(proc, { measuredBriefs = {} } = {}) {
 
 const EXAMPLES_DIR = path.join(ENGINE_DIR, 'examples');
 // The version each shape's examples carry (a validator accepts any integer >= 1).
-const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1, githubIdentity: 1, githubToken: 1, repositories: 1 };
+const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1, githubIdentity: 1, githubToken: 1, githubTokenReport: 1, repositories: 1 };
 
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
@@ -308,6 +308,9 @@ const FIELD_TYPES = Object.freeze({
   githubToken: Object.freeze({
     v: ['integer'], host: ['string'], repo: ['string'], login: ['string'], token: ['string'],
     expiresAt: ['string'], permissions: ['object'],
+  }),
+  githubTokenReport: Object.freeze({
+    v: ['integer'], writtenAt: ['string'], machine: ['string'], list: ['string'], repos: ['object'],
   }),
   projectCard: Object.freeze({
     card: ['integer'], engine: ['string'], 'merge-grants-from': ['string'], tests: ['object'], ci: ['object'],
@@ -656,6 +659,54 @@ function permissionsMissing(permissions) {
     || (ENGINE_PERMISSIONS[name] === 'write' && given[name] !== 'write'));
 }
 
+// The agent's report of what the hub said about each repository's token; entries are keyed by "owner/name".
+const REPORT_MACHINE = Object.freeze(['enrolled', 'no-hub-token']);
+const REPORT_LIST = Object.freeze(['ok', 'unreadable']);
+const REPORT_STATES = Object.freeze(['ok', 'hub-unreachable', 'no-hub-token', 'refused']);
+const TOKEN_REPORT_REQUIRED = Object.freeze(['v', 'writtenAt', 'machine', 'list', 'repos']);
+const REPORT_ENTRY_REQUIRED = Object.freeze(['state', 'since', 'at']);
+const REFUSED_ENTRY_REQUIRED = Object.freeze(['status', 'error']);
+
+function reportEntryErrors(entry, at) {
+  if (!isObject(entry)) return [`${at} must be an object`];
+  const errors = [];
+  const required = entry.state === 'refused' ? [...REPORT_ENTRY_REQUIRED, ...REFUSED_ENTRY_REQUIRED] : REPORT_ENTRY_REQUIRED;
+  for (const key of required) {
+    if (!(key in entry)) errors.push(`${at}.${key} is required`);
+  }
+  if (typeof entry.state === 'string' && !REPORT_STATES.includes(entry.state)) {
+    errors.push(`${at}.state must be one of ${REPORT_STATES.join(', ')}`);
+  }
+  errors.push(...timeErrors(entry, ['since', 'at'], `${at}.`));
+  for (const key of ['status', 'githubStatus']) {
+    if (key in entry && typeof entry[key] !== 'number') errors.push(`${at}.${key} must be a number`);
+  }
+  if ('error' in entry && typeof entry.error !== 'string') errors.push(`${at}.error must be a string`);
+  return errors;
+}
+
+function validateGithubTokenReport(obj) {
+  if (!isObject(obj)) return result(['report must be an object']);
+  const errors = [];
+  for (const key of TOKEN_REPORT_REQUIRED) {
+    if (!(key in obj)) errors.push(`${key} is required`);
+  }
+  if ('v' in obj) errors.push(...checkVersion(obj.v, 'v'));
+  errors.push(...typeErrors('githubTokenReport', obj));
+  errors.push(...timeErrors(obj, ['writtenAt']));
+  for (const [key, list] of [['machine', REPORT_MACHINE], ['list', REPORT_LIST]]) {
+    if (typeof obj[key] === 'string' && !list.includes(obj[key])) errors.push(`${key} must be one of ${list.join(', ')}`);
+  }
+  if (isObject(obj.repos)) {
+    for (const slug of Object.keys(obj.repos)) {
+      const at = `repos[${JSON.stringify(slug)}]`;
+      if (!isSlug(slug)) errors.push(`${at} must be keyed by "owner/name"`);
+      errors.push(...reportEntryErrors(obj.repos[slug], at));
+    }
+  }
+  return result(errors);
+}
+
 // ---- the project card ----
 
 const PROJECT_CARD_REQUIRED = Object.freeze(['card', 'engine', 'merge-grants-from', 'tests', 'ci', 'guarded', 'screens']);
@@ -843,5 +894,7 @@ module.exports = {
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
   GITHUB_IDENTITY_SOURCES, GITHUB_IDENTITY_REQUIRED, validateGithubIdentity, validateRepositories,
   TOKEN_FILE_REQUIRED, PERMISSION_LEVELS, ENGINE_PERMISSIONS, validateGithubToken, permissionsBeyond, permissionsMissing,
+  REPORT_MACHINE, REPORT_LIST, REPORT_STATES, TOKEN_REPORT_REQUIRED, REPORT_ENTRY_REQUIRED, REFUSED_ENTRY_REQUIRED,
+  validateGithubTokenReport,
   PROJECT_CARD_REQUIRED, PROJECT_CARD_SECTIONS, CONVENTION_REQUIRED, ENGINE_VALUES, parseProjectCard, validateProjectCard, isDay,
 };

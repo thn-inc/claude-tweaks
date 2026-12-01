@@ -13,6 +13,7 @@ const {
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
   validateGithubIdentity, validateRepositories, isIsoTime,
   ENGINE_PERMISSIONS, TOKEN_FILE_REQUIRED, validateGithubToken, permissionsBeyond, permissionsMissing,
+  validateGithubTokenReport,
   validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
@@ -29,6 +30,8 @@ const WEIGHTS = JSON.parse(readExample('weights.json'));
 const ALLOWANCE = JSON.parse(readExample('allowance.json'));
 const IDENTITY = JSON.parse(readExample('github-identity.json'));
 const TOKEN = JSON.parse(readExample('github-token.json'));
+const REPORT = JSON.parse(readExample('github-token-report.json'));
+const entry = (slug) => REPORT.repos[slug];
 const PROJECT_CARD_TEXT = readExample('project-card.yml');
 const PROJECT_CARD = parseProjectCard(PROJECT_CARD_TEXT);
 const crlf = (text) => text.replace(/\n/g, '\r\n');
@@ -777,4 +780,43 @@ test('AC13.1: no error of validateGithubToken carries a value from the file', ()
     assert.strictEqual(ok, false, JSON.stringify(Object.keys(file)));
     for (const e of errors) assert.ok(!e.includes(M), e);
   }
+});
+
+test('AC4.1: validateGithubTokenReport fails for a state, machine or list outside its vocabulary, and a refused entry with no error', () => {
+  assert.deepStrictEqual(validateGithubTokenReport(REPORT), { ok: true, errors: [] });
+  assert.strictEqual(validateGithubTokenReport({ ...REPORT, machine: 'gone' }).ok, false);
+  assert.strictEqual(validateGithubTokenReport({ ...REPORT, list: 'empty' }).ok, false);
+  const s = copy(REPORT); s.repos['thn-inc/claude-tweaks'].state = 'fine';
+  assert.strictEqual(validateGithubTokenReport(s).ok, false);
+  const r = copy(REPORT); delete r.repos['thn-inc/dispatch'].error;
+  assert.ok(validateGithubTokenReport(r).errors.includes('repos["thn-inc/dispatch"].error is required'));
+});
+test('AC4.2: a report with no repositories passes', () => {
+  assert.strictEqual(validateGithubTokenReport({ ...REPORT, repos: {} }).ok, true);
+});
+test('AC12.2: an ok entry without since or without at fails', () => {
+  for (const key of ['since', 'at']) {
+    const c = copy(REPORT); delete c.repos['thn-inc/claude-tweaks'][key];
+    assert.ok(validateGithubTokenReport(c).errors.includes(`repos["thn-inc/claude-tweaks"].${key} is required`), key);
+  }
+});
+test('AC12.1: report times must be ISO with a zone, unknown fields pass at every level, and the version rule holds', () => {
+  for (const t of ['tomorrow', 1765281002000]) {
+    assert.strictEqual(validateGithubTokenReport({ ...REPORT, writtenAt: t }).ok, false);
+    const c = copy(REPORT); c.repos['thn-inc/claude-tweaks'].at = t; assert.strictEqual(validateGithubTokenReport(c).ok, false);
+  }
+  const x = copy(REPORT); x.extra = 1; x.repos['thn-inc/dispatch'].extra = 1; x.repos['thn-inc/dispatch'].githubStatus = 403;
+  assert.strictEqual(validateGithubTokenReport(x).ok, true);
+  for (const v of [undefined, 0, 1.5, '1']) { const c = copy(REPORT); if (v === undefined) delete c.v; else c.v = v; assert.strictEqual(validateGithubTokenReport(c).ok, false); }
+  assert.strictEqual(validateGithubTokenReport({ ...REPORT, v: 2 }).ok, true);
+  assert.strictEqual(REPORT.v, VERSIONS.githubTokenReport);
+});
+test('a report entry with a bad key, a non-object value or a non-number status fails, and any error code passes', () => {
+  assert.strictEqual(validateGithubTokenReport({ ...REPORT, repos: { 'claude-tweaks': entry('thn-inc/claude-tweaks') } }).ok, false);
+  assert.strictEqual(validateGithubTokenReport({ ...REPORT, repos: { 'a/b': 'ok' } }).ok, false);
+  const s = copy(REPORT); s.repos['thn-inc/dispatch'].status = '404'; assert.strictEqual(validateGithubTokenReport(s).ok, false);
+  const g = copy(REPORT); g.repos['thn-inc/dispatch'].githubStatus = 'x'; assert.strictEqual(validateGithubTokenReport(g).ok, false);
+  const e = copy(REPORT); e.repos['thn-inc/dispatch'].error = 'some_new_code'; assert.strictEqual(validateGithubTokenReport(e).ok, true);
+  const n = copy(REPORT); n.repos['thn-inc/dispatch'].error = 5; assert.strictEqual(validateGithubTokenReport(n).ok, false);
+  for (const bad of [null, [], 'x', 5]) assert.strictEqual(validateGithubTokenReport(bad).ok, false);
 });

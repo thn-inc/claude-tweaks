@@ -101,6 +101,9 @@ A `refused` or `waiting` event's `reason` must be one of its list, `paused` and 
 | `allowance.reserve` | — | `weekly`, `fiveHour` |
 | `github identity` | `v` | `v`, `source`, `chosenAt` |
 | `github token file` | `v` | `v`, `host`, `repo`, `login`, `token`, `expiresAt`, `permissions` |
+| `github token report` | `v` | `v`, `writtenAt`, `machine`, `list`, `repos` |
+| `report entry` | — | `state`, `since`, `at` |
+| `refused report entry` | — | `status`, `error` |
 | `project card` | `card` | `card`, `engine`, `merge-grants-from`, `tests`, `ci`, `guarded`, `screens` |
 | `project card tests` | — | `affected`, `full` |
 | `project card ci` | — | `workflow`, `job`, `starts-on` |
@@ -133,6 +136,12 @@ GitHub identity sources: `hub`
 Permission levels: `read`, `write`
 
 Engine permissions: `contents: write`, `issues: write`, `pull_requests: write`, `metadata: read`, `actions: read`, `checks: read`
+
+Report machine: `enrolled`, `no-hub-token`
+
+Report list: `ok`, `unreadable`
+
+Report states: `ok`, `hub-unreachable`, `no-hub-token`, `refused`
 
 Engine values: `on`, `off`
 
@@ -184,7 +193,7 @@ A hard kill of the engine can leave `test-{tag}/`, `gone-{tag}/` and `test-{tag}
 - Text read from a file is split on `\r?\n`, so a Windows checkout with CRLF line endings reads the same as an LF one.
 - A release that changes an example says so in its release note. The other two repositories, `thn-inc/terminal-config` and `thn-inc/dispatch`, copy the examples from a named release.
 
-Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `weights` 1, `allowance` 1, `projectCard` 1, `githubIdentity` 1, `githubToken` 1, `repositories` 1.
+Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `weights` 1, `allowance` 1, `projectCard` 1, `githubIdentity` 1, `githubToken` 1, `githubTokenReport` 1, `repositories` 1.
 
 ## Where the shapes live
 
