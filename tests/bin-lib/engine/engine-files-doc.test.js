@@ -153,8 +153,9 @@ test('AC8.1: the document states the hub-credential shapes\' change rules and fi
   const versions = section(text, 'Versions and change').join('\n');
   for (const s of ['`githubIdentity`, `githubToken`, `githubTokenReport` and `repositories` follow these rules', 'a change of type or meaning is a new field, never the old name under a new `v`', 'The release that first carries these four examples is the named release']) assert.ok(versions.includes(s), s);
   const fields = section(text, 'Required fields').join('\n');
-  for (const s of ['is a string in ISO 8601 with a time zone', '`no-entry`: a report written in the last 3 minutes that does not name the repository', '`silent`: a report that is older than that or missing', 'No error of the token file\'s validator holds a value from the file']) assert.ok(fields.includes(s), s);
+  for (const s of ['is a string in ISO 8601 with a time zone', 'may name any permission, each `read` or `write`','`no-entry`: a report written in the last 3 minutes that does not name the repository', '`silent`: a report that is older than that or missing', 'No error of the token file\'s validator holds a value from the file']) assert.ok(fields.includes(s), s);
   const repos = text.split(/\r?\n/).find((l) => l.startsWith('| `repositories.json` |'));
+  assert.ok(repos, 'the Paths table has a repositories.json row');
   assert.ok(repos.includes('cc-router\'s agent') && !repos.includes('the loop part'), repos);
 });
 
