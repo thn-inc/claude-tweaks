@@ -46,6 +46,7 @@ files:
 - **Should feel:** predictable. The runner says what it left out, or refuses in one line.
 - **Should understand:**
   - `--record-durations` with `--exclude-from` exits 1, because a durations file must come from the whole suite.
+  - A listed suite is left out however the run names it: a `./tests/…` operand or an absolute path is compared to the list by its repo-relative form.
   - On Windows, a whole-suite excluding run exits 1 and names the reason: `node --test` globs cannot leave a file out, and the engine runs test commands only on macOS.
 - **Red flags:**
   - An excluding run that silently runs the whole suite.
