@@ -212,6 +212,6 @@ function fileFinding({ github, slug, number, finding }) {
 }
 
 module.exports = {
-  markerOf, fileFinding, FINDINGS_FILE, MAX_REPLY_BYTES, parseReply, hunksOf, insideOf, mergePass,
+  markerOf, fileFinding, FINDINGS_FILE, MAX_REPLY_BYTES, parseReply, hunksOf, insideOf, sameWhere, mergePass,
   openFindings, openSize, findingMaterial, readFindings, writeFindings, noOpenFinding,
 };

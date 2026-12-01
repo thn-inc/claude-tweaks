@@ -79,6 +79,8 @@ function makeState({ ctx, deps, signal }) {
 const at = (s) => ({ exec: s.exec, github: s.github, workDir: s.workDir });
 const ev = (s, fields) => ({ repo: s.slug, item: s.number, ...fields });
 const stepWord = (where) => `${where.station} · ${where.step}`;
+// A step's words padded to the 21-character column the step lines print in.
+const stepColumn = (where) => stepWord(where).padEnd(21);
 
 // ---- a stop of the engine ----
 
@@ -147,7 +149,7 @@ function hold(s, reason, text, { where = IMPLEMENT, extra = {} } = {}) {
   if (!shapes.HELD_REASONS.includes(reason)) throw new Error(`${reason} is not a held reason`);
   const one = collapse(s.scrub(text), 400);
   mv(s, { held: { reason, text: one, ...extra }, worker: null, engine: null }, { kind: 'held', ...where, reason, text: one });
-  s.say(`${stepWord(where)}    held (${reason}): ${one}`);
+  s.say(`${stepColumn(where)}held (${reason}): ${one}`);
   return { end: 'held', reason, text: one };
 }
 
@@ -158,6 +160,6 @@ function faulted(s, reason, text, { stop = false } = {}) {
 }
 
 module.exports = {
-  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stepColumn, stopped, stopReason, interruptedEnd, mv, put, running,
   endWaits, waitFor, waitSetup, allowanceGate, hold, faulted,
 };

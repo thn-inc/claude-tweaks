@@ -575,3 +575,159 @@ test('an item tested under the previous release goes on into Review when named',
   assert.strictEqual(cp.tested, false);
   assert.strictEqual(cp.reviewed, true);
 });
+
+// ---- routing a pass ----
+
+const passWith = (findings, verdicts = {}, yes = false) => ({ reply: JSON.stringify({ readings: READINGS(yes), findings, verdicts }) });
+const OUTSIDE = { inside: false, ship: false, where: 'src/other.js:9', text: 'The cache key ignores the locale.' };
+const INSIDE_NO = { inside: true, ship: false, where: 'src/a.js', text: 'The new line drops the error.' };
+const findingsDoc = (w) => JSON.parse(fs.readFileSync(path.join(w.itemDir, 'findings.json'), 'utf8'));
+const squeeze = (l) => l.replace(/ +/g, ' ');
+
+test('AC1.1 end to end: one finding of each row lands in findings.json with its state; listed ones do not send the item back', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt(), editIt('y'));
+  w.reviewQueue.push(passWith([
+    { inside: true, ship: true, where: 'src/a.js', text: 'A listed nit.' },
+    INSIDE_NO,
+    OUTSIDE,
+    { inside: false, ship: true, where: 'src/other.js:3', text: 'A listed outside note.' },
+  ]), passWith([], { f2: 'fixed' }));
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.deepStrictEqual(findingsDoc(w).findings.map((f) => [f.id, f.state]), [['f1', 'listed'], ['f2', 'fixed'], ['f3', 'filed #900'], ['f4', 'listed']]);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, 1, 'only the open one sent it back');
+
+  const w2 = world(t);
+  w2.queue.push(editIt());
+  w2.reviewQueue.push(passWith([{ inside: true, ship: true, where: 'src/a.js', text: 'A listed nit.' }, { inside: false, ship: true, where: 'src/b.js:1', text: 'Outside note.' }]));
+  const r2 = await goItem(w2);
+  assert.strictEqual(r2.end, 'reviewed');
+  assert.ok(!w2.events().some((e) => e.kind === 'sent-back'));
+  assert.deepStrictEqual(findingsDoc(w2).findings.map((f) => f.state), ['listed', 'listed']);
+});
+
+test('AC2.2: an outside + ship-no finding is filed through the fake GitHub and its state is "filed #900"', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  w.reviewQueue.push(passWith([OUTSIDE]));
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.created.length, 1);
+  assert.strictEqual(findingsDoc(w).findings[0].state, 'filed #900');
+});
+
+test('two outside defects at one path:line in one reply are filed as one issue', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  w.reviewQueue.push(passWith([OUTSIDE, { ...OUTSIDE, text: 'The same line also leaks.' }]));
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.created.length, 1);
+  assert.deepStrictEqual(findingsDoc(w).findings.map((f) => f.state), ['filed #900', 'filed #900']);
+});
+
+test('AC7 (file): findings.json carries the reply\'s readings; a yes reading changes no state and holds nothing', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  w.reviewQueue.push(passWith([{ inside: true, ship: true, where: 'src/a.js', text: 'A listed nit.' }], {}, true));
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  const doc = findingsDoc(w);
+  assert.deepStrictEqual(doc.readings, READINGS(true));
+  assert.strictEqual(doc.findings[0].state, 'listed');
+  assert.ok(!w.events().some((e) => e.kind === 'held'));
+});
+
+test('a failed filing waits (setup) with the state left "filing"; the next run files once and goes on', async (t) => {
+  const w = world(t, { createFails: true });
+  w.queue.push(editIt());
+  w.reviewQueue.push(passWith([OUTSIDE]));
+  const r = await goItem(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(r.text.includes('an outside defect could not be filed: '), r.text);
+  assert.strictEqual(findingsDoc(w).findings[0].state, 'filing');
+  const waiting = w.events().find((e) => e.kind === 'waiting');
+  assert.deepStrictEqual([waiting.station, waiting.step], ['review', 'read']);
+  w.createFails = false;
+  const again = await goItem(w);
+  assert.strictEqual(again.end, 'reviewed');
+  assert.strictEqual(w.created.length, 1);
+  assert.strictEqual(w.reviewLaunches.length, 1, 'no new reviewer');
+  assert.strictEqual(findingsDoc(w).findings.length, 1);
+  assert.strictEqual(findingsDoc(w).findings[0].state, 'filed #900');
+});
+
+test('inside + ship no sends the item back to Build with the finding as material (sent-back reason finding)', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt(), editIt('y'));
+  w.reviewQueue.push(passWith([INSIDE_NO]), passWith([], { f1: 'fixed' }));
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.ok(w.launches[1].input.includes('### finding'));
+  assert.ok(w.launches[1].input.includes(INSIDE_NO.text));
+  const back = w.events().find((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual([back.station, back.step, back.to, back.reason], ['review', 'read', 'build', 'finding']);
+  assert.ok(w.lines.map(squeeze).some((l) => l.endsWith('review · read finding → back to build (trip 1 of 2)')), w.lines.join('\n'));
+});
+
+test('re-review: the next reviewer is handed the open findings; "fixed" closes it and the item ends reviewed', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt(), editIt('y'));
+  w.reviewQueue.push(passWith([INSIDE_NO]), passWith([], { f1: 'fixed' }));
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 2);
+  assert.ok(!w.reviewLaunches[0].input.includes('### finding'));
+  assert.ok(w.reviewLaunches[1].input.includes('### finding') && w.reviewLaunches[1].input.includes(INSIDE_NO.text));
+  assert.strictEqual(findingsDoc(w).findings[0].state, 'fixed');
+  assert.strictEqual(w.cp().reviewed, true);
+});
+
+test('re-review: an omitted id stays open and sends the item back again; a third trip holds third-trip-back', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt(), editIt('y'), editIt('z'));
+  w.reviewQueue.push(passWith([INSIDE_NO]), passWith([]), passWith([]));
+  const r = await goItem(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, 2);
+  assert.strictEqual(w.reviewLaunches.length, 3);
+  assert.strictEqual(findingsDoc(w).findings.length, 1);
+  assert.strictEqual(findingsDoc(w).findings[0].state, 'open');
+  const held = w.events().find((e) => e.kind === 'held');
+  assert.deepStrictEqual([held.station, held.step], ['review', 'read']);
+});
+
+test('AC5.1: open findings over 4000 characters hold the item and are not cut', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  const long = (c) => ({ ...INSIDE_NO, text: c.repeat(2100) });
+  w.reviewQueue.push(passWith([long('a'), long('b')]));
+  const r = await goItem(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'findings-over-limit']);
+  assert.deepStrictEqual(findingsDoc(w).findings.map((f) => f.text.length), [2100, 2100]);
+  assert.ok(!w.events().some((e) => e.kind === 'sent-back'));
+});
+
+test('a kill after the pass was merged and before the route ended does not merge it twice', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  w.reviewQueue.push(passWith([OUTSIDE]));
+  // the engine dies at its first filing call: findings.json already holds the merged pass
+  const api = w.github.api;
+  let died = false;
+  w.github.api = (args, ...rest) => {
+    if (!died && /\/issues\?state=all/.test(args[0])) { died = true; throw new Error('killed'); }
+    return api(args, ...rest);
+  };
+  await goItem(w);
+  assert.ok(died);
+  assert.strictEqual(findingsDoc(w).findings.length, 1);
+  assert.strictEqual(findingsDoc(w).findings[0].state, 'filing');
+  w.pid = 5252;
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.deepStrictEqual(findingsDoc(w).findings.map((f) => [f.id, f.state]), [['f1', 'filed #900']]);
+  assert.strictEqual(w.created.length, 1);
+  assert.strictEqual(w.reviewLaunches.length, 1);
+});

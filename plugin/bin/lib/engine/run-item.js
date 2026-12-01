@@ -49,7 +49,7 @@ const { isRestart, sweepLeftovers } = require('./resume');
 const { closeTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
-  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stepColumn, stopped, stopReason, interruptedEnd, mv, put, running,
   endWaits, waitFor, waitSetup, allowanceGate, hold, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
@@ -60,8 +60,6 @@ const { readStep, replyText, runReview } = require('./review');
 
 const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED, READ } = shapes.STEPS;
 const keyOf = (where) => `${where.station}.${where.step}`;
-// A step's words padded to the 21-character column the step lines print in.
-const stepColumn = (where) => stepWord(where).padEnd(21);
 
 const without = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !keys.includes(k)));
 const hhmm = (ms) => new Date(ms).toISOString().slice(11, 16);
@@ -103,7 +101,7 @@ function tripBack(s, cp, { reason, where, tryNo, startTree, material, added }) {
     throw new SetupFault(`the trip back to build could not be prepared: ${messageOf(err)}`, where);
   }
   mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
-  s.say(`${stepWord(where)}    ${reason} → back to build (trip ${trips} of ${s.proc.roundTrips})`);
+  s.say(`${stepColumn(where)}${reason} → back to build (trip ${trips} of ${s.proc.roundTrips})`);
   return null;
 }
 
@@ -542,14 +540,46 @@ async function reviewPhase(s, cp) {
   return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: READ, ends });
 }
 
-// The reviewer's reply, read again from its stream: the routing of a pass, from disk, so going on and resuming are one path.
-// This release routes a reply with no findings and no open findings only; any other waits at the step.
-function routePhase(s, cp) {
-  const file = path.join(s.outDir, `review-${s.number}-${cp.starts}.out.jsonl`);
-  const open = findings.openFindings(findings.readFindings(s.itemDir));
-  const parsed = findings.parseReply(replyText(file), { openIds: open.map((f) => f.id) });
-  if (!parsed.ok || parsed.reply.findings.length > 0 || open.length > 0) {
-    return waitSetup(s, `${s.where}: the reviewer's reply holds findings, and routing them is not part of this engine`, READ);
+// The last reviewer's stream in the workers folder (the highest start number), or null.
+function lastReview(s) {
+  let names = [];
+  try { names = fs.readdirSync(s.outDir); } catch { return null; }
+  const m = names.map((n) => /^review-\d+-(\d+)\.out\.jsonl$/.exec(n)).filter(Boolean).sort((a, b) => Number(b[1]) - Number(a[1]))[0];
+  return m ? { name: m[0].slice(0, -'.out.jsonl'.length), file: path.join(s.outDir, m[0]) } : null;
+}
+
+// The routing of a pass, from disk, so going on and resuming are one path. The reply is merged into findings.json once
+// (`pass.worker` names the reviewer it came from); outside defects are filed one by one, each state written at once, so a
+// stop between them files none twice; then the open findings send the item back to Build, or none ends it reviewed.
+async function routePhase(s, cp) {
+  let doc = findings.readFindings(s.itemDir);
+  const last = lastReview(s);
+  const merged = doc && doc.pass && last && doc.pass.worker === last.name;
+  if (!merged) {
+    const text = last ? replyText(last.file) : null;
+    const parsed = text === null ? { ok: false } : findings.parseReply(text, { openIds: findings.openFindings(doc).map((f) => f.id) });
+    if (!parsed.ok) return faulted(s, 'incomplete-stream', `${s.where}: the reviewer's stream is gone or its reply no longer parses, so it cannot be routed; nothing was changed`);
+    ensureCopy(s, cp); // the diff is read from the working copy
+    const hunks = findings.hunksOf(workspace.diffText({ ...at(s), base: cp.base, commit: cp.commit }));
+    doc = findings.mergePass(doc, parsed.reply, { hunks, worker: last.name });
+    findings.writeFindings(s.itemDir, doc);
+  }
+  for (const f of doc.findings) {
+    if (f.state !== 'filing') continue;
+    // two outside defects at one path:line are one issue
+    const twin = doc.findings.find((o) => o !== f && /^filed #\d+$/.test(o.state) && findings.sameWhere(o.where, f.where));
+    if (twin) f.state = twin.state;
+    else {
+      const filed = findings.fileFinding({ github: s.github, slug: s.slug, number: s.number, finding: f });
+      if (!filed.ok) return waitSetup(s, `an outside defect could not be filed: ${filed.detail}`, READ);
+      f.state = `filed #${filed.number}`;
+    }
+    findings.writeFindings(s.itemDir, doc);
+  }
+  if (findings.openFindings(doc).length > 0) {
+    if (findings.openSize(doc) > readStep(s.proc).material.finding) return hold(s, 'findings-over-limit', 'findings-over-limit', { where: READ });
+    ensureCopy(s, cp);
+    return tripBack(s, cp, { reason: 'finding', where: READ, tryNo: cp.last.try, startTree: workspace.headTree(at(s)), material: () => ({ ...materialOf(s, cp), finding: findings.findingMaterial(doc) }), added: [] });
   }
   put(s, { reviewed: true });
   s.say(`${stepColumn(READ)}passed`);
@@ -573,7 +603,7 @@ async function recoverRestart(s, cp) {
     put(s, { restarts: without(checkpoint.readCheckpoint(s.itemDir).restarts, [key]) });
     return faulted(s, 'restarts', `${s.where}: a second restart in ${stepWord(where)}; the engine stops, the item stays at its checkpoint, and the next run tries the step again`, { stop: true });
   }
-  s.say(`${stepWord(where)}    the engine was stopped here; the step starts again, no try and no trip counted`);
+  s.say(`${stepColumn(where)}the engine was stopped here; the step starts again, no try and no trip counted`);
   return null;
 }
 
@@ -602,7 +632,7 @@ async function drive(s) {
     else if (phase === 'checks') out = await checksPhase(s, cp);
     else if (phase === 'test') out = await testPhase(s, cp);
     else if (phase === 'review') out = await reviewPhase(s, cp);
-    else if (phase === 'route') out = routePhase(s, cp);
+    else if (phase === 'route') out = await routePhase(s, cp);
     else out = { end: 'faulted', reason: 'checkpoint', text: `${s.where}: its checkpoint's last step ${collapse(`${cp.last.station} · ${cp.last.step}`)} is not one this engine knows` };
     if (!out || out.end === 'held' || out.end === 'reviewed') endWaits(s, 'setup'); // the item moved past the fault, or ended; a wait or a fault leaves the setup wait open
     if (out) return { ...out, taken: true };
