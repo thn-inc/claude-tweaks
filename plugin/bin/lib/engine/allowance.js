@@ -1,7 +1,7 @@
 'use strict';
 // The engine's reader of allowance.json (#6384), the file cc-router's agent writes: how much of this account's weekly
 // and five-hour allowance is left, and the reserve the engine keeps back.
-//  - readAllowance -> { ok: true, file } or { ok: false, reason, detail }; `reason` is one of
+//  - readAllowance -> { ok: true, file } or { ok: false, reason, detail, path }; `reason` is one of
 //    missing, unreadable (does not parse, fails validateAllowance, or a readAt that is not a date or lies more than a
 //    minute ahead), no-reserve, stale (readAt more than ten minutes before `now`; the file's mtime is never used),
 //    other-account. `now` is injected. An age of exactly ten minutes is not older.
@@ -23,15 +23,15 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\
 const { oneLine } = files;
 
 const allowanceFile = (dir) => path.join(dir, 'allowance.json');
-const noAt = (file, reason, detail, extra = {}) => ({ ok: false, reason, detail, path: file, ...extra });
-
 // `account` is the engine's account name, or { name, source } as events.js's accountName gives it.
+const accountOf = (account) => (account && typeof account === 'object' ? account : { name: account, source: null });
+
 function readAllowance({ dir, now, account }) {
-  const name = account && typeof account === 'object' ? account.name : account;
-  const file0 = allowanceFile(dir);
-  const no = (reason, detail, extra = {}) => noAt(file0, reason, detail, extra);
+  const { name } = accountOf(account);
+  const allowancePath = allowanceFile(dir);
+  const no = (reason, detail, extra = {}) => ({ ok: false, reason, detail, path: allowancePath, ...extra });
   let text;
-  try { text = files.readText(file0); } catch (err) { return no('unreadable', oneLine(err.message)); }
+  try { text = files.readText(allowancePath); } catch (err) { return no('unreadable', oneLine(err.message)); }
   if (text === null) return no('missing', 'there is no allowance file');
   let file;
   try { file = JSON.parse(text); } catch (err) { return no('unreadable', 'allowance.json does not parse'); }
@@ -71,7 +71,7 @@ function waitingText(result, account) {
     return `starting no worker: ${oneLine(result.file[key + 'Left'])} ${room.short === 'weekly' ? 'weekly' : 'five-hour'} points are left and the reserve is ${oneLine(result.file.reserve[key])}`;
   }
   const lead = 'starting no worker:';
-  const accName = oneLine(account && typeof account === 'object' ? account.name : account);
+  const accName = oneLine(accountOf(account).name);
   const where = files.collapse(result.path); // a path is worth more than oneLine's 80 characters
   const blind = `; the engine cannot see how much room account ${accName} has`;
   switch (result.reason) {
@@ -80,7 +80,7 @@ function waitingText(result, account) {
     case 'unreadable': return `${lead} the allowance file at ${where} cannot be read (${oneLine(result.detail)})${blind}`;
     case 'stale': return `${lead} the allowance file is ${result.ageMinutes} minutes old`;
     case 'other-account': {
-      const acc = account && typeof account === 'object' ? account : { name: account, source: null };
+      const acc = accountOf(account);
       const note = SOURCE_NOTE[acc.source];
       return `${lead} the allowance file names account ${oneLine(result.fileAccount)}, this engine runs as ${oneLine(acc.name)}${note ? ` (${note})` : ''}`;
     }
