@@ -222,7 +222,7 @@ function checkFit(proc, { measuredBriefs = {} } = {}) {
 
 const EXAMPLES_DIR = path.join(ENGINE_DIR, 'examples');
 // The version each shape's examples carry (a validator accepts any integer >= 1).
-const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1, githubIdentity: 1, repositories: 1 };
+const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1, githubIdentity: 1, githubToken: 1, repositories: 1 };
 
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
@@ -305,6 +305,10 @@ const FIELD_TYPES = Object.freeze({
     reserve: ['object'], readAt: ['string'],
   }),
   githubIdentity: Object.freeze({ v: ['integer'], source: ['string'], chosenAt: ['string'] }),
+  githubToken: Object.freeze({
+    v: ['integer'], host: ['string'], repo: ['string'], login: ['string'], token: ['string'],
+    expiresAt: ['string'], permissions: ['object'],
+  }),
   projectCard: Object.freeze({
     card: ['integer'], engine: ['string'], 'merge-grants-from': ['string'], tests: ['object'], ci: ['object'],
     guarded: ['array'], conventions: ['array'], screens: ['array'],
@@ -611,6 +615,47 @@ function validateRepositories(arr) {
   return result(arr.flatMap((entry, i) => (isSlug(entry) ? [] : [`repositories[${i}] must be "owner/name"`])));
 }
 
+// The token file holds a credential, so its validator's errors name a field and what was expected, never a value.
+const TOKEN_FILE_REQUIRED = Object.freeze(['v', 'host', 'repo', 'login', 'token', 'expiresAt', 'permissions']);
+const PERMISSION_LEVELS = Object.freeze(['read', 'write']);
+const ENGINE_PERMISSIONS = Object.freeze({
+  contents: 'write', issues: 'write', pull_requests: 'write', metadata: 'read', actions: 'read', checks: 'read',
+});
+
+function validateGithubToken(obj) {
+  if (!isObject(obj)) return result(['token file must be an object']);
+  const errors = [];
+  for (const key of TOKEN_FILE_REQUIRED) {
+    if (!(key in obj)) errors.push(`${key} is required`);
+  }
+  if ('v' in obj) errors.push(...checkVersion(obj.v, 'v'));
+  errors.push(...typeErrors('githubToken', obj));
+  for (const key of ['host', 'login', 'token']) {
+    if (obj[key] === '') errors.push(`${key} must be a non-empty string`);
+  }
+  if (typeof obj.repo === 'string' && !isSlug(obj.repo)) errors.push('repo must be "owner/name"');
+  errors.push(...timeErrors(obj, ['expiresAt']));
+  if (isObject(obj.permissions)) {
+    for (const name of Object.keys(obj.permissions)) {
+      if (!PERMISSION_LEVELS.includes(obj.permissions[name])) errors.push(`permissions.${name} must be read or write`);
+    }
+  }
+  return result(errors);
+}
+
+// Own keys only: a parsed `{"__proto__": ...}` has an own key of that name, and `toString` is never one of the six.
+function permissionsBeyond(permissions) {
+  const given = isObject(permissions) ? permissions : {};
+  return Object.keys(given).filter((name) => !hasOwn(ENGINE_PERMISSIONS, name)
+    || (given[name] === 'write' && ENGINE_PERMISSIONS[name] === 'read'));
+}
+
+function permissionsMissing(permissions) {
+  const given = isObject(permissions) ? permissions : {};
+  return Object.keys(ENGINE_PERMISSIONS).filter((name) => !hasOwn(given, name)
+    || (ENGINE_PERMISSIONS[name] === 'write' && given[name] !== 'write'));
+}
+
 // ---- the project card ----
 
 const PROJECT_CARD_REQUIRED = Object.freeze(['card', 'engine', 'merge-grants-from', 'tests', 'ci', 'guarded', 'screens']);
@@ -797,5 +842,6 @@ module.exports = {
   FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
   GITHUB_IDENTITY_SOURCES, GITHUB_IDENTITY_REQUIRED, validateGithubIdentity, validateRepositories,
+  TOKEN_FILE_REQUIRED, PERMISSION_LEVELS, ENGINE_PERMISSIONS, validateGithubToken, permissionsBeyond, permissionsMissing,
   PROJECT_CARD_REQUIRED, PROJECT_CARD_SECTIONS, CONVENTION_REQUIRED, ENGINE_VALUES, parseProjectCard, validateProjectCard, isDay,
 };

@@ -100,6 +100,7 @@ A `refused` or `waiting` event's `reason` must be one of its list, `paused` and 
 | `allowance` | `v` | `v`, `account`, `weeklyLeft`, `fiveHourLeft`, `reserve`, `readAt` |
 | `allowance.reserve` | — | `weekly`, `fiveHour` |
 | `github identity` | `v` | `v`, `source`, `chosenAt` |
+| `github token file` | `v` | `v`, `host`, `repo`, `login`, `token`, `expiresAt`, `permissions` |
 | `project card` | `card` | `card`, `engine`, `merge-grants-from`, `tests`, `ci`, `guarded`, `screens` |
 | `project card tests` | — | `affected`, `full` |
 | `project card ci` | — | `workflow`, `job`, `starts-on` |
@@ -128,6 +129,10 @@ Card statuses: `done`, `partial`, `gap`
 A handoff card's STATUS line holds one of them.
 
 GitHub identity sources: `hub`
+
+Permission levels: `read`, `write`
+
+Engine permissions: `contents: write`, `issues: write`, `pull_requests: write`, `metadata: read`, `actions: read`, `checks: read`
 
 Engine values: `on`, `off`
 
@@ -179,7 +184,7 @@ A hard kill of the engine can leave `test-{tag}/`, `gone-{tag}/` and `test-{tag}
 - Text read from a file is split on `\r?\n`, so a Windows checkout with CRLF line endings reads the same as an LF one.
 - A release that changes an example says so in its release note. The other two repositories, `thn-inc/terminal-config` and `thn-inc/dispatch`, copy the examples from a named release.
 
-Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `weights` 1, `allowance` 1, `projectCard` 1, `githubIdentity` 1, `repositories` 1.
+Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `weights` 1, `allowance` 1, `projectCard` 1, `githubIdentity` 1, `githubToken` 1, `repositories` 1.
 
 ## Where the shapes live
 

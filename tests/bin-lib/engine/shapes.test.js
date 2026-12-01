@@ -12,6 +12,7 @@ const {
   CARD_LABELS, CARD_STATUSES, FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
   validateGithubIdentity, validateRepositories, isIsoTime,
+  ENGINE_PERMISSIONS, TOKEN_FILE_REQUIRED, validateGithubToken, permissionsBeyond, permissionsMissing,
   validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
@@ -27,6 +28,7 @@ const FINDINGS = JSON.parse(readExample('findings.json'));
 const WEIGHTS = JSON.parse(readExample('weights.json'));
 const ALLOWANCE = JSON.parse(readExample('allowance.json'));
 const IDENTITY = JSON.parse(readExample('github-identity.json'));
+const TOKEN = JSON.parse(readExample('github-token.json'));
 const PROJECT_CARD_TEXT = readExample('project-card.yml');
 const PROJECT_CARD = parseProjectCard(PROJECT_CARD_TEXT);
 const crlf = (text) => text.replace(/\n/g, '\r\n');
@@ -719,4 +721,57 @@ test('the identity and repository validators return, never throw, on a non-objec
 });
 test('a non-string source fails the identity validator', () => {
   assert.strictEqual(validateGithubIdentity({ ...IDENTITY, source: 5 }).ok, false);
+});
+test('AC2.1: validateGithubToken fails with any one of its seven fields removed, and for a level not read or write', () => {
+  assert.deepStrictEqual(validateGithubToken(TOKEN), { ok: true, errors: [] });
+  assert.strictEqual(TOKEN_FILE_REQUIRED.length, 7);
+  for (const key of TOKEN_FILE_REQUIRED) { const c = copy(TOKEN); delete c[key]; assert.ok(validateGithubToken(c).errors.includes(`${key} is required`), key); }
+  assert.ok(validateGithubToken({ ...TOKEN, permissions: { ...TOKEN.permissions, checks: 'admin' } }).errors.includes('permissions.checks must be read or write'));
+});
+test('AC2.2: a token file with a seventh permission still passes the shape', () => {
+  assert.strictEqual(validateGithubToken({ ...TOKEN, permissions: { ...TOKEN.permissions, administration: 'write' } }).ok, true);
+});
+test('AC3.1: permissionsBeyond names a permission outside the six and a write where the set says read', () => {
+  assert.deepStrictEqual(permissionsBeyond({ ...TOKEN.permissions, administration: 'write' }), ['administration']);
+  assert.deepStrictEqual(permissionsBeyond({ ...TOKEN.permissions, metadata: 'write' }), ['metadata']);
+});
+test('AC3.2: permissionsMissing names a lacking permission and a read where the set says write', () => {
+  const p = copy(TOKEN.permissions); delete p.checks;
+  assert.deepStrictEqual(permissionsMissing(p), ['checks']);
+  assert.deepStrictEqual(permissionsMissing({ ...TOKEN.permissions, contents: 'read' }), ['contents']);
+});
+test('AC3.3: both helpers return an empty list for the example as shipped', () => {
+  assert.deepStrictEqual(permissionsBeyond(TOKEN.permissions), []);
+  assert.deepStrictEqual(permissionsMissing(TOKEN.permissions), []);
+  assert.deepStrictEqual(Object.keys(TOKEN.permissions).sort(), Object.keys(ENGINE_PERMISSIONS).sort());
+});
+test('the permission helpers use own keys only', () => {
+  assert.deepStrictEqual(permissionsBeyond(JSON.parse('{"__proto__":"write","toString":"read"}')), ['__proto__', 'toString']);
+  assert.deepStrictEqual(permissionsMissing({ constructor: 'write' }), Object.keys(ENGINE_PERMISSIONS));
+  assert.deepStrictEqual(permissionsMissing(null), Object.keys(ENGINE_PERMISSIONS));
+  assert.deepStrictEqual(permissionsBeyond(null), []);
+});
+test('AC12.1: the token file\'s expiresAt must be ISO with a zone, unknown fields pass at every level, and the version rule holds', () => {
+  for (const t of ['tomorrow', 1765280370000]) assert.ok(validateGithubToken({ ...TOKEN, expiresAt: t }).errors.some((e) => e.startsWith('expiresAt')));
+  assert.strictEqual(validateGithubToken({ ...TOKEN, extra: 1, permissions: { ...TOKEN.permissions } }).ok, true);
+  assert.strictEqual(validateGithubToken({ ...TOKEN, repo: 'claude-tweaks' }).ok, false);
+  for (const v of [undefined, 0, 1.5, '1']) { const c = copy(TOKEN); if (v === undefined) delete c.v; else c.v = v; assert.strictEqual(validateGithubToken(c).ok, false); }
+  assert.strictEqual(validateGithubToken({ ...TOKEN, v: 2 }).ok, true);
+  assert.strictEqual(TOKEN.v, VERSIONS.githubToken);
+  for (const bad of [null, [], 'x', 5]) assert.strictEqual(validateGithubToken(bad).ok, false);
+});
+test('AC13.1: no error of validateGithubToken carries a value from the file', () => {
+  const M = 'MARKER-7f3a-secret';
+  // A valid file whose every string value carries the marker; each variant then breaks exactly one field.
+  const marked = { ...copy(TOKEN), host: M, login: M, token: M, repo: `${M}/${M}` };
+  assert.deepStrictEqual(validateGithubToken(marked), { ok: true, errors: [] });
+  const variants = [];
+  for (const key of TOKEN_FILE_REQUIRED) { const c = copy(marked); delete c[key]; variants.push(c); }
+  for (const key of TOKEN_FILE_REQUIRED) variants.push({ ...copy(marked), [key]: key === 'v' ? M : 7 });
+  variants.push({ ...copy(marked), repo: M }, { ...copy(marked), expiresAt: M }, { ...copy(marked), permissions: { ...TOKEN.permissions, contents: M } });
+  for (const file of variants) {
+    const { ok, errors } = validateGithubToken(file);
+    assert.strictEqual(ok, false, JSON.stringify(Object.keys(file)));
+    for (const e of errors) assert.ok(!e.includes(M), e);
+  }
 });
