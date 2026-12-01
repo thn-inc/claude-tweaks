@@ -104,17 +104,31 @@ function sumTokens(...blocks) {
 // to the step's `tries`. A dead worker, a silence, or an end with no valid card (a done card with no change included)
 // uses a try and the next starts fresh from the recorded start (the base's tree and no card, until a try is continued); a ceiling or a partial card hands the next try
 // that worker's edits and card, and the earlier try's account; a gap card, a fault or a stop is never tried again.
-// -> { built, tree, blocks }: the passing try, the tree it left, and every try's worker block.
+// Where the engine would hold the item with the worker's edits in hand (a gap card, or a ceiling or partial card on the
+// last try), the tree the worker left is still scored (storyboard 1: Review reads the worker's diff), with `held`
+// naming why; only an end that left no change stays not run.
+// -> { built, tree, blocks, held? }: the passing or held try, the tree it left, and every try's worker block.
 async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries }) {
   const ends = [];
   const blocks = [];
   const streams = [];
   let start = { tree: git(['-C', workDir, 'rev-parse', `${base}^{tree}`]), card: null }; // the recorded start: the base's, until a try is continued
   let why = null;
+  let last = null;
+  const heldOr = async (held, notRun) => {
+    const tree = await step('stage', () => build.builtTree({ ctx: { github, workDir, base }, workerStreams: streams }),
+      (msg) => `the worker's tree could not be staged: ${msg}`);
+    if (tree.incompleteStream || tree.noChange) stop(notRun);
+    return { built: last, tree, blocks, held };
+  };
   for (;;) {
     const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepTries });
     if (verdict.kind === 'fault') stop('the Build worker printed nothing in two tries in a row');
-    if (verdict.kind !== 'next') stop(`the Build worker had no usable end in ${ends.length} tries (${why})`);
+    if (verdict.kind !== 'next') {
+      const notRun = `the Build worker had no usable end in ${ends.length} tries (${why})`;
+      if (tries.familyOf(ends[ends.length - 1]) === 'ceiling') return heldOr(`no usable end in ${ends.length} tries (${why})`, notRun);
+      stop(notRun);
+    }
     const earlier = ends[ends.length - 1];
     await step('Build', () => startFrom({ itemDir, workDir, github, now: ctx.now, start }));
     const handed = verdict.continued && earlier.account ? { ...material, 'earlier-try': earlier.account } : material;
@@ -125,11 +139,15 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
     if (built.outcome === 'interrupted' && built.reason !== 'silence') stop(`the Build worker was stopped (${built.reason})`);
     blocks.push(built.block);
     if (built.outputFile) streams.push(built.outputFile);
+    last = built;
     const card = built.card || { status: 'none' };
     let entry;
     if (built.outcome === 'interrupted') entry = { outcome: 'interrupted', reason: 'silence', card: null };
     else if (built.outcome === 'died') entry = { outcome: 'died', reason: built.reason, card: null };
-    else if (card.status === 'gap') stop(`the Build worker met a gap it cannot settle: ${card.question || 'see its card'}`);
+    else if (card.status === 'gap') {
+      const question = card.question || 'see its card';
+      return heldOr(`a gap card: ${question}`, `the Build worker met a gap it cannot settle: ${question}`);
+    }
     else if (built.outcome === 'ceiling') entry = { outcome: 'ceiling', reason: built.reason, card: card.status };
     else if (card.status === 'done') {
       const tree = await step('stage', () => build.builtTree({ ctx: { github, workDir, base }, workerStreams: streams }),
@@ -244,7 +262,7 @@ async function score({ item, root, scratch, proc, card, models, deps, signal }) 
     launchWorker: deps.launchWorker, now: deps.now,
   };
   // 4-5. Build, and the tree it left
-  const { built, tree, blocks: buildBlocks } = await buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries: workerSteps(proc).get('build.implement').tries });
+  const { built, tree, blocks: buildBlocks, held } = await buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries: workerSteps(proc).get('build.implement').tries });
 
   // 6. a local commit of that tree, then the affected tests on it
   const commit = await step('commit', () => {
@@ -280,7 +298,7 @@ async function score({ item, root, scratch, proc, card, models, deps, signal }) 
   const changed = tree.changed;
   return {
     item: n, testsFirstTime, filesChanged: changed, filesBesideMerged: changed.filter((f) => !item.mergedFiles.includes(f)),
-    tokens: sumTokens(...buildBlocks, ...read.blocks), findings: found,
+    tokens: sumTokens(...buildBlocks, ...read.blocks), findings: found, ...(held ? { held } : {}),
   };
 }
 

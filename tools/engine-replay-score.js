@@ -14,7 +14,8 @@
 // Each item prints one JSON line on stdout as soon as it is known: either the scoring line, whose six keys are `item`,
 // `testsFirstTime` (the affected tests passed on Build's tree), `filesChanged`, `filesBesideMerged` (changed files the
 // merged diff did not touch), `tokens` (input, output, cache read and write, summed over Build and Review) and `findings`
-// (what Review found); or `{ "item": ..., "notRun": "<reason>" }`. The stamp says the files were scored, not that the
+// (what Review found), plus `held` when the engine would have held the item after Build (a gap card, or no usable end
+// in its tries) yet the worker left a change, which is scored all the same; or `{ "item": ..., "notRun": "<reason>" }`. The stamp says the files were scored, not that the
 // result was acceptable: the maintainer compares these lines against the previous run's lines, which are kept outside the
 // repository. Everything printed passes the path scrubber, so no absolute path to the replay set, the scratch directory,
 // the checkout or the home directory is printed.

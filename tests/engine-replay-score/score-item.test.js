@@ -195,9 +195,12 @@ test("Build's tries: a ceiling or a partial card is continued from the worker's 
     const launcher = fakeLauncher({ ...first, act: (opts) => seen.push(fs.readFileSync(path.join(opts.workingCopy, 'src', 'a.js'), 'utf8')) });
     const { r } = await score({ launcher });
     const builds = launcher.calls.filter((c) => c.name.startsWith('build-'));
+    assert.strictEqual(r.notRun, undefined, r.notRun);
     if (first.build) {
-      assert.strictEqual(r.notRun, 'the Build worker had no usable end in 2 tries (a partial card)');
-    } else assert.strictEqual(r.notRun, undefined, r.notRun);
+      assert.strictEqual(r.line.held, 'no usable end in 2 tries (a partial card)', 'the engine would hold it; its tree is still scored');
+      assert.deepStrictEqual(r.line.filesChanged, ['src/a.js']);
+      assert.ok(launcher.calls.some((c) => c.name.startsWith('review-')), 'Review reads the held tree');
+    } else assert.strictEqual(r.line.held, undefined);
     assert.strictEqual(builds.length, 2);
     assert.deepStrictEqual(seen, ['one\n', 'one\ntwo\n'], "the second try starts from the first try's edits");
     assert.ok(builds[1].input.includes('### earlier-try'), builds[1].input.slice(-600));
@@ -205,10 +208,20 @@ test("Build's tries: a ceiling or a partial card is continued from the worker's 
   }
 });
 
+test("Build's tries: a held end that changed nothing is not run", async () => {
+  const partial = fakeLauncher({ card: 'partial', edit: false });
+  assert.deepStrictEqual((await score({ launcher: partial })).r, { notRun: 'the Build worker had no usable end in 2 tries (a partial card)' });
+  const gap = fakeLauncher({ card: 'gap', edit: false });
+  assert.deepStrictEqual((await score({ launcher: gap })).r, { notRun: 'the Build worker met a gap it cannot settle: should a.js keep line one?' });
+});
+
 test("Build's tries: a gap card is held at once; a stop or a launch error is never tried again; two silences are the engine's fault", async () => {
   const buildsOf = (l) => l.calls.filter((c) => c.name.startsWith('build-')).length;
   const gap = fakeLauncher({ card: 'gap' });
-  assert.deepStrictEqual((await score({ launcher: gap })).r, { notRun: 'the Build worker met a gap it cannot settle: should a.js keep line one?' });
+  const held = (await score({ launcher: gap })).r;
+  assert.strictEqual(held.notRun, undefined, held.notRun);
+  assert.strictEqual(held.line.held, 'a gap card: should a.js keep line one?');
+  assert.deepStrictEqual(held.line.filesChanged, ['src/a.js']);
   assert.strictEqual(buildsOf(gap), 1);
   const stopped = fakeLauncher({ build: { outcome: 'interrupted', reason: 'signal' } });
   assert.deepStrictEqual((await score({ launcher: stopped })).r, { notRun: 'the Build worker was stopped (signal)' });
