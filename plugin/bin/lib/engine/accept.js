@@ -238,10 +238,6 @@ function mergesSince(since) {
   return [...new Set(names)];
 }
 
-// The merges that changed the same lines, for a revert pull request GitHub calls unmergeable: a fresh revert of the merge on
-// main as it is now conflicts the same way and names them. -> the merges (an array, possibly empty) | null when the revert
-// applies after all (GitHub's word is stale or not about lines: no question). The probe's copy is removed even when it
-// throws. Nothing is pushed or written on GitHub.
 // Whether the item's merge commit, when it has one parent, is the whole pull request: the engine merged it itself (its own
 // squash), or the pull request has exactly one commit. A rebase merge by hand of more commits, a merger or a count GitHub does
 // not report: no (fail closed).
@@ -251,12 +247,18 @@ function singleMerge(s, cp) {
   return pr.commits === 1;
 }
 
+// The merges that changed the same lines, for a revert pull request GitHub calls unmergeable: a fresh revert of the merge on
+// main as it is now conflicts the same way and names them. -> { state: 'conflict', merges } (an array, possibly empty)
+// | { state: 'clean' } when the revert applies after all (GitHub's word is stale or not about lines: no question)
+// | { state: 'unknown' } when no probe could be made (a branch that names no run, a merge commit the engine would not
+// revert): nothing is concluded. The probe's copy is removed even when it throws. Nothing is pushed or written on GitHub.
 function mergesOnMain(s, cp, baseRef) {
   const run = workspace.runOf(cp.branch);
-  if (!Number.isInteger(run)) return null;
+  if (!Number.isInteger(run)) return { state: 'unknown' };
   try {
     const cut = workspace.revertOnto({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run, baseRef, mergeCommit: cp.mergeCommit, single: singleMerge(s, cp) });
-    return cut.state === 'conflict' ? mergesSince(cut.since) : null;
+    if (cut.state === 'conflict') return { state: 'conflict', merges: mergesSince(cut.since) };
+    return cut.state === 'reverted' ? { state: 'clean' } : { state: 'unknown' };
   } finally {
     workspace.removeCopy(s.itemDir);
   }
@@ -504,9 +506,10 @@ async function revertCi(s, cp) {
     const base = s.github.defaultBranch(s.slug);
     const head = pulls.branchHead(s.github, s.slug, base);
     if (t.probed !== head) {
-      const merges = mergesOnMain(s, cp, base);
-      if (merges !== null) return askAgain(s, cp, { kind: 'unclean', merges, pr: t.pr }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
-      put(s, { takeOut: { ...t, probed: head } });
+      const probe = mergesOnMain(s, cp, base);
+      if (probe.state === 'conflict') return askAgain(s, cp, { kind: 'unclean', merges: probe.merges, pr: t.pr }, { answer: t.answer, takeOut: { ...t, step: 'red' } });
+      // only a probe that ran and applied is recorded: one that could not run concludes nothing, and the next pass tries again
+      if (probe.state === 'clean') put(s, { takeOut: { ...t, probed: head } });
     }
   }
   const run = latest(runs.filter((r) => r.event === 'pull_request'));

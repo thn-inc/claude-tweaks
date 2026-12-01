@@ -1109,7 +1109,9 @@ test('a kill between the second question\'s post and its move posts no second qu
     if (kills === 0 && againQuestions(w).length === 1) { kills++; throw new Error('killed after the post'); }
     return r;
   };
-  await runOut(w, { ctx: { github: { ...w.github, api } } });
+  const first = await runOut(w, { ctx: { github: { ...w.github, api } } });
+  // the kill is a throw the step machine does not know: the run ends faulted, before the move
+  assert.deepStrictEqual([first.end, first.reason], ['faulted', 'error'], JSON.stringify(first));
   assert.strictEqual(kills, 1);
   assert.strictEqual(againQuestions(w).length, 1);
   assert.strictEqual(w.cp().asked, 1, 'killed before the move');
@@ -1220,9 +1222,32 @@ test('a clean probe asks no unclean question, clones once per main head, and a m
   r = await runOut(w);
   assert.strictEqual(r.end, 'waiting');
   assert.strictEqual(w.cloneCount, clones + 1, 'no second clone while main has not moved');
+  // main moves on, elsewhere: the flag still false, the probe runs once more, recorded against the new head
+  fs.writeFileSync(path.join(w.seed, 'b.txt'), 'elsewhere\n');
+  w.sh(w.seed, 'add', '-A');
+  w.sh(w.seed, 'commit', '-m', 'Elsewhere (#20)');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  assert.strictEqual((await runOut(w)).end, 'waiting');
+  assert.strictEqual(w.cloneCount, clones + 2, 'one more probe once main moved');
+  assert.strictEqual(w.cp().takeOut.probed, w.remoteBranch('trunk'));
+  assert.strictEqual(againQuestions(w).length, 0);
   w.tick(MAX_AGE_MS);
   assert.deepStrictEqual([(await runOut(w)).end, againQuestions(w).length], ['held', 1]);
   assert.ok(againQuestions(w)[0].body.startsWith(`The revert of #7's merge started no CI run: pull request #${pr.number}, 10 minutes`));
+});
+
+test('T9: a probe that cannot run records nothing and asks nothing', async (t) => {
+  const { w } = await askedTakeOut(t);
+  w.autoCi = false;
+  answer(w, '/answer take-out it broke the empty list');
+  assert.strictEqual((await runOut(w)).end, 'waiting');
+  [...w.pulls.values()].find((p) => p.head === 'revert/7-1').mergeable = false;
+  writeCp(w, { branch: 'not-an-item-branch' });
+  const clones = w.cloneCount;
+  assert.strictEqual((await runOut(w)).end, 'waiting');
+  assert.strictEqual(w.cloneCount, clones, 'no probe');
+  assert.strictEqual(w.cp().takeOut.probed, undefined, 'nothing recorded as probed');
+  assert.strictEqual(againQuestions(w).length, 0);
 });
 
 test('a probe that throws leaves no copy behind', async (t) => {
