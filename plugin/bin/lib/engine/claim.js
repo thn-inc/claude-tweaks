@@ -26,7 +26,7 @@
 //    v6 claim and an engine claim from another machine or for another issue is `claimed`, and releaseClaim leaves it
 //    alone. Adopting an own claim puts the label back (idempotent).
 const { run } = require('../engine-exec/exec');
-const { oneLine } = require('./files');
+const { oneLine, msOf } = require('./files');
 const { claimPayload, releasePayload, classifyClaimBlob } = require('../issues/claims');
 const {
   readClaimBlob, writeClaimBlob, ensureClaimsBranch, classifyGhApiError, ghErrorText,
@@ -60,16 +60,9 @@ class GithubError extends Error {
 
 // A run id for the engine's claim on issue `number`: `{ISO date}T{hhmmss}-engine-{number}` (UTC).
 function mintRunId(number, now) {
-  const d = new Date(toMs(now));
+  const d = new Date(msOf(now));
   const iso = d.toISOString();
   return `${iso.slice(0, 10)}T${iso.slice(11, 19).replace(/:/g, '')}-engine-${number}`;
-}
-
-function toMs(now) {
-  const v = typeof now === 'function' ? now() : now;
-  const ms = v instanceof Date ? v.getTime() : (v === undefined ? Date.now() : new Date(v).getTime());
-  if (!Number.isFinite(ms)) throw new Error(`the claim needs a valid now, got ${String(v)}`);
-  return ms;
 }
 
 function checkSlug(slug) {
@@ -288,7 +281,7 @@ function readClaim({ github, slug, number, host, machine, now }) {
   const r = readClaimBlob({ ghApi: github.api }, slug, number);
   if (r.failure) return { state: 'unreadable', transport: true, detail: `reading the claim failed (${oneLine(r.failure)})` };
   if (r.absent) return { state: 'absent', kind: 'absent', sha: null, content: null, detail: 'no claim' };
-  const c = classifyClaimBlob(r.content, toMs(now));
+  const c = classifyClaimBlob(r.content, msOf(now));
   if (c.state === 'tombstone' || c.state === 'stale') return { state: 'absent', kind: c.state, sha: r.sha, content: r.content, detail: `the earlier claim is ${c.state}` };
   if (c.state === 'unreadable') return { state: 'unreadable', transport: false, detail: 'the claim blob does not parse' };
   const blob = JSON.parse(r.content);
@@ -300,7 +293,7 @@ function readClaim({ github, slug, number, host, machine, now }) {
 // A thrown NoCredentialError is not a result: it is the setup's fault and propagates.
 function claimIssue({ github, slug, number, runId, now, host, machine }) {
   checkSlug(slug);
-  const t = toMs(now);
+  const t = msOf(now);
   const [owner, repo] = slug.split('/');
   const seen = readClaim({ github, slug, number, host, machine, now: t });
   if (seen.state === 'own') {
@@ -353,7 +346,7 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
       if (blob === null || typeof blob !== 'object' || Array.isArray(blob)) return stuck('the claim blob does not parse');
       if (blob.released !== true) {
         if (!isMine(blob, number, { host, machine })) return stuck(`the claim is not the engine's (run ${oneLine(blob.runId)})`);
-        const p = releasePayload({ issueNumber: number, runId, reason, owner, repo, now: toMs(now) });
+        const p = releasePayload({ issueNumber: number, runId, reason, owner, repo, now: msOf(now) });
         const w = writeClaimBlob({ ghApi: github.api }, slug, number, { content: p.tombstoneContent, sha: r.sha, expectedContent: r.content, message: `Release #${number} for ${runId}` });
         if (!w.ok) return stuck(w.conflict ? 'the claim changed under the release' : `writing the tombstone failed (${oneLine(w.failure || 'unknown')})`);
         const c = postComment({ github, slug, number, body: p.commentBody });

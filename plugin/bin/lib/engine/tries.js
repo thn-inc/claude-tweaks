@@ -12,7 +12,8 @@
 //   family 'gap'            a card with a question for the maintainer: the item is held at once
 const fs = require('node:fs');
 const path = require('node:path');
-const { collapse, readsFromStream } = require('./build');
+const { collapse } = require('./files');
+const { readsFromStream } = require('./build');
 
 const ACCOUNT_MAX = 2000;
 const MORE_ROOM = 40; // what the closing "... and N more" line needs

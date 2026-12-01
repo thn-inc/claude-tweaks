@@ -51,14 +51,7 @@ const MAX_CARD_BYTES = 64 * 1024;
 const CUT_KINDS = Object.freeze(['failing-output', 'earlier-try']);
 const TOKEN = /\{([^{}]*)\}/g;
 
-// Untrusted text with each run of control characters (a line break included) as one space; nothing else is touched.
-const printable = (v) => String(v === undefined || v === null ? '' : v).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ');
-
-// Untrusted text as one line for a message: control characters become spaces, runs of spaces one, trimmed, capped.
-function collapse(v, max = 200) {
-  const t = printable(v).replace(/ +/g, ' ').trim();
-  return t.length > max ? `${t.slice(0, max - 3)}...` : t;
-}
+const { printable, collapse } = files;
 
 function implementStep(proc) {
   const step = workerSteps(proc).get('build.implement');
@@ -354,15 +347,14 @@ async function runBuild({ ctx, try: tryNo, material = {}, signal }) {
   };
 }
 
-// What a worker built, from the working copy and its stream alone (no read of GitHub): assertNoNestedRepo, stageTree,
-// changedFiles({ base, tree }) (one snapshot, the tree being the only one a commit may hold), and whether the last
+// What a worker built, from the working copy and its stream alone (no read of GitHub): stageTree (which refuses
+// a nested repository first), changedFiles({ base, tree }) (one snapshot, the tree being the only one a commit may hold), and whether the last
 // worker's stream is whole. It is all that decides whether a worker passed.
 // -> { tree, changed, noChange } | { incompleteStream: true }
 function builtTree({ ctx, workerStreams }) {
   const { exec, github, workDir, base } = ctx;
   const stuck = removeCardFile(workDir);
   if (stuck) throw new Error(stuck);
-  workspace.assertNoNestedRepo({ exec, github, workDir });
   const tree = workspace.stageTree({ exec, github, workDir });
   const changed = workspace.changedFiles({ exec, github, workDir, base, tree });
   const last = workerStreams[workerStreams.length - 1]; // none: a stream that cannot be read is not whole
@@ -393,4 +385,4 @@ function afterBuild({ ctx, workerStreams }) {
   return { ...built, screens, missingConventions };
 }
 
-module.exports = { CARD_FILE, buildInput, checkLimits, handedReads, readCardFile, removeCardFile, readsFromStream, runBuild, builtTree, afterBuild, collapse };
+module.exports = { CARD_FILE, buildInput, checkLimits, handedReads, readCardFile, removeCardFile, readsFromStream, runBuild, builtTree, afterBuild };

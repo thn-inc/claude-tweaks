@@ -43,6 +43,7 @@ const path = require('node:path');
 const { run: execRun } = require('./lib/engine-exec/exec');
 const lock = require('./lib/engine/lock');
 const files = require('./lib/engine/files');
+const { collapse, faultText } = files;
 const paths = require('./lib/engine/paths');
 const events = require('./lib/engine/events');
 const claim = require('./lib/engine/claim');
@@ -51,9 +52,10 @@ const shapes = require('./lib/engine/shapes');
 const { readAllowance, noFile } = require('./lib/engine/allowance');
 const { runItem } = require('./lib/engine/run-item');
 const { stopped } = require('./lib/engine/item-state');
-const { collapse } = require('./lib/engine/build');
+const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
+const HUB = 'github.com';
 const MINUTE = 60 * 1000;
 const SIGNAL_CODES = Object.freeze({ SIGHUP: 129, SIGINT: 130, SIGTERM: 143 });
 const USAGE = 'usage: engine once [#N ...] [--unchecked]';
@@ -69,7 +71,7 @@ function parseArgs(args) {
   let unchecked = false;
   for (const a of args) {
     if (a === '--unchecked') unchecked = true;
-    else if (/^#?[1-9]\d*$/.test(a)) numbers.push(Number(a.replace('#', '')));
+    else if (/^#?[1-9]\d*$/.test(a) && Number(a.replace('#', '')) <= GRAPHQL_INT_MAX) numbers.push(Number(a.replace('#', ''))); // past it GitHub has no item, and a saved one would fail every run
     else return { error: collapse(a, 60) };
   }
   return { numbers: [...new Set(numbers)], unchecked };
@@ -148,7 +150,7 @@ async function once(args, deps) {
     if (!held.held) {
       const since = hhmm(held.owner && held.owner.since);
       if (numbers.length === 0) { out(`an engine is already running on this machine (since ${since}) · it goes on with what it holds${unchecked ? ' · --unchecked was not taken: name the items it is for' : ''} · watch it with \`engine status\``); return 0; }
-      const file = lock.writeRequest({ dir, request: { repo: slug, numbers, unchecked }, now: deps.now });
+      const file = lock.writeRequest({ dir, request: { repo: slug, numbers, unchecked, ...(host === HUB ? {} : { host }) }, now: deps.now });
       held = take();
       if (!held.held) {
         out(`handed to the running engine (since ${since}) · it is next in ${collapse(slug, 100)} · watch it with \`engine status\``);
@@ -213,7 +215,7 @@ async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, cove
   }
   const machineId = lock.machineId(dir);
   paths.addRepository(dir, slug);
-  if (numbers.length) paths.addNamed(dir, numbers.map((number) => ({ repo: slug, number, unchecked })));
+  if (numbers.length) paths.addNamed(dir, numbers.map((number) => ({ repo: slug, number, unchecked, host })));
   if (!said) out('no engine is running on this machine: this terminal is the engine until it exits');
 
   const controller = new AbortController();
@@ -235,7 +237,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   const hosts = new Map([[slug, host]]);
   const githubs = new Map();
   const githubFor = (repo) => {
-    const h = hosts.get(repo) || 'github.com';
+    const h = hosts.get(repo) || HUB;
     if (!githubs.has(h)) githubs.set(h, deps.createGithub({ host: h }));
     return githubs.get(h);
   };
@@ -272,7 +274,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     return taken.length;
   };
 
-  // -> { repo, number, unchecked, named } | null
+  // -> { repo, number, unchecked, named, host: the one it was named on, null when nothing says } | null
   const nextItem = () => {
     const named = paths.readNamed(dir);
     for (const name of itemFolders(dir)) {
@@ -284,11 +286,11 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       const m = cp && typeof cp.item === 'string' ? /^([^#\s]+\/[^#\s]+)#([1-9]\d*)$/.exec(cp.item) : null;
       if (!m || cp.held || cp.tested === true || settled.has(cp.item) || waiting.has(cp.item)) continue;
       const entry = named.find((e) => e.repo === m[1] && e.number === Number(m[2]));
-      return { repo: m[1], number: Number(m[2]), unchecked: entry ? entry.unchecked : false, named: false };
+      return { repo: m[1], number: Number(m[2]), unchecked: entry ? entry.unchecked : false, named: false, host: entry ? entry.host || HUB : null };
     }
     const free = (key) => !settled.has(key) && !waiting.has(key) && !queued.has(key);
     const e = named.find((x) => !x.taken && free(`${x.repo}#${x.number}`));
-    return e ? { repo: e.repo, number: e.number, unchecked: e.unchecked, named: true } : null;
+    return e ? { repo: e.repo, number: e.number, unchecked: e.unchecked, named: true, host: e.host || HUB } : null;
   };
 
   for (;;) {
@@ -303,11 +305,14 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       continue;
     }
     const key = `${item.repo}#${item.number}`;
-    // The stored shapes (repositories.json, named-items.json, the checkpoint) hold no host. Only the typed-in repository's
-    // host is known; an item of another repository is taken to be on github.com, and when this checkout's host is another
-    // one that is a guess, so it is refused.
-    if (item.repo !== slug && host !== 'github.com') {
-      out(`${collapse(key, 100)}: an item of another repository cannot be worked from a checkout on ${collapse(host, 80)}: the engine keeps no host per repository yet, and it will not guess; type engine once in a checkout of that repository`);
+    // The repository list and the checkpoint hold no host, and a named item says its own only when it is not github.com. An
+    // item of another repository is taken to be on github.com: from a checkout on another host that is a guess, so it is
+    // refused. So is an item named on another host than the one it would be worked on: a same-named repository is not it.
+    const itemHost = item.repo === slug ? host : HUB;
+    if (itemHost !== host || (item.host !== null && item.host !== itemHost)) {
+      out(item.host !== null && item.host !== itemHost
+        ? `${collapse(key, 100)}: it was named on ${collapse(item.host, 80)} and this engine would work it on ${collapse(itemHost, 80)}: it is left as it is; type engine once in a checkout of that repository when no engine runs`
+        : `${collapse(key, 100)}: an item of another repository cannot be worked from a checkout on ${collapse(host, 80)}: the engine keeps no host per repository yet, and it will not guess; type engine once in a checkout of that repository`);
       settled.add(key);
       failed = true;
       continue;
@@ -344,7 +349,7 @@ async function run(argv, deps = realDeps) {
   const entry = typeof verb === 'string' && Object.hasOwn(VERBS, verb) ? VERBS[verb] : null;
   if (!entry) { deps.stdout(`${USAGE}\n`); return 2; }
   try { return await entry.run(argv.slice(1), deps); } catch (err) {
-    deps.stdout(`${collapse(err && err.message ? err.message : String(err), 300)}\n`);
+    deps.stdout(`${collapse(faultText(err), 300)}\n`);
     return 1;
   }
 }

@@ -113,6 +113,7 @@ test('a card file that is in the working copy when a start is taken or establish
   w.queue.push(edit('one', cardText('partial')), edit('two'));
   const r = await go(w, { ctx: { now: () => { if (w.launchDone && !wrote) { wrote = true; fs.writeFileSync(path.join(w.workDir, 'HANDOFF-CARD.txt'), 'late'); } return new Date(w.now); } } });
   assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.strictEqual(wrote, true, 'the late card was written');
   // a killed worker's, as a directory no tree may hold
   const w2 = world(t);
   await killed(w2, { act: ({ workDir }) => fs.mkdirSync(path.join(workDir, 'HANDOFF-CARD.txt', '.git'), { recursive: true }) });

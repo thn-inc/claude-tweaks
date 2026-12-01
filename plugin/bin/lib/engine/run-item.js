@@ -52,7 +52,7 @@ const {
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
 
-const { collapse } = build;
+const { collapse, faultText } = require('./files');
 const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED } = shapes.STEPS;
 const keyOf = (where) => `${where.station}.${where.step}`;
 
@@ -494,7 +494,7 @@ async function drive(s) {
     else if (phase === 'checks') out = await checksPhase(s, cp);
     else if (phase === 'test') out = await testPhase(s, cp);
     else out = { end: 'faulted', reason: 'checkpoint', text: `${s.where}: its checkpoint's last step ${collapse(`${cp.last.station} · ${cp.last.step}`)} is not one this engine knows` };
-    if (!out || out.end === 'held' || out.end === 'tested') endWaits(s, 'setup'); // the item moved
+    if (!out || out.end === 'held' || out.end === 'tested') endWaits(s, 'setup'); // the item moved past the fault, or ended; a wait or a fault leaves the setup wait open
     if (out) return { ...out, taken: true };
   }
 }
@@ -508,11 +508,12 @@ function hasCheckpoint(s) {
 // engine wins over each: what failed may have been stopped with it.
 async function failure(s, err) {
   if (await stopped(s.signal)) return interruptedEnd(s, hasCheckpoint(s));
-  const text = collapse(s.scrub(messageOf(err)), 300);
+  const text = collapse(s.scrub(faultText(err)), 300);
   const name = err && err.name;
   if (name === 'CheckpointError') return { ...faulted(s, 'checkpoint-damaged', `its checkpoint is damaged (${text}); nothing was changed`), taken: true };
   if (err instanceof SetupFault || name === 'WorkspaceError' || name === 'NoCredentialError') {
-    try { return await waitSetup(s, text, err.where); } catch (inner) { return { ...faulted(s, 'setup', collapse(inner.message)), taken: true }; }
+    const taken = hasCheckpoint(s); // before the claim there is none: the item keeps its place among the named ones
+    try { return { ...await waitSetup(s, text, err.where), taken }; } catch (inner) { return { ...faulted(s, 'setup', collapse(inner.message)), taken }; }
   }
   const github = name === 'GithubError';
   return { ...faulted(s, github ? 'github' : 'error', `${github ? 'GitHub could not be read' : 'stopped'}: ${text}; nothing was changed`), taken: false };

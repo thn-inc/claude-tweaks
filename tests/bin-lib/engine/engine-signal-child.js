@@ -13,6 +13,8 @@ const w = world({ after: () => {} });
 w.issues.set(8, goodIssue({ number: 8, title: 'Another thing' }));
 for (let i = 0; i < 2; i++) w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'), card: cardText('done') });
 
+if (process.env.ENGINE_TEST_KEEP) fs.writeFileSync(process.env.ENGINE_TEST_KEEP, JSON.stringify({ root: w.root, dir: w.dir })); // a test that kills this process hard finds what it left
+
 let blocked = false;
 // No event loop turn passes in here, however long it takes.
 function block() {

@@ -26,7 +26,7 @@
 //    or null. A fault before the command ran is `failed` with reason null and no output. An already aborted signal
 //    answers `interrupted` (reason pause, else engine-restart) before anything runs, as runBuild does.
 const workspace = require('./workspace');
-const { collapse } = require('./build');
+const { collapse } = require('./files');
 
 const DETAIL_MAX = 400;
 const OUTCOMES = Object.freeze(['passed', 'failed', 'interrupted']);

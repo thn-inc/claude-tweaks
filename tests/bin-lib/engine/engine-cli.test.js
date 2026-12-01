@@ -459,6 +459,55 @@ test('engine once --unchecked with no item covers what this run takes with no nu
   assert.deepStrictEqual(w5.launches.map((l) => l.name), ['build-7-1']);
 });
 
+test('an item keeps the host it was named on: handed over from another host it is not worked on github.com, then or by a later engine', async (t) => {
+  const w = world(t);
+  const onGhe = {
+    env: { PATH: process.env.PATH, HOME: w.home, CLAUDE_TWEAKS_ENGINE_DIR: w.dir, GH_HOST: 'ghe.test' },
+    exec: (file, args, o) => (file === 'git' && args[0] === 'remote' ? { code: 0, signal: null, stdout: 'https://ghe.test/acme/widgets.git\n', stderr: '', error: null } : w.exec(file, args, o)),
+  };
+  // an engine runs while it is typed: the request says the host
+  w.alivePids.add(7777);
+  lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) });
+  assert.strictEqual(await engine.run(['once', '#7'], cli(w, onGhe).deps), 0);
+  const [request] = fs.readdirSync(path.join(w.dir, 'requests'));
+  assert.deepStrictEqual(JSON.parse(readText(path.join(w.dir, 'requests', request))), { repo: SLUG, numbers: [7], unchecked: false, host: 'ghe.test' });
+  // a github.com engine takes the request, and leaves the item: no read, no claim, no worker, the entry not taken
+  w.alivePids.clear();
+  const named = () => JSON.parse(readText(path.join(w.dir, 'named-items.json')));
+  for (let i = 0; i < 2; i++) {
+    const hub = cli(w);
+    assert.strictEqual(await engine.run(['once'], hub.deps), 1, text(hub.out));
+    assert.ok(text(hub.out).includes('named on ghe.test'), text(hub.out));
+    assert.deepStrictEqual(named(), [{ repo: SLUG, number: 7, unchecked: false, taken: false, host: 'ghe.test' }]);
+  }
+  assert.deepStrictEqual([w.reads, w.blobs.size, w.launches.length], [[], 0, 0]);
+  // its own host's engine works it; named again on github.com it is github.com's
+  w.queue.push(edit());
+  assert.strictEqual(await engine.run(['once'], cli(w, onGhe).deps), 0);
+  assert.strictEqual(w.cp().tested, true);
+  assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 0);
+  assert.ok(!('host' in named()[0]));
+  // a request with a host that is no host name is removed, not taken
+  fs.writeFileSync(path.join(w.dir, 'requests', '000000000000001-aaaaaaaa.json'), JSON.stringify({ repo: SLUG, numbers: [9], host: 'a b' }));
+  const bad = cli(w);
+  await engine.run(['once'], bad.deps);
+  assert.ok(text(bad.out).includes('host must be a host name'));
+  assert.strictEqual(named().length, 1);
+});
+
+test('a number GitHub cannot have is an unknown argument, and nothing is saved', async (t) => {
+  const w = world(t);
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['once', '#2147483648'], c.deps), 2);
+  assert.ok(text(c.out).startsWith('usage:'));
+  assert.ok(!fs.existsSync(path.join(w.dir, 'named-items.json')));
+  fs.mkdirSync(path.join(w.dir, 'requests'), { recursive: true });
+  fs.writeFileSync(path.join(w.dir, 'requests', '000000000000001-aaaaaaaa.json'), JSON.stringify({ repo: SLUG, numbers: [2147483648] }));
+  const r = cli(w);
+  assert.strictEqual(await engine.run(['once'], r.deps), 0);
+  assert.ok(text(r.out).includes('was not valid and was removed'));
+});
+
 test('an item of another repository is not worked from a checkout on another host than github.com: one line, refused, not guessed', async (t) => {
   const w = world(t);
   const other = path.join(w.dir, 'items', 'other-5');

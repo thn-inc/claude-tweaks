@@ -17,13 +17,6 @@ const MAX_AGE_MS = 10 * 60 * 1000;
 const FUTURE_SKEW_MS = 60 * 1000;
 const NO_FILE = new Set(['missing', 'unreadable', 'no-reserve']);
 
-function toMs(now) {
-  const v = typeof now === 'function' ? now() : now;
-  const ms = v instanceof Date ? v.getTime() : new Date(v === undefined ? Date.now() : v).getTime();
-  if (!Number.isFinite(ms)) throw new Error(`readAllowance needs a valid now, got ${String(v)}`);
-  return ms;
-}
-
 // readAt is an ISO date-time with Z or an offset: Date.parse alone also reads local-time and free-form text.
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
@@ -45,7 +38,7 @@ function readAllowance({ dir, now, account }) {
   if (!verdict.ok) return no('unreadable', `allowance.json is not valid: ${verdict.errors.map(oneLine).join('; ')}`);
   const readAt = ISO.test(file.readAt) ? Date.parse(file.readAt) : NaN;
   if (!Number.isFinite(readAt)) return no('unreadable', `readAt is not an ISO date-time with a zone`);
-  const age = toMs(now) - readAt;
+  const age = files.msOf(now) - readAt;
   if (age < -FUTURE_SKEW_MS) return no('unreadable', 'readAt is more than a minute in the future');
   if (age > MAX_AGE_MS) return no('stale', `the allowance file is ${Math.floor(age / 60000)} minutes old`, { ageMinutes: Math.floor(age / 60000) });
   if (file.account !== name) return no('other-account', `the allowance file names account ${oneLine(file.account)}`, { fileAccount: file.account });

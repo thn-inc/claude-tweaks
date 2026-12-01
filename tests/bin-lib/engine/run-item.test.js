@@ -300,6 +300,45 @@ test('one restart in visit 1 and one in visit 2 is no fault: the count is per vi
   assert.strictEqual(w.cp().roundTrips, 1);
 });
 
+test('a second restart in Test stops the engine like one in Build: one line, the count reset, Build not run again', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  for (const pid of [4242, 5252]) {
+    if (pid !== 4242) secondEngine(w, pid);
+    const stopped = new Promise((resolve) => { w.testQueue.push({ hang: true, onHang: resolve }); });
+    go(w);
+    await stopped;
+  }
+  secondEngine(w, 6363);
+  w.lines.length = 0;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason, r.stop], ['faulted', 'restarts', true]);
+  assert.strictEqual(w.lines.filter((l) => /restart/.test(l) && l.includes('test · affected')).length, 1, w.lines.join(' | '));
+  assert.strictEqual(w.cp().restarts['test.affected'] || 0, 0);
+  assert.ok(!kinds(w).includes('held'));
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.strictEqual(w.launches.length, 1);
+});
+
+test('a missing credential before the claim is a wait that leaves a named item untaken; the same fault past the claim does not', async (t) => {
+  const w = world(t);
+  const gone = Object.assign(new Error('no credential'), { name: 'NoCredentialError' });
+  const before = await go(w, { ctx: { github: { ...w.github, issue: () => { throw gone; } } } });
+  assert.deepStrictEqual([before.end, before.reason, before.taken], ['waiting', 'setup', false]);
+  assert.strictEqual(w.blobs.size, 0);
+  w.queue.push(edit());
+  const after = await go(w, { ctx: { github: { ...w.github, gitEnv: () => { throw gone; } } } });
+  assert.deepStrictEqual([after.end, after.reason, after.taken], ['waiting', 'setup', true]);
+});
+
+test('an engine fault names its kind and the line it came from, with no path of this machine', async (t) => {
+  const w = world(t);
+  const r = await go(w, { ctx: { github: { ...w.github, issue: () => null.labels } } });
+  assert.deepStrictEqual([r.end, r.reason, r.taken], ['faulted', 'error', false]);
+  assert.match(r.text, /TypeError: .*\(at run-item\.test\.js:\d+\)/);
+  assert.ok(!r.text.includes(path.sep + 'tests'), r.text);
+});
+
 test('a restart in Test is counted, and Test runs again', async (t) => {
   const w = world(t);
   w.queue.push(edit());
@@ -308,7 +347,10 @@ test('a restart in Test is counted, and Test runs again', async (t) => {
   await stopped;
   assert.strictEqual(w.cp().engine.pid, 4242);
   secondEngine(w);
+  let counted = null;
+  w.testQueue.push({ act: () => { counted = w.cp().restarts['test.affected']; } });
   const r = await go(w);
+  assert.strictEqual(counted, 1);
   assert.strictEqual(r.end, 'tested');
   assert.deepStrictEqual(seq(w).slice(-3), ['finished:build.commit#1=passed', 'interrupted:test.affected#1:engine-restart', 'finished:test.affected#1=passed']);
   assert.strictEqual(w.launches.length, 1, 'Build did not run again');

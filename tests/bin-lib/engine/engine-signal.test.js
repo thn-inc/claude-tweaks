@@ -8,6 +8,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
+const engine = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engine.js'));
+const { world, cliDeps, cardText, goodIssue } = require('./engine-world');
+
 const CHILD = path.join(__dirname, 'engine-signal-child.js');
 
 // `late`: how long the test lets the child wait for the signal, as a busy machine does.
@@ -70,6 +73,33 @@ test('a real hangup is a stop like the others: exit 129, the lock is released, n
   assert.deepStrictEqual([r.sent, r.status, r.code], [true, 129, 129], JSON.stringify(r));
   assert.deepStrictEqual([r.launches, r.triedEight, r.lock, r.engine], [0, false, false, null]);
   assert.ok(!r.kinds.includes('waiting'));
+});
+
+test('a real hard kill leaves the lock and the claim; the next engine process takes them over and finishes the item', { skip }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-killed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { ...process.env, CT_TEST_SUITE_SLOT_HELD: '1', ENGINE_TEST_KEEP: path.join(dir, 'kept.json') };
+  const child = spawn(process.execPath, [CHILD, 'push', 'survives', path.join(dir, 'sent')], { env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, killSignal: 'SIGKILL', windowsHide: true });
+  child.stdout.on('data', (d) => { if (String(d).includes('ready')) child.kill('SIGKILL'); });
+  const signal = await new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', (code, s) => resolve(s)); });
+  assert.strictEqual(signal, 'SIGKILL');
+  const kept = JSON.parse(fs.readFileSync(env.ENGINE_TEST_KEEP, 'utf8'));
+  t.after(() => fs.rmSync(kept.root, { recursive: true, force: true }));
+  const lockOwner = JSON.parse(fs.readFileSync(path.join(kept.dir, 'lock'), 'utf8'));
+  assert.strictEqual(lockOwner.pid, child.pid, 'the dead engine\'s lock is still there');
+  // the next engine, in this process: over the folder and the remote the dead one left, with the engine's own liveness check
+  const w = world(t);
+  for (const name of ['engine', 'remote.git']) {
+    fs.rmSync(path.join(w.root, name), { recursive: true, force: true });
+    fs.cpSync(path.join(kept.root, name), path.join(w.root, name), { recursive: true });
+  }
+  w.issues.set(8, goodIssue({ number: 8, title: 'Another thing' }));
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// eight\n'), card: cardText('done') });
+  const { deps, out } = cliDeps(w, { pid: process.pid, alive: engine.realDeps.alive });
+  assert.strictEqual(await engine.run(['once'], deps), 0, out.join(''));
+  assert.deepStrictEqual([w.cp().tested, w.cp().roundTrips], [true, 0]);
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['build-8-1'], 'the Build that had passed was not run again');
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')));
 });
 
 test('a real termination signal between steps, seen when the last step of an item ends: the next item is not tried, exit 143', { skip }, async (t) => {

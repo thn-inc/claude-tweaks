@@ -16,7 +16,7 @@ const checkpoint = require('./checkpoint');
 const events = require('./events');
 const shapes = require('./shapes');
 const { readAllowance, roomFor, noFile, waitingText } = require('./allowance');
-const { collapse } = require('./build');
+const { msOf, collapse } = require('./files');
 const { canonicalRealpath } = require('../path-guard');
 
 const { IMPLEMENT } = shapes.STEPS;
@@ -31,7 +31,6 @@ class SetupFault extends Error {
 }
 
 const messageOf = (err) => (err && err.message ? err.message : String(err));
-const toMs = (now) => { const v = typeof now === 'function' ? now() : now; return v instanceof Date ? v.getTime() : new Date(v === undefined ? Date.now() : v).getTime(); };
 
 // The text with this machine's paths named, longest root first (a home may hold the engine's folder).
 function pathScrubber(dir) {
@@ -71,7 +70,7 @@ function makeState({ ctx, deps, signal }) {
     pid: deps.pid, bootId, alive: deps.alive, scrub: pathScrubber(ctx.dir),
   };
   s.say = (text) => { if (deps.print) deps.print(collapse(`#${ctx.number}  ${text}`, 300)); };
-  s.now = () => toMs(ctx.now);
+  s.now = () => msOf(ctx.now);
   s.installed = `${ctx.process.process}@${ctx.process.version}`;
   s.step = shapes.workerSteps(ctx.process).get(`${IMPLEMENT.station}.${IMPLEMENT.step}`);
   return s;

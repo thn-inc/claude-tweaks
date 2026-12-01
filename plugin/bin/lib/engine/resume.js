@@ -33,7 +33,7 @@ const files = require('./files');
 const { sameBoot } = require('./lock');
 const { readTally } = require('./tally');
 const { killRecorded, listProcesses } = require('./worker');
-const { collapse } = require('./build');
+const { collapse } = require('./files');
 
 function isRestart(cp, { pid, bootId, alive }) {
   const mine = cp && cp.engine;

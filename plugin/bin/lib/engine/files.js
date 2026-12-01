@@ -7,17 +7,39 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { lstatType } = require('../path-guard');
 
-// A clock reading (a Date, a time, or a function returning either; absent means now) as an ISO string.
-const isoOf = (now) => {
+// A clock reading (a Date, a time, or a function returning either; absent means now), in milliseconds and as an ISO string.
+// A reading that is no time throws, so it never becomes a NaN in an age, a claim or an event.
+function msOf(now) {
   const v = typeof now === 'function' ? now() : now;
-  return (v instanceof Date ? v : new Date(v === undefined ? Date.now() : v)).toISOString();
-};
+  const ms = v instanceof Date ? v.getTime() : new Date(v === undefined ? Date.now() : v).getTime();
+  if (!Number.isFinite(ms)) throw new Error(`the engine needs a valid now, got ${String(v)}`);
+  return ms;
+}
+const isoOf = (now) => new Date(msOf(now)).toISOString();
 
 const hex = (bytes = 8) => crypto.randomBytes(bytes).toString('hex');
 
-// Text from outside the engine (a file's value, a tool's output) as one printable run for a status line: control
-// characters become spaces, capped at 80.
-const oneLine = (v) => { const t = String(v).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/ +/g, ' ').trim(); return t.length > 80 ? `${t.slice(0, 77)}...` : t; };
+// Untrusted text with each run of control characters (a line break included) as one space; nothing else is touched.
+const printable = (v) => String(v === undefined || v === null ? '' : v).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ');
+
+// Untrusted text (a file's value, a tool's output) as one line for a message: control characters become spaces, runs of
+// spaces one, trimmed, capped.
+function collapse(v, max = 200) {
+  const t = printable(v).replace(/ +/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max - 3)}...` : t;
+}
+
+// The short form, for a status line; an absent value is named.
+const oneLine = (v) => collapse(String(v), 80);
+
+// The message of a caught error. A JavaScript fault (a TypeError and its like) is the engine's own, and its message alone
+// cannot be located: its name and the file and line it came from are added.
+function faultText(err) {
+  const message = err && err.message ? err.message : String(err);
+  if (!(err instanceof TypeError || err instanceof RangeError || err instanceof ReferenceError || err instanceof SyntaxError)) return message;
+  const at = /([^/\\\s()]+\.js:\d+):\d+/.exec(String(err.stack).split('\n').slice(1).join('\n'));
+  return `${err.name}: ${message}${at ? ` (at ${at[1]})` : ''}`;
+}
 
 function fileError(code, message) {
   const err = new Error(message);
@@ -37,7 +59,10 @@ function readText(file) {
   const type = refuseLink(file);
   if (type === 'missing') return null;
   if (type !== 'file') throw fileError('ENGINE_FILE_NOT_FILE', `${path.basename(file)} is not a regular file`);
-  return fs.readFileSync(file, 'utf8');
+  try { return fs.readFileSync(file, 'utf8'); } catch (err) {
+    if (err.code === 'ENOENT') return null; // gone since the look at it
+    throw err;
+  }
 }
 
 function tempName(file) {
@@ -131,4 +156,4 @@ function sweepEngine(dir, opts) {
   return { removed, failed };
 }
 
-module.exports = { isoOf, hex, oneLine, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine, removeTree };
+module.exports = { msOf, isoOf, hex, printable, collapse, oneLine, faultText, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine, removeTree };

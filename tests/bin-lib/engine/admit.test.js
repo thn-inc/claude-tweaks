@@ -231,7 +231,7 @@ test('conventions: matching documents are read from main; their total over the l
   assert.deepStrictEqual([run(w).ok, run(w).waiting], [false, 'setup']);
 });
 
-test('claimed: a live foreign claim refuses; an own claim and no claim go on; an unreadable claim is a GithubError', () => {
+test('claimed: a live foreign claim refuses; an own claim and no claim go on; a claim blob that does not parse refuses; a failed read is a GithubError', () => {
   let w = world();
   w.claims.set(7, liveClaim());
   assert.deepStrictEqual(refusedOf(run(w)), [false, 'claimed']);
@@ -240,6 +240,10 @@ test('claimed: a live foreign claim refuses; an own claim and no claim go on; an
   w.claims.set(7, liveClaim('2026-11-29T090000-engine-7', HOST));
   assert.strictEqual(run(w).ok, true);
   assert.strictEqual(run(world()).ok, true);
+  w = world();
+  w.claims.set(7, '{ cut');
+  assert.deepStrictEqual(refusedOf(run(w)), [false, 'claimed'], 'nobody may break a claim that cannot be read');
+  assert.strictEqual(eventLines(w).length, 1);
   w = world();
   w.claims.set(7, 'down');
   assert.throws(() => run(w), (e) => e instanceof GithubError && /claim of acme\/widgets#7/.test(e.message));

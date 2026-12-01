@@ -12,17 +12,12 @@
 // never carries the command line, which can hold a claim's payload. `stderr` is captured on a failed call only.
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { GH_TIMEOUT_MS, GIT_TIMEOUT_MS } = require('../shared-primitives');
+const { execTimeoutMsFor } = require('../shared-primitives');
 
-const OTHER_TIMEOUT_MS = 30000;
 const MAX_BUFFER = 16 * 1024 * 1024;
 
-function defaultTimeout(file) {
-  const base = path.basename(String(file)).replace(/\.(exe|cmd)$/i, '');
-  if (base === 'gh') return GH_TIMEOUT_MS;
-  if (base === 'git') return GIT_TIMEOUT_MS;
-  return OTHER_TIMEOUT_MS;
-}
+// The shared command-to-bound map, by the tool's name: the caller may hand a full path.
+const defaultTimeout = (file) => execTimeoutMsFor(path.basename(String(file)).replace(/\.(exe|cmd)$/i, ''));
 
 const text = (v) => (v === undefined || v === null ? '' : String(v));
 
