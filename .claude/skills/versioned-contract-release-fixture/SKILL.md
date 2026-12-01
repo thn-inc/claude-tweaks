@@ -7,7 +7,7 @@ description: Use when adding or changing a file shape that another repository or
 
 ## Overview
 
-A shape that other repositories copy (the engine's event, checkpoint, findings, weights, allowance, handoff-card and project-card files, `docs/engine-files.md`) cannot be guarded by tests over its live examples. A rename changes the validator, the live example and the test together, and every suite stays green. #6382's final review showed exactly this. The guard is a copy nobody edits: `tests/fixtures/engine/release-1/` holds byte copies of the examples, and `tests/bin-lib/engine/release-compat.test.js` holds that release's required lists, value sets and field types as literals.
+A shape that other repositories copy (the engine's event, checkpoint, findings, weights, allowance, handoff-card and project-card files, the hub-credential GitHub identity, token, token report and repositories files, `docs/engine-files.md`) cannot be guarded by tests over its live examples. A rename changes the validator, the live example and the test together, and every suite stays green. #6382's final review showed exactly this. The guard is a copy nobody edits: `tests/fixtures/engine/release-1/` holds byte copies of the examples, and `tests/bin-lib/engine/release-compat.test.js` holds that release's required lists, value sets and field types as literals.
 
 ## Key Patterns
 
