@@ -84,8 +84,8 @@ test('AC1.1: a named small item goes from admit to a passed Test, code moving it
   assert.ok(w.launches[1].input.includes('not ok 1 - the pinned test'), 'the failing output is the second worker\'s material');
   assert.ok(!w.launches[1].input.includes(readText(path.join(w.itemDir, 'workers', 'build-7-1.out.jsonl')).slice(0, 40)), 'no transcript of the first worker is handed on');
   const cp = w.cp();
-  assert.deepStrictEqual(cp.last, { station: 'test', step: 'affected', try: 1 });
-  assert.strictEqual(cp.tested, true);
+  assert.deepStrictEqual(cp.last, { station: 'review', step: 'read', try: 1 });
+  assert.strictEqual(cp.reviewed, true);
   assert.strictEqual(cp.pushed, true);
   assert.strictEqual(w.remoteBranch(cp.branch), cp.commit, 'the branch on the remote is the checkpoint\'s commit');
   assert.strictEqual(w.events().find((e) => e.kind === 'planned').mode, 'named');
@@ -105,6 +105,7 @@ test('AC2.1: every move writes one event, and every line of events.jsonl validat
     'planned:schedule.admit', 'finished:schedule.workspace#1',
     'started:build.implement#1', 'finished:build.implement#1', 'finished:build.commit#1', 'sent-back:test.affected#1:tests-failed',
     'started:build.implement#1', 'finished:build.implement#1', 'finished:build.commit#1', 'finished:test.affected#1',
+    'started:review.read#1', 'finished:review.read#1',
   ]);
   const kinds = new Set(w.events().map((e) => e.kind));
   for (const k of ['planned', 'started', 'finished', 'sent-back']) assert.ok(kinds.has(k), k);
@@ -123,12 +124,12 @@ test('AC3.1: killing the engine in the middle of Build and running again repeats
   assert.strictEqual(await engine.run(['once'], deps), 0, text(out));
   assert.ok(w.kills.some(([pid, sig2]) => pid === 91001 && sig2 === 'SIGTERM'), 'the recorded worker was signalled');
   assert.deepStrictEqual([w.cloneCount, w.claimWrites, w.reads.filter((r) => r === 'issue 7').length], [before.clones, before.claims, before.issueReads], 'nothing of admit, claim or the working copy ran again');
-  assert.deepStrictEqual(seq(w).slice(2), ['started:build.implement#1', 'interrupted:build.implement#1:engine-restart', 'started:build.implement#1', 'finished:build.implement#1', 'finished:build.commit#1', 'finished:test.affected#1']);
+  assert.deepStrictEqual(seq(w).slice(2), ['started:build.implement#1', 'interrupted:build.implement#1:engine-restart', 'started:build.implement#1', 'finished:build.implement#1', 'finished:build.commit#1', 'finished:test.affected#1', 'started:review.read#1', 'finished:review.read#1']);
   const dead = w.events().find((e) => e.kind === 'interrupted');
   assert.deepStrictEqual(dead.worker.tokens, { input: 777, output: 10, cacheWrite: 5, cacheRead: 1 });
   // counted once: what the events carry is what the tally files on disk hold, the dead worker's included
   assert.deepStrictEqual(eventTokens(w), tallyTokens(w));
-  assert.strictEqual(tallyTokens(w).input, 777 + 100);
+  assert.strictEqual(tallyTokens(w).input, 777 + 100 + 100); // the dead worker, its repeat, and the reviewer
 });
 
 test('AC4.1: a restart in the middle of a step uses no try and counts no trip', async (t) => {
@@ -138,7 +139,7 @@ test('AC4.1: a restart in the middle of a step uses no try and counts no trip', 
   w.pid = 5252;
   w.queue.push(edit('again'));
   assert.strictEqual(await engine.run(['once'], cli(w).deps), 0);
-  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'started').map((e) => e.try), [1, 1], 'the repeat is the same try');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'started' && e.station === 'build').map((e) => e.try), [1, 1], 'the repeat is the same try');
   const cp = w.cp();
   assert.strictEqual(cp.roundTrips, 0);
   assert.deepStrictEqual(cp.ends, []);
@@ -183,11 +184,11 @@ test('AC5.1: a card over 4,000 characters is refused (so the item is held with n
   assert.strictEqual(held.reason, 'no-valid-card');
   assert.strictEqual(w.launches.length, 2, 'two tries, then the hold');
   assert.ok(!w.events().some((e) => e.kind === 'finished' && e.step === 'commit'), 'a refused card is never passed on');
-  assert.ok(!w.cp().tested);
+  assert.ok(!w.cp().reviewed);
   const ok = world(t);
   ok.queue.push(edit('a', cardOfSize(4000)));
   assert.strictEqual(await engine.run(['once', '#7'], cli(ok).deps), 0);
-  assert.strictEqual(ok.cp().tested, true);
+  assert.strictEqual(ok.cp().reviewed, true);
 });
 
 test('AC5.2: an issue body over its limit is refused at admit with a stated reason, one refused event, no claim', async (t) => {
@@ -247,7 +248,7 @@ test('AC7.2: --unchecked runs it', async (t) => {
   const { deps, out } = cli(w);
   assert.strictEqual(await engine.run(['once', '#7', '--unchecked'], deps), 0, text(out));
   assert.strictEqual(w.launches.length, 1);
-  assert.strictEqual(w.cp().tested, true);
+  assert.strictEqual(w.cp().reviewed, true);
   assert.ok(text(out).startsWith('no engine is running on this machine'));
 });
 
@@ -291,7 +292,7 @@ test('AC8.1: the engine\'s own process starts no process for the test command: r
   guard.restore();
   assert.strictEqual(code, 0, text(out));
   assert.deepStrictEqual(guard.started, [], 'no engine module started a process');
-  assert.strictEqual(w.cp().tested, true, 'the whole run went through under the guard');
+  assert.strictEqual(w.cp().reviewed, true, 'the whole run went through under the guard');
   // the recording seams: the runner of the injected deps ran the card's command, and exec never saw it
   assert.strictEqual(w.testRuns.length, 1);
   assert.strictEqual(w.testRuns[0].command, 'npm test');

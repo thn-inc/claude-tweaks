@@ -287,10 +287,11 @@ test('questions: five held checkpoints in the repository wait; four do not; anot
   assert.strictEqual(run(other).ok, true);
 });
 
-test('queued: another item in the repository that is neither held nor tested; no event', () => {
+test('queued: another item in the repository that is neither held nor tested nor reviewed; no event', () => {
   const w = world();
   seedItem(w, 50, { held: heldQ });
   seedItem(w, 51, { tested: true });
+  seedItem(w, 53, { reviewed: true });
   assert.strictEqual(run(w).ok, true);
   seedItem(w, 52, {});
   const r = run(w);

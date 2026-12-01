@@ -20,7 +20,7 @@
 //     allowance file is read again once a minute, and the item goes on by itself. An item that waits for something else
 //     (`setup`, `questions`) ends its own run with one line, and the engine goes on with the rest; the exit code is then
 //     non-zero. An item queued behind another of its repository is tried again whenever an item ends, and an item named
-//     again by a request is tried again whatever it ended with. A held or tested item is never run again by this part: named
+//     again by a request is tried again whatever it ended with. A held or tested or reviewed item is never run again by this part: named
 //     again, it prints one line saying so, and a held one makes the exit code non-zero.
 //     A fault of the setup (two silences in a row, a second restart in the same step) ends the whole run: one line, exit 1,
 //     and the named items not yet taken keep their place for the next `engine once`.
@@ -286,7 +286,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
         continue;
       }
       const m = cp && typeof cp.item === 'string' ? /^([^#\s]+\/[^#\s]+)#([1-9]\d*)$/.exec(cp.item) : null;
-      if (!m || cp.held || cp.tested === true || settled.has(cp.item) || waiting.has(cp.item)) continue;
+      if (!m || cp.held || cp.tested === true || cp.reviewed === true || settled.has(cp.item) || waiting.has(cp.item)) continue;
       const entry = named.find((e) => e.repo === m[1] && e.number === Number(m[2]));
       return { repo: m[1], number: Number(m[2]), unchecked: entry ? entry.unchecked : false, named: false, host: entry ? entry.host || HUB : null };
     }

@@ -44,6 +44,10 @@ function cardText(status = 'done', { open = 'nothing.', reading = null, tag = ''
 const readLine = (id, file) => ({ type: 'assistant', parent_tool_use_id: null, message: { id, model: 'claude-sonnet-x', usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: 'tool_use', id: `t${id}`, name: 'Read', input: { file_path: file } }] } });
 const readResult = (id) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `t${id}`, content: 'text' }] } });
 const RESULT = { type: 'result', subtype: 'success', is_error: false };
+const CLEAN_REPLY = JSON.stringify({
+  readings: { instruction: { yes: false, why: 'none seen' }, sensitive: { yes: false, why: 'none seen' }, asked: 'what the item asked for' },
+  findings: [], verdicts: {},
+});
 
 function world(t, opts = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-world-')));
@@ -75,7 +79,7 @@ function world(t, opts = {}) {
   const w = {
     root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], launches: [], testRuns: [],
     created: [], issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
-    reads: [], queue: [], testQueue: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0, ...opts,
+    reads: [], queue: [], testQueue: [], reviewQueue: [], reviewLaunches: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0, ...opts,
   };
   let n = 0;
   const sha = () => String(++n).padStart(40, 'a');
@@ -161,16 +165,23 @@ function world(t, opts = {}) {
 
   // The fake worker: really writes a tally (createTally), records a process, edits the working copy, writes the stream.
   // `behavior`: { act({ workDir, opts }), card, reads: [paths], tokens, outcome, reason, pid, started, hang, survives, noResult }
+  // A name starting `review-` is the reviewer (#6385): its behavior comes from `w.reviewQueue`, it is recorded in
+  // `w.reviewLaunches` (not `w.launches` nor `w.launchCount`), and its pid counts from 95000. By default its result line is
+  // a valid reply with no findings and both readings no; `reply: string|null` replaces that result text.
   w.launch = async (o) => {
-    const b = w.queue.shift() || {};
-    w.launchCount++;
-    w.launches.push({ opts: o, input: o.input, name: o.name });
+    const review = String(o.name).startsWith('review-');
+    const b = (review ? w.reviewQueue.shift() : w.queue.shift()) || {};
+    if (review) w.reviewLaunches.push({ opts: o, input: o.input, name: o.name });
+    else {
+      w.launchCount++;
+      w.launches.push({ opts: o, input: o.input, name: o.name });
+    }
     if (b.early) { b.onHang && b.onHang(); await new Promise(() => {}); } // killed before the launcher wrote anything
     fs.mkdirSync(o.outDir, { recursive: true });
     const tallyFile = path.join(o.outDir, `${o.name}.tally.jsonl`);
     const outputFile = path.join(o.outDir, `${o.name}.out.jsonl`);
     const tally = createTally(tallyFile, { model: o.model, effort: o.effort, account: o.account });
-    const pid = b.pid || 91000 + w.launchCount;
+    const pid = b.pid || (review ? 95000 + w.reviewLaunches.length : 91000 + w.launchCount);
     tally.recordProcess({ pid, started: b.started === undefined ? `started-${pid}` : b.started });
     if (b.alive !== false) { w.processes.push({ pid, ppid: 1, started: b.started === undefined ? `started-${pid}` : b.started }); }
     const tokens = b.tokens || 100;
@@ -186,7 +197,7 @@ function world(t, opts = {}) {
       b.onHang && b.onHang({ tallyFile, pid });
       await new Promise(() => {}); // the engine is killed here: nothing after this line runs
     }
-    if (!b.noResult) lines.push(RESULT);
+    if (!b.noResult) lines.push(review ? { ...RESULT, result: b.reply === undefined ? CLEAN_REPLY : b.reply } : RESULT);
     fs.writeFileSync(outputFile, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
     const outcome = b.outcome || 'ended';
     const reason = b.reason === undefined ? null : b.reason;

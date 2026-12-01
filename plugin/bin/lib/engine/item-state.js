@@ -130,12 +130,13 @@ async function waitSetup(s, text, where) {
   return waitFor(s, 'setup', text, { where });
 }
 
-function allowanceGate(s) {
+// `where` is the step the item's `tokens` wait is at.
+function allowanceGate(s, where = IMPLEMENT) {
   const a = readAllowance({ dir: s.dir, now: s.ctx.now, account: s.who });
   let wait = null;
   if (a.ok) { if (!roomFor(a.file).ok) wait = ['tokens', waitingText(a, s.who)]; } else if (!(s.unchecked && noFile(a.reason))) wait = ['no-allowance', waitingText(a, s.who)];
   if (!wait) { endWaits(s, MACHINE, 'item'); return null; }
-  if (wait[0] === 'tokens') { endWaits(s, MACHINE); return waitFor(s, 'tokens', wait[1], { scope: 'item', where: IMPLEMENT }); }
+  if (wait[0] === 'tokens') { endWaits(s, MACHINE); return waitFor(s, 'tokens', wait[1], { scope: 'item', where }); }
   endWaits(s, 'item');
   return waitFor(s, 'no-allowance', wait[1], { scope: MACHINE });
 }

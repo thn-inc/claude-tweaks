@@ -453,3 +453,122 @@ test('diffText is the whole branch diff against the base', () => {
   assert.ok(!text.includes('seed.txt'));
   assert.throws(() => workspace.diffText({ github: null, workDir: work, base: 'HEAD', commit }), /not a full object id/);
 });
+
+// ---- Review in the step machine (#6385, Task 4) ----
+
+const { runItem } = require(path.join(LIB, 'run-item'));
+const { runWith, cardText } = require('./engine-world');
+
+const goItem = (w, extra) => runWith(w, runItem, extra);
+const editIt = (text = 'x', act) => ({ act: act || (({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${text}\n`)), card: cardText('done') });
+const sigOf = (e) => `${e.kind}:${e.station || ''}.${e.step || ''}${e.try !== undefined ? `#${e.try}` : ''}${e.reason ? `:${e.reason}` : ''}${e.outcome ? `=${e.outcome}` : ''}`;
+const reviewEvents = (w) => w.events().filter((e) => e.station === 'review').map(sigOf);
+const replyWith = (yes) => JSON.stringify({ readings: READINGS(yes), findings: [], verdicts: {} });
+
+test('after Test the reviewer runs; a clean reply ends reviewed with the readings on finished review·read', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.deepStrictEqual(w.reviewLaunches.map((l) => l.name), ['review-7-2']);
+  assert.strictEqual(w.reviewLaunches[0].opts.testCommand, null);
+  assert.ok(w.reviewLaunches[0].input.includes('### diff') && w.reviewLaunches[0].input.includes('+// x'), 'the diff is its material');
+  assert.deepStrictEqual(reviewEvents(w), ['started:review.read#1', 'finished:review.read#1=ended']);
+  const fin = w.events().find((e) => e.kind === 'finished' && e.station === 'review');
+  assert.strictEqual(fin.readings.instruction.yes, false);
+  assert.ok(fin.worker && fin.worker.tokens);
+  for (const e of w.events()) assert.deepStrictEqual(shapes.validateEvent(e), { ok: true, errors: [] }, JSON.stringify(e));
+  const cp = w.cp();
+  assert.strictEqual(cp.reviewed, true);
+  assert.deepStrictEqual(cp.last, { station: 'review', step: 'read', try: 1 });
+  assert.strictEqual(cp.engine, null);
+  assert.strictEqual(cp.worker, null);
+  assert.ok(w.lines.some((l) => /review · read +passed$/.test(l)), w.lines.join('\n'));
+  const again = await goItem(w);
+  assert.deepStrictEqual([again.end, again.before], ['reviewed', true]);
+  assert.strictEqual(w.reviewLaunches.length, 1);
+});
+
+test('AC4.1: a diff over 60000 characters holds the item (diff-too-large) and starts no worker', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt('big', ({ workDir }) => fs.writeFileSync(path.join(workDir, 'src', 'big.txt'), 'y'.repeat(61000))));
+  const r = await goItem(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'diff-too-large']);
+  assert.strictEqual(w.reviewLaunches.length, 0);
+  const held = w.events().find((e) => e.kind === 'held');
+  assert.deepStrictEqual([held.station, held.step, held.reason, held.text], ['review', 'read', 'diff-too-large', 'diff-too-large']);
+});
+
+test('AC6.1: two replies with no valid JSON hold the item (no-valid-card), as the process data\'s tries say', async (t) => {
+  const w = world(t);
+  assert.strictEqual(review.readStep(shapes.loadProcess()).tries, 2);
+  w.queue.push(editIt());
+  w.reviewQueue.push({ reply: 'I looked and it is fine.' }, { reply: null });
+  const r = await goItem(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'no-valid-card']);
+  assert.strictEqual(w.reviewLaunches.length, 2);
+  assert.deepStrictEqual(reviewEvents(w), ['started:review.read#1', 'finished:review.read#1=ended', 'started:review.read#2', 'finished:review.read#2=ended', 'held:review.read:no-valid-card']);
+  assert.ok(!w.events().some((e) => e.readings), 'an invalid reply carries no readings');
+  assert.deepStrictEqual(w.cp().ends.map((e) => e.card), ['invalid', 'invalid']);
+});
+
+test('a ceiling then a valid reply: the second try is handed the earlier-try account', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  w.reviewQueue.push({ outcome: 'ceiling', reason: 'turns', reads: ['src/a.js'] }, {});
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 2);
+  assert.ok(!w.reviewLaunches[0].input.includes('### earlier-try'));
+  assert.ok(w.reviewLaunches[1].input.includes('### earlier-try'));
+  assert.ok(w.reviewLaunches[1].input.includes('The earlier try reached its turns ceiling'));
+  assert.ok(w.reviewLaunches[1].input.includes('- src/a.js'));
+  assert.deepStrictEqual(w.cp().last, { station: 'review', step: 'read', try: 2 });
+});
+
+test('AC6.2: an engine restart in the middle of Review uses no try', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  await new Promise((resolve) => {
+    w.reviewQueue.push({ hang: true, onHang: () => resolve() });
+    goItem(w); // never settles: the engine is killed here
+  });
+  assert.strictEqual(w.cp().worker.step, 'review.read');
+  w.pid = 5252;
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.deepStrictEqual(reviewEvents(w), ['started:review.read#1', 'interrupted:review.read#1:engine-restart', 'started:review.read#1', 'finished:review.read#1=ended']);
+  assert.ok(w.kills.some(([pid]) => pid === 95001), 'the dead reviewer was signalled');
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.ends, []);
+  assert.strictEqual(cp.reviewed, true);
+  assert.deepStrictEqual(w.reviewLaunches.map((l) => l.name), ['review-7-2', 'review-7-3']);
+});
+
+test('AC7.1 (event): the readings ride on the finished event and a yes reading holds nothing', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  w.reviewQueue.push({ reply: `Here it is.\n\n\`\`\`json\n${replyWith(true)}\n\`\`\`\n` });
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  const fin = w.events().find((e) => e.kind === 'finished' && e.station === 'review');
+  assert.strictEqual(fin.readings.instruction.yes, true);
+  assert.strictEqual(fin.readings.sensitive.yes, true);
+  assert.ok(!w.events().some((e) => e.kind === 'held'));
+});
+
+test('an item tested under the previous release goes on into Review when named', async (t) => {
+  const w = world(t);
+  w.queue.push(editIt());
+  await goItem(w);
+  const old = { ...w.cp(), tested: true, last: { station: 'test', step: 'affected', try: 1 } };
+  delete old.reviewed;
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify(old));
+  const r = await goItem(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(r.before, undefined);
+  assert.strictEqual(w.reviewLaunches.length, 2);
+  const cp = w.cp();
+  assert.strictEqual(cp.tested, false);
+  assert.strictEqual(cp.reviewed, true);
+});
