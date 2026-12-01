@@ -45,17 +45,41 @@ test('the default liveness timer keeps touching while the main thread is blocked
   t.after(() => stop());
   const began = Date.now();
   while (Date.now() - began < 400) { /* a synchronous chain, as the engine's execFileSync calls are */ }
-  let seen = false;
-  for (let i = 0; i < 40 && !seen; i++) { // up to 2 s
-    if (mtime(dir) > began) seen = true; else await sleep(50);
-  }
-  assert.ok(seen, 'the file was touched after the main thread began to block');
+  // read before the first await: only another thread can have touched the file while this one was blocked
+  assert.ok(mtime(dir) > began, 'the file was touched while the main thread was blocked');
   stop();
   await sleep(300);
   const frozen = mtime(dir);
   await sleep(300);
   assert.strictEqual(mtime(dir), frozen, 'the worker is gone: the mtime stops advancing');
 });
+
+// A Worker that fails in the given way: it emits the event on the next tick, as a real one would.
+const failingWorker = (event, ...args) => class {
+  constructor() { this.terminated = false; this.handlers = {}; setImmediate(() => (this.handlers[event] || []).forEach((h) => h(...args))); }
+  unref() {}
+  on(name, fn) { (this.handlers[name] = this.handlers[name] || []).push(fn); }
+  terminate() { this.terminated = true; return Promise.resolve(); }
+};
+
+for (const [event, args] of [['error', [new Error('boom')]], ['exit', [1]]]) {
+  test(`a worker that emits '${event}' leaves the touches to a main-thread timer; cancel stops them`, async (t) => {
+    const dir = tmpDir(t);
+    const stop = liveness.startLiveness({ dir, now: () => new Date(), ms: 30, Worker: failingWorker(event, ...args) });
+    t.after(() => stop());
+    fs.rmSync(path.join(dir, liveness.LIVENESS_FILE));
+    let back = false;
+    for (let i = 0; i < 40 && !back; i++) { // up to 2 s
+      if (fs.existsSync(path.join(dir, liveness.LIVENESS_FILE))) back = true; else await sleep(25);
+    }
+    assert.ok(back, 'the main-thread timer touched the file again');
+    stop();
+    await sleep(100);
+    const frozen = mtime(dir);
+    await sleep(150);
+    assert.strictEqual(mtime(dir), frozen, 'cancel stopped the fallback');
+  });
+}
 
 test('engineRunning gives silentSince only when the file is stale or no engine runs', (t) => {
   const dir = tmpDir(t);

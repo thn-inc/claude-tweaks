@@ -35,26 +35,11 @@ function lastTouch(dir) {
   try { return fs.statSync(path.join(dir, LIVENESS_FILE)).mtime; } catch { return null; }
 }
 
-// The worker's body: it touches with its own clock, on its own thread.
-const WORKER_SOURCE = `
-const fs = require('node:fs');
-const { file, ms } = require('node:worker_threads').workerData;
-setInterval(() => {
-  try {
-    const at = new Date();
-    try { fs.utimesSync(file, at, at); } catch (err) {
-      if (!err || err.code !== 'ENOENT') throw err;
-      fs.closeSync(fs.openSync(file, 'a'));
-      fs.utimesSync(file, at, at);
-    }
-  } catch {}
-}, ms);
-`;
-
-// Touches once at once, then every ms -> cancel. The repeat runs on a worker thread: the engine's git and gh calls are synchronous
-// and block the main thread's timers for longer than LIVENESS_MS, which would make a busy engine look hung. `every(ms, fn) -> cancel`
-// is the test seam and runs the repeat in-process.
-function startLiveness({ dir, now, every, ms = TOUCH_MS }) {
+// Touches once at once, then every ms -> cancel. The repeat runs on a worker thread (liveness-worker.js, with its own clock): the
+// engine's git and gh calls are synchronous and block the main thread's timers for longer than LIVENESS_MS, which would make a busy
+// engine look hung. A worker that errors or exits on its own is replaced by an unref'd main-thread timer. `every(ms, fn) -> cancel`
+// runs the repeat in-process and `Worker` replaces worker_threads' class; both are test seams.
+function startLiveness({ dir, now, every, ms = TOUCH_MS, Worker }) {
   touch({ dir, now });
   if (typeof every === 'function') return every(ms, () => { touch({ dir, now }); });
   const mainThread = () => {
@@ -64,12 +49,14 @@ function startLiveness({ dir, now, every, ms = TOUCH_MS }) {
   };
   let cancel;
   try {
-    const { Worker } = require('node:worker_threads');
-    const worker = new Worker(WORKER_SOURCE, { eval: true, workerData: { file: path.join(dir, LIVENESS_FILE), ms } });
+    const WorkerClass = Worker || require('node:worker_threads').Worker;
+    const worker = new WorkerClass(path.join(__dirname, 'liveness-worker.js'), { workerData: { dir, ms } });
     worker.unref();
     let fallback = null;
     let stopped = false;
-    worker.on('error', () => { if (!stopped && !fallback) fallback = mainThread(); });
+    const lost = () => { if (!stopped && !fallback) fallback = mainThread(); };
+    worker.on('error', lost);
+    worker.on('exit', lost);
     cancel = () => {
       stopped = true;
       if (fallback) { fallback(); fallback = null; }
