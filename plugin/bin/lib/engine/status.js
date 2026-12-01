@@ -195,4 +195,4 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   return { lines, code };
 }
 
-module.exports = { statusLines, USAGE_STATUS };
+module.exports = { statusLines, USAGE_STATUS, checkpoints, itemOf, UUID };

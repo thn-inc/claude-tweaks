@@ -56,6 +56,7 @@ const pause = require('./lib/engine/pause');
 const end = require('./lib/engine/end');
 const issues = require('./lib/engine/issues');
 const statusModule = require('./lib/engine/status');
+const checkModule = require('./lib/engine/check');
 const { LABELS } = require('./lib/issues/record-vocabulary');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
@@ -430,11 +431,41 @@ async function statusVerb(args, deps) {
   return result.code;
 }
 
+// `check [#N]` (#6388): reads the backlog's labels, or admit's verdict for one item; claims nothing. The origin gate is `once`'s;
+// a credential that cannot be read is refused before anything is written, then the repository is added to repositories.json.
+async function checkVerb(args, deps) {
+  const out = (line) => deps.stdout(`${line}\n`);
+  const number = args.length === 1 && /^#?[1-9]\d*$/.test(args[0]) ? Number(args[0].replace('#', '')) : null;
+  if (args.length > 1 || (args.length === 1 && !(number !== null && number <= GRAPHQL_INT_MAX))) { out(checkModule.USAGE_CHECK); return 2; }
+  const env = deps.env;
+  let dir;
+  try { dir = lock.engineDir(env); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  let remote;
+  try { remote = deps.exec('git', ['remote', 'get-url', 'origin'], { cwd: deps.cwd(), env: childEnv(env) }); } catch { remote = { code: 1, stdout: '' }; }
+  if (remote.code !== 0) { out('engine check: this is not a checkout with an origin remote; type it in the repository to check'); return 2; }
+  const gate = gateOriginRepo(String(remote.stdout).trim(), { env });
+  if (!gate.spec) { out(gate.refusal ? `engine check: ${collapse(gate.refusal, 400)}` : 'engine check: the origin remote is not a GitHub repository'); return 2; }
+  const slug = `${gate.spec.owner}/${gate.spec.repo}`;
+  const github = deps.createGithub({ host: gate.spec.host });
+  try { github.token(); } catch (err) {
+    if (err instanceof claim.NoCredentialError) { out(`engine check: refused · ${collapse(err.message, 300)}`); return 1; }
+    throw err;
+  }
+  paths.addRepository(dir, slug);
+  const proc = shapes.loadProcess();
+  const result = number === null
+    ? checkModule.checkRepository({ github, slug, dir, machine: deps.machine || os.hostname(), proc })
+    : checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: checkModule.readMachineId(dir), proc });
+  for (const line of result.lines) out(line);
+  return result.code;
+}
+
 const VERBS = {
   once: { run: once, usage: USAGE },
   status: { run: statusVerb, usage: statusModule.USAGE_STATUS },
   pause: { run: pauseVerb, usage: pause.USAGE_PAUSE },
   resume: { run: resumeVerb, usage: pause.USAGE_RESUME },
+  check: { run: checkVerb, usage: checkModule.USAGE_CHECK },
 };
 
 async function run(argv, deps = realDeps) {

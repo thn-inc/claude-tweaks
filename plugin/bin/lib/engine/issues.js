@@ -5,6 +5,7 @@
 const { GithubError } = require('./claim');
 const { oneLine } = require('./files');
 const { normalizeLabelNames } = require('../issues/record-vocabulary');
+const { GRAPHQL_INT_MAX } = require('../issues/cross-repo-refs');
 
 const failed = (r) => r.failure !== null || r.status !== null;
 const why = (r) => oneLine(r.error || r.failure || `HTTP ${r.status}`);
@@ -66,4 +67,33 @@ function listOpenIssues(github, slug, { labels = [] } = {}) {
   return { total, issues };
 }
 
-module.exports = { issueLabels, postComment, closePull, listOpenIssues };
+// When `label` was last put on each of `numbers`: GraphQL aliases over the issues' label events, fifty per call, never naming
+// `body`. -> Map<number, { at, by } | null>: null when the issue has no such event in its last hundred, GitHub has no such
+// issue, or the call or its answer could not be read (a batch that fails gives null for its numbers and the next goes on).
+// The numbers are checked to be issue numbers before they go into the query text; `label` is matched here, never sent.
+const HISTORY_BATCH = 50;
+const HISTORY_FIELDS = 'timelineItems(itemTypes:[LABELED_EVENT], last:100){ nodes{ ... on LabeledEvent{ createdAt actor{ login } label{ name } } } }';
+
+function grantHistory(github, slug, numbers, label) {
+  for (const n of numbers) if (!Number.isInteger(n) || n < 1 || n > GRAPHQL_INT_MAX) throw new TypeError(`${oneLine(String(n))} is not an issue number`);
+  const [owner, name] = slug.split('/');
+  const map = new Map(numbers.map((n) => [n, null]));
+  for (let i = 0; i < numbers.length; i += HISTORY_BATCH) {
+    const batch = numbers.slice(i, i + HISTORY_BATCH);
+    const query = `query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ ${batch.map((n) => `i${n}: issue(number:${n}){ ${HISTORY_FIELDS} }`).join(' ')} } }`;
+    const r = github.api(['graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`]);
+    if (failed(r)) continue;
+    let repository;
+    try { repository = JSON.parse(r.stdout).data.repository; } catch { continue; }
+    if (!repository || typeof repository !== 'object') continue;
+    for (const n of batch) {
+      const nodes = repository[`i${n}`] && repository[`i${n}`].timelineItems && repository[`i${n}`].timelineItems.nodes;
+      if (!Array.isArray(nodes)) continue;
+      const last = nodes.filter((e) => e && e.label && e.label.name === label && typeof e.createdAt === 'string').pop();
+      if (last) map.set(n, { at: last.createdAt, by: last.actor && typeof last.actor.login === 'string' ? last.actor.login : null });
+    }
+  }
+  return map;
+}
+
+module.exports = { issueLabels, postComment, closePull, listOpenIssues, grantHistory };

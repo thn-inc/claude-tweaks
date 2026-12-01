@@ -63,6 +63,7 @@ const EXEC_DIR = path.join(LIB_DIR, 'engine-exec');
 const KNOWN_SPAWNERS = {
   'engine-exec/exec': 'starts every non-worker process; the token is in the child\'s environment',
   'issues/claim-store': 'pure exports and the injected ghApi only; its defaultGhApi is never called (claim.js does not name it)',
+  'policy-schema': 'check.js calls parseFlatLines and resolveValue only, over the policy text read from main through github.fileAtMain; no function of it that starts a process is called',
   'issues/cross-repo-states': 'admit.js hands bodyForeignBlockers every foreign state as `states` read through github.api and a spawn that throws, so its CLI leg never starts (admit.test.js: no process is started)',
 };
 const REQUIRE_REL = /\brequire\(\s*(['"])(\.{1,2}\/[^'"]+)\1\s*\)/g;
