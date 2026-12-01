@@ -73,17 +73,18 @@ function takeAway(dir, { homeDir, rename = fs.renameSync, where = 'the home dire
   }
 }
 
-// The scored files' names and hash, or null when they cannot be read (writeStamp then reports why).
+// The scored files' names and hash. A file that cannot be read is the unsafe answer, never "unchanged": it throws a
+// ScoreError holding the kind alone, and the run writes no stamp.
 function scoredState(root) {
   try {
     const names = scoredFiles(root);
     return { names, hash: stampHash(root, names) };
-  } catch {
-    return null;
+  } catch (err) {
+    throw new ScoreError(`the scored files could not be read (${(err && (err.code || err.name)) || typeof err}); no stamp written`);
   }
 }
 
-const firstLineOf =(err) => String((err && err.message) || (err && err.code) || err).split('\n')[0];
+const firstLineOf = (err) => String((err && err.message) || (err && err.code) || err).split('\n')[0];
 
 function setupOf(root) {
   const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -187,8 +188,14 @@ async function run(argv, given = {}) {
     return 1;
   }
   // The stamp says the files that were scored: a brief edited while the run took hours was not.
-  const endState = scoredState(root);
-  if (startState && endState && (startState.hash !== endState.hash || startState.names.join('\n') !== endState.names.join('\n'))) {
+  let endState;
+  try {
+    endState = scoredState(root);
+  } catch (err) {
+    warn(`${NAME}: ${err.message}`);
+    return 1;
+  }
+  if (startState && (startState.hash !== endState.hash || startState.names.join('\n') !== endState.names.join('\n'))) {
     warn(`${NAME}: the scored files changed during the run; no stamp written`);
     return 1;
   }

@@ -244,14 +244,50 @@ test('a result with notRun counts as not run even when it also has a line', asyn
 
 test('a stamp that cannot be written is exit 1 with its kind and no path', chmodDenialSkip('mode bits are not honored here'), async () => {
   const s = setup();
+  // Every scored file reads fine at both snapshots; only the write of plugin/engine/scored.json is denied.
+  const dir = path.join(s.root, 'plugin', 'engine');
+  fs.chmodSync(dir, 0o555);
+  try {
+    assert.equal(await run([replaySet([1])], s.deps), 1);
+  } finally {
+    fs.chmodSync(dir, 0o755);
+  }
+  const all = [...s.out, ...s.err].join('\n');
+  assert.match(all, /engine-replay-score\.js: the stamp could not be written \(EACCES\)/);
+  assert.ok(!all.includes(s.root));
+});
+
+const UNREADABLE = /engine-replay-score\.js: the scored files could not be read \(EACCES\); no stamp written/;
+
+test('a scored file unreadable at the start, readable and edited mid-run, writes no stamp', chmodDenialSkip('mode bits are not honored here'), async () => {
+  const s = setup();
   const file = path.join(s.root, 'docs', 'workers', 'hooks.md');
+  s.deps.scoreItem = async ({ item }) => {
+    fs.chmodSync(file, 0o644);
+    fs.appendFileSync(file, 'an edit during the run\n');
+    return { line: lineOf(item.name) };
+  };
   fs.chmodSync(file, 0o000);
   try {
     assert.equal(await run([replaySet([1])], s.deps), 1);
   } finally {
     fs.chmodSync(file, 0o644);
   }
+  assert.ok(!stamped(s.root));
   const all = [...s.out, ...s.err].join('\n');
-  assert.match(all, /engine-replay-score\.js: the stamp could not be written \(EACCES\)/);
+  assert.match(all, UNREADABLE);
   assert.ok(!all.includes(s.root));
+});
+
+test('a scored file that becomes unreadable by the end of the run writes no stamp', chmodDenialSkip('mode bits are not honored here'), async () => {
+  const s = setup();
+  const file = path.join(s.root, 'docs', 'workers', 'hooks.md');
+  s.deps.scoreItem = async ({ item }) => { fs.chmodSync(file, 0o000); return { line: lineOf(item.name) }; };
+  try {
+    assert.equal(await run([replaySet([1])], s.deps), 1);
+  } finally {
+    fs.chmodSync(file, 0o644);
+  }
+  assert.ok(!stamped(s.root));
+  assert.match(s.err.join('\n'), UNREADABLE);
 });
