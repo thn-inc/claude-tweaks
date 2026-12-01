@@ -748,6 +748,8 @@ test('AC3.3: both helpers return an empty list for the example as shipped', () =
 test('the permission helpers use own keys only', () => {
   assert.deepStrictEqual(permissionsBeyond(JSON.parse('{"__proto__":"write","toString":"read"}')), ['__proto__', 'toString']);
   assert.deepStrictEqual(permissionsMissing({ constructor: 'write' }), Object.keys(ENGINE_PERMISSIONS));
+  // An inherited level is not a granted one.
+  assert.deepStrictEqual(permissionsMissing(Object.create({ ...ENGINE_PERMISSIONS })), Object.keys(ENGINE_PERMISSIONS));
   assert.deepStrictEqual(permissionsMissing(null), Object.keys(ENGINE_PERMISSIONS));
   assert.deepStrictEqual(permissionsBeyond(null), []);
 });
