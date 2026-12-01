@@ -851,6 +851,16 @@ test('a filed issue cannot mention an account or link an issue from the reviewer
   assert.deepStrictEqual(fileIt(w, f), { ok: true, number: 900, found: true }, 'a restart still finds it');
 });
 
+test('a filed issue cannot link an issue or pull request by its URL, bare or in a markdown link or image', (t) => {
+  const w = world(t);
+  const f = { ...FILED, text: 'Same as https://github.com/acme/x/issues/12 and [the fix](https://github.com/acme/x/pull/3), ![shot](http://example.com/a.png).' };
+  fileIt(w, f);
+  const { body, title } = w.created[0];
+  for (const s of [body, title]) assert.ok(!s.includes('://'), s);
+  assert.ok(body.includes('https:‍//github.com/acme/x/issues/12') && body.includes('(http:‍//example.com/a.png)'), body);
+  assert.deepStrictEqual(fileIt(w, f), { ok: true, number: 900, found: true }, 'a restart still finds it');
+});
+
 test('a secret-shaped value in an outside finding is redacted from the filed body and title; a second call still finds the issue', (t) => {
   const w = world(t);
   // built from parts, so no token-shaped literal sits in this file

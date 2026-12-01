@@ -252,7 +252,9 @@ const codeSpan = (v) => { const fence = '`'.repeat(Math.max(0, ...(String(v).mat
 
 // The reviewer's text made inert for a public issue: a zero-width joiner after an @ that starts a mention (not one inside an email address) and after a #
 // before digits, so it notifies no account and links no issue.
-const inert = (t) => String(t).replace(/(?<!\w)@(?=[A-Za-z0-9_-])/g, '@\u200D').replace(/#(?=\d)/g, '#\u200D');
+// A URL is broken after its scheme the same way: GitHub would otherwise link it, and a link to an issue or pull request
+// backlinks it as `#N` does (a markdown link or image goes dead with it).
+const inert = (t) => String(t).replace(/(?<!\w)@(?=[A-Za-z0-9_-])/g, '@\u200D').replace(/#(?=\d)/g, '#\u200D').replace(/:\/\//g, ':\u200D//');
 
 // The finding's text as the body shows it: cut, with a line saying so, when the body would be over MAX_ISSUE_BODY.
 function shownText(text, room) {
