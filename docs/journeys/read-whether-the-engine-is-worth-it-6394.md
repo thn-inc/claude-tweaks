@@ -22,7 +22,7 @@ files:
 - **Should feel:** settled. These are counts the events already hold, not judgments.
 - **Should understand:**
   - The period starts at the first item the loop took by itself. Items the maintainer named with `engine once #N` never count toward the 20.
-  - With no loop item yet, the first line is `the loop has taken no item yet` and every figure below is `—`.
+  - With no loop item yet, the first line is `the loop has taken no item yet`, the header's counts are left out, and the median reads `—`. The baseline and the bar still print when `baseline.json` is there.
 - **Red flags:**
   - Any argument other than none: it prints `usage: engine report` and exits 2.
   - A change in the folder's files after the run.
@@ -31,7 +31,9 @@ files:
 - **URL:** the lines `median weekly points per merged item`, `baseline: v6 session lane, small records`, `counting rule: …`, `the bar: at most one fifth of the baseline`
 - **Action:** compare the median with the bar. The verdict reads `met so far` or `missed so far` only when every input is readable.
 - **Should feel:** careful, not triumphant. The baseline is always printed with how it was got: its record count, its date and its counting rule.
-- **Should understand:** each of these takes the verdict's place:
+- **Should understand:** when any of these holds, the bar line reads `not read` in place of the verdict, and the reason is printed on a line of its own. When too few items is the only reason, the bar line itself reads `too few items to read the bar`.
+  - `baseline: no baseline.json yet; the bar is not readable`: no `baseline.json` in the engine's folder.
+  - `baseline: baseline.json is not valid ({error}); the bar is not readable`: a `baseline.json` that fails its check.
   - `too few items to read the bar`: fewer than ten merged loop items.
   - `the baseline is thin: {n} records; the bar is not readable`: fewer than ten baseline records.
   - `no weights file: tokens only`: no `weights.json`. The figures are then tokens, not points.
