@@ -269,3 +269,274 @@ test('a waiting pass writes nothing; a removed accept:pending is put back once',
   assert.strictEqual(w.events().length, eventCount);
   assert.ok(!w.reads.includes('issue 7'));
 });
+
+// ---- the verdict: accept, and v6's own labels ----
+
+const ASKED_AT = '2026-12-17T09:00:00Z'; // the world's createdAt of a comment it was given none for, the question's too
+const AFTER = '2026-12-17T10:00:00Z';
+const BEFORE = '2026-12-16T10:00:00Z';
+const decideds = (w) => w.events().filter((e) => e.kind === 'decided');
+const replies = (w) => w.comments.filter((c) => c.login === 'engine-bot' && c.body.includes('<!-- engine-reply'));
+const answer = (w, body, { login = 'boss', type = 'User', ...rest } = {}) => {
+  const c = { number: 7, id: ++w.commentIds, login, type, body, ...rest };
+  w.comments.push(c);
+  return c;
+};
+// A label put on by someone: on the issue, and its `labeled` row on the issue's timeline.
+const labelled = (w, name, { login = 'boss', type = 'User', at = AFTER } = {}) => {
+  w.issues.get(7).labels = [...w.issues.get(7).labels.filter((l) => l !== name), name];
+  w.events_.push({ id: ++w.eventIds, event: 'labeled', label: { name }, actor: { login, type }, created_at: at });
+};
+const labelWrites = (w, from = 0) => w.labels.slice(from).map((l) => [l.method, l.label]);
+const WAITING_OUT = { end: 'held', reason: 'accept', text: 'waiting at Accept for your answer on the issue', before: true };
+
+async function asked(t, opts) {
+  const got = await toAccept(t, opts);
+  await run(got.w);
+  assert.ok(got.w.cp().question, 'the question is asked');
+  return got;
+}
+
+test('AC2.1: accept sets accept:approved, replies one line and writes decided accept', async (t) => {
+  const { w } = await asked(t);
+  const from = w.labels.length;
+  answer(w, '/answer accept');
+  w.lines.length = 0;
+  const r = await run(w);
+  assert.deepStrictEqual(r, { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(labelWrites(w, from), [['POST', LABELS.ACCEPT_APPROVED], ['DELETE', LABELS.ACCEPT_PENDING]]);
+  assert.deepStrictEqual(w.issues.get(7).labels.filter((l) => l.startsWith('accept:')), [LABELS.ACCEPT_APPROVED]);
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['Accepted. #7 is done.']);
+  const d = decideds(w);
+  assert.strictEqual(d.length, 1);
+  assert.deepStrictEqual([d[0].station, d[0].step, d[0].decision, d[0].by], ['accept', 'ask', 'accept', 'maintainer']);
+  assert.strictEqual(fs.existsSync(w.itemDir), false, 'the item folder is gone');
+  assert.ok(w.lines.includes('#7  accept               accepted: the item is done'), w.lines.join('\n'));
+  // a later run: no item on the machine, and nothing of Accept is done again
+  const comments = w.comments.length;
+  const labels = w.labels.length;
+  await runWith(w, runItem, {});
+  assert.strictEqual(decideds(w).length, 1);
+  assert.strictEqual(w.comments.length, comments);
+  assert.strictEqual(w.labels.length, labels);
+});
+
+test('a later /answer of the same read gets the already-answered reply; the first answer wins', async (t) => {
+  const { w } = await asked(t);
+  const first = answer(w, '/answer accept');
+  const second = answer(w, '/answer take-out not this');
+  assert.strictEqual((await run(w)).end, 'accepted');
+  const rs = replies(w);
+  assert.strictEqual(rs.length, 2);
+  assert.ok(rs[0].body.startsWith('Accepted. #7 is done.') && rs[0].body.includes(`c${first.id} -->`), rs[0].body);
+  assert.ok(rs[1].body.startsWith('This question was already answered') && rs[1].body.includes(`c${second.id} -->`), rs[1].body);
+});
+
+test('a 403 on putting on accept:approved leaves no reply, no decided event and the question; the next pass carries it once', async (t) => {
+  const { w } = await asked(t);
+  const question = w.cp().question;
+  answer(w, '/answer accept');
+  const refused = { ...w.github, api: (args) => (args.includes('POST') && args.some((a) => /\/labels$/.test(a)) ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args)) };
+  await assert.rejects(run(w, { ctx: { github: refused } }), (err) => err.name !== 'GithubError' && err.where && err.where.station === 'accept' && err.where.step === 'ask');
+  assert.strictEqual(replies(w).length, 0);
+  assert.strictEqual(decideds(w).length, 0);
+  assert.deepStrictEqual(w.cp().question, question);
+  assert.strictEqual(w.cp().lastAnswer ?? null, null);
+  assert.ok(w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING));
+  assert.strictEqual((await run(w)).end, 'accepted');
+  assert.strictEqual(replies(w).length, 1);
+  assert.strictEqual(decideds(w).length, 1);
+});
+
+test('a 403 on taking off accept:pending is a fault of the setup before the move', async (t) => {
+  const { w } = await asked(t);
+  answer(w, '/answer accept');
+  const refused = { ...w.github, api: (args) => (args.includes('DELETE') && args.some((a) => /\/labels\//.test(a)) ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args)) };
+  await assert.rejects(run(w, { ctx: { github: refused } }), (err) => err.where && err.where.station === 'accept' && err.where.step === 'ask');
+  assert.strictEqual(replies(w).length, 0);
+  assert.strictEqual(decideds(w).length, 0);
+  assert.ok(w.cp().question);
+});
+
+test('a non-admin /answer accept gets one reply and is not carried out', async (t) => {
+  const { w } = await asked(t);
+  w.permissions.dev = 'write';
+  const from = w.labels.length;
+  answer(w, '/answer accept', { login: 'dev' });
+  assert.deepStrictEqual(await run(w), WAITING_OUT);
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['Only an account with admin rights on this repository can answer; this /answer was not carried out.']);
+  assert.deepStrictEqual(await run(w), WAITING_OUT);
+  assert.strictEqual(replies(w).length, 1, 'replied once');
+  assert.strictEqual(decideds(w).length, 0);
+  assert.deepStrictEqual(labelWrites(w, from), []);
+  assert.ok(w.cp().question);
+});
+
+test('an edited answer, an unusable one and an over-long note each get their one reply', async (t) => {
+  const { w } = await asked(t);
+  answer(w, '/answer accept', { createdAt: ASKED_AT, updatedAt: AFTER });
+  answer(w, '/answer merge');
+  const last = answer(w, `/answer change ${'x'.repeat(2001)}`);
+  assert.deepStrictEqual(await run(w), WAITING_OUT);
+  const takes = 'This question takes: /answer accept, /answer change <note>, /answer take-out <note>.';
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), [
+    `An edited comment is not an answer; this /answer was not carried out. Post a new /answer comment. ${takes}`,
+    `That answer cannot be used: this question does not take merge. ${takes}`,
+    'Your note is 2,001 characters; a worker is handed at most 2,000. Put the detail in a comment of its own, which the worker is not handed, or on the issue\'s body, and answer again with a shorter note.',
+  ]);
+  assert.strictEqual(w.cp().lastAnswer, last.id, 'past the comments read');
+  assert.deepStrictEqual(await run(w), WAITING_OUT);
+  assert.strictEqual(replies(w).length, 3, 'each replied once');
+  assert.strictEqual(decideds(w).length, 0);
+});
+
+test('AC7.1: accept:approved put on by an admin is taken as accept', async (t) => {
+  const { w } = await asked(t);
+  const from = w.labels.length;
+  labelled(w, LABELS.ACCEPT_APPROVED);
+  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(labelWrites(w, from), [['DELETE', LABELS.ACCEPT_PENDING]], 'no accept:approved put on by the engine');
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['accept:approved was put on by an account with admin rights: taken as /answer accept. #7 is done.']);
+  assert.deepStrictEqual(decideds(w).map((e) => [e.station, e.step, e.decision, e.by]), [['accept', 'ask', 'accept', 'maintainer']]);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('accept:approved swapped in for accept:pending by an admin is read before accept:pending would be put back', async (t) => {
+  const { w } = await asked(t);
+  w.issues.get(7).labels = w.issues.get(7).labels.filter((l) => l !== LABELS.ACCEPT_PENDING);
+  const from = w.labels.length;
+  labelled(w, LABELS.ACCEPT_APPROVED);
+  assert.strictEqual((await run(w)).end, 'accepted');
+  assert.ok(!labelWrites(w, from).some(([m, l]) => m === 'POST' && l === LABELS.ACCEPT_PENDING), 'accept:pending is not put back beside the verdict');
+  assert.ok(!w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING));
+});
+
+test('accept:changes-requested put on by an admin ends the item as it stands', async (t) => {
+  const { w } = await asked(t);
+  const from = w.labels.length;
+  const writes = w.writes.length;
+  labelled(w, LABELS.ACCEPT_CHANGES_REQUESTED);
+  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'changes-requested', text: 'ended as it stands: accept:changes-requested' });
+  assert.deepStrictEqual(decideds(w).map((e) => [e.station, e.step, e.decision, e.by]), [['accept', 'ask', 'changes-requested', 'maintainer']]);
+  assert.deepStrictEqual(labelWrites(w, from), [], 'labels left as v6 set them');
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['accept:changes-requested was put on by an account with admin rights: the item ends as it stands, with the follow-up record v6 filed.']);
+  assert.deepStrictEqual(w.writes.slice(writes).map((x) => `${x.method} ${x.path}`), ['POST repos/acme/widgets/issues/7/comments'], 'no reopen, nothing but the reply');
+  assert.strictEqual(w.issues.get(7).state, 'CLOSED');
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('either label put on by an account without admin rights changes nothing', async (t) => {
+  for (const name of [LABELS.ACCEPT_APPROVED, LABELS.ACCEPT_CHANGES_REQUESTED]) {
+    const { w } = await asked(t);
+    w.permissions.dev = 'write';
+    const writes = w.writes.length;
+    const events = w.events().length;
+    labelled(w, name, { login: 'dev' });
+    assert.deepStrictEqual(await run(w), WAITING_OUT, name);
+    assert.strictEqual(w.writes.length, writes, name);
+    assert.strictEqual(w.events().length, events, name);
+    assert.ok(w.cp().question, name);
+    assert.ok(w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING), name);
+  }
+});
+
+test('the engine\'s own accept:approved and one put on before the question are not verdicts', async (t) => {
+  const { w } = await asked(t);
+  w.permissions['engine-bot'] = 'admin'; // the engine's own login, admin or not, never gives a verdict
+  labelled(w, LABELS.ACCEPT_APPROVED, { login: 'engine-bot' });
+  assert.deepStrictEqual(await run(w), WAITING_OUT);
+  // left from an earlier cycle: an admin's, but put on before this question was posted
+  w.events_.pop();
+  labelled(w, LABELS.ACCEPT_APPROVED, { at: BEFORE });
+  assert.deepStrictEqual(await run(w), WAITING_OUT);
+  labelled(w, LABELS.ACCEPT_CHANGES_REQUESTED, { at: BEFORE });
+  assert.deepStrictEqual(await run(w), WAITING_OUT);
+  assert.strictEqual(decideds(w).length, 0);
+  assert.strictEqual(replies(w).length, 0);
+  // the same admin's label at the question's own time counts
+  labelled(w, LABELS.ACCEPT_APPROVED, { at: ASKED_AT });
+  assert.strictEqual((await run(w)).end, 'accepted');
+});
+
+test('both labels by admins: changes-requested wins', async (t) => {
+  const { w } = await asked(t);
+  w.permissions.other = 'admin';
+  labelled(w, LABELS.ACCEPT_CHANGES_REQUESTED);
+  labelled(w, LABELS.ACCEPT_APPROVED, { login: 'other' });
+  assert.strictEqual((await run(w)).reason, 'changes-requested');
+  assert.deepStrictEqual(decideds(w).map((e) => e.decision), ['changes-requested']);
+});
+
+test('an /answer is read before the labels', async (t) => {
+  const { w } = await asked(t);
+  labelled(w, LABELS.ACCEPT_CHANGES_REQUESTED);
+  answer(w, '/answer accept');
+  assert.strictEqual((await run(w)).reason, 'accept');
+  assert.deepStrictEqual(decideds(w).map((e) => e.decision), ['accept']);
+});
+
+test('a kill after the verdict\'s move removes the folder on the next run with no second event or reply', async (t) => {
+  const { w } = await asked(t);
+  answer(w, '/answer accept');
+  const rename = fs.renameSync;
+  let kills = 0;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from === w.itemDir && kills++ === 0) throw Object.assign(new Error('killed at the folder\'s removal'), { code: 'EKILL' });
+    return rename(from, to);
+  });
+  await assert.rejects(run(w), /could not be moved aside/);
+  assert.strictEqual(w.cp().verdict, 'accept');
+  assert.strictEqual(w.cp().question, null);
+  assert.strictEqual(decideds(w).length, 1);
+  assert.strictEqual(replies(w).length, 1);
+  const labels = w.labels.length;
+  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.strictEqual(decideds(w).length, 1);
+  assert.strictEqual(replies(w).length, 1);
+  assert.strictEqual(w.labels.length, labels);
+});
+
+test('a kill between the label writes and the reply carries the same answer once on the next pass', async (t) => {
+  const { w } = await asked(t);
+  answer(w, '/answer accept');
+  const dying = { ...w.github, api: (args) => { if (args.includes('POST') && args.some((a) => /\/comments$/.test(a))) throw new Error('killed before the reply'); return w.github.api(args); } };
+  await assert.rejects(run(w, { ctx: { github: dying } }), /killed before the reply/);
+  assert.strictEqual(decideds(w).length, 0);
+  assert.ok(w.cp().question);
+  assert.strictEqual((await run(w)).end, 'accepted');
+  assert.strictEqual(replies(w).length, 1);
+  assert.strictEqual(decideds(w).length, 1);
+});
+
+test('accept closes a red take-out\'s revert pull request and deletes its branch', async (t) => {
+  const { w, mergeCommit } = await asked(t);
+  w.sh(w.seed, 'push', 'origin', 'trunk:refs/heads/revert/7-1');
+  w.pulls.set(60, { number: 60, state: 'open', head: 'revert/7-1', base: 'trunk' });
+  writeCp(w, { takeOut: { step: 'red', branch: 'revert/7-1', commit: mergeCommit, answer: 1, pr: 60 } });
+  answer(w, '/answer accept');
+  assert.strictEqual((await run(w)).end, 'accepted');
+  assert.strictEqual(w.pulls.get(60).state, 'closed');
+  assert.ok(w.writes.some((x) => x.method === 'DELETE' && x.path === 'repos/acme/widgets/git/refs/heads/revert/7-1'));
+  assert.strictEqual(decideds(w).length, 1);
+});
+
+test('verdictFromLabels: the latest labeled row per label, an admin\'s and not the engine\'s, at or after the question, on the issue now', () => {
+  const admin = (a) => a.login === 'boss' || a.login === 'engine-bot';
+  const row = (id, name, login, at = AFTER) => ({ id, event: 'labeled', label: name, actor: { login, type: 'User' }, createdAt: at });
+  const base = { me: 'engine-bot', since: ASKED_AT, admin };
+  const A = LABELS.ACCEPT_APPROVED;
+  const C = LABELS.ACCEPT_CHANGES_REQUESTED;
+  const v = (over) => accept.verdictFromLabels({ ...base, ...over });
+  assert.strictEqual(v({ events: [row(1, A, 'boss')], labels: [A] }), 'accept');
+  assert.strictEqual(v({ events: [row(1, A, 'boss')], labels: [] }), null, 'taken off since');
+  assert.strictEqual(v({ events: [row(1, A, 'engine-bot')], labels: [A] }), null);
+  assert.strictEqual(v({ events: [row(1, A, 'dev')], labels: [A] }), null);
+  assert.strictEqual(v({ events: [row(1, A, 'boss', BEFORE)], labels: [A] }), null);
+  assert.strictEqual(v({ events: [row(1, A, 'boss'), row(2, A, 'dev')], labels: [A] }), null, 'the latest row is who put it on');
+  assert.strictEqual(v({ events: [{ ...row(1, A, 'boss'), event: 'unlabeled' }], labels: [A] }), null);
+  assert.strictEqual(v({ events: [row(1, A, 'boss'), row(2, C, 'boss')], labels: [A, C] }), 'changes-requested');
+  assert.strictEqual(v({ since: null, events: [row(1, A, 'boss')], labels: [A] }), null, 'no question found: fail closed');
+  assert.strictEqual(v({ events: [{ ...row(1, A, 'boss'), createdAt: null }], labels: [A] }), null);
+  assert.strictEqual(v({ events: [{ ...row(1, A, 'boss'), actor: null }], labels: [A] }), null);
+});

@@ -18,7 +18,7 @@ files:
 **Persona:** the maintainer of a repository with a project card on main. An item the engine built has passed Test and Review on this machine. The maintainer reads the item's issue on GitHub from a phone or a browser, away from the terminal.
 **Goal:** let the engine land the item as one squash merge when six facts hold. When one does not, answer the engine's one question on the issue and have it carried out, without touching the branch or the terminal.
 **Entry point:** `node plugin/bin/engine.js once` (or `once #N`) with an item past `review · read`.
-**Success state:** the item's line reads `merged as {sha7} (pull request #{n})`, then `merged; waiting at Accept`. The squash commit is on main, the item branch is deleted, the working copy is gone and the claim is released.
+**Success state:** the item's line reads `merged as {sha7} (pull request #{n})`, then `accept               asked on https://{host}/{owner}/{repo}/issues/{n}`. The squash commit is on main, the item branch is deleted, the working copy is gone and the claim is released.
 
 ## Steps
 

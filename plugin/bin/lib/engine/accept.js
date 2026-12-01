@@ -4,8 +4,11 @@
 //   no question       -> ask       compose the question from the card, the findings, the events and what Merge recorded,
 //                                  post it (or find it posted), put on `accept:pending`, then one move: `question` and a
 //                                  `held` event
-//   a question        -> wait      read the issue's labels; an `accept:pending` taken off by hand is put back once. Nothing
-//                                  else is written: no answer, no clock, nothing accepts by silence.
+//   a question        -> wait      read the answers on the issue, then v6's verdict labels; `accept` (or an admin's
+//                                  `accept:approved`) and an admin's `accept:changes-requested` are carried out: one move
+//                                  with `verdict` and a `decided` event, then the folder removed. With neither, an
+//                                  `accept:pending` taken off by hand is put back once. No clock, nothing accepts by silence.
+//   a verdict         -> finish    a kill after the verdict's move: the folder removed, no second event or reply
 //
 // The question is the engine's own comment, found again by its own marker line (`engine-accept`), never through `asking`:
 // a kill between the post and the move finds the comment on the next pass and posts no second one. The marker has its own
@@ -23,13 +26,14 @@ const issues = require('./issues');
 const files = require('./files');
 const findings = require('./findings');
 const holds = require('./holds');
-const { WORDS } = require('./answers');
-const { stopped, interruptedEnd, mv, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
+const workspace = require('./workspace');
+const { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, readComment, answerBatch, replier, decidedEvent } = require('./answers');
+const { stopped, interruptedEnd, mv, put, endWaits, closePullIfOpen, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
 
 const { ASK } = shapes.STEPS;
-const ACCEPT_PENDING = LABELS.ACCEPT_PENDING;
+const { ACCEPT_PENDING, ACCEPT_APPROVED, ACCEPT_CHANGES_REQUESTED } = LABELS;
 const ACCEPT_OFFERS = Object.freeze(['accept', 'change', 'take-out']);
 // The two lines a take-out that cannot land asks once more (storyboard 9), in their order.
 const AGAIN_OFFERS = Object.freeze(['change', 'accept']);
@@ -198,12 +202,120 @@ function askAccept(s, cp) {
   return { end: 'merged', reason: null, text: s.scrub(`merged as ${sha7(cp.mergeCommit)} (pull request #${cp.pr}); acceptance is asked on the issue`) };
 }
 
+// ---- the verdict ----
+
+const REPLY_ACCEPT = Object.freeze({
+  accepted: (n) => `Accepted. #${n} is done.`,
+  approvedLabel: (n) => `${ACCEPT_APPROVED} was put on by an account with admin rights: taken as /answer accept. #${n} is done.`,
+  changesLabel: `${ACCEPT_CHANGES_REQUESTED} was put on by an account with admin rights: the item ends as it stands, with the follow-up record v6 filed.`,
+  noteTooLong: (len, max) => `Your note is ${len.toLocaleString('en-US')} characters; a worker is handed at most ${max.toLocaleString('en-US')}. Put the detail in a comment of its own, which the worker is not handed, or on the issue's body, and answer again with a shorter note.`,
+});
+const ENDED = Object.freeze({ accept: 'accepted: the item is done', 'changes-requested': `ended as it stands: ${ACCEPT_CHANGES_REQUESTED}` });
+
+// v6's own verdict, from the issue's timeline, pure. For each of the two labels, the latest `labeled` row (the highest id) is
+// who put on the label that is there now; it counts only when the label is on the issue now, the row is at or after
+// `since` (the question's createdAt: a label left from an earlier cycle is no verdict on this question), and its actor is
+// an admin (`admin(actor)`) and not the engine's own login. changes-requested wins, as v6's acceptanceOf ranks it. No
+// question time, or a row with no time or actor, is no verdict (fail closed).
+function verdictFromLabels({ events, labels, me, since, admin }) {
+  const from = typeof since === 'string' ? Date.parse(since) : NaN;
+  if (Number.isNaN(from)) return null;
+  const counts = (label) => {
+    if (!labels.includes(label)) return false;
+    const last = events.filter((e) => e && e.event === 'labeled' && e.label === label)
+      .reduce((a, b) => (a === null || (b.id || 0) > (a.id || 0) ? b : a), null);
+    if (!last || !last.actor || !last.actor.login || last.actor.login === me) return false;
+    const at = typeof last.createdAt === 'string' ? Date.parse(last.createdAt) : NaN;
+    return !Number.isNaN(at) && at >= from && admin(last.actor) === true;
+  };
+  if (counts(ACCEPT_CHANGES_REQUESTED)) return 'changes-requested';
+  if (counts(ACCEPT_APPROVED)) return 'accept';
+  return null;
+}
+
+// The item's end at Accept, once its verdict is recorded: its waits ended and its folder removed. A pass that finds the
+// verdict recorded (a kill after the move) does only this: no event, no reply.
+function finish(s, verdict) {
+  const text = ENDED[verdict];
+  endWaits(s, 'setup', 'item');
+  workspace.remove(s.itemDir);
+  sayColumns(s, `${'accept'.padEnd(21)}${text}`);
+  return { end: 'accepted', reason: verdict, text };
+}
+
+// A verdict carried out. In order: a red take-out's revert pull request closed and its branch deleted (accept only), the
+// label writes (accept only: accept:approved unless an admin's label is the verdict, then accept:pending off), the reply,
+// then one move. A failed write is a fault of the setup at `accept · ask` before the move: no reply, the question kept and
+// `lastAnswer` where it was, so the next pass carries the same verdict again (each write is safe to repeat, the reply is
+// found by its marker).
+function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer }) {
+  if (verdict === 'accept') {
+    if (cp.takeOut && cp.takeOut.step === 'red') {
+      closePullIfOpen(s, cp.takeOut.pr, ASK);
+      const gone = pulls.deleteBranch(s.github, s.slug, cp.takeOut.branch);
+      if (!gone.ok) throw new SetupFault(`the revert branch could not be deleted: ${gone.detail}`, ASK);
+    }
+    if (!byLabel) {
+      const on = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_APPROVED);
+      if (!on.ok) throw new SetupFault(`the label ${ACCEPT_APPROVED} could not be put on: ${on.detail}`, ASK);
+    }
+    const off = pulls.removeLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
+    if (!off.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be taken off: ${off.detail}`, ASK);
+  }
+  replied();
+  mv(s, { question: null, verdict, ...(lastAnswer ? { lastAnswer } : {}), ...(verdict === 'accept' ? { takeOut: null } : {}) }, decidedEvent(ASK, verdict));
+  return finish(s, verdict);
+}
+
 // ---- wait ----
 
-// A pass over an item whose question is asked: the labels read, `accept:pending` put back when it was taken off by hand (the
-// item is still pending), and nothing else written.
-function waitingPass(s) {
+// A pass over an item whose question is asked. In order: the comments after the last one read (as answers.carry reads a
+// held item's: a reply to each /answer that cannot be carried out, the first answer wins, the later ones of the read are
+// told it was answered), then v6's verdict labels, and only then `accept:pending` put back when it was taken off by hand:
+// an admin who swapped it for a verdict label is read first, so the put-back never sets it beside a verdict. Nothing else
+// is written; no clock is read and nothing accepts by silence.
+async function waitingPass(s, cp) {
+  const me = pulls.viewerLogin(s.github);
+  const all = pulls.comments(s.github, s.slug, s.number);
+  const batch = answerBatch(all, cp, me);
+  const reply = replier(s, all, me, ASK);
+  const { offers } = cp.question;
+  let seen = null;
+  let unread = false;
+  for (let i = 0; i < batch.length; i++) {
+    const c = batch[i];
+    const parsed = readComment(s.github, s.slug, c, offers);
+    if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
+    else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
+    else if (parsed.kind === 'unusable' && Number.isInteger(parsed.length)) reply(`c${c.id}`, REPLY_ACCEPT.noteTooLong(parsed.length, NOTE_MAX));
+    else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
+    else if (parsed.kind === 'answer') {
+      // change and take-out are not carried out at Accept yet: the comment is left unread, and no label is read past it
+      if (parsed.word !== 'accept') { unread = true; break; }
+      if (await stopped(s.signal)) return interruptedEnd(s);
+      const replied = () => {
+        reply(`c${c.id}`, REPLY_ACCEPT.accepted(s.number));
+        for (const later of batch.slice(i + 1)) if (parseAnswer(later.body, offers).kind !== 'none') reply(`c${later.id}`, REPLY.already);
+      };
+      return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: batch[batch.length - 1].id });
+    }
+    seen = c.id;
+  }
+  if (seen !== null) put(s, { lastAnswer: seen });
   const labels = issues.issueLabels(s.github, s.slug, s.number);
+  // the timeline is read only when a verdict label is on the issue; an answer left unread above comes before any label
+  if (!unread && (labels.includes(ACCEPT_APPROVED) || labels.includes(ACCEPT_CHANGES_REQUESTED))) {
+    const question = all.find((c) => c.id === cp.question.id);
+    const verdict = verdictFromLabels({
+      events: pulls.issueEvents(s.github, s.slug, s.number), labels, me, since: question ? question.createdAt : null,
+      admin: (actor) => whoseWord(s.github, s.slug, actor) === 'admin',
+    });
+    if (verdict !== null) {
+      if (await stopped(s.signal)) return interruptedEnd(s);
+      const [key, text] = verdict === 'accept' ? ['approved', REPLY_ACCEPT.approvedLabel(s.number)] : ['changes-requested', REPLY_ACCEPT.changesLabel];
+      return carryVerdict(s, cp, { verdict, byLabel: true, replied: () => reply(`q${cp.question.id}-${key}`, text) });
+    }
+  }
   if (!labels.includes(ACCEPT_PENDING)) {
     const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
     if (!labelled.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be put back: ${labelled.detail}`, ASK);
@@ -218,8 +330,11 @@ function waitingPass(s) {
 // -> null to go on, else the run's result.
 async function runAccept(s, cp) {
   if (await stopped(s.signal)) return interruptedEnd(s);
+  if (cp.verdict) return finish(s, cp.verdict);
   if (!cp.question) return askAccept(s, cp);
-  return waitingPass(s);
+  return waitingPass(s, cp);
 }
 
-module.exports = { ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, markerLine, itemEvents, routeLine, cardFields, questionText, askAccept, runAccept };
+module.exports = {
+  ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, markerLine, itemEvents, routeLine, cardFields, questionText, verdictFromLabels, askAccept, runAccept,
+};
