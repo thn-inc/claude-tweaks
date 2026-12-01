@@ -15,6 +15,7 @@ const path = require('node:path');
 const checkpoint = require('./checkpoint');
 const events = require('./events');
 const shapes = require('./shapes');
+const holds = require('./holds');
 const { readAllowance, roomFor, noFile, waitingText } = require('./allowance');
 const { msOf, collapse } = require('./files');
 const { canonicalRealpath } = require('../path-guard');
@@ -142,11 +143,32 @@ function allowanceGate(s) {
 
 // ---- holds and faults ----
 
-function hold(s, reason, text, { where = IMPLEMENT, extra = {} } = {}) {
+// The event's text: the question, cut at a whole line when it is longer than this.
+const HELD_EVENT_MAX = 4000;
+function cutAtLine(text, max) {
+  if (text.length <= max) return text;
+  const lines = text.split('\n');
+  let kept = lines[0].slice(0, max);
+  for (const l of lines.slice(1)) {
+    if (kept.length + 1 + l.length > max) break;
+    kept += `\n${l}`;
+  }
+  return kept;
+}
+
+// A hold is one question posted on the issue (holds.js), asked before the move: a question that cannot be posted holds
+// nothing. desc: { reason, where (IMPLEMENT when absent), found: [lines], checked, reading?, atFacts?, pr?, extra? (more
+// fields of `held`) }. The checkpoint's `held.text` is the first found line; the event carries the whole question.
+function hold(s, desc) {
+  const { reason, where = IMPLEMENT, found, extra = {} } = desc;
   if (!shapes.HELD_REASONS.includes(reason)) throw new Error(`${reason} is not a held reason`);
-  const one = collapse(s.scrub(text), 400);
-  mv(s, { held: { reason, text: one, ...extra }, worker: null, engine: null }, { kind: 'held', ...where, reason, text: one });
-  s.say(`${stepWord(where)}    held (${reason}): ${one}`);
+  const cp = checkpoint.readCheckpoint(s.itemDir);
+  const asked = holds.ask(s, cp, { ...desc, where });
+  const one = collapse(s.scrub(found[0]), 400);
+  mv(s, { held: { reason, text: one, ...extra }, question: { id: asked.id, kind: reason, offers: asked.offers }, asked: asked.ask, worker: null, engine: null },
+    { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX) });
+  s.say(`${stepWord(where)}    held (${reason}):`);
+  for (const line of asked.text.split('\n')) if (line.trim() !== '') s.say(line);
   return { end: 'held', reason, text: one };
 }
 

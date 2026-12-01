@@ -287,6 +287,18 @@ test('questions: five held checkpoints in the repository wait; four do not; anot
   assert.strictEqual(run(other).ok, true);
 });
 
+test('a checkpoint with a pending question counts toward the five', () => {
+  const w = world();
+  const question = (n) => ({ question: { id: 9000 + n, kind: 'guarded-file', offers: ['merge', 'change', 'stop'] } });
+  for (let n = 100; n < 104; n++) seedItem(w, n, question(n));
+  assert.strictEqual(run(w).ok, true, 'four pending questions, held or not, neither wait nor queue');
+  seedItem(w, 104, question(104));
+  const r = run(w);
+  assert.deepStrictEqual([r.ok, r.waiting], [false, 'questions']);
+  assert.match(r.text, /5 questions/);
+  assert.deepStrictEqual(eventLines(w), []);
+});
+
 test('queued: another item in the repository that is neither held nor tested; no event', () => {
   const w = world();
   seedItem(w, 50, { held: heldQ });

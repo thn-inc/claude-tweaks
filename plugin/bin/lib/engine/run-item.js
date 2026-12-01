@@ -83,7 +83,10 @@ function materialOf(s, cp) {
 function tripBack(s, cp, { reason, where, tryNo, startTree, material, added }) {
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
   if (cp.roundTrips >= s.proc.roundTrips) {
-    return hold(s, 'third-trip-back', `${s.where}: a third trip back to build would be needed (${reason}); it takes a decision from you`, { where });
+    return hold(s, {
+      reason: 'third-trip-back', where, found: [`a third trip back to build would be needed (${reason}); it takes a decision from you`],
+      checked: `the item has made ${cp.roundTrips} of its ${s.proc.roundTrips} trips back (${reason} would be the next)`,
+    });
   }
   const visit = (cp.visit || 1) + 1;
   const trips = cp.roundTrips + 1;
@@ -175,7 +178,13 @@ async function accountFor(s, cp, where, { all = false } = {}) {
   return swept.hold ? waitSetup(s, swept.text, where) : null;
 }
 
-function gapText(s, end) { return `${s.where}: the worker met a gap it cannot settle: ${end.question || 'see its card'}${end.reading ? ` (its reading: ${end.reading})` : ''}`; }
+// What a gap hold found: the worker's question, and its own suggested reading named as the worker's.
+function gapFound(end) {
+  return [
+    collapse(`the worker met a gap it cannot settle: ${end.question || 'see its card'}`, 400),
+    ...(end.reading ? [collapse(`the worker's own suggested reading: ${end.reading}`, 400)] : []),
+  ];
+}
 
 async function implementPhase(s, cp) {
   const { step } = s;
@@ -195,9 +204,14 @@ async function implementPhase(s, cp) {
   }
   const verdict = tries.afterEnds({ ends: cp.ends, silences: cp.restarts.silences || 0, tries: step.tries });
   if (verdict.kind === 'fault') return silenceFault(s, cp, IMPLEMENT);
-  if (verdict.kind === 'gap') return hold(s, 'gap', gapText(s, verdict.end), { extra: { question: s.scrub(verdict.end.question || '') } });
+  if (verdict.kind === 'gap') {
+    return hold(s, { reason: 'gap', found: gapFound(verdict.end), checked: "the worker's card says STATUS: gap", extra: { question: s.scrub(verdict.end.question || '') } });
+  }
   if (verdict.kind === 'hold') {
-    return hold(s, verdict.reason, `${s.where}: build · implement used both tries, each ending ${verdict.reason === 'ceiling' ? 'at a ceiling or with a partial card' : 'with no valid card or a dead process'}`);
+    return hold(s, {
+      reason: verdict.reason, checked: 'both tries of build · implement ended',
+      found: [`build · implement used both tries, each ending ${verdict.reason === 'ceiling' ? 'at a ceiling or with a partial card' : 'with no valid card or a dead process'}`],
+    });
   }
   const tryNo = cp.ends.length + 1;
   const gate = allowanceGate(s);
@@ -349,7 +363,10 @@ async function checksPhase(s, cp) {
     return null;
   }
   if (chk.screens.length) {
-    return hold(s, 'screen-path', `${s.where}: the change touches ${chk.screens.map((p) => collapse(p, 100)).join(', ')} under a screen path of the project card`);
+    return hold(s, {
+      reason: 'screen-path', checked: "the paths of the change against the project card's screens on the default branch",
+      found: [collapse(`the change touches ${chk.screens.map((p) => collapse(p, 100)).join(', ')} under a screen path of the project card`, 400)],
+    });
   }
   if (chk.missingConventions.length) return conventionTrip(s, cp, chk);
   return commit(s, cp, chk.tree);

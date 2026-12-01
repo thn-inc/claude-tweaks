@@ -140,7 +140,7 @@ function blockers({ github, slug, issue }) {
   return [...new Set(refs)];
 }
 
-// The checkpoints of other items in this repository: [{ item, held, tested }].
+// The checkpoints of other items in this repository: [{ item, held, question, tested }].
 function siblings(dir, slug, number) {
   const root = path.join(dir, 'items');
   let names;
@@ -153,11 +153,11 @@ function siblings(dir, slug, number) {
     try { cp = readCheckpoint(path.join(root, name)); } catch {
       // a checkpoint that cannot be read says nothing of the item's state: it counts as active, so nothing starts beside it
       const m = folder.exec(name);
-      if (m && Number(m[1]) !== number) out.push({ item: `items/${name}`, held: false, tested: false });
+      if (m && Number(m[1]) !== number) out.push({ item: `items/${name}`, held: false, question: false, tested: false });
       continue;
     }
     if (!cp || typeof cp.item !== 'string' || !cp.item.startsWith(`${slug}#`) || cp.item === `${slug}#${number}`) continue;
-    out.push({ item: cp.item, held: Boolean(cp.held), tested: cp.tested === true });
+    out.push({ item: cp.item, held: Boolean(cp.held), question: Boolean(cp.question), tested: cp.tested === true });
   }
   return out;
 }
@@ -279,9 +279,10 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   }
 
   const others = siblings(dir, slug, number);
-  const active = others.filter((o) => !o.held && !o.tested);
+  // an item with a pending question, held or not, waits for the maintainer: it gives up its place and counts as a question
+  const active = others.filter((o) => !o.held && !o.question && !o.tested);
   if (active.length) return { ok: false, queued: true, text: `${active[0].item} is being worked in ${slug}` };
-  const questions = others.filter((o) => o.held).length;
+  const questions = others.filter((o) => o.held || o.question).length;
   if (questions >= proc.waitingForYou) return wait('questions', `${questions} questions wait for you in ${slug}`);
 
   const allowance = readAllowance({ dir, now, account: who });

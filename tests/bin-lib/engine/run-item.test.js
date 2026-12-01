@@ -11,6 +11,7 @@ const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const { runItem, sweepLeftovers, isRestart } = require(path.join(LIB, 'engine', 'run-item'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { HOLDS } = require(path.join(LIB, 'engine', 'holds'));
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
 const { world, runWith, cardText, goodIssue, SLUG, MACHINE, MACHINE_ID, SKILL_DOC } = require('./engine-world');
@@ -20,6 +21,22 @@ const edit = (text = 'x', card = cardText('done')) => ({ act: ({ workDir }) => f
 const sig = (e) => `${e.kind}:${e.station || ''}.${e.step || ''}${e.try !== undefined ? `#${e.try}` : ''}${e.reason ? `:${e.reason}` : ''}${e.outcome ? `=${e.outcome}` : ''}`;
 const seq = (w) => w.events().map(sig);
 const kinds = (w) => w.events().map((e) => e.kind);
+
+// A hold is one question: the held event carries it with the row's rule, it is posted once on the issue with its marker,
+// and the checkpoint names it, its held.text one line.
+function assertAsked(w, reason) {
+  const held = w.events().find((e) => e.kind === 'held');
+  assert.ok(held.text.includes(`The rule for this kind of hold: ${HOLDS[reason].rule}`), held.text);
+  const marker = `<!-- engine-question widgets#7 q1 ${reason} -->`;
+  const posted = w.comments.filter((c) => c.number === 7 && c.body.includes('<!-- engine-question'));
+  assert.strictEqual(posted.length, 1);
+  assert.ok(posted[0].body.endsWith(marker), posted[0].body);
+  assert.strictEqual(held.text, posted[0].body, 'the event carries the posted question');
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.question.kind, cp.question.id, cp.asked], [reason, posted[0].id, 1]);
+  assert.ok(!/\n/.test(cp.held.text), cp.held.text);
+  return held;
+}
 
 // Every worker block of every event, summed; and the tally files' own sum (the largest value per message id).
 const KINDS = ['input', 'output', 'cacheWrite', 'cacheRead'];
@@ -388,8 +405,9 @@ test('AC4.2: a third trip back holds the item; tries reset per visit; trips are 
   assert.ok(w.launches[2].input.includes('SKILL TEXT RULES'), 'the document is handed on the trip back');
   assert.deepStrictEqual(seq(w).filter((s) => /sent-back|held/.test(s)), ['sent-back:build.implement#2:convention-not-read', 'sent-back:test.affected#1:tests-failed', 'held:test.affected:third-trip-back']);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
-  const held = w.events().find((e) => e.kind === 'held');
-  assert.ok(held.text.includes('a third trip back'), held.text);
+  const held = assertAsked(w, 'third-trip-back');
+  assert.ok(held.text.startsWith('Held at Test · widgets #7 · a third trip back to Build would be needed\n'), held.text);
+  assert.ok(held.text.includes('Checked by code: the item has made 2 of its 2 trips back (tests-failed would be the next)'), held.text);
   const cp = w.cp();
   assert.strictEqual(cp.roundTrips, 2);
   assert.strictEqual(cp.held.reason, 'third-trip-back');
@@ -602,6 +620,7 @@ test('two ends of the ceiling-or-partial family hold with reason ceiling', async
     assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling'], order.join());
     assert.strictEqual(w.launches.length, 2);
     assert.strictEqual(w.events().filter((e) => e.kind === 'held')[0].reason, 'ceiling');
+    assertAsked(w, 'ceiling');
     assert.strictEqual(w.testRuns.length, 0);
   }
 });
@@ -612,6 +631,7 @@ test('two ends with outcome died or card status none hold with reason no-valid-c
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'no-valid-card']);
   assert.deepStrictEqual(seq(w).slice(2, 7), ['started:build.implement#1', 'interrupted:build.implement#1:exit', 'started:build.implement#2', 'finished:build.implement#2=ended', 'held:build.implement:no-valid-card']);
+  assertAsked(w, 'no-valid-card');
   const died = w.events().find((e) => e.kind === 'interrupted');
   assert.strictEqual(died.worker.tokens.input, 222);
   assert.ok(!w.events().some((e) => e.kind === 'finished' && e.try === 1 && e.step === 'implement'));
@@ -640,9 +660,11 @@ test('a gap card holds at once with reason gap, naming its question', async (t) 
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'gap']);
   assert.strictEqual(w.launches.length, 1);
-  const held = w.events().find((e) => e.kind === 'held');
+  const held = assertAsked(w, 'gap');
   assert.ok(held.text.includes('Should it wrap?'), held.text);
-  assert.ok(!/\n/.test(held.text));
+  assert.ok(held.text.includes("  the worker's own suggested reading: yes, wrap\n"), held.text);
+  assert.ok(w.cp().held.text.includes('Should it wrap?'), 'the checkpoint\'s held.text is the found line, one line');
+  assert.ok(/wrap\?/.test(w.cp().held.question), 'the gap hold keeps the worker\'s question on held');
   assert.strictEqual(w.cp().held.reason, 'gap');
   assert.strictEqual(w.testRuns.length, 0);
 });
@@ -816,6 +838,8 @@ test('a changed screens file holds the item with reason screen-path before Test 
   assert.strictEqual(w.testRuns.length, 0);
   assert.strictEqual(w.events().find((e) => e.kind === 'held').reason, 'screen-path');
   assert.ok(w.events().find((e) => e.kind === 'held').text.includes('src/a.js'));
+  const held = assertAsked(w, 'screen-path');
+  assert.ok(held.text.includes('  /answer change <note>    back to Build with your note') && !held.text.includes('/answer merge'), 'no merge before Merge, and the no-pull-request texts');
   assert.strictEqual(w.cp().pushed, false, 'nothing was pushed');
 });
 
