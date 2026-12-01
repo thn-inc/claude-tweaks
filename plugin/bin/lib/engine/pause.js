@@ -4,6 +4,7 @@
 // and a login. A file that does not parse reads as a pause (fail closed): `engine resume` removes it.
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const files = require('./files');
 const lock = require('./lock');
 const events = require('./events');
@@ -215,6 +216,9 @@ function selfPauseComment(reason, step) {
 const POSTING_FILE = 'comment-posting';
 const POSTING_STALE_MS = 5 * 60 * 1000; // a marker a killed process left: older than this, it is taken over
 
+// -> true when this call holds the marker; false when another start does (fresh), or won the takeover of a stale one.
+// A stale marker is first renamed to a name of its own: of two starts that find it stale only the one whose rename succeeds
+// removes it and makes the new one. A rename that took a marker which turned out fresh (the winner's new one) puts it back.
 function takePosting(dir) {
   const file = path.join(dir, POSTING_FILE);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -222,7 +226,13 @@ function takePosting(dir) {
     let age;
     try { age = Date.now() - fs.statSync(file).mtimeMs; } catch { continue; } // gone since: take it again
     if (age < POSTING_STALE_MS) return false;
-    try { fs.unlinkSync(file); } catch { /* gone */ }
+    const aside = path.join(dir, `.${POSTING_FILE}.stale-${crypto.randomBytes(6).toString('hex')}`);
+    try { fs.renameSync(file, aside); } catch { return false; } // another start's rename came first: its marker stands
+    let taken = Infinity;
+    try { taken = Date.now() - fs.statSync(aside).mtimeMs; } catch { /* gone: nothing to put back */ }
+    if (taken < POSTING_STALE_MS) { try { fs.linkSync(aside, file); } catch { /* another marker stands already */ } }
+    try { fs.unlinkSync(aside); } catch { /* already gone */ }
+    if (taken < POSTING_STALE_MS) return false;
   }
   return false;
 }
@@ -238,7 +248,7 @@ function postSelfComment({ dir, pause, github, own }) {
   };
   const failure = (r) => [`the engine could not post its pause on #${m[2]} (${r.detail}); \`engine status\` shows the pause`];
   if (!own) { const r = post(); return r.ok ? [] : failure(r); }
-  if (!takePosting(dir)) return []; // another start is posting it
+  if (!takePosting(dir)) return [`the engine's pause comment on #${m[2]} is being posted by another start, or one stopped less than five minutes ago; the next start after that tries again`];
   try {
     const there = readPause(dir);
     if (!isOwnPause(there, pause.at) || there.commented === true) return []; // resumed, taken over, or posted by the start before
@@ -268,7 +278,7 @@ function selfPause({ dir, fault, github, now, account: accountName }) {
 }
 
 module.exports = {
-  selfPause, selfPauseComment, postSelfComment,
+  selfPause, selfPauseComment, postSelfComment, takePosting,
   PAUSE_FILE, PAUSE_POLL_MS, PAUSE_NOW_WAIT_MS, PAUSE_NOW_STEP_MS,
   readPause, writePause, createPause, clearPause, answersWaiting, runningStep, pauseText, pauseLines, pauseCommand, resumeCommand, USAGE_PAUSE, USAGE_RESUME,
 };

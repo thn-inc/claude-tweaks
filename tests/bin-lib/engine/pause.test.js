@@ -596,6 +596,31 @@ test('a closing comment whose post throws is posted by the next run, once', asyn
   assert.strictEqual(lstatType(w.itemDir).type, 'missing');
 });
 
+// The retry of a closing comment that did not post: the issue was granted and claimed again in between.
+test('a closing comment that did not post is not posted once the issue is claimed again: the end finishes without a stale comment or a release', async (t) => {
+  const w = world(t);
+  w.queue.push(ungrantingBuild(w));
+  let failed = 0;
+  wrapExec(w, (base, file, args, o) => {
+    if (file === 'gh' && args.some((a) => a.startsWith('body=The engine has stopped this item')) && failed++ === 0) return { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' };
+    return base(file, args, o);
+  });
+  await engine.run(['once', '#7'], cli(w).deps);
+  assert.strictEqual(w.cp().ending.commented, false);
+  assert.strictEqual(blob(w).released, true);
+  w.tick(3600000);
+  const fresh = claimLib.mintRunId(7, w.now);
+  const claimed = claimLib.claimIssue({ github: w.github, slug: SLUG, number: 7, runId: fresh, now: () => new Date(w.now), host: 'machine-a', machine: lockLib.machineId(w.dir) });
+  assert.ok(claimed.ok, JSON.stringify(claimed));
+  const { deps, out } = cli(w, { pid: 5151 });
+  assert.strictEqual(await engine.run(['once'], deps), 0, text(out));
+  assert.deepStrictEqual(closings(w), [], 'no stale "stopped" comment on an issue that is active again');
+  assert.strictEqual(lstatType(w.itemDir).type, 'missing', 'the end finished its removal');
+  assert.strictEqual(blob(w).runId, fresh, 'the new claim was not released');
+  assert.notStrictEqual(blob(w).released, true);
+  assert.strictEqual(stops(w).length, 1);
+});
+
 // A post that answers with a failure (not a throw): the claim is released, but the folder and its checkpoint stay for the retry.
 test('a closing comment whose post fails (HTTP 502) keeps the folder; the next run posts it once and removes the folder', async (t) => {
   const w = world(t);
@@ -685,6 +710,32 @@ test('a ready-less issue that still has its grant keeps its not-ready refusal an
   assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused').map((e) => e.reason), ['not-ready']);
   assert.deepStrictEqual(stops(w), []);
   assert.strictEqual(w.blobs.get(CLAIM_BLOB).content, before);
+});
+
+test('a failed label read on a not-ready refusal of an own claim keeps the refusal as it was; with no own claim the labels are not read', async (t) => {
+  const w = world(t);
+  ownClaim(w, lockLib.machineId(w.dir));
+  ungrant(w);
+  const issue = w.issues.get(7);
+  issue.labels = issue.labels.filter((l) => l !== LABELS.READY);
+  let reads = 0;
+  wrapExec(w, (base, file, args, o) => {
+    if (file === 'gh' && args.includes('GET') && args.some((a) => /\/issues\/7\/labels$/.test(a))) { reads++; return { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' }; }
+    return base(file, args, o);
+  });
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 1, text(out));
+  assert.strictEqual(reads, 1);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused').map((e) => e.reason), ['not-ready']);
+  assert.deepStrictEqual(stops(w), []);
+  assert.ok(!text(out).includes('GitHub could not be read'), text(out));
+  // no claim of this machine: the cheap check fails first and no label read is made
+  const w2 = world(t);
+  w2.issues.get(7).labels = w2.issues.get(7).labels.filter((l) => l !== LABELS.READY);
+  let reads2 = 0;
+  wrapExec(w2, (base, file, args, o) => { if (file === 'gh' && args.some((a) => /\/issues\/7\/labels$/.test(a))) reads2++; return base(file, args, o); });
+  assert.strictEqual(await engine.run(['once', '#7'], cli(w2).deps), 1);
+  assert.strictEqual(reads2, 0);
 });
 
 test('a stop with a checkpoint releases the claim under the run id the claim was written with', async (t) => {
@@ -890,7 +941,7 @@ test('the comment retry takes a create-only marker: a start that finds it posts 
   const w = world(t);
   pause.createPause(w.dir, ENGINE_PAUSE);
   fs.writeFileSync(POSTING(w), '{}\n'); // another start is posting
-  assert.deepStrictEqual(postRetry(w), []);
+  assert.deepStrictEqual(postRetry(w), ['the engine\'s pause comment on #7 is being posted by another start, or one stopped less than five minutes ago; the next start after that tries again']);
   assert.strictEqual(selfComments(w).length, 0, 'the second start did not post');
   assert.strictEqual(readJson(pauseFile(w)).commented, false, 'and left the file as it was');
   fs.rmSync(POSTING(w));
@@ -916,6 +967,22 @@ test('a marker a killed start left is taken over once it is old', async (t) => {
   assert.deepStrictEqual(postRetry(w), []);
   assert.strictEqual(selfComments(w).length, 1);
   assert.ok(!fs.existsSync(POSTING(w)));
+});
+
+test('two starts that find one stale marker: exactly one takes it, the other leaves the winner\'s marker standing', async (t) => {
+  const w = world(t);
+  fs.writeFileSync(POSTING(w), '{}\n');
+  const old = new Date(Date.now() - 3600000);
+  fs.utimesSync(POSTING(w), old, old);
+  const real = fs.renameSync;
+  const results = [];
+  let rival = false;
+  // the rival start takes the stale marker (and makes its own) in the gap before this start's rename
+  fs.renameSync = (from, to) => { if (!rival) { rival = true; results.push(pause.takePosting(w.dir)); } return real(from, to); };
+  try { results.push(pause.takePosting(w.dir)); } finally { fs.renameSync = real; }
+  assert.deepStrictEqual(results, [true, false], 'one winner');
+  assert.ok(fs.existsSync(POSTING(w)), 'the winner\'s marker stands');
+  assert.deepStrictEqual(fs.readdirSync(w.dir).filter((n) => n.includes('.stale-')), [], 'no marker set aside is left');
 });
 
 test('a pause that resume cleared is not brought back by the comment mark, and its comment is not posted', async (t) => {

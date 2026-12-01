@@ -113,9 +113,16 @@ function refused(s, event, text) {
 
 // A not-granted item this machine's engine still claims, with no checkpoint here: naming it is asking, so it is ended (one
 // `stopped` event, one closing comment, the claim released; end.js). Another claim, or none, keeps the refusal -> result | null.
-function endUnheld(s) {
+// `lacksGrant`: for a refusal that is not itself not-granted (admit checks size and ready first), the claim is read first and the
+// labels only when the claim is this machine's own; a label read that fails keeps the refusal as it was, with nothing said.
+function endUnheld(s, lacksGrant = null) {
   const seen = claimMod.readClaim({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, now: s.ctx.now });
   if (seen.state !== 'own') return null;
+  if (lacksGrant) {
+    let granted;
+    try { granted = issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD); } catch { return null; }
+    if (granted) return null;
+  }
   const ended = endMod.endUnheldClaim({ github: s.github, slug: s.slug, number: s.number, dir: s.dir, account: s.account, now: s.ctx.now, host: s.machine, machine: s.machineId, claimRunId: seen.runId, print: s.say });
   return { ...ended, taken: true };
 }
@@ -126,7 +133,10 @@ async function admitPath(s) {
   if (await stopped(s.signal)) return interruptedEnd(s, false);
   if (a.gone) { s.say(a.text); return { end: 'refused', reason: 'gone', text: collapse(a.text), taken: true }; }
   // admit checks the size and ready labels before the grant: a grant removed together with one of them is a removed grant too
-  if (a.refused === 'not-granted' || ((a.refused === 'not-small' || a.refused === 'not-ready') && !issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD))) { const ended = endUnheld(s); if (ended) return ended; }
+  if (a.refused === 'not-granted' || a.refused === 'not-small' || a.refused === 'not-ready') {
+    const ended = endUnheld(s, a.refused !== 'not-granted');
+    if (ended) return ended;
+  }
   if (a.refused) return refused(s, a.event, a.text);
   if (a.queued) { s.say(a.text); return { end: 'waiting', reason: 'queued', text: collapse(a.text), taken: false }; }
   if (a.waiting) {

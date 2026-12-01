@@ -69,6 +69,16 @@ function ownRunId({ github, slug, number, now, host, machine }) {
   return seen.state === 'own' ? seen.runId : null;
 }
 
+// Whether the claim now is still the one this end began under: the engine's own claim with that run id (the release has not
+// happened yet), or the tombstone that release wrote. Any other claim, or none, is a later one.
+function standsFor(seen, runId) {
+  if (seen.state === 'own') return seen.runId === runId;
+  if (seen.state === 'absent' && seen.kind === 'tombstone') {
+    try { return JSON.parse(seen.content).runId === runId; } catch { return false; }
+  }
+  return false;
+}
+
 function endWaits({ dir, slug, number, now, account }) {
   for (const scope of [`item:${slug}#${number}`, `setup:${slug}#${number}`]) events.endWait({ dir, scope, now, account });
 }
@@ -76,6 +86,7 @@ function endWaits({ dir, slug, number, now, account }) {
 function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print }) {
   const text = lineOf(why);
   let cp = checkpoint.readCheckpoint(itemDir);
+  const retry = Boolean(cp && cp.ending);
   if (cp && !cp.ending) {
     cp = checkpoint.move({
       dir, itemDir, checkpoint: cp, patch: { ending: { reason, commented: false }, worker: null, engine: null },
@@ -83,6 +94,20 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
     }).checkpoint;
   }
   let postFailed = false; // the checkpoint is what the next run retries the post from: it is kept
+  let superseded = false; // the claim this end belonged to is gone and another stands: nothing is said, nothing is released
+  if (retry && !cp.ending.commented && typeof cp.ending.claimRunId === 'string') {
+    const seen = claim.readClaim({ github, slug, number, host, machine, now });
+    if (seen.state === 'unreadable') {
+      print(`${collapse(seen.detail, 300)}; the next run finishes the end`);
+      print(text);
+      return { end: 'stopped', reason, text };
+    }
+    if (!standsFor(seen, cp.ending.claimRunId)) {
+      superseded = true;
+      cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: true } }, now); // nothing left to say
+      print('the closing comment is not posted: the issue has been claimed again since');
+    }
+  }
   if (cp && !cp.ending.commented) {
     cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: true } }, now);
     const notPosted = () => checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: false } }, now);
@@ -101,8 +126,12 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
   }
   let runId = null;
   let unread = false;
-  try { runId = ownRunId({ github, slug, number, now, host, machine }); } catch (err) { unread = true; print(collapse(oneLine(err && err.message), 300)); }
-  if (unread || !release({ github, slug, number, now, host, machine, reason, runId, print })) {
+  if (!superseded) {
+    try { runId = ownRunId({ github, slug, number, now, host, machine }); } catch (err) { unread = true; print(collapse(oneLine(err && err.message), 300)); }
+    // the run id the claim carries is kept on the checkpoint, for the retry of a comment that did not post
+    if (postFailed && runId) cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: false, claimRunId: runId } }, now);
+  }
+  if (!superseded && (unread || !release({ github, slug, number, now, host, machine, reason, runId, print }))) {
     print('the claim is still held; the next run releases it');
     print(text);
     return { end: 'stopped', reason, text };
