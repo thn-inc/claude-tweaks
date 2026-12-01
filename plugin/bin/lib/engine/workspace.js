@@ -16,6 +16,9 @@
 // (items/{repo}-{n}/empty-hooks, outside the tree a worker writes), and an environment with GIT_CONFIG_GLOBAL and
 // GIT_CONFIG_SYSTEM at /dev/null, no GIT_ASKPASS or SSH_ASKPASS, and no other GIT_* variable (gitEnv drops them).
 // `.git/config` and `.git/hooks` are the worker's sandbox's to protect (sandbox.js); this is the second line.
+// A merge driver, or a clean/smudge/process filter, that an attribute names runs only if a configuration defines it.
+// Global and system config are /dev/null, so the only definition can come from the clone's .git/config, which the sandbox
+// protects. That covers updateFromBase's merge as well as `read-tree -u` and `checkout`.
 //
 // Nested repositories (sandbox.js's residual, an obligation of this part). A worker's test command can rename a
 // directory holding a `.git` into the working copy; a later `git add`, `status`, `diff`, `read-tree`, `reset` or `clean`
