@@ -69,17 +69,18 @@ files:
   - The engine opens a revert pull request from `revert/{N}-{run}` with the note in its body, waits for that pull request's own CI run, merges it, removes `ready` and `accept:pending` while the issue is still closed, opens the issue again, and replies once naming the revert pull request and its merge commit. The item returns to Shape.
   - Each step is recorded before the next starts, so a restart goes on from the step it reached and repeats none.
   - A pull request merged by hand as more than one commit is never partly reverted: the engine says it has no record of making the merge as one squash commit and asks again.
+  - A revert pull request merged by hand — while the engine waits for its CI run, or after a red run left the second question — is read back, and the take-out goes on from the merge; an answer then waiting is not carried out. One merged at another commit than the engine's revert is a fault of the setup, never recorded as the take-out.
 - **Red flags:**
   - A revert merged before its own CI run is green.
   - `ready` still on the reopened issue.
   - A second revert pull request, merge or reopen after a restart.
 
 ### 5. Answer the second question when a take-out cannot land
-- **URL:** the issue. The engine's second question starts `The merge of #N can no longer be taken out cleanly: …` (naming the merges that changed the same lines), or says why the revert did not land (a red CI run, no run within ten minutes, GitHub refusing the merge).
+- **URL:** the issue. The engine's second question starts `The merge of #N can no longer be taken out cleanly: …` (naming the merges that changed the same lines), or `The merge of #N cannot be taken out: main no longer carries this change, so a revert would change nothing.`, or says why the revert did not land (a red CI run, no run within ten minutes, GitHub refusing the merge, the revert pull request closed without a merge).
 - **Action:** the **maintainer** answers `/answer change <note>` (have a build undo it) or `/answer accept` (leave it in).
 - **Should feel:** informed — the engine says what stopped it and leaves the choice to you.
 - **Should understand:**
-  - An unclean revert changes nothing on GitHub but the question; a revert pull request that did not land is left open for reading until the answer, then closed with its branch.
+  - An unclean revert, or one main no longer needs, changes nothing on GitHub but the question; a revert pull request that did not land is left open for reading until the answer, then closed with its branch.
   - Rate limits and transient errors are retried, not turned into a question.
 - **Red flags:**
   - A question claiming a CI failure when no run happened.
