@@ -682,7 +682,9 @@ async function routePhase(s, cp) {
   if (findings.openFindings(doc).length > 0) {
     // Review checked the open size before it launched, but this pass's new open findings are merged in since: the next
     // Build would be handed them all, so the limit is asked again here and never cut (AC5).
-    if (findings.openSize(doc) > readStep(s.proc).material.finding) return findingsOver(s, findings.openSize(doc), readStep(s.proc).material.finding);
+    const size = findings.openSize(doc);
+    const limit = readStep(s.proc).material.finding;
+    if (size > limit) return findingsOver(s, size, limit);
     ensureCopy(s, cp);
     return tripBack(s, cp, { reason: 'finding', where: READ, tryNo: cp.last.try, startTree: workspace.headTree(at(s)), material: () => ({ ...materialOf(s, cp), finding: findings.findingMaterial(doc) }), added: [] });
   }
