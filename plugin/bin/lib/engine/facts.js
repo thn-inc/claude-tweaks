@@ -1,0 +1,138 @@
+'use strict';
+// The six facts the Merge station checks before it lands an item (#6386): granted to merge, CI green, no conflict with
+// the default branch, no guarded file, no screen path, no serious finding open. Each is a pure function over what the
+// facts step read from GitHub and the project card on the default branch, and returns { ok, detail } (the detail is one
+// line, shown in the facts table; a path in it passes through files.collapse). `grant` is pure except for the
+// `permissionOf(login) -> permission|null` function it is handed.
+//
+// check(inputs) -> [{ name, ok, detail }] (+ `unknown: true` on the conflict row when GitHub has not decided), in this order:
+//   inputs = {
+//     grant:    { events, labels, mergeGrantsFrom, permissionOf },   // pulls.issueEvents rows; the issue's labels now
+//     ci:       { run, jobs, job, headSha },                          // pulls.runsFor row, pulls.jobsOf rows, the job's name
+//     conflict: { mergeable, mergeableState },                        // from pulls.pull()
+//     files,                                                          // pulls.pullFiles rows { path, patch }
+//     card:     { guarded, screens },                                 // glob lists from the card on the default branch
+//     itemDir,                                                        // the item's engine folder (findings.json)
+//     allowed,                                                        // the checkpoint's { reasons, hashes } or null
+//   }
+const crypto = require('node:crypto');
+const files = require('./files');
+const paths = require('./paths');
+const findings = require('./findings');
+
+const LABEL = 'auto:merge';
+const BAD_JOB = new Set(['failure', 'cancelled', 'timed_out']);
+const ANSWERED = 'allowed by your answer';
+
+const pass = (detail) => ({ ok: true, detail });
+const fail = (detail) => ({ ok: false, detail });
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const labelNames = (labels) => (labels || []).map((l) => (l !== null && typeof l === 'object' ? l.name : l));
+
+function grant({ events, labels, mergeGrantsFrom, permissionOf }) {
+  if (!labelNames(labels).includes(LABEL)) return fail(`no ${LABEL} on the issue`);
+  let put = null;
+  for (const e of events || []) {
+    if (!e || e.label !== LABEL) continue;
+    if (e.event === 'labeled') put = e;
+    else if (e.event === 'unlabeled') put = null;
+  }
+  if (!put) return fail(`no ${LABEL} on the issue`);
+  const actor = put.actor;
+  if (!actor || actor.type !== 'User' || typeof actor.login !== 'string' || actor.login === '') {
+    return fail(`${LABEL} was put on by a bot or a deleted account`);
+  }
+  let permission = null;
+  try { permission = permissionOf(actor.login); } catch { permission = null; }
+  if (permission === null || permission === undefined) return fail("the labeler's permission could not be read");
+  if (permission !== 'admin') return fail(`${LABEL} was put on by an account without admin rights`);
+  const at = new Date(put.createdAt);
+  if (Number.isNaN(at.getTime())) return fail(`the time ${LABEL} was put on could not be read`);
+  const date = at.toISOString().slice(0, 10);
+  if (typeof mergeGrantsFrom === 'string' && mergeGrantsFrom !== '') {
+    if (date < mergeGrantsFrom) return fail(`${LABEL} was put on ${date}, before the card's merge-grants-from ${files.collapse(mergeGrantsFrom, 40)}`);
+    return pass(`${LABEL} on the issue, put on by an account with admin rights on ${date}, on or after the card's merge-grants-from`);
+  }
+  return pass(`${LABEL} on the issue, put on by an account with admin rights on ${date}`);
+}
+
+// The jobs of a run read against the job the card names: -> { state: 'pending' | 'green' | 'red', failing: job|null }.
+function ciVerdict({ run, jobs, job }) {
+  if (!run || run.status !== 'completed') return { state: 'pending', failing: null };
+  const all = jobs || [];
+  const bad = all.find((j) => BAD_JOB.has(j.conclusion));
+  if (bad) return { state: 'red', failing: bad };
+  const named = all.find((j) => j.name === job);
+  if (!named || named.conclusion !== 'success') return { state: 'red', failing: named || null };
+  return { state: 'green', failing: null };
+}
+
+function ciGreen({ run, jobs, job, headSha }) {
+  if (!run) return fail('no run for this commit');
+  if (run.headSha !== headSha) return fail('the run is for another commit');
+  if (run.status !== 'completed') return fail('the run has not completed');
+  const v = ciVerdict({ run, jobs, job });
+  if (v.state === 'green') return pass(`run ${run.id}, job ${files.collapse(job, 80)}, on this commit`);
+  if (v.failing && BAD_JOB.has(v.failing.conclusion)) return fail(`job ${files.collapse(v.failing.name, 80)} ${v.failing.conclusion}`);
+  return fail(`job ${files.collapse(job, 80)} did not succeed`);
+}
+
+function noConflict({ mergeable, mergeableState }) {
+  if (mergeable === false || mergeableState === 'dirty') return fail('GitHub reports a conflict with the default branch');
+  if (mergeable === true) return pass('no conflict');
+  return { ok: false, unknown: true, detail: 'GitHub has not worked out whether it conflicts' };
+}
+
+// A fingerprint of the part of the diff a card list governs: what an answer of merge was given for.
+function partHash(diffFiles, globs) {
+  const part = new Set(paths.matching((diffFiles || []).map((f) => f.path), globs || []));
+  const rows = (diffFiles || []).filter((f) => part.has(f.path)).map((f) => `${f.path}\n${f.patch === undefined || f.patch === null ? '' : f.patch}`).sort();
+  return crypto.createHash('sha256').update(rows.join('\n\0\n')).digest('hex');
+}
+
+function listFact({ diffFiles, globs, allowed, reason, one, many, none }) {
+  const hit = paths.matching((diffFiles || []).map((f) => f.path), globs || []);
+  if (!hit.length) return pass(none);
+  if (allowed && Array.isArray(allowed.reasons) && allowed.reasons.includes(reason)
+    && allowed.hashes && allowed.hashes[reason] === partHash(diffFiles, globs)) return pass(ANSWERED);
+  return fail(`${plural(hit.length, one, many)}: ${hit.map((p) => files.collapse(p, 100)).join(', ')}`);
+}
+
+function noGuarded({ files: diffFiles, guarded, allowed }) {
+  const n = (diffFiles || []).length;
+  return listFact({
+    diffFiles, globs: guarded, allowed, reason: 'guarded-file', one: 'guarded file', many: 'guarded files',
+    none: `${plural(n, 'file', 'files')}, none match the project card on the default branch`,
+  });
+}
+
+function noScreen({ files: diffFiles, screens, allowed }) {
+  const n = (diffFiles || []).length;
+  return listFact({
+    diffFiles, globs: screens, allowed, reason: 'screen-path', one: 'screen path', many: 'screen paths',
+    none: `${plural(n, 'file', 'files')}, none match the project card on the default branch`,
+  });
+}
+
+function noOpenFindingFact({ itemDir }) {
+  const r = findings.noOpenFinding(itemDir);
+  return { ok: r.ok, detail: r.why };
+}
+
+function check(inputs) {
+  const { allowed } = inputs;
+  const card = inputs.card || {};
+  let g = grant(inputs.grant);
+  if (!g.ok && allowed && Array.isArray(allowed.reasons) && allowed.reasons.includes('no-merge-grant')) g = pass(ANSWERED);
+  const rows = [
+    ['granted to merge', g],
+    ['CI green', ciGreen(inputs.ci)],
+    ['no conflict with main', noConflict(inputs.conflict)],
+    ['no guarded file', noGuarded({ files: inputs.files, guarded: card.guarded, allowed })],
+    ['no screen path', noScreen({ files: inputs.files, screens: card.screens, allowed })],
+    ['no serious finding open', noOpenFindingFact({ itemDir: inputs.itemDir })],
+  ];
+  return rows.map(([name, r]) => ({ name, ...r }));
+}
+
+module.exports = { grant, ciGreen, ciVerdict, noConflict, noGuarded, noScreen, noOpenFindingFact, partHash, check };
