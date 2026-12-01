@@ -25,14 +25,11 @@ function checkVersion(value, key) {
 // A time in a file is ISO 8601 with a zone (Z or an offset): Date.parse alone also reads local-time and free-form text.
 // Anchored, single pass.
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
-const SLUG = /^[^/\s]+\/[^/\s]+$/;
-// Date.parse rolls an impossible day (02-30) into the next month, so the day is checked against the month's real length.
-const isRealDay = (v) => {
-  const day = Number(v.slice(8, 10));
-  return day >= 1 && day <= new Date(Date.UTC(Number(v.slice(0, 4)), Number(v.slice(5, 7)), 0)).getUTCDate();
-};
-const isIsoTime = (v) => typeof v === 'string' && ISO_TIME.test(v) && Number.isFinite(Date.parse(v)) && isRealDay(v);
-const isSlug = (v) => typeof v === 'string' && SLUG.test(v);
+// The same characters claim.js and workspace.js accept for an owner or a name, so a slug these shapes pass is one the engine can use.
+const SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+// Date.parse rolls an impossible day (02-30) into the next month, so the date part must also be a real day (isDay, below).
+const isIsoTime = (v) => typeof v === 'string' && ISO_TIME.test(v) && Number.isFinite(Date.parse(v)) && isDay(v.slice(0, 10));
+const isSlug = (v) => typeof v === 'string' && SLUG.test(v) && !v.split('/').some((p) => p === '.' || p === '..');
 const timeErrors = (obj, keys, prefix = '') => keys
   .filter((key) => key in obj && !isIsoTime(obj[key]))
   .map((key) => `${prefix}${key} must be an ISO 8601 time with a time zone`);
@@ -631,6 +628,9 @@ function validateRepositories(arr) {
 // The token file holds a credential, so its validator's errors name a field and what was expected, never a value.
 const TOKEN_FILE_REQUIRED = Object.freeze(['v', 'host', 'repo', 'login', 'token', 'expiresAt', 'permissions']);
 const PERMISSION_LEVELS = Object.freeze(['read', 'write']);
+// The six permissions the engine's GitHub calls need, and the level each needs; the hub asks for exactly these.
+// validateGithubToken checks only the shape, so it accepts any permission name: the token file's reader
+// refuses a file that permissionsBeyond finds anything in, and uses one that permissionsMissing finds a gap in.
 const ENGINE_PERMISSIONS = Object.freeze({
   contents: 'write', issues: 'write', pull_requests: 'write', metadata: 'read', actions: 'read', checks: 'read',
 });
@@ -657,9 +657,11 @@ function validateGithubToken(obj) {
 }
 
 // Own keys only: a parsed `{"__proto__": ...}` has an own key of that name, and `toString` is never one of the six.
+// Beyond the set: a name outside it, a `write` where it says `read`, or a level that is neither `read` nor `write`.
 function permissionsBeyond(permissions) {
   const given = isObject(permissions) ? permissions : {};
   return Object.keys(given).filter((name) => !hasOwn(ENGINE_PERMISSIONS, name)
+    || !PERMISSION_LEVELS.includes(given[name])
     || (given[name] === 'write' && ENGINE_PERMISSIONS[name] === 'read'));
 }
 

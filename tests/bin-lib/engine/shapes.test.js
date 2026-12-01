@@ -724,6 +724,9 @@ test('AC6.1: validateRepositories fails for a bare name and a non-array, passes 
   for (const bad of [{}, 'thn-inc/claude-tweaks', null]) assert.deepStrictEqual(validateRepositories(bad).errors, ['repositories must be an array']);
   assert.deepStrictEqual(validateRepositories([]), { ok: true, errors: [] });
   assert.strictEqual(validateRepositories(['a/b', 'a/b/c']).ok, false);
+  // The engine's own slug rule (claim.js): letters, digits, _ . - in each part, and never a . or .. part.
+  for (const slug of ['a/b@c', 'a b/c', './x', 'x/..']) assert.strictEqual(validateRepositories([slug]).ok, false, slug);
+  assert.strictEqual(validateRepositories(['my.org/my_repo-2']).ok, true);
 });
 test('AC12.1: identity times must be ISO with a zone; unknown fields pass; the version rule holds', () => {
   for (const t of ['tomorrow', 1765280345000, '2026-12-09T11:39:05', '2026-13-45T25:00Z']) {
@@ -738,7 +741,9 @@ test('isIsoTime accepts Z and offsets, with or without seconds and fractions', (
   for (const t of ['2026-12-09T11:39:05Z', '2026-12-09T11:39Z', '2026-12-09T11:39:05.123+01:00']) assert.strictEqual(isIsoTime(t), true, t);
   for (const t of ['2026-12-09', '2026-12-09 11:39:05Z', '', null, 5]) assert.strictEqual(isIsoTime(t), false, String(t));
   for (const t of ['2026-02-30T00:00:00Z', '2026-04-31T12:00Z', '2027-02-29T00:00:00Z']) assert.strictEqual(isIsoTime(t), false, t);
-  for (const t of ['2028-02-29T00:00:00Z', '2026-12-31T23:59:59Z']) assert.strictEqual(isIsoTime(t), true, t);
+  for (const t of ['2028-02-29T00:00:00Z', '2026-12-31T23:59:59Z', '0000-02-29T00:00:00Z']) assert.strictEqual(isIsoTime(t), true, t);
+  // A field out of range that the pattern lets through: month and day fail the day check, hour and minute fail Date.parse.
+  for (const t of ['2026-13-10T00:00Z', '2026-00-10T00:00Z', '2026-12-01T25:00Z', '2026-12-01T00:60Z']) assert.strictEqual(isIsoTime(t), false, t);
 });
 test('the identity and repository validators return, never throw, on a non-object', () => {
   for (const bad of [null, [], 'x', 5]) assert.strictEqual(validateGithubIdentity(bad).ok, false);
@@ -761,6 +766,10 @@ test('AC2.2: a token file with a seventh permission still passes the shape', () 
 test('AC3.1: permissionsBeyond names a permission outside the six and a write where the set says read', () => {
   assert.deepStrictEqual(permissionsBeyond({ ...TOKEN.permissions, administration: 'write' }), ['administration']);
   assert.deepStrictEqual(permissionsBeyond({ ...TOKEN.permissions, metadata: 'write' }), ['metadata']);
+});
+test('permissionsBeyond names a level that is neither read nor write', () => {
+  assert.deepStrictEqual(permissionsBeyond({ ...TOKEN.permissions, metadata: 'admin' }), ['metadata']);
+  assert.deepStrictEqual(permissionsBeyond({ ...TOKEN.permissions, contents: 'admin' }), ['contents']);
 });
 test('AC3.2: permissionsMissing names a lacking permission and a read where the set says write', () => {
   const p = copy(TOKEN.permissions); delete p.checks;
@@ -817,6 +826,8 @@ test('AC4.1: validateGithubTokenReport fails for a state, machine or list outsid
   }
   const r = copy(REPORT); delete r.repos['thn-inc/dispatch'].error;
   assert.ok(validateGithubTokenReport(r).errors.includes('repos["thn-inc/dispatch"].error is required'));
+  const st = copy(REPORT); delete st.repos['thn-inc/dispatch'].status;
+  assert.ok(validateGithubTokenReport(st).errors.includes('repos["thn-inc/dispatch"].status is required'));
 });
 test('AC4.2: a report with no repositories passes', () => {
   assert.strictEqual(validateGithubTokenReport({ ...REPORT, repos: {} }).ok, true);
