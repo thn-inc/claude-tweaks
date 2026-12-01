@@ -135,6 +135,8 @@ async function once(args, deps) {
   const env = deps.env;
   let dir;
   try { dir = lock.engineDir(env); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  const heldBack = pausedAtStart(dir, deps, out);
+  if (heldBack !== null) return heldBack;
 
   let remote;
   try { remote = deps.exec('git', ['remote', 'get-url', 'origin'], { cwd: deps.cwd(), env: childEnv(env) }); } catch { remote = { code: 1, stdout: '' }; }
@@ -227,6 +229,8 @@ async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, cove
   try {
     const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, machineId, account, covered, refused, signal: controller.signal });
     if (stoppedBy) return { code: SIGNAL_CODES[stoppedBy] || 130, goOn: false };
+    const paused = fault ? null : pause.readPause(dir);
+    if (paused) { out(pauseLineOf(paused, dir, deps)); return { code: failed ? 1 : 0, goOn: false }; }
     return { code: failed ? 1 : 0, goOn: !fault };
   } finally {
     off();
@@ -298,6 +302,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
 
   for (;;) {
     if (await stopped(signal)) return { failed };
+    if (pause.readPause(dir)) return { failed };
     takeIn();
     const item = nextItem();
     if (!item) {
@@ -330,10 +335,12 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
         exec: deps.exec, print: out, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, settingsDir: path.join(dir, 'settings'),
         launchWorker: deps.launchWorker, runTestCommand: deps.runTestCommand, workerDeps: deps.workerDeps, claimIssue: deps.claimIssue, between: takeIn,
         quietWaits: quiet, onTaken: () => paths.markTaken(dir, { repo: item.repo, number: item.number }),
+        beforeStep: () => beforeStep(dir),
       },
       signal,
     });
     if (result.taken) paths.markTaken(dir, { repo: item.repo, number: item.number });
+    if (result.end === 'paused') return { failed };
     if (result.end === 'interrupted') return { failed };
     if (result.stop) return { failed: true, fault: true };
     if (result.end === 'waiting' && STAY_UP.has(result.reason)) { waiting.add(key); continue; }
@@ -342,6 +349,23 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     queued.clear();
     if (result.end === 'faulted' || result.end === 'refused' || result.end === 'waiting' || (result.end === 'held' && result.before)) failed = true;
   }
+}
+
+// The pause line, as every place that says "paused" prints it: the first line of `pauseLines`, with the answers that wait.
+const pauseLineOf = (p, dir, deps) => pause.pauseLines(p, { answers: pause.answersWaiting(dir).length, home: deps.env.HOME })[0];
+
+// `engine once` while paused: the line and exit 0, before the remote, the lock or the named list is touched -> exit code | null.
+function pausedAtStart(dir, deps, out) {
+  const p = pause.readPause(dir);
+  if (!p) return null;
+  out(pauseLineOf(p, dir, deps));
+  return 0;
+}
+
+// Asked by `runItem` before every step: a pause ends the item's run there, at the checkpoint -> a result | null.
+async function beforeStep(dir) {
+  const p = pause.readPause(dir);
+  return p ? { end: 'paused', reason: 'pause', text: pause.pauseText(p) } : null;
 }
 
 // `pause` and `resume` (#6388): the pause file's two commands, in lib/engine/pause.js.

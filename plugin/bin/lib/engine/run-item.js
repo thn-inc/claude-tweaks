@@ -487,6 +487,8 @@ async function drive(s) {
     // an item that had ended before this run began (a phase that ends one returns its own result): said, and left as it is
     if (cp.held) { s.say(`held (${cp.held.reason}): ${cp.held.text}`); return { end: 'held', reason: cp.held.reason, text: cp.held.text, taken: true, before: true }; }
     if (cp.tested) { s.say('already passed Test; a later part goes on from here'); return { end: 'tested', reason: null, taken: true, before: true }; }
+    const gate = s.deps.beforeStep ? await s.deps.beforeStep(s, cp) : null;
+    if (gate) return { ...gate, taken: true };
     const phase = phaseOf(cp);
     let out = null;
     if (phase === 'workspace') out = await workspacePhase(s, cp);
@@ -520,7 +522,8 @@ async function failure(s, err) {
 }
 
 // ctx: { github, slug, number, dir, account, runId, now, mode, process, unchecked, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main) }
-// deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, workerDeps, claimIssue, between, onTaken, ... }
+// deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, workerDeps, claimIssue, between, beforeStep, onTaken, ... }
+//    `beforeStep(s, cp)` is asked before every step of the loop: a result it returns ends the run with that result (end 'paused').
 // -> { end: 'tested' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused', reason, text, taken, stop?, before? };
 //    `stop` is true when the fault is the setup's and ends the engine's run, not only the item's; `before` when the item was
 //    held or tested already.

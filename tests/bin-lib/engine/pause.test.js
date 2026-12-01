@@ -209,3 +209,49 @@ test('answersWaiting counts held checkpoints that carry an answer object', async
   checkpointModule.writeCheckpoint(w.itemDir, { ...cp, held: null, answer: {} }, now);
   assert.deepStrictEqual(pause.answersWaiting(w.dir), [], 'an answer on an item that is not held does not count');
 });
+
+// ---- Task 2: a paused engine moves nothing ----
+
+const sigOf = (e) => `${e.kind}:${e.station || ''}.${e.step || ''}#${e.try || ''}`;
+const PAUSE_LINE = 'paused by you since 10:00';
+
+test('AC3.1: a paused engine carries out nothing: engine once while paused prints the pause line, exit 0, no gh call, no event, nothing saved', async (t) => {
+  const w0 = world(t);
+  await killMidBuild(w0); // a real checkpoint to hold
+  const w = world(t);
+  fs.mkdirSync(w.itemDir, { recursive: true });
+  checkpointModule.writeCheckpoint(w.itemDir, { ...w0.cp(), engine: null, held: { reason: 'questions', text: 'a question' }, answer: {} }, () => new Date(w.now));
+  assert.strictEqual(await engine.run(['pause'], cli(w).deps), 0);
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0);
+  assert.deepStrictEqual(out, [`${PAUSE_LINE} · 1 answer waits · \`engine resume\` to go on\n`]);
+  assert.deepStrictEqual(w.calls.filter((c) => c.file === 'gh'), []);
+  assert.deepStrictEqual(w.events().map((e) => e.kind), ['paused']);
+  assert.ok(!fs.existsSync(path.join(w.dir, 'named-items.json')));
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')));
+});
+
+test('a pause typed while the engine runs takes effect at the next step: the running step finishes, nothing new starts, exit 0', async (t) => {
+  const w = world(t);
+  w.queue.push({ act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'); engine.run(['pause'], cli(w).deps); }, card: cardText('done') });
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0, text(out));
+  const seq = w.events().map(sigOf);
+  assert.ok(seq.includes('finished:build.implement#1'), seq.join(' '));
+  assert.ok(!seq.some((s) => s.includes('build.commit')), seq.join(' '));
+  assert.strictEqual(out[out.length - 1], `${PAUSE_LINE} · \`engine resume\` to go on\n`);
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.last.station, cp.last.step, cp.engine], ['build', 'implement', null]);
+  assert.strictEqual(w.testRuns.length, 0);
+});
+
+test('a pause found before the next item: the second named item is not taken', async (t) => {
+  const w = world(t);
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'), card: cardText('done') });
+  w.testQueue.push({ act: () => { engine.run(['pause'], cli(w).deps); } });
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7', '#8'], deps), 0, text(out));
+  assert.ok(!w.reads.includes('issue 8'), w.reads.join(','));
+  assert.deepStrictEqual(readJson(path.join(w.dir, 'named-items.json')).map((e) => [e.number, e.taken]), [[7, true], [8, false]]);
+  assert.strictEqual(out[out.length - 1], `${PAUSE_LINE} · \`engine resume\` to go on\n`);
+});
