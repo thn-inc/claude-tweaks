@@ -402,7 +402,7 @@ function pausedAtStart(dir, deps, out) {
   return 0;
 }
 
-// The same retry for `engine run` (#6393), at its start and the first time it sees a pause -> lines.
+// The same retry for `engine run` (#6393), on every cycle it is paused, until the comment lands -> lines.
 const retryPauseComment = (dir, p, deps) => (p.by === 'engine' && !p.damaged && p.commented !== true ? postMissingComment(dir, p, deps) : []);
 
 // Asked by `runItem` before every step: a pause ends the item's run there, at the checkpoint -> a result | null. Then the
