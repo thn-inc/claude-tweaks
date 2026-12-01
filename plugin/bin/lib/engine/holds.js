@@ -52,6 +52,15 @@ const quiet = (text) => String(text).replace(/@(?=[^\s\u200B])/g, '@\u200B');
 // every reference GitHub would link or backlink (#N, GH-N, owner/repo#N, an owner/repo/issues/N path, an issue or pull
 // request URL, a closing keyword) and escapes a comment opener. It makes the text one line. quiet still runs over the whole.
 const modelText = (text) => neutralize(String(text));
+// modelText, or null when nothing of it is left to read (no letter or digit: a text that was only references, `#123?`):
+// a caller chooses its fallback from what neutralize left, not from the raw text.
+const modelWords = (text) => { const t = modelText(text); return /[\p{L}\p{N}]/u.test(t) ? t : null; };
+const NO_READING = 'it held only references to issues or pull requests, which are not shown';
+
+const readingLine = (reading) => {
+  const words = modelWords(reading);
+  return `The reviewer's reading, a model's and not a check: ${words === null ? `(${NO_READING})` : `"${words}"`}`;
+};
 
 function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null }) {
   const { title, rule } = rowOf(reason);
@@ -64,7 +73,7 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
     `Held at ${stationName(station)} · ${repoName} #${number} · ${title}`,
     ...found.map((f) => `  ${f}`),
     `Checked by code: ${checked}`,
-    ...(typeof reading === 'string' ? [`The reviewer's reading, a model's and not a check: "${modelText(reading)}"`] : []),
+    ...(typeof reading === 'string' ? [readingLine(reading)] : []),
     `The rule for this kind of hold: ${rule}`,
     '',
     'Answer as the first line of a comment on this issue:',
@@ -106,4 +115,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, offersFor, questionText, quiet, modelText, ask, withdraw };
+module.exports = { HOLDS, WITHDRAWN, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw };

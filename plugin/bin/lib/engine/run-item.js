@@ -61,7 +61,7 @@ const {
   endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
-const { modelText } = require('./holds');
+const { modelWords } = require('./holds');
 const { codeSpan } = require('../wrap-up/packet-render'); // a file name in a question: GitHub links nothing in a code span
 const merge = require('./merge');
 const answers = require('./answers');
@@ -244,11 +244,14 @@ async function accountFor(s, cp, where, { all = false } = {}) {
 }
 
 // What a gap hold found: the worker's question, and its own suggested reading named as the worker's. Both are the worker's
-// words, so they pass holds.modelText: no reference in them links or backlinks on GitHub.
+// words, so they pass holds.modelWords: no reference in them links or backlinks on GitHub, and one with nothing left to read
+// once its references are gone takes the fallback (no reading line).
 function gapFound(end) {
+  const question = end.question ? modelWords(end.question) : null;
+  const reading = end.reading ? modelWords(end.reading) : null;
   return [
-    collapse(`the worker met a gap it cannot settle: ${end.question ? modelText(end.question) : 'see its card'}`, 400),
-    ...(end.reading ? [collapse(`the worker's own suggested reading: ${modelText(end.reading)}`, 400)] : []),
+    collapse(`the worker met a gap it cannot settle: ${question === null ? 'see its card' : question}`, 400),
+    ...(reading === null ? [] : [collapse(`the worker's own suggested reading: ${reading}`, 400)]),
   ];
 }
 

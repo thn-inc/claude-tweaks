@@ -85,6 +85,13 @@ test('the reviewer\'s reading posts with no reference that can link; the rule te
   assert.ok(text.includes('  /answer change <note>    close the pull request;'));
 });
 
+test('a reviewer\'s reading made only of references says so instead of an empty quote', () => {
+  const facts = { offers: offersFor('guarded-file', { atFacts: true }), pr: { number: 52, open: true }, station: 'merge' };
+  const line = (reading) => questionText(input('guarded-file', { ...facts, reading })).split('\n').find((l) => l.startsWith("The reviewer's reading"));
+  assert.strictEqual(line(`${LINKING[0]}? ${LINKING[2]}.`), "The reviewer's reading, a model's and not a check: (it held only references to issues or pull requests, which are not shown)");
+  assert.strictEqual(line('See #12 for it.'), "The reviewer's reading, a model's and not a check: \"See for it.\"", 'words left: the reading is shown');
+});
+
 test('merge is offered only at the facts step, for the three facts that hold', () => {
   for (const reason of Object.keys(HOLDS)) {
     const fact = ['guarded-file', 'no-merge-grant', 'screen-path'].includes(reason);
