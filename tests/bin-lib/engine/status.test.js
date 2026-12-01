@@ -615,3 +615,41 @@ test('AC9.1: engine status with an unreadable credential prints the refusal nami
   assert.deepStrictEqual(spawned, ['/usr/bin/security'], 'no gh call');
   assert.deepStrictEqual(snapshot(w.dir), before);
 });
+
+// ---- the liveness file's age (#6393) ----
+
+const touchLiveness = (w, msAgo) => {
+  const d = new Date(w.now - msAgo);
+  fs.writeFileSync(path.join(w.dir, 'liveness'), '');
+  fs.utimesSync(path.join(w.dir, 'liveness'), d, d);
+};
+const hhmmAgo = (w, msAgo) => new Date(w.now - msAgo).toISOString().slice(11, 16);
+
+test('status says since when a running engine has been silent', (t) => {
+  const w = world(t);
+  quiet(w);
+  touchLiveness(w, 3 * 60 * 1000);
+  assert.strictEqual(parts(ask(w)).header, HEADER.replace('running since 10:00', `running since 10:00, silent since ${hhmmAgo(w, 3 * 60 * 1000)}`));
+});
+
+test('status adds no silent-since to a running engine that touched its file in the last two minutes', (t) => {
+  const w = world(t);
+  quiet(w);
+  touchLiveness(w, 30 * 1000);
+  assert.strictEqual(parts(ask(w)).header, HEADER);
+});
+
+test('status says since when no engine has been heard from', (t) => {
+  const w = world(t);
+  w.allowance();
+  touchLiveness(w, 5 * 60 * 1000);
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 5 * 60 * 1000)}`]);
+});
+
+test('status says since when no engine has been heard from, with the answers tail after it', async (t) => {
+  const w = await heldAtFacts(t);
+  answer(w, 7, '/answer merge');
+  w.allowance();
+  touchLiveness(w, 5 * 60 * 1000);
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 5 * 60 * 1000)} · 1 answer waits on #7 and is carried out when one next runs`]);
+});
