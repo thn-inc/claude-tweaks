@@ -102,6 +102,7 @@ The spec's ASSUMPTION (one list call within `backlog-fetch-limit` 1000) holds: 9
 ### Task 1: The pause file, `engine pause` and `engine resume`
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/engine/liveness.js`
@@ -255,6 +256,7 @@ git commit -m "Add engine pause --now — the engine watches pause.json and stop
 - Create: `plugin/bin/lib/engine/end.js`
 - Modify: `plugin/bin/lib/engine/checkpoint.js` (one new `ADDITIVE` row `ending`)
 - Modify: `plugin/bin/engine.js` (`beforeStep`: the `ending` and grant checks after the pause check)
+- Modify: `plugin/bin/lib/engine/run-item.js` (`admitPath`: one inserted branch after a `not-granted` refusal, for an own claim with no checkpoint)
 - Modify: `tests/bin-lib/engine/engine-world.js` (the labels route answers a `GET` with the issue's labels as one page of label objects, before it records anything in `w.labels`, and counts it in `w.labelReads`; without this every existing `engine once` test would read no `auto:build` and stop its item)
 - Modify: `docs/engine-files.md` (the checkpoint's additive keys sentence gains `ending`)
 - Modify: `docs/plugin-structure.md` (`issues.js`, `end.js` on Task 1's continuation line)
@@ -276,6 +278,7 @@ Dependency callers of `drive`'s new GitHub read (Dependency-caller enumeration c
 - Closing comment (pin it): `The engine has stopped this item: ${why}. Nothing was merged.` then, on its own line, `Its branch \`${cp.branch}\` is kept, at ${cp.commit.slice(0, 7)}.` when `cp.pushed && cp.commit`, else `No commit of it was pushed.`; then `Pull request #${cp.pr} is closed.` when there is one; then `If it is admitted again, it starts on a fresh branch from main.` For the grant `reason = 'grant-removed'`, `why = 'its \`auto:build\` grant was removed'`. Printed line: `stopped: its auto:build grant was removed; nothing was merged` (through `s.say`, so it carries `#N`).
 - `checkpoint.js` row: `ending: [orNull((v) => isObject(v) && isStr(v.reason) && typeof v.commented === 'boolean'), 'null or {reason, commented}']`.
 - `beforeStep` order: pause (Task 2) → `cp.ending` (finish the end) → `issueLabels` lacks `LABELS.AUTO_BUILD` → `endWithoutMerge(… reason 'grant-removed')`. A `GithubError` from `issueLabels` propagates to `runItem`'s `failure`, which ends the run "GitHub could not be read …; nothing was changed".
+- A claim with no checkpoint (Planning Decisions, settled at plan review, storyboard 2: "Removing its grant ends it and releases the claim"): naming an item with `engine once #N` is asking. In `run-item.js`'s `admitPath`, one inserted branch after `admit` returns a `not-granted` refusal: `claim.readClaim`, and when the claim is this machine's own (state `own` for this machine's name and id) and no checkpoint exists, `end.endUnheldClaim({ github, slug, number, dir, account, now, host, machine, print })` runs instead of the refusal: one `stopped` event `{ repo, item, reason: 'grant-removed' }` (no station or step: none was reached), one closing comment `The engine has stopped this item: its \`auto:build\` grant was removed. Nothing was merged.` + `No checkpoint of it was on this machine, so no branch is named.` + `If it is admitted again, it starts on a fresh branch from main.`, then `claim.releaseClaim`. Order: event, comment, release; a stop before the release repeats on the next naming and the event's key dedupes the event (a second comment in that narrow window is accepted and said in the header comment). It returns `{ end: 'stopped', reason: 'grant-removed', text, taken: true }`. `engine status` still lists such a claim until it is named (AC5.1 unchanged). Test: `'a claim with no checkpoint whose grant was removed is ended when it is named: one stopped event, one comment, claim released'` and `'a claim of another machine whose grant was removed is refused not-granted and left alone'`, both in `pause.test.js` under this task's Step 1.
 
 - [ ] **Step 1: Write the failing tests**
   - `'AC8.1: removing auto:build stops the item at the next step with a stopped event and the end-without-merge leavings'`: the worker's `act` removes `auto:build` from `w.issues.get(7).labels`; assert exit 0, one `stopped` event `{ station: 'build', step: 'implement', reason: 'grant-removed', repo: SLUG, item: 7 }`, no `build.commit` event, `w.launchCount === 1`, exactly one comment on #7 equal to the pinned text with `No commit of it was pushed.`, the claim blob is a tombstone (`released: true`), a `DELETE` of `bot:in-progress` in `w.labels`, the item folder gone (`lstatType(w.itemDir).type === 'missing'`), and the out line.
@@ -301,7 +304,7 @@ Expected: PASS (every existing `engine once` test still reaches `tested`, its it
 - [ ] **Step 5: Commit**
 
 ```bash
-git add plugin/bin/lib/engine/issues.js plugin/bin/lib/engine/end.js plugin/bin/lib/engine/checkpoint.js plugin/bin/engine.js tests/bin-lib/engine/engine-world.js tests/bin-lib/engine/pause.test.js docs/engine-files.md docs/plugin-structure.md
+git add plugin/bin/lib/engine/issues.js plugin/bin/lib/engine/end.js plugin/bin/lib/engine/checkpoint.js plugin/bin/lib/engine/run-item.js plugin/bin/engine.js tests/bin-lib/engine/engine-world.js tests/bin-lib/engine/pause.test.js docs/engine-files.md docs/plugin-structure.md
 git commit -m "Stop an item whose auto:build grant is removed — end.js, storyboard 11's leavings (refs #6388)"
 ```
 
@@ -331,7 +334,7 @@ Return-shape widening check: `silenceFault`/`recoverRestart` results gain three 
 - [ ] **Step 1: Write the failing tests**
   - `'AC4.1: two silences in a row pause the machine and post the storyboard 13 comment once, on the faulted issue'`: two silent workers on `engine once #7 #8`; exit 1 and the existing one-line stop; exactly one comment, on #7, equal to the silence text with `build · implement`; `pause.json` `{ by: 'engine', reason: 'silence', item: 'acme/widgets#7', step: 'build · implement', commented: true }`; one `paused` event `by: 'engine', reason: 'silence', text: 'paused by the engine since 10:00 · two silences in a row on build · implement (#7)'`; then `engine once #8` prints that pause line, exit 0, no `issue 8` read, no second comment; then `selfPause` called again with the same fault posts nothing and writes no event.
   - `'AC4.1: a second restart in the same step pauses the machine; its comment names the restarts and leaves out the workers' output line'` (the existing `w3` kill pattern).
-  - `'AC4.1: a comment that cannot be posted is said once and tried no more; the pause stands'`.
+  - `'AC4.1: a comment that cannot be posted is said, the pause stands, and the next engine start posts it — exactly once overall'` (Planning Decisions, settled at plan review: AC4 as written). An engine start that finds `pause.json` with `by: 'engine'` and `commented` not true calls `selfPause`'s comment half for `pause.item` before it prints the pause line and exits; the test fails the first post, runs `engine once` while paused, and asserts exactly one comment on #7 and `commented: true`; a second paused start posts nothing more. The `commented: true`-before-post order stays (a crash between the two writes is the one window where no comment lands; the header comment says so).
   - `'engine resume after a self-pause lets engine once go on from the checkpoint'`.
 
 - [ ] **Step 2: Run them to see them fail**
@@ -358,6 +361,7 @@ git commit -m "Pause the engine on a fault of the setup — one comment on the f
 ### Task 6: `engine status`
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/engine/status.js`
@@ -425,6 +429,7 @@ git commit -m "Add engine status — the machine's items, its quiet floor and it
 ### Task 7: `engine check` and `engine check #N`
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/engine/check.js`
@@ -438,11 +443,11 @@ git commit -m "Add engine status — the machine's items, its quiet floor and it
 - Waived `.claude-tweaks/policy.yml`: read only, from main through `github.fileAtMain`.
 
 **Interfaces:**
-- Consumes: `issues.listOpenIssues` (Task 6), `admit.admit`/`CARD_PATH`, `paths.matchesAny`/`addRepository`, `lock.machineId`, `checkpoint.readCheckpoint`, `shapes.parseProjectCard`/`validateProjectCard`/`loadProcess`, `driver/admission.evaluateAdmission`, `policy-schema.parseFlatLines`/`resolveValue`.
+- Consumes: `issues.listOpenIssues` (Task 6), `admit.admit`/`CARD_PATH`, `paths.matchesAny`/`addRepository`, `checkpoint.readCheckpoint`, `shapes.parseProjectCard`/`validateProjectCard`/`loadProcess`, `driver/admission.evaluateAdmission`, `driver/lane-bounds.laneBounds`, `driver/review.reviewRequired`, `policy-schema.parseFlatLines`/`resolveValue`. The machine's id is read as Task 6 reads it (`files.readText` of `machine-id` plus the UUID test), never through `lock.machineId`, which creates the file: `engine check` writes nothing but `repositories.json` (plan review, cross-task contract).
 - Produces, `issues.js`: `grantHistory(github, slug, numbers, label) -> Map<number, { at, by } | null>`: GraphQL aliases `i{n}: issue(number:{n}){ timelineItems(itemTypes:[LABELED_EVENT], last:100){ nodes{ ... on LabeledEvent{ createdAt actor{ login } label{ name } } } } }`, fifty per call, numbers checked to be integers before they go into the text; the last `LabeledEvent` of `label` per issue. No `body` field.
 - Produces, `check.js`:
   - `checkRepository({ github, slug, dir, machine, proc }) -> { lines, code }`. Reads the card and `.claude-tweaks/policy.yml` from main, then one `listOpenIssues(github, slug)`. Counts the first `backlog-fetch-limit` (policy, default 1000) issues. Single issue = `parent === null && subIssues === 0`. Partition, in this order: claimed by a session (`bot:in-progress`, no checkpoint for it in `items/`), medium or large (`size:medium`|`size:high`), not shaped (no `ready` or no `size:low`), small ready granted (`auto:build`), small ready not granted. Of the granted, those with `auto:merge` get `grantHistory`, and each whose last grant is before the card's `merge-grants-from` (or cannot be read) is listed.
-  - The v6 comparison: `evaluateAdmission({ number, state: 'OPEN', labels, openBlockerRefs: [], openLinkedPRs: [], routing: resolveValue('express-driver', flat['express-driver']), driverEscalated: false, keyFiles: [], bounds: { sizeCeiling: 'low', maxKeyFiles: 3 }, reviewerOn: true })` over each single issue; N = admitted, M = admitted and small, ready and granted.
+  - The v6 comparison: `evaluateAdmission({ number, state: 'OPEN', labels, openBlockerRefs: [], openLinkedPRs: [], routing: resolveValue('express-driver', flat['express-driver']), driverEscalated: false, keyFiles: [], bounds, reviewerOn })` over each single issue, where `bounds` is `laneBounds(policy)` and `reviewerOn` is `reviewRequired({ issue: { labels }, keyFiles: [], policyValue: policy['express-driver-review'].value, widenedBy: [] }).on`, `policy` being each key the two read (`express-driver-max-size`, `express-driver-max-key-files`, `express-driver-review`) resolved from the policy text on main with `resolveValue`, as the v6 driver resolves them, never hard-coded (plan review, cross-task contract); N = admitted, M = admitted and small, ready and granted. A test sets `express-driver-review: off` and `express-driver-max-size: medium` in the fake's policy text and asserts N follows them.
   - Guarded paths: `card.guarded` against `resolveValue('merge-sensitive-paths', …)` split on commas and trimmed (an array as is).
   - `checkItem({ github, slug, number, dir, now, account, machine, machineId, proc }) -> { lines, code }`: `admit.admit({ …, named: true })` (claims nothing, writes no event); the guarded note when any of `plan.keyFiles` matches `card.guarded`.
 - `checkVerb(args, deps)`: `#N` optional (else `usage: engine check [#N]`, exit 2); outside a checkout one line, exit 2, as `once`; then `github.token()` (a `NoCredentialError` prints `engine check: refused · {message}`, exit 1, before any write); then `paths.addRepository(dir, slug)`; then the module.
