@@ -82,7 +82,10 @@ function world(t, opts = {}) {
     // (w.events_: GitHub's raw rows), collaborator permissions (w.permissions: login -> permission), every write gh made
     // (w.writes: {method, path, fields}) and every git push with the pull requests open at that moment (w.pushes). A pull
     // request's `headAtMerge` is the head the merge call sees (a head that moves during the call); `w.mergeRefused` a 405.
-    pullIds: 50, runs: [], jobs: new Map(), logs: new Map(), events_: [], permissions: {}, writes: [], pushes: [], mergeRefused: null, ...opts,
+    // `ghCap`: past this many fake gh calls the world throws and sets `overCap`, so an engine that loops (a step that never
+    // moves, in a loop with no real await, which no test timeout can cut) ends the run instead of hanging the suite.
+    pullIds: 50, runs: [], jobs: new Map(), logs: new Map(), events_: [], permissions: {}, writes: [], pushes: [], mergeRefused: null,
+    ghCalls: 0, ghCap: Infinity, overCap: false, ...opts,
   };
   let n = 0;
   const sha = () => String(++n).padStart(40, 'a');
@@ -114,6 +117,7 @@ function world(t, opts = {}) {
       return run(file, ['-c', `url.${bare}.insteadOf=${URL}`, ...args], o);
     }
     if (file === 'gh') {
+      if (++w.ghCalls > w.ghCap) { w.overCap = true; throw new Error(`more than ${w.ghCap} gh calls: the engine is looping`); }
       const a = args.slice(args[1] === '--hostname' ? 3 : 1);
       const fields = {};
       for (let i = 0; i < a.length; i++) if (a[i] === '-f' || a[i] === '-F') { const [k, ...v] = a[i + 1].split('='); fields[k] = v.join('='); i++; }

@@ -13,7 +13,15 @@ const { readWaiting } = require(path.join(LIB, 'engine', 'events'));
 const os = require('node:os');
 const { world, runWith, cardText } = require('./engine-world');
 
-const go = (w, extra) => runWith(w, runItem, extra);
+// Every world here caps its fake gh calls (engine-world's `ghCap`): a run that loops ends at the cap and fails here, cleanly,
+// instead of hanging the suite. The largest test makes well under a tenth of the cap.
+const GH_CAP = 2000;
+const bounded = (t, opts) => { const w = world(t, { ghCap: GH_CAP, ...opts }); return w; };
+async function go(w, extra) {
+  const r = await runWith(w, runItem, extra);
+  assert.strictEqual(w.overCap, false, `the run made more than ${GH_CAP} gh calls: it looped (${JSON.stringify(r)})`);
+  return r;
+}
 const edit = (file = 'src/a.js', text = 'the change') => ({
   act: ({ workDir }) => { fs.mkdirSync(path.dirname(path.join(workDir, file)), { recursive: true }); fs.appendFileSync(path.join(workDir, file), `// ${text}\n`); },
   card: cardText('done'),
@@ -39,7 +47,7 @@ function grant(w, at = '2026-12-16T09:00:00Z') {
 // An item that passed `review · read`: Build and Test ran for real, then the checkpoint and findings file the Review part
 // leaves (a passed try 1, nothing open).
 async function reviewed(t, { file, granted = true, ends = [], title } = {}) {
-  const w = world(t);
+  const w = bounded(t);
   if (title) w.issues.get(7).title = title;
   w.queue.push(edit(file));
   assert.strictEqual((await go(w)).end, 'tested');
@@ -65,7 +73,7 @@ async function opened(t, opts) {
 }
 
 test('an item with no passed review · read since its last Build does not start merge · open', async (t) => {
-  const w = world(t);
+  const w = bounded(t);
   w.queue.push(edit());
   assert.strictEqual((await go(w)).end, 'tested');
   const again = await go(w);
@@ -447,4 +455,33 @@ test('an end repeated from ending closes the setup wait the failed end left', as
   w.commentsDown = false;
   assert.strictEqual((await go(w)).end, 'stopped');
   assert.strictEqual(readWaiting(w.dir)['setup:acme/widgets#7'], undefined);
+});
+
+// ---- fix round 2 ----
+
+const closes = (w) => w.writes.filter((x) => x.method === 'PATCH' && /\/pulls\/\d+$/.test(x.path));
+
+test('an open pull request GitHub has not worked out a conflict for waits at facts: no trip, no close, no merge', async (t) => {
+  const w = await opened(t);
+  w.pulls.get(PR).mergeable = null;
+  w.pulls.get(PR).mergeableState = 'unknown';
+  ciRun(w);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason, r.text], ['waiting', 'ci', 'GitHub has not worked out whether the pull request conflicts yet']);
+  assert.strictEqual(kinds(w, 'sent-back').length, 0);
+  assert.deepStrictEqual([closes(w).length, merges(w).length], [0, 0]);
+  assert.strictEqual(last(w), 'merge · ci');
+  assert.strictEqual(w.pulls.get(PR).state, 'open');
+});
+
+test('a closed and merged pull request at facts is not a conflict trip: no trip back, no close', async (t) => {
+  const w = await opened(t);
+  ciRun(w);
+  // merged by hand while the item waited at ci (Task 10's hand actions own what that means)
+  Object.assign(w.pulls.get(PR), { state: 'closed', merged: true, mergeCommit: 'd'.repeat(40) });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], 'GitHub reports no mergeability for a closed pull request: the undecided-conflict wait');
+  assert.strictEqual(kinds(w, 'sent-back').length, 0);
+  assert.deepStrictEqual([closes(w).length, merges(w).length], [0, 0]);
+  assert.strictEqual(w.cp().branch, 'item/7-1');
 });
