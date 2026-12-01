@@ -18,7 +18,9 @@
 // starts, startTree, startCard, ends, engine, bootId, committing, held, tested, pending, ending; and restarts as a map of
 // "station.step" (plus "silences") to a non-negative integer. `startCard` is the card the next or running step starts from
 // (null: it starts with none), written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is
-// the boot of the last `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of.
+// the boot of the last `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of. `ending` is
+// null or {reason, commented, claimRunId?}: an end without a merge has begun (end.js); `claimRunId`, when present, is the run id
+// of the claim it began under, kept so the retry of a closing comment that did not post can tell a later claim from its own.
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
@@ -44,7 +46,7 @@ const ADDITIVE = Object.freeze({
   held: [orNull((v) => isObject(v) && isStr(v.reason) && isStr(v.text) && (v.question === undefined || isStr(v.question))), 'null or {reason, text, question?} with a string question'],
   tested: [(v) => typeof v === 'boolean', 'a boolean'],
   pending: [orNull((v) => isObject(v) && isStr(v.key)), 'null or an event with a string key'],
-  ending: [orNull((v) => isObject(v) && isStr(v.reason) && typeof v.commented === 'boolean'), 'null or {reason, commented}'],
+  ending: [orNull((v) => isObject(v) && isStr(v.reason) && typeof v.commented === 'boolean' && (v.claimRunId === undefined || isStr(v.claimRunId))), 'null or {reason, commented, claimRunId?}'],
 });
 
 function checkpointErrors(checkpoint) {

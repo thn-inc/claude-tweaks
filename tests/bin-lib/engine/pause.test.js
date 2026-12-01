@@ -621,6 +621,25 @@ test('a closing comment that did not post is not posted once the issue is claime
   assert.strictEqual(stops(w).length, 1);
 });
 
+// Nothing claimed the issue again: the claim blob was only deleted, so the closing comment is still true and is posted.
+test('a closing comment that did not post is posted once when the claim blob was deleted and nothing claimed the issue again', async (t) => {
+  const w = world(t);
+  w.queue.push(ungrantingBuild(w));
+  let failed = 0;
+  wrapExec(w, (base, file, args, o) => {
+    if (file === 'gh' && args.some((a) => a.startsWith('body=The engine has stopped this item')) && failed++ === 0) return { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' };
+    return base(file, args, o);
+  });
+  await engine.run(['once', '#7'], cli(w).deps);
+  assert.strictEqual(typeof w.cp().ending.claimRunId, 'string', 'the claim\'s run id was recorded with the failed post');
+  assert.ok(w.blobs.delete(CLAIM_BLOB), 'the blob was there');
+  const { deps, out } = cli(w, { pid: 5151 });
+  assert.strictEqual(await engine.run(['once'], deps), 0, text(out));
+  assert.deepStrictEqual(closings(w).map((c) => c.body), [NOT_PUSHED]);
+  assert.strictEqual(lstatType(w.itemDir).type, 'missing');
+  assert.strictEqual(stops(w).length, 1);
+});
+
 // A post that answers with a failure (not a throw): the claim is released, but the folder and its checkpoint stay for the retry.
 test('a closing comment whose post fails (HTTP 502) keeps the folder; the next run posts it once and removes the folder', async (t) => {
   const w = world(t);
@@ -980,9 +999,36 @@ test('two starts that find one stale marker: exactly one takes it, the other lea
   // the rival start takes the stale marker (and makes its own) in the gap before this start's rename
   fs.renameSync = (from, to) => { if (!rival) { rival = true; results.push(pause.takePosting(w.dir)); } return real(from, to); };
   try { results.push(pause.takePosting(w.dir)); } finally { fs.renameSync = real; }
-  assert.deepStrictEqual(results, [true, false], 'one winner');
-  assert.ok(fs.existsSync(POSTING(w)), 'the winner\'s marker stands');
+  assert.deepStrictEqual(results.map((r) => typeof r), ['string', 'boolean'], 'one winner');
+  assert.strictEqual(results[1], false);
+  assert.strictEqual(readJson(POSTING(w)).nonce, results[0], 'the winner\'s marker stands');
   assert.deepStrictEqual(fs.readdirSync(w.dir).filter((n) => n.includes('.stale-')), [], 'no marker set aside is left');
+});
+
+test('a put-back that finds another marker already there: the earlier start\'s drop leaves the new marker standing', async (t) => {
+  const w = world(t);
+  fs.writeFileSync(POSTING(w), '{}\n');
+  const old = new Date(Date.now() - 3600000);
+  fs.utimesSync(POSTING(w), old, old);
+  const real = fs.renameSync;
+  let c = null;
+  let armed = true;
+  fs.renameSync = (from, to) => {
+    if (!armed) return real(from, to);
+    armed = false;
+    fs.writeFileSync(POSTING(w), `${JSON.stringify({ pid: 1, nonce: 'A' })}\n`); // A takes the marker just before B's rename: it is fresh
+    real(from, to); // B has A's marker aside
+    c = pause.takePosting(w.dir); // C makes a new one before B can put A's back
+  };
+  let b;
+  try { b = pause.takePosting(w.dir); } finally { fs.renameSync = real; }
+  assert.strictEqual(b, false, 'B did not take it');
+  assert.strictEqual(typeof c, 'string');
+  pause.dropPosting(w.dir, 'A'); // A finishes its post
+  assert.ok(fs.existsSync(POSTING(w)), 'A\'s drop did not remove C\'s marker');
+  assert.strictEqual(readJson(POSTING(w)).nonce, c);
+  pause.dropPosting(w.dir, c);
+  assert.ok(!fs.existsSync(POSTING(w)), 'a start drops its own marker');
 });
 
 test('a pause that resume cleared is not brought back by the comment mark, and its comment is not posted', async (t) => {

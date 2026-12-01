@@ -12,10 +12,16 @@
 //     1. no `ending`: one move (checkpoint.move) writes `ending: { reason, commented: false }` with the `stopped` event.
 //        With `ending` there already, the end is finished and no second event is written.
 //     2. `ending.commented` false: `commented: true` is written first, then the comment posted, so a stop between the two
-//        never posts it twice; a failed post writes `commented: false` back and says so.
+//        never posts it twice; a failed post writes `commented: false` back and says so. On a retry whose checkpoint has
+//        `ending.claimRunId` (step 4 recorded it), the claim is read first: when another live claim stands (the engine's own
+//        with another run id, or another machine's; never a tombstone, a stale or an absent one) the issue is active again, so
+//        the post and the release (step 4) are skipped, `commented: true` is written and step 5 finishes. A claim that cannot
+//        be read keeps the folder for the next run.
 //     3. a pull request on the checkpoint is closed; a failure is said and the end goes on.
 //     4. the claim is released (claim.releaseClaim never throws). When that fails and the claim is still this machine's,
 //        or cannot be read, the folder is left: the next run finds `ending` and repeats from here.
+//        When the post failed, the claim's own run id (read before the release) is kept on the checkpoint as
+//        `ending.claimRunId`, for step 2's retry; a checkpoint with none retries the post without the claim check.
 //        A closing comment that was not posted keeps the folder after the release (step 5 is skipped): its checkpoint is what
 //        the next run's step 2 retries from.
 //     5. the item's waits are ended and its folder removed (workspace.remove); a throw is said, and the next run finishes.
@@ -69,14 +75,12 @@ function ownRunId({ github, slug, number, now, host, machine }) {
   return seen.state === 'own' ? seen.runId : null;
 }
 
-// Whether the claim now is still the one this end began under: the engine's own claim with that run id (the release has not
-// happened yet), or the tombstone that release wrote. Any other claim, or none, is a later one.
-function standsFor(seen, runId) {
-  if (seen.state === 'own') return seen.runId === runId;
-  if (seen.state === 'absent' && seen.kind === 'tombstone') {
-    try { return JSON.parse(seen.content).runId === runId; } catch { return false; }
-  }
-  return false;
+// Whether another live claim now stands on the issue: a claim whose run id is not the recorded one and that is not a tombstone
+// (the engine's own with another run id, or one of another machine). An absent, stale or released claim is not one: nothing
+// claimed the issue again, so the closing comment is still true and is posted.
+function supersededBy(seen, runId) {
+  if (seen.state === 'own') return seen.runId !== runId;
+  return seen.state === 'foreign';
 }
 
 function endWaits({ dir, slug, number, now, account }) {
@@ -102,7 +106,7 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
       print(text);
       return { end: 'stopped', reason, text };
     }
-    if (!standsFor(seen, cp.ending.claimRunId)) {
+    if (supersededBy(seen, cp.ending.claimRunId)) {
       superseded = true;
       cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: true } }, now); // nothing left to say
       print('the closing comment is not posted: the issue has been claimed again since');
