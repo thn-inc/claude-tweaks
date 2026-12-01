@@ -41,6 +41,8 @@ Two follow-ons from #6385:
 - A text `redactOrWithhold` withholds whole comes back as one fixed string, so two withheld findings would read the same. When an idempotent lookup compares published text, publish the withheld string with a sha256 fingerprint of the original, and compare the redacted form.
 - Text filed on GitHub also passes through the driver's `neutralize` (`plugin/bin/lib/driver/events.js`) so a mention, an issue reference or a closing keyword stays inert. Reuse it; do not write another.
 
+#6386 added a third place: a hold's question, posted as a comment on the item's own issue (`questionText` and `ask` in `plugin/bin/lib/engine/holds.js`), carries the reviewer's reading and a worker's gap line. It is the same channel as a filed defect, but `neutralize` cannot run over it as it is: the question keeps its lines and names its own issue. `quiet` there makes every `@` inert and nothing else, so a `#N`, an `owner/repo#N` or an issue URL inside a reading still links, and backlinks the issue it names. A new post that carries model text applies `neutralize`'s patterns and tests to the model's part (`fact-validated-narration`), not a list of its own.
+
 Reference sites: `fileFinding` in `plugin/bin/lib/engine/findings.js`, `eventReadings` in `plugin/bin/lib/engine/run-item.js`.
 
 ## Anti-Patterns

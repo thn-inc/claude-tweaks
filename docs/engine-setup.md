@@ -16,7 +16,7 @@ gh api repos/{owner}/{repo}/collaborators/{identity}/permission --jq .role_name
 
 Any other answer (`admin`, `maintain`, `read`, `triage`) means the grant is wrong: fix it in the repository's collaborator settings and run the check again. The check reads `.role_name`, not `.permission`: the older `.permission` field folds `maintain` into `write` and `triage` into `read`, so it cannot tell a maintain grant from a write one.
 
-When the identity is a GitHub App rather than an account, it is not a collaborator and this check does not apply. Check instead, in the app's settings, that its installation is limited to the one repository, with Contents and Pull requests write permission and no Administration permission.
+When the identity is a GitHub App rather than an account, it is not a collaborator and this check does not apply. Check instead, in the app's settings, that its installation is limited to the one repository, with Contents, Issues and Pull requests write permission, Actions read permission (Merge reads the pull request's CI run, its jobs and their logs), and no Administration permission.
 
 ## The weights file
 

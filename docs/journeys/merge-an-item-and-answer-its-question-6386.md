@@ -74,12 +74,16 @@ files:
 
 ### 5. See the item end
 - **URL:** the line `merged as {sha7} (pull request #{n})`, or for an end without a merge a closing comment on the issue
-- **Action:** read the issue. A merge goes on to Accept. Every end without a merge (`stop`, a removed `auto:build`, a take-out) posts one closing comment: `The engine stopped work on this item. The branch {branch} is kept at {sha7}.`
+- **Action:** read the issue. A merge goes on to Accept. Every end without a merge (`stop`, or a removed `auto:build`) first closes the pull request when there is one, then posts one closing comment: `The engine has stopped this item: {why}. Nothing was merged.`, then `Its branch {branch} is kept, at {sha7}.` (or `No commit of it was pushed.`), `Pull request #{n} is closed.` when there was one, and `If it is admitted again, it starts on a fresh branch from main.` The item's line reads `stopped: {why}; nothing was merged`.
 - **Should feel:** final and tidy. After an end without a merge nothing of the item is left on the machine, and the branch is kept for a human to pick up. After a merge only the checkpoint stays, for Accept.
-- **Should understand:** a kill at any point in an end is finished by the next run, with one closing comment, one close and one claim release.
+- **Should understand:**
+  - A kill at any point in an end is finished by the next run, with one closing comment, one close and one claim release.
+  - A pull request that fails to close, or a `ready` that fails to come off after `stop`, keeps the claim and the item's folder. The line says so (`…; the next run closes it again`), and the next run repeats the end from there.
+  - An end repeated after its closing comment failed to post, which finds the issue claimed again by another run since, posts no comment and leaves `ready` and the new claim alone: `the closing comment is not posted: the issue has been claimed again since`.
 - **Red flags:**
   - A second closing comment.
-  - A claim still on the issue after the end.
+  - This end's claim still on the issue after the end.
+  - `ready` removed, or a claim released, on an issue another run has claimed since.
   - A working copy left in the engine folder after a merge.
 
 ## Origin
