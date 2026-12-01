@@ -496,3 +496,105 @@ test('rewritten share and first turn', () => {
   assert.deepStrictEqual(f.guards.firstTurn, [['build.implement', 6], ['review.read', null]]);
   assert.strictEqual(f.guards.fixedLoad, proc.fit.fixedLoad);
 });
+
+// ---- Task 3 fix round 1 ----
+const twentyOneLoop = (first = 0) => Array.from({ length: 21 }, (_, i) => planned(i + 1, first + i));
+
+test('dearest step is one step of one item summed over its tries', () => {
+  const f = fig([
+    planned(1, 0), work(1, 0.1, 1), work(1, 0.2, 2), work(1, 0.25, 3, { station: 'review', step: 'read' }),
+  ]);
+  near(f.guards.dearestStep, 0.3);
+});
+
+test('named items taken after the period end are left out', () => {
+  const f = fig([...twentyOneLoop(), ...mergedItems(1, 5, { from: 50, mode: 'named' }), planned(51, 30, 'named'), work(51, 9, 31), land(51, 32)]);
+  assert.strictEqual(f.named.count, 1);
+  near(f.named.median, 5);
+});
+
+test('with no period, every named item is counted', () => {
+  const f = fig([...mergedItems(2, 5, { from: 50, mode: 'named' })]);
+  assert.strictEqual(f.named.count, 2);
+});
+
+test('time split: paused wins over working', () => {
+  const f = fig([
+    planned(1, 0),
+    ev('paused', { item: null, by: 'maintainer', text: 'p', at: at(0) }),
+    ev('started', { item: 1, station: 'build', step: 'implement', try: 1, due: at(50), at: at(10) }),
+    ev('resumed', { item: null, by: 'maintainer', text: 'r', at: at(20) }),
+    work(1, 0.1, 30), land(1, 40),
+  ]);
+  assert.deepStrictEqual(f.guards.time, { working: 25, waitingForYou: 0, waitingForTokens: 0, paused: 50, nothingToTake: 25 });
+});
+
+test('time split: waiting for tokens wins over waiting for you', () => {
+  const f = fig([
+    planned(1, 0), ev('held', { item: 2, at: at(0) }), ev('decided', { item: 2, at: at(20) }),
+    ev('waiting', { item: 3, reason: 'tokens', at: at(10) }), ev('interrupted', { item: 3, at: at(30) }), land(1, 40),
+  ]);
+  assert.deepStrictEqual(f.guards.time, { working: 0, waitingForYou: 25, waitingForTokens: 50, paused: 0, nothingToTake: 25 });
+});
+
+test('time split: a repo-scope token wait ends at the next non-waiting event of that repo', () => {
+  const f = fig([
+    planned(1, 0), ev('waiting', { item: null, reason: 'no-allowance', at: at(0) }),
+    ev('refused', { repo: 'x/y', item: 5, reason: 'blocked', at: at(10) }),
+    ev('waiting', { item: 7, reason: 'setup', at: at(15) }),
+    ev('refused', { item: 6, reason: 'blocked', at: at(20) }), land(1, 40),
+  ]);
+  assert.strictEqual(f.guards.time.waitingForTokens, 50);
+  assert.strictEqual(f.guards.time.nothingToTake, 50);
+});
+
+test('time split: a machine-scope token wait ends at the next non-waiting event of any scope', () => {
+  const f = fig([
+    planned(1, 0), ev('waiting', { repo: null, item: null, reason: 'tokens', at: at(0) }),
+    ev('waiting', { item: 7, reason: 'setup', at: at(10) }),
+    ev('refused', { repo: 'x/y', item: 5, reason: 'blocked', at: at(20) }), land(1, 40),
+  ]);
+  assert.strictEqual(f.guards.time.waitingForTokens, 50);
+  assert.strictEqual(f.guards.time.nothingToTake, 50);
+});
+
+test('header day counts from period start, capped at 28', () => {
+  assert.strictEqual(fig([planned(1, 0), land(1, 2 * 24 * 60 + 60)]).header.day, 3);
+  assert.strictEqual(fig([planned(1, 0)]).header.day, 1);
+  assert.strictEqual(fig([planned(1, 0), land(1, 40 * 24 * 60)]).header.day, 28);
+});
+
+test('header models and whether they changed', () => {
+  const same = fig([ev('planned', { item: 1, models: { implement: 'sonnet' } }), ev('planned', { item: 2, models: { implement: 'sonnet' } })]);
+  assert.deepStrictEqual(same.header.models, [['implement', 'sonnet']]);
+  assert.strictEqual(same.header.modelsUnchanged, true);
+  const changed = fig([ev('planned', { item: 1, models: { implement: 'sonnet' } }), ev('planned', { item: 2, models: { implement: 'opus' } })]);
+  assert.strictEqual(changed.header.modelsUnchanged, false);
+});
+
+test('questions per merged item count held events, accept holds included', () => {
+  const f = fig([...mergedItems(10, 0.1), ev('held', { item: 1, at: at(3) }), ev('held', { item: 2, at: at(3) }),
+    ev('held', { item: 3, station: 'accept', at: at(3) })]);
+  near(f.guards.questions, 0.3);
+});
+
+test('worker starts per merged item: median and most', () => {
+  const start = (item, step = 'implement', station = 'build') => ev('started', { item, station, step, try: 1, due: at(9), at: at(1) });
+  const f = fig([...mergedItems(3, 0.1), start(1), start(2), start(2), start(2, 'read', 'review'), start(1, 'land', 'merge'),
+    planned(4, 0), start(4), start(4), start(4), start(4)]);
+  assert.deepStrictEqual(f.guards.starts, { median: 1, most: 3 });
+});
+
+test('held for a gap', () => {
+  const f = fig([planned(1, 0), planned(2, 0), planned(3, 0), ev('held', { item: 1, reason: 'gap', at: at(1) }),
+    ev('held', { item: 2, reason: 'ceiling', at: at(1) })]);
+  assert.deepStrictEqual(f.guards.gap, { held: 1, of: 3 });
+});
+
+test('engine merges count only inside the period window', () => {
+  const f = fig([
+    ...twentyOneLoop(10), land(1, 25), land(2, 35),
+    planned(50, 0, 'named'), land(50, 5),
+  ]);
+  assert.deepStrictEqual([...f.engineMerged], ['o/r#1']);
+});

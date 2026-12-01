@@ -282,7 +282,15 @@ function figures({ facts, weighed, weights, baseline: base, process: proc }) {
       dearestItem = { key: f.key, points, tripsBack: f.events.filter((e) => e.kind === 'sent-back').length };
     }
   }
-  const stepValues = loopWorker.map(valueOf);
+  // Dearest step: one station.step of one item, summed over all its tries.
+  const stepTotals = new Map();
+  for (const f of loop) {
+    for (const e of workerEvents(f)) {
+      const k = `${f.key} ${stepOf(e)}`;
+      stepTotals.set(k, (stepTotals.get(k) || 0) + valueOf(e));
+    }
+  }
+  const stepValues = [...stepTotals.values()];
   const startsPer = merged.map((f) => f.events.filter((e) => e.kind === 'started' && workers.has(stepOf(e))).length);
   const trips = countBy(loopEvents.filter((e) => e.kind === 'sent-back').map((e) => e.reason));
 
@@ -336,8 +344,12 @@ function figures({ facts, weighed, weights, baseline: base, process: proc }) {
     gap: { held: loop.filter((f) => f.events.some((e) => e.kind === 'held' && e.reason === 'gap')).length, of: loop.length },
   };
 
-  const namedMerged = facts.named.filter((f) => f.merged);
-  const named = { count: facts.named.length, median: baseline.median(namedMerged.map(totalOf)) };
+  // Named items taken in [period.start, min(period.end, now)]; every named item when there is no period yet.
+  const namedIn = period && nowMs !== null
+    ? facts.named.filter((f) => Date.parse(f.takenAt) >= startMs && Date.parse(f.takenAt) <= Math.min(endMs, nowMs))
+    : facts.named;
+  const namedMerged = namedIn.filter((f) => f.merged);
+  const named = { count: namedIn.length, median: baseline.median(namedMerged.map(totalOf)) };
 
   const engineMerged = new Set();
   if (period && nowMs !== null) {
