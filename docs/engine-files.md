@@ -8,7 +8,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 |---|---|---|---|
 | `.claude-tweaks/project-card.yml` | In a repository, on main | the maintainer | the engine |
 | `~/.claude-tweaks/engine/` | The engine's folder on a machine | the engine | the engine |
-| `events.jsonl` | In the engine's folder, one per machine | the engine | cc-router's agent, which carries it |
+| `events.jsonl` | In the engine's folder, one per machine | the engine | cc-router's agent, which carries it; `engine report` |
 | `allowance.json` | In the engine's folder | cc-router's agent | the engine; a file with no `reserve` fails its validator, while the engine's reader treats an invalid or missing file as no file |
 | `weights.json` | In the engine's folder | the maintainer | `engine report`, the one place points are worked out from events; and `tools/engine-baseline.js` once at setup, which weighs the baseline with the same weights through `baseline.js`'s `pointsOf` (a test pins that no other module reads it, #6394) |
 | `baseline.json` | In the engine's folder | setup, once | `engine report` |
@@ -18,7 +18,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `claims/issue-{n}.json` | In the repository, on the branch `claims-registry`: v6's claim blob (`_shared/issue-claims.md`), with the engine's one additive key `machine` (the `machine-id`) beside `host` (the machine's name, which changes with its network). An engine claim is this machine's when `machine` is its own; one with no `machine` is judged by `host` | the engine (`claim.js`), v6 | the engine, v6's claim tools, which ignore `machine` |
 | `waiting.json` | In the engine's folder; the waits that have started and not ended, so an event is written once per wait; each entry is `{since, event, appended}`, and a new reason for the same scope is a new wait | the engine | the engine |
 | `requests/` | In the engine's folder; one JSON file per hand-over request, `{repo, numbers, unchecked}`, and `host` when the checkout it was typed in is not on github.com | `engine once` | the running engine, which consumes it |
-| `named-items.json` | In the engine's folder; the saved list of named items with its position, entries `{repo, number, unchecked, taken}`, and `host` when it is not github.com | `engine once` | the engine |
+| `named-items.json` | In the engine's folder; the saved list of named items with its position, entries `{repo, number, unchecked, taken}`, and `host` when it is not github.com | `engine once` | the engine; `engine report`, read-only, for the host of each repository it reads (#6394) |
 | `repositories.json` | In the engine's folder; `owner/name` entries | the engine | the loop part |
 | GitHub credential | The machine's keychain, service `claude-tweaks-engine-github` | setup | the engine; the setup part reads the service name from here |
 | `items/{repository name}-{issue number}/` | In the engine's folder, one per item; `{repository name}` is the bare repository name, without the owner | the engine | the engine |
