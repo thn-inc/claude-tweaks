@@ -210,7 +210,7 @@ Expected: PASS
   - `permissionsMissing(permissions) → string[]`: in `ENGINE_PERMISSIONS` key order, each name that is not an own key of the input, or whose input value is not `'write'` where the set says `'write'`. A non-object input reads as `{}`.
   - `VERSIONS.githubToken = 1`. Example `github-token.json`: `{"v":1,"host":"github.com","repo":"thn-inc/claude-tweaks","login":"dispatch-hub-5098[bot]","token":"example-token-not-a-real-credential","expiresAt":"2026-12-09T12:39:30Z","permissions":{"actions":"read","checks":"read","contents":"write","issues":"write","metadata":"read","pull_requests":"write"}}`.
 
-Proof(auth): `AC13.1`'s test builds a token file whose every value is the marker string `MARKER-7f3a-secret`, breaks each of the seven fields in turn (removed, given a number, `permissions.contents` set to the marker) and asserts no error from `validateGithubToken` contains the marker; and `credential-scan.test.js` passes with `example-token-not-a-real-credential` in the tree, a value with no `ghs_`/`ghp_` shape.
+Proof(auth): `AC13.1`'s test builds a valid token file whose every string value carries the marker `MARKER-7f3a-secret`, breaks each of the seven fields in turn (removed, given a wrong type, `repo`/`expiresAt`/`permissions.contents` set to the bare marker) and asserts no error from `validateGithubToken` contains the marker; and `credential-scan.test.js` passes with `example-token-not-a-real-credential` in the tree, a value with no `ghs_`/`ghp_` shape.
 
 - [ ] **Step 1: Write the failing tests** in `shapes.test.js` (`TOKEN = JSON.parse(readExample('github-token.json'))`):
 
@@ -255,14 +255,16 @@ test('AC12.1: the token file\'s expiresAt must be ISO with a zone, unknown field
 });
 test('AC13.1: no error of validateGithubToken carries a value from the file', () => {
   const M = 'MARKER-7f3a-secret';
-  const marked = { v: M, host: M, repo: M, login: M, token: M, expiresAt: M, permissions: { contents: M } };
-  const variants = [marked];
+  // A valid file whose every string value carries the marker; each variant then breaks exactly one field.
+  const marked = { ...copy(TOKEN), host: M, login: M, token: M, repo: `${M}/${M}` };
+  assert.deepStrictEqual(validateGithubToken(marked), { ok: true, errors: [] });
+  const variants = [];
   for (const key of TOKEN_FILE_REQUIRED) { const c = copy(marked); delete c[key]; variants.push(c); }
-  for (const key of TOKEN_FILE_REQUIRED) variants.push({ ...TOKEN, [key]: M });
-  variants.push({ ...TOKEN, permissions: { contents: M } });
+  for (const key of TOKEN_FILE_REQUIRED) variants.push({ ...copy(marked), [key]: key === 'v' ? M : 7 });
+  variants.push({ ...copy(marked), repo: M }, { ...copy(marked), expiresAt: M }, { ...copy(marked), permissions: { ...TOKEN.permissions, contents: M } });
   for (const file of variants) {
     const { ok, errors } = validateGithubToken(file);
-    assert.strictEqual(ok, false);
+    assert.strictEqual(ok, false, JSON.stringify(Object.keys(file)));
     for (const e of errors) assert.ok(!e.includes(M), e);
   }
 });
@@ -440,7 +442,7 @@ Expected: PASS (every engine suite, since `events.jsonl` is read by several)
 test('AC8.1: the document states the hub-credential shapes\' change rules and field rules', () => {
   const text = docText();
   const versions = section(text, 'Versions and change').join('\n');
-  for (const s of ['`githubIdentity`, `githubToken`, `githubTokenReport` and `repositories` follow these rules', 'a change of type or meaning is a new field, never the old name under a new `v`', 'the release that first carries these four examples is the named release']) assert.ok(versions.includes(s), s);
+  for (const s of ['`githubIdentity`, `githubToken`, `githubTokenReport` and `repositories` follow these rules', 'a change of type or meaning is a new field, never the old name under a new `v`', 'The release that first carries these four examples is the named release']) assert.ok(versions.includes(s), s);
   const fields = section(text, 'Required fields').join('\n');
   for (const s of ['is a string in ISO 8601 with a time zone', '`no-entry`: a report written in the last 3 minutes that does not name the repository', '`silent`: a report that is older than that or missing', 'No error of the token file\'s validator holds a value from the file']) assert.ok(fields.includes(s), s);
   const repos = text.split(/\r?\n/).find((l) => l.startsWith('| `repositories.json` |'));
