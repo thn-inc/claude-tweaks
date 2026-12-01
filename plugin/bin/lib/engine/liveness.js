@@ -2,7 +2,7 @@
 // Whether an engine runs on this machine (#6388): the lock's owner is alive and of this boot. Read-only: it writes nothing,
 // so `engine status`, `engine pause` and `engine resume` can ask without taking the lock.
 // The liveness file (#6393): every engine process touches it every 30 seconds, from a timer that runs whatever a step is doing,
-// so its age says whether an engine is working or hung; `engine status` and the loop read it.
+// so its age says whether an engine is working or hung; `engine status` and the machine agent read it.
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
