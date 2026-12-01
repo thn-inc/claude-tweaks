@@ -99,7 +99,7 @@ function openStep(s, cp) {
 // ---- ci ----
 
 const latest = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b : a), null);
-// The setup wait for a workflow that starts on a push: Merge's and a take-out's revert (accept.js) say the same.
+// The setup wait for a workflow that starts on a push: Merge's and a take-out's revert (take-out.js) say the same.
 const PUSH_WAIT = 'the card\'s workflow starts on a push; the engine needs CI that starts on a pull request';
 
 // ci and facts read the pull request first. A closed one is the engine's own close whose trip back a kill interrupted

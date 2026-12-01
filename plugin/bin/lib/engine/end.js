@@ -2,7 +2,7 @@
 // Every end without a merge leaves the same things (storyboard 11, #6388): one `stopped` event, one closing comment naming
 // the kept branch and its last commit, the pull request closed when there is one, the claim released, the item's waits
 // ended and its folder (the working copy and the checkpoint) removed. A grant removed from the issue (storyboard 13) is
-// the first caller; the Merge part (#6386) reuses this for `stop`, and the acceptance part (accept.js) for a take-out, once
+// the first caller; the Merge part (#6386) reuses this for `stop`, and the acceptance part (take-out.js) for a take-out, once
 // its revert is merged, `ready` and `accept:pending` are off and the issue is open again. A take-out's end differs in three
 // things: its `stopped` event is at `accept · ask`, the item's own pull request (merged) is not closed, and its closing
 // comment and result name the revert pull request and its merge (the checkpoint's `takeOut`). Keep the API small:
