@@ -3,7 +3,7 @@
 // repositories it looks at (repositories.json), which open issues are candidates (small, ready, granted to build, single,
 // unclaimed, on a card that says `engine: on`), their one global order (granted to merge first, oldest grant first), one pick
 // per repository per cycle, a cooldown after a refusal or a fault (thirty minutes, doubled for each refusal in a row, up to a
-// day), and the memory of which items already
+// day; for an item it holds, after a wait or a fault it would meet again next cycle), and the memory of which items already
 // printed their wait. Everything about one item is left to `engine once`'s turn (run-item.js): admission with the issue body,
 // the claim, the build, the merge and every event; a candidate here is only a name for that turn to try.
 //  - readInstalledVersion: the claude-tweaks version the plugin cache holds for this checkout, so the loop can stop when it
@@ -39,8 +39,6 @@ const SMALL = `size:${TIERS[0]}`;
 // The backlog scan's own cap, the policy key's default: the loop reads no repository's policy file to list its queue.
 const FETCH_LIMIT = resolveValue('backlog-fetch-limit', undefined);
 const HUB = 'github.com';
-// engine.js's exit codes for a signal, for one that comes while the loop sleeps between turns.
-const SIGNAL_CODES = Object.freeze({ SIGHUP: 129, SIGINT: 130, SIGTERM: 143 });
 
 // -> the `version` of the installed_plugins.json entry a session in `cwd` runs, or null for any failure. Never throws.
 // `cwd` is a path, or a function that returns one; `readFile` and `realpath` are the caller's (installed-plugins.js deps).
@@ -76,8 +74,11 @@ function orderCandidates(list) {
   });
 }
 
-// One repository's candidates, or the note that says why it gives none this time.
-function candidatesOf(github, repo) {
+// One repository's candidates, or the note that says why it gives none this time. `grants` (Map<`repo#N label`, ISO time>, the
+// caller's, kept across cycles) holds the grant times already read: a grant time does not change while its label stays on, so
+// only the numbers missing from it are asked for, and an entry whose issue no longer carries that label in the list is dropped.
+// An unknown time is not kept: it is asked for again.
+function candidatesOf(github, repo, grants = new Map()) {
   const found = github.fileAtMain(repo, CARD_PATH);
   if (found === null) return { note: `${repo}: there is no project card at ${CARD_PATH} on the default branch; the engine takes nothing here` };
   let card;
@@ -88,30 +89,41 @@ function candidatesOf(github, repo) {
   if (!verdict.ok) return { note: `${repo}: the project card is not valid (${verdict.errors.map((e) => collapse(e, 120)).join('; ')}); the engine takes nothing here` };
   if (card.engine !== 'on') return { note: `switched off in ${repo}: nothing new is taken` };
 
-  const open = issues.listOpenIssues(github, repo, { labels: [LABELS.AUTO_BUILD], limit: FETCH_LIMIT }).issues.filter((i) => i.parent === null && i.subIssues === 0
+  const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.AUTO_BUILD], limit: FETCH_LIMIT }).issues;
+  const open = listed.filter((i) => i.parent === null && i.subIssues === 0
     && i.labels.includes(SMALL) && i.labels.includes(LABELS.READY) && !i.labels.includes(claim.IN_PROGRESS_LABEL));
+  const grantKey = (n, label) => `${repo}#${n} ${label}`;
+  const live = new Set(listed.flatMap((i) => [LABELS.AUTO_BUILD, LABELS.AUTO_MERGE].filter((l) => i.labels.includes(l)).map((l) => grantKey(i.number, l))));
+  for (const k of [...grants.keys()]) if (k.startsWith(`${repo}#`) && !live.has(k)) grants.delete(k);
   const merging = open.filter((i) => i.labels.includes(LABELS.AUTO_MERGE));
   const building = open.filter((i) => !i.labels.includes(LABELS.AUTO_MERGE));
-  const grantsOf = (list, label) => (list.length ? issues.grantHistory(github, repo, list.map((i) => i.number), label) : new Map());
-  const timeOf = (history, n) => { const h = history.get(n); return h && typeof h.at === 'string' ? h.at : null; };
-  const mergeTimes = grantsOf(merging, LABELS.AUTO_MERGE);
-  const buildTimes = grantsOf(building, LABELS.AUTO_BUILD);
+  const timesOf = (list, label) => {
+    const missing = list.map((i) => i.number).filter((n) => !grants.has(grantKey(n, label)));
+    if (missing.length) {
+      const history = issues.grantHistory(github, repo, missing, label);
+      for (const n of missing) { const h = history.get(n); if (h && typeof h.at === 'string') grants.set(grantKey(n, label), h.at); }
+    }
+    return (n) => (grants.has(grantKey(n, label)) ? grants.get(grantKey(n, label)) : null);
+  };
+  const mergeTime = timesOf(merging, LABELS.AUTO_MERGE);
+  const buildTime = timesOf(building, LABELS.AUTO_BUILD);
   return {
     items: [
-      ...merging.map((i) => ({ repo, number: i.number, merge: true, grantedAt: timeOf(mergeTimes, i.number) })),
-      ...building.map((i) => ({ repo, number: i.number, merge: false, grantedAt: timeOf(buildTimes, i.number) })),
+      ...merging.map((i) => ({ repo, number: i.number, merge: true, grantedAt: mergeTime(i.number) })),
+      ...building.map((i) => ({ repo, number: i.number, merge: false, grantedAt: buildTime(i.number) })),
     ],
   };
 }
 
 // -> { items, notes }: the candidates of every repository in one order, and a Map<repo, line> of the repositories skipped
-// this time. One repository's failure is its note; the others go on. A damaged repositories.json throws.
-function listCandidates({ github, dir }) {
+// this time. One repository's failure is its note; the others go on. A damaged repositories.json throws. `grants`: the grant
+// times kept across cycles (candidatesOf).
+function listCandidates({ github, dir, grants }) {
   const all = [];
   const notes = new Map();
   for (const repo of paths.readRepositories(dir)) {
     let r;
-    try { r = candidatesOf(github, repo); } catch (err) {
+    try { r = candidatesOf(github, repo, grants); } catch (err) {
       r = { note: `${repo}: its backlog could not be read (${collapse(err && err.message, 200)}); nothing is taken there this time` };
     }
     if (r.note) notes.set(repo, r.note);
@@ -123,19 +135,27 @@ function listCandidates({ github, dir }) {
 const keyOf = (item) => `${item.repo}#${item.number}`;
 
 // One cycle's picker over `items`. `cooldown` (Map<key, untilMs>), `waited` (Set<key>) and `strikes` (Map<key, refusals in a
-// row>) belong to the caller and outlive it. `ended` acts only on a key this picker handed out: held items reach the caller
-// with `named: false` too.
-function makePicker({ items, cooldown, waited, strikes = new Map(), now }) {
+// row>) belong to the caller and outlive it. `stayUp`: the waits a turn stays up for (engine.js's STAY_UP). `ended` cools a
+// key this picker handed out after a refusal or a fault, and an item the item folders hand the turn (`named: false`, not
+// picked) after a wait the turn does not stay up for or a fault that did not stop the engine: either would come back every
+// cycle. A named item is never cooled.
+function makePicker({ items, cooldown, waited, strikes = new Map(), stayUp = new Set(), now }) {
   const usedRepos = new Set();
   const picked = new Set();
   let progress = false;
+  // thirty minutes, doubled for each one in a row, up to a day
+  const cool = (key) => {
+    const n = strikes.get(key) || 0;
+    strikes.set(key, n + 1);
+    cooldown.set(key, now().getTime() + Math.min(COOLDOWN_MS * 2 ** n, COOLDOWN_MAX_MS));
+  };
   return {
     pick(free) {
       const t = now().getTime();
+      for (const [key, until] of cooldown) if (until <= t) cooldown.delete(key); // every cooldown that is over, a candidate now or not
       for (const item of items) {
         const key = keyOf(item);
-        if (cooldown.get(key) <= t) cooldown.delete(key); // its cooldown (thirty minutes, or longer after refusals in a row) is over
-        if (usedRepos.has(item.repo) || !free(key) || cooldown.get(key) > t) continue;
+        if (usedRepos.has(item.repo) || !free(key) || cooldown.has(key)) continue;
         usedRepos.add(item.repo);
         picked.add(key);
         return { repo: item.repo, number: item.number };
@@ -144,19 +164,22 @@ function makePicker({ items, cooldown, waited, strikes = new Map(), now }) {
     },
     ended(item, result) {
       const key = keyOf(item);
-      // Its line was said once: a held item (picked or one the item folders hand the turn) or a picked item's wait stays quiet
-      // on later cycles, until it ends any other way.
-      if (result.end === 'held' || (result.end === 'waiting' && picked.has(key))) waited.add(key);
+      // Its line was said once: a held item (picked or one the item folders hand the turn), or a picked or named item's wait,
+      // stays quiet on later cycles, until it ends any other way.
+      if (result.end === 'held' || (result.end === 'waiting' && (picked.has(key) || item.named))) waited.add(key);
       else waited.delete(key);
-      if (!picked.has(key)) return;
-      if (result.end === 'refused' || result.end === 'faulted') {
-        const n = strikes.get(key) || 0;
-        strikes.set(key, n + 1);
-        cooldown.set(key, now().getTime() + Math.min(COOLDOWN_MS * 2 ** n, COOLDOWN_MAX_MS));
-      } else strikes.delete(key); // admitted: a later refusal starts at thirty minutes again
-      // progress: a picked item admitted and moved; a refusal, a fault or a wait is none, taken or not
-      if (result.taken === true && !['refused', 'faulted', 'waiting'].includes(result.end)) progress = true;
+      if (picked.has(key)) {
+        if (result.end === 'refused' || result.end === 'faulted') cool(key);
+        else strikes.delete(key); // admitted: a later refusal starts at thirty minutes again
+        // progress: a picked item admitted and moved; a refusal, a fault or a wait is none, taken or not
+        if (result.taken === true && !['refused', 'faulted', 'waiting'].includes(result.end)) progress = true;
+      } else if (!item.named) {
+        if ((result.end === 'waiting' && !stayUp.has(result.reason)) || (result.end === 'faulted' && !result.stop)) cool(key);
+        else { strikes.delete(key); cooldown.delete(key); } // it moved, or ended: no cooldown left over
+      }
     },
+    // a key the item folders would hand the turn, cooling down (engine.js's nextItem asks it of an item that is not held)
+    cooling: (key) => cooldown.get(key) > now().getTime(),
     quiet: (key) => waited.has(key),
     progressed: () => progress,
   };
@@ -175,7 +198,9 @@ function installedVersionOf(deps) {
 }
 
 // `engine run` -> Promise<exit code>: 0 at a version exit, 1 when another engine holds the lock, 2 for any argument or no
-// engine folder, 129/130/143 for a signal. `engine` is engine.js's { engineMain, pauseLinesOf }.
+// engine folder, 129/130/143 for a signal. `engine` is engine.js's { engineMain, pauseLinesOf, SIGNAL_CODES, STAY_UP,
+// retryPauseComment }: its exit code per signal, the waits a turn stays up for, and the retry of a self-pause comment that did
+// not land (pause lines -> lines).
 async function runLoop(args, deps, engine) {
   const out = (line) => deps.stdout(`${line}\n`);
   if (args.length) { out(USAGE_RUN); return 2; }
@@ -191,7 +216,7 @@ async function runLoop(args, deps, engine) {
     return 1;
   }
 
-  const stopLiveness = liveness.startLiveness({ dir, now: deps.now, every: deps.every });
+  const stopLiveness = liveness.startLiveness({ dir, now: deps.now, every: deps.every, out });
   try {
     const version = installedVersionOf(deps);
     const baseline = version();
@@ -226,33 +251,42 @@ async function runLoop(args, deps, engine) {
     const cooldown = new Map();
     const strikes = new Map();
     const waited = new Set();
+    const grants = new Map(); // `repo#N label` -> its grant time, read once while the label stays on (candidatesOf)
+    const stayUp = new Set(engine.STAY_UP);
     const noted = new Map(); // repository -> the last note printed for it
-    let github = null;
     let pauseSaid = null; // the `at` of the pause whose lines were printed
     const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
     for (;;) {
       const paused = pause.readPause(dir);
       if (paused) {
-        if (pauseKey(paused) !== pauseSaid) { pauseSaid = pauseKey(paused); for (const l of engine.pauseLinesOf(paused, dir, deps)) out(l); }
+        if (pauseKey(paused) !== pauseSaid) {
+          pauseSaid = pauseKey(paused);
+          // at the start, and the first time a pause is seen: the engine's own pause comment that did not land is posted now,
+          // as `engine once` does at its start
+          const retry = engine.retryPauseComment(dir, paused, deps);
+          for (const l of engine.pauseLinesOf(paused, dir, deps)) out(l);
+          for (const l of retry) out(l);
+        }
         if (halt()) return exit();
         const by = await nap();
-        if (by) return SIGNAL_CODES[by] || 130;
+        if (by) return engine.SIGNAL_CODES[by] || 130;
         continue;
       }
 
       if (halt()) return exit(); // a version that changed while it slept: no further read
-      if (github === null) github = deps.createGithub({ host: HUB });
+      // a client per cycle, as workLoop makes one per turn: its token is read again, so a rotated credential is taken up
+      const github = deps.createGithub({ host: HUB });
       let list;
-      try { list = listCandidates({ github, dir }); } catch (err) {
+      try { list = listCandidates({ github, dir, grants }); } catch (err) {
         list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]) };
       }
       for (const repo of [...noted.keys()]) if (!list.notes.has(repo)) noted.delete(repo);
       for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
 
-      const picker = makePicker({ items: list.items, cooldown, waited, strikes, now: deps.now });
+      const picker = makePicker({ items: list.items, cooldown, waited, strikes, stayUp, now: deps.now });
       const turn = await engine.engineMain({
         deps, out, dir, slug: null, host: HUB, numbers: [], boot, said: true,
-        loop: { pick: picker.pick, ended: picker.ended, quiet: picker.quiet, halt },
+        loop: { pick: picker.pick, ended: picker.ended, quiet: picker.quiet, cooling: picker.cooling, halt },
       });
       if (turn.signal) return turn.code;
       const now = pause.readPause(dir);
@@ -263,7 +297,7 @@ async function runLoop(args, deps, engine) {
       if (halt()) return exit();
       if (!picker.progressed()) {
         const by = await nap();
-        if (by) return SIGNAL_CODES[by] || 130;
+        if (by) return engine.SIGNAL_CODES[by] || 130;
       }
     }
   } finally {

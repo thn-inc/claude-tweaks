@@ -44,8 +44,9 @@ test('the default liveness timer keeps touching while the main thread is blocked
   const stop = liveness.startLiveness({ dir, now: () => new Date(), ms: 50 });
   t.after(() => stop());
   const began = Date.now();
-  // block this thread for 400 ms, as the engine's synchronous execFileSync calls do
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+  // block this thread, as the engine's synchronous execFileSync calls do: 50 ms slices with no yield between them (no timer of
+  // this thread can fire), until the file is touched or about 5 s pass, so a worker slow to boot on a loaded runner still counts
+  for (let i = 0; i < 100 && mtime(dir) <= began; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   // read before the first await: only another thread can have touched the file while this one was blocked
   assert.ok(mtime(dir) > began, 'the file was touched while the main thread was blocked');
   stop();
@@ -53,6 +54,26 @@ test('the default liveness timer keeps touching while the main thread is blocked
   const frozen = mtime(dir);
   await sleep(300);
   assert.strictEqual(mtime(dir), frozen, 'the worker is gone: the mtime stops advancing');
+});
+
+test('a main-thread timer cannot touch while the main thread is blocked: why the repeat runs on a worker', (t) => {
+  const dir = tmpDir(t);
+  const stop = liveness.startLiveness({ dir, now: () => new Date(), ms: 50, every: (ms, fn) => { const h = setInterval(fn, ms); return () => clearInterval(h); } });
+  t.after(() => stop());
+  const first = mtime(dir);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+  assert.strictEqual(mtime(dir), first, 'no touch during the block');
+});
+
+test('touch refuses a liveness file that is a link, and returns false', { skip: process.platform === 'win32' && 'a file link needs a privilege there' }, (t) => {
+  const dir = tmpDir(t);
+  const target = path.join(dir, 'elsewhere');
+  fs.writeFileSync(target, '');
+  const old = new Date('2020-01-01T00:00:00.000Z');
+  fs.utimesSync(target, old, old);
+  fs.symlinkSync(target, path.join(dir, liveness.LIVENESS_FILE));
+  assert.strictEqual(liveness.touch({ dir, now: () => new Date('2026-12-01T10:00:00.000Z') }), false);
+  assert.strictEqual(fs.statSync(target).mtimeMs, old.getTime(), 'the link\'s target is not touched');
 });
 
 // A Worker that fails in the given way: it emits the event on the next tick, as a real one would.
@@ -66,14 +87,17 @@ const failingWorker = (event, ...args) => class {
 for (const [event, args] of [['error', [new Error('boom')]], ['exit', [1]]]) {
   test(`a worker that emits '${event}' leaves the touches to a main-thread timer; cancel stops them`, async (t) => {
     const dir = tmpDir(t);
-    const stop = liveness.startLiveness({ dir, now: () => new Date(), ms: 30, Worker: failingWorker(event, ...args) });
+    const said = [];
+    const stop = liveness.startLiveness({ dir, now: () => new Date(), ms: 30, Worker: failingWorker(event, ...args), out: (l) => said.push(l) });
     t.after(() => stop());
+    assert.deepStrictEqual(said, [], 'nothing said while the worker may still run');
     fs.rmSync(path.join(dir, liveness.LIVENESS_FILE));
     let back = false;
     for (let i = 0; i < 40 && !back; i++) { // up to 2 s
       if (fs.existsSync(path.join(dir, liveness.LIVENESS_FILE))) back = true; else await sleep(25);
     }
     assert.ok(back, 'the main-thread timer touched the file again');
+    assert.deepStrictEqual(said, ['the liveness timer runs on the main thread: a long step can look silent'], 'the fallback is said once');
     stop();
     await sleep(100);
     const frozen = mtime(dir);
@@ -271,6 +295,31 @@ test('the issue list is bounded by backlog-fetch-limit\'s default, read from no 
   assert.ok(!calls.some((c) => Array.isArray(c) && c.some((a) => String(a).includes('policy'))), 'no policy file is read');
 });
 
+test('grant times are read once while the label stays on: an unchanged queue asks no grant history the second time', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const f = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [iss(5, SHAPED), iss(6, [...SHAPED, 'auto:merge'])] },
+    history: { [A]: { 5: [{ at: at('09:00'), name: 'auto:build' }], 6: [{ at: at('10:00'), name: 'auto:merge' }] } },
+  });
+  const history = () => f.calls.filter((a) => Array.isArray(a) && a.some((x) => String(x).includes('timelineItems'))).length;
+  const grants = new Map();
+  const first = loop.listCandidates({ github: f.github, dir, grants });
+  assert.strictEqual(history(), 2, 'one batch per label');
+  const second = loop.listCandidates({ github: f.github, dir, grants });
+  assert.strictEqual(history(), 2, 'no grant history asked again');
+  assert.deepStrictEqual(keys(second.items), keys(first.items));
+  assert.deepStrictEqual(keys(second.items), [`${A}#6 merge ${at('10:00')}`, `${A}#5 ${at('09:00')}`]);
+  // #6 leaves the list: its entry goes; a new #7 is asked for alone
+  const g =fakeGithub({ cards: { [A]: CARD }, issues: { [A]: [iss(5, SHAPED), iss(7, SHAPED)] }, history: { [A]: { 7: [{ at: at('11:00'), name: 'auto:build' }] } } });
+  loop.listCandidates({ github: g.github, dir, grants });
+  const asked = g.calls.filter((a) => Array.isArray(a) && a.some((x) => String(x).includes('timelineItems')));
+  assert.strictEqual(asked.length, 1);
+  assert.ok(!asked[0].some((x) => /issue\(number: ?5\)/.test(String(x))), 'the cached #5 is not asked again');
+  assert.deepStrictEqual([...grants.keys()].sort(), [`${A}#5 auto:build`, `${A}#7 auto:build`]);
+});
+
 const clock = (iso) => { const c = { ms: Date.parse(iso) }; c.now = () => new Date(c.ms); return c; };
 const ITEMS = [{ repo: 'acme/a', number: 1 }, { repo: 'acme/a', number: 2 }, { repo: 'acme/b', number: 3 }];
 
@@ -316,14 +365,15 @@ test('the picker gives one item per repository per cycle and skips an item cooli
   assert.strictEqual(loop.POLL_MS, 30 * 1000);
 });
 
-test('ended ignores an item the picker did not hand out, and quiet remembers a wait across pickers', () => {
+test('ended sets no cooldown for an item the picker did not hand out but for a held one\'s wait or fault, and quiet remembers a wait across pickers', () => {
   const c = clock('2026-12-01T10:00:00.000Z');
   const cooldown = new Map();
   const waited = new Set();
-  const p1 = loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now });
+  const p1 = loop.makePicker({ items: ITEMS, cooldown, waited, stayUp: new Set(['ci']), now: c.now });
   const picked = p1.pick(() => true);
   p1.ended({ repo: 'acme/a', number: 9, named: false }, { end: 'refused', taken: true }); // a held item from the item folders
-  p1.ended({ repo: 'acme/b', number: 3, named: false }, { end: 'waiting', taken: true }); // listed, but not picked
+  p1.ended({ repo: 'acme/b', number: 3, named: false }, { end: 'waiting', reason: 'ci', taken: true }); // listed, not picked: a wait the turn stays up for
+  p1.ended({ repo: 'acme/b', number: 4, named: true }, { end: 'faulted', reason: 'x', taken: true }); // a named item
   assert.strictEqual(cooldown.size, 0);
   assert.strictEqual(waited.size, 0);
   assert.strictEqual(p1.progressed(), false);
@@ -344,6 +394,45 @@ test('ended ignores an item the picker did not hand out, and quiet remembers a w
   assert.deepStrictEqual([cooldown.size, p3.progressed()], [0, false], 'an item it did not hand out sets no cooldown and is no progress');
   p4.ended({ repo: 'acme/z', number: 40, named: false }, { end: 'stopped', taken: true });
   assert.strictEqual(loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now }).quiet('acme/z#40'), false);
+});
+
+test('a held item cools down after a wait the turn does not stay up for or a fault that did not stop the engine, and not otherwise', () => {
+  const c = clock('2026-12-01T10:00:00.000Z');
+  const cooldown = new Map();
+  const strikes = new Map();
+  const picker = () => loop.makePicker({ items: ITEMS, cooldown, waited: new Set(), strikes, stayUp: new Set(['tokens', 'no-allowance', 'ci']), now: c.now });
+  const held = { repo: 'acme/z', number: 40, named: false };
+  picker().ended(held, { end: 'waiting', reason: 'setup', taken: true });
+  assert.strictEqual(picker().cooling('acme/z#40'), true, 'a setup wait');
+  assert.strictEqual(cooldown.get('acme/z#40'), c.ms + loop.COOLDOWN_MS);
+  picker().ended(held, { end: 'waiting', reason: 'setup', taken: true });
+  assert.strictEqual(cooldown.get('acme/z#40'), c.ms + 2 * loop.COOLDOWN_MS, 'again in a row: twice as long');
+  picker().ended(held, { end: 'tested', taken: true });
+  assert.deepStrictEqual([cooldown.size, strikes.size], [0, 0], 'it moved: no cooldown left');
+  for (const result of [{ end: 'waiting', reason: 'ci' }, { end: 'faulted', reason: 'restarts', stop: true }, { end: 'held', reason: 'gap' }]) {
+    picker().ended(held, { ...result, taken: true });
+    assert.strictEqual(picker().cooling('acme/z#40'), false, JSON.stringify(result));
+  }
+  picker().ended(held, { end: 'faulted', reason: 'error', taken: true });
+  assert.strictEqual(picker().cooling('acme/z#40'), true, 'a fault that did not stop the engine');
+  c.ms += loop.COOLDOWN_MS;
+  assert.strictEqual(picker().cooling('acme/z#40'), false, 'over after thirty minutes');
+});
+
+test('a named item\'s wait is remembered: quiet on the next cycle', () => {
+  const c = clock('2026-12-01T10:00:00.000Z');
+  const waited = new Set();
+  const p1 = loop.makePicker({ items: [], cooldown: new Map(), waited, now: c.now });
+  p1.ended({ repo: 'acme/a', number: 16, named: true }, { end: 'waiting', reason: 'questions', taken: false });
+  assert.strictEqual(loop.makePicker({ items: [], cooldown: new Map(), waited, now: c.now }).quiet('acme/a#16'), true);
+});
+
+test('pick drops every expired cooldown, a key that is no candidate now included', () => {
+  const c = clock('2026-12-01T10:00:00.000Z');
+  const cooldown = new Map([['gone/x#5', c.ms - 1], ['acme/a#1', c.ms + 1000]]);
+  const p = loop.makePicker({ items: ITEMS, cooldown, waited: new Set(), now: c.now });
+  assert.deepStrictEqual(p.pick(() => true), { repo: 'acme/a', number: 2 });
+  assert.deepStrictEqual([...cooldown.keys()], ['acme/a#1']);
 });
 
 test('readInstalledVersion reads the selected entry and is null for a missing, malformed or keyless file', () => {
@@ -896,7 +985,10 @@ test('a turn that ended paused, with the pause resumed before the loop reads it,
   const w = loopWorld(t);
   const c = loopCli(w);
   const turns = [];
-  const fake = { engineMain: async () => { turns.push(1); return { code: 0, goOn: false, signal: null, paused: true }; }, pauseLinesOf: () => [] };
+  const fake = {
+    engineMain: async () => { turns.push(1); return { code: 0, goOn: false, signal: null, paused: true }; }, pauseLinesOf: () => [],
+    SIGNAL_CODES: { SIGINT: 130 }, STAY_UP: new Set(), retryPauseComment: () => [],
+  };
   assert.strictEqual(await loop.runLoop([], c.deps, fake), 130, textOf(c.out));
   assert.deepStrictEqual([turns.length, c.state.slept.length], [1, 1], textOf(c.out));
   assert.ok(!c.out.some((l) => STOP_LINE.test(l)), textOf(c.out));
@@ -910,4 +1002,83 @@ test('a version change during a turn that makes no progress exits at once, with 
   assert.ok(c.out.some((l) => l.includes('refused (body-too-long)')), textOf(c.out));
   assert.strictEqual(c.state.slept.length, 0, textOf(c.out));
   assert.strictEqual(c.out[c.out.length - 1], `the installed plugin version changed (${OLD} → ${NEW}): the loop exits at this step's end so the machine agent starts the new one\n`);
+});
+
+// ---- the second review's fix wave ----
+
+test('an item the engine holds whose step keeps ending in a setup wait is not run again on the next cycles', async (t) => {
+  const w = loopWorld(t);
+  w.workerDeps.kill = (pid, signal) => w.kills.push([pid, signal]); // the first worker survives its signals: the next step waits (setup)
+  w.queue.push({ outcome: 'interrupted', reason: 'silence', card: null, pid: 93001, survives: true }, edit());
+  const first = W.cliDeps(w);
+  await engineCli.run(['once', '#7'], first.deps);
+  assert.ok(w.events().some((e) => e.kind === 'waiting' && e.reason === 'setup'), textOf(first.out));
+  const runs = () => w.kills.length; // each run of #7 tries to kill the survivor before it waits again
+  const before = runs();
+  const atSleep = [];
+  const c = loopCli(w, { onSleep: (_c, n) => { atSleep.push(runs() - before); return n > 2 ? 'stop' : null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(atSleep[0] > 0, 'the first cycle runs it once');
+  assert.deepStrictEqual(atSleep, [atSleep[0], atSleep[0], atSleep[0]], 'it cools down: the next cycles do not run it');
+  assert.strictEqual(w.launches.length, 1, 'no worker launched again');
+});
+
+test('engine once typed while an engine runs adds its repository to repositories.json, with or without a hand-over', async (t) => {
+  for (const args of [['once', '#7'], ['once']]) {
+    const w = loopWorld(t, {}, []);
+    w.alivePids.add(7777);
+    assert.ok(lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) }).held);
+    const c = W.cliDeps(w);
+    assert.strictEqual(await engineCli.run(args, c.deps), 0, textOf(c.out));
+    assert.strictEqual(c.out.length, 1, textOf(c.out));
+    assert.deepStrictEqual(paths.readRepositories(w.dir), [W.SLUG], args.join(' '));
+  }
+});
+
+test('the loop makes a GitHub client each cycle, so a rotated credential is read again', async (t) => {
+  const w = loopWorld(t);
+  w.issues.delete(7);
+  let made = 0;
+  const c = loopCli(w, { createGithub: () => { made++; return w.github; }, onSleep: (_c, n) => (n > 2 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 3);
+  assert.strictEqual(made, 3, 'one client a cycle');
+});
+
+test('the loop reads a grant time once: a second cycle with the same queue asks no grant history', async (t) => {
+  const w = loopWorld(t);
+  w.issues.set(7, W.goodIssue({ labels: [...W.goodIssue().labels, 'auto:merge'], body: 'x'.repeat(200000) })); // refused, and cools down
+  w.grants = { 7: [{ at: '2026-12-01T10:00:00Z', name: 'auto:merge' }] };
+  const history = () => w.calls.filter((x) => x.file === 'gh' && x.args.some((a) => String(a).includes('timelineItems'))).length;
+  const atSleep = [];
+  const c = loopCli(w, { onSleep: (_c, n) => { atSleep.push(history()); return n > 2 ? 'stop' : null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(atSleep, [1, 1, 1], textOf(c.out));
+});
+
+test('a named item that waits at admit says its wait once across cycles', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  const held = [7, 11, 12, 13, 14];
+  for (const n of held.slice(1)) w.issues.set(n, W.goodIssue({ number: n }));
+  for (const n of held) w.queue.push({ ...gap(), act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${n}\n`) });
+  const first = W.cliDeps(w);
+  await engineCli.run(['once', ...held.map((n) => `#${n}`)], first.deps);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 5, textOf(first.out));
+  w.issues.set(16, W.goodIssue({ number: 16 }));
+  paths.addNamed(w.dir, [{ repo: W.SLUG, number: 16, host: 'github.com' }]);
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 2 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 3);
+  assert.strictEqual(c.out.filter((l) => l.includes('waiting (questions)')).length, 1, textOf(c.out));
+});
+
+test('a paused loop posts the engine\'s own pause comment that did not land, once, at its start', async (t) => {
+  const w = loopWorld(t);
+  pauseModule.createPause(w.dir, { by: 'engine', now: false, at: '2026-11-30T09:00:00.000Z', reason: 'silence', item: `${W.SLUG}#7`, step: 'build · implement', outputs: '/x/workers', commented: false });
+  const posted = () => w.comments.filter((x) => x.number === 7 && x.body.startsWith('The engine has paused itself'));
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(posted().length, 1, textOf(c.out));
+  assert.strictEqual(pauseModule.readPause(w.dir).commented, true);
+  assert.deepStrictEqual(planned(w), [], 'nothing taken while paused');
 });
