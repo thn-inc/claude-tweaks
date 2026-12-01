@@ -565,23 +565,27 @@ async function routePhase(s, cp) {
   let doc = readDoc(s);
   const last = lastReview(s, cp);
   const merged = doc && doc.pass && doc.pass.worker === last.name;
+  let parsed = null;
   if (!merged) {
     const text = replyText(last.file);
-    const parsed = text === null ? { ok: false } : findings.parseReply(text, { openIds: findings.openFindings(doc).map((f) => f.id) });
+    parsed = text === null ? { ok: false } : findings.parseReply(text, { openIds: findings.openFindings(doc).map((f) => f.id) });
     if (!parsed.ok) return faulted(s, 'incomplete-stream', `${s.where}: the reviewer's stream is gone or its reply no longer parses, so it cannot be routed; nothing was changed`);
-    ensureCopy(s, cp); // the diff is read from the working copy
-    const hunks = findings.hunksOf(workspace.diffText({ ...at(s), base: cp.base, commit: cp.commit }));
-    doc = findings.mergePass(doc, parsed.reply, { hunks, worker: last.name, workDir: s.workDir });
+  }
+  ensureCopy(s, cp); // the diff is read from the working copy
+  // the hunks place a where, and tell a changed b/ file from the diff's b/ prefix in the twin checks too
+  const place = { hunks: findings.hunksOf(workspace.diffText({ ...at(s), base: cp.base, commit: cp.commit })), workDir: s.workDir };
+  if (!merged) {
+    doc = findings.mergePass(doc, parsed.reply, { ...place, worker: last.name });
     findings.writeFindings(s.itemDir, doc);
   }
-  const due = findings.filingsDue(doc, { workDir: s.workDir });
+  const due = findings.filingsDue(doc, place);
   if (due > findings.MAX_NEW_FILINGS) {
     return hold(s, 'findings-over-limit', `${s.where}: the reviewer reported ${due} outside defects to file; the limit is ${findings.MAX_NEW_FILINGS} a pass, so none was filed`, { where: READ });
   }
   for (const f of doc.findings) {
     if (f.state !== 'filing') continue;
     // two outside defects at one path:line are one issue
-    const twin = doc.findings.find((o) => o !== f && findings.isFiled(o.state) && findings.sameWhere(o.where, f.where, { workDir: s.workDir }));
+    const twin = doc.findings.find((o) => o !== f && findings.isFiled(o.state) && findings.sameWhere(o.where, f.where, place));
     if (twin) f.state = twin.state;
     else {
       const filed = findings.fileFinding({ github: s.github, slug: s.slug, number: s.number, finding: f, scrub: s.scrub, workDir: s.workDir });

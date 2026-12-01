@@ -818,14 +818,14 @@ test('a filed body and title hold no local path: the item state\'s scrub runs ov
 
 test('a filed issue cannot mention an account or link an issue from the reviewer\'s text; its marker is exact', (t) => {
   const w = world(t);
-  const f = { ...FILED, text: 'The @param of @types/node is wrong; see #12 and acme/x#3. Mail me@example.com or a.b@example.com.' };
+  const f = { ...FILED, text: 'The @param of @types/node is wrong; see #12 and acme/x#3. Mail me@example.com or a.b@example.com, the end.@octocat' };
   fileIt(w, f);
   const { body, title } = w.created[0];
   for (const s of [body, title]) {
-    assert.ok(!/(?<![\w.])@[A-Za-z]/.test(s), s);
+    assert.ok(!/(?<!\w)@[A-Za-z]/.test(s), s);
     assert.ok(s.includes('@\u200Dparam') && s.includes('#\u200D12'), s);
   }
-  assert.ok(body.includes('Mail me@example.com or a.b@example.com.'), 'an email address is left as it is');
+  assert.ok(body.includes('Mail me@example.com or a.b@example.com, the end.@\u200Doctocat'), 'an email address is left as it is; .@ is a mention');
   assert.ok(!/#1[0-9]|#3/.test(body.replace(/\n[^\n]*$/, '')), body);
   assert.ok(body.includes('#\u200D3'));
   assert.strictEqual(body.split('\n').pop(), F.markerOf({ slug: SLUG, number: 7, id: 'f1' }));
@@ -950,6 +950,15 @@ test('a findings.json that is there but invalid before Review starts waits (setu
     assert.strictEqual(w.reviewLaunches.length, 0);
     const waiting = w.events().find((e) => e.kind === 'waiting');
     assert.deepStrictEqual([waiting.station, waiting.step], ['review', 'read']);
+  }
+});
+
+test('a b/ path the diff\'s hunks name keeps its b/ even when the work dir does not hold it', () => {
+  const hunks = new Map([['b/src/a.js', [[1, 5]]], ['src/a.js', [[10, 12]]]]);
+  for (const workDir of [undefined, scratchDir('review-hunkb-')]) {
+    const state = F.mergePass(null, reply([finding({ ship: false, where: 'b/src/a.js:2' })]), { hunks, worker: 'w', workDir }).findings[0].state;
+    assert.strictEqual(state, 'open', 'line 2 of the changed b/src/a.js, not of src/a.js');
+    assert.strictEqual(F.sameWhere('b/src/a.js:2', 'src/a.js:2', { hunks, workDir }), false);
   }
 });
 

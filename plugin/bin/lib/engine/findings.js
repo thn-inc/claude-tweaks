@@ -145,8 +145,8 @@ function insideOf({ inside, where }, hunks, { workDir } = {}) {
 }
 
 // Two wheres name one defect only when both are file:line and equal; a bare path or nothing says too little.
-const sameWhere = (a, b, { workDir } = {}) => {
-  const opts = { roots: rootsOf(workDir), workDir };
+const sameWhere = (a, b, { hunks = null, workDir = null } = {}) => {
+  const opts = { roots: rootsOf(workDir), hunks, workDir };
   const x = whereOf(a, opts);
   const y = whereOf(b, opts);
   return x !== null && y !== null && x.file === y.file && x.line === y.line;
@@ -179,7 +179,7 @@ function mergePass(prev, reply, { hunks, worker, workDir }) {
     if (inside) state = raw.ship ? 'listed' : 'open';
     else if (raw.ship) state = 'listed';
     else {
-      const twin = seen.find((f) => sameWhere(f.where, raw.where, { workDir }));
+      const twin = seen.find((f) => sameWhere(f.where, raw.where, { hunks, workDir }));
       state = twin ? twin.state : 'filing';
     }
     next += 1;
@@ -220,10 +220,10 @@ function noOpenFinding(itemDir) {
 }
 
 // The issues a route would create: each `filing` finding, less those at the path:line of an earlier one or of a filed one.
-function filingsDue(doc, { workDir } = {}) {
+function filingsDue(doc, { hunks = null, workDir = null } = {}) {
   const all = (doc && doc.findings) || [];
   return all.filter((f, i) => f.state === 'filing'
-    && !all.some((o, j) => o !== f && (isFiled(o.state) || (o.state === 'filing' && j < i)) && sameWhere(o.where, f.where, { workDir }))).length;
+    && !all.some((o, j) => o !== f && (isFiled(o.state) || (o.state === 'filing' && j < i)) && sameWhere(o.where, f.where, { hunks, workDir }))).length;
 }
 
 // The marker that makes filing idempotent: it is the body's last line, visible so GitHub's search indexes it, and a restart finds the issue instead of filing again.
@@ -237,7 +237,7 @@ const codeSpan = (v) => { const fence = '`'.repeat(Math.max(0, ...(String(v).mat
 
 // The reviewer's text made inert for a public issue: a zero-width joiner after an @ that starts a mention (not one inside an email address) and after a #
 // before digits, so it notifies no account and links no issue.
-const inert = (t) => String(t).replace(/(?<![\w.])@(?=[A-Za-z0-9_-])/g, '@\u200D').replace(/#(?=\d)/g, '#\u200D');
+const inert = (t) => String(t).replace(/(?<!\w)@(?=[A-Za-z0-9_-])/g, '@\u200D').replace(/#(?=\d)/g, '#\u200D');
 
 // The finding's text as the body shows it: cut, with a line saying so, when the body would be over MAX_ISSUE_BODY.
 function shownText(text, room) {
