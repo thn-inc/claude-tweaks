@@ -107,6 +107,8 @@ function world(t, opts = {}) {
         return ok('{}');
       }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(p);
+      // a GET of the labels (issues.js's issueLabels, --paginate --slurp): the issue's labels as one page of label objects
+      if (m && method === 'GET' && !m[2]) { w.labelReads = (w.labelReads || 0) + 1; const i = w.issues.get(Number(m[1])); return ok(JSON.stringify([(i ? i.labels : []).map((name) => ({ name }))])); }
       if (m) { w.labels.push({ method, number: Number(m[1]), label: m[2] ? decodeURIComponent(m[2]) : fields['labels[]'] }); return ok('[]'); }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(p);
       if (m) { w.comments.push({ number: Number(m[1]), body: fields.body }); return ok('{}'); }

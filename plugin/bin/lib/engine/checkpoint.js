@@ -44,6 +44,7 @@ const ADDITIVE = Object.freeze({
   held: [orNull((v) => isObject(v) && isStr(v.reason) && isStr(v.text) && (v.question === undefined || isStr(v.question))), 'null or {reason, text, question?} with a string question'],
   tested: [(v) => typeof v === 'boolean', 'a boolean'],
   pending: [orNull((v) => isObject(v) && isStr(v.key)), 'null or an event with a string key'],
+  ending: [orNull((v) => isObject(v) && isStr(v.reason) && typeof v.commented === 'boolean'), 'null or {reason, commented}'],
 });
 
 function checkpointErrors(checkpoint) {

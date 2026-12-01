@@ -39,6 +39,7 @@ const workspace = require('./workspace');
 const checkpoint = require('./checkpoint');
 const claimMod = require('./claim');
 const admitMod = require('./admit');
+const endMod = require('./end');
 const build = require('./build');
 const { runTest } = require('./test-step');
 const shapes = require('./shapes');
@@ -108,11 +109,21 @@ function refused(s, event, text) {
   return { end: 'refused', reason: event.reason, text: collapse(text), taken: true };
 }
 
+// A not-granted item this machine's engine still claims, with no checkpoint here: naming it is asking, so it is ended (one
+// `stopped` event, one closing comment, the claim released; end.js). Another claim, or none, keeps the refusal -> result | null.
+function endUnheld(s) {
+  const seen = claimMod.readClaim({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, now: s.ctx.now });
+  if (seen.state !== 'own') return null;
+  const ended = endMod.endUnheldClaim({ github: s.github, slug: s.slug, number: s.number, dir: s.dir, account: s.account, now: s.ctx.now, host: s.machine, machine: s.machineId, claimRunId: seen.runId, print: s.say });
+  return { ...ended, taken: true };
+}
+
 async function admitPath(s) {
   const { ctx } = s;
   const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', unchecked: s.unchecked });
   if (await stopped(s.signal)) return interruptedEnd(s, false);
   if (a.gone) { s.say(a.text); return { end: 'refused', reason: 'gone', text: collapse(a.text), taken: true }; }
+  if (a.refused === 'not-granted') { const ended = endUnheld(s); if (ended) return ended; }
   if (a.refused) return refused(s, a.event, a.text);
   if (a.queued) { s.say(a.text); return { end: 'waiting', reason: 'queued', text: collapse(a.text), taken: false }; }
   if (a.waiting) {

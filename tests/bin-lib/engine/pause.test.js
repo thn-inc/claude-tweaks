@@ -397,3 +397,193 @@ test('a real engine child is stopped by pause --now typed in another process', {
   assert.deepStrictEqual([result.code, result.lock], [0, false]);
   assert.strictEqual(result.events.filter((e) => e.kind === 'interrupted' && e.reason === 'pause').length, 1, JSON.stringify(result.events));
 });
+
+// ---- Task 4: a removed grant stops the item ----
+
+const { lstatType } = require(path.join(BIN, 'lib', 'path-guard'));
+const claimLib = require(path.join(BIN, 'lib', 'engine', 'claim'));
+const lockLib = require(path.join(BIN, 'lib', 'engine', 'lock'));
+const { claimPayload } = require(path.join(BIN, 'lib', 'issues', 'claims'));
+const { LABELS } = require(path.join(BIN, 'lib', 'issues', 'record-vocabulary'));
+const { SLUG } = require('./engine-world');
+const CLAIM_BLOB = 'claims/issue-7.json';
+const STOP_LINE = '#7 stopped: its auto:build grant was removed; nothing was merged\n';
+const REMOTE = { code: 0, signal: null, stdout: 'https://github.com/acme/widgets.git\n', stderr: '', error: null };
+const closing = (middle) => ['The engine has stopped this item: its `auto:build` grant was removed. Nothing was merged.', ...middle, 'If it is admitted again, it starts on a fresh branch from main.'].join('\n');
+const NOT_PUSHED = closing(['No commit of it was pushed.']);
+const ungrant = (w) => { const i = w.issues.get(7); i.labels = i.labels.filter((l) => l !== LABELS.AUTO_BUILD); };
+const stops = (w) => w.events().filter((e) => e.kind === 'stopped');
+const closings = (w) => w.comments.filter((c) => c.number === 7 && c.body.startsWith('The engine has stopped this item'));
+const blob = (w) => JSON.parse(w.blobs.get(CLAIM_BLOB).content);
+const edit = (workDir) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n');
+const doneBuild = (act = ({ workDir }) => edit(workDir)) => ({ act, card: cardText('done') });
+const ungrantingBuild = (w, then = () => {}) => doneBuild(({ workDir }) => { edit(workDir); ungrant(w); then(); });
+// The CLI's exec over `fn`: the origin remote answered as cliDeps does, every other call to `fn`.
+const execOver = (fn) => (file, args, o) => (file === 'git' && args[0] === 'remote' ? REMOTE : fn(file, args, o));
+// The world's own exec wrapped, and its GitHub built again over it: the engine's `gh` calls go through w.github, not deps.exec.
+function wrapExec(w, fn) {
+  const base = w.exec;
+  w.exec = (file, args, o) => fn(base, file, args, o);
+  w.github = w.makeGithub();
+}
+
+test('AC8.1: removing auto:build stops the item at the next step with a stopped event and the end-without-merge leavings', async (t) => {
+  const w = world(t);
+  w.queue.push(ungrantingBuild(w));
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0, text(out));
+  const s = stops(w);
+  assert.strictEqual(s.length, 1, w.events().map(sigOf).join(' '));
+  assert.deepStrictEqual([s[0].station, s[0].step, s[0].reason, s[0].repo, s[0].item], ['build', 'implement', 'grant-removed', SLUG, 7]);
+  assert.ok(!w.events().some((e) => e.step === 'commit'), w.events().map(sigOf).join(' '));
+  assert.strictEqual(w.launchCount, 1);
+  assert.deepStrictEqual(closings(w).map((c) => c.body), [NOT_PUSHED]);
+  assert.strictEqual(blob(w).released, true);
+  assert.ok(w.labels.some((l) => l.method === 'DELETE' && l.number === 7 && l.label === claimLib.IN_PROGRESS_LABEL), JSON.stringify(w.labels));
+  assert.strictEqual(lstatType(w.itemDir).type, 'missing');
+  assert.ok(out.includes(STOP_LINE), text(out));
+});
+
+test('AC8.1: a grant removed after the push keeps the branch at its commit in the closing comment', async (t) => {
+  const w = world(t);
+  w.queue.push(doneBuild());
+  const exec = execOver((file, args, o) => { const r = w.exec(file, args, o); if (file === 'git' && args.includes('push')) ungrant(w); return r; });
+  const { deps, out } = cli(w, { exec });
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0, text(out));
+  const commit = w.remoteBranch('item/7-1');
+  assert.ok(commit, 'the branch was pushed');
+  assert.deepStrictEqual(closings(w).map((c) => c.body), [closing([`Its branch \`item/7-1\` is kept, at ${commit.slice(0, 7)}.`])]);
+  assert.strictEqual(w.testRuns.length, 0);
+  assert.deepStrictEqual(stops(w).map((e) => `${e.station}.${e.step}`), ['build.commit']);
+});
+
+test('AC8.1: named again after the stop, the item is refused not-granted', async (t) => {
+  const w = world(t);
+  w.queue.push(ungrantingBuild(w));
+  assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 0);
+  const writes = w.claimWrites;
+  const { deps, out } = cli(w, { pid: 5151 });
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 1, text(out));
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused').map((e) => e.reason), ['not-granted']);
+  assert.strictEqual(w.claimWrites, writes, 'no claim write');
+  assert.strictEqual(stops(w).length, 1);
+});
+
+test('endWithoutMerge closes the pull request when the checkpoint has one', async (t) => {
+  const end = require(path.join(BIN, 'lib', 'engine', 'end'));
+  const w = world(t);
+  await killMidBuild(w);
+  checkpointModule.writeCheckpoint(w.itemDir, { ...w.cp(), pr: 51 }, () => new Date(w.now));
+  const calls = [];
+  const answer = (stdout, status = null) => ({ stdout, failure: null, status });
+  const github = {
+    api: (args) => {
+      calls.push(args);
+      const p = args.find((a) => a.startsWith('repos/'));
+      if (p === 'repos/acme/widgets/issues/7/comments' || p === 'repos/acme/widgets/pulls/51') return answer('{}');
+      if (/^repos\/acme\/widgets\/contents\/claims\/issue-7\.json/.test(p)) return answer(null, 404);
+      if (p === 'repos/acme/widgets/issues/7/labels/bot%3Ain-progress') return answer('');
+      throw new Error(`unexpected ${args.join(' ')}`);
+    },
+  };
+  const lines = [];
+  const r = end.endWithoutMerge({ github, slug: SLUG, number: 7, dir: w.dir, itemDir: w.itemDir, account: 'primary', now: () => new Date(w.now), host: 'machine-a', machine: 'm-id', reason: 'grant-removed', why: end.WHY['grant-removed'], print: (l) => lines.push(l) });
+  assert.deepStrictEqual([r.end, r.reason], ['stopped', 'grant-removed']);
+  assert.deepStrictEqual(calls.find((a) => a.includes('repos/acme/widgets/pulls/51')), ['--method', 'PATCH', 'repos/acme/widgets/pulls/51', '-f', 'state=closed']);
+  const comment = calls.find((a) => a.includes('repos/acme/widgets/issues/7/comments'));
+  assert.ok(comment[comment.length - 1].endsWith('Pull request #51 is closed.\nIf it is admitted again, it starts on a fresh branch from main.'), comment.join(' '));
+  assert.strictEqual(lstatType(w.itemDir).type, 'missing');
+});
+
+test('a stop that dies after its stopped event finishes on the next run without a second event or a second closing comment', async (t) => {
+  const w = world(t);
+  let armed = false;
+  w.queue.push(ungrantingBuild(w, () => { armed = true; }));
+  let thrown = 0;
+  wrapExec(w, (base, file, args, o) => {
+    if (armed && file === 'gh' && args.some((a) => /contents\/claims\/issue-7\.json/.test(a))) { armed = false; thrown++; throw new Error('killed here'); }
+    return base(file, args, o);
+  });
+  await engine.run(['once', '#7'], cli(w).deps);
+  assert.strictEqual(thrown, 1);
+  assert.strictEqual(stops(w).length, 1);
+  assert.notStrictEqual(lstatType(w.itemDir).type, 'missing', 'the end was cut short before the folder went');
+  const { deps, out } = cli(w, { pid: 5151 });
+  assert.strictEqual(await engine.run(['once'], deps), 0, text(out));
+  assert.strictEqual(stops(w).length, 1, w.events().map(sigOf).join(' '));
+  assert.deepStrictEqual(closings(w).map((c) => c.body), [NOT_PUSHED]);
+  assert.strictEqual(blob(w).released, true);
+  assert.strictEqual(lstatType(w.itemDir).type, 'missing');
+});
+
+// Crash point 15 of the enumeration: the comment's post throws after `commented: true` is on disk.
+test('a closing comment whose post throws is posted by the next run, once', async (t) => {
+  const w = world(t);
+  let armed = false;
+  w.queue.push(ungrantingBuild(w, () => { armed = true; }));
+  wrapExec(w, (base, file, args, o) => {
+    if (armed && file === 'gh' && args.some((a) => /\/issues\/7\/comments$/.test(a))) { armed = false; throw new Error('killed here'); }
+    return base(file, args, o);
+  });
+  await engine.run(['once', '#7'], cli(w).deps);
+  assert.deepStrictEqual(closings(w), []);
+  assert.strictEqual(w.cp().ending.commented, false);
+  const { deps, out } = cli(w, { pid: 5151 });
+  assert.strictEqual(await engine.run(['once'], deps), 0, text(out));
+  assert.strictEqual(stops(w).length, 1);
+  assert.deepStrictEqual(closings(w).map((c) => c.body), [NOT_PUSHED]);
+  assert.strictEqual(lstatType(w.itemDir).type, 'missing');
+});
+
+test('a label read that fails stops nothing: the run ends with GitHub could not be read and no stopped event', async (t) => {
+  const w = world(t);
+  w.queue.push(doneBuild());
+  let failedReads = 0;
+  wrapExec(w, (base, file, args, o) => {
+    if (file === 'gh' && args.includes('GET') && args.some((a) => /\/issues\/7\/labels$/.test(a))) { failedReads++; return { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' }; }
+    return base(file, args, o);
+  });
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 1, text(out));
+  assert.ok(text(out).includes('GitHub could not be read'), text(out));
+  assert.ok(text(out).includes('nothing was changed'), text(out));
+  assert.strictEqual(failedReads, 1);
+  assert.strictEqual(w.launchCount, 0, 'the read before the first step failed: nothing went on');
+  assert.deepStrictEqual(stops(w), []);
+  assert.deepStrictEqual(closings(w), []);
+  assert.strictEqual(lstatType(w.itemDir).type, 'directory');
+});
+
+function ownClaim(w, machine) {
+  const now = w.now - 3600000;
+  const content = claimPayload({ issueNumber: 7, runId: claimLib.mintRunId(7, now), ttlHours: claimLib.ENGINE_CLAIM_TTL_HOURS, host: 'machine-a', machine, owner: 'acme', repo: 'widgets', now }).fileContent;
+  w.blobs.set(CLAIM_BLOB, { content, sha: 'b'.repeat(40) });
+}
+
+test('a claim with no checkpoint whose grant was removed is ended when it is named: one stopped event, one comment, claim released', async (t) => {
+  const w = world(t);
+  ownClaim(w, lockLib.machineId(w.dir));
+  ungrant(w);
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0, text(out));
+  const s = stops(w);
+  assert.strictEqual(s.length, 1, w.events().map(sigOf).join(' '));
+  assert.deepStrictEqual([s[0].repo, s[0].item, s[0].reason, 'station' in s[0], 'step' in s[0]], [SLUG, 7, 'grant-removed', false, false]);
+  assert.deepStrictEqual(closings(w).map((c) => c.body), [closing(['No checkpoint of it was on this machine, so no branch is named.'])]);
+  assert.strictEqual(blob(w).released, true);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused'), []);
+  assert.ok(out.includes(STOP_LINE), text(out));
+});
+
+test('a claim of another machine whose grant was removed is refused not-granted and left alone', async (t) => {
+  const w = world(t);
+  ownClaim(w, '99999999-2222-4333-8444-555555555555');
+  const before = w.blobs.get(CLAIM_BLOB).content;
+  ungrant(w);
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 1, text(out));
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused').map((e) => e.reason), ['not-granted']);
+  assert.deepStrictEqual(stops(w), []);
+  assert.deepStrictEqual(closings(w), []);
+  assert.strictEqual(w.blobs.get(CLAIM_BLOB).content, before);
+});

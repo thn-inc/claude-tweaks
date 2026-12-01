@@ -53,6 +53,9 @@ const { readAllowance, noFile } = require('./lib/engine/allowance');
 const { runItem } = require('./lib/engine/run-item');
 const { stopped } = require('./lib/engine/item-state');
 const pause = require('./lib/engine/pause');
+const end = require('./lib/engine/end');
+const issues = require('./lib/engine/issues');
+const { LABELS } = require('./lib/issues/record-vocabulary');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
@@ -339,7 +342,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
         exec: deps.exec, print: out, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, settingsDir: path.join(dir, 'settings'),
         launchWorker: deps.launchWorker, runTestCommand: deps.runTestCommand, workerDeps: deps.workerDeps, claimIssue: deps.claimIssue, between: takeIn,
         quietWaits: quiet, onTaken: () => paths.markTaken(dir, { repo: item.repo, number: item.number }),
-        beforeStep: () => beforeStep(dir),
+        beforeStep: (s, cp) => beforeStep(dir, s, cp),
       },
       signal,
     });
@@ -367,9 +370,15 @@ function pausedAtStart(dir, deps, out) {
 }
 
 // Asked by `runItem` before every step: a pause ends the item's run there, at the checkpoint -> a result | null.
-async function beforeStep(dir) {
+// Then an end begun earlier is finished, and an item whose `auto:build` grant was removed is stopped (storyboard 13). A
+// failed label read throws GithubError: runItem's `failure` ends the run with nothing changed (fail closed).
+async function beforeStep(dir, s, cp) {
   const p = pause.readPause(dir);
-  return p ? { end: 'paused', reason: 'pause', text: pause.pauseText(p) } : null;
+  if (p) return { end: 'paused', reason: 'pause', text: pause.pauseText(p) };
+  const endItem = (reason) => end.endWithoutMerge({ github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now, host: s.machine, machine: s.machineId, reason, why: end.WHY[reason], print: s.say });
+  if (cp.ending) return endItem(cp.ending.reason);
+  if (!issues.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD)) return endItem('grant-removed');
+  return null;
 }
 
 // `pause` and `resume` (#6388): the pause file's two commands, in lib/engine/pause.js.
