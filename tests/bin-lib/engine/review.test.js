@@ -872,6 +872,7 @@ test('two findings withheld whole under one marker are two issues: the withheld 
   assert.deepStrictEqual(fileIt(w, withheld('first')), { ok: true, number: 900, found: false });
   assert.ok(/\(text withheld: credential-shaped\) \(fingerprint [0-9a-f]{16}\)/.test(w.created[0].body), w.created[0].body);
   assert.ok(!w.created[0].body.includes('first'), w.created[0].body);
+  assert.ok(w.created[0].body.includes("[The full text is in the engine's findings.json for the item.]"), w.created[0].body);
   // the same id from a later run of the item, a different text: a new issue, not the first one found again
   assert.deepStrictEqual(fileIt(w, withheld('second')), { ok: true, number: 901, found: false });
   assert.deepStrictEqual(fileIt(w, withheld('first')), { ok: true, number: 900, found: true });

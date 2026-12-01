@@ -275,7 +275,8 @@ function fileFinding({ github, slug, number, finding, scrub = (t) => String(t), 
   // the lookup below compares this text, the body's own, so a restart finds the issue it filed; a text withheld whole
   // keeps a fingerprint of what the reviewer wrote, or every withheld finding of an item would match the first one filed
   const shownBody = safe(finding.text);
-  const text = inert(shownBody === WITHHELD_TEXT ? `${shownBody} (fingerprint ${fingerprintOf(finding.text)})` : shownBody);
+  const withheld = `${shownBody} (fingerprint ${fingerprintOf(finding.text)})\n\n[The full text is in the engine's ${FINDINGS_FILE} for the item.]`;
+  const text = inert(shownBody === WITHHELD_TEXT ? withheld : shownBody);
   const head = [`The engine's reviewer of #${number} found this outside what that item changed.`, '', `Where: ${codeSpan(collapse(safe(shownWhere(finding.where, { workDir })), 300))}`, ''].join('\n');
   const shown = shownText(text, MAX_ISSUE_BODY - head.length - marker.length - 4);
   const lf = (s) => s.replace(/\r\n/g, '\n');
