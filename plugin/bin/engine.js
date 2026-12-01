@@ -252,7 +252,6 @@ async function workLoop({ deps, out, dir, slug, host, boot, account, signal }) {
     if (!item) {
       if (waiting.size === 0) return { failed: failed || queued.size > 0 };
       await deps.sleep(MINUTE, signal);
-      if (signal.aborted) return { failed };
       for (const k of waiting) again.add(k);
       waiting.clear();
       continue;

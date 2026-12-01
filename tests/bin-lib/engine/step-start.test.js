@@ -49,6 +49,7 @@ test('a process version that changed after a hard kill: the new visit starts fro
     assert.ok(w.launches[1].input.includes('#7 Do a thing'));
     assert.ok(!readText(path.join(w.workDir, 'src', 'a.js')).includes('half an edit'));
     assert.strictEqual(w.cp().roundTrips, 0);
+    assert.strictEqual(w.cp().visit, 2);
   }
 });
 
@@ -90,6 +91,34 @@ test('try 1 saves a card and the engine is killed before its end is recorded; th
   assert.strictEqual((await go(w)).end, 'tested');
   assert.strictEqual(startCard, null, 'the visit started with no card');
   assert.ok(w.launches[2].input.includes('#7 Do a thing') && !w.launches[2].input.includes('DEAD-CARD'));
+});
+
+test('a repeat in a later visit puts the visit\'s own card back: a dead try\'s card never reaches the next try', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('one', cardText('done', { tag: ' VISIT-ONE' })), edit('lost', cardText('partial', { tag: ' DEAD-CARD' })));
+  w.testQueue.push({ result: { outcome: 'failed', output: 'not ok\n' } });
+  const r1 = await go(w, { ctx: { now: () => { if (w.launchDone && w.launchCount === 2) throw new Error('killed here'); return new Date(w.now); } } });
+  assert.strictEqual(r1.end, 'faulted');
+  assert.ok(readText(path.join(w.itemDir, 'handoff-card.txt')).includes('DEAD-CARD'));
+  second(w);
+  w.queue.push({ outcome: 'ceiling', reason: 'turns', card: null }, edit('two'));
+  assert.strictEqual((await go(w)).end, 'tested');
+  assert.ok(w.launches[3].input.includes('VISIT-ONE') && !w.launches[3].input.includes('DEAD-CARD'));
+});
+
+test('a card file that is in the working copy when a start is taken or established is in no tree, and stops nothing', async (t) => {
+  // one that arrives after the worker's was read: the start of the next try leaves it out
+  const w = world(t);
+  let wrote = false;
+  w.queue.push(edit('one', cardText('partial')), edit('two'));
+  const r = await go(w, { ctx: { now: () => { if (w.launchDone && !wrote) { wrote = true; fs.writeFileSync(path.join(w.workDir, 'HANDOFF-CARD.txt'), 'late'); } return new Date(w.now); } } });
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  // a killed worker's, as a directory no tree may hold
+  const w2 = world(t);
+  await killed(w2, { act: ({ workDir }) => fs.mkdirSync(path.join(workDir, 'HANDOFF-CARD.txt', '.git'), { recursive: true }) });
+  second(w2);
+  w2.queue.push(edit());
+  assert.strictEqual((await go(w2)).end, 'tested');
 });
 
 test('the started event is due the step\'s `due` after the start', async (t) => {
@@ -176,6 +205,30 @@ test('a passed Build whose tree holds no change against the base is built again,
   assert.strictEqual((await go(w)).end, 'tested');
   assert.strictEqual(w.launches.length, 2);
   assert.notStrictEqual(w.cp().commit, w.cp().base);
+});
+
+test('a passed worker whose stream is gone is one fault line: nothing is committed, and the item is left as it is', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  await killedBefore(w, passedUnchecked);
+  fs.unlinkSync(path.join(w.itemDir, 'workers', 'build-7-1.out.jsonl'));
+  second(w);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'incomplete-stream']);
+  assert.ok(passedUnchecked(w.cp()));
+  assert.strictEqual(w.remoteBranch(w.cp().branch), null);
+});
+
+test('material over its limit waits for a person before a worker is started', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  await killedBefore(w, (cp) => cp.last.step === 'workspace');
+  const file = path.join(w.itemDir, 'material.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(readText(file)), issue: 'x'.repeat(12001) }));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(r.text.includes('12001'));
+  assert.ok(!kinds(w).includes('started'));
 });
 
 test('a lost working copy whose start held edits nobody pushed: a new start at the checkpoint\'s commit, no card, no trip', async (t) => {
@@ -395,6 +448,8 @@ test('a pid file that cannot be read holds only while a process of its time runs
   assert.strictEqual(r.hold, false);
   assert.ok(r.notable.some((l) => l.includes('test-eeee') && l.includes('cannot be read')));
   assert.ok(!fs.existsSync(file));
+  fs.writeFileSync(file, '{"pid":"nine"}'); // it parses, and names no process
+  assert.strictEqual((await swept(w, { deps })).hold, false);
   write();
   listed.push({ pid: 94001, ppid: 1, started: lstart(Date.now()) });
   r = await swept(w, { deps, bootId: 'boot-B' });
@@ -429,6 +484,7 @@ test('a stop of the engine is seen before the next phase, before a launch and be
   assert.strictEqual(r.end, 'interrupted');
   assert.strictEqual(w.testRuns.length, 0);
   assert.strictEqual(w.cp().engine, null);
+  assert.ok(!kinds(w).includes('interrupted'), 'Test was not begun');
   // a git call the stop took down: a throw (the clone) and a value (the push)
   for (const word of ['clone', 'push']) {
     w = world(t);
@@ -472,6 +528,15 @@ test('a stop during admit claims nothing, and one that takes the claim\'s call d
   r = await go(w, { signal: ctl.signal, deps: { claimIssue: () => { ctl.abort('engine-restart'); return { ok: false, reason: 'transport', detail: 'killed' }; } } });
   assert.deepStrictEqual([r.end, r.taken], ['interrupted', false]);
   assert.deepStrictEqual(w.lines, []);
+  // a read of GitHub the stop took down: no line, and the item is taken only once it has a checkpoint
+  for (const [call, taken] of [['issue', false], ['defaultBranch', true]]) {
+    w = world(t);
+    ctl = new AbortController();
+    w.github[call] = () => { ctl.abort('engine-restart'); throw new Error('killed by SIGINT'); };
+    r = await go(w, { signal: ctl.signal });
+    assert.deepStrictEqual([r.end, r.taken], ['interrupted', taken], call);
+    assert.ok(!w.lines.some((l) => l.includes('killed')), call);
+  }
 });
 
 // ---- one folder, two owners; names; texts ----
@@ -510,6 +575,7 @@ test('the text of a waiting and of a held event holds no path of this machine', 
   await go(w);
   const held = w.events().find((e) => e.kind === 'held');
   assert.ok(held.text.includes('<engine folder>/x') && !held.text.includes(w.dir), held.text);
+  assert.ok(!w.cp().held.question.includes(w.dir));
 });
 
 test('a setup wait ends with the step that ends the item, and its event names the step it waited at', async (t) => {
@@ -525,9 +591,11 @@ test('a setup wait ends with the step that ends the item, and its event names th
   assert.deepStrictEqual(waits(), []);
   // and with the one that holds it
   const w2 = world(t);
-  w2.queue.push({ outcome: 'died', reason: 'launch-error', card: null, detail: 'x' }, { ...edit(), card: cardText('gap', { open: 'Which?' }) });
+  w2.queue.push(edit());
+  w2.testQueue.push({ result: { outcome: 'failed', reason: 'launch-error', detail: 'x' } }, { result: { outcome: 'failed', output: 'not ok\n' } });
   await go(w2);
-  assert.strictEqual((await go(w2)).end, 'held');
+  setCp(w2, (cp) => { cp.roundTrips = 2; });
+  assert.strictEqual((await go(w2)).reason, 'third-trip-back');
   assert.deepStrictEqual(Object.keys(JSON.parse(readText(path.join(w2.dir, 'waiting.json')))), []);
 });
 
