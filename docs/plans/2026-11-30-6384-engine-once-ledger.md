@@ -22,3 +22,22 @@
 | 18 | build | SDD ruling — final — the claim gains an additive machine key from a machine-id file in the engine's folder; host stays; isMine compares machine when present (Defers: no): ratify or reverse at the Review Console (staged/sdd-ruling-15.md) | open | — |
 | 19 | build | SDD ruling — final — a worker that ended is recorded finished even when the check after it throws (Defers: no): ratify or reverse at the Review Console (staged/sdd-ruling-16.md) | open | — |
 | 20 | build | SDD ruling — final — a nested .git left by a worker is named with the remedy; the engine deletes nothing (Defers: no): ratify or reverse at the Review Console (staged/sdd-ruling-17.md) | open | — |
+| 21 | review | Architecture at plugin/bin/lib/engine/build.js:58: the one-line text helper lived in the Build module; moved to files.js (3e) | fixed | auto: fixed in fb558acac |
+| 22 | review | Convention at plugin/bin/lib/engine/allowance.js:20: the clock helper was copied three times; one msOf in files.js (3a/3e, contested) | fixed | auto: fixed in fb558acac |
+| 23 | review | Convention at plugin/bin/lib/engine-exec/exec.js:20: gh got a 5 s bound; the shared command-to-bound map is used (3a) | fixed | auto: fixed in fb558acac |
+| 24 | review | Security at plugin/bin/engine.js:238: a hand-over or a saved item named on another host was worked on github.com; the host is kept with the item and a mismatch is refused (3b) | fixed | auto: fixed in fb558acac |
+| 25 | review | Error at plugin/bin/lib/engine/run-item.js:515: a setup fault before the claim marked the named item taken; taken follows the checkpoint (3c) | fixed | auto: fixed in fb558acac |
+| 26 | review | Error at plugin/bin/lib/engine/admit.js:237: a claim blob that does not parse read as a failed GitHub read; it is refused as claimed (3c) | fixed | auto: fixed in fb558acac |
+| 27 | review | Error at plugin/bin/engine.js:72: an item number past the GraphQL limit was saved and failed every run; it is an unknown argument (3c) | fixed | auto: fixed in fb558acac |
+| 28 | review | Error at plugin/bin/lib/engine/run-item.js:518: an engine fault printed its message only; its kind and file:line are added (3c) | fixed | auto: fixed in fb558acac |
+| 29 | review | Error at plugin/bin/lib/engine/files.js:36: readText threw when a file went between its look and its read; it reads as absent (3c, info) | fixed | auto: fixed in fb558acac |
+| 30 | review | Performance at plugin/bin/lib/engine/build.js:365: the working copy was walked twice for nested repositories; once now (3d) | fixed | auto: fixed in fb558acac |
+| 31 | review | Test at plugin/bin/lib/engine/build.js:198: a late-card case did not assert that the late card was written (3f, cant-tell) | fixed | auto: fixed in fb558acac |
+| 32 | review | Test at plugin/bin/lib/engine/run-item.js:464: a second restart in Test was not tested (3f) | fixed | auto: fixed in fb558acac |
+| 33 | review | Test at plugin/bin/lib/engine/run-item.js:462: the restart count of Test was not asserted (3f) | fixed | auto: fixed in fb558acac |
+| 34 | review | Ownability at plugin/bin/lib/engine/run-item.js:497: the comment did not say which results end a setup wait (3g, info) | fixed | auto: fixed in fb558acac |
+| 35 | review | Spec at tests/bin-lib/engine/engine-signal.test.js:1: no test killed a real engine process hard (spec gotcha); one does | fixed | auto: fixed in fb558acac |
+| 36 | review | Architecture at plugin/bin/lib/engine/claim.js:85: claim.js holds the credential and the GitHub client beside the claim (3e) | accepted | not changed: the spec names claim.js as the one module that reads the credential, and the source scan pins it |
+| 37 | review | Convention at plugin/bin/lib/engine/files.js:48: writeTemp repeats atomic-write.js (3a) | accepted | not changed: the engine needs the exclusive create, 0600 mode, random temporary name and link step that helper does not have |
+| 38 | review | Performance at plugin/bin/lib/engine/workspace.js:240: the clone is a full-history one (3d, info) | accepted | not changed: a rebuild needs an older base and every remote branch, and a blobless clone would fetch in calls that carry no credential |
+| 39 | review | Test at tests/bin-lib/engine/test-step.test.js:89: a source regex pins the default runner (3f, info) | accepted | not changed: a deliberate pin that the default is the sandboxed runner |

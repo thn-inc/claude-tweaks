@@ -70,9 +70,11 @@ function parseArgs(args) {
   const numbers = [];
   let unchecked = false;
   for (const a of args) {
-    if (a === '--unchecked') unchecked = true;
-    else if (/^#?[1-9]\d*$/.test(a) && Number(a.replace('#', '')) <= GRAPHQL_INT_MAX) numbers.push(Number(a.replace('#', ''))); // past it GitHub has no item, and a saved one would fail every run
-    else return { error: collapse(a, 60) };
+    if (a === '--unchecked') { unchecked = true; continue; }
+    const number = /^#?[1-9]\d*$/.test(a) ? Number(a.replace('#', '')) : NaN;
+    // past GRAPHQL_INT_MAX GitHub has no item, and a saved one would fail every run
+    if (!(number <= GRAPHQL_INT_MAX)) return { error: collapse(a, 60) };
+    numbers.push(number);
   }
   return { numbers: [...new Set(numbers)], unchecked };
 }

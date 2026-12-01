@@ -233,8 +233,8 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   }
 
   const seen = readClaim({ github, slug, number, host, machine, now });
-  if (seen.state === 'foreign') return refusal(ctx, 'claimed', `${where} is claimed: ${oneLine(seen.detail)}`);
-  if (seen.state === 'unreadable' && !seen.transport) return refusal(ctx, 'claimed', `${where} is claimed: ${oneLine(seen.detail)}`); // claimIssue's answer too
+  const unparsed = seen.state === 'unreadable' && !seen.transport; // claimIssue's answer is `claimed` too
+  if (seen.state === 'foreign' || unparsed) return refusal(ctx, 'claimed', `${where} is claimed: ${oneLine(seen.detail)}`);
   if (seen.state === 'unreadable') throw new GithubError(`claim of ${where}`, oneLine(seen.detail));
 
   const setup = (text) => wait('setup', `${slug}: ${text}`);
