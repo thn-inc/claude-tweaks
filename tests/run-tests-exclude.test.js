@@ -19,8 +19,31 @@ const ROOT = path.join(__dirname, '..');
 const RUNNER = path.join(ROOT, 'tools', 'run-tests.js');
 const {
   extractRunFlags, resolveRunMode, applyExclusion, readExcludeList, excludeRunFiles, testArgRoots, buildTestArgs,
-  applyDefaultSelection,
+  applyDefaultSelection, excludingArgsTooLong, WIN32_COMMAND_LINE_MAX,
 } = require(RUNNER);
+
+test('--exclude-from=<v> is accepted like --shard=<v>', () => {
+  assert.deepStrictEqual(
+    extractRunFlags(['--exclude-from=l.txt', 'tests']),
+    { rest: ['tests'], shard: null, recordDurations: null, full: false, excludeFrom: 'l.txt' },
+  );
+});
+
+test('win32 whole-suite excluding run: a 1534-file command line is refused with the reason, never run as the full suite', () => {
+  const files = Array.from({ length: 1534 }, (_, i) => `tests/some-long-suite-name-${i}.test.js`);
+  const args = buildTestArgs(files, testArgRoots({ roots: ['tests'], shard: null, excluding: true }), { platform: 'win32', nodeMajor: 22, concurrency: 1 });
+  const refusal = excludingArgsTooLong('node', args, { platform: 'win32', excludeFrom: 'l.txt' });
+  assert.match(refusal, /^--exclude-from l\.txt: a 1534-file subset needs a \d+-character command line, over the Windows limit of 32767; /);
+  assert.ok(refusal.includes(String(WIN32_COMMAND_LINE_MAX)));
+  assert.match(refusal, /node --test cannot exclude files from root globs, so an excluding run on Windows needs a smaller set \(file operands or --files-from\)$/);
+});
+
+test('darwin excluding run: the same long argument list is not refused', () => {
+  const files = Array.from({ length: 1534 }, (_, i) => `tests/some-long-suite-name-${i}.test.js`);
+  const args = buildTestArgs(files, null, { platform: 'darwin', nodeMajor: 22, concurrency: 1 });
+  assert.strictEqual(excludingArgsTooLong('node', args, { platform: 'darwin', excludeFrom: 'l.txt' }), null);
+  assert.strictEqual(excludingArgsTooLong('node', ['--test', 'tests/a.test.js'], { platform: 'win32', excludeFrom: 'l.txt' }), null);
+});
 
 test('AC3.1 mode-unchanged: --exclude-from is a run flag and leaves the run mode alone', () => {
   const flags = extractRunFlags(['--exclude-from', 'l.txt']);
@@ -193,4 +216,13 @@ test('excluded-to-empty: a run whose every file is excluded exits 0 and says so'
   assert.strictEqual(r.status, 0, r.stderr + r.stdout);
   assert.match(r.stderr, /left out 1 of 1 test files — nothing left to run/);
   assert.doesNotMatch(r.stdout, /fixture-dropped-case/);
+});
+
+test('AC4.1 bare run: a bad list exits 1 naming the entry before impact selection runs', () => {
+  const list = writeList('bare-bad.txt', ['tests/does-not-exist.test.js']);
+  const r = run(['--exclude-from', list]);
+  assert.strictEqual(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stderr, /--exclude-from .*bare-bad\.txt: .*"tests\/does-not-exist\.test\.js"/);
+  assert.doesNotMatch(r.stderr, /impact|selected/i);
+  assert.doesNotMatch(r.stdout, /^1\.\.\d+/m);
 });
