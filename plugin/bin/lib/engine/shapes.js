@@ -22,7 +22,8 @@ function checkVersion(value, key) {
   return isPosInt(value) ? [] : [`${key} must be an integer >= 1`];
 }
 
-// A time in a file is ISO 8601 with a zone; the same regex allowance.js uses for readAt. Anchored, single pass.
+// A time in a file is ISO 8601 with a zone (Z or an offset): Date.parse alone also reads local-time and free-form text.
+// Anchored, single pass.
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
 const SLUG = /^[^/\s]+\/[^/\s]+$/;
 const isIsoTime = (v) => typeof v === 'string' && ISO_TIME.test(v) && Number.isFinite(Date.parse(v));

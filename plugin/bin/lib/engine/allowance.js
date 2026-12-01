@@ -9,14 +9,12 @@
 //    valid file's reserve test (roomFor) always applies. Every failure result carries `path`, the allowance file's absolute path.
 const path = require('node:path');
 const files = require('./files');
-const { validateAllowance } = require('./shapes');
+const { validateAllowance, isIsoTime } = require('./shapes');
 
 // The ten minutes and the minute of clock skew are the allowance file's own freshness contract, not process data.
 const MAX_AGE_MS = 10 * 60 * 1000;
 const FUTURE_SKEW_MS = 60 * 1000;
 
-// readAt is an ISO date-time with Z or an offset: Date.parse alone also reads local-time and free-form text.
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 const { oneLine } = files;
 
@@ -36,7 +34,7 @@ function readAllowance({ dir, now, account }) {
   if (file && typeof file === 'object' && !Array.isArray(file) && !('reserve' in file)) return no('no-reserve', 'the allowance file has no reserve');
   const verdict = validateAllowance(file);
   if (!verdict.ok) return no('unreadable', `allowance.json is not valid: ${verdict.errors.map(oneLine).join('; ')}`);
-  const readAt = ISO.test(file.readAt) ? Date.parse(file.readAt) : NaN;
+  const readAt = isIsoTime(file.readAt) ? Date.parse(file.readAt) : NaN;
   if (!Number.isFinite(readAt)) return no('unreadable', `readAt is not an ISO date-time with a zone`);
   const age = files.msOf(now) - readAt;
   if (age < -FUTURE_SKEW_MS) return no('unreadable', 'readAt is more than a minute in the future');
