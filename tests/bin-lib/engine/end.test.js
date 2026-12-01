@@ -13,6 +13,7 @@ const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const workspace = require(path.join(LIB, 'engine', 'workspace'));
 const claim = require(path.join(LIB, 'engine', 'claim'));
+const events = require(path.join(LIB, 'engine', 'events'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { world, SLUG, MACHINE, MACHINE_ID } = require('./engine-world');
 
@@ -155,6 +156,30 @@ test('an issue claimed again since a failed post, with the close failing: nothin
   assert.strictEqual(readyRemovals(w).length, 1, 'no ready is removed');
   assert.strictEqual(w.blobs.get('claims/issue-7.json').content, claimed, 'the new claim is not released');
   assert.strictEqual(fs.existsSync(w.itemDir), false, 'the end finished');
+});
+
+test('an end that found the issue claimed again records it: a repeat after a kill past that point neither removes ready nor releases the new claim', (t) => {
+  const { w } = seeded(t);
+  const again = () => endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  w.commentsDown = true; // the post fails after the close: the claim is released and its run id kept as claimRunId
+  again();
+  w.commentsDown = false;
+  assert.strictEqual(readyRemovals(w).length, 1);
+  // this machine's engine claims the issue again, under another run id
+  assert.strictEqual(claim.claimIssue({ github: w.github, slug: SLUG, number: 7, runId: claim.mintRunId(7, new Date(w.now + 3600e3)), now: new Date(w.now), host: MACHINE, machine: MACHINE_ID }).ok, true);
+  const claimed = w.blobs.get('claims/issue-7.json').content;
+  // a kill after the end found the new claim, closed the pull request and wrote that down, before the folder was removed
+  const real = events.endWait;
+  t.after(() => { events.endWait = real; });
+  events.endWait = () => { throw new Error('killed'); };
+  assert.throws(again, /killed/);
+  events.endWait = real;
+  assert.deepStrictEqual([w.cp().ending.commented, w.cp().ending.superseded], [true, true]);
+  again();
+  assert.strictEqual(readyRemovals(w).length, 1, 'ready is not taken from the issue claimed again');
+  assert.strictEqual(w.blobs.get('claims/issue-7.json').content, claimed, 'the new claim is neither released nor tombstoned');
+  assert.strictEqual(closing(w).length, 0);
+  assert.strictEqual(fs.existsSync(w.itemDir), false, 'the repeat finished the end');
 });
 
 test('removeCopy removes only the working copy', (t) => {

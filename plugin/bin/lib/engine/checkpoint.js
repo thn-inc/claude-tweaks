@@ -20,9 +20,11 @@
 // non-negative integer. `startCard` is the card the next or running step starts from (null: it starts with none),
 // written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is the boot of the last
 // `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of. `ending` is
-// null or {reason, commented, claimRunId?, eventDue?}: an end without a merge has begun (end.js); `claimRunId`, when present, is the run id
-// of the claim it began under, kept so the retry of a closing comment that did not post can tell a later claim from its own;
-// `eventDue`, when present, is true: a stop's `decided` move recorded the end, and its `stopped` event is still to be written.
+// null or {reason, commented, claimRunId?, eventDue?, superseded?}: an end without a merge has begun (end.js); `claimRunId`, when
+// present, is the run id of the claim it began under, kept so the retry of a closing comment that did not post can tell a later
+// claim from its own; `eventDue`, when present, is true: a stop's `decided` move recorded the end, and its `stopped` event is
+// still to be written; `superseded`, when present, is true: that retry found the issue claimed again, so no repeat of the end
+// removes `ready` or releases a claim.
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
@@ -52,7 +54,8 @@ const ADDITIVE = Object.freeze({
   reviewed: [(v) => typeof v === 'boolean', 'a boolean'],
   pending: [orNull((v) => isObject(v) && isStr(v.key)), 'null or an event with a string key'],
   ending: [orNull((v) => isObject(v) && isStr(v.reason) && typeof v.commented === 'boolean' && (v.claimRunId === undefined || isStr(v.claimRunId))
-    && (v.eventDue === undefined || v.eventDue === true)), 'null or {reason, commented, claimRunId?, eventDue?} with eventDue true when present'],
+    && (v.eventDue === undefined || v.eventDue === true) && (v.superseded === undefined || v.superseded === true)),
+  'null or {reason, commented, claimRunId?, eventDue?, superseded?} with eventDue and superseded true when present'],
   ciOnMain: [orNull(isStr), 'a string or null'],
   question: [orNull((v) => isObject(v) && Number.isInteger(v.id) && v.id >= 1 && HELD_REASONS.includes(v.kind) && Array.isArray(v.offers) && v.offers.every((o) => ANSWERS.includes(o))
     && (v.where === undefined || isWhere(v.where))), 'null or {id, kind, offers, where?} with an integer id of 1 or more, a held reason as kind, offers from merge, change, stop and a where of {station, step}'],

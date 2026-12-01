@@ -125,9 +125,9 @@ test('an old checkpoint without the merge keys loads', () => {
   assert.deepStrictEqual(cp.readCheckpoint(i).question, old);
 });
 
-test('updating, asking, a question\'s where and an ending\'s eventDue round trip; a wrong one is refused with the key named', () => {
+test('updating, asking, a question\'s where and an ending\'s eventDue and superseded round trip; a wrong one is refused with the key named', () => {
   const { i } = item();
-  const extra = { updating: 'abc', ending: { reason: 'stop', commented: false, eventDue: true }, asking: { ask: 2, reason: 'guarded-file' }, question: { id: 12, kind: 'guarded-file', offers: ['merge', 'change', 'stop'], where: { station: 'merge', step: 'facts' } } };
+  const extra = { updating: 'abc', ending: { reason: 'stop', commented: true, eventDue: true, superseded: true }, asking: { ask: 2, reason: 'guarded-file' }, question: { id: 12, kind: 'guarded-file', offers: ['merge', 'change', 'stop'], where: { station: 'merge', step: 'facts' } } };
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, extra), NOW);
   assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...extra, at: undefined });
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { updating: null, asking: null }), NOW);
@@ -135,6 +135,7 @@ test('updating, asking, a question\'s where and an ending\'s eventDue round trip
   const refused = [
     ['updating', 5, /updating must be/],
     ['ending', { reason: 'stop', commented: false, eventDue: false }, /ending must be/],
+    ['ending', { reason: 'stop', commented: true, superseded: false }, /ending must be/],
     ['ending', 'stop', /ending must be/],
     ['asking', { ask: 0, reason: 'gap' }, /asking must be/],
     ['asking', { ask: 1, reason: 'nope' }, /asking must be/],

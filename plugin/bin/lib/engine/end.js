@@ -20,12 +20,13 @@
 //        never posts it twice; a failed post writes `commented: false` back and says so. On a retry whose checkpoint has
 //        `ending.claimRunId` (step 4 recorded it), the claim is read first: when another live claim stands (the engine's own
 //        with another run id, or another machine's; never a tombstone, a stale or an absent one) the issue is active again, so
-//        the post, the removal of `ready` and the release (step 4) are skipped, `commented: true` is written once step 3's
-//        close went through, and step 5 finishes. A claim that cannot be read keeps the folder for the next run.
+//        the post, the removal of `ready` and the release (step 4) are skipped, `commented: true` and `superseded: true`
+//        are written once step 3's close went through, and step 5 finishes; a repeat that finds `superseded` skips the
+//        same without reading the claim again. A claim that cannot be read keeps the folder for the next run.
 //     3. a pull request on the checkpoint is closed, before step 2's comment that says it is; a failure does nothing more
-//        (the claim, when the end still holds it, and the folder stay), and the next run repeats the end from here. A `stop` then removes `ready`
-//        (the item returns to Shape); a removal that fails is said, and the claim and the folder are kept, so the next run
-//        repeats the end from here.
+//        (the claim, when the end still holds it, and the folder stay), and the next run repeats the end from here.
+//        A `stop` then removes `ready` (the item returns to Shape); a removal that fails is said, and the claim and the
+//        folder are kept, so the next run repeats the end from here.
 //     4. the claim is released (claim.releaseClaim never throws). When that fails and the claim is still this machine's,
 //        or cannot be read, the folder is left: the next run finds `ending` and repeats from here.
 //        When the post failed, the claim's own run id (read before the release) is kept on the checkpoint as
@@ -116,8 +117,10 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
     }).checkpoint;
   }
   let postFailed = false; // the checkpoint is what the next run retries the post from: it is kept
-  let superseded = false; // the claim this end belonged to is gone and another stands: nothing is said, nothing is released
-  if (retry && !cp.ending.commented && typeof cp.ending.claimRunId === 'string') {
+  // the claim this end belonged to is gone and another stands: nothing is said, nothing is released. Recorded on `ending`
+  // with `commented: true`, so a repeat after that write (a kill, a throw, a folder that was not removed) still knows it.
+  let superseded = Boolean(cp && cp.ending && cp.ending.superseded === true);
+  if (retry && !superseded && !cp.ending.commented && typeof cp.ending.claimRunId === 'string') {
     const seen = claim.readClaim({ github, slug, number, host, machine, now });
     if (seen.state === 'unreadable') {
       print(`${collapse(seen.detail, 300)}; the next run finishes the end`);
@@ -142,7 +145,7 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
   }
   // superseded: nothing is left to say. Written only once the close went through, so a close that failed leaves
   // `commented: false` and `claimRunId`, and the next run finds the issue claimed again and retries only the close.
-  if (superseded) cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: true } }, now);
+  if (superseded && !cp.ending.superseded) cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: true, superseded: true } }, now);
   if (cp && !cp.ending.commented) {
     cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: true } }, now);
     const notPosted = () => checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: false } }, now);
