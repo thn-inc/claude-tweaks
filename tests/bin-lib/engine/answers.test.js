@@ -89,9 +89,9 @@ test('WORDS is deeply frozen, in the order merge, change, stop', () => {
 });
 
 test('takesLine lists only the offered words', () => {
-  assert.strictEqual(takesLine(ALL, { pr: true }),
+  assert.strictEqual(takesLine(ALL),
     'This question takes: /answer merge, /answer change <note>, /answer stop.');
-  assert.strictEqual(takesLine(['stop', 'change'], { pr: false }),
+  assert.strictEqual(takesLine(['stop', 'change']),
     'This question takes: /answer change <note>, /answer stop.');
 });
 

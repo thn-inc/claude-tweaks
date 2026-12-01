@@ -16,6 +16,7 @@ const checkpoint = require('./checkpoint');
 const events = require('./events');
 const shapes = require('./shapes');
 const holds = require('./holds');
+const pulls = require('./pulls');
 const { allowanceWait } = require('./allowance');
 const { msOf, collapse, printable } = require('./files');
 const { canonicalRealpath } = require('../path-guard');
@@ -209,6 +210,15 @@ function withdrawAsking(s, cp) {
   if (r.posted) s.say(`question ${cp.asking.ask} (${cp.asking.reason}) was withdrawn: the item went on without it`);
 }
 
+// The pull request `number` closed when there is one and it is open: Merge's trips, an answer and the end without a merge
+// close it the same way. A failed close is a fault of the setup at `where`; a closed one is not closed again.
+function closePullIfOpen(s, number, where) {
+  if (number === null || number === undefined) return;
+  if (pulls.pull(s.github, s.slug, number).state !== 'open') return;
+  const closed = pulls.closePull(s.github, s.slug, number);
+  if (!closed.ok) throw new SetupFault(`the pull request could not be closed: ${closed.detail}`, where);
+}
+
 // One line and a result. `stop` is true for a fault that ends the whole engine run, not only the item's (storyboard 13).
 function faulted(s, reason, text, { stop = false } = {}) {
   s.say(text);
@@ -217,5 +227,5 @@ function faulted(s, reason, text, { stop = false } = {}) {
 
 module.exports = {
   MACHINE, SetupFault, messageOf, makeState, at, stepWord, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
-  endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, faulted,
+  endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, closePullIfOpen, faulted,
 };

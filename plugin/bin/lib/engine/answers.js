@@ -3,7 +3,7 @@
 // A comment is an answer word, an unusable answer, or nothing; whose word counts is the
 // commenter's repository permission, read through pulls.permissionOf (never a direct call).
 const pulls = require('./pulls');
-const { permissionOf } = pulls;
+const { permissionOf, lastClosed } = pulls;
 const { loadProcess } = require('./shapes');
 
 const freezeAll = (table) => {
@@ -61,7 +61,7 @@ function parseAnswer(body, offers) {
   return { kind: 'answer', word, note };
 }
 
-function takesLine(offers, { pr } = {}) { // eslint-disable-line no-unused-vars
+function takesLine(offers) {
   const usages = Object.keys(WORDS).filter((w) => offers.includes(w)).map((w) => WORDS[w].usage);
   return `This question takes: ${usages.join(', ')}.`;
 }
@@ -154,15 +154,6 @@ function stopItem(s, where, patch = {}) {
   return end.endWithoutMerge(s, checkpoint.readCheckpoint(s.itemDir), { why: 'stop', where, removeReady: true });
 }
 
-function closeIfOpen(s, number, where) {
-  if (number === null || number === undefined) return;
-  if (pulls.pull(s.github, s.slug, number).state !== 'open') return;
-  const closed = pulls.closePull(s.github, s.slug, number);
-  if (!closed.ok) throw new (lazy().state.SetupFault)(`the pull request could not be closed: ${closed.detail}`, where);
-}
-
-const lastClosed = (events) => events.filter((e) => e.event === 'closed').reduce((a, b) => (a === null || (b.id || 0) > (a.id || 0) ? b : a), null);
-
 const NONE = Object.freeze({ taken: false });
 // Hand actions on the pull request and the issue, each counted only when the account is an admin and not the engine's own
 // (a close or merge by the engine, a bot or a non-admin is taken as nothing, so Merge's own recovery runs). Not after
@@ -238,7 +229,7 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
     s.say(s.scrub(`the merge answer is not carried out: the branch ${cp.branch} moved on GitHub since the facts were checked, and not by the engine`));
     return null;
   }
-  closeIfOpen(s, cp.pr, where);
+  state.closePullIfOpen(s, cp.pr, where);
   start.ensureCopy(s, ours ? { ...cp, commit: remote, pushed: true } : cp);
   const r = workspace.updateFromBase({
     exec: s.exec, github: s.github, workDir: s.workDir, branch: cp.branch, baseRef, beforePush: (commit) => state.put(s, { updating: commit }),
@@ -258,7 +249,7 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
 
 function carryChange(s, cp, { id, note, where, tripBack, materialOf, replied }) {
   const { workspace, state, start } = lazy();
-  closeIfOpen(s, cp.pr, where);
+  state.closePullIfOpen(s, cp.pr, where);
   // Before Merge (a hold raised at Build or Test) the new visit keeps the recorded start, tree and card together
   // (step-start.js: "everything else keeps both as recorded"): the card the held worker left is not the card of that tree.
   let from = { startTree: cp.startTree, startCard: cp.startCard === undefined ? null : cp.startCard };
@@ -318,6 +309,7 @@ async function carry(s, cp, { tripBack, materialOf }) {
           reply(`c${c.id}`, REPLY.carried(parsed.word));
           for (const later of batch.slice(i + 1)) if (parseAnswer(later.body, offers).kind !== 'none') reply(`c${later.id}`, REPLY.already);
         };
+        // past the newest comment of the read: the later answers in it were replied to as "already answered" by replied()
         const id = batch[batch.length - 1].id;
         const fresh = checkpoint.readCheckpoint(s.itemDir);
         const refuse = (text) => reply(`c${c.id}`, text);
@@ -354,4 +346,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, carry, handAction, lateAnswers, finishDecided, lastClosed };
+module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, carry, handAction, lateAnswers, finishDecided };

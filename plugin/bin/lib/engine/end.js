@@ -19,7 +19,7 @@ const checkpoint = require('./checkpoint');
 const pulls = require('./pulls');
 const workspace = require('./workspace');
 const { releaseClaim } = require('./claim');
-const { mv, SetupFault } = require('./item-state');
+const { mv, closePullIfOpen, SetupFault } = require('./item-state');
 const { LABELS } = require('../issues/record-vocabulary');
 
 const marker = (repoName, number, branch) => `<!-- engine-end ${repoName}#${number} ${branch} -->`;
@@ -42,10 +42,7 @@ function endWithoutMerge(s, cp, { why: passedWhy, where, removeReady }) {
   if (!recorded || current.stopPending === true) {
     mv(s, { ending: why, question: null, stopPending: null }, { kind: 'stopped', ...where, reason: s.scrub(why) });
   }
-  if (current.pr !== null && current.pr !== undefined && pulls.pull(s.github, s.slug, current.pr).state === 'open') {
-    const closed = pulls.closePull(s.github, s.slug, current.pr);
-    if (!closed.ok) throw fault('the pull request could not be closed', closed);
-  }
+  closePullIfOpen(s, current.pr, where);
   const pushed = current.pushed === true;
   const mark = marker(repoName, s.number, current.branch);
   const me = pulls.viewerLogin(s.github);

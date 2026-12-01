@@ -211,6 +211,9 @@ function issueEvents(github, slug, n) {
     .map((e) => ({ id: e.id, event: e.event, label: e.label && typeof e.label.name === 'string' ? e.label.name : null, actor: actor(e.actor), createdAt: e.created_at }));
 }
 
+// The latest `closed` row of issueEvents' rows (the highest id), or null.
+const lastClosed = (events) => events.filter((e) => e.event === 'closed').reduce((a, b) => (a === null || (b.id || 0) > (a.id || 0) ? b : a), null);
+
 // Comments with an id above `after`, in id order. `createdAt` and `updatedAt` are GitHub's own times (null when absent):
 // a comment whose two differ was edited after it was posted, by its author or by anyone with write access.
 function comments(github, slug, n, { after = 0 } = {}) {
@@ -263,5 +266,5 @@ function permissionOf(github, slug, login) {
 
 module.exports = {
   viewerLogin, findOpenPull, openPull, pull, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
-  branchHead, deleteBranch, issueEvents, comments, postComment, removeLabel, permissionOf,
+  branchHead, deleteBranch, issueEvents, lastClosed, comments, postComment, removeLabel, permissionOf,
 };

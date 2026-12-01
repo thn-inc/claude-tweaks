@@ -34,8 +34,7 @@ const { releaseClaim } = require('./claim');
 const { MAX_AGE_MS } = require('./allowance');
 const { FINDINGS_FILE } = require('./findings');
 const { ensureCopy } = require('./step-start');
-const { at, commitMessage, stopped, interruptedEnd, mv, put, waitFor, waitSetup, hold, SetupFault } = require('./item-state');
-const { lastClosed } = require('./answers');
+const { at, commitMessage, stopped, interruptedEnd, mv, put, waitFor, waitSetup, hold, closePullIfOpen, SetupFault } = require('./item-state');
 
 const { LABELS } = require('../issues/record-vocabulary');
 
@@ -75,13 +74,6 @@ const say = (s, text) => s.say(s.scrub(text));
 const titleOf = (s) => s.scrub(commitMessage(s));
 const finished = (s, where, began) => ({ kind: 'finished', ...where, try: 1, outcome: 'passed', ms: Math.max(0, s.now() - began) });
 
-function closeOpen(s, number, where) {
-  if (number === null || number === undefined) return;
-  if (pulls.pull(s.github, s.slug, number).state !== 'open') return;
-  const closed = pulls.closePull(s.github, s.slug, number);
-  if (!closed.ok) throw new SetupFault(`the pull request could not be closed: ${closed.detail}`, where);
-}
-
 // ---- open ----
 
 // The default branch's head is recorded before the pull request is opened: a kill between the open and its move finds the
@@ -118,7 +110,7 @@ const latest = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b : 
 function closedByOther(s, cp, pr) {
   if (pr.state === 'open') return null;
   if (pr.merged) return `pull request #${cp.pr} was merged, not by the engine and not by an account with admin rights; the engine does not go on from it`;
-  const closed = lastClosed(pulls.issueEvents(s.github, s.slug, cp.pr));
+  const closed = pulls.lastClosed(pulls.issueEvents(s.github, s.slug, cp.pr));
   if (closed && closed.actor && closed.actor.login === pulls.viewerLogin(s.github)) return null;
   return `pull request #${cp.pr} was closed, not by the engine and not by an account with admin rights; the engine does not go on from it`;
 }
@@ -130,12 +122,17 @@ async function ciStep(s, cp, { tripBack, materialOf }) {
   if (other) return waitSetup(s, other, CI);
   const { ci } = checkpoint.readAdmit(s.itemDir).projectCard;
   const runs = pulls.runsFor(s.github, s.slug, { workflow: ci.workflow, headSha: cp.commit });
+  // A run started by a push is a fault of the setup, not a wait: the engine reads only the run its pull request started
+  // (the card's `starts-on: pull-request`), and a workflow that starts on every push is the repository's to change, which
+  // no Build worker can mend (spec Non-Goals: no change to any workflow file).
   if (runs.some((r) => r.event === 'push')) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     return waitFor(s, 'setup', 'the card\'s workflow starts on a push; the engine needs CI that starts on a pull request', { scope: 'repo' });
   }
   const run = latest(runs.filter((r) => r.event === 'pull_request'));
   if (!run) {
+    // The no-run grace is MAX_AGE_MS, the allowance file's ten minutes (spec: "The ten minutes are a constant in the module
+    // that holds the allowance file's ten minutes"): one constant, not a second ten in this file.
     const opened = Date.parse(pr.createdAt);
     if (Number.isFinite(opened) && s.now() - opened >= MAX_AGE_MS) {
       if (await stopped(s.signal)) return interruptedEnd(s);
@@ -165,7 +162,7 @@ async function ciStep(s, cp, { tripBack, materialOf }) {
   const failing = verdict.failing;
   const log = failing && Number.isInteger(failing.id) ? pulls.jobLog(s.github, s.slug, failing.id, outputMax(s)) : '';
   const output = log || `run ${run.id}: ${failing ? `job ${failing.name} ${failing.conclusion || 'did not succeed'}` : `job ${ci.job} did not succeed`}`;
-  if (pr.state === 'open') closeOpen(s, cp.pr, CI);
+  if (pr.state === 'open') closePullIfOpen(s, cp.pr, CI);
   ensureCopy(s, cp);
   const startTree = workspace.headTree(at(s));
   return tripBack(s, cp, {
@@ -213,6 +210,12 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
     const paths = pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path);
     return conflictTrip(s, cp, { files: paths, where: FACTS, tripBack, materialOf });
   }
+  // a conflict GitHub has not worked out yet needs only the pull request: waited on before the card and the rest are read
+  if (facts.noConflict({ mergeable: pr.mergeable, mergeableState: pr.mergeableState }).unknown) {
+    const text = 'GitHub has not worked out whether the pull request conflicts yet';
+    say(s, `${word(FACTS)}        ${text}`);
+    return { end: 'waiting', reason: 'ci', text };
+  }
   const got = cardNow(s);
   if (got.bad) return waitSetup(s, got.bad, FACTS);
   const { card } = got;
@@ -233,11 +236,6 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
     allowed: cp.allowed || null,
   });
   const row = (name) => rows.find((r) => r.name === name);
-  if (row('no conflict with main').unknown) {
-    const text = 'GitHub has not worked out whether the pull request conflicts yet';
-    say(s, `${word(FACTS)}        ${text}`);
-    return { end: 'waiting', reason: 'ci', text };
-  }
   printFacts(s, rows);
   if (!row('no conflict with main').ok) {
     return conflictTrip(s, cp, { files: diff.map((f) => f.path), where: FACTS, tripBack, materialOf });
@@ -271,8 +269,8 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
 // `materialOf` are run-item's (this file does not load run-item); a caller hands over the same two runMerge is handed.
 // -> null | a result (the third trip back holds instead).
 function conflictTrip(s, cp, { files: conflicted, where, tripBack, materialOf }) {
-  closeOpen(s, cp.pr, where);
-  const patch = { pr: null, ciOnMain: null, allowed: null };
+  closePullIfOpen(s, cp.pr, where);
+  const patch ={ pr: null, ciOnMain: null, allowed: null };
   if (cp.roundTrips >= s.proc.roundTrips) {
     // the trip would hold: nothing is made for a Build that does not run
     return tripBack(s, cp, { reason: 'conflict', where, tryNo: 1, startTree: cp.startTree, material: () => materialOf(s, cp), added: [], patch });
