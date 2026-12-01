@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
+const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
 const { HOLDS, offersFor, questionText } = require(path.join(LIB, 'engine', 'holds'));
@@ -144,7 +145,7 @@ test('a post that reports no comment id is not asked', (t) => {
   assert.deepStrictEqual(r, { ok: false, detail: 'GitHub reported no comment id' });
 });
 
-test('a failing clear of the engine does not mask the error that ended the question', (t) => {
+test('a failing clear of the engine does not mask the error that ended the question', chmodDenialSkip('permission bits do not stop this user'), (t) => {
   const { w, s } = seeded(t, RUNNING);
   w.commentReadsDown = true;
   // the folder turns read-only at the comments read: `asking` was written before it, the clear after it is refused
@@ -152,10 +153,6 @@ test('a failing clear of the engine does not mask the error that ended the quest
   s.github = { ...real, api: (args) => { if (args.some((a) => /\/comments$/.test(a))) fs.chmodSync(w.itemDir, 0o500); return real.api(args); } };
   try {
     assert.throws(() => hold(s, desc()), (err) => err.name === 'GithubError');
-    // the injected failure must be real: a write into the folder is refused (a root user, or a platform without modes, is not)
-    let refused = false;
-    try { fs.writeFileSync(path.join(w.itemDir, 'probe'), 'x'); fs.rmSync(path.join(w.itemDir, 'probe')); } catch { refused = true; }
-    if (!refused) t.skip('the folder stays writable here (root or no file modes): the clear could not be made to fail');
   } finally { fs.chmodSync(w.itemDir, 0o700); }
 });
 
