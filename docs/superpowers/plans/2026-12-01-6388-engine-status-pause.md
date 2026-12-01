@@ -91,7 +91,7 @@ Scope keywords: PAUSE_FILE, beforeStep, selfPause, endWithoutMerge, listOpenIssu
 Origin as the resolver reads it: `git remote get-url origin` → `https://github.com/thn-inc/claude-tweaks.git`; run read-only with the maintainer's `gh` on 2026-12-01:
 
 - Count list (Task 7's `OPEN_ISSUES_QUERY`, `gh api --hostname github.com graphql --paginate --slurp -f query=… -f owner=thn-inc -f name=claude-tweaks`): exit 0, 10 pages, `totalCount` 912, 912 nodes, no `"body"` key anywhere in the answer. Independent count (`grep -o '"number":[0-9]*' | sort -u | wc -l`) 912. Partition of the 843 single issues: claimed by a session 1, medium or large 250, not shaped 267, small ready granted 46 (6 of them with `auto:merge`), small ready not granted 279.
-- Label history (Task 7's batch, aliases `i4130`, `i4271`): exit 0; `auto:merge` added `2026-10-30T13:46:41Z` and `…46Z` by `thomasholknielsen`; no `"body"` key.
+- Label history (Task 7's batch, aliases `i4130`, `i4271`): exit 0; `auto:merge` added `2026-10-30T13:46:41Z` and `…46Z` by the maintainer's account; no `"body"` key.
 - Labels-only read (Task 4's `issueLabels`, `gh api --hostname github.com --method GET repos/thn-inc/claude-tweaks/issues/4130/labels --paginate --slurp`): an array of one page of label objects (`name`, `description`, …), no `"body"` key.
 - In-progress list (Task 6, `issues(states:OPEN, labels:["bot:in-progress"], …)`): exit 0, `totalCount` 6.
 

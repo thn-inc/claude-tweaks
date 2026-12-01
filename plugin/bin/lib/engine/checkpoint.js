@@ -15,7 +15,7 @@
 // damaged file.
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
-// starts, startTree, startCard, ends, engine, bootId, committing, held, tested, pending; and restarts as a map of
+// starts, startTree, startCard, ends, engine, bootId, committing, held, tested, pending, ending; and restarts as a map of
 // "station.step" (plus "silences") to a non-negative integer. `startCard` is the card the next or running step starts from
 // (null: it starts with none), written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is
 // the boot of the last `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of.

@@ -40,6 +40,8 @@ const checkpoint = require('./checkpoint');
 const claimMod = require('./claim');
 const admitMod = require('./admit');
 const endMod = require('./end');
+const issuesMod = require('./issues');
+const { LABELS } = require('../issues/record-vocabulary');
 const build = require('./build');
 const { runTest } = require('./test-step');
 const shapes = require('./shapes');
@@ -123,7 +125,8 @@ async function admitPath(s) {
   const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', unchecked: s.unchecked });
   if (await stopped(s.signal)) return interruptedEnd(s, false);
   if (a.gone) { s.say(a.text); return { end: 'refused', reason: 'gone', text: collapse(a.text), taken: true }; }
-  if (a.refused === 'not-granted') { const ended = endUnheld(s); if (ended) return ended; }
+  // admit checks the size and ready labels before the grant: a grant removed together with one of them is a removed grant too
+  if (a.refused === 'not-granted' || ((a.refused === 'not-small' || a.refused === 'not-ready') && !issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD))) { const ended = endUnheld(s); if (ended) return ended; }
   if (a.refused) return refused(s, a.event, a.text);
   if (a.queued) { s.say(a.text); return { end: 'waiting', reason: 'queued', text: collapse(a.text), taken: false }; }
   if (a.waiting) {
@@ -538,6 +541,7 @@ async function failure(s, err) {
 // -> { end: 'tested' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused', reason, text, taken, stop?, before? };
 //    `stop` is true when the fault is the setup's and ends the engine's run, not only the item's; `before` when the item was
 //    held or tested already.
+//    The types also include 'paused' (the pause file is there) and 'stopped' (its grant was removed: end.js).
 async function runItem({ ctx, deps, signal }) {
   let s;
   try { s = makeState({ ctx, deps, signal }); } catch (err) {

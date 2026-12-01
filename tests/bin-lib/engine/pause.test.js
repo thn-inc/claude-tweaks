@@ -600,6 +600,32 @@ test('a claim with no checkpoint whose grant was removed is ended when it is nam
   assert.strictEqual(blob(w).runId, claimLib.mintRunId(7, w.now - 3600000), 'the tombstone carries the claim\'s own run id, not a new one');
 });
 
+test('a claim with no checkpoint whose grant was removed together with ready is ended too, not refused not-ready', async (t) => {
+  const w = world(t);
+  ownClaim(w, lockLib.machineId(w.dir));
+  ungrant(w);
+  const issue = w.issues.get(7);
+  issue.labels = issue.labels.filter((l) => l !== LABELS.READY);
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0, text(out));
+  assert.strictEqual(stops(w).length, 1, w.events().map(sigOf).join(' '));
+  assert.deepStrictEqual(closings(w).map((c) => c.body), [closing(['No checkpoint of it was on this machine, so no branch is named.'])]);
+  assert.strictEqual(blob(w).released, true);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused'), []);
+});
+
+test('a ready-less issue that still has its grant keeps its not-ready refusal and its claim', async (t) => {
+  const w = world(t);
+  ownClaim(w, lockLib.machineId(w.dir));
+  const before = w.blobs.get(CLAIM_BLOB).content;
+  const issue = w.issues.get(7);
+  issue.labels = issue.labels.filter((l) => l !== LABELS.READY);
+  assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 1);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused').map((e) => e.reason), ['not-ready']);
+  assert.deepStrictEqual(stops(w), []);
+  assert.strictEqual(w.blobs.get(CLAIM_BLOB).content, before);
+});
+
 test('a stop with a checkpoint releases the claim under the run id the claim was written with', async (t) => {
   const w = world(t);
   w.queue.push(ungrantingBuild(w, () => w.tick(7200000)));
