@@ -279,6 +279,16 @@ test('squashMerge: a 200 answer that does not say merged is a failure, not a mer
   assert.strictEqual(pulls.squashMerge(fake(good({ merged: 'true', sha: 's' })), SLUG, 4, { sha: 'h', title: 'S' }).ok, false);
 });
 
+test('squashMerge: a 200 whose body cannot be read is a failure but no refusal; one that says not merged is a refusal', () => {
+  for (const body of ['not json', '', 'null', '42']) {
+    const r = pulls.squashMerge(fake(good(body)), SLUG, 4, { sha: 'h', title: 'S' });
+    assert.deepStrictEqual([r.ok, r.refusal, r.detail], [false, false, 'merge: GitHub did not report the merge'], JSON.stringify(body));
+  }
+  // merged, with no sha to record: the merge went through, so no refusal either
+  assert.strictEqual(pulls.squashMerge(fake(good({ merged: true })), SLUG, 4, { sha: 'h', title: 'S' }).refusal, false);
+  assert.strictEqual(pulls.squashMerge(fake(good({ merged: false, message: 'nope' })), SLUG, 4, { sha: 'h', title: 'S' }).refusal, true);
+});
+
 test('checks behind the name guard: no run list, no sha, encoded branch on delete, strict merged and mergeable', () => {
   assert.throws(() => pulls.runsFor(fake(good({})), SLUG, { workflow: 'ci.yml', headSha: 'h' }), (e) => e instanceof GithubError && /run list/.test(e.message));
   assert.throws(() => pulls.branchHead(fake(good({ object: {} })), SLUG, BRANCH), (e) => e instanceof GithubError && /sha/.test(e.message));

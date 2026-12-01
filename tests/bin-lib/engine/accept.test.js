@@ -1048,10 +1048,10 @@ const AGAIN_LINES = [
   '  /answer accept              leave it in',
 ];
 // Trunk moves onto the line the merge added, after the merge: its revert no longer applies.
-function trunkMovesOn(w) {
+function trunkMovesOn(w, subject = 'Other change (#19)') {
   const file = path.join(w.seed, 'src', 'a.js');
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('// the change', '// another change'));
-  w.sh(w.seed, 'commit', '-am', 'Other change (#19)');
+  w.sh(w.seed, 'commit', '-am', subject);
   w.sh(w.seed, 'push', 'origin', 'trunk');
 }
 const failRun = (w, takeOut, id = 8300) => {
@@ -1091,7 +1091,44 @@ test('AC3.1: an unclean take-out posts the second question and changes nothing e
   assert.strictEqual(w.cloneCount, clones);
 });
 
-test('the merges that changed the same lines are named #19, #19 and #23, #19, #23 and #31; a subject with no number is a sha7', () => {
+test('an unclean take-out names a conflicting commit whose subject has no (#N) by its sha7', async (t) => {
+  const { w } = await askedTakeOut(t);
+  trunkMovesOn(w, 'Tidy the list by hand');
+  const sha7 = w.remoteBranch('trunk').slice(0, 7);
+  answer(w, '/answer take-out it broke the empty list');
+  const r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'accept'], JSON.stringify(r));
+  assert.strictEqual(againQuestions(w)[0].body.split('\n')[0], `The merge of #7 can no longer be taken out cleanly: ${sha7} changed the same lines since.`);
+});
+
+test('a take-out of a change main no longer carries asks once more with change and accept, and pushes nothing', async (t) => {
+  const { w, mergeCommit } = await askedTakeOut(t);
+  // GitHub's Revert button, or a later merge that undid it: main lacks the change already
+  w.sh(w.seed, 'revert', '--no-edit', mergeCommit);
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  const c = answer(w, '/answer take-out it broke the empty list');
+  w.writes.length = 0;
+  const r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'accept'], JSON.stringify(r));
+  const [q, ...extra] = againQuestions(w);
+  assert.strictEqual(extra.length, 0);
+  const lines = q.body.split('\n');
+  assert.strictEqual(lines[0], 'The merge of #7 cannot be taken out: main no longer carries this change, so a revert would change nothing.');
+  assert.deepStrictEqual(lines.slice(1, 3), AGAIN_LINES);
+  assert.deepStrictEqual(w.writes.map((x) => [x.method, x.path]), [['POST', 'repos/acme/widgets/issues/7/comments']], 'no write but the question');
+  assert.strictEqual(w.pushes.length, 0, 'nothing pushed');
+  const cp = w.cp();
+  assert.strictEqual(cp.takeOut, null);
+  assert.strictEqual(cp.lastAnswer, c.id, 'the answer is used up');
+  assert.deepStrictEqual(cp.question.offers, ['change', 'accept']);
+  assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'work')), false, 'the copy is removed');
+  // a later pass waits: the answer is not read again, no second question
+  assert.strictEqual((await runOut(w)).end, 'held');
+  assert.strictEqual(againQuestions(w).length, 1);
+  assert.strictEqual(replies(w).length, 0, 'the second question is the answer\'s one reply');
+});
+
+test('the merges that changed the same lines are named #19, #19 and #23, #19, #23 and #31; none named is other changes on main', () => {
   const text = (merges) => accept.againText({ repoName: 'widgets', number: 7, ask: 2, why: { kind: 'unclean', merges } }).split('\n')[0];
   const tail = ' changed the same lines since.';
   const head = 'The merge of #7 can no longer be taken out cleanly: ';
@@ -1384,6 +1421,88 @@ test('T8: a revert merged by hand is recorded only at the engine\'s revert commi
   assert.strictEqual((await runOut(w)).end, 'stopped');
   assert.strictEqual(w.writes.filter(isMergeCall).length, 0, 'merged by hand: no merge call');
   assert.ok(closings(w)[0].body.includes('merged as eeeeeee'), closings(w)[0].body);
+});
+
+test('T8: a revert merged by hand while the engine waits on its CI run is read back at opened, never asked about as open', async (t) => {
+  const { w, pr, takeOut } = await takeOutAt(t, 'opened', { autoCi: false });
+  // merged at another head: the setup fault mergeRevert gives, no question
+  Object.assign(pr, { state: 'closed', merged: true, mergedBy: { login: 'boss', type: 'User' }, mergeCommit: 'e'.repeat(40), headSha: 'f'.repeat(40) });
+  w.tick(MAX_AGE_MS); // past the no-run question's ten minutes: a merged revert is still never asked about
+  const r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.ok(r.text.includes('fffffff') && r.text.includes(takeOut.commit.slice(0, 7)), r.text);
+  assert.strictEqual(w.cp().takeOut.step, 'opened');
+  assert.strictEqual(againQuestions(w).length, 0);
+  // merged at the engine's revert commit: recorded, and the take-out goes on to its end
+  pr.headSha = takeOut.commit;
+  assert.strictEqual((await runOut(w)).end, 'stopped');
+  assert.strictEqual(againQuestions(w).length, 0, 'no red or no-run question');
+  assert.strictEqual(w.writes.filter(isMergeCall).length, 0, 'merged by hand: no merge call');
+  assert.ok(closings(w)[0].body.includes('merged as eeeeeee'), closings(w)[0].body);
+  assert.strictEqual(w.issues.get(7).state, 'OPEN');
+});
+
+// A take-out whose revert run went red: held at `red` with its revert pull request open.
+async function redRevert(t) {
+  const got = await askedTakeOut(t);
+  got.w.autoCi = false;
+  answer(got.w, '/answer take-out it broke the empty list');
+  assert.strictEqual((await runOut(got.w)).end, 'waiting');
+  failRun(got.w, got.w.cp().takeOut);
+  assert.strictEqual((await runOut(got.w)).end, 'held');
+  assert.strictEqual(got.w.cp().takeOut.step, 'red');
+  return { ...got, pr: [...got.w.pulls.values()].find((p) => p.head === 'revert/7-1'), takeOut: got.w.cp().takeOut };
+}
+
+for (const word of ['accept', 'change handle the empty list too']) {
+  const name = word.split(' ')[0];
+  test(`T8: a red revert merged by hand is read back before /answer ${name} is carried out, and the take-out goes on from merged`, async (t) => {
+    const { w, pr } = await redRevert(t);
+    w.writes.length = 0;
+    Object.assign(pr, { state: 'closed', merged: true, mergedBy: { login: 'boss', type: 'User' }, mergeCommit: 'e'.repeat(40) });
+    answer(w, `/answer ${word}`);
+    const r = await runOut(w);
+    assert.strictEqual(r.end, 'stopped', JSON.stringify(r));
+    assert.deepStrictEqual(decideds(w).map((e) => e.decision), ['take-out'], `no decided ${name}`);
+    assert.strictEqual(replies(w).length, 0, `no reply carrying out ${name}`);
+    assert.ok(!w.writes.some(isClaimWrite), 'no claim');
+    assert.ok(!w.issues.get(7).labels.includes(LABELS.ACCEPT_APPROVED));
+    assert.strictEqual(w.writes.filter(isMergeCall).length, 0, 'merged by hand: no merge call');
+    assert.deepStrictEqual(closings(w).map((c) => c.body.includes('merged as eeeeeee')), [true]);
+    assert.deepStrictEqual(stoppeds(w).map((e) => e.reason), ['take-out']);
+    assert.strictEqual(w.issues.get(7).state, 'OPEN');
+    assert.ok(!w.issues.get(7).labels.includes(LABELS.READY));
+    assert.strictEqual(fs.existsSync(w.itemDir), false);
+  });
+}
+
+test('T8: a red revert merged by hand at another head is a fault of the setup, and the answer waiting is not carried out', async (t) => {
+  const { w, pr, takeOut } = await redRevert(t);
+  Object.assign(pr, { state: 'closed', merged: true, mergedBy: { login: 'boss', type: 'User' }, mergeCommit: 'e'.repeat(40), headSha: 'f'.repeat(40) });
+  answer(w, '/answer accept');
+  const r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.ok(r.text.includes('fffffff') && r.text.includes(takeOut.commit.slice(0, 7)), r.text);
+  assert.strictEqual(w.cp().takeOut.step, 'red');
+  assert.deepStrictEqual(decideds(w).map((e) => e.decision), ['take-out']);
+  assert.strictEqual(replies(w).length, 0);
+});
+
+test('a revert merge whose 200 answer cannot be read is no refusal: a setup wait, then the merge is read back once', async (t) => {
+  const { w } = await takeOutAt(t, 'ci-green');
+  let garbled = 0;
+  const api = (args) => {
+    const r = w.github.api(args);
+    if (garbled === 0 && args.includes('PUT') && args.some((a) => /\/pulls\/\d+\/merge$/.test(a))) { garbled++; return { stdout: '<html>', failure: null, status: null }; }
+    return r;
+  };
+  const r = await runOut(w, { ctx: { github: { ...w.github, api } } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.strictEqual(w.cp().takeOut.step, 'ci-green');
+  assert.strictEqual(againQuestions(w).length, 0, 'no refused question');
+  assert.strictEqual((await runOut(w)).end, 'stopped');
+  assert.strictEqual(w.writes.filter(isMergeCall).length, 1, 'merged once: the next pass reads it back');
+  assert.deepStrictEqual(takeOutCounts(w), ONCE);
 });
 
 test('M5: after a change, a cycle whose question is not posted yet counts from the checkpoint, not the earlier cycle\'s question', async (t) => {

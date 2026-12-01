@@ -586,7 +586,9 @@ function revertBranchName(number, run) {
 //  | { state: 'conflict', files, since }   the revert was aborted; `since` lists the commits after the merge that touched
 //                                          those files, as { sha, subject }, newest first
 //  | { state: 'not-single', parents }      no revert made (the copy stays for the caller to remove)
-// A revert that fails with no conflicted path is WorkspaceError git-failed.
+//  | { state: 'empty' }                    main no longer carries the change: git had nothing to commit, no revert made
+//                                          (the copy stays for the caller to remove)
+// A revert that fails otherwise with no conflicted path is WorkspaceError git-failed.
 function revertOnto({ exec = defaultRun, github, slug, itemDir, number, run, baseRef, mergeCommit, single = false, identity = ENGINE_IDENTITY }) {
   checkHex('mergeCommit', mergeCommit);
   const branch = revertBranchName(number, run);
@@ -600,6 +602,12 @@ function revertOnto({ exec = defaultRun, github, slug, itemDir, number, run, bas
   const paths = new Set();
   if (un.code === 0) for (const rec of un.stdout.split('\0')) if (rec) paths.add(rec.slice(rec.indexOf('\t') + 1));
   const begun = g.call(['rev-parse', '-q', '--verify', 'REVERT_HEAD']).code === 0;
+  // main no longer carries the change (a revert by GitHub's button, a later merge that undid it): git finds nothing to
+  // commit, begins no revert and leaves the copy clean
+  if (paths.size === 0 && !begun && r.code === 1 && !r.error) {
+    const st = g.call(['status', '--porcelain', '-z']);
+    if (st.code === 0 && !st.error && st.stdout === '') return { state: 'empty' };
+  }
   const abort = begun ? g.call(['revert', '--abort']) : null;
   if (paths.size === 0) throw new WorkspaceError('git-failed', `git revert failed: ${failText(github, r)}`);
   if (abort && abort.code !== 0) throw new WorkspaceError('git-failed', `git revert --abort failed: ${failText(github, abort)}`);

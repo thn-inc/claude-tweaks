@@ -35,7 +35,7 @@ const { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, readComment, 
 const { stopped, interruptedEnd, mv, put, endWaits, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
-const { AGAIN_OFFERS, USAGE_WIDTH, WAITING, markerLine, sha7, sayColumns, againText, askAgain, closeRevert, cutRevert, takeOutStep } = require('./take-out');
+const { AGAIN_OFFERS, USAGE_WIDTH, WAITING, markerLine, sha7, sayColumns, againText, askAgain, closeRevert, cutRevert, takeOutStep, redRevertMerged } = require('./take-out');
 
 const { ASK } = shapes.STEPS;
 const { ACCEPT_PENDING, ACCEPT_APPROVED, ACCEPT_CHANGES_REQUESTED, AUTO_BUILD } = LABELS;
@@ -367,6 +367,8 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
       const id = batch[batch.length - 1].id;
       if (parsed.word === 'change') {
         const refuse = (text) => reply(`c${c.id}`, text);
+        // the checkpoint as it is on disk, not the copy this pass was handed by its caller: the change's run number, visit
+        // count and any take-out record all come from it, and the trip back rewrites the item from it
         return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse });
       }
       return carryVerdict(s, cp, { verdict: 'accept', byLabel: false, replied, lastAnswer: id });
@@ -395,7 +397,9 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
 async function runAccept(s, cp, opts = {}) {
   if (await stopped(s.signal)) return interruptedEnd(s);
   if (cp.verdict) return finish(s, cp.verdict);
-  // a take-out under way goes on from its recorded step; a red one is a question, read as any other
+  // a take-out under way goes on from its recorded step; a red one is a question, read as any other, once its revert pull
+  // request is read: one merged by hand since goes on from `merged` (take-out.js, redRevertMerged), before any answer
+  if (cp.takeOut && cp.takeOut.step === 'red' && redRevertMerged(s, cp)) return null;
   if (cp.takeOut && cp.takeOut.step !== 'red') return takeOutStep(s, cp);
   if (!cp.question) return askAccept(s, cp);
   return waitingPass(s, cp, opts);

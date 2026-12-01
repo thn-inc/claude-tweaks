@@ -142,8 +142,9 @@ function closePull(github, slug, n) {
 // The merge is pinned to `sha`. -> { ok, sha } | { ok: false, conflict: true, detail } (409: the head moved, Build can redo it)
 // | { ok: false, refused: true, conflict: false, detail } (405: GitHub will not merge it, such as a required review or check,
 // which Build cannot fix) | { ok: false, conflict: false, detail } (any other failure). Every failure carries `refusal`: true when
-// GitHub itself answered and did not merge (a 4xx, or a 200 that does not say merged), false for a transport failure, a 5xx,
-// and a 401, 403 or 429 (a credential or a rate limit: a later call may go through).
+// GitHub itself answered and did not merge (a 4xx, or a 200 whose body says merged is not true), false for a transport failure,
+// a 5xx, a 401, 403 or 429 (a credential or a rate limit: a later call may go through), and a 200 whose body cannot be read or
+// says merged with no sha (the merge may have gone through).
 function squashMerge(github, slug, n, { sha, title }) {
   checkSlug(slug);
   const r = github.api(['--method', 'PUT', `repos/${slug}/pulls/${num(n)}/merge`, '-f', 'merge_method=squash', '-f', `sha=${sha}`, '-f', `commit_title=${title}`]);
@@ -157,7 +158,9 @@ function squashMerge(github, slug, n, { sha, title }) {
   }
   let j = null;
   try { j = JSON.parse(r.stdout); } catch { /* handled below */ }
-  if (!j || j.merged !== true || typeof j.sha !== 'string') return { ok: false, conflict: false, refusal: true, detail: `merge: ${oneLine((j && j.message) || 'GitHub did not report the merge')}` };
+  // a 200 whose body cannot be read is no refusal: the merge may have gone through, and the caller reads the pull request back
+  const said = j !== null && typeof j === 'object';
+  if (!said || j.merged !== true || typeof j.sha !== 'string') return { ok: false, conflict: false, refusal: said && j.merged !== true, detail: `merge: ${oneLine((said && j.message) || 'GitHub did not report the merge')}` };
   return { ok: true, sha: j.sha };
 }
 

@@ -98,9 +98,7 @@ function openStep(s, cp) {
 
 // ---- ci ----
 
-const latest = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b : a), null);
-// The setup wait for a workflow that starts on a push: Merge's and a take-out's revert (take-out.js) say the same.
-const PUSH_WAIT = 'the card\'s workflow starts on a push; the engine needs CI that starts on a pull request';
+const { latest, PUSH_WAIT } = facts; // shared with a take-out's revert (take-out.js), which does not load this file
 
 // ci and facts read the pull request first. A closed one is the engine's own close whose trip back a kill interrupted
 // (an admin's close or merge by hand is read as an answer before this, answers.handAction): ci repeats a red verdict's
@@ -386,7 +384,9 @@ async function cleanUpStep(s, cp) {
 async function runMerge(s, cp, { phase, tripBack, materialOf }) {
   if (await stopped(s.signal)) return interruptedEnd(s);
   if (phase === 'accept') {
-    return require('./accept').runAccept(s, cp, { tripBack, materialOf }); // lazy: accept.js loads this file
+    // lazy, though no cycle needs it: neither accept.js nor take-out.js (which accept.js loads) loads this file; the CI
+    // bits a take-out shares with Merge live in facts.js
+    return require('./accept').runAccept(s, cp, { tripBack, materialOf });
   }
   let labels = null;
   // a pull request merged already (a kill between the merge call and its move) is recorded, whatever the labels say now
@@ -402,4 +402,4 @@ async function runMerge(s, cp, { phase, tripBack, materialOf }) {
   return cleanUpStep(s, cp);
 }
 
-module.exports = { mergeReady, phaseOfMerge, atMerge, runMerge, conflictTrip, latest, PUSH_WAIT };
+module.exports = { mergeReady, phaseOfMerge, atMerge, runMerge, conflictTrip };
