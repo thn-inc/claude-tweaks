@@ -1,0 +1,887 @@
+'use strict';
+// The engine report's event reader and item states (#6394).
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const ROOT = path.join(__dirname, '..', '..', '..');
+const LIB = path.join(ROOT, 'plugin', 'bin', 'lib');
+const report = require(path.join(LIB, 'engine', 'report'));
+const events = require(path.join(LIB, 'engine', 'events'));
+const { loadProcess } = require(path.join(LIB, 'engine', 'shapes'));
+
+const dirs = [];
+test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
+const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-report-')); dirs.push(d); return d; };
+const proc = loadProcess();
+const T0 = Date.parse('2026-12-01T10:00:00.000Z');
+const MIN = 60000;
+const iso = (ms) => new Date(ms).toISOString();
+
+let n = 0;
+const KIND_FIELDS = {
+  planned: { process: 'build-an-item@1', route: 'small', stations: ['schedule', 'build'], card: 'c1', models: {}, mode: 'loop' },
+  held: { station: 'merge', text: 'held' },
+  decided: { station: 'merge', decision: 'merge', by: 'maintainer' },
+  stopped: {},
+  finished: { station: 'merge', step: 'land', try: 1, outcome: 'passed' },
+};
+const ev = (kind, fields = {}) => ({
+  v: 2, key: `k${++n}`, at: iso(T0), repo: 'o/r', item: 1, order: null, account: 'a1', kind, ...KIND_FIELDS[kind], ...fields,
+});
+const text = (list) => list.map((e) => JSON.stringify(e)).join('\n') + '\n';
+const read = (list) => report.readEvents(text(list), { process: proc });
+const facts = (list) => report.itemFacts(read(list).events);
+const planned = (item, minutes, mode = 'loop') => ev('planned', { item, mode, at: iso(T0 + minutes * MIN) });
+
+test('AC7.1: a malformed line is counted and named', () => {
+  const bad = { ...ev('finished'), outcome: undefined };
+  const out = report.readEvents(`${JSON.stringify(ev('planned'))}\nnot json\n${JSON.stringify(bad)}\n`, { process: proc });
+  assert.strictEqual(out.malformed.length, 2);
+  assert.deepStrictEqual(out.malformed.map((m) => m.line), [2, 3]);
+  for (const m of out.malformed) assert.strictEqual(typeof m.error, 'string');
+  assert.strictEqual(out.events.length, 1);
+  assert.strictEqual(out.read, 3);
+});
+
+test('a planned event whose mode is neither loop nor named is malformed', () => {
+  const out = read([planned(1, 0, 'Loop'), planned(2, 0, 'bogus'), planned(3, 0, 'named'), planned(4, 0, 'loop')]);
+  assert.strictEqual(out.malformed.length, 2);
+  assert.match(out.malformed[0].error, /planned mode "Loop" is neither loop nor named/);
+  assert.match(out.malformed[1].error, /planned mode "bogus" is neither loop nor named/);
+  const f = report.itemFacts(out.events);
+  assert.deepStrictEqual(f.named.map((x) => x.number), [3]);
+  assert.deepStrictEqual(f.loop.map((x) => x.number), [4]);
+});
+
+test('a non-object line is malformed, and a known kind that fails validation is not unknown', () => {
+  const noOutcome = { ...ev('finished'), outcome: undefined };
+  const out = report.readEvents(`42\nnull\n${JSON.stringify(noOutcome)}\n`, { process: proc });
+  assert.strictEqual(out.malformed.length, 3);
+  assert.deepStrictEqual(out.unknown, []);
+});
+
+test('an object with no string kind is malformed, not unknown', () => {
+  const noKind = { ...ev('planned'), kind: undefined };
+  const numKind = { ...ev('planned'), kind: 5 };
+  const out = report.readEvents(`${JSON.stringify(noKind)}\n${JSON.stringify(numKind)}\n`, { process: proc });
+  assert.strictEqual(out.malformed.length, 2);
+  assert.deepStrictEqual(out.unknown, []);
+});
+
+test('an at that is not a date is malformed and cannot crash itemFacts', () => {
+  const out = read([ev('planned', { at: 'not-a-date' }), planned(2, 0)]);
+  assert.strictEqual(out.malformed.length, 1);
+  assert.strictEqual(out.malformed[0].error, 'at is not a date');
+  assert.strictEqual(out.events.length, 1);
+  assert.doesNotThrow(() => report.itemFacts(out.events));
+});
+
+test('a merge hold stays held when a later accept hold follows without a decision', () => {
+  const f = facts([planned(1, 0), ev('held', { at: iso(T0 + MIN) }), ev('held', { station: 'accept', at: iso(T0 + 2 * MIN) })]);
+  const it = f.items.get('o/r#1');
+  assert.strictEqual(it.heldNow, true);
+  assert.strictEqual(it.waitingAccept, true);
+});
+
+test('the 20th and 21st loop items planned in the same millisecond: the 20th stays in the period', () => {
+  const list = [];
+  for (let i = 0; i < 19; i++) list.push(planned(i + 1, i));
+  list.push(planned(20, 19), planned(21, 19));
+  const f = facts(list);
+  assert.strictEqual(f.loop[19].inPeriod, true);
+  assert.strictEqual(f.loop[20].inPeriod, false);
+});
+
+test('an unknown kind is counted and named apart', () => {
+  const out = report.readEvents(`${JSON.stringify({ ...ev('planned'), kind: 'nudged' })}\n`, { process: proc });
+  assert.deepStrictEqual(out.unknown, [{ line: 1, kind: 'nudged' }]);
+  assert.deepStrictEqual(out.malformed, []);
+  assert.deepStrictEqual(out.events, []);
+});
+
+test('events are put in time order', () => {
+  const newer = ev('planned', { item: 2, at: iso(T0 + MIN) });
+  const older = ev('planned', { item: 1, at: iso(T0) });
+  const out = read([newer, older]);
+  assert.deepStrictEqual(out.events.map((e) => e.item), [1, 2]);
+  assert.deepStrictEqual(out.events.map((e) => e.line), [2, 1]);
+});
+
+test('real writer: events written by appendEvent read back valid', () => {
+  const dir = tmp();
+  const now = () => new Date(T0);
+  events.appendEvent({ dir, event: { repo: 'o/r', item: 5, kind: 'started', station: 'build', step: 'implement', try: 1, due: iso(T0 + MIN) }, now, account: 'a1' });
+  events.appendEvent({ dir, event: { repo: 'o/r', item: 5, kind: 'stopped' }, now: () => new Date(T0 + MIN), account: 'a1' });
+  const out = report.readEvents(fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8'), { process: proc });
+  assert.deepStrictEqual(out.malformed, []);
+  assert.strictEqual(out.events.length, 2);
+  assert.strictEqual(report.itemFacts(out.events).now, iso(T0 + MIN));
+});
+
+test('CRLF reads as LF', () => {
+  const lf = fs.readFileSync(path.join(ROOT, 'plugin', 'engine', 'examples', 'events.jsonl'), 'utf8');
+  const a = report.readEvents(lf, { process: proc });
+  const b = report.readEvents(lf.replace(/\n/g, '\r\n'), { process: proc });
+  assert.ok(a.events.length > 0);
+  assert.deepStrictEqual(b.events.map((e) => e.key), a.events.map((e) => e.key));
+  assert.deepStrictEqual(b.malformed, a.malformed);
+  // A malformed CRLF line is named without its carriage return.
+  const bad = report.readEvents('not json\r\n', { process: proc }).malformed;
+  assert.deepStrictEqual(bad, report.readEvents('not json\n', { process: proc }).malformed);
+  assert.ok(!bad[0].error.includes('\r'), JSON.stringify(bad[0].error));
+});
+
+test('the period counts from the first loop item and named items are apart', () => {
+  const f = facts([planned(10, 0, 'named'), planned(1, 5), planned(2, 6), planned(3, 7)]);
+  assert.strictEqual(f.period.start, iso(T0 + 5 * MIN));
+  assert.strictEqual(f.loop.length, 3);
+  assert.strictEqual(f.named.length, 1);
+  assert.strictEqual(f.named[0].mode, 'named');
+  assert.strictEqual(f.named[0].inPeriod, false);
+  assert.strictEqual(f.now, iso(T0 + 7 * MIN));
+});
+
+test('the period ends at the 21st loop item', () => {
+  const list = [];
+  for (let i = 0; i < 21; i++) list.push(planned(i + 1, i));
+  const f = facts(list);
+  assert.strictEqual(f.loop.length, 21);
+  assert.strictEqual(f.loop.filter((x) => x.inPeriod).length, report.PERIOD_ITEMS);
+  assert.strictEqual(f.loop[20].inPeriod, false);
+  assert.ok(f.loop.slice(0, 20).every((x) => x.inPeriod));
+  assert.strictEqual(f.period.end, iso(T0 + 20 * MIN));
+});
+
+test('the period ends at 28 days', () => {
+  const f = facts([planned(1, 0), planned(2, 29 * 24 * 60)]);
+  assert.strictEqual(f.period.end, iso(T0 + report.PERIOD_DAYS * report.DAY_MS));
+  assert.strictEqual(f.loop[0].inPeriod, true);
+  assert.strictEqual(f.loop[1].inPeriod, false);
+});
+
+test('item states follow the spec\'s words', () => {
+  const list = [
+    planned(1, 0), planned(2, 0), planned(3, 0), planned(4, 0), planned(5, 0), planned(6, 0), planned(7, 0),
+    ev('finished', { item: 1, at: iso(T0 + MIN) }),
+    ev('held', { item: 2, at: iso(T0 + MIN) }),
+    ev('held', { item: 3, at: iso(T0 + MIN) }), ev('decided', { item: 3, at: iso(T0 + 2 * MIN) }),
+    ev('held', { item: 4, station: 'accept', at: iso(T0 + MIN) }),
+    ev('stopped', { item: 5, at: iso(T0 + MIN) }), ev('decided', { item: 5, decision: 'stop', at: iso(T0 + 2 * MIN) }),
+    ev('decided', { item: 6, decision: 'take-out', at: iso(T0 + MIN) }),
+    ev('finished', { item: 7, station: 'build', step: 'implement', at: iso(T0 + MIN) }),
+  ];
+  const it = facts(list).items;
+  const get = (i) => it.get(`o/r#${i}`);
+  assert.strictEqual(get(1).merged, true);
+  assert.strictEqual(get(7).merged, false);
+  assert.strictEqual(get(2).heldNow, true);
+  assert.strictEqual(get(3).heldNow, false);
+  assert.strictEqual(get(4).waitingAccept, true);
+  assert.strictEqual(get(4).heldNow, false);
+  assert.strictEqual(get(5).stopped, true);
+  assert.strictEqual(get(6).takenOut, true);
+  assert.strictEqual(get(6).stopped, false);
+  assert.strictEqual(get(2).repo, 'o/r');
+  assert.strictEqual(get(2).number, 2);
+});
+
+test('held then decided is judged in time order, not file order', () => {
+  const decided = ev('decided', { at: iso(T0 + 2 * MIN) });
+  const held = ev('held', { at: iso(T0 + MIN) });
+  const f = facts([planned(1, 0), decided, held]);
+  assert.strictEqual(f.items.get('o/r#1').heldNow, false);
+});
+
+test('an item with no planned event is not taken but keeps its events', () => {
+  const f = facts([ev('held', { item: 9 })]);
+  assert.strictEqual(f.loop.length + f.named.length, 0);
+  assert.strictEqual(f.items.get('o/r#9').takenAt, null);
+  assert.strictEqual(f.items.get('o/r#9').events.length, 1);
+});
+
+test('no loop item yet', () => {
+  const f = facts([planned(10, 0, 'named')]);
+  assert.strictEqual(f.period, null);
+  assert.deepStrictEqual(f.loop, []);
+  assert.strictEqual(f.named.length, 1);
+  assert.strictEqual(report.itemFacts(read([]).events).now, null);
+  assert.strictEqual(report.itemFacts([]).now, null);
+});
+
+// ---- Task 2: points come from one function; the inputs are read from the folder ----
+const { stripComments, stripperVerdict, STRIPPER_VERDICT_MESSAGES } = require('../../helpers/strip-comments');
+const { readText } = require('../../helpers/read-skill');
+const EXAMPLE_WEIGHTS = JSON.parse(readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'weights.json')));
+const worker = (fields) => ({ model: 'sonnet', effort: 'medium', turns: 1, firstTurn: 1, tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }, ...fields });
+const withWorker = (fields) => ev('finished', { worker: worker(fields) });
+const M = 1e6;
+
+test('points come from pointsOf: a sonnet block with 1,000,000 output tokens weighs 0.8', () => {
+  const e = withWorker({ tokens: { input: 0, output: M, cacheWrite: 0, cacheRead: 0 } });
+  const out = report.weigh([e], EXAMPLE_WEIGHTS);
+  assert.ok(Math.abs(out.perEvent.get(e).points - 0.8) < 1e-9);
+  assert.strictEqual(out.perEvent.get(e).tokens, M);
+  assert.ok(Math.abs(out.perEvent.get(e).byKind.output - 0.8) < 1e-9);
+  assert.deepStrictEqual(out.unweighted, []);
+});
+
+test('byModel keys are weighed by family', () => {
+  const e = withWorker({ byModel: { 'claude-opus-4-1': { input: 0, output: M, cacheWrite: 0, cacheRead: 0 } } });
+  const out = report.weigh([e], EXAMPLE_WEIGHTS);
+  assert.ok(Math.abs(out.perEvent.get(e).points - 1.35) < 1e-9);
+});
+
+test('a model with no full weight entry adds no points and is named', () => {
+  const e = withWorker({ byModel: { 'claude-haiku-4': { input: 10, output: 0, cacheWrite: 0, cacheRead: 5 } } });
+  const out = report.weigh([e], EXAMPLE_WEIGHTS);
+  assert.strictEqual(out.perEvent.get(e).points, 0);
+  assert.deepStrictEqual(out.unweighted, ['haiku/cacheRead', 'haiku/input']);
+});
+
+test('no weights: tokens only', () => {
+  const e = withWorker({ tokens: { input: 3, output: 4, cacheWrite: 0, cacheRead: 5 } });
+  const row = report.weigh([e, ev('held')], null).perEvent.get(e);
+  assert.strictEqual(row.points, null);
+  assert.deepStrictEqual(row.byKind, { input: 3, output: 4, cacheWrite: 0, cacheRead: 5 });
+  assert.strictEqual(row.tokens, 12);
+  assert.deepStrictEqual(report.weigh([e], null).unweighted, []);
+});
+
+test('an event with no worker block is not weighed', () => {
+  const held = ev('held');
+  assert.strictEqual(report.weigh([held], EXAMPLE_WEIGHTS).perEvent.has(held), false);
+});
+
+test('inputs: missing, invalid and valid files', () => {
+  const dir = tmp();
+  const none = report.readInputs(dir);
+  assert.deepStrictEqual(none.weights, { missing: true });
+  assert.deepStrictEqual(none.baseline, { missing: true });
+  assert.strictEqual(none.eventsText, '');
+  fs.writeFileSync(path.join(dir, 'weights.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'baseline.json'), 'not json');
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), 'x\n');
+  const bad = report.readInputs(dir);
+  assert.match(bad.weights.invalid, /required/);
+  assert.ok(typeof bad.baseline.invalid === 'string' && bad.baseline.invalid.length > 0);
+  assert.strictEqual(bad.eventsText, 'x\n');
+  fs.writeFileSync(path.join(dir, 'weights.json'), JSON.stringify(EXAMPLE_WEIGHTS));
+  assert.deepStrictEqual(report.readInputs(dir).weights, { ok: EXAMPLE_WEIGHTS });
+});
+
+// AC5.1. Scope (spec Planning Decisions): plugin/bin/ and tools/. Recall limits: a name reached through a computed
+// property or a string-built require is not seen; the scan reads the names as words in stripped text.
+const WEIGHTS_READERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/shapes.js']);
+const POINTS_USERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/baseline.js']);
+const ALLOWED = {
+  'tools/engine-baseline.js': 'computes the baseline with the same weights (storyboard 15); its points still come from baseline.js pointsOf',
+};
+// A file that is not CommonJS cannot be judged by the stripper's compile oracle; it is scanned as raw text instead
+// (comments included, so the scan only over-reports). Removal condition: the file stops being an ES module.
+const RAW_SCANNED = new Set(['tools/review-replay/replay.workflow.js']);
+const walkJs = (dir, out = []) => {
+  for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, d.name);
+    if (d.isDirectory()) { if (d.name !== 'node_modules') walkJs(p, out); } else if (d.name.endsWith('.js')) out.push(p);
+  }
+  return out;
+};
+function scanPoints(name, raw) {
+  let stripped = stripComments(raw);
+  const offenders = [];
+  const verdict = stripperVerdict(raw, stripped);
+  if (verdict === 'unparseable' && RAW_SCANNED.has(name)) stripped = raw;
+  else if (verdict !== 'ok') offenders.push(`${name}: ${STRIPPER_VERDICT_MESSAGES[verdict]}`);
+  if (/\bvalidateWeights\b/.test(stripped) && !WEIGHTS_READERS.has(name) && !Object.hasOwn(ALLOWED, name)) offenders.push(`${name}: names validateWeights`);
+  if (/\bpointsOf\b/.test(stripped) && !POINTS_USERS.has(name)) offenders.push(`${name}: names pointsOf`);
+  return offenders;
+}
+
+test('AC5.1: points are computed in one function only', () => {
+  const binFiles = walkJs(path.join(ROOT, 'plugin', 'bin'));
+  const toolFiles = walkJs(path.join(ROOT, 'tools'));
+  const files = [...binFiles, ...toolFiles];
+  // Floors sit just under today's counts (748 and 55); raise them when files are added, never lower them.
+  assert.ok(binFiles.length >= 740, `only ${binFiles.length} plugin/bin files walked; the walk stopped finding the tree`);
+  assert.ok(toolFiles.length >= 50, `only ${toolFiles.length} tools files walked; the walk stopped finding the tree`);
+  const offenders = [];
+  const texts = new Map();
+  for (const file of files) {
+    const name = path.relative(ROOT, file).split(path.sep).join('/');
+    const raw = readText(file);
+    texts.set(name, raw);
+    offenders.push(...scanPoints(name, raw));
+  }
+  assert.deepStrictEqual(offenders, []);
+  for (const name of RAW_SCANNED) {
+    assert.ok(texts.has(name), `${name} is raw-scanned but the walk did not read it`);
+    assert.strictEqual(stripperVerdict(texts.get(name), stripComments(texts.get(name))), 'unparseable', `${name} no longer needs the raw-scan carve-out`);
+  }
+  const mine = stripComments(texts.get('plugin/bin/lib/engine/report.js'));
+  assert.match(mine, /\bvalidateWeights\b/);
+  assert.match(mine, /\bpointsOf\b/);
+  for (const name of Object.keys(ALLOWED)) assert.ok(texts.has(name), `${name} is allowed by name but does not exist`);
+});
+
+test('AC5.1 go-red: the matcher flags a planted weights import and ignores a comment', () => {
+  assert.strictEqual(scanPoints('plugin/bin/lib/engine/status.js', "const { validateWeights } = require('./shapes');").length, 1);
+  assert.strictEqual(scanPoints('plugin/bin/lib/engine/status.js', '/* validateWeights */').length, 0);
+  assert.strictEqual(scanPoints('plugin/bin/lib/engine/status.js', 'const p = pointsOf(t, w);').length, 1);
+  // An unparseable file outside RAW_SCANNED is an offender; inside it, it is scanned as raw text instead.
+  assert.strictEqual(scanPoints('plugin/bin/lib/engine/status.js', 'export const x = 1;').length, 1);
+  assert.strictEqual(scanPoints('tools/review-replay/replay.workflow.js', 'export const x = 1;').length, 0);
+  assert.strictEqual(scanPoints('tools/review-replay/replay.workflow.js', 'export const x = pointsOf;').length, 1);
+});
+
+// ---- Task 3: the measure and the guards ----
+const { median: medianOf, THIN_BELOW, validateBaseline, RULE } = require(path.join(LIB, 'engine', 'baseline'));
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+const at = (minutes) => iso(T0 + minutes * MIN);
+// A worker block of `points` weekly points: sonnet output weighs 0.8 per million tokens.
+const work = (item, points, minutes = 1, fields = {}) => ev('finished', {
+  item, station: 'build', step: 'implement', at: at(minutes),
+  worker: worker({ tokens: { input: 0, output: Math.round((points / 0.8) * M), cacheWrite: 0, cacheRead: 0 }, rewritten: 0 }), ...fields,
+});
+const land = (item, minutes = 2) => ev('finished', { item, at: at(minutes) });
+// `count` merged items of `points` each, numbered from `from`.
+const mergedItems = (count, points, { from = 1, mode = 'loop' } = {}) => {
+  const out = [];
+  for (let i = from; i < from + count; i++) out.push(planned(i, 0, mode), work(i, points), land(i));
+  return out;
+};
+const baselineOf = (points, weightsDate = EXAMPLE_WEIGHTS.measured) => {
+  const obj = {
+    v: 1, median: medianOf(points), date: '2026-11-30', rule: RULE, weights: weightsDate,
+    thin: points.length < THIN_BELOW, skipped: [],
+    records: points.map((p, i) => ({
+      record: i + 1, pr: i + 1, mergedAt: at(0), runId: `r${i}`, sessionId: `s${i}`, points: p,
+      tokens: { sonnet: { input: 0, output: 1, cacheWrite: 0, cacheRead: 0 } }, unweighted: [],
+    })),
+  };
+  assert.deepStrictEqual(validateBaseline(obj).errors || [], []);
+  return { ok: obj };
+};
+const tenAt = (v) => Array(10).fill(v);
+const fig = (list, { weights = { ok: EXAMPLE_WEIGHTS }, base = baselineOf(tenAt(1.0)) } = {}) => {
+  const evs = read(list).events;
+  return report.figures({
+    facts: report.itemFacts(evs), weighed: report.weigh(evs, weights.ok || null), weights, baseline: base, process: proc,
+  });
+};
+
+// Ten merged loop items with a median of 0.2: counting one more item of 5.0 among them would make it 0.3.
+const tenSplit = () => [...mergedItems(5, 0.1), ...mergedItems(5, 0.3, { from: 6 })];
+
+test('AC2.1: named items are not in the median', () => {
+  const f = fig([...tenSplit(), ...mergedItems(2, 5, { from: 50, mode: 'named' })]);
+  near(f.measure.median, 0.2);
+});
+
+test('AC2.2: named items are printed apart, and the engine count is loop items only', () => {
+  const f = fig([...mergedItems(10, 0.1), ...mergedItems(2, 5, { from: 50, mode: 'named' })]);
+  assert.strictEqual(f.named.count, 2);
+  near(f.named.median, 5);
+  assert.strictEqual(f.engineLoopMerged, 10);
+  assert.strictEqual(f.engineMerged.size, 12);
+  assert.ok(f.engineMerged.has('o/r#50') && f.engineMerged.has('o/r#51'));
+});
+
+for (const [name, end] of [['held', ev('held', { item: 99, at: at(3) })], ['stopped', ev('stopped', { item: 99, at: at(3) })]]) {
+  test(`AC3.1: a ${name} item is in the total spend`, () => {
+    const f = fig([...mergedItems(10, 0.1), planned(99, 0), work(99, 1.0), end]);
+    near(f.guards.totalSpend, 0.2);
+  });
+  test(`AC3.2: a ${name} item is not in the median`, () => {
+    const f = fig([...tenSplit(), planned(99, 0), work(99, 5.0), end]);
+    near(f.measure.median, 0.2);
+  });
+}
+
+test('AC4.1: too few items', () => {
+  const few = fig(mergedItems(9, 0.1));
+  assert.ok(few.measure.notices.includes('too few items to read the bar'));
+  assert.strictEqual(few.measure.verdict, null);
+  const enough = fig(mergedItems(10, 0.1));
+  assert.ok(!enough.measure.notices.includes('too few items to read the bar'));
+  assert.strictEqual(enough.measure.verdict, 'met');
+});
+
+test('AC4.2: thin baseline', () => {
+  const thin = fig(mergedItems(10, 0.1), { base: baselineOf(Array(9).fill(1.0)) });
+  assert.ok(thin.measure.notices.includes('the baseline is thin: 9 records; the bar is not readable'));
+  assert.strictEqual(thin.measure.verdict, null);
+  const full = fig(mergedItems(10, 0.1));
+  assert.ok(!full.measure.notices.some((n) => /thin/.test(n)));
+  assert.strictEqual(full.measure.verdict, 'met');
+});
+
+test('AC4.3: tokens only', () => {
+  const none = fig(mergedItems(10, 0.1), { weights: { missing: true } });
+  assert.ok(none.measure.notices.includes('no weights file: tokens only'));
+  assert.strictEqual(none.measure.unit, 'tokens');
+  assert.strictEqual(none.measure.median, 125000);
+  assert.strictEqual(none.measure.verdict, null);
+  const weighed = fig(mergedItems(10, 0.1));
+  assert.deepStrictEqual(weighed.measure.notices, []);
+  assert.strictEqual(weighed.measure.unit, 'points');
+  const bad = fig(mergedItems(10, 0.1), { weights: { invalid: 'v is required' } });
+  assert.deepStrictEqual(bad.measure.notices, ['weights.json is not valid (v is required): tokens only']);
+});
+
+test('notices print in order', () => {
+  const f = fig(mergedItems(9, 0.1), { weights: { missing: true }, base: baselineOf(Array(9).fill(1.0)) });
+  assert.deepStrictEqual(f.measure.notices, [
+    'no weights file: tokens only', 'too few items to read the bar', 'the baseline is thin: 9 records; the bar is not readable',
+  ]);
+});
+
+test('a baseline weighed with other weights is not read', () => {
+  const other = fig(mergedItems(10, 0.1), { base: baselineOf(tenAt(1.0), '2026-11-01') });
+  assert.deepStrictEqual(other.measure.notices, ['the baseline was weighed with other weights (2026-11-01 against 2026-11-28); the bar is not readable']);
+  assert.strictEqual(other.measure.verdict, null);
+  assert.strictEqual(other.guards.verdict, null);
+  const same = fig(mergedItems(10, 0.1));
+  assert.deepStrictEqual(same.measure.notices, []);
+});
+
+test('the bar: met and missed', () => {
+  const met = fig(mergedItems(10, 0.1));
+  near(met.measure.bar, 0.2);
+  assert.strictEqual(met.measure.verdict, 'met');
+  assert.strictEqual(met.guards.verdict, 'met');
+  const missed = fig(mergedItems(10, 0.3));
+  assert.strictEqual(missed.measure.verdict, 'missed');
+  assert.strictEqual(missed.guards.verdict, 'missed');
+});
+
+test('the loop\'s time is split by the rule', () => {
+  const f = fig([
+    planned(1, 0),
+    ev('paused', { item: null, by: 'maintainer', text: 'p', at: at(0) }),
+    ev('resumed', { item: null, by: 'maintainer', text: 'r', at: at(10) }),
+    ev('started', { item: 1, station: 'build', step: 'implement', try: 1, due: at(50), at: at(10) }),
+    ev('held', { item: 2, at: at(20) }),
+    work(1, 0.1, 40),
+    ev('decided', { item: 2, at: at(60) }),
+    ev('waiting', { item: 3, reason: 'tokens', at: at(60) }),
+    ev('interrupted', { item: 3, at: at(70) }),
+    land(1, 100),
+  ]);
+  assert.deepStrictEqual(f.guards.time, { working: 30, waitingForYou: 20, waitingForTokens: 10, paused: 10, nothingToTake: 30 });
+});
+
+test('a zero-length loop gives no time split', () => {
+  const f = fig([planned(1, 0)]);
+  assert.deepStrictEqual(f.guards.time, { working: null, waitingForYou: null, waitingForTokens: null, paused: null, nothingToTake: null });
+});
+
+test('refused at admit counts each item once under its latest reason', () => {
+  const f = fig([
+    planned(3, 0),
+    ev('refused', { item: 1, reason: 'blocked', at: at(1) }), ev('refused', { item: 1, reason: 'not-small', at: at(2) }),
+    ev('refused', { item: 2, reason: 'blocked', at: at(3) }),
+  ]);
+  assert.deepStrictEqual(f.guards.refused, { count: 2, of: 3, byReason: [['blocked', 1], ['not-small', 1]] });
+});
+
+test('trips back by reason, in the report\'s order, zeros left out', () => {
+  const back = (reason, minutes) => ev('sent-back', { item: 1, to: 'build', reason, at: at(minutes) });
+  const f = fig([planned(1, 0), back('conflict', 1), back('finding', 2), back('tests-failed', 3), back('finding', 4)]);
+  assert.deepStrictEqual(f.guards.tripsBack, [['tests-failed', 1], ['finding', 2], ['conflict', 1]]);
+  assert.strictEqual(f.guards.dearestItem.tripsBack, 4);
+});
+
+test('accepted without a change', () => {
+  const decide = (item, decision, minutes) => ev('decided', { item, station: 'accept', decision, at: at(minutes) });
+  const f = fig([
+    planned(1, 0), planned(2, 0), planned(3, 0),
+    decide(1, 'accept', 1),
+    decide(2, 'change', 1), decide(2, 'accept', 2),
+    ev('held', { item: 3, station: 'accept', at: at(1) }),
+  ]);
+  assert.deepStrictEqual(f.guards.accepted, { withoutChange: 1, answered: 2, waiting: 1 });
+});
+
+test('rewritten share and first turn', () => {
+  const block = (item, firstTurn, minutes) => ev('finished', {
+    item, station: 'build', step: 'implement', at: at(minutes),
+    worker: worker({ firstTurn, rewritten: 50, tokens: { input: 1000, output: 7, cacheWrite: 1000, cacheRead: 3000 } }),
+  });
+  const f = fig([planned(1, 0), block(1, 4, 1), block(1, 8, 2)]);
+  near(f.guards.rewritten.pct, 1);
+  assert.strictEqual(f.guards.rewritten.trialPct, proc.fit.trialRewrittenShare * 100);
+  assert.deepStrictEqual(f.guards.firstTurn, [['build.implement', 6], ['review.read', null]]);
+  assert.strictEqual(f.guards.fixedLoad, proc.fit.fixedLoad);
+});
+
+// ---- Task 3 fix round 1 ----
+const twentyOneLoop = (first = 0) => Array.from({ length: 21 }, (_, i) => planned(i + 1, first + i));
+
+test('dearest step is one step of one item summed over its tries', () => {
+  const f = fig([
+    planned(1, 0), work(1, 0.1, 1), work(1, 0.2, 2), work(1, 0.25, 3, { station: 'review', step: 'read' }),
+  ]);
+  near(f.guards.dearestStep, 0.3);
+});
+
+test('named items taken after the period end are left out', () => {
+  const f = fig([...twentyOneLoop(), ...mergedItems(1, 5, { from: 50, mode: 'named' }), planned(51, 30, 'named'), work(51, 9, 31), land(51, 32)]);
+  assert.strictEqual(f.named.count, 1);
+  near(f.named.median, 5);
+});
+
+test('with no period, every named item is counted', () => {
+  const f = fig([...mergedItems(2, 5, { from: 50, mode: 'named' })]);
+  assert.strictEqual(f.named.count, 2);
+});
+
+test('time split: paused wins over working', () => {
+  const f = fig([
+    planned(1, 0),
+    ev('paused', { item: null, by: 'maintainer', text: 'p', at: at(0) }),
+    ev('started', { item: 1, station: 'build', step: 'implement', try: 1, due: at(50), at: at(10) }),
+    ev('resumed', { item: null, by: 'maintainer', text: 'r', at: at(20) }),
+    work(1, 0.1, 30), land(1, 40),
+  ]);
+  assert.deepStrictEqual(f.guards.time, { working: 25, waitingForYou: 0, waitingForTokens: 0, paused: 50, nothingToTake: 25 });
+});
+
+test('time split: waiting for tokens wins over waiting for you', () => {
+  const f = fig([
+    planned(1, 0), ev('held', { item: 2, at: at(0) }), ev('decided', { item: 2, at: at(20) }),
+    ev('waiting', { item: 3, reason: 'tokens', at: at(10) }), ev('interrupted', { item: 3, at: at(30) }), land(1, 40),
+  ]);
+  assert.deepStrictEqual(f.guards.time, { working: 0, waitingForYou: 25, waitingForTokens: 50, paused: 0, nothingToTake: 25 });
+});
+
+test('time split: a repo-scope token wait ends at the next non-waiting event of that repo', () => {
+  const f = fig([
+    planned(1, 0), ev('waiting', { item: null, reason: 'no-allowance', at: at(0) }),
+    ev('refused', { repo: 'x/y', item: 5, reason: 'blocked', at: at(10) }),
+    ev('waiting', { item: 7, reason: 'setup', at: at(15) }),
+    ev('refused', { item: 6, reason: 'blocked', at: at(20) }), land(1, 40),
+  ]);
+  assert.strictEqual(f.guards.time.waitingForTokens, 50);
+  assert.strictEqual(f.guards.time.nothingToTake, 50);
+});
+
+test('time split: a machine-scope token wait ends at the next non-waiting event of any scope', () => {
+  const f = fig([
+    planned(1, 0), ev('waiting', { repo: null, item: null, reason: 'tokens', at: at(0) }),
+    ev('waiting', { item: 7, reason: 'setup', at: at(10) }),
+    ev('refused', { repo: 'x/y', item: 5, reason: 'blocked', at: at(20) }), land(1, 40),
+  ]);
+  assert.strictEqual(f.guards.time.waitingForTokens, 50);
+  assert.strictEqual(f.guards.time.nothingToTake, 50);
+});
+
+test('header day counts from period start, capped at 28', () => {
+  assert.strictEqual(fig([planned(1, 0), land(1, 2 * 24 * 60 + 60)]).header.day, 3);
+  assert.strictEqual(fig([planned(1, 0)]).header.day, 1);
+  assert.strictEqual(fig([planned(1, 0), land(1, 40 * 24 * 60)]).header.day, 28);
+});
+
+test('header models and whether they changed', () => {
+  const same = fig([ev('planned', { item: 1, models: { implement: 'sonnet' } }), ev('planned', { item: 2, models: { implement: 'sonnet' } })]);
+  assert.deepStrictEqual(same.header.models, [['implement', 'sonnet']]);
+  assert.strictEqual(same.header.modelsUnchanged, true);
+  const changed = fig([ev('planned', { item: 1, models: { implement: 'sonnet' } }), ev('planned', { item: 2, models: { implement: 'opus' } })]);
+  assert.strictEqual(changed.header.modelsUnchanged, false);
+});
+
+test('questions per merged item count held events, accept holds included', () => {
+  const f = fig([...mergedItems(10, 0.1), ev('held', { item: 1, at: at(3) }), ev('held', { item: 2, at: at(3) }),
+    ev('held', { item: 3, station: 'accept', at: at(3) })]);
+  near(f.guards.questions, 0.3);
+});
+
+test('worker starts per merged item: median and most', () => {
+  const start = (item, step = 'implement', station = 'build') => ev('started', { item, station, step, try: 1, due: at(9), at: at(1) });
+  const f = fig([...mergedItems(3, 0.1), start(1), start(2), start(2), start(2, 'read', 'review'), start(1, 'land', 'merge'),
+    planned(4, 0), start(4), start(4), start(4), start(4)]);
+  assert.deepStrictEqual(f.guards.starts, { median: 1, most: 3 });
+});
+
+test('held for a gap', () => {
+  const f = fig([planned(1, 0), planned(2, 0), planned(3, 0), ev('held', { item: 1, reason: 'gap', at: at(1) }),
+    ev('held', { item: 2, reason: 'ceiling', at: at(1) })]);
+  assert.deepStrictEqual(f.guards.gap, { held: 1, of: 3 });
+});
+
+test('engine merges count only inside the period window', () => {
+  const f = fig([
+    ...twentyOneLoop(10), land(1, 25), land(2, 35),
+    planned(50, 0, 'named'), land(50, 5),
+  ]);
+  assert.deepStrictEqual([...f.engineMerged], ['o/r#1']);
+});
+
+test('the period end is exclusive for named items and engine merges, as for the loop items', () => {
+  // The 21st loop item is taken at minute 20, so the period ends there; a later event puts now past the end.
+  const f = fig([...twentyOneLoop(), planned(50, 20, 'named'), land(1, 20), land(2, 19), land(3, 30)]);
+  assert.strictEqual(f.named.count, 0);
+  assert.deepStrictEqual([...f.engineMerged], ['o/r#2']);
+  assert.strictEqual(f.engineLoopMerged, 1);
+});
+
+// ---- Task 4: the render, the lane count and `engine report` ----
+const engineCli = require(path.join(ROOT, 'plugin', 'bin', 'engine.js'));
+const EXAMPLES = path.join(ROOT, 'plugin', 'engine', 'examples');
+const EXPECTED = path.join(__dirname, 'fixtures', 'report-expected.txt');
+const TEN_RECORDS = Array.from({ length: 10 }, (_, i) => Number((0.4 + i * 0.02).toFixed(2)));
+const baselineText = (points = TEN_RECORDS) => JSON.stringify({ ...baselineOf(points).ok, date: '2026-12-08' });
+// An engine folder; `files` maps a file name to its text.
+const engineFolder = (files = {}) => {
+  const dir = tmp();
+  for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), content);
+  return dir;
+};
+const exampleFolder = (extra = {}) => engineFolder({
+  'events.jsonl': readText(path.join(EXAMPLES, 'events.jsonl')),
+  'weights.json': readText(path.join(EXAMPLES, 'weights.json')),
+  'baseline.json': baselineText(),
+  ...extra,
+});
+const listing = (dir) => fs.readdirSync(dir).sort().map((f) => [f, readText(path.join(dir, f))]);
+const issueLine = (number, closedAt, reason = 'completed') => JSON.stringify({ number, closed_at: closedAt, state_reason: reason });
+const reportDeps = (dir, github) => {
+  const out = [];
+  const calls = [];
+  const api = typeof github === 'function' ? github : () => github;
+  return {
+    out, calls,
+    deps: {
+      env: { CLAUDE_TWEAKS_ENGINE_DIR: dir }, stdout: (s) => out.push(s),
+      createGithub: ({ host }) => { calls.push({ host }); return { api: (args) => { calls.push({ args }); return api(args); } }; },
+    },
+  };
+};
+const twoIssues = { stdout: `${issueLine(11, '2026-12-09T10:00:00Z')}\n${issueLine(12, '2026-12-09T12:00:00Z')}\n`, failure: null, status: null };
+const runOnce = async (dir, github = twoIssues) => {
+  const r = reportDeps(dir, github);
+  const code = await report.runReport([], r.deps);
+  return { code, text: r.out.join(''), calls: r.calls };
+};
+
+test('AC1.1: the report computed from the example events matches the checked-in output', async () => {
+  const r = await runOnce(exampleFolder());
+  assert.strictEqual(r.code, 0);
+  assert.strictEqual(r.text, readText(EXPECTED));
+});
+
+test('AC6.1: the report writes nothing to GitHub', async () => {
+  const r = await runOnce(exampleFolder());
+  const argvs = r.calls.filter((c) => c.args).map((c) => c.args);
+  assert.ok(argvs.length > 0);
+  for (const a of argvs) {
+    const method = a.indexOf('--method');
+    assert.ok(method === -1 || a[method + 1] === 'GET', a.join(' '));
+    for (const flag of ['-f', '-F', '--field', '--raw-field', '--input']) assert.ok(!a.includes(flag), `${flag} in ${a.join(' ')}`);
+  }
+});
+
+test('AC6.2: the report writes nothing to the events file', async () => {
+  const dir = exampleFolder();
+  const before = listing(dir);
+  await runOnce(dir);
+  assert.deepStrictEqual(listing(dir), before);
+});
+
+test('the lane count takes completed closes in the period that the engine did not merge', () => {
+  const lines = [issueLine(1, '2026-12-09T10:00:00Z'), issueLine(2, '2026-12-09T10:00:00Z', 'not_planned'), issueLine(3, '2026-12-30T10:00:00Z'), issueLine(4, '2026-12-09T10:00:00Z')];
+  const github = { api: () => ({ stdout: lines.join('\n'), failure: null, status: null }) };
+  const got = report.laneCount({ github, repos: ['o/r'], since: '2026-12-09T00:00:00.000Z', until: '2026-12-10T00:00:00.000Z', engineMerged: new Set(['o/r#4']) });
+  assert.deepStrictEqual(got, { v6: 1 });
+});
+
+test('GitHub unread: the lane line says so', async () => {
+  const lane = (r) => r.text.split('\n').find((l) => l.startsWith('small items merged'));
+  const thrown = await runOnce(exampleFolder(), () => { throw new Error('no credential'); });
+  assert.match(lane(thrown), /engine 0 · v6 session lane not read \(no credential\)$/);
+  assert.strictEqual(thrown.code, 0);
+  for (const bad of [{ stdout: null, failure: 'x', status: null }, { stdout: '', failure: null, status: 403 }, { stdout: 'not json\n', failure: null, status: null }]) {
+    const r = await runOnce(exampleFolder(), bad);
+    assert.match(lane(r), /engine 0 · v6 session lane not read \(.+\)$/);
+  }
+});
+
+test('GitHub unread: the reason is named, collapsed, and a fault in the report propagates', async () => {
+  const lane = (r) => r.text.split('\n').find((l) => l.startsWith('small items merged'));
+  const noCred = reportDeps(exampleFolder(), twoIssues);
+  noCred.deps.createGithub = () => { throw new Error('no credential'); };
+  await report.runReport([], noCred.deps);
+  assert.match(noCred.out.join('').split('\n').find((l) => l.startsWith('small items merged')), /not read \(no credential\)$/);
+  assert.match(lane(await runOnce(exampleFolder(), { stdout: null, failure: 'x', status: null })), /not read \(x\)$/);
+  assert.match(lane(await runOnce(exampleFolder(), { stdout: '', failure: null, status: 502 })), /not read \(HTTP 502\)$/);
+  const long = lane(await runOnce(exampleFolder(), () => { throw new Error('y'.repeat(300)); }));
+  assert.ok(long.length < 200, String(long.length));
+  const fault = reportDeps(exampleFolder(), () => { throw new TypeError('bug'); });
+  await assert.rejects(report.runReport([], fault.deps), TypeError);
+  const faultCreate = reportDeps(exampleFolder(), twoIssues);
+  faultCreate.deps.createGithub = () => { throw new ReferenceError('bug'); };
+  await assert.rejects(report.runReport([], faultCreate.deps), ReferenceError);
+});
+
+test('AC4.4: each notice line appears only under its condition', async () => {
+  const count = (t, s) => t.split(s).length - 1;
+  const base = await runOnce(exampleFolder());
+  assert.strictEqual(count(base.text, 'too few items to read the bar'), 1);
+  assert.match(base.text, /^ {2}the bar: .*0\.098 {4}too few items to read the bar$/m);
+  assert.ok(!/^ {2}too few items to read the bar$/m.test(base.text));
+  assert.ok(!/the bar: .*not read/.test(base.text));
+  assert.strictEqual(count(base.text, 'no weights file: tokens only'), 0);
+  assert.strictEqual(count(base.text, 'the baseline is thin'), 0);
+  const noWeights = exampleFolder();
+  fs.rmSync(path.join(noWeights, 'weights.json'));
+  assert.strictEqual(count((await runOnce(noWeights)).text, 'no weights file: tokens only'), 1);
+  const thin = await runOnce(exampleFolder({ 'baseline.json': baselineText(TEN_RECORDS.slice(0, 9)) }));
+  assert.strictEqual(count(thin.text, 'the baseline is thin'), 1);
+  const full = await runOnce(engineFolder({
+    'events.jsonl': text(mergedItems(10, 0.05)), 'weights.json': readText(path.join(EXAMPLES, 'weights.json')), 'baseline.json': baselineText(),
+  }));
+  for (const s of ['no weights file: tokens only', 'too few items to read the bar', 'the baseline is thin']) assert.strictEqual(count(full.text, s), 0, s);
+  assert.match(full.text, /met so far/);
+});
+
+test('too few items with another reason keeps not read and prints every notice once', async () => {
+  const thin = await runOnce(exampleFolder({ 'baseline.json': baselineText(TEN_RECORDS.slice(0, 9)) }));
+  assert.match(thin.text, /^ {2}the bar: .*not read$/m);
+  assert.strictEqual(thin.text.split('too few items to read the bar').length - 1, 1);
+  assert.ok(/^ {2}too few items to read the bar$/m.test(thin.text));
+});
+
+test('held and stopped spend is named in the total spend line only when there is some', async () => {
+  const line = (s) => s.split('\n').find((l) => l.startsWith('  total spend'));
+  const heldEvents = [...mergedItems(10, 0.1), planned(99, 0), work(99, 1.0), ev('held', { item: 99, at: at(3) })];
+  near(fig(heldEvents).guards.heldStoppedSpend, 1.0);
+  const stopped = fig([...mergedItems(10, 0.1), planned(99, 0), work(99, 0.5), ev('stopped', { item: 99, at: at(3) })]);
+  near(stopped.guards.heldStoppedSpend, 0.5);
+  assert.strictEqual(fig(mergedItems(10, 0.1)).guards.heldStoppedSpend, null);
+  const dir = (list, withWeights = true) => engineFolder({
+    'events.jsonl': text(list), 'baseline.json': baselineText(),
+    ...(withWeights ? { 'weights.json': readText(path.join(EXAMPLES, 'weights.json')) } : {}),
+  });
+  const held = await runOnce(dir(heldEvents));
+  assert.match(line(held.text), /held and stopped items included · held and stopped items' 1\.000 included/);
+  const none = await runOnce(dir(mergedItems(10, 0.1)));
+  assert.ok(!line(none.text).includes("held and stopped items'"));
+  const tokens = await runOnce(dir(heldEvents, false));
+  assert.match(line(tokens.text), /held and stopped items' 1,250,000 included/);
+});
+
+test('no loop item yet renders without throwing', async () => {
+  const r = await runOnce(engineFolder());
+  assert.strictEqual(r.code, 0);
+  assert.strictEqual(r.text.split('\n')[0], 'the loop has taken no item yet');
+  assert.ok(r.text.includes('baseline: no baseline.json yet; the bar is not readable'));
+  assert.ok(r.text.includes('events read 0 · malformed 0 · of an unknown kind 0'));
+});
+
+test('an invalid baseline, a malformed line and an unknown kind are named', async () => {
+  const dir = engineFolder({ 'events.jsonl': `not json\n${JSON.stringify({ ...ev('planned'), kind: 'dance' })}\n`, 'baseline.json': '{"v":2}' });
+  const r = await runOnce(dir);
+  assert.match(r.text, /baseline: baseline\.json is not valid \(.+\); the bar is not readable/);
+  assert.match(r.text, /events read 2 · malformed 1 · of an unknown kind 1/);
+  assert.match(r.text, /^ {2}line 1: .+$/m);
+  assert.ok(r.text.includes('  line 2: kind dance is not one the report knows'));
+});
+
+test('engine report takes no argument', async () => {
+  const out = [];
+  const code = await engineCli.run(['report', 'x'], { stdout: (s) => out.push(s), guardOutput: null });
+  assert.strictEqual(code, 2);
+  assert.strictEqual(out.join(''), 'usage: engine report\n');
+});
+
+test('the example run makes one lane read, with the period start encoded', async () => {
+  const r = await runOnce(exampleFolder());
+  const argvs = r.calls.filter((c) => c.args).map((c) => c.args);
+  assert.deepStrictEqual(argvs, [[
+    '--paginate',
+    `repos/thn-inc/claude-tweaks/issues?state=closed&labels=size:low&since=${encodeURIComponent('2026-12-09T09:08:01.120Z')}&per_page=100`,
+    '--jq', '.[] | select(.pull_request == null) | {number, closed_at, state_reason}',
+  ]]);
+});
+
+test('laneCount encodes a since with an offset', () => {
+  const seen = [];
+  const github = { api: (a) => { seen.push(a); return { stdout: '', failure: null, status: null }; } };
+  report.laneCount({ github, repos: ['o/r'], since: '2026-12-09T09:00:00+01:00', until: '2026-12-10T00:00:00Z', engineMerged: new Set() });
+  assert.ok(seen[0][1].includes('since=2026-12-09T09%3A00%3A00%2B01%3A00&'), seen[0][1]);
+});
+
+test('an invalid weights file notice is collapsed to 160 characters', async () => {
+  const dir = exampleFolder({ 'weights.json': JSON.stringify({ v: 1, junk: 'x'.repeat(400) }) });
+  const r = await runOnce(dir);
+  const line = r.text.split('\n').find((l) => l.includes('weights.json is not valid'));
+  assert.ok(line, r.text);
+  assert.ok(line.length < 260, String(line.length));
+});
+
+// ---- review fixes ----
+const laneLine = (t) => t.split('\n').find((l) => l.startsWith('small items merged'));
+const weightsFile = () => readText(path.join(EXAMPLES, 'weights.json'));
+
+test('text from the events file reaches the terminal with no control character', async () => {
+  const list = [
+    ev('planned', { repo: 'o/r\u001b[2J', item: 1, models: { implement: 'son\u001b[31mnet' } }),
+    { ...ev('planned', { item: 2 }), kind: 'da\u001b]0;xnce' },
+  ];
+  const r = await runOnce(engineFolder({ 'events.jsonl': text(list) }));
+  assert.ok(!/[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(r.text), JSON.stringify(r.text));
+  assert.ok(r.text.includes('  line 2: kind da ]0;xnce is not one the report knows'), r.text);
+  assert.ok(r.text.includes('  models: implement son [31mnet'), r.text);
+});
+
+test('a model weights.json has no entry for is printed as no weight for it', async () => {
+  const haiku = ev('finished', {
+    item: 1, station: 'build', step: 'implement', at: at(1),
+    worker: worker({ byModel: { 'claude-haiku-4': { input: 10, output: 0, cacheWrite: 0, cacheRead: 5 } }, rewritten: 0 }),
+  });
+  const r = await runOnce(engineFolder({ 'events.jsonl': text([planned(1, 0), haiku]), 'weights.json': weightsFile() }));
+  const lines = r.text.split('\n');
+  assert.ok(lines.includes('  no weight for haiku/cacheRead'), r.text);
+  assert.ok(lines.includes('  no weight for haiku/input'), r.text);
+});
+
+test('a repository that is not owner/name is not sent to GitHub', async () => {
+  for (const slug of ['../x', 'o/..', 'o/.', '.o/r', 'o/r?state=open', 'o/r/x', 'o', 'o/r x']) {
+    let called = false;
+    const got = report.laneCount({
+      githubFor: () => { called = true; return { api: () => ({ stdout: '', failure: null, status: null }) }; },
+      repos: [slug], since: at(0), until: at(10), engineMerged: new Set(),
+    });
+    assert.strictEqual(got.v6, null, slug);
+    assert.match(got.reason, /is not an owner\/name repository$/, slug);
+    assert.strictEqual(called, false, slug);
+  }
+  const ok = report.laneCount({ github: { api: () => ({ stdout: '', failure: null, status: null }) }, repos: ['my-org/.github'], since: at(0), until: at(10), engineMerged: new Set() });
+  assert.deepStrictEqual(ok, { v6: 0 });
+  const r = await runOnce(engineFolder({ 'events.jsonl': text([ev('planned', { repo: '../x', item: 1 })]) }));
+  assert.match(laneLine(r.text), /v6 session lane not read \(\.\.\/x is not an owner\/name repository\)$/);
+  assert.deepStrictEqual(r.calls.filter((c) => c.args), []);
+});
+
+test('each repository is read on its own host: the checkout\'s, else the one it was named on, else github.com', async () => {
+  const named = JSON.stringify([{ repo: 'thn-inc/claude-tweaks', number: 1, unchecked: false, taken: true, host: 'ghe.example.com' }]);
+  const fromNamed = await runOnce(exampleFolder({ 'named-items.json': named }));
+  assert.deepStrictEqual(fromNamed.calls.filter((c) => c.host), [{ host: 'ghe.example.com' }]);
+  const plain = await runOnce(exampleFolder());
+  assert.deepStrictEqual(plain.calls.filter((c) => c.host), [{ host: 'github.com' }]);
+  const r = reportDeps(exampleFolder({ 'named-items.json': named }), twoIssues);
+  r.deps.checkoutOrigin = () => ({ spec: { owner: 'thn-inc', repo: 'claude-tweaks', host: 'git.example.org' }, refusal: null });
+  await report.runReport([], r.deps);
+  assert.deepStrictEqual(r.calls.filter((c) => c.host), [{ host: 'git.example.org' }]);
+  const bad = await runOnce(exampleFolder({ 'named-items.json': '{' }));
+  assert.match(laneLine(bad.text), /v6 session lane not read \(named-items\.json does not parse/);
+});
+
+test('a named item the engine merged is counted neither as engine nor as v6 session lane', async () => {
+  const list = [...mergedItems(1, 0.1), ...mergedItems(1, 5, { from: 50, mode: 'named' })];
+  const closes = { stdout: `${issueLine(50, at(1))}\n${issueLine(77, at(1))}\n`, failure: null, status: null };
+  const r = await runOnce(engineFolder({ 'events.jsonl': text(list) }), closes);
+  assert.match(laneLine(r.text), /engine 1 · v6 session lane 1$/);
+  assert.match(r.text, /^named by the maintainer, not counted above +1 items,/m);
+});

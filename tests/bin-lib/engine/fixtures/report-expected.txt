@@ -1,0 +1,34 @@
+items the loop took since its first on 2026-12-09 · 1 of 20 · day 1 of 28
+  claude-tweaks 1
+  merged 0 · waiting at Accept 0 · held 0 · stopped 0 · taken out 0
+  models: implement sonnet/medium · read opus/medium · unchanged in the period
+  weights of 2026-11-28
+
+  median weekly points per merged item        —
+  baseline: v6 session lane, small records    0.490    computed once on 2026-12-08: 10 records' transcripts,
+                                                       largest value per message, the same weights;
+                                                       that lane also plans, documents and reviews in full
+  counting rule: The thirty most recently merged size:low records that v6's session lane built one record to a run, each run's session serving that run alone, ordered by their pull request's merge time; tokens by kind and model from the session transcript and its subagent transcripts, the largest value per message, weighted per million tokens with weights.json; tokens of a model weights.json has no entry for are listed but add no points; the median of the records' points.
+  the bar: at most one fifth of the baseline  0.098    too few items to read the bar
+
+guards · read these with the bar; none of them is in the median
+  total spend ÷ merged items                  —        every worker and try, held and stopped items included
+  questions asked of you per merged item      —        every hold and every acceptance question
+  refused at admit                            1 of 2 small, ready, granted: not small 1
+  the loop's time                             working 2% · waiting for you 0% · waiting for tokens 50% · paused 0% · nothing to take 48%
+  dearest item · dearest single step          0.052 (#7001, 1 trip back) · 0.033
+  worker starts per merged item               —
+  trips back, by reason                       tests failed 1
+  points by kind of token                     implement: output 38% · cache write 33% · cache read 19% · input 10%
+                                              read:      cache write 53% · output 31% · cache read 10% · input 6%
+  context written again, not read from cache  0% of context tokens (the events' `rewritten`; the trial worker at setup: 0%)
+  first turn of a worker                      implement 12,310 · read 13,940 tokens (fixed load at setup: 10,063)
+  accepted without a change                   1 of 1 answered · 0 waiting
+  held for a gap                              0 of 1
+  old merge check on the merged diffs         not run yet: it is run once, when the period ends
+
+small items merged in the period, by lane     engine 0 · v6 session lane 2
+named by the maintainer, not counted above    0 items, median —
+
+events read 15 · malformed 0 · of an unknown kind 0
+points are worked out here only, from the events' tokens and weights.json; the baseline is not shown on the hub
