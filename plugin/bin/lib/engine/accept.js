@@ -260,8 +260,10 @@ function mergesOnMain(s, cp, baseRef) {
 // The take-out's second question: found posted by its marker, else posted; then one move. The old question is replaced and
 // the answer that started the take-out is used up (`lastAnswer`). A kill between the post and the move finds the post by its
 // marker and posts no second. A failed post is a fault of the setup before any move. takeOut: null (an unclean revert: the
-// copy is removed, nothing is on GitHub but the question) | the red record (the revert pull request stays open).
-function askAgain(s, cp, why, { answer, takeOut }) {
+// copy is removed, nothing is on GitHub but the question) | the red record (the revert pull request stays open). `later`, when
+// given, replies to the later answers of the read the take-out answer came in (each is told the question was answered), once
+// the question is posted and before the move: the new question's id is past them, so no pass reads them again.
+function askAgain(s, cp, why, { answer, takeOut, later }) {
   const n = (cp.asked || 0) + 1;
   const repoName = s.slug.split('/')[1];
   if (takeOut === null) workspace.removeCopy(s.itemDir);
@@ -277,6 +279,7 @@ function askAgain(s, cp, why, { answer, takeOut }) {
     if (!Number.isInteger(posted.id)) throw new SetupFault('the second question could not be posted: GitHub reported no comment id', ASK);
     id = posted.id;
   }
+  if (typeof later === 'function') later();
   mv(s, { question: { id, kind: 'accept', offers: [...AGAIN_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n, lastAnswer: answer, takeOut },
     { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX) });
   sayColumns(s, `${'accept'.padEnd(21)}asked once more on https://${s.github.host}/${s.slug}/issues/${s.number}`);
@@ -429,14 +432,14 @@ const latestRun = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b
 const sayTakeOut = (s, text) => sayColumns(s, `${'accept'.padEnd(21)}take-out: ${text}`);
 
 // The answer (and a `pushing` whose branch is not on GitHub: a kill before the push). -> null | a result.
-async function cutRevert(s, cp, { answer, note }) {
+async function cutRevert(s, cp, { answer, note, later }) {
   const run = workspace.runOf(cp.branch);
   if (!Number.isInteger(run)) throw new SetupFault(`the item's branch names no run: ${files.collapse(String(cp.branch), 100)}`, ASK);
   const baseRef = s.github.defaultBranch(s.slug);
   const cut = workspace.revertOnto({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run, baseRef, mergeCommit: cp.mergeCommit, single: singleMerge(s, cp) });
   // never a partial revert called a take-out: a merge that is not one commit the engine can revert is asked about once more
-  if (cut.state === 'not-single') return askAgain(s, cp, { kind: 'hand' }, { answer, takeOut: null });
-  if (cut.state === 'conflict') return askAgain(s, cp, { kind: 'unclean', merges: mergesSince(cut.since) }, { answer, takeOut: null });
+  if (cut.state === 'not-single') return askAgain(s, cp, { kind: 'hand' }, { answer, takeOut: null, later });
+  if (cut.state === 'conflict') return askAgain(s, cp, { kind: 'unclean', merges: mergesSince(cut.since) }, { answer, takeOut: null, later });
   if (await stopped(s.signal)) return interruptedEnd(s);
   put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof note === 'string' ? { note } : {}) } });
   const pushed = workspace.pushRevert({ exec: s.exec, github: s.github, workDir: cut.workDir, branch: cut.branch });
@@ -592,10 +595,11 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
       if (await stopped(s.signal)) return interruptedEnd(s);
       // its one reply is the end's closing comment; a later answer is told it was answered (answers.lateAnswers) once the
       // decided move puts `lastAnswer` at this one
-      if (parsed.word === 'take-out') return cutRevert(s, cp, { answer: c.id, note: parsed.note });
+      const later = () => { for (const l of batch.slice(i + 1)) if (parseAnswer(l.body, offers).kind !== 'none') reply(`c${l.id}`, REPLY.already); };
+      if (parsed.word === 'take-out') return cutRevert(s, cp, { answer: c.id, note: parsed.note, later });
       const replied = () => {
         reply(`c${c.id}`, parsed.word === 'accept' ? REPLY_ACCEPT.accepted(s.number) : REPLY.carried(parsed.word));
-        for (const later of batch.slice(i + 1)) if (parseAnswer(later.body, offers).kind !== 'none') reply(`c${later.id}`, REPLY.already);
+        later();
       };
       // past the newest comment of the read: the later answers in it were replied to as "already answered" by replied()
       const id = batch[batch.length - 1].id;

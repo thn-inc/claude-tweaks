@@ -1246,6 +1246,21 @@ test('a probe that throws leaves no copy behind', async (t) => {
 });
 
 
+test('M3: a later answer in the read of an unclean take-out is told the question was answered, and is not carried out', async (t) => {
+  const { w } = await askedTakeOut(t);
+  trunkMovesOn(w);
+  answer(w, '/answer take-out it broke the empty list');
+  const second = answer(w, '/answer accept');
+  assert.strictEqual((await runOut(w)).end, 'held');
+  assert.strictEqual(againQuestions(w).length, 1);
+  const rs = replies(w);
+  assert.deepStrictEqual(rs.map((c) => c.body.split('\n')[0]), ['This question was already answered; this /answer was not carried out.']);
+  assert.ok(rs[0].body.includes(`c${second.id} -->`), rs[0].body);
+  assert.strictEqual(decideds(w).length, 0, 'the later accept is not carried out');
+  assert.strictEqual((await runOut(w)).end, 'held');
+  assert.strictEqual(replies(w).length, 1, 'replied once');
+});
+
 test('the second question does not take take-out', async (t) => {
   const { w } = await askedTakeOut(t);
   trunkMovesOn(w);
