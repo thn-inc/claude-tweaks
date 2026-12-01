@@ -331,6 +331,17 @@ test('a missing credential before the claim is a wait that leaves a named item u
   assert.deepStrictEqual([after.end, after.reason, after.taken], ['waiting', 'setup', true]);
 });
 
+test('a setup fault thrown past the claim prints the real engine folder path and keeps the event text scrubbed', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  const bad = Object.assign(new Error(`cannot write ${w.dir}/items/widgets-7/x`), { name: 'WorkspaceError' });
+  const r = await go(w, { ctx: { github: { ...w.github, gitEnv: () => { throw bad; } } } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(w.lines.some((l) => l.includes(`${w.dir}/items/widgets-7/x`)), w.lines.join(' | '));
+  const ev = w.events().find((e) => e.kind === 'waiting');
+  assert.ok(ev.text.includes('<engine folder>/items/widgets-7/x') && !ev.text.includes(w.dir), ev.text);
+});
+
 test('an engine fault names its kind and the line it came from, with no path of this machine', async (t) => {
   const w = world(t);
   const r = await go(w, { ctx: { github: { ...w.github, issue: () => null.labels } } });
