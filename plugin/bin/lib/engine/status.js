@@ -130,8 +130,11 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const cps = checkpoint.readItems(dir, damaged);
   const log = eventsOf(dir);
   const waits = events.readWaiting(dir);
-  const answers = pause.answersWaiting(dir);
-  let code = 0;
+  const paused = pause.readPause(dir);
+  // read from each held item's issue, only when a line says the count: paused, or no engine running
+  const waiting = paused || !live.running ? pause.answersWaiting(dir, () => github) : { items: [], unread: [] };
+  const answers = waiting.items;
+  let code = waiting.unread.length ? 1 : 0;
 
   // the quiet floor, in order
   const cards = cardLines(github, repos, proc);
@@ -140,7 +143,6 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   if (floor.length) code = 1;
   for (const key of Object.keys(waits).sort()) if (waits[key].event && waits[key].event.reason === 'setup') floor.push(`setup: ${collapse(waits[key].event.text, 300)}`);
   floor.push(...cards.setup, ...cards.off);
-  const paused = pause.readPause(dir);
   if (paused) floor.push(...pause.pauseLines(paused, { answers: answers.length, home: env.HOME }));
   if (!allowance.ok || !room.ok) floor.push(waitingText(allowance, account));
   for (const repo of repos) {
@@ -154,6 +156,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
     else if (numbers.length > 1) tail = ` · ${numbers.length} answers wait on ${numbers.join(', ')} and are carried out when one next runs`;
     floor.push(`no engine is running on this machine${tail}`);
   }
+  floor.push(...pause.unreadLines(waiting.unread));
   if (floor.length === 0) floor.push('setup: complete');
 
   // the sections

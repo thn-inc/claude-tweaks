@@ -125,6 +125,28 @@ const replyMarker = (repoName, number, key) => `<!-- engine-reply ${repoName}#${
 // A comment edited after it was posted: its author is not the only one who may have written its text (anyone with write
 // access can edit another's comment), so its words are nobody's answer. No times to compare is an edit too (fail closed).
 const edited = (c) => typeof c.createdAt !== 'string' || c.updatedAt !== c.createdAt;
+// The comments a held item's pass reads (`carry`): after max(lastAnswer, question.id), none of the engine's own.
+const answerBatch = (all, cp, me) => all.filter((c) => c.id > Math.max(cp.lastAnswer || 0, cp.question.id) && c.login !== me);
+// What one comment of that read is, by carry's rules in carry's order: `none` (not an /answer), `not-admin` or `unreadable`
+// (whoseWord: its author's word does not count, or cannot be read), `edited`, `unusable` ({why}), or `answer` ({word, note}),
+// the only kind carry carries out.
+function readComment(github, slug, c, offers) {
+  const parsed = parseAnswer(c.body, offers);
+  if (parsed.kind === 'none') return parsed;
+  const word = whoseWord(github, slug, { login: c.login, type: c.type });
+  if (word !== 'admin') return { kind: word };
+  if (edited(c)) return { kind: 'edited' };
+  return parsed;
+}
+// Whether the next pass of a held item with a pending question carries out an answer from its issue: one comment of
+// answerBatch that readComment reads as an answer. For `engine status` and the pause line, read while no engine carries
+// anything out (storyboard 2: an answer written while no engine runs waits on the issue). A failed read of the engine's
+// own account or the comments throws (GithubError); a permission that cannot be read is not an answer, as in carry.
+function answerWaits(github, slug, number, cp) {
+  if (!cp || !cp.held || !cp.question) return false;
+  const me = pulls.viewerLogin(github);
+  return answerBatch(pulls.comments(github, slug, number), cp, me).some((c) => readComment(github, slug, c, cp.question.offers).kind === 'answer');
+}
 // The step the hold was raised at (the question's `where`); a question written before it had one, the item's last step.
 const whereOf = (cp) => {
   const w = cp.question && cp.question.where ? cp.question.where : cp.last;
@@ -291,17 +313,16 @@ async function carry(s, cp, { tripBack, materialOf }) {
   const where = whereOf(cp);
   const me = pulls.viewerLogin(s.github);
   const all = pulls.comments(s.github, s.slug, s.number);
-  const after = Math.max(cp.lastAnswer || 0, cp.question.id);
-  const batch = all.filter((c) => c.id > after && c.login !== me);
+  const batch = answerBatch(all, cp, me);
   const reply = replier(s, all, me, where);
   const { offers } = cp.question;
   let seen = null;
   for (let i = 0; i < batch.length; i++) {
     const c = batch[i];
-    const parsed = parseAnswer(c.body, offers);
+    const parsed = readComment(s.github, s.slug, c, offers);
     if (parsed.kind !== 'none') {
-      if (whoseWord(s.github, s.slug, { login: c.login, type: c.type }) !== 'admin') reply(`c${c.id}`, REPLY.notAdmin);
-      else if (edited(c)) reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
+      if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
+      else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
       else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
       else {
         if (await state.stopped(s.signal)) return state.interruptedEnd(s);
@@ -348,4 +369,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, carry, handAction, lateAnswers, finishDecided };
+module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided };

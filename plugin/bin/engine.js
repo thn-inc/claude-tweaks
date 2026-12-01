@@ -355,7 +355,12 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
 }
 
 // The pause lines, as every place that says "paused" prints them (each through `out`): all of `pauseLines`, with the answers that wait.
-const pauseLinesOf = (p, dir, deps) => pause.pauseLines(p, { answers: pause.answersWaiting(dir).length, home: deps.env.HOME });
+// The count is read from each held item's issue (as `engine status` reads it, on github.com) only for the line that says it.
+function pauseLinesOf(p, dir, deps) {
+  let github = null;
+  const waiting = !p.damaged && p.by !== 'engine' ? pause.answersWaiting(dir, () => github || (github = deps.createGithub({ host: HUB }))) : { items: [], unread: [] };
+  return [...pause.pauseLines(p, { answers: waiting.items.length, home: deps.env.HOME }), ...pause.unreadLines(waiting.unread)];
+}
 
 // The engine's own pause whose comment did not land (#6388): posted on the next engine start, before anything else is touched -> lines.
 // pause.json is a file on disk, not the engine's word: its item is posted on only when its repository is one the engine knows
