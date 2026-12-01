@@ -463,7 +463,7 @@ function render({ figures: fig, readResult, unweighted = [], lanes }) {
   }
   out.push('');
 
-  out.push(cols(`  ${tokensOnly ? 'median tokens per merged item' : 'median weekly points per merged item'}`, value(measure.median), '').trimEnd());
+  out.push(cols(`  ${tokensOnly ? 'median tokens per merged item' : 'median weekly points per merged item'}`, value(measure.median), ''));
   if (measure.baseline) {
     const b = measure.baseline;
     out.push(cols('  baseline: v6 session lane, small records', points(b.median), `computed once on ${safe(b.date, 40)}: ${b.records} records' transcripts,`));
