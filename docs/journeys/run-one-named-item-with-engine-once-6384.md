@@ -7,6 +7,7 @@ files:
   - plugin/bin/lib/engine/allowance.js
   - plugin/bin/lib/engine/item-state.js
   - plugin/bin/lib/engine/lock.js
+  - plugin/bin/lib/engine/answers.js
   - plugin/engine/briefs/implement.md
   - tests/bin-lib/engine/once.test.js
   - tests/bin-lib/engine/allowance.test.js
@@ -62,3 +63,4 @@ files:
 ## Origin
 - Created during the build of #6384 (run `2026-11-30T184001-spec-6384`), which added the `engine once` command, the lock, the checkpoints and events, admit, the claim, the working copy, the Build and Test steps and the resume.
 - Updated during the build of #6392 (run `2026-12-01T054207-spec-6392`), which removed `--unchecked`: a hand run with no fresh allowance file now waits like the loop and names the file and the account.
+- Updated during the build of #6386 (run `2026-12-01T054217-spec-6386`), which added the Merge station: a held item with a question has its answers read on every start of `engine once`, named or not.
