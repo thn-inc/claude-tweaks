@@ -87,10 +87,17 @@ function killMidBuild(w, number) {
 
 function snapshot(root) {
   const out = {};
-  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else out[path.relative(root, p)] = fs.readFileSync(p, 'utf8'); } };
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { out[`${path.relative(root, p)}${path.sep}`] = null; walk(p); } else out[path.relative(root, p)] = fs.readFileSync(p, 'utf8'); } };
   walk(root);
   return out;
 }
+
+test('the snapshot of a folder shows an empty directory made in it', (t) => {
+  const w = world(t);
+  const before = snapshot(w.dir);
+  fs.mkdirSync(path.join(w.dir, 'empty-dir'));
+  assert.notDeepStrictEqual(snapshot(w.dir), before);
+});
 
 // ---- the quiet floor: one line, one state ----
 
@@ -400,6 +407,19 @@ test('rows of a dead engine are not shown as running: the step the checkpoint is
   assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   build · implement   at its checkpoint']);
   w.alivePids.add(w.pid);
   assert.ok(parts(ask(w)).sections[1].includes('   try 1   started 10:00, due by '), 'with the engine alive it is running');
+});
+
+test('a worker row left by a dead engine is not running while a different engine runs: the step the checkpoint is at', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  const cp = w.cp();
+  quiet(w); // another engine (pid 777) took the lock; the one that left the checkpoint (w.pid) is dead
+  assert.notStrictEqual(cp.engine.pid, 777);
+  assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   build · implement   at its checkpoint']);
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, engine: { ...cp.engine, pid: 777 } }, now(w));
+  assert.ok(parts(ask(w)).sections[1].includes('   try 1   started 10:00, due by '), 'the engine that holds the lock is the one the checkpoint names: running');
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, worker: null, engine: { ...cp.engine, pid: 778 } }, now(w));
+  assert.ok(parts(ask(w)).sections[1].endsWith('at its checkpoint'), 'a test row of another engine likewise');
 });
 
 test('a card read that fails names the card; a convention document read that fails names the document, and the code is 1', (t) => {

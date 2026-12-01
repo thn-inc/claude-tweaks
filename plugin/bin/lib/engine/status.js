@@ -8,6 +8,7 @@ const files = require('./files');
 const { collapse } = files;
 const paths = require('./paths');
 const events = require('./events');
+const lock = require('./lock');
 const claim = require('./claim');
 const checkpoint = require('./checkpoint');
 const pause = require('./pause');
@@ -180,10 +181,11 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
       continue;
     }
     if (cp.tested === true || tokenItems.has(cp.item)) continue;
-    if (cp.worker && live.running) {
+    const ours = live.running && cp.engine && live.owner && cp.engine.pid === live.owner.pid && lock.sameBoot(cp.engine.bootId, live.owner.bootId);
+    if (cp.worker && ours) {
       const started = lastOf(log, 'started', it);
       working.push(row(name, collapse(cp.worker.step, 60).replace('.', ' · '), `try ${cp.worker.try}`, `started ${hhmm(started && started.at)}, due by ${hhmm(started && started.due)}`));
-    } else if (cp.engine && live.running) {
+    } else if (ours) {
       working.push(row(name, 'test · affected', 'running'));
     } else {
       const phase = phaseOf(cp);
