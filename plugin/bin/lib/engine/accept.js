@@ -8,7 +8,8 @@
 //                                  `accept:approved`) and an admin's `accept:changes-requested` are carried out: one move
 //                                  with `verdict` and a `decided` event, then the folder removed. `change <note>` claims
 //                                  the item, opens the issue again and sends it back to Build on a fresh branch from
-//                                  main (carryChange). With none of these, an
+//                                  main (carryChange). `take-out <note>` reverts the merge through a pull request
+//                                  of its own, one recorded step per pass (takeOutStep). With none of these, an
 //                                  `accept:pending` taken off by hand is put back once. No clock, nothing accepts by silence.
 //   a verdict         -> finish    a kill after the verdict's move: the folder removed, no second event or reply
 //
@@ -30,13 +31,16 @@ const findings = require('./findings');
 const holds = require('./holds');
 const workspace = require('./workspace');
 const claim = require('./claim');
+const facts = require('./facts');
+const end = require('./end');
+const { MAX_AGE_MS } = require('./allowance');
 const { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, readComment, answerBatch, replier, decidedEvent } = require('./answers');
-const { stopped, interruptedEnd, mv, put, endWaits, closePullIfOpen, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
+const { stopped, interruptedEnd, mv, put, endWaits, waitFor, commitMessage, closePullIfOpen, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
 
 const { ASK } = shapes.STEPS;
-const { ACCEPT_PENDING, ACCEPT_APPROVED, ACCEPT_CHANGES_REQUESTED } = LABELS;
+const { ACCEPT_PENDING, ACCEPT_APPROVED, ACCEPT_CHANGES_REQUESTED, READY } = LABELS;
 const ACCEPT_OFFERS = Object.freeze(['accept', 'change', 'take-out']);
 // The two lines a take-out that cannot land asks once more (storyboard 9), in their order.
 const AGAIN_OFFERS = Object.freeze(['change', 'accept']);
@@ -328,6 +332,162 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
   return out;
 }
 
+// ---- take-out <note> ----
+
+// `take-out <note>`, one recorded step per pass, read from the checkpoint's `takeOut.step` (each pass returns null after its
+// record, so drive's gate runs between steps, and a restart goes on from the recorded step and repeats none):
+//   the answer   the revert cut on `revert/{N}-{run}` from main in a fresh working copy; `takeOut` recorded at `pushing`
+//                with its commit, then the push (the intent first: a branch head equal to it is the engine's own push)
+//   pushing      the branch's head read back: the recorded commit -> the revert pull request opened (or the open one found)
+//                and one move with the `decided` event that ends the question; no branch -> the revert cut again; another
+//                commit -> a fault of the setup naming it, never opened or merged
+//   opened       its own CI run: the latest pull_request run of the card's workflow for the revert commit
+//   ci-green     the merge, pinned to the revert commit (a pull request merged already is read back, never merged twice)
+//   merged       the revert branch deleted (a failure is said), then `ready` and `accept:pending` off while the issue is
+//                still closed: an open issue never carries `ready` with no claim, which a v6 queue pull could take
+//   unready      the issue opened again
+//   reopened     the end without a merge (end.js): its `stopped` event, its closing comment (the answer's one reply), the
+//                release, the folder removed
+// A failed write is a fault of the setup at `accept · ask`; the next pass repeats the step it is at. A take-out that cannot
+// land (an unclean revert, a red run, no run ten minutes after the open) is asked about once more: cannotLand.
+const takeOutTitle = (s) => s.scrub(`Revert: ${commitMessage(s)}`);
+const latestRun = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b : a), null);
+const sayTakeOut = (s, text) => sayColumns(s, `${'accept'.padEnd(21)}take-out: ${text}`);
+
+// A take-out that cannot land: the question asked once more comes with the next part (#6387 Task 9). Until then it is a
+// fault of the setup at `accept · ask` that writes nothing: no merge, nothing taken off the issue.
+function cannotLand(s, why) {
+  throw new SetupFault(`the take-out cannot land: ${why}`, ASK);
+}
+
+// The answer (and a `pushing` whose branch is not on GitHub: a kill before the push). -> null | a result.
+async function cutRevert(s, cp, { answer, note }) {
+  const run = workspace.runOf(cp.branch);
+  if (!Number.isInteger(run)) throw new SetupFault(`the item's branch names no run: ${files.collapse(String(cp.branch), 100)}`, ASK);
+  const baseRef = s.github.defaultBranch(s.slug);
+  const cut = workspace.revertOnto({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run, baseRef, mergeCommit: cp.mergeCommit });
+  if (cut.state === 'conflict') return cannotLand(s, `the revert of ${sha7(cp.mergeCommit)} conflicts in ${cut.files.map((p) => files.collapse(p, 200)).join(', ')}`);
+  if (await stopped(s.signal)) return interruptedEnd(s);
+  put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof note === 'string' ? { note } : {}) } });
+  const pushed = workspace.pushRevert({ exec: s.exec, github: s.github, workDir: cut.workDir, branch: cut.branch });
+  if (!pushed.pushed) throw new SetupFault(`the revert could not be pushed: ${pushed.detail}`, ASK);
+  sayTakeOut(s, `the revert of ${sha7(cp.mergeCommit)} pushed on ${cut.branch}`);
+  return null;
+}
+
+// The head of the revert branch on GitHub, or null when there is no such branch.
+function revertHead(s, branch) {
+  try { return pulls.branchHead(s.github, s.slug, branch); } catch (err) {
+    if (err && err.name === 'GithubError' && err.status === 404) return null;
+    throw err;
+  }
+}
+
+async function openRevert(s, cp) {
+  const t = cp.takeOut;
+  const head = revertHead(s, t.branch);
+  if (head === null) return cutRevert(s, cp, t);
+  if (head !== t.commit) throw new SetupFault(`${t.branch} is at ${sha7(head)}, not at the engine's revert ${sha7(t.commit)}; the engine opens and merges only its own`, ASK);
+  let pr = pulls.findOpenPull(s.github, s.slug, t.branch);
+  const reused = pr !== null;
+  if (!pr) {
+    const body = s.scrub(`Takes #${s.number} out: reverts ${sha7(cp.mergeCommit)} of pull request #${cp.pr}. Opened by the engine at Accept; the maintainer's reason:\n\n${holds.quiet(t.note ?? '')}`);
+    const made = pulls.openPull(s.github, s.slug, { branch: t.branch, base: s.github.defaultBranch(s.slug), title: takeOutTitle(s), body });
+    if (!made.ok) throw new SetupFault(`the revert pull request could not be opened: ${made.detail}`, ASK);
+    pr = made;
+  }
+  mv(s, { question: null, lastAnswer: t.answer, takeOut: { ...t, step: 'opened', pr: pr.number } }, decidedEvent(ASK, 'take-out'));
+  sayTakeOut(s, `pull request #${pr.number} ${reused ? 'open already' : 'opened'} from ${t.branch}`);
+  return null;
+}
+
+// As Merge's own CI step reads its pull request's run (merge.js ciStep).
+async function revertCi(s, cp) {
+  const t = cp.takeOut;
+  const pr = pulls.pull(s.github, s.slug, t.pr);
+  const { ci } = checkpoint.readAdmit(s.itemDir).projectCard;
+  const runs = pulls.runsFor(s.github, s.slug, { workflow: ci.workflow, headSha: t.commit });
+  if (runs.some((r) => r.event === 'push')) {
+    if (await stopped(s.signal)) return interruptedEnd(s);
+    return waitFor(s, 'setup', 'the card\'s workflow starts on a push; the engine needs CI that starts on a pull request', { scope: 'repo' });
+  }
+  // main moved onto the same lines after the revert was cut: GitHub starts no run for it, and it would never merge
+  if (pr.mergeable === false) return cannotLand(s, `pull request #${t.pr} no longer merges cleanly into main`);
+  const run = latestRun(runs.filter((r) => r.event === 'pull_request'));
+  if (!run) {
+    const opened = Date.parse(pr.createdAt);
+    if (Number.isFinite(opened) && s.now() - opened >= MAX_AGE_MS) {
+      return cannotLand(s, `the card's workflow started no run for pull request #${t.pr}, ${Math.floor(MAX_AGE_MS / 60000)} minutes after it was opened`);
+    }
+    const text = s.scrub(`waiting for the CI run of the revert, pull request #${t.pr}`);
+    sayTakeOut(s, text);
+    return { end: 'waiting', reason: 'ci', text };
+  }
+  const jobs = run.status === 'completed' ? pulls.jobsOf(s.github, s.slug, run.id) : [];
+  const verdict = facts.ciVerdict({ run, jobs, job: ci.job });
+  if (verdict.state === 'pending') {
+    const text = s.scrub(`CI run ${run.id} of the revert, pull request #${t.pr}, has not finished`);
+    sayTakeOut(s, text);
+    return { end: 'waiting', reason: 'ci', text };
+  }
+  if (verdict.state === 'green') {
+    put(s, { takeOut: { ...t, step: 'ci-green' } });
+    sayTakeOut(s, `run ${run.id} of pull request #${t.pr} green`);
+    return null;
+  }
+  return cannotLand(s, `CI run ${run.id} of pull request #${t.pr} did not pass`);
+}
+
+function mergeRevert(s, cp) {
+  const t = cp.takeOut;
+  const pr = pulls.pull(s.github, s.slug, t.pr);
+  let mergeCommit = pr.merged ? pr.mergeCommit : null; // a kill after the merge call: read back, never merged twice
+  if (!pr.merged) {
+    const r = pulls.squashMerge(s.github, s.slug, t.pr, { sha: t.commit, title: takeOutTitle(s) });
+    if (!r.ok) throw new SetupFault(`GitHub did not merge the revert, pull request #${t.pr}: ${r.detail}`, ASK);
+    mergeCommit = r.sha;
+  }
+  if (typeof mergeCommit !== 'string') throw new SetupFault(`pull request #${t.pr} is merged, but GitHub reported no merge commit`, ASK);
+  put(s, { takeOut: { ...t, step: 'merged', mergeCommit } });
+  sayTakeOut(s, `pull request #${t.pr} merged as ${sha7(mergeCommit)}`);
+  return null;
+}
+
+// The branch is deleted here rather than after the merge's record, so a kill between the two still deletes it (a branch
+// already gone counts as deleted).
+function unready(s, cp) {
+  const t = cp.takeOut;
+  const gone = pulls.deleteBranch(s.github, s.slug, t.branch);
+  if (!gone.ok) s.say(s.scrub(`the revert branch stays: ${gone.detail}`));
+  for (const label of [READY, ACCEPT_PENDING]) {
+    const off = pulls.removeLabel(s.github, s.slug, s.number, label);
+    if (!off.ok) throw new SetupFault(`the label ${label} could not be taken off: ${off.detail}`, ASK);
+  }
+  put(s, { takeOut: { ...t, step: 'unready' } });
+  sayTakeOut(s, `${READY} and ${ACCEPT_PENDING} taken off`);
+  return null;
+}
+
+function reopen(s, cp) {
+  const opened = pulls.reopenIssue(s.github, s.slug, s.number);
+  if (!opened.ok) throw new SetupFault(`the issue could not be opened again: ${opened.detail}`, ASK);
+  put(s, { takeOut: { ...cp.takeOut, step: 'reopened' } });
+  sayTakeOut(s, 'the issue is open again');
+  return null;
+}
+
+// A recorded take-out's next step (any step but `red`, which is a question). -> null to go on, else the run's result.
+async function takeOutStep(s, cp) {
+  const { step } = cp.takeOut;
+  if (step === 'pushing') return openRevert(s, cp);
+  if (step === 'opened') return revertCi(s, cp);
+  if (step === 'ci-green') return mergeRevert(s, cp);
+  if (step === 'merged') return unready(s, cp);
+  if (step === 'unready') return reopen(s, cp);
+  if (step === 'reopened') return end.endFor(s, 'take-out');
+  throw new SetupFault(`the take-out's step ${files.collapse(String(step), 40)} is not one this engine goes on from`, ASK);
+}
+
 // ---- wait ----
 
 // A pass over an item whose question is asked. In order: the comments after the last one read (as answers.carry reads a
@@ -342,7 +502,6 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
   const reply = replier(s, all, me, ASK);
   const { offers } = cp.question;
   let seen = null;
-  let unread = false;
   for (let i = 0; i < batch.length; i++) {
     const c = batch[i];
     const parsed = readComment(s.github, s.slug, c, offers);
@@ -351,9 +510,10 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
     else if (parsed.kind === 'unusable' && Number.isInteger(parsed.length)) reply(`c${c.id}`, REPLY_ACCEPT.noteTooLong(parsed.length, NOTE_MAX));
     else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
     else if (parsed.kind === 'answer') {
-      // take-out is not carried out at Accept yet: the comment is left unread, and no label is read past it
-      if (parsed.word === 'take-out') { unread = true; break; }
       if (await stopped(s.signal)) return interruptedEnd(s);
+      // its one reply is the end's closing comment; a later answer is told it was answered (answers.lateAnswers) once the
+      // decided move puts `lastAnswer` at this one
+      if (parsed.word === 'take-out') return cutRevert(s, cp, { answer: c.id, note: parsed.note });
       const replied = () => {
         reply(`c${c.id}`, parsed.word === 'accept' ? REPLY_ACCEPT.accepted(s.number) : REPLY.carried(parsed.word));
         for (const later of batch.slice(i + 1)) if (parseAnswer(later.body, offers).kind !== 'none') reply(`c${later.id}`, REPLY.already);
@@ -370,8 +530,8 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
   }
   if (seen !== null) put(s, { lastAnswer: seen });
   const labels = issues.issueLabels(s.github, s.slug, s.number);
-  // the timeline is read only when a verdict label is on the issue; an answer left unread above comes before any label
-  if (!unread && (labels.includes(ACCEPT_APPROVED) || labels.includes(ACCEPT_CHANGES_REQUESTED))) {
+  // the timeline is read only when a verdict label is on the issue
+  if (labels.includes(ACCEPT_APPROVED) || labels.includes(ACCEPT_CHANGES_REQUESTED)) {
     const question = all.find((c) => c.id === cp.question.id);
     const verdict = verdictFromLabels({
       events: pulls.issueEvents(s.github, s.slug, s.number), labels, me, since: question ? question.createdAt : null,
@@ -398,10 +558,12 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
 async function runAccept(s, cp, opts = {}) {
   if (await stopped(s.signal)) return interruptedEnd(s);
   if (cp.verdict) return finish(s, cp.verdict);
+  // a take-out under way goes on from its recorded step; a red one is a question, read as any other
+  if (cp.takeOut && cp.takeOut.step !== 'red') return takeOutStep(s, cp);
   if (!cp.question) return askAccept(s, cp);
   return waitingPass(s, cp, opts);
 }
 
 module.exports = {
-  ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, markerLine, itemEvents, routeLine, cardFields, questionText, verdictFromLabels, askAccept, runAccept,
+  ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, markerLine, itemEvents, routeLine, cardFields, questionText, verdictFromLabels, askAccept, takeOutStep, runAccept,
 };

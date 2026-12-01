@@ -2,8 +2,10 @@
 // Every end without a merge leaves the same things (storyboard 11, #6388): one `stopped` event, one closing comment naming
 // the kept branch and its last commit, the pull request closed when there is one, the claim released, the item's waits
 // ended and its folder (the working copy and the checkpoint) removed. A grant removed from the issue (storyboard 13) is
-// the first caller; the Merge part (#6386) reuses this for `stop`, and the acceptance part will for a take-out (its
-// reason and clause are here already; no caller yet). Keep the API small:
+// the first caller; the Merge part (#6386) reuses this for `stop`, and the acceptance part (accept.js) for a take-out, once
+// its revert is merged, `ready` and `accept:pending` are off and the issue is open again. A take-out's end differs in three
+// things: its `stopped` event is at `accept · ask`, the item's own pull request (merged) is not closed, and its closing
+// comment and result name the revert pull request and its merge (the checkpoint's `takeOut`). Keep the API small:
 //
 //   endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print })
 //     -> { end: 'stopped', reason, text }
@@ -52,6 +54,7 @@ const issues = require('./issues');
 const pulls = require('./pulls');
 const workspace = require('./workspace');
 const { collapse, oneLine } = require('./files');
+const { STEPS } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
 
 const WHY = Object.freeze({
@@ -63,8 +66,18 @@ const AGAIN = 'If it is admitted again, it starts on a fresh branch from main.';
 
 const lineOf = (why) => `stopped: ${why.replace(/`/g, '')}; nothing was merged`;
 const opening = (why) => `The engine has stopped this item: ${why}. Nothing was merged.`;
+const sha7 = (sha) => String(sha || '').slice(0, 7);
+const takenOut = (reason, cp) => reason === 'take-out' && Boolean(cp && cp.takeOut);
+const takenOutLine = (cp) => `taken out: the revert of ${sha7(cp.mergeCommit)} merged as ${sha7(cp.takeOut.mergeCommit)}`;
 
 function closingComment(cp, why) {
+  if (takenOut(cp.ending.reason, cp)) {
+    return [
+      `The engine has taken this item out at Accept: pull request #${cp.takeOut.pr} reverted ${sha7(cp.mergeCommit)} and was merged as ${sha7(cp.takeOut.mergeCommit)}.`,
+      '`ready` is removed: the item returns to Shape.',
+      AGAIN,
+    ].join('\n');
+  }
   const lines = [opening(why)];
   lines.push(cp.pushed && cp.commit ? `Its branch \`${cp.branch}\` is kept, at ${cp.commit.slice(0, 7)}.` : 'No commit of it was pushed.');
   if (Number.isInteger(cp.pr)) lines.push(`Pull request #${cp.pr} is closed.`);
@@ -105,12 +118,12 @@ function endWaits({ dir, slug, number, now, account }) {
 }
 
 function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print }) {
-  const text = lineOf(why);
   let cp = checkpoint.readCheckpoint(itemDir);
+  const text = takenOut(reason, cp) ? takenOutLine(cp) : lineOf(why);
   const retry = Boolean(cp && cp.ending);
   if (cp && (!cp.ending || cp.ending.eventDue === true)) {
     const begun = cp.ending ? Object.fromEntries(Object.entries(cp.ending).filter(([k]) => k !== 'eventDue')) : { reason, commented: false };
-    const at = cp.question && cp.question.where ? cp.question.where : cp.last;
+    const at = reason === 'take-out' ? STEPS.ASK : cp.question && cp.question.where ? cp.question.where : cp.last;
     cp = checkpoint.move({
       dir, itemDir, checkpoint: cp,
       patch: { ending: begun, ...(cp.question ? { question: null } : {}), ...(cp.held ? { held: null } : {}), worker: null, engine: null },
@@ -136,7 +149,8 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
   // the pull request is closed before the comment that says so: a close that fails changes nothing more (the claim, when
   // this end still holds it, and the folder stay), and the next run repeats the end from here (a PATCH to a pull request
   // already closed is harmless)
-  if (cp && Number.isInteger(cp.pr)) {
+  // a take-out's own pull request is the one Merge landed: it is not closed
+  if (cp && Number.isInteger(cp.pr) && reason !== 'take-out') {
     const closed = issues.closePull(github, slug, cp.pr);
     if (!closed.ok) {
       print(`${collapse(closed.detail, 200)}; the next run closes it again`);

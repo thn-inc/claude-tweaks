@@ -788,3 +788,190 @@ test('a kill between the trip back and its decided event writes decided change o
   assert.strictEqual(w.writes.filter(isClaimWrite).length, claims, 'nothing carried again');
   assert.strictEqual(w.cp().question, null);
 });
+
+// ---- take-out <note> ----
+
+// Through runItem with no gate: a take-out goes on step by step to its end in one run.
+const runOut = (w, { ctx, deps, signal } = {}) => runWith(w, runItem, { ctx, deps, signal });
+const REVERT_REF = 'refs/heads/revert/7-1:refs/heads/revert/7-1';
+const revertPushes = (w) => w.pushes.filter((p) => p.args.includes(REVERT_REF));
+const isPullOpen = (x) => x.method === 'POST' && x.path === 'repos/acme/widgets/pulls';
+const isMergeCall = (x) => x.method === 'PUT' && /^repos\/acme\/widgets\/pulls\/\d+\/merge$/.test(x.path);
+const isReadyOff = (x) => x.method === 'DELETE' && x.path === `repos/acme/widgets/issues/7/labels/${encodeURIComponent(LABELS.READY)}`;
+const TAKEN_OUT = 'The engine has taken this item out at Accept:';
+const closings = (w) => w.comments.filter((c) => c.login === 'engine-bot' && c.body.startsWith(TAKEN_OUT));
+const stoppeds = (w) => w.events().filter((e) => e.kind === 'stopped');
+// The question asked, and the writes and pushes so far forgotten.
+async function askedTakeOut(t) {
+  const got = await asked(t);
+  got.w.writes.length = 0;
+  got.w.pushes.length = 0;
+  return got;
+}
+// What a take-out writes, counted across every run of it.
+function takeOutCounts(w) {
+  return {
+    pushes: revertPushes(w).length, opens: w.writes.filter(isPullOpen).length, merges: w.writes.filter(isMergeCall).length,
+    reopens: w.writes.filter(isReopen).length, readyOff: w.writes.filter(isReadyOff).length, closings: closings(w).length,
+  };
+}
+const ONCE = { pushes: 1, opens: 1, merges: 1, reopens: 1, readyOff: 1, closings: 1 };
+
+test('AC2.1: take-out lands a revert, reopens the issue, removes ready and replies once', async (t) => {
+  const { w, mergeCommit, sha7 } = await askedTakeOut(t);
+  const comments = w.comments.length;
+  answer(w, '/answer take-out it broke the empty list');
+  const r = await runOut(w);
+  const merges = w.writes.filter(isMergeCall);
+  assert.strictEqual(merges.length, 1);
+  const revert = merges[0].fields.sha;
+  // the world's merge call does not move trunk, so the revert is checked as a commit: on main's head, undoing the merge
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', `${revert}^`), mergeCommit);
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', `${revert}^{tree}`), w.sh(w.bare, 'rev-parse', `${mergeCommit}^^{tree}`));
+  assert.strictEqual(revertPushes(w).length, 1);
+  const opened = w.writes.find(isPullOpen).fields;
+  assert.deepStrictEqual([opened.head, opened.base, opened.title], ['revert/7-1', 'trunk', 'Revert: Do a thing (#7)']);
+  assert.strictEqual(opened.body, `Takes #7 out: reverts ${sha7} of pull request #${PR}. Opened by the engine at Accept; the maintainer's reason:\n\nit broke the empty list`);
+  const revertPr = [...w.pulls.values()].find((p) => p.head === 'revert/7-1');
+  assert.deepStrictEqual([revertPr.state, revertPr.merged, revertPr.mergeTitle], ['closed', true, 'Revert: Do a thing (#7)']);
+  assert.strictEqual(w.remoteBranch('revert/7-1'), null, 'the revert branch is deleted');
+  const issue = w.issues.get(7);
+  assert.strictEqual(issue.state, 'OPEN');
+  assert.ok(!issue.labels.includes(LABELS.READY) && !issue.labels.includes(LABELS.ACCEPT_PENDING), issue.labels.join(', '));
+  // the labels came off while the issue was still closed
+  const reopenAt = w.writes.findIndex(isReopen);
+  assert.ok(w.writes.findIndex(isReadyOff) < reopenAt, 'ready off before the reopen');
+  const pendingOff = w.writes.findIndex((x) => x.method === 'DELETE' && x.path.endsWith(`/labels/${encodeURIComponent(LABELS.ACCEPT_PENDING)}`));
+  assert.ok(pendingOff >= 0 && pendingOff < reopenAt, 'accept:pending off before the reopen');
+  // the answer's one reply is the closing comment
+  const said = w.comments.slice(comments).filter((x) => x.login === 'engine-bot');
+  assert.deepStrictEqual(said.map((x) => x.body), [[
+    `${TAKEN_OUT} pull request #${revertPr.number} reverted ${sha7} and was merged as ${revertPr.mergeCommit.slice(0, 7)}.`,
+    '`ready` is removed: the item returns to Shape.',
+    'If it is admitted again, it starts on a fresh branch from main.',
+  ].join('\n')]);
+  assert.deepStrictEqual(decideds(w).map((e) => [e.station, e.step, e.decision, e.by]), [['accept', 'ask', 'take-out', 'maintainer']]);
+  assert.deepStrictEqual(stoppeds(w).map((e) => [e.station, e.step, e.reason]), [['accept', 'ask', 'take-out']]);
+  assert.deepStrictEqual(r, { end: 'stopped', reason: 'take-out', text: `taken out: the revert of ${sha7} merged as ${revertPr.mergeCommit.slice(0, 7)}`, taken: true });
+  assert.strictEqual(fs.existsSync(w.itemDir), false, 'the folder is gone');
+});
+
+test('AC3.2: a revert is merged only after its own green CI run', async (t) => {
+  const { w } = await askedTakeOut(t);
+  w.autoCi = false;
+  answer(w, '/answer take-out it broke the empty list');
+  let r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
+  assert.strictEqual(w.writes.filter(isMergeCall).length, 0, 'no run: no merge');
+  const { takeOut } = w.cp();
+  assert.strictEqual(takeOut.step, 'opened');
+  w.runs.push({ id: 8100, event: 'pull_request', status: 'in_progress', conclusion: null, headSha: takeOut.commit, workflow: 'test.yml' });
+  r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
+  assert.strictEqual(w.writes.filter(isMergeCall).length, 0, 'a pending run: no merge');
+  w.runs.push({ id: 8101, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: takeOut.commit, workflow: 'test.yml' });
+  w.jobs.set(8101, [{ id: 8102, name: 'test', status: 'completed', conclusion: 'success' }]);
+  r = await runOut(w);
+  assert.strictEqual(r.end, 'stopped', JSON.stringify(r));
+  assert.deepStrictEqual(w.writes.filter(isMergeCall).map((x) => x.fields.sha), [takeOut.commit]);
+});
+
+test('a revert workflow that starts on a push is the setup wait Merge gives, never a merge', async (t) => {
+  const { w } = await askedTakeOut(t);
+  w.autoCi = false;
+  answer(w, '/answer take-out it broke the empty list');
+  await runOut(w);
+  const { takeOut } = w.cp();
+  w.runs.push({ id: 8200, event: 'push', status: 'completed', conclusion: 'success', headSha: takeOut.commit, workflow: 'test.yml' });
+  const r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.match(r.text, /starts on a push/);
+  assert.strictEqual(w.writes.filter(isMergeCall).length, 0);
+  assert.strictEqual(w.cp().takeOut.step, 'opened');
+});
+
+test('take-out resumes from each recorded step and repeats none', async (t) => {
+  for (const step of ['pushing', 'opened', 'ci-green', 'merged', 'unready', 'reopened']) {
+    await t.test(step, async (st) => {
+      const { w } = await askedTakeOut(st);
+      answer(w, '/answer take-out it broke the empty list');
+      const gate = (s, cp) => (cp.takeOut && cp.takeOut.step === step ? { end: 'stopped-here' } : null);
+      const first = await runOut(w, { deps: { beforeStep: gate } });
+      assert.strictEqual(first.end, 'stopped-here', JSON.stringify(first));
+      const { takeOut } = w.cp();
+      assert.strictEqual(takeOut.step, step);
+      // the commit recorded before the push is the one on revert/7-1 (until the merge deletes the branch)
+      if (['pushing', 'opened', 'ci-green'].includes(step)) assert.strictEqual(w.remoteBranch('revert/7-1'), takeOut.commit);
+      w.pid = 5252;
+      const second = await runOut(w);
+      assert.strictEqual(second.end, 'stopped', JSON.stringify(second));
+      assert.deepStrictEqual(takeOutCounts(w), ONCE);
+      assert.strictEqual(w.writes.find(isMergeCall).fields.sha, takeOut.commit, 'the merge is pinned to the pushed revert commit');
+      assert.strictEqual(decideds(w).length, 1);
+      assert.strictEqual(stoppeds(w).length, 1);
+      assert.strictEqual(w.issues.get(7).state, 'OPEN');
+      assert.strictEqual(fs.existsSync(w.itemDir), false);
+    });
+  }
+});
+
+for (const [name, isCall] of [['open', isPullOpen], ['merge', isMergeCall]]) {
+  test(`a kill between the revert's ${name} call and its record opens and merges nothing twice`, async (t) => {
+    const { w } = await askedTakeOut(t);
+    answer(w, '/answer take-out it broke the empty list');
+    let kills = 0;
+    const api = (args) => {
+      const before = w.writes.length;
+      const r = w.github.api(args);
+      if (kills === 0 && w.writes.slice(before).some(isCall)) { kills++; throw new Error(`killed after the ${name} call`); }
+      return r;
+    };
+    await runOut(w, { ctx: { github: { ...w.github, api } } });
+    assert.strictEqual(kills, 1, 'the kill happened');
+    assert.notStrictEqual(w.cp().takeOut.step, name === 'open' ? 'opened' : 'merged', 'killed before the record');
+    w.pid = 5252;
+    assert.strictEqual((await runOut(w)).end, 'stopped');
+    assert.deepStrictEqual(takeOutCounts(w), ONCE);
+  });
+}
+
+test('a kill at the revert push redoes the revert and pushes once; a branch someone else moved is a fault naming its head', async (t) => {
+  const { w } = await askedTakeOut(t);
+  answer(w, '/answer take-out it broke the empty list');
+  let kills = 0;
+  const exec = (file, args, o) => {
+    if (file === 'git' && args.includes(REVERT_REF) && kills === 0) { kills++; throw new Error('killed at the push'); }
+    return w.exec(file, args, o);
+  };
+  await runOut(w, { deps: { exec } });
+  assert.strictEqual(kills, 1);
+  assert.strictEqual(w.cp().takeOut.step, 'pushing', 'the intent is recorded before the push');
+  assert.strictEqual(w.remoteBranch('revert/7-1'), null);
+  // someone else's commit on revert/7-1: never opened or merged
+  w.sh(w.seed, 'push', 'origin', 'trunk:refs/heads/revert/7-1');
+  const theirs = w.remoteBranch('revert/7-1');
+  const r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.ok(r.text.includes(theirs.slice(0, 7)), r.text);
+  assert.strictEqual(w.writes.filter(isPullOpen).length, 0);
+  // the branch gone again: the revert is redone, pushed once, and the take-out goes on to its end
+  w.sh(w.bare, 'update-ref', '-d', 'refs/heads/revert/7-1');
+  assert.strictEqual((await runOut(w)).end, 'stopped');
+  assert.deepStrictEqual(takeOutCounts(w), ONCE);
+});
+
+test('AC4.1: a take-out note of 2,001 characters gets one reply and nothing else', async (t) => {
+  const { w } = await askedTakeOut(t);
+  const events = w.events().length;
+  const clones = w.cloneCount;
+  answer(w, `/answer take-out ${'x'.repeat(2001)}`);
+  assert.strictEqual((await runOut(w)).end, 'held');
+  assert.deepStrictEqual(replies(w).map((x) => x.body.split('\n')[0]), [
+    'Your note is 2,001 characters; a worker is handed at most 2,000. Put the detail in a comment of its own, which the worker is not handed, or on the issue\'s body, and answer again with a shorter note.',
+  ]);
+  assert.strictEqual(w.cloneCount, clones, 'no clone');
+  assert.strictEqual(w.pushes.length, 0, 'no push');
+  assert.deepStrictEqual(w.writes.map((x) => [x.method, x.path]), [['POST', 'repos/acme/widgets/issues/7/comments']], 'no write but the reply');
+  assert.strictEqual(w.events().length, events, 'no event');
+  assert.strictEqual(w.cp().takeOut ?? null, null);
+});
