@@ -674,7 +674,7 @@ function reportEntryErrors(entry, at) {
   for (const key of required) {
     if (!(key in entry)) errors.push(`${at}.${key} is required`);
   }
-  if (typeof entry.state === 'string' && !REPORT_STATES.includes(entry.state)) {
+  if ('state' in entry && !REPORT_STATES.includes(entry.state)) {
     errors.push(`${at}.state must be one of ${REPORT_STATES.join(', ')}`);
   }
   errors.push(...timeErrors(entry, ['since', 'at'], `${at}.`));

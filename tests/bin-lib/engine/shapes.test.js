@@ -788,6 +788,10 @@ test('AC4.1: validateGithubTokenReport fails for a state, machine or list outsid
   assert.strictEqual(validateGithubTokenReport({ ...REPORT, list: 'empty' }).ok, false);
   const s = copy(REPORT); s.repos['thn-inc/claude-tweaks'].state = 'fine';
   assert.strictEqual(validateGithubTokenReport(s).ok, false);
+  for (const bad of [5, null, ['ok']]) {
+    const b = copy(REPORT); b.repos['thn-inc/claude-tweaks'].state = bad;
+    assert.ok(validateGithubTokenReport(b).errors.some((e) => e.startsWith('repos["thn-inc/claude-tweaks"].state must be one of')), JSON.stringify(bad));
+  }
   const r = copy(REPORT); delete r.repos['thn-inc/dispatch'].error;
   assert.ok(validateGithubTokenReport(r).errors.includes('repos["thn-inc/dispatch"].error is required'));
 });
@@ -803,7 +807,9 @@ test('AC12.2: an ok entry without since or without at fails', () => {
 test('AC12.1: report times must be ISO with a zone, unknown fields pass at every level, and the version rule holds', () => {
   for (const t of ['tomorrow', 1765281002000]) {
     assert.strictEqual(validateGithubTokenReport({ ...REPORT, writtenAt: t }).ok, false);
-    const c = copy(REPORT); c.repos['thn-inc/claude-tweaks'].at = t; assert.strictEqual(validateGithubTokenReport(c).ok, false);
+    for (const key of ['since', 'at']) {
+      const c = copy(REPORT); c.repos['thn-inc/claude-tweaks'][key] = t; assert.strictEqual(validateGithubTokenReport(c).ok, false, key);
+    }
   }
   const x = copy(REPORT); x.extra = 1; x.repos['thn-inc/dispatch'].extra = 1; x.repos['thn-inc/dispatch'].githubStatus = 403;
   assert.strictEqual(validateGithubTokenReport(x).ok, true);
@@ -812,8 +818,8 @@ test('AC12.1: report times must be ISO with a zone, unknown fields pass at every
   assert.strictEqual(REPORT.v, VERSIONS.githubTokenReport);
 });
 test('a report entry with a bad key, a non-object value or a non-number status fails, and any error code passes', () => {
-  assert.strictEqual(validateGithubTokenReport({ ...REPORT, repos: { 'claude-tweaks': entry('thn-inc/claude-tweaks') } }).ok, false);
-  assert.strictEqual(validateGithubTokenReport({ ...REPORT, repos: { 'a/b': 'ok' } }).ok, false);
+  assert.ok(validateGithubTokenReport({ ...REPORT, repos: { 'claude-tweaks': entry('thn-inc/claude-tweaks') } }).errors.includes('repos["claude-tweaks"] must be keyed by "owner/name"'));
+  assert.ok(validateGithubTokenReport({ ...REPORT, repos: { 'a/b': 'ok' } }).errors.includes('repos["a/b"] must be an object'));
   const s = copy(REPORT); s.repos['thn-inc/dispatch'].status = '404'; assert.strictEqual(validateGithubTokenReport(s).ok, false);
   const g = copy(REPORT); g.repos['thn-inc/dispatch'].githubStatus = 'x'; assert.strictEqual(validateGithubTokenReport(g).ok, false);
   const e = copy(REPORT); e.repos['thn-inc/dispatch'].error = 'some_new_code'; assert.strictEqual(validateGithubTokenReport(e).ok, true);
