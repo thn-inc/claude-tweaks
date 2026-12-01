@@ -2,7 +2,8 @@
 // Every end without a merge leaves the same things (storyboard 11, #6388): one `stopped` event, one closing comment naming
 // the kept branch and its last commit, the pull request closed when there is one, the claim released, the item's waits
 // ended and its folder (the working copy and the checkpoint) removed. A grant removed from the issue (storyboard 13) is
-// the first caller; the Merge part (#6386) reuses this for `stop` and a take-out. Keep the API small:
+// the first caller; the Merge part (#6386) reuses this for `stop`, and the acceptance part will for a take-out (its
+// reason and clause are here already; no caller yet). Keep the API small:
 //
 //   endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print })
 //     -> { end: 'stopped', reason, text }

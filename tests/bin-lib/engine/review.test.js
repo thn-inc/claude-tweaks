@@ -517,7 +517,11 @@ test('AC4.1: a diff over 60000 characters holds the item (diff-too-large) and st
   assert.deepStrictEqual([held.station, held.step, held.reason], ['review', 'read', 'diff-too-large']);
   // the hold is one question on the issue with holds.js's rule text (#6386), and the held event carries it
   const lines = held.text.split('\n');
-  assert.deepStrictEqual(lines.slice(0, 2), ['Held at Review · widgets #7 · the diff is too large to review', `  the diff is ${lines[1].match(/\d+/)[0]} characters; the limit a reviewer can be handed is 60000`]);
+  assert.strictEqual(lines[0], 'Held at Review · widgets #7 · the diff is too large to review');
+  const told = /^ {2}the diff is (\d+) characters; the limit a reviewer can be handed is 60000$/.exec(lines[1]);
+  assert.ok(told, lines[1]);
+  // the 61000-character file alone puts the diff over 61000: a length below it is not the diff's own
+  assert.ok(Number(told[1]) > 61000, lines[1]);
   assert.ok(lines.includes('The rule for this kind of hold: stop, to split it.'), held.text);
   const asked = w.comments.filter((c) => c.body.includes('<!-- engine-question widgets#7 q1 diff-too-large -->'));
   assert.strictEqual(asked.length, 1);

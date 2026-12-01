@@ -17,12 +17,12 @@ const { readAllowance, roomFor, waitingText } = require('./allowance');
 const { parseEventLines, parseProjectCard } = require('./shapes');
 const { normalise, conventionLimit } = require('./conventions');
 const { CARD_PATH } = require('./admit');
+const { atMerge } = require('./merge');
 
 const { itemOf, phaseOf } = checkpoint;
 const USAGE_STATUS = 'usage: engine status';
 const PLUGIN_JSON = path.join(__dirname, '..', '..', '..', '.claude-plugin', 'plugin.json');
 const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', implement: 'build · implement', checks: 'build · commit', test: 'test · affected', review: 'review · read', route: 'review · read', open: 'merge · open', ci: 'merge · ci', facts: 'merge · facts', land: 'merge · land', 'clean-up': 'merge · clean-up' });
-const AT_MERGE = Object.freeze(['open', 'ci', 'facts', 'land', 'clean-up']);
 const NONE = '  (none)';
 const SECTIONS = Object.freeze({
   working: 'working',
@@ -171,7 +171,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
       continue;
     }
     // a tested or reviewed item is not worked here unless it is at a Merge step still to run; one waiting at Accept is not
-    if (((cp.tested === true || cp.reviewed === true) && !AT_MERGE.includes(phaseOf(cp))) || tokenItems.has(cp.item)) continue;
+    if (((cp.tested === true || cp.reviewed === true) && !atMerge(cp)) || tokenItems.has(cp.item)) continue;
     const ours = live.running && cp.engine && live.owner && cp.engine.pid === live.owner.pid && lock.sameBoot(cp.engine.bootId, live.owner.bootId);
     if (cp.worker && ours) {
       const started = lastOf(log, 'started', it);

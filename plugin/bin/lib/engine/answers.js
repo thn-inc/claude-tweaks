@@ -161,7 +161,7 @@ const NONE = Object.freeze({ taken: false });
 // (a close or merge by the engine, a bot or a non-admin is taken as nothing, so Merge's own recovery runs). Not after
 // land: a merge recorded is not read again. -> { taken: false } | { taken: true, out: null (go on) | a result }.
 function handAction(s, cp) {
-  if (s.ctx.paused === true || cp.mergeCommit) return NONE; // paused: no answer is carried out (set by the pause control)
+  if (s.ctx.paused === true || cp.mergeCommit) return NONE; // paused: no answer is carried out (a caller's seam; see the header)
   const { state, shapes } = lazy();
   const me = pulls.viewerLogin(s.github);
   const where = whereOf(cp);
@@ -284,7 +284,7 @@ async function carry(s, cp, { tripBack, materialOf }) {
     if (!s.deps.quietWaits) s.say(`held (${cp.held.reason}): ${cp.held.text}`); // the engine's minute retries say it once
     return { end: 'held', reason: cp.held.reason, text: cp.held.text, before: true };
   };
-  if (s.ctx.paused === true) return heldOut(); // a paused engine carries out no answer (set by the pause control)
+  if (s.ctx.paused === true) return heldOut(); // a paused engine carries out no answer (a caller's seam; see the header)
   const hand = handAction(s, cp);
   if (hand.taken) return hand.out;
   if (!cp.question) return heldOut(); // an old checkpoint: no pending question
@@ -330,7 +330,7 @@ async function carry(s, cp, { tripBack, materialOf }) {
 // After a question was answered and none is pending: each later `/answer` (any author but the engine) gets one
 // already-answered reply, and `lastAnswer` moves past what was read. A failed read or post is left for the next pass.
 function lateAnswers(s, cp) {
-  if (s.ctx.paused === true || !cp.lastAnswer || cp.question) return; // paused: nothing is read (set by the pause control)
+  if (s.ctx.paused === true || !cp.lastAnswer || cp.question) return; // paused: nothing is read (a caller's seam; see the header)
   const { state } = lazy();
   let seen = null;
   try {
