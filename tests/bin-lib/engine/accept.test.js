@@ -856,6 +856,71 @@ test('AC2.1: take-out lands a revert, reopens the issue, removes ready and repli
   assert.strictEqual(fs.existsSync(w.itemDir), false, 'the folder is gone');
 });
 
+// ---- what a hand merge leaves on main (I1) ----
+
+// The item's pull request merged by hand with "Create a merge commit": main's head is a merge of a two-commit topic, recorded
+// as the merge commit. -> the merge commit and its first parent.
+function handMergeCommit(w) {
+  const BOSS = { login: 'boss', type: 'User' };
+  w.sh(w.seed, 'reset', '--hard', 'HEAD~1');
+  const mainline = w.sh(w.seed, 'rev-parse', 'HEAD');
+  w.sh(w.seed, 'checkout', '-b', 'topic');
+  fs.appendFileSync(path.join(w.seed, 'src', 'a.js'), '// the change\n');
+  w.sh(w.seed, 'commit', '-am', 'first half');
+  fs.appendFileSync(path.join(w.seed, 'a.txt'), 'more\n');
+  w.sh(w.seed, 'commit', '-am', 'second half');
+  w.sh(w.seed, 'checkout', 'trunk');
+  w.sh(w.seed, 'merge', '--no-ff', '-m', 'Merge pull request #50 from item/7-1', 'topic');
+  w.sh(w.seed, 'push', '--force', 'origin', 'trunk');
+  const mergeCommit = w.sh(w.seed, 'rev-parse', 'HEAD');
+  writeCp(w, { mergeCommit });
+  Object.assign(w.pulls.get(PR), { mergedBy: BOSS, commits: 2 });
+  return { mergeCommit, mainline };
+}
+
+test('I1: a merge commit made by hand is reverted against its first parent, and the take-out lands', async (t) => {
+  const { w } = await askedTakeOut(t);
+  const { mergeCommit, mainline } = handMergeCommit(w);
+  answer(w, '/answer take-out it broke the empty list');
+  const r = await runOut(w);
+  assert.strictEqual(r.end, 'stopped', JSON.stringify(r));
+  const revert = w.writes.find(isMergeCall).fields.sha;
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', `${revert}^`), mergeCommit);
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', `${revert}^{tree}`), w.sh(w.bare, 'rev-parse', `${mainline}^{tree}`), 'the revert\'s tree is the first parent\'s');
+  assert.deepStrictEqual(takeOutCounts(w), ONCE);
+});
+
+test('I1: a rebase merge by hand of two commits is never reverted in part: the second question, nothing pushed', async (t) => {
+  const { w } = await askedTakeOut(t);
+  // the planted merge commit stands for the last of the rebased commits: one parent, a pull request of two, merged by hand
+  Object.assign(w.pulls.get(PR), { mergedBy: { login: 'boss', type: 'User' }, commits: 2 });
+  answer(w, '/answer take-out it broke the empty list');
+  w.writes.length = 0;
+  const r = await runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'accept'], JSON.stringify(r));
+  const [q, ...extra] = againQuestions(w);
+  assert.strictEqual(extra.length, 0);
+  const lines = q.body.split('\n');
+  assert.strictEqual(lines[0], 'The merge of #7 cannot be taken out by the engine: it was merged by hand, not as a single commit the engine can revert cleanly.');
+  assert.deepStrictEqual(lines.slice(1, 3), AGAIN_LINES);
+  assert.deepStrictEqual(w.writes.map((x) => [x.method, x.path]), [['POST', 'repos/acme/widgets/issues/7/comments']], 'no write but the question');
+  assert.strictEqual(w.pushes.length, 0, 'nothing pushed');
+  assert.strictEqual(w.cp().takeOut, null);
+  assert.deepStrictEqual(w.cp().question.offers, ['change', 'accept']);
+  assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'work')), false, 'the copy is removed');
+  // a squash by hand of a pull request of one commit is the whole change: reverted
+  const other = await askedTakeOut(t);
+  Object.assign(other.w.pulls.get(PR), { mergedBy: { login: 'boss', type: 'User' }, commits: 1 });
+  answer(other.w, '/answer take-out it broke the empty list');
+  assert.strictEqual((await runOut(other.w)).end, 'stopped');
+  // a merger GitHub does not report: fail closed
+  const third = await askedTakeOut(t);
+  Object.assign(third.w.pulls.get(PR), { mergedBy: null });
+  answer(third.w, '/answer take-out it broke the empty list');
+  assert.strictEqual((await runOut(third.w)).end, 'held');
+  assert.strictEqual(third.w.pushes.length, 0);
+});
+
 test('AC3.2: a revert is merged only after its own green CI run', async (t) => {
   const { w } = await askedTakeOut(t);
   w.autoCi = false;

@@ -114,6 +114,7 @@ function pull(github, slug, n) {
     mergeableState: typeof j.mergeable_state === 'string' ? j.mergeable_state : null,
     createdAt: j.created_at || null,
     url: j.html_url || null,
+    commits: Number.isInteger(j.commits) ? j.commits : null,
   };
 }
 

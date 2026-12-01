@@ -578,16 +578,23 @@ function revertBranchName(number, run) {
 }
 
 // A fresh clone of `baseRef` on a new `revert/{N}-{run}` branch, then `git revert` of `mergeCommit` (the engine's identity).
+// The merge commit's parents decide what is reverted: two (a merge made with "Create a merge commit") -> the revert is taken
+// against the first parent, the mainline (`-m 1`); one -> only when the caller vouches (`single`) that the one commit is the
+// whole pull request (the engine's own squash merge, or a pull request of one commit): a rebase merge by hand puts each of
+// its commits on main, and reverting the last alone would leave the rest in. Anything else is not reverted.
 // -> { state: 'reverted', branch, commit, workDir }
 //  | { state: 'conflict', files, since }   the revert was aborted; `since` lists the commits after the merge that touched
 //                                          those files, as { sha, subject }, newest first
+//  | { state: 'not-single', parents }      no revert made (the copy stays for the caller to remove)
 // A revert that fails with no conflicted path is WorkspaceError git-failed.
-function revertOnto({ exec = defaultRun, github, slug, itemDir, number, run, baseRef, mergeCommit, identity = ENGINE_IDENTITY }) {
+function revertOnto({ exec = defaultRun, github, slug, itemDir, number, run, baseRef, mergeCommit, single = false, identity = ENGINE_IDENTITY }) {
   checkHex('mergeCommit', mergeCommit);
   const branch = revertBranchName(number, run);
   const { workDir } = cloneInto({ exec, github, slug, itemDir, baseRef, finish: (gc) => { gc.must(['checkout', '-b', branch]); } });
   const g = gitIn(workDir, exec, github);
-  const r = g.call([...identityArgs(identity), 'revert', '--no-edit', '--end-of-options', mergeCommit]);
+  const parents = g.out(['rev-list', '--parents', '-n', '1', '--end-of-options', mergeCommit]).split(/\s+/).length - 1;
+  if (!(parents === 2 || (parents === 1 && single === true))) return { state: 'not-single', parents };
+  const r = g.call([...identityArgs(identity), 'revert', '--no-edit', ...(parents === 2 ? ['-m', '1'] : []), '--end-of-options', mergeCommit]);
   if (r.code === 0 && !r.error) return { state: 'reverted', branch, commit: g.out(['rev-parse', '--verify', 'HEAD']), workDir };
   const un = g.call(['ls-files', '--unmerged', '-z']);
   const paths = new Set();

@@ -210,12 +210,14 @@ function askAccept(s, cp) {
 }
 
 // The second question, pure: a take-out that cannot land. why: { kind: 'unclean', merges: ['#19', ...] }
-// | { kind: 'red', pr, detail } | { kind: 'no-run', pr, minutes }. Every input is already scrubbed.
+// | { kind: 'red', pr, detail } | { kind: 'no-run', pr, minutes } | { kind: 'hand' } (merged by hand, not as one commit the
+// engine can revert). Every input is already scrubbed.
 // No merge named (a rename, history the pathspec does not follow): the sentence still names who changed the lines.
 const joinAnd = (xs) => (xs.length === 0 ? 'other changes on main' : xs.length === 1 ? xs[0] : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 function againText({ repoName, number, ask, why }) {
   let first;
-  if (why.kind === 'unclean') first = `The merge of #${number} can no longer be taken out cleanly: ${joinAnd(why.merges)} changed the same lines since.`;
+  if (why.kind === 'hand') first = `The merge of #${number} cannot be taken out by the engine: it was merged by hand, not as a single commit the engine can revert cleanly.`;
+  else if (why.kind === 'unclean') first = `The merge of #${number} can no longer be taken out cleanly: ${joinAnd(why.merges)} changed the same lines since.`;
   else if (why.kind === 'red') first = `The revert of #${number}'s merge did not pass its CI run: pull request #${why.pr}, ${why.detail}. It is left open for reading.`;
   else first = `The revert of #${number}'s merge started no CI run: pull request #${why.pr}, ${why.minutes} minutes after it was opened. It is left open for reading.`;
   const offers = AGAIN_OFFERS.map((w) => `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)}${WORDS[w].again}`);
@@ -233,11 +235,20 @@ function mergesSince(since) {
 // main as it is now conflicts the same way and names them. -> the merges (an array, possibly empty) | null when the revert
 // applies after all (GitHub's word is stale or not about lines: no question). The probe's copy is removed even when it
 // throws. Nothing is pushed or written on GitHub.
+// Whether the item's merge commit, when it has one parent, is the whole pull request: the engine merged it itself (its own
+// squash), or the pull request has exactly one commit. A rebase merge by hand of more commits, a merger or a count GitHub does
+// not report: no (fail closed).
+function singleMerge(s, cp) {
+  const pr = pulls.pull(s.github, s.slug, cp.pr);
+  if (pr.mergedBy && pr.mergedBy.login === pulls.viewerLogin(s.github)) return true;
+  return pr.commits === 1;
+}
+
 function mergesOnMain(s, cp, baseRef) {
   const run = workspace.runOf(cp.branch);
   if (!Number.isInteger(run)) return null;
   try {
-    const cut = workspace.revertOnto({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run, baseRef, mergeCommit: cp.mergeCommit });
+    const cut = workspace.revertOnto({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run, baseRef, mergeCommit: cp.mergeCommit, single: singleMerge(s, cp) });
     return cut.state === 'conflict' ? mergesSince(cut.since) : null;
   } finally {
     workspace.removeCopy(s.itemDir);
@@ -420,7 +431,9 @@ async function cutRevert(s, cp, { answer, note }) {
   const run = workspace.runOf(cp.branch);
   if (!Number.isInteger(run)) throw new SetupFault(`the item's branch names no run: ${files.collapse(String(cp.branch), 100)}`, ASK);
   const baseRef = s.github.defaultBranch(s.slug);
-  const cut = workspace.revertOnto({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run, baseRef, mergeCommit: cp.mergeCommit });
+  const cut = workspace.revertOnto({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run, baseRef, mergeCommit: cp.mergeCommit, single: singleMerge(s, cp) });
+  // never a partial revert called a take-out: a merge that is not one commit the engine can revert is asked about once more
+  if (cut.state === 'not-single') return askAgain(s, cp, { kind: 'hand' }, { answer, takeOut: null });
   if (cut.state === 'conflict') return askAgain(s, cp, { kind: 'unclean', merges: mergesSince(cut.since) }, { answer, takeOut: null });
   if (await stopped(s.signal)) return interruptedEnd(s);
   put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof note === 'string' ? { note } : {}) } });

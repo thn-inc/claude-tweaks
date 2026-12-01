@@ -45,11 +45,11 @@ test('openPull never opens a draft', () => {
 test('pull parses state, merger (login and type), mergeability', () => {
   const gh = fake(good({
     number: 9, state: 'closed', merged: true, merged_by: { login: 'maint', type: 'User' }, merge_commit_sha: 'm1', head: { sha: 'h1' }, base: { ref: 'trunk' },
-    mergeable: null, mergeable_state: 'unknown', created_at: 'c', html_url: 'u',
+    mergeable: null, mergeable_state: 'unknown', created_at: 'c', html_url: 'u', commits: 3,
   }));
   assert.deepStrictEqual(pulls.pull(gh, SLUG, 9), {
     number: 9, state: 'closed', merged: true, mergedBy: { login: 'maint', type: 'User' }, mergeCommit: 'm1', headSha: 'h1', baseRef: 'trunk',
-    mergeable: null, mergeableState: 'unknown', createdAt: 'c', url: 'u',
+    mergeable: null, mergeableState: 'unknown', createdAt: 'c', url: 'u', commits: 3,
   });
   assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/pulls/9`]]);
   const open = pulls.pull(fake(good({ number: 9, state: 'open', merged: false, merged_by: null, merge_commit_sha: null, head: { sha: 'h' }, base: { ref: 'trunk' }, mergeable: true, mergeable_state: 'clean' })), SLUG, 9);
@@ -57,6 +57,7 @@ test('pull parses state, merger (login and type), mergeability', () => {
   assert.strictEqual(open.mergedBy, null);
   assert.strictEqual(open.mergeCommit, null);
   assert.strictEqual(open.mergeable, true);
+  assert.strictEqual(open.commits, null, 'no commit count: null, never a guess');
 });
 
 test('pullFiles lists a rename under both names', () => {

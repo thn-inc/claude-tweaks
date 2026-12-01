@@ -119,6 +119,7 @@ function world(t, opts = {}) {
     // GitHub reports no mergeability for a closed pull request
     head: { sha: headOf(pr), ref: pr.head || null }, base: { ref: 'trunk' }, mergeable: pr.state === 'closed' ? null : (pr.mergeable === undefined ? true : pr.mergeable),
     mergeable_state: pr.state === 'closed' ? 'unknown' : (pr.mergeableState || 'clean'), created_at: pr.createdAt || null, html_url: `https://${HOST}/${SLUG}/pull/${pr.number}`, draft: pr.draft === true,
+    ...(Number.isInteger(pr.commits) ? { commits: pr.commits } : {}),
   });
   // The pull request's files: its own `files` when a test set them, else the real diff of its branch against trunk.
   const filesOf = (pr) => {
@@ -218,7 +219,8 @@ function world(t, opts = {}) {
         if (w.mergeRefused) return bad(`gh: ${w.mergeRefused} (HTTP 405)`);
         if (fields.sha !== (pr.headAtMerge || headOf(pr))) return bad('gh: Head branch was modified. Review and try the merge again. (HTTP 409)');
         if (w.onMerge) w.onMerge(pr); // a test's hook: what the merge changes on the default branch
-        Object.assign(pr, { state: 'closed', merged: true, mergeCommit: sha(), mergeTitle: fields.commit_title, mergeMethod: fields.merge_method });
+        // merged by the engine's own account, as GitHub's merged_by reports it
+        Object.assign(pr, { state: 'closed', merged: true, mergedBy: { login: 'engine-bot', type: 'Bot' }, mergeCommit: sha(), mergeTitle: fields.commit_title, mergeMethod: fields.merge_method });
         return ok(JSON.stringify({ merged: true, sha: pr.mergeCommit, message: 'Pull Request successfully merged' }));
       }
       m = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(p);
