@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
+const { chmodDenialSkip } = require('../../helpers/root');
 const ROOT = path.join(__dirname, '..', '..', '..');
 const BIN = path.join(ROOT, 'plugin', 'bin');
 const engine = require(path.join(BIN, 'engine.js'));
@@ -1056,7 +1057,7 @@ test('a failed post does not write commented back over a pause resumed during th
   assert.ok(!fs.existsSync(pauseFile(w)));
 });
 
-test('the engine could not pause itself: one line, exit 1, the item stays at its checkpoint', { skip: process.platform === 'win32' || (process.getuid && process.getuid() === 0) ? 'a read-only folder is not enforced here' : false }, async (t) => {
+test('the engine could not pause itself: one line, exit 1, the item stays at its checkpoint', chmodDenialSkip('a read-only folder is not enforced here'), async (t) => {
   const w = world(t);
   otherItem(w);
   w.queue.push(quiet, { ...quiet, act: () => fs.chmodSync(w.dir, 0o500) }); // the second silence: the folder can no longer be written to when the engine pauses
