@@ -905,6 +905,31 @@ test('a screen path held at Build posts its file name inside a code span: a #N i
   assert.ok(posted.includes('\n  the change touches `notes/#12.md` under a screen path of the project card\n'), posted);
 });
 
+test('a long screen-path list is cut at whole code spans within 300 characters, and says how many more it left out', async (t) => {
+  const w = world(t);
+  w.issues.set(7, goodIssue({ body: 'B.\n\n### Key Files\n\n- `a.txt`\n' }));
+  w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('screens: []', 'screens:\n  - notes/**'), sha7: '3fa9c02' });
+  // five names of 99 characters: each fits collapse's 100, and three of them joined pass 300
+  const names = [1, 2, 3, 4, 5].map((i) => `notes/${String(i).repeat(90)}.md`);
+  assert.ok(names.every((n) => n.length === 99));
+  w.queue.push({ ...edit('screens'), act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, 'notes'), { recursive: true }); for (const n of names) fs.writeFileSync(path.join(workDir, n), 'x\n'); } });
+  assert.strictEqual((await go(w)).reason, 'screen-path');
+  const posted = w.comments.find((c) => c.body.includes('<!-- engine-question')).body;
+  const line = posted.split('\n').find((l) => l.startsWith('  the change touches '));
+  const m = /^ {2}the change touches (.*?)(?: and (\d+) more)? under a screen path of the project card$/.exec(line);
+  assert.ok(m, line);
+  const [, list, more] = m;
+  assert.ok(list.length <= 300, `the shown part is ${list.length} characters`);
+  const spans = list.split(', ');
+  for (const span of spans) {
+    assert.match(span, /^`[^`]+`$/, `a whole, balanced code span: ${span}`);
+    assert.ok(names.includes(span.slice(1, -1)), `a whole name: ${span}`);
+  }
+  assert.strictEqual(new Set(spans).size, spans.length);
+  assert.ok(spans.length < names.length, 'the list was cut');
+  assert.strictEqual(Number(more), names.length - spans.length, line);
+});
+
 test('a stream with no result line from a worker that ended is not used: the step starts again as the next try', async (t) => {
   const w = world(t);
   w.queue.push({ ...edit('cut'), noResult: true }, edit('whole'));
