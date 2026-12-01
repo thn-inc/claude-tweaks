@@ -38,6 +38,7 @@ Waived spec paths: `plugin/bin/resolve-profile.js` and `plugin/bin/lib/driver/ro
 ### Task 1: The findings file and routing
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/engine/findings.js`
@@ -72,6 +73,7 @@ test('a where with no usable line is routed by the reviewer', ...) // where 'src
 test('ids: new findings get f{max+1}; verdicts fixed/still open/omitted/unknown', ...)
   // prev {f1 open, f2 listed}, reply verdicts {f1:'fixed'} -> f1 fixed; {f1:'still open'} -> open; {} -> open; {f9:'fixed'} ignored; new finding id 'f3'
 test('readings are replaced by the latest pass; pass.worker is recorded', ...)
+test('a later pass reporting an already-filed defect at the same where takes its filed #N state, no second filing', ...)
 test('AC3.1: the written file validates against the first part\'s shape, readings included', ...)
   // writeFindings then shapes.validateFindings(readFindings(dir)).ok === true, for a doc holding every state incl. 'filing' and 'filed #12'
 test('AC7.1: a yes reading changes no routing', ...)
@@ -85,7 +87,7 @@ Use the storyboard's section 7 example finding texts for the fixtures. `filing` 
 
 - [ ] **Step 2: Run** `node --test tests/bin-lib/engine/review.test.js` — Expected: FAIL (`Cannot find module .../findings`).
 
-- [ ] **Step 3: Implement `findings.js`** to the Interfaces above. `parseReply`: the text inside the last ```` ```json ```` (or ```` ``` ````) fence if any, else the whole text trimmed; `JSON.parse`; `readings` must pass `shapes.validateReadings`; `findings` an array of `{inside: boolean, ship: boolean, where: string, text: non-empty string}` (extra keys ignored, the reviewer's own `id` ignored); `verdicts` optional object, only keys in `openIds` kept, values `fixed` or `still open`. `insideOf`: `where` matching `/^(.+):(\d+)$/` is usable; usable → `inside && hunks.get(canonical path)` has a range holding the line; unusable → `inside`. Paths compared with `canonicalPath` from `../issues/blast-radius` (as build.js does). `mergePass`: copy prev findings; apply verdicts to prev `open` ones; route each new finding (`listed` / `open` / `filing` / `listed`) with `inside` replaced by `insideOf`; `{ v: 1, readings: reply.readings, findings, pass: { worker } }`. Update `shapes.js`, the two pins in `shapes.test.js`, and `docs/engine-files.md` ("Finding states: `listed`, `open`, `fixed`, `filing`, `filed #N`"; `engine-files-doc.test.js` pins that line to `FINDING_STATES`).
+- [ ] **Step 3: Implement `findings.js`** to the Interfaces above. `parseReply`: the text inside the last ```` ```json ```` (or ```` ``` ````) fence if any, else the whole text trimmed; `JSON.parse`; `readings` must pass `shapes.validateReadings`; `findings` an array of `{inside: boolean, ship: boolean, where: string, text: non-empty string}` (extra keys ignored, the reviewer's own `id` ignored); `verdicts` optional object, only keys in `openIds` kept, values `fixed` or `still open`. `insideOf`: `where` matching `/^(.+):(\d+)$/` is usable; usable → `inside && hunks.get(canonical path)` has a range holding the line; unusable → `inside`. Paths compared with `canonicalPath` from `../issues/blast-radius` (as build.js does). `mergePass`: copy prev findings; apply verdicts to prev `open` ones; route each new finding (`listed` / `open` / `filing` / `listed`) with `inside` replaced by `insideOf`; a new outside + ship-no finding whose `where` equals the `where` of a finding already `filed #N` (or `filing`) in the doc takes that finding's state instead of `filing`, so one defect seen again on a later pass is never filed twice; `{ v: 1, readings: reply.readings, findings, pass: { worker } }`. Update `shapes.js`, the two pins in `shapes.test.js`, and `docs/engine-files.md` ("Finding states: `listed`, `open`, `fixed`, `filing`, `filed #N`"; `engine-files-doc.test.js` pins that line to `FINDING_STATES`).
 
 - [ ] **Step 4: Run** `node --test tests/bin-lib/engine/review.test.js tests/bin-lib/engine/shapes.test.js tests/bin-lib/engine/engine-files-doc.test.js tests/bin-lib/engine/release-compat.test.js` — Expected: PASS.
 
@@ -94,6 +96,7 @@ Use the storyboard's section 7 example finding texts for the fixtures. `filing` 
 ### Task 2: Filing a defect outside the item
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/findings.js`
@@ -102,7 +105,7 @@ Use the storyboard's section 7 example finding texts for the fixtures. `filing` 
 
 **Interfaces:**
 - Consumes: Task 1's doc shape.
-- Produces: `markerOf({ slug, number, id }) -> string` (`` `<!-- engine-finding: ${slug}#${number} ${id} -->` ``); `fileFinding({ github, slug, number, finding }) -> { ok: true, number: int, found: boolean } | { ok: false, detail: string }`. It first lists `repos/{slug}/issues?state=all&sort=created&direction=desc&per_page=100` through `github.api` and returns the issue whose body holds the marker (`found: true`, pull requests skipped); else creates it with `github.api(['repos/{slug}/issues', '--method', 'POST', '-f', 'title=…', '-f', 'body=…'])` — no `labels` field. Title: `` `Seen while reviewing #${number}: ${collapse(text, 80)}` ``. Body: one line saying the engine's reviewer of `#{number}` found it outside what that item changed, `Where: \`{where}\``, the finding's text, then the marker. A failed list or create is `{ ok: false }`, never a throw.
+- Produces: `markerOf({ slug, number, id }) -> string` (`` `<!-- engine-finding: ${slug}#${number} ${id} -->` ``); `fileFinding({ github, slug, number, finding }) -> { ok: true, number: int, found: boolean } | { ok: false, detail: string }`. It first lists `repos/{slug}/issues?state=all&sort=created&direction=desc&per_page=100` through `github.api`, then (no hit there) searches `search/issues?q=` + the encoded `repo:{slug} in:body "engine-finding: {slug}#{number} {id}"`, and returns the issue whose body holds the marker (`found: true`, pull requests skipped) — the list covers a restart seconds after the create, before the search index has it; the search covers one after more than 100 newer issues; else creates it with `github.api(['repos/{slug}/issues', '--method', 'POST', '-f', 'title=…', '-f', 'body=…'])` — no `labels` field. Title: `` `Seen while reviewing #${number}: ${collapse(text, 80)}` ``. Body: one line saying the engine's reviewer of `#{number}` found it outside what that item changed, `Where: \`{where}\``, the finding's text, then the marker. A failed list or create is `{ ok: false }`, never a throw.
 
 - [ ] **Step 1: Write the failing tests:**
 
@@ -112,6 +115,7 @@ test('AC2.1: an outside defect becomes a new issue with the reviewer\'s evidence
 test('AC2.2: the finding is filed, never only a digest line: its state names the issue number', ...)
   // through Task 5's route this is end-to-end; here: fileFinding returns the number the fake created
 test('a second call finds the marked issue and creates none (a restart between create and write)', ...)
+test('a marked issue older than the newest 100 is found by the search and none is created', ...)
 test('a failed create is {ok:false} with a detail, nothing thrown', ...)
 ```
 
@@ -134,7 +138,7 @@ test('a failed create is {ok:false} with a detail, nothing thrown', ...)
 **Interfaces:**
 - Consumes: `findings.parseReply`, `build.checkLimits`, `build.readsFromStream`, `worker.launchWorker`, `checkpoint.bump/writeCheckpoint/readCheckpoint`.
 - Produces:
-  - `workspace.diffText({ exec, github, workDir, base, commit }) -> string` — `git diff --no-color --no-ext-diff --no-textconv --no-renames {base} {commit} --`, through workspace.js's own git runner.
+  - `workspace.diffText({ exec, github, workDir, base, commit }) -> string` — every caller passes `base: cp.base, commit: cp.commit` (the diff the reviewer reads and the hunks code routes on are one text) — `git diff --no-color --no-ext-diff --no-textconv --no-renames {base} {commit} --`, through workspace.js's own git runner.
   - `review.readStep(proc) -> step` (`review.read`, throws when absent)
   - `review.reviewInput({ proc, brief, card, material }) -> { text, sizes }` — brief with `{turns}` filled (an unknown token throws, as `build.fillBrief`), then `## Task so far\n{card}`, then `## Material` with `### diff`, `### finding` (rendered `#### {read}\n{text}`), `### earlier-try` (cut to its last 2000 like build's cut kinds). Throws when a kind is over its limit.
   - `review.replyText(outputFile) -> string|null` — the `result` string of the last `type: "result"` line.
@@ -192,7 +196,7 @@ Consumers of the end state (Consumer-enumeration): `run-item.js` `drive`/`resume
 - Consumes: Task 3's `runReview`, `diffText`; Task 1's `readFindings`, `openFindings`, `openSize`, `findingMaterial`.
 - Produces: `phaseOf(cp)`: `test·affected` → `'review'`; `review·read` → `cp.last.try > ends.length ? 'route' : 'review'`. `runItem` ends `{ end: 'reviewed' }` (and `before: true` when it already was). Task 5 fills `routePhase(s, cp)`; this task's version only covers "no findings": `put(s, { reviewed: true })`, say `review · read       passed`, return `{ end: 'reviewed' }`.
 
-Behaviour of `reviewPhase(s, cp)`, in order: a changed process version → Build again exactly as `implementPhase` does (move that block into one helper both call); `tries.afterEnds` over `cp.ends` with `s.proc`'s `review.read` tries → `fault` (two silences: `silenceFault(s, cp, READ)`, which resets `ends: []`, `last: test·affected try 1`), `hold` (`ceiling` / `no-valid-card`, `where: READ`); `allowanceGate(s, READ)`; material `{ diff, finding: findingMaterial(doc) when open findings exist, earlier-try }`; `diff.length > 60000` → `hold(s, 'diff-too-large', 'diff-too-large', { where: READ })` and no worker; `openSize > 4000` → `hold(s, 'findings-over-limit', 'findings-over-limit', { where: READ })`; `accountFor(s, cp, READ)`; `ensureCopy(s, cp)`; started move `worker: { name, step: 'review.read', try, tally }` and `running(s)`; `runReview`; closing move as `afterWorker` with `READ` — a valid reply is a pass (`last: review·read try n`), its `finished` event carrying `readings`; an invalid or missing reply is an end `{ outcome: 'ended', reason: null, card: 'invalid' }` (family `no-valid-card`); a ceiling an end with `card: 'none'` and, before the last try, `account` from `tries.accountOf` (no `takeStart`: the reviewer edits nothing). `testPhase`'s pass: the same move without `tested: true`, plus `ends: []`, and returns `null`. `recoverRestart`: `where` from `cp.worker.step` (`review.read` → READ).
+Behaviour of `reviewPhase(s, cp)`, in order: a changed process version → Build again exactly as `implementPhase` does (move that block into one helper both call); `tries.afterEnds` over `cp.ends` with `s.proc`'s `review.read` tries → `fault` (two silences: `silenceFault(s, cp, READ)`, which resets `ends: []`, `last: test·affected try 1`), `hold` (`ceiling` / `no-valid-card`, `where: READ`); `allowanceGate(s, READ)`; material `{ diff: diffText({ ...at(s), base: cp.base, commit: cp.commit }), finding: findingMaterial(doc) when open findings exist, earlier-try }`, and `openIds` = the ids of `openFindings(doc)`; `diff.length > 60000` → `hold(s, 'diff-too-large', 'diff-too-large', { where: READ })` and no worker; `openSize > 4000` → `hold(s, 'findings-over-limit', 'findings-over-limit', { where: READ })`; `accountFor(s, cp, READ)`; `ensureCopy(s, cp)`; started move `worker: { name, step: 'review.read', try, tally }` and `running(s)`; `runReview`; closing move as `afterWorker` with `READ` — a valid reply is a pass (`last: review·read try n`), its `finished` event carrying `readings`; an invalid or missing reply is an end `{ outcome: 'ended', reason: null, card: 'invalid' }` (family `no-valid-card`); a ceiling an end with `card: 'none'` and, before the last try, `account` from `tries.accountOf` (no `takeStart`: the reviewer edits nothing). `testPhase`'s pass: the same move without `tested: true`, plus `ends: []`, and returns `null`. `recoverRestart`: `where` from `cp.worker.step` (`review.read` → READ).
 
 - [ ] **Step 1: Write the failing tests** (in `review.test.js`, through `runWith(w, runItem)`):
 
@@ -225,8 +229,8 @@ test('an item tested under the previous release goes on into Review when named',
 **Interfaces:**
 - Consumes: Tasks 1, 2, 4.
 - Produces: `routePhase(s, cp)`:
-  1. The passed reviewer's reply from the last `review-{n}-{k}.out.jsonl` in `s.outDir` (highest k); no stream, or a reply that no longer parses → `faulted(s, 'incomplete-stream', …)` as `checksPhase` does.
-  2. `doc = readFindings`; unless `doc.pass.worker` is that stream's worker name, `doc = mergePass(doc, reply, { hunks: hunksOf(diffText(...)), worker })` and `writeFindings` (so a rerun never merges a pass twice).
+  1. `doc = readFindings(itemDir)`; the passed reviewer is the last `review-{n}-{k}.out.jsonl` in `s.outDir` (highest k).
+  2. Unless `doc.pass.worker` is that worker's name: parse its reply with `parseReply(replyText(stream), { openIds: openFindings(doc).map((f) => f.id) })` — the same ids `reviewPhase` handed it, read from the doc before the merge — then `doc = mergePass(doc, reply, { hunks: hunksOf(diffText({ ...at(s), base: cp.base, commit: cp.commit })), worker })` and `writeFindings` (so a rerun never merges a pass twice). No stream, or a reply that no longer parses → `faulted(s, 'incomplete-stream', …)` as `checksPhase` does.
   3. Each finding in state `filing`, in order: `fileFinding`; `ok` → state `filed #N`, `writeFindings` at once; not ok → `waitSetup(s, 'an outside defect could not be filed: …', READ)` with the state left `filing` (the next run resumes here; the marker search makes it idempotent).
   4. Open findings: `openSize(doc) > 4000` → `hold(s, 'findings-over-limit', 'findings-over-limit', { where: READ })`; else `tripBack(s, cp, { reason: 'finding', where: READ, tryNo: cp.last.try, startTree: workspace.headTree(at(s)), material: () => ({ ...materialOf(s, cp), finding: findingMaterial(doc) }), added: [] })` (the third trip holds `third-trip-back` through tripBack's own cap).
   5. None open → `put(s, { reviewed: true })`, `{ end: 'reviewed' }`.
