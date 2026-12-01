@@ -58,6 +58,15 @@ for (const [why, removeReady] of [['stop', true], ['grant-removed', false], ['ta
   });
 }
 
+test('an end whose branch was never pushed says so, and claims no kept branch', (t) => {
+  const { w, s, cp } = seeded(t, { pr: null });
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...checkpoint.readCheckpoint(w.itemDir), pushed: false, commit: '' }));
+  const r = endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: true });
+  assert.deepStrictEqual([r.end, r.text], ['stopped', 'stopped; the branch item/7-1 was never pushed']);
+  assert.deepStrictEqual(closing(w).map((c) => c.body), ['The engine stopped work on this item. The branch item/7-1 was never pushed, so it is not kept.\n<!-- engine-end widgets#7 item/7-1 -->']);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
 test('a repeated end posts one closing comment and closes once', (t) => {
   const { w, s, cp } = seeded(t);
   const saved = readText(path.join(w.itemDir, 'checkpoint.json'));

@@ -81,7 +81,7 @@ test('a question without a pull request offers change and stop with their no-pul
   assert.strictEqual(lines[0], 'Held at Test · widgets #7 · a third trip back to Build would be needed');
   assert.ok(!text.includes('/answer merge'));
   assert.ok(lines.includes('  /answer change <note>    back to Build with your note, then Test, Review and Merge again'), text);
-  assert.ok(lines.includes('  /answer stop             remove `ready`: the item returns to Shape. The branch is kept.'), text);
+  assert.ok(lines.includes('  /answer stop             remove `ready`: the item returns to Shape. A branch the engine pushed is kept.'), text);
   assert.ok(!text.includes('close the pull request'));
   assert.ok(!text.includes("The reviewer's reading"), 'no reading line without a reading');
   // a closed pull request is no open one

@@ -25,7 +25,7 @@ const WORDS = freezeAll({
   stop: {
     usage: '/answer stop',
     withPr: 'close the pull request and remove `ready`: the item returns to Shape. The branch is kept.',
-    withoutPr: 'remove `ready`: the item returns to Shape. The branch is kept.',
+    withoutPr: 'remove `ready`: the item returns to Shape. A branch the engine pushed is kept.', // a hold at Build may come before any push
   },
 });
 
