@@ -677,6 +677,8 @@ test('AC4.1: two silences in a row pause the machine and post the storyboard 13 
   assert.strictEqual(await engine.run(['once', '#7', '#8'], a.deps), 1);
   assert.strictEqual(a.out.filter((l) => /#7: two silences in a row/.test(l)).length, 1);
   assert.strictEqual(a.out.filter((l) => /^paused by the engine since/.test(l)).length, 1, 'the faulting terminal says the machine is paused');
+  const at = a.out.findIndex((l) => /^paused by the engine since/.test(l));
+  assert.ok(/^ {4}the two workers' output: .*workers.* · mend the setup, then `engine resume`\n$/.test(a.out[at + 1]), `the workers' output path and the way on follow: ${a.out.slice(at).join('|')}`);
   assert.deepStrictEqual(w.comments.filter((c) => c.body.startsWith('The engine')).map((c) => [c.number, c.body]), [[7, SILENCE_COMMENT]]);
   const p = readJson(pauseFile(w));
   assert.deepStrictEqual([p.by, p.reason, p.item, p.step, p.commented], ['engine', 'silence', 'acme/widgets#7', 'build · implement', true]);
@@ -686,6 +688,7 @@ test('AC4.1: two silences in a row pause the machine and post the storyboard 13 
   const b = cli(w);
   assert.strictEqual(await engine.run(['once', '#8'], b.deps), 0);
   assert.ok(b.out.join('').includes('paused by the engine since 10:00 · two silences in a row on build · implement (#7)'), text(b.out));
+  assert.ok(b.out.some((l) => l.includes('mend the setup, then `engine resume`')), `a paused start prints every line: ${text(b.out)}`);
   assert.ok(!w.reads.includes('issue 8'));
   assert.strictEqual(selfComments(w).length, 1, 'no second comment');
   assert.deepStrictEqual(callSelfPause(w), []);

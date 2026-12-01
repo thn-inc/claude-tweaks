@@ -238,7 +238,7 @@ async function engineMain({ deps, out, dir, slug, host, numbers, unchecked, cove
     const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, machineId, account, covered, refused, signal: controller.signal });
     if (stoppedBy) return { code: SIGNAL_CODES[stoppedBy] || 130, goOn: false };
     const paused = fault ? null : pause.readPause(dir);
-    if (paused) { out(pauseLineOf(paused, dir, deps)); return { code: failed ? 1 : 0, goOn: false }; }
+    if (paused) { for (const l of pauseLinesOf(paused, dir, deps)) out(l); return { code: failed ? 1 : 0, goOn: false }; }
     return { code: failed ? 1 : 0, goOn: !fault };
   } finally {
     clearInterval(pauseTimer);
@@ -355,7 +355,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       try {
         for (const line of pause.selfPause({ dir, fault: { reason: result.reason, item: result.item, step: result.step, outputs: result.outputs, text: result.text, host: itemHost }, github: githubFor(item.repo), now: deps.now, account: account.name })) out(line);
         const now = pause.readPause(dir);
-        if (now) out(pauseLineOf(now, dir, deps));
+        if (now) for (const l of pauseLinesOf(now, dir, deps)) out(l);
       } catch (err) { out(`the engine could not pause itself (${collapse(err.message, 200)}); the item stays at its checkpoint`); }
     }
     if (result.stop) return { failed: true, fault: true };
@@ -367,8 +367,8 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   }
 }
 
-// The pause line, as every place that says "paused" prints it: the first line of `pauseLines`, with the answers that wait.
-const pauseLineOf = (p, dir, deps) => pause.pauseLines(p, { answers: pause.answersWaiting(dir).length, home: deps.env.HOME })[0];
+// The pause lines, as every place that says "paused" prints them (each through `out`): all of `pauseLines`, with the answers that wait.
+const pauseLinesOf = (p, dir, deps) => pause.pauseLines(p, { answers: pause.answersWaiting(dir).length, home: deps.env.HOME });
 
 // The engine's own pause whose comment did not land (#6388): posted on the next engine start, before anything else is touched -> lines.
 function postMissingComment(dir, p, deps) {
@@ -383,7 +383,7 @@ function pausedAtStart(dir, deps, out) {
   const p = pause.readPause(dir);
   if (!p) return null;
   const retry = p.by === 'engine' && !p.damaged && p.commented !== true ? postMissingComment(dir, p, deps) : [];
-  out(pauseLineOf(p, dir, deps));
+  for (const l of pauseLinesOf(p, dir, deps)) out(l);
   for (const line of retry) out(line);
   return 0;
 }
@@ -468,11 +468,14 @@ const VERBS = {
   check: { run: checkVerb, usage: checkModule.USAGE_CHECK },
 };
 
+// One usage line per verb, from the rows of VERBS: what a command that names no verb, or an unknown one, prints. `USAGE` stays `once`'s.
+const usageLinesOf = () => Object.values(VERBS).map((v) => v.usage);
+
 async function run(argv, deps = realDeps) {
   if (deps.guardOutput) deps.guardOutput();
   const verb = argv[0];
   const entry = typeof verb === 'string' && Object.hasOwn(VERBS, verb) ? VERBS[verb] : null;
-  if (!entry) { deps.stdout(`${USAGE}\n`); return 2; }
+  if (!entry) { for (const line of usageLinesOf()) deps.stdout(`${line}\n`); return 2; }
   try { return await entry.run(argv.slice(1), deps); } catch (err) {
     deps.stdout(`${collapse(faultText(err), 300)}\n`);
     return 1;

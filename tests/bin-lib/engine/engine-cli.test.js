@@ -127,14 +127,21 @@ test('a request that arrives in the last step of an item is taken when the item 
   assert.deepStrictEqual(fs.readdirSync(path.join(w.dir, 'requests')), []);
 });
 
-test('an unknown verb prints the usage line, exit 2; a bad argument too; typed outside a checkout prints one line, exit 2', async (t) => {
+// Every verb's own usage line, one per line: what an unknown verb prints (`engine.USAGE` alone is `once`'s).
+const ALL_USAGE = Object.values(engine.VERBS).map((v) => `${v.usage}\n`);
+
+test('an unknown verb prints every verb\'s usage, exit 2; a bad argument too; typed outside a checkout prints one line, exit 2', async (t) => {
   const w = world(t);
   const a = cli(w);
   assert.strictEqual(await engine.run(['bogus'], a.deps), 2);
-  assert.deepStrictEqual(a.out, [`${engine.USAGE}\n`]);
+  assert.ok(ALL_USAGE.length >= 5 && ALL_USAGE.every((l) => l.startsWith('usage: engine ')), ALL_USAGE.join(''));
+  assert.deepStrictEqual(a.out, ALL_USAGE);
+  const foo = cli(w);
+  assert.strictEqual(await engine.run(['foo'], foo.deps), 2);
+  for (const verb of ['once', 'status', 'pause', 'resume', 'check']) assert.ok(foo.out.some((l) => l.startsWith(`usage: engine ${verb}`)), `${verb}: ${text(foo.out)}`);
   const none = cli(w);
   assert.strictEqual(await engine.run([], none.deps), 2);
-  assert.deepStrictEqual(none.out, [`${engine.USAGE}\n`]);
+  assert.deepStrictEqual(none.out, ALL_USAGE);
   assert.strictEqual(await engine.run(['toString'], cli(w).deps), 2, 'a verb is looked up as an own key');
   const b = cli(w);
   assert.strictEqual(await engine.run(['once', 'seven'], b.deps), 2);
@@ -153,7 +160,7 @@ test('an unknown verb prints the usage line, exit 2; a bad argument too; typed o
 test('the real file as a child: an unknown verb prints the usage line and exits 2', () => {
   const r = spawnSync(process.execPath, [ENGINE_JS, 'bogus'], { encoding: 'utf8', env: { ...process.env, CT_TEST_SUITE_SLOT_HELD: '1' }, timeout: 20000, killSignal: 'SIGKILL' });
   assert.strictEqual(r.status, 2);
-  assert.strictEqual(r.stdout, `${engine.USAGE}\n`);
+  assert.strictEqual(r.stdout, ALL_USAGE.join(''));
 });
 
 test('the named list resumes: a second engine once takes the items not yet taken', async (t) => {
