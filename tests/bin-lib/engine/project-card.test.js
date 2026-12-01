@@ -68,7 +68,7 @@ test('AC6.1: the card says engine: off', () => {
 });
 
 test("the card names this repository's test command and CI job", () => {
-  assert.deepEqual(card.tests, { affected: 'npm test', full: 'ci' });
+  assert.deepEqual(card.tests, { affected: 'npm test -- --exclude-from tests/loopback-suites.txt', full: 'ci' });
   assert.deepEqual(card.ci, { workflow: 'test.yml', job: 'test', 'starts-on': 'pull-request' });
   const wf = readText(WORKFLOW);
   const jobsAt = wf.indexOf('\njobs:');
