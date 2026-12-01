@@ -946,6 +946,52 @@ test('updateFromBase whose push is refused is a value: merged here, pushed false
   assert.strictEqual(w.remoteBranch(r.branch), pushed);
 });
 
+test('updateFromBase hands the merge commit to beforePush before the push, and calls it for no current branch', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  moveBase(w, 'b.txt', 'moved\n');
+  const seen = [];
+  const res = ws.updateFromBase({ ...w.ctx(r.workDir), branch: r.branch, baseRef: 'trunk', beforePush: (commit) => seen.push([commit, w.remoteBranch(r.branch)]) });
+  const pushedBefore = seen.length ? seen[0][1] : null;
+  assert.deepStrictEqual([seen.length, seen[0][0], res.commit, w.remoteBranch(r.branch)], [1, res.commit, res.commit, res.commit]);
+  assert.notStrictEqual(pushedBefore, res.commit, 'called before the push');
+  const again = [];
+  assert.strictEqual(ws.updateFromBase({ ...w.ctx(r.workDir), branch: r.branch, baseRef: 'trunk', beforePush: (c) => again.push(c) }).state, 'current');
+  assert.deepStrictEqual(again, []);
+});
+
+// One git subcommand (and, when given, an argument it carries) answered with `result` instead of running.
+const stubbed = (w, name, result, arg = null) => (file, a, o) => (file === 'git' && sub({ args: a }) === name && (arg === null || a.includes(arg)) ? result : w.exec(file, a, o));
+const exited = (code, stderr = 'boom') => ({ code, signal: null, stdout: '', stderr, error: `exited with ${code}` });
+
+test('updateFromBase: a failed fetch is fetch-failed; a merge-base exit other than 0 or 1 is git-failed; nothing is merged', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  moveBase(w, 'b.txt', 'moved\n');
+  const head = ws.headAt(w.ctx(r.workDir));
+  const call = (exec) => ws.updateFromBase({ exec, github: w.github, workDir: r.workDir, branch: r.branch, baseRef: 'trunk' });
+  assert.throws(() => call(stubbed(w, 'fetch', exited(128, 'fatal: unable to access'))), (e) => e.name === 'WorkspaceError' && e.code === 'fetch-failed' && /^fetch of trunk failed: /.test(e.message));
+  assert.throws(() => call(stubbed(w, 'merge-base', exited(128, 'fatal: Not a valid object name'))), (e) => e.name === 'WorkspaceError' && e.code === 'git-failed' && /^git merge-base failed: /.test(e.message));
+  assert.strictEqual(ws.headAt(w.ctx(r.workDir)), head);
+  assert.strictEqual(fs.existsSync(path.join(r.workDir, '.git', 'MERGE_HEAD')), false);
+});
+
+test('updateFromBase: a merge that fails with no conflicted path is git-failed; a conflict whose abort fails is git-failed', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  moveBase(w, 'b.txt', 'moved\n');
+  const call = (exec) => ws.updateFromBase({ exec, github: w.github, workDir: r.workDir, branch: r.branch, baseRef: 'trunk' });
+  // the merge did not run at all: no MERGE_HEAD, no unmerged entry
+  assert.throws(() => call(stubbed(w, 'merge', exited(1, 'error: could not merge'), '--no-ff')), (e) => e.name === 'WorkspaceError' && e.code === 'git-failed' && /^git merge failed: /.test(e.message));
+  assert.strictEqual(fs.existsSync(path.join(r.workDir, '.git', 'MERGE_HEAD')), false);
+  // a real conflict, and an abort that fails
+  const c = world(t);
+  const rc = branched(c, 'a.txt', 'branch\n');
+  moveBase(c, 'a.txt', 'base\n');
+  assert.throws(() => ws.updateFromBase({ exec: stubbed(c, 'merge', exited(128, 'fatal: abort refused'), '--abort'), github: c.github, workDir: rc.workDir, branch: rc.branch, baseRef: 'trunk' }),
+    (e) => e.name === 'WorkspaceError' && e.code === 'git-failed' && /^git merge --abort failed: /.test(e.message));
+});
+
 test('updateFromBase refuses a working copy that is not on the branch, before any fetch or merge', (t) => {
   const w = world(t);
   const r = branched(w, 'a.txt', 'branch\n');
