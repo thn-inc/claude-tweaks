@@ -272,11 +272,12 @@ test('an answer read that fails is not counted: the floor names the item, the pa
   const w = await heldAtFacts(t);
   answer(w, 7, '/answer merge');
   w.allowance();
-  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine · 1 answer waits on #7 and is carried out when one next runs']);
+  // engine once touched the liveness file (#6393), so the floor says since when the engine was last heard from
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)} · 1 answer waits on #7 and is carried out when one next runs`]);
   w.commentReadsDown = true;
   const r = ask(w);
   const unread = 'answers on acme/widgets #7 could not be read (comments of acme/widgets#7: exited with 1 gh: Server Error (HTTP 502)); they are not counted';
-  assert.deepStrictEqual(parts(r).floor, ['no engine is running on this machine', unread]);
+  assert.deepStrictEqual(parts(r).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)}`, unread]);
   assert.strictEqual(r.code, 1);
   assert.strictEqual(await engine.run(['pause'], cli(w).deps), 0);
   const c = cli(w);
@@ -289,9 +290,9 @@ test('answers wait with no engine running: the line names them', async (t) => {
   await holdItems(w, [7, 8]);
   for (const n of [7, 8]) answer(w, n, '/answer stop');
   w.allowance();
-  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine · 2 answers wait on #7, #8 and are carried out when one next runs']);
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)} · 2 answers wait on #7, #8 and are carried out when one next runs`]);
   fs.rmSync(path.join(w.dir, 'items', 'widgets-8'), { recursive: true });
-  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine · 1 answer waits on #7 and is carried out when one next runs']);
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)} · 1 answer waits on #7 and is carried out when one next runs`]);
 });
 
 // ---- the sections ----
@@ -463,7 +464,7 @@ test('a held checkpoint with an answer waiting whose item is not owner/repo#N do
   checkpoint.writeCheckpoint(w.itemDir, { ...checkpoint.readCheckpoint(w.itemDir), item: 'foo' }, now(w));
   w.allowance();
   const r = ask(w);
-  assert.deepStrictEqual(parts(r).floor, ['no engine is running on this machine']);
+  assert.deepStrictEqual(parts(r).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)}`]);
 });
 
 test('rows of a dead engine are not shown as running: the step the checkpoint is at', async (t) => {

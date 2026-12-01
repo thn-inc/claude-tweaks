@@ -51,6 +51,7 @@ const { runItem, grantStep } = require('./lib/engine/run-item');
 const { atMerge } = require('./lib/engine/merge');
 const { stopped } = require('./lib/engine/item-state');
 const pause = require('./lib/engine/pause');
+const liveness = require('./lib/engine/liveness');
 const selfPause = require('./lib/engine/self-pause');
 const statusModule = require('./lib/engine/status');
 const checkModule = require('./lib/engine/check');
@@ -200,14 +201,14 @@ function itemFolders(dir) {
 
 // One turn at being the engine -> { code, goOn }; `goOn` is false when it must not be one again (stopped, a fault
 // of the setup). `said`: an earlier turn of this process said that it is the engine.
-async function engineMain({ deps, out, dir, slug, host, numbers, boot, said }) {
+async function engineMain({ deps, out, dir, slug, host, numbers, boot, said, loop }) {
   const account = events.accountName(deps.env);
   const swept = files.sweepEngine(dir);
   for (const p of swept.failed) out(`${collapse(path.basename(p), 80)} in the engine's folder could not be deleted; the next start tries again`);
   const machineId = lock.machineId(dir);
-  paths.addRepository(dir, slug);
+  if (slug) paths.addRepository(dir, slug);
   if (numbers.length) paths.addNamed(dir, numbers.map((number) => ({ repo: slug, number, host })));
-  if (!said) out('no engine is running on this machine: this terminal is the engine until it exits');
+  if (!said) out('no engine is running on this machine: this terminal is the engine until it exits · not watched: no version exit');
 
   const controller = new AbortController();
   let stoppedBy = null;
@@ -215,13 +216,15 @@ async function engineMain({ deps, out, dir, slug, host, numbers, boot, said }) {
   // `engine pause --now` (#6388): the pause file says `now`, so the worker that runs is stopped; its end counts no try.
   const pauseTimer = setInterval(() => { try { const p = pause.readPause(dir); if (p && p.now) controller.abort('pause'); } catch { /* read again next tick */ } }, deps.pausePollMs || pause.PAUSE_POLL_MS);
   pauseTimer.unref();
+  const stopLiveness = loop ? () => {} : liveness.startLiveness({ dir, now: deps.now, every: deps.every }); // the loop runs its own for its whole life
   try {
-    const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, machineId, account, signal: controller.signal });
-    if (stoppedBy) return { code: SIGNAL_CODES[stoppedBy] || 130, goOn: false };
+    const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, machineId, account, signal: controller.signal, loop });
+    if (stoppedBy) return { code: SIGNAL_CODES[stoppedBy] || 130, goOn: false, signal: stoppedBy };
     const paused = fault ? null : pause.readPause(dir);
-    if (paused) { for (const l of pauseLinesOf(paused, dir, deps)) out(l); return { code: failed ? 1 : 0, goOn: false }; }
-    return { code: failed ? 1 : 0, goOn: !fault };
+    if (paused) { for (const l of pauseLinesOf(paused, dir, deps)) out(l); return { code: failed ? 1 : 0, goOn: false, signal: null }; }
+    return { code: failed ? 1 : 0, goOn: !fault, signal: null };
   } finally {
+    stopLiveness();
     clearInterval(pauseTimer);
     off();
   }
@@ -229,7 +232,7 @@ async function engineMain({ deps, out, dir, slug, host, numbers, boot, said }) {
 
 // Every item the engine holds, then the named ones not yet taken; hand-over requests are taken between steps.
 // -> { failed, fault }: `fault` is a fault of the setup, which ends the engine's run.
-async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, signal }) {
+async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, signal, loop }) {
   const proc = shapes.loadProcess();
   const hosts = new Map([[slug, host]]);
   const githubs = new Map();
@@ -290,12 +293,14 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     }
     const free = (key) => !settled.has(key) && !waiting.has(key) && !queued.has(key);
     const e = named.find((x) => !x.taken && free(`${x.repo}#${x.number}`));
+    if (!e && loop) { const p = loop.pick(free); if (p) return { repo: p.repo, number: p.number, named: false, host: null }; }
     return e ? { repo: e.repo, number: e.number, named: true, host: e.host || HUB } : null;
   };
 
   for (;;) {
     if (await stopped(signal)) return { failed };
     if (pause.readPause(dir)) return { failed };
+    if (loop && loop.halt()) return { failed };
     takeIn();
     const item = nextItem();
     if (!item) {
@@ -319,7 +324,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       failed = true;
       continue;
     }
-    const quiet = again.delete(key);
+    const quiet = again.delete(key) || Boolean(loop && loop.quiet(key));
     const result = await runItem({
       ctx: {
         github: githubFor(item.repo), slug: item.repo, number: item.number, dir, account, runId: claim.mintRunId(item.number, deps.now), now: deps.now,
@@ -329,10 +334,11 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
         exec: deps.exec, print: out, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, settingsDir: path.join(dir, 'settings'),
         launchWorker: deps.launchWorker, runTestCommand: deps.runTestCommand, workerDeps: deps.workerDeps, claimIssue: deps.claimIssue, between: takeIn,
         quietWaits: quiet, onTaken: () => paths.markTaken(dir, { repo: item.repo, number: item.number }),
-        beforeStep: (s, cp) => beforeStep(dir, s, cp),
+        beforeStep: (s, cp) => beforeStep(dir, s, cp, loop && loop.halt),
       },
       signal,
     });
+    if (loop) loop.ended(item, result);
     if (result.taken) paths.markTaken(dir, { repo: item.repo, number: item.number });
     if (result.end === 'paused') return { failed };
     if (result.end === 'interrupted') return { failed };
@@ -391,9 +397,10 @@ function pausedAtStart(dir, deps, out) {
 
 // Asked by `runItem` before every step: a pause ends the item's run there, at the checkpoint -> a result | null. Then the
 // grant and the ending are run-item.js's (`grantStep`).
-async function beforeStep(dir, s, cp) {
+async function beforeStep(dir, s, cp, halt) {
   const p = pause.readPause(dir);
   if (p) return { end: 'paused', reason: 'pause', text: pause.pauseText(p) };
+  if (halt && halt()) return { end: 'paused', reason: 'new-version', text: 'a new plugin version is installed' };
   return grantStep(s, cp);
 }
 
@@ -486,5 +493,6 @@ async function run(argv, deps = realDeps) {
 }
 
 module.exports = { VERBS, USAGE, run, realDeps };
+module.exports.engineMain = engineMain;
 
 if (require.main === module) run(process.argv.slice(2), realDeps).then((code) => { process.exitCode = code; });

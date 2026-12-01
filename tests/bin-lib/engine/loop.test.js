@@ -334,3 +334,50 @@ test('readInstalledVersion reads the selected entry and is null for a missing, m
   assert.strictEqual(version({ [fileIn(path.join(HOME, '.claude'))]: JSON.stringify({ plugins: { [loop.PLUGIN_KEY]: 'x' } }) }), null, 'entries that are not a list');
   assert.strictEqual(loop.readInstalledVersion({ env: {}, homedir: () => { throw new Error('no home'); }, readFile: read({}), realpath: (p) => p, cwd: CWD }), null, 'never throws');
 });
+
+// ---- the turn's hooks: engine once touches the liveness file, and a loop's halt ends an item at its checkpoint ----
+
+test('AC7.1: an engine started by engine once touches the liveness file and does not exit for a new version', async (t) => {
+  const { world, cliDeps, cardText, START } = require('./engine-world');
+  const engine = require(path.join(LIB, '..', 'engine.js'));
+  const w = world(t);
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'), card: cardText('done') });
+  const everyCalls = [];
+  let asked = 0;
+  const { deps, out } = cliDeps(w, {
+    every: (ms) => { everyCalls.push(ms); return () => {}; },
+    installedVersion: () => `6.${++asked}.0`,
+  });
+  deps.env.CLAUDE_TWEAKS_ENGINE_WATCHED = '1';
+  const code = await engine.run(['once', '#7'], deps);
+  assert.strictEqual(code, 0, out.join(''));
+  assert.deepStrictEqual(everyCalls, [30000]);
+  assert.strictEqual(mtime(w.dir), START);
+  assert.ok(out[0].endsWith(' · not watched: no version exit\n'), out[0]);
+  assert.strictEqual(asked, 0, 'the once path asks no version');
+  assert.strictEqual(w.cp().last.station, 'merge', 'the item ran to its normal end');
+});
+
+test('workLoop asks the halt before every step and ends the item at its checkpoint', async (t) => {
+  const { world, cliDeps, SLUG } = require('./engine-world');
+  const engine = require(path.join(LIB, '..', 'engine.js'));
+  const w = world(t);
+  const { deps, out } = cliDeps(w, { every: () => () => {} });
+  const ended = [];
+  let picked = false;
+  let halts = 0;
+  const hook = {
+    pick: () => { if (picked) return null; picked = true; return { repo: SLUG, number: 7 }; },
+    ended: (item, result) => ended.push({ item, result }),
+    quiet: () => false,
+    halt: () => ++halts >= 3, // the top of the iteration, the first step, then the second step
+  };
+  const ran = await engine.engineMain({ deps, out: (l) => out.push(`${l}\n`), dir: w.dir, slug: SLUG, host: 'github.com', numbers: [], boot: 'boot-A', said: true, loop: hook });
+  assert.strictEqual(ran.signal, null);
+  assert.strictEqual(ended.length, 1, out.join(''));
+  assert.strictEqual(ended[0].result.end, 'paused');
+  assert.strictEqual(ended[0].result.reason, 'new-version');
+  const cp = w.cp();
+  assert.ok(cp && cp.item === `${SLUG}#7`, 'the item stays at its checkpoint');
+  assert.ok(!w.events().some((e) => e.kind === 'interrupted'), 'no interrupted event');
+});
