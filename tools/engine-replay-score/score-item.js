@@ -24,8 +24,9 @@ const worker = require('../../plugin/bin/lib/engine/worker');
 const CARD_FILE = path.join('.claude-tweaks', 'project-card.yml');
 const IDENTITY = { name: 'replay', email: 'replay@localhost' };
 
-// What may follow a root for it to be the whole path prefix: a separator, the end, or a character no path name continues with.
-const ROOT_END = '(?=$|[/\\s\'"`),:])';
+// What may follow a root for it to be the whole path prefix: a separator, the end, a character no path name continues
+// with, or sentence punctuation (. ; ] >) that is itself followed by whitespace or the end: /H/u.x is a longer name.
+const ROOT_END = '(?=$|[/\\s\'"`),:]|[.;\\]>]+(?:\\s|$))';
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Replaces each root, by its given and its real spelling, longest first: a root inside another is replaced as itself.

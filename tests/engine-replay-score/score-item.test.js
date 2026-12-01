@@ -183,3 +183,13 @@ test('AC3.1: a root is replaced only as a whole path prefix', () => {
   assert.strictEqual(scrub('at /Users/a: gone'), 'at ~: gone');
   assert.strictEqual(scrub("'/Users/a'"), "'~'");
 });
+
+test('AC3.1: a root that ends a sentence is scrubbed, and a period that continues a name is not an end', () => {
+  const scrub = scrubOf({ home: '/H/u' });
+  assert.strictEqual(scrub('at /H/u.'), 'at ~.');
+  assert.strictEqual(scrub('at /H/u. Then'), 'at ~. Then');
+  assert.strictEqual(scrub('(/H/u];'), '(~];');
+  assert.strictEqual(scrub('<a /H/u>'), '<a ~>');
+  assert.strictEqual(scrub('/H/u.x'), '/H/u.x');
+  assert.strictEqual(scrub('/H/u;x'), '/H/u;x');
+});
