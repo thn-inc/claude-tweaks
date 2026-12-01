@@ -60,6 +60,8 @@ const { readStep, replyText, runReview } = require('./review');
 
 const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED, READ } = shapes.STEPS;
 const keyOf = (where) => `${where.station}.${where.step}`;
+// A step's words padded to the 21-character column the step lines print in.
+const stepColumn = (where) => stepWord(where).padEnd(21);
 
 const without = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !keys.includes(k)));
 const hhmm = (ms) => new Date(ms).toISOString().slice(11, 16);
@@ -207,7 +209,7 @@ function startWorker(s, cp, where, { prefix, tryNo, step, extra = {} }) {
   const { model, effort } = splitModel(cp.models[where.step]);
   const due = startedAt + step.due * 1000;
   mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl` }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString() });
-  s.say(`${stepWord(where)}    worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(due)}`);
+  s.say(`${stepColumn(where)}worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(due)}`);
   const ctx = {
     proc: s.proc, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
     account: s.account, model, effort, exec: s.exec, github: s.github, outDir: s.outDir, readPaths: s.deps.readPaths || [], launchWorker: s.deps.launchWorker,
@@ -320,7 +322,7 @@ function judge(s, cp, r) {
 // its finished event.
 async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT, ends = cp.ends }) {
   const review = where === READ;
-  const word = review ? 'review · read       ' : 'build · implement    ';
+  const word = stepColumn(where);
   const allTries = review ? readStep(s.proc).tries : s.step.tries;
   const base = { ...where, try: tryNo };
   const ms = Math.max(0, s.now() - startedAt);
@@ -550,7 +552,7 @@ function routePhase(s, cp) {
     return waitSetup(s, `${s.where}: the reviewer's reply holds findings, and routing them is not part of this engine`, READ);
   }
   put(s, { reviewed: true });
-  s.say('review · read       passed');
+  s.say(`${stepColumn(READ)}passed`);
   return { end: 'reviewed', reason: null };
 }
 
