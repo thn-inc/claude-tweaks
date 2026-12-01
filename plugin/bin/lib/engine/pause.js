@@ -18,7 +18,7 @@ const PAUSE_NOW_WAIT_MS = 30000;
 const PAUSE_NOW_STEP_MS = 500;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const hhmm = (iso) => { const m = /^\d{4}-\d\d-\d\dT(\d\d:\d\d)/.exec(typeof iso === 'string' ? iso : ''); return m ? m[1] : '--:--'; };
+const { hhmm } = files;
 const pauseFile = (dir) => path.join(dir, PAUSE_FILE);
 const numberOf = (item) => { const m = /#(\d+)$/.exec(typeof item === 'string' ? item : ''); return m ? m[1] : '?'; };
 
@@ -59,15 +59,8 @@ function clearPause(dir) {
   }
 }
 
-function checkpoints(dir) {
-  let names;
-  try { names = fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
-  const out = [];
-  for (const name of names) {
-    try { const cp = checkpoint.readCheckpoint(path.join(dir, 'items', name)); if (cp && typeof cp.item === 'string') out.push(cp); } catch { /* damaged: the loop says it */ }
-  }
-  return out;
-}
+// Every readable checkpoint that names an item; a damaged one is the loop's to say.
+const checkpoints = (dir) => checkpoint.readAll(dir, { accept: (cp) => typeof cp.item === 'string' });
 
 // Held checkpoints that carry an `answer` object: an answer recorded and not yet carried out.
 const answersWaiting = (dir) => checkpoints(dir).filter((cp) => cp.held && isObject(cp.answer)).map((cp) => cp.item);

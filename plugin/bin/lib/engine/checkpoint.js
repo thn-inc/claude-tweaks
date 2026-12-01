@@ -135,6 +135,19 @@ function move({ dir, itemDir: item, checkpoint, patch = {}, event, now, account,
   return { checkpoint: done, event: full, written };
 }
 
+// Every checkpoint under dir/items that reads and that the caller's `accept` keeps, in folder order (hidden names skipped); a
+// folder whose checkpoint cannot be read is not in the list, its name goes into `damaged` for a caller that must say it. A
+// folder with no checkpoint is skipped. Reads only.
+function readAll(dir, { accept = () => true, damaged = new Set() } = {}) {
+  let names;
+  try { names = fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
+  const out = [];
+  for (const name of names) {
+    try { const cp = readCheckpoint(path.join(dir, 'items', name)); if (cp && accept(cp)) out.push(cp); } catch { damaged.add(name); }
+  }
+  return out;
+}
+
 // Every resume calls this first. -> { replayed, written, checkpoint } (checkpoint null when the item has none).
 function replayPending({ dir, itemDir: item, now, account, validate }) {
   const checkpoint = readCheckpoint(item);
@@ -176,6 +189,6 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };

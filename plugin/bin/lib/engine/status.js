@@ -2,7 +2,6 @@
 // `engine status` (#6388): what this machine's engine holds, why it starts nothing (the quiet floor), and the issues it
 // claimed that no checkpoint here accounts for. It reads and prints; it writes nothing, and it never takes the lock or
 // creates a file: `machine-id` is read as text and tested, never through lock.machineId (which creates it).
-const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
 const { collapse } = files;
@@ -32,7 +31,7 @@ const SECTIONS = Object.freeze({
   claimed: 'claimed by the engine, with no checkpoint on this machine',
 });
 
-const hhmm = (iso) => { const m = /^\d{4}-\d\d-\d\dT(\d\d:\d\d)/.exec(typeof iso === 'string' ? iso : ''); return m ? m[1] : '--:--'; };
+const { hhmm } = files;
 const points = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
 const row = (...cells) => `  ${cells.join('   ')}`;
 const label = (it) => `${it.repo} #${it.number}`;
@@ -44,15 +43,7 @@ function version() {
 
 // Every readable checkpoint, in folder order; a damaged one is `engine once`'s to say.
 // `damaged` collects the folder names of the ones that cannot be read: they still count as holding a checkpoint.
-function checkpoints(dir, damaged = new Set()) {
-  let names;
-  try { names = fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
-  const out = [];
-  for (const name of names) {
-    try { const cp = checkpoint.readCheckpoint(path.join(dir, 'items', name)); if (cp && itemOf(cp.item)) out.push(cp); } catch { damaged.add(name); }
-  }
-  return out;
-}
+const checkpoints = (dir, damaged = new Set()) => checkpoint.readAll(dir, { accept: (cp) => itemOf(cp.item) !== null, damaged });
 
 function eventsOf(dir) {
   const text = files.readText(path.join(dir, 'events.jsonl'));
