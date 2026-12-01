@@ -8,6 +8,7 @@ const files = require('./files');
 const lock = require('./lock');
 const events = require('./events');
 const checkpoint = require('./checkpoint');
+const issues = require('./issues');
 const { isAncestorOrSelf } = require('../path-guard');
 const { engineRunning } = require('./liveness');
 
@@ -169,7 +170,58 @@ function resumeCommand(args, ctx) {
   return 0;
 }
 
+// ---- the engine's own pause, after a fault of the setup (storyboard 13) ----
+
+const SELF_REASON = { silences: 'silence', restarts: 'restart' };
+
+// The one comment on the faulted issue. A restart has no workers' output to point at, so that line is left out.
+function selfPauseComment(reason, step) {
+  const what = reason === 'restart'
+    ? `two restarts of the engine came in the middle of ${step} of this item.`
+    : `two workers in a row went silent on ${step} of this item.`;
+  return [
+    `The engine has paused itself on its machine: ${what}`,
+    'This is a fault of the setup, not of the item; nothing is held and no answer is needed here.',
+    ...(reason === 'restart' ? [] : ['The two workers\' output is on the machine, under the engine\'s folder for this item.']),
+    'Nothing moves, in any repository, until `engine resume` is typed there.',
+  ].join('\n');
+}
+
+// The comment half of a self-pause -> the lines to print (empty when it was posted). `own` is the engine's own pause.json: it is
+// marked `commented: true` BEFORE the post, so two engines never post twice (a crash between the two is the one window where no
+// comment lands), and marked false again when the post fails, so the next engine start posts it. A maintainer's pause is never
+// written to: the comment is posted without a mark.
+function postSelfComment({ dir, pause, github, own }) {
+  const m = /^([^#\s]+\/[^#\s]+)#([1-9]\d*)$/.exec(typeof pause.item === 'string' ? pause.item : '');
+  if (!m) return [];
+  if (own) writePause(dir, { ...pause, commented: true });
+  let r;
+  try { r = issues.postComment(github, m[1], Number(m[2]), selfPauseComment(pause.reason, pause.step)); } catch (err) { r = { ok: false, detail: err && err.message ? err.message : String(err) }; }
+  if (r.ok) return [];
+  if (own) {
+    const now = readPause(dir); // not written back over a pause that was resumed or taken over meanwhile
+    if (now && now.by === 'engine' && !now.damaged) writePause(dir, { ...now, commented: false });
+  }
+  return [`the engine could not post its pause on #${m[2]} (${r.detail}); \`engine status\` shows the pause`];
+}
+
+// -> string[]: the lines to print, empty when all went well. The first write is create-only, so a pause the maintainer made stands.
+function selfPause({ dir, fault, github, now, account: accountName }) {
+  const reason = SELF_REASON[fault.reason];
+  if (!reason) return [];
+  const pause = { by: 'engine', now: false, reason, cause: fault.text, at: files.isoOf(now), item: fault.item, step: fault.step, outputs: fault.outputs, commented: false };
+  if (createPause(dir, pause)) {
+    try { events.appendEvent({ dir, event: { kind: 'paused', repo: null, item: null, by: 'engine', reason, text: pauseText(pause) }, now, account: accountName }); } catch { /* the file stands: the pause fails closed */ }
+    return postSelfComment({ dir, pause, github, own: true });
+  }
+  const there = readPause(dir);
+  if (!there) return [];
+  if (there.by === 'engine' && !there.damaged) return there.commented === true ? [] : postSelfComment({ dir, pause: there, github, own: true });
+  return postSelfComment({ dir, pause, github, own: false });
+}
+
 module.exports = {
+  selfPause, selfPauseComment, postSelfComment,
   PAUSE_FILE, PAUSE_POLL_MS, PAUSE_NOW_WAIT_MS, PAUSE_NOW_STEP_MS,
   readPause, writePause, createPause, clearPause, answersWaiting, runningStep, pauseText, pauseLines, pauseCommand, resumeCommand, USAGE_PAUSE, USAGE_RESUME,
 };

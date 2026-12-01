@@ -325,7 +325,7 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name }) {
 // step again.
 function silenceFault(s, cp, where) {
   put(s, { restarts: without(cp.restarts, ['silences']), ...(where === IMPLEMENT ? { ends: [], last: { ...IMPLEMENT, try: 0 } } : {}) });
-  return faulted(s, 'silences', `${s.where}: two silences in a row in ${stepWord(where)}; the engine stops, the item stays at its checkpoint, and the next run tries the step again`, { stop: true });
+  return { ...faulted(s, 'silences', `${s.where}: two silences in a row in ${stepWord(where)}; the engine stops, the item stays at its checkpoint, and the next run tries the step again`, { stop: true }), item: s.where, step: stepWord(where), outputs: s.outDir };
 }
 
 // ---- the checks after Build, and the commit ----
@@ -474,7 +474,7 @@ async function recoverRestart(s, cp) {
   mv(s, { worker: null, engine: null, restarts: { ...cp.restarts, [key]: count } }, { kind: 'interrupted', ...where, try: isTest ? 1 : (cp.worker.try || cp.ends.length + 1), reason: 'engine-restart', ...(block ? { worker: block } : {}) });
   if (count >= 2) {
     put(s, { restarts: without(checkpoint.readCheckpoint(s.itemDir).restarts, [key]) });
-    return faulted(s, 'restarts', `${s.where}: a second restart in ${stepWord(where)}; the engine stops, the item stays at its checkpoint, and the next run tries the step again`, { stop: true });
+    return { ...faulted(s, 'restarts', `${s.where}: a second restart in ${stepWord(where)}; the engine stops, the item stays at its checkpoint, and the next run tries the step again`, { stop: true }), item: s.where, step: stepWord(where), outputs: s.outDir };
   }
   s.say(`${stepWord(where)}    the engine was stopped here; the step starts again, no try and no trip counted`);
   return null;

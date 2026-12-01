@@ -349,6 +349,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     if (result.taken) paths.markTaken(dir, { repo: item.repo, number: item.number });
     if (result.end === 'paused') return { failed };
     if (result.end === 'interrupted') return { failed };
+    if (result.stop) { for (const line of pause.selfPause({ dir, fault: { reason: result.reason, item: result.item, step: result.step, outputs: result.outputs, text: result.text }, github: githubFor(item.repo), now: deps.now, account: account.name })) out(line); }
     if (result.stop) return { failed: true, fault: true };
     if (result.end === 'waiting' && STAY_UP.has(result.reason)) { waiting.add(key); continue; }
     if (result.end === 'waiting' && result.reason === 'queued') { queued.add(key); continue; }
@@ -361,11 +362,18 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
 // The pause line, as every place that says "paused" prints it: the first line of `pauseLines`, with the answers that wait.
 const pauseLineOf = (p, dir, deps) => pause.pauseLines(p, { answers: pause.answersWaiting(dir).length, home: deps.env.HOME })[0];
 
+// The engine's own pause whose comment did not land (#6388): posted on the next engine start, before anything else is touched -> lines.
+function postMissingComment(dir, p, deps) {
+  try { return pause.postSelfComment({ dir, pause: p, github: deps.createGithub({ host: HUB }), own: true }); } catch (err) { return [`the engine could not post its pause (${collapse(err.message, 200)}); \`engine status\` shows the pause`]; }
+}
+
 // `engine once` while paused: the line and exit 0, before the remote, the lock or the named list is touched -> exit code | null.
 function pausedAtStart(dir, deps, out) {
   const p = pause.readPause(dir);
   if (!p) return null;
+  const retry = p.by === 'engine' && !p.damaged && p.commented !== true ? postMissingComment(dir, p, deps) : [];
   out(pauseLineOf(p, dir, deps));
+  for (const line of retry) out(line);
   return 0;
 }
 

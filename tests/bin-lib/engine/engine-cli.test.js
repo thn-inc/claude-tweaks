@@ -616,6 +616,7 @@ test('a fault of the setup stops the engine: one line, the lock released, a non-
   assert.ok(!fs.existsSync(path.join(w.dir, 'lock')));
   assert.deepStrictEqual(takenOf(w), [[7, true], [8, false]]);
   w.queue.push(edit('seven'), edit('eight'));
+  assert.strictEqual(await engine.run(['resume'], cli(w).deps), 0); // the self-pause holds the next start back
   const again = cli(w);
   assert.strictEqual(await engine.run(['once'], again.deps), 0, text(again.out));
   assert.deepStrictEqual(takenOf(w), [[7, true], [8, true]]);

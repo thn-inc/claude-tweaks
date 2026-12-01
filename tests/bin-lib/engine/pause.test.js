@@ -587,3 +587,106 @@ test('a claim of another machine whose grant was removed is refused not-granted 
   assert.deepStrictEqual(closings(w), []);
   assert.strictEqual(w.blobs.get(CLAIM_BLOB).content, before);
 });
+
+// ---- Task 5: the engine pauses itself on a fault of the setup ----
+
+const { goodIssue } = require('./engine-world');
+const otherItem = (w) => w.issues.set(8, goodIssue({ number: 8, title: 'Another thing' }));
+const quiet = { outcome: 'interrupted', reason: 'silence', card: null };
+const OUTPUT_LINE = 'The two workers\' output is on the machine, under the engine\'s folder for this item.';
+const selfComment = (middle, lines) => [`The engine has paused itself on its machine: ${middle} of this item.`, ...lines].join('\n');
+const TAIL = 'This is a fault of the setup, not of the item; nothing is held and no answer is needed here.';
+const END = 'Nothing moves, in any repository, until `engine resume` is typed there.';
+const SILENCE_COMMENT = selfComment('two workers in a row went silent on build · implement', [TAIL, OUTPUT_LINE, END]);
+const RESTART_COMMENT = selfComment('two restarts of the engine came in the middle of build · implement', [TAIL, END]);
+const selfComments = (w) => w.comments.filter((c) => c.number === 7 && c.body.startsWith('The engine has paused itself'));
+const failFirstComment = (w) => {
+  let failed = 0;
+  wrapExec(w, (base, file, args, o) => {
+    if (file === 'gh' && args.some((a) => a.startsWith('body=The engine has paused itself')) && failed++ === 0) return { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' };
+    return base(file, args, o);
+  });
+};
+const selfFault = { reason: 'silences', item: 'acme/widgets#7', step: 'build · implement', outputs: '/x', text: 'x' };
+const callSelfPause = (w) => pause.selfPause({ dir: w.dir, fault: selfFault, github: w.github, now: () => new Date(w.now), account: 'primary' });
+
+test('AC4.1: two silences in a row pause the machine and post the storyboard 13 comment once, on the faulted issue', async (t) => {
+  const w = world(t);
+  otherItem(w);
+  w.queue.push(quiet, quiet);
+  const a = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7', '#8'], a.deps), 1);
+  assert.strictEqual(a.out.filter((l) => /silences in a row/.test(l)).length, 1);
+  assert.deepStrictEqual(w.comments.filter((c) => c.body.startsWith('The engine')).map((c) => [c.number, c.body]), [[7, SILENCE_COMMENT]]);
+  const p = readJson(pauseFile(w));
+  assert.deepStrictEqual([p.by, p.reason, p.item, p.step, p.commented], ['engine', 'silence', 'acme/widgets#7', 'build · implement', true]);
+  const paused = w.events().filter((e) => e.kind === 'paused');
+  assert.strictEqual(paused.length, 1);
+  assert.deepStrictEqual([paused[0].by, paused[0].reason, paused[0].text], ['engine', 'silence', 'paused by the engine since 10:00 · two silences in a row on build · implement (#7)']);
+  const b = cli(w);
+  assert.strictEqual(await engine.run(['once', '#8'], b.deps), 0);
+  assert.ok(b.out.join('').includes('paused by the engine since 10:00 · two silences in a row on build · implement (#7)'), text(b.out));
+  assert.ok(!w.reads.includes('issue 8'));
+  assert.strictEqual(selfComments(w).length, 1, 'no second comment');
+  assert.deepStrictEqual(callSelfPause(w), []);
+  assert.strictEqual(selfComments(w).length, 1);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'paused').length, 1);
+});
+
+test('AC4.1: a second restart in the same step pauses the machine; its comment names the restarts and leaves out the workers\' output line', async (t) => {
+  const w = world(t);
+  otherItem(w);
+  for (const pid of [4242, 5252]) {
+    w.pid = pid;
+    const hung = new Promise((resolve) => { w.queue.push({ hang: true, onHang: resolve, card: null }); });
+    engine.run(['once', '#7', '#8'], cli(w).deps); // killed
+    await hung;
+  }
+  w.pid = 6363;
+  assert.strictEqual(await engine.run(['once'], cli(w).deps), 1);
+  assert.deepStrictEqual(w.comments.filter((c) => c.body.startsWith('The engine')).map((x) => [x.number, x.body]), [[7, RESTART_COMMENT]]);
+  const p = readJson(pauseFile(w));
+  assert.deepStrictEqual([p.by, p.reason, p.commented], ['engine', 'restart', true]);
+});
+
+test('AC4.1: a comment that cannot be posted is said, the pause stands, and the next engine start posts it — exactly once overall', async (t) => {
+  const w = world(t);
+  otherItem(w);
+  failFirstComment(w);
+  w.queue.push(quiet, quiet);
+  const a = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7', '#8'], a.deps), 1);
+  assert.ok(a.out.some((l) => l.startsWith('the engine could not post its pause on #7 (') && l.includes('`engine status` shows the pause')), text(a.out));
+  assert.strictEqual(selfComments(w).length, 0);
+  assert.strictEqual(readJson(pauseFile(w)).commented, false);
+  const b = cli(w);
+  assert.strictEqual(await engine.run(['once'], b.deps), 0);
+  assert.deepStrictEqual(selfComments(w).map((c) => c.body), [SILENCE_COMMENT]);
+  assert.strictEqual(readJson(pauseFile(w)).commented, true);
+  assert.ok(b.out.join('').includes('paused by the engine since'), text(b.out));
+  assert.strictEqual(await engine.run(['once'], cli(w).deps), 0);
+  assert.strictEqual(selfComments(w).length, 1, 'a second paused start posts nothing more');
+});
+
+test('a self-pause over the maintainer\'s pause writes no file and no event, and still posts the comment once', async (t) => {
+  const w = world(t);
+  await engine.run(['pause'], cli(w).deps);
+  const before = fs.readFileSync(pauseFile(w), 'utf8');
+  assert.deepStrictEqual(callSelfPause(w), []);
+  assert.strictEqual(fs.readFileSync(pauseFile(w), 'utf8'), before);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'paused').length, 1);
+  assert.strictEqual(selfComments(w).length, 1);
+});
+
+test('engine resume after a self-pause lets engine once go on from the checkpoint', async (t) => {
+  const w = world(t);
+  otherItem(w);
+  w.queue.push(quiet, quiet);
+  assert.strictEqual(await engine.run(['once', '#7', '#8'], cli(w).deps), 1);
+  assert.strictEqual(await engine.run(['resume'], cli(w).deps), 0);
+  assert.ok(!fs.existsSync(pauseFile(w)));
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'), card: cardText('done') });
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['once'], c.deps), 0, text(c.out));
+  assert.ok(w.events().some((e) => e.step === 'commit'), w.events().map((e) => e.kind).join(' '));
+});
