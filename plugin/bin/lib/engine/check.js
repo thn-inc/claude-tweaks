@@ -125,7 +125,9 @@ function checkItem({ github, slug, number, dir, now, account, machine, machineId
     // admit's refusal carries only its text, not the issue's labels, so the size is read again (labels only, no body)
     let labels = [];
     try { labels = issues.issueLabels(github, slug, number); } catch (err) { if (!(err instanceof claim.GithubError)) throw err; }
-    const size = labels.includes(MEDIUM) ? 'medium' : labels.includes(LARGE) ? 'large' : null;
+    let size = null;
+    if (labels.includes(MEDIUM)) size = 'medium';
+    else if (labels.includes(LARGE)) size = 'large';
     if (size) return { lines: [`${where}: refused · ${size} (no route yet)`], code: 1 };
   }
   return { lines: [`${where}: refused · ${r.refused}: ${collapse(r.text, 300)}`], code: 1 };

@@ -150,9 +150,9 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   }
   if (!live.running) {
     const numbers = answers.map((a) => `#${itemOf(a).number}`);
-    const tail = numbers.length === 0 ? '' : numbers.length === 1
-      ? ` · 1 answer waits on ${numbers[0]} and is carried out when one next runs`
-      : ` · ${numbers.length} answers wait on ${numbers.join(', ')} and are carried out when one next runs`;
+    let tail = '';
+    if (numbers.length === 1) tail = ` · 1 answer waits on ${numbers[0]} and is carried out when one next runs`;
+    else if (numbers.length > 1) tail = ` · ${numbers.length} answers wait on ${numbers.join(', ')} and are carried out when one next runs`;
     floor.push(`no engine is running on this machine${tail}`);
   }
   if (floor.length === 0) floor.push('setup: complete');

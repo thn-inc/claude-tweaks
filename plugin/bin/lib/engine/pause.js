@@ -87,7 +87,8 @@ function pauseText(pause) {
   if (pause.by !== 'engine') return `paused by you since ${since}`;
   const step = typeof pause.step === 'string' && pause.step ? pause.step : null;
   const tag = tagOf(pause.item);
-  const where = (word) => (step ? ` ${word} ${step}${tag ? ` (${tag})` : ''}` : tag ? ` (${tag})` : '');
+  const tagged = tag ? ` (${tag})` : '';
+  const where = (word) => (step ? ` ${word} ${step}${tagged}` : tagged);
   return pause.reason === 'restart'
     ? `paused by the engine since ${since} · two restarts${where('in the middle of')}`
     : `paused by the engine since ${since} · two silences in a row${where('on')}`;
@@ -101,7 +102,9 @@ function pauseLines(pause, { answers = 0, home } = {}) {
   const text = pauseText(pause);
   if (pause.damaged) return [text];
   if (pause.by !== 'engine') {
-    const part = answers === 1 ? ' · 1 answer waits' : answers > 1 ? ` · ${answers} answers wait` : '';
+    let part = '';
+    if (answers === 1) part = ' · 1 answer waits';
+    else if (answers > 1) part = ` · ${answers} answers wait`;
     return [`${text}${part} · \`engine resume\` to go on`];
   }
   if (pause.reason === 'restart') return [text, '    mend the setup, then `engine resume`'];
