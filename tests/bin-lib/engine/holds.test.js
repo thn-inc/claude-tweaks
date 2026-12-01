@@ -120,14 +120,49 @@ test('ask posts once: a repeat finds its own marked comment', (t) => {
   assert.ok(c.text.endsWith('<!-- engine-question widgets#7 q2 gap -->'));
 });
 
-test('a question that cannot be posted holds nothing', (t) => {
-  const { w, s } = seeded(t);
-  w.commentsDown = true;
-  const before = readText(path.join(w.itemDir, 'checkpoint.json'));
-  assert.throws(() => hold(s, desc()), (err) => err instanceof SetupFault && /the question could not be posted: comment: /.test(err.message) && err.where === shapes.STEPS.IMPLEMENT);
+// Nothing was held: no event, no question, no count, and the engine that ran the step is cleared.
+function heldNothing(w) {
   assert.ok(!w.events().some((e) => e.kind === 'held'));
-  assert.strictEqual(readText(path.join(w.itemDir, 'checkpoint.json')), before);
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.held, cp.question, cp.asked, cp.engine], [undefined, undefined, undefined, null]);
   assert.deepStrictEqual(questions(w), []);
+}
+const RUNNING = { engine: { pid: 4242, bootId: 'boot-A' } };
+
+test('a question that cannot be posted holds nothing', (t) => {
+  const { w, s } = seeded(t, RUNNING);
+  w.commentsDown = true;
+  assert.throws(() => hold(s, desc()), (err) => err instanceof SetupFault && /the question could not be posted: comment: /.test(err.message) && err.where === shapes.STEPS.IMPLEMENT);
+  heldNothing(w);
+});
+
+test('a question whose comments or own login cannot be read holds nothing: the read\'s GitHub error is thrown', (t) => {
+  for (const down of ['commentReadsDown', 'userDown']) {
+    const { w, s } = seeded(t, RUNNING);
+    w[down] = true;
+    assert.throws(() => hold(s, desc()), (err) => err.name === 'GithubError', down);
+    heldNothing(w);
+  }
+});
+
+test('an event text over 4,000 characters is cut at a whole line, and the event validates', (t) => {
+  const { w, s } = seeded(t);
+  const found = Array.from({ length: 30 }, (_, i) => `${String(i).padStart(2, '0')} ${'x'.repeat(196)}`);
+  hold(s, desc({ found }));
+  const held = w.events().find((e) => e.kind === 'held');
+  const posted = questions(w)[0].body;
+  assert.ok(posted.length > 4000 && held.text.length <= 4000 && held.text.length > 3500, `${posted.length} ${held.text.length}`);
+  assert.ok(posted.startsWith(`${held.text}\n`), 'the event is the question up to a whole line');
+  assert.ok(posted.split('\n').includes(held.text.split('\n').pop()), 'its last line is whole');
+  assert.strictEqual(shapes.validateEvent(held).ok, true);
+});
+
+test('the terminal shows the question with its columns, and not its marker', (t) => {
+  const { w, s } = seeded(t);
+  hold(s, desc());
+  assert.ok(w.lines.includes('#7    /answer change <note>    back to Build with your note, then Test, Review and Merge again'), w.lines.join('\n'));
+  assert.ok(w.lines.includes('#7  Held at Build · widgets #7 · the worker met a gap it cannot settle'), w.lines.join('\n'));
+  assert.ok(!w.lines.some((l) => l.includes('engine-question')), w.lines.join('\n'));
 });
 
 test('the question names no local path', (t) => {
@@ -152,5 +187,5 @@ test('a second hold of the same reason in the same visit posts a new question', 
   assert.deepStrictEqual([w.cp().question, posted[1].id !== firstId], [{ id: posted[1].id, kind: 'gap', offers: ['change', 'stop'] }, true]);
   const held = w.events().filter((e) => e.kind === 'held');
   assert.deepStrictEqual(held.map((e) => e.text), posted.map((c) => c.body), 'each held event carries its posted question');
-  assert.ok(w.lines.some((l) => l === '#7 The rule for this kind of hold: change, with the worker\'s own suggested reading as the note, named as the worker\'s.'), w.lines.join('\n'));
+  assert.ok(w.lines.some((l) => l === '#7  The rule for this kind of hold: change, with the worker\'s own suggested reading as the note, named as the worker\'s.'), w.lines.join('\n'));
 });

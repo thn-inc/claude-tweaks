@@ -60,8 +60,8 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
   ].join('\n');
 }
 
-// -> { id, text, offers, ask }. Throws the read's GithubError, or a SetupFault when the post fails: a question that
-// cannot be posted holds nothing, and the step is asked again by the next run.
+// -> { ok: true, id, text, offers, ask } | { ok: false, detail } when the post fails (item-state's hold makes that a
+// fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
 function ask(s, cp, desc) {
   const { reason, where, found, checked, reading = null, atFacts = false, pr = null } = desc;
   const repoName = s.slug.split('/')[1];
@@ -71,14 +71,11 @@ function ask(s, cp, desc) {
   const marker = markerLine(repoName, s.number, n, reason);
   const me = pulls.viewerLogin(s.github);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => c.login === me && String(c.body).split(/\r?\n/).includes(marker));
-  if (mine) return { id: mine.id, text, offers, ask: n };
+  if (mine) return { ok: true, id: mine.id, text, offers, ask: n };
   const posted = pulls.postComment(s.github, s.slug, s.number, text);
-  if (!posted.ok || !Number.isInteger(posted.id)) {
-    // loaded here: item-state.js requires this module, so a top-level require would see its exports half-built
-    const { SetupFault } = require('./item-state');
-    throw new SetupFault(`the question could not be posted: ${posted.ok ? 'GitHub reported no comment id' : posted.detail}`, where);
-  }
-  return { id: posted.id, text, offers, ask: n };
+  if (!posted.ok) return { ok: false, detail: posted.detail };
+  if (!Number.isInteger(posted.id)) return { ok: false, detail: 'GitHub reported no comment id' };
+  return { ok: true, id: posted.id, text, offers, ask: n };
 }
 
 module.exports = { HOLDS, offersFor, questionText, ask };

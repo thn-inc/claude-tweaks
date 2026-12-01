@@ -76,7 +76,7 @@ function world(t, opts = {}) {
     root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], launches: [], testRuns: [],
     issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
     reads: [], queue: [], testQueue: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0,
-    commentIds: 1000, commentsDown: false, ...opts,
+    commentIds: 1000, commentsDown: false, commentReadsDown: false, userDown: false, ...opts,
   };
   let n = 0;
   const sha = () => String(++n).padStart(40, 'a');
@@ -111,6 +111,7 @@ function world(t, opts = {}) {
       if (m) { w.labels.push({ method, number: Number(m[1]), label: m[2] ? decodeURIComponent(m[2]) : fields['labels[]'] }); return ok('[]'); }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(p);
       if (m && method === 'GET') {
+        if (w.commentReadsDown) return bad('gh: Server Error (HTTP 502)');
         // the engine's own comments, and any a test put in w.comments with its own login and type
         const lines = w.comments.filter((c) => c.number === Number(m[1])).map((c) => JSON.stringify({ id: c.id, user: { login: c.login, type: c.type || 'Bot' }, body: c.body }));
         return ok(lines.map((l) => `${l}\n`).join(''));
@@ -121,7 +122,7 @@ function world(t, opts = {}) {
         w.comments.push({ number: Number(m[1]), body: fields.body, id, login: 'engine-bot' });
         return ok(JSON.stringify({ id }));
       }
-      if (p === 'user') return ok(JSON.stringify({ login: 'engine-bot' }));
+      if (p === 'user') return w.userDown ? bad('gh: Server Error (HTTP 502)') : ok(JSON.stringify({ login: 'engine-bot' }));
       return bad(`fake gh: no route for ${a.join(' ')}`);
     }
     return bad(`unexpected process ${file}`);

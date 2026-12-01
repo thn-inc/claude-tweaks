@@ -17,7 +17,7 @@ const events = require('./events');
 const shapes = require('./shapes');
 const holds = require('./holds');
 const { readAllowance, roomFor, noFile, waitingText } = require('./allowance');
-const { msOf, collapse } = require('./files');
+const { msOf, collapse, printable } = require('./files');
 const { canonicalRealpath } = require('../path-guard');
 
 const { IMPLEMENT } = shapes.STEPS;
@@ -163,12 +163,20 @@ function hold(s, desc) {
   const { reason, where = IMPLEMENT, found, extra = {} } = desc;
   if (!shapes.HELD_REASONS.includes(reason)) throw new Error(`${reason} is not a held reason`);
   const cp = checkpoint.readCheckpoint(s.itemDir);
-  const asked = holds.ask(s, cp, { ...desc, where });
+  // A question that is not asked leaves no engine behind: the next run must not read a dead one as a restart.
+  let asked;
+  try { asked = holds.ask(s, cp, { ...desc, where }); } catch (err) { put(s, { engine: null }); throw err; }
+  if (!asked.ok) {
+    put(s, { engine: null });
+    throw new SetupFault(`the question could not be posted: ${asked.detail}`, where);
+  }
   const one = collapse(s.scrub(found[0]), 400);
   mv(s, { held: { reason, text: one, ...extra }, question: { id: asked.id, kind: reason, offers: asked.offers }, asked: asked.ask, worker: null, engine: null },
     { kind: 'held', ...where, reason, text: cutAtLine(asked.text, HELD_EVENT_MAX) });
   s.say(`${stepWord(where)}    held (${reason}):`);
-  for (const line of asked.text.split('\n')) if (line.trim() !== '') s.say(line);
+  // the question's own lines keep their columns (s.say would collapse them); the marker line is the comment's alone
+  const lines = asked.text.split('\n');
+  for (const line of lines.slice(0, -1)) if (line.trim() !== '' && s.deps.print) s.deps.print(printable(`#${s.number}  ${line}`));
   return { end: 'held', reason, text: one };
 }
 

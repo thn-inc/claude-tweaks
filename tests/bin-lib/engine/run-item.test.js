@@ -424,6 +424,26 @@ test('AC4.2: a third trip back holds the item; tries reset per visit; trips are 
   assert.strictEqual(w.launches.length, 4);
 });
 
+test('a third trip back whose question cannot be posted or read waits and leaves no engine behind: the next run asks once, with no restart', async (t) => {
+  for (const [down, end] of [['commentsDown', ['waiting', 'setup']], ['commentReadsDown', ['faulted', 'github']]]) {
+    const w = world(t);
+    w.queue.push(edit('v1'), edit('v2'), edit('v3'));
+    for (let i = 0; i < 3; i++) w.testQueue.push({ result: { outcome: 'failed', output: `not ok ${i}\n` } });
+    w[down] = true;
+    const r = await go(w);
+    assert.deepStrictEqual([r.end, r.reason], end, down);
+    assert.strictEqual(w.cp().engine, null, 'the engine that ran Test is cleared');
+    assert.ok(!kinds(w).includes('held'));
+    assert.strictEqual(w.cp().question, undefined);
+    w[down] = false;
+    w.testQueue.push({ result: { outcome: 'failed', output: 'not ok again\n' } });
+    const again = await go(w);
+    assert.deepStrictEqual([again.end, again.reason], ['held', 'third-trip-back'], down);
+    assert.ok(!kinds(w).includes('interrupted'), seq(w).join('\n'));
+    assertAsked(w, 'third-trip-back');
+  }
+});
+
 test('a trip back keeps the edits and takes a new start tree and start card; the failing output is in material.json before the event', async (t) => {
   const w = world(t);
   w.queue.push(edit('kept'), edit('more'));
