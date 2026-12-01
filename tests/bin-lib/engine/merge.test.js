@@ -1083,3 +1083,40 @@ test('a fault of the code while reading late answers is not swallowed; a failed 
   assert.strictEqual((await go(w)).reason, 'ci');
   assert.deepStrictEqual(replies(w), ['Carried out: /answer change.', 'This question was already answered; this /answer was not carried out.']);
 });
+
+// ---- the second-built part's obligation (#6385's and #6386's specs) ----
+
+test('one item goes through Build, Test, Review and Merge with the real findings writer and the real facts step, and ends merged', async (t) => {
+  // the world's repository merges: a pull request starts a green CI run, and #7 carries auto:merge put on by an admin
+  const w = world(t, { ghCap: GH_CAP, untilMerge: false });
+  const readings = { instruction: { yes: false, why: 'none seen' }, sensitive: { yes: false, why: 'none seen' }, asked: 'what the item asked for' };
+  w.queue.push(edit('src/a.js', 'first'), edit('src/a.js', 'mended'));
+  // the first review finds one serious finding inside the change: back to Build; the second finds it fixed
+  w.reviewQueue.push(
+    { reply: JSON.stringify({ readings, findings: [{ inside: true, ship: false, where: 'src/a.js', text: 'The new line drops the error.' }], verdicts: {} }) },
+    { reply: JSON.stringify({ readings, findings: [], verdicts: { f1: 'fixed' } }) },
+  );
+  const r = await runWith(w, runItem);
+  assert.strictEqual(w.overCap, false);
+  assert.strictEqual(r.end, 'merged', JSON.stringify(r));
+  const seq = w.events().map((e) => `${e.kind}:${e.station || ''}.${e.step || ''}${e.reason ? `:${e.reason}` : ''}`);
+  assert.deepStrictEqual(seq.slice(seq.indexOf('sent-back:review.read:finding')), [
+    'sent-back:review.read:finding', 'started:build.implement', 'finished:build.implement', 'finished:build.commit', 'finished:test.affected',
+    'started:review.read', 'finished:review.read',
+    'finished:merge.open', 'finished:merge.ci', 'finished:merge.facts', 'finished:merge.land', 'finished:merge.clean-up',
+  ]);
+  // findings.json is the Review part's own writing: the finding it routed open, then closed by the second reviewer
+  const doc = JSON.parse(fs.readFileSync(path.join(w.itemDir, 'findings.json'), 'utf8'));
+  assert.deepStrictEqual(doc.findings.map((x) => [x.id, x.state]), [['f1', 'fixed']]);
+  assert.strictEqual(doc.pass.worker, `review-7-${w.cp().starts}`);
+  // the facts step read it: all six facts passed, the findings one among them
+  const factLines = w.lines.filter((l) => /^#7 {2}(granted to merge|CI green|no conflict with main|no guarded file|no screen path|no serious finding open) /.test(l));
+  assert.strictEqual(factLines.length, 6, w.lines.join('\n'));
+  assert.ok(factLines.every((l) => / yes /.test(l)), factLines.join('\n'));
+  assert.ok(factLines.some((l) => l.includes('no serious finding open') && l.includes('(findings file: none open)')), factLines.join('\n'));
+  assert.deepStrictEqual([merges(w).length, w.reviewLaunches.length, w.launches.length], [1, 2, 2]);
+  const cp = w.cp();
+  assert.strictEqual(w.pulls.get(cp.pr).merged, true);
+  assert.strictEqual(cp.mergeCommit, w.pulls.get(cp.pr).mergeCommit);
+  assert.deepStrictEqual(cp.last, { station: 'merge', step: 'clean-up', try: 1 });
+});
