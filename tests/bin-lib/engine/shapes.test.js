@@ -726,6 +726,7 @@ test('AC2.1: validateGithubToken fails with any one of its seven fields removed,
   assert.deepStrictEqual(validateGithubToken(TOKEN), { ok: true, errors: [] });
   assert.strictEqual(TOKEN_FILE_REQUIRED.length, 7);
   for (const key of TOKEN_FILE_REQUIRED) { const c = copy(TOKEN); delete c[key]; assert.ok(validateGithubToken(c).errors.includes(`${key} is required`), key); }
+  for (const k of ['host', 'login', 'token']) assert.ok(validateGithubToken({ ...TOKEN, [k]: '' }).errors.includes(`${k} must be a non-empty string`), k);
   assert.ok(validateGithubToken({ ...TOKEN, permissions: { ...TOKEN.permissions, checks: 'admin' } }).errors.includes('permissions.checks must be read or write'));
 });
 test('AC2.2: a token file with a seventh permission still passes the shape', () => {
@@ -755,7 +756,7 @@ test('the permission helpers use own keys only', () => {
 });
 test('AC12.1: the token file\'s expiresAt must be ISO with a zone, unknown fields pass at every level, and the version rule holds', () => {
   for (const t of ['tomorrow', 1765280370000]) assert.ok(validateGithubToken({ ...TOKEN, expiresAt: t }).errors.some((e) => e.startsWith('expiresAt')));
-  assert.strictEqual(validateGithubToken({ ...TOKEN, extra: 1, permissions: { ...TOKEN.permissions } }).ok, true);
+  assert.strictEqual(validateGithubToken({ ...TOKEN, extra: 1, permissions: { ...TOKEN.permissions, extra: 'read' } }).ok, true);
   assert.strictEqual(validateGithubToken({ ...TOKEN, repo: 'claude-tweaks' }).ok, false);
   for (const v of [undefined, 0, 1.5, '1']) { const c = copy(TOKEN); if (v === undefined) delete c.v; else c.v = v; assert.strictEqual(validateGithubToken(c).ok, false); }
   assert.strictEqual(validateGithubToken({ ...TOKEN, v: 2 }).ok, true);
