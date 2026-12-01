@@ -8,6 +8,8 @@ const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { parseProjectCard } = require('../../../plugin/bin/lib/engine/shapes.js');
+const { resolveBlastRadiusConfig } = require('../../../plugin/bin/lib/blast-radius-cli.js');
+const { removeScratchDir } = require('../../helpers/tmp-dir');
 const { STAMP_PATH, scoredFiles, stampHash, writeStamp, checkStamp } = require('../../../tools/engine-replay-score/stamp.js');
 
 const ROOT = path.join(__dirname, '..', '..', '..');
@@ -107,9 +109,41 @@ test('AC3.1: the stamp and the stamp test name no absolute path', () => {
   if (fs.existsSync(stampFile)) assert.ok(!ABSOLUTE.test(readText(stampFile)));
 });
 
+// The merge-sensitive-paths value, read through the resolver the way project-card.test.js reads it.
+function readSensitive() {
+  const policy = path.join(ROOT, '.claude-tweaks', 'policy.yml');
+  const tmpHome = scratchDir('scored-stamp-home-');
+  try {
+    return resolveBlastRadiusConfig({
+      git: () => ROOT + '\n',
+      readFile: (p) => (p.endsWith(path.join('.claude-tweaks', 'policy.yml')) ? readText(policy) : null),
+      runDir: null,
+      env: { HOME: tmpHome },
+      homeDir: tmpHome,
+    }).mergeSensitivePaths;
+  } finally {
+    removeScratchDir(tmpHome);
+  }
+}
+
 test('the card guards the stamp test and merge-sensitive-paths lists it', () => {
   const card = parseProjectCard(readText(path.join(ROOT, '.claude-tweaks', 'project-card.yml')));
   assert.ok(card.guarded.includes(STAMP_TEST));
-  const line = readText(path.join(ROOT, '.claude-tweaks', 'policy.yml')).split('\n').find((l) => l.startsWith('merge-sensitive-paths:'));
-  assert.ok(line.split(':')[1].split(',').map((s) => s.trim()).includes(STAMP_TEST));
+  assert.ok(readSensitive().includes(STAMP_TEST));
+});
+
+const UNPARSED = `${STAMP_PATH} does not parse or lacks hash/scored: run node tools/engine-replay-score.js <replay set>`;
+
+test('AC2.1: a stamp whose scored list holds a non-string entry reports the parse error and does not throw', () => {
+  const tmp = tempRoot();
+  const stamp = writeStamp(tmp, { items: 3, date: '2026-12-01' });
+  fs.writeFileSync(path.join(tmp, STAMP_PATH), JSON.stringify({ ...stamp, scored: [...stamp.scored, 7] }));
+  assert.deepEqual(checkStamp(tmp).errors, [UNPARSED]);
+});
+
+test('AC2.1: a stamp that lists a directory reports it as not existing and does not throw', () => {
+  const tmp = tempRoot();
+  const stamp = writeStamp(tmp, { items: 3, date: '2026-12-01' });
+  fs.writeFileSync(path.join(tmp, STAMP_PATH), JSON.stringify({ ...stamp, scored: [...stamp.scored, 'docs/workers'] }));
+  assert.ok(checkStamp(tmp).errors.includes('docs/workers is in the stamp but does not exist'));
 });

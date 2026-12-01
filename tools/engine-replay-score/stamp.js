@@ -27,6 +27,14 @@ function walk(root, rel, out) {
   }
 }
 
+function isFile(p) {
+  try {
+    return fs.statSync(p).isFile();
+  } catch (_) {
+    return false;
+  }
+}
+
 function scoredFiles(root) {
   const out = [];
   if (fs.existsSync(path.join(root, PROCESS_PATH))) out.push(PROCESS_PATH);
@@ -60,14 +68,14 @@ function checkStamp(root) {
   } catch (_) {
     stamp = null;
   }
-  if (!stamp || typeof stamp.hash !== 'string' || !Array.isArray(stamp.scored)) {
+  if (!stamp || typeof stamp.hash !== 'string' || !Array.isArray(stamp.scored) || !stamp.scored.every((n) => typeof n === 'string')) {
     return { ok: false, errors: [`${STAMP_PATH} does not parse or lacks hash/scored: ${RERUN}`] };
   }
   const errors = [];
   const onDisk = scoredFiles(root);
   for (const name of onDisk) if (!stamp.scored.includes(name)) errors.push(`${name} is not in the stamp: score it`);
   for (const name of stamp.scored) {
-    if (!fs.existsSync(path.join(root, name))) errors.push(`${name} is in the stamp but does not exist`);
+    if (!isFile(path.join(root, name))) errors.push(`${name} is in the stamp but does not exist`);
   }
   if (errors.length === 0 && stampHash(root, stamp.scored) !== stamp.hash) {
     errors.push(`the scored files changed since they were scored: ${RERUN}`);
