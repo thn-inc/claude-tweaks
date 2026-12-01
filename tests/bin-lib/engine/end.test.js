@@ -109,6 +109,25 @@ test('a ready label that cannot be removed keeps the claim and the folder; the r
   assert.strictEqual(fs.existsSync(w.itemDir), false);
 });
 
+test('a pull request that cannot be closed keeps the claim and the folder and posts nothing; the repeat closes it, then comments once', (t) => {
+  const { w } = seeded(t);
+  w.pullsDown = true;
+  const r = endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  assert.strictEqual(r.end, 'stopped');
+  assert.strictEqual(w.pulls.get(52).state, 'open');
+  assert.ok(fs.existsSync(w.itemDir), 'the folder stays');
+  assert.notStrictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true, 'the claim stays');
+  assert.strictEqual(closing(w).length, 0, 'no comment says the pull request is closed while it is open');
+  assert.strictEqual(w.cp().ending.reason, 'stop');
+  w.pullsDown = false;
+  endFor(makeState({ ctx: w.ctx(), deps: w.deps() }), 'stop');
+  assert.strictEqual(w.pulls.get(52).state, 'closed');
+  assert.strictEqual(closing(w).length, 1);
+  assert.strictEqual(stoppedEvents(w).length, 1);
+  assert.strictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
 test('removeCopy removes only the working copy', (t) => {
   const { w } = seeded(t, { claimed: false });
   workspace.removeCopy(w.itemDir);

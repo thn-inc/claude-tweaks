@@ -22,7 +22,8 @@
 //        with another run id, or another machine's; never a tombstone, a stale or an absent one) the issue is active again, so
 //        the post and the release (step 4) are skipped, `commented: true` is written and step 5 finishes. A claim that cannot
 //        be read keeps the folder for the next run.
-//     3. a pull request on the checkpoint is closed; a failure is said and the end goes on. A `stop` then removes `ready`
+//     3. a pull request on the checkpoint is closed, before step 2's comment that says it is; a failure keeps the claim and
+//        the folder (nothing more is done), and the next run repeats the end from here. A `stop` then removes `ready`
 //        (the item returns to Shape); a removal that fails is said, and the claim and the folder are kept, so the next run
 //        repeats the end from here.
 //     4. the claim is released (claim.releaseClaim never throws). When that fails and the claim is still this machine's,
@@ -129,6 +130,16 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
       print('the closing comment is not posted: the issue has been claimed again since');
     }
   }
+  // the pull request is closed before the comment that says so: a close that fails keeps the claim and the folder, and the
+  // next run repeats the end from here (a PATCH to a pull request already closed is harmless)
+  if (cp && Number.isInteger(cp.pr)) {
+    const closed = issues.closePull(github, slug, cp.pr);
+    if (!closed.ok) {
+      print(`${collapse(closed.detail, 200)}; the claim is kept, and the next run closes it again`);
+      print(text);
+      return { end: 'stopped', reason, text };
+    }
+  }
   if (cp && !cp.ending.commented) {
     cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: true } }, now);
     const notPosted = () => checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: false } }, now);
@@ -140,10 +151,6 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
       postFailed = true;
       print(`the closing comment could not be posted (${collapse(posted.detail, 200)}); the next run tries again`);
     }
-  }
-  if (cp && Number.isInteger(cp.pr)) {
-    const closed = issues.closePull(github, slug, cp.pr);
-    if (!closed.ok) print(collapse(closed.detail, 300));
   }
   if (cp && reason === 'stop' && !superseded) { // an issue claimed again since is not this end's to take `ready` from
     const removed = pulls.removeLabel(github, slug, number, LABELS.READY);
