@@ -36,7 +36,7 @@ const isWord = (word) => Object.prototype.hasOwnProperty.call(WORDS, word);
 
 function parseAnswer(body, offers) {
   const lines = String(body ?? '').split(/\r?\n/);
-  const first = lines[0].replace(/^\s+/, '');
+  const first = lines[0].replace(/^\s+/, ''); // \s includes U+FEFF: a BOM is not text the maintainer typed
   const m = /^\/answer(?:\s+(.*))?$/.exec(first);
   if (!m) return { kind: 'none' };
   const rest = (m[1] ?? '').trim();
@@ -64,9 +64,9 @@ function takesLine(offers, { pr } = {}) { // eslint-disable-line no-unused-vars
   return `This question takes: ${usages.join(', ')}.`;
 }
 
-function whoseWord(github, slug, { login, type } = {}) {
-  if (type !== 'User' || !login) return 'not-admin';
-  const permission = permissionOf(github, slug, login);
+function whoseWord(github, slug, who) { // who is null for a deleted account
+  if (!who || who.type !== 'User' || !who.login) return 'not-admin';
+  const permission = permissionOf(github, slug, who.login);
   if (permission === 'admin') return 'admin';
   return permission === null ? 'unreadable' : 'not-admin';
 }

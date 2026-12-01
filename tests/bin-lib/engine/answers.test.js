@@ -18,9 +18,15 @@ function fake(answer) {
 }
 
 test('AC4.1: a comment whose first line does not start with /answer is no answer', () => {
-  for (const body of ['Looks good', 'please /answer merge', '', '/answers merge', '/Answer merge', '/answermerge', 'ok\n/answer merge']) {
+  for (const body of ['Looks good', 'please /answer merge', '', '/answers merge', '/Answer merge', '/answermerge', 'ok\n/answer merge',
+    '\n/answer merge', '> /answer merge', '```\n/answer merge\n```']) {
     assert.deepStrictEqual(parseAnswer(body, ALL), { kind: 'none' }, JSON.stringify(body));
   }
+});
+
+test('a leading byte-order mark is not text the maintainer typed', () => {
+  assert.deepStrictEqual(parseAnswer('\uFEFF/answer merge', ALL), { kind: 'answer', word: 'merge', note: '' });
+  assert.deepStrictEqual(parseAnswer('\uFEFF/answer change fix it', ALL), { kind: 'answer', word: 'change', note: 'fix it' });
 });
 
 test('each answer word parses, CRLF and LF alike', () => {
@@ -98,5 +104,7 @@ test('whoseWord: admin only, a bot and an unreadable permission are never admin'
   assert.strictEqual(whoseWord(bot, SLUG, { login: 'robot[bot]', type: 'Bot' }), 'not-admin');
   assert.strictEqual(whoseWord(bot, SLUG, { login: null, type: 'User' }), 'not-admin');
   assert.strictEqual(whoseWord(bot, SLUG, { login: 'gone', type: undefined }), 'not-admin');
+  assert.strictEqual(whoseWord(bot, SLUG, null), 'not-admin');
+  assert.strictEqual(whoseWord(bot, SLUG, undefined), 'not-admin');
   assert.deepStrictEqual(bot.calls, []);
 });
