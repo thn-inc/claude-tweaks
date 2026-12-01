@@ -1232,7 +1232,7 @@ test('a test command runs sandbox-exec over /bin/sh -c with the engine profile, 
   assert.deepStrictEqual(args, ['-p', seatbeltProfile({ workingCopy: copy, tmpDir, home: homes, readPaths: [] }), '/bin/sh', '-c', COMMAND]);
   assert.equal(opts.cwd, copy);
   assert.deepStrictEqual(opts.env, testEnv(r.opts.env, { tmpDir }));
-  assert.equal(opts.env.HOME, r.opts.env.HOME);
+  assert.equal(opts.env.HOME, tmpDir);
   assert.ok(!('GH_TOKEN' in opts.env));
   assert.ok(tmpDir.startsWith(`${r.outDir}${path.sep}`));
   assert.equal(mode, 0o700);
@@ -1616,6 +1616,26 @@ test('a sandboxed command cannot write outside the working copy', DARWIN, async 
     assert.equal(fs.readFileSync(path.join(copy, 'inside.txt'), 'utf8'), 'inside\n', 'the control write succeeded');
   } finally {
     fs.rmSync(target, { force: true });
+  }
+});
+
+test('AC2.1 AC2.2 AC2.3: git with every GIT_* variable stripped starts under the test sandbox', DARWIN, async (t) => {
+  if (!liveReady(t)) return;
+  const probeDir = path.join(os.homedir(), `.engine-home-probe-${process.pid}-${Date.now()}`);
+  try {
+    fs.mkdirSync(probeDir);
+    fs.writeFileSync(path.join(probeDir, '.gitconfig'), '');
+    const first = live('env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM git config --list > /dev/null; echo "code=$?"');
+    const got = await first.done;
+    assert.equal(got.outcome, 'passed', got.output);
+    assert.match(got.output, /code=0/);
+    // The negative control: the same command with HOME at a real home directory, which the profile denies reading.
+    const second = live(`HOME="${probeDir}" env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM git config --list > /dev/null; echo "code=$?"`);
+    const denied = await second.done;
+    assert.match(denied.output, /Operation not permitted/);
+    assert.match(denied.output, /code=128/);
+  } finally {
+    fs.rmSync(probeDir, { recursive: true, force: true });
   }
 });
 
