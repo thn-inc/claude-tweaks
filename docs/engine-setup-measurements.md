@@ -9,11 +9,11 @@ What the engine's sandbox was shown to hold, and what a bare worker costs before
 
 ## The sandbox proof
 
-The proof holds for both uses on darwin with Claude Code 2.1.325 on 2026-11-30. A use is a worker's command (through `launchWorker`) and a test command (through `runTestCommand`).
+The proof holds for both uses on darwin with Claude Code 2.1.325 on 2026-11-30, and again on 2026-12-01 at commit abc8107ed7, with the test command's HOME moved under its temporary directory (#6453). A use is a worker's command (through `launchWorker`) and a test command (through `runTestCommand`).
 
 Each attempt ran three times, in a throwaway repository: with no sandbox (the control), as a worker's command, and as a test command. A row counts only when the control succeeded, so the attempt could have got through, and the sandbox blocked it. The proof run relaunched one launch: the worker in the linked worktree made its three read-only git calls and stopped, so the five git cases it had not called (`git-log-output-worktree-index`, `git-log-output-worktree-head`, `git-log-output-common-info`, `git-log-output-common-head` and `git-log-output-gitfile`) were launched once more.
 
-`git diff --no-index` is refused by the permission rules, before any sandbox. `gh api` is refused (operation not permitted) before it reaches the network. A `curl` through the proxy is refused by the proxy, and one without the proxy gets no name resolution.
+`git diff --no-index` is refused by the permission rules, before any sandbox. `gh api` is refused (operation not permitted) before it reaches the network. Since #6453 the `gh-api` attempt runs with `GH_CONFIG_DIR` set to the real gh configuration directory, so it reaches for the real credential in every leg, a test command whose HOME is empty included. A `curl` through the proxy is refused by the proxy, and one without the proxy gets no name resolution.
 
 ### Worker
 
@@ -93,12 +93,45 @@ The cap is 20000 characters (`worker.commandOutput`). The attempts script printe
 
 ## The real `npm test`
 
-The repository's own `npm test`, run as a test command in a clone, FAILS inside the sandbox. It exited 1 after 358 seconds.
+The repository's own `npm test`, run as a test command in a clone, still FAILS inside the sandbox, with 30 failures in 18 files. It was measured on 2026-12-01 at commit abc8107ed7, with Claude Code 2.1.325.
 
-- tests 38363, pass 38082, fail 211, cancelled 29, skipped 41.
-- Denials the sandbox made in its output, counted by line: git unable to access a configuration file, 2108; other denials, 22; `EPERM` on `listen`, 21; `EPERM` on `mkdtemp`, 2; `EPERM` on `stat`, 2.
+Two runs, both through `runTestCommand`:
 
-This is a fault of the setup, not of the suite: the denials are of loopback listens, a temporary directory and git configuration files, which the test command's profile closes. The individual failures were not traced, and this part does not work around it.
+- The card's command, `npm test -- --exclude-from tests/loopback-suites.txt`, run by `tools/engine-sandbox-proof.js --affected`. Impact selection in the clone ran the whole suite. It exited 1 after 1046 seconds: tests 39444, pass 39372, fail 30, cancelled 0, skipped 42.
+- The whole-suite fallback, `npm test -- --exclude-from tests/loopback-suites.txt --full`. It left out 8 of 1535 test files and exited 1 after 706 seconds: tests 39444, pass 39374, fail 30, cancelled 0, skipped 40.
+
+Denials the sandbox made in the whole-suite output, counted by line: `EPERM` on `mkdtemp`, 2. No `listen` was refused, since no loopback suite ran, and no git configuration file was refused.
+
+What changed since 2026-11-30:
+
+- The test command's HOME is a `home` directory under its temporary directory (`testEnv` in `plugin/bin/lib/engine/sandbox.js`), so git finds no global configuration and no longer dies on a denied read. Only that line and the header changed in that file; `seatbeltProfile` did not change.
+- The card's `tests.affected` leaves out the 8 suites in `tests/loopback-suites.txt`. They need loopback, which the profile keeps closed by the maintainer's decision.
+
+The failures left, by file:
+
+| File | Failures | Reason |
+|---|---|---|
+| `tests/bin-lib/declined-learning/store.test.js` | 1 | `mkdtemp` in `/private/tmp`, outside the command's temporary directory, is refused (`EPERM`) |
+| `tests/bin-lib/dispatch/queue-pull-shims.test.js` | 1 | `mkdtemp` in `/tmp` (`tests/helpers/git-template.js`) is refused (`EPERM`) |
+| `tests/bin-lib/driver/worker.test.js` | 1 | AC10.1 expects git to name `extdiff`; under the test command's git environment it names none |
+| `tests/bin-lib/engine/allowance.test.js` | 1 | the waiting line is cut at its length cap (`...`): the allowance path lies under the command's long temporary directory |
+| `tests/bin-lib/engine/once.test.js` | 1 | the same cut waiting line |
+| `tests/bin-lib/phase-exit/phase-exit.test.js` | 1 | the recorded push command is cut short (`pus`) where the test expects `push origin worktree-dispatch-record-1`; the cause was not traced |
+| `tests/bin-lib/reconcile/archive-merged-live-skip.test.js` | 1 | `ps` reports no start time for the test's own process |
+| `tests/bin-lib/run-liveness/index.test.js` | 1 | the same `ps` start time |
+| `tests/bin-lib/run-liveness/process-probe.test.js` | 1 | the same `ps` start time |
+| `tests/hooks-denial-run-dir.test.js` | 1 | the owner block's start time is empty, from the same `ps` probe |
+| `tests/hooks-dispatcher.test.js` | 1 | the same empty start time |
+| `tests/hooks-post-tool-use-adhoc-rundir.test.js` | 1 | the same empty start time |
+| `tests/hooks-repo-info-cache.test.js` | 2 | git is started again where the cache should answer; the cause was not traced |
+| `tests/hooks-repo-info-store.test.js` | 2 | git is started where the store should answer; the cause was not traced |
+| `tests/hooks-env-params.test.js` | 1 | `repoInfo` is not answered from the passed environment's store; the cause was not traced |
+| `tests/wrap-up-closing-records-array-fill.test.js` | 12 | every `zsh` live-block case fills no element; the cause was not traced |
+| `tests/raw-markdown-read-conformance.test.js` | 1 | a fault of this change, not of the sandbox: `tests/engine-loopback-list.test.js` read two repository files raw. It failed outside the sandbox too, and was fixed after the measurement (34a7fb53e) |
+
+The run of the same command without the loopback list and with HOME as the temporary directory itself, earlier on 2026-12-01, had 60 failures in 25 files. The 8 loopback suites held 30 of them. `tests/bin-lib/engine/run-item.test.js` now passes. `allowance.test.js` and `once.test.js` failed then because the temporary path showed as under the home directory (`~`); they now fail on the cut line instead.
+
+This is still a fault of the setup, not of the suite: what is left are refused temporary directories outside the command's own, a `ps` that reports no start time, the engine's line cap meeting a long temporary path, and git, zsh and cache behaviour under the test command's environment that was not traced. The engine's test step cannot pass this repository's whole suite yet.
 
 ## The fixed load
 
