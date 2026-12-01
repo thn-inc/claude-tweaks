@@ -306,7 +306,7 @@ test('a body stored with CRLF line ends is still found', (t) => {
 test('a backtick in where cannot close the Where code span', (t) => {
   const w = world(t);
   fileIt(w, { ...FILED, where: 'src/a`b.js:3' });
-  assert.ok(w.created[0].body.includes('Where: `` src/a`b.js:3 ``'));
+  assert.ok(w.created[0].body.includes('Where: ``src/a`b.js:3``'));
 });
 
 test('a marked issue older than the newest 100 is found by the search and none is created', (t) => {
@@ -845,7 +845,7 @@ test('a filed body and title hold no local path: the item state\'s scrub runs ov
   const { body, title } = w.created[0];
   for (const local of [w.dir, w.workDir, home]) assert.ok(!body.includes(local) && !title.includes(local), `${body}\n${title}`);
   assert.ok(body.includes('<engine folder>/cache'), body);
-  assert.ok(body.includes('Where: ` src/other.js:9 `'), 'an absolute where is shown as the diff names it');
+  assert.ok(body.includes('Where: `src/other.js:9`'), 'an absolute where is shown as the diff names it');
 });
 
 test('a filed issue cannot mention an account or link an issue from the reviewer\'s text; its marker is exact', (t) => {

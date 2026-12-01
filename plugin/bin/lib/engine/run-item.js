@@ -62,7 +62,7 @@ const {
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
 const { modelWords } = require('./holds');
-const { codeSpan } = require('../wrap-up/packet-render'); // a file name in a question: GitHub links nothing in a code span
+const { codeSpan } = require('./files'); // a file name in a question: GitHub links nothing in a code span
 const merge = require('./merge');
 const answers = require('./answers');
 

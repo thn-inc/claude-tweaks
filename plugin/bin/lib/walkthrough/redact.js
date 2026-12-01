@@ -174,4 +174,6 @@ function redactOrWithhold(raw) {
   return findCredentialInText(residual) ? { text: WITHHELD_TEXT, count: 0 } : { text, count };
 }
 
-module.exports = { redactText, redactOrWithhold, REDACTED };
+// WITHHELD_TEXT is what redactOrWithhold returns for a value it withholds whole, named here so a caller can tell that case
+// apart without loading the packet contract itself.
+module.exports = { redactText, redactOrWithhold, REDACTED, WITHHELD_TEXT };

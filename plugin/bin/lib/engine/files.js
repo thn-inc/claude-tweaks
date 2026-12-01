@@ -34,6 +34,19 @@ function collapse(v, max = 200) {
 // The short form, for a status line; an absent value is named.
 const oneLine = (v) => collapse(String(v), 80);
 
+// A value (a file name, a finding's where) as a GitHub code span, inside which GitHub links nothing: the fence is one
+// backtick longer than the longest run in the value, with a space each side only when the value starts or ends with a
+// backtick (GitHub strips one such pair). Line breaks become spaces. A loop finds the longest run, not Math.max(...runs),
+// which a value with enough runs would overflow.
+function codeSpan(v) {
+  const text = String(v === undefined || v === null ? '' : v).replace(/\r\n|\r|\n/g, ' ');
+  let longest = 0;
+  for (const [run] of text.matchAll(/`+/g)) longest = Math.max(longest, run.length);
+  const fence = '`'.repeat(longest + 1);
+  const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
 // The message of a caught error. A JavaScript fault (a TypeError and its like) is the engine's own, and its message alone
 // cannot be located: its name and the file and line it came from are added.
 function faultText(err) {
@@ -158,4 +171,4 @@ function sweepEngine(dir, opts) {
   return { removed, failed };
 }
 
-module.exports = { msOf, isoOf, hhmm, hex, printable, collapse, oneLine, faultText, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine, removeTree };
+module.exports = { msOf, isoOf, hhmm, hex, printable, collapse, oneLine, codeSpan, faultText, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine, removeTree };
