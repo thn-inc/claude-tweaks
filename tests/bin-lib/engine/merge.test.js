@@ -233,7 +233,7 @@ test('AC2.1: a guarded file in the diff posts the question of storyboard 11 and 
   assert.strictEqual(merges(w).length, 0);
   assert.strictEqual(questions(w).length, 1);
   const q = questions(w)[0].body;
-  assert.ok(q.startsWith('Held at Merge · widgets #7 · a granted item changed a guarded file\n  1 guarded file: .github/workflows/test.yml\n  pull request #50, open\n'), q);
+  assert.ok(q.startsWith('Held at Merge · widgets #7 · a granted item changed a guarded file\n  1 guarded file: `.github/workflows/test.yml`\n  pull request #50, open\n'), q);
   assert.ok(q.includes('Checked by code: granted to merge · CI green · no conflict with main · no screen path · no serious finding open\n'), q);
   assert.ok(q.includes('The reviewer\'s reading, a model\'s and not a check: "The diff changes only what the issue asks."'), q);
   assert.ok(q.includes(`The rule for this kind of hold: ${HOLDS['guarded-file'].rule}`), q);
@@ -255,6 +255,16 @@ test('a screen path found at Merge holds and offers merge', async (t) => {
   assert.strictEqual(merges(w).length, 0);
   assert.deepStrictEqual(w.cp().question.offers, ['merge', 'change', 'stop']);
   assert.ok(questions(w)[0].body.includes(`The rule for this kind of hold: ${HOLDS['screen-path'].rule}`));
+});
+
+test('a file name in a facts row posts inside a code span: a #N in it links nothing', async (t) => {
+  const w = await opened(t, { file: 'notes/#12.md' });
+  const card = w.files.get('.claude-tweaks/project-card.yml');
+  w.files.set('.claude-tweaks/project-card.yml', { ...card, text: card.text.replace('screens: []', 'screens:\n  - notes/**') });
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'screen-path');
+  const q = questions(w)[0].body;
+  assert.ok(q.includes('\n  1 screen path: `notes/#12.md`\n'), q);
 });
 
 test('AC7.1: a grant put on before merge-grants-from holds and asks merge it', async (t) => {
@@ -931,7 +941,7 @@ test('a merge answer approves the parts of the diff the question was asked about
   assert.strictEqual((await go(w)).reason, 'ci');
   ciRun(w);
   assert.strictEqual((await go(w)).reason, 'guarded-file');
-  assert.match(questions(w)[0].body, /1 guarded file: \.github\/workflows\/test\.yml\n/);
+  assert.match(questions(w)[0].body, /1 guarded file: `\.github\/workflows\/test\.yml`\n/);
   // between the question and the answer, the card on main guards src/** too, and main moves
   const card = w.files.get('.claude-tweaks/project-card.yml');
   w.files.set('.claude-tweaks/project-card.yml', { ...card, text: card.text.replace('  - .github/**\n', '  - .github/**\n  - src/**\n') });
@@ -944,7 +954,7 @@ test('a merge answer approves the parts of the diff the question was asked about
   assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file'], JSON.stringify(r));
   assert.strictEqual(merges(w).length, 0);
   assert.strictEqual(questions(w).length, 2);
-  assert.match(questions(w)[1].body, /2 guarded files: \.github\/workflows\/test\.yml, src\/a\.js\n/);
+  assert.match(questions(w)[1].body, /2 guarded files: `\.github\/workflows\/test\.yml`, `src\/a\.js`\n/);
 });
 
 test('a merge answer that cannot be carried out posts no "Carried out" and keeps the hold', async (t) => {

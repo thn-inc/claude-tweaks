@@ -886,6 +886,16 @@ test('a changed screens file holds the item with reason screen-path before Test 
   assert.strictEqual(w.cp().pushed, false, 'nothing was pushed');
 });
 
+test('a screen path held at Build posts its file name inside a code span: a #N in it links nothing', async (t) => {
+  const w = world(t);
+  w.issues.set(7, goodIssue({ body: 'B.\n\n### Key Files\n\n- `a.txt`\n' }));
+  w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('screens: []', 'screens:\n  - notes/**'), sha7: '3fa9c02' });
+  w.queue.push({ ...edit('screen'), act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, 'notes'), { recursive: true }); fs.writeFileSync(path.join(workDir, 'notes', '#12.md'), 'x\n'); } });
+  assert.strictEqual((await go(w)).reason, 'screen-path');
+  const posted = w.comments.find((c) => c.body.includes('<!-- engine-question')).body;
+  assert.ok(posted.includes('\n  the change touches `notes/#12.md` under a screen path of the project card\n'), posted);
+});
+
 test('a stream with no result line from a worker that ended is not used: the step starts again as the next try', async (t) => {
   const w = world(t);
   w.queue.push({ ...edit('cut'), noResult: true }, edit('whole'));

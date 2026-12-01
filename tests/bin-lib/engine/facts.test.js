@@ -150,8 +150,8 @@ test('AC1.1: no guarded file passes when nothing matches the card', () => {
 test('AC1.1: no guarded file fails naming the guarded paths', () => {
   const r = facts.noGuarded({ files: [F('src/a.js'), F('.github/w.yml'), F(`.github/${'x'.repeat(150)}`)], guarded: ['.github/**'], allowed: null });
   assert.equal(r.ok, false);
-  assert.match(r.detail, /^2 guarded files: \.github\/w\.yml, \.github\/x+\.\.\.$/);
-  assert.equal(facts.noGuarded({ files: [F('.github/w.yml')], guarded: ['.github/**'] }).detail, '1 guarded file: .github/w.yml');
+  assert.match(r.detail, /^2 guarded files: `\.github\/w\.yml`, `\.github\/x+\.\.\.`$/);
+  assert.equal(facts.noGuarded({ files: [F('.github/w.yml')], guarded: ['.github/**'] }).detail, '1 guarded file: `.github/w.yml`');
 });
 
 test('a guarded file answered with merge is not asked again unless the guarded part of the diff changed', () => {
@@ -174,7 +174,12 @@ test('AC1.1: no screen path passes when nothing matches the card', () => {
 
 test('AC1.1: no screen path fails naming the screen paths', () => {
   const r = facts.noScreen({ files: [F('ui/a.tsx'), F('src/a.js')], screens: ['ui/**'], allowed: null });
-  assert.deepEqual(r, { ok: false, detail: '1 screen path: ui/a.tsx' });
+  assert.deepEqual(r, { ok: false, detail: '1 screen path: `ui/a.tsx`' });
+});
+
+test('a file name in a fact\'s detail is a code span, so GitHub links no reference in it; a name with backticks gets a longer fence', () => {
+  const r = facts.noScreen({ files: [F('notes/#12.md'), F('acme/widgets#4.md'), F('a`b`c.md'), F('`x.md')], screens: ['**'], allowed: null });
+  assert.equal(r.detail, '4 screen paths: `notes/#12.md`, `acme/widgets#4.md`, ``a`b`c.md``, `` `x.md ``');
 });
 
 test('a screen path answered with merge is not asked again unless the screen part of the diff changed', () => {

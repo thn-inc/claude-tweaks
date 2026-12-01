@@ -62,6 +62,7 @@ const {
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
 const { modelText } = require('./holds');
+const { codeSpan } = require('../wrap-up/packet-render'); // a file name in a question: GitHub links nothing in a code span
 const merge = require('./merge');
 const answers = require('./answers');
 
@@ -468,9 +469,14 @@ async function checksPhase(s, cp) {
     return null;
   }
   if (chk.screens.length) {
+    // whole names only, so no cut leaves a code span open (a name after an open fence would link again)
+    const names = chk.screens.map((p) => codeSpan(collapse(p, 100)));
+    const shown = [];
+    for (const n of names) { if (shown.length && [...shown, n].join(', ').length > 300) break; shown.push(n); }
+    const more = names.length - shown.length;
     return hold(s, {
       reason: 'screen-path', checked: "the paths of the change against the project card's screens on the default branch",
-      found: [collapse(`the change touches ${chk.screens.map((p) => collapse(p, 100)).join(', ')} under a screen path of the project card`, 400)],
+      found: [`the change touches ${shown.join(', ')}${more ? ` and ${more} more` : ''} under a screen path of the project card`],
     });
   }
   if (chk.missingConventions.length) return conventionTrip(s, cp, chk);

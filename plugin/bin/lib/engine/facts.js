@@ -20,6 +20,9 @@ const files = require('./files');
 const paths = require('./paths');
 const findings = require('./findings');
 const { isDay } = require('./shapes'); // a real calendar day, as the card's validator reads merge-grants-from
+// A file name of the repository is shown in a code span (a longer fence when it holds backticks): the detail reaches a
+// question on the issue, and GitHub links nothing inside a code span (`notes/#12.md`, `acme/widgets#4`).
+const { codeSpan } = require('../wrap-up/packet-render');
 
 const LABEL = 'auto:merge';
 const BAD_JOB = new Set(['failure', 'cancelled', 'timed_out']);
@@ -96,7 +99,7 @@ function listFact({ diffFiles, globs, allowed, reason, one, many, none }) {
   if (!hit.length) return pass(none);
   if (allowed && Array.isArray(allowed.reasons) && allowed.reasons.includes(reason)
     && allowed.hashes && allowed.hashes[reason] === partHash(diffFiles, globs)) return pass(ANSWERED);
-  return fail(`${plural(hit.length, one, many)}: ${hit.map((p) => files.collapse(p, 100)).join(', ')}`);
+  return fail(`${plural(hit.length, one, many)}: ${hit.map((p) => codeSpan(files.collapse(p, 100))).join(', ')}`);
 }
 
 const noneMatch = (diffFiles, sha7) => `${plural((diffFiles || []).length, 'file', 'files')}, none match the project card on the default branch${sha7 ? `, ${sha7}` : ''}`;
