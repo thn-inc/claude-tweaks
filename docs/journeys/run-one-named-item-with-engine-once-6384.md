@@ -15,19 +15,17 @@ files:
 
 **Persona:** the maintainer of a repository that has a project card on main, sitting at a terminal in a checkout of it on the machine the engine is set up on (macOS, with the engine's GitHub credential in the keychain).
 **Goal:** take one small, ready, granted issue from Schedule to a passed Test without steering the work, and be able to close the lid at any moment and lose no more than the running step.
-**Entry point:** `node plugin/bin/engine.js once #N --unchecked` (or `once #N` when a fresh allowance file exists).
+**Entry point:** `node plugin/bin/engine.js once #N`.
 **Success state:** the last line of the item reads `test · affected      passed`, the branch `item/{N}-{run}` is on GitHub, the issue is claimed for a year, and the exit code is 0.
 
 ## Steps
 
 ### 1. Name the item and become the engine
 - **URL:** `node plugin/bin/engine.js once #N` and its first line
-- **Action:** type it in the checkout. With no allowance file the command prints `refused: no allowance file.` and the exact command to run anyway, then exits 1 with nothing saved. With `--unchecked`, or with a fresh file, the first line is `no engine is running on this machine: this terminal is the engine until it exits`.
+- **Action:** type it in the checkout. With a fresh allowance file the first line is `no engine is running on this machine: this terminal is the engine until it exits`. With no allowance file the run prints that it waits, naming the file and the account, and stays up until a fresh file appears or Ctrl-C (exit 130).
 - **Should feel:** plain about who does what. The terminal either is the engine or hands the item to the one that is.
 - **Should understand:**
-  - An engine that already runs takes the item: one line, `handed to the running engine (since {HH:MM}) · it is next in {owner/name} · ...`, and exit 0.
-  - `--unchecked` stands in for a missing, unreadable or reserve-less file only. A valid file without room still waits.
-- **Red flags:**
+  - An engine that already runs takes the item: one line, `handed to the running engine (since {HH:MM}) · it is next in {owner/name} · ...`, and exit 0.- **Red flags:**
   - More than one line when an engine already runs.
   - A refused command that left a claim, a checkpoint or a lock.
 

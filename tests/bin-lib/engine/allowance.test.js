@@ -141,7 +141,6 @@ test('AC3.1: a fresh file with room above the reserve appearing during the wait 
   assert.strictEqual(kinds[0], 'waiting');
   assert.strictEqual(w.events()[0].reason, 'no-allowance');
   assert.deepStrictEqual(kinds.slice(0, 2), ['waiting', 'planned'], kinds.join(','));
-
 });
 
 test('AC4.1: a long wait never pauses the engine and counts no fault', async (t) => {
