@@ -249,6 +249,9 @@ const REFUSED_REASONS = Object.freeze([
   'not-ready', 'not-granted',
 ]);
 const WAITING_REASONS = Object.freeze(['tokens', 'no-allowance', 'questions', 'setup']);
+// A `waiting` event may name why (`cause`) and what the agent said (`agent`); both optional, `agent` only beside `cause`.
+const WAIT_CAUSES = Object.freeze(['credential']);
+const WAIT_AGENT = Object.freeze(['ok', 'hub-unreachable', 'no-hub-token', 'refused', 'no-entry', 'silent']);
 const PAUSE_BY = Object.freeze(['maintainer', 'engine']);
 const PAUSE_REASONS = Object.freeze(['silence', 'restart']);
 // A `held` event's `reason` is optional (older files have none); when it is a string it is one of these.
@@ -261,7 +264,7 @@ const EVENT_VOCABULARY = Object.freeze({
   refused: { reason: REFUSED_REASONS },
   held: { reason: HELD_REASONS },
   'sent-back': { reason: SENT_BACK_REASONS },
-  waiting: { reason: WAITING_REASONS },
+  waiting: { reason: WAITING_REASONS, cause: WAIT_CAUSES, agent: WAIT_AGENT },
   paused: { by: PAUSE_BY, reason: PAUSE_REASONS },
   resumed: { by: PAUSE_BY },
 });
@@ -283,7 +286,7 @@ const FIELD_TYPES = Object.freeze({
     step: ['string'], try: ['integer'], due: ['string'], outcome: ['string'], ms: ['integer'],
     to: ['string'], reason: ['string'], text: ['string'], decision: ['string'], by: ['string'],
     process: ['string'], route: ['string'], stations: ['array'], card: ['string'], models: ['object'],
-    mode: ['string'], worker: ['object'], readings: ['object'],
+    mode: ['string'], worker: ['object'], readings: ['object'], cause: ['string'], agent: ['string'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -422,6 +425,7 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
       errors.push(`${field} ${JSON.stringify(event[field])} is not one of ${list.join(', ')}`);
     }
   }
+  if (event.kind === 'waiting' && 'agent' in event && !('cause' in event)) errors.push('agent is allowed only beside cause');
   if (event.kind === 'finished' && typeof event.station === 'string' && typeof event.step === 'string') {
     // events.jsonl outlives process versions: a step this process data does not know passes on its common and
     // kind fields, and a worker block it carries is still validated. Only a known worker step must carry one.
@@ -886,7 +890,7 @@ module.exports = {
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
+  REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, validateHandoffCard,

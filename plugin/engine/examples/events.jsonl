@@ -13,3 +13,4 @@
 {"v":2,"key":"0a9c…","at":"2026-12-09T08:00:00.000Z","repo":null,"item":null,"order":null,"account":"a1","kind":"resumed","by":"maintainer","text":"resumed by you"}
 {"v":2,"key":"4be8…","at":"2026-12-09T11:42:00.000Z","repo":"thn-inc/claude-tweaks","item":null,"order":null,"account":"a1","kind":"waiting","reason":"questions","text":"not admitting in thn-inc/claude-tweaks: 5 questions wait for you"}
 {"v":2,"key":"7f35…","at":"2026-12-09T11:43:00.000Z","repo":null,"item":null,"order":null,"account":"a1","kind":"waiting","reason":"no-allowance","text":"starting no worker: the allowance file is 14 minutes old"}
+{"v":2,"key":"c41d…","at":"2026-12-09T12:40:00.000Z","repo":"thn-inc/claude-tweaks","item":6512,"order":null,"account":"a1","kind":"waiting","reason":"setup","cause":"credential","agent":"hub-unreachable","text":"the GitHub token for thn-inc/claude-tweaks ran out at 12:39 and no new one has come: the hub could not be reached since 12:10"}

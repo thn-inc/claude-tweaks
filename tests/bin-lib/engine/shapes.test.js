@@ -44,13 +44,33 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 15);
+  assert.strictEqual(parsed.length, 16);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
   }
   assert.deepStrictEqual([...new Set(EVENTS.map((e) => e.kind))].sort(), [...EVENT_KINDS].sort());
   assert.strictEqual(EVENTS.filter((e) => e.kind === 'finished' && e.step === 'read').length, 1);
+});
+
+const WAITING_BEFORE = EVENTS.filter((e) => e.kind === 'waiting' && !('cause' in e));
+test('AC7.1: a waiting event may carry cause credential and an agent state, and agent needs cause', () => {
+  const base = WAITING_BEFORE[0];
+  assert.deepStrictEqual(validateEvent({ ...copy(base), cause: 'credential', agent: 'hub-unreachable' }), { ok: true, errors: [] });
+  assert.strictEqual(validateEvent({ ...copy(base), cause: 'other' }).ok, false);
+  assert.ok(validateEvent({ ...copy(base), agent: 'ok' }).errors.includes('agent is allowed only beside cause'));
+  assert.strictEqual(validateEvent({ ...copy(base), cause: 'credential' }).ok, true);
+  assert.strictEqual(validateEvent({ ...copy(base), cause: 'credential', agent: 'asleep' }).ok, false);
+  assert.strictEqual(validateEvent({ ...copy(base), cause: 7 }).ok, false);
+  assert.strictEqual(WAITING_BEFORE.length, 3);
+  for (const e of WAITING_BEFORE) assert.deepStrictEqual(validateEvent(e), { ok: true, errors: [] });
+  const added = EVENTS.filter((e) => e.kind === 'waiting' && 'cause' in e);
+  assert.deepStrictEqual(added.map((e) => [e.cause, e.agent]), [['credential', 'hub-unreachable']]);
+});
+test('AC10.1: release-1\'s waiting lines validate with the two new vocabularies in place', () => {
+  const frozen = parseEventLines(readText(path.join(__dirname, '..', '..', 'fixtures', 'engine', 'release-1', 'events.jsonl'))).map((p) => p.event).filter((e) => e.kind === 'waiting');
+  assert.ok(frozen.length > 0);
+  for (const e of frozen) assert.deepStrictEqual(validateEvent(e), { ok: true, errors: [] });
 });
 
 test('AC1.1: the example checkpoint validates', () => {
@@ -219,8 +239,8 @@ test('repo and item may be null; a null repo with an item fails', () => {
   assert.deepStrictEqual(validateEvent({ ...copy(refusedLine()), repo: null, item: null }).errors, refusedMessage);
   assert.deepStrictEqual(validateEvent({ ...copy(refusedLine()), repo: null }).errors.includes(refusedMessage[0]), true);
   assert.deepStrictEqual([FIELD_TYPES.event.repo, FIELD_TYPES.event.item], [['null', 'string'], ['null', 'integer']]);
-  // The waiting examples cover the repository and the machine.
-  assert.deepStrictEqual(waitingLines().map((e) => [e.repo === null, e.item === null]), [[false, false], [false, true], [true, true]]);
+  // The waiting examples cover an item, the repository and the machine (the last line is the credential wait on an item).
+  assert.deepStrictEqual(waitingLines().map((e) => [e.repo === null, e.item === null]), [[false, false], [false, true], [true, true], [false, false]]);
   for (const e of waitingLines()) assert.strictEqual(validateEvent(e).ok, true);
 });
 

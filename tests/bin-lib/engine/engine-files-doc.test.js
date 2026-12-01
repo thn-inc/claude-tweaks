@@ -79,11 +79,14 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'A worker block requires:'), [...S.WORKER_REQUIRED], 'worker block');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Refused reasons:'), [...S.REFUSED_REASONS], 'refused reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting reasons:'), [...S.WAITING_REASONS], 'waiting reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting causes:'), [...S.WAIT_CAUSES], 'waiting causes');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting agent:'), [...S.WAIT_AGENT], 'waiting agent');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause by:'), [...S.PAUSE_BY], 'pause by');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause reasons:'), [...S.PAUSE_REASONS], 'pause reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Held reasons:'), [...S.HELD_REASONS], 'held reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Sent-back reasons:'), [...S.SENT_BACK_REASONS], 'sent-back reasons');
   const kindsText = section(text, 'Event kinds').join('\n');
+  assert.ok(kindsText.includes('`agent` is allowed only beside `cause`'), 'the document states the waiting agent rule');
   assert.ok(kindsText.includes('`item` is null for an event about a repository'), 'the document states the null-item rule');
   assert.ok(kindsText.includes('`repo` and `item` are both null for an event about the machine'), 'the document states the machine rule');
   assert.ok(kindsText.includes('A null `repo` with an `item` fails.'), 'the document states that a null repo with an item fails');
@@ -165,6 +168,9 @@ test('the pin goes red when a kind or field drifts', () => {
     'the resumed row deleted': text.split('\n').filter((l) => !l.startsWith('| `resumed` |')).join('\n'),
     'a refused reason removed': text.replace(', `not-granted`', ''),
     'a waiting reason added': text.replace('`questions`, `setup`', '`questions`, `setup`, `sleepy`'),
+    'a waiting agent dropped': text.replace(', `no-entry`, `silent`', ', `no-entry`'),
+    'a waiting cause added': text.replace('Waiting causes: `credential`', 'Waiting causes: `credential`, `quota`'),
+    'the waiting agent rule removed': text.replace('`agent` is allowed only beside `cause`', '`agent` is allowed anywhere'),
     'the pause-by line changed': text.replace('Pause by: `maintainer`, `engine`', 'Pause by: `maintainer`'),
     'the refused rule removed': text.replace('A `refused` event is about one item', 'A `refused` event is about an item'),
     'the supersedes sentence removed': text.replace('This supersedes', 'This replaces'),
