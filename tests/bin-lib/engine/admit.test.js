@@ -299,6 +299,23 @@ test('a checkpoint with a pending question counts toward the five', () => {
   assert.deepStrictEqual(eventLines(w), []);
 });
 
+test('questions: an item waiting at Accept counts, asked or not yet asked', () => {
+  const w = world();
+  for (let n = 100; n < 104; n++) seedItem(w, n, { held: heldQ, tested: true });
+  const atAccept = { reviewed: true, ends: [], last: { station: 'merge', step: 'clean-up', try: 1 } };
+  seedItem(w, 104, atAccept); // merged, no question yet, no verdict
+  const r = run(w);
+  assert.deepStrictEqual([r.ok, r.waiting], [false, 'questions']);
+  assert.match(r.text, /5 questions/);
+  seedItem(w, 104, { ...atAccept, verdict: 'accept' }); // a verdict ends the wait
+  assert.strictEqual(run(w).ok, true, 'with a verdict it no longer counts');
+  seedItem(w, 104, { ...atAccept, question: { id: 9104, kind: 'accept', offers: ['accept', 'change', 'take-out'] } });
+  const asked = run(w);
+  assert.deepStrictEqual([asked.ok, asked.waiting], [false, 'questions'], 'asked, it counts once');
+  assert.match(asked.text, /5 questions/);
+  assert.deepStrictEqual(eventLines(w), []);
+});
+
 test('queued: a reviewed item at a Merge step is still being worked; one waiting at Accept is not', () => {
   const at = (step) => ({ reviewed: true, ends: [], last: { station: 'merge', step, try: 1 } });
   const w = world();

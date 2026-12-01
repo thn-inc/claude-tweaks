@@ -23,7 +23,7 @@ const path = require('node:path');
 const files = require('./files');
 const { GithubError, readClaim } = require('./claim');
 const { allowanceWait } = require('./allowance');
-const { readCheckpoint, waitsForYou } = require('./checkpoint');
+const { readCheckpoint, waitsForYou, atAccept } = require('./checkpoint');
 const { appendEvent } = require('./events');
 const { STEPS, workerSteps, parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
 const { conventionsFor, matchesAny } = require('./paths');
@@ -160,7 +160,7 @@ function siblings(dir, slug, number) {
     if (!cp || typeof cp.item !== 'string' || !cp.item.startsWith(`${slug}#`) || cp.item === `${slug}#${number}`) continue;
     // a tested or reviewed item at a Merge step before Accept is still being worked (merge.js loads this file: required when called)
     const working = require('./merge').atMerge(cp);
-    out.push({ item: cp.item, held: Boolean(cp.held), question: Boolean(cp.question), tested: cp.tested === true && !working, reviewed: cp.reviewed === true && !working });
+    out.push({ item: cp.item, held: Boolean(cp.held), question: Boolean(cp.question) || atAccept(cp), tested: cp.tested === true && !working, reviewed: cp.reviewed === true && !working });
   }
   return out;
 }

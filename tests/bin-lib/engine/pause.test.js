@@ -227,6 +227,20 @@ test('answersWaiting reads the held item\'s issue by carry\'s rules: only an adm
   assert.deepStrictEqual(count(), { items: [], unread: [] }, 'an item that is not held has no answer waiting');
 });
 
+test('answersWaiting counts an admin\'s /answer accept on an Accept question', async (t) => {
+  const { w, post } = await heldAtFacts(t);
+  const cp = w.cp();
+  const atAccept = { ...cp, held: null, last: { station: 'merge', step: 'clean-up', try: 1 }, question: { ...cp.question, offers: ['accept', 'change', 'take-out'] } };
+  checkpointModule.writeCheckpoint(w.itemDir, atAccept, () => new Date(w.now));
+  const count = () => pause.answersWaiting(w.dir, () => w.github);
+  assert.deepStrictEqual(count(), { items: [], unread: [] }, 'asked at Accept, no answer');
+  post('/answer accept', 'visitor');
+  post('/answer merge');
+  assert.deepStrictEqual(count(), { items: [], unread: [] }, 'not an admin, or not an offer of this question: not counted');
+  post('/answer accept');
+  assert.deepStrictEqual(count(), { items: ['acme/widgets#7'], unread: [] });
+});
+
 // ---- Task 2: a paused engine moves nothing ----
 
 const sigOf = (e) => `${e.kind}:${e.station || ''}.${e.step || ''}#${e.try || ''}`;

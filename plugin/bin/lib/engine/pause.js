@@ -64,7 +64,7 @@ function answersWaiting(dir, githubOf) {
   const items = [];
   const unread = [];
   for (const cp of checkpoint.readItems(dir)) {
-    if (!cp.held || !cp.question) continue;
+    if (!cp.question) continue;
     const it = checkpoint.itemOf(cp.item);
     if (!it) continue;
     try {

@@ -154,7 +154,7 @@ function readComment(github, slug, c, offers) {
 // anything out (storyboard 2: an answer written while no engine runs waits on the issue). A failed read of the engine's
 // own account or the comments throws (GithubError); a permission that cannot be read is not an answer, as in carry.
 function answerWaits(github, slug, number, cp) {
-  if (!cp || !cp.held || !cp.question) return false;
+  if (!cp || !cp.question || !(cp.held || lazy().checkpoint.atAccept(cp))) return false;
   const me = pulls.viewerLogin(github);
   return answerBatch(pulls.comments(github, slug, number), cp, me).some((c) => readComment(github, slug, c, cp.question.offers).kind === 'answer');
 }
