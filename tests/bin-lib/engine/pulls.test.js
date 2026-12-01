@@ -160,13 +160,13 @@ test('issueEvents maps the actor (null when deleted) and the label name', () => 
 
 test('comments returns only ids after the given one, in id order', () => {
   const gh = fake(good(ndjson([
-    { id: 30, user: { login: 'b', type: 'Bot' }, body: 'three' },
+    { id: 30, user: { login: 'b', type: 'Bot' }, body: 'three', created_at: 't1', updated_at: 't2' },
     { id: 10, user: { login: 'a', type: 'User' }, body: 'one' },
-    { id: 20, user: null, body: 'two' },
+    { id: 20, user: null, body: 'two', created_at: 't1', updated_at: 't1' },
   ])));
   assert.deepStrictEqual(pulls.comments(gh, SLUG, 7, { after: 10 }), [
-    { id: 20, login: null, type: null, body: 'two' },
-    { id: 30, login: 'b', type: 'Bot', body: 'three' },
+    { id: 20, login: null, type: null, body: 'two', createdAt: 't1', updatedAt: 't1' },
+    { id: 30, login: 'b', type: 'Bot', body: 'three', createdAt: 't1', updatedAt: 't2' },
   ]);
   assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/issues/7/comments`, '--paginate', '-q', '.[]']]);
   assert.strictEqual(pulls.comments(gh, SLUG, 7, {}).length, 3);

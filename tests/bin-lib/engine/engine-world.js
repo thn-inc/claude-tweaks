@@ -143,8 +143,12 @@ function world(t, opts = {}) {
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(p);
       if (m && method === 'GET') {
         if (w.commentReadsDown) return bad('gh: Server Error (HTTP 502)');
-        // the engine's own comments, and any a test put in w.comments with its own login and type
-        const lines = w.comments.filter((c) => c.number === Number(m[1])).map((c) => JSON.stringify({ id: c.id, user: { login: c.login, type: c.type || 'Bot' }, body: c.body }));
+        // the engine's own comments, and any a test put in w.comments with its own login and type; `updatedAt` set by a
+        // test is an edit after the post
+        const posted = '2026-12-17T09:00:00Z';
+        const lines = w.comments.filter((c) => c.number === Number(m[1])).map((c) => JSON.stringify({
+          id: c.id, user: { login: c.login, type: c.type || 'Bot' }, body: c.body, created_at: c.createdAt || posted, updated_at: c.updatedAt || c.createdAt || posted,
+        }));
         return ok(lines.map((l) => `${l}\n`).join(''));
       }
       if (m) {

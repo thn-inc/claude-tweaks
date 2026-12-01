@@ -211,16 +211,21 @@ function issueEvents(github, slug, n) {
     .map((e) => ({ id: e.id, event: e.event, label: e.label && typeof e.label.name === 'string' ? e.label.name : null, actor: actor(e.actor), createdAt: e.created_at }));
 }
 
-// Comments with an id above `after`, in id order.
+// Comments with an id above `after`, in id order. `createdAt` and `updatedAt` are GitHub's own times (null when absent):
+// a comment whose two differ was edited after it was posted, by its author or by anyone with write access.
 function comments(github, slug, n, { after = 0 } = {}) {
   checkSlug(slug);
   const what = `comments of ${slug}#${n}`;
+  const time = (v) => (typeof v === 'string' && v !== '' ? v : null);
   return lines(what, must(github, what, [`repos/${slug}/issues/${num(n)}/comments`, '--paginate', '-q', '.[]']))
     .filter((c) => c.id > after)
     .sort((a, b) => a.id - b.id)
     .map((c) => {
       const u = actor(c.user);
-      return { id: c.id, login: u ? u.login : null, type: u ? u.type : null, body: typeof c.body === 'string' ? c.body : '' };
+      return {
+        id: c.id, login: u ? u.login : null, type: u ? u.type : null, body: typeof c.body === 'string' ? c.body : '',
+        createdAt: time(c.created_at), updatedAt: time(c.updated_at),
+      };
     });
 }
 

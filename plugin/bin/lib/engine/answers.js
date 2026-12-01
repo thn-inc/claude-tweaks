@@ -106,6 +106,7 @@ const REPLY = Object.freeze({
   carried: (word) => `Carried out: /answer ${word}.`,
   notAdmin: 'Only an account with admin rights on this repository can answer; this /answer was not carried out.',
   unusable: (why, takes) => `That answer cannot be used: ${why}. ${takes}`,
+  edited: (takes) => `An edited comment is not an answer; this /answer was not carried out. Post a new /answer comment. ${takes}`,
   already: 'This question was already answered; this /answer was not carried out.',
   handMerged: 'The pull request was merged by hand: taken as /answer merge.',
   handClosed: 'The pull request was closed without merging: taken as /answer stop.',
@@ -113,6 +114,9 @@ const REPLY = Object.freeze({
 });
 
 const replyMarker = (repoName, number, key) => `<!-- engine-reply ${repoName}#${number} ${key} -->`;
+// A comment edited after it was posted: its author is not the only one who may have written its text (anyone with write
+// access can edit another's comment), so its words are nobody's answer. No times to compare is an edit too (fail closed).
+const edited = (c) => typeof c.createdAt !== 'string' || c.updatedAt !== c.createdAt;
 // The step the hold was raised at (the question's `where`); a question written before it had one, the item's last step.
 const whereOf = (cp) => {
   const w = cp.question && cp.question.where ? cp.question.where : cp.last;
@@ -296,7 +300,8 @@ async function carry(s, cp, { tripBack, materialOf }) {
     const parsed = parseAnswer(c.body, offers);
     if (parsed.kind !== 'none') {
       if (whoseWord(s.github, s.slug, { login: c.login, type: c.type }) !== 'admin') reply(`c${c.id}`, REPLY.notAdmin);
-      else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers, { pr: cp.pr !== null && cp.pr !== undefined })));
+      else if (edited(c)) reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
+      else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
       else {
         if (await state.stopped(s.signal)) return state.interruptedEnd(s);
         // the reply, and one to each later answer of the same read (the first one won): posted by the word's own path

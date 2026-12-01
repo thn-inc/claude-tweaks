@@ -207,6 +207,23 @@ test('an answer that cannot be used gets one reply listing what the question tak
   assert.strictEqual(replies(w).length, 3);
 });
 
+test('an /answer comment edited after it was posted is not carried out: one reply, and a new answer still counts', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  // an admin's comment, edited later into an answer by an account that can write but is not an admin
+  const id = comment(w, '/answer merge');
+  w.comments.find((c) => c.id === id).updatedAt = '2026-12-17T10:00:00Z';
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), ['An edited comment is not an answer; this /answer was not carried out. Post a new /answer comment. This question takes: /answer merge, /answer change <note>, /answer stop.']);
+  unchanged(w, question.id);
+  assert.deepStrictEqual([merges(w), w.cp().lastAnswer], [0, id], 'read past it, nothing merged');
+  await go(w);
+  assert.strictEqual(replies(w).length, 1, 'one reply, not one per pass');
+  comment(w, '/answer stop');
+  assert.strictEqual((await go(w)).end, 'stopped');
+});
+
 test('first valid answer wins; a later one draws one already-answered reply', async (t) => {
   const w = await held(t);
   comment(w, '/answer merge');
