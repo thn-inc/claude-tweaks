@@ -42,6 +42,18 @@
 // and neither does a run that is a child of `verify.js` or of another run (CT_TEST_SUITE_SLOT_HELD=1):
 // it does what its parent asked, so only a top-level plain run selects.
 //
+// `--exclude-from <list>` (#6453) leaves the files a list names out of whatever the run would otherwise
+// run — impact-selected, whole suite, `--full`, `--files-from`, file operands or a shard (the exclusion
+// comes first, so shards slice what is left). The list is the `--files-from` format (one repo-relative
+// `*.test.js` path per line) plus `#` comment lines; a missing file, a non-test entry or a path outside the
+// checkout exits 1. One stderr line names how many files it left out; when none is left the run exits 0
+// without taking a slot. A run with a list passes the explicit file list to `node --test` on every platform,
+// so on Windows an excluding run whose file list overflows the command line exits 1 rather than falling back
+// to the full suite: `node --test` root globs cannot leave a file out, and the engine runs test commands only
+// on darwin (plugin/bin/lib/engine/sandbox.js PROBED_PLATFORMS), so Windows is never its platform. The list
+// is read and checked before impact selection, so a broken list exits 1 on every path. `--record-durations`
+// cannot be combined with it: the durations file would lack the excluded suites, so the combination exits 1.
+//
 // `--shard <i>/<n>` runs only the i-th of n disjoint slices of the root set, so CI can spread the suite
 // across parallel jobs (`.github/workflows/test.yml`). Every shard computes the same partition from the
 // same checkout: files are weighted by `tools/test-durations.json` (an unmeasured file weighs the median
@@ -152,6 +164,48 @@ function readFileList(text, { exists }) {
   }
   if (entries.length === 0) throw new Error('the list names no test files');
   return entries;
+}
+
+// The entries of an `--exclude-from` list (#6453): the `--files-from` format, plus `#` comment lines
+// (a list kept in the repo says why each file is in it). Same refusals and messages as readFileList.
+function readExcludeList(text, { exists }) {
+  const kept = String(text).split('\n').filter((raw) => !raw.replace(/\r$/, '').trim().startsWith('#'));
+  return readFileList(kept.join('\n'), { exists });
+}
+
+// Drops from `files` every one `excluded` names. Both sides compare with `/` separators, so a list
+// written with `\` still matches on Windows and a posix list matches a native path. Each side is also
+// reduced to its repo-relative form, so a `./`-prefixed or absolute operand matches its list entry. Pure.
+function applyExclusion(files, excluded) {
+  const norm = (p) => path.relative(REPO_ROOT, path.resolve(REPO_ROOT, p.split(/[\\/]/).join('/'))).split(path.sep).join('/');
+  const drop = new Set(excluded.map(norm));
+  const kept = files.filter((f) => !drop.has(norm(f)));
+  return { files: kept, left: files.length - kept.length };
+}
+
+// The one step every mode's file set passes through (#6453): a no-op without a list; otherwise the
+// list is read (a throw propagates), applied, and one stderr line reports what it left out. `empty`
+// is set when no file is left, so main can exit 0 before taking a slot.
+function excludeRunFiles({ files, excludeFrom, readList, log }) {
+  if (excludeFrom === null) return { files, empty: false };
+  const result = applyExclusion(files, readList(excludeFrom));
+  const empty = result.files.length === 0;
+  log(`run-tests.js: --exclude-from ${excludeFrom} left out ${result.left} of ${files.length} test files${empty ? ' — nothing left to run' : ''}`);
+  return { files: result.files, empty };
+}
+
+// The refusal for an excluding run whose explicit file list overflows the Windows command line, or null.
+// There is no fallback: the root globs a shorter command line would use cannot leave a file out (#6453).
+function excludingArgsTooLong(execPath, args, { platform, excludeFrom }) {
+  const reason = subsetFallbackReason(execPath, args, { platform });
+  if (!reason) return null;
+  return `--exclude-from ${excludeFrom}: ${reason}; node --test cannot exclude files from root globs, and the engine runs test commands only on darwin (plugin/bin/lib/engine/sandbox.js PROBED_PLATFORMS), so Windows is never its platform — an excluding run on Windows needs a smaller set (file operands or --files-from)`;
+}
+
+// The roots `buildTestArgs` gets: null (an explicit file list on every platform) for a shard or an
+// excluding run, whose root globs would select the whole set and re-include the excluded files.
+function testArgRoots({ roots, shard, excluding }) {
+  return shard || excluding ? null : roots;
 }
 
 // Matches a positive integer with no sign, fraction, or leading zero — the shape
@@ -509,13 +563,14 @@ function finishRecording(out, pid, { signalled }) {
   return `run-tests.js: ${out} left unchanged — ${signalled ? 'the run was interrupted' : 'the durations reporter wrote nothing'}`;
 }
 
-// Pulls `--shard <v>` / `--shard=<v>`, `--record-durations <path>` and `--full` out of argv. Returns
-// the remaining arguments with the two values (null when absent) and `full` (a boolean). Throws on a
-// flag with no value.
+// Pulls `--shard <v>` / `--shard=<v>`, `--record-durations <path>`, `--exclude-from <path>` and `--full`
+// out of argv. Returns the remaining arguments with the three values (null when absent) and `full` (a
+// boolean). Throws on a flag with no value.
 function extractRunFlags(argv) {
   const rest = [];
   let shard = null;
   let recordDurations = null;
+  let excludeFrom = null;
   let full = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -523,17 +578,21 @@ function extractRunFlags(argv) {
       full = true;
     } else if (arg.startsWith('--shard=')) {
       shard = arg.slice('--shard='.length);
-    } else if (arg === '--shard' || arg === '--record-durations') {
+    } else if (arg.startsWith('--exclude-from=')) {
+      excludeFrom = arg.slice('--exclude-from='.length);
+      if (excludeFrom === '') throw new Error('--exclude-from needs a value');
+    } else if (arg === '--shard' || arg === '--record-durations' || arg === '--exclude-from') {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
       if (arg === '--shard') shard = value;
+      else if (arg === '--exclude-from') excludeFrom = value;
       else recordDurations = value;
       i += 1;
     } else {
       rest.push(arg);
     }
   }
-  return { rest, shard, recordDurations, full };
+  return { rest, shard, recordDurations, full, excludeFrom };
 }
 
 // What a run does about impact selection (#5319), from the arguments and the environment alone:
@@ -761,6 +820,7 @@ module.exports = {
   gitFixtureConfigEnv, appendGitConfigEnv, writeGitTemplateDir, isTemplateSampleHook, GIT_TEMPLATE_CONFIG, runnerChildEnv,
   listTestFiles, buildTestArgs, resolveConcurrency, resolveSlots, subsetFallbackReason, WIN32_COMMAND_LINE_MAX,
   isPidAlive, ensureOwnDir, acquireSlot, releaseSlot, createRunRoot, sweepStaleRoots, readFileList, slotLane,
+  readExcludeList, applyExclusion, excludeRunFiles, testArgRoots, excludingArgsTooLong,
   leftoverEntries, summarizeLeftovers, leftoverWarning, RUN_ROOT_OWN_ENTRIES,
   parseShard, readDurations, assignShards, extractRunFlags, durationsPartialPath, finishRecording,
   resolveRunMode, selectChangedTests, realSelectionDeps, planDefaultRun, applyDefaultSelection,
@@ -772,11 +832,13 @@ if (require.main === module) {
   let argv;
   let shard = null;
   let recordDurations = null;
+  let excludeFrom = null;
   let mode;
   let parsed;
   try {
     const flags = extractRunFlags(process.argv.slice(2));
     argv = flags.rest;
+    excludeFrom = flags.excludeFrom;
     shard = flags.shard === null ? null : parseShard(flags.shard);
     recordDurations = flags.recordDurations;
     mode = resolveRunMode({ ...flags, env: process.env });
@@ -797,6 +859,9 @@ if (require.main === module) {
     if (recordDurations !== null && (shard || argv.includes('--files-from'))) {
       throw new Error('--record-durations needs the whole root set, so it cannot be combined with --shard or --files-from');
     }
+    if (recordDurations !== null && excludeFrom !== null) {
+      throw new Error('--record-durations needs the whole root set, so it cannot be combined with --exclude-from');
+    }
     // --record-durations puts its own reporter pairs on the command line, so a typed one cannot ride along.
     if (recordDurations !== null) {
       for (const name of ['--test-reporter-destination', '--test-reporter']) {
@@ -813,6 +878,25 @@ if (require.main === module) {
   } catch (err) {
     console.error(`run-tests.js: ${err.message}`);
     process.exit(1);
+  }
+  // --exclude-from (#6453): the list is read and checked before impact selection (and before any file set is
+  // built), so a broken list exits 1 on every path, including a bare run whose selection finds nothing.
+  let excludedEntries = [];
+  if (excludeFrom !== null) {
+    try {
+      const isListed = (entry) => {
+        try {
+          return fs.statSync(path.resolve(REPO_ROOT, entry)).isFile();
+        } catch (_) {
+          return false;
+        }
+      };
+      excludedEntries = readExcludeList(fs.readFileSync(excludeFrom, 'utf8'), { exists: isListed })
+        .map((entry) => path.relative(REPO_ROOT, path.resolve(REPO_ROOT, entry)));
+    } catch (err) {
+      console.error(`run-tests.js: --exclude-from ${excludeFrom}: ${err.message}`);
+      process.exit(1);
+    }
   }
   let roots;
   let files;
@@ -871,6 +955,14 @@ if (require.main === module) {
     process.exit(1);
   }
 
+  // The exclusion applies to whatever file set the mode above produced, before a shard slices it and
+  // before any slot is taken.
+  {
+    const excluded = excludeRunFiles({ files, excludeFrom, readList: () => excludedEntries, log: (line) => console.error(line) });
+    files = excluded.files;
+    if (excluded.empty) process.exit(0);
+  }
+
   if (shard) {
     let durations = new Map();
     try {
@@ -903,10 +995,14 @@ if (require.main === module) {
       nodeFlags: parsed.nodeFlags,
     };
     // A shard is an explicit file list on every platform: its root globs would select the whole set.
-    testArgs = buildTestArgs(files, shard ? null : roots, argOptions);
+    // An excluding run is one too: root globs would re-include the excluded files.
+    testArgs = buildTestArgs(files, testArgRoots({ roots, shard, excluding: excludeFrom !== null }), argOptions);
     if (shard) {
       const tooLong = subsetFallbackReason(process.execPath, testArgs, { platform: process.platform });
       if (tooLong) throw new Error(`--shard ${shard.index}/${shard.total}: ${tooLong}; use more shards`);
+    } else if (excludeFrom !== null) {
+      const refusal = excludingArgsTooLong(process.execPath, testArgs, { platform: process.platform, excludeFrom });
+      if (refusal) throw new Error(refusal);
     }
     if (recordDurations !== null) {
       // Two reporters: the durations file, and the output this run would print anyway. node opens

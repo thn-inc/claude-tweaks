@@ -113,15 +113,22 @@ test('workerEnv copies only the allow-listed names', () => {
   assert.deepStrictEqual(workerEnv({ PATH: '/bin', HOME: undefined }, { commandOutput: 5 }), { PATH: '/bin', BASH_MAX_OUTPUT_LENGTH: '5' });
 });
 
-test('testEnv pins an empty git config and the private TMPDIR, and no token', () => {
+test('AC1.1 AC1.2: testEnv pins HOME and TMPDIR to the private directory, an empty git config, and no token', () => {
   const parent = {
     PATH: '/bin', HOME, USER: 'ann', TMPDIR: '/t', LANG: 'C', CLAUDE_CONFIG_DIR: '/c',
     GH_TOKEN: 'x', GITHUB_TOKEN: 'x', ANTHROPIC_API_KEY: 'x', GIT_CONFIG_GLOBAL: '/evil',
   };
-  assert.deepStrictEqual(testEnv(parent, { tmpDir: '/srv/run/tmp' }), {
-    PATH: '/bin', HOME, USER: 'ann', LANG: 'C', TMPDIR: '/srv/run/tmp',
+  const env = testEnv(parent, { tmpDir: '/srv/run/tmp' });
+  assert.deepStrictEqual(env, {
+    PATH: '/bin', HOME: path.join('/srv/run/tmp', 'home'), USER: 'ann', LANG: 'C', TMPDIR: '/srv/run/tmp',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   });
+  assert.ok(!env.TMPDIR.startsWith(env.HOME), 'TMPDIR is not under HOME');
+  assert.ok(env.HOME.startsWith(env.TMPDIR), 'HOME is under the private directory');
+  assert.deepStrictEqual(
+    Object.keys(testEnv({ ...parent, GIT_DIR: '/x', GIT_WORK_TREE: '/y' }, { tmpDir: '/t' })).filter((k) => k.startsWith('GIT_')).sort(),
+    ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'],
+  );
 });
 
 test('seatbeltProfile: default deny, no network rule, no SecurityServer lookup', () => {
