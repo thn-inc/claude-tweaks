@@ -69,11 +69,11 @@ test('repositories.json and named-items.json that do not parse throw a named err
 test('the named list resumes at the first untaken item', () => {
   const dir = tmp();
   assert.strictEqual(paths.takeNext(dir), null);
-  paths.addNamed(dir, [{ repo: 'a/b', number: 1, unchecked: false }, { repo: 'a/b', number: 2, unchecked: true }]);
-  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1, unchecked: false });
-  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1, unchecked: false }); // takeNext does not mark
+  paths.addNamed(dir, [{ repo: 'a/b', number: 1 }, { repo: 'a/b', number: 2 }]);
+  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1 });
+  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1 }); // takeNext does not mark
   paths.markTaken(dir, { repo: 'a/b', number: 1 });
-  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 2, unchecked: true });
+  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 2 });
   paths.markTaken(dir, { repo: 'a/b', number: 2 });
   assert.strictEqual(paths.takeNext(dir), null);
 });
@@ -86,19 +86,19 @@ test('naming an item twice keeps one entry; naming a taken one again makes it un
   paths.markTaken(dir, { repo: 'a/b', number: 1 });
   assert.strictEqual(paths.takeNext(dir), null);
   paths.addNamed(dir, [{ repo: 'a/b', number: 1, unchecked: true }]);
-  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1, unchecked: true });
+  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1 });
 });
 
 test('a crash between save and delete leaves the item in the list once', () => {
   const dir = tmp();
   const lock = require(path.join(LIB, 'engine', 'lock'));
-  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [7], unchecked: false } });
+  lock.writeRequest({ dir, request: { repo: 'a/b', numbers: [7] } });
   const save = (req) => paths.addNamed(dir, paths.namedFromRequest(req));
   const real = fs.unlinkSync;
   fs.unlinkSync = () => { throw new Error('crash'); };
   try { assert.throws(() => lock.takeRequests({ dir, save }), /crash/); } finally { fs.unlinkSync = real; }
   lock.takeRequests({ dir, save }); // the file is taken again
-  assert.deepStrictEqual(paths.readNamed(dir), [{ repo: 'a/b', number: 7, unchecked: false, taken: false }]);
+  assert.deepStrictEqual(paths.readNamed(dir), [{ repo: 'a/b', number: 7, taken: false }]);
 });
 
 test('a path in non-canonical form is judged as the file it names', () => {
@@ -112,9 +112,17 @@ test('naming an untaken entry again: the last thing typed wins, taken or not', (
   const dir = tmp();
   paths.addNamed(dir, [{ repo: 'a/b', number: 1, unchecked: false }]);
   paths.addNamed(dir, [{ repo: 'a/b', number: 1, unchecked: true }]);
-  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1, unchecked: true });
+  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1 });
   paths.addNamed(dir, [{ repo: 'a/b', number: 1, unchecked: false }]);
-  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1, unchecked: false });
+  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1 });
+});
+
+test('a named-items.json entry with unchecked from an older engine is read without it', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'named-items.json'), JSON.stringify([{ repo: 'a/b', number: 1, unchecked: true, taken: false }]));
+  assert.deepStrictEqual(paths.readNamed(dir), [{ repo: 'a/b', number: 1, taken: false }]);
+  paths.addNamed(dir, [{ repo: 'a/b', number: 2, unchecked: true }]);
+  assert.ok(!fs.readFileSync(path.join(dir, 'named-items.json'), 'utf8').includes('unchecked'));
 });
 
 test('addNamed refuses a wrong-shaped entry before writing anything', () => {

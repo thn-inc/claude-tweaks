@@ -110,7 +110,7 @@ function refused(s, event, text) {
 
 async function admitPath(s) {
   const { ctx } = s;
-  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', unchecked: s.unchecked });
+  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named' });
   if (await stopped(s.signal)) return interruptedEnd(s, false);
   if (a.gone) { s.say(a.text); return { end: 'refused', reason: 'gone', text: collapse(a.text), taken: true }; }
   if (a.refused) return refused(s, a.event, a.text);
@@ -519,7 +519,7 @@ async function failure(s, err) {
   return { ...faulted(s, github ? 'github' : 'error', `${github ? 'GitHub could not be read' : 'stopped'}: ${text}; nothing was changed`), taken: false };
 }
 
-// ctx: { github, slug, number, dir, account, runId, now, mode, process, unchecked, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main) }
+// ctx: { github, slug, number, dir, account, runId, now, mode, process, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main) }
 // deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, workerDeps, claimIssue, between, onTaken, ... }
 // -> { end: 'tested' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused', reason, text, taken, stop?, before? };
 //    `stop` is true when the fault is the setup's and ends the engine's run, not only the item's; `before` when the item was

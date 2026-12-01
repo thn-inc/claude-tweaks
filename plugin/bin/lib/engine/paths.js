@@ -3,7 +3,7 @@
 //  - A card glob is read by blast-radius.js's globToRegExp, the function v6's `merge-sensitive-paths` reading uses, so a
 //    glob means the same in the project card and in policy. `**` spans segments, `*` does not.
 //  - repositories.json: an array of `owner/name`, the repositories this engine works in. named-items.json: the items a
-//    person named (`engine once`, or a hand-over request), each { repo, number, unchecked, taken }, worked in order,
+//    person named (`engine once`, or a hand-over request), each { repo, number, taken }, worked in order,
 //    with `host` beside them when it was typed in a checkout on another host than github.com.
 //    An entry is taken when its item is claimed (or adopted) or refused; a wait or a queued item leaves it untaken.
 // The caller passes paths as git names them; matchesAny puts each in comparison form (canonicalPath) before matching.
@@ -67,16 +67,16 @@ const validEntry = (e) => e !== null && typeof e === 'object' && typeof e.repo =
 function readNamed(dir) {
   const list = readList(namedFile(dir), 'ENGINE_NAMED_UNREADABLE');
   if (!list.every(validEntry)) throw files.fileError('ENGINE_NAMED_UNREADABLE', `named-items.json holds an entry without a repo and an item number; fix or remove ${namedFile(dir)}`);
-  return list.map((e) => ({ repo: e.repo, number: e.number, unchecked: e.unchecked === true, taken: e.taken === true, ...hostKey(e) }));
+  return list.map((e) => ({ repo: e.repo, number: e.number, taken: e.taken === true, ...hostKey(e) }));
 }
 
 const saveNamed = (dir, list) => files.writeJsonAtomic(namedFile(dir), list);
 
-// Named items from one hand-over request { repo, numbers, unchecked, host? }.
-const namedFromRequest = (req) => (req.numbers || []).map((number) => ({ repo: req.repo, number, unchecked: req.unchecked === true, ...hostKey(req) }));
+// Named items from one hand-over request { repo, numbers, host? }.
+const namedFromRequest = (req) => (req.numbers || []).map((number) => ({ repo: req.repo, number, ...hostKey(req) }));
 
-// Deduplicates on repo and number; naming an entry again makes it untaken and the last thing typed wins its `unchecked`
-// and its host, taken or not. An entry of the wrong shape throws ENGINE_NAMED_INVALID before anything is written.
+// Deduplicates on repo and number; naming an entry again makes it untaken and the last thing typed wins its host,
+// taken or not. An entry of the wrong shape throws ENGINE_NAMED_INVALID before anything is written.
 function addNamed(dir, entries) {
   for (const e of entries) {
     if (!validEntry(e)) throw files.fileError('ENGINE_NAMED_INVALID', `a named item needs a repo (owner/name) and an integer number, got ${JSON.stringify(e)}`);
@@ -86,8 +86,8 @@ function addNamed(dir, entries) {
     const have = list.find((x) => x.repo === e.repo && x.number === e.number);
     if (have) {
       delete have.host;
-      Object.assign(have, { taken: false, unchecked: e.unchecked === true, ...hostKey(e) });
-    } else list.push({ repo: e.repo, number: e.number, unchecked: e.unchecked === true, taken: false, ...hostKey(e) });
+      Object.assign(have, { taken: false, ...hostKey(e) });
+    } else list.push({ repo: e.repo, number: e.number, taken: false, ...hostKey(e) });
   }
   saveNamed(dir, list);
   return list;
@@ -96,7 +96,7 @@ function addNamed(dir, entries) {
 // The first untaken entry, not marked.
 function takeNext(dir) {
   const e = readNamed(dir).find((x) => !x.taken);
-  return e ? { repo: e.repo, number: e.number, unchecked: e.unchecked } : null;
+  return e ? { repo: e.repo, number: e.number } : null;
 }
 
 function markTaken(dir, { repo, number }) {

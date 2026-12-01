@@ -226,12 +226,11 @@ function removeBestEffort(file) {
   try { fs.rmdirSync(file); } catch { /* not empty, or gone */ }
 }
 
-// A request is { repo: 'owner/name', numbers: [positive integers, at least one], unchecked: boolean (absent is false), host (absent is
-// github.com) }. A wrong-shaped one is bad (reported, removed), so `save` only ever sees a request the named list can take.
+// A request is { repo: 'owner/name', numbers: [positive integers, at least one], host (absent is github.com) }. An `unchecked` key written by an
+// older `engine once` is ignored. A wrong-shaped one is bad (reported, removed), so `save` only ever sees a request the named list can take.
 function requestError(r) {
   if (typeof r.repo !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(r.repo)) return 'repo must be owner/name';
   if (!Array.isArray(r.numbers) || !r.numbers.length || !r.numbers.every((n) => Number.isInteger(n) && n > 0 && n <= GRAPHQL_INT_MAX)) return 'numbers must be a non-empty array of item numbers';
-  if ('unchecked' in r && typeof r.unchecked !== 'boolean') return 'unchecked must be true or false';
   if ('host' in r && (typeof r.host !== 'string' || !/^[A-Za-z0-9.-]+(:\d+)?$/.test(r.host))) return 'host must be a host name';
   return null;
 }

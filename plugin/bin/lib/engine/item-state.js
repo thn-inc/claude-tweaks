@@ -15,7 +15,7 @@ const path = require('node:path');
 const checkpoint = require('./checkpoint');
 const events = require('./events');
 const shapes = require('./shapes');
-const { readAllowance, roomFor, noFile, waitingText } = require('./allowance');
+const { readAllowance, roomFor, waitingText } = require('./allowance');
 const { msOf, collapse } = require('./files');
 const { canonicalRealpath } = require('../path-guard');
 
@@ -66,7 +66,7 @@ function makeState({ ctx, deps, signal }) {
     ctx, deps, signal, dir: ctx.dir, slug: ctx.slug, number: ctx.number, where: `${ctx.slug}#${ctx.number}`,
     itemDir, workDir: path.join(itemDir, 'work'), outDir: path.join(itemDir, 'workers'),
     settingsDir: deps.settingsDir || path.join(ctx.dir, 'settings'), proc: ctx.process, who: account, account: account.name,
-    exec: deps.exec, github: ctx.github, machine: ctx.machine || deps.machine || os.hostname(), machineId: ctx.machineId, unchecked: ctx.unchecked === true,
+    exec: deps.exec, github: ctx.github, machine: ctx.machine || deps.machine || os.hostname(), machineId: ctx.machineId,
     pid: deps.pid, bootId, alive: deps.alive, scrub: pathScrubber(ctx.dir),
   };
   s.say = (text) => { if (deps.print) deps.print(collapse(`#${ctx.number}  ${text}`, 300)); };
@@ -133,7 +133,7 @@ async function waitSetup(s, text, where) {
 function allowanceGate(s) {
   const a = readAllowance({ dir: s.dir, now: s.ctx.now, account: s.who });
   let wait = null;
-  if (a.ok) { if (!roomFor(a.file).ok) wait = ['tokens', waitingText(a, s.who)]; } else if (!(s.unchecked && noFile(a.reason))) wait = ['no-allowance', waitingText(a, s.who)];
+  if (a.ok) { if (!roomFor(a.file).ok) wait = ['tokens', waitingText(a, s.who)]; } else wait = ['no-allowance', waitingText(a, s.who)];
   if (!wait) { endWaits(s, MACHINE, 'item'); return null; }
   if (wait[0] === 'tokens') { endWaits(s, MACHINE); return waitFor(s, 'tokens', wait[1], { scope: 'item', where: IMPLEMENT }); }
   endWaits(s, 'item');
