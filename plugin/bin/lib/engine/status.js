@@ -90,11 +90,17 @@ function cardLines(github, repos, proc) {
   return { setup, off, failed };
 }
 
-// The items the engine claimed on this machine and holds no checkpoint for -> { rows, failed, detail }
-function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
+// The id this machine's claims carry, if the engine has ever run here: the file's text when it is a UUID, else null. Never creates it.
+function readMachineId(dir) {
   const text = files.readText(path.join(dir, 'machine-id'));
   const id = text === null ? '' : text.trim();
-  if (!UUID.test(id) || repos.length === 0) return { rows: [] };
+  return UUID.test(id) ? id : null;
+}
+
+// The items the engine claimed on this machine and holds no checkpoint for -> { rows, failed, detail }
+function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
+  const id = readMachineId(dir);
+  if (id === null || repos.length === 0) return { rows: [] };
   const rows = [];
   let failed = false;
   for (const repo of repos) {
@@ -195,4 +201,4 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   return { lines, code };
 }
 
-module.exports = { statusLines, USAGE_STATUS, checkpoints, itemOf, UUID };
+module.exports = { statusLines, USAGE_STATUS, checkpoints, readMachineId };

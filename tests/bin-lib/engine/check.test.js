@@ -102,7 +102,7 @@ async function runCli(w, f, args, extra = {}) {
   return { code, lines: c.out.join('').split('\n').slice(0, -1), out: c.out };
 }
 
-const direct = (w, f) => check.checkRepository({ github: f.github, slug: SLUG, dir: w.dir, machine: MACHINE, proc: shapes.loadProcess() });
+const direct = (w, f) => check.checkRepository({ github: f.github, slug: SLUG, dir: w.dir });
 const row = (n, label, note = '') => `${String(n).padStart(5)} ${label.padEnd(41)}${note}`.trimEnd();
 const snapshot = (root) => {
   const out = {};
@@ -128,13 +128,18 @@ test('AC6.1: the count path makes one list call and label-history reads for the 
   assert.ok(!/\bbody\b/.test(timelines[0].join(' ')), 'the history query names no body');
   assert.deepStrictEqual(f.calls.filter((a) => a.some((x) => /\/issues\/\d+$/.test(String(x)))), [], 'no issue endpoint was read');
   assert.strictEqual(r.code, 0);
-  assert.deepStrictEqual(r.lines.slice(0, 4), [
+  assert.deepStrictEqual(r.lines, [
     `${SLUG}: 8 open single issues`,
     '    3 small, ready and granted                 (each is checked in full when its turn comes)',
     '        1 of them granted to merge before 2026-12-15, so each will be asked at Merge:',
     '          #11 Thing 11',
+    '    1 small and ready, not granted             (grant them to add supply)',
+    '    1 not shaped',
+    '    2 medium or large                          (no route yet)',
+    '    1 claimed by a session',
+    V6(0, 0),
+    `guarded paths: on the card only: ${cardGuarded().join(', ')}`,
   ]);
-  assert.strictEqual(r.lines.length, 10);
 });
 
 test('each open single issue lands in one count row', async (t) => {
@@ -303,6 +308,7 @@ test('engine check #N: refused · medium (no route yet), and large', async (t) =
   assert.strictEqual(medium.code, 1);
   assert.deepStrictEqual((await runCli(w, f, ['check', '#9'])).lines, [`${SLUG} #9: refused · large (no route yet)`]);
   assert.ok(!fs.existsSync(path.join(w.dir, 'events.jsonl')), 'a refusal writes no event');
+  assert.strictEqual(w.blobs.size, 0, 'a refusal writes no claim');
 });
 
 test('engine check #N: another refusal names its reason and the admit text; a gone issue its own text', async (t) => {
@@ -315,12 +321,51 @@ test('engine check #N: another refusal names its reason and the admit text; a go
   assert.strictEqual(gone.code, 1);
 });
 
-test('engine check #N: an item that waits is taken when its turn comes', async (t) => {
+// One test per reason a verdict waits. A sibling is a checkpoint of another item of the repository, written by the real writer.
+function sibling(w, number, extra = {}) {
+  const item = path.join(w.dir, 'items', `widgets-${number}`);
+  fs.mkdirSync(item, { recursive: true });
+  checkpoint.writeCheckpoint(item, { ...JSON.parse(readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'checkpoint.json'))), item: `${SLUG}#${number}`, ...extra }, new Date(w.now));
+}
+const waits = async (t, prepare) => {
   const { w, f } = fixture(t, { issues: [goodIssue()], bodyless: false });
-  fs.rmSync(path.join(w.dir, 'allowance.json'));
+  prepare(w);
   const r = await runCli(w, f, ['check', '#7']);
+  assert.ok(!fs.existsSync(path.join(w.dir, 'events.jsonl')));
+  assert.strictEqual(w.blobs.size, 0);
+  return r;
+};
+
+test('engine check #N: a setup fault of the repository is not taken until it is mended, exit 1', async (t) => {
+  const r = await waits(t, (w) => w.files.delete(CARD));
+  assert.deepStrictEqual(r.lines, [`${SLUG} #7: not taken until its repository's setup is mended · ${SLUG}: there is no project card at ${CARD} on the default branch`]);
+  assert.strictEqual(r.code, 1);
+});
+
+test('engine check #N: no allowance file waits for room, exit 0', async (t) => {
+  const r = await waits(t, (w) => fs.rmSync(path.join(w.dir, 'allowance.json')));
   assert.strictEqual(r.lines.length, 1);
-  assert.match(r.lines[0], new RegExp(`^${SLUG} #7: would be taken when its turn comes · .+`));
+  assert.match(r.lines[0], new RegExp(`^${SLUG} #7: would be taken · it waits for room: .+`));
+  assert.strictEqual(r.code, 0);
+});
+
+test('engine check #N: an allowance without room waits for room, exit 0', async (t) => {
+  const r = await waits(t, (w) => w.allowance({ weeklyLeft: 5 }));
+  assert.strictEqual(r.lines.length, 1);
+  assert.match(r.lines[0], new RegExp(`^${SLUG} #7: would be taken · it waits for room: .+`));
+  assert.strictEqual(r.code, 0);
+});
+
+test('engine check #N: questions that wait wait for an answer, exit 0', async (t) => {
+  const limit = shapes.loadProcess().waitingForYou;
+  const r = await waits(t, (w) => { for (let n = 101; n < 101 + limit; n++) sibling(w, n, { held: { reason: 'gap', text: 'Which API?' } }); });
+  assert.deepStrictEqual(r.lines, [`${SLUG} #7: would be taken once a question is answered · ${limit} questions wait for you in ${SLUG}`]);
+  assert.strictEqual(r.code, 0);
+});
+
+test('engine check #N: an item queued behind another of its repository is taken when its turn comes, exit 0', async (t) => {
+  const r = await waits(t, (w) => sibling(w, 101));
+  assert.deepStrictEqual(r.lines, [`${SLUG} #7: would be taken when its turn comes`]);
   assert.strictEqual(r.code, 0);
 });
 
@@ -362,6 +407,17 @@ test('AC9.1: engine check with an unreadable credential prints the refusal namin
     assert.deepStrictEqual(snapshot(w.root), before);
     assert.ok(!Object.keys(snapshot(w.root)).some((k) => /repositories\.json$|machine-id$|events\.jsonl$/.test(k)));
   }
+});
+
+// The issue read `engine check #N` and `engine once` make: GitHub rejects a query whose braces do not balance, which no fake sees.
+test('the engine\'s issue query is well formed: its braces balance (a real GitHub rejects one that does not)', () => {
+  const sent = [];
+  const exec = (file, args) => { sent.push(args); return { code: 0, signal: null, stdout: file === '/usr/bin/security' ? 'tok\n' : JSON.stringify({ data: { repository: { issue: { number: 7, title: 't', body: '', state: 'OPEN', labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } } } } }), stderr: '', error: null }; };
+  claim.createGithub({ exec, env: { PATH: process.env.PATH }, platform: 'darwin', host: 'github.com' }).issue(SLUG, 7);
+  const query = sent.flat().find((a) => typeof a === 'string' && a.startsWith('query=')).slice('query='.length);
+  let depth = 0;
+  for (const c of query) { depth += c === '{' ? 1 : c === '}' ? -1 : 0; assert.ok(depth >= 0, 'a closing brace with nothing open'); }
+  assert.strictEqual(depth, 0);
 });
 
 // ---- grantHistory ----

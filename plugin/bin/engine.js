@@ -454,8 +454,8 @@ async function checkVerb(args, deps) {
   paths.addRepository(dir, slug);
   const proc = shapes.loadProcess();
   const result = number === null
-    ? checkModule.checkRepository({ github, slug, dir, machine: deps.machine || os.hostname(), proc })
-    : checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: checkModule.readMachineId(dir), proc });
+    ? checkModule.checkRepository({ github, slug, dir })
+    : checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: statusModule.readMachineId(dir), proc });
   for (const line of result.lines) out(line);
   return result.code;
 }

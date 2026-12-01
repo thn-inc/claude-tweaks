@@ -5,15 +5,13 @@
 //  - checkRepository: the card and `.claude-tweaks/policy.yml` are read from main; each open single issue lands in one count
 //    row; the v6 driver's own admission check is run over the labels with its bounds and reviewer rule from the policy text.
 //  - checkItem: admit's verdict for one issue, `named`: its refusals and waits as lines.
-const path = require('node:path');
-const files = require('./files');
-const { collapse } = files;
+const { collapse } = require('./files');
 const claim = require('./claim');
 const issues = require('./issues');
-const { CARD_PATH, admit } = require('./admit');
+const { CARD_PATH, POLICY_PATH, admit } = require('./admit');
 const { matchesAny } = require('./paths');
 const { parseProjectCard, validateProjectCard } = require('./shapes');
-const { checkpoints, UUID } = require('./status');
+const { checkpoints, readMachineId } = require('./status');
 const { evaluateAdmission } = require('../driver/admission');
 const { laneBounds } = require('../driver/lane-bounds');
 const { reviewRequired } = require('../driver/review');
@@ -21,7 +19,6 @@ const { parseFlatLines, resolveValue } = require('../policy-schema');
 const { LABELS, TIERS } = require('../issues/record-vocabulary');
 
 const USAGE_CHECK = 'usage: engine check [#N]';
-const POLICY_PATH = '.claude-tweaks/policy.yml';
 const SMALL = `size:${TIERS[0]}`;
 const MEDIUM = `size:${TIERS[1]}`;
 const LARGE = `size:${TIERS[2]}`;
@@ -37,13 +34,6 @@ const ROWS = Object.freeze({
 const rowOf = (n, { label, note }) => `${String(n).padStart(5)} ${label.padEnd(41)}${note}`.trimEnd();
 // A list value: an array as is, text split on commas, each entry trimmed.
 const listOf = (v) => (Array.isArray(v) ? v : String(v).split(',')).map((s) => String(s).trim()).filter(Boolean);
-
-// The id this machine's claims carry, if the engine has ever run here: the file's text when it is a UUID, else null.
-function readMachineId(dir) {
-  const text = files.readText(path.join(dir, 'machine-id'));
-  const id = text === null ? '' : text.trim();
-  return UUID.test(id) ? id : null;
-}
 
 // Which row one single issue is in, in the order of the partition: claimed by a session, medium or large, not shaped, then
 // small and ready, granted or not.
@@ -127,8 +117,12 @@ function checkItem({ github, slug, number, dir, now, account, machine, machineId
     return { lines: [`${where}: would be taken${guarded ? ' · its key files include a guarded file, so you will be asked at Merge' : ''}`], code: 0 };
   }
   if (r.gone) return { lines: [`${where}: ${collapse(r.text, 300)}`], code: 1 };
-  if (r.queued || r.waiting) return { lines: [`${where}: would be taken when its turn comes · ${collapse(r.text, 300)}`], code: 0 };
+  if (r.queued) return { lines: [`${where}: would be taken when its turn comes`], code: 0 };
+  if (r.waiting === 'setup') return { lines: [`${where}: not taken until its repository's setup is mended · ${collapse(r.text, 300)}`], code: 1 };
+  if (r.waiting === 'questions') return { lines: [`${where}: would be taken once a question is answered · ${collapse(r.text, 300)}`], code: 0 };
+  if (r.waiting) return { lines: [`${where}: would be taken · it waits for room: ${collapse(r.text, 300)}`], code: 0 }; // tokens, no-allowance
   if (r.refused === 'not-small') {
+    // admit's refusal carries only its text, not the issue's labels, so the size is read again (labels only, no body)
     let labels = [];
     try { labels = issues.issueLabels(github, slug, number); } catch (err) { if (!(err instanceof claim.GithubError)) throw err; }
     const size = labels.includes(MEDIUM) ? 'medium' : labels.includes(LARGE) ? 'large' : null;
@@ -137,4 +131,4 @@ function checkItem({ github, slug, number, dir, now, account, machine, machineId
   return { lines: [`${where}: refused · ${r.refused}: ${collapse(r.text, 300)}`], code: 1 };
 }
 
-module.exports = { checkRepository, checkItem, readMachineId, USAGE_CHECK };
+module.exports = { checkRepository, checkItem, USAGE_CHECK };
