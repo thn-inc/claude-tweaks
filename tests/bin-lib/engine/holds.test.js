@@ -149,6 +149,10 @@ test('a failing clear of the engine does not mask the error that ended the quest
   w.commentReadsDown = true;
   fs.chmodSync(w.itemDir, 0o500);
   try {
+    // the injected failure must be real: a write into the folder is refused (a root user, or a platform without modes, is not)
+    let refused = false;
+    try { fs.writeFileSync(path.join(w.itemDir, 'probe'), 'x'); fs.rmSync(path.join(w.itemDir, 'probe')); } catch { refused = true; }
+    if (!refused) { t.skip('the folder stays writable here (root or no file modes): the clear cannot be made to fail'); return; }
     assert.throws(() => hold(s, desc()), (err) => err.name === 'GithubError');
   } finally { fs.chmodSync(w.itemDir, 0o700); }
 });

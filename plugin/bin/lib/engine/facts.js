@@ -10,8 +10,8 @@
 //     grant:    { events, labels, mergeGrantsFrom, permissionOf },   // pulls.issueEvents rows; the issue's labels now
 //     ci:       { run, jobs, job, headSha },                          // pulls.runsFor row, pulls.jobsOf rows, the job's name
 //     conflict: { mergeable, mergeableState },                        // from pulls.pull()
-//     files,                                                          // pulls.pullFiles rows { path, patch }
-//     card:     { guarded, screens },                                 // glob lists from the card on the default branch
+//     files,                                                          // pulls.pullFiles rows { path, patch, sha }
+//     card:     { guarded, screens, sha7 },                           // glob lists from the card on the default branch; sha7: its short sha (string|null, shown in the pass texts)
 //     itemDir,                                                        // the item's engine folder (findings.json)
 //     allowed,                                                        // the checkpoint's { reasons, hashes } or null
 //   }
@@ -22,6 +22,7 @@ const findings = require('./findings');
 
 const LABEL = 'auto:merge';
 const BAD_JOB = new Set(['failure', 'cancelled', 'timed_out']);
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ANSWERED = 'allowed by your answer';
 
 const pass = (detail) => ({ ok: true, detail });
@@ -31,13 +32,16 @@ const labelNames = (labels) => (labels || []).map((l) => (l !== null && typeof l
 
 function grant({ events, labels, mergeGrantsFrom, permissionOf }) {
   if (!labelNames(labels).includes(LABEL)) return fail(`no ${LABEL} on the issue`);
+  // oldest first by time, then id: the rule does not rest on the order GitHub lists them in
+  const ordered = [...(events || [])].filter(Boolean).sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0) || (a.id || 0) - (b.id || 0));
   let put = null;
-  for (const e of events || []) {
+  for (const e of ordered) {
     if (!e || e.label !== LABEL) continue;
     if (e.event === 'labeled') put = e;
     else if (e.event === 'unlabeled') put = null;
   }
   if (!put) return fail(`no ${LABEL} on the issue`);
+  if (typeof mergeGrantsFrom !== 'string' || !DATE_RE.test(mergeGrantsFrom)) return fail("the card's merge-grants-from could not be read");
   const actor = put.actor;
   if (!actor || actor.type !== 'User' || typeof actor.login !== 'string' || actor.login === '') {
     return fail(`${LABEL} was put on by a bot or a deleted account`);
@@ -49,11 +53,8 @@ function grant({ events, labels, mergeGrantsFrom, permissionOf }) {
   const at = new Date(put.createdAt);
   if (Number.isNaN(at.getTime())) return fail(`the time ${LABEL} was put on could not be read`);
   const date = at.toISOString().slice(0, 10);
-  if (typeof mergeGrantsFrom === 'string' && mergeGrantsFrom !== '') {
-    if (date < mergeGrantsFrom) return fail(`${LABEL} was put on ${date}, before the card's merge-grants-from ${files.collapse(mergeGrantsFrom, 40)}`);
-    return pass(`${LABEL} on the issue, put on by an account with admin rights on ${date}, on or after the card's merge-grants-from`);
-  }
-  return pass(`${LABEL} on the issue, put on by an account with admin rights on ${date}`);
+  if (date < mergeGrantsFrom) return fail(`${LABEL} was put on ${date}, before the card's merge-grants-from ${mergeGrantsFrom}`);
+  return pass(`${LABEL} on the issue, put on by an account with admin rights on ${date}, on or after the card's merge-grants-from`);
 }
 
 // The jobs of a run read against the job the card names: -> { state: 'pending' | 'green' | 'red', failing: job|null }.
@@ -86,7 +87,7 @@ function noConflict({ mergeable, mergeableState }) {
 // A fingerprint of the part of the diff a card list governs: what an answer of merge was given for.
 function partHash(diffFiles, globs) {
   const part = new Set(paths.matching((diffFiles || []).map((f) => f.path), globs || []));
-  const rows = (diffFiles || []).filter((f) => part.has(f.path)).map((f) => `${f.path}\n${f.patch === undefined || f.patch === null ? '' : f.patch}`).sort();
+  const rows = (diffFiles || []).filter((f) => part.has(f.path)).map((f) => `${f.path}\n${f.sha || ''}\n${f.patch === undefined || f.patch === null ? '' : f.patch}`).sort();
   return crypto.createHash('sha256').update(rows.join('\n\0\n')).digest('hex');
 }
 
@@ -98,19 +99,19 @@ function listFact({ diffFiles, globs, allowed, reason, one, many, none }) {
   return fail(`${plural(hit.length, one, many)}: ${hit.map((p) => files.collapse(p, 100)).join(', ')}`);
 }
 
-function noGuarded({ files: diffFiles, guarded, allowed }) {
+function noGuarded({ files: diffFiles, guarded, allowed, sha7 }) {
   const n = (diffFiles || []).length;
   return listFact({
     diffFiles, globs: guarded, allowed, reason: 'guarded-file', one: 'guarded file', many: 'guarded files',
-    none: `${plural(n, 'file', 'files')}, none match the project card on the default branch`,
+    none: `${plural(n, 'file', 'files')}, none match the project card on the default branch${sha7 ? `, ${sha7}` : ''}`,
   });
 }
 
-function noScreen({ files: diffFiles, screens, allowed }) {
+function noScreen({ files: diffFiles, screens, allowed, sha7 }) {
   const n = (diffFiles || []).length;
   return listFact({
     diffFiles, globs: screens, allowed, reason: 'screen-path', one: 'screen path', many: 'screen paths',
-    none: `${plural(n, 'file', 'files')}, none match the project card on the default branch`,
+    none: `${plural(n, 'file', 'files')}, none match the project card on the default branch${sha7 ? `, ${sha7}` : ''}`,
   });
 }
 
@@ -128,8 +129,8 @@ function check(inputs) {
     ['granted to merge', g],
     ['CI green', ciGreen(inputs.ci)],
     ['no conflict with main', noConflict(inputs.conflict)],
-    ['no guarded file', noGuarded({ files: inputs.files, guarded: card.guarded, allowed })],
-    ['no screen path', noScreen({ files: inputs.files, screens: card.screens, allowed })],
+    ['no guarded file', noGuarded({ files: inputs.files, guarded: card.guarded, allowed, sha7: card.sha7 })],
+    ['no screen path', noScreen({ files: inputs.files, screens: card.screens, allowed, sha7: card.sha7 })],
     ['no serious finding open', noOpenFindingFact({ itemDir: inputs.itemDir })],
   ];
   return rows.map(([name, r]) => ({ name, ...r }));

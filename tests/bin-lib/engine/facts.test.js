@@ -69,6 +69,26 @@ test('AC7.1: a grant to merge put on before merge-grants-from, or by an account 
   assert.deepEqual(none, []);
 });
 
+test('AC7.1: a card without a readable merge-grants-from fails the grant fact', () => {
+  for (const bad of [undefined, null, '', '2026-12', '15-12-2026', 20261215]) {
+    assert.deepEqual(facts.grant(G({ mergeGrantsFrom: bad })), { ok: false, detail: "the card's merge-grants-from could not be read" }, String(bad));
+  }
+});
+
+test('the deciding grant is the latest by time, whatever order the events come in', () => {
+  const old = { ...labeled('2026-12-14T09:00:00Z', user('old')), id: 1 };
+  const removed = { ...unlabeled('2026-12-15T09:00:00Z'), id: 2 };
+  const again = { ...labeled('2026-12-16T09:00:00Z'), id: 3 };
+  assert.equal(facts.grant(G({ events: [again, removed, old] })).ok, true);
+  assert.equal(facts.grant(G({ events: [removed, old] })).ok, false);
+  assert.equal(facts.grant(G({ events: [removed, again, old] })).detail.includes('2026-12-16'), true);
+  // the same time: the id breaks the tie
+  const t = '2026-12-16T09:00:00Z';
+  assert.equal(facts.grant(G({ events: [{ ...unlabeled(t), id: 9 }, { ...labeled(t), id: 8 }] })).ok, false);
+  assert.equal(facts.grant(G({ events: [{ ...labeled(t), id: 8 }, { ...unlabeled(t), id: 9 }] })).ok, false);
+  assert.equal(facts.grant(G({ events: [{ ...unlabeled(t), id: 8 }, { ...labeled(t), id: 9 }] })).ok, true);
+});
+
 test('AC1.1: CI green passes for a completed run of this commit with the named job green', () => {
   assert.deepEqual(facts.ciGreen(C()), { ok: true, detail: 'run 99, job test, on this commit' });
 });
@@ -163,6 +183,14 @@ test('partHash depends only on the files matching the globs', () => {
   assert.notEqual(a, facts.partHash([F('ui/a', 'q')], globs));
   assert.notEqual(a, facts.partHash([F('ui/b', 'p')], globs));
   assert.match(a, /^[0-9a-f]{64}$/);
+  // a binary or oversized file has no patch: its blob sha stands for the content
+  const bin = (sha) => [{ path: 'ui/logo.png', patch: '', sha }];
+  assert.notEqual(facts.partHash(bin('s1'), globs), facts.partHash(bin('s2'), globs));
+  assert.equal(facts.partHash(bin('s1'), globs), facts.partHash(bin('s1'), globs));
+  assert.notEqual(facts.partHash(bin('s1'), globs), facts.partHash(bin(null), globs));
+  const allowed = { reasons: ['screen-path'], hashes: { 'screen-path': facts.partHash(bin('s1'), globs) } };
+  assert.equal(facts.noScreen({ files: bin('s1'), screens: globs, allowed }).ok, true);
+  assert.equal(facts.noScreen({ files: bin('s2'), screens: globs, allowed }).ok, false);
   // a path and a patch cannot trade characters
   assert.notEqual(facts.partHash([F('ui/a', 'b\nui/c')], globs), facts.partHash([F('ui/a', 'b'), F('ui/c', '')], globs));
 });
@@ -178,6 +206,14 @@ function inputs(over = {}) {
     card: { guarded: ['.github/**'], screens: ['ui/**'] }, itemDir: itemDir([]), allowed: null, ...over,
   };
 }
+
+test('the guarded and screen pass texts carry the card sha when check is given one', () => {
+  const rows = facts.check(inputs({ card: { guarded: ['.github/**'], screens: ['ui/**'], sha7: 'abc1234' } }));
+  assert.equal(rows[3].detail, '1 file, none match the project card on the default branch, abc1234');
+  assert.equal(rows[4].detail, '1 file, none match the project card on the default branch, abc1234');
+  const none = facts.check(inputs({ card: { guarded: [], screens: [], sha7: null } }));
+  assert.equal(none[3].detail, '1 file, none match the project card on the default branch');
+});
 
 test('check lists the six facts in order', () => {
   const rows = facts.check(inputs());

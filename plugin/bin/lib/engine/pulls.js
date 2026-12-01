@@ -117,15 +117,17 @@ function pull(github, slug, n) {
   };
 }
 
-// A rename lists both its names.
+// A rename lists both its names. Rows are { path, patch, sha } (sha: the file's blob sha, null when absent).
 function pullFiles(github, slug, n) {
   checkSlug(slug);
   const what = `files of ${slug}#${n}`;
   const out = [];
   for (const f of lines(what, must(github, what, [`repos/${slug}/pulls/${num(n)}/files`, '--paginate', '-q', '.[]']))) {
     const patch = typeof f.patch === 'string' ? f.patch : '';
-    out.push({ path: f.filename, patch });
-    if (typeof f.previous_filename === 'string' && f.previous_filename !== '') out.push({ path: f.previous_filename, patch });
+    // the blob sha stands for the content when GitHub gives no patch (a binary file, a very large diff)
+    const sha = typeof f.sha === 'string' && f.sha !== '' ? f.sha : null;
+    out.push({ path: f.filename, patch, sha });
+    if (typeof f.previous_filename === 'string' && f.previous_filename !== '') out.push({ path: f.previous_filename, patch, sha });
   }
   return out;
 }

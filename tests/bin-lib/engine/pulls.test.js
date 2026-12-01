@@ -60,9 +60,10 @@ test('pull parses state, merger (login and type), mergeability', () => {
 });
 
 test('pullFiles lists a rename under both names', () => {
-  const gh = fake(good(ndjson([{ filename: 'a.js', patch: '@@ x' }, { filename: 'new.js', previous_filename: 'old.js', patch: '@@ y\n+z' }, { filename: 'bin.png' }])));
+  const gh = fake(good(ndjson([{ filename: 'a.js', patch: '@@ x', sha: 's1' }, { filename: 'new.js', previous_filename: 'old.js', patch: '@@ y\n+z', sha: 's2' }, { filename: 'bin.png', sha: 's3' }, { filename: 'c.js', sha: '' }])));
   assert.deepStrictEqual(pulls.pullFiles(gh, SLUG, 3), [
-    { path: 'a.js', patch: '@@ x' }, { path: 'new.js', patch: '@@ y\n+z' }, { path: 'old.js', patch: '@@ y\n+z' }, { path: 'bin.png', patch: '' },
+    { path: 'a.js', patch: '@@ x', sha: 's1' }, { path: 'new.js', patch: '@@ y\n+z', sha: 's2' }, { path: 'old.js', patch: '@@ y\n+z', sha: 's2' },
+    { path: 'bin.png', patch: '', sha: 's3' }, { path: 'c.js', patch: '', sha: null },
   ]);
   assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/pulls/3/files`, '--paginate', '-q', '.[]']]);
 });
