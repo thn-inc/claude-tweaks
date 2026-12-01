@@ -270,6 +270,21 @@ test('an older issue with the same marker but another finding text is not a hit'
   assert.strictEqual(w.created.length, 2);
 });
 
+test('an f10 issue whose body holds the f1 text is not a hit for f1', (t) => {
+  const w = world(t);
+  w.created.push({ number: 900, title: 't', body: `${FILED.text}\n\n${F.markerOf({ slug: SLUG, number: 7, id: 'f10' })}`, fields: {} });
+  assert.deepStrictEqual(fileIt(w), { ok: true, number: 901, found: false });
+});
+
+test('a body stored with CRLF line ends is still found', (t) => {
+  const w = world(t);
+  const f = { ...FILED, text: 'Line one.\nLine two.' };
+  fileIt(w, f);
+  w.created[0].body = w.created[0].body.replace(/\n/g, '\r\n');
+  assert.deepStrictEqual(fileIt(w, f), { ok: true, number: 900, found: true });
+  assert.strictEqual(w.created.length, 1);
+});
+
 test('a backtick in where cannot close the Where code span', (t) => {
   const w = world(t);
   fileIt(w, { ...FILED, where: 'src/a`b.js:3' });

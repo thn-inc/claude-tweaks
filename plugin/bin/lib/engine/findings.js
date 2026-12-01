@@ -189,7 +189,10 @@ const codeSpan = (v) => { const fence = '`'.repeat(Math.max(0, ...(String(v).mat
 // -> { ok: true, number, found } | { ok: false, detail }.
 function fileFinding({ github, slug, number, finding }) {
   const marker = markerOf({ slug, number, id: finding.id });
-  const hit = (items) => (Array.isArray(items) ? items.find((i) => i && !i.pull_request && typeof i.body === 'string' && i.body.includes(marker) && i.body.includes(finding.text)) : null);
+  const lf = (s) => s.replace(/\r\n/g, '\n');
+  // The marker must be a whole line (f1 is not f10), and the text is compared with line ends normalised.
+  const holds = (body) => lf(body).split('\n').some((l) => l.trim() === marker) && lf(body).includes(lf(finding.text));
+  const hit = (items) => (Array.isArray(items) ? items.find((i) => i && !i.pull_request && typeof i.body === 'string' && holds(i.body)) : null);
   const list = github.api([`repos/${slug}/issues?state=all&sort=created&direction=desc&per_page=100`]);
   if (list.failure || list.status) return { ok: false, detail: collapse(`listing issues failed: ${list.error || list.failure || list.status}`, 200) };
   const listed = hit(parseJson(list.stdout));
