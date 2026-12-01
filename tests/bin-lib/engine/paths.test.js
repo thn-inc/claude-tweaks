@@ -85,7 +85,7 @@ test('naming an item twice keeps one entry; naming a taken one again makes it un
   assert.strictEqual(paths.readNamed(dir).length, 1);
   paths.markTaken(dir, { repo: 'a/b', number: 1 });
   assert.strictEqual(paths.takeNext(dir), null);
-  paths.addNamed(dir, [{ repo: 'a/b', number: 1, unchecked: true }]);
+  paths.addNamed(dir, [{ repo: 'a/b', number: 1 }]);
   assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1 });
 });
 
@@ -110,11 +110,16 @@ test('a path in non-canonical form is judged as the file it names', () => {
 
 test('naming an untaken entry again: the last thing typed wins, taken or not', () => {
   const dir = tmp();
-  paths.addNamed(dir, [{ repo: 'a/b', number: 1, unchecked: false }]);
-  paths.addNamed(dir, [{ repo: 'a/b', number: 1, unchecked: true }]);
-  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1 });
-  paths.addNamed(dir, [{ repo: 'a/b', number: 1, unchecked: false }]);
-  assert.deepStrictEqual(paths.takeNext(dir), { repo: 'a/b', number: 1 });
+  const host = 'ghe.example:8443';
+  const one = () => paths.readNamed(dir);
+  paths.addNamed(dir, [{ repo: 'a/b', number: 1, host }]);
+  assert.deepStrictEqual(one(), [{ repo: 'a/b', number: 1, taken: false, host }]);
+  paths.markTaken(dir, { repo: 'a/b', number: 1 });
+  paths.addNamed(dir, [{ repo: 'a/b', number: 1 }]);
+  assert.deepStrictEqual(one(), [{ repo: 'a/b', number: 1, taken: false }]);
+  paths.markTaken(dir, { repo: 'a/b', number: 1 });
+  paths.addNamed(dir, [{ repo: 'a/b', number: 1, host }]);
+  assert.deepStrictEqual(one(), [{ repo: 'a/b', number: 1, taken: false, host }]);
 });
 
 test('a named-items.json entry with unchecked from an older engine is read without it', () => {
