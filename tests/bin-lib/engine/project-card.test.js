@@ -26,6 +26,7 @@ const GUARDED = [
   'plugin/engine/**',
   'docs/workers/**',
   'tests/bin-lib/engine/scored-stamp.test.js',
+  'tools/engine-replay-score/stamp.js',
 ];
 
 let card;
@@ -82,7 +83,7 @@ test("the card names this repository's test command and CI job", () => {
   assert.deepEqual(card.screens, []);
 });
 
-test('the guarded list is the nine engine globs and the stamp test', () => {
+test('the guarded list is the nine engine globs, the stamp test and the stamp module', () => {
   assert.deepEqual(card.guarded, GUARDED);
 });
 

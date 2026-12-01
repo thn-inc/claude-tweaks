@@ -130,7 +130,9 @@ async function score({ item, root, scratch, proc, card, models, deps, signal }) 
       last: { station: 'schedule', step: 'workspace', try: 1 }, roundTrips: 0, restarts: {}, worker: null, pr: null,
       base, starts: 0, startCard: null,
     }, deps.now);
-    return { issue: item.issue, convention };
+    // The engine hands the issue body as `issue` and the title in the card slot: drop the heading `title` was taken from.
+    const issueText = item.issue.split(/\r?\n/)[0].startsWith('# ') ? item.issue.replace(/^[^\n]*\n?(?:[ \t\r]*\n)*/, '') : item.issue;
+    return { issue: issueText, convention };
   });
 
   // 4. Build

@@ -16,7 +16,11 @@
 // merged diff did not touch), `tokens` (input, output, cache read and write, summed over Build and Review) and `findings`
 // (what Review found); or `{ "item": ..., "notRun": "<reason>" }`. The stamp says the files were scored, not that the
 // result was acceptable: the maintainer compares these lines against the previous run's lines, which are kept outside the
-// repository. Everything printed passes the path scrubber, so no local path, home directory or account name leaves here.
+// repository. Everything printed passes the path scrubber, so no absolute path to the replay set, the scratch directory,
+// the checkout or the home directory is printed.
+//
+// The workers get today's convention documents and briefs, while the code they work on is the replay commit's. An older
+// base may lack docs/workers/, and a worker told to read one reads the text handed to it in its material.
 //
 // Exit codes: 0 every item ran and the stamp was written; 1 an item could not run, the replay set cannot be read or is empty, the
 // platform has no sandbox, the run was stopped, or the stamp could not be written (no stamp then); 2 usage. Seam: run(argv, deps), where deps holds stdout, stderr, platform, homeDir, now, rename, signals, root and scoreItem.
@@ -31,7 +35,7 @@ const { modelsFor } = require('../plugin/bin/lib/engine/admit');
 const { parsePolicyModelConfig } = require('../plugin/bin/lib/model-profiles/policy-fragment');
 const { readReplaySet } = require('./engine-replay-score/replay-set');
 const { scoreItem, scrubOf } = require('./engine-replay-score/score-item');
-const { writeStamp, STAMP_PATH } = require('./engine-replay-score/stamp');
+const { writeStamp, scoredFiles, stampHash, STAMP_PATH } = require('./engine-replay-score/stamp');
 
 const ROOT = path.join(__dirname, '..');
 const USAGE = 'usage: node tools/engine-replay-score.js <replay set>';
@@ -54,22 +58,32 @@ class ScoreError extends Error {}
 
 // Renames the throwaway directory before it is removed: a process that outlived its worker can write by the old path
 // alone, and could otherwise lead a removal by path elsewhere. A failed rename removes nothing.
-function takeAway(dir, { homeDir, rename = fs.renameSync }) {
+function takeAway(dir, { homeDir, rename = fs.renameSync, where = 'the home directory' }) {
   const taken = path.join(homeDir, `.ct-engine-replay-gone-${crypto.randomBytes(8).toString('hex')}`);
   try {
     rename(dir, taken);
   } catch {
-    return 'the throwaway directory could not be taken away and was left in the home directory';
+    return `the throwaway directory could not be taken away and was left in ${where}`;
   }
   try {
     fs.rmSync(taken, { recursive: true, force: true, maxRetries: 3 });
     return null;
   } catch {
-    return 'the throwaway directory could not be removed and was left in the home directory';
+    return `the throwaway directory could not be removed and was left in ${where}`;
   }
 }
 
-const firstLineOf = (err) => String((err && err.message) || (err && err.code) || err).split('\n')[0];
+// The scored files' names and hash, or null when they cannot be read (writeStamp then reports why).
+function scoredState(root) {
+  try {
+    const names = scoredFiles(root);
+    return { names, hash: stampHash(root, names) };
+  } catch {
+    return null;
+  }
+}
+
+const firstLineOf =(err) => String((err && err.message) || (err && err.code) || err).split('\n')[0];
 
 function setupOf(root) {
   const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -110,6 +124,7 @@ async function run(argv, given = {}) {
   let total = 0;
   let finished = false;
   let homeReal = deps.homeDir;
+  let startState = null;
   try {
     if (!PROBED_PLATFORMS.includes(deps.platform)) throw new ScoreError('the sandbox is not available on this platform');
     let items;
@@ -121,6 +136,7 @@ async function run(argv, given = {}) {
     scratch = fs.mkdtempSync(path.join(homeReal, '.ct-engine-replay-'));
     scrub = scrubFor();
     total = items.length;
+    startState = scoredState(root);
     for (const item of items) {
       if (controller.signal.aborted) break;
       let out;
@@ -139,6 +155,12 @@ async function run(argv, given = {}) {
       if (controller.signal.aborted) break;
       if (!out.notRun) ran += 1;
       say(JSON.stringify(out));
+      // An item's clone is a full checkout: take it away now, not at the end, so twenty items do not hold twenty clones.
+      const clone = path.join(scratch, 'items', `replay-${item.name}`);
+      if (fs.existsSync(clone)) {
+        const left = takeAway(clone, { homeDir: scratch, rename: deps.rename, where: 'the scratch directory' });
+        if (left) warn(`${NAME}: ${left}`);
+      }
     }
     finished = !controller.signal.aborted;
   } catch (err) {
@@ -162,6 +184,12 @@ async function run(argv, given = {}) {
   }
   if (ran !== total) {
     warn(`scored ${ran} of ${total} items; ${total - ran} could not run; no stamp written`);
+    return 1;
+  }
+  // The stamp says the files that were scored: a brief edited while the run took hours was not.
+  const endState = scoredState(root);
+  if (startState && endState && (startState.hash !== endState.hash || startState.names.join('\n') !== endState.names.join('\n'))) {
+    warn(`${NAME}: the scored files changed during the run; no stamp written`);
     return 1;
   }
   try {

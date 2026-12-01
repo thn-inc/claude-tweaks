@@ -102,7 +102,8 @@ function readReplaySet(dir) {
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { throw new Error('the replay set cannot be read'); }
   // statSync follows a symlink; a dangling link or a link to a non-directory is ignored like a plain file.
   const isDir = (e) => { try { return fs.statSync(path.join(dir, e.name)).isDirectory(); } catch (_) { return false; } };
-  const names = entries.filter(isDir).map((e) => e.name).sort(byName);
+  // A hidden entry (a .git folder when the set is kept under git) is not an item.
+  const names = entries.filter((e) => !e.name.startsWith('.')).filter(isDir).map((e) => e.name).sort(byName);
   return { items: names.map((n) => readItem(dir, n)) };
 }
 

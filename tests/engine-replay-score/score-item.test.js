@@ -120,6 +120,13 @@ test("the workers get today's briefs", async () => {
   assert.ok(review.input.includes(firstLine(path.join(BRIEFS_DIR, 'review.md'))));
 });
 
+test('the issue material holds the title once: the engine puts the title in the card slot, not in the issue text', async () => {
+  const { launcher } = await score();
+  const text = launcher.calls[0].input;
+  assert.strictEqual(text.split('Fix a').length - 1, 1);
+  assert.ok(text.includes('Change `src/a.js`.'));
+});
+
 test('AC4.1: each failure is a reason, never a throw', async () => {
   const missing = 'f'.repeat(40);
   assert.deepStrictEqual((await score({ base: missing })).r, { notRun: `the base commit ${missing} is not in this checkout` });

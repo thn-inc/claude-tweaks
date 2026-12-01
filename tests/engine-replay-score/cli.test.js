@@ -52,7 +52,7 @@ function setup(over = {}) {
   const root = checkout();
   const homeDir = scratchDir('replay-cli-home-', { realpath: true });
   const deps = {
-    stdout: (s) => out.push(s), stderr: (s) => err.push(s), env: {}, platform: PROBED_PLATFORMS[0], homeDir,
+    stdout: (s) => out.push(s), stderr: (s) => err.push(s), platform: PROBED_PLATFORMS[0], homeDir,
     now: () => new Date('2026-12-02T10:00:00Z'), signals, root,
     scoreItem: async ({ item }) => ({ line: lineOf(item.name) }), ...over,
   };
@@ -134,6 +134,45 @@ test('AC3.1: the harness, the stamp module and the tests hold no absolute path',
     const text = fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
     assert.ok(!ABSOLUTE.test(text), `${path.basename(f)} holds an absolute path`);
   }
+});
+
+test('a scored file edited during the run writes no stamp, exits 1 and says so', async () => {
+  const s = setup();
+  s.deps.scoreItem = async ({ item }) => {
+    fs.appendFileSync(path.join(s.root, 'plugin', 'engine', 'briefs', 'review.md'), 'an edit during the run\n');
+    return { line: lineOf(item.name) };
+  };
+  assert.equal(await run([replaySet([1])], s.deps), 1);
+  assert.ok(!stamped(s.root));
+  assert.ok(s.err.includes('engine-replay-score.js: the scored files changed during the run; no stamp written'));
+});
+
+test("an item's clone is taken away once its result is printed, before the next item starts", async () => {
+  const s = setup();
+  const seen = [];
+  s.deps.scoreItem = async ({ item, scratch }) => {
+    const items = path.join(scratch, 'items');
+    seen.push(fs.existsSync(items) ? fs.readdirSync(items) : []);
+    fs.mkdirSync(path.join(items, `replay-${item.name}`), { recursive: true });
+    fs.writeFileSync(path.join(items, `replay-${item.name}`, 'marker'), 'x');
+    return { line: lineOf(item.name) };
+  };
+  assert.equal(await run([replaySet([1, 2])], s.deps), 0);
+  assert.deepEqual(seen, [[], []]);
+});
+
+test("a failed take-away of an item's clone prints one scrubbed line and keeps the result", async () => {
+  const s = setup();
+  s.deps.scoreItem = async ({ item, scratch }) => {
+    fs.mkdirSync(path.join(scratch, 'items', `replay-${item.name}`), { recursive: true });
+    return { line: lineOf(item.name) };
+  };
+  let n = 0;
+  s.deps.rename = (from, to) => { n += 1; if (n === 1) throw new Error(`no ${from}`); fs.renameSync(from, to); };
+  assert.equal(await run([replaySet([1])], s.deps), 0);
+  assert.equal(JSON.parse(s.out[0]).item, '1');
+  assert.ok(s.err.some((l) => /could not be taken away/.test(l)));
+  assert.ok(![...s.err, ...s.out].join('\n').includes(s.homeDir));
 });
 
 test('AC4.1: a scoreItem that throws is reported and the next item still runs', async () => {

@@ -25,6 +25,15 @@ test('AC1.1: a well-formed item is read with its issue, title, base and merged f
   assert.strictEqual(items[0].title, 'replay item 9');
 });
 
+test('a dot-folder in the replay set is not an item', () => {
+  const root = scratchDir('replay-set-');
+  item(root, '7', good);
+  fs.mkdirSync(path.join(root, '.git'));
+  fs.writeFileSync(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  const { items } = readReplaySet(root);
+  assert.deepStrictEqual(items.map((i) => i.name), ['7']);
+});
+
 test('AC4.1: each missing or malformed part is a per-item reason, and the other items are still read', () => {
   const root = scratchDir('replay-set-');
   item(root, '1', good);

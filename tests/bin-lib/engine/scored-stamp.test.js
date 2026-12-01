@@ -14,6 +14,7 @@ const { STAMP_PATH, scoredFiles, stampHash, writeStamp, checkStamp } = require('
 
 const ROOT = path.join(__dirname, '..', '..', '..');
 const STAMP_TEST = 'tests/bin-lib/engine/scored-stamp.test.js';
+const STAMP_MODULE = 'tools/engine-replay-score/stamp.js';
 const HASH_DIFFERS = 'the scored files changed since they were scored: run node tools/engine-replay-score.js <replay set>';
 
 // A temp root holding the process data, the briefs and the convention documents at the same relative paths.
@@ -130,6 +131,20 @@ test('the card guards the stamp test and merge-sensitive-paths lists it', () => 
   const card = parseProjectCard(readText(path.join(ROOT, '.claude-tweaks', 'project-card.yml')));
   assert.ok(card.guarded.includes(STAMP_TEST));
   assert.ok(readSensitive().includes(STAMP_TEST));
+  assert.ok(card.guarded.includes(STAMP_MODULE));
+  assert.ok(readSensitive().includes(STAMP_MODULE));
+});
+
+test('AC2.1 go-red: a hidden file or an editor backup beside the scored files is not stamped and does not turn the check red', () => {
+  const tmp = tempRoot();
+  writeStamp(tmp, { items: 3, date: '2026-12-01' });
+  fs.writeFileSync(path.join(tmp, 'docs/workers/.DS_Store'), 'finder');
+  fs.writeFileSync(path.join(tmp, 'plugin/engine/briefs/implement.md~'), 'backup');
+  fs.mkdirSync(path.join(tmp, 'docs/workers/.hidden'));
+  fs.writeFileSync(path.join(tmp, 'docs/workers/.hidden/x.md'), 'hidden dir');
+  assertStampHolds(tmp);
+  const names = scoredFiles(tmp);
+  assert.ok(!names.some((n) => n.includes('.DS_Store') || n.endsWith('~') || n.includes('.hidden')));
 });
 
 const UNPARSED = `${STAMP_PATH} does not parse or lacks hash/scored: run node tools/engine-replay-score.js <replay set>`;

@@ -21,6 +21,8 @@ function walk(root, rel, out) {
     return;
   }
   for (const e of entries) {
+    // A hidden entry (.DS_Store, a swap file) or an editor backup is not tracked: stamping it would pass here and fail in CI.
+    if (e.name.startsWith('.') || e.name.endsWith('~')) continue;
     const child = `${rel}/${e.name}`;
     if (e.isDirectory()) walk(root, child, out);
     else if (e.isFile()) out.push(child);
