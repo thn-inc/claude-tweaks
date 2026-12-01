@@ -513,6 +513,7 @@ async function failure(s, err) {
   if (name === 'CheckpointError') return { ...faulted(s, 'checkpoint-damaged', `its checkpoint is damaged (${text}); nothing was changed`), taken: true };
   if (err instanceof SetupFault || name === 'WorkspaceError' || name === 'NoCredentialError') {
     const taken = hasCheckpoint(s); // before the claim there is none: the item keeps its place among the named ones
+    // unscrubbed on purpose, not `text`: waitFor scrubs the event itself and prints the real path for the person (#6392)
     try { return { ...await waitSetup(s, faultText(err), err.where), taken }; } catch (inner) { return { ...faulted(s, 'setup', collapse(inner.message)), taken }; }
   }
   const github = name === 'GithubError';

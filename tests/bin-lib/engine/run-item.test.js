@@ -945,8 +945,11 @@ test('the allowance is read before each worker step: no room in the middle of an
   const r = await go(w, { deps: { between } });
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'tokens']);
   assert.strictEqual(w.launches.length, 0);
-  await go(w, { deps: { between } });
+  // a long wait at the checkpoint (#6392): many passes, still one event, and no restart or silence is counted
+  for (let pass = 0; pass < 30; pass++) assert.strictEqual((await go(w, { deps: { between } })).reason, 'tokens');
   assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1);
+  assert.ok(!w.events().some((e) => e.kind === 'paused' || e.kind === 'faulted'), kinds(w).join(','));
+  assert.deepStrictEqual(Object.entries(w.cp().restarts || {}).filter(([, n]) => n > 0), []);
   assert.deepStrictEqual(w.cp().last, { station: 'schedule', step: 'workspace', try: 1 });
 });
 

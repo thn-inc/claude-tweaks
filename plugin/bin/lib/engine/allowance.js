@@ -84,4 +84,12 @@ function waitingText(result, account) {
   }
 }
 
-module.exports = { readAllowance, roomFor, waitingText, MAX_AGE_MS, FUTURE_SKEW_MS };
+// The one mapping from a read to a wait, for admit and for the gate before each worker step:
+// -> null when there is room, else { reason: 'no-allowance' (no fresh file) | 'tokens' (no room above the reserve), text }.
+function allowanceWait({ dir, now, account }) {
+  const result = readAllowance({ dir, now, account });
+  if (result.ok && roomFor(result.file).ok) return null;
+  return { reason: result.ok ? 'tokens' : 'no-allowance', text: waitingText(result, account) };
+}
+
+module.exports = { readAllowance, roomFor, waitingText, allowanceWait, MAX_AGE_MS, FUTURE_SKEW_MS };

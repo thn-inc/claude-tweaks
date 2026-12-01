@@ -96,6 +96,7 @@ const NO_FILE_SHAPES = {
   unreadable: (w) => fs.writeFileSync(path.join(w.dir, 'allowance.json'), '{ no'),
   'no-reserve': (w) => fs.writeFileSync(path.join(w.dir, 'allowance.json'), JSON.stringify({ v: 1, account: 'primary', weeklyLeft: 50, fiveHourLeft: 40, readAt: new Date(w.now - 60000).toISOString() })),
   stale: (w) => w.allowance({ readAt: new Date(w.now - 30 * 60000).toISOString() }),
+  'other-account': (w) => w.allowance({ account: 'someone-else' }),
 };
 
 test('AC2.1: with no allowance file a hand run waits and prints why once, however many minutes it waits', async (t) => {
@@ -110,7 +111,8 @@ test('AC2.1: with no allowance file a hand run waits and prints why once, howeve
   assert.strictEqual(minutes, 5);
   const [e, ...rest] = waits(w);
   assert.deepStrictEqual([rest.length, e.reason, e.repo, e.item], [0, 'no-allowance', null, null]);
-  assert.ok(e.text.includes('<engine folder>/allowance.json') && e.text.includes('account primary'), e.text);
+  // path.join, not a literal '/': the scrubber swaps only the folder root, so win32 keeps its own separator
+  assert.ok(e.text.includes(path.join('<engine folder>', 'allowance.json')) && e.text.includes('account primary'), e.text);
   assert.ok(!e.text.includes(w.dir), e.text);
 });
 
@@ -247,4 +249,14 @@ test('waitingText for no file names the allowance file and the account', () => {
   assert.strictEqual(al.waitingText(read(bad), ACCOUNT), `starting no worker: the allowance file at ${path.join(bad, 'allowance.json')} cannot be read (allowance.json does not parse); the engine cannot see how much room account primary has`);
   // storyboard 2's stale line is unchanged
   assert.strictEqual(al.waitingText(read(setup(good({ readAt: minutesBefore(14) }))), ACCOUNT), 'starting no worker: the allowance file is 14 minutes old');
+});
+
+test('allowanceWait: null with room, tokens without room above the reserve, no-allowance for any not-ok read', () => {
+  const wait = (dir) => al.allowanceWait({ dir, now: () => NOW, account: ACCOUNT });
+  assert.strictEqual(wait(setup(good())), null);
+  const short = setup(good({ fiveHourLeft: 10 }));
+  assert.deepStrictEqual(wait(short), { reason: 'tokens', text: al.waitingText(read(short), ACCOUNT) });
+  for (const dir of [setup(), setup(undefined, '{ no'), setup(good({ readAt: minutesBefore(30) })), setup(good({ account: 'someone-else' }))]) {
+    assert.deepStrictEqual(wait(dir), { reason: 'no-allowance', text: al.waitingText(read(dir), ACCOUNT) }, dir);
+  }
 });

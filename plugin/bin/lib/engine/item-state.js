@@ -15,7 +15,7 @@ const path = require('node:path');
 const checkpoint = require('./checkpoint');
 const events = require('./events');
 const shapes = require('./shapes');
-const { readAllowance, roomFor, waitingText } = require('./allowance');
+const { allowanceWait } = require('./allowance');
 const { msOf, collapse } = require('./files');
 const { canonicalRealpath } = require('../path-guard');
 
@@ -114,6 +114,9 @@ function endWaits(s, ...names) {
 // One `waiting` event per start of a wait (events.startWait), one printed line, and the run's result. `reason` is one of the
 // vocabulary's; `scope` says whose wait it is: the machine's (no allowance), the repository's (questions, a fault of its
 // setup) or the item's (tokens, a fault of the item's step). `where` is the step it waits at.
+// The two are scrubbed differently on purpose (#6392): the event leaves the machine, so `scrub` hides the engine folder too;
+// the printed line is for the person at this terminal, so `sayScrub` shortens only the home to `~` and keeps the real path
+// to act on (the allowance file's, a setup fault's). Callers pass `text` unscrubbed for that reason.
 function waitFor(s, reason, text, { scope, where, taken = true } = {}) {
   if (!shapes.WAITING_REASONS.includes(reason)) throw new Error(`${reason} is not a waiting reason`);
   const mine = scope || (reason === 'no-allowance' ? MACHINE : reason === 'setup' ? 'setup' : 'item');
@@ -131,13 +134,11 @@ async function waitSetup(s, text, where) {
 }
 
 function allowanceGate(s) {
-  const a = readAllowance({ dir: s.dir, now: s.ctx.now, account: s.who });
-  let wait = null;
-  if (a.ok) { if (!roomFor(a.file).ok) wait = ['tokens', waitingText(a, s.who)]; } else wait = ['no-allowance', waitingText(a, s.who)];
+  const wait = allowanceWait({ dir: s.dir, now: s.ctx.now, account: s.who });
   if (!wait) { endWaits(s, MACHINE, 'item'); return null; }
-  if (wait[0] === 'tokens') { endWaits(s, MACHINE); return waitFor(s, 'tokens', wait[1], { scope: 'item', where: IMPLEMENT }); }
+  if (wait.reason === 'tokens') { endWaits(s, MACHINE); return waitFor(s, 'tokens', wait.text, { scope: 'item', where: IMPLEMENT }); }
   endWaits(s, 'item');
-  return waitFor(s, 'no-allowance', wait[1], { scope: MACHINE });
+  return waitFor(s, 'no-allowance', wait.text, { scope: MACHINE });
 }
 
 // ---- holds and faults ----

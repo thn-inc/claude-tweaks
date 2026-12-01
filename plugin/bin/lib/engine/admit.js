@@ -22,7 +22,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
 const { GithubError, readClaim } = require('./claim');
-const { readAllowance, roomFor, waitingText } = require('./allowance');
+const { allowanceWait } = require('./allowance');
 const { readCheckpoint } = require('./checkpoint');
 const { appendEvent } = require('./events');
 const { STEPS, workerSteps, parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
@@ -284,9 +284,8 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   const questions = others.filter((o) => o.held).length;
   if (questions >= proc.waitingForYou) return wait('questions', `${questions} questions wait for you in ${slug}`);
 
-  const allowance = readAllowance({ dir, now, account: who });
-  if (!allowance.ok) return wait('no-allowance', waitingText(allowance, who));
-  if (!roomFor(allowance.file).ok) return wait('tokens', waitingText(allowance, who));
+  const allowance = allowanceWait({ dir, now, account: who });
+  if (allowance) return wait(allowance.reason, allowance.text);
 
   return {
     ok: true,
