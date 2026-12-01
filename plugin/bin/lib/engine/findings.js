@@ -223,7 +223,7 @@ const codeSpan = (v) => { const fence = '`'.repeat(Math.max(0, ...(String(v).mat
 
 // The reviewer's text made inert for a public issue: a zero-width joiner after an @ that starts a mention and after a #
 // before digits, so it notifies no account and links no issue.
-const inert = (t) => String(t).replace(/@(?=[A-Za-z0-9_-])/g, '@‍').replace(/#(?=\d)/g, '#‍');
+const inert = (t) => String(t).replace(/@(?=[A-Za-z0-9_-])/g, '@\u200D').replace(/#(?=\d)/g, '#\u200D');
 
 // The finding's text as the body shows it: cut, with a line saying so, when the body would be over MAX_ISSUE_BODY.
 function shownText(text, room) {

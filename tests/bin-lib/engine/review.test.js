@@ -822,10 +822,10 @@ test('a filed issue cannot mention an account or link an issue from the reviewer
   const { body, title } = w.created[0];
   for (const s of [body, title]) {
     assert.ok(!/@[A-Za-z]/.test(s), s);
-    assert.ok(s.includes('@‍param') && s.includes('#‍12'), s);
+    assert.ok(s.includes('@\u200Dparam') && s.includes('#\u200D12'), s);
   }
   assert.ok(!/#1[0-9]|#3/.test(body.replace(/\n[^\n]*$/, '')), body);
-  assert.ok(body.includes('#‍3'));
+  assert.ok(body.includes('#\u200D3'));
   assert.strictEqual(body.split('\n').pop(), F.markerOf({ slug: SLUG, number: 7, id: 'f1' }));
   assert.ok(body.startsWith('The engine\'s reviewer of #7 found'), 'the engine\'s own reference to the item stays a link');
   assert.deepStrictEqual(fileIt(w, f), { ok: true, number: 900, found: true }, 'a restart still finds it');
