@@ -66,6 +66,25 @@ Your answer is carried out when the engine next runs on the machine. It replies 
 <!-- engine-question widgets#7 q1 guarded-file -->`);
 });
 
+// References GitHub would link, and add a backlink to the issue they name: a bare #N, owner/repo#N, an issue URL.
+const LINKING = ['#123', 'acme/widgets#4', 'https://github.com/acme/widgets/issues/5'];
+
+test('the reviewer\'s reading posts with no reference that can link; the rule text and the /answer lines are as without it', () => {
+  const reading = `It fixes ${LINKING[0]}, like ${LINKING[1]} (see ${LINKING[2]}) and @someone said.`;
+  const facts = { reason: 'guarded-file', offers: offersFor('guarded-file', { atFacts: true }), pr: { number: 52, open: true }, station: 'merge' };
+  const text = questionText(input('guarded-file', { ...facts, reading }));
+  const line = text.split('\n').find((l) => l.startsWith("The reviewer's reading"));
+  for (const ref of LINKING) assert.ok(!line.includes(ref), `${ref} is left in: ${line}`);
+  assert.ok(!/#\d|issues\/\d|https?:/.test(line), line);
+  assert.ok(line.includes('@​someone') && !line.includes('@​​'), 'quiet runs once over the whole question');
+  // every other line is the same as the question's with a plain reading
+  const plain = questionText(input('guarded-file', { ...facts, reading: 'plain' })).split('\n');
+  const others = (lines) => lines.filter((l) => !l.startsWith("The reviewer's reading"));
+  assert.deepStrictEqual(others(text.split('\n')), others(plain));
+  assert.ok(text.includes(`The rule for this kind of hold: ${RULES['guarded-file']}`));
+  assert.ok(text.includes('  /answer change <note>    close the pull request;'));
+});
+
 test('merge is offered only at the facts step, for the three facts that hold', () => {
   for (const reason of Object.keys(HOLDS)) {
     const fact = ['guarded-file', 'no-merge-grant', 'screen-path'].includes(reason);
@@ -253,7 +272,8 @@ test('a model\'s text posted in a question notifies no one: every @ is quieted, 
   // found lines whose backticks pair across the join: quieting each piece apart left `@x` live here
   const joined = questionText({ ...input('gap'), found: ['a ` b', 'ask @x `c'], reading: '@a@b; `@kept`; mail a@b.example' });
   assert.deepStrictEqual(live(joined), [], joined);
-  assert.ok(joined.includes(`  ask @${Z}x \`c`) && joined.includes(`"@${Z}a@${Z}b; \`@${Z}kept\`; mail a@${Z}b.example"`), joined);
+  // the reading is a model's text, so it went through neutralize first: its backticks are plain quotes
+  assert.ok(joined.includes(`  ask @${Z}x \`c`) && joined.includes(`"@${Z}a@${Z}b; '@${Z}kept'; mail a@${Z}b.example"`), joined);
   assert.ok(joined.endsWith('\n<!-- engine-question widgets#7 q1 gap -->'), 'the marker line stays byte-exact');
   const { w, s } = seeded(t);
   hold(s, desc({

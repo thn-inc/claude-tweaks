@@ -5,6 +5,7 @@
 // a second one.
 const { WORDS } = require('./answers');
 const pulls = require('./pulls');
+const { neutralize } = require('../driver/events');
 
 const ALL = ['merge', 'change', 'stop'];
 const UNMERGED = ['change', 'stop'];
@@ -47,6 +48,10 @@ const stationName = (station) => `${String(station).charAt(0).toUpperCase()}${St
 // whatever backticks, lines or other @s surround it. An @ inside an address (`a@b.example`) gets one too. It runs once,
 // over the whole composed question before its marker line; the engine's own texts (marker, rules, answer lines) hold no @.
 const quiet = (text) => String(text).replace(/@(?=[^\s\u200B])/g, '@\u200B');
+// What a model wrote, before it goes into the question: the driver's neutralize (not a list of our own), which removes
+// every reference GitHub would link or backlink (#N, GH-N, owner/repo#N, an owner/repo/issues/N path, an issue or pull
+// request URL, a closing keyword) and escapes a comment opener. It makes the text one line. quiet still runs over the whole.
+const modelText = (text) => neutralize(String(text));
 
 function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null }) {
   const { title, rule } = rowOf(reason);
@@ -59,7 +64,7 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
     `Held at ${stationName(station)} · ${repoName} #${number} · ${title}`,
     ...found.map((f) => `  ${f}`),
     `Checked by code: ${checked}`,
-    ...(typeof reading === 'string' ? [`The reviewer's reading, a model's and not a check: "${reading}"`] : []),
+    ...(typeof reading === 'string' ? [`The reviewer's reading, a model's and not a check: "${modelText(reading)}"`] : []),
     `The rule for this kind of hold: ${rule}`,
     '',
     'Answer as the first line of a comment on this issue:',
@@ -101,4 +106,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, offersFor, questionText, quiet, ask, withdraw };
+module.exports = { HOLDS, WITHDRAWN, offersFor, questionText, quiet, modelText, ask, withdraw };

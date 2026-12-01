@@ -61,6 +61,7 @@ const {
   endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
+const { modelText } = require('./holds');
 const merge = require('./merge');
 const answers = require('./answers');
 
@@ -241,11 +242,12 @@ async function accountFor(s, cp, where, { all = false } = {}) {
   return swept.hold ? waitSetup(s, swept.text, where) : null;
 }
 
-// What a gap hold found: the worker's question, and its own suggested reading named as the worker's.
+// What a gap hold found: the worker's question, and its own suggested reading named as the worker's. Both are the worker's
+// words, so they pass holds.modelText: no reference in them links or backlinks on GitHub.
 function gapFound(end) {
   return [
-    collapse(`the worker met a gap it cannot settle: ${end.question || 'see its card'}`, 400),
-    ...(end.reading ? [collapse(`the worker's own suggested reading: ${end.reading}`, 400)] : []),
+    collapse(`the worker met a gap it cannot settle: ${end.question ? modelText(end.question) : 'see its card'}`, 400),
+    ...(end.reading ? [collapse(`the worker's own suggested reading: ${modelText(end.reading)}`, 400)] : []),
   ];
 }
 

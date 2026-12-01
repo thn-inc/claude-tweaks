@@ -701,6 +701,17 @@ test('a gap card holds at once with reason gap, naming its question', async (t) 
   assert.strictEqual(w.testRuns.length, 0);
 });
 
+test('a gap card\'s question and reading post with no reference that can link', async (t) => {
+  const w = world(t);
+  const linking = ['#123', 'acme/widgets#4', 'https://github.com/acme/widgets/issues/5'];
+  w.queue.push({ ...edit(), card: cardText('gap', { open: `Is ${linking[0]} the same as ${linking[1]}?`, reading: `see ${linking[2]}` }) });
+  assert.deepStrictEqual([(await go(w)).reason], ['gap']);
+  const posted = w.comments.find((c) => c.body.includes('<!-- engine-question')).body;
+  for (const ref of linking) assert.ok(!posted.includes(ref), `${ref} is left in: ${posted}`);
+  assert.ok(posted.includes('  the worker met a gap it cannot settle: Is'), posted);
+  assert.ok(posted.includes("  the worker's own suggested reading: see"), posted);
+});
+
 test('silence twice stops with the fault line; each silence uses a try and writes an interrupted event; after the line the step has both tries again', async (t) => {
   const w = world(t);
   w.queue.push({ outcome: 'interrupted', reason: 'silence', card: null }, { outcome: 'interrupted', reason: 'silence', card: null });
