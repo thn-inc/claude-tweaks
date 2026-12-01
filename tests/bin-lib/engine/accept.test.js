@@ -1440,3 +1440,84 @@ test('T7: a change answer on a checkpoint whose branch names no run is a fault o
   assert.ok(!w.writes.some(isClaimWrite), 'no claim');
   assert.strictEqual(replies(w).length, 0);
 });
+
+// ---- crash points of a verdict and of a take-out's last steps ----
+
+// A GitHub whose api throws once, right after the first write `when` matches has gone through: a kill there.
+function killedAfter(w, when) {
+  const state = { kills: 0 };
+  const api = (args) => {
+    const before = w.writes.length;
+    const r = w.github.api(args);
+    if (state.kills === 0 && w.writes.slice(before).some(when)) { state.kills++; throw new Error('killed here'); }
+    return r;
+  };
+  return { github: { ...w.github, api }, state };
+}
+const isLabelWrite = (method, label) => (x) => x.method === method && (method === 'POST' ? x.fields['labels[]'] === label : x.path.endsWith(`/labels/${encodeURIComponent(label)}`));
+const isReplyPost = (text) => (x) => x.method === 'POST' && /\/issues\/7\/comments$/.test(x.path) && String(x.fields.body || '').startsWith(text);
+
+for (const [name, when, act] of [
+  ['between putting on accept:approved and taking off accept:pending', isLabelWrite('POST', LABELS.ACCEPT_APPROVED), (w) => answer(w, '/answer accept')],
+  ['between the reply and the move', isReplyPost('Accepted.'), (w) => answer(w, '/answer accept')],
+  ['between the changes-requested reply and its move', isReplyPost(`${LABELS.ACCEPT_CHANGES_REQUESTED} was put on`), (w) => labelled(w, LABELS.ACCEPT_CHANGES_REQUESTED)],
+]) {
+  test(`T6: a kill ${name} carries the verdict once on the next pass`, async (t) => {
+    const { w } = await asked(t);
+    act(w);
+    const k = killedAfter(w, when);
+    await run(w, { ctx: { github: k.github } }).catch(() => null);
+    assert.strictEqual(k.state.kills, 1, 'the kill happened');
+    assert.strictEqual(decideds(w).length, 0, 'killed before the move');
+    assert.ok(w.cp().question);
+    assert.strictEqual((await run(w)).end, 'accepted');
+    assert.strictEqual(decideds(w).length, 1);
+    assert.strictEqual(replies(w).length, 1, 'one reply');
+    assert.strictEqual(fs.existsSync(w.itemDir), false);
+    if (name.includes('approved')) assert.deepStrictEqual(w.issues.get(7).labels.filter((l) => l.startsWith('accept:')), [LABELS.ACCEPT_APPROVED]);
+  });
+}
+
+test('T6: after a 403 on taking off accept:pending, the healthy next pass carries the answer once', async (t) => {
+  const { w } = await asked(t);
+  answer(w, '/answer accept');
+  const refused = { ...w.github, api: (args) => (args.includes('DELETE') && args.some((a) => /\/labels\//.test(a)) ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args)) };
+  await assert.rejects(run(w, { ctx: { github: refused } }), (err) => err.where && err.where.station === 'accept');
+  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.deepStrictEqual(w.issues.get(7).labels.filter((l) => l.startsWith('accept:')), [LABELS.ACCEPT_APPROVED]);
+  assert.strictEqual(replies(w).length, 1);
+  assert.strictEqual(decideds(w).length, 1);
+});
+
+test('T6: a resume with the red take-out\'s revert pull request already closed and its branch gone accepts once', async (t) => {
+  const { w, mergeCommit } = await asked(t);
+  w.pulls.set(60, { number: 60, state: 'closed', head: 'revert/7-1', base: 'trunk' });
+  writeCp(w, { takeOut: { step: 'red', branch: 'revert/7-1', commit: mergeCommit, answer: 1, pr: 60 } });
+  answer(w, '/answer accept');
+  assert.strictEqual((await run(w)).end, 'accepted');
+  assert.strictEqual(w.pullPatches.filter((p) => p.number === 60).length, 0, 'a closed pull request is not closed again');
+  assert.strictEqual(decideds(w).length, 1);
+  assert.strictEqual(replies(w).length, 1);
+});
+
+for (const [name, when] of [
+  ['between taking off accept:pending and recording unready', isLabelWrite('DELETE', LABELS.ACCEPT_PENDING)],
+  ['between the reopen and recording reopened', isReopen],
+]) {
+  test(`T8: a take-out killed ${name} ends once, with the issue open and the labels off`, async (t) => {
+    const { w } = await askedTakeOut(t);
+    answer(w, '/answer take-out it broke the empty list');
+    const k = killedAfter(w, when);
+    await runOut(w, { ctx: { github: k.github } }).catch(() => null);
+    assert.strictEqual(k.state.kills, 1, 'the kill happened');
+    assert.strictEqual(stoppeds(w).length, 0, 'not ended before the kill');
+    w.pid = 5252;
+    assert.strictEqual((await runOut(w)).end, 'stopped');
+    const issue = w.issues.get(7);
+    assert.strictEqual(issue.state, 'OPEN');
+    assert.ok(!issue.labels.includes(LABELS.READY) && !issue.labels.includes(LABELS.ACCEPT_PENDING), issue.labels.join(', '));
+    assert.deepStrictEqual([stoppeds(w).length, closings(w).length, decideds(w).length], [1, 1, 1]);
+    assert.strictEqual(w.writes.filter(isMergeCall).length, 1, 'merged once');
+    assert.strictEqual(fs.existsSync(w.itemDir), false);
+  });
+}
