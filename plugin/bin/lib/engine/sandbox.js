@@ -35,10 +35,9 @@
 //   included, so git dies without testEnv's empty configuration. The command's HOME is its private temporary
 //   directory, so `$HOME/.gitconfig` is absent: git started without the GIT_* variables (a test that builds its own
 //   env) reads no global configuration instead of dying on a denied read (#6453); npm's cache and logs land there
-//   too. The whole `npm test` of this repository
-//   ran under these rules through tools/engine-sandbox-proof.js on 2026-11-30 and exited 1: a setup fault of its suite,
-//   with denials of git configuration files (2108 lines), loopback listens, an mkdtemp, a stat and 22 lines of other
-//   denials. The failures were not traced one by one.
+//   too. The whole `npm test` of this repository ran under these rules through tools/engine-sandbox-proof.js on
+//   2026-11-30 and exited 1: a setup fault of its suite, with denials of git configuration files (2108 lines),
+//   loopback listens, an mkdtemp, a stat and 22 lines of other denials. The failures were not traced one by one.
 // - Reads. The closed roots are those of the CLI's `blockReadsOutsideWorkingDirectories` (every user directory and
 //   mount point, not home alone) and the probed temporary and keychain directories. Terminals are closed too: a
 //   sandboxed command could open every one of the user's terminals for reading.

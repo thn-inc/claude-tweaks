@@ -1633,7 +1633,7 @@ test('AC2.1 AC2.2 AC2.3: git with every GIT_* variable stripped starts under the
     // The negative control: the same command with HOME at a real home directory, which the profile denies reading.
     const second = live(`HOME="${probeDir}" env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM git init -q "$TMPDIR/repo2"; echo "code=$?"; test -d "$TMPDIR/repo2/.git" && echo made2`);
     const denied = await second.done;
-    assert.match(denied.output, /Operation not permitted/);
+    assert.match(denied.output, /unable to access '[^']*\.gitconfig': Operation not permitted/);
     assert.match(denied.output, /code=128/);
     assert.doesNotMatch(denied.output, /made2/);
   } finally {
