@@ -49,9 +49,9 @@
 // checkout exits 1. One stderr line names how many files it left out; when none is left the run exits 0
 // without taking a slot. A run with a list passes the explicit file list to `node --test` on every platform,
 // so on Windows an excluding run whose file list overflows the command line exits 1 rather than falling back
-// to the full suite: `node --test` root globs cannot leave a file out, and the engine runs test commands only on
-// darwin (plugin/bin/lib/engine/sandbox.js PROBED_PLATFORMS), so Windows is never its platform. The list is read and checked before
-// impact selection, so a broken list exits 1 on every path.
+// to the full suite: `node --test` root globs cannot leave a file out, and the engine runs test commands only
+// on darwin (plugin/bin/lib/engine/sandbox.js PROBED_PLATFORMS), so Windows is never its platform. The list
+// is read and checked before impact selection, so a broken list exits 1 on every path.
 //
 // `--shard <i>/<n>` runs only the i-th of n disjoint slices of the root set, so CI can spread the suite
 // across parallel jobs (`.github/workflows/test.yml`). Every shard computes the same partition from the
