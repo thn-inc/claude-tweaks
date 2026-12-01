@@ -81,7 +81,10 @@ test('squashMerge sends the pinned head sha and a 409 is a conflict', () => {
   assert.strictEqual(moved.ok, false);
   assert.strictEqual(moved.conflict, true);
   assert.match(moved.detail, /409/);
-  assert.strictEqual(pulls.squashMerge(fake(http(405)), SLUG, 4, { sha: 'h1', title: 'S' }).conflict, true);
+  const refused = pulls.squashMerge(fake(http(405)), SLUG, 4, { sha: 'h1', title: 'S' });
+  assert.strictEqual(refused.refused, true);
+  assert.strictEqual(refused.conflict, false);
+  assert.strictEqual(moved.refused, undefined);
   assert.strictEqual(pulls.squashMerge(fake(http(500)), SLUG, 4, { sha: 'h1', title: 'S' }).conflict, false);
   assert.strictEqual(pulls.squashMerge(fake(good({ merged: false, message: 'nope' })), SLUG, 4, { sha: 'h', title: 'S' }).ok, false);
 });
@@ -229,10 +232,46 @@ test('squashMerge through the real createGithub: a 405 and a 409 on stderr are c
   const merge = (stderr) => pulls.squashMerge(seam(stderr), SLUG, 4, { sha: 'h1', title: 'S' });
   const a = merge('gh: Pull Request is not mergeable (HTTP 405)');
   assert.strictEqual(a.ok, false);
-  assert.strictEqual(a.conflict, true);
-  assert.strictEqual(merge('gh: Head branch was modified. Review and try the merge again. (HTTP 409)').conflict, true);
-  assert.strictEqual(merge('gh: Server Error (HTTP 500)').conflict, false);
-  assert.strictEqual(merge('gh: not found (HTTP 4050)').conflict, false);
+  assert.strictEqual(a.refused, true);
+  assert.strictEqual(a.conflict, false);
+  const c = merge('gh: Head branch was modified. Review and try the merge again. (HTTP 409)');
+  assert.strictEqual(c.conflict, true);
+  assert.strictEqual(c.refused, undefined);
+  for (const text of ['gh: Server Error (HTTP 500)', 'gh: not found (HTTP 4050)']) {
+    const o = merge(text);
+    assert.strictEqual(o.conflict, false, text);
+    assert.strictEqual(o.refused, undefined, text);
+  }
+});
+
+test('squashMerge: a 200 answer that does not say merged is a failure, not a merge', () => {
+  const r = pulls.squashMerge(fake(good({ merged: false, sha: 's', message: 'x' })), SLUG, 4, { sha: 'h', title: 'S' });
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.conflict, false);
+  assert.match(r.detail, /x/);
+  assert.strictEqual(pulls.squashMerge(fake(good({ merged: 'true', sha: 's' })), SLUG, 4, { sha: 'h', title: 'S' }).ok, false);
+});
+
+test('checks behind the name guard: no run list, no sha, encoded branch on delete, strict merged and mergeable', () => {
+  assert.throws(() => pulls.runsFor(fake(good({})), SLUG, { workflow: 'ci.yml', headSha: 'h' }), (e) => e instanceof GithubError && /run list/.test(e.message));
+  assert.throws(() => pulls.branchHead(fake(good({ object: {} })), SLUG, BRANCH), (e) => e instanceof GithubError && /sha/.test(e.message));
+  const del = fake(good(''));
+  pulls.deleteBranch(del, SLUG, 'item/7-1#x');
+  assert.deepStrictEqual(del.calls, [['--method', 'DELETE', `repos/${SLUG}/git/refs/heads/item/7-1%23x`]]);
+  const p = pulls.pull(fake(good({ number: 9, state: 'closed', merged: 'yes', mergeable: 'true' })), SLUG, 9);
+  assert.strictEqual(p.merged, false);
+  assert.strictEqual(p.mergeable, null);
+});
+
+test('a label is one encoded segment: a slash is fine, an empty or dot name is not', () => {
+  const gh = fake(good([]));
+  assert.deepStrictEqual(pulls.removeLabel(gh, SLUG, 7, 'status/x'), { ok: true });
+  assert.deepStrictEqual(gh.calls, [['--method', 'DELETE', `repos/${SLUG}/issues/7/labels/status%2Fx`]]);
+  assert.deepStrictEqual(pulls.removeLabel(gh, SLUG, 7, 'a//b./..'), { ok: true });
+  assert.strictEqual(gh.calls[1][2], `repos/${SLUG}/issues/7/labels/a%2F%2Fb.%2F..`);
+  gh.calls.length = 1;
+  for (const bad of ['', '.', '..', 'a\nb']) assert.strictEqual(pulls.removeLabel(gh, SLUG, 7, bad).ok, false, JSON.stringify(bad));
+  assert.strictEqual(gh.calls.length, 1);
 });
 
 test('a name with a dot segment, an empty segment or a control character never reaches a path', () => {

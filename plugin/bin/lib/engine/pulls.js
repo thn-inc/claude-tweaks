@@ -15,9 +15,11 @@ const PERMISSIONS = ['admin', 'maintain', 'write', 'triage', 'read', 'none'];
 const enc = encodeURIComponent;
 // Why a caller-supplied name may not go into a path: GitHub normalizes `.` and `..` segments, so encoding is not enough.
 // -> null when the name is fit, else the reason.
-function badName(name) {
+// `whole`: the name is one encoded segment (a label), so only the whole name is judged.
+function badName(name, { whole = false } = {}) {
   if (typeof name !== 'string' || name === '') return 'is empty';
   if (/[\u0000-\u001f\u007f]/.test(name)) return 'holds a control character';
+  if (whole) return name === '.' || name === '..' ? 'is a dot name' : null;
   if (name.split('/').some((p) => p === '' || p === '.' || p === '..')) return 'has an empty, . or .. segment';
   return null;
 }
@@ -134,11 +136,17 @@ function closePull(github, slug, n) {
   return failed(r) ? { ok: false, detail: `close pull request: ${why(r)}` } : { ok: true };
 }
 
-// The merge is pinned to `sha`: a head that moved is 409, a pull request GitHub will not merge is 405.
+// The merge is pinned to `sha`. -> { ok, sha } | { ok: false, conflict: true, detail } (409: the head moved, Build can redo it)
+// | { ok: false, refused: true, conflict: false, detail } (405: GitHub will not merge it, such as a required review or check,
+// which Build cannot fix) | { ok: false, conflict: false, detail } (any other failure).
 function squashMerge(github, slug, n, { sha, title }) {
   checkSlug(slug);
   const r = github.api(['--method', 'PUT', `repos/${slug}/pulls/${num(n)}/merge`, '-f', 'merge_method=squash', '-f', `sha=${sha}`, '-f', `commit_title=${title}`]);
-  if (failed(r)) return { ok: false, conflict: r.status === 405 || r.status === 409 || /\bHTTP 40[59]\b/.test(String(r.error || '')), detail: `merge: ${why(r)}` };
+  if (failed(r)) {
+    const said = (code) => r.status === code || new RegExp(`\\bHTTP ${code}\\b`).test(String(r.error || ''));
+    // 409: the head moved (Build can redo it). 405: GitHub will not merge it (a required review or check): Build cannot fix that.
+    return { ok: false, ...(said(405) ? { refused: true } : {}), conflict: said(409) && !said(405), detail: `merge: ${why(r)}` };
+  }
   let j = null;
   try { j = JSON.parse(r.stdout); } catch { /* handled below */ }
   if (!j || j.merged !== true || typeof j.sha !== 'string') return { ok: false, conflict: false, detail: `merge: ${oneLine((j && j.message) || 'GitHub did not report the merge')}` };
@@ -225,7 +233,7 @@ function postComment(github, slug, n, body) {
 
 function removeLabel(github, slug, n, label) {
   checkSlug(slug);
-  const bad = badName(label);
+  const bad = badName(label, { whole: true });
   if (bad) return { ok: false, detail: `remove label: the label ${oneLine(JSON.stringify(label))} ${bad}` };
   const r = github.api(['--method', 'DELETE', `repos/${slug}/issues/${num(n)}/labels/${enc(label)}`]);
   if (!failed(r) || r.status === 404) return { ok: true };
