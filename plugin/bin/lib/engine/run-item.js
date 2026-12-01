@@ -23,8 +23,8 @@
 // the checkpoint alone and are named where they are: the intent to commit (`committing`), `engine` before Test and its
 // clearing after a fault of the setup there, the reset after a fault line, a Build that starts again (a changed process
 // version, a commit that cannot be finished, a start that is gone), and the previous release's `tested` cleared as Review
-// starts. A stop between any two writes of a step leaves a state this file reads again. What throws between the end of a worker, or of Test, and its move is one guard's (afterWorker,
-// tripBack): the step is closed, `engine` cleared, a wait of the setup written, and the next run repeats the step.
+// starts. A stop between any two writes of a step leaves a state this file reads again. What throws between the end of a
+// worker, or of Test, and its move is one guard's (afterWorker, tripBack): the step is closed, `engine` cleared, a wait of the setup written, and the next run repeats the step.
 //
 // Restarts. A checkpoint with `engine` set belongs to the process that was running a worker step or Test (isRestart in
 // resume.js). The resume kills what the checkpoint's tally and the pid files record, removes the leftovers

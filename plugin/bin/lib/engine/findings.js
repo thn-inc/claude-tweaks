@@ -3,13 +3,13 @@
 // findings.json written and read. Pure apart from the two file functions, the reads of the working copy that place a
 // where, and fileFinding's GitHub calls. Routing is by the finding's own two
 // booleans and where it points, never by a reading: a yes reading changes the verdict elsewhere, not the route.
+const crypto = require('node:crypto');
 const path = require('node:path');
 const files = require('./files');
 const { collapse } = files;
 const shapes = require('./shapes');
 const { canonicalPath } = require('../issues/blast-radius');
 const { canonicalRealpath, lstatType } = require('../path-guard');
-const crypto = require('node:crypto');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { WITHHELD_TEXT } = require('../wrap-up/packet-contract');
 
