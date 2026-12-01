@@ -41,7 +41,9 @@ function gitLinePaths(rest) {
       const mid = (rest.length - 1) / 2;
       const equal = tokens.length === 0 && s === rest && Number.isInteger(mid) && rest[mid] === ' '
         && rest.slice(2, mid) === rest.slice(mid + 3);
-      const cut = equal ? mid : (tokens.length === 0 ? s.indexOf(' b/') : -1);
+      let cut = -1;
+      if (equal) cut = mid;
+      else if (tokens.length === 0) cut = s.indexOf(' b/');
       tokens.push(cut >= 0 ? s.slice(0, cut) : s);
       s = cut >= 0 ? s.slice(cut + 1) : '';
     }
@@ -75,7 +77,11 @@ function mergedFilesOf(diff) {
 }
 
 const isNumber = (s) => /^\d+$/.test(s);
-const byName = (a, b) => (isNumber(a) && isNumber(b) ? Number(a) - Number(b) : (a < b ? -1 : a > b ? 1 : 0));
+function byName(a, b) {
+  if (isNumber(a) && isNumber(b)) return Number(a) - Number(b);
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+}
 
 function readItem(root, name) {
   if (!isNumber(name)) return { name, notRun: 'the folder name is not an issue number' };
