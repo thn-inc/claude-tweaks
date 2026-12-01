@@ -32,3 +32,4 @@
 | 28 | review | review finding (low, Test quality) tests/bin-lib/engine/review.test.js:677 — test name claimed the sent-back line but asserted only the held line | fixed | severity=low; fixed in c9f1543104: renamed to what it asserts |
 | 29 | review | review finding (low, Test quality) tests/bin-lib/engine/review.test.js:246 — test name said "for the state to name" but asserted only the number | fixed | severity=low; fixed in c9f1543104: renamed to what it asserts |
 | 30 | review | review finding (info, Convention) plugin/bin/lib/engine/findings.js:3 — module header under-described its side effects | fixed | severity=info; fixed in c9f1543104: header corrected |
+| 31 | review | re-review finding (low) findings.js:278 — a withheld issue body did not say where the full text is | fixed | severity=low; fixed in bd9bc8a32f: the withheld body names the engine's findings.json for the item |
