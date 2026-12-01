@@ -37,6 +37,7 @@ files:
   - One item at a time per repository; different repositories take turns in the same loop.
   - Admit's gates all apply: five questions open in a repository (holds and Accept together) admits nothing there, and the loop admits in another repository. Its `waiting (questions)` line and event are said once, not every 30 seconds.
   - A candidate admit refuses (blocked, claimed, body too long) sits out 30 minutes, then longer each time it is refused again (up to a day), so it neither starves its repository nor prints its line every poll.
+  - An item the engine already holds sits out the same way when its step ends in a wait the loop does not stay up for (a fault of the setup) or a fault that does not pause the engine: it is not run again, nor a worker launched for it, every 30 seconds. A held item with an open question is still read for its answers every cycle.
   - A card switched off prints `switched off in {owner/name}: nothing new is taken` once; the items the engine holds there still have their answers carried out.
 - **Red flags:**
   - A build-only item taken before a merge-granted one, or a newer grant before an older one.
@@ -48,7 +49,7 @@ files:
 - **URL:** `node plugin/bin/engine.js once #N` typed in another terminal, in a checkout
 - **Action:** type it while the loop runs.
 - **Should feel:** instant. One line, `handed to the running engine (since {HH:MM}) · it is next in {owner/name} · watch it with \`engine status\``, and exit 0.
-- **Should understand:** the loop takes that item next, after the step that is running, with `mode: named` on its `planned` event. A named item obeys every admit gate except the card's `engine: on` switch.
+- **Should understand:** the loop takes that item next, after the step that is running, with `mode: named` on its `planned` event. A named item obeys every admit gate except the card's `engine: on` switch; one that waits at admit (five questions open) says its `waiting` line once, not every 30 seconds. The checkout's repository is added to the engine's list even though the command only hands over, so the loop reads its card from the next cycle.
 - **Red flags:** more than one line; the named item taken after a self-picked one; `mode: loop` on it.
 
 ### 4. Pause, resume, and see whether it is alive
@@ -56,8 +57,8 @@ files:
 - **Action:** pause it. The loop stays up, prints the pause once and admits nothing. Resume it and it goes on.
 - **Should feel:** in control, without the loop having to be restarted.
 - **Should understand:**
-  - Every engine process (the loop and `engine once` alike) touches `liveness` in the engine's folder every 30 seconds from a thread of its own; it is not an event. `engine status` says `running since {HH:MM}, silent since {HH:MM}` when an engine holds the lock but has not touched it for two minutes, and `no engine is running on this machine, silent since {HH:MM}` once it is gone.
-  - A fault of the setup pauses the engine as it does for `engine once`; the loop then waits on the pause. If even that pause could not be written, the loop stops with `the loop stops: a fault of the setup could not be paused, so it would come back every cycle · see \`engine status\`` and a non-zero exit, instead of retrying the fault every 30 seconds.
+  - Every engine process (the loop and `engine once` alike) touches `liveness` in the engine's folder every 30 seconds from a thread of its own; it is not an event. `engine status` says `running since {HH:MM}, silent since {HH:MM}` when an engine holds the lock but has not touched it for two minutes, and `no engine is running on this machine, silent since {HH:MM}` once it is gone. If that thread cannot run, the process says once `the liveness timer runs on the main thread: a long step can look silent` and touches from its main thread.
+  - A fault of the setup pauses the engine as it does for `engine once`; the loop then waits on the pause. The engine's own pause comment that did not land is posted when the loop starts or first sees the pause, as `engine once` does at its start. If even that pause could not be written, the loop stops with `the loop stops: a fault of the setup could not be paused, so it would come back every cycle · see \`engine status\`` and a non-zero exit, instead of retrying the fault every 30 seconds.
 - **Red flags:** a paused loop admitting an item; the pause printed every poll; a loop that exits on a pause it was told to wait on.
 
 ### 5. Let a new plugin version take over
