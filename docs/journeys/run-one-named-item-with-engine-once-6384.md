@@ -25,7 +25,8 @@ files:
 - **Action:** type it in the checkout. With a fresh allowance file the first line is `no engine is running on this machine: this terminal is the engine until it exits`. With no allowance file the run prints that it waits, naming the file and the account, and stays up until a fresh file appears or Ctrl-C (exit 130).
 - **Should feel:** plain about who does what. The terminal either is the engine or hands the item to the one that is.
 - **Should understand:**
-  - An engine that already runs takes the item: one line, `handed to the running engine (since {HH:MM}) · it is next in {owner/name} · ...`, and exit 0.- **Red flags:**
+  - An engine that already runs takes the item: one line, `handed to the running engine (since {HH:MM}) · it is next in {owner/name} · ...`, and exit 0.
+- **Red flags:**
   - More than one line when an engine already runs.
   - A refused command that left a claim, a checkpoint or a lock.
 
