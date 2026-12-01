@@ -33,27 +33,30 @@ function closePull(github, slug, pr) {
   return failed(r) ? { ok: false, detail: `closing pull request #${pr}: ${why(r)}` } : { ok: true };
 }
 
-// The open issues of a repository, one paginated GraphQL call, never naming `body`; `labels` (a constant list) narrows the
-// query to issues that carry every one. -> { total, issues: [{ number, title, labels: string[], parent: number | null, subIssues: number }] }
+// The open issues of a repository, newest first, never naming `body`; `labels` (a constant list) narrows the query to issues
+// that carry every one. Paged by hand on `pageInfo` (a hundred a page, the cursor sent as a `-f` variable): once `limit` issues
+// are in hand no further page is read, so the limit bounds the fetch (the page that reaches it is kept whole). `total` is the
+// repository's own count from the first page. -> { total, issues: [{ number, title, labels: string[], parent: number | null, subIssues: number }] }
 // Owner and name are bound as `-f` variables (an all-numeric name must stay a string).
-const OPEN_ISSUES_QUERY = (labels) => `query($owner:String!,$name:String!,$endCursor:String){ repository(owner:$owner,name:$name){ issues(states:OPEN, first:100, after:$endCursor${labels.length ? `, labels:${JSON.stringify(labels)}` : ''}){ totalCount pageInfo{ hasNextPage endCursor } nodes{ number title labels(first:100){ nodes{ name } } parent{ number } subIssues{ totalCount } } } } }`;
+const OPEN_ISSUES_QUERY = (labels) => `query($owner:String!,$name:String!,$endCursor:String){ repository(owner:$owner,name:$name){ issues(states:OPEN, first:100, after:$endCursor, orderBy:{field:CREATED_AT,direction:DESC}${labels.length ? `, labels:${JSON.stringify(labels)}` : ''}){ totalCount pageInfo{ hasNextPage endCursor } nodes{ number title labels(first:100){ nodes{ name } } parent{ number } subIssues{ totalCount } } } } }`;
 
-function listOpenIssues(github, slug, { labels = [] } = {}) {
+function listOpenIssues(github, slug, { labels = [], limit = Infinity } = {}) {
   const what = `open issues of ${slug}`;
   const [owner, name] = slug.split('/');
-  const r = github.api(['graphql', '--paginate', '--slurp', '-f', `query=${OPEN_ISSUES_QUERY(labels)}`, '-f', `owner=${owner}`, '-f', `name=${name}`]);
-  if (failed(r)) throw new GithubError(what, why(r), { status: r.status, failure: r.failure });
-  let pages;
-  try { pages = JSON.parse(r.stdout); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
-  if (!Array.isArray(pages) || pages.length === 0) throw new GithubError(what, 'GitHub answered with something that is not a list of pages');
   const issues = [];
   let total = 0;
-  for (const page of pages) {
-    const errors = page && Array.isArray(page.errors) ? page.errors : [];
+  let cursor = null;
+  for (let first = true; ; first = false) {
+    const r = github.api(['graphql', '-f', `query=${OPEN_ISSUES_QUERY(labels)}`, '-f', `owner=${owner}`, '-f', `name=${name}`, ...(cursor === null ? [] : ['-f', `endCursor=${cursor}`])]);
+    if (failed(r)) throw new GithubError(what, why(r), { status: r.status, failure: r.failure });
+    let page;
+    try { page = JSON.parse(r.stdout); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
+    if (page === null || typeof page !== 'object' || Array.isArray(page)) throw new GithubError(what, 'GitHub answered with something that is not a page');
+    const errors = Array.isArray(page.errors) ? page.errors : [];
     if (errors.length) throw new GithubError(what, oneLine(errors.map((e) => (e && e.message) || 'an error').join('; ')));
-    const list = page && page.data && page.data.repository && page.data.repository.issues;
+    const list = page.data && page.data.repository && page.data.repository.issues;
     if (!list || !Array.isArray(list.nodes)) throw new GithubError(what, 'GitHub answered without the issue list');
-    if (Number.isInteger(list.totalCount) && total === 0) total = list.totalCount;
+    if (first && Number.isInteger(list.totalCount)) total = list.totalCount;
     for (const n of list.nodes) {
       issues.push({
         number: n.number,
@@ -63,6 +66,11 @@ function listOpenIssues(github, slug, { labels = [] } = {}) {
         subIssues: n.subIssues && Number.isInteger(n.subIssues.totalCount) ? n.subIssues.totalCount : 0,
       });
     }
+    const info = list.pageInfo;
+    if (issues.length >= limit || !info || info.hasNextPage !== true) break;
+    // a page that says there is more with no new cursor would be read again for ever
+    if (typeof info.endCursor !== 'string' || info.endCursor === '' || info.endCursor === cursor) throw new GithubError(what, 'GitHub said there are more issues without a cursor to read them');
+    cursor = info.endCursor;
   }
   return { total, issues };
 }

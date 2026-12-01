@@ -58,7 +58,7 @@ function checkRepository({ github, slug, dir }) {
   const flat = parseFlatLines(policyFile === null ? '' : policyFile.text);
   const limit = resolveValue('backlog-fetch-limit', flat['backlog-fetch-limit']);
 
-  const all = issues.listOpenIssues(github, slug);
+  const all = issues.listOpenIssues(github, slug, { limit });
   const damaged = new Set();
   const held = new Set(checkpoints(dir, damaged).map((cp) => cp.item));
   const repoName = slug.slice(slug.indexOf('/') + 1);

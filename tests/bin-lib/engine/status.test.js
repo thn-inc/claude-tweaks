@@ -35,13 +35,14 @@ function fake(w) {
     api: (args) => {
       calls.push(args);
       if (args[0] === 'graphql') {
+        if (args.includes('--paginate') || args.includes('--slurp')) throw new Error(`unexpected ${args.join(' ')}`); // the list pages by hand
         const query = args.find((a) => a.startsWith('query=')).slice('query='.length);
         const m = /labels:(\[[^\]]*\])/.exec(query);
         const want = m ? JSON.parse(m[1]) : [];
         const nodes = [...w.issues.values()].filter((i) => i.state === 'OPEN' && want.every((l) => i.labels.includes(l))).map((i) => ({
           number: i.number, title: i.title, labels: { nodes: i.labels.map((name) => ({ name })) }, parent: i.parent === null ? null : { number: i.parent }, subIssues: { totalCount: i.subIssues },
         }));
-        return { stdout: JSON.stringify([{ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }]), failure: null, status: null };
+        return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), failure: null, status: null };
       }
       if (args.some((a) => typeof a === 'string' && a.startsWith('repos/'))) return w.github.api(args);
       throw new Error(`unexpected ${args.join(' ')}`);
@@ -438,23 +439,58 @@ test('a card read that fails names the card; a convention document read that fai
 
 // ---- listOpenIssues ----
 
-test('listOpenIssues: one paginated graphql call, the labels in the query, every field reduced to plain values', (t) => {
+test('listOpenIssues: one graphql read of a page, newest first, the labels in the query, every field reduced to plain values', (t) => {
   const w = world(t);
   w.issues.set(8, goodIssue({ number: 8, title: 'Child', parent: 7, subIssues: 0 }));
   w.issues.get(7).subIssues = 2;
   const f = fake(w);
   const all = issuesModule.listOpenIssues(f.github, SLUG);
   assert.strictEqual(f.calls.length, 1);
-  assert.deepStrictEqual(f.calls[0].slice(0, 3), ['graphql', '--paginate', '--slurp']);
+  assert.strictEqual(f.calls[0][0], 'graphql');
   assert.deepStrictEqual(f.calls[0].slice(-4), ['-f', 'owner=acme', '-f', 'name=widgets']);
   assert.ok(!f.calls[0].some((a) => /\bbody\b/.test(a)));
   assert.strictEqual(all.total, 2);
   assert.deepStrictEqual(all.issues.map((i) => [i.number, i.title, i.parent, i.subIssues]), [[7, 'Do a thing', null, 2], [8, 'Child', 7, 0]]);
   assert.deepStrictEqual(all.issues[0].labels, ['ready', 'size:low', 'auto:build']);
-  assert.ok(f.calls[0].find((a) => a.startsWith('query=')).includes('issues(states:OPEN, first:100, after:$endCursor)'));
+  assert.ok(f.calls[0].find((a) => a.startsWith('query=')).includes('issues(states:OPEN, first:100, after:$endCursor, orderBy:{field:CREATED_AT,direction:DESC})'));
   const some = issuesModule.listOpenIssues(f.github, SLUG, { labels: ['auto:build', 'x'] });
   assert.deepStrictEqual(some.issues, []);
-  assert.ok(f.calls[1].find((a) => a.startsWith('query=')).includes('after:$endCursor, labels:["auto:build","x"])'));
+  assert.ok(f.calls[1].find((a) => a.startsWith('query=')).includes('orderBy:{field:CREATED_AT,direction:DESC}, labels:["auto:build","x"])'));
+});
+
+// A paged list: `size` nodes per page, newest first, the answer a page at a time as `gh api graphql` gives it with no --paginate.
+function pagedGithub(count, size) {
+  const calls = [];
+  const nodes = Array.from({ length: count }, (_, k) => ({ number: count - k, title: `T${count - k}`, labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 } }));
+  const api = (args) => {
+    calls.push(args);
+    if (args[0] !== 'graphql' || args.includes('--paginate') || args.includes('--slurp')) throw new Error(`unexpected ${args.join(' ')}`);
+    const cursorArg = args.find((a) => a.startsWith('endCursor='));
+    const from = cursorArg ? Number(cursorArg.slice('endCursor='.length)) : 0;
+    const page = nodes.slice(from, from + size);
+    const next = from + size;
+    return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: count, pageInfo: { hasNextPage: next < count, endCursor: next < count ? String(next) : null }, nodes: page } } } }), failure: null, status: null };
+  };
+  return { github: { api }, calls };
+}
+
+test('listOpenIssues: pages by hand on the cursor and stops once the limit is in hand; the total stays the repository\'s', () => {
+  const all = pagedGithub(7, 2);
+  const whole = issuesModule.listOpenIssues(all.github, SLUG);
+  assert.deepStrictEqual(whole.issues.map((i) => i.number), [7, 6, 5, 4, 3, 2, 1], 'every page, newest first');
+  assert.strictEqual(all.calls.length, 4);
+  assert.ok(!all.calls[0].some((a) => a.startsWith('endCursor=')) && all.calls[1].includes('endCursor=2'), 'the cursor is sent from the second page');
+  const some = pagedGithub(7, 2);
+  const limited = issuesModule.listOpenIssues(some.github, SLUG, { limit: 3 });
+  assert.deepStrictEqual(limited.issues.map((i) => i.number), [7, 6, 5, 4], 'the page that reaches the limit is kept whole');
+  assert.strictEqual(some.calls.length, 2, 'no page past the limit is fetched');
+  assert.strictEqual(limited.total, 7);
+  for (const args of some.calls) assert.ok(!args.some((a) => /\bbody\b/.test(a)));
+});
+
+test('listOpenIssues: a page that says there is more with no new cursor throws instead of looping', () => {
+  const api = () => ({ stdout: JSON.stringify({ data: { repository: { issues: { totalCount: 9, pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } } }), failure: null, status: null });
+  assert.throws(() => issuesModule.listOpenIssues({ api }, SLUG), claim.GithubError);
 });
 
 test('listOpenIssues: a failed call and an answer that is not a list of pages throw GithubError', () => {
@@ -462,7 +498,8 @@ test('listOpenIssues: a failed call and an answer that is not a list of pages th
   assert.throws(bad(() => ({ stdout: null, failure: 'network-failure', status: null, error: 'down' })), (e) => e instanceof claim.GithubError && e.message === 'open issues of acme/widgets: down');
   assert.throws(bad(() => ({ stdout: 'text', failure: null, status: null })), claim.GithubError);
   assert.throws(bad(() => ({ stdout: '{}', failure: null, status: null })), claim.GithubError);
-  assert.throws(bad(() => ({ stdout: JSON.stringify([{ errors: [{ message: 'boom' }] }]), failure: null, status: null })), /boom/);
+  assert.throws(bad(() => ({ stdout: '[]', failure: null, status: null })), claim.GithubError);
+  assert.throws(bad(() => ({ stdout: JSON.stringify({ errors: [{ message: 'boom' }] }), failure: null, status: null })), /boom/);
 });
 
 // ---- a fresh machine, and the refusal ----

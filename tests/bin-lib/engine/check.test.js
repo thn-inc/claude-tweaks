@@ -44,7 +44,7 @@ const HISTORY = {
   12: [{ at: '2026-12-20T09:00:00Z', by: 'maintainer', name: 'auto:merge' }, { at: '2026-12-22T09:00:00Z', by: 'maintainer', name: 'auto:build' }],
 };
 
-function fake(w, history = HISTORY, { bodyless = true } = {}) {
+function fake(w, history = HISTORY, { bodyless = true, pageSize = 0 } = {}) {
   const calls = [];
   const github = {
     ...w.github,
@@ -52,6 +52,7 @@ function fake(w, history = HISTORY, { bodyless = true } = {}) {
     api: (args) => {
       calls.push(args);
       if (args[0] === 'graphql') {
+        if (args.includes('--paginate') || args.includes('--slurp')) throw new Error(`unexpected ${args.join(' ')}`); // the list pages by hand
         const query = (args.find((a) => typeof a === 'string' && a.startsWith('query=')) || '').slice('query='.length);
         if (/\bbody\b/.test(query)) throw new Error('a body was read');
         if (query.includes('timelineItems')) {
@@ -77,7 +78,11 @@ function fake(w, history = HISTORY, { bodyless = true } = {}) {
           ...(/\bparent\s*\{/.test(query) ? { parent: i.parent === null ? null : { number: i.parent } } : {}),
           ...(/\bsubIssues\s*\{/.test(query) ? { subIssues: { totalCount: i.subIssues } } : {}),
         }));
-        return { stdout: JSON.stringify([{ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }]), failure: null, status: null };
+        // pages of `pageSize` by cursor (an offset), newest first as the query asks for; the whole list when no size is set
+        const from = Number((args.find((a) => typeof a === 'string' && a.startsWith('endCursor=')) || 'endCursor=0').slice('endCursor='.length));
+        const page = pageSize ? nodes.slice(from, from + pageSize) : nodes;
+        const next = from + (pageSize || nodes.length);
+        return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: next < nodes.length, endCursor: next < nodes.length ? String(next) : null }, nodes: page } } } }), failure: null, status: null };
       }
       const p = args.find((a) => typeof a === 'string' && a.startsWith('repos/'));
       if (p && /^repos\/[^/]+\/[^/]+\/issues\/\d+$/.test(p)) throw new Error('a body was read');
@@ -193,6 +198,17 @@ test('over the backlog-fetch-limit the header says N of at least M counted', asy
   assert.strictEqual(lines[1], row(3, 'small, ready and granted', '(each is checked in full when its turn comes)'));
   const whole = fixture(t);
   assert.ok(!direct(whole.w, whole.f).lines[0].includes('counted'));
+});
+
+test('the limit bounds the fetch: pages stop once backlog-fetch-limit issues are in hand, and the list is asked for newest first', async (t) => {
+  const w = world(t);
+  w.issues = new Map(ISSUES.map((i) => [i.number, i]));
+  w.files.set(POLICY, { text: 'backlog-fetch-limit: 3\n', sha7: 'bbbbbbb' });
+  const f = fake(w, HISTORY, { pageSize: 2 });
+  const { lines } = direct(w, f);
+  assert.strictEqual(f.listCalls().length, 2, 'two pages of two reach three issues; the rest are not fetched');
+  assert.ok(f.listCalls()[0].some((a) => String(a).includes('orderBy:{field:CREATED_AT,direction:DESC}')));
+  assert.strictEqual(lines[0], `${SLUG}: 3 open single issues · 3 of at least 10 counted`);
 });
 
 // ---- the v6 comparison ----
