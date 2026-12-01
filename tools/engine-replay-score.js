@@ -18,8 +18,8 @@
 // result was acceptable: the maintainer compares these lines against the previous run's lines, which are kept outside the
 // repository. Everything printed passes the path scrubber, so no local path, home directory or account name leaves here.
 //
-// Exit codes: 0 every item ran and the stamp was written; 1 an item could not run, the replay set cannot be used, the
-// platform has no sandbox, or the run was stopped (no stamp); 2 usage. Seam: run(argv, deps).
+// Exit codes: 0 every item ran and the stamp was written; 1 an item could not run, the replay set cannot be read or is empty, the
+// platform has no sandbox, the run was stopped, or the stamp could not be written (no stamp then); 2 usage. Seam: run(argv, deps), where deps holds stdout, stderr, platform, homeDir, now, rename, signals, root and scoreItem.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -41,7 +41,6 @@ const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 const realDeps = () => ({
   stdout: (s) => process.stdout.write(`${s}\n`),
   stderr: (s) => process.stderr.write(`${s}\n`),
-  env: process.env,
   platform: process.platform,
   homeDir: os.userInfo().homedir,
   now: () => new Date(),
@@ -110,6 +109,7 @@ async function run(argv, given = {}) {
   let ran = 0;
   let total = 0;
   let finished = false;
+  let homeReal = deps.homeDir;
   try {
     if (!PROBED_PLATFORMS.includes(deps.platform)) throw new ScoreError('the sandbox is not available on this platform');
     let items;
@@ -117,8 +117,8 @@ async function run(argv, given = {}) {
     if (items.length === 0) throw new ScoreError('the replay set holds no items');
     let setup;
     try { setup = setupOf(root); } catch { throw new ScoreError('the process data, policy or project card cannot be read'); }
-    const homeDir = fs.realpathSync(deps.homeDir);
-    scratch = fs.mkdtempSync(path.join(homeDir, '.ct-engine-replay-'));
+    homeReal = fs.realpathSync(deps.homeDir);
+    scratch = fs.mkdtempSync(path.join(homeReal, '.ct-engine-replay-'));
     scrub = scrubFor();
     total = items.length;
     for (const item of items) {
@@ -134,7 +134,7 @@ async function run(argv, given = {}) {
         } catch (err) {
           got = { notRun: `the harness failed on this item: ${scrub(firstLineOf(err))}` };
         }
-        out = got && got.line ? got.line : { item: item.name, notRun: (got && got.notRun) || 'the harness gave no result' };
+        out = got && got.line && !got.notRun ? got.line : { item: item.name, notRun: (got && got.notRun) || 'the harness gave no result' };
       }
       if (controller.signal.aborted) break;
       if (!out.notRun) ran += 1;
@@ -151,7 +151,7 @@ async function run(argv, given = {}) {
     finished = false;
     total = -1;
   } finally {
-    const left = scratch === null ? null : takeAway(scratch, { homeDir: fs.realpathSync(deps.homeDir), rename: deps.rename });
+    const left = scratch === null ? null : takeAway(scratch, { homeDir: homeReal, rename: deps.rename });
     if (left) warn(`${NAME}: ${left}`);
     for (const name of SIGNALS) deps.signals.off(name, onSignal);
   }
@@ -164,11 +164,21 @@ async function run(argv, given = {}) {
     warn(`scored ${ran} of ${total} items; ${total - ran} could not run; no stamp written`);
     return 1;
   }
-  writeStamp(root, { items: total, date: deps.now().toISOString().slice(0, 10) });
+  try {
+    writeStamp(root, { items: total, date: deps.now().toISOString().slice(0, 10) });
+  } catch (err) {
+    warn(`${NAME}: the stamp could not be written (${(err && (err.code || err.name)) || typeof err})`);
+    return 1;
+  }
   warn(`scored ${total} of ${total} items; stamp written to ${STAMP_PATH}`);
   return 0;
 }
 
 module.exports = { run };
 
-if (require.main === module) run(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+if (require.main === module) {
+  run(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => {
+    process.stderr.write(`${NAME}: an unexpected error (${(err && (err.code || err.name)) || typeof err})\n`);
+    process.exitCode = 1;
+  });
+}

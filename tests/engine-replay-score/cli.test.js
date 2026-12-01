@@ -8,6 +8,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('../helpers/tmp-dir');
+const { chmodDenialSkip } = require('../helpers/root');
 const { run } = require('../../tools/engine-replay-score');
 const { checkStamp, STAMP_PATH } = require('../../tools/engine-replay-score/stamp');
 const { PROBED_PLATFORMS } = require('../../plugin/bin/lib/engine/sandbox');
@@ -183,4 +184,35 @@ test('the throwaway directory is removed, and a failed rename leaves it and says
   const t = setup({ rename: () => { throw new Error('nope'); } });
   await run([replaySet([1])], t.deps);
   assert.match(t.err.join('\n'), /could not be taken away/);
+});
+
+test('a signal during the only item prints nothing for it, removes the throwaway and writes no stamp', async () => {
+  const s = setup();
+  s.deps.scoreItem = async ({ item }) => { s.signals.emit('SIGINT'); return { line: lineOf(item.name) }; };
+  assert.equal(await run([replaySet([1])], s.deps), 1);
+  assert.ok(!stamped(s.root));
+  assert.equal(s.out.length, 0);
+  assert.ok(s.err.some((l) => l.endsWith('stopped by a signal; no stamp written')));
+  assert.deepEqual(fs.readdirSync(s.homeDir), []);
+});
+
+test('a result with notRun counts as not run even when it also has a line', async () => {
+  const s = setup({ scoreItem: async ({ item }) => ({ line: lineOf(item.name), notRun: 'the Review worker gave no usable reply' }) });
+  assert.equal(await run([replaySet([1])], s.deps), 1);
+  assert.equal(s.out[0], '{"item":"1","notRun":"the Review worker gave no usable reply"}');
+  assert.ok(!stamped(s.root));
+});
+
+test('a stamp that cannot be written is exit 1 with its kind and no path', chmodDenialSkip('mode bits are not honored here'), async () => {
+  const s = setup();
+  const file = path.join(s.root, 'docs', 'workers', 'hooks.md');
+  fs.chmodSync(file, 0o000);
+  try {
+    assert.equal(await run([replaySet([1])], s.deps), 1);
+  } finally {
+    fs.chmodSync(file, 0o644);
+  }
+  const all = [...s.out, ...s.err].join('\n');
+  assert.match(all, /engine-replay-score\.js: the stamp could not be written \(EACCES\)/);
+  assert.ok(!all.includes(s.root));
 });
