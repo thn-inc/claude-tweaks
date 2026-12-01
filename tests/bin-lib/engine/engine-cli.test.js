@@ -272,6 +272,104 @@ test('a held item is not run again, and the engine exits 0 with nothing left', a
   assert.strictEqual(w.launches.length, 1);
 });
 
+test('a held item named again says why it is held, exit 1; a tested one says so, exit 0; neither runs again', async (t) => {
+  const w = world(t);
+  w.queue.push({ ...edit(), card: cardText('gap', { open: 'Which?', reading: 'this' }) });
+  assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 0);
+  const before = w.events().length;
+  const named = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], named.deps), 1);
+  assert.deepStrictEqual(named.out.slice(1), [`#7 held (gap): ${w.cp().held.text}\n`]);
+  // the text on disk is printed as one line, whatever it holds
+  const file = path.join(w.itemDir, 'checkpoint.json');
+  const cp = w.cp();
+  fs.writeFileSync(file, JSON.stringify({ ...cp, held: { ...cp.held, text: 'two\nlines\u001b[31m' } }));
+  const again = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], again.deps), 1);
+  assert.deepStrictEqual(again.out.slice(1), ['#7 held (gap): two lines [31m\n']);
+  assert.deepStrictEqual([w.launches.length, w.events().length], [1, before]);
+  const w2 = world(t);
+  w2.queue.push(edit());
+  assert.strictEqual(await engine.run(['once', '#7'], cli(w2).deps), 0);
+  const done = cli(w2);
+  assert.strictEqual(await engine.run(['once', '#7'], done.deps), 0);
+  assert.deepStrictEqual(done.out.slice(1), ['#7 already passed Test; a later part goes on from here\n']);
+  assert.strictEqual(w2.launches.length, 1);
+});
+
+test('the claim carries this machine\'s id, so an engine restarted under another machine name adopts its claim', async (t) => {
+  const real = require(path.join(LIB, 'engine', 'claim')).claimIssue;
+  const w = world(t);
+  const first = cli(w, { machine: 'name-one', claimIssue: (o) => { real(o); throw new Error('killed here'); } }); // claimed, no checkpoint
+  assert.strictEqual(await engine.run(['once', '#7'], first.deps), 1);
+  const blob = JSON.parse(w.blobs.get('claims/issue-7.json').content);
+  assert.deepStrictEqual([blob.host, blob.machine], ['name-one', readText(path.join(w.dir, 'machine-id')).trim()]);
+  w.queue.push(edit());
+  const second = cli(w, { machine: 'name-two' });
+  assert.strictEqual(await engine.run(['once', '#7'], second.deps), 0, text(second.out));
+  assert.strictEqual(w.claimWrites, 1);
+  // another folder is another machine's
+  const other = world(t, { blobs: w.blobs });
+  const c = cli(other, { machine: 'name-two' });
+  assert.strictEqual(await engine.run(['once', '#7'], c.deps), 1);
+  assert.ok(text(c.out).includes('refused (claimed)'));
+  // a machine-id that is none: one line, the lock let go
+  const bad = world(t);
+  fs.writeFileSync(path.join(bad.dir, 'machine-id'), 'x');
+  const d = cli(bad);
+  assert.strictEqual(await engine.run(['once', '#7'], d.deps), 1);
+  assert.ok(text(d.out).includes('machine-id'));
+  assert.ok(!fs.existsSync(path.join(bad.dir, 'lock')));
+});
+
+test('engine once --unchecked with no item covers what this run takes with no number typed, and is saved nowhere', async (t) => {
+  const noFile = () => world(t, { allowance: false });
+  const list = (w, ...numbers) => fs.writeFileSync(path.join(w.dir, 'named-items.json'), JSON.stringify(numbers.map((number) => ({ repo: SLUG, number, unchecked: false, taken: false }))));
+  const stopping = (w, extra = {}) => { const c = cli(w, { sleep: async () => { c.state.handler('SIGINT'); }, ...extra }); return c; };
+  // an untaken named item
+  const w = noFile();
+  list(w, 7);
+  const plain = stopping(w);
+  assert.strictEqual(await engine.run(['once'], plain.deps), 130, 'without it, it waits');
+  w.queue.push(edit());
+  const a = stopping(w);
+  assert.strictEqual(await engine.run(['once', '--unchecked'], a.deps), 0, text(a.out));
+  assert.strictEqual(w.cp().tested, true);
+  assert.deepStrictEqual(JSON.parse(readText(path.join(w.dir, 'named-items.json'))).map((e) => [e.unchecked, e.taken]), [[false, true]]);
+  // a checkpoint; the next run knows nothing of it
+  const w2 = world(t);
+  const begun = cli(w2);
+  w2.queue.push({ outcome: 'interrupted', reason: 'engine-restart', card: null, act: () => begun.state.handler('SIGINT') });
+  assert.strictEqual(await engine.run(['once', '#7'], begun.deps), 130);
+  fs.rmSync(path.join(w2.dir, 'allowance.json'));
+  const b = stopping(w2);
+  w2.queue.push({ outcome: 'interrupted', reason: 'engine-restart', card: null, act: () => b.state.handler('SIGINT') });
+  assert.strictEqual(await engine.run(['once', '--unchecked'], b.deps), 130);
+  assert.strictEqual(w2.launches.length, 2);
+  assert.strictEqual(await engine.run(['once'], stopping(w2).deps), 130);
+  assert.strictEqual(w2.launches.length, 2, 'a later run waits for the file');
+  // a number typed elsewhere keeps its own word: a request that waited, and one that comes while the run goes on
+  const w3 = noFile();
+  otherItem(w3);
+  list(w3, 7);
+  w3.queue.push({ ...edit(), act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// 7\n'); request(w3, { numbers: [8] }); } });
+  const c = stopping(w3);
+  assert.strictEqual(await engine.run(['once', '--unchecked'], c.deps), 130);
+  assert.deepStrictEqual(w3.launches.map((l) => l.name), ['build-7-1'], text(c.out));
+  const w4 = noFile();
+  list(w4, 7);
+  request(w4, { numbers: [7] });
+  assert.strictEqual(await engine.run(['once', '--unchecked'], stopping(w4).deps), 130);
+  assert.strictEqual(w4.launches.length, 0);
+  // with a number typed, it is that number's alone
+  const w5 = noFile();
+  otherItem(w5);
+  list(w5, 8);
+  w5.queue.push(edit());
+  assert.strictEqual(await engine.run(['once', '#7', '--unchecked'], stopping(w5).deps), 130);
+  assert.deepStrictEqual(w5.launches.map((l) => l.name), ['build-7-1']);
+});
+
 test('an item of another repository is not worked from a checkout on another host than github.com: one line, refused, not guessed', async (t) => {
   const w = world(t);
   const other = path.join(w.dir, 'items', 'other-5');
@@ -513,7 +611,7 @@ test('a bad request that cannot be removed does not keep the engine up', chmodDe
 });
 
 test('realDeps carries every seam run uses, and the verbs are a table', () => {
-  for (const key of ['stdout', 'cwd', 'env', 'exec', 'createGithub', 'pid', 'bootId', 'alive', 'now', 'sleep', 'onSignal']) assert.ok(key in engine.realDeps, key);
+  for (const key of ['stdout', 'guardOutput', 'cwd', 'env', 'exec', 'createGithub', 'pid', 'bootId', 'alive', 'now', 'sleep', 'onSignal']) assert.ok(key in engine.realDeps, key);
   assert.deepStrictEqual(Object.keys(engine.VERBS), ['once']);
   assert.strictEqual(typeof engine.VERBS.once.run, 'function');
   assert.strictEqual(typeof engine.VERBS.once.usage, 'string');
