@@ -116,6 +116,8 @@ Finding states: `listed`, `open`, `fixed`, `filing`, `filed #N`
 
 In `filed #N`, N is an issue number.
 
+A `filing` finding is an outside defect not filed yet: the routing of its pass files it and writes `filed #N` at once. The issue's body ends in a marker line naming the item and the finding, so a restart finds an issue it already filed instead of filing it again.
+
 Card statuses: `done`, `partial`, `gap`
 
 A handoff card's STATUS line holds one of them.
