@@ -49,3 +49,5 @@ The project card ships `engine: off`, and `merge-grants-from: 9999-12-31`, a dat
 When the identity, the weights file and the baseline are in place, edit `.claude-tweaks/project-card.yml`: set `engine: on`, and set `merge-grants-from` to that day (`{YYYY-MM-DD}`). Grants given on or after that day may merge without asking; earlier ones are still asked.
 
 Make the change through a pull request a human merges. The card is on its own guarded list, so the engine never edits it and a merge-sensitive-paths check holds the pull request for review.
+
+The loop is `engine run`. Until the machine agent starts it at login, type it in a terminal that stays open: it works the repositories on the engine's list (any `engine` command typed once in a checkout adds that repository) whose card on main says `engine: on`, and a loop typed by hand never exits for a new plugin version (`docs/journeys/run-the-engine-loop-6393.md`).
