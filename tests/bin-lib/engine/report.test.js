@@ -46,9 +46,42 @@ test('AC7.1: a malformed line is counted and named', () => {
 });
 
 test('a non-object line is malformed, and a known kind that fails validation is not unknown', () => {
-  const out = report.readEvents('42\nnull\n', { process: proc });
+  const noOutcome = { ...ev('finished'), outcome: undefined };
+  const out = report.readEvents(`42\nnull\n${JSON.stringify(noOutcome)}\n`, { process: proc });
+  assert.strictEqual(out.malformed.length, 3);
+  assert.deepStrictEqual(out.unknown, []);
+});
+
+test('an object with no string kind is malformed, not unknown', () => {
+  const noKind = { ...ev('planned'), kind: undefined };
+  const numKind = { ...ev('planned'), kind: 5 };
+  const out = report.readEvents(`${JSON.stringify(noKind)}\n${JSON.stringify(numKind)}\n`, { process: proc });
   assert.strictEqual(out.malformed.length, 2);
   assert.deepStrictEqual(out.unknown, []);
+});
+
+test('an at that is not a date is malformed and cannot crash itemFacts', () => {
+  const out = read([ev('planned', { at: 'not-a-date' }), planned(2, 0)]);
+  assert.strictEqual(out.malformed.length, 1);
+  assert.match(out.malformed[0].error, /at/);
+  assert.strictEqual(out.events.length, 1);
+  assert.doesNotThrow(() => report.itemFacts(out.events));
+});
+
+test('a merge hold stays held when a later accept hold follows without a decision', () => {
+  const f = facts([planned(1, 0), ev('held', { at: iso(T0 + MIN) }), ev('held', { station: 'accept', at: iso(T0 + 2 * MIN) })]);
+  const it = f.items.get('o/r#1');
+  assert.strictEqual(it.heldNow, true);
+  assert.strictEqual(it.waitingAccept, true);
+});
+
+test('the 20th and 21st loop items planned in the same millisecond: the 20th stays in the period', () => {
+  const list = [];
+  for (let i = 0; i < 19; i++) list.push(planned(i + 1, i));
+  list.push(planned(20, 19), planned(21, 19));
+  const f = facts(list);
+  assert.strictEqual(f.loop[19].inPeriod, true);
+  assert.strictEqual(f.loop[20].inPeriod, false);
 });
 
 test('an unknown kind is counted and named apart', () => {

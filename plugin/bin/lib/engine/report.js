@@ -18,11 +18,13 @@ function readEvents(text, { process: proc } = {}) {
       out.malformed.push({ line: entry.line, error: entry.error });
     } else if (!isObject(entry.event)) {
       out.malformed.push({ line: entry.line, error: `line ${entry.line} is not an event object` });
-    } else if (!shapes.EVENT_KINDS.includes(entry.event.kind)) {
+    } else if (typeof entry.event.kind === 'string' && !shapes.EVENT_KINDS.includes(entry.event.kind)) {
       out.unknown.push({ line: entry.line, kind: entry.event.kind });
     } else {
       const checked = shapes.validateEvent(entry.event, { process: proc });
-      if (checked.ok) out.events.push({ ...entry.event, line: entry.line });
+      if (checked.ok && Number.isNaN(Date.parse(entry.event.at))) {
+        out.malformed.push({ line: entry.line, error: 'at is not a date' });
+      } else if (checked.ok) out.events.push({ ...entry.event, line: entry.line });
       else out.malformed.push({ line: entry.line, error: checked.errors.join('; ') });
     }
   }
@@ -52,8 +54,8 @@ function itemFacts(events) {
     } else if (e.kind === 'finished' && e.station === 'merge' && e.step === 'land' && e.outcome === 'passed') {
       fact.merged = true;
     } else if (e.kind === 'held') {
-      fact.heldNow = e.station !== 'accept';
-      fact.waitingAccept = e.station === 'accept';
+      if (e.station === 'accept') fact.waitingAccept = true;
+      else fact.heldNow = true;
     } else if (e.kind === 'decided' || e.kind === 'stopped') {
       fact.heldNow = false;
       fact.waitingAccept = false;
@@ -72,7 +74,7 @@ function itemFacts(events) {
     const twentyFirst = loop.length > PERIOD_ITEMS ? Date.parse(loop[PERIOD_ITEMS].takenAt) : Infinity;
     const end = new Date(Math.min(byDays, twentyFirst)).toISOString();
     period = { start, end, firstDate: start.slice(0, 10) };
-    for (const f of loop) f.inPeriod = Date.parse(f.takenAt) < Date.parse(end);
+    loop.forEach((f, i) => { f.inPeriod = i < PERIOD_ITEMS && Date.parse(f.takenAt) < byDays; });
   }
   return { now, period, loop, named, loopKeys: new Set(loop.map((f) => f.key)), items };
 }
