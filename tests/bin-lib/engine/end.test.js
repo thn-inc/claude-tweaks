@@ -85,6 +85,18 @@ test('an ending with stopPending (a stop\'s move, then a kill) writes the stoppe
   assert.strictEqual(stoppedEvents(other.w).length, 0);
 });
 
+test('a stop whose stopped event was written, then a failed later step, writes no second stopped on the repeat', (t) => {
+  const { w, s, cp } = seeded(t);
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...checkpoint.readCheckpoint(w.itemDir), ending: 'stop', stopPending: true, question: null }));
+  w.pullsDown = true;
+  assert.throws(() => endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: true }), (e) => e instanceof SetupFault && /pull request could not be closed/.test(e.message));
+  assert.deepStrictEqual([stoppedEvents(w).length, w.cp().ending, w.cp().stopPending], [1, 'stop', null]);
+  w.pullsDown = false;
+  endWithoutMerge(makeState({ ctx: w.ctx(), deps: w.deps() }), cp, { why: 'stop', where: WHERE, removeReady: true });
+  assert.strictEqual(stoppedEvents(w).length, 1, 'the move cleared stopPending: the repeat writes no second stopped');
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
 test('a release whose label could not be removed is said in one line, and the folder goes', (t) => {
   const { w, cp } = seeded(t);
   const github = { ...w.github, api: (args) => (args.some((a) => /\/labels\/bot%3Ain-progress$/.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args)) };

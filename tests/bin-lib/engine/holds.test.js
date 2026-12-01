@@ -219,58 +219,48 @@ test('a second hold of the same reason in the same visit posts a new question', 
   assert.ok(w.lines.some((l) => l === '#7  The rule for this kind of hold: change, with the worker\'s own suggested reading as the note, named as the worker\'s.'), w.lines.join('\n'));
 });
 
-// The @words GitHub would turn into mentions: outside every code span as Markdown pairs them (a run of n backticks closes
-// at the next run of exactly n; an unpaired run is literal; a backslash makes the first backtick of a run literal).
-function live(text) {
-  const inSpan = new Array(text.length).fill(false);
-  const runs = [];
-  for (const m of text.matchAll(/`+/g)) {
-    let { index: at } = m;
-    let len = m[0].length;
-    if (text[at - 1] === '\\') { at += 1; len -= 1; }
-    if (len > 0) runs.push({ at, len });
-  }
-  for (let i = 0; i < runs.length; i++) {
-    const j = runs.findIndex((r, k) => k > i && r.len === runs[i].len);
-    if (j < 0) continue;
-    for (let p = runs[i].at; p < runs[j].at + runs[j].len; p++) inSpan[p] = true;
-    i = j;
-  }
-  return [...text.matchAll(/(^|[^A-Za-z0-9_])@([A-Za-z0-9][A-Za-z0-9_-]*)/g)].filter((m) => !inSpan[m.index + m[1].length]).map((m) => m[2]);
-}
+// Every @ that could start a mention: one followed by a character other than a space or the zero-width space. Whether
+// GitHub would pair backticks around it does not matter: none is left.
+const live = (text) => [...String(text).matchAll(/@(?=[^\s\u200B])/g)].map((m) => m.index);
 
-test('quiet leaves code spans as they are and never leaves a live @mention, whatever the backticks', () => {
+test('quiet leaves no @ that could start a mention, whatever the backticks, lines or other @s around it', () => {
   const { quiet } = require(path.join(LIB, 'engine', 'holds'));
   const Z = '\u200B';
   const cases = [
-    ['see `git blame @someone` here', 'see `git blame @someone` here'], // inside a span: unchanged
-    ['ask @someone first', 'ask `@someone` first'], // outside: a span of its own
-    ['run ``a ` @someone`` then @other', 'run ``a ` @someone`` then `@other`'], // a double-backtick span
-    ['a ` b @someone', `a \` b @${Z}someone`], // an unpaired backtick: never a span opened by an added one
-    ['a `@someone and `x`` @b', 'a `@someone and `x`` @b'.replace('@b', `@${Z}b`)], // a span, then an unpaired double run
-    ['`code`@someone', `\`code\`@${Z}someone`], // touching a span: no backtick added beside it
-    ['@someone`code`', `@${Z}someone\`code\``],
-    ['a \\`b @someone` c', `a \\\`b @${Z}someone\` c`], // a backslash before a run: the rest is not paired
-    ['x `y` @a ``z`` @b', 'x `y` `@a` ``z`` `@b`'],
-    ['mail a@b.example', 'mail a@b.example'],
+    ['ask @someone first', `ask @${Z}someone first`], // outside backticks
+    ['see `git blame @someone` here', `see \`git blame @${Z}someone\` here`], // inside a code span: quieted too
+    ['@a@b', `@${Z}a@${Z}b`], // chained: the second @ follows a letter, and is quieted too
+    ['ping @alice@mastodon.social', `ping @${Z}alice@${Z}mastodon.social`],
+    ['a ` b @someone', `a \` b @${Z}someone`], // an unbalanced backtick
+    ['a `x\n\nask @x `c', `a \`x\n\nask @${Z}x \`c`], // backticks around a blank line
+    ['as @org/team said', `as @${Z}org/team said`],
+    ['@_x @-y @9', `@${Z}_x @${Z}-y @${Z}9`],
+    ['mail a@b.example', `mail a@${Z}b.example`], // an address gets one too
+    ['an @ alone, and @ at the end @', 'an @ alone, and @ at the end @'],
   ];
   for (const [input, want] of cases) {
     const got = quiet(input);
     assert.strictEqual(got, want, JSON.stringify(input));
     assert.deepStrictEqual(live(got), [], JSON.stringify(got));
+    assert.strictEqual(quiet(got), got, 'quiet twice is quiet once');
   }
   // the checker itself sees the live ones
-  assert.deepStrictEqual(live('ask @someone, not `@other`; a ` b @third'), ['someone', 'third']);
+  assert.deepStrictEqual(live('ask @someone, `@other`, a@b'), [4, 15, 25]);
 });
 
-test('a model\'s text posted in a question notifies no one: each @word is in a code span', (t) => {
+test('a model\'s text posted in a question notifies no one: every @ is quieted, once, over the joined lines', (t) => {
+  const Z = '\u200B';
+  // found lines whose backticks pair across the join: quieting each piece apart left `@x` live here
+  const joined = questionText({ ...input('gap'), found: ['a ` b', 'ask @x `c'], reading: '@a@b; `@kept`; mail a@b.example' });
+  assert.deepStrictEqual(live(joined), [], joined);
+  assert.ok(joined.includes(`  ask @${Z}x \`c`) && joined.includes(`"@${Z}a@${Z}b; \`@${Z}kept\`; mail a@${Z}b.example"`), joined);
+  assert.ok(joined.endsWith('\n<!-- engine-question widgets#7 q1 gap -->'), 'the marker line stays byte-exact');
   const { w, s } = seeded(t);
   hold(s, desc({
     found: ['the worker met a gap it cannot settle: ask @someone first?', "the worker's own suggested reading: as @org/team said"],
-    reading: '@someone wrote it; mail a@b.example; `@kept` stays',
+    reading: 'ping @alice@mastodon.social',
   }));
   const body = questions(w)[0].body;
-  assert.ok(body.includes('ask `@someone` first?') && body.includes('as `@org/team` said'), body);
-  assert.ok(body.includes('"`@someone` wrote it; mail a@b.example; `@kept` stays"'), body);
-  assert.doesNotMatch(body, /(^|[^`A-Za-z0-9_])@(someone|org)/m, 'no bare @word left');
+  assert.deepStrictEqual(live(body), [], body);
+  assert.ok(body.includes(`ask @${Z}someone first?`) && body.includes(`as @${Z}org/team said`) && body.includes(`ping @${Z}alice@${Z}mastodon.social`), body);
 });

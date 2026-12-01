@@ -41,34 +41,12 @@ const withdrawnLine = (repoName, number, ask) => `<!-- engine-withdrawn ${repoNa
 const WITHDRAWN = 'This question was withdrawn: the item went on without an answer.';
 const stationName = (station) => `${String(station).charAt(0).toUpperCase()}${String(station).slice(1)}`;
 
-// Text a model wrote (the reviewer's reading, a worker's gap line) is posted so that GitHub notifies no one and the engine's
-// comment names no account. Code spans are found as Markdown pairs them (a run of n backticks closes at the next run of
-// exactly n) and left as they are. An @word outside every span goes into a code span of its own; one that touches a
-// backtick, and every @word from the first backtick run that cannot be paired safely (no closing run, or a backslash
-// before it) to the end, gets a zero-width space after its @ instead. No backtick is ever added next to another or after
-// an unpaired one, so the spans the text had are the spans it keeps. An @ inside a word (an address) is left.
-const MENTION = /(^|[^A-Za-z0-9_])@([A-Za-z0-9][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_.-]+)?)/g;
-const defuse = (part) => part.replace(MENTION, '$1@\u200B$2');
-function quiet(text) {
-  const t = String(text);
-  const runs = [...t.matchAll(/`+/g)].map((m) => ({ at: m.index, len: m[0].length }));
-  // the text from `from` to `to`, outside every span: it holds no backtick, and only its two ends can touch one
-  const outside = (from, to) => t.slice(from, to).replace(MENTION, (all, lead, name, offset) => {
-    const touches = (offset + lead.length === 0 && from > 0) || (from + offset + all.length === to && to < t.length);
-    return touches ? `${lead}@\u200B${name}` : `${lead}\`@${name}\``;
-  });
-  let out = '';
-  let pos = 0;
-  for (let i = 0; i < runs.length; i++) {
-    const open = runs[i];
-    const j = runs.findIndex((r, k) => k > i && r.len === open.len);
-    if (j < 0 || t[open.at - 1] === '\\') return out + outside(pos, open.at) + defuse(t.slice(open.at));
-    out += outside(pos, open.at) + t.slice(open.at, runs[j].at + runs[j].len);
-    pos = runs[j].at + runs[j].len;
-    i = j;
-  }
-  return out + outside(pos, t.length);
-}
+// The question carries text a model wrote (the reviewer's reading, a worker's gap line); it is posted so that GitHub
+// notifies no one and the engine's comment names no account. quiet puts a zero-width space right after every @ that
+// is followed by a character other than a space (or a zero-width space already there): no @ then starts a mention,
+// whatever backticks, lines or other @s surround it. An @ inside an address (`a@b.example`) gets one too. It runs once,
+// over the whole composed question before its marker line; the engine's own texts (marker, rules, answer lines) hold no @.
+const quiet = (text) => String(text).replace(/@(?=[^\s\u200B])/g, '@\u200B');
 
 function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null }) {
   const { title, rule } = rowOf(reason);
@@ -77,18 +55,18 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
     const does = withPr || !WORDS[w].withoutPr ? WORDS[w].withPr : WORDS[w].withoutPr;
     return `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)} ${does}`;
   });
-  return [
+  const body = [
     `Held at ${stationName(station)} · ${repoName} #${number} · ${title}`,
-    ...found.map((f) => `  ${quiet(f)}`),
+    ...found.map((f) => `  ${f}`),
     `Checked by code: ${checked}`,
-    ...(typeof reading === 'string' ? [`The reviewer's reading, a model's and not a check: "${quiet(reading)}"`] : []),
+    ...(typeof reading === 'string' ? [`The reviewer's reading, a model's and not a check: "${reading}"`] : []),
     `The rule for this kind of hold: ${rule}`,
     '',
     'Answer as the first line of a comment on this issue:',
     ...answerLines,
     'Your answer is carried out when the engine next runs on the machine. It replies here when it has.',
-    markerLine(repoName, number, ask, reason),
   ].join('\n');
+  return `${quiet(body)}\n${markerLine(repoName, number, ask, reason)}`;
 }
 
 // -> { ok: true, id, text, offers, ask } | { ok: false, detail } when the post fails (item-state's hold makes that a
