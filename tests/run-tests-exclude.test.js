@@ -22,6 +22,10 @@ const {
   applyDefaultSelection, excludingArgsTooLong, WIN32_COMMAND_LINE_MAX,
 } = require(RUNNER);
 
+test('--exclude-from= with an empty value needs a value, like the space form', () => {
+  assert.throws(() => extractRunFlags(['--exclude-from=']), /--exclude-from needs a value/);
+});
+
 test('--exclude-from=<v> is accepted like --shard=<v>', () => {
   assert.deepStrictEqual(
     extractRunFlags(['--exclude-from=l.txt', 'tests']),
@@ -35,7 +39,8 @@ test('win32 whole-suite excluding run: a 1534-file command line is refused with 
   const refusal = excludingArgsTooLong('node', args, { platform: 'win32', excludeFrom: 'l.txt' });
   assert.match(refusal, /^--exclude-from l\.txt: a 1534-file subset needs a \d+-character command line, over the Windows limit of 32767; /);
   assert.ok(refusal.includes(String(WIN32_COMMAND_LINE_MAX)));
-  assert.match(refusal, /node --test cannot exclude files from root globs, so an excluding run on Windows needs a smaller set \(file operands or --files-from\)$/);
+  assert.match(refusal, /node --test cannot exclude files from root globs, and the engine runs test commands only on darwin \(plugin\/bin\/lib\/engine\/sandbox\.js PROBED_PLATFORMS\), so Windows is never its platform — an excluding run on Windows needs a smaller set \(file operands or --files-from\)$/);
+  assert.ok(!refusal.includes('\n'), 'one line');
 });
 
 test('darwin excluding run: the same long argument list is not refused', () => {
@@ -225,4 +230,17 @@ test('AC4.1 bare run: a bad list exits 1 naming the entry before impact selectio
   assert.match(r.stderr, /--exclude-from .*bare-bad\.txt: .*"tests\/does-not-exist\.test\.js"/);
   assert.doesNotMatch(r.stderr, /impact|selected/i);
   assert.doesNotMatch(r.stdout, /^1\.\.\d+/m);
+});
+
+test('zero-files root: an excluding run over a directory with no test files exits 1 before the exclusion step', () => {
+  const emptyDir = scratchDir('.ct-exclude-empty-', { parent: ROOT, realpath: true });
+  try {
+    const list = writeList('zero.txt', [fixtureFile('drop.test.js')]);
+    const r = run(['--exclude-from', list, path.basename(emptyDir)]);
+    assert.strictEqual(r.status, 1, r.stderr + r.stdout);
+    assert.match(r.stderr, /found zero/);
+    assert.strictEqual(excludeLines(r.stderr).length, 0, r.stderr);
+  } finally {
+    removeScratchDir(emptyDir);
+  }
 });

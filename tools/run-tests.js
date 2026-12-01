@@ -49,7 +49,8 @@
 // checkout exits 1. One stderr line names how many files it left out; when none is left the run exits 0
 // without taking a slot. A run with a list passes the explicit file list to `node --test` on every platform,
 // so on Windows an excluding run whose file list overflows the command line exits 1 rather than falling back
-// to the full suite: `node --test` root globs cannot leave a file out. The list is read and checked before
+// to the full suite: `node --test` root globs cannot leave a file out, and the engine runs test commands only on
+// darwin (plugin/bin/lib/engine/sandbox.js PROBED_PLATFORMS), so Windows is never its platform. The list is read and checked before
 // impact selection, so a broken list exits 1 on every path.
 //
 // `--shard <i>/<n>` runs only the i-th of n disjoint slices of the root set, so CI can spread the suite
@@ -196,7 +197,7 @@ function excludeRunFiles({ files, excludeFrom, readList, log }) {
 function excludingArgsTooLong(execPath, args, { platform, excludeFrom }) {
   const reason = subsetFallbackReason(execPath, args, { platform });
   if (!reason) return null;
-  return `--exclude-from ${excludeFrom}: ${reason}; node --test cannot exclude files from root globs, so an excluding run on Windows needs a smaller set (file operands or --files-from)`;
+  return `--exclude-from ${excludeFrom}: ${reason}; node --test cannot exclude files from root globs, and the engine runs test commands only on darwin (plugin/bin/lib/engine/sandbox.js PROBED_PLATFORMS), so Windows is never its platform — an excluding run on Windows needs a smaller set (file operands or --files-from)`;
 }
 
 // The roots `buildTestArgs` gets: null (an explicit file list on every platform) for a shard or an
@@ -577,6 +578,7 @@ function extractRunFlags(argv) {
       shard = arg.slice('--shard='.length);
     } else if (arg.startsWith('--exclude-from=')) {
       excludeFrom = arg.slice('--exclude-from='.length);
+      if (excludeFrom === '') throw new Error('--exclude-from needs a value');
     } else if (arg === '--shard' || arg === '--record-durations' || arg === '--exclude-from') {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
