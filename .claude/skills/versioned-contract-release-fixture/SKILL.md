@@ -42,6 +42,8 @@ These pins check one direction: today's validators accept every frozen release's
 | A release-1 file's `{ ok: false, errors }` | The validator rejects an old file: fix the validator |
 | `example {f} has no frozen copy` | A new example: list it in `AFTER_RELEASE_1` (never copy it into `release-1/`) |
 | `AFTER_RELEASE_1 lists {f}…` | Remove the stale name: the example was renamed or deleted |
+| `{f} is frozen in release 1 and also listed in AFTER_RELEASE_1` | A new example was copied into `release-1/`: delete that copy and keep the name listed |
+| `release-1 file {f} has no validator in the example table` | A frozen file lost its `EXAMPLE_TABLE` row: restore the row, since today's validators must still read every release-1 file |
 | The closed set of kinds | A contract change: a release note, and `docs/engine-files.md`'s twelve-kind line |
 
 ## Project Conventions
