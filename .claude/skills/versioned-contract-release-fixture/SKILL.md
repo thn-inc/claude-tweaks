@@ -7,13 +7,13 @@ description: Use when adding or changing a file shape that another repository or
 
 ## Overview
 
-A shape that other repositories copy (the engine's event, checkpoint, findings, weights, allowance, handoff-card and project-card files, `docs/engine-files.md`) cannot be guarded by tests over its live examples. A rename changes the validator, the live example and the test together, and every suite stays green. #6382's final review showed exactly this. The guard is a copy nobody edits: `tests/fixtures/engine/release-1/` holds byte copies of the examples, and `tests/bin-lib/engine/release-compat.test.js` holds that release's required lists, value sets and field types as literals.
+A shape that other repositories copy (the engine's event, checkpoint, findings, weights, allowance, handoff-card and project-card files, the hub-credential GitHub identity, token, token report and repositories files, `docs/engine-files.md`) cannot be guarded by tests over its live examples. A rename changes the validator, the live example and the test together, and every suite stays green. #6382's final review showed exactly this. The guard is a copy nobody edits: `tests/fixtures/engine/release-1/` holds byte copies of the examples, and `tests/bin-lib/engine/release-compat.test.js` holds that release's required lists, value sets and field types as literals.
 
 ## Key Patterns
 
 ### Freeze the files and the vocabulary, both as literals
 
-- The fixture directory holds byte copies of `plugin/engine/examples/`, plus a `README.md` that states the freeze rule. The test excludes the README by name and asserts the directory's other files equal `EXAMPLE_TABLE`'s file list (`tests/bin-lib/engine/example-table.js`, shared with `shapes.test.js`), so a new example with no frozen copy fails.
+- The fixture directory holds byte copies of `plugin/engine/examples/`, plus a `README.md` that states the freeze rule. The test excludes the README by name and asserts each of the directory's other files has a row in `EXAMPLE_TABLE` (`tests/bin-lib/engine/example-table.js`, shared with `shapes.test.js`) and each table row is either frozen there or named in the test's `AFTER_RELEASE_1` list, so a new example still fails until it is named there.
 - The snapshots (`REQUIRED_1`, `EVENT_KIND_REQUIRED_1`, `PROJECT_CARD_SECTIONS_1`, `EVENT_KINDS_1`, `VALUE_SETS_1`, `FIELD_TYPES_1`) are typed out in the test. Importing them from `shapes.js` would compare the code with itself.
 - Each frozen file is read through `tests/helpers/read-skill.js`'s `readText` and must validate as `{ ok: true, errors: [] }`.
 
@@ -30,8 +30,7 @@ These pins check one direction: today's validators accept every frozen release's
 
 ### Before and after the release ships
 
-- Before release 1 ships, `release-1/` stays a byte copy of the live examples: when an example changes, copy it again. No test compares the two directories, so check by hand (Common Operations).
-- After it ships, never edit `release-1/` or its literals. A later release adds `release-2/` beside it with its own snapshot literals. The test names `RELEASE_1` only, so adding `release-2/` means extending it to check every release.
+- Release 1 has shipped (v6.182.0), so `release-1/` and its literals are frozen: never edit or re-copy them. An example added later is listed in `AFTER_RELEASE_1` instead of copied, until the release that adds `release-2/` freezes it and empties the list. A later release adds `release-2/` beside it with its own snapshot literals. The test names `RELEASE_1` only, so adding `release-2/` means extending it to check every release.
 
 ## Decision Framework
 
@@ -41,6 +40,10 @@ These pins check one direction: today's validators accept every frozen release's
 | `FIELD_TYPES.{shape}.{field} changed` | Add a new field beside the old one; the old one keeps its type |
 | `{SET} lost value V` | Keep V and add the new value beside it |
 | A release-1 file's `{ ok: false, errors }` | The validator rejects an old file: fix the validator |
+| `example {f} has no frozen copy` | A new example: list it in `AFTER_RELEASE_1` (never copy it into `release-1/`) |
+| `AFTER_RELEASE_1 lists {f}…` | Remove the stale name: the example was renamed or deleted |
+| `{f} is frozen in release 1 and also listed in AFTER_RELEASE_1` | A new example was copied into `release-1/`: delete that copy and keep the name listed |
+| `release-1 file {f} has no validator in the example table` | A frozen file lost its `EXAMPLE_TABLE` row: restore the row, since today's validators must still read every release-1 file |
 | The closed set of kinds | A contract change: a release note, and `docs/engine-files.md`'s twelve-kind line |
 
 ## Project Conventions
@@ -51,10 +54,10 @@ These pins check one direction: today's validators accept every frozen release's
 
 ## Common Operations
 
-    node --test tests/bin-lib/engine/release-compat.test.js tests/bin-lib/engine/engine-files-doc.test.js
+    node tools/run-tests.js tests/bin-lib/engine/release-compat.test.js tests/bin-lib/engine/engine-files-doc.test.js
     git diff --no-index --stat plugin/engine/examples tests/fixtures/engine/release-1
 
-Before release 1 ships, the second command lists only `README.md`.
+The second command lists the files that differ since the freeze (a live example changed after release 1, e.g. `events.jsonl`) plus each example listed in `AFTER_RELEASE_1`, all expected until release 2 freezes them.
 
 ## Anti-Patterns
 

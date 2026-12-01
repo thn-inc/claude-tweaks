@@ -11,6 +11,9 @@ const {
   validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, PROJECT_CARD_REQUIRED,
+  validateGithubIdentity, validateRepositories, isIsoTime,
+  ENGINE_PERMISSIONS, TOKEN_FILE_REQUIRED, validateGithubToken, permissionsBeyond, permissionsMissing,
+  validateGithubTokenReport,
   validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
@@ -25,6 +28,10 @@ const CARD_TEXT = readExample('handoff-card.txt');
 const FINDINGS = JSON.parse(readExample('findings.json'));
 const WEIGHTS = JSON.parse(readExample('weights.json'));
 const ALLOWANCE = JSON.parse(readExample('allowance.json'));
+const IDENTITY = JSON.parse(readExample('github-identity.json'));
+const TOKEN = JSON.parse(readExample('github-token.json'));
+const REPORT = JSON.parse(readExample('github-token-report.json'));
+const entry = (slug) => REPORT.repos[slug];
 const PROJECT_CARD_TEXT = readExample('project-card.yml');
 const PROJECT_CARD = parseProjectCard(PROJECT_CARD_TEXT);
 const crlf = (text) => text.replace(/\n/g, '\r\n');
@@ -37,13 +44,33 @@ const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 15);
+  assert.strictEqual(parsed.length, 16);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
   }
   assert.deepStrictEqual([...new Set(EVENTS.map((e) => e.kind))].sort(), [...EVENT_KINDS].sort());
   assert.strictEqual(EVENTS.filter((e) => e.kind === 'finished' && e.step === 'read').length, 1);
+});
+
+const WAITING_BEFORE = EVENTS.filter((e) => e.kind === 'waiting' && !('cause' in e));
+test('AC7.1: a waiting event may carry cause credential and an agent state, and agent needs cause', () => {
+  const base = WAITING_BEFORE[0];
+  assert.deepStrictEqual(validateEvent({ ...copy(base), cause: 'credential', agent: 'hub-unreachable' }), { ok: true, errors: [] });
+  assert.strictEqual(validateEvent({ ...copy(base), cause: 'other' }).ok, false);
+  assert.ok(validateEvent({ ...copy(base), agent: 'ok' }).errors.includes('agent is allowed only beside cause'));
+  assert.strictEqual(validateEvent({ ...copy(base), cause: 'credential' }).ok, true);
+  assert.strictEqual(validateEvent({ ...copy(base), cause: 'credential', agent: 'asleep' }).ok, false);
+  assert.strictEqual(validateEvent({ ...copy(base), cause: 7 }).ok, false);
+  assert.strictEqual(WAITING_BEFORE.length, 3);
+  for (const e of WAITING_BEFORE) assert.deepStrictEqual(validateEvent(e), { ok: true, errors: [] });
+  const added = EVENTS.filter((e) => e.kind === 'waiting' && 'cause' in e);
+  assert.deepStrictEqual(added.map((e) => [e.cause, e.agent]), [['credential', 'hub-unreachable']]);
+});
+test('AC10.1: release-1\'s waiting lines validate with the two new vocabularies in place', () => {
+  const frozen = parseEventLines(readText(path.join(__dirname, '..', '..', 'fixtures', 'engine', 'release-1', 'events.jsonl'))).map((p) => p.event).filter((e) => e.kind === 'waiting');
+  assert.ok(frozen.length > 0);
+  for (const e of frozen) assert.deepStrictEqual(validateEvent(e), { ok: true, errors: [] });
 });
 
 test('AC1.1: the example checkpoint validates', () => {
@@ -212,8 +239,8 @@ test('repo and item may be null; a null repo with an item fails', () => {
   assert.deepStrictEqual(validateEvent({ ...copy(refusedLine()), repo: null, item: null }).errors, refusedMessage);
   assert.deepStrictEqual(validateEvent({ ...copy(refusedLine()), repo: null }).errors.includes(refusedMessage[0]), true);
   assert.deepStrictEqual([FIELD_TYPES.event.repo, FIELD_TYPES.event.item], [['null', 'string'], ['null', 'integer']]);
-  // The waiting examples cover the repository and the machine.
-  assert.deepStrictEqual(waitingLines().map((e) => [e.repo === null, e.item === null]), [[false, false], [false, true], [true, true]]);
+  // The waiting examples cover an item, the repository and the machine (the last line is the credential wait on an item).
+  assert.deepStrictEqual(waitingLines().map((e) => [e.repo === null, e.item === null]), [[false, false], [false, true], [true, true], [false, false]]);
   for (const e of waitingLines()) assert.strictEqual(validateEvent(e).ok, true);
 });
 
@@ -684,4 +711,152 @@ test('STEPS: every step the engine names is one of the process data', () => {
   const known = S.knownSteps(S.loadProcess());
   for (const [name, { station, step }] of Object.entries(S.STEPS)) assert.ok(known.has(`${station}.${step}`), name);
   assert.deepStrictEqual(Object.keys(S.STEPS), ['ADMIT', 'CLAIM', 'WORKSPACE', 'IMPLEMENT', 'COMMIT', 'AFFECTED', 'READ', 'OPEN', 'CI', 'FACTS', 'LAND', 'CLEAN_UP']);
+});
+
+test('AC5.1: validateGithubIdentity fails for source keychain and for a missing chosenAt', () => {
+  assert.deepStrictEqual(validateGithubIdentity(IDENTITY), { ok: true, errors: [] });
+  assert.ok(validateGithubIdentity({ ...IDENTITY, source: 'keychain' }).errors.includes('source must be one of hub'));
+  const c = copy(IDENTITY); delete c.chosenAt;
+  assert.ok(validateGithubIdentity(c).errors.includes('chosenAt is required'));
+});
+test('AC6.1: validateRepositories fails for a bare name and a non-array, passes for an empty array', () => {
+  assert.deepStrictEqual(validateRepositories(['claude-tweaks']).errors, ['repositories[0] must be "owner/name"']);
+  for (const bad of [{}, 'thn-inc/claude-tweaks', null]) assert.deepStrictEqual(validateRepositories(bad).errors, ['repositories must be an array']);
+  assert.deepStrictEqual(validateRepositories([]), { ok: true, errors: [] });
+  assert.strictEqual(validateRepositories(['a/b', 'a/b/c']).ok, false);
+  // The engine's own slug rule (claim.js): letters, digits, _ . - in each part, and never a . or .. part.
+  for (const slug of ['a/b@c', 'a b/c', './x', 'x/..']) assert.strictEqual(validateRepositories([slug]).ok, false, slug);
+  assert.strictEqual(validateRepositories(['my.org/my_repo-2']).ok, true);
+});
+test('AC12.1: identity times must be ISO with a zone; unknown fields pass; the version rule holds', () => {
+  for (const t of ['tomorrow', 1765280345000, '2026-12-09T11:39:05', '2026-13-45T25:00Z']) {
+    assert.ok(validateGithubIdentity({ ...IDENTITY, chosenAt: t }).errors.some((e) => e.startsWith('chosenAt')), String(t));
+  }
+  assert.strictEqual(validateGithubIdentity({ ...IDENTITY, extra: { a: 1 } }).ok, true);
+  for (const v of [undefined, 0, 1.5, '1']) { const c = copy(IDENTITY); if (v === undefined) delete c.v; else c.v = v; assert.strictEqual(validateGithubIdentity(c).ok, false); }
+  assert.strictEqual(validateGithubIdentity({ ...IDENTITY, v: 2 }).ok, true);
+  assert.strictEqual(IDENTITY.v, VERSIONS.githubIdentity);
+});
+test('isIsoTime accepts Z and offsets, with or without seconds and fractions', () => {
+  for (const t of ['2026-12-09T11:39:05Z', '2026-12-09T11:39Z', '2026-12-09T11:39:05.123+01:00']) assert.strictEqual(isIsoTime(t), true, t);
+  for (const t of ['2026-12-09', '2026-12-09 11:39:05Z', '', null, 5]) assert.strictEqual(isIsoTime(t), false, String(t));
+  for (const t of ['2026-02-30T00:00:00Z', '2026-04-31T12:00Z', '2027-02-29T00:00:00Z']) assert.strictEqual(isIsoTime(t), false, t);
+  for (const t of ['2028-02-29T00:00:00Z', '2026-12-31T23:59:59Z', '0000-02-29T00:00:00Z']) assert.strictEqual(isIsoTime(t), true, t);
+  // A field out of range that the pattern lets through: month and day fail the day check, hour and minute fail Date.parse.
+  for (const t of ['2026-13-10T00:00Z', '2026-00-10T00:00Z', '2026-12-01T25:00Z', '2026-12-01T00:60Z']) assert.strictEqual(isIsoTime(t), false, t);
+});
+test('the identity and repository validators return, never throw, on a non-object', () => {
+  for (const bad of [null, [], 'x', 5]) assert.strictEqual(validateGithubIdentity(bad).ok, false);
+  for (const bad of [null, {}, 'x', 5]) assert.strictEqual(validateRepositories(bad).ok, false);
+});
+test('a non-string source fails the identity validator', () => {
+  assert.strictEqual(validateGithubIdentity({ ...IDENTITY, source: 5 }).ok, false);
+});
+test('AC2.1: validateGithubToken fails with any one of its seven fields removed, and for a level not read or write', () => {
+  assert.deepStrictEqual(validateGithubToken(TOKEN), { ok: true, errors: [] });
+  assert.doesNotMatch(TOKEN.token, /^(gh[pousr]_|github_pat_)|^[0-9a-f]{40}$/, 'the example token must not be shaped like a GitHub token');
+  assert.strictEqual(TOKEN_FILE_REQUIRED.length, 7);
+  for (const key of TOKEN_FILE_REQUIRED) { const c = copy(TOKEN); delete c[key]; assert.ok(validateGithubToken(c).errors.includes(`${key} is required`), key); }
+  for (const k of ['host', 'login', 'token']) assert.ok(validateGithubToken({ ...TOKEN, [k]: '' }).errors.includes(`${k} must be a non-empty string`), k);
+  assert.ok(validateGithubToken({ ...TOKEN, permissions: { ...TOKEN.permissions, checks: 'admin' } }).errors.includes('permissions.checks must be read or write'));
+});
+test('AC2.2: a token file with a seventh permission still passes the shape', () => {
+  assert.strictEqual(validateGithubToken({ ...TOKEN, permissions: { ...TOKEN.permissions, administration: 'write' } }).ok, true);
+});
+test('AC3.1: permissionsBeyond names a permission outside the six and a write where the set says read', () => {
+  assert.deepStrictEqual(permissionsBeyond({ ...TOKEN.permissions, administration: 'write' }), ['administration']);
+  assert.deepStrictEqual(permissionsBeyond({ ...TOKEN.permissions, metadata: 'write' }), ['metadata']);
+});
+test('permissionsBeyond names a level that is neither read nor write', () => {
+  assert.deepStrictEqual(permissionsBeyond({ ...TOKEN.permissions, metadata: 'admin' }), ['metadata']);
+  assert.deepStrictEqual(permissionsBeyond({ ...TOKEN.permissions, contents: 'admin' }), ['contents']);
+});
+test('AC3.2: permissionsMissing names a lacking permission and a read where the set says write', () => {
+  const p = copy(TOKEN.permissions); delete p.checks;
+  assert.deepStrictEqual(permissionsMissing(p), ['checks']);
+  assert.deepStrictEqual(permissionsMissing({ ...TOKEN.permissions, contents: 'read' }), ['contents']);
+});
+test('AC3.3: both helpers return an empty list for the example as shipped', () => {
+  assert.deepStrictEqual(permissionsBeyond(TOKEN.permissions), []);
+  assert.deepStrictEqual(permissionsMissing(TOKEN.permissions), []);
+  assert.deepStrictEqual(Object.keys(TOKEN.permissions).sort(), Object.keys(ENGINE_PERMISSIONS).sort());
+});
+test('the permission helpers use own keys only', () => {
+  assert.deepStrictEqual(permissionsBeyond(JSON.parse('{"__proto__":"write","toString":"read"}')), ['__proto__', 'toString']);
+  assert.deepStrictEqual(permissionsMissing({ constructor: 'write' }), Object.keys(ENGINE_PERMISSIONS));
+  // An inherited level is not a granted one.
+  assert.deepStrictEqual(permissionsMissing(Object.create({ ...ENGINE_PERMISSIONS })), Object.keys(ENGINE_PERMISSIONS));
+  assert.deepStrictEqual(permissionsMissing(null), Object.keys(ENGINE_PERMISSIONS));
+  assert.deepStrictEqual(permissionsBeyond(null), []);
+});
+test('AC12.1: the token file\'s expiresAt must be ISO with a zone, unknown fields pass at every level, and the version rule holds', () => {
+  for (const t of ['tomorrow', 1765280370000]) assert.ok(validateGithubToken({ ...TOKEN, expiresAt: t }).errors.some((e) => e.startsWith('expiresAt')));
+  assert.strictEqual(validateGithubToken({ ...TOKEN, extra: 1, permissions: { ...TOKEN.permissions, extra: 'read' } }).ok, true);
+  assert.strictEqual(validateGithubToken({ ...TOKEN, repo: 'claude-tweaks' }).ok, false);
+  for (const v of [undefined, 0, 1.5, '1']) { const c = copy(TOKEN); if (v === undefined) delete c.v; else c.v = v; assert.strictEqual(validateGithubToken(c).ok, false); }
+  assert.strictEqual(validateGithubToken({ ...TOKEN, v: 2 }).ok, true);
+  assert.strictEqual(TOKEN.v, VERSIONS.githubToken);
+  for (const bad of [null, [], 'x', 5]) assert.strictEqual(validateGithubToken(bad).ok, false);
+});
+test('AC13.1: no error of validateGithubToken carries a value from the file', () => {
+  const M = 'MARKER-7f3a-secret';
+  // A valid file whose every string value carries the marker; each variant then breaks exactly one field.
+  const marked = { ...copy(TOKEN), host: M, login: M, token: M, repo: `${M}/${M}` };
+  assert.deepStrictEqual(validateGithubToken(marked), { ok: true, errors: [] });
+  const variants = [];
+  for (const key of TOKEN_FILE_REQUIRED) { const c = copy(marked); delete c[key]; variants.push(c); }
+  for (const key of TOKEN_FILE_REQUIRED) variants.push({ ...copy(marked), [key]: key === 'v' ? M : 7 });
+  variants.push({ ...copy(marked), repo: M }, { ...copy(marked), expiresAt: M }, { ...copy(marked), permissions: { ...TOKEN.permissions, contents: M } });
+  for (const file of variants) {
+    const { ok, errors } = validateGithubToken(file);
+    assert.strictEqual(ok, false, JSON.stringify(Object.keys(file)));
+    for (const e of errors) assert.ok(!e.includes(M), e);
+  }
+});
+
+test('AC4.1: validateGithubTokenReport fails for a state, machine or list outside its vocabulary, and a refused entry with no error', () => {
+  assert.deepStrictEqual(validateGithubTokenReport(REPORT), { ok: true, errors: [] });
+  assert.strictEqual(validateGithubTokenReport({ ...REPORT, machine: 'gone' }).ok, false);
+  assert.strictEqual(validateGithubTokenReport({ ...REPORT, list: 'empty' }).ok, false);
+  const s = copy(REPORT); s.repos['thn-inc/claude-tweaks'].state = 'fine';
+  assert.strictEqual(validateGithubTokenReport(s).ok, false);
+  for (const bad of [5, null, ['ok']]) {
+    const b = copy(REPORT); b.repos['thn-inc/claude-tweaks'].state = bad;
+    assert.ok(validateGithubTokenReport(b).errors.some((e) => e.startsWith('repos["thn-inc/claude-tweaks"].state must be one of')), JSON.stringify(bad));
+  }
+  const r = copy(REPORT); delete r.repos['thn-inc/dispatch'].error;
+  assert.ok(validateGithubTokenReport(r).errors.includes('repos["thn-inc/dispatch"].error is required'));
+  const st = copy(REPORT); delete st.repos['thn-inc/dispatch'].status;
+  assert.ok(validateGithubTokenReport(st).errors.includes('repos["thn-inc/dispatch"].status is required'));
+});
+test('AC4.2: a report with no repositories passes', () => {
+  assert.strictEqual(validateGithubTokenReport({ ...REPORT, repos: {} }).ok, true);
+});
+test('AC12.2: an ok entry without since or without at fails', () => {
+  for (const key of ['since', 'at']) {
+    const c = copy(REPORT); delete c.repos['thn-inc/claude-tweaks'][key];
+    assert.ok(validateGithubTokenReport(c).errors.includes(`repos["thn-inc/claude-tweaks"].${key} is required`), key);
+  }
+});
+test('AC12.1: report times must be ISO with a zone, unknown fields pass at every level, and the version rule holds', () => {
+  for (const t of ['tomorrow', 1765281002000]) {
+    assert.strictEqual(validateGithubTokenReport({ ...REPORT, writtenAt: t }).ok, false);
+    for (const key of ['since', 'at']) {
+      const c = copy(REPORT); c.repos['thn-inc/claude-tweaks'][key] = t; assert.strictEqual(validateGithubTokenReport(c).ok, false, key);
+    }
+  }
+  const x = copy(REPORT); x.extra = 1; x.repos['thn-inc/dispatch'].extra = 1; x.repos['thn-inc/dispatch'].githubStatus = 403;
+  assert.strictEqual(validateGithubTokenReport(x).ok, true);
+  for (const v of [undefined, 0, 1.5, '1']) { const c = copy(REPORT); if (v === undefined) delete c.v; else c.v = v; assert.strictEqual(validateGithubTokenReport(c).ok, false); }
+  assert.strictEqual(validateGithubTokenReport({ ...REPORT, v: 2 }).ok, true);
+  assert.strictEqual(REPORT.v, VERSIONS.githubTokenReport);
+});
+test('a report entry with a bad key, a non-object value or a non-number status fails, and any error code passes', () => {
+  assert.ok(validateGithubTokenReport({ ...REPORT, repos: { 'claude-tweaks': entry('thn-inc/claude-tweaks') } }).errors.includes('repos["claude-tweaks"] must be keyed by "owner/name"'));
+  assert.ok(validateGithubTokenReport({ ...REPORT, repos: { 'a/b': 'ok' } }).errors.includes('repos["a/b"] must be an object'));
+  const s = copy(REPORT); s.repos['thn-inc/dispatch'].status = '404'; assert.strictEqual(validateGithubTokenReport(s).ok, false);
+  const g = copy(REPORT); g.repos['thn-inc/dispatch'].githubStatus = 'x'; assert.strictEqual(validateGithubTokenReport(g).ok, false);
+  const e = copy(REPORT); e.repos['thn-inc/dispatch'].error = 'some_new_code'; assert.strictEqual(validateGithubTokenReport(e).ok, true);
+  const n = copy(REPORT); n.repos['thn-inc/dispatch'].error = 5; assert.strictEqual(validateGithubTokenReport(n).ok, false);
+  for (const bad of [null, [], 'x', 5]) assert.strictEqual(validateGithubTokenReport(bad).ok, false);
 });

@@ -145,3 +145,9 @@ test('a stored entry of the wrong shape throws the named error instead of being 
   fs.writeFileSync(path.join(dir, 'repositories.json'), '[{"slug":"x/y"}]');
   assert.throws(() => paths.addRepository(dir, 'a/b'), (e) => e.code === 'ENGINE_REPOSITORIES_UNREADABLE');
 });
+
+test('AC11.1: readRepositories still returns a list holding a string that is not owner/name', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'repositories.json'), '["claude-tweaks","a/b"]');
+  assert.deepStrictEqual(paths.readRepositories(dir), ['claude-tweaks', 'a/b']);
+});
