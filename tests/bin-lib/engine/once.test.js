@@ -13,8 +13,8 @@
 //   AC5.1  a card over 4,000 characters is refused ...................... 'AC5.1: ...'
 //   AC5.2  an issue body over its limit is refused at admit ............. 'AC5.2: ...'
 //   AC6.1  the claim carries one year and is not stale after 72 hours ... 'AC6.1: ...'
-//   AC7.1  no allowance file: the storyboard 12 refusal, no worker ...... 'AC7.1: ...'
-//   AC7.2  --unchecked runs it .......................................... 'AC7.2: ...'
+//   #6392 AC1.1  --unchecked is an unknown flag ........................ '#6392 AC1.1: ...'
+//   AC7.1  no allowance file: the hand run waits and says why ........... 'AC7.1: ...'
 //   AC8.1  the engine starts no process for the test command ............ 'AC8.1: ...' (with child_process's start functions throwing)
 //   AC9.1  an engine already runs: exactly one line and exit ............ 'AC9.1: ...'
 const test = require('node:test');
@@ -230,25 +230,35 @@ test('AC6.1: the claim written for an engine item carries one year and v6\'s isS
 
 // ---- AC7.1, AC7.2 ----
 
-test('AC7.1: a hand run with no allowance file prints the storyboard 12 refusal and exits without starting a worker', async (t) => {
-  const w = world(t, { allowance: false });
+test('#6392 AC1.1: engine once #N --unchecked is refused as an unknown flag with the usage line', async (t) => {
+  const w = world(t);
   const { deps, out } = cli(w);
-  assert.strictEqual(await engine.run(['once', '#7'], deps), 1);
-  assert.strictEqual(text(out), 'refused: no allowance file. The engine cannot see how much room account primary has.\nRun it anyway, against your own share:  engine once #7 --unchecked\n');
+  assert.strictEqual(await engine.run(['once', '#7', '--unchecked'], deps), 2);
+  assert.strictEqual(text(out), 'usage: engine once [#N ...] (unknown argument: --unchecked)\n');
+  for (const f of ['lock', 'named-items.json', 'requests', 'events.jsonl']) assert.ok(!fs.existsSync(path.join(w.dir, f)), `${f} was left`);
+  assert.strictEqual(w.blobs.size, 0);
+  // while an engine runs, the flag is no more taken
+  const w2 = world(t);
+  w2.alivePids.add(7777);
+  assert.strictEqual(lock.acquire({ dir: w2.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w2.now) }).held, true);
+  const b = cli(w2);
+  assert.strictEqual(await engine.run(['once', '--unchecked'], b.deps), 2);
+  assert.strictEqual(text(b.out), 'usage: engine once [#N ...] (unknown argument: --unchecked)\n');
+  assert.ok(!fs.existsSync(path.join(w2.dir, 'requests')));
+});
+
+test('AC7.1: a hand run with no allowance file waits, says why once, and starts no worker', async (t) => {
+  const w = world(t, { allowance: false });
+  const c = cli(w, { sleep: async () => { c.state.handler('SIGINT'); } });
+  assert.strictEqual(await engine.run(['once', '#7'], c.deps), 130, text(c.out));
+  assert.strictEqual(c.out.length, 2, text(c.out));
+  assert.strictEqual(c.out[0], 'no engine is running on this machine: this terminal is the engine until it exits\n');
+  // the printed line names the real path of the allowance file
+  assert.strictEqual(c.out[1], `#7 waiting (no-allowance): starting no worker: there is no allowance file at ${path.join(w.dir, 'allowance.json')}; the engine cannot see how much room account primary has\n`);
+  assert.ok(!c.out.some((l) => l.startsWith('refused')));
   assert.strictEqual(w.launches.length, 0);
   assert.strictEqual(w.testRuns.length, 0);
   assert.strictEqual(w.blobs.size, 0, 'nothing claimed');
-  for (const f of ['lock', 'named-items.json', 'events.jsonl', 'items']) assert.ok(!fs.existsSync(path.join(w.dir, f)), `${f} was left`);
-});
-
-test('AC7.2: --unchecked runs it', async (t) => {
-  const w = world(t, { allowance: false });
-  w.queue.push(edit());
-  const { deps, out } = cli(w);
-  assert.strictEqual(await engine.run(['once', '#7', '--unchecked'], deps), 0, text(out));
-  assert.strictEqual(w.launches.length, 1);
-  assert.strictEqual(w.cp().tested, true);
-  assert.ok(text(out).startsWith('no engine is running on this machine'));
 });
 
 // ---- AC8.1 ----
@@ -313,7 +323,7 @@ test('AC9.1: when an engine already runs, engine once #N prints exactly one line
   assert.ok(out[0].startsWith('handed to the running engine (since 10:00)') && out[0].endsWith('\n') && out[0].split('\n').length === 2, out[0]);
   const requests = fs.readdirSync(path.join(w.dir, 'requests'));
   assert.strictEqual(requests.length, 1);
-  assert.deepStrictEqual(JSON.parse(readText(path.join(w.dir, 'requests', requests[0]))), { repo: SLUG, numbers: [7], unchecked: false });
+  assert.deepStrictEqual(JSON.parse(readText(path.join(w.dir, 'requests', requests[0]))), { repo: SLUG, numbers: [7] });
   assert.strictEqual(w.launches.length, 0);
   assert.strictEqual(w.blobs.size, 0);
   assert.ok(!fs.existsSync(path.join(w.dir, 'events.jsonl')));

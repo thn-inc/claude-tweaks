@@ -198,7 +198,7 @@ function world(t, opts = {}) {
   });
   w.ctx = (extra = {}) => ({
     github: w.github, slug: SLUG, number: 7, dir, account: { name: 'primary', source: 'default' }, runId: '2026-11-30T100000-engine-7', now: () => new Date(w.now),
-    mode: 'named', process: shapes.loadProcess(), unchecked: false, machine: MACHINE, machineId: MACHINE_ID, ...extra,
+    mode: 'named', process: shapes.loadProcess(), machine: MACHINE, machineId: MACHINE_ID, ...extra,
   });
   w.itemDir = path.join(dir, 'items', 'widgets-7');
   w.workDir = path.join(w.itemDir, 'work');

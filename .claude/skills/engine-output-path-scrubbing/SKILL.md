@@ -1,0 +1,47 @@
+---
+name: engine-output-path-scrubbing
+description: Use when adding or changing engine text that can hold a path on this machine — a `waiting` or `held` event, a printed waiting, held or fault line, a `waitingText` case, a setup fault's message — in `plugin/bin/lib/engine/` or `plugin/bin/engine.js`, or a test that asserts such text. Covers the two audiences (events leave the machine, the terminal line is for the person at the keyboard), which scrubber each uses, why callers hand `waitFor` the unscrubbed text, and how to assert a scrubbed path portably. Keywords - engine, scrub, pathScrubber, sayScrub, <engine folder>, ~, waitFor, waitSetup, waitingText, hold, faulted, event text, terminal line, allowance path.
+---
+
+# Engine output path scrubbing
+
+## Overview
+
+One engine text often has two renderings. The `waiting` or `held` event leaves the machine (other repositories and readers copy the events files), so it holds no path of this machine. The line printed to the terminal is for the person who has to fix something, so it keeps the path they must act on. #6392 decided this for the waiting line after the per-task review had first accepted the fully scrubbed form, which hid the allowance file the person was meant to write.
+
+## Key Patterns
+
+### Two scrubbers on the item state
+
+`makeState` in `plugin/bin/lib/engine/item-state.js` builds both from `pathScrubber`:
+
+| Scrubber | Replaces | Used for |
+|---|---|---|
+| `s.scrub` | the engine folder with `<engine folder>`, the home with `~` (longest root first; real and given forms; a root cut by an earlier `...` is dropped) | every event's `text`, and any other field written into an event (`question` on a gap hold) |
+| `s.sayScrub` | the home with `~` only | the printed `waiting (...)` line in `waitFor` |
+
+### Hand `waitFor` the unscrubbed text
+
+`waitFor` scrubs twice from the same input: `s.scrub` for the event, `s.sayScrub` for the line. Text that a caller already passed through `s.scrub` reaches the terminal as `<engine folder>/...`, and the person cannot act on it. `failure` in `plugin/bin/lib/engine/run-item.js` therefore hands `waitSetup` `faultText(err)`, not its own scrubbed `text`. A new caller of `waitFor` or `waitSetup` does the same.
+
+### Not every printed line has the split yet
+
+`hold` and `faulted` print the same `s.scrub` text the event carries. A new held or fault line that must name a file for the person to fix needs the same decision `waitFor` made; do not assume the terminal already shows the real path.
+
+### Assert the scrubbed path with the platform's separator
+
+The scrubber swaps only the root, so the rest of the path keeps the native separator. Build the expected event text with `path.join('<engine folder>', 'allowance.json')` and the expected line with `path.join(dir, 'allowance.json')`, never a literal `/` (`tests/bin-lib/engine/allowance.test.js`; a literal `/` was red on win32 in #6392's review).
+
+## Anti-Patterns
+
+| Pattern | Why It Fails in This Project |
+|---|---|
+| Scrubbing text before passing it to `waitFor` or `waitSetup` | The terminal line loses the path the person needs; the event was already scrubbed by `waitFor` |
+| Printing `s.sayScrub` text into an event field | The engine folder's real location (and anything outside home, unscrubbed) leaves the machine; events promise `<engine folder>` (`item-state.js` header) |
+| Reading a task brief's "scrubbed like every engine line" as overriding an acceptance criterion that names a path | It decided #6392's Task 3 the wrong way; the criterion wins, and the event and line are scrubbed differently |
+
+## Reference
+
+- Code: `plugin/bin/lib/engine/item-state.js` (`pathScrubber`, `makeState`, `waitFor`, `waitSetup`, `hold`, `faulted`), `plugin/bin/lib/engine/allowance.js` (`waitingText`, `allowanceWait`), `plugin/bin/lib/engine/run-item.js` (`failure`)
+- Tests: `tests/bin-lib/engine/allowance.test.js`, `tests/bin-lib/engine/run-item.test.js`
+- Related skills: `engine-crash-and-signal-tests` (the step machine's stop and crash rules), `windows-checkout-test-parity` (separators in expected paths)
