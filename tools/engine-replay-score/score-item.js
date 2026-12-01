@@ -20,6 +20,7 @@ const paths = require('../../plugin/bin/lib/engine/paths');
 const admit = require('../../plugin/bin/lib/engine/admit');
 const { parseProjectCard, TOKEN_KINDS } = require('../../plugin/bin/lib/engine/shapes');
 const worker = require('../../plugin/bin/lib/engine/worker');
+const tries = require('../../plugin/bin/lib/engine/tries');
 
 const CARD_FILE = path.join('.claude-tweaks', 'project-card.yml');
 const IDENTITY = { name: 'replay', email: 'replay@localhost' };
@@ -97,6 +98,46 @@ function sumTokens(...blocks) {
     out[kind] = blocks.reduce((n, b) => n + ((b && b.tokens && Number.isFinite(b.tokens[kind])) ? b.tokens[kind] : 0), 0);
   }
   return out;
+}
+
+// The Review step as the engine runs it (run-item's reviewPhase and judgeReview): up to the step's `tries`, an invalid
+// reply, a dead worker or a silence uses a try and the next starts fresh, a ceiling's next try is handed the earlier
+// try's account, and a fault or a stop is never tried again. -> { reply, name, blocks }: every try's worker block.
+async function reviewTries({ reviewCtx, diff, workDir, signal, stepTries, overLimit }) {
+  const ends = [];
+  const blocks = [];
+  let why = null;
+  for (;;) {
+    const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepTries });
+    if (verdict.kind !== 'next') stop(`the Review worker gave no usable reply in ${ends.length} tries (${why})`);
+    const material = { diff };
+    const earlier = ends[ends.length - 1];
+    if (verdict.continued && earlier.account) material['earlier-try'] = earlier.account;
+    const read = await step('Review', () => review.runReview({ ctx: reviewCtx, try: ends.length + 1, material, signal }));
+    if (read.refused) stop(overLimit);
+    if (read.setupFault) stop(`the Review worker gave no usable reply (${read.detail})`);
+    if (read.outcome === 'died' && read.reason === 'launch-error') stop(`the Review worker gave no usable reply (${read.detail || 'it could not be started'})`);
+    if (read.outcome === 'interrupted' && read.reason !== 'silence') stop(`the Review worker gave no usable reply (${read.outcome})`);
+    blocks.push(read.block);
+    if (read.outcome === 'ended' && read.reply && read.reply.ok !== false) return { reply: read.reply, name: read.name, blocks };
+    let entry;
+    if (read.outcome === 'interrupted') entry = { outcome: 'interrupted', reason: 'silence', card: null };
+    else if (read.outcome === 'died') entry = { outcome: 'died', reason: read.reason, card: null };
+    else if (read.outcome === 'ceiling') entry = { outcome: 'ceiling', reason: read.reason, card: 'none' };
+    else entry = { outcome: 'ended', reason: null, card: 'invalid' };
+    why = read.outcome === 'ended' ? (read.reply ? read.reply.why : 'no reply') : `${read.outcome}${read.reason ? ` (${read.reason})` : ''}`;
+    ends.push(entry);
+    if (tries.familyOf(entry) === 'ceiling' && ends.length < stepTries) {
+      entry.account = tries.accountOf({ outputFile: read.outputFile, workDir, outcome: entry.outcome, reason: entry.reason, card: entry.card, block: read.block });
+    }
+  }
+}
+
+// The silent ends at the end of `ends`, as the engine's `restarts.silences` counts them.
+function silencesInARow(ends) {
+  let k = 0;
+  for (let i = ends.length - 1; i >= 0 && tries.familyOf(ends[i]) === 'silence'; i -= 1) k += 1;
+  return k;
 }
 
 async function score({ item, root, scratch, proc, card, models, deps, signal }) {
@@ -179,18 +220,14 @@ async function score({ item, root, scratch, proc, card, models, deps, signal }) 
     return text;
   });
   const reviewCtx = { ...ctx, model: models.read.model, effort: models.read.effort, card: built.card && built.card.text ? built.card.text : null };
-  const read = await step('Review', () => review.runReview({ ctx: reviewCtx, try: 1, material: { diff }, signal }));
-  if (read.refused) stop(overLimit);
-  if (read.setupFault) stop(`the Review worker gave no usable reply (${read.detail})`);
-  if (read.outcome !== 'ended') stop(`the Review worker gave no usable reply (${read.outcome})`);
-  if (!read.reply || read.reply.ok === false) stop(`the Review worker gave no usable reply (${read.reply ? read.reply.why : 'no reply'})`);
+  const read = await reviewTries({ reviewCtx, diff, workDir, signal, stepTries: review.readStep(proc).tries, overLimit });
   const found = await step('Review', () => findings.mergePass(null, read.reply.reply, { hunks: findings.hunksOf(diff), worker: read.name, workDir }));
 
   // 8. the line
   const changed = tree.changed;
   return {
     item: n, testsFirstTime, filesChanged: changed, filesBesideMerged: changed.filter((f) => !item.mergedFiles.includes(f)),
-    tokens: sumTokens(built.block, read.block), findings: found,
+    tokens: sumTokens(built.block, ...read.blocks), findings: found,
   };
 }
 

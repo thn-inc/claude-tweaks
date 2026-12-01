@@ -137,7 +137,39 @@ test('AC4.1: each failure is a reason, never a throw', async () => {
   assert.deepStrictEqual((await score({ runner: launchError })).r, { notRun: 'the test command could not run on its commit: the sandbox could not start' });
   let why;
   try { JSON.parse('not json'); } catch (err) { why = err.message; }
-  assert.deepStrictEqual((await score({ launcher: fakeLauncher({ reply: 'not json' }) })).r, { notRun: `the Review worker gave no usable reply (the reply is not JSON: ${why})` });
+  assert.deepStrictEqual((await score({ launcher: fakeLauncher({ reply: 'not json' }) })).r, { notRun: `the Review worker gave no usable reply in 2 tries (the reply is not JSON: ${why})` });
+});
+
+test("Review takes the engine's tries: a reply that is not JSON is tried again, fresh, and both tries' tokens count", async () => {
+  let n = 0;
+  const launcher = fakeLauncher({ reply: () => { n += 1; return n === 1 ? 'not json' : reviewReply(); } });
+  const { r } = await score({ launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const reviews = launcher.calls.filter((c) => c.name.startsWith('review-'));
+  assert.strictEqual(reviews.length, 2);
+  assert.ok(!reviews[1].input.includes('### earlier-try'), 'a try after an invalid reply starts fresh');
+  assert.deepStrictEqual(r.line.tokens, { input: 30, output: 6, cacheWrite: 9, cacheRead: 12 });
+  assert.strictEqual(r.line.findings.findings[0].where, 'src/a.js:2');
+});
+
+test("Review's tries: a ceiling is continued with the earlier try's account; a stop is never tried again", async () => {
+  let n = 0;
+  const ceilingThenPass = fakeLauncher({ reply: () => reviewReply() });
+  const launch = ceilingThenPass;
+  const wrapped = async (opts) => {
+    const res = await launch(opts);
+    if (opts.name.startsWith('review-')) { n += 1; if (n === 1) return { ...res, outcome: 'ceiling', reason: 'turns' }; }
+    return res;
+  };
+  wrapped.calls = launch.calls;
+  const { r } = await score({ launcher: wrapped });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const reviews = launch.calls.filter((c) => c.name.startsWith('review-'));
+  assert.strictEqual(reviews.length, 2);
+  assert.ok(reviews[1].input.includes('The earlier try reached its turns ceiling'), reviews[1].input.slice(-400));
+  const stopped = fakeLauncher({ review: { outcome: 'interrupted', reason: 'signal' } });
+  assert.deepStrictEqual((await score({ launcher: stopped })).r, { notRun: 'the Review worker gave no usable reply (interrupted)' });
+  assert.strictEqual(stopped.calls.filter((c) => c.name.startsWith('review-')).length, 1);
 });
 
 test('AC4.1: a throw inside a step is a reason', async () => {
