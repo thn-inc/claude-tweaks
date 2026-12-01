@@ -195,3 +195,115 @@ test('no loop item yet', () => {
   assert.strictEqual(report.itemFacts(read([]).events).now, null);
   assert.strictEqual(report.itemFacts([]).now, null);
 });
+
+// ---- Task 2: points come from one function; the inputs are read from the folder ----
+const { stripComments, stripperVerdict, STRIPPER_VERDICT_MESSAGES } = require('../../helpers/strip-comments');
+const { readText } = require('../../helpers/read-skill');
+const EXAMPLE_WEIGHTS = JSON.parse(readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'weights.json')));
+const worker = (fields) => ({ model: 'sonnet', effort: 'medium', turns: 1, firstTurn: 1, tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }, ...fields });
+const withWorker = (fields) => ev('finished', { worker: worker(fields) });
+const M = 1e6;
+
+test('points come from pointsOf: a sonnet block with 1,000,000 output tokens weighs 0.8', () => {
+  const e = withWorker({ tokens: { input: 0, output: M, cacheWrite: 0, cacheRead: 0 } });
+  const out = report.weigh([e], EXAMPLE_WEIGHTS);
+  assert.ok(Math.abs(out.perEvent.get(e).points - 0.8) < 1e-9);
+  assert.strictEqual(out.perEvent.get(e).tokens, M);
+  assert.ok(Math.abs(out.perEvent.get(e).byKind.output - 0.8) < 1e-9);
+  assert.deepStrictEqual(out.unweighted, []);
+});
+
+test('byModel keys are weighed by family', () => {
+  const e = withWorker({ byModel: { 'claude-opus-4-1': { input: 0, output: M, cacheWrite: 0, cacheRead: 0 } } });
+  const out = report.weigh([e], EXAMPLE_WEIGHTS);
+  assert.ok(Math.abs(out.perEvent.get(e).points - 1.35) < 1e-9);
+});
+
+test('a model with no full weight entry adds no points and is named', () => {
+  const e = withWorker({ byModel: { 'claude-haiku-4': { input: 10, output: 0, cacheWrite: 0, cacheRead: 5 } } });
+  const out = report.weigh([e], EXAMPLE_WEIGHTS);
+  assert.strictEqual(out.perEvent.get(e).points, 0);
+  assert.deepStrictEqual(out.unweighted, ['haiku/cacheRead', 'haiku/input']);
+});
+
+test('no weights: tokens only', () => {
+  const e = withWorker({ tokens: { input: 3, output: 4, cacheWrite: 0, cacheRead: 5 } });
+  const row = report.weigh([e, ev('held')], null).perEvent.get(e);
+  assert.strictEqual(row.points, null);
+  assert.deepStrictEqual(row.byKind, { input: 3, output: 4, cacheWrite: 0, cacheRead: 5 });
+  assert.strictEqual(row.tokens, 12);
+});
+
+test('an event with no worker block is not weighed', () => {
+  const held = ev('held');
+  assert.strictEqual(report.weigh([held], EXAMPLE_WEIGHTS).perEvent.has(held), false);
+});
+
+test('inputs: missing, invalid and valid files', () => {
+  const dir = tmp();
+  const none = report.readInputs(dir);
+  assert.deepStrictEqual(none.weights, { missing: true });
+  assert.deepStrictEqual(none.baseline, { missing: true });
+  assert.strictEqual(none.eventsText, '');
+  fs.writeFileSync(path.join(dir, 'weights.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'baseline.json'), 'not json');
+  fs.writeFileSync(path.join(dir, 'events.jsonl'), 'x\n');
+  const bad = report.readInputs(dir);
+  assert.match(bad.weights.invalid, /required/);
+  assert.ok(typeof bad.baseline.invalid === 'string' && bad.baseline.invalid.length > 0);
+  assert.strictEqual(bad.eventsText, 'x\n');
+  fs.writeFileSync(path.join(dir, 'weights.json'), JSON.stringify(EXAMPLE_WEIGHTS));
+  assert.deepStrictEqual(report.readInputs(dir).weights, { ok: EXAMPLE_WEIGHTS });
+});
+
+// AC5.1. Scope (spec Planning Decisions): plugin/bin/ and tools/. Recall limits: a name reached through a computed
+// property or a string-built require is not seen; the scan reads the names as words in stripped text.
+const WEIGHTS_READERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/shapes.js']);
+const POINTS_USERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/baseline.js']);
+const ALLOWED = {
+  'tools/engine-baseline.js': 'computes the baseline with the same weights (storyboard 15); its points still come from baseline.js pointsOf',
+};
+// A file that is not CommonJS cannot be judged by the stripper's compile oracle; it is scanned as raw text instead
+// (comments included, so the scan only over-reports). Removal condition: the file stops being an ES module.
+const RAW_SCANNED = new Set(['tools/review-replay/replay.workflow.js']);
+const walkJs = (dir, out = []) => {
+  for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, d.name);
+    if (d.isDirectory()) { if (d.name !== 'node_modules') walkJs(p, out); } else if (d.name.endsWith('.js')) out.push(p);
+  }
+  return out;
+};
+function scanPoints(name, raw) {
+  let stripped = stripComments(raw);
+  const offenders = [];
+  const verdict = stripperVerdict(raw, stripped);
+  if (verdict === 'unparseable' && RAW_SCANNED.has(name)) stripped = raw;
+  else if (verdict !== 'ok') offenders.push(`${name}: ${STRIPPER_VERDICT_MESSAGES[verdict]}`);
+  if (/\bvalidateWeights\b/.test(stripped) && !WEIGHTS_READERS.has(name) && !Object.hasOwn(ALLOWED, name)) offenders.push(`${name}: names validateWeights`);
+  if (/\bpointsOf\b/.test(stripped) && !POINTS_USERS.has(name)) offenders.push(`${name}: names pointsOf`);
+  return offenders;
+}
+
+test('AC5.1: points are computed in one function only', () => {
+  const files = [...walkJs(path.join(ROOT, 'plugin', 'bin')), ...walkJs(path.join(ROOT, 'tools'))];
+  const offenders = [];
+  const texts = new Map();
+  for (const file of files) {
+    const name = path.relative(ROOT, file).split(path.sep).join('/');
+    const raw = readText(file);
+    texts.set(name, raw);
+    offenders.push(...scanPoints(name, raw));
+  }
+  assert.deepStrictEqual(offenders, []);
+  assert.ok(files.length >= 100, `only ${files.length} files walked; the walk stopped finding the tree`);
+  const mine = stripComments(texts.get('plugin/bin/lib/engine/report.js'));
+  assert.match(mine, /\bvalidateWeights\b/);
+  assert.match(mine, /\bpointsOf\b/);
+  for (const name of Object.keys(ALLOWED)) assert.ok(texts.has(name), `${name} is allowed by name but does not exist`);
+});
+
+test('AC5.1 go-red: the matcher flags a planted weights import and ignores a comment', () => {
+  assert.strictEqual(scanPoints('plugin/bin/lib/engine/status.js', "const { validateWeights } = require('./shapes');").length, 1);
+  assert.strictEqual(scanPoints('plugin/bin/lib/engine/status.js', '/* validateWeights */').length, 0);
+  assert.strictEqual(scanPoints('plugin/bin/lib/engine/status.js', 'const p = pointsOf(t, w);').length, 1);
+});
