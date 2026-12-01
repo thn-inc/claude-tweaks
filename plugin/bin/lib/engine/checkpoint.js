@@ -16,7 +16,7 @@
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
 // starts, startTree, startCard, ends, engine, bootId, committing, held, tested, pending, ciOnMain, question,
-// lastAnswer, mergeCommit, allowed, asked, ending, updating, asking; and restarts as a map of "station.step" (plus "silences") to a
+// lastAnswer, mergeCommit, allowed, asked, ending, updating, stopPending, asking; and restarts as a map of "station.step" (plus "silences") to a
 // non-negative integer. `startCard` is the card the next or running step starts from (null: it starts with none),
 // written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is the boot of the last
 // `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of.
@@ -56,6 +56,7 @@ const ADDITIVE = Object.freeze({
   asked: [isCount, 'a non-negative integer'],
   ending: [orNull((v) => ['stop', 'grant-removed', 'take-out'].includes(v)), 'null, stop, grant-removed or take-out'],
   updating: [orNull(isStr), 'a string or null'],
+  stopPending: [orNull((v) => v === true), 'null or true'],
   asking: [orNull((v) => isObject(v) && Number.isInteger(v.ask) && v.ask >= 1 && HELD_REASONS.includes(v.reason)), 'null or {ask, reason} with an integer ask of 1 or more and a held reason'],
 });
 

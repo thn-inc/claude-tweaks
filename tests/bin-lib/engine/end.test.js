@@ -72,12 +72,17 @@ test('a repeated end posts one closing comment and closes once', (t) => {
   assert.strictEqual(fs.existsSync(w.itemDir), false);
 });
 
-test('an ending whose question is still set (a stop answer\'s move, then a kill) writes the stopped event once', (t) => {
+test('an ending with stopPending (a stop\'s move, then a kill) writes the stopped event once; with neither, none', (t) => {
   const { w, s, cp } = seeded(t);
-  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...checkpoint.readCheckpoint(w.itemDir), ending: 'stop' }));
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...checkpoint.readCheckpoint(w.itemDir), ending: 'stop', stopPending: true, question: null }));
   const r = endWithoutMerge(s, cp, { why: 'stop', where: WHERE, removeReady: true });
   assert.strictEqual(r.end, 'stopped');
   assert.deepStrictEqual(stoppedEvents(w).map((e) => [e.reason, e.step]), [['stop', 'facts']]);
+  // a question still recorded beside ending is not a lost event by itself
+  const other = seeded(t);
+  fs.writeFileSync(path.join(other.w.itemDir, 'checkpoint.json'), JSON.stringify({ ...checkpoint.readCheckpoint(other.w.itemDir), ending: 'stop' }));
+  endWithoutMerge(other.s, other.cp, { why: 'stop', where: WHERE, removeReady: true });
+  assert.strictEqual(stoppedEvents(other.w).length, 0);
 });
 
 test('a release whose label could not be removed is said in one line, and the folder goes', (t) => {

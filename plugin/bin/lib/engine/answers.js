@@ -84,10 +84,9 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
 // before the move it reports: a fault leaves no false reply, and a kill between the reply and the move repeats the move,
 // never the reply. The move advances `lastAnswer` (or ends the hold), so an answer carried out is never read again.
 //
-// The move of each word leaves a checkpoint that goes on by itself after a kill. `question` stays set until the answer's
-// last event is written, so a kill between two moves loses no event:
-//   stop    one move: `decided`, `ending: stop`, the hold cleared; then end.endWithoutMerge, whose move writes `stopped` and
-//           clears `question` (drive repeats an ending, and a repeat that still finds `question` writes that `stopped`).
+// The move of each word leaves a checkpoint that goes on by itself after a kill, and a kill between two moves loses no event:
+//   stop    one move: `decided`, `ending: stop`, `stopPending`, the hold cleared; then end.endWithoutMerge, whose move writes
+//           `stopped` and clears both (drive repeats an ending, and a repeat that still finds `stopPending` writes that event).
 //   change  the trip back first (its move clears the hold and carries `lastAnswer`), then the `decided` event, which clears
 //           `question` (a pass that finds `question` with no hold and no ending writes that `decided`: finishDecided).
 //   merge   one move: `decided`, `allowed`, and `last` merge · facts (main has not moved: the next pass lands) or a passed
@@ -135,15 +134,12 @@ function replier(s, all, me, where) {
 }
 
 // The end of a stop, an answer or a hand action: one move with `decided` and `ending`, then the end every item without a
-// merge has (its `stopped` event, the pull request closed, `ready` removed, the branch kept). `question` is left for the
-// end's own move to clear: a held item's repeat that finds it set writes the `stopped` event a kill took. A stop of an item
-// that was not held (a hand action before facts) has no question to keep, and there a kill between the two moves still
-// loses the `stopped` line, never the end.
+// merge has (its `stopped` event, the pull request closed, `ready` removed, the branch kept). The first move sets
+// `stopPending` and the end's own move, which writes `stopped`, clears it: a repeat of the ending that still finds it set
+// writes the `stopped` event a kill took between the two, held item or not.
 function stopItem(s, where, patch = {}) {
   const { checkpoint, end, state } = lazy();
-  const cp = checkpoint.readCheckpoint(s.itemDir);
-  state.mv(s, { held: null, ending: 'stop', ...patch }, decidedEvent(where, 'stop'));
-  if (!cp.question) state.mv(s, {}, { kind: 'stopped', ...where, reason: 'stop' });
+  state.mv(s, { held: null, ending: 'stop', stopPending: true, ...patch }, decidedEvent(where, 'stop'));
   return end.endWithoutMerge(s, checkpoint.readCheckpoint(s.itemDir), { why: 'stop', where, removeReady: true });
 }
 

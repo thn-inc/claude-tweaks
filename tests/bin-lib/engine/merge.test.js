@@ -845,6 +845,19 @@ test('a kill between an answer\'s two moves loses no event', async (t) => {
     assert.deepStrictEqual(kinds(w, 'stopped').map((e) => [e.reason, e.step]), [['stop', 'facts']]);
     assert.deepStrictEqual([decisions(w).length, replies(w).length], [1, 1]);
   });
+  await t.test('a hand close of an item that was not held: the repeat writes the stopped event', async (tt) => {
+    const w = await opened(tt);
+    w.pulls.get(PR).state = 'closed';
+    w.prEvents.set(PR, [{ id: 2, event: 'closed', actor: BOSS, created_at: '2026-12-17T09:00:00Z' }]);
+    assert.strictEqual(w.cp().held, undefined);
+    const killed = await go(w, { ctx: { now: dyingNow(w, () => decisions(w).length === 1 && kinds(w, 'stopped').length === 0) } });
+    assert.notStrictEqual(killed.end, 'stopped');
+    assert.deepStrictEqual([decisions(w).length, kinds(w, 'stopped').length, w.cp().ending, w.cp().stopPending], [1, 0, 'stop', true]);
+    const r = await go(w);
+    assert.deepStrictEqual([r.end, r.reason], ['stopped', 'stop'], JSON.stringify(r));
+    assert.deepStrictEqual(kinds(w, 'stopped').map((e) => [e.reason, e.step]), [['stop', 'open']]);
+    assert.deepStrictEqual([decisions(w).length, replies(w).length, fs.existsSync(w.itemDir)], [1, 1, false]);
+  });
   await t.test('change: the repeat writes the decided event', async (tt) => {
     const w = await heldGuarded(tt);
     comment(w, '/answer change keep the old workflow');

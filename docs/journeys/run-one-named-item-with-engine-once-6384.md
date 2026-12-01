@@ -45,7 +45,7 @@ files:
 - **URL:** the lines `admitted · claimed · branch ...`, `build · implement    worker started ...`, `build · commit       pushed ...`, `test · affected      passed ...`
 - **Action:** watch or walk away. A failing test prints `→ back to build (trip N of 2)` and a fresh worker starts with the failing output.
 - **Should feel:** unhurried. Every line is a move that is already on disk. A line the run of an item prints starts with `#{N}` and two spaces, which the lines quoted in these steps leave out.
-- **Should understand:** a visit has two tries, an item has two trips back, and a third holds it (`third-trip-back`). A held item is never run again by this command: naming it prints `held ({reason}): ...` and exits 1.
+- **Should understand:** a visit has two tries, an item has two trips back, and a third holds it (`third-trip-back`). A held item with a question has its answers read on every start, named or not, and starts no worker until an answer moves it: with none, it prints `held ({reason}): ...` and exits 1.
 - **Red flags:**
   - A change under a card `screens` path that reached Test.
   - A local path, a token or a person's name in `events.jsonl`.

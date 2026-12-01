@@ -1,8 +1,8 @@
 'use strict';
 // The end without a merge (#6386): every way an item ends with no merge (a `stop` answer, a removed `auto:build` grant,
 // a take-out at Accept) runs this one routine, in one fixed order, each step safe to repeat:
-//   1. one move: `ending` is the why, `question` is cleared, one `stopped` event (skipped when `ending` is already set and
-//      `question` is clear: a stop answer sets `ending` first and leaves `question` for this move);
+//   1. one move: `ending` is the why, `question` and `stopPending` are cleared, one `stopped` event (skipped when `ending`
+//      is already set and `stopPending` is not: a stop sets `ending` with `stopPending` first, and leaves the event to this move);
 //   2. the pull request is closed when there is one and it is open;
 //   3. one closing comment naming the kept branch and its last commit, unless the engine's own marked one is there;
 //   4. `ready` is removed when the end asks for it;
@@ -33,11 +33,10 @@ function endWithoutMerge(s, cp, { why: passedWhy, where, removeReady }) {
   const current = checkpoint.readCheckpoint(s.itemDir) || cp;
   const recorded = current.ending !== undefined && current.ending !== null;
   const why = recorded ? current.ending : passedWhy;
-  // a stop answer's move sets `ending` and leaves `question` for this move to clear: a repeat that still finds it writes
-  // the `stopped` event a kill took
-  const hasQuestion = current.question !== null && current.question !== undefined;
-  if (!recorded || hasQuestion) {
-    mv(s, { ending: why, question: null }, { kind: 'stopped', ...where, reason: s.scrub(why) });
+  // a stop's move sets `ending` with `stopPending`, which this move clears: a repeat that still finds it writes the
+  // `stopped` event a kill took
+  if (!recorded || current.stopPending === true) {
+    mv(s, { ending: why, question: null, stopPending: null }, { kind: 'stopped', ...where, reason: s.scrub(why) });
   }
   if (current.pr !== null && current.pr !== undefined && pulls.pull(s.github, s.slug, current.pr).state === 'open') {
     const closed = pulls.closePull(s.github, s.slug, current.pr);
