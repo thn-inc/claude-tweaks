@@ -16,6 +16,8 @@
 //     3. a pull request on the checkpoint is closed; a failure is said and the end goes on.
 //     4. the claim is released (claim.releaseClaim never throws). When that fails and the claim is still this machine's,
 //        or cannot be read, the folder is left: the next run finds `ending` and repeats from here.
+//        A closing comment that was not posted keeps the folder after the release (step 5 is skipped): its checkpoint is what
+//        the next run's step 2 retries from.
 //     5. the item's waits are ended and its folder removed (workspace.remove); a throw is said, and the next run finishes.
 //
 //   endUnheldClaim({ github, slug, number, dir, account, now, host, machine, claimRunId, print })
@@ -48,8 +50,8 @@ function closingComment(cp, why) {
 }
 
 // Release the claim. -> true when the end may go on to remove the folder.
-function release({ github, slug, number, now, host, machine, reason, print }) {
-  const r = claim.releaseClaim({ github, slug, number, runId: claim.mintRunId(number, now), reason, now, host, machine });
+function release({ github, slug, number, now, host, machine, reason, runId, print }) {
+  const r = claim.releaseClaim({ github, slug, number, runId: runId || claim.mintRunId(number, now), reason, now, host, machine });
   if (r.ok) {
     if (r.labelFailed) print(`the claim was released; ${collapse(r.labelFailed, 200)}`);
     return true;
@@ -58,6 +60,13 @@ function release({ github, slug, number, now, host, machine, reason, print }) {
   let seen;
   try { seen = claim.readClaim({ github, slug, number, host, machine, now }); } catch { return false; }
   return !(seen.state === 'own' || (seen.state === 'unreadable' && seen.transport));
+}
+
+// The run id the claim carries now, for the tombstone and v6's release marker; a claim that is not the engine's own, or whose read
+// fails without throwing, has none (the release then mints one and says what it finds). A throw is the caller's.
+function ownRunId({ github, slug, number, now, host, machine }) {
+  const seen = claim.readClaim({ github, slug, number, host, machine, now });
+  return seen.state === 'own' ? seen.runId : null;
 }
 
 function endWaits({ dir, slug, number, now, account }) {
@@ -73,6 +82,7 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
       event: { kind: 'stopped', repo: slug, item: number, station: cp.last.station, step: cp.last.step, reason }, now, account,
     }).checkpoint;
   }
+  let postFailed = false; // the checkpoint is what the next run retries the post from: it is kept
   if (cp && !cp.ending.commented) {
     cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: true } }, now);
     const notPosted = () => checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: false } }, now);
@@ -81,6 +91,7 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
     try { posted = issues.postComment(github, slug, number, closingComment(cp, why)); } catch (err) { notPosted(); throw err; }
     if (!posted.ok) {
       notPosted();
+      postFailed = true;
       print(`the closing comment could not be posted (${collapse(posted.detail, 200)}); the next run tries again`);
     }
   }
@@ -88,11 +99,15 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
     const closed = issues.closePull(github, slug, cp.pr);
     if (!closed.ok) print(collapse(closed.detail, 300));
   }
-  if (!release({ github, slug, number, now, host, machine, reason, print })) {
+  let runId = null;
+  let unread = false;
+  try { runId = ownRunId({ github, slug, number, now, host, machine }); } catch (err) { unread = true; print(collapse(oneLine(err && err.message), 300)); }
+  if (unread || !release({ github, slug, number, now, host, machine, reason, runId, print })) {
     print('the claim is still held; the next run releases it');
     print(text);
     return { end: 'stopped', reason, text };
   }
+  if (postFailed) { print(text); return { end: 'stopped', reason, text }; }
   endWaits({ dir, slug, number, now, account });
   try { workspace.remove(itemDir); } catch (err) {
     print(`the item's folder could not be removed (${collapse(oneLine(err && err.message), 200)}); the next run finishes the end`);
@@ -110,7 +125,7 @@ function endUnheldClaim({ github, slug, number, dir, account, now, host, machine
   const body = [opening(why), 'No checkpoint of it was on this machine, so no branch is named.', AGAIN].join('\n');
   const posted = issues.postComment(github, slug, number, body);
   if (!posted.ok) print(`the closing comment could not be posted (${collapse(posted.detail, 200)})`);
-  release({ github, slug, number, now, host, machine, reason, print });
+  release({ github, slug, number, now, host, machine, reason, runId: claimRunId, print });
   print(text);
   return { end: 'stopped', reason, text };
 }

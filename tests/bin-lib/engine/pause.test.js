@@ -535,6 +535,30 @@ test('a closing comment whose post throws is posted by the next run, once', asyn
   assert.strictEqual(lstatType(w.itemDir).type, 'missing');
 });
 
+// A post that answers with a failure (not a throw): the claim is released, but the folder and its checkpoint stay for the retry.
+test('a closing comment whose post fails (HTTP 502) keeps the folder; the next run posts it once and removes the folder', async (t) => {
+  const w = world(t);
+  w.queue.push(ungrantingBuild(w));
+  let failed = 0;
+  wrapExec(w, (base, file, args, o) => {
+    if (file === 'gh' && args.some((a) => a.startsWith('body=The engine has stopped this item')) && failed++ === 0) return { code: 1, signal: null, stdout: '', stderr: 'HTTP 502 Bad Gateway', error: 'exited with 1' };
+    return base(file, args, o);
+  });
+  const first = cli(w);
+  await engine.run(['once', '#7'], first.deps);
+  assert.strictEqual(failed, 1);
+  assert.deepStrictEqual(closings(w), []);
+  assert.notStrictEqual(lstatType(w.itemDir).type, 'missing', 'the checkpoint that lets the next run retry is kept');
+  assert.strictEqual(w.cp().ending.commented, false);
+  assert.ok(first.out.some((l) => l.includes('the closing comment could not be posted') && l.includes('the next run tries again')), text(first.out));
+  const { deps, out } = cli(w, { pid: 5151 });
+  assert.strictEqual(await engine.run(['once'], deps), 0, text(out));
+  assert.strictEqual(stops(w).length, 1, w.events().map(sigOf).join(' '));
+  assert.deepStrictEqual(closings(w).map((c) => c.body), [NOT_PUSHED]);
+  assert.strictEqual(blob(w).released, true);
+  assert.strictEqual(lstatType(w.itemDir).type, 'missing');
+});
+
 test('a label read that fails stops nothing: the run ends with GitHub could not be read and no stopped event', async (t) => {
   const w = world(t);
   w.queue.push(doneBuild());
@@ -573,6 +597,15 @@ test('a claim with no checkpoint whose grant was removed is ended when it is nam
   assert.strictEqual(blob(w).released, true);
   assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused'), []);
   assert.ok(out.includes(STOP_LINE), text(out));
+  assert.strictEqual(blob(w).runId, claimLib.mintRunId(7, w.now - 3600000), 'the tombstone carries the claim\'s own run id, not a new one');
+});
+
+test('a stop with a checkpoint releases the claim under the run id the claim was written with', async (t) => {
+  const w = world(t);
+  w.queue.push(ungrantingBuild(w, () => w.tick(7200000)));
+  assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 0);
+  assert.strictEqual(blob(w).released, true);
+  assert.strictEqual(blob(w).runId, claimLib.mintRunId(7, Date.parse('2026-11-30T10:00:00.000Z')));
 });
 
 test('a claim of another machine whose grant was removed is refused not-granted and left alone', async (t) => {
