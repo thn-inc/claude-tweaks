@@ -1082,3 +1082,15 @@ test('a paused loop posts the engine\'s own pause comment that did not land, onc
   assert.strictEqual(pauseModule.readPause(w.dir).commented, true);
   assert.deepStrictEqual(planned(w), [], 'nothing taken while paused');
 });
+
+test('a paused loop tries the pause comment again every cycle until it lands, saying a failure once', async (t) => {
+  const w = loopWorld(t);
+  pauseModule.createPause(w.dir, { by: 'engine', now: false, at: '2026-11-30T09:00:00.000Z', reason: 'silence', item: `${W.SLUG}#7`, step: 'build · implement', outputs: '/x/workers', commented: false });
+  const posted = () => w.comments.filter((x) => x.number === 7 && x.body.startsWith('The engine has paused itself'));
+  w.commentsDown = true; // the first two cycles cannot post it
+  const c = loopCli(w, { onSleep: (_c, n) => { if (n === 2) w.commentsDown = false; return n > 3 ? 'stop' : null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(posted().length, 1, textOf(c.out));
+  assert.strictEqual(pauseModule.readPause(w.dir).commented, true);
+  assert.strictEqual(new Set(c.out).size, c.out.length, `no line is said twice: ${textOf(c.out)}`);
+});

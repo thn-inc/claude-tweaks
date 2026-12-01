@@ -293,7 +293,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       // a held item with a question is read again (its answers), a tested or reviewed one only while it is at Merge
       const idle = cp && (cp.held ? !cp.question : (cp.tested === true || cp.reviewed === true) && !atMerge(cp));
       if (!m || idle || settled.has(cp.item) || waiting.has(cp.item) || asked.has(cp.item)) continue;
-      if (loop && !cp.held && loop.cooling(cp.item)) continue; // its last turn ended in a wait or a fault it would meet again; a held one is read for its answers
+      if (loop && loop.cooling(cp.item)) continue; // its last turn ended in a wait or a fault it would meet again (a held one carrying out an answer too); a turn that ends held clears it
       const entry = named.find((e) => e.repo === m[1] && e.number === Number(m[2]));
       return { repo: m[1], number: Number(m[2]), named: false, host: entry ? entry.host || HUB : null };
     }

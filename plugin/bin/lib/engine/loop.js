@@ -178,7 +178,7 @@ function makePicker({ items, cooldown, waited, strikes = new Map(), stayUp = new
         else { strikes.delete(key); cooldown.delete(key); } // it moved, or ended: no cooldown left over
       }
     },
-    // a key the item folders would hand the turn, cooling down (engine.js's nextItem asks it of an item that is not held)
+    // a key the item folders would hand the turn, cooling down (engine.js's nextItem asks it of every item it holds)
     cooling: (key) => cooldown.get(key) > now().getTime(),
     quiet: (key) => waited.has(key),
     progressed: () => progress,
@@ -255,18 +255,21 @@ async function runLoop(args, deps, engine) {
     const stayUp = new Set(engine.STAY_UP);
     const noted = new Map(); // repository -> the last note printed for it
     let pauseSaid = null; // the `at` of the pause whose lines were printed
+    let retrySaid = ''; // the lines the last pause-comment retry printed
     const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
     for (;;) {
       const paused = pause.readPause(dir);
       if (paused) {
         if (pauseKey(paused) !== pauseSaid) {
           pauseSaid = pauseKey(paused);
-          // at the start, and the first time a pause is seen: the engine's own pause comment that did not land is posted now,
-          // as `engine once` does at its start
-          const retry = engine.retryPauseComment(dir, paused, deps);
           for (const l of engine.pauseLinesOf(paused, dir, deps)) out(l);
-          for (const l of retry) out(l);
         }
+        // every paused cycle, a pause the loop itself wrote in a turn included: the engine's own pause comment that did not
+        // land is tried again, as `engine once` does at its start; once it lands this asks nothing. A line is said once while
+        // it stays the same, so a comment that keeps failing does not repeat its line every cycle.
+        const retry = engine.retryPauseComment(dir, paused, deps);
+        const retryLines = retry.join('\n');
+        if (retryLines !== retrySaid) { retrySaid = retryLines; for (const l of retry) out(l); }
         if (halt()) return exit();
         const by = await nap();
         if (by) return engine.SIGNAL_CODES[by] || 130;
