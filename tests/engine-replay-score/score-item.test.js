@@ -1,0 +1,167 @@
+'use strict';
+// Scoring one replay item: a clone at the item's base, the engine's Build step, the card's affected-test step and the
+// Review step, and one scoring line or a not-run reason. The git is real; the worker launcher and the test runner are
+// fakes passed through `deps`, so no worker or test command ever starts here.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const { scratchDir } = require('../helpers/tmp-dir');
+const { readText } = require('../helpers/read-skill');
+const { loadProcess, BRIEFS_DIR } = require('../../plugin/bin/lib/engine/shapes');
+const { scoreItem, scrubOf } = require('../../tools/engine-replay-score/score-item');
+
+const PROC = loadProcess();
+const MODELS = { implement: { model: 'sonnet', effort: 'medium' }, read: { model: 'opus', effort: 'medium' } };
+const CARD = { tests: { affected: 'node --test current', full: 'ci' }, conventions: [] };
+const BASE_CARD = 'card: 1\ntests:\n  affected: npm test\n  full: ci\n';
+const TOKENS = { input: 10, output: 2, cacheWrite: 3, cacheRead: 4 };
+const NOW = () => new Date('2026-12-01T12:00:00Z');
+const firstLine = (file) => readText(file).split('\n')[0];
+
+// A scratch repository with one commit: src/a.js and, unless `card` is null, the project card.
+function fixture({ card = BASE_CARD } = {}) {
+  const root = scratchDir('replay-score-root-', { realpath: true });
+  const env = {
+    PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.invalid',
+  };
+  const git = (...args) => execFileSync('git', ['-c', 'init.defaultBranch=main', '-c', 'commit.gpgsign=false', ...args], { cwd: root, env, encoding: 'utf8' }).trim();
+  git('init', '--quiet');
+  fs.mkdirSync(path.join(root, 'src'));
+  fs.writeFileSync(path.join(root, 'src', 'a.js'), 'one\n');
+  if (card !== null) {
+    fs.mkdirSync(path.join(root, '.claude-tweaks'));
+    fs.writeFileSync(path.join(root, '.claude-tweaks', 'project-card.yml'), card);
+  }
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'seed');
+  return { root, base: git('rev-parse', 'HEAD') };
+}
+
+const reviewReply = (text = 'line two is wrong') => JSON.stringify({
+  readings: { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'nothing' },
+  findings: [{ inside: true, ship: false, where: 'src/a.js:2', text }],
+  verdicts: {},
+});
+
+// A launcher fake: a build appends a line to src/a.js; a review answers `reply`. Each writes its stream-json output file.
+function fakeLauncher({ build = {}, review = {}, edit = true, reply = reviewReply(), act } = {}) {
+  const calls = [];
+  const fn = async (opts) => {
+    calls.push(opts);
+    const isBuild = opts.name.startsWith('build-');
+    const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
+    const result = isBuild ? 'done' : (typeof reply === 'function' ? reply(opts) : reply);
+    if (isBuild && edit) fs.appendFileSync(path.join(opts.workingCopy, 'src', 'a.js'), 'two\n');
+    if (isBuild && act) act(opts);
+    fs.writeFileSync(outputFile, `${JSON.stringify({ type: 'result', result })}\n`);
+    return {
+      outcome: 'ended', reason: null, detail: null, block: { tokens: { ...TOKENS } }, outputFile,
+      tallyFile: path.join(opts.outDir, `${opts.name}.tally.json`), ...(isBuild ? build : review),
+    };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+function fakeRunner(result = { outcome: 'passed', output: '' }) {
+  const calls = [];
+  const fn = async (opts) => { calls.push(opts); return result; };
+  fn.calls = calls;
+  return fn;
+}
+
+async function score({ fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub } = {}) {
+  const dir = scratch || scratchDir('replay-score-scratch-');
+  const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles };
+  const r = await scoreItem({
+    item, root: fx.root, scratch: dir, proc: PROC, card: CARD, models: MODELS,
+    scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir() }),
+    deps: { launchWorker: launcher, runTestCommand: runner, now: NOW },
+  });
+  return { r, launcher, runner, scratch: dir, fx };
+}
+
+test('AC1.1: a scored item gives the four fields', async () => {
+  const fx = fixture();
+  const { r } = await score({ fx });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const { line } = r;
+  assert.strictEqual(line.item, '42');
+  assert.strictEqual(line.testsFirstTime, true);
+  assert.deepStrictEqual(line.filesChanged, ['src/a.js']);
+  assert.deepStrictEqual(line.filesBesideMerged, ['src/a.js']);
+  assert.deepStrictEqual(line.tokens, { input: 20, output: 4, cacheWrite: 6, cacheRead: 8 });
+  assert.strictEqual(line.findings.findings[0].where, 'src/a.js:2');
+  const inside = await score({ fx, mergedFiles: ['src/a.js'] });
+  assert.deepStrictEqual(inside.r.line.filesBesideMerged, []);
+});
+
+test('AC1.1: a failing first test run is testsFirstTime false', async () => {
+  const { r } = await score({ runner: fakeRunner({ outcome: 'failed', reason: null, output: 'not ok' }) });
+  assert.strictEqual(r.line.testsFirstTime, false);
+});
+
+test('the test command comes from the card at the base commit, else the current card', async () => {
+  const atBase = await score();
+  assert.strictEqual(atBase.runner.calls[0].command, 'npm test');
+  const none = await score({ fx: fixture({ card: null }) });
+  assert.strictEqual(none.runner.calls[0].command, 'node --test current');
+});
+
+test("the workers get today's briefs", async () => {
+  const { launcher } = await score();
+  const [build, review] = launcher.calls;
+  assert.ok(build.input.includes(firstLine(path.join(BRIEFS_DIR, 'implement.md'))));
+  assert.ok(review.input.includes(firstLine(path.join(BRIEFS_DIR, 'review.md'))));
+});
+
+test('AC4.1: each failure is a reason, never a throw', async () => {
+  const missing = 'f'.repeat(40);
+  assert.deepStrictEqual((await score({ base: missing })).r, { notRun: `the base commit ${missing} is not in this checkout` });
+  assert.deepStrictEqual((await score({ fx: fixture({ card: 'card: 1\n' }) })).r, { notRun: 'the project card at the base commit has no usable tests.affected' });
+  assert.deepStrictEqual((await score({ launcher: fakeLauncher({ build: { outcome: 'died', reason: 'exit' } }) })).r, { notRun: 'the Build worker ended died (exit)' });
+  assert.deepStrictEqual((await score({ launcher: fakeLauncher({ edit: false }) })).r, { notRun: 'the Build worker changed nothing' });
+  const launchError = fakeRunner({ outcome: 'failed', reason: 'launch-error', output: '', detail: 'the sandbox could not start' });
+  assert.deepStrictEqual((await score({ runner: launchError })).r, { notRun: 'the test command could not run on its commit: the sandbox could not start' });
+  let why;
+  try { JSON.parse('not json'); } catch (err) { why = err.message; }
+  assert.deepStrictEqual((await score({ launcher: fakeLauncher({ reply: 'not json' }) })).r, { notRun: `the Review worker gave no usable reply (the reply is not JSON: ${why})` });
+});
+
+test('AC4.1: a throw inside a step is a reason', async () => {
+  const notRepo = { root: scratchDir('replay-score-bare-', { realpath: true }), base: 'a'.repeat(40) };
+  const clone = await score({ fx: notRepo });
+  assert.ok(clone.r.notRun.startsWith('the replay clone failed: '), clone.r.notRun);
+  const nested = fakeLauncher({ act: (opts) => fs.mkdirSync(path.join(opts.workingCopy, 'src', '.git')) });
+  const staged = await score({ launcher: nested });
+  assert.ok(staged.r.notRun.startsWith("the worker's tree could not be staged: "), staged.r.notRun);
+  assert.ok(staged.r.notRun.includes('nested'), staged.r.notRun);
+});
+
+test("AC3.1: a finding's text is scrubbed", async () => {
+  const launcher = fakeLauncher({ reply: (opts) => reviewReply(`see ${opts.workingCopy}/src/a.js`) });
+  const { r, scratch } = await score({ launcher });
+  const text = r.line.findings.findings[0].text;
+  assert.ok(text.includes('<scratch>'), text);
+  assert.ok(!text.includes(scratch), text);
+  assert.ok(!text.includes(fs.realpathSync(scratch)), text);
+});
+
+test('AC3.1: a reason carries no scratch or home path', async () => {
+  const scratch = scratchDir('replay-score-scratch-');
+  const launcher = fakeLauncher({ build: { outcome: 'died', reason: 'exit', detail: `${scratch}/x failed` } });
+  const { r } = await score({ scratch, launcher });
+  assert.strictEqual(r.notRun, 'the Build worker ended died (exit)');
+  assert.ok(!r.notRun.includes(scratch));
+  const home = os.homedir();
+  const replayDir = path.join(scratch, 'set');
+  const scrub = scrubOf({ replayDir, scratch, home });
+  assert.strictEqual(scrub(`${home}/a`), '~/a');
+  assert.strictEqual(scrub(`${scratch}/b`), '<scratch>/b');
+  assert.strictEqual(scrub(`${replayDir}/c`), '<replay set>/c');
+  assert.strictEqual(scrub(`${fs.realpathSync(scratch)}/b`), '<scratch>/b');
+});

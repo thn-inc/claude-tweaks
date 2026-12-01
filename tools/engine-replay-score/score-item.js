@@ -1,0 +1,204 @@
+'use strict';
+// Scores one replay item. In a throwaway clone of this checkout, at the item's base commit, it runs the engine's own
+// Build worker step, then the project card's affected-test step on a local commit of what Build left (nothing is
+// pushed), then the Review worker step, and returns one scoring line or a not-run reason. Every failure, a throw
+// included, is a reason; later steps do not run. Every string returned passes `scrub`, so no local path leaves here.
+//
+// The harness's own git calls (the clone, the checkout, the local commit) go through execFileSync with an environment
+// stripped of GIT_* and of the GitHub tokens, hooks and templates off, as tools/engine-measure.js does; the engine's own
+// calls go through its modules.
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const build = require('../../plugin/bin/lib/engine/build');
+const testStep = require('../../plugin/bin/lib/engine/test-step');
+const review = require('../../plugin/bin/lib/engine/review');
+const findings = require('../../plugin/bin/lib/engine/findings');
+const workspace = require('../../plugin/bin/lib/engine/workspace');
+const checkpoint = require('../../plugin/bin/lib/engine/checkpoint');
+const paths = require('../../plugin/bin/lib/engine/paths');
+const admit = require('../../plugin/bin/lib/engine/admit');
+const { parseProjectCard, TOKEN_KINDS } = require('../../plugin/bin/lib/engine/shapes');
+const worker = require('../../plugin/bin/lib/engine/worker');
+
+const CARD_FILE = path.join('.claude-tweaks', 'project-card.yml');
+const IDENTITY = { name: 'replay', email: 'replay@localhost' };
+
+// Replaces each root, by its given and its real spelling, longest first: a root inside another is replaced as itself.
+function scrubOf({ replayDir, scratch, home }) {
+  const pairs = [];
+  for (const [root, label] of [[replayDir, '<replay set>'], [scratch, '<scratch>'], [home, '~']]) {
+    if (typeof root !== 'string' || root === '') continue;
+    pairs.push([root, label]);
+    try { pairs.push([fs.realpathSync(root), label]); } catch (_) { /* a root that is not there has its given spelling only */ }
+  }
+  pairs.sort((a, b) => b[0].length - a[0].length);
+  return (text) => pairs.reduce((s, [root, label]) => s.split(root).join(label), String(text));
+}
+
+// Each string of arrays and plain objects, scrubbed; anything else as it is.
+function scrubDeep(value, scrub) {
+  if (typeof value === 'string') return scrub(value);
+  if (Array.isArray(value)) return value.map((v) => scrubDeep(v, scrub));
+  if (value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubDeep(v, scrub)]));
+  }
+  return value;
+}
+
+// The environment every git call of the harness runs in, and the one the engine's workspace calls get.
+function cleanEnv() {
+  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') && k !== 'GH_TOKEN' && k !== 'GITHUB_TOKEN'));
+}
+
+function git(args, extraEnv = {}) {
+  return execFileSync('git', ['-c', 'core.hooksPath=', '-c', 'init.templateDir=', ...args], {
+    env: { ...cleanEnv(), ...extraEnv }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+// The first line of what a failure says: git's own stderr when there is one, else the error's message.
+function firstLine(err) {
+  const stderr = err && typeof err.stderr === 'string' ? err.stderr.trim() : '';
+  const text = stderr || (err && (err.message || err.code)) || String(err);
+  return String(text).split('\n')[0];
+}
+
+class NotRun extends Error {}
+const stop = (reason) => { throw new NotRun(reason); };
+
+// Runs `fn`; a throw that is not a NotRun becomes one, `as(msg)` (default: the step named).
+async function step(name, fn, as = (msg) => `the ${name} step threw: ${msg}`) {
+  try { return await fn(); } catch (err) {
+    if (err instanceof NotRun) throw err;
+    throw new NotRun(as(firstLine(err)));
+  }
+}
+
+function cardFor(workDir, card) {
+  const file = path.join(workDir, CARD_FILE);
+  if (!fs.existsSync(file)) return card;
+  let affected;
+  try { affected = parseProjectCard(fs.readFileSync(file, 'utf8')).tests.affected; } catch (_) { affected = undefined; }
+  if (typeof affected !== 'string' || affected === '') stop('the project card at the base commit has no usable tests.affected');
+  return { ...card, tests: { ...card.tests, affected } };
+}
+
+function sumTokens(...blocks) {
+  const out = {};
+  for (const kind of TOKEN_KINDS) {
+    out[kind] = blocks.reduce((n, b) => n + ((b && b.tokens && Number.isFinite(b.tokens[kind])) ? b.tokens[kind] : 0), 0);
+  }
+  return out;
+}
+
+async function score({ item, root, scratch, proc, card, models, deps, signal }) {
+  const n = item.name;
+  const number = Number(n);
+  const itemDir = path.join(scratch, 'items', `replay-${n}`);
+  const workDir = path.join(itemDir, 'work');
+  const { base } = item;
+
+  // 1. the clone, at the base commit
+  await step('clone', () => {
+    fs.mkdirSync(itemDir, { recursive: true });
+    git(['clone', '--quiet', '--no-hardlinks', root, workDir]);
+  }, (msg) => `the replay clone failed: ${msg}`);
+  try { git(['-C', workDir, 'checkout', '--quiet', '--detach', base]); } catch (_) { stop(`the base commit ${base} is not in this checkout`); }
+
+  // 2. the card: the base commit's tests.affected, else the current card's
+  const projectCard = await step('card', () => cardFor(workDir, card));
+
+  // 3. the material and the checkpoint
+  const github = { gitEnv: cleanEnv, scrub: (t) => String(t) };
+  const material = await step('material', () => {
+    const convention = paths.conventionsFor(admit.keyFilesOf({ body: item.issue, labels: [] }), card.conventions)
+      .map((c) => ({ read: c.read, text: fs.readFileSync(path.join(root, c.read), 'utf8') }));
+    const as = (m) => `${m.model}/${m.effort}`;
+    // `commit` is the base, as the engine's own checkpoint holds it once schedule · workspace is done: the checkpoint's
+    // validator takes a string only, never null.
+    checkpoint.writeCheckpoint(itemDir, {
+      v: 1, item: `replay#${n}`, process: `${proc.process}@${proc.version}`, route: 'small', card: 'replay', branch: `item/${n}-1`,
+      models: { implement: as(models.implement), read: as(models.read) }, commit: base, pushed: false,
+      last: { station: 'schedule', step: 'workspace', try: 1 }, roundTrips: 0, restarts: {}, worker: null, pr: null,
+      base, starts: 0, startCard: null,
+    }, deps.now);
+    return { issue: item.issue, convention };
+  });
+
+  // 4. Build
+  const ctx = {
+    proc, itemDir, workDir, settingsDir: path.join(scratch, 'settings'), outDir: itemDir, number, title: item.title,
+    account: 'replay', model: models.implement.model, effort: models.implement.effort, github, projectCard,
+    launchWorker: deps.launchWorker, now: deps.now,
+  };
+  const built = await step('Build', () => build.runBuild({ ctx, try: 1, material, signal }));
+  if (built.refused) stop(`the ${built.refused.join(', ')} material is over its limit`);
+  if (built.setupFault) stop(`the Build step could not start: ${built.detail}`);
+  if (built.outcome !== 'ended') stop(`the Build worker ended ${built.outcome} (${built.reason})`);
+
+  // 5. the tree Build left
+  const tree = await step('stage', () => build.builtTree({ ctx: { github, workDir, base }, workerStreams: [built.outputFile] }),
+    (msg) => `the worker's tree could not be staged: ${msg}`);
+  if (tree.incompleteStream) stop("the Build worker's stream is incomplete");
+  if (tree.noChange) stop('the Build worker changed nothing');
+
+  // 6. a local commit of that tree, then the affected tests on it
+  const commit = await step('commit', () => {
+    const id = { GIT_AUTHOR_NAME: IDENTITY.name, GIT_AUTHOR_EMAIL: IDENTITY.email, GIT_COMMITTER_NAME: IDENTITY.name, GIT_COMMITTER_EMAIL: IDENTITY.email };
+    const made = git(['-C', workDir, '-c', 'commit.gpgsign=false', 'commit-tree', tree.tree, '-p', base, '-m', `replay ${n}`], id);
+    git(['-C', workDir, 'update-ref', 'HEAD', made]);
+    return made;
+  }, (msg) => `the local commit failed: ${msg}`);
+  const tested = await step('Test', () => testStep.runTest({
+    ctx: { github, workDir, itemDir, outDir: itemDir, proc, projectCard }, tree: tree.tree, signal, runTestCommand: deps.runTestCommand,
+  }));
+  if (tested.setupFault) stop(`the test command could not run on its commit: ${tested.detail || 'no detail given'}`);
+  if (tested.outcome === 'interrupted') stop(`the test command was stopped (${tested.reason})`);
+  const testsFirstTime = tested.outcome === 'passed';
+
+  // 7. Review of the diff
+  const overLimit = 'the diff is over the review material limit';
+  const diff = await step('Review', () => {
+    let text;
+    try { text = workspace.diffText({ github, workDir, base, commit }); } catch (err) {
+      if (!(err instanceof workspace.WorkspaceError)) throw err;
+      if (err.code === 'too-large') stop(overLimit);
+      stop(`git diff failed: ${firstLine(err).replace(/^git diff failed: /, '')}`);
+    }
+    if (text.length > review.readStep(proc).material.diff) stop(overLimit);
+    return text;
+  });
+  const reviewCtx = { ...ctx, model: models.read.model, effort: models.read.effort, card: built.card && built.card.text ? built.card.text : null };
+  const read = await step('Review', () => review.runReview({ ctx: reviewCtx, try: 1, material: { diff }, signal }));
+  if (read.refused) stop(overLimit);
+  if (read.setupFault) stop(`the Review worker gave no usable reply (${read.detail})`);
+  if (read.outcome !== 'ended') stop(`the Review worker gave no usable reply (${read.outcome})`);
+  if (!read.reply || read.reply.ok === false) stop(`the Review worker gave no usable reply (${read.reply ? read.reply.why : 'no reply'})`);
+  const found = await step('Review', () => findings.mergePass(null, read.reply.reply, { hunks: findings.hunksOf(diff), worker: read.name, workDir }));
+
+  // 8. the line
+  const changed = tree.changed;
+  return {
+    item: n, testsFirstTime, filesChanged: changed, filesBesideMerged: changed.filter((f) => !item.mergedFiles.includes(f)),
+    tokens: sumTokens(built.block, read.block), findings: found,
+  };
+}
+
+// -> { line } | { notRun }. Never throws.
+async function scoreItem({ item, root, scratch, proc, card, models, scrub, deps = {}, signal }) {
+  const seams = {
+    launchWorker: deps.launchWorker || worker.launchWorker,
+    runTestCommand: deps.runTestCommand || worker.runTestCommand,
+    now: deps.now || (() => new Date()),
+  };
+  try {
+    const line = await score({ item, root, scratch, proc, card, models, deps: seams, signal });
+    return { line: scrubDeep(line, scrub) };
+  } catch (err) {
+    const reason = err instanceof NotRun ? err.message : `the scoring threw: ${firstLine(err)}`;
+    return { notRun: scrub(reason) };
+  }
+}
+
+module.exports = { scrubOf, scrubDeep, scoreItem };
