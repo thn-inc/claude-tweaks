@@ -363,7 +363,9 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     const quiet = again.delete(key) || Boolean(loop && loop.quiet(key));
     const result = await runItem({
       ctx: {
-        github: githubFor(item.repo), slug: item.repo, number: item.number, dir, account, runId: claim.mintRunId(item.number, deps.now), now: deps.now,
+        // made when runItem reads it: a saved name createGithub refuses is runItem's one "cannot be worked" line, never a throw here
+        get github() { return githubFor(item.repo); },
+        slug: item.repo, number: item.number, dir, account, runId: claim.mintRunId(item.number, deps.now), now: deps.now,
         mode: item.named ? 'named' : 'loop', process: proc, policy: deps.policy, machine: deps.machine || os.hostname(), machineId,
       },
       deps: {

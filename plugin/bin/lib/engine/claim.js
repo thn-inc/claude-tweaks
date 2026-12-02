@@ -8,8 +8,8 @@
 //    /usr/bin/security once per process (KEYCHAIN_READ), trimmed, an empty one NoCredentialError. The hub: the
 //    token file of the client's one repository, read on every call and held by the client no longer than that call (the
 //    process keeps it only in the scrub's set); a refusal is
-//    NoCredentialError with identity.js's words, thrown before any child starts. A client names its repository (`slug`);
-//    on the hub path it refuses a call that names another, which goes through `github.for(other)`. The token is never
+//    NoCredentialError with identity.js's words, thrown before any child starts. A client names its repository (`slug`)
+//    and refuses a call that names another, which goes through `github.for(other)`. The token is never
 //    logged, written, or put in an argv:
 //    `gh` gets it as GH_TOKEN (github.com and *.ghe.com) or GH_ENTERPRISE_TOKEN (a server) in the child's env, `git` as
 //    GIT_CONFIG_* env (gitEnv). A token, GH_HOST or GH_REPO in the ambient environment never reaches a child (the
@@ -214,10 +214,10 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   const token = () => pick().token;
   const scrub = scrubText;
 
-  // On the hub path a call naming another repository than the client's is refused before anything starts: the token is
-  // that one repository's. The keychain's token is good for every repository, so its client is bound to none.
+  // A call naming another repository than the client's is refused before anything starts, on both paths (AC21); another
+  // repository's read goes through `for(other)`, whose keychain token is the same process-wide read.
   function mustBeMine(other) {
-    if (slug !== null && other !== null && other !== slug && source() === 'hub') throw new GithubError('repository', `this client is for ${slug}; the call names ${oneLine(other)}`);
+    if (slug !== null && other !== null && other !== slug) throw new GithubError('repository', `this client is for ${slug}; the call names ${oneLine(other)}`);
   }
 
   // A client like this one for repository `other` (this one for its own), made once: a read of another repository (admit's

@@ -341,16 +341,15 @@ function world(t, opts = {}) {
 
   // The engine's own GitHub module over w.exec. `mod` is the claim.js to build it from: a test that loads the engine's modules
   // again hands the fresh one over, so the GitHub object is not one of an earlier load. With the hub chosen, the three fake
-  // reads pick the real client's token first, so a token that has run out refuses there too. The client is made for SLUG,
-  // as engine.js's realDeps makes it, slug and dir set on both paths (#6457 final review): only the hub's client
-  // refuses another repository, and a read of another repository goes through `github.for(slug)`.
-  w.makeGithub = (mod = claimModule) => {
-    const real = mod.createGithub({ exec: w.exec, env: { PATH: process.env.PATH, HOME: home }, platform: 'darwin', host: HOST, slug: SLUG, dir, now: () => new Date(w.now) });
-    // as the real client: another repository is refused before the token is picked
+  // reads pick the real client's token first, so a token that has run out refuses there too. The client is made for one
+  // repository (`mine`, SLUG by default; null: any), as engine.js's realDeps makes it, slug and dir set on both paths (#6457
+  // final review): it refuses another repository (AC21), and a read of another repository goes through `github.for(slug)`.
+  w.makeGithub = (mod = claimModule, mine = SLUG) => {
+    const real = mod.createGithub({ exec: w.exec, env: { PATH: process.env.PATH, HOME: home }, platform: 'darwin', host: HOST, slug: mine, dir, now: () => new Date(w.now) });
+    // as the real client: another repository is refused before the hub's token is picked
     const pick = (slug) => {
-      if (!w.hub) return;
-      if (slug !== SLUG) throw new mod.GithubError('repository', `this client is for ${SLUG}; the call names ${slug}`);
-      real.token();
+      if (mine !== null && slug !== mine) throw new mod.GithubError('repository', `this client is for ${mine}; the call names ${slug}`);
+      if (w.hub) real.token();
     };
     return {
       ...real,
@@ -478,7 +477,9 @@ function cliDeps(w, extra = {}) {
     stdout: (text) => out.push(text), cwd: () => w.root,
     env: { PATH: process.env.PATH, HOME: w.home, CLAUDE_TWEAKS_ENGINE_DIR: w.dir },
     exec: (file, args, o) => (file === 'git' && args[0] === 'remote' ? { code: 0, signal: null, stdout: 'https://github.com/acme/widgets.git\n', stderr: '', error: null } : w.exec(file, args, o)),
-    createGithub: () => w.github, pid: w.pid, bootId: 'boot-A', alive: (pid) => w.alivePids.has(pid), now: () => new Date(w.now),
+    // as realDeps: a client for the repository asked, with the world's fake reads (the world's own for SLUG)
+    createGithub: ({ slug = null } = {}) => (slug === SLUG ? w.github : w.makeGithub(claimModule, slug)),
+    pid: w.pid, bootId: 'boot-A', alive: (pid) => w.alivePids.has(pid), now: () => new Date(w.now),
     sleep: async (ms) => { if (state.slept.push(ms) > SLEEPS_MAX) throw new Error(`the engine slept more than ${SLEEPS_MAX} times`); },
     onSignal: (handler) => { state.handler = handler; return () => { state.offCalled = true; }; },
     // no real liveness worker thread for a test's engine: a no-op timer unless the test hands its own

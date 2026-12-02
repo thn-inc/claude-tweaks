@@ -666,7 +666,7 @@ test('every client the engine makes is for one repository or is a router', async
   const paths = require(path.join(LIB, 'engine', 'paths'));
   const pause = require(path.join(LIB, 'engine', 'pause'));
   const SLUG2 = 'acme/gadgets';
-  const owned = (w, made) => (o) => { made.push(o); return w.github; };
+  const owned = (w, made) => (o) => { made.push(o); return cli(w).deps.createGithub(o); }; // the world's client for that repository
   const check = (made, w, label) => {
     assert.ok(made.length > 0, `${label}: a client was made`);
     for (const o of made) {

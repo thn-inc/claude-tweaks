@@ -45,7 +45,9 @@ function fake(w) {
         }));
         return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), failure: null, status: null };
       }
-      if (args.some((a) => typeof a === 'string' && a.startsWith('repos/')) || args[0] === 'user') return w.github.api(args);
+      // a repos/ call goes to the client of the repository it names, as the engine's router sends it
+      if (args.some((a) => typeof a === 'string' && a.startsWith('repos/'))) return w.github.for(claim.repoOfArgs(args)).api(args);
+      if (args[0] === 'user') return w.github.api(args);
       throw new Error(`unexpected ${args.join(' ')}`);
     },
   };
@@ -427,7 +429,7 @@ test('a list that fails in one repository does not hide the claims of the next',
   const repos = require(path.join(LIB, 'engine', 'paths'));
   repos.addRepository(w.dir, SLUG);
   repos.addRepository(w.dir, 'acme/gadgets');
-  const r0 = claim.claimIssue({ github: w.github, slug: 'acme/gadgets', number: 7, runId: claim.mintRunId(7, now(w)), now: now(w), host: MACHINE, machine: lock.machineId(w.dir) });
+  const r0 = claim.claimIssue({ github: w.github.for('acme/gadgets'), slug: 'acme/gadgets', number: 7, runId: claim.mintRunId(7, now(w)), now: now(w), host: MACHINE, machine: lock.machineId(w.dir) });
   assert.ok(r0.ok);
   w.issues.get(7).labels.push(claim.IN_PROGRESS_LABEL);
   const f = fake(w);

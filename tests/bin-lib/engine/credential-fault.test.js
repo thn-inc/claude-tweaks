@@ -246,6 +246,20 @@ test('proposeFileChange: a refused re-read of a branch that already exists is No
   assert.strictEqual(err && err.name, 'NoCredentialError', String(err && err.message));
 });
 
+test('the world\'s CLI deps make clients as realDeps does: one per repository asked, with its slug and folder, refusing another', (t) => {
+  for (const hub of [false, true]) {
+    const w = world(t, { hub });
+    const { deps } = require('./engine-world').cliDeps(w);
+    const own = deps.createGithub({ host: HOST, slug: SLUG, dir: w.dir });
+    const other = deps.createGithub({ host: HOST, slug: 'acme/gadgets', dir: w.dir });
+    assert.deepStrictEqual([own.slug, other.slug, deps.createGithub({ host: HOST, dir: w.dir }).slug], [SLUG, 'acme/gadgets', null], `hub ${hub}`);
+    for (const g of [own, other]) {
+      const err = (() => { try { g.issue(g === own ? 'acme/gadgets' : SLUG, 1); } catch (e) { return e; } return null; })();
+      assert.strictEqual(err && err.name, 'GithubError', `hub ${hub}: ${err && err.message}`);
+    }
+  }
+});
+
 // ---- a blocker in another repository (#6457 final review, critical 1) ----
 // admit reads a `Blocked by acme/gadgets#9` blocker's state through a client for acme/gadgets: on the keychain path with the
 // one keychain token (read once per process), on the hub path with acme/gadgets's own token file. A blocker that cannot be

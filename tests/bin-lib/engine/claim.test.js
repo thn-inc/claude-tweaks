@@ -812,23 +812,26 @@ test('AC16.1: a token file lacking checks is used for the call', () => {
   assert.strictEqual(h.calls[0].env.GH_TOKEN, HUB_TOKEN);
 });
 
-test('AC21.1: on the hub path a client made for acme/widgets refuses a call naming acme/gadgets before any child starts', () => {
-  const h = hubClient();
-  const other = 'repository: this client is for acme/widgets; the call names acme/gadgets';
-  for (const call of [
-    () => h.github.api(['repos/acme/gadgets/issues/1']),
-    () => h.github.api(['--method', 'POST', 'repos/acme/gadgets/issues', '-f', 'title=x', '-f', 'body=y']),
-    () => h.github.api(['graphql', '-f', 'query=q', '-f', 'owner=acme', '-f', 'name=gadgets']),
-    () => h.github.issue('acme/gadgets', 1),
-    () => h.github.defaultBranch('acme/gadgets'),
-    () => h.github.fileAtMain('acme/gadgets', 'a.md'),
-    () => h.github.listBranches('acme/gadgets', 'item/'),
-  ]) {
-    const err = thrown(call);
-    assert.ok(err instanceof claim.GithubError, String(err && err.message));
-    assert.strictEqual(err.message, other);
+test('AC21.1: a client made for acme/widgets refuses a call naming acme/gadgets before any child starts, on both paths', () => {
+  for (const chosen of [true, false]) {
+    const h = hubClient({ identity: chosen });
+    const other = 'repository: this client is for acme/widgets; the call names acme/gadgets';
+    for (const call of [
+      () => h.github.api(['repos/acme/gadgets/issues/1']),
+      () => h.github.api(['--method', 'POST', 'repos/acme/gadgets/issues', '-f', 'title=x', '-f', 'body=y']),
+      () => h.github.api(['graphql', '-f', 'query=q', '-f', 'owner=acme', '-f', 'name=gadgets']),
+      () => h.github.issue('acme/gadgets', 1),
+      () => h.github.defaultBranch('acme/gadgets'),
+      () => h.github.fileAtMain('acme/gadgets', 'a.md'),
+      () => h.github.listBranches('acme/gadgets', 'item/'),
+    ]) {
+      const err = thrown(call);
+      assert.ok(err instanceof claim.GithubError, String(err && err.message));
+      assert.strictEqual(err.message, other);
+    }
+    assert.deepStrictEqual(h.calls, [], `identity ${chosen}`);
   }
-  assert.deepStrictEqual(h.calls, []);
+  const h = hubClient();
   // through `for`, the call goes to a client of acme/gadgets, with acme/gadgets's token
   writeTokenFile(h.dir, { slug: 'acme/gadgets', token: HUB_TOKEN_2 });
   assert.strictEqual(h.github.for('acme/gadgets'), h.github.for('acme/gadgets'));
@@ -837,10 +840,11 @@ test('AC21.1: on the hub path a client made for acme/widgets refuses a call nami
   assert.deepStrictEqual(h.calls.map((c) => c.env.GH_TOKEN), [HUB_TOKEN_2]);
 });
 
-test('#6457 final review: on the keychain path a client is bound to no repository, and the keychain is read once per process by every client and router', () => {
+test('#6457 final review: on the keychain path another repository goes through its own client, and the keychain is read once per process by every client and router', () => {
   const w = world();
   const g = claim.createGithub({ exec: w.exec, env: {}, platform: 'darwin', host: HUB_HOST, slug: SLUG, dir: hubTmp(), now: () => new Date(HUB_NOW) });
-  assert.strictEqual(g.api(['repos/acme/gadgets/issues/1/labels']).failure, null);
+  assert.strictEqual(thrown(() => g.api(['repos/acme/gadgets/issues/1/labels'])).message, 'repository: this client is for acme/widgets; the call names acme/gadgets');
+  assert.strictEqual(g.api(['repos/acme/widgets/issues/1/labels']).failure, null);
   assert.strictEqual(g.for('acme/gadgets').api(['repos/acme/gadgets/issues/1/labels']).failure, null);
   const dir = hubTmp();
   const router = claim.routeGithub({ host: HUB_HOST, make: (slug) => claim.createGithub({ exec: w.exec, env: {}, platform: 'darwin', host: HUB_HOST, slug, dir, now: () => new Date(HUB_NOW) }) });
