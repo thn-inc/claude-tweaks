@@ -73,21 +73,30 @@ function driverAdmitted(flat, singles) {
   });
 }
 
-// -> { repo, singles, driverAdmits, engineWouldNotTake }: the open single issue numbers, the ones the v6 driver's check admits,
-// and those of them the engine would not take (not in the `granted` row). One policy read and one list call, as checkRepository
-// makes; throws on a failed list call. `dir` (optional) is the run directory whose checkpoints make a bot:in-progress issue the
-// engine holds its own rather than a claimed one.
-function compareAdmissions({ github, slug, dir }) {
+// The policy text on main, one list call, and the open single issues: the one reader both checkRepository and compareAdmissions
+// use. `isHeld(i)` says the engine holds a checkpoint for the issue (so a bot:in-progress label there is its own, not a
+// session's claim); `dir` is the run directory the checkpoints are read from. Throws on a failed list call.
+function readSingles({ github, slug, dir }) {
   const policyFile = github.fileAtMain(slug, POLICY_PATH);
   const flat = parseFlatLines(policyFile === null ? '' : policyFile.text);
   const limit = resolveValue('backlog-fetch-limit', flat['backlog-fetch-limit']);
   const all = issues.listOpenIssues(github, slug, { limit });
   const damaged = new Set();
-  const held = dir === undefined ? new Set() : new Set(readItems(dir, damaged).map((cp) => cp.item));
+  const held = new Set(readItems(dir, damaged).map((cp) => cp.item));
   const repoName = slug.slice(slug.indexOf('/') + 1);
   const singles = all.issues.slice(0, limit).filter((i) => i.parent === null && i.subIssues === 0);
+  const isHeld = (i) => held.has(`${slug}#${i.number}`) || damaged.has(`${repoName}-${i.number}`);
+  return { flat, limit, all, singles, isHeld };
+}
+
+// -> { repo, singles, driverAdmits, engineWouldNotTake }: the open single issue numbers, the ones the v6 driver's check admits,
+// and those of them the engine would not take (not in the `granted` row): an admitted issue the engine's row leaves out, such as
+// one claimed by a session, or one the driver's lane admits (a size ceiling raised in the policy) that is not small and ready.
+// `dir` is the run directory; throws on a failed list call.
+function compareAdmissions({ github, slug, dir }) {
+  const { flat, singles, isHeld } = readSingles({ github, slug, dir });
   const driverAdmits = driverAdmitted(flat, singles);
-  const engineWouldNotTake = driverAdmits.filter((i) => rowFor(i.labels, held.has(`${slug}#${i.number}`) || damaged.has(`${repoName}-${i.number}`)) !== 'granted');
+  const engineWouldNotTake = driverAdmits.filter((i) => rowFor(i.labels, isHeld(i)) !== 'granted');
   return { repo: slug, singles: singles.map((i) => i.number), driverAdmits: driverAdmits.map((i) => i.number), engineWouldNotTake: engineWouldNotTake.map((i) => i.number) };
 }
 
@@ -101,19 +110,11 @@ function checkRepository({ github, slug, dir }) {
   }
   const verdict = validateProjectCard(card);
   if (!verdict.ok) return { lines: [`${slug}: the project card is not valid (${verdict.errors.map((e) => collapse(e, 120)).join('; ')}); the engine takes nothing here`], code: 1 };
-  const policyFile = github.fileAtMain(slug, POLICY_PATH);
-  const flat = parseFlatLines(policyFile === null ? '' : policyFile.text);
-  const limit = resolveValue('backlog-fetch-limit', flat['backlog-fetch-limit']);
-
-  const all = issues.listOpenIssues(github, slug, { limit });
-  const damaged = new Set();
-  const held = new Set(readItems(dir, damaged).map((cp) => cp.item));
-  const repoName = slug.slice(slug.indexOf('/') + 1);
-  const singles = all.issues.slice(0, limit).filter((i) => i.parent === null && i.subIssues === 0);
+  const { flat, limit, all, singles, isHeld } = readSingles({ github, slug, dir });
   const total = Math.max(all.total, all.issues.length);
 
   const rows = { granted: [], ungranted: [], unshaped: [], larger: [], claimed: [] };
-  for (const i of singles) rows[rowFor(i.labels, held.has(`${slug}#${i.number}`) || damaged.has(`${repoName}-${i.number}`))].push(i);
+  for (const i of singles) rows[rowFor(i.labels, isHeld(i))].push(i);
 
   const lines = [`${slug}: ${singles.length} open single issues${total > limit ? ` · ${limit} of at least ${total} counted` : ''}`];
   if (card.engine === 'off') lines.push(`switched off in ${slug}: nothing new is taken`);

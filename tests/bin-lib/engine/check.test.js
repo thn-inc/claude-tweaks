@@ -545,6 +545,23 @@ test('AC3.1: compareAdmissions lists the driver-admitted issues the engine would
   assert.deepStrictEqual(r, { repo: SLUG, singles: [10, 11, 12, 13], driverAdmits: [10, 11, 12], engineWouldNotTake: [12] });
 });
 
+test('compareAdmissions: a bot:in-progress issue the engine holds a checkpoint for counts as taken', async (t) => {
+  const { w, f } = fixture(t, { policy: 'express-driver: on\n', issues: [issue(10, [...SHAPED, 'auto:build']), issue(17, [...SHAPED, 'auto:build', 'bot:in-progress']), issue(18, [...SHAPED, 'auto:build', 'bot:in-progress'])], history: {} });
+  const item = path.join(w.dir, 'items', 'widgets-17');
+  fs.mkdirSync(item, { recursive: true });
+  checkpoint.writeCheckpoint(item, { ...JSON.parse(readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'checkpoint.json'))), item: `${SLUG}#17` }, new Date(w.now));
+  const r = check.compareAdmissions({ github: f.github, slug: SLUG, dir: w.dir });
+  assert.deepStrictEqual(r.driverAdmits, [10, 17, 18]);
+  assert.deepStrictEqual(r.engineWouldNotTake, [18], 'held #17 is the engine\'s own; #18 is a session\'s claim');
+});
+
+test('compareAdmissions: a raised size ceiling admits a medium or not-ready issue the engine would not take', async (t) => {
+  const { w, f } = fixture(t, { policy: 'express-driver: on\nexpress-driver-max-size: medium\n', issues: [issue(20, ['ready', 'size:medium', 'auto:build']), issue(21, ['size:low', 'auto:build'])], history: {} });
+  const r = check.compareAdmissions({ github: f.github, slug: SLUG, dir: w.dir });
+  assert.deepStrictEqual(r.driverAdmits, [20, 21]);
+  assert.deepStrictEqual(r.engineWouldNotTake, [20, 21]);
+});
+
 test('compareAdmissions: all taken -> empty engineWouldNotTake', async (t) => {
   const { w, f } = fixture(t, { policy: 'express-driver: on\n', issues: [issue(10, [...SHAPED, 'auto:build']), issue(13, SHAPED)], history: {} });
   const r = check.compareAdmissions({ github: f.github, slug: SLUG, dir: w.dir });
