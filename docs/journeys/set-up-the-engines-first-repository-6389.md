@@ -30,6 +30,7 @@ files:
 - **Should understand:**
   - Any answer other than `write` (`admin`, `maintain`, `read`, `triage`) is a wrong grant. Fix it before going on.
   - The check reads `.role_name`, not `.permission`: the older field folds `maintain` into `write`, so it cannot catch a maintain grant.
+  - A fixed token whose login is left at `admin` is caught later too: the loop takes nothing in that repository under it, and `engine status` says why (`run-the-engine-loop-6393.md`, step 3).
   - A GitHub App is not a collaborator, so the command does not apply. Check in the app's settings instead that its installation covers the one repository, with Contents and Pull requests write and no Administration permission.
 - **Red flags:**
   - The credential written to a file in a repository, in `.claude-tweaks/` or in a committed shell profile.
@@ -77,3 +78,4 @@ files:
 ## Origin
 - Created during the build of #6389 (run `2026-11-30T183537-record-6389`). That build put the card on main with `engine: off`, copied its guarded list into `merge-sensitive-paths`, and wrote the two worker convention documents, the setup steps and the baseline command. Its real-input baseline run counted 4 records, so it was marked thin.
 - Updated at wrap-up of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run` and its setup paragraph: step 4 now says what starts the loop once the card is on.
+- Updated at wrap-up of #6455 (run `2026-12-02T063040-record-6455`), which made the loop refuse a fixed token whose login has admin rights in the repository: step 1 now says what such a grant meets if it is not fixed.
