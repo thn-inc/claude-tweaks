@@ -17,6 +17,7 @@ const os = require('node:os');
 const claim = require('./claim');
 const issues = require('./issues');
 const paths = require('./paths');
+const pulls = require('./pulls');
 const lock = require('./lock');
 const pause = require('./pause');
 const liveness = require('./liveness');
@@ -309,7 +310,35 @@ async function runLoop(args, deps, engine) {
   }
 }
 
+// The loop takes nothing in a repository where its fixed token's own login has admin rights (#6455):
+// the engine's acts there could not be told from the maintainer's. Closed rule: only a read answer
+// that is not `admin` lets the loop take an item; every other outcome is a refusal or unreadable.
+const ADMIN_SCOPE_PREFIX = 'loop-admin:';
+const UNREADABLE_SCOPE_PREFIX = 'loop-unreadable:';
+const UNREADABLE_WAIT_MS = 10 * 60 * 1000;
+const SETUP_REMEDIES = {
+  [ADMIN_SCOPE_PREFIX]: 'Store a token of an account without admin rights; then start the engine again.',
+  [UNREADABLE_SCOPE_PREFIX]: "Check that the keychain's token can read the repository; the loop asks again on every pass.",
+};
+const NOT_ADMIN = new Set(['maintain', 'write', 'triage', 'read', 'none']);
+
+const adminWaitText = (slug) => `the loop takes nothing in ${slug}: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's`;
+const unreadableWaitText = (slug, sinceIso) => `the loop takes nothing in ${slug}: the permission of the engine's own login there could not be read from GitHub since ${hhmm(sinceIso)}`;
+
+function loopMayTake({ github, slug, tokenKind, login = (g) => pulls.viewerLogin(g) }) {
+  if (tokenKind === 'hub') return { verdict: 'ok' };
+  if (tokenKind !== 'fixed') return { verdict: 'unreadable' };
+  try {
+    const permission = pulls.permissionOf(github, slug, login(github));
+    if (permission === 'admin') return { verdict: 'refused', text: adminWaitText(slug) };
+    return { verdict: NOT_ADMIN.has(permission) ? 'ok' : 'unreadable' };
+  } catch {
+    return { verdict: 'unreadable' };
+  }
+}
+
 module.exports = {
   PLUGIN_KEY, POLL_MS, COOLDOWN_MS, COOLDOWN_MAX_MS, WATCHED_ENV, USAGE_RUN,
   readInstalledVersion, orderCandidates, listCandidates, makePicker, runLoop,
+  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText, loopMayTake,
 };

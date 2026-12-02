@@ -1122,3 +1122,98 @@ test('an item the loop takes merges, its acceptance question is asked, and that 
   assert.ok(c.out.includes(`#16 waiting (questions): 5 questions wait for you in ${W.SLUG}\n`), textOf(c.out));
   assert.ok(!planned(w).some((e) => e.item === 16), 'no planned event for #16');
 });
+
+// ---- loopMayTake (#6455): the loop refuses a repository where its fixed token's login has admin rights ----
+
+function permGithub({ login = 'engine-bot', perm = { permission: 'write' }, permCode = 0 } = {}) {
+  const calls = [];
+  return {
+    calls,
+    api(args) {
+      calls.push(args[0]);
+      if (args[0] === 'user') return { stdout: JSON.stringify({ login }), failure: null, status: null };
+      if (/^repos\/[^/]+\/[^/]+\/collaborators\/[^/]+\/permission$/.test(args[0])) {
+        return permCode === 0
+          ? { stdout: JSON.stringify(perm), failure: null, status: null }
+          : { stdout: '', failure: null, status: permCode, error: 'boom' };
+      }
+      return { stdout: '', failure: null, status: 404, error: 'unexpected' };
+    },
+  };
+}
+const SLUG6455 = 'acme/widgets';
+const ADMIN_TEXT = `the loop takes nothing in ${SLUG6455}: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's`;
+
+test('AC8.1: loopMayTake with tokenKind hub returns ok and makes no GitHub call', () => {
+  const g = permGithub();
+  const r = loop.loopMayTake({ github: g, slug: SLUG6455, tokenKind: 'hub' });
+  assert.strictEqual(r.verdict, 'ok');
+  assert.deepStrictEqual(g.calls, []);
+});
+
+test('AC8.2: a token kind that is neither fixed nor hub is unreadable', () => {
+  for (const tokenKind of ['keychain', undefined, '']) {
+    const g = permGithub();
+    const r = loop.loopMayTake({ github: g, slug: SLUG6455, tokenKind });
+    assert.strictEqual(r.verdict, 'unreadable', String(tokenKind));
+    assert.deepStrictEqual(g.calls, [], String(tokenKind));
+  }
+});
+
+test('closed rule: admin refuses with the admin text; maintain, write, triage, read, none pass', () => {
+  const table = [
+    [{ permission: 'admin' }, 'refused'],
+    [{ permission: 'write', role_name: 'maintain' }, 'ok'],
+    [{ permission: 'write' }, 'ok'],
+    [{ permission: 'triage' }, 'ok'],
+    [{ permission: 'read' }, 'ok'],
+    [{ permission: 'none' }, 'ok'],
+  ];
+  for (const [perm, verdict] of table) {
+    const r = loop.loopMayTake({ github: permGithub({ perm }), slug: SLUG6455, tokenKind: 'fixed', login: () => 'engine-bot' });
+    assert.strictEqual(r.verdict, verdict, JSON.stringify(perm));
+    if (verdict === 'refused') {
+      assert.strictEqual(r.text, loop.adminWaitText(SLUG6455));
+      assert.strictEqual(r.text, ADMIN_TEXT);
+    } else {
+      assert.strictEqual(r.text, undefined);
+    }
+  }
+});
+
+test('closed rule: a failed read, an unknown answer and a thrown login are unreadable', () => {
+  const cases = [
+    [permGithub({ permCode: 1 }), () => 'engine-bot'],
+    [permGithub({ perm: { permission: 'owner' } }), () => 'engine-bot'],
+    [permGithub(), () => { throw new GithubError('the engine\'s own account', 'down'); }],
+  ];
+  for (const [github, login] of cases) {
+    const r = loop.loopMayTake({ github, slug: SLUG6455, tokenKind: 'fixed', login });
+    assert.strictEqual(r.verdict, 'unreadable');
+    assert.strictEqual(r.text, undefined);
+  }
+});
+
+test('the default login is read from GitHub', () => {
+  const g = permGithub({ login: 'engine-bot', perm: { permission: 'admin' } });
+  const r = loop.loopMayTake({ github: g, slug: SLUG6455, tokenKind: 'fixed' });
+  assert.strictEqual(r.verdict, 'refused');
+  assert.deepStrictEqual(g.calls, ['user', `repos/${SLUG6455}/collaborators/engine-bot/permission`]);
+});
+
+test('unreadableWaitText names the repository and HH:MM', () => {
+  assert.strictEqual(
+    loop.unreadableWaitText(SLUG6455, '2026-12-02T07:45:10Z'),
+    `the loop takes nothing in ${SLUG6455}: the permission of the engine's own login there could not be read from GitHub since 07:45`,
+  );
+});
+
+test('loop setup constants', () => {
+  assert.strictEqual(loop.ADMIN_SCOPE_PREFIX, 'loop-admin:');
+  assert.strictEqual(loop.UNREADABLE_SCOPE_PREFIX, 'loop-unreadable:');
+  assert.strictEqual(loop.UNREADABLE_WAIT_MS, 10 * 60 * 1000);
+  assert.deepStrictEqual(loop.SETUP_REMEDIES, {
+    'loop-admin:': 'Store a token of an account without admin rights; then start the engine again.',
+    'loop-unreadable:': "Check that the keychain's token can read the repository; the loop asks again on every pass.",
+  });
+});
