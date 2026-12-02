@@ -157,6 +157,21 @@ test('#6489: a null-device global config does not change the signature as the de
   assert.deepStrictEqual(a, b);
 });
 
+test('#6489: a /dev/null that is not a character device keeps the ordinary key', {
+  skip: process.platform === 'win32' && 'the null device is not /dev/null on Windows',
+}, (t) => {
+  isolateRepoInfoCache(t);
+  const dir = gitRepo();
+  const real = fs.statSync;
+  t.mock.method(fs, 'statSync', (p, opts) => {
+    const st = real(p, opts);
+    if (p === '/dev/null') Object.defineProperty(st, 'isCharacterDevice', { value: () => false });
+    return st;
+  });
+  const sig = repoSignature(dir, { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' });
+  assert.match(cfgKeyOf(sig, '/dev/null'), /^\d+:\d+:\d+$/);
+});
+
 test('#6489: a regular-file global config keeps its stat key, and an edit changes the signature', (t) => {
   isolateRepoInfoCache(t);
   const dir = gitRepo();
