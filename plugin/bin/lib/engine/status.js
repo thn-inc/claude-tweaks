@@ -18,6 +18,7 @@ const { parseEventLines, parseProjectCard } = require('./shapes');
 const { normalise, conventionLimit } = require('./conventions');
 const { CARD_PATH } = require('./admit');
 const { atMerge } = require('./merge');
+const { SETUP_REMEDIES } = require('./loop');
 const { pendingAccepts, ageText } = require('./accept');
 
 const { itemOf, phaseOf } = checkpoint;
@@ -142,7 +143,11 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   if (cards.failed) code = 1;
   const floor = damagedLines(dir, damaged);
   if (floor.length) code = 1;
-  for (const key of Object.keys(waits).sort()) if (waits[key].event && waits[key].event.reason === 'setup') floor.push(`setup: ${collapse(waits[key].event.text, 300)}`);
+  for (const key of Object.keys(waits).sort()) {
+    if (!waits[key].event || waits[key].event.reason !== 'setup') continue;
+    const prefix = Object.keys(SETUP_REMEDIES).find((p) => key.startsWith(p));
+    floor.push(`setup: ${collapse(waits[key].event.text, 300)}${prefix ? `. ${SETUP_REMEDIES[prefix]}` : ''}`);
+  }
   floor.push(...cards.setup, ...cards.off);
   if (paused) floor.push(...pause.pauseLines(paused, { answers: answers.length, home: env.HOME }));
   if (!allowance.ok || !room.ok) floor.push(waitingText(allowance, account));

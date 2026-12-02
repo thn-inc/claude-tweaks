@@ -761,3 +761,25 @@ test('T11: an admin\'s verdict label put on while paused is an answer that waits
   label(LABELS.ACCEPT_CHANGES_REQUESTED, 'boss');
   assert.deepStrictEqual(parts(ask(w)).floor, [pausedLine(1)]);
 });
+
+// #6455: the loop's own setup waits carry a remedy; the line says what to do, word for word.
+const eventsModule = require(path.join(LIB, 'engine', 'events'));
+const loopModule = require(path.join(LIB, 'engine', 'loop'));
+const { hhmm: hhmmOf } = require(path.join(LIB, 'engine', 'files'));
+
+function loopWait(w, scope, text) {
+  eventsModule.startWait({ dir: w.dir, scope, event: { kind: 'waiting', repo: 'acme/widgets', item: null, reason: 'setup', text }, now: now(w), account: 'primary' });
+}
+
+test('AC7.1: with the admin wait open, engine status prints its setup line word for word', (t) => {
+  const w = world(t);
+  loopWait(w, 'loop-admin:acme/widgets', loopModule.adminWaitText('acme/widgets'));
+  assert.deepStrictEqual(quietFloor(w).floor, ["setup: the loop takes nothing in acme/widgets: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's. Store a token of an account without admin rights; then start the engine again."]);
+});
+
+test('AC12.1: with the could-not-be-read wait open, engine status prints its setup line', (t) => {
+  const w = world(t);
+  const since = '2026-12-02T09:50:00.000Z';
+  loopWait(w, 'loop-unreadable:acme/widgets', loopModule.unreadableWaitText('acme/widgets', since));
+  assert.deepStrictEqual(quietFloor(w).floor, [`setup: the loop takes nothing in acme/widgets: the permission of the engine's own login there could not be read from GitHub since ${hhmmOf(since)}. Check that the keychain's token can read the repository; the loop asks again on every pass.`]);
+});
