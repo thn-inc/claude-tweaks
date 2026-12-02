@@ -234,7 +234,7 @@ test('parseReply: a bare object after prose parses; two objects, or prose after 
   const opts = { openIds: [] };
   const body = reply([finding()]);
   // the measured shape: one sentence of prose, a blank line, the object to the end
-  const measured = F.parseReply(`I'm finishing the review. I found one defect in the dispatch path.\n\n${JSON.stringify(body)}`, opts);
+  const measured = F.parseReply(`I'm finishing the review. The CLI change and the flow path hold up. I found one defect in the dispatch path: nothing in the dispatch flow gives the session the PR number it needs.\n\n${JSON.stringify(body)}`, opts);
   assert.strictEqual(measured.ok, true, measured.why);
   assert.strictEqual(measured.reply.findings.length, 1);
   const crlf = F.parseReply(`I'm finishing the review.\r\n\r\n${JSON.stringify(body)}`, opts);
