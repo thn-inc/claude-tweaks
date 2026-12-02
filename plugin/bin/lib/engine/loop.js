@@ -264,6 +264,7 @@ async function runLoop(args, deps, engine) {
     let oldCheckSettled = false;
     let oldCheckFailures = 0;
     const oldCheckSeen = {}; // old-check.js's cache of a period that has not ended, kept for this process
+    let allowanceSaid = false; // the old check's wait for the allowance is said once per wait, as the loop's other waits are
     const OLD_CHECK_TRIES = 3;
     const oldCheckFailed = (text) => {
       oldCheckFailures += 1;
@@ -279,6 +280,8 @@ async function runLoop(args, deps, engine) {
         const r = await (deps.runIfDue || oldCheck.runIfDue)({
           dir, github, now: deps.now, out, env: deps.env, launch: deps.launchWorker, workerDeps: deps.workerDeps, signal: controller.signal, seen: oldCheckSeen,
         });
+        if (r.reason === 'allowance' && !allowanceSaid) out('the old merge check waits for the allowance: it runs when there is room');
+        allowanceSaid = r.reason === 'allowance';
         if (['ran', 'done', 'none-merged'].includes(r.reason)) oldCheckSettled = true;
         else if (r.reason === 'launch') oldCheckFailed('the old merge check did not finish');
       } catch (err) {
@@ -344,5 +347,5 @@ async function runLoop(args, deps, engine) {
 
 module.exports = {
   PLUGIN_KEY, POLL_MS, COOLDOWN_MS, COOLDOWN_MAX_MS, WATCHED_ENV, USAGE_RUN,
-  readInstalledVersion, orderCandidates, listCandidates, makePicker, runLoop,
+  readInstalledVersion, installedVersionOf, orderCandidates, listCandidates, makePicker, runLoop,
 };

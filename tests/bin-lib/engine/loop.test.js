@@ -1149,7 +1149,8 @@ test('loop: the old check is asked once per process after it ran', async (t) => 
     assert.ok(asked.every((a) => a.seen === asked[0].seen && typeof a.seen === 'object'), 'one cache for the process');
     const failing = answer instanceof Error || answer.reason === 'launch';
     const lines = c.out.filter((l) => l.startsWith('the old merge check'));
-    if (!failing) assert.deepStrictEqual(lines, [], `${name}: ${textOf(c.out)}`);
+    if (answer.reason === 'allowance') assert.deepStrictEqual(lines, ['the old merge check waits for the allowance: it runs when there is room\n'], `${name}: one line for the whole wait`);
+    else if (!failing) assert.deepStrictEqual(lines, [], `${name}: ${textOf(c.out)}`);
     else {
       const lead = answer instanceof Error ? 'the old merge check could not run (boom)' : 'the old merge check did not finish';
       assert.deepStrictEqual(lines, [
@@ -1159,6 +1160,11 @@ test('loop: the old check is asked once per process after it ran', async (t) => 
       ], name);
     }
   }
+  // a wait for the allowance that ends (here, an item in flight in between) and comes back is a second wait, said again
+  const waits = [{ ran: false, reason: 'allowance' }, { ran: false, reason: 'allowance' }, { ran: false, reason: 'in-flight' }, { ran: false, reason: 'allowance' }];
+  const again = loopCli(loopWorld(t), { onSleep: (_c, n) => (n > 3 ? 'stop' : null), runIfDue: async () => waits.shift() });
+  assert.strictEqual(await loop.runLoop([], again.deps, fake), 130, textOf(again.out));
+  assert.strictEqual(again.out.filter((l) => l.startsWith('the old merge check waits for the allowance')).length, 2, textOf(again.out));
   // a paused engine is not asked
   const w = loopWorld(t);
   pauseModule.createPause(w.dir, { by: 'maintainer', now: false, at: new Date(w.now).toISOString() });
