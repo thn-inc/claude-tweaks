@@ -342,13 +342,13 @@ function closeIssue(github, slug, n) {
   apiJson(github, `closing ${slug}#${n}`, ['--method', 'PATCH', `repos/${slug}/issues/${n}`, '-f', 'state=closed', '-f', 'state_reason=not_planned']);
 }
 
-// The earliest published release whose tag holds `sha`, or null. Releases are read newest first; the walk stops at the
-// first that does not hold it.
 function readJson(github, what, args) {
   const out = apiJson(github, what, args);
   try { return JSON.parse(out); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
 }
 
+// The earliest published release whose tag holds `sha`, or null. Releases are read newest first; the walk stops at the
+// first that does not hold it.
 function releaseWith(github, slug, sha) {
   const what = `releases of ${slug}`;
   const list = readJson(github, what, [`repos/${slug}/releases?per_page=100`]);

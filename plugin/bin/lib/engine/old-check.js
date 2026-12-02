@@ -67,15 +67,18 @@ const fenced = (text) => {
 // prs: [{ pr, repo, item, title, files, diff, cut, items?, cutAt? }]. `items`: every record the pull request closed
 // (absent: [item]); `cutAt`: the bytes a cut diff was cut at (absent: DIFF_MAX).
 function oldCheckInput({ rules, prs }) {
-  const blocks = prs.map((p) => [
-    `### PR ${p.repo}#${p.pr} (record${(p.items || [p.item]).length > 1 ? 's' : ''} ${(p.items || [p.item]).map((n) => `#${n}`).join(', ')})`,
-    'Title:',
-    fenced(p.title),
-    'Files changed:',
-    fenced(p.files.join('\n')),
-    p.cut ? `Diff (cut at ${p.cutAt ?? DIFF_MAX} bytes: the rest of this diff is not shown):` : 'Diff:',
-    fenced(p.diff),
-  ].join('\n'));
+  const blocks = prs.map((p) => {
+    const items = p.items || [p.item];
+    return [
+      `### PR ${p.repo}#${p.pr} (record${items.length > 1 ? 's' : ''} ${items.map((n) => `#${n}`).join(', ')})`,
+      'Title:',
+      fenced(p.title),
+      'Files changed:',
+      fenced(p.files.join('\n')),
+      p.cut ? `Diff (cut at ${p.cutAt ?? DIFF_MAX} bytes: the rest of this diff is not shown):` : 'Diff:',
+      fenced(p.diff),
+    ].join('\n');
+  });
   return `${[
     '# The old merge check',
     'You judge merged pull requests by the v6 merge check\'s rules below. You cannot read their repositories: the title, files and diff of each are all you have.',
