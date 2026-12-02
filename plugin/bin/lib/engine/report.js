@@ -9,6 +9,7 @@ const baseline = require('./baseline');
 const files = require('./files');
 const lock = require('./lock');
 const paths = require('./paths');
+const period = require('./period');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PERIOD_ITEMS = 20;
@@ -161,6 +162,9 @@ function readInputs(dir, { readText = files.readText } = {}) {
     eventsText: readText(path.join(dir, 'events.jsonl')) ?? '',
     weights: readJson(readText(path.join(dir, 'weights.json')), shapes.validateWeights),
     baseline: readJson(readText(path.join(dir, 'baseline.json')), baseline.validateBaseline),
+    verdicts: readJson(readText(path.join(dir, period.VERDICTS_FILE)), period.validateVerdicts),
+    comparison: readJson(readText(path.join(dir, period.COMPARISON_FILE)), period.validateComparison),
+    period: readJson(readText(path.join(dir, period.PERIOD_FILE)), period.validatePeriod),
   };
 }
 
@@ -300,6 +304,38 @@ function measureFigures({ w, b, weightsInvalid, merged, totalOf }) {
   return { measure, verdictOf };
 }
 
+// The old merge check's verdicts and the admission comparison, from readInputs' tagged results (anything but a valid
+// file gives null and []). `notRaised`: the items judged to go to the maintainer whose last Review read had neither
+// the instruction nor the sensitive reading yes (the reading accept.js makes). An item prints as `#n` when every item
+// of the file is from one repository, `repo#n` otherwise.
+function verdictFigures(facts, verdicts, comparison) {
+  const shown = (repos) => (x) => (repos.size === 1 ? `#${x.item}` : `${x.repo}#${x.item}`);
+  const order = (a, b) => a.repo.localeCompare(b.repo) || a.item - b.item;
+  const out = { oldCheck: null, driverStays: [] };
+  if (verdicts && verdicts.ok) {
+    const last = new Map();
+    for (const e of verdicts.ok.entries) last.set(`${e.repo}#${e.item}`, e);
+    const entries = [...last.values()];
+    const judged = entries.filter((e) => e.wouldSendToHuman !== null);
+    const toHuman = judged.filter((e) => e.wouldSendToHuman === true);
+    const raised = (e) => {
+      const item = facts.items.get(`${e.repo}#${e.item}`);
+      const read = item ? item.events.filter((x) => x.kind === 'finished' && x.station === 'review' && x.step === 'read' && x.readings && typeof x.readings === 'object').pop() : null;
+      return Boolean(read && (read.readings.instruction?.yes === true || read.readings.sensitive?.yes === true));
+    };
+    const show = shown(new Set(entries.map((e) => e.repo)));
+    out.oldCheck = {
+      judged: judged.length, toHuman: toHuman.length, notJudged: entries.length - judged.length,
+      notRaised: toHuman.filter((e) => !raised(e)).sort(order).map(show),
+    };
+  }
+  if (comparison && comparison.ok) {
+    const list = comparison.ok.repositories.flatMap((r) => r.engineWouldNotTake.map((item) => ({ repo: r.repo, item })));
+    out.driverStays = list.sort(order).map(shown(new Set(comparison.ok.repositories.map((r) => r.repo))));
+  }
+  return out;
+}
+
 function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, valueOf, workerEvents, totalOf }, proc, verdictOf) {
   const workers = shapes.workerSteps(proc);
   const loopEvents = loop.flatMap((f) => f.events);
@@ -413,10 +449,11 @@ function laneFigures({ facts, period, inWindow, totalOf }) {
 
 // figures({ facts, weighed, weights, baseline, process }): every number the report prints. `weights` and
 // `baseline` are readInputs' tagged results. No text in it but the notices.
-function figures({ facts, weighed, weights, baseline: base, process: proc }) {
+function figures({ facts, weighed, weights, baseline: base, process: proc, verdicts = null, comparison = null }) {
   const input = decode({ facts, weighed, weights, baseline: base });
   const { measure, verdictOf } = measureFigures(input);
-  return { header: headerFigures(input), measure, guards: guardFigures(input, proc, verdictOf), ...laneFigures(input) };
+  const guards = { ...guardFigures(input, proc, verdictOf), ...verdictFigures(facts, verdicts, comparison) };
+  return { header: headerFigures(input), measure, guards, ...laneFigures(input) };
 }
 
 // ---- the render ----
@@ -511,7 +548,16 @@ function render({ figures: fig, readResult, unweighted = [], lanes }) {
   out.push(row('  first turn of a worker', `${first} tokens (fixed load at setup: ${guards.fixedLoad === null ? DASH : guards.fixedLoad.toLocaleString('en-US')})`));
   out.push(row('  accepted without a change', `${guards.accepted.withoutChange} of ${guards.accepted.answered} answered · ${guards.accepted.waiting} waiting`));
   out.push(row('  held for a gap', `${guards.gap.held} of ${guards.gap.of}`));
-  out.push(row('  old merge check on the merged diffs', 'not run yet: it is run once, when the period ends'));
+  const oc = guards.oldCheck;
+  if (oc) {
+    out.push(row('  old merge check on the merged diffs', `${oc.toHuman} of ${oc.judged} would have gone to you${oc.notJudged > 0 ? ` · ${oc.notJudged} not judged` : ''}`));
+    out.push(row('    of those, not raised by Review', oc.notRaised.length ? `${oc.notRaised.length}: ${oc.notRaised.map((x) => safe(x, 80)).join(', ')}` : 'none'));
+  } else if (inputs.verdicts && inputs.verdicts.invalid !== undefined) {
+    out.push(row('  old merge check on the merged diffs', `${period.VERDICTS_FILE} is not valid (${files.collapse(inputs.verdicts.invalid, 160)})`));
+  } else {
+    out.push(row('  old merge check on the merged diffs', 'not run yet: it is run once, when the period ends'));
+  }
+  if (guards.driverStays.length) out.push(row('  the driver stays: the engine would not take', guards.driverStays.map((x) => safe(x, 80)).join(', ')));
   out.push('');
 
   out.push(row('small items merged in the period, by lane', `engine ${fig.engineLoopMerged} · v6 session lane ${lanes.v6 === null ? `not read${lanes.reason ? ` (${files.collapse(lanes.reason, 80)})` : ''}` : lanes.v6}`));
@@ -589,10 +635,10 @@ async function runReport(args, deps) {
   const proc = shapes.loadProcess();
   const inputs = readInputs(dir);
   const readResult = { ...readEvents(inputs.eventsText, { process: proc }), inputs };
-  const facts = itemFacts(readResult.events);
+  const facts = itemFacts(readResult.events, { since: inputs.period.ok ? period.sinceOf(inputs.period.ok) : null });
   const weightsOk = inputs.weights.ok || null;
   const weighed = weigh(readResult.events, weightsOk);
-  const fig = figures({ facts, weighed, weights: inputs.weights, baseline: inputs.baseline, process: proc });
+  const fig = figures({ facts, weighed, weights: inputs.weights, baseline: inputs.baseline, process: proc, verdicts: inputs.verdicts, comparison: inputs.comparison });
   let lanes = { v6: null };
   if (facts.period && facts.now !== null) {
     const repos = [...new Set([...facts.loop.filter((f) => f.inPeriod), ...facts.named].map((f) => f.repo))].sort();

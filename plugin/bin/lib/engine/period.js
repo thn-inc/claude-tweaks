@@ -176,5 +176,5 @@ module.exports = {
   readPeriod, writePeriod, validatePeriod,
   readVerdicts, appendVerdicts, validateVerdicts,
   readComparison, writeComparison, validateComparison,
-  periodState, mergedInPeriod,
+  periodState, mergedInPeriod, sinceOf,
 };
