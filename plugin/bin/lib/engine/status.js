@@ -10,6 +10,7 @@ const events = require('./events');
 const lock = require('./lock');
 const claim = require('./claim');
 const checkpoint = require('./checkpoint');
+const identity = require('./identity');
 const pause = require('./pause');
 const issues = require('./issues');
 const { engineRunning } = require('./liveness');
@@ -112,8 +113,53 @@ function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
   return { rows, failed };
 }
 
-// -> { lines, code }: code 1 when something could not be read.
-function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine, proc }) {
+// The GitHub identity, as the lines after the header and the lines that open the floor (#6457). It reads the identity file,
+// the token files' metadata and the report, never waits and writes nothing. `login` (keychain path) names the fixed token's
+// account, `keychainHolds` says whether the keychain holds the item, `text` is claim.KEYCHAIN_TEXT (the one file that names it).
+// -> { github, setup, noToken (the repositories with no token, which no GitHub read is made for), code }
+function identityLines({ dir, now, repos, host, source, login, keychainHolds, text }) {
+  const setup = [];
+  const noToken = new Set();
+  if (source !== 'hub') {
+    let code = 0;
+    let head;
+    try { head = text.fixed(login()); } catch (err) {
+      code = 1;
+      head = `github: fixed token from the keychain (its login could not be read: ${collapse(err.message, 200)})`;
+    }
+    const github = [head];
+    if (identity.unusedTokens(dir, { now }) > 0) github.push(text.unused);
+    return { github, setup, noToken, code };
+  }
+  const invalid = identity.read(dir).invalid;
+  if (invalid) {
+    const first = identity.tokenFor(dir, { host, slug: repos[0] || 'none/none', now });
+    setup.push(`setup: ${first.none.text}`);
+    return { github: ['github: no identity · github-identity.json does not validate'], setup, noToken: new Set(repos), code: 0 };
+  }
+  const ms = files.msOf(now);
+  const rows = repos.map((repo) => ({ repo, got: identity.tokenFor(dir, { host, slug: repo, now: ms }) }));
+  const first = rows.find((r) => r.got.token !== undefined);
+  const word = (r) => {
+    if (r.got.token !== undefined) return `good for ${Math.floor((Date.parse(r.got.expiresAt) - ms) / 60000)} min`;
+    return `no token: ${r.got.none.row}`;
+  };
+  for (const r of rows) {
+    if (r.got.token === undefined) { noToken.add(r.repo); setup.push(`setup: ${r.got.none.text}`); } else if (r.got.missing.length) setup.push(`setup: ${identity.missingText(r.repo, r.got.missing)}`);
+  }
+  const base = first ? `github: ${first.got.login} · token from the hub` : 'github: token from the hub';
+  let github;
+  if (rows.length === 1) github = [`${base} · ${rows[0].repo} ${rows[0].got.token !== undefined ? word(rows[0]) : 'has no token'}`];
+  else {
+    const width = Math.max(0, ...rows.map((r) => r.repo.length));
+    github = [base, ...rows.map((r) => `  ${r.repo.padEnd(width)}   ${word(r)}`)];
+  }
+  if (keychainHolds() === true) setup.push(text.beside);
+  return { github, setup, noToken, code: 0 };
+}
+
+// -> { lines, code }: code 1 when something could not be read. `identity`: identityLines' answer, when the caller has one.
+function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine, proc, identity: ident = null }) {
   const account = events.accountName(env);
   const live = engineRunning({ dir, bootId, alive, now });
   const allowance = readAllowance({ dir, now, account });
@@ -136,17 +182,21 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   // read from each held item's issue, only when a line says the count: paused, or no engine running
   const waiting = paused || !live.running ? pause.answersWaiting(dir, () => github) : { items: [], unread: [] };
   const answers = waiting.items;
-  let code = waiting.unread.length ? 1 : 0;
+  let code = waiting.unread.length || (ident && ident.code) ? 1 : 0;
+  const noToken = ident ? ident.noToken : new Set();
+  const readable = repos.filter((r) => !noToken.has(r)); // no GitHub read is made for a repository with no token
 
   // the quiet floor, in order
-  const cards = cardLines(github, repos, proc);
+  const cards = cardLines(github, readable, proc);
   if (cards.failed) code = 1;
-  const floor = damagedLines(dir, damaged);
-  if (floor.length) code = 1;
+  const bad = damagedLines(dir, damaged);
+  if (bad.length) code = 1;
+  const floor = [...(ident ? ident.setup : []), ...bad];
   for (const key of Object.keys(waits).sort()) {
     if (!waits[key].event || waits[key].event.reason !== 'setup') continue;
     const prefix = Object.keys(SETUP_REMEDIES).find((p) => key.startsWith(p));
-    floor.push(`setup: ${collapse(waits[key].event.text, 300)}${prefix ? `. ${SETUP_REMEDIES[prefix]}` : ''}`);
+    const line = `setup: ${collapse(waits[key].event.text, 300)}${prefix ? `. ${SETUP_REMEDIES[prefix]}` : ''}`;
+    if (!floor.includes(line)) floor.push(line);
   }
   floor.push(...cards.setup, ...cards.off);
   if (paused) floor.push(...pause.pauseLines(paused, { answers: answers.length, home: env.HOME }));
@@ -198,13 +248,13 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   }
   for (const p of pendingAccepts({ dir, now, checkpoints: cps, events: log })) you.push(row(label(itemOf(p.item)), `waiting at Accept, since ${hhmm(p.since)}${p.ageMs === null ? '' : ` (${ageText(p.ageMs)})`}`));
   const tokens = tokenKeys.map((k) => { const it = itemOf(k.slice('item:'.length)); return it ? row(label(it), `since ${hhmm(waits[k].since)}`) : null; }).filter(Boolean);
-  const claimed = claimedRows({ github, dir, repos, held: new Set(cps.map((cp) => cp.item)), damaged, now, machine });
+  const claimed = claimedRows({ github, dir, repos: readable, held: new Set(cps.map((cp) => cp.item)), damaged, now, machine });
   if (claimed.failed) code = 1;
   const claimedLines = claimed.rows;
 
   const section = (title, list) => ['', title, ...(list.length ? list : [NONE])];
-  const lines = [header, ...floor, ...section(SECTIONS.working, working), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
+  const lines = [header, ...(ident ? ident.github : []), ...floor, ...section(SECTIONS.working, working), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
   return { lines, code };
 }
 
-module.exports = { statusLines, USAGE_STATUS };
+module.exports = { statusLines, identityLines, USAGE_STATUS };

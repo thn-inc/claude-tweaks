@@ -462,12 +462,23 @@ async function statusVerb(args, deps) {
   if (args.length) { out(statusModule.USAGE_STATUS); return 2; }
   let dir;
   try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
-  const github = deps.createGithub({ host: HUB });
-  try { github.token(); } catch (err) {
-    if (err instanceof claim.NoCredentialError) { out(`engine status: refused · ${collapse(err.message, 300)}`); return 1; }
-    throw err;
+  const github = claim.routeGithub({ host: HUB, make: (slug) => deps.createGithub({ host: HUB, slug, dir }) });
+  const source = identity.read(dir).source;
+  if (source === 'keychain') { // the hub's token is per repository: it is read in identityLines, and never waited for
+    try { github.token(); } catch (err) {
+      if (err instanceof claim.NoCredentialError) {
+        if (err.noItem) { for (const line of claim.KEYCHAIN_TEXT.noIdentity) out(line); return 1; }
+        out(`engine status: refused · ${collapse(err.message, 300)}`);
+        return 1;
+      }
+      throw err;
+    }
   }
-  const result = statusModule.statusLines({ dir, github, now: deps.now, env: deps.env, bootId: bootOrNull(deps), alive: deps.alive, machine: deps.machine || os.hostname(), proc: shapes.loadProcess() });
+  const idLines = statusModule.identityLines({
+    dir, now: deps.now, repos: paths.readRepositories(dir), host: HUB, source, login: () => github.login(),
+    keychainHolds: () => claim.keychainHolds({ exec: deps.exec, env: childEnv(deps.env) }), text: claim.KEYCHAIN_TEXT,
+  });
+  const result = statusModule.statusLines({ dir, github, now: deps.now, env: deps.env, bootId: bootOrNull(deps), alive: deps.alive, machine: deps.machine || os.hostname(), proc: shapes.loadProcess(), identity: idLines });
   for (const line of result.lines) out(line);
   return result.code;
 }
