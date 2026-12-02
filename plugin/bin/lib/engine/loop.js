@@ -23,7 +23,8 @@ const liveness = require('./liveness');
 const { collapse, hhmm } = require('./files');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard } = require('./shapes');
-const { LABELS, TIERS } = require('../issues/record-vocabulary');
+const { LABELS } = require('../issues/record-vocabulary');
+const { isSmallRoute } = require('./small-route');
 const { readInstalledPlugins, selectEntry } = require('../installed-plugins');
 const { canonicalRealpath } = require('../path-guard');
 const { resolveValue } = require('../policy-schema');
@@ -35,7 +36,6 @@ const COOLDOWN_MS = 30 * 60 * 1000;
 const COOLDOWN_MAX_MS = 24 * 60 * 60 * 1000;
 const WATCHED_ENV = 'CLAUDE_TWEAKS_ENGINE_WATCHED';
 const USAGE_RUN = 'usage: engine run';
-const SMALL = `size:${TIERS[0]}`;
 // The backlog scan's own cap, the policy key's default: the loop reads no repository's policy file to list its queue.
 const FETCH_LIMIT = resolveValue('backlog-fetch-limit', undefined);
 const HUB = 'github.com';
@@ -90,8 +90,7 @@ function candidatesOf(github, repo, grants = new Map()) {
   if (card.engine !== 'on') return { note: `switched off in ${repo}: nothing new is taken` };
 
   const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.AUTO_BUILD], limit: FETCH_LIMIT }).issues;
-  const open = listed.filter((i) => i.parent === null && i.subIssues === 0
-    && i.labels.includes(SMALL) && i.labels.includes(LABELS.READY) && !i.labels.includes(claim.IN_PROGRESS_LABEL));
+  const open = listed.filter((i) => isSmallRoute(i) && !i.labels.includes(claim.IN_PROGRESS_LABEL));
   const grantKey = (n, label) => `${repo}#${n} ${label}`;
   const live = new Set(listed.flatMap((i) => [LABELS.AUTO_BUILD, LABELS.AUTO_MERGE].filter((l) => i.labels.includes(l)).map((l) => grantKey(i.number, l))));
   for (const k of [...grants.keys()]) if (k.startsWith(`${repo}#`) && !live.has(k)) grants.delete(k);
