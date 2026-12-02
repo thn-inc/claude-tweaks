@@ -807,9 +807,12 @@ async function failure(s, err) {
     const taken = hasCheckpoint(s); // before the claim there is none: the item keeps its place among the named ones
     // a credential wait carries its cause and the agent's word, and keeps the failed token's expiry (never the token):
     // credentialHold reads it to know when another token has come
-    const opts = name === 'NoCredentialError'
-      ? { cause: 'credential', agent: err.agent, record: err.failedExpiresAt ? { failedExpiresAt: err.failedExpiresAt } : {} }
-      : err instanceof SetupFault && err.suffix ? { suffix: err.suffix } : {};
+    let opts = {};
+    if (name === 'NoCredentialError') {
+      opts = { cause: 'credential', agent: err.agent, record: err.failedExpiresAt ? { failedExpiresAt: err.failedExpiresAt } : {} };
+    } else if (err instanceof SetupFault && err.suffix) {
+      opts = { suffix: err.suffix };
+    }
     // unscrubbed on purpose, not `text`: waitFor scrubs the event itself and prints the real path for the person (#6392)
     try { return { ...await waitSetup(s, faultText(err), err.where, opts), taken }; } catch (inner) { return { ...faulted(s, 'setup', collapse(inner.message)), taken }; }
   }
