@@ -46,7 +46,8 @@ test('AC9.1: when an engine already runs, engine once #N prints exactly one line
   const { deps, out } = cli(w);
   const code = await engine.run(['once', '#7'], deps);
   assert.strictEqual(code, 0);
-  assert.deepStrictEqual(out, ['handed to the running engine (since 10:00) · it is next in acme/widgets · watch it with `engine status`\n']);
+  // the first line is the one that says the repository was added to the list (#6457)
+  assert.deepStrictEqual(out, ["engine: acme/widgets was added to the engine's list (repositories.json); cc-router's agent now brings a token for it.\n", 'handed to the running engine (since 10:00) · it is next in acme/widgets · watch it with `engine status`\n']);
   const requests = fs.readdirSync(path.join(w.dir, 'requests'));
   assert.strictEqual(requests.length, 1);
   assert.deepStrictEqual(JSON.parse(readText(path.join(w.dir, 'requests', requests[0]))), { repo: SLUG, numbers: [7] });
@@ -62,8 +63,9 @@ test('engine once with no item while an engine runs prints one line and exits', 
   lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) });
   const { deps, out } = cli(w);
   assert.strictEqual(await engine.run(['once'], deps), 0);
-  assert.strictEqual(out.length, 1);
-  assert.ok(/^an engine is already running on this machine \(since 10:00\)/.test(out[0]) && out[0].endsWith('\n'));
+  assert.strictEqual(out.length, 2); // the added line (#6457), then the one line
+  assert.ok(out[0].startsWith("engine: acme/widgets was added to the engine's list"), out[0]);
+  assert.ok(/^an engine is already running on this machine \(since 10:00\)/.test(out[1]) && out[1].endsWith('\n'));
   assert.ok(!fs.existsSync(path.join(w.dir, 'requests')), 'no request without an item');
 });
 
@@ -360,7 +362,7 @@ test('pending events are replayed before any item is taken; a damaged checkpoint
     fs.writeFileSync(path.join(w2.dir, 'items', 'aab-2', 'checkpoint.json'), bytes);
     const d = cli(w2);
     assert.strictEqual(await engine.run(['once'], d.deps), 1);
-    assert.deepStrictEqual(d.out.slice(1).map((l) => l.startsWith('aab-2: ')), [true], text(d.out));
+    assert.deepStrictEqual(d.out.slice(2).map((l) => l.startsWith('aab-2: ')), [true], text(d.out));
   }
 });
 

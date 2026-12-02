@@ -140,6 +140,9 @@ function checkoutOrigin(deps) {
   return gateOriginRepo(String(remote.stdout).trim(), { env: deps.env });
 }
 
+// The line `engine once` and `engine check` print when they add the repository they are typed in to repositories.json.
+const addedLine = (slug) => `engine: ${collapse(slug, 100)} was added to the engine's list (repositories.json); cc-router's agent now brings a token for it.`;
+
 async function once(args, deps) {
   const out = (line) => deps.stdout(`${line}\n`); // external text is collapsed where it is put in
   const parsed = parseArgs(args);
@@ -164,7 +167,7 @@ async function once(args, deps) {
   try {
     held = take();
     if (!held.held) {
-      paths.addRepository(dir, slug); // a hand-over adds its repository too: the running loop reads its card from the next cycle
+      if (paths.addRepository(dir, slug)) out(addedLine(slug)); // a hand-over adds its repository too: the running loop reads its card from the next cycle
       const since = hhmm(held.owner && held.owner.since);
       if (numbers.length === 0) { out(`an engine is already running on this machine (since ${since}) · it goes on with what it holds · watch it with \`engine status\``); return 0; }
       const file = lock.writeRequest({ dir, request: { repo: slug, numbers, ...(host === HUB ? {} : { host }) }, now: deps.now });
@@ -176,6 +179,16 @@ async function once(args, deps) {
       fs.rmSync(file, { force: true }); // it let go in the meantime: this process is the engine, and names the items itself
     }
   } catch (err) { out(collapse(err.message, 300)); return 1; }
+
+  // The repository is listed and said first, then the hub's token is waited for (up to 90 s); whatever comes, the item runs: a
+  // token still missing is then the item's own credential wait.
+  try {
+    if (paths.addRepository(dir, slug)) out(addedLine(slug));
+    await identity.awaitToken({ dir, host, slug, now: deps.now, sleep: deps.sleep, out });
+  } catch (err) {
+    try { lock.release({ dir, pid: deps.pid, bootId: boot, nonce: held.nonce }); } catch { /* a lock that is not ours any more is not ours to remove */ }
+    throw err;
+  }
 
   let code = 0;
   let named = numbers;
@@ -496,12 +509,18 @@ async function checkVerb(args, deps) {
   if (gate === null) { out('engine check: this is not a checkout with an origin remote; type it in the repository to check'); return 2; }
   if (!gate.spec) { out(gate.refusal ? `engine check: ${collapse(gate.refusal, 400)}` : 'engine check: the origin remote is not a GitHub repository'); return 2; }
   const slug = `${gate.spec.owner}/${gate.spec.repo}`;
-  const github = deps.createGithub({ host: gate.spec.host });
-  try { github.token(); } catch (err) {
-    if (err instanceof claim.NoCredentialError) { out(`engine check: refused · ${collapse(err.message, 300)}`); return 1; }
-    throw err;
+  const github = deps.createGithub({ host: gate.spec.host, slug, dir });
+  if (identity.read(dir).source === 'hub') { // the repository is listed and said first: the agent brings no token for one that is not
+    if (paths.addRepository(dir, slug)) out(addedLine(slug));
+    const got = await identity.awaitToken({ dir, host: gate.spec.host, slug, now: deps.now, sleep: deps.sleep, out });
+    if (got.token === undefined) { out(`setup: ${collapse(got.none.text, 600)}`); return 1; }
+  } else {
+    try { github.token(); } catch (err) {
+      if (err instanceof claim.NoCredentialError) { out(`engine check: refused · ${collapse(err.message, 300)}`); return 1; }
+      throw err;
+    }
+    if (paths.addRepository(dir, slug)) out(addedLine(slug));
   }
-  paths.addRepository(dir, slug);
   const proc = shapes.loadProcess();
   const result = number === null
     ? checkModule.checkRepository({ github, slug, dir })

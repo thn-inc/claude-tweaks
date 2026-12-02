@@ -479,7 +479,7 @@ test('AC7.1: an engine started by engine once touches the liveness file and does
   assert.strictEqual(code, 0, out.join(''));
   assert.deepStrictEqual(everyCalls, [30000]);
   assert.strictEqual(mtime(w.dir), START);
-  assert.ok(out[0].endsWith(' · not watched: no version exit\n'), out[0]);
+  assert.ok(out[1].endsWith(' · not watched: no version exit\n'), out[1]); // out[0] says the repository was added (#6457)
   assert.strictEqual(asked, 0, 'the once path asks no version');
   assert.strictEqual(w.cp().last.station, 'merge', 'the item ran to its normal end');
   // the counter reads the seam the loop asks: the same reader through `engine run` is asked
@@ -1031,7 +1031,7 @@ test('engine once typed while an engine runs adds its repository to repositories
     assert.ok(lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) }).held);
     const c = W.cliDeps(w);
     assert.strictEqual(await engineCli.run(args, c.deps), 0, textOf(c.out));
-    assert.strictEqual(c.out.length, 1, textOf(c.out));
+    assert.strictEqual(c.out.length, 2, textOf(c.out)); // the added line (#6457), then the one line
     assert.deepStrictEqual(paths.readRepositories(w.dir), [W.SLUG], args.join(' '));
   }
 });
