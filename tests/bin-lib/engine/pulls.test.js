@@ -369,3 +369,117 @@ test('a failed read of the files, jobs or events throws a GithubError naming wha
     assert.throws(() => call(fake(good('{oops'))), (e) => e instanceof GithubError && /not JSON/.test(e.message), `${name} non-JSON`);
   }
 });
+
+test('closingPull: closed event commit -> the merged pull request number', () => {
+  const sha = 'a'.repeat(40);
+  const gh = fake((args) => {
+    if (args[0] === `repos/${SLUG}/issues/7/events`) return good(ndjson([
+      { id: 1, event: 'closed', commit_id: 'b'.repeat(40), created_at: 'c1' },
+      { id: 2, event: 'reopened', created_at: 'c2' },
+      { id: 3, event: 'closed', commit_id: sha, created_at: 'c3' },
+      { id: 4, event: 'closed', commit_id: null, created_at: 'c4' },
+    ]));
+    if (args[0] === `repos/${SLUG}/commits/${sha}/pulls`) return good([{ number: 11, merge_commit_sha: 'c'.repeat(40) }, { number: 12, merge_commit_sha: sha }]);
+    throw new Error(`unexpected ${args.join(' ')}`);
+  });
+  assert.strictEqual(pulls.closingPull(gh, SLUG, 7), 12);
+});
+
+test('closingPull: no closed event with a commit -> null', () => {
+  const gh = fake((args) => {
+    if (args[0] === `repos/${SLUG}/issues/7/events`) return good(ndjson([{ id: 1, event: 'closed', created_at: 'c1' }]));
+    throw new Error(`unexpected ${args.join(' ')}`);
+  });
+  assert.strictEqual(pulls.closingPull(gh, SLUG, 7), null);
+  assert.strictEqual(gh.calls.length, 1);
+});
+
+test('closingPull: commit with no pull request whose merge sha matches -> null', () => {
+  const sha = 'a'.repeat(40);
+  const gh = fake((args) => {
+    if (args[0] === `repos/${SLUG}/issues/7/events`) return good(ndjson([{ id: 3, event: 'closed', commit_id: sha, created_at: 'c3' }]));
+    if (args[0] === `repos/${SLUG}/commits/${sha}/pulls`) return good([{ number: 11, merge_commit_sha: 'c'.repeat(40) }]);
+    throw new Error(`unexpected ${args.join(' ')}`);
+  });
+  assert.strictEqual(pulls.closingPull(gh, SLUG, 7), null);
+  assert.throws(() => pulls.closingPull(fake(http(502)), SLUG, 7), (e) => e instanceof GithubError);
+});
+
+test('pullDiff: cuts at max and says so', () => {
+  const gh = fake(good('0123456789012345678901234'));
+  const r = pulls.pullDiff(gh, SLUG, 9, 10);
+  assert.strictEqual(r.cut, true);
+  assert.strictEqual(r.text.length, 10);
+  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/pulls/9`, '-H', 'Accept: application/vnd.github.diff']]);
+  assert.deepStrictEqual(pulls.pullDiff(fake(good('short')), SLUG, 9, 10), { text: 'short', cut: false });
+});
+
+function changeWorld({ open = [], text = 'a: 1\n', refStatus = null, branchExistsAfter = true } = {}) {
+  const calls = [];
+  const api = (args) => {
+    calls.push(args);
+    const p = args[0] === '--method' ? args[2] : args[0];
+    const method = args[0] === '--method' ? args[1] : 'GET';
+    if (method === 'GET' && p.startsWith(`repos/${SLUG}/pulls?state=open`)) return good(open);
+    if (method === 'GET' && p === `repos/${SLUG}/git/ref/heads/main`) return good({ object: { sha: 'base-sha' } });
+    if (method === 'GET' && p === `repos/${SLUG}/git/ref/heads/${BRANCH}`) return branchExistsAfter ? good({ object: { sha: 'base-sha' } }) : http(404);
+    if (method === 'POST' && p === `repos/${SLUG}/git/refs`) return refStatus ? http(refStatus) : good({ ref: 'x' });
+    if (method === 'GET' && p === `repos/${SLUG}/contents/.claude-tweaks/policy.yml?ref=${encodeURIComponent(BRANCH)}`) return good({ sha: 'blob-sha', content: Buffer.from(text).toString('base64') });
+    if (method === 'PUT' && p === `repos/${SLUG}/contents/.claude-tweaks/policy.yml`) return good({ commit: {} });
+    if (method === 'POST' && p === `repos/${SLUG}/pulls`) return good({ number: 21, html_url: 'https://example.test/21' });
+    if (method === 'DELETE' && p === `repos/${SLUG}/git/refs/heads/${BRANCH}`) return good('');
+    throw new Error(`unexpected ${args.join(' ')}`);
+  };
+  return { calls, api };
+}
+const CHANGE = { base: 'main', branch: BRANCH, path: '.claude-tweaks/policy.yml', message: 'm', title: 't', body: 'b' };
+const shape = (calls) => calls.map((a) => (a[0] === '--method' ? `${a[1]} ${a[2].split('?')[0].replace(`repos/${SLUG}/`, '')}` : `GET ${a[0].split('?')[0].replace(`repos/${SLUG}/`, '')}`));
+
+test('proposeFileChange: creates ref, PUTs the edited text, opens the pull request', () => {
+  const gh = changeWorld();
+  const r = pulls.proposeFileChange(gh, SLUG, { ...CHANGE, edit: (t) => `${t}b: 2\n` });
+  assert.deepStrictEqual(r, { pr: 21, url: 'https://example.test/21', reused: false });
+  assert.deepStrictEqual(shape(gh.calls), ['GET pulls', 'GET git/ref/heads/main', 'POST git/refs', 'GET contents/.claude-tweaks/policy.yml', 'PUT contents/.claude-tweaks/policy.yml', 'POST pulls']);
+  const refs = gh.calls[2];
+  assert.ok(refs.includes('ref=refs/heads/item/7-1') && refs.includes('sha=base-sha'));
+  const put = gh.calls[4];
+  const field = (k) => put.find((a) => a.startsWith(`${k}=`)).slice(k.length + 1);
+  assert.strictEqual(Buffer.from(field('content'), 'base64').toString(), 'a: 1\nb: 2\n');
+  assert.strictEqual(field('sha'), 'blob-sha');
+  assert.strictEqual(field('branch'), BRANCH);
+  assert.strictEqual(field('message'), 'm');
+});
+
+test('proposeFileChange: an open pull request on the branch is reused and nothing is written', () => {
+  const gh = changeWorld({ open: [{ number: 5, html_url: 'https://example.test/5', head: { sha: 's' } }] });
+  const r = pulls.proposeFileChange(gh, SLUG, { ...CHANGE, edit: () => 'x' });
+  assert.deepStrictEqual(r, { pr: 5, url: 'https://example.test/5', reused: true });
+  assert.ok(!gh.calls.some((a) => a[0] === '--method'));
+});
+
+test('proposeFileChange: edit returning the same text deletes the new ref and throws no change', () => {
+  for (const edit of [(t) => t, () => null]) {
+    const gh = changeWorld();
+    assert.throws(() => pulls.proposeFileChange(gh, SLUG, { ...CHANGE, edit }), /no change to \.claude-tweaks\/policy\.yml/);
+    assert.deepStrictEqual(shape(gh.calls).slice(-1), ['DELETE git/refs/heads/item/7-1']);
+    assert.ok(!shape(gh.calls).some((s) => s.startsWith('PUT')));
+  }
+});
+
+test('proposeFileChange: a 422 on the ref is settled by a re-read; a lost race continues, a refusal fails', () => {
+  const lost = changeWorld({ refStatus: 422 });
+  assert.strictEqual(pulls.proposeFileChange(lost, SLUG, { ...CHANGE, edit: (t) => `${t}z` }).pr, 21);
+  const refused = changeWorld({ refStatus: 422, branchExistsAfter: false });
+  assert.throws(() => pulls.proposeFileChange(refused, SLUG, { ...CHANGE, edit: (t) => `${t}z` }), (e) => e instanceof GithubError);
+  const other = changeWorld({ refStatus: 500 });
+  assert.throws(() => pulls.proposeFileChange(other, SLUG, { ...CHANGE, edit: (t) => `${t}z` }), (e) => e instanceof GithubError);
+});
+
+test('proposeFileChange: a slug or branch carrying ../ or a leading - is refused before any call', () => {
+  const edit = () => 'x';
+  for (const [slug, over] of [['acme/../x', {}], ['acme', {}],[SLUG, { branch: 'a/../b' }], [SLUG, { branch: '-x' }], [SLUG, { path: '../x' }], [SLUG, { base: '../main' }]]) {
+    const gh = changeWorld();
+    assert.throws(() => pulls.proposeFileChange(gh, slug, { ...CHANGE, edit, ...over }), GithubError, JSON.stringify([slug, over]));
+    assert.strictEqual(gh.calls.length, 0);
+  }
+});
