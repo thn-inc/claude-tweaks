@@ -536,3 +536,23 @@ test('grantHistory: a failed or unreadable call gives null for its numbers and d
   assert.strictEqual(text.get(1), null);
   assert.strictEqual(issuesModule.grantHistory({ api: () => { throw new Error('never called'); } }, SLUG, [], 'auto:merge').size, 0);
 });
+
+// ---- the two admissions, as data ----
+
+test('AC3.1: compareAdmissions lists the driver-admitted issues the engine would not take', async (t) => {
+  const { w, f } = fixture(t, { policy: 'express-driver: on\n', issues: [issue(10, [...SHAPED, 'auto:build']), issue(11, [...SHAPED, 'auto:build']), issue(12, [...SHAPED, 'auto:build', 'bot:in-progress']), issue(13, ['ready'])], history: {} });
+  const r = check.compareAdmissions({ github: f.github, slug: SLUG, dir: w.dir });
+  assert.deepStrictEqual(r, { repo: SLUG, singles: [10, 11, 12, 13], driverAdmits: [10, 11, 12], engineWouldNotTake: [12] });
+});
+
+test('compareAdmissions: all taken -> empty engineWouldNotTake', async (t) => {
+  const { w, f } = fixture(t, { policy: 'express-driver: on\n', issues: [issue(10, [...SHAPED, 'auto:build']), issue(13, SHAPED)], history: {} });
+  const r = check.compareAdmissions({ github: f.github, slug: SLUG, dir: w.dir });
+  assert.deepStrictEqual(r.driverAdmits, [10]);
+  assert.deepStrictEqual(r.engineWouldNotTake, []);
+});
+
+test('checkRepository output unchanged: the mixed case prints the same comparison line', async (t) => {
+  const { w, f } = fixture(t, { policy: 'express-driver: on\n', issues: [issue(10, [...SHAPED, 'auto:build']), issue(11, [...SHAPED, 'auto:build']), issue(12, [...SHAPED, 'auto:build', 'bot:in-progress'])], history: {} });
+  assert.deepStrictEqual(direct(w, f).lines.filter((l) => l.startsWith("the v6 driver's")), [V6(3, 2)]);
+});

@@ -54,6 +54,43 @@ function rowFor(labels, held) {
   return labels.includes(LABELS.AUTO_BUILD) ? 'granted' : 'ungranted';
 }
 
+// the v6 driver's own check, over the labels alone: its eligibility step, then its admission (plan-lane.js insideDriverBounds,
+// steps.js), with its bounds and reviewer rule from the policy text on main. `source` says whether the policy sets a key
+// (protectedPathGlobsOf keeps the shipped list for one it does not); a GitHub repository with no integration model set is pr-first.
+function driverAdmitted(flat, singles) {
+  const policy = Object.fromEntries(LANE_KEYS.map((k) => [k, { value: resolveValue(k, flat[k]), source: flat[k] === undefined ? 'default' : 'policy' }]));
+  if (policy['integration-model'].value === undefined) policy['integration-model'].value = 'pr-first';
+  const opts = eligibilityOptions(policy);
+  const bounds = laneBounds(policy);
+  const routing = resolveValue('express-driver', flat['express-driver']);
+  const eligible = (i) => evaluateRecordEligibility({ number: i.number, labels: i.labels, body: '' }, { ...opts, escalated: false }).reasons.every((r) => BODY_REASONS.has(r));
+  return singles.filter(eligible).filter((i) => {
+    const widenedBy = widenedByFor(i.labels, [], opts);
+    return evaluateAdmission({
+      number: i.number, state: 'OPEN', labels: i.labels, openBlockerRefs: [], openLinkedPRs: [], routing, driverEscalated: false, keyFiles: [], bounds, widenedBy,
+      reviewerOn: reviewRequired({ issue: { labels: i.labels }, keyFiles: [], policyValue: policy['express-driver-review'].value, widenedBy }).on,
+    }).admitted;
+  });
+}
+
+// -> { repo, singles, driverAdmits, engineWouldNotTake }: the open single issue numbers, the ones the v6 driver's check admits,
+// and those of them the engine would not take (not in the `granted` row). One policy read and one list call, as checkRepository
+// makes; throws on a failed list call. `dir` (optional) is the run directory whose checkpoints make a bot:in-progress issue the
+// engine holds its own rather than a claimed one.
+function compareAdmissions({ github, slug, dir }) {
+  const policyFile = github.fileAtMain(slug, POLICY_PATH);
+  const flat = parseFlatLines(policyFile === null ? '' : policyFile.text);
+  const limit = resolveValue('backlog-fetch-limit', flat['backlog-fetch-limit']);
+  const all = issues.listOpenIssues(github, slug, { limit });
+  const damaged = new Set();
+  const held = dir === undefined ? new Set() : new Set(readItems(dir, damaged).map((cp) => cp.item));
+  const repoName = slug.slice(slug.indexOf('/') + 1);
+  const singles = all.issues.slice(0, limit).filter((i) => i.parent === null && i.subIssues === 0);
+  const driverAdmits = driverAdmitted(flat, singles);
+  const engineWouldNotTake = driverAdmits.filter((i) => rowFor(i.labels, held.has(`${slug}#${i.number}`) || damaged.has(`${repoName}-${i.number}`)) !== 'granted');
+  return { repo: slug, singles: singles.map((i) => i.number), driverAdmits: driverAdmits.map((i) => i.number), engineWouldNotTake: engineWouldNotTake.map((i) => i.number) };
+}
+
 // -> { lines, code }: code 1 when the repository has no usable project card.
 function checkRepository({ github, slug, dir }) {
   const found = github.fileAtMain(slug, CARD_PATH);
@@ -94,22 +131,7 @@ function checkRepository({ github, slug, dir }) {
     }
   }
 
-  // the v6 driver's own check, over the labels alone: its eligibility step, then its admission (plan-lane.js insideDriverBounds,
-  // steps.js), with its bounds and reviewer rule from the policy text on main. `source` says whether the policy sets a key
-  // (protectedPathGlobsOf keeps the shipped list for one it does not); a GitHub repository with no integration model set is pr-first.
-  const policy = Object.fromEntries(LANE_KEYS.map((k) => [k, { value: resolveValue(k, flat[k]), source: flat[k] === undefined ? 'default' : 'policy' }]));
-  if (policy['integration-model'].value === undefined) policy['integration-model'].value = 'pr-first';
-  const opts = eligibilityOptions(policy);
-  const bounds = laneBounds(policy);
-  const routing = resolveValue('express-driver', flat['express-driver']);
-  const eligible = (i) => evaluateRecordEligibility({ number: i.number, labels: i.labels, body: '' }, { ...opts, escalated: false }).reasons.every((r) => BODY_REASONS.has(r));
-  const admitted = singles.filter(eligible).filter((i) => {
-    const widenedBy = widenedByFor(i.labels, [], opts);
-    return evaluateAdmission({
-      number: i.number, state: 'OPEN', labels: i.labels, openBlockerRefs: [], openLinkedPRs: [], routing, driverEscalated: false, keyFiles: [], bounds, widenedBy,
-      reviewerOn: reviewRequired({ issue: { labels: i.labels }, keyFiles: [], policyValue: policy['express-driver-review'].value, widenedBy }).on,
-    }).admitted;
-  });
+  const admitted = driverAdmitted(flat, singles);
   const n = admitted.length;
   const m = admitted.filter((i) => rows.granted.includes(i)).length;
   lines.push(`the v6 driver's own check admits ${n} of these issues on their labels (blockers, open pull requests and key files are checked per item); the engine would take ${m === n && n > 0 ? `all ${n}` : m}`);
@@ -151,4 +173,4 @@ function checkItem({ github, slug, number, dir, now, account, machine, machineId
   return { lines: [`${where}: refused · ${r.refused}: ${collapse(r.text, 300)}`], code: 1 };
 }
 
-module.exports = { checkRepository, checkItem, USAGE_CHECK };
+module.exports = { checkRepository, checkItem, compareAdmissions, USAGE_CHECK };
