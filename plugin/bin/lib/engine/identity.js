@@ -13,6 +13,8 @@ const files = require('./files');
 const paths = require('./paths');
 const shapes = require('./shapes');
 const path = require('node:path');
+const checkpoint = require('./checkpoint');
+const liveness = require('./liveness');
 
 const TOKEN_MIN_MS = 2 * 60 * 1000;
 const REPORT_FRESH_MS = 3 * 60 * 1000;
@@ -210,7 +212,76 @@ function unusedTokens(dir, { now } = {}) {
 
 const missingText = (slug, missing) => `the token for ${slug} lacks ${missing.join(', ')}, which this engine uses: the hub asks for less than the engine needs. Update the hub.`;
 
+// The items the engine holds on this machine: every non-dot folder under items/, named by its checkpoint's item, or by its
+// folder name when the checkpoint cannot be read.
+function heldItems(dir) {
+  let names;
+  try { names = fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
+  return names.map((name) => {
+    try {
+      const cp = checkpoint.readCheckpoint(path.join(dir, 'items', name));
+      const m = cp && /^(.+)#(\d+)$/.exec(typeof cp.item === 'string' ? cp.item : '');
+      return m ? { repo: m[1], label: `#${m[2]}` } : { repo: null, label: name };
+    } catch { return { repo: null, label: name }; }
+  });
+}
+
+function heldLine(held) {
+  const groups = [];
+  for (const h of held) {
+    const key = h.repo === null ? h.label : h.repo;
+    let g = groups.find((x) => x.key === key);
+    if (!g) { g = { key, repo: h.repo, labels: [] }; groups.push(g); }
+    if (h.repo !== null) g.labels.push(h.label);
+  }
+  const named = groups.map((g) => (g.repo === null ? g.key : `${g.repo} ${g.labels.join(', ')}`)).join('; ');
+  const n = held.length;
+  return `engine: ${n} item${n === 1 ? '' : 's'} ${n === 1 ? 'is' : 'are'} held on this machine (${named}). Finish or stop them first, under the identity they were started with. If that cannot be done, docs/engine-setup.md says how to let an item go by hand ("Items that cannot be finished"). The identity was not changed.`;
+}
+
+// `engine identity hub|keychain`: the maintainer's one choice of identity. Every refusal prints its line, returns 1 and leaves
+// the engine's folder untouched; the checks run in the order the storyboard gives.
+async function identityCommand(args, { dir, out, now, sleep, alive, bootId, keychainHolds, text } = {}) {
+  if (!(args.length === 1 && (args[0] === 'hub' || args[0] === 'keychain'))) { out(USAGE_IDENTITY); return 2; }
+  const which = args[0];
+  const run = liveness.engineRunning({ dir, bootId, alive, now });
+  if (run.running) { out(`engine: an engine is running on this machine (since ${files.hhmm(run.owner.since)}). Stop it first; the identity was not changed.`); return 1; }
+  const held = heldItems(dir);
+  if (held.length) { out(heldLine(held)); return 1; }
+  const file = paths.identityFile(dir);
+  if (which === 'keychain') {
+    fs.rmSync(file, { force: true });
+    out(keychainHolds() === true ? text.chosenHeld : text.chosenEmpty);
+    return 0;
+  }
+  const holds = keychainHolds();
+  if (holds === true) { out(text.holdsRefusal); return 1; }
+  if (holds === null) { out('engine: the keychain could not be asked whether it holds a fixed token. The identity was not changed.'); return 1; }
+  let rep = report(dir, { now });
+  if (rep.missing || !rep.fresh) {
+    out("engine: waiting for cc-router's agent to report (it looks once a minute) …");
+    const start = files.msOf(now);
+    while (files.msOf(now) - start < TOKEN_WAIT_MS) {
+      await sleep(POLL_MS);
+      rep = report(dir, { now });
+      if (!rep.missing && rep.fresh) break;
+    }
+    if (rep.missing) { out("engine: cc-router's agent has never reported on this machine: it is not installed, or it is older than the release that brings engine tokens. Update cc-router, then cc agent install. The identity was not changed."); return 1; }
+    if (!rep.fresh) { out(`engine: cc-router's agent stopped reporting at ${files.hhmm(rep.writtenAt)}: cc agent ensure starts it. The identity was not changed.`); return 1; }
+  }
+  if (rep.machine === 'no-hub-token') { out('engine: this machine is not enrolled with the hub: run cc hub enrol. The identity was not changed.'); return 1; }
+  const chosen = read(dir);
+  if (chosen.source !== 'hub' || chosen.invalid) files.writeJsonAtomic(file, { v: 1, source: 'hub', chosenAt: files.isoOf(now) });
+  out(`github identity: the hub. cc-router's agent (reported ${files.hhmm(rep.writtenAt)}) now asks the hub for a token for each repository on the engine's list:`);
+  let list = [];
+  try { list = paths.readRepositories(dir); } catch { list = []; }
+  if (list.length === 0) { out("No repository is on the engine's list yet: type engine check in a checkout."); return 0; }
+  for (const repo of list) out(`  ${repo}`);
+  out('Type engine status in a minute to see what came.');
+  return 0;
+}
+
 module.exports = {
   TOKEN_MIN_MS, REPORT_FRESH_MS, TOKEN_WAIT_MS, POLL_MS, USAGE_IDENTITY,
-  read, report, agentWord, tokenFor, waitsForToken, awaitToken, removeIfHolds, unusedTokens, missingText,
+  read, report, agentWord, tokenFor, waitsForToken, awaitToken, removeIfHolds, unusedTokens, missingText, identityCommand,
 };

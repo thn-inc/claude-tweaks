@@ -45,6 +45,7 @@ const { collapse, faultText } = files;
 const paths = require('./lib/engine/paths');
 const events = require('./lib/engine/events');
 const claim = require('./lib/engine/claim');
+const identity = require('./lib/engine/identity');
 const checkpoint = require('./lib/engine/checkpoint');
 const shapes = require('./lib/engine/shapes');
 const report = require('./lib/engine/report');
@@ -442,6 +443,16 @@ const pauseVerbOf = (command) => async (args, deps) => {
   try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
   return command(args, { dir, out, now: deps.now, env: deps.env, bootId: bootOrNull(deps), alive: deps.alive, sleep: deps.sleep });
 };
+// `identity hub|keychain`: the maintainer's one choice of GitHub identity (lib/engine/identity.js); refuses while anything would change under it.
+async function identityVerb(args, deps) {
+  const out = (line) => deps.stdout(`${line}\n`);
+  let dir;
+  try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  return identity.identityCommand(args, {
+    dir, out, now: deps.now, sleep: deps.sleep, alive: deps.alive, bootId: bootOrNull(deps),
+    keychainHolds: () => claim.keychainHolds({ exec: deps.exec, env: childEnv(deps.env) }), text: claim.KEYCHAIN_TEXT,
+  });
+}
 const pauseVerb = pauseVerbOf(pause.pauseCommand);
 const resumeVerb = pauseVerbOf(pause.resumeCommand);
 
@@ -516,6 +527,7 @@ const VERBS = {
   resume: { run: resumeVerb, usage: pause.USAGE_RESUME },
   check: { run: checkVerb, usage: checkModule.USAGE_CHECK },
   period: { run: periodVerb, usage: periodModule.USAGE_PERIOD },
+  identity: { run: identityVerb, usage: identity.USAGE_IDENTITY },
   run: { run: (args, deps) => loopModule.runLoop(args, deps, { engineMain, pauseLinesOf, SIGNAL_CODES, STAY_UP, retryPauseComment }), usage: loopModule.USAGE_RUN },
 };
 
