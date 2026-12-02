@@ -1331,6 +1331,38 @@ test('the save targets are the filename\'s runs only, newest name first across l
   assert.deepStrictEqual(entry.dirs, [newArchived, middleLive, oldArchived]);
 });
 
+// #5637: a number token in the filename that is not a record number (`phase-2-…`) is ignored unless the heading cites it.
+test('a filename number shorter than 3 digits is the ledger\'s own only when its heading cites it as #N', () => {
+  const FILE = 'docs/plans/2026-10-22-phase-2-foo-ledger.md';
+  const { dir, origin } = makeRepo({ ledgers: { [FILE]: openLedger('# Open Items — #9001') } });
+  const unrelated = makeRun(dir, '2026-10-22T000000-record-5000-2', { archived: true });
+  const r = ledgerResidue({
+    cwd: dir, integration: 'main', listOpenRecords: noRecords, listRemovalPrs: mustNotCall('listRemovalPrs'), refExists: mustNotCall('refExists'), createPr: mustNotCall('createPr'),
+  });
+  assert.deepStrictEqual(r.entries, [{ path: FILE, kind: 'ledger', action: 'skip', reason: 'ledger-has-open-rows' }]);
+  assert.ok(!fs.existsSync(path.join(unrelated, 'ledger.md')), 'the rows never go into an unrelated run\'s directory');
+  assert.deepStrictEqual(originRefs(origin), ['refs/heads/main']);
+  // The ignored token leaves the heading rule: a run the heading cites is that ledger's run.
+  const root = scratchDir('ledger-residue-short-token-');
+  fs.mkdirSync(path.join(root, 'docs', 'plans'), { recursive: true });
+  fs.writeFileSync(path.join(root, FILE), openLedger('# Open Items — #9001'));
+  const cited = makeRun(root, '2026-10-22T000000-record-9001', { archived: true });
+  makeRun(root, '2026-10-23T000000-record-5000-2', { archived: true });
+  const [entry] = classifyLocalLedgers({ root, runRoot: root, listOpenRecords: noRecords });
+  assert.deepStrictEqual([entry.reason, entry.dirs], [null, [cited]]);
+});
+
+test('a genuine short filename number still matches its run when the heading cites it', () => {
+  const FILE = 'docs/plans/2026-10-22-foo-12-ledger.md';
+  const root = scratchDir('ledger-residue-short-token-cited-');
+  fs.mkdirSync(path.join(root, 'docs', 'plans'), { recursive: true });
+  fs.writeFileSync(path.join(root, FILE), openLedger('# Open Items — #12, #9001'));
+  const own = makeRun(root, '2026-10-01T000000-record-12', { archived: true });
+  makeRun(root, '2026-10-30T000000-record-9001', { archived: true });
+  const [entry] = classifyLocalLedgers({ root, runRoot: root, listOpenRecords: noRecords });
+  assert.deepStrictEqual([entry.reason, entry.dirs], [null, [own]], 'the filename\'s run alone receives the rows, not the heading\'s newer one');
+});
+
 test('a deferred-unstaged ledger is judged on blocking rows: classifier keeps it without a run directory', () => {
   const text = ledgerText({ heading: '# Open Items — #9001', rows: [['1', 'build', 'later', 'deferred', '—']] });
   const p = 'docs/plans/2026-10-22-x-ledger.md';

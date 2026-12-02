@@ -101,6 +101,7 @@ test('AC1.1: close-out takes the ledger off the branch before its CI re-read', (
   // removal committed, then pushed, before the candidate stops; a stop on a push that never landed is the defect.
   assertSequence(step3, [
     /Resolve the run dir/,
+    /checked-out branch is/,
     /fast-forward/,
     /delete-ledger --run "\{run-dir\}"/,
     /commit only the tracked/,
@@ -120,6 +121,7 @@ test('AC1.1: close-out takes the ledger off the branch before its CI re-read', (
 // Each continue-path clause is pinned by its own wording, and each pin carries a removal control: deleting the clause
 // from a copy of the prose must make that pin fail, or other text in step 3 satisfies it.
 const CONTINUE_CLAUSES = [
+  [/unless the worktree's checked-out branch is `\{headRefName\}`, skip this action/, 'a worktree on another branch is skipped'],
   [/unless its HEAD is then the PR's `headRefOid`, skip/, 'a worktree not at the PR head is skipped'],
   [/worktree from that dir's `run-state\.json`/, 'the worktree is taken from the run dir'],
   [/nothing tracked to commit, or a failed/, 'nothing tracked to commit continues'],
@@ -182,7 +184,8 @@ test('Arm now follows the run-dir re-resolution, and takes the resolved path, in
   assertSequence(step7, [
     /Section B \(run-dir archival\)/,
     /\*\*Arm now\*\* on that PR, its `--run` naming/,
-    /pipelines\/archive\/\{run-id\}\/` when Section B archived the run/,
+    /re-resolved after that reconcile in every case/,
+    /pipelines\/archive\/\{run-id\}\/` once Section B or the reconcile's `archive` check moved the run/,
   ]);
 });
 

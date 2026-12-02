@@ -136,6 +136,17 @@ test('a closed run appends to the ledger in its closed worktree when called from
   assert.deepEqual(ledgerRows(f), ['| 1 | build | item | open | — |']);
 });
 
+// #5637: the closed run's checkout can be reused; a run that is not finished and records it holds it, so its ledger is not the closed run's.
+test('a closed run whose checkout another live run now holds writes into no ledger there', async () => {
+  const f = await fixture();
+  closeRunState(f.runDir, { explicit: true, checkLiveWorktree: false });
+  const other = path.join(f.root, '.claude-tweaks', 'pipelines', '2026-08-14T130000-spec-777');
+  fs.mkdirSync(other, { recursive: true });
+  fs.writeFileSync(path.join(other, 'run-state.json'), JSON.stringify({ status: 'active', worktree: f.wt }));
+  const r = await runHook(['ledger-row', '--run', f.runDir, ...APPEND], { cwd: f.root });
+  refused(f, r, /ledger not-found/);
+});
+
 // In-process, with the lock wait threaded: the injected 30ms wait must be the one the lock uses. process.env
 // holds a decoy wait of 0 (set outside the call's leak-guard window), and the clock advances 1ms per Date.now
 // call, so the poll count depends only on the wait read: 0 polls the held lock's owner file once, 30 polls it
@@ -489,6 +500,25 @@ test('AC10.1: ledger-row --status fixed accepts B\'s /pull/N URL only when the g
   assert.equal(ok.code, 0, ok.stderr);
   assert.equal(ok.stderr, '');
   assert.deepEqual(ledgerRows(f), ['| 1 | build | x | fixed | https://github.com/ct-env-only/fixture/pull/7 |']);
+});
+
+// #5637: a `fixed` row's origin is read from the run's checkout. A closed run that recorded none has no checkout, so
+// the read never happens, whatever the injected env's GIT_DIR names: the call below would match B's /pull/N URL if it ran.
+test('a fixed row for a run with no checkout reads no origin: B\'s /pull/N URL is refused as unresolvable even with GIT_DIR naming B', async () => {
+  const root = seedRepo('ct-ledgerrow-nowt-');
+  const runDir = path.join(root, '.claude-tweaks', 'pipelines', RUN_ID);
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, 'run-state.json'), JSON.stringify({ status: 'clean' }));
+  const ledger = path.join(runDir, 'ledger.md');
+  const text = `${HEAD}| 1 | build | x | open | — |\n`;
+  fs.writeFileSync(ledger, text);
+  const b = seedRepo('ct-ledgerrow-nowt-b-');
+  git(['remote', 'add', 'origin', 'https://github.com/ct-no-wt/fixture.git'], b);
+  const args = ['ledger-row', '--run', runDir, '--row', '1', '--status', 'fixed', '--resolution', 'https://github.com/ct-no-wt/fixture/pull/7'];
+  const r = await runHook(args, { cwd: root, env: { GIT_DIR: path.join(b, '.git') } });
+  assert.equal(r.code, 1, r.stderr);
+  assert.match(r.stderr, /origin repo unresolvable/);
+  assert.equal(fs.readFileSync(ledger, 'utf8'), text);
 });
 
 // The env-only A/B fixture again, on the implicit docs/plans resolution (#5375): the run's recorded worktree W is

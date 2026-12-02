@@ -187,8 +187,8 @@ function item2Lines(runDir) {
 }
 
 // #5637: a ledger text with one row of the given status.
-function ledgerText(status = 'open', resolution = '') {
-  return `# Open Items — #9001\n\n| # | Phase | Item | Status | Resolution |\n|---|---|---|---|---|\n| 1 | build | a finding | ${status} | ${resolution} |\n`;
+function ledgerText(status = 'open', resolution = '', record = 9001) {
+  return `# Open Items — #${record}\n\n| # | Phase | Item | Status | Resolution |\n|---|---|---|---|---|\n| 1 | build | a finding | ${status} | ${resolution} |\n`;
 }
 
 function plansLedger(root, text) {
@@ -703,15 +703,16 @@ function commitLedger(wt, name, text) {
 
 // A main checkout, the parked run's worktree `wt` (its ledger committed on its branch), a live sibling worktree `sib`
 // with its own committed ledger, and the run dir closed by closeRunState. The foreign ledger is untracked in main.
-function closedRun({ text = '# Open Items\n' } = {}) {
+function closedRun({ text = '# Open Items — #999\n', id = CLOSED_RUN_ID, config = null } = {}) {
   const root = gitRoot();
   const wt = linkedWorktree(root, 'run-a');
   const parked = commitLedger(wt, '2026-08-14-parked-ledger.md', text);
   const sib = linkedWorktree(root, 'run-b');
   const siblings = commitLedger(sib, '2026-08-14-sibling-ledger.md', ledgerText('open'));
-  const runDir = path.join(root, '.claude-tweaks', 'pipelines', CLOSED_RUN_ID);
+  const runDir = path.join(root, '.claude-tweaks', 'pipelines', id);
   fs.mkdirSync(runDir, { recursive: true });
   fs.writeFileSync(path.join(runDir, 'run-state.json'), JSON.stringify({ status: 'active', worktree: wt }));
+  if (config) fs.writeFileSync(path.join(runDir, 'config.yml'), config);
   const closed = closeRunState(runDir, { explicit: true, checkLiveWorktree: false });
   assert.deepStrictEqual([closed.status, closed.writeOk], ['closed', true]);
   const state = readRunState(runDir);
@@ -739,14 +740,14 @@ test('a closed run called from a live sibling worktree deletes its own ledger an
 });
 
 test('an archived closed run relocates its open-row ledger into the archive directory, not the sibling\'s', async () => {
-  const f = closedRun({ text: ledgerText('open') });
+  const f = closedRun({ text: ledgerText('open', '', 999) });
   const archive = path.join(f.root, '.claude-tweaks', 'pipelines', 'archive', CLOSED_RUN_ID);
   fs.mkdirSync(path.dirname(archive), { recursive: true });
   fs.renameSync(f.runDir, archive);
   const r = await runHookFull(['delete-ledger', '--run', archive], { cwd: f.sib });
   assert.strictEqual(r.stdout, `claude-tweaks: relocated ledger ${f.parked} to ${path.join(archive, 'ledger.md')} — 1 open row(s)\n`);
   assert.ok(!fs.existsSync(f.parked));
-  assert.strictEqual(fs.readFileSync(path.join(archive, 'ledger.md'), 'utf8'), ledgerText('open'));
+  assert.strictEqual(fs.readFileSync(path.join(archive, 'ledger.md'), 'utf8'), ledgerText('open', '', 999));
   assert.strictEqual(fs.readFileSync(f.siblings, 'utf8'), ledgerText('open'));
 });
 
@@ -815,4 +816,97 @@ test('a failed append names the status that was being logged: AUTO for a relocat
   fs.mkdirSync(path.join(runDir2, 'decisions.md'));
   const skip = await runHookFull(['delete-ledger', '--run', runDir2], { cwd: root2 });
   assert.match(skip.stderr, /— hand-log the Item 2 SKIP line\n$/);
+});
+
+// #5637 targeted fix, N1: a closed run's `worktreeAtClose` can be reused. The checkout is switched to run B's branch,
+// so the ledger the branch owns there is B's. The closed run A is built by closeRunState; B's ledger is committed on
+// run-b, which `wt` now has checked out.
+function reusedCheckout() {
+  const f = closedRun();
+  git(['checkout', '-q', '--detach'], f.sib);
+  git(['checkout', '-q', 'run-b'], f.wt);
+  const reused = path.join(f.wt, 'docs', 'plans', '2026-08-14-sibling-ledger.md');
+  assert.strictEqual(fs.readFileSync(reused, 'utf8'), ledgerText('open'));
+  return { ...f, reused };
+}
+
+function liveRunAt(root, worktree, id = '2026-08-14T130000-spec-777', extra = {}) {
+  const dir = path.join(root, '.claude-tweaks', 'pipelines', id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'run-state.json'), JSON.stringify({ status: 'active', worktree, ...extra }));
+  return dir;
+}
+
+test('N1: a closed run whose checkout is now another live run\'s keeps that run\'s ledger: ledger kept, one SKIP item-2 line, nothing moved', async () => {
+  const f = reusedCheckout();
+  liveRunAt(f.root, f.wt);
+  const r = await runHookFull(['delete-ledger', '--run', f.runDir], { cwd: f.root });
+  assert.match(r.stdout, /^claude-tweaks: ledger kept .*2026-08-14T130000-spec-777\n$/);
+  assert.strictEqual(fs.readFileSync(f.reused, 'utf8'), ledgerText('open'));
+  assert.ok(!fs.existsSync(path.join(f.runDir, 'ledger.md')));
+  assert.strictEqual(git(['status', '--porcelain'], f.wt), '');
+  const lines = item2Lines(f.runDir);
+  assert.strictEqual(lines.length, 1);
+  assert.match(lines[0], /SKIP/);
+});
+
+test('N1: the live run\'s ledger also stays when the closed run is called from the live run\'s own checkout', async () => {
+  const f = reusedCheckout();
+  liveRunAt(f.root, f.wt);
+  await runHookFull(['delete-ledger', '--run', f.runDir], { cwd: f.wt });
+  assert.strictEqual(fs.readFileSync(f.reused, 'utf8'), ledgerText('open'));
+  assert.ok(!fs.existsSync(path.join(f.runDir, 'ledger.md')));
+});
+
+test('N1: an ad-hoc run dir or a finished run naming the checkout does not hold it', async () => {
+  const f = closedRun();
+  liveRunAt(f.root, f.wt, '2026-08-14T130000-adhoc-standalone');
+  liveRunAt(f.root, f.wt, '2026-08-14T140000-spec-778', { status: 'clean' });
+  const r = await runHookFull(['delete-ledger', '--run', f.runDir], { cwd: f.root });
+  assert.strictEqual(r.stdout, `claude-tweaks: deleted ledger ${f.parked}\n`);
+});
+
+test('N1: a closed run never acts on a docs/plans ledger its own record does not name, even when no live run holds the checkout', async () => {
+  const f = reusedCheckout();
+  const r = await runHookFull(['delete-ledger', '--run', f.runDir], { cwd: f.root });
+  assert.match(r.stdout, /^claude-tweaks: ledger kept /);
+  assert.strictEqual(fs.readFileSync(f.reused, 'utf8'), ledgerText('open'));
+  assert.ok(!fs.existsSync(path.join(f.runDir, 'ledger.md')));
+  assert.strictEqual(item2Lines(f.runDir).length, 1);
+});
+
+test('N1: a closed run whose ledger heading cites its record in a list still deletes it', async () => {
+  const f = closedRun({ text: '# Open Items — #998, #999\n' });
+  const r = await runHookFull(['delete-ledger', '--run', f.runDir], { cwd: f.root });
+  assert.strictEqual(r.stdout, `claude-tweaks: deleted ledger ${f.parked}\n`);
+});
+
+test('N1: a closed run named by no number is tied to its ledger through the record its config pins', async () => {
+  const own = closedRun({ text: '# Open Items — #555\n', id: '2026-08-14T120000-express-fix', config: 'spec: 555\n' });
+  const r = await runHookFull(['delete-ledger', '--run', own.runDir], { cwd: own.root });
+  assert.strictEqual(r.stdout, `claude-tweaks: deleted ledger ${own.parked}\n`);
+  const other = closedRun({ text: '# Open Items — #556\n', id: '2026-08-14T120000-express-fix', config: 'spec: 555\n' });
+  const kept = await runHookFull(['delete-ledger', '--run', other.runDir], { cwd: other.root });
+  assert.match(kept.stdout, /^claude-tweaks: ledger kept /);
+  assert.ok(fs.existsSync(other.parked));
+});
+
+test('N1: a run that is not closed keeps resolving a ledger its heading does not name (the identity check is for closed runs)', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  const src = plansLedger(root, ledgerText('fixed', 'abc1234'));
+  const r = await runHookFull(['delete-ledger', '--run', runDir], { cwd: root });
+  assert.strictEqual(r.stdout, `claude-tweaks: deleted ledger ${src}\n`);
+});
+
+// N2: archive-merged writes `{status: 'archiving', worktree: null}` into the archive directory before it moves anything.
+test('N2: an `archiving` stub resolves no checkout: a sibling\'s ledger is never relocated into it', async () => {
+  const f = closedRun();
+  const archive = path.join(f.root, '.claude-tweaks', 'pipelines', 'archive', CLOSED_RUN_ID);
+  fs.mkdirSync(archive, { recursive: true });
+  fs.writeFileSync(path.join(archive, 'run-state.json'), JSON.stringify({ status: 'archiving', worktree: null }));
+  const r = await runHookFull(['delete-ledger', '--run', archive], { cwd: f.sib });
+  assert.match(r.stdout, /no ledger found for 2026-08-14T120000-spec-999 — not found\n$/);
+  assert.strictEqual(fs.readFileSync(f.siblings, 'utf8'), ledgerText('open'));
+  assert.ok(!fs.existsSync(path.join(archive, 'ledger.md')));
 });

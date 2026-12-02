@@ -286,6 +286,15 @@ test('a closed run reports the ledger in its closed worktree when called from th
   assert.strictEqual(r.stdout, `claude-tweaks: resolve-ledger: found\nthis-run: ${f.ledger}\n`);
 });
 
+test('a closed run whose checkout another live run now holds reports none, not that run\'s ledger', async () => {
+  const f = closedRunWithLedger();
+  const other = path.join(f.root, '.claude-tweaks', 'pipelines', '2026-08-14T130000-spec-777');
+  fs.mkdirSync(other, { recursive: true });
+  fs.writeFileSync(path.join(other, 'run-state.json'), JSON.stringify({ status: 'active', worktree: f.wt }));
+  const r = await runHook(['resolve-ledger', '--run', f.runDir], { cwd: f.root });
+  assert.strictEqual(r.stdout, 'claude-tweaks: resolve-ledger: none\n');
+});
+
 test('a clean run that recorded no worktree reports none and does not list the caller\'s docs/plans', async () => {
   const root = gitRoot();
   const runDir = runDirFixture(root);

@@ -482,7 +482,7 @@ const CLEANUP_ONLY_FACTS = {
   // How cleanup-only learns the PR state when no run-state.json resolves: the flow resume check's lookup, adapted to merged.
   'merged-pr-lookup': /`gh pr list --search "closes:#\{n\}" --state merged --json number,closingIssuesReferences`, or the MCP equivalent/,
   // #5637: cleanup-procedures.md's item 2 reads "always"; cleanup-only runs no execution step to commit and push a ledger removal, so it logs the one SKIP instead.
-  'item-2-skip': /Item 2 \(the open-items ledger\) is not run: its removal is a commit and push that Phase 4's execution step owns, so `cleanup-only` logs the one `Cleanup item 2` `SKIP` line \(`log-decision\.js --step "Cleanup item 2"`, naming `cleanup-only`\) and leaves the ledger where it is/,
+  'item-2-skip': /Item 2 \(the open-items ledger\) is not run: its removal is a commit and push that Phase 4's execution step owns, so `cleanup-only` logs the one `Cleanup item 2` `SKIP` line \(`log-decision\.js --step "Cleanup item 2"`, naming `cleanup-only`\), unless the run already has a `Cleanup item 2` line, and leaves the ledger where it is; a later full wrap-up of that run then writes no second line/,
 };
 
 test('#5637: cleanup-procedures.md item 2 names the cleanup-only exception its flags.md clause states', () => {

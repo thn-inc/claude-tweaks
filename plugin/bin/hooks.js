@@ -1146,9 +1146,31 @@ async function runCloseRun(argv, deps) {
 // closed or parked run has no `worktree`; falling back to the caller's cwd there acts on whatever checkout the caller
 // stands in). A missing recorded directory is still that run's: the verbs report not found from it. A `clean` run
 // that recorded no worktree at all resolves to null (the run directory's own ledger only, never a checkout); any
-// other run with none (state unreadable, a run mid-flight on the previous release) keeps the caller's cwd.
+// other run with none (state unreadable, a run mid-flight on the previous release) keeps the caller's cwd. The
+// `archiving` stub archive-merged writes into an archive directory (`worktree: null`) is closed the same way.
 function runLedgerWorktree(state, cwd) {
-  return ctxLib.priorWorktree(state) || (state && state.status === 'clean' ? null : cwd);
+  return ctxLib.priorWorktree(state) || (state && (state.status === 'clean' || state.status === 'archiving') ? null : cwd);
+}
+
+// #5637: a closed run's `worktreeAtClose` may since have been reused by another run. -> { worktree, holder }: the
+// checkout runLedgerWorktree names, with `worktree` null and `holder` the other run's directory name when that
+// checkout is the recorded `worktree` of another run that is not finished (findRunsByWorktreePath yields only
+// non-clean runs; an ad-hoc directory holds friction events, never a ledger). Only a run with no live `worktree`
+// of its own is tested; the run's own directory is excluded.
+function runLedgerCheckout(state, cwd, runDir) {
+  const worktree = runLedgerWorktree(state, cwd);
+  if (!worktree || worktree !== ctxLib.priorWorktree(state) || state.worktree) return { worktree, holder: null };
+  const other = ctxLib.findRunsByWorktreePath(runDir, worktree, runDir).find((r) => !ctxLib.isAdHocRunDir(r.runDir));
+  return other ? { worktree: null, holder: path.basename(other.runDir) } : { worktree, holder: null };
+}
+
+// #5637: whether a closed run's docs/plans ledger names that run — ledger-residue's attribution of the run directory
+// (the filename's number tokens, the heading's `#N`, else the slug), or a heading `#N` that is one of the run's records.
+function ledgerNamesRun(ledgerName, text, runDir, records) {
+  const { ledgerRunDirs } = require('./lib/reconcile/ledger-residue');
+  if (ledgerRunDirs(ledgerName, text, [path.basename(runDir)]).length > 0) return true;
+  const heading = String(text).split(/\r?\n/)[0] || '';
+  return [...heading.matchAll(/#(\d+)/g)].some((m) => records.map(Number).includes(Number(m[1])));
 }
 
 async function runDeleteLedger(argv, deps) {
@@ -1177,7 +1199,10 @@ async function runDeleteLedger(argv, deps) {
     deps.stdout('claude-tweaks: no pipeline run dir found — ledger not deleted\n');
   } else {
     const { resolveLedgerPath, describeRunLedgers } = require('./lib/wrap-up/ledger-write');
-    const worktree = runLedgerWorktree(ctxLib.readRunState(runDir), deps.cwd());
+    const runState = ctxLib.readRunState(runDir);
+    const { worktree, holder } = runLedgerCheckout(runState, deps.cwd(), runDir);
+    // A closed run is one whose checkout is its recorded `worktreeAtClose`.
+    const closedRun = Boolean(runState && !runState.worktree && ctxLib.priorWorktree(runState));
     // `explicit` stays the typed value (resolveLedgerPath echoes it as candidates[0] and path, and a skill parses
     // the printed path); its fs calls join it onto cwd without normalizing, as a bare read would.
     const resolved = resolveLedgerPath({
@@ -1220,7 +1245,12 @@ async function runDeleteLedger(argv, deps) {
       status: 'SKIP',
       text: `condition: delete-ledger reported ${report} → fallback: ledger left on disk, nothing committed for item 2`,
     });
-    if (!resolved.ok && resolved.reason === 'ambiguous') {
+    if (holder && !resolved.ok && resolved.reason === 'not-found') {
+      // #5637: the closed run's checkout now belongs to another run that is not finished (no docs/plans ledger was
+      // read from it); only the run directory's own ledger could be this run's, and there is none.
+      await deps.stdout(`claude-tweaks: ledger kept — ${path.basename(runDir)}'s checkout is held by run ${holder}\n`);
+      logItem2({ status: 'SKIP', text: `condition: this run's recorded checkout is held by run ${holder}, which is not finished → fallback: ledger kept` });
+    } else if (!resolved.ok && resolved.reason === 'ambiguous') {
       deps.stdout(`claude-tweaks: delete-ledger: ${resolved.candidates.length} candidate ledgers found, cannot pick one — pass --ledger <path> explicitly:\n${resolved.candidates.map((c) => `  ${c}`).join('\n')}\nLedger not deleted.\n`);
       logLeftOnDisk('ambiguous');
     } else if (!resolved.ok && resolved.reason === 'rejected') {
@@ -1249,14 +1279,19 @@ async function runDeleteLedger(argv, deps) {
       try { bytes = fs.readFileSync(source); } catch (e) { readError = e; }
       // A directory keeps today's path (the unlink reports it); any other unreadable file is kept, never deleted unseen.
       const unreadable = readError !== null && readError.code !== 'EISDIR';
+      const records = bytes === null ? [] : require('./lib/wrap-up/pack').ownRecordNumbers(runDir, worktree);
       const blocking = bytes === null
         ? 0
-        : require('./lib/wrap-up/ledger-delete').blockingRows(bytes.toString('utf8'), { excludeRecords: require('./lib/wrap-up/pack').ownRecordNumbers(runDir, worktree) });
-      const sourceReal = blocking > 0 ? canonicalRealpath(source) : null;
-      const destReal = blocking > 0 ? canonicalRealpath(dest) : null;
+        : require('./lib/wrap-up/ledger-delete').blockingRows(bytes.toString('utf8'), { excludeRecords: records });
+      const sourceReal = blocking > 0 || (closedRun && bytes !== null) ? canonicalRealpath(source) : null;
+      const destReal = blocking > 0 || (closedRun && bytes !== null) ? canonicalRealpath(dest) : null;
       if (unreadable) {
         await deps.stdout(`claude-tweaks: delete-ledger: failed to delete ${resolved.path} (${readError.message})\n`);
         logLeftOnDisk('failed to delete');
+      } else if (closedRun && !ledgerArg && bytes !== null && !(sourceReal !== null && sourceReal === destReal) && !ledgerNamesRun(path.basename(source), bytes.toString('utf8'), runDir, records)) {
+        // #5637: a closed run acts only on a docs/plans ledger that names it; a reused checkout's branch owns another run's.
+        await deps.stdout(`claude-tweaks: ledger kept ${resolved.path} — it does not name ${path.basename(runDir)}\n`);
+        logItem2({ status: 'SKIP', text: `condition: the ledger does not name this run (its heading and filename cite no record of this run) → fallback: ledger kept` });
       } else if (blocking > 0 && sourceReal !== null && sourceReal === destReal) {
         await deps.stdout(`claude-tweaks: ledger kept ${resolved.path} — ${blocking} open row(s)\n`);
         logItem2({ status: 'SKIP', text: `condition: ${blocking} open row(s) in the run directory's own ledger → fallback: ledger kept` });
@@ -1317,7 +1352,7 @@ async function runResolveLedger(argv, deps) {
     deps.stderr('claude-tweaks: no pipeline run dir found — ledger not resolved\n');
   } else {
     const { describeRunLedgers, formatLedgerReport } = require('./lib/wrap-up/ledger-write');
-    const worktree = runLedgerWorktree(ctxLib.readRunState(runDir), deps.cwd());
+    const { worktree } = runLedgerCheckout(ctxLib.readRunState(runDir), deps.cwd(), runDir);
     const text = formatLedgerReport(describeRunLedgers({ runDir, worktree, env: deps.env }));
     await deps.stdout(text);
   }
@@ -1411,7 +1446,7 @@ async function runLedgerRow(argv, deps) {
   const { checkLedgerStatus, appendRow, settleRow } = require('./lib/stage-item/ledger');
   const { ownRecordNumbers } = require('./lib/wrap-up/pack');
   const { resolveLedgerPath } = require('./lib/wrap-up/ledger-write');
-  const worktree = runLedgerWorktree(runState, deps.cwd());
+  const { worktree } = runLedgerCheckout(runState, deps.cwd(), runDir);
   const excludeRecords = ownRecordNumbers(runDir, worktree);
   // Only a `fixed` row matches its Resolution against the origin repo; unresolvable origin reads as null.
   let repo = null;

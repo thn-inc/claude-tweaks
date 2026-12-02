@@ -23,9 +23,10 @@
 // is attributed by the ledger's heading (every `#{N}` token on its first line,
 // matched as a whole dash-separated token of a run-dir name after its leading
 // timestamp, else the filename's `{feature}` slug as a substring of the name) or
-// by the number tokens of its filename (`…-3315-ledger.md` -> run 3315). Only
-// the filename's runs are the ledger's OWN (the heading's when the filename has no
-// number token): a heading that merely cites a record can keep a ledger, never
+// by the number tokens of its filename (`…-3315-ledger.md` -> run 3315; a token
+// shorter than 3 digits, as in `phase-2-…`, counts only when the heading cites it as
+// `#N`). Only the filename's runs are the ledger's OWN (the heading's when no
+// filename token counts): a heading that merely cites a record can keep a ledger, never
 // permit its removal or receive its rows. Attribution covers the non-archived
 // directories under {root}/.claude-tweaks/pipelines/ and, for a ledger with
 // blocking rows, the archived ones that are not tracked `work/` shells (every
@@ -150,19 +151,23 @@ function attributedRunDirs(ledgerPath, text, runDirNames) {
   return runDirNames.filter((name) => name.includes(slug));
 }
 
-// The number tokens of a ledger's filename after its date prefix (`…-3315-ledger.md` -> ['3315']).
-function filenameNumberTokens(ledgerPath) {
+// The number tokens of a ledger's filename after its date prefix (`…-3315-ledger.md` -> ['3315']) that count as the
+// ledger's own record number: one of 3 or more digits, or a shorter one (`phase-2-…`) only when the heading cites it
+// as `#N`. A shorter token the heading does not cite is not a record number and is ignored.
+function filenameNumberTokens(ledgerPath, text) {
   const stem = path.posix.basename(ledgerPath).replace(/-ledger\.md$/, '').replace(/^\d{4}-\d{2}-\d{2}-/, '');
-  return stem.split('-').filter((t) => /^\d+$/.test(t));
+  const cited = new Set([...(String(text).split(/\r?\n/)[0] || '').matchAll(/#(\d+)/g)].map((m) => m[1]));
+  return stem.split('-').filter((t) => /^\d+$/.test(t) && (t.length >= 3 || cited.has(t)));
 }
 
 // The run directories that are this ledger's own, for the finished-run rule (#5637): the ones whose name
 // carries a number token of the ledger's filename (`…-3315-ledger.md` -> run 3315). They alone permit
 // removal and receive its saved rows, because a heading that merely cites a record (`found by the #2767
-// class map`) says nothing about whose rows these are. A filename with no number token falls back to
+// class map`) says nothing about whose rows these are. A token shorter than 3 digits counts only when the heading
+// cites it as `#N` (filenameNumberTokens). A filename with no counted number token falls back to
 // attributedRunDirs (the heading's `#N` tokens, then the slug). In input order.
 function ownRunDirs(ledgerPath, text, names) {
-  const tokens = filenameNumberTokens(ledgerPath);
+  const tokens = filenameNumberTokens(ledgerPath, text);
   if (tokens.length === 0) return attributedRunDirs(ledgerPath, text, names);
   return names.filter((n) => tokens.some((t) => runDirNamesNumber(n, t)));
 }
@@ -765,6 +770,7 @@ module.exports = {
   runDirNamesNumber,
   attributedRunDir,
   attributedRunDirs,
+  ledgerRunDirs,
   classifyLedgerCandidate,
   classifyLocalLedgers,
   saveOpenRows,
