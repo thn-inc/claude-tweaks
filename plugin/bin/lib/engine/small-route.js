@@ -9,7 +9,8 @@ const SMALL = `size:${TIERS[0]}`;
 // issue: { labels: string[] | {name}[], parent?: number|null, subIssues?: number } -> boolean. An absent parent or subIssues
 // field reads as single (the queue pull's records carry neither).
 function isSmallRoute(issue) {
-  const labels = normalizeLabelNames(issue && issue.labels);
+  if (!issue) return false;
+  const labels = normalizeLabelNames(issue.labels);
   const single = (issue.parent === null || issue.parent === undefined) && (issue.subIssues === 0 || issue.subIssues === undefined);
   return single && labels.includes(SMALL) && labels.includes(LABELS.READY) && labels.includes(LABELS.AUTO_BUILD);
 }

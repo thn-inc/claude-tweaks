@@ -36,6 +36,8 @@ test('isSmallRoute: absent parent/subIssues fields read as single', () => {
 test('isSmallRoute: gh label objects are read by name; a missing labels field refuses', () => {
   assert.strictEqual(isSmallRoute({ labels: FULL.map((name) => ({ name })) }), true);
   assert.strictEqual(isSmallRoute({}), false);
+  assert.strictEqual(isSmallRoute(null), false);
+  assert.strictEqual(isSmallRoute(undefined), false);
 });
 
 test('loop candidatesOf takes exactly what isSmallRoute admits, minus claimed', (t) => {
@@ -52,6 +54,8 @@ test('loop candidatesOf takes exactly what isSmallRoute admits, minus claimed', 
     { number: 5, labels: [...FULL], parent: 9, subIssues: 0 },
     { number: 6, labels: [...FULL, 'auto:merge'], parent: null, subIssues: 0 },
     { number: 7, labels: [...FULL], parent: null, subIssues: 3 },
+    // the fake api ignores the query's label filter, so only loop.js's own filter can drop this one: it binds loop.js to isSmallRoute
+    { number: 8, labels: ['size:low', 'ready'], parent: null, subIssues: 0 },
   ];
   const github = {
     fileAtMain: () => ({ text: card, sha7: 'aaaaaaa' }),
