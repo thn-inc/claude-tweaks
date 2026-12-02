@@ -12,6 +12,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const { runItem, sweepLeftovers, isRestart } = require(path.join(LIB, 'engine', 'run-item'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const { HOLDS } = require(path.join(LIB, 'engine', 'holds'));
+const { PUSH_REFUSED_SUFFIX } = require(path.join(LIB, 'engine', 'item-state'));
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
 const { world, runWith, cardText, goodIssue, SLUG, MACHINE, MACHINE_ID, SKILL_DOC } = require('./engine-world');
@@ -1331,4 +1332,30 @@ test('AC8.1: the test command is started only through the runner handed in, from
   assert.strictEqual(w.testRuns[0].command, 'npm test');
   assert.strictEqual(w.testRuns[0].workingCopy, w.workDir);
   assert.ok(/runTestCommand:\s*s\.deps\.runTestCommand/.test(readText(path.join(LIB, 'engine', 'run-item.js'))), 'the runner is the injected one, whose default is worker.js\'s');
+});
+
+test('AC14.1: a setup wait for a refused push ends with the suffix, also when the push\'s own text is long', async (t) => {
+  const refusal = `remote: ${'refused because of a rule '.repeat(11).slice(0, 280)}`;
+  const w = world(t);
+  w.queue.push(edit());
+  const exec = (file, args, o) => (file === 'git' && args.includes('push') ? { code: 1, signal: null, stdout: '', stderr: refusal, error: 'exited with 1' } : w.exec(file, args, o));
+  const r = await go(w, { deps: { exec } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  const ev = w.events().find((e) => e.kind === 'waiting' && e.reason === 'setup');
+  assert.ok(ev.text.endsWith(PUSH_REFUSED_SUFFIX), ev.text);
+  assert.ok(ev.text.length <= 300, String(ev.text.length));
+  const line = w.lines.find((l) => l.includes('waiting (setup): '));
+  assert.ok(line, w.lines.join(' | '));
+  assert.ok(line.trimEnd().endsWith(PUSH_REFUSED_SUFFIX), line);
+  assert.ok(line.length - line.indexOf('waiting (setup): ') - 'waiting (setup): '.length <= 300, String(line.length));
+});
+
+test('AC14.1: a setup wait that is not a push does not end with the suffix', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  const bad = Object.assign(new Error('the project card is not there'), { name: 'WorkspaceError' });
+  const r = await go(w, { ctx: { github: { ...w.github, gitEnv: () => { throw bad; } } } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(!w.events().find((e) => e.kind === 'waiting').text.includes('engine-setup.md'));
+  assert.ok(!w.lines.some((l) => l.includes('engine-setup.md')));
 });

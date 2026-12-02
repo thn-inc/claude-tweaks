@@ -57,7 +57,7 @@ const { isRestart, sweepLeftovers } = require('./resume');
 const { closeTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
-  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
@@ -525,7 +525,7 @@ async function commitDone(s, cp, r, began) {
   let pushed = r.pushed === true;
   if (!pushed) {
     const p = workspace.push({ ...at(s), branch: cp.branch });
-    if (!p.pushed) return waitSetup(s, p.detail || r.detail || 'the branch could not be pushed', COMMIT);
+    if (!p.pushed) return waitSetup(s, p.detail || r.detail || 'the branch could not be pushed', COMMIT, { suffix: PUSH_REFUSED_SUFFIX });
     pushed = true;
   }
   mv(s, { commit: r.commit, pushed, committing: null, last: { ...COMMIT, try: cp.last.try } }, { kind: 'finished', ...COMMIT, try: cp.last.try, outcome: 'passed', ms: Math.max(0, s.now() - began) });
@@ -797,7 +797,7 @@ async function failure(s, err) {
   if (err instanceof SetupFault || name === 'WorkspaceError' || name === 'NoCredentialError') {
     const taken = hasCheckpoint(s); // before the claim there is none: the item keeps its place among the named ones
     // unscrubbed on purpose, not `text`: waitFor scrubs the event itself and prints the real path for the person (#6392)
-    try { return { ...await waitSetup(s, faultText(err), err.where), taken }; } catch (inner) { return { ...faulted(s, 'setup', collapse(inner.message)), taken }; }
+    try { return { ...await waitSetup(s, faultText(err), err.where, err instanceof SetupFault && err.suffix ? { suffix: err.suffix } : {}), taken }; } catch (inner) { return { ...faulted(s, 'setup', collapse(inner.message)), taken }; }
   }
   const github = name === 'GithubError';
   return { ...faulted(s, github ? 'github' : 'error', `${github ? 'GitHub could not be read' : 'stopped'}: ${text}; nothing was changed`), taken: false };

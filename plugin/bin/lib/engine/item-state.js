@@ -26,11 +26,15 @@ const MACHINE = 'machine';
 
 // A fault of the setup found by a phase; runItem makes it a `waiting` `setup`, at the step it names.
 class SetupFault extends Error {
-  constructor(message, where) {
+  constructor(message, where, { suffix } = {}) {
     super(message);
     this.where = where;
+    if (suffix) this.suffix = suffix;
   }
 }
+
+// What a wait for a push GitHub refused ends with: where the way out is written.
+const PUSH_REFUSED_SUFFIX = ' See docs/engine-setup.md, "A push GitHub refuses".';
 
 const messageOf = (err) => (err && err.message ? err.message : String(err));
 
@@ -128,20 +132,22 @@ function endWaits(s, ...names) {
 // The two are scrubbed differently on purpose (#6392): the event leaves the machine, so `scrub` hides the engine folder too;
 // the printed line is for the person at this terminal, so `sayScrub` shortens only the home to `~` and keeps the real path
 // to act on (the allowance file's, a setup fault's). Callers pass `text` unscrubbed for that reason.
-function waitFor(s, reason, text, { scope, where, taken = true } = {}) {
+// `suffix` ends the text after the cut (a push's own reason may be long): the words that say where the way out is written.
+function waitFor(s, reason, text, { scope, where, taken = true, suffix = '' } = {}) {
   if (!shapes.WAITING_REASONS.includes(reason)) throw new Error(`${reason} is not a waiting reason`);
   const mine = scope || (reason === 'no-allowance' ? MACHINE : reason === 'setup' ? 'setup' : 'item');
-  const one = collapse(s.scrub(text), 300);
+  const room = 300 - suffix.length;
+  const one = collapse(s.scrub(text), room) + suffix;
   const fields = mine === MACHINE ? { repo: null, item: null } : mine === 'repo' ? { repo: s.slug, item: null } : { repo: s.slug, item: s.number };
   const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, text: one }, now: s.ctx.now, account: s.account });
-  if (wrote.written || !s.deps.quietWaits) s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), 300)}`);
+  if (wrote.written || !s.deps.quietWaits) s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), room)}${suffix}`);
   return { end: 'waiting', reason, text: one, taken };
 }
 
 // A fault of the setup at the item's own step. A stop of the engine wins: what failed may have been stopped with it.
-async function waitSetup(s, text, where) {
+async function waitSetup(s, text, where, opts = {}) {
   if (await stopped(s.signal)) return interruptedEnd(s);
-  return waitFor(s, 'setup', text, { where });
+  return waitFor(s, 'setup', text, { where, ...opts });
 }
 
 // `where` is the step the item's `tokens` wait is at.
@@ -234,7 +240,7 @@ function faulted(s, reason, text, { stop = false } = {}) {
 }
 
 module.exports = {
-  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, closePullIfOpen, faulted, cutAtLine, HELD_EVENT_MAX, printLine,
   pathScrubber,
 };
