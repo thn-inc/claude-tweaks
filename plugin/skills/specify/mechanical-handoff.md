@@ -80,7 +80,7 @@ Run context: work-backend={value}, PIPELINE_RUN_DIR={value}
 
 OUTPUT FORMAT (required): Return the Step 9 summary exactly as `decomposition-mode-closeout.md`'s
 own Step 9 template renders it (Work Units Created table, Collapse outcome line, Existing Records
-Modified, Artifacts Removed (or the Design folder kept line and `### Left for another repository` on the approved branch), `### Part check` with its `Part check:` line and `### Blockers check` with its `Blockers check:` line (render only on the approved branch), Diagram suggestions when present, Actions Performed table, and
+Modified, Artifacts Removed (or the Design folder kept line and `### Left for another repository` on the approved branch), `### Part check` with its `Part check:` line (render only on the approved branch), `### Blockers check` with its `Blockers check:` line (render only on the approved branch), Diagram suggestions when present, Actions Performed table, and
 `### Staged for caller` when Step 5's red-team left any decision-worthy finding unresolved — see
 that file's own template for its exact row shape) — no paraphrase, so the caller can relay it
 without having watched the work happen.

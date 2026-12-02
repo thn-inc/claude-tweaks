@@ -116,8 +116,7 @@ test('a part the part check holds is created without ready whatever the blockers
 
 test('the delegated subagent\'s output format names the Part check block', () => {
   pin((t) => between(t, 'OUTPUT FORMAT (required):', 'Status line (required):', 'output format'), HAND, [
-    '`### Part check` with its `Part check:` line',
-    '(render only on the approved branch)',
+    '`### Part check` with its `Part check:` line (render only on the approved branch)',
   ]);
 });
 
