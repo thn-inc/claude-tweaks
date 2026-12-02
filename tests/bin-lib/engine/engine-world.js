@@ -293,6 +293,14 @@ function world(t, opts = {}) {
       if (p === 'graphql') {
         const slug = `${fields.owner}/${fields.name}`;
         const query = fields.query || '';
+        // admit's read of a `Blocked by owner/name#N` blocker (#6457 final review): its state from `w.foreign`
+        // ('owner/name#N' -> 'OPEN' | 'CLOSED'), each read recorded in `w.foreignReads` with the token it carried
+        if (/issue\(number:\$number\)\{ state \}/.test(query)) {
+          const ref = `${slug}#${fields.number}`;
+          (w.foreignReads = w.foreignReads || []).push({ ref, token: (o.env || {}).GH_ENTERPRISE_TOKEN }); // HOST is a server's name
+          const state = (w.foreign || {})[ref];
+          return state ? ok(JSON.stringify({ data: { repository: { issue: { state } } } })) : bad(`gh: Could not resolve to an Issue with the number of ${fields.number}.`);
+        }
         if (query.includes('timelineItems')) {
           const repository = {};
           for (const g of query.matchAll(/\bi(\d+): ?issue\(number: ?(\d+)\)/g)) {
@@ -333,10 +341,11 @@ function world(t, opts = {}) {
 
   // The engine's own GitHub module over w.exec. `mod` is the claim.js to build it from: a test that loads the engine's modules
   // again hands the fresh one over, so the GitHub object is not one of an earlier load. With the hub chosen, the three fake
-  // reads pick the real client's token first, so a token that has run out refuses there too. Only the hub's client is made
-  // for SLUG alone: the keychain world's one client serves every repository of a test, as the engine's did before #6457.
+  // reads pick the real client's token first, so a token that has run out refuses there too. The client is made for SLUG,
+  // as engine.js's realDeps makes it, slug and dir set on both paths (#6457 final review): only the hub's client
+  // refuses another repository, and a read of another repository goes through `github.for(slug)`.
   w.makeGithub = (mod = claimModule) => {
-    const real = mod.createGithub({ exec: w.exec, env: { PATH: process.env.PATH, HOME: home }, platform: 'darwin', host: HOST, slug: w.hub ? SLUG : null, dir, now: () => new Date(w.now) });
+    const real = mod.createGithub({ exec: w.exec, env: { PATH: process.env.PATH, HOME: home }, platform: 'darwin', host: HOST, slug: SLUG, dir, now: () => new Date(w.now) });
     // as the real client: another repository is refused before the token is picked
     const pick = (slug) => {
       if (!w.hub) return;

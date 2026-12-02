@@ -279,7 +279,10 @@ function proposeFileChange(github, slug, { base, branch, path: file, edit, messa
   if (failed(made)) {
     // 422 means both "already exists" and a ruleset refusal: only a re-read of the branch tells them apart
     if (made.status !== 422 && !/\bHTTP 422\b/.test(String(made.error || ''))) throw refused(what, made);
-    try { branchHead(github, slug, branch); } catch { throw refused(what, made); }
+    try { branchHead(github, slug, branch); } catch (err) {
+      if (err && err.name === 'NoCredentialError') throw err;
+      throw refused(what, made);
+    }
     existed = true;
   }
   const at = `repos/${slug}/contents/${encodePath(file)}`;

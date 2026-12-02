@@ -56,12 +56,22 @@ function limits(proc) {
 
 // One GraphQL `issue(number:)` read of another repository's issue, the shape dispatch asks: a pull request number
 // resolves to no issue (gh exits 1), so a closed pull request never reads CLOSED. -> 'OPEN' | 'CLOSED' | null (unreadable).
+// The read goes through a client for that repository (`github.for`), so on the hub path it carries that repository's token.
+// Any failure to read it (a GithubError, a client's refusal, a NoCredentialError for THAT repository) is unreadable: it
+// blocks, and is never this item's credential wait.
 const STATE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ state } } }';
 function foreignState(github, ref) {
   const parsed = parseCrossRepoRef(ref);
   if (!parsed || parsed.number > GRAPHQL_INT_MAX) return null;
   const [owner, name] = parsed.repository.split('/');
-  const r = github.api(['graphql', '-f', `query=${STATE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${parsed.number}`]);
+  let r;
+  try {
+    const client = typeof github.for === 'function' ? github.for(parsed.repository) : github;
+    r = client.api(['graphql', '-f', `query=${STATE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${parsed.number}`]);
+  } catch (err) {
+    if (err && (err.name === 'GithubError' || err.name === 'NoCredentialError')) return null;
+    throw err;
+  }
   if (r.failure || r.status) return null;
   let state;
   try { state = JSON.parse(r.stdout).data.repository.issue.state; } catch { return null; }

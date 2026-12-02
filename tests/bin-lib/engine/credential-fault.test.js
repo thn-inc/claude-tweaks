@@ -17,7 +17,7 @@ const claim = require(path.join(LIB, 'engine', 'claim'));
 const { POLICY_PATH } = require(path.join(LIB, 'engine', 'admit'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { phaseOf } = require(path.join(LIB, 'engine', 'checkpoint'));
-const { world, runWith, cardText, SLUG } = require('./engine-world');
+const { world, runWith, cardText, SLUG, HOST, TOKEN } = require('./engine-world');
 
 const SECOND_TOKEN = 'example-hub-token-not-real-0002';
 const edit = () => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// the change\n'), card: cardText('done') });
@@ -213,4 +213,89 @@ test('end: a refused read of the claim after a failed release is the credential 
   };
   await assertDirect(w, github);
   assert.strictEqual(wrote, true, 'the release was tried and failed first');
+});
+
+test('endUnheld: a refused label read of an own-claimed item with no checkpoint is the credential wait, not the refusal kept', async (t) => {
+  const w = hubWorld(t);
+  await to(w, 'workspace'); // admitted and claimed by this machine's engine
+  fs.rmSync(w.itemDir, { recursive: true, force: true }); // no checkpoint here: naming it is asking
+  const i = w.issues.get(7);
+  i.labels = i.labels.filter((l) => !l.startsWith('size:')); // refused not-small, so the grant is read from the labels
+  const labelRead = (args) => args.includes('GET') && args.some((a) => /\/issues\/7\/labels$/.test(a)); // issues.js's issueLabels
+  let asked = false;
+  await assertDirect(w, refusingApi(w, (args) => { if (labelRead(args)) asked = true; return labelRead(args); }));
+  assert.strictEqual(asked, true, 'the labels were read');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'refused'), []);
+});
+
+test('proposeFileChange: a refused re-read of a branch that already exists is NoCredentialError, not the 422 refusal', () => {
+  const pulls = require(path.join(LIB, 'engine', 'pulls'));
+  let reads = 0;
+  const github = {
+    api: (args) => {
+      const p = args.find((a) => a.startsWith('repos/'));
+      if (/\/pulls\?state=open/.test(p)) return { stdout: '[]', failure: null, status: null };
+      if (/\/git\/ref\/heads\//.test(p) && ++reads === 2) throw new claim.NoCredentialError(null, { text: 'GitHub refused the token for acme/widgets at 12:00 (401).' });
+      if (/\/git\/ref\/heads\//.test(p)) return { stdout: JSON.stringify({ object: { sha: 'a'.repeat(40) } }), failure: null, status: null };
+      if (/\/git\/refs$/.test(p)) return { stdout: null, failure: 'http', status: 422, error: 'HTTP 422 Reference already exists' };
+      throw new Error(`unexpected ${args.join(' ')}`);
+    },
+  };
+  const err = (() => { try { pulls.proposeFileChange(github, SLUG, { base: 'trunk', branch: 'engine/keep', path: 'a.md', edit: (x) => `${x}!`, message: 'm', title: 't', body: 'b' }); } catch (e) { return e; } return null; })();
+  assert.strictEqual(reads, 2, 'the branch was read again after the 422');
+  assert.strictEqual(err && err.name, 'NoCredentialError', String(err && err.message));
+});
+
+// ---- a blocker in another repository (#6457 final review, critical 1) ----
+// admit reads a `Blocked by acme/gadgets#9` blocker's state through a client for acme/gadgets: on the keychain path with the
+// one keychain token (read once per process), on the hub path with acme/gadgets's own token file. A blocker that cannot be
+// read blocks; it is never this item's credential wait nor a fault.
+
+const OTHER = 'acme/gadgets';
+const blockedBy = (w) => { w.issues.set(7, { ...w.issues.get(7), body: `Blocked by ${OTHER}#9\n\n### Key Files\n\n- \`src/a.js\`\n` }); };
+const admitted = (w) => go(w, { deps: { beforeStep: () => ({ end: 'arranged' }) } });
+const securityReads = (w) => w.calls.filter((c) => c.file === '/usr/bin/security').length;
+const otherToken = (w, token) => {
+  const file = paths.tokenFile(w.dir, HOST, OTHER);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(readText(paths.tokenFile(w.dir, HOST, SLUG))), repo: OTHER, token }), { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+};
+
+test('keychain path: a closed blocker in another repository admits, an open one refuses as blocked; one gh read, one keychain read', async (t) => {
+  for (const [state, end] of [['CLOSED', 'arranged'], ['OPEN', 'refused']]) {
+    const w = world(t, { labelsTrack: true, untilMerge: false, ghCap: 2000, foreign: { [`${OTHER}#9`]: state } });
+    w.queue.push(edit());
+    blockedBy(w);
+    const r = await admitted(w);
+    assert.strictEqual(r.end, end, JSON.stringify(r));
+    if (end === 'refused') {
+      assert.strictEqual(r.reason, 'blocked');
+      assert.match(r.text, /acme\/gadgets#9/);
+    }
+    assert.deepStrictEqual(w.foreignReads, [{ ref: `${OTHER}#9`, token: TOKEN }], state);
+    assert.strictEqual(securityReads(w), 1, state);
+    assert.deepStrictEqual(w.events().filter((e) => e.kind === 'waiting'), [], state);
+  }
+});
+
+test('hub path: a blocker in another repository is read with that repository\'s token; with no token there it blocks as unreadable and this item does not wait', async (t) => {
+  const w = world(t, { hub: true, labelsTrack: true, untilMerge: false, ghCap: 2000, foreign: { [`${OTHER}#9`]: 'CLOSED' } });
+  w.queue.push(edit());
+  blockedBy(w);
+  otherToken(w, SECOND_TOKEN);
+  const r = await admitted(w);
+  assert.strictEqual(r.end, 'arranged', JSON.stringify(r));
+  assert.deepStrictEqual(w.foreignReads, [{ ref: `${OTHER}#9`, token: SECOND_TOKEN }]);
+
+  const n = hubWorld(t);
+  n.foreign = { [`${OTHER}#9`]: 'CLOSED' };
+  n.queue.push(edit());
+  blockedBy(n);
+  const refused = await admitted(n);
+  assert.deepStrictEqual([refused.end, refused.reason], ['refused', 'blocked'], JSON.stringify(refused));
+  assert.match(refused.text, /acme\/gadgets#9 \(state unreadable\)/);
+  assert.strictEqual(n.foreignReads, undefined, 'no gh call without the other repository\'s token');
+  assert.deepStrictEqual(n.events().filter((e) => e.kind === 'waiting'), []);
+  for (const x of [w, n]) assert.strictEqual(securityReads(x), 0);
 });

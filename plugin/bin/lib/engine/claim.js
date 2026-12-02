@@ -5,11 +5,12 @@
 // (tests/bin-lib/engine/credential-scan.test.js).
 //  - Credential (#6457): picked before every call, as github-identity.json in the engine's folder says (identity.js). The
 //    keychain (no identity file, or a client made with no `dir`): service KEYCHAIN_SERVICE, read through
-//    /usr/bin/security once per client and cached in its closure, trimmed, an empty one NoCredentialError. The hub: the
+//    /usr/bin/security once per process (KEYCHAIN_READ), trimmed, an empty one NoCredentialError. The hub: the
 //    token file of the client's one repository, read on every call and held by the client no longer than that call (the
 //    process keeps it only in the scrub's set); a refusal is
-//    NoCredentialError with identity.js's words, thrown before any child starts. A client names its repository (`slug`)
-//    and refuses a call that names another. The token is never logged, written, or put in an argv:
+//    NoCredentialError with identity.js's words, thrown before any child starts. A client names its repository (`slug`);
+//    on the hub path it refuses a call that names another, which goes through `github.for(other)`. The token is never
+//    logged, written, or put in an argv:
 //    `gh` gets it as GH_TOKEN (github.com and *.ghe.com) or GH_ENTERPRISE_TOKEN (a server) in the child's env, `git` as
 //    GIT_CONFIG_* env (gitEnv). A token, GH_HOST or GH_REPO in the ambient environment never reaches a child (the
 //    `security` call included): the engine's own token goes only to the host `createGithub` was given (required, the
@@ -128,6 +129,11 @@ function repoOfArgs(args) {
 
 const NO_REPOSITORY_TEXT = 'the GitHub call names no repository, and a token from the hub is good for one repository only';
 
+// The keychain's token, read once per process (spec: "read once per process, as today"), however many clients and routers
+// the process makes. Keyed by the `exec` the reads go through: the engine has one, and a test's fake exec is its own process.
+// A failed read caches nothing.
+const KEYCHAIN_READ = new WeakMap();
+
 // exec: (file, args, opts) -> { code, signal, stdout, stderr, error } (engine-exec/exec.js's run).
 // host: the repository's resolved host (required: 'github.com', 'acme.ghe.com' or a server's name); the token goes there only.
 // slug: the one repository this client calls (null: any, and on the hub path none). dir: the engine's folder, whose
@@ -136,12 +142,12 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   if (typeof host !== 'string' || !HOST.test(host.trim())) throw new GithubError('host', `createGithub needs the repository's host (such as github.com), got ${oneLine(JSON.stringify(host))}`);
   host = host.trim();
   if (slug !== null) checkSlug(slug);
-  let cached = null;
   let cachedLogin = null;
   const defaults = new Map();
+  const siblings = new Map();
 
   function keychainToken() {
-    if (cached !== null) return cached;
+    if (KEYCHAIN_READ.has(runTool)) return KEYCHAIN_READ.get(runTool);
     if (platform !== 'darwin') throw new NoCredentialError(`the keychain is read on macOS only, this is ${oneLine(platform)}`);
     const r = runTool(SECURITY, ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-w'], { env: cleanEnv() });
     const value = r.code === 0 ? String(r.stdout || '').trim() : '';
@@ -150,8 +156,8 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       throw new NoCredentialError(r.code === 0 ? 'the keychain item holds an empty value' : `the keychain could not be read (${oneLine(r.error || `exit ${r.code}`)})`);
     }
     READ_TOKENS.add(value);
-    cached = value;
-    return cached;
+    KEYCHAIN_READ.set(runTool, value);
+    return value;
   }
 
   const source = () => (dir === null ? 'keychain' : identity.read(dir).source);
@@ -208,9 +214,18 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   const token = () => pick().token;
   const scrub = scrubText;
 
-  // A call naming another repository than the client's is refused before anything starts.
+  // On the hub path a call naming another repository than the client's is refused before anything starts: the token is
+  // that one repository's. The keychain's token is good for every repository, so its client is bound to none.
   function mustBeMine(other) {
-    if (slug !== null && other !== null && other !== slug) throw new GithubError('repository', `this client is for ${slug}; the call names ${oneLine(other)}`);
+    if (slug !== null && other !== null && other !== slug && source() === 'hub') throw new GithubError('repository', `this client is for ${slug}; the call names ${oneLine(other)}`);
+  }
+
+  // A client like this one for repository `other` (this one for its own), made once: a read of another repository (admit's
+  // `Blocked by owner/name#N`) goes through it, so on the hub path it carries that repository's token.
+  function forSlug(other) {
+    if (other === slug) return client;
+    if (!siblings.has(other)) siblings.set(other, createGithub({ exec: runTool, env, platform, host, slug: other, dir, now }));
+    return siblings.get(other);
   }
 
   function cleanEnv() {
@@ -410,7 +425,8 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     return cachedLogin;
   }
 
-  return { host, slug, token, source, api, gitEnv, checkGit, scrub, issue, defaultBranch, fileAtMain, listBranches, login };
+  const client = { host, slug, token, source, api, gitEnv, checkGit, scrub, issue, defaultBranch, fileAtMain, listBranches, login, for: forSlug };
+  return client;
 }
 
 // One client per repository, made by `make(slug)` the first time a call names it (a call naming none goes to make(null)),

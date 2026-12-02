@@ -144,7 +144,10 @@ function endUnheld(s, lacksGrant = null) {
   if (seen.state !== 'own') return null;
   if (lacksGrant) {
     let granted;
-    try { granted = issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD); } catch { return null; }
+    try { granted = issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD); } catch (err) {
+      if (err && err.name === 'NoCredentialError') throw err;
+      return null;
+    }
     if (granted) return null;
   }
   const ended = endMod.endUnheldClaim({ github: s.github, slug: s.slug, number: s.number, dir: s.dir, account: s.account, now: s.ctx.now, host: s.machine, machine: s.machineId, claimRunId: seen.runId, print: s.say });
@@ -827,7 +830,8 @@ function credentialHold(s) {
   if (!r.none && r.expiresAt !== entry.failedExpiresAt) return null;
   const healed = entry.appended ? false : events.startWait({ dir: s.dir, scope, event: entry.event, now: s.ctx.now, account: s.account }).healed;
   const { text } = entry.event;
-  if (healed || !s.deps.quietWaits) s.say(`waiting (setup): ${text}`);
+  // the line's form (engine-output-path-scrubbing): the event hides the engine folder, the person gets its real path
+  if (healed || !s.deps.quietWaits) s.say(`waiting (setup): ${s.sayScrub(text.split('<engine folder>').join(s.dir))}`);
   return { end: 'waiting', reason: 'setup', cause: 'credential', text, taken: hasCheckpoint(s) };
 }
 
