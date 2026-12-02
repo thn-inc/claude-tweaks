@@ -1229,39 +1229,57 @@ async function runDeleteLedger(argv, deps) {
           inherited = ` — only inherited ledgers found: ${others.join(', ')}`;
         }
       }
-      deps.stdout(`claude-tweaks: delete-ledger: no ledger found for ${path.basename(runDir)}${inherited} — not found\n`);
+      await deps.stdout(`claude-tweaks: delete-ledger: no ledger found for ${path.basename(runDir)}${inherited} — not found\n`);
       logItem2({ status: 'SKIP', text: 'condition: no ledger found for this run → fallback: nothing deleted' });
     } else {
+      const { canonicalRealpath, lstatType } = require('./lib/path-guard');
       const source = resolveAgainst(deps.cwd(), resolved.path);
       const dest = path.join(runDir, 'ledger.md');
-      // An unreadable file has no countable rows: the unlink below reports it as it always did.
       let bytes = null;
-      try { bytes = fs.readFileSync(source); } catch { bytes = null; }
-      const blocking = bytes === null ? 0 : require('./lib/wrap-up/ledger-delete').blockingRows(bytes.toString('utf8'));
-      if (blocking > 0 && path.resolve(source) === path.resolve(dest)) {
+      let readError = null;
+      try { bytes = fs.readFileSync(source); } catch (e) { readError = e; }
+      // A directory keeps today's path (the unlink reports it); any other unreadable file is kept, never deleted unseen.
+      const unreadable = readError !== null && readError.code !== 'EISDIR';
+      const blocking = bytes === null
+        ? 0
+        : require('./lib/wrap-up/ledger-delete').blockingRows(bytes.toString('utf8'), { excludeRecords: require('./lib/wrap-up/pack').ownRecordNumbers(runDir, worktree) });
+      const sourceReal = blocking > 0 ? canonicalRealpath(source) : null;
+      const destReal = blocking > 0 ? canonicalRealpath(dest) : null;
+      if (unreadable) {
+        await deps.stdout(`claude-tweaks: delete-ledger: failed to delete ${resolved.path} (${readError.message})\n`);
+        logLeftOnDisk('failed to delete');
+      } else if (blocking > 0 && sourceReal !== null && sourceReal === destReal) {
         await deps.stdout(`claude-tweaks: ledger kept ${resolved.path} — ${blocking} open row(s)\n`);
         logItem2({ status: 'SKIP', text: `condition: ${blocking} open row(s) in the run directory's own ledger → fallback: ledger kept` });
       } else if (blocking > 0) {
         let created = false;
+        let failure = null;
         try {
-          fs.writeFileSync(dest, bytes, { flag: 'wx' });
+          const fd = fs.openSync(dest, 'wx');
           created = true;
+          try { fs.writeFileSync(fd, bytes); } finally { fs.closeSync(fd); }
           fs.unlinkSync(source);
+        } catch (e) {
+          failure = e;
+        }
+        if (failure === null) {
           await deps.stdout(`claude-tweaks: relocated ledger ${resolved.path} to ${dest} — ${blocking} open row(s)\n`);
           logItem2({ status: 'AUTO', text: `relocated ledger ${resolved.path} to ${dest} — ${blocking} open row(s) kept in the run directory` });
-        } catch (e) {
-          // Only a destination this call wrote is removed: EEXIST means it was already there, so it is never touched.
-          if (created || e.code !== 'EEXIST') { try { fs.rmSync(dest, { force: true }); } catch { /* best effort */ } }
-          await deps.stdout(`claude-tweaks: delete-ledger: failed to relocate ${resolved.path} (${e.message})\n`);
+        } else {
+          // Only a destination this call created is removed, and only while the source still exists: with the source
+          // gone the destination is the sole copy.
+          if (created && lstatType(source).type !== 'missing') { try { fs.rmSync(dest, { force: true }); } catch { /* best effort */ } }
+          await deps.stdout(`claude-tweaks: delete-ledger: failed to relocate ${resolved.path} (${failure.message})\n`);
           logLeftOnDisk('failed to relocate');
         }
       } else {
-        try {
-          fs.unlinkSync(source);
-          deps.stdout(`claude-tweaks: deleted ledger ${resolved.path}\n`);
+        let failure = null;
+        try { fs.unlinkSync(source); } catch (e) { failure = e; }
+        if (failure === null) {
+          await deps.stdout(`claude-tweaks: deleted ledger ${resolved.path}\n`);
           logItem2({ status: 'AUTO', text: `deleted ledger ${resolved.path}` });
-        } catch (e) {
-          deps.stdout(`claude-tweaks: delete-ledger: failed to delete ${resolved.path} (${e.message})\n`);
+        } else {
+          await deps.stdout(`claude-tweaks: delete-ledger: failed to delete ${resolved.path} (${failure.message})\n`);
           logLeftOnDisk('failed to delete');
         }
       }

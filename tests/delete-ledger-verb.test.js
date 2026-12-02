@@ -542,6 +542,133 @@ test('a row with an unrecognized status relocates the ledger', async () => {
   assert.ok(!fs.existsSync(src));
 });
 
+// #5637 fix round 1.
+const realFs = { openSync: fs.openSync, unlinkSync: fs.unlinkSync };
+function failing(code) { const e = new Error(`${code}: injected`); e.code = code; return e; }
+
+test('a non-EEXIST failure opening a pre-existing {run-dir}/ledger.md never removes it, and keeps the source', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  const src = plansLedger(root, ledgerText('open'));
+  const existing = path.join(runDir, 'ledger.md');
+  fs.writeFileSync(existing, '# mine\n');
+  fs.openSync = (p, flags, ...rest) => { if (p === existing) throw failing('EMFILE'); return realFs.openSync(p, flags, ...rest); };
+  let r;
+  try { r = await runHookFull(['delete-ledger', '--run', runDir, '--ledger', src], { cwd: root }); } finally { fs.openSync = realFs.openSync; }
+  assert.match(r.stdout, /failed to relocate .* \(EMFILE: injected\)\n$/);
+  assert.strictEqual(fs.readFileSync(existing, 'utf8'), '# mine\n');
+  assert.strictEqual(fs.readFileSync(src, 'utf8'), ledgerText('open'));
+});
+
+test('a non-EEXIST relocation failure with no destination keeps the source and creates nothing', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  const src = plansLedger(root, ledgerText('open'));
+  const dest = path.join(runDir, 'ledger.md');
+  fs.openSync = (p, flags, ...rest) => { if (p === dest) throw failing('EMFILE'); return realFs.openSync(p, flags, ...rest); };
+  let r;
+  try { r = await runHookFull(['delete-ledger', '--run', runDir], { cwd: root }); } finally { fs.openSync = realFs.openSync; }
+  assert.match(r.stdout, /failed to relocate .* \(EMFILE: injected\)\n$/);
+  assert.ok(!fs.existsSync(dest));
+  assert.strictEqual(fs.readFileSync(src, 'utf8'), ledgerText('open'));
+  assert.equal(item2Lines(runDir).length, 1);
+});
+
+test('when the source is already gone after the unlink fails, the destination (the only copy) is kept', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  const src = plansLedger(root, ledgerText('open'));
+  const dest = path.join(runDir, 'ledger.md');
+  fs.unlinkSync = (p, ...rest) => { if (p === src) { realFs.unlinkSync(p); throw failing('EIO'); } return realFs.unlinkSync(p, ...rest); };
+  let r;
+  try { r = await runHookFull(['delete-ledger', '--run', runDir], { cwd: root }); } finally { fs.unlinkSync = realFs.unlinkSync; }
+  assert.match(r.stdout, /failed to relocate .* \(EIO: injected\)\n$/);
+  assert.ok(!fs.existsSync(src));
+  assert.strictEqual(fs.readFileSync(dest, 'utf8'), ledgerText('open'));
+});
+
+test('when the unlink fails and the source remains, the destination this call created is removed', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  const src = plansLedger(root, ledgerText('open'));
+  fs.unlinkSync = (p, ...rest) => { if (p === src) throw failing('EPERM'); return realFs.unlinkSync(p, ...rest); };
+  try { await runHookFull(['delete-ledger', '--run', runDir], { cwd: root }); } finally { fs.unlinkSync = realFs.unlinkSync; }
+  assert.strictEqual(fs.readFileSync(src, 'utf8'), ledgerText('open'));
+  assert.ok(!fs.existsSync(path.join(runDir, 'ledger.md')));
+});
+
+test('an unreadable ledger is kept, reported as failed to delete, with the SKIP line', { skip: process.platform === 'win32' || (process.getuid && process.getuid() === 0) }, async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  const src = plansLedger(root, ledgerText('open'));
+  fs.chmodSync(src, 0o000);
+  try {
+    const r = await runHookFull(['delete-ledger', '--run', runDir], { cwd: root });
+    assert.match(r.stdout, /^claude-tweaks: delete-ledger: failed to delete .* \(EACCES.*\)\n$/);
+    assert.ok(fs.existsSync(src));
+    assert.ok(!fs.existsSync(path.join(runDir, 'ledger.md')));
+    assert.match(item2Lines(runDir)[0], /^- SKIP .*reported failed to delete/);
+  } finally { fs.chmodSync(src, 0o644); }
+});
+
+test('a deferred row naming only the run\'s own record counts as open when the run state resolves it', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  fs.writeFileSync(path.join(runDir, 'config.yml'), 'spec: 9001\n');
+  const src = plansLedger(root, ledgerText('deferred', 'see #9001'));
+  const r = await runHookFull(['delete-ledger', '--run', runDir], { cwd: root });
+  assert.match(r.stdout, /^claude-tweaks: relocated ledger .* — 1 open row\(s\)\n$/);
+  assert.ok(!fs.existsSync(src));
+});
+
+test('a SKIP item-2 line then a second call adds nothing, whatever the second outcome', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  await runHookFull(['delete-ledger', '--run', runDir], { cwd: root });
+  assert.match(item2Lines(runDir)[0], /^- SKIP /);
+  plansLedger(root, ledgerText('open'));
+  const second = await runHookFull(['delete-ledger', '--run', runDir], { cwd: root });
+  assert.match(second.stdout, /^claude-tweaks: relocated ledger /);
+  assert.equal(item2Lines(runDir).length, 1);
+});
+
+test('a `Cleanup item 20` line does not stand in for the item-2 line', () => {
+  const { hasItem2Line } = require('../plugin/bin/lib/wrap-up/ledger-delete');
+  assert.equal(hasItem2Line('- AUTO 10:00:00 — Cleanup item 20 thing: x. Reversibility: n/a.\n'), false);
+  assert.equal(hasItem2Line('- AUTO 10:00:00 — Cleanup item 2 delete-ledger: x. Reversibility: n/a.\n'), true);
+  assert.equal(hasItem2Line('- SKIP 10:00:00 — Cleanup item 2 delete-ledger (skipped): x. Reversibility: n/a.\n'), true);
+});
+
+test('a relocation in an unanchored run dir logs nothing; a failed append adds one stderr line', async () => {
+  const root = gitRoot();
+  plansLedger(root, ledgerText('open'));
+  const loose = fs.realpathSync(scratchDir('ct-delledger-loose-'));
+  const r = await runHookFull(['delete-ledger'], { cwd: root, env: { PIPELINE_RUN_DIR: loose } });
+  assert.match(r.stdout, /^claude-tweaks: relocated ledger /);
+  assert.strictEqual(r.stderr, '');
+  assert.strictEqual(decisionsText(loose), null);
+
+  const root2 = gitRoot();
+  const runDir = runDirFixture(root2);
+  plansLedger(root2, ledgerText('open'));
+  fs.mkdirSync(path.join(runDir, 'decisions.md'));
+  const r2 = await runHookFull(['delete-ledger', '--run', runDir], { cwd: root2 });
+  assert.match(r2.stdout, /^claude-tweaks: relocated ledger /);
+  assert.match(r2.stderr, /^claude-tweaks: delete-ledger: decisions\.md append failed \(.+\) — hand-log the Item 2 SKIP line\n$/);
+});
+
+test('the run dir\'s own ledger is recognised through an aliased spelling of the path', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  const own = path.join(runDir, 'ledger.md');
+  fs.writeFileSync(own, ledgerText('open'));
+  const alias = path.join(fs.realpathSync(scratchDir('ct-delledger-alias-')), 'run-alias');
+  try { fs.symlinkSync(runDir, alias, 'dir'); } catch (e) { if (e.code === 'EPERM' || e.code === 'EACCES') return; throw e; }
+  const r = await runHookFull(['delete-ledger', '--run', runDir, '--ledger', path.join(alias, 'ledger.md')], { cwd: root });
+  assert.match(r.stdout, /^claude-tweaks: ledger kept .* — 1 open row\(s\)\n$/);
+  assert.strictEqual(fs.readFileSync(own, 'utf8'), ledgerText('open'));
+});
+
 test('a deferred row that names a staged path does not block deletion', async () => {
   const root = gitRoot();
   const runDir = runDirFixture(root);
