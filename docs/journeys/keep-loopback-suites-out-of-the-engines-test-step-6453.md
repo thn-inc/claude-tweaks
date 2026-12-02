@@ -69,5 +69,5 @@ files:
 ## Origin
 - Created during the build of #6453 (run `2026-12-01T184228-spec-6453`). The engine's sandboxed whole-suite run had 229 failures in #6390's measurement. Giving the test command its own `HOME` and git config, and leaving out the loopback suites, brought it to 30, measured at `abc8107ed7`.
 - Decided in the record: loopback stays closed in the sandbox, and `tests.affected` gets narrower instead.
-- Updated during the build of #6489: the refused-suites list and step 3 were added, `--exclude-from` became repeatable, and the remaining failures were fixed at their causes or left out by name. The measured command passes at `7180b4b01`.
+- Updated during the build of #6489: the refused-suites list and step 3 were added, `--exclude-from` became repeatable, and the remaining failures were fixed at their causes or left out by name. The measured command passes at `b467b0c5c`.
 - Related: `prove-the-engine-sandbox-again-6383.md` (the proof that also runs the real `npm test` in the sandbox), `run-one-named-item-with-engine-once-6384.md` (the `test · affected` line) and `run-several-test-files-through-the-runner-5547.md` (the runner's subset lane).
