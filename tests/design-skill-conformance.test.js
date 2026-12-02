@@ -86,7 +86,7 @@ const withPlantedSpan = (text, literal) => `${text}\n\nRun \`${literal}\` now.\n
 // ---------------------------------------------------------------------------------------------
 // AC2.1 reader blocks
 
-const BLOCK_NAMES = ['perspective-common', 'user', 'smallest', 'ownership', 'token-cost', 'introduction', 'perspective-output', 'pre-mortem', 'builder'];
+const BLOCK_NAMES = ['perspective-common', 'user', 'smallest', 'ownership', 'token-cost', 'introduction', 'perspective-output', 'pre-mortem', 'builder', 'part-check'];
 const FORBIDDEN_REFS = [
   [/SKILL\.md/, 'SKILL.md'],
   [/_shared\//, '_shared/'],
