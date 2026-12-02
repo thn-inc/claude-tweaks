@@ -112,10 +112,12 @@ function readWaiting(dir) {
   } catch { return {}; }
 }
 
-// A wait's record in waiting.json is {since, event, appended}. The completed event is recorded first (appended false),
-// then appended, then the record is marked appended: a crash between leaves a record whose event the next call (or
-// endWait) appends once, by key. A new reason for the same scope is a new wait: the old event is settled, then the
-// new one written. -> { written, healed }
+// A wait's record in waiting.json is {since, event, appended}, and `record`'s keys beside them (a credential wait's
+// failedExpiresAt), never in the event. The completed event is recorded first (appended false), then appended, then the
+// record is marked appended: a crash between leaves a record whose event the next call (or endWait) appends once, by key.
+// An open wait is the same wait only when its reason and its cause both match: it takes `record`'s keys in one write and
+// no second event. Anything else for the same scope is a new wait: the old event is settled, then the new one written.
+// -> { written, healed }
 function settle(dir, waits, scope, { now, account, validate }) {
   const rec = waits[scope];
   if (!rec || rec.appended) return false;
@@ -125,17 +127,20 @@ function settle(dir, waits, scope, { now, account, validate }) {
   return written;
 }
 
-function startWait({ dir, scope, event, now, account, validate = validateEvent }) {
+function startWait({ dir, scope, event, now, account, validate = validateEvent, record = {} }) {
   const waits = readWaiting(dir);
   const rec = waits[scope];
-  if (rec && rec.event.reason === event.reason) {
-    return { written: false, healed: settle(dir, waits, scope, { now, account, validate }) };
+  if (rec && rec.event.reason === event.reason && rec.event.cause === event.cause) {
+    Object.assign(rec, record);
+    if (!rec.appended) return { written: false, healed: settle(dir, waits, scope, { now, account, validate }) };
+    if (Object.keys(record).length) files.writeJsonAtomic(waitingFile(dir), waits);
+    return { written: false, healed: false };
   }
   const full = completeEvent({ event, now, account });
   const verdict = validate(full);
   if (!verdict.ok) throw invalid(full, verdict.errors);
   const healed = settle(dir, waits, scope, { now, account, validate });
-  waits[scope] = { since: full.at, event: full, appended: false };
+  waits[scope] = { since: full.at, event: full, appended: false, ...record };
   files.writeJsonAtomic(waitingFile(dir), waits);
   const { written } = appendEvent({ dir, event: full, now, account, validate });
   waits[scope].appended = true;

@@ -45,6 +45,8 @@ const workspace = require('./workspace');
 const checkpoint = require('./checkpoint');
 const { phaseOf } = checkpoint;
 const claimMod = require('./claim');
+const identity = require('./identity');
+const events = require('./events');
 const admitMod = require('./admit');
 const endMod = require('./end');
 const issuesMod = require('./issues');
@@ -796,11 +798,30 @@ async function failure(s, err) {
   if (name === 'CheckpointError') return { ...faulted(s, 'checkpoint-damaged', `its checkpoint is damaged (${text}); nothing was changed`), taken: true };
   if (err instanceof SetupFault || name === 'WorkspaceError' || name === 'NoCredentialError') {
     const taken = hasCheckpoint(s); // before the claim there is none: the item keeps its place among the named ones
+    // a credential wait carries its cause and the agent's word, and keeps the failed token's expiry (never the token):
+    // credentialHold reads it to know when another token has come
+    const opts = name === 'NoCredentialError'
+      ? { cause: 'credential', agent: err.agent, record: err.failedExpiresAt ? { failedExpiresAt: err.failedExpiresAt } : {} }
+      : err instanceof SetupFault && err.suffix ? { suffix: err.suffix } : {};
     // unscrubbed on purpose, not `text`: waitFor scrubs the event itself and prints the real path for the person (#6392)
-    try { return { ...await waitSetup(s, faultText(err), err.where, err instanceof SetupFault && err.suffix ? { suffix: err.suffix } : {}), taken }; } catch (inner) { return { ...faulted(s, 'setup', collapse(inner.message)), taken }; }
+    try { return { ...await waitSetup(s, faultText(err), err.where, opts), taken }; } catch (inner) { return { ...faulted(s, 'setup', collapse(inner.message)), taken }; }
   }
   const github = name === 'GithubError';
   return { ...faulted(s, github ? 'github' : 'error', `${github ? 'GitHub could not be read' : 'stopped'}: ${text}; nothing was changed`), taken: false };
+}
+
+// An item waiting for a credential with the hub chosen is not tried again while the token file has nothing new: no token
+// that can be used, or the one whose expiry failed. It reads no GitHub and writes nothing; its line is the wait's own text.
+// -> a result | null (the keychain, no credential wait, or another token: go on).
+function credentialHold(s) {
+  if (identity.read(s.dir).source !== 'hub') return null;
+  const entry = events.readWaiting(s.dir)[`setup:${s.where}`];
+  if (!entry || !entry.event || entry.event.cause !== 'credential') return null;
+  const r = identity.tokenFor(s.dir, { host: s.github.host || 'github.com', slug: s.slug, now: s.ctx.now });
+  if (!r.none && r.expiresAt !== entry.failedExpiresAt) return null;
+  const { text } = entry.event;
+  if (!s.deps.quietWaits) s.say(`waiting (setup): ${text}`);
+  return { end: 'waiting', reason: 'setup', cause: 'credential', text, taken: hasCheckpoint(s) };
 }
 
 // ctx: { github, slug, number, dir, account, runId, now, mode, process, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main) }
@@ -819,6 +840,8 @@ async function runItem({ ctx, deps, signal }) {
     return { end: 'faulted', reason: 'item', text, taken: true };
   }
   try {
+    const waiting = credentialHold(s);
+    if (waiting) return waiting;
     const cp = checkpoint.readCheckpoint(s.itemDir);
     if (cp !== null && cp.item !== s.where) {
       return { ...faulted(s, 'other-item', `${s.where}: its folder holds the checkpoint of ${collapse(cp.item, 100)}; it was left as it is`), taken: false };
@@ -831,4 +854,4 @@ async function runItem({ ctx, deps, signal }) {
   }
 }
 
-module.exports = { runItem, grantStep, sweepLeftovers, isRestart, phaseOf };
+module.exports = { runItem, grantStep, credentialHold, sweepLeftovers, isRestart, phaseOf };

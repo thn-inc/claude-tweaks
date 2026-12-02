@@ -133,15 +133,18 @@ function endWaits(s, ...names) {
 // the printed line is for the person at this terminal, so `sayScrub` shortens only the home to `~` and keeps the real path
 // to act on (the allowance file's, a setup fault's). Callers pass `text` unscrubbed for that reason.
 // `suffix` ends the text after the cut (a push's own reason may be long): the words that say where the way out is written.
-function waitFor(s, reason, text, { scope, where, taken = true, suffix = '' } = {}) {
+// `cause` and `agent` go on the event when given (a credential wait: which credential, and cc-router's agent's word);
+// `record` goes beside the event in waiting.json (events.startWait).
+function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cause, agent, record } = {}) {
   if (!shapes.WAITING_REASONS.includes(reason)) throw new Error(`${reason} is not a waiting reason`);
   const mine = scope || (reason === 'no-allowance' ? MACHINE : reason === 'setup' ? 'setup' : 'item');
   const room = 300 - suffix.length;
   const one = collapse(s.scrub(text), room) + suffix;
   const fields = mine === MACHINE ? { repo: null, item: null } : mine === 'repo' ? { repo: s.slug, item: null } : { repo: s.slug, item: s.number };
-  const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, text: one }, now: s.ctx.now, account: s.account });
+  const why = { ...(cause !== undefined ? { cause } : {}), ...(agent !== undefined ? { agent } : {}) };
+  const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, ...why, text: one }, now: s.ctx.now, account: s.account, record });
   if (wrote.written || !s.deps.quietWaits) s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), room)}${suffix}`);
-  return { end: 'waiting', reason, text: one, taken };
+  return { end: 'waiting', reason, ...(cause !== undefined ? { cause } : {}), text: one, taken };
 }
 
 // A fault of the setup at the item's own step. A stop of the engine wins: what failed may have been stopped with it.

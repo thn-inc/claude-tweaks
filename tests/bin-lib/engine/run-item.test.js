@@ -15,7 +15,7 @@ const { HOLDS } = require(path.join(LIB, 'engine', 'holds'));
 const { PUSH_REFUSED_SUFFIX } = require(path.join(LIB, 'engine', 'item-state'));
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
-const { world, runWith, cardText, goodIssue, SLUG, MACHINE, MACHINE_ID, SKILL_DOC } = require('./engine-world');
+const { world, runWith, cardText, goodIssue, SLUG, HOST, MACHINE, MACHINE_ID, SKILL_DOC, HUB_TOKEN } = require('./engine-world');
 
 const go = (w, extra) => runWith(w, runItem, extra);
 const edit = (text = 'x', card = cardText('done')) => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${text}\n`), card });
@@ -1358,4 +1358,151 @@ test('AC14.1: a setup wait that is not a push does not end with the suffix', asy
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
   assert.ok(!w.events().find((e) => e.kind === 'waiting').text.includes('engine-setup.md'));
   assert.ok(!w.lines.some((l) => l.includes('engine-setup.md')));
+});
+
+// ---- a credential wait (#6457) ----
+
+const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
+const events = require(path.join(LIB, 'engine', 'events'));
+const paths = require(path.join(LIB, 'engine', 'paths'));
+const SECOND_TOKEN = 'example-hub-token-not-real-0002';
+const SETUP_SCOPE = `setup:${SLUG}#7`;
+const tokenNow = (w) => JSON.parse(readText(paths.tokenFile(w.dir, HOST, SLUG)));
+
+// A client whose issue read fails with the hub's credential fault while `state.failing`, and reads the issue otherwise;
+// `state.calls` counts every call. The fault names the expiry of the token the file holds when it is thrown.
+function refusingGithub(w, state) {
+  return {
+    ...w.github,
+    issue: (slug, number) => {
+      state.calls += 1;
+      if (state.failing) {
+        throw new NoCredentialError(null, { text: `GitHub refused the token for ${SLUG}`, agent: 'ok', failedExpiresAt: tokenNow(w).expiresAt });
+      }
+      return w.github.issue(slug, number);
+    },
+  };
+}
+
+test('a credential fault is one waiting event with reason setup, cause credential and the agent\'s word; the keychain path carries no agent', async (t) => {
+  const hub = world(t, { hub: true });
+  const state = { calls: 0, failing: true };
+  const r = await go(hub, { ctx: { github: refusingGithub(hub, state) } });
+  assert.deepStrictEqual([r.end, r.reason, r.cause, r.taken], ['waiting', 'setup', 'credential', false], JSON.stringify(r));
+  const waits = hub.events().filter((e) => e.kind === 'waiting');
+  assert.strictEqual(waits.length, 1);
+  assert.deepStrictEqual([waits[0].reason, waits[0].cause, waits[0].agent], ['setup', 'credential', 'ok']);
+  assert.ok(shapes.validateEvent(waits[0]).ok);
+
+  const kc = world(t);
+  const gone = new NoCredentialError('the keychain has no item', { noItem: true });
+  const k = await go(kc, { ctx: { github: { ...kc.github, issue: () => { throw gone; } } } });
+  assert.deepStrictEqual([k.end, k.reason, k.cause], ['waiting', 'setup', 'credential']);
+  const ev = kc.events().filter((e) => e.kind === 'waiting');
+  assert.strictEqual(ev.length, 1);
+  assert.strictEqual(ev[0].cause, 'credential');
+  assert.ok(!('agent' in ev[0]), JSON.stringify(ev[0]));
+  assert.ok(!('failedExpiresAt' in events.readWaiting(kc.dir)[SETUP_SCOPE]));
+});
+
+test('AC7.1: an item that waited for a credential fault is not tried while the file holds the failed token (same expiresAt), and is tried on the next run once it holds another', async (t) => {
+  const w = world(t, { hub: true });
+  const state = { calls: 0, failing: true };
+  const github = refusingGithub(w, state);
+  await go(w, { ctx: { github } });
+  assert.strictEqual(state.calls, 1);
+  const before = w.events().length;
+  w.lines.length = 0;
+  const held = await go(w, { ctx: { github } });
+  assert.deepStrictEqual([held.end, held.reason, held.cause, held.taken], ['waiting', 'setup', 'credential', false], JSON.stringify(held));
+  assert.strictEqual(state.calls, 1, 'no read while the file holds the failed token');
+  assert.strictEqual(w.events().length, before, 'no event while held');
+  assert.ok(w.lines.some((l) => l.includes(`waiting (setup): GitHub refused the token for ${SLUG}`)), w.lines.join(' | '));
+  const quiet = [];
+  await go(w, { ctx: { github }, deps: { quietWaits: true, print: (l) => quiet.push(l) } });
+  assert.deepStrictEqual(quiet, [], 'quietWaits prints nothing');
+
+  w.tick(60 * 1000);
+  w.writeToken({ token: SECOND_TOKEN, expiresAt: new Date(w.now + 60 * 60 * 1000).toISOString() });
+  state.failing = false;
+  w.queue.push(edit());
+  await go(w, { ctx: { github } });
+  assert.strictEqual(state.calls, 2, 'tried once the file holds another token');
+});
+
+test('AC19.1, AC19.2, AC19.3: the failed expiry survives a restart; a second token with the same expiresAt is not tried', async (t) => {
+  const w = world(t, { hub: true });
+  const state = { calls: 0, failing: true };
+  const github = refusingGithub(w, state);
+  const failed = tokenNow(w).expiresAt;
+  await go(w, { ctx: { github } });
+  const raw = readText(path.join(w.dir, 'waiting.json'));
+  assert.ok(!raw.includes(HUB_TOKEN), 'the token is never written to waiting.json');
+  const entry = JSON.parse(raw)[SETUP_SCOPE];
+  assert.strictEqual(entry.failedExpiresAt, failed);
+  assert.ok(!('token' in entry) && !('failedExpiresAt' in entry.event), JSON.stringify(entry));
+
+  // a fresh runItem (a new process's state) reads the expiry from disk
+  await go(w, { ctx: { github } });
+  assert.strictEqual(state.calls, 1, 'unchanged file: not tried');
+  w.writeToken({ token: SECOND_TOKEN });
+  await go(w, { ctx: { github } });
+  assert.strictEqual(state.calls, 1, 'another token with the same expiresAt: not tried');
+  w.writeToken({ expiresAt: new Date(Date.parse(failed) + 30 * 60 * 1000).toISOString() });
+  state.failing = false;
+  w.queue.push(edit());
+  await go(w, { ctx: { github } });
+  assert.strictEqual(state.calls, 2, 'another expiry: tried');
+});
+
+test('a wait that began with no token file keeps no failed expiry and is tried once a usable token is there', async (t) => {
+  const w = world(t, { hub: true });
+  fs.unlinkSync(paths.tokenFile(w.dir, HOST, SLUG));
+  // the world's own client: with no file, its token pick throws the hub's NoCredentialError
+  let calls = 0;
+  const github = { ...w.github, issue: (slug, number) => { calls += 1; return w.github.issue(slug, number); } };
+  const r = await go(w, { ctx: { github } });
+  assert.deepStrictEqual([r.end, r.reason, r.cause], ['waiting', 'setup', 'credential'], JSON.stringify(r));
+  assert.ok(!('failedExpiresAt' in events.readWaiting(w.dir)[SETUP_SCOPE]));
+  assert.deepStrictEqual([calls, w.reads], [1, []]);
+  const before = w.events().length;
+  await go(w, { ctx: { github } });
+  assert.strictEqual(calls, 1, 'still no file: held, no read');
+  assert.strictEqual(w.events().length, before, 'still no file: no event');
+  w.writeToken();
+  w.queue.push(edit());
+  await go(w, { ctx: { github } });
+  assert.ok(w.reads.includes('issue 7'), w.reads.join(' | '));
+});
+
+test('R32: a credential fault while a setup wait with no cause is open writes its own credential event and keeps its failed expiry', async (t) => {
+  const w = world(t, { hub: true });
+  const pushWait = { kind: 'waiting', repo: SLUG, item: 7, station: 'build', step: 'commit', reason: 'setup', text: `the branch could not be pushed.${PUSH_REFUSED_SUFFIX}` };
+  assert.strictEqual(events.startWait({ dir: w.dir, scope: SETUP_SCOPE, event: pushWait, now: () => new Date(w.now), account: 'primary' }).written, true);
+  const state = { calls: 0, failing: true };
+  const github = refusingGithub(w, state);
+  await go(w, { ctx: { github } });
+  const waits = w.events().filter((e) => e.kind === 'waiting');
+  assert.deepStrictEqual(waits.map((e) => e.cause), [undefined, 'credential']);
+  assert.strictEqual(events.readWaiting(w.dir)[SETUP_SCOPE].failedExpiresAt, tokenNow(w).expiresAt);
+  await go(w, { ctx: { github } });
+  assert.strictEqual(state.calls, 1, 'credentialHold holds');
+});
+
+test('startWait writes record keys beside the event, never in it, and an open wait of the same reason takes new record keys without a second event', (t) => {
+  const w = world(t);
+  const now = () => new Date(w.now);
+  const event = { kind: 'waiting', repo: SLUG, item: 7, reason: 'setup', cause: 'credential', text: 'refused' };
+  assert.strictEqual(events.startWait({ dir: w.dir, scope: SETUP_SCOPE, event, now, account: 'primary', record: { failedExpiresAt: 'A' } }).written, true);
+  let entry = events.readWaiting(w.dir)[SETUP_SCOPE];
+  assert.deepStrictEqual([entry.failedExpiresAt, 'failedExpiresAt' in entry.event, entry.appended], ['A', false, true]);
+  assert.strictEqual(events.startWait({ dir: w.dir, scope: SETUP_SCOPE, event, now, account: 'primary', record: { failedExpiresAt: 'B' } }).written, false);
+  entry = events.readWaiting(w.dir)[SETUP_SCOPE];
+  assert.strictEqual(entry.failedExpiresAt, 'B');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1);
+  // the same reason with another cause is another wait
+  const { cause, ...plain } = event;
+  assert.strictEqual(cause, 'credential');
+  assert.strictEqual(events.startWait({ dir: w.dir, scope: SETUP_SCOPE, event: plain, now, account: 'primary' }).written, true);
+  assert.ok(!('failedExpiresAt' in events.readWaiting(w.dir)[SETUP_SCOPE]));
 });
