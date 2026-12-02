@@ -1087,6 +1087,27 @@ test('AC6.1, AC6.2: a 401 on the hub path throws NoCredentialError and removes t
   }
 });
 
+test('a 401 whose token file is gone, or no longer parses, by the time of the removal says so, never "a newer one"', () => {
+  for (const [name, change, words] of [
+    ['gone', (dir) => fs.rmSync(paths.tokenFile(dir, HUB_HOST, SLUG)), 'The token file is already gone; cc-router\'s agent brings a new one on its next pass.'],
+    ['unparseable', (dir) => writeTokenFile(dir, { text: '{' }), 'The token file now holds no token the engine can read; cc-router\'s agent replaces it on its next pass.'],
+  ]) {
+    const h = hubClient({ answer: () => { change(h.dir); return R401; } });
+    const err = thrown(() => h.github.api(LABELS));
+    assert.ok(err instanceof claim.NoCredentialError, `${name}: ${err && err.message}`);
+    assert.strictEqual(err.message, `GitHub refused the token for acme/widgets at 12:00 (401). ${words}`, name);
+    assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
+  }
+});
+
+test('a GraphQL call through api whose partial answer quotes "HTTP 401" on stdout is not the credential fault, and the token file stays', () => {
+  const h = hubClient({ answer: () => gql({ data: { repository: { issues: { nodes: [{ number: 1, title: 'gh: Bad credentials (HTTP 401)' }] } } }, errors: [{ path: ['repository', 'issues'], message: 'Something went wrong' }] }, 'gh: Something went wrong') });
+  const r = h.github.api(['graphql', '-f', 'query=q', '-f', 'owner=acme', '-f', 'name=widgets']); // a value, as today: no throw
+  assert.strictEqual(r.stdout, null);
+  assert.match(r.error, /Something went wrong/);
+  assert.strictEqual(heldToken(h.dir), HUB_TOKEN);
+});
+
 test('a 401 whose token file cannot be removed is still the credential fault, and says the file stayed', chmodDenialSkip('root unlinks anywhere'), () => {
   const h = hubClient({ answer: () => { fs.chmodSync(path.dirname(paths.tokenFile(h.dir, HUB_HOST, SLUG)), 0o500); return R401; } });
   const folder = path.dirname(paths.tokenFile(h.dir, HUB_HOST, SLUG));

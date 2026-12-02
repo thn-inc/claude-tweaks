@@ -35,8 +35,9 @@
 //    v6 claim and an engine claim from another machine or for another issue is `claimed`, and releaseClaim leaves it
 //    alone. Adopting an own claim puts the label back (idempotent).
 const { run } = require('../engine-exec/exec');
-const { oneLine, msOf, isoOf, hhmm } = require('./files');
+const { oneLine, msOf, isoOf, hhmm, readText } = require('./files');
 const identity = require('./identity');
+const paths = require('./paths');
 const { claimPayload, releasePayload, classifyClaimBlob } = require('../issues/claims');
 const {
   readClaimBlob, writeClaimBlob, ensureClaimsBranch, classifyGhApiError, ghErrorText,
@@ -171,6 +172,18 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   // GitHub refused the picked token: a 401, or the integration 403. -> the NoCredentialError to throw. On the hub path a
   // 401 removes the token file while it still holds the refused token (a newer one the agent wrote meanwhile stays; a
   // removal that fails leaves the file and is said, the fault the same); a 403 leaves the file. `what` names the call.
+  // Why removeIfHolds left the file: it is gone, holds no token the engine can read, or holds another token (read again,
+  // so a file replaced in between is said as what it is now).
+  function keptFile() {
+    let text = null;
+    try { text = readText(paths.tokenFile(dir, host, slug)); } catch { text = ''; }
+    if (text === null) return 'The token file is already gone; cc-router\'s agent brings a new one on its next pass.';
+    let held;
+    try { held = JSON.parse(text).token; } catch { held = undefined; }
+    if (typeof held !== 'string' || held === '') return 'The token file now holds no token the engine can read; cc-router\'s agent replaces it on its next pass.';
+    return 'The token file already holds a newer one, which the next try uses.';
+  }
+
   function credentialRefusal({ status, picked, what }) {
     const at = hhmm(isoOf(now()));
     if (picked.source !== 'hub') {
@@ -182,7 +195,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       try { removed = identity.removeIfHolds(dir, { host, slug, token: picked.token }); } catch { /* the file stays; said below */ }
       const lead = `GitHub refused the token for ${slug} at ${at} (401).`;
       if (removed === true) text = `${lead} The engine removed that token file; cc-router's agent brings a new one on its next pass.`;
-      else if (removed === false) text = `${lead} The token file already holds a newer one, which the next try uses.`;
+      else if (removed === false) text = `${lead} ${keptFile()}`;
       else text = `${lead} The engine could not remove that token file: removing it by hand brings a new one within a minute; otherwise cc-router's agent replaces it at its next renewal, within 30 minutes.`;
     } else if (picked.missing.length) {
       text = identity.missingText(slug, picked.missing);
@@ -252,7 +265,8 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     if (r.ok) return { stdout: r.stdout, failure: null, status: null };
     const err = ghFailure(r);
     const { failure, status } = classifyGhApiError(err);
-    if (status === 401) throw credentialRefusal({ status: 401, picked: r.picked });
+    // the 401 from gh's own line only: a GraphQL answer's stdout can quote an issue's text
+    if (classifyGhApiError({ ...err, stdout: '' }).status === 401) throw credentialRefusal({ status: 401, picked: r.picked });
     if (integrationRefused(r)) throw credentialRefusal({ status: 403, picked: r.picked, what: args.map(String).find((a) => a.startsWith('repos/')) || 'graphql' });
     return { stdout: null, failure, status, error: ghErrorText(err) };
   }
