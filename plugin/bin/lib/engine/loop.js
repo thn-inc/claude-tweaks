@@ -12,19 +12,21 @@
 //  - makePicker: one cycle's choice over that queue, with the caller's cooldown and waited sets kept across cycles.
 //  - makeRepoGate: whether the loop may take an item in a repository at all (#6455, loopMayTake), asked by the picker and by
 //    engine.js's nextItem for an item the loop holds.
+//  - makeTokenGate: with the hub chosen (#6457), the repositories with no usable token file, left out of a pass.
 //  - runLoop: the verb. It holds the lock for its whole life and runs `engine once`'s turn (engine.js's engineMain, handed in:
 //    this module never requires engine.js) once a cycle, with a picker, a halt and no named items of its own.
 const fs = require('node:fs');
 const os = require('node:os');
 const claim = require('./claim');
 const events = require('./events');
+const identity = require('./identity');
 const issues = require('./issues');
 const paths = require('./paths');
 const pulls = require('./pulls');
 const lock = require('./lock');
 const pause = require('./pause');
 const liveness = require('./liveness');
-const { collapse, hhmm } = require('./files');
+const { collapse, hhmm, msOf } = require('./files');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -34,7 +36,7 @@ const { readInstalledPlugins, selectEntry } = require('../installed-plugins');
 const { canonicalRealpath } = require('../path-guard');
 const { resolveValue } = require('../policy-schema');
 const {
-  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
+  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, CREDENTIAL_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
 } = require('./loop-setup');
 
 const PLUGIN_KEY = 'claude-tweaks@claude-tweaks-marketplace';
@@ -124,12 +126,14 @@ function candidatesOf(github, repo, grants = new Map()) {
 
 // -> { items, notes, repos }: the candidates of every repository in one order, a Map<repo, line> of the repositories skipped
 // this time, and the repositories.json list read. One repository's failure is its note; the others go on. A damaged
-// repositories.json throws. `grants`: the grant times kept across cycles (candidatesOf).
-function listCandidates({ github, dir, grants }) {
+// repositories.json throws. `grants`: the grant times kept across cycles (candidatesOf). A repository in `skip` (the token
+// gate's, makeTokenGate) is not read: it gives no candidate and no note.
+function listCandidates({ github, dir, grants, skip = new Set() }) {
   const all = [];
   const notes = new Map();
   const repos = paths.readRepositories(dir);
   for (const repo of repos) {
+    if (skip.has(repo)) continue;
     let r;
     try { r = candidatesOf(github, repo, grants); } catch (err) {
       r = { note: `${repo}: its backlog could not be read (${collapse(err && err.message, 200)}); nothing is taken there this time` };
@@ -164,7 +168,10 @@ const keyOf = (item) => `${item.repo}#${item.number}`;
 // picked) after a wait the turn does not stay up for or a fault that did not stop the engine: either would come back every
 // cycle. A named item is never cooled. `may(repo)`: the gate of the run (makeRepoGate), asked last, so a repository is
 // asked only when it has an item to hand out; the default lets every repository through (runLoop always hands one in).
-function makePicker({ items, cooldown, waited, strikes = new Map(), stayUp = new Set(), now, may = () => true }) {
+// `retryCredential` (the hub chosen, #6457): a turn that ended in a credential wait (`cause: 'credential'`) cools nothing and
+// counts no strike. The item runner holds such an item, reading no GitHub, until the token file holds another token
+// (run-item.js credentialHold), so the first pass after that tries it. On the keychain a credential wait is cooled as any other.
+function makePicker({ items, cooldown, waited, strikes = new Map(), stayUp = new Set(), now, may = () => true, retryCredential = false }) {
   const usedRepos = new Set();
   const picked = new Set();
   let progress = false;
@@ -193,13 +200,14 @@ function makePicker({ items, cooldown, waited, strikes = new Map(), stayUp = new
       // stays quiet on later cycles, until it ends any other way.
       if (result.end === 'held' || (result.end === 'waiting' && (picked.has(key) || item.named))) waited.add(key);
       else waited.delete(key);
+      const retried = retryCredential && result.cause === 'credential';
       if (picked.has(key)) {
-        if (result.end === 'refused' || result.end === 'faulted') cool(key);
+        if (!retried && (result.end === 'refused' || result.end === 'faulted')) cool(key);
         else strikes.delete(key); // admitted: a later refusal starts at thirty minutes again
         // progress: a picked item admitted and moved; a refusal, a fault or a wait is none, taken or not
         if (result.taken === true && !['refused', 'faulted', 'waiting'].includes(result.end)) progress = true;
       } else if (!item.named) {
-        if ((result.end === 'waiting' && !stayUp.has(result.reason)) || (result.end === 'faulted' && !result.stop)) cool(key);
+        if (!retried && ((result.end === 'waiting' && !stayUp.has(result.reason)) || (result.end === 'faulted' && !result.stop))) cool(key);
         else { strikes.delete(key); cooldown.delete(key); } // it moved, or ended: no cooldown left over
       }
     },
@@ -282,7 +290,11 @@ async function runLoop(args, deps, engine) {
     let pauseSaid = null; // the `at` of the pause whose lines were printed
     let retrySaid = ''; // the lines the last pause-comment retry printed
     const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
-    const gate = makeRepoGate({ dir, out, now: deps.now, account: events.accountName(deps.env).name });
+    // the identity is read once: `engine identity` refuses to change it while an engine runs
+    const tokenKind = identity.read(dir).source === 'hub' ? 'hub' : 'fixed';
+    const account = events.accountName(deps.env).name;
+    const gate = makeRepoGate({ dir, out, now: deps.now, account, tokenKind });
+    const tokenGate = makeTokenGate({ dir, out, now: deps.now, account, host: HUB, tokenKind });
     // The one-time old merge check (old-check.js), asked after each unpaused turn until it settles: at once when it ran,
     // found its file written, or found a period that ended with nothing merged; after its third failure (a throw, or a
     // worker that did not end), so a broken check is not met again every cycle. A wait for the period, an item in flight
@@ -337,16 +349,22 @@ async function runLoop(args, deps, engine) {
       if (halt()) return exit(); // a version that changed while it slept: no further read
       // a client per cycle, as workLoop makes one per turn: its token is read again, so a rotated credential is taken up
       const github = claim.routeGithub({ host: HUB, make: (slug) => deps.createGithub({ host: HUB, slug, dir }) });
-      const mayTake = gate.cycle(github);
+      const gateMay = gate.cycle(github);
+      // the repositories with no usable token this pass (the hub chosen): not read, not picked, no held item resumed there.
+      // A list that cannot be read leaves nothing out here: listCandidates says so as its note.
+      let listed = null;
+      try { listed = paths.readRepositories(dir); } catch { /* listCandidates' note */ }
+      const skip = listed ? tokenGate.pass(listed) : new Set();
+      const mayTake = (repo) => !skip.has(repo) && gateMay(repo);
       let list;
-      try { list = listCandidates({ github, dir, grants }); } catch (err) {
+      try { list = listCandidates({ github, dir, grants, skip }); } catch (err) {
         list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]) };
       }
       for (const repo of [...noted.keys()]) if (!list.notes.has(repo)) noted.delete(repo);
       for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
-      if (list.repos) sweepLoopWaits({ dir, gate, may: mayTake, repos: list.repos, notes: list.notes });
+      if (list.repos) sweepLoopWaits({ dir, gate, may: gateMay, repos: list.repos, notes: list.notes });
 
-      const picker = makePicker({ items: list.items, cooldown, waited, strikes, stayUp, now: deps.now, may: mayTake });
+      const picker = makePicker({ items: list.items, cooldown, waited, strikes, stayUp, now: deps.now, may: mayTake, retryCredential: tokenKind === 'hub' });
       const turn = await engine.engineMain({
         deps, out, dir, slug: null, host: HUB, numbers: [], boot, said: true,
         loop: { pick: picker.pick, ended: picker.ended, quiet: picker.quiet, cooling: picker.cooling, halt, may: mayTake },
@@ -480,8 +498,57 @@ function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
   };
 }
 
+// The hub's token per repository, once a pass (#6457) -> { pass(repos) -> Set<repo> }: the repositories of `repos` (the list
+// read this pass) with no usable token file under `host`, left out of the pass so the loop works the others meanwhile. On the
+// keychain (`tokenKind` fixed) it reads nothing and leaves nothing out. Per repository: a token ends its setup wait (scope
+// loop-credential:) and forgets when it was first found without one; none in a state the agent will come out of
+// (identity.waitsForToken) is left out, and its wait is written once 90 seconds have passed since the pass that first found
+// none; none for a reason the fresh report gives is left out with its wait written at once. A wait is printed only when its
+// event was written. A repository off the list has its wait ended. The first-seen time is the only thing kept, and nothing is
+// kept before a write returns: a failed write throws (ending `engine run`, as makeRepoGate's does) and the next pass reads again.
+function makeTokenGate({ dir, out, now, account, host, tokenKind = 'fixed' }) {
+  const firstNone = new Map(); // repository -> the time of the pass that first found it without a token
+  const scopeOf = (repo) => `${CREDENTIAL_SCOPE_PREFIX}${repo}`;
+  return {
+    pass(repos) {
+      const skip = new Set();
+      if (tokenKind !== 'hub') return skip;
+      const t = msOf(now);
+      for (const repo of repos) {
+        const r = identity.tokenFor(dir, { host, slug: repo, now: t });
+        if (!r.none) {
+          events.endWait({ dir, scope: scopeOf(repo), now, account });
+          firstNone.delete(repo);
+          continue;
+        }
+        skip.add(repo);
+        if (identity.waitsForToken(r.none)) {
+          const since = firstNone.has(repo) ? firstNone.get(repo) : t;
+          if (t - since < identity.TOKEN_WAIT_MS) {
+            firstNone.set(repo, since);
+            continue;
+          }
+        }
+        const text = collapse(r.none.text, 300);
+        const event = { kind: 'waiting', repo, item: null, reason: 'setup', cause: 'credential', ...(r.none.agent !== undefined ? { agent: r.none.agent } : {}), text };
+        const { written } = events.startWait({ dir, scope: scopeOf(repo), event, now, account });
+        if (written) out(`waiting (setup): ${text}`);
+      }
+      for (const scope of Object.keys(events.readWaiting(dir))) {
+        if (!scope.startsWith(CREDENTIAL_SCOPE_PREFIX)) continue;
+        const repo = scope.slice(CREDENTIAL_SCOPE_PREFIX.length);
+        if (repos.includes(repo)) continue;
+        events.endWait({ dir, scope, now, account });
+        firstNone.delete(repo);
+      }
+      return skip;
+    },
+  };
+}
+
 module.exports = {
   PLUGIN_KEY, POLL_MS, COOLDOWN_MS, COOLDOWN_MAX_MS, WATCHED_ENV, USAGE_RUN,
   readInstalledVersion, installedVersionOf, orderCandidates, listCandidates, makePicker, runLoop,
-  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText, loopMayTake, makeRepoGate,
+  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, CREDENTIAL_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
+  loopMayTake, makeRepoGate, makeTokenGate,
 };

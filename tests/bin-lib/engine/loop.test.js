@@ -1261,6 +1261,7 @@ test('unreadableWaitText names the repository and HH:MM', () => {
 test('loop setup constants', () => {
   assert.strictEqual(loop.ADMIN_SCOPE_PREFIX, 'loop-admin:');
   assert.strictEqual(loop.UNREADABLE_SCOPE_PREFIX, 'loop-unreadable:');
+  assert.strictEqual(loop.CREDENTIAL_SCOPE_PREFIX, 'loop-credential:');
   assert.strictEqual(loop.UNREADABLE_WAIT_MS, 10 * 60 * 1000);
   assert.deepStrictEqual(loop.SETUP_REMEDIES, {
     'loop-admin:': 'Store a token of an account without admin rights, or choose the hub (engine identity hub); then start the engine again.',
@@ -1694,7 +1695,10 @@ test('AC9.1: every picker the loop module builds is built with the gate', () => 
     // the per-cycle closure of the gate, by name: `may: () => true` or any other value is no gate
     const named = /\bmay: ([A-Za-z_$][\w$]*)\s*[,}]/.exec(argsText);
     assert.ok(named, `makePicker's may is not a named closure: ${argsText}`);
-    assert.match(code, new RegExp(`\\bconst ${named[1]} = gate\\.cycle\\(`), `${named[1]} is not assigned from gate.cycle(`);
+    // the gate's closure itself, or the token gate's skip set before it (#6457): `(repo) => !skip.has(repo) && gated(repo)`
+    const composed = new RegExp(`\\bconst ${named[1]} = \\(repo\\) => !skip\\.has\\(repo\\) && ([A-Za-z_$][\\w$]*)\\(repo\\);`).exec(code);
+    const gated = composed ? composed[1] : named[1];
+    assert.match(code, new RegExp(`\\bconst ${gated} = gate\\.cycle\\(`), `${gated} is not assigned from gate.cycle(`);
     closures.add(named[1]);
     assert.ok(/\bconst picker = $/.test(code.slice(0, m.index)), 'a picker is held as `picker`');
   }
@@ -1966,4 +1970,155 @@ test('loop: the old check is asked once per process after it ran', async (t) => 
   const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null), runIfDue: async (a) => { asked.push(a); return { ran: false, reason: 'not-ended' }; } });
   assert.strictEqual(await loop.runLoop([], c.deps, { ...fake, pauseLinesOf: () => [] }), 130, textOf(c.out));
   assert.strictEqual(asked.length, 0);
+});
+
+// ---- the loop under the hub's identity (#6457): a repository with no token is left out of the loop's passes ----
+
+// The token gate reads the host runLoop hands its router (github.com); the world's own token file is on its fixture host.
+const CREDENTIAL_SCOPE = (repo) => `loop-credential:${repo}`;
+const SECOND_HUB_TOKEN = 'example-hub-token-not-real-0002';
+const SIX = { actions: 'read', checks: 'read', contents: 'write', issues: 'write', metadata: 'read', pull_requests: 'write' };
+function writeComToken(dir, slug, nowMs, patch = {}) {
+  const file = paths.tokenFile(dir, 'github.com', slug);
+  const body = { v: 1, host: 'github.com', repo: slug, login: 'example-app[bot]', token: W.HUB_TOKEN, expiresAt: new Date(nowMs + 60 * 60 * 1000).toISOString(), permissions: SIX, ...patch };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(body), { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+}
+function writeReport(dir, writtenAtMs, repos) {
+  fs.mkdirSync(paths.tokensDir(dir), { recursive: true });
+  fs.writeFileSync(paths.reportFile(dir), JSON.stringify({ v: 1, writtenAt: new Date(writtenAtMs).toISOString(), machine: 'enrolled', list: 'ok', repos }), { mode: 0o600 });
+}
+const notEnrolled = (ms) => ({ state: 'refused', since: new Date(ms).toISOString(), at: new Date(ms).toISOString(), error: 'repo_not_enrolled', status: 403 });
+const credentialWaits = (w, repo) => w.events().filter((e) => e.kind === 'waiting' && e.repo === repo && e.item === null && e.cause === 'credential');
+const issueReads = (w) => w.reads.filter((r) => r === 'issue 7').length;
+
+test('AC20.1: a loop with repository A (no token, no reason) and B (a usable token) takes B\'s item on its first pass and writes A\'s setup wait only after 90 s', async (t) => {
+  const w = loopWorld(t, { hub: true }, [W.SLUG, OTHER]);
+  writeComToken(w.dir, W.SLUG, w.now);
+  w.queue.push(edit());
+  const start = w.now;
+  const seen = [];
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      seen.push({ at: w.now - start, waits: credentialWaits(w, OTHER).length, planned: planned(w).map((e) => [e.repo, e.item]) });
+      if (n === 1) w.tick(60 * 1000); // the next pass at 60 s
+      else if (n === 2) w.tick(30 * 1000); // the next pass at 90 s
+      else return 'stop';
+      return null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(seen[0], { at: 0, waits: 0, planned: [[W.SLUG, 7]] }, textOf(c.out));
+  assert.deepStrictEqual(seen[1], { at: 60 * 1000, waits: 0, planned: [[W.SLUG, 7]] }, 'no wait at 60 s');
+  assert.strictEqual(seen[2].waits, 1, textOf(c.out));
+  const [wait] = credentialWaits(w, OTHER);
+  assert.deepStrictEqual([wait.reason, wait.cause, wait.agent], ['setup', 'credential', 'silent']);
+  assert.ok(wait.text.startsWith(`no GitHub token for ${OTHER}, and cc-router's agent has never reported on this machine`), wait.text);
+  assert.ok(CREDENTIAL_SCOPE(OTHER) in eventsModule.readWaiting(w.dir));
+  assert.strictEqual(c.out.filter((l) => l === `waiting (setup): ${wait.text}\n`).length, 1, textOf(c.out));
+  // A is never read: no card read, so no note
+  assert.ok(!c.out.some((l) => l.startsWith(`${OTHER}:`)), textOf(c.out));
+});
+
+test('a repository whose fresh report gives a reason is left out and its wait is written at once', async (t) => {
+  const w = loopWorld(t, { hub: true }, [W.SLUG, OTHER]);
+  writeComToken(w.dir, W.SLUG, w.now);
+  writeReport(w.dir, w.now - 30 * 1000, { [OTHER]: notEnrolled(w.now - 60 * 1000) });
+  w.queue.push(edit());
+  const seen = [];
+  const c = loopCli(w, { onSleep: (_c, n) => { seen.push(credentialWaits(w, OTHER).length); return n > 1 ? 'stop' : null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(seen, [1, 1], textOf(c.out));
+  const [wait] = credentialWaits(w, OTHER);
+  assert.deepStrictEqual([wait.reason, wait.cause, wait.agent], ['setup', 'credential', 'refused']);
+  assert.ok(wait.text.includes('the repository is not enrolled on the hub'), wait.text);
+  assert.strictEqual(c.out.filter((l) => l.startsWith('waiting (setup): ')).length, 1, textOf(c.out));
+  assert.deepStrictEqual(planned(w).map((e) => [e.repo, e.item]), [[W.SLUG, 7]], textOf(c.out));
+  assert.ok(!c.out.some((l) => l.startsWith(`${OTHER}:`)), textOf(c.out));
+});
+
+test('AC7.1 (the loop): on the hub path an item that waited for a credential fault is not cooled, and is tried on the first pass after the token file holds another token', async (t) => {
+  const w = loopWorld(t, { hub: true, granted: false });
+  writeComToken(w.dir, W.SLUG, w.now);
+  w.queue.push(gap());
+  const first = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['once', '#7'], first.deps), 0, textOf(first.out));
+  assert.ok(w.cp().held && w.cp().question, 'held with a question');
+  w.expireToken(); // the world's token file: the item's own GitHub calls fail with the hub's credential fault
+  const base = issueReads(w);
+  const seen = [];
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      seen.push(issueReads(w) - base);
+      if (n === 2) w.writeToken({ token: SECOND_HUB_TOKEN, expiresAt: new Date(w.now + 60 * 60 * 1000).toISOString() });
+      return n > 2 ? 'stop' : null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(seen.slice(0, 2), [0, 0], 'no issue read while the file holds no usable token');
+  assert.ok(seen[2] > 0, `the first pass after another token reads the issue: ${JSON.stringify(seen)} ${textOf(c.out)}`);
+  assert.strictEqual(setupWaits(w).filter((e) => e.item === 7 && e.cause === 'credential').length, 1, textOf(c.out));
+});
+
+test('on the keychain path the token gate leaves nothing out and a credential wait is cooled as today', async (t) => {
+  const c0 = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  const lines = [];
+  const fixed = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c0.now, account: 'primary', host: 'github.com', tokenKind: 'fixed' });
+  assert.deepStrictEqual([...fixed.pass(['acme/a', 'acme/b'])], [], 'no token file anywhere, nothing left out');
+  assert.deepStrictEqual([lines, fs.readdirSync(dir)], [[], []], 'nothing read into a line, nothing written');
+
+  const w = await heldWorld(t, 'write');
+  w.comments.length = 0; // no answer: the held item is read again every pass it is not cooling
+  const exec = w.exec;
+  w.exec = (file, args, o) => (file === '/usr/bin/security' ? { code: 44, signal: null, stdout: '', stderr: '', error: null } : exec(file, args, o));
+  w.github = w.makeGithub();
+  const runs = () => setupWaits(w).filter((e) => e.item === 7).length + w.reads.filter((r) => r === 'issue 7').length;
+  const before = runs();
+  const seen = [];
+  const c = loopCli(w, { onSleep: (_c, n) => { seen.push(runs() - before); return n > 2 ? 'stop' : null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(seen[0] > 0, `the first pass runs it: ${textOf(c.out)}`);
+  assert.deepStrictEqual(seen, [seen[0], seen[0], seen[0]], 'it cools down: the next passes do not run it');
+  const waits = setupWaits(w).filter((e) => e.item === 7);
+  assert.deepStrictEqual(waits.map((e) => e.cause), ['credential'], textOf(c.out));
+  assert.ok(!Object.keys(eventsModule.readWaiting(w.dir)).some((k) => k.startsWith('loop-credential:')));
+});
+
+test('a token gate wait write that fails caches nothing: the pass throws, and the next pass writes exactly one wait', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  paths.addRepository(dir, 'acme/gadgets');
+  writeReport(dir, c.ms - 1000, { 'acme/gadgets': notEnrolled(c.ms - 60 * 1000) });
+  const lines = [];
+  const gate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
+  // waiting.json is a directory: every wait read and write throws
+  const blocker = path.join(dir, 'waiting.json');
+  fs.mkdirSync(blocker);
+  assert.throws(() => gate.pass(['acme/gadgets']), { code: 'ENGINE_FILE_NOT_FILE' });
+  assert.deepStrictEqual(lines, [], 'no wait was said');
+  fs.rmdirSync(blocker);
+  assert.deepStrictEqual([...gate.pass(['acme/gadgets'])], ['acme/gadgets']);
+  assert.deepStrictEqual(Object.keys(eventsModule.readWaiting(dir)), [CREDENTIAL_SCOPE('acme/gadgets')]);
+  assert.deepStrictEqual([...gate.pass(['acme/gadgets'])], ['acme/gadgets']);
+  const events = readText(path.join(dir, 'events.jsonl')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.deepStrictEqual(events.map((e) => [e.kind, e.repo, e.reason, e.cause, e.agent]), [['waiting', 'acme/gadgets', 'setup', 'credential', 'refused']]);
+  assert.strictEqual(lines.length, 1, lines.join(' | '));
+  assert.ok(lines[0].startsWith('waiting (setup): no GitHub token for acme/gadgets: the repository is not enrolled on the hub'), lines[0]);
+});
+
+test('the token gate ends a repository\'s wait when its token comes, and when it leaves the list', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  for (const r of ['acme/a', 'acme/b']) paths.addRepository(dir, r);
+  writeReport(dir, c.ms - 1000, { 'acme/a': notEnrolled(c.ms), 'acme/b': notEnrolled(c.ms) });
+  const lines = [];
+  const gate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
+  assert.deepStrictEqual([...gate.pass(['acme/a', 'acme/b'])], ['acme/a', 'acme/b']);
+  assert.deepStrictEqual(Object.keys(eventsModule.readWaiting(dir)).sort(), [CREDENTIAL_SCOPE('acme/a'), CREDENTIAL_SCOPE('acme/b')]);
+  writeComToken(dir, 'acme/a', c.ms);
+  assert.deepStrictEqual([...gate.pass(['acme/a'])], [], 'a has its token; b is off the list');
+  assert.deepStrictEqual(eventsModule.readWaiting(dir), {});
+  assert.strictEqual(lines.length, 2, lines.join(' | '));
 });
