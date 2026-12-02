@@ -217,11 +217,97 @@ function issueEvents(github, slug, n) {
   checkSlug(slug);
   const what = `events of ${slug}#${n}`;
   return lines(what, must(github, what, [`repos/${slug}/issues/${num(n)}/events`, '--paginate', '-q', '.[]']))
-    .map((e) => ({ id: e.id, event: e.event, label: e.label && typeof e.label.name === 'string' ? e.label.name : null, actor: actor(e.actor), createdAt: e.created_at }));
+    .map((e) => ({
+      id: e.id, event: e.event, label: e.label && typeof e.label.name === 'string' ? e.label.name : null, actor: actor(e.actor), createdAt: e.created_at,
+      ...(typeof e.commit_id === 'string' && e.commit_id !== '' ? { commitId: e.commit_id } : {}),
+    }));
 }
 
 // The latest `closed` row of issueEvents' rows (the highest id), or null.
 const lastClosed = (events) => events.filter((e) => e.event === 'closed').reduce((a, b) => (a === null || (b.id || 0) > (a.id || 0) ? b : a), null);
+
+// The pull request that closed issue `n`: the one whose merge commit is the commit on the issue's last `closed` event that
+// carries one. null when no such event or no pull request merged as that commit; a failed read throws.
+function closingPull(github, slug, n) {
+  checkSlug(slug);
+  const closed = issueEvents(github, slug, n).filter((e) => e.event === 'closed' && e.commitId);
+  const last = lastClosed(closed);
+  if (last === null) return null;
+  const what = `pull requests of commit ${last.commitId} in ${slug}`;
+  const list = json(what, must(github, what, [`repos/${slug}/commits/${enc(last.commitId)}/pulls`]));
+  if (!Array.isArray(list)) throw new GithubError(what, 'GitHub answered with something that is not a list');
+  const hit = list.find((p) => p && p.merge_commit_sha === last.commitId && Number.isInteger(p.number));
+  return hit ? hit.number : null;
+}
+
+// A pull request's unified diff, cut to `max` bytes. -> { text, cut }
+function pullDiff(github, slug, n, max) {
+  checkSlug(slug);
+  const what = `diff of ${slug}#${n}`;
+  if (!Number.isInteger(max) || max < 0) throw new GithubError(what, `the cap ${oneLine(JSON.stringify(max))} is not a non-negative integer`);
+  const out = String(must(github, what, [`repos/${slug}/pulls/${num(n)}`, '-H', 'Accept: application/vnd.github.diff']));
+  const buf = Buffer.from(out);
+  if (buf.length <= max) return { text: out, cut: false };
+  // a cut inside a multi-byte character backs up to that character's first byte (a continuation byte is 10xxxxxx)
+  let end = max;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
+  return { text: buf.subarray(0, end).toString(), cut: true };
+}
+
+// A one-file change as a pull request: a new branch off `base`, the file rewritten by `edit(text)` (null or the same text is
+// no change), one commit, one pull request. An open pull request on `branch` is returned as it is and nothing is written.
+// A failed read or write throws a GithubError; a branch left behind by a failure is picked up by the next call.
+function proposeFileChange(github, slug, { base, branch, path: file, edit, message, title, body }) {
+  checkSlug(slug);
+  const what = `file change ${file} on ${branch} in ${slug}`;
+  checkName(what, 'branch', branch);
+  checkName(what, 'base branch', base);
+  checkName(what, 'path', file);
+  for (const [kind, name] of [['branch', branch], ['base branch', base]]) {
+    if (name.startsWith('-')) throw new GithubError(what, `the ${kind} ${oneLine(JSON.stringify(name))} starts with -`);
+  }
+  const open = findOpenPull(github, slug, branch);
+  if (open) return { pr: open.number, url: open.url, reused: true };
+  const baseSha = branchHead(github, slug, base);
+  const made = github.api(['--method', 'POST', `repos/${slug}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${baseSha}`]);
+  let existed = false;
+  if (failed(made)) {
+    // 422 means both "already exists" and a ruleset refusal: only a re-read of the branch tells them apart
+    if (made.status !== 422 && !/\bHTTP 422\b/.test(String(made.error || ''))) throw refused(what, made);
+    try { branchHead(github, slug, branch); } catch { throw refused(what, made); }
+    existed = true;
+  }
+  const at = `repos/${slug}/contents/${encodePath(file)}`;
+  const readAt = (ref) => {
+    const r = obj(what, json(what, must(github, what, [`${at}?ref=${enc(ref)}`])));
+    if (typeof r.sha !== 'string' || typeof r.content !== 'string') throw new GithubError(what, 'GitHub answered without the file content');
+    return { sha: r.sha, text: Buffer.from(r.content, 'base64').toString('utf8') };
+  };
+  const noChange = () => {
+    const gone = deleteBranch(github, slug, branch);
+    throw new GithubError('propose file change', `no change to ${file}${gone.ok ? '' : ` (${gone.detail})`}`);
+  };
+  const onBranch = readAt(branch);
+  let next;
+  let committed = false;
+  if (existed) {
+    // a branch left by an earlier call may already hold the change: judge "no change" against the base file, never the branch file
+    const baseText = readAt(base).text;
+    next = edit(baseText);
+    if (next === null || next === baseText) noChange();
+    committed = onBranch.text === next;
+  } else {
+    next = edit(onBranch.text);
+    if (next === null || next === onBranch.text) noChange();
+  }
+  if (!committed) {
+    const put = github.api(['--method', 'PUT', at, '-f', `message=${message}`, '-f', `content=${Buffer.from(next, 'utf8').toString('base64')}`, '-f', `sha=${onBranch.sha}`, '-f', `branch=${branch}`]);
+    if (failed(put)) throw refused(what, put);
+  }
+  const pr = openPull(github, slug, { branch, base, title, body });
+  if (!pr.ok) throw new GithubError(what, pr.detail);
+  return { pr: pr.number, url: pr.url, reused: false };
+}
 
 // Comments with an id above `after`, in id order. `createdAt` and `updatedAt` are GitHub's own times (null when absent):
 // a comment whose two differ was edited after it was posted, by its author or by anyone with write access.
@@ -288,6 +374,6 @@ function permissionOf(github, slug, login) {
 }
 
 module.exports = {
-  viewerLogin, findOpenPull, openPull, pull, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
-  branchHead, deleteBranch, issueEvents, lastClosed, comments, postComment, removeLabel, reopenIssue, addLabel, permissionOf,
+  must, json, viewerLogin, findOpenPull, openPull, pull, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
+  branchHead, deleteBranch, issueEvents, lastClosed, closingPull, pullDiff, proposeFileChange, comments, postComment, removeLabel, reopenIssue, addLabel, permissionOf,
 };

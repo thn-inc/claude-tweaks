@@ -377,6 +377,28 @@ test('#6119 express-driver-runner: enum session|script, default session, policyO
   assert.strictEqual(bad.invalid, true);
 });
 
+test('#6395 engine-takes-small: enum off|on, default off, policyOnly, factory-refused, advanced merge-safety', () => {
+  const { POLICY_KEYS, resolvePolicyKeys } = require('../plugin/bin/lib/policy-schema');
+  const { FACTORY_REFUSED_KEYS } = require('../plugin/bin/lib/policy-factory');
+  const K = 'engine-takes-small';
+  const row = POLICY_KEYS.find((k) => k.key === K);
+  assert.ok(row, 'engine-takes-small row exists');
+  assert.strictEqual(row.type, 'enum');
+  assert.deepStrictEqual(row.values, ['off', 'on']);
+  assert.strictEqual(row.default, 'off');
+  assert.strictEqual(row.policyOnly, true);
+  assert.strictEqual(row.tier, 'advanced');
+  assert.strictEqual(row.category, 'merge-safety');
+  assert.ok(FACTORY_REFUSED_KEYS.includes(K));
+  const read = (policyRaw, opts = {}) => resolvePolicyKeys([K], { policyRaw, ...opts })[K];
+  assert.deepStrictEqual(read(''), { value: 'off', source: 'default' });
+  assert.strictEqual(read('engine-takes-small: on\n').value, 'on');
+  const bad = read('engine-takes-small: On\n');
+  assert.strictEqual(bad.value, 'off');
+  assert.strictEqual(bad.invalid, true);
+  assert.strictEqual(read('', { runConfigRaw: 'engine-takes-small: on\n' }).value, 'off', 'a run config never sets it');
+});
+
 test('learned-skills-auto-merge is policyOnly, advanced, merge-safety, default false, factory-settable (#6109)', () => {
   const K = 'learned-skills-auto-merge';
   const row = require('../plugin/bin/lib/policy-schema').POLICY_KEYS.find((k) => k.key === K);

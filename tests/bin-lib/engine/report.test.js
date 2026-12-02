@@ -618,6 +618,15 @@ test('engine merges count only inside the period window', () => {
   assert.deepStrictEqual([...f.engineMerged], ['o/r#1']);
 });
 
+test('a loop item taken before the period\'s since but merged inside the new window is an engine merge', () => {
+  const evs = read([planned(1, 0), planned(2, 10), work(2, 0.1, 11), land(2, 12), land(1, 13)]).events;
+  const f = report.figures({
+    facts: report.itemFacts(evs, { since: at(5) }), weighed: report.weigh(evs, EXAMPLE_WEIGHTS), weights: { ok: EXAMPLE_WEIGHTS }, baseline: baselineOf(tenAt(1.0)), process: proc,
+  });
+  assert.ok(f.engineMerged.has('o/r#1') && f.engineMerged.has('o/r#2'));
+  assert.strictEqual(f.engineLoopMerged, 2);
+});
+
 test('the period end is exclusive for named items and engine merges, as for the loop items', () => {
   // The 21st loop item is taken at minute 20, so the period ends there; a later event puts now past the end.
   const f = fig([...twentyOneLoop(), planned(50, 20, 'named'), land(1, 20), land(2, 19), land(3, 30)]);
@@ -884,4 +893,116 @@ test('a named item the engine merged is counted neither as engine nor as v6 sess
   const r = await runOnce(engineFolder({ 'events.jsonl': text(list) }), closes);
   assert.match(laneLine(r.text), /engine 1 · v6 session lane 1$/);
   assert.match(r.text, /^named by the maintainer, not counted above +1 items,/m);
+});
+
+// ---- Task 5: the report reads the verdicts ----
+const DAYMS = 24 * 60 * MIN;
+const verdictEntry = (item, wouldSendToHuman, repo = 'o/r') => ({ repo, item, pr: item + 1, wouldSendToHuman, reason: 'r', at: iso(T0 + 5 * MIN) });
+const verdictFile = (entries) => JSON.stringify({ v: 1, entries });
+const reviewRead = (item, readings) => ev('finished', { item, station: 'review', step: 'read', readings, worker: worker({ rewritten: 0 }), at: iso(T0 + MIN) });
+const rowOf = (out, label) => out.split('\n').find((l) => l.startsWith(label));
+const OLD = '  old merge check on the merged diffs';
+const NOT_RAISED = '    of those, not raised by Review';
+const readingsOf = (sensitive) => ({ instruction: { yes: false, why: 'w' }, sensitive: { yes: sensitive, why: 'w' }, asked: 'q' });
+const verdictRun = async (entries, evs = [planned(7001, 0)], extra = {}) => runOnce(engineFolder({
+  'events.jsonl': text(evs), 'merge-check-verdicts.json': verdictFile(entries), ...extra,
+}));
+
+test('AC1.1: the report reads the verdict file and prints the human-send count and the count Review had not raised', async () => {
+  const entries = [verdictEntry(7003, true), verdictEntry(7011, true), verdictEntry(7005, true), verdictEntry(7006, false), verdictEntry(7007, false)];
+  const evs = [planned(7001, 0), reviewRead(7005, readingsOf(true)), reviewRead(7003, readingsOf(false)), reviewRead(7011, readingsOf(false))];
+  const r = await verdictRun(entries, evs);
+  assert.strictEqual(rowOf(r.text, OLD), `${OLD.padEnd(46)}3 of 5 would have gone to you`);
+  assert.strictEqual(rowOf(r.text, NOT_RAISED), `${NOT_RAISED.padEnd(46)}2: #7003, #7011`);
+});
+
+test('report: no verdict file keeps the not-run-yet row byte-for-byte', async () => {
+  const r = await runOnce(exampleFolder());
+  assert.strictEqual(rowOf(r.text, OLD), `${OLD.padEnd(46)}not run yet: it is run once, when the period ends`);
+  assert.strictEqual(r.text, readText(EXPECTED));
+});
+
+test('report: a not-judged verdict is counted apart', async () => {
+  const r = await verdictRun([verdictEntry(7003, true), verdictEntry(7004, null)]);
+  assert.strictEqual(rowOf(r.text, OLD), `${OLD.padEnd(46)}1 of 1 would have gone to you · 1 not judged`);
+});
+
+test('report: none raised -> none; a Review reading that is yes leaves nothing', async () => {
+  const r = await verdictRun([verdictEntry(7003, true)], [planned(7001, 0), reviewRead(7003, readingsOf(true))]);
+  assert.strictEqual(rowOf(r.text, NOT_RAISED), `${NOT_RAISED.padEnd(46)}none`);
+});
+
+test('report: items from two repositories print with the repository', async () => {
+  const r = await verdictRun([verdictEntry(7003, true), verdictEntry(7004, true, 'o/other')]);
+  assert.strictEqual(rowOf(r.text, NOT_RAISED), `${NOT_RAISED.padEnd(46)}2: o/other#7004, o/r#7003`);
+});
+
+test('report: an invalid verdict file is named, not hidden', async () => {
+  const r = await runOnce(engineFolder({ 'events.jsonl': text([planned(7001, 0)]), 'merge-check-verdicts.json': '{}' }));
+  assert.match(rowOf(r.text, OLD), /merge-check-verdicts\.json is not valid/);
+});
+
+test('report: a comparison with items the engine would not take prints the driver-stays row', async () => {
+  const comparison = JSON.stringify({ v: 1, at: iso(T0), repositories: [{ repo: 'o/r', driverAdmits: [7020, 7021, 7022], engineWouldNotTake: [7020, 7021] }] });
+  const r = await runOnce(engineFolder({ 'events.jsonl': text([planned(7001, 0)]), 'admission-comparison.json': comparison }));
+  const label = '  the driver stays: the engine would not take';
+  assert.strictEqual(rowOf(r.text, label), `${label.padEnd(46)}#7020, #7021`);
+  const none = await runOnce(engineFolder({ 'events.jsonl': text([planned(7001, 0)]) }));
+  assert.ok(!none.text.includes('the driver stays'));
+});
+
+test('report: after an another answer the header counts the new period', async () => {
+  const evs = [planned(7001, 0), planned(7002, 3 * 24 * 60), planned(7003, 4 * 24 * 60)];
+  const answer = { answer: 'another', at: iso(T0 + 2 * DAYMS), carriedOut: true };
+  const period = JSON.stringify({ v: 1, answers: [answer], phase: 0 });
+  const r = await runOnce(engineFolder({ 'events.jsonl': text(evs), 'period.json': period }));
+  assert.match(r.text, /^items the loop took since its first on 2026-12-04 · 2 of 20/m);
+});
+
+test('itemFacts: a since that is not a date is refused, never read as an empty period', () => {
+  const list = [planned(1, 0), planned(2, 1)];
+  for (const since of ['not a date', '', 'yesterday']) assert.throws(() => report.itemFacts(read(list).events, { since }), /since .* is not a date/, since);
+  assert.deepStrictEqual(report.itemFacts(read(list).events, { since: null }).loop.map((f) => f.number), [1, 2]);
+});
+
+test('report: an invalid comparison file or period file is named, not hidden', async () => {
+  const evs = text([planned(7001, 0)]);
+  const bad = await runOnce(engineFolder({ 'events.jsonl': evs, 'admission-comparison.json': '{"v":1}' }));
+  const label = '  the two admissions compared';
+  assert.match(rowOf(bad.text, label), /^ {2}the two admissions compared +admission-comparison\.json is not valid \(/);
+  assert.ok(!bad.text.includes('the driver stays'));
+  const badPeriod = await runOnce(engineFolder({ 'events.jsonl': evs, 'period.json': '{"v":1,"answers":[],"phase":9}' }));
+  assert.match(badPeriod.text, /^ {2}period\.json is not valid \(phase must be 0, 1 or 2\): no another answer is read, so the items count from the loop's first$/m);
+  // missing or valid files print neither row
+  const fine = await runOnce(engineFolder({ 'events.jsonl': evs, 'period.json': JSON.stringify({ v: 1, answers: [], phase: 0 }) }));
+  assert.ok(!/is not valid/.test(fine.text), fine.text);
+});
+
+test('report: the driver-stays row prints #n when the items it lists are from one repository, whatever else the file holds', async () => {
+  const comparison = JSON.stringify({ v: 1, at: iso(T0), repositories: [
+    { repo: 'o/r', driverAdmits: [7020], engineWouldNotTake: [7020] }, { repo: 'o/other', driverAdmits: [5], engineWouldNotTake: [] },
+  ] });
+  const r = await runOnce(engineFolder({ 'events.jsonl': text([planned(7001, 0)]), 'admission-comparison.json': comparison }));
+  const label = '  the driver stays: the engine would not take';
+  assert.strictEqual(rowOf(r.text, label), `${label.padEnd(46)}#7020`);
+});
+
+test('report: a verdict item with no events reads as not raised', async () => {
+  const r = await verdictRun([verdictEntry(7050, true)], [planned(7001, 0)]);
+  assert.strictEqual(rowOf(r.text, NOT_RAISED), `${NOT_RAISED.padEnd(46)}1: #7050`);
+});
+
+test('report still writes nothing and makes GET calls only, with the new files present', async () => {
+  const comparison = JSON.stringify({ v: 1, at: iso(T0), repositories: [{ repo: 'o/r', driverAdmits: [1], engineWouldNotTake: [1] }] });
+  const dir = exampleFolder({
+    'merge-check-verdicts.json': verdictFile([verdictEntry(7003, true)]), 'admission-comparison.json': comparison,
+    'period.json': JSON.stringify({ v: 1, answers: [], phase: 0 }),
+  });
+  const before = listing(dir);
+  const r = await runOnce(dir);
+  assert.deepStrictEqual(listing(dir), before);
+  for (const c of r.calls.filter((x) => x.args)) {
+    const method = c.args.indexOf('--method');
+    assert.ok(method === -1 || c.args[method + 1] === 'GET');
+  }
 });

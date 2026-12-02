@@ -97,6 +97,7 @@ const { sessionTmpPath, envTmpdir } = require('../session-tmp');
 const { resolveBuildAuthority, formatAuthorityLine } = require('../issues/build-authority');
 const { ghOptions } = require('../repo-resolve');
 const { driverLaneExclusions, spawnCommentReader, readDriverRunner } = require('./driver-lane');
+const { engineSmallExclusions, readEngineTakesSmall, readCardFromGit } = require('./engine-small');
 const { GH_TIMEOUT_MS, GH_BATCH_TIMEOUT_MS, GIT_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('../shared-primitives');
 
 const BIN_DIR = path.join(__dirname, '..', '..');
@@ -123,6 +124,7 @@ const PASSES = deepFreeze([
   row('blocker-landing', 'exclusion', 'malformed-blocker', true, false, true, 'open', 'same'),
   row('blocker-landing', 'exclusion', 'unlanded-blocker', true, false, true, 'open', 'fails-open'),
   row('driver-lane', 'exclusion', 'driver-lane', false, true, true, 'open', 'fails-open'),
+  row('engine-small', 'exclusion', 'engine-small', false, true, true, 'open', 'fails-open'),
   row('neighbour-in-flight', 'exclusion', 'neighbour-in-flight', false, true, true, 'stop', 'agent-fetched'),
   row('cross-pr-overlap', 'informational', null, false, false, true, 'open', 'skipped-empty'),
   row('near-dup-pairs', 'informational', null, false, false, true, 'n/a', 'same'),
@@ -1309,6 +1311,28 @@ function runDriverLane(ctx) {
   }
 }
 
+// #6395: once `engine-takes-small` is on and the integration branch's project card says `engine: on`, the engine owns small ready
+// granted records, so the session drain leaves them: one `engine-small` entry each (engine-small.js). Fails open: an unreadable key
+// or card excludes none; only a refused appendExclusion stops the pull. The card read runs only with the key on. Why here:
+// queue-pull-notes.md.
+function runEngineSmall(ctx) {
+  if (ctx.omit.has('engine-small')) return;
+  const { deps, paths, state } = ctx;
+  const stream = { write: (s) => deps.stderr(s) };
+  const computed = step(ctx, 'engine-small', () => {
+    const keyOn = deps.readEngineTakesSmall({ stderr: stream });
+    const groups = keyOn ? readJson(paths['dispatch-groups.json']) : [];
+    const readCard = () => readCardFromGit((cmd, args) => deps.run(cmd, args, runOpts(ctx, { stdio: 'pipe' })), state.integrationBranch);
+    return engineSmallExclusions({ groups, keyOn, readCard, stderr: stream });
+  });
+  if (!computed.ok) return;
+  try {
+    for (const e of computed.value) appendExclusion(paths['dispatch-exclusions.json'], e);
+  } catch (err) {
+    throw new QueuePullStopped(`dispatch: queue-pull stopped -- engine-small exclusion pass hit a corrupt exclusions file: ${errText(err)}`);
+  }
+}
+
 const IN_FLIGHT_ARGV = ['issue', 'list', '--label', 'bot:in-progress', '--state', 'open', '--json', 'number,title,body,labels', '--limit', '200'];
 const IN_FLIGHT_POOL_AUTO = 'AUTO — dispatch: neighbour-in-flight pool fetch failed; no neighbour-in-flight exclusions this pull';
 // fence 587, byte for byte
@@ -1416,7 +1440,7 @@ function runNearDupPairs(ctx) {
 const RUNNERS = {
   truncate: runTruncate, fetch: runFetch, blocked: runBlocked, oversized: runOversized, 'write-back': runWriteBack,
   'not-spec-shaped': runNotSpecShaped, 'open-pr': runOpenPr, 'target-missing': runTargetMissing, shipped: runShipped,
-  'blocker-landing': runBlockerLanding, 'driver-lane': runDriverLane, 'neighbour-in-flight': runNeighbourInFlight,
+  'blocker-landing': runBlockerLanding, 'driver-lane': runDriverLane, 'engine-small': runEngineSmall, 'neighbour-in-flight': runNeighbourInFlight,
   'cross-pr-overlap': runCrossPrOverlap, 'near-dup-pairs': runNearDupPairs,
 };
 
@@ -1507,6 +1531,7 @@ function defaultDeps(seams = {}) {
     createClaimReader: (...a) => require('../issues/claim-store').createClaimReader(...a),
     expressQueuePolicy: (...a) => require('../express/queue').expressQueuePolicy(...a),
     readDriverRunner,
+    readEngineTakesSmall,
     // #5584, the named path (admitNamed). A failed or unparseable fetch reads as null.
     fetchRecord(ctx, number) {
       const r = ghRun(ctx, ['issue', 'view', String(number), '--json', NAMED_FIELDS], { quiet: true });
@@ -1546,7 +1571,7 @@ const bandOf = (r) => (r.facets.priority ? RANK[r.facets.priority] : 3);
 // from the groups. drive.js --budget's pre-screen (driver/budget.js) leaves these groups alone.
 const STAYING_EXCLUSION_REASONS = Object.freeze([...new Set(PASSES.filter((p) => p.kind === 'exclusion' && !p.removes).map((p) => p.reason))]);
 // What the ranking skips: the staying reasons plus `firing`, which the Loop appends between pulls
-// and no pass writes. next-ranking.md's fence spells the same four as a literal;
+// and no pass writes. next-ranking.md's fence spells the same five as a literal;
 // queue-pull.test.js pins this list to exactly that set.
 const RANK_SKIP_REASONS = Object.freeze([...STAYING_EXCLUSION_REASONS, 'firing']);
 

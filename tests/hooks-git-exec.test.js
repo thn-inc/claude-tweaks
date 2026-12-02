@@ -70,11 +70,18 @@ test('runGit: success returns a null stderr, matching the null-on-failure stdout
   assert.strictEqual(stderr, null);
 });
 
+// A git invocation that cannot finish inside its budget: a sleeping alias runs
+// through git's shell (`sh`, which Git for Windows also ships) for 2s against a
+// 100ms budget. A real `rev-parse` under `timeoutMs: 1` is not safe for this —
+// on a fast runner git sometimes completes inside 1ms (#6395).
+const SLOW_GIT = ['-c', 'alias.ct-slow=!sleep 2', 'ct-slow'];
+const SLOW_BUDGET_MS = 100;
+
 test('runGit: a blown budget is timeout, and timeout is indeterminate (#134)', () => {
   const dir = gitRepo();
-  // 1ms cannot complete any real git invocation, so this deterministically
-  // exercises the branch that fired non-deterministically under load.
-  const { stdout, failure } = runGit(['rev-parse', '--show-toplevel'], dir, { timeoutMs: 1 });
+  // The sleeping alias cannot complete inside its budget, so this
+  // deterministically exercises the branch that fired non-deterministically under load.
+  const { stdout, failure } = runGit(SLOW_GIT, dir, { timeoutMs: SLOW_BUDGET_MS });
   assert.strictEqual(stdout, null);
   assert.strictEqual(failure, FAILURE.TIMEOUT);
   assert.strictEqual(isIndeterminate(failure), true,
@@ -88,7 +95,7 @@ test('runGit: the timeout and non-git cases are distinguishable from each other'
   const repo = gitRepo();
   const nonGit = scratchDir('ct-ge-cmp-', { realpath: true });
 
-  const timedOut = runGit(['rev-parse', '--show-toplevel'], repo, { timeoutMs: 1 });
+  const timedOut = runGit(SLOW_GIT, repo, { timeoutMs: SLOW_BUDGET_MS });
   const notARepo = runGit(['rev-parse', '--show-toplevel'], nonGit);
 
   assert.strictEqual(timedOut.stdout, notARepo.stdout, 'both still yield no stdout');

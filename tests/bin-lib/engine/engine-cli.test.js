@@ -627,6 +627,28 @@ test('a bad request that cannot be removed does not keep the engine up', chmodDe
   assert.deepStrictEqual([code, turns], [1, 2], text(out));
 });
 
+test('engine period: a VERBS row whose usage starts with usage: engine period', () => {
+  assert.ok(Object.hasOwn(engine.VERBS, 'period'));
+  assert.strictEqual(typeof engine.VERBS.period.run, 'function');
+  assert.ok(engine.VERBS.period.usage.startsWith('usage: engine period'), engine.VERBS.period.usage);
+});
+
+test('engine period bogus -> exit 2 with the period usage', async (t) => {
+  const w = world(t);
+  for (const args of [['bogus'], ['keep', 'extra'], ['another', '--change'], ['another', '--why', '#1']]) {
+    const a = cli(w);
+    assert.strictEqual(await engine.run(['period', ...args], a.deps), 2, args.join(' '));
+    assert.deepStrictEqual(a.out, [`${engine.VERBS.period.usage}\n`], args.join(' '));
+  }
+});
+
+test('engine period with no answer reaches the period status: exit 0 and the period line', async (t) => {
+  const w = world(t);
+  const a = cli(w, { installedVersion: () => '9.9.9' });
+  assert.strictEqual(await engine.run(['period'], a.deps), 0, text(a.out));
+  assert.deepStrictEqual(a.out.slice(0, 3), ['period: no loop item yet\n', 'the old merge check has not run\n', 'phase: 0\n']);
+});
+
 test('realDeps carries every seam run uses, and the verbs are a table', () => {
   for (const key of ['stdout', 'guardOutput', 'cwd', 'env', 'exec', 'createGithub', 'pid', 'bootId', 'alive', 'now', 'sleep', 'onSignal']) assert.ok(key in engine.realDeps, key);
   for (const v of ['once', 'report', 'status', 'pause', 'resume', 'check']) {

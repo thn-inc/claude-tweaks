@@ -27,7 +27,9 @@ const liveness = require('./liveness');
 const { collapse, hhmm } = require('./files');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard } = require('./shapes');
-const { LABELS, TIERS } = require('../issues/record-vocabulary');
+const { LABELS } = require('../issues/record-vocabulary');
+const { isSmallRoute } = require('./small-route');
+const oldCheck = require('./old-check');
 const { readInstalledPlugins, selectEntry } = require('../installed-plugins');
 const { canonicalRealpath } = require('../path-guard');
 const { resolveValue } = require('../policy-schema');
@@ -42,7 +44,6 @@ const COOLDOWN_MS = 30 * 60 * 1000;
 const COOLDOWN_MAX_MS = 24 * 60 * 60 * 1000;
 const WATCHED_ENV = 'CLAUDE_TWEAKS_ENGINE_WATCHED';
 const USAGE_RUN = 'usage: engine run';
-const SMALL = `size:${TIERS[0]}`;
 // The backlog scan's own cap, the policy key's default: the loop reads no repository's policy file to list its queue.
 const FETCH_LIMIT = resolveValue('backlog-fetch-limit', undefined);
 const HUB = 'github.com';
@@ -97,8 +98,7 @@ function candidatesOf(github, repo, grants = new Map()) {
   if (card.engine !== 'on') return { note: `switched off in ${repo}: nothing new is taken` };
 
   const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.AUTO_BUILD], limit: FETCH_LIMIT }).issues;
-  const open = listed.filter((i) => i.parent === null && i.subIssues === 0
-    && i.labels.includes(SMALL) && i.labels.includes(LABELS.READY) && !i.labels.includes(claim.IN_PROGRESS_LABEL));
+  const open = listed.filter((i) => isSmallRoute(i) && !i.labels.includes(claim.IN_PROGRESS_LABEL));
   const grantKey = (n, label) => `${repo}#${n} ${label}`;
   const live = new Set(listed.flatMap((i) => [LABELS.AUTO_BUILD, LABELS.AUTO_MERGE].filter((l) => i.labels.includes(l)).map((l) => grantKey(i.number, l))));
   for (const k of [...grants.keys()]) if (k.startsWith(`${repo}#`) && !live.has(k)) grants.delete(k);
@@ -283,6 +283,38 @@ async function runLoop(args, deps, engine) {
     let retrySaid = ''; // the lines the last pause-comment retry printed
     const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
     const gate = makeRepoGate({ dir, out, now: deps.now, account: events.accountName(deps.env).name });
+    // The one-time old merge check (old-check.js), asked after each unpaused turn until it settles: at once when it ran,
+    // found its file written, or found a period that ended with nothing merged; after its third failure (a throw, or a
+    // worker that did not end), so a broken check is not met again every cycle. A wait for the period, an item in flight
+    // or the allowance never settles it.
+    let oldCheckSettled = false;
+    let oldCheckFailures = 0;
+    const oldCheckSeen = {}; // old-check.js's cache of a period that has not ended, kept for this process
+    let allowanceSaid = false; // the old check's wait for the allowance is said once per wait, as the loop's other waits are
+    const OLD_CHECK_TRIES = 3;
+    const oldCheckFailed = (text) => {
+      oldCheckFailures += 1;
+      if (oldCheckFailures >= OLD_CHECK_TRIES) oldCheckSettled = true;
+      const next = oldCheckSettled ? 'this engine process does not ask it again' : 'it is asked again next cycle';
+      out(`${collapse(text, 200)}; ${next} · attempt ${oldCheckFailures} of ${OLD_CHECK_TRIES}`);
+    };
+    const askOldCheck = async (github) => {
+      const controller = new AbortController();
+      let by = null;
+      const off = deps.onSignal ? deps.onSignal((name) => { by = name; controller.abort(); }) : () => {};
+      try {
+        const r = await (deps.runIfDue || oldCheck.runIfDue)({
+          dir, github, now: deps.now, out, env: deps.env, launch: deps.launchWorker, workerDeps: deps.workerDeps, signal: controller.signal, seen: oldCheckSeen,
+        });
+        if (r.reason === 'allowance' && !allowanceSaid) out('the old merge check waits for the allowance: it runs when there is room');
+        allowanceSaid = r.reason === 'allowance';
+        if (['ran', 'done', 'none-merged'].includes(r.reason)) oldCheckSettled = true;
+        else if (r.reason === 'launch') oldCheckFailed('the old merge check did not finish');
+      } catch (err) {
+        oldCheckFailed(`the old merge check could not run (${err && err.message ? err.message : String(err)})`);
+      } finally { off(); }
+      return by;
+    };
     for (;;) {
       const paused = pause.readPause(dir);
       if (paused) {
@@ -326,6 +358,10 @@ async function runLoop(args, deps, engine) {
       // A turn that ended on a pause is none, even when the pause was resumed before this read.
       if (!turn.goOn && !turn.signal && !turn.paused && !now) { out('the loop stops: a fault of the setup could not be paused, so it would come back every cycle · see `engine status`'); return turn.code || 1; }
       if (halt()) return exit();
+      if (!now && !oldCheckSettled) {
+        const by = await askOldCheck(github);
+        if (by) return engine.SIGNAL_CODES[by] || 130;
+      }
       if (!picker.progressed()) {
         const by = await nap();
         if (by) return engine.SIGNAL_CODES[by] || 130;
@@ -446,6 +482,6 @@ function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
 
 module.exports = {
   PLUGIN_KEY, POLL_MS, COOLDOWN_MS, COOLDOWN_MAX_MS, WATCHED_ENV, USAGE_RUN,
-  readInstalledVersion, orderCandidates, listCandidates, makePicker, runLoop,
+  readInstalledVersion, installedVersionOf, orderCandidates, listCandidates, makePicker, runLoop,
   ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText, loopMayTake, makeRepoGate,
 };

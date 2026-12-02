@@ -568,7 +568,7 @@ test('#5227 queuePull runs every registry pass in order and returns the final gr
   };
   const result = queuePull({ sessionId: 'qp-pull', cwd: own }, deps);
   assert.deepEqual(seen, ['truncate', 'fetch', 'blocked', 'oversized', 'write-back', 'not-spec-shaped', 'open-pr', 'target-missing', 'shipped',
-    'blocker-landing', 'driver-lane', 'neighbour-in-flight', 'cross-pr-overlap', 'near-dup-pairs'], 'every distinct registry id has a runner and runs once, in registry order');
+    'blocker-landing', 'driver-lane', 'engine-small', 'neighbour-in-flight', 'cross-pr-overlap', 'near-dup-pairs'], 'every distinct registry id has a runner and runs once, in registry order');
   assert.deepEqual(result.groups.flat().map((c) => c.number), [9001]);
   assert.deepEqual(result.exclusions, [], 'the pre-seeded non-firing entry is truncated by the first pass');
   assert.equal(fs.readFileSync(paths['dispatch-exclusions.json'], 'utf8'), '[]');
@@ -2658,14 +2658,25 @@ test('#5227 near-dup: every cross-group pair prints its AUTO line, and only stro
 const SWEPT = PASSES.filter((p) => p.kind !== 'setup');
 const informationalFile = { 'cross-pr-overlap': 'dispatch-crosspr-overlap.json', 'near-dup-pairs': 'dispatch-near-dup-pairs.json' };
 
+// #6395: engine-small writes only with the key on and a card saying `engine: on`: #9001 carries the small-route labels and `git show` answers the card.
+function engineSmallSweep() {
+  const scenario = PIPE();
+  const queue = scenario.gh.find((e) => e.argv && e.argv.join('\u0000') === QUEUE_ARGV.join('\u0000'));
+  queue.stdout = JSON.stringify(JSON.parse(queue.stdout).map((r) => (r.number === 9001 ? { ...r, labels: [...r.labels, { name: 'size:low' }] } : r))) + '\n';
+  const base = fakeRun(scenario);
+  const run = (cmd, args, opts) => (cmd === 'git' && args[0] === 'show' ? CARD_ON : base(cmd, args, opts));
+  return { scenario, options: { run, deps: { readEngineTakesSmall: () => true } } };
+}
+
 test('AC2.1: every registry entry that writes a reason, and each informational pass, goes red when omitted', () => {
-  assert.equal(SWEPT.length, 12, 'the sweep covers 12 entries: 10 reasons and 2 informational passes');
+  assert.equal(SWEPT.length, 13, 'the sweep covers 13 entries: 11 reasons and 2 informational passes');
   for (const p of SWEPT) {
     const name = p.reason || p.id;
     const scenario = () => (p.id === 'oversized' ? SFast() : PIPE());
     const lane = p.id === 'driver-lane' ? { deps: { readDriverRunner: () => 'script', expressQueuePolicy: routablePolicy([], { driverRoutable: () => true }) }, spawn: { 'resolve-record-comments.js': cannedComments({}) } } : {};
-    const full = pull5(scenario(), lane);
-    const omitted = pull5(scenario(), { ...lane, omit: [name] });
+    const small = p.id === 'engine-small' ? engineSmallSweep() : {};
+    const full = pull5(small.scenario || scenario(), { ...lane, ...small.options });
+    const omitted = pull5(small.scenario || scenario(), { ...lane, ...small.options, omit: [name] });
     assert.ok(omitted.cap.order.includes(p.id), `${name}: the runner is called under omit`);
     if (p.kind === 'exclusion') {
       assert.ok(entriesOf(full, p.reason).length > 0, `${name}: the full run writes a ${p.reason} entry (a real positive control)`);
@@ -4235,4 +4246,141 @@ test('driver-lane: a corrupt exclusions file stops the pull with the pass-named 
   const soft = lanePull({ deps: { readDriverRunner: () => { throw new Error('runner exploded'); } } });
   assert.deepEqual(entriesOf(soft, 'driver-lane'), []);
   assert.ok(soft.errs.some((l) => l.startsWith('queue-pull: driver-lane: runner exploded')), soft.stderr);
+});
+
+// ---- #6395: the engine-small pass (v6 leaves small ready granted records to the engine after `engine period keep`) ----
+
+const ENGINE_SMALL_PASS = PASSES.filter((p) => p.id === 'engine-small');
+const CARD_ON = 'card: 1\nengine: on\nmerge-grants-from: 2026-12-02\ntests:\n  affected: npm test\n  full: ci\nci:\n  workflow: test.yml\n  job: test\n  starts-on: pull-request\nguarded: []\nscreens: []\n';
+const CARD_OFF = CARD_ON.replace('engine: on', 'engine: off');
+const smallRec = (number, labels) => ({ number, title: `r${number}`, labels: labels.map((name) => ({ name })), createdAt: '2026-11-01T10:00:00Z', updatedAt: '2026-11-10T10:00:00Z', facets: {} });
+const SMALL_LABELS = ['auto:build', 'ready', 'size:low'];
+// Two small ready granted records, one medium, one small without a grant: only #9101 and #9102 are small-route.
+// #9105 (small, granted) shares a group with #9106: only singleton groups are excluded, as driver-lane does.
+const ES_GROUPS = [[smallRec(9101, SMALL_LABELS)], [smallRec(9102, SMALL_LABELS)], [smallRec(9103, ['auto:build', 'ready', 'size:medium'])], [smallRec(9104, ['ready', 'size:low'])], [smallRec(9105, SMALL_LABELS), smallRec(9106, ['auto:build', 'ready', 'size:medium'])]];
+const engineSmallPull = ({ key = 'on', card = CARD_ON, cardFails = false, groups = ES_GROUPS, deps = {}, ...o } = {}) => {
+  const gitCalls = [];
+  const r = pull(S1(), {
+    passes: ENGINE_SMALL_PASS,
+    run: (cmd, args) => {
+      gitCalls.push([cmd, ...args]);
+      if (cardFails) throw new Error('fatal: path not in tree');
+      return card;
+    },
+    before: (ctx) => {
+      ctx.state.integrationBranch = 'main';
+      fs.writeFileSync(ctx.paths['dispatch-groups.json'], JSON.stringify(groups));
+      fs.writeFileSync(ctx.paths['dispatch-exclusions.json'], '[]');
+    },
+    ...o,
+    deps: { readEngineTakesSmall: () => key === 'on', ...deps },
+  });
+  return { ...r, gitCalls };
+};
+
+test('engine-small: key off -> no exclusion and no card read', () => {
+  const r = engineSmallPull({ key: 'off' });
+  assert.deepEqual(entriesOf(r, 'engine-small'), []);
+  assert.deepEqual(r.gitCalls, [], 'no git call: the card is not read with the key off');
+  assert.equal(r.stderr, '');
+});
+
+test('engine-small: key on, card engine: on -> each small ready granted record excluded, others kept', () => {
+  const r = engineSmallPull();
+  assert.deepEqual(entriesOf(r, 'engine-small'), [
+    { reason: 'engine-small', records: [9101], detail: { route: 'small' } },
+    { reason: 'engine-small', records: [9102], detail: { route: 'small' } },
+  ]);
+  assert.deepEqual(r.gitCalls, [['git', 'show', 'origin/main:.claude-tweaks/project-card.yml']]);
+  assert.deepEqual(entriesOf(r, 'engine-small').flatMap((e) => e.records), [9101, 9102], 'the small record inside the mixed two-record group goes with its group');
+  assert.deepEqual(groupNumbers(r), [[9101], [9102], [9103], [9104], [9105, 9106]], 'non-removing: every record stays in dispatch-groups.json');
+  assert.ok(r.errs.includes('engine-small: left to the engine: #9101, #9102\n'), r.stderr);
+});
+
+test('engine-small: key on, card engine: off -> none excluded', () => {
+  const r = engineSmallPull({ card: CARD_OFF });
+  assert.deepEqual(entriesOf(r, 'engine-small'), []);
+  assert.equal(r.gitCalls.length, 1, 'the card was read');
+  assert.equal(r.stderr, '');
+});
+
+test('engine-small: card unreadable -> fails open with a detail line', () => {
+  for (const r of [engineSmallPull({ cardFails: true }), engineSmallPull({ card: 'engine: [\n' }), engineSmallPull({ card: 'card: 1\nengine: maybe\n' })]) {
+    assert.deepEqual(entriesOf(r, 'engine-small'), []);
+    assert.equal(r.errs.filter((l) => l.startsWith('Warning: engine-small project card unreadable — no engine-small exclusions this pull: ')).length, 1, r.stderr);
+  }
+  const noBranch = engineSmallPull({ before: (ctx) => { fs.writeFileSync(ctx.paths['dispatch-groups.json'], JSON.stringify(ES_GROUPS)); fs.writeFileSync(ctx.paths['dispatch-exclusions.json'], '[]'); } });
+  assert.deepEqual(entriesOf(noBranch, 'engine-small'), []);
+  assert.deepEqual(noBranch.gitCalls, [], 'an unresolved integration branch reads nothing');
+  assert.match(noBranch.stderr, /no resolvable integration branch/);
+});
+
+test('engine-small: #N still dispatches a record the pass excluded', () => {
+  const { selectGroupsForExplicitList } = require('../../../plugin/bin/lib/issues/grouping');
+  const r = engineSmallPull();
+  const groups = r.json('dispatch-groups.json');
+  const selected = selectGroupsForExplicitList([9101], groups).selectedGroups;
+  assert.deepEqual(selected.map((g) => g.map((c) => c.number)), [[9101]]);
+  assert.deepEqual(rankNext(groups, r.json('dispatch-exclusions.json')).map((c) => c.number), [9103], 'bare drain skips the excluded records (the unexcluded medium one is left)');
+});
+
+test('engine-small: omitting it excludes nothing and reads nothing; a corrupt exclusions file stops the pull', () => {
+  const omitted = engineSmallPull({ omit: ['engine-small'] });
+  assert.deepEqual(entriesOf(omitted, 'engine-small'), []);
+  assert.deepEqual(omitted.gitCalls, []);
+  const stop = engineSmallPull({ allowThrow: true, deps: { onPass: () => fs.writeFileSync(sessionPaths('qp-t3')['dispatch-exclusions.json'], '{corrupt') } });
+  assert.ok(stop.thrown instanceof QueuePullStopped, String(stop.thrown));
+  assert.match(stop.thrown.line, /^dispatch: queue-pull stopped -- engine-small exclusion pass hit a corrupt exclusions file: /);
+});
+
+// The sites a non-removing exclusion reason is registered in (dispatch-queue-exclusion-addition): the module's PASSES row, the retained
+// script's header bullet and pass block, the notes, SKILL.md's Step 2 queue sentence, the report file, the MCP transport, the two docs.
+const EXCLUSION_REASON_SITES = [
+  ['firing-exclusion.md ranking list', 'plugin/skills/dispatch/firing-exclusion.md', (t, r) => t.includes(`'${r}'`)],
+  ['next-ranking.md ranking list', 'plugin/skills/dispatch/next-ranking.md', (t, r) => t.includes(`'${r}'`)],
+  ['journey: drain past a chain', 'docs/journeys/drain-the-queue-past-a-chain-of-overlapping-records-3278.md', (t, r) => t.includes(`\`${r}\``)],
+  ['journey: driver budget', 'docs/journeys/let-the-driver-pick-records-under-a-budget-5229.md', (t, r) => t.includes(`\`${r}\``)],
+  ['journey: queue-pull CLI', 'docs/journeys/select-the-dispatch-queue-with-the-queue-pull-cli-5227.md', (t, r) => t.includes(`\`${r}\``)],
+  ['SKILL.md Loop exclusion list', 'plugin/skills/dispatch/SKILL.md', (t, r) => t.includes(`${r}, `)],
+  ['queue-pull-script.md header bullet', 'plugin/skills/dispatch/queue-pull-script.md', (t, r) => t.includes(`- \`reason: '${r}'\``)],
+  ['queue-pull-script.md pass block', 'plugin/skills/dispatch/queue-pull-script.md', (t, r) => new RegExp(`dispatch/${r}\\.js'\\)\\.runFence|${r} exclusion pass failed`).test(t)],
+  ['queue-pull-notes.md', 'plugin/skills/dispatch/queue-pull-notes.md', (t, r) => t.includes(`\`${r}\``)],
+  ['SKILL.md Step 2 queue sentence', 'plugin/skills/dispatch/SKILL.md', (t, r) => t.includes(`(\`${r}\``)],
+  ['the report file', 'plugin/skills/dispatch/driver-lane-report.md', (t, r) => t.includes(`\`${r}`)],
+  ['mcp-transport.md', 'plugin/skills/dispatch/mcp-transport.md', (t, r) => t.includes(`\`${r}\``)],
+  ['docs/plugin-structure.md', 'docs/plugin-structure.md', (t, r) => t.includes(`\`${r}\``)],
+  ['docs/skill-graph.md', 'docs/skill-graph.md', (t, r) => t.includes(`\`${r}\``)],
+];
+function assertReasonRegistered(reason) {
+  const row = PASSES.find((p) => p.reason === reason);
+  assert.ok(row, `PASSES has no row for ${reason}`);
+  assert.equal(row.removes, false, `${reason} is non-removing`);
+  assert.ok(STAYING_EXCLUSION_REASONS.includes(reason), `${reason} is in STAYING_EXCLUSION_REASONS`);
+  assert.ok(RANK_SKIP_REASONS.includes(reason), `${reason} is in RANK_SKIP_REASONS`);
+  for (const [site, file, present] of EXCLUSION_REASON_SITES) {
+    assert.ok(present(readText(path.join(REPO, file)), reason), `${site} (${file}) does not name ${reason}`);
+  }
+}
+
+test('AC4.1: the engine-small reason is registered in every place an exclusion reason is registered', () => {
+  assertReasonRegistered('engine-small');
+  assertReasonRegistered('driver-lane');
+  // Go-red control: the same assertion over a reason that is registered nowhere must throw.
+  assert.throws(() => assertReasonRegistered('driver-lane-nonexistent'), /PASSES has no row/);
+  assert.throws(() => assertReasonRegistered.call(null, 'engine-smal'), /PASSES has no row/);
+  const sites = EXCLUSION_REASON_SITES.map(([, , present]) => present);
+  const text = readText(path.join(REPO, 'plugin/skills/dispatch/queue-pull-notes.md'));
+  assert.equal(sites[8](text, 'no-such-reason'), false, 'a site check goes red for a reason the file never names');
+  // Per-site control on doctored text: each site's predicate is false on its file with the reason removed, so no site passes vacuously.
+  for (const reason of ['engine-small', 'driver-lane']) {
+    for (const [site, file, present] of EXCLUSION_REASON_SITES) {
+      const text = readText(path.join(REPO, file));
+      assert.ok(present(text, reason), `${site}: ${reason} is present (positive control)`);
+      assert.equal(present(text.split(reason).join(''), reason), false, `${site}: the predicate is false once ${reason} is removed`);
+    }
+  }
+});
+
+test('engine-small CARD_PATH equals engine/admit.js\'s (the module does not import it)', () => {
+  assert.equal(require('../../../plugin/bin/lib/dispatch/engine-small').CARD_PATH, require('../../../plugin/bin/lib/engine/admit').CARD_PATH);
 });

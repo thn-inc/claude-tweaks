@@ -183,6 +183,7 @@ Registered by #5218, #5222, #5224, #6018, #6019, #6020 and #6119; `bin/drive.js`
 | `express-driver-protected-paths` |
 | `protected-paths` |
 | `express-driver-runner` |
+| `engine-takes-small` |
 
 ## Model profiles
 
