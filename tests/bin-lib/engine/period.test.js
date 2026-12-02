@@ -228,12 +228,12 @@ function hub(spec) {
   const calls = [];
   const s = { nextIssue: 500, nextPull: 900, repos: {} };
   for (const [slug, r] of Object.entries(spec)) {
-    s.repos[slug] = { branches: { trunk: { ...(r.files || {}) } }, singles: r.singles || [], issues: (r.issues || []).map((i) => ({ state: 'open', ...i })), pulls: [], releases: r.releases || [], contains: r.contains || {} };
+    s.repos[slug] = { branches: { trunk: { ...(r.files || {}) } }, singles: (r.singles || []).map((i) => ({ ...i })), issues: (r.issues || []).map((i) => ({ state: 'open', ...i })), pulls: (r.pulls || []).map((p) => ({ ...p })), failOpen: r.failOpen === true, releases: r.releases || [], contains: r.contains || {} };
   }
   const ok = (v) => ({ stdout: typeof v === 'string' ? v : JSON.stringify(v), failure: null, status: null });
   const status = (n) => ({ stdout: '', failure: null, status: n, error: `HTTP ${n}` });
   const field = (args, name) => { const a = args.find((x) => typeof x === 'string' && x.startsWith(`${name}=`)); return a === undefined ? undefined : a.slice(name.length + 1); };
-  const pullJson = (slug, p) => ({ number: p.number, state: p.state, merged: p.merged, merge_commit_sha: p.mergeCommit || null, html_url: `https://github.com/${slug}/pull/${p.number}`, head: { sha: `sha-${p.head}` }, base: { ref: p.base } });
+  const pullJson = (slug, p) => ({ number: p.number, state: p.state, merged: p.merged, merge_commit_sha: p.mergeCommit || null, merged_at: p.merged ? '2026-12-01T00:00:00Z' : null, html_url: `https://github.com/${slug}/pull/${p.number}`, head: { sha: `sha-${p.head}` }, base: { ref: p.base } });
   const api = (args) => {
     const m = args.indexOf('--method');
     const method = m >= 0 ? args[m + 1] : 'GET';
@@ -253,9 +253,11 @@ function hub(spec) {
     let x;
     if (route === 'pulls' && method === 'GET') {
       const branch = q.get('head').split(':')[1];
-      return ok(r.pulls.filter((pr) => pr.state === 'open' && pr.head === branch).map((pr) => pullJson(slug, pr)));
+      const want = q.get('state') || 'open';
+      return ok(r.pulls.filter((pr) => pr.state === want && pr.head === branch).map((pr) => pullJson(slug, pr)));
     }
     if (route === 'pulls' && method === 'POST') {
+      if (r.failOpen) return status(422);
       const pr = { number: s.nextPull++, state: 'open', merged: false, head: field(args, 'head'), base: field(args, 'base'), title: field(args, 'title'), body: field(args, 'body') };
       r.pulls.push(pr);
       return ok(pullJson(slug, pr));
@@ -344,8 +346,18 @@ function assertOnlyKeepCall(sources) {
     assert.strictEqual(code.slice(calls[0], calls[0] + NAME.length + 1), `${NAME}(`, 'the one use is a call');
     const start = code.indexOf('async function recordAnswer(');
     const end = code.indexOf('\n}\n', start);
-    const keep = code.indexOf("if (answer === 'keep') {\n    const repos", start);
-    assert.ok(start >= 0 && keep > start && calls[0] > keep && calls[0] < end, `the call of ${NAME} is outside recordAnswer's keep branch`);
+    // the keep branch is recordAnswer's last `if (answer === 'keep') {`, found whatever the spacing
+    const branches = [...code.matchAll(/if\s*\(\s*answer\s*===\s*'keep'\s*\)\s*\{/g)].map((m) => m.index).filter((i) => i > start && i < end);
+    const keep = branches.length ? branches[branches.length - 1] : -1;
+    let close = -1;
+    if (keep >= 0) {
+      // the branch's own closing brace (template `${…}` braces balance, so counting is enough here)
+      for (let i = code.indexOf('{', keep), depth = 0; i < code.length; i++) {
+        if (code[i] === '{') depth++;
+        else if (code[i] === '}' && --depth === 0) { close = i; break; }
+      }
+    }
+    assert.ok(start >= 0 && keep > start && calls[0] > keep && calls[0] < close && close < end, `the call of ${NAME} is outside recordAnswer's keep branch`);
   }
 }
 
@@ -369,6 +381,15 @@ test('AC2.1: no deletion function is reachable without the answer', async () => 
   assertOnlyKeepCall(sources);
   const planted = sources.map(([rel, t]) => [rel, rel === 'plugin/bin/lib/engine/period.js' ? t.replace('async function periodStatus(', `function extra() { return ${NAME}({}); }\nasync function periodStatus(`) : t]);
   assert.throws(() => assertOnlyKeepCall(planted), new RegExp(`2 calls of ${NAME}`));
+  // the one call moved out of the keep branch into the stop part of recordAnswer
+  const moved = sources.map(([rel, t]) => [rel, rel === 'plugin/bin/lib/engine/period.js'
+    ? t.replace(`return ${NAME}({ dir, github, now, out, doc: readPeriod(dir) });`, 'return 0;').replace('  if (prs.length === 0) out(', `  ${NAME}({});\n  if (prs.length === 0) out(`) : t]);
+  assert.notDeepStrictEqual(moved, sources, 'the move control changed the text');
+  assert.throws(() => assertOnlyKeepCall(moved), /outside recordAnswer's keep branch/);
+  // a reformatted keep branch is still found
+  const spaced = sources.map(([rel, t]) => [rel, rel === 'plugin/bin/lib/engine/period.js' ? t.replace("if (answer === 'keep') {\n    const repos", "if(answer==='keep'){\n    const repos") : t]);
+  assert.notDeepStrictEqual(spaced, sources);
+  assertOnlyKeepCall(spaced);
   const elsewhere = [...sources, ['plugin/bin/lib/engine/other.js', `require('./period').${NAME}({});\n`]];
   assert.throws(() => assertOnlyKeepCall(elsewhere), /other\.js names/);
 
@@ -479,6 +500,67 @@ test('another after an open phase-1 change replaces keep: pull request and recor
   const doc = period.readPeriod(dir);
   assert.strictEqual(doc.phase1, null);
   assert.deepStrictEqual(doc.answers.map((a) => [a.answer, a.carriedOut, a.note || null]), [['keep', false, 'replaced by another'], ['another', true, null]]);
+});
+
+const KEEP_ONLY = () => ({ v: 1, phase: 0, answers: [{ answer: 'keep', at: iso(NOW), carriedOut: false }] });
+const ORPHANS = () => ({ ...DRIVER_REPO,
+  issues: [{ number: 77, body: `${period.PHASE1_MARKER}\n## Overview\n`, creator: 'engine-bot' }],
+  pulls: [{ number: 88, state: 'open', merged: false, head: period.PHASE1_BRANCH, base: 'trunk' }] });
+
+test('another after an orphaned phase-1 change (no phase1 in period.json): the marked record and the open pull request are closed', async () => {
+  const dir = endedDir();
+  const h = hub({ 'o/r': ORPHANS() });
+  period.writePeriod(dir, KEEP_ONLY());
+  const r = await answer(dir, h, 'another', '#12');
+  assert.strictEqual(r.code, 0, r.out.join('\n'));
+  assert.strictEqual(h.s.repos['o/r'].pulls[0].state, 'closed');
+  assert.deepStrictEqual([h.s.repos['o/r'].issues[0].state, h.s.repos['o/r'].issues[0].stateReason], ['closed', 'not_planned']);
+  assert.deepStrictEqual(period.readPeriod(dir).answers.map((a) => [a.answer, a.note || null]), [['keep', 'replaced by another'], ['another', null]]);
+
+  // a change that failed to open after the record was filed: the record is in period.json, and stop closes it
+  const dir2 = endedDir();
+  const h2 = hub({ 'o/r': { ...DRIVER_REPO, failOpen: true } });
+  await assert.rejects(answer(dir2, h2, 'keep'));
+  const [rec] = h2.s.repos['o/r'].issues;
+  assert.deepStrictEqual(period.readPeriod(dir2).phase1, { record: rec.number });
+  h2.s.repos['o/r'].failOpen = false; // stop's own card change opens
+  assert.strictEqual((await answer(dir2, h2, 'stop')).code, 0);
+  assert.strictEqual(rec.state, 'closed');
+  assert.strictEqual(period.readPeriod(dir2).phase1, null);
+});
+
+test('another after an orphaned phase-1 change that has merged is refused as shipped and writes nothing', async () => {
+  const dir = endedDir();
+  const spec = ORPHANS();
+  spec.pulls = [{ number: 88, state: 'closed', merged: true, mergeCommit: 'abc1234', head: period.PHASE1_BRANCH, base: 'trunk' }];
+  const h = hub({ 'o/r': spec });
+  period.writePeriod(dir, KEEP_ONLY());
+  const before = periodText(dir);
+  const r = await answer(dir, h, 'another', '#12');
+  assert.deepStrictEqual([r.code, r.out], [1, ['keep has shipped (phase 1 merged in #88): it cannot be replaced']]);
+  assert.strictEqual(periodText(dir), before);
+  assert.deepStrictEqual(h.writes(), []);
+});
+
+test('stop twice: one answer, one PR per card', async () => {
+  const dir = endedDir({ repos: ['o/r', 'o/s'] });
+  const h = hub({ 'o/r': DRIVER_REPO, 'o/s': { files: { [CARD_PATH]: CARD_ON } } });
+  assert.strictEqual((await answer(dir, h, 'stop')).code, 0);
+  assert.strictEqual((await answer(dir, h, 'stop')).code, 0);
+  const doc = period.readPeriod(dir);
+  assert.strictEqual(doc.answers.length, 1);
+  assert.deepStrictEqual([h.s.repos['o/r'].pulls.length, h.s.repos['o/s'].pulls.length], [1, 1]);
+  assert.deepStrictEqual(doc.answers[0].prs, [h.s.repos['o/r'].pulls[0].number, h.s.repos['o/s'].pulls[0].number]);
+});
+
+test('keep re-run with an open phase-1 pull request and a comparison no longer clean: the driver stays line names that pull request', async () => {
+  const dir = endedDir();
+  const h = hub({ 'o/r': DRIVER_REPO });
+  assert.strictEqual((await answer(dir, h, 'keep')).code, 0);
+  const { pr } = period.readPeriod(dir).phase1;
+  h.s.repos['o/r'].singles.push({ number: 12, labels: [...SMALL, 'bot:in-progress'] });
+  const r = await answer(dir, h, 'keep');
+  assert.deepStrictEqual([r.code, r.out], [0, [`the driver stays: the engine would not take o/r#12 · phase-1 pull request #${pr} is still open; answer another or stop to withdraw it`]]);
 });
 
 test('stop after phase 1 merged is refused and writes nothing', async () => {

@@ -61,8 +61,10 @@ function phase1Errors(p) {
   if (!isObject(p)) return ['phase1 must be null or an object'];
   const errors = [];
   if ('record' in p && !isPosInt(p.record)) errors.push('phase1.record must be an integer >= 1');
-  if (!isPosInt(p.pr)) errors.push('phase1.pr must be an integer >= 1');
-  if (!isText(p.url) || !p.url) errors.push('phase1.url must be a non-empty string');
+  // between the phase-1 record's filing and its change, phase1 holds the record alone
+  const recordOnly = isPosInt(p.record) && !('pr' in p) && !('url' in p);
+  if (!recordOnly && !isPosInt(p.pr)) errors.push('phase1.pr must be an integer >= 1');
+  if (!recordOnly && (!isText(p.url) || !p.url)) errors.push('phase1.url must be a non-empty string');
   if ('mergeCommit' in p && !orNull((v) => typeof v === 'string' && /^[0-9a-f]{7,64}$/.test(v))(p.mergeCommit)) {
     errors.push('phase1.mergeCommit must be a commit sha or null');
   }
@@ -374,7 +376,7 @@ function periodLine(state, now) {
   return `${state.inPeriod.length} of ${report().PERIOD_ITEMS} · day ${Math.max(1, day)} of ${DAYS}`;
 }
 
-const standingKeep = (doc) => doc.answers.length > 0 && doc.answers[doc.answers.length - 1].answer === 'keep';
+const standing = (doc, answer) => doc.answers.length > 0 && doc.answers[doc.answers.length - 1].answer === answer;
 
 function phase1RecordBody() {
   return neutral([
@@ -434,6 +436,9 @@ async function deleteDriver({ dir, github, now, out, doc }) {
   if (slug === null) { out(`keep: no repository the engine checks has ${DRIVE_PATH} on its default branch; nothing to remove`); return 1; }
   const record = markedIssue(github, slug, PHASE1_MARKER)
     ?? fileIssue(github, slug, { title: PHASE1_TITLE, body: phase1RecordBody(), labels: ['type:task', 'ready', 'size:low'] });
+  // the record is written before the change is opened, so a later answer finds it after a kill or a failed change
+  const current = readPeriod(dir);
+  if (!current.phase1 || current.phase1.record !== record) writePeriod(dir, { ...current, phase1: { record } });
   const body = `${neutral('Removes the express-driver keys from `.claude-tweaks/policy.yml` and sets `engine-takes-small: on` (keep, phase 1). The engine opened this change and does not merge it: merging it ships phase 1.')}\n\nFixes #${record}\n`;
   const made = pulls.proposeFileChange(github, slug, {
     base: github.defaultBranch(slug), branch: PHASE1_BRANCH, path: POLICY_PATH, edit: withoutDriverKeys,
@@ -445,21 +450,41 @@ async function deleteDriver({ dir, github, now, out, doc }) {
   return 0;
 }
 
-// `another` or `stop` after a keep that has not shipped: the phase-1 pull request and record are closed. -> a refusal
-// line, or null when the keep is replaced.
-function replaceKeep({ github, doc }) {
+// The number of a merged pull request from `branch`, or null.
+function mergedPull(github, slug, branch) {
+  const what = `merged pull requests of ${branch} in ${slug}`;
+  const list = readJson(github, what, [`repos/${slug}/pulls?state=closed&head=${encodeURIComponent(`${slug.split('/')[0]}:${branch}`)}&per_page=100`]);
+  if (!Array.isArray(list)) throw new GithubError(what, 'GitHub answered with something that is not a list');
+  const hit = list.find((p) => p && typeof p.merged_at === 'string' && p.merged_at !== '' && Number.isInteger(p.number));
+  return hit ? hit.number : null;
+}
+
+// `another` or `stop` after a keep that has not shipped: the phase-1 pull request and record are closed. With no full
+// phase1 in period.json (a run killed, or a change that failed, after the record was filed) both are read back from the
+// driver repository as deleteDriver finds them. -> a refusal line, or null when the keep is replaced.
+function replaceKeep({ github, doc, dir }) {
   const shipped = (pr) => `keep has shipped (phase 1 merged in #${pr}): it cannot be replaced`;
-  if (doc.phase >= 1) return shipped(doc.phase1 ? doc.phase1.pr : '?');
-  if (!doc.phase1) return null;
-  const slug = repoOfUrl(doc.phase1.url);
-  if (slug === null) throw new Error('period.json: phase1.url names no repository');
-  const p = pulls.pull(github, slug, doc.phase1.pr);
-  if (p.merged) return shipped(doc.phase1.pr);
-  if (p.state === 'open') {
-    const closed = pulls.closePull(github, slug, doc.phase1.pr);
-    if (!closed.ok) throw new GithubError(`closing ${slug}#${doc.phase1.pr}`, closed.detail);
+  if (doc.phase >= 1) return shipped(doc.phase1 && doc.phase1.pr ? doc.phase1.pr : '?');
+  const known = doc.phase1 && Number.isInteger(doc.phase1.pr) ? doc.phase1 : null;
+  const slug = known ? repoOfUrl(known.url) : driverRepository({ github, repos: paths.readRepositories(dir) });
+  if (known && slug === null) throw new Error('period.json: phase1.url names no repository');
+  if (slug === null) return null;
+  const close = (pr) => {
+    const closed = pulls.closePull(github, slug, pr);
+    if (!closed.ok) throw new GithubError(`closing ${slug}#${pr}`, closed.detail);
+  };
+  if (known) {
+    const p = pulls.pull(github, slug, known.pr);
+    if (p.merged) return shipped(known.pr);
+    if (p.state === 'open') close(known.pr);
+  } else {
+    const merged = mergedPull(github, slug, PHASE1_BRANCH);
+    if (merged !== null) return shipped(merged);
+    const open = pulls.findOpenPull(github, slug, PHASE1_BRANCH);
+    if (open) close(open.number);
   }
-  if (Number.isInteger(doc.phase1.record)) closeIssue(github, slug, doc.phase1.record);
+  const record = doc.phase1 && Number.isInteger(doc.phase1.record) ? doc.phase1.record : markedIssue(github, slug, PHASE1_MARKER);
+  if (record !== null) closeIssue(github, slug, record);
   return null;
 }
 
@@ -475,9 +500,10 @@ async function recordAnswer({ answer, change, dir, github, now, out }) {
     if (verdicts === null || verdicts.entries.length === 0) { out('keep is not offered: the old merge check has not run'); return 1; }
   }
   const at = files.isoOf(now);
-  if (!(answer === 'keep' && standingKeep(doc))) {
-    if (answer !== 'keep' && standingKeep(doc)) {
-      const refusal = replaceKeep({ github, doc });
+  // a standing keep or stop answered again is read back and carried out again, not written a second time
+  if (!((answer === 'keep' || answer === 'stop') && standing(doc, answer))) {
+    if (answer !== 'keep' && standing(doc, 'keep')) {
+      const refusal = replaceKeep({ github, doc, dir });
       if (refusal !== null) { out(refusal); return 1; }
       const answers = doc.answers.slice();
       answers[answers.length - 1] = { ...answers[answers.length - 1], carriedOut: false, note: `replaced by ${answer}` };
@@ -493,7 +519,13 @@ async function recordAnswer({ answer, change, dir, github, now, out }) {
     const compared = repos.map((slug) => compareAdmissions({ github, slug, dir }));
     writeComparison(dir, { v: 1, at, repositories: compared.map((c) => ({ repo: c.repo, driverAdmits: c.driverAdmits, engineWouldNotTake: c.engineWouldNotTake })) });
     const notTaken = compared.flatMap((c) => c.engineWouldNotTake.map((n) => `${c.repo}#${n}`));
-    if (notTaken.length) { out(`the driver stays: the engine would not take ${notTaken.join(', ')}`); return 0; }
+    if (notTaken.length) {
+      const held = readPeriod(dir);
+      const open = held.phase < 1 && held.phase1 && Number.isInteger(held.phase1.pr)
+        ? ` · phase-1 pull request #${held.phase1.pr} is still open; answer another or stop to withdraw it` : '';
+      out(`the driver stays: the engine would not take ${notTaken.join(', ')}${open}`);
+      return 0;
+    }
     return deleteDriver({ dir, github, now, out, doc: readPeriod(dir) });
   }
   if (answer === 'another') {
@@ -505,7 +537,8 @@ async function recordAnswer({ answer, change, dir, github, now, out }) {
   const save = () => {
     const d = readPeriod(dir);
     const answers = d.answers.slice();
-    answers[answers.length - 1] = { ...answers[answers.length - 1], prs: [...prs] };
+    const last = answers[answers.length - 1];
+    answers[answers.length - 1] = { ...last, prs: [...new Set([...(last.prs || []), ...prs])] };
     writePeriod(dir, { ...d, answers });
   };
   try {
@@ -544,7 +577,7 @@ async function periodStatus({ dir, github, now, out, version }) {
     if (a.note) parts.push(files.collapse(a.note, 200));
     out(parts.join(' · '));
   }
-  out(`phase: ${doc.phase}${doc.phase1 ? ` · phase 1 pull request #${doc.phase1.pr}` : ''}${Number.isInteger(doc.phase2Record) ? ` · phase 2 record #${doc.phase2Record}` : ''}`);
+  out(`phase: ${doc.phase}${doc.phase1 && Number.isInteger(doc.phase1.pr) ? ` · phase 1 pull request #${doc.phase1.pr}` : ''}${Number.isInteger(doc.phase2Record) ? ` · phase 2 record #${doc.phase2Record}` : ''}`);
 
   const next = { ...doc, answers: doc.answers.map((a) => ({ ...a })), ...(doc.phase1 ? { phase1: { ...doc.phase1 } } : {}) };
   const p1 = next.phase1;
