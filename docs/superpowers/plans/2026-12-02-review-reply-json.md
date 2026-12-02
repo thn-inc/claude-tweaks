@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - No brief or other scored file changes (`plugin/engine/process.json`, `plugin/engine/briefs/*`, `docs/workers/*`), so `plugin/engine/scored.json` is untouched.
-- A reply with two candidate objects stays refused. Fail rather than guess.
+- A reply with two candidate objects stays refused. Fail rather than guess. A candidate begins at a line-starting `{`; braces inside prose are prose (spec Deliverable 2).
 - `MAX_REPLY_BYTES` and every shape check after the parse are unchanged.
 - Scope keywords: jsonText, parseReply
 
@@ -58,6 +58,12 @@ test('parseReply: a bare object after prose parses; two objects, or prose after 
   assert.strictEqual(after.ok, false);
   const sample = F.parseReply(`The code reads:\n{ a: 1 }\nso:\n${JSON.stringify(body)}`, opts);
   assert.strictEqual(sample.ok, false);
+  // braces inside prose are prose, not a candidate: only a line-starting `{` begins one
+  const inline = F.parseReply(`I'll answer as {"findings": []} with the \`{reason}\` slot filled.\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(inline.ok, true, inline.why);
+  // a non-json fence holding a line-starting `{`, then the object: the first candidate does not run to the end
+  const jsFence = F.parseReply(`Look:\n\`\`\`js\n{ a: 1 }\n\`\`\`\nThen:\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(jsFence.ok, false);
 });
 ```
 
@@ -79,7 +85,11 @@ Expected: PASS, every test in the file (the existing `'not json'` refusal and fe
 
 Revert only Step 3's rule (whole text or fence as before) and re-run Step 2's command. Expected: FAIL on `measured.ok`. Restore.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 6: Quote Deliverable 1's counts in the PR body (AC1)**
+
+The controller (not the implementer) adds #6483's shape/count table to PR #6493's body: a fence alone 2, prose then a fence 2, a bare object alone 1, prose then a bare object 1 (the failing shape).
+
+- [ ] **Step 7: Commit**
 
 ```bash
 git add plugin/bin/lib/engine/findings.js tests/bin-lib/engine/review.test.js
