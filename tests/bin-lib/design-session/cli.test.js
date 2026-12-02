@@ -807,7 +807,7 @@ test('check-parts rejects an empty or blank filed mark with exit 2', (t) => {
 
 test('check-parts over a non-markdown storyboard sets whereUnchecked and leaves WHERE unchecked', (t) => {
   const dir = scratch(t);
-  fs.writeFileSync(path.join(dir, 'design.md'), fs.readFileSync(pc('design.md'), 'utf8').replace('File: storyboard.md', 'File: storyboard.txt'));
+  fs.writeFileSync(path.join(dir, 'design.md'), readText(pc('design.md')).replace('File: storyboard.md', 'File: storyboard.txt'));
   fs.writeFileSync(path.join(dir, 'storyboard.txt'), 'plain text storyboard\n');
   const reply = path.join(dir, 'reply.txt');
   fs.writeFileSync(reply, [
