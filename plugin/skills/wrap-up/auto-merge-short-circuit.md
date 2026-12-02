@@ -143,7 +143,7 @@ bypasses both places item 2 (Open items ledger) normally runs — `review-consol
 re-implement it here, the same way acceptance labeling above is re-implemented rather than
 skipped. Item 2 runs whatever the ledger holds, so no row re-check is needed here: a ledger with
 open rows moves to `{run-dir}/ledger.md` and the verb logs the one item-2 line. Locate this run's ledger per `_shared/ledger-format.md`'s resolution rule
-and, when one exists, delete it and commit that deletion **before** the merge call below
+and run the verb below — a run with no ledger reports `not found`, which is how its item-2 line gets written — then commit its removal **before** the merge call below
 so it lands inside the same merge (`local-merge`) or the same PR (`pr-first`) that closes the
 record — never as a trailing, separate commit the merge could omit. This runs regardless of
 `integration-model` and regardless of which branch below resolves `{worktree-path}` for its own
@@ -162,7 +162,7 @@ This is a delete, so it takes the rule's writer branch: `delete-ledger` resolves
 closed on a ledger it cannot attribute to this run. Handle its printed report exactly as
 `cleanup-procedures.md`'s Item 2 paragraph does (the verb exits 0 on every printed report — read
 the report, not the exit code; an exception exit 1 with no report on stdout is handled like a
-non-`deleted` report, #4932). On `deleted ledger {path}` or `relocated ledger {path} to {dest}`, take `{path}` as `LEDGER_FILE` and test it with
+report that is neither `deleted` nor `relocated`, #4932). On `deleted ledger {path}` or `relocated ledger {path} to {dest}`, take `{path}` as `LEDGER_FILE` and test it with
 `git -C "$WORKTREE_PATH" ls-files --error-unmatch -- "$LEDGER_FILE"` (the verb has already unlinked the
 file — a relocation copied it first — but a tracked path stays in the index, so exit 0 means tracked). Only a tracked
 `docs/plans/` path gets the deletion staged and committed; a run-dir `ledger.md` is gitignored and

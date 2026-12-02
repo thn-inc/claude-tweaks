@@ -50,7 +50,7 @@ test('auto-merge-short-circuit.md: deletes the ledger file via git rm + commit',
 });
 
 test('auto-merge-short-circuit.md: the ledger-deletion commit is stated to land before the merge', () => {
-  assertPinned(/delete that deletion \*\*before\*\* the merge|commit that deletion \*\*before\*\* the merge/, 'before-merge ordering claim');
+  assertPinned(/delete that deletion \*\*before\*\* the merge|commit that deletion \*\*before\*\* the merge|commit its removal \*\*before\*\* the merge/, 'before-merge ordering claim');
 });
 
 test('auto-merge-short-circuit.md: pr-first pushes the ledger-deletion commit before gh pr merge runs', () => {

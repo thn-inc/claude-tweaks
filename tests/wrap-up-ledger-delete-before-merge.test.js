@@ -222,3 +222,29 @@ test('no skill says an open row leaves the ledger in place; the retired wording 
   const live = git(['grep', '-n', '-F', RETIRED, '--', 'plugin/skills']);
   assert.strictEqual(live, '', 'the retired wording must be gone from plugin/skills');
 });
+
+// #5637 fix round 1: the short-circuit runs the verb unconditionally, and item 2 never counts as a pending cleanup action.
+test('the auto-merge short-circuit runs the item-2 verb unconditionally; the old "when one exists" conditional goes red', () => {
+  const live = read('wrap-up/auto-merge-short-circuit.md');
+  const facts = [
+    [/and run the verb below — a run with no ledger reports `not found`, which is how its item-2 line gets written/, 'the verb runs unconditionally'],
+    [/report that is neither `deleted` nor `relocated`/, 'the commit gate names both outcomes'],
+  ];
+  const missing = missingFactsOf(facts);
+  assert.deepStrictEqual(missing(live), []);
+  assertEachPatternGoesRed(live, facts, missing);
+  assert.ok(!/when one exists, delete it/.test(live), 'the conditional is gone');
+  const OLD = 'and, when one exists, delete it and commit that deletion **before** the merge call below';
+  assert.ok(/when one exists, delete it/.test(OLD), 'control: the old wording is what the check rejects');
+});
+
+test('item 2 is unconditional bookkeeping for the empty-console fast path, and no skill cites the retired "No cleanup actions apply" report', () => {
+  const consoleText = read('wrap-up/review-console.md');
+  const facts = [[/the ledger verb, `cleanup-procedures\.md` item 2 \(every outcome, `not found` included\), and run-dir archival, item 8/, 'item 2 joins the exemption']];
+  const missing = missingFactsOf(facts);
+  assert.deepStrictEqual(missing(consoleText), []);
+  assertEachPatternGoesRed(consoleText, facts, missing);
+  assert.match(read('wrap-up/SKILL.md'), /\(`review-console\.md` names them: items 2 and 8\)/);
+  assert.match(read('flow/multispec-review-console.md'), /unconditional-bookkeeping carve-out apply per spec/);
+  assert.ok(!read('wrap-up/SKILL.md').includes('reported "No cleanup actions apply"'), 'the retired report is not cited');
+});
