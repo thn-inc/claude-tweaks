@@ -1,0 +1,82 @@
+---
+files:
+  - plugin/bin/engine.js
+  - plugin/bin/lib/engine/loop.js
+  - plugin/bin/lib/engine/liveness.js
+  - plugin/bin/lib/engine/liveness-worker.js
+  - plugin/bin/lib/engine/status.js
+  - tests/bin-lib/engine/loop.test.js
+---
+
+# Leave the Engine Running With `engine run`
+
+**Persona:** the maintainer of one or more repositories whose project cards are on main, at a terminal on the machine the engine is set up on (until the machine agent starts the loop at login, the maintainer types it and leaves the terminal open).
+**Goal:** have the engine take small granted items by itself, one at a time per repository, without naming each one, and still be able to hand it a particular item, pause it, and see whether it is alive.
+**Entry point:** `node plugin/bin/engine.js run` (no arguments), in any folder.
+**Success state:** the terminal says the loop is the engine, granted items are claimed and worked in the stated order with `mode: loop` on their `planned` events, and `engine status` shows the engine running with no "silent since".
+
+## Steps
+
+### 1. Start the loop
+- **URL:** `node plugin/bin/engine.js run` and its first line
+- **Action:** type it. Typed by hand it says `the loop is the engine on this machine, in this terminal · not watched: no version exit, it finishes on {version}`. Started by the machine agent (`CLAUDE_TWEAKS_ENGINE_WATCHED=1`) it says `the loop is the engine on this machine · watched: it exits for a new plugin version (installed now: {version})`.
+- **Should feel:** settled. One line says who the engine is and whether anything will restart it.
+- **Should understand:**
+  - The loop needs no checkout: it works the repositories on the engine's list (`repositories.json`, which an `engine` command typed in a checkout adds to) whose card on main says `engine: on`.
+  - One engine per machine. When another one holds the lock, the command prints `an engine is already running on this machine (pid {pid}, since {HH:MM}) · engine run starts no second one`, exits 1 and changes nothing.
+  - Any argument prints `usage: engine run` and exits 2.
+- **Red flags:**
+  - A second engine starting beside the first, or a request file written by `engine run`.
+  - A typed-by-hand loop that exits by itself when the plugin updates.
+
+### 2. Let it take items by itself
+- **URL:** the lines `#{N}  admitted · claimed · branch item/{N}-{run}` and the `planned` events in `events.jsonl`
+- **Action:** grant items (`auto:build`, and `auto:merge` for those that may merge) and wait. When nothing is admissible the loop polls every 30 seconds.
+- **Should feel:** orderly. Items granted to merge go first, oldest grant first, then items granted only to build; ties go by issue number; the order is one order across repositories.
+- **Should understand:**
+  - One item at a time per repository; different repositories take turns in the same loop.
+  - Admit's gates all apply: five questions open in a repository (holds and Accept together) admits nothing there, and the loop admits in another repository. Its `waiting (questions)` line and event are said once, not every 30 seconds.
+  - A candidate admit refuses (blocked, claimed, body too long) sits out 30 minutes, then longer each time it is refused again (up to a day), so it neither starves its repository nor prints its line every poll.
+  - An item the engine already holds sits out the same way when its step ends in a wait the loop does not stay up for (a fault of the setup) or a fault that does not pause the engine: it is not run again, nor a worker launched for it, every 30 seconds. A held item with an open question is still read for its answers every cycle.
+  - A card switched off prints `switched off in {owner/name}: nothing new is taken` once; the items the engine holds there still have their answers carried out.
+- **Red flags:**
+  - A build-only item taken before a merge-granted one, or a newer grant before an older one.
+  - Two items of one repository worked at once.
+  - The same `waiting`, `held` or `refused` line printed every 30 seconds.
+  - An item the engine already holds being admitted again (a missing `bot:in-progress` label must not make the loop spin).
+
+### 3. Hand it one item from a checkout
+- **URL:** `node plugin/bin/engine.js once #N` typed in another terminal, in a checkout
+- **Action:** type it while the loop runs.
+- **Should feel:** instant. One line, `handed to the running engine (since {HH:MM}) · it is next in {owner/name} · watch it with \`engine status\``, and exit 0.
+- **Should understand:** the loop takes that item next, after the step that is running, with `mode: named` on its `planned` event. A named item obeys every admit gate except the card's `engine: on` switch; one that waits at admit (five questions open) says its `waiting` line once, not every 30 seconds. The checkout's repository is added to the engine's list even though the command only hands over, so the loop reads its card from the next cycle.
+- **Red flags:** more than one line; the named item taken after a self-picked one; `mode: loop` on it.
+
+### 4. Pause, resume, and see whether it is alive
+- **URL:** `engine pause`, `engine resume`, `engine status`
+- **Action:** pause it. The loop stays up, prints the pause once and admits nothing. Resume it and it goes on.
+- **Should feel:** in control, without the loop having to be restarted.
+- **Should understand:**
+  - Every engine process (the loop and `engine once` alike) touches `liveness` in the engine's folder every 30 seconds from a thread of its own; it is not an event. `engine status` says `running since {HH:MM}, silent since {HH:MM}` when an engine holds the lock but has not touched it for two minutes, and `no engine is running on this machine, silent since {HH:MM}` once it is gone. If that thread cannot run, the process says once `the liveness timer runs on the main thread: a long step can look silent` and touches from its main thread.
+  - A fault of the setup pauses the engine as it does for `engine once`; the loop then waits on the pause. The engine's own pause comment that did not land is posted when the loop starts or first sees the pause, as `engine once` does at its start. If even that pause could not be written, the loop stops with `the loop stops: a fault of the setup could not be paused, so it would come back every cycle · see \`engine status\`` and a non-zero exit, instead of retrying the fault every 30 seconds.
+- **Red flags:** a paused loop admitting an item; the pause printed every poll; a loop that exits on a pause it was told to wait on.
+
+### 5. Let a new plugin version take over
+- **URL:** the line `the installed plugin version changed ({old} → {new}): the loop exits at this step's end so the machine agent starts the new one`
+- **Action:** update the plugin while a watched loop runs.
+- **Should feel:** safe. The running step finishes and is recorded before the loop exits 0; the next engine goes on from the checkpoint.
+- **Should understand:**
+  - The version is read from the Claude Code installed-plugins list, at the end of every step and while the loop is idle or paused; a pause or an allowance wait does not hold the exit back.
+  - An unreadable version prints `the installed plugin version cannot be read; the loop keeps running` once.
+  - A loop typed by hand (and `engine once`) never exits for a new version.
+- **Red flags:** an exit in the middle of a step; an `interrupted` event for the step that was running; a typed-by-hand loop exiting for a new version.
+
+### 6. Stop it
+- **URL:** Ctrl-C, a closed terminal, or `kill`
+- **Action:** stop the loop.
+- **Should feel:** the same as stopping `engine once`: at most the running step is lost.
+- **Should understand:** a signal during a turn ends the worker (its tokens are counted), releases the lock, stops the liveness touch and exits 130 / 143 / 129 — the same codes as `engine once`; a signal during the loop's idle wait exits the same way.
+- **Red flags:** the lock left behind after a Ctrl-C; the liveness file still being touched after the loop exited.
+
+## Origin
+- Created during the build of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run`, the liveness file every engine touches, `engine status`'s "silent since", and `engine once`'s "not watched: no version exit".

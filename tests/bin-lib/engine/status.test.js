@@ -272,11 +272,12 @@ test('an answer read that fails is not counted: the floor names the item, the pa
   const w = await heldAtFacts(t);
   answer(w, 7, '/answer merge');
   w.allowance();
-  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine · 1 answer waits on #7 and is carried out when one next runs']);
+  // engine once touched the liveness file (#6393), so the floor says since when the engine was last heard from
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)} · 1 answer waits on #7 and is carried out when one next runs`]);
   w.commentReadsDown = true;
   const r = ask(w);
   const unread = 'answers on acme/widgets #7 could not be read (comments of acme/widgets#7: exited with 1 gh: Server Error (HTTP 502)); they are not counted';
-  assert.deepStrictEqual(parts(r).floor, ['no engine is running on this machine', unread]);
+  assert.deepStrictEqual(parts(r).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)}`, unread]);
   assert.strictEqual(r.code, 1);
   assert.strictEqual(await engine.run(['pause'], cli(w).deps), 0);
   const c = cli(w);
@@ -289,9 +290,9 @@ test('answers wait with no engine running: the line names them', async (t) => {
   await holdItems(w, [7, 8]);
   for (const n of [7, 8]) answer(w, n, '/answer stop');
   w.allowance();
-  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine · 2 answers wait on #7, #8 and are carried out when one next runs']);
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)} · 2 answers wait on #7, #8 and are carried out when one next runs`]);
   fs.rmSync(path.join(w.dir, 'items', 'widgets-8'), { recursive: true });
-  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine · 1 answer waits on #7 and is carried out when one next runs']);
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)} · 1 answer waits on #7 and is carried out when one next runs`]);
 });
 
 // ---- the sections ----
@@ -463,7 +464,7 @@ test('a held checkpoint with an answer waiting whose item is not owner/repo#N do
   checkpoint.writeCheckpoint(w.itemDir, { ...checkpoint.readCheckpoint(w.itemDir), item: 'foo' }, now(w));
   w.allowance();
   const r = ask(w);
-  assert.deepStrictEqual(parts(r).floor, ['no engine is running on this machine']);
+  assert.deepStrictEqual(parts(r).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)}`]);
 });
 
 test('rows of a dead engine are not shown as running: the step the checkpoint is at', async (t) => {
@@ -616,6 +617,44 @@ test('AC9.1: engine status with an unreadable credential prints the refusal nami
   assert.deepStrictEqual(snapshot(w.dir), before);
 });
 
+// ---- the liveness file's age (#6393) ----
+
+const touchLiveness = (w, msAgo) => {
+  const d = new Date(w.now - msAgo);
+  fs.writeFileSync(path.join(w.dir, 'liveness'), '');
+  fs.utimesSync(path.join(w.dir, 'liveness'), d, d);
+};
+const hhmmAgo = (w, msAgo) => new Date(w.now - msAgo).toISOString().slice(11, 16);
+
+test('status says since when a running engine has been silent', (t) => {
+  const w = world(t);
+  quiet(w);
+  touchLiveness(w, 3 * 60 * 1000);
+  assert.strictEqual(parts(ask(w)).header, HEADER.replace('running since 10:00', `running since 10:00, silent since ${hhmmAgo(w, 3 * 60 * 1000)}`));
+});
+
+test('status adds no silent-since to a running engine that touched its file in the last two minutes', (t) => {
+  const w = world(t);
+  quiet(w);
+  touchLiveness(w, 30 * 1000);
+  assert.strictEqual(parts(ask(w)).header, HEADER);
+});
+
+test('status says since when no engine has been heard from', (t) => {
+  const w = world(t);
+  w.allowance();
+  touchLiveness(w, 5 * 60 * 1000);
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 5 * 60 * 1000)}`]);
+});
+
+test('status says since when no engine has been heard from, with the answers tail after it', async (t) => {
+  const w = await heldAtFacts(t);
+  answer(w, 7, '/answer merge');
+  w.allowance();
+  touchLiveness(w, 5 * 60 * 1000);
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 5 * 60 * 1000)} · 1 answer waits on #7 and is carried out when one next runs`]);
+});
+
 // ---- Accept ----
 
 const YOU_TITLE = 'waiting for you · answer in a comment on the issue, as its first line';
@@ -681,10 +720,11 @@ test('the take-out answer of a take-out under way is not an answer that waits; a
   await atAccept(w, { question, takeOut: { step: 'pushing', branch: 'revert/7-1', commit: 'abc1234', answer: 2 } });
   answer(w, 7, '/answer take-out it broke the empty list');
   w.allowance();
-  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine']);
+  // engine once touched the liveness file (#6393), so the floor says since when the engine was last heard from
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)}`]);
   await atAccept(w, { question: { ...question, offers: ['change', 'accept'] }, takeOut: { step: 'red', branch: 'revert/7-1', commit: 'abc1234', answer: 2, pr: 61 } });
   answer(w, 7, '/answer accept');
-  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine · 1 answer waits on #7 and is carried out when one next runs']);
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)} · 1 answer waits on #7 and is carried out when one next runs`]);
 });
 
 // An item waiting at Accept with its question posted (the engine's own comment, so the verdict labels have a question time).

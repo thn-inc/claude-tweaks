@@ -24,12 +24,13 @@ files:
 
 ### 1. Read what the engine holds
 - **URL:** `engine status`
-- **Action:** type it. A header line (`engine {version} · running since {HH:MM} | not running · account {name} · room above your reserve: ...`) is followed by the quiet floor: every reason nothing new starts, one per line (`paused by you since ...`, `setup: ...`, `switched off in {owner/name}: nothing new is taken`, `not admitting in {owner/name}: {k} questions wait for you`, `no engine is running on this machine · 1 answer waits on #N ...`), or `setup: complete` when there is none. Four sections follow: `working`, `waiting for tokens`, `waiting for you · answer in a comment on the issue, as its first line`, and `claimed by the engine, with no checkpoint on this machine`.
+- **Action:** type it. A header line (`engine {version} · running since {HH:MM}[, silent since {HH:MM}] | not running · account {name} · room above your reserve: ...`) is followed by the quiet floor: every reason nothing new starts, one per line (`paused by you since ...`, `setup: ...`, `switched off in {owner/name}: nothing new is taken`, `not admitting in {owner/name}: {k} questions wait for you`, `no engine is running on this machine[, silent since {HH:MM}] · 1 answer waits on #N ...`), or `setup: complete` when there is none. Four sections follow: `working`, `waiting for tokens`, `waiting for you · answer in a comment on the issue, as its first line`, and `claimed by the engine, with no checkpoint on this machine`.
 - **Should feel:** like reading a ward board. Each item sits under exactly one heading, and the floor says why nothing starts before the maintainer has to ask.
 - **Should understand:**
   - `status` never starts, stops, writes or creates anything. It works with no engine running and before the machine was ever set up.
   - A claim it cannot read is listed with the error and the command exits 1, so the list is never silently short.
   - The answers that wait (`· 1 answer waits` on the pause line, `1 answer waits on #N` beside `no engine is running on this machine`) are counted by reading each held item's issue on GitHub, so an admin's `/answer` posted while no engine runs is counted. An issue that cannot be read is named on a line of its own, `answers on {owner/name} #N could not be read ({error}); they are not counted`, and the command exits 1.
+  - `silent since {HH:MM}` is when the `liveness` file in the engine folder was last touched (every engine process touches it every 30 seconds). It follows `running since` when an engine holds the lock but has not touched the file for two minutes, and follows `no engine is running on this machine` once the engine is gone (`run-the-engine-loop-6393.md`, step 4).
 - **Red flags:**
   - An item under two headings.
   - A floor that is empty while nothing runs.
@@ -40,7 +41,7 @@ files:
 - **Action:** type `engine pause`. The running step finishes; nothing new starts: `paused. The running step finishes ({step} on #N); nothing new starts. Survives a restart and a login.` When it cannot wait, type `engine pause --now` (also on an existing `pause`). The worker is stopped, its tokens are counted, and the step starts again on resume.
 - **Should feel:** safe to type at any moment. A second `pause` says `already paused: ...` and changes nothing.
 - **Should understand:**
-  - The pause is a file, so it survives a reboot and a login. An engine meeting it ends its run after the step and exits 0.
+  - The pause is a file, so it survives a reboot and a login. `engine once` meeting it ends its run after the step and exits 0; the loop (`engine run`) stays up, prints the pause once and admits nothing until `engine resume`.
   - `--now` never replaces a pause the engine took itself. It only escalates one the maintainer typed.
 - **Red flags:**
   - A second `paused` event for one pause.
@@ -83,3 +84,4 @@ files:
 ## Origin
 - Created during the build of #6388 (run `2026-12-01T054210-spec-6388`), which added `engine pause [--now]`, `engine resume`, `engine status`, `engine check [#N]`, the engine's self-pause with its comment, and the end of an unheld claim whose grant was removed.
 - Updated at wrap-up of #6386 (run `2026-12-01T054217-spec-6386`), which added held items' questions and `/answer`: step 1 now says the count of answers that wait is read from each held item's issue, and what an unreadable issue prints.
+- Updated at wrap-up of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run` and the liveness file: step 1 shows `silent since`, and step 2 says the loop waits on a pause instead of exiting.

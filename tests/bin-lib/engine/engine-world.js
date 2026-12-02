@@ -286,6 +286,25 @@ function world(t, opts = {}) {
         w.created.push({ number, title: fields.title, body: fields.body, fields: { ...fields } });
         return ok(JSON.stringify({ number }));
       }
+      // The loop's reads (#6393): the open issues that carry every label the query names, of the asked repository (an issue's
+      // `repo`, absent: SLUG), and each issue's label events from `w.grants` (number -> [{ at, name }]).
+      if (p === 'graphql') {
+        const slug = `${fields.owner}/${fields.name}`;
+        const query = fields.query || '';
+        if (query.includes('timelineItems')) {
+          const repository = {};
+          for (const g of query.matchAll(/\bi(\d+): ?issue\(number: ?(\d+)\)/g)) {
+            const rows = (w.grants || {})[Number(g[2])] || [];
+            repository[`i${g[1]}`] = { timelineItems: { nodes: rows.map((e) => ({ createdAt: e.at, actor: { login: 'boss' }, label: { name: e.name } })) } };
+          }
+          return ok(JSON.stringify({ data: { repository } }));
+        }
+        const want = JSON.parse((/labels:(\[[^\]]*\])/.exec(query) || [null, '[]'])[1]);
+        const nodes = [...w.issues.values()].filter((i) => (i.repo || SLUG) === slug && i.state === 'OPEN' && want.every((l) => i.labels.includes(l))).map((i) => ({
+          number: i.number, title: i.title, labels: { nodes: i.labels.map((name) => ({ name })) }, parent: i.parent === null ? null : { number: i.parent }, subIssues: { totalCount: i.subIssues },
+        }));
+        return ok(JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }));
+      }
       return bad(`fake gh: no route for ${a.join(' ')}`);
     }
     return bad(`unexpected process ${file}`);
@@ -417,7 +436,8 @@ function cliDeps(w, extra = {}) {
     createGithub: () => w.github, pid: w.pid, bootId: 'boot-A', alive: (pid) => w.alivePids.has(pid), now: () => new Date(w.now),
     sleep: async (ms) => { if (state.slept.push(ms) > SLEEPS_MAX) throw new Error(`the engine slept more than ${SLEEPS_MAX} times`); },
     onSignal: (handler) => { state.handler = handler; return () => { state.offCalled = true; }; },
-    launchWorker: w.launch, runTestCommand: w.testRunner, workerDeps: w.workerDeps, machine: 'machine-a', ...extra,
+    // no real liveness worker thread for a test's engine: a no-op timer unless the test hands its own
+    launchWorker: w.launch, runTestCommand: w.testRunner, workerDeps: w.workerDeps, machine: 'machine-a', every: () => () => {}, ...extra,
   };
   return { deps, out, state };
 }

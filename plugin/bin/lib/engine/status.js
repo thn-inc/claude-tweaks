@@ -114,12 +114,12 @@ function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
 // -> { lines, code }: code 1 when something could not be read.
 function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine, proc }) {
   const account = events.accountName(env);
-  const live = engineRunning({ dir, bootId, alive });
+  const live = engineRunning({ dir, bootId, alive, now });
   const allowance = readAllowance({ dir, now, account });
   const room = allowance.ok ? roomFor(allowance.file) : { ok: false };
   const header = [
     `engine ${version()}`,
-    live.running ? `running since ${hhmm(live.owner && live.owner.since)}` : 'not running',
+    live.running ? `running since ${hhmm(live.owner && live.owner.since)}${live.silentSince ? `, silent since ${hhmm(live.silentSince)}` : ''}` : 'not running',
     `account ${collapse(account.name, 60)}`,
     allowance.ok
       ? `room above your reserve: ${points(allowance.file.weeklyLeft - allowance.file.reserve.weekly)} weekly points, ${points(allowance.file.fiveHourLeft - allowance.file.reserve.fiveHour)} five-hour points`
@@ -155,7 +155,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
     let tail = '';
     if (numbers.length === 1) tail = ` · 1 answer waits on ${numbers[0]} and is carried out when one next runs`;
     else if (numbers.length > 1) tail = ` · ${numbers.length} answers wait on ${numbers.join(', ')} and are carried out when one next runs`;
-    floor.push(`no engine is running on this machine${tail}`);
+    floor.push(`no engine is running on this machine${live.silentSince ? `, silent since ${hhmm(live.silentSince)}` : ''}${tail}`);
   }
   floor.push(...pause.unreadLines(waiting.unread));
   if (floor.length === 0) floor.push('setup: complete');

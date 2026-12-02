@@ -52,9 +52,11 @@ const { runItem, grantStep } = require('./lib/engine/run-item');
 const { atMerge } = require('./lib/engine/merge');
 const { stopped } = require('./lib/engine/item-state');
 const pause = require('./lib/engine/pause');
+const liveness = require('./lib/engine/liveness');
 const selfPause = require('./lib/engine/self-pause');
 const statusModule = require('./lib/engine/status');
 const checkModule = require('./lib/engine/check');
+const loopModule = require('./lib/engine/loop');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
@@ -160,6 +162,7 @@ async function once(args, deps) {
   try {
     held = take();
     if (!held.held) {
+      paths.addRepository(dir, slug); // a hand-over adds its repository too: the running loop reads its card from the next cycle
       const since = hhmm(held.owner && held.owner.since);
       if (numbers.length === 0) { out(`an engine is already running on this machine (since ${since}) · it goes on with what it holds · watch it with \`engine status\``); return 0; }
       const file = lock.writeRequest({ dir, request: { repo: slug, numbers, ...(host === HUB ? {} : { host }) }, now: deps.now });
@@ -201,14 +204,15 @@ function itemFolders(dir) {
 
 // One turn at being the engine -> { code, goOn }; `goOn` is false when it must not be one again (stopped, a fault
 // of the setup). `said`: an earlier turn of this process said that it is the engine.
-async function engineMain({ deps, out, dir, slug, host, numbers, boot, said }) {
+// `loop` comes from `engine run`; with it the loop owns the liveness timer, picks items, and asks halt(); the result also carries `signal` and `paused`.
+async function engineMain({ deps, out, dir, slug, host, numbers, boot, said, loop }) {
   const account = events.accountName(deps.env);
   const swept = files.sweepEngine(dir);
   for (const p of swept.failed) out(`${collapse(path.basename(p), 80)} in the engine's folder could not be deleted; the next start tries again`);
   const machineId = lock.machineId(dir);
-  paths.addRepository(dir, slug);
+  if (slug) paths.addRepository(dir, slug);
   if (numbers.length) paths.addNamed(dir, numbers.map((number) => ({ repo: slug, number, host })));
-  if (!said) out('no engine is running on this machine: this terminal is the engine until it exits');
+  if (!said) out('no engine is running on this machine: this terminal is the engine until it exits · not watched: no version exit');
 
   const controller = new AbortController();
   let stoppedBy = null;
@@ -216,13 +220,15 @@ async function engineMain({ deps, out, dir, slug, host, numbers, boot, said }) {
   // `engine pause --now` (#6388): the pause file says `now`, so the worker that runs is stopped; its end counts no try.
   const pauseTimer = setInterval(() => { try { const p = pause.readPause(dir); if (p && p.now) controller.abort('pause'); } catch { /* read again next tick */ } }, deps.pausePollMs || pause.PAUSE_POLL_MS);
   pauseTimer.unref();
+  const stopLiveness = loop ? () => {} : liveness.startLiveness({ dir, now: deps.now, every: deps.every, out }); // the loop runs its own for its whole life
   try {
-    const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, machineId, account, signal: controller.signal });
-    if (stoppedBy) return { code: SIGNAL_CODES[stoppedBy] || 130, goOn: false };
+    const { failed, fault } = await workLoop({ deps, out, dir, slug, host, boot, machineId, account, signal: controller.signal, loop });
+    if (stoppedBy) return { code: SIGNAL_CODES[stoppedBy] || 130, goOn: false, signal: stoppedBy };
     const paused = fault ? null : pause.readPause(dir);
-    if (paused) { for (const l of pauseLinesOf(paused, dir, deps)) out(l); return { code: failed ? 1 : 0, goOn: false }; }
-    return { code: failed ? 1 : 0, goOn: !fault };
+    if (paused) { for (const l of pauseLinesOf(paused, dir, deps)) out(l); return { code: failed ? 1 : 0, goOn: false, signal: null, paused: true }; }
+    return { code: failed ? 1 : 0, goOn: !fault, signal: null };
   } finally {
+    stopLiveness();
     clearInterval(pauseTimer);
     off();
   }
@@ -230,7 +236,7 @@ async function engineMain({ deps, out, dir, slug, host, numbers, boot, said }) {
 
 // Every item the engine holds, then the named ones not yet taken; hand-over requests are taken between steps.
 // -> { failed, fault }: `fault` is a fault of the setup, which ends the engine's run.
-async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, signal }) {
+async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, signal, loop }) {
   const proc = shapes.loadProcess();
   const hosts = new Map([[slug, host]]);
   const githubs = new Map();
@@ -276,6 +282,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   // -> { repo, number, named, host: the one it was named on, null when nothing says } | null
   const nextItem = () => {
     const named = paths.readNamed(dir);
+    const own = new Set(); // every item with a checkpoint here: the loop's picker never hands one out (its label may be gone)
     for (const name of itemFolders(dir)) {
       let cp;
       try { cp = checkpoint.readCheckpoint(path.join(dir, 'items', name)); } catch (err) {
@@ -283,6 +290,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
         continue;
       }
       const m = cp && typeof cp.item === 'string' ? /^([^#\s]+\/[^#\s]+)#([1-9]\d*)$/.exec(cp.item) : null;
+      if (m) own.add(cp.item);
       // a held item with a question is read again (its answers), a tested or reviewed one only while it is at Merge
       const idle = cp && (cp.held ? !cp.question : (cp.tested === true || cp.reviewed === true) && !atMerge(cp));
       // an item at Accept is read like a held item with a question (#6387, accept.js): on every start and once a minute
@@ -291,17 +299,20 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
         return { repo: m[1], number: Number(m[2]), named: false, host: entry ? entry.host || HUB : null };
       }
       if (!m || idle || settled.has(cp.item) || waiting.has(cp.item) || asked.has(cp.item)) continue;
+      if (loop && loop.cooling(cp.item)) continue; // its last turn ended in a wait or a fault it would meet again (a held one carrying out an answer too); a turn that ends held clears it
       const entry = named.find((e) => e.repo === m[1] && e.number === Number(m[2]));
       return { repo: m[1], number: Number(m[2]), named: false, host: entry ? entry.host || HUB : null };
     }
     const free = (key) => !settled.has(key) && !waiting.has(key) && !queued.has(key);
     const e = named.find((x) => !x.taken && free(`${x.repo}#${x.number}`));
+    if (!e && loop) { const p = loop.pick((k) => free(k) && !own.has(k)); if (p) return { repo: p.repo, number: p.number, named: false, host: null }; }
     return e ? { repo: e.repo, number: e.number, named: true, host: e.host || HUB } : null;
   };
 
   for (;;) {
     if (await stopped(signal)) return { failed };
     if (pause.readPause(dir)) return { failed };
+    if (loop && loop.halt()) return { failed };
     takeIn();
     const item = nextItem();
     if (!item) {
@@ -325,7 +336,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       failed = true;
       continue;
     }
-    const quiet = again.delete(key);
+    const quiet = again.delete(key) || Boolean(loop && loop.quiet(key));
     const result = await runItem({
       ctx: {
         github: githubFor(item.repo), slug: item.repo, number: item.number, dir, account, runId: claim.mintRunId(item.number, deps.now), now: deps.now,
@@ -335,11 +346,13 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
         exec: deps.exec, print: out, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, settingsDir: path.join(dir, 'settings'),
         launchWorker: deps.launchWorker, runTestCommand: deps.runTestCommand, workerDeps: deps.workerDeps, claimIssue: deps.claimIssue, between: takeIn,
         quietWaits: quiet, onTaken: () => paths.markTaken(dir, { repo: item.repo, number: item.number }),
-        beforeStep: (s, cp) => beforeStep(dir, s, cp),
+        beforeStep: (s, cp) => beforeStep(dir, s, cp, loop && loop.halt),
       },
       signal,
     });
+    if (loop) loop.ended(item, result);
     if (result.taken) paths.markTaken(dir, { repo: item.repo, number: item.number });
+    // a pause, or a loop's version halt (beforeStep's reason `new-version`, with no pause file): runLoop asks halt() again to tell them apart
     if (result.end === 'paused') return { failed };
     if (result.end === 'interrupted') return { failed };
     // the self-pause (storyboard 13) is written before the run returns; one that could not be written is printed, and the run
@@ -395,11 +408,16 @@ function pausedAtStart(dir, deps, out) {
   return 0;
 }
 
+// The same retry for `engine run` (#6393), on every cycle it is paused, until the comment lands -> lines.
+const retryPauseComment = (dir, p, deps) => (p.by === 'engine' && !p.damaged && p.commented !== true ? postMissingComment(dir, p, deps) : []);
+
 // Asked by `runItem` before every step: a pause ends the item's run there, at the checkpoint -> a result | null. Then the
 // grant and the ending are run-item.js's (`grantStep`).
-async function beforeStep(dir, s, cp) {
+async function beforeStep(dir, s, cp, halt) {
   const p = pause.readPause(dir);
   if (p) return { end: 'paused', reason: 'pause', text: pause.pauseText(p) };
+  // a version halt ends the turn like a pause, with no pause file; runLoop (loop.js) tells the two apart by asking halt() again after the turn
+  if (halt && halt()) return { end: 'paused', reason: 'new-version', text: 'a new plugin version is installed' };
   return grantStep(s, cp);
 }
 
@@ -475,6 +493,7 @@ const VERBS = {
   pause: { run: pauseVerb, usage: pause.USAGE_PAUSE },
   resume: { run: resumeVerb, usage: pause.USAGE_RESUME },
   check: { run: checkVerb, usage: checkModule.USAGE_CHECK },
+  run: { run: (args, deps) => loopModule.runLoop(args, deps, { engineMain, pauseLinesOf, SIGNAL_CODES, STAY_UP, retryPauseComment }), usage: loopModule.USAGE_RUN },
 };
 
 // One usage line per verb, from the rows of VERBS: what a command that names no verb, or an unknown one, prints. `USAGE` stays `once`'s.
@@ -492,5 +511,6 @@ async function run(argv, deps = realDeps) {
 }
 
 module.exports = { VERBS, USAGE, run, realDeps };
+module.exports.engineMain = engineMain; // a test seam: `engine run` gets engineMain through runLoop's third argument
 
 if (require.main === module) run(process.argv.slice(2), realDeps).then((code) => { process.exitCode = code; });
