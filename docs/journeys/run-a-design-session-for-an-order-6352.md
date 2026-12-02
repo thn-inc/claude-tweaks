@@ -14,6 +14,7 @@ files:
   - plugin/skills/design/step-10-file.md
   - plugin/bin/lib/design-session/parts.js
   - plugin/bin/lib/design-session/blocker-check.js
+  - plugin/bin/lib/design-session/part-check.js
   - plugin/skills/specify/decomposition-mode.md
   - plugin/skills/specify/mechanical-handoff.md
   - plugin/skills/specify/decomposition-mode-closeout.md
@@ -100,6 +101,8 @@ files:
 - **Action:** Let step 10 check the approval and hand the folder to decomposition. Answer the one blockers question if it comes, then read its summary.
 - **Should feel:** Like the parts list simply became issues. Nothing was re-decided along the way, and the one question, when it comes, is about blockers the drafted parts contradict, not a second design review.
 - **Should understand:**
+  - Before decomposition starts, step 10 says `Plan at specify: {on|off} for this filing`. When it is off and the order has more than one part, it asks once: `Turn it on for this filing (Recommended)` or `File without planning`. Turning it on sets the `policy.yml` line for this filing only: the edit is never committed, and the file is restored byte for byte once `/claude-tweaks:specify` returns.
+  - Before the blockers check, the part check gives one fresh top-tier reader the storyboard and the drafted part bodies, through `design-session.js brief --reader part-check` and `check-parts`. A part that disagrees with the storyboard is settled in its body, or comes in one batch table with one question. `## Filing` records `Part check: {checked} parts checked, {changed} changed, {asked} asked`, or `Part check: not run — {reason}`, and `Plan at specify: {on|off}`.
   - Before the first record is created, `design-session.js check-blockers` compares every blockers row with the drafted parts' key files, bodies and risk. It lists rows that look wrong (`collide`, `maybe-code`, `maybe-loose`, `no-overlap`), every side-by-side pair with a high-risk part (`high-risk-beside`), and pairs of parts that share a file but have no row. They come in one batch table with one question: `Keep the blockers as approved (Recommended)` or `Change them — the design goes back for a new approval`. The check itself never changes a blocker.
   - Keep files every part as approved. Change files nothing: `## Filing` records `Blockers check: … — changed`, `## Approval` goes back to in-progress, and the order returns to step 8, then step 9. With no human reachable the question is staged, and both parts of every flagged row are filed without `ready` until it is answered. A folder with no blockers table prints `Blockers check: none — no blockers table` and files as before.
   - `## Filing` gains a `Blockers check: {checked} rows checked, {flagged} flagged — {kept|staged}` line below the `Parent:` lines, and `status` reads the section as before.

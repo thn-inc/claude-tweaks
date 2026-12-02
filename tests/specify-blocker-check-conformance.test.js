@@ -210,7 +210,7 @@ test('step 10 handles the change answer before the parts check, which opens with
   order(STEP10);
   // go-red: the two paragraphs swapped (the old order) throw the ordering message
   const change = STEP10.match(/When decomposition stopped on the blockers check's change answer.*?approve again in step 9\./)[0];
-  const parts = STEP10.match(/Otherwise run `parts --folder.*?run section 2 again\./)[0];
+  const parts = STEP10.match(/Otherwise run `parts --folder.*?run section 3 again\./)[0];
   const swapped = STEP10.replace(change, '@@C').replace(parts, change).replace('@@C', parts);
   assert.notEqual(swapped, STEP10);
   assert.throws(() => order(swapped), { message: MSG });

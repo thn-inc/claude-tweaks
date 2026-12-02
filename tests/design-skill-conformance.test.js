@@ -405,6 +405,7 @@ const PINNED_CALLS = [
   ['design-session.js', CHECK_APPROVAL_CALL, STEP10],
   ['resolve-profile.js', EXCEPTION_CALL, SKILL],
   ['resolve-policy.js', 'node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-policy.js" --values worktree-always', SKILL],
+  ['resolve-policy.js', 'node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-policy.js" --values plan-at-specify', STEP10],
   ['design-session.js', `${DS} status --folder "{folder}" --repository {owner/name}`, SKILL],
 ];
 
@@ -657,6 +658,52 @@ test('step 10 files only through /claude-tweaks:specify', () => {
     [/Every `Parent:` line is repository-qualified, in the same form as the filed marks: `\{owner\/name\}` is this checkout's repository \(`check-approval`'s `thisRepository`\), and `\{N\}` the parent's issue number under `github-issues` or its record id under `local-files`\./, 'step 10: every Parent line is repository-qualified'],
     [/There is one line per repository: a later repository's run keeps the earlier lines and adds its own below them\./, 'step 10: one Parent line per repository'],
   ]);
+});
+
+const PLAN_AT_SPECIFY_CALL = 'resolve-policy.js" --values plan-at-specify';
+
+test('AC4.1: step 10 states the plan-at-specify value used for the filing', () => {
+  const literals = [
+    [PLAN_AT_SPECIFY_CALL, 'step 10: the plan-at-specify resolve call missing'],
+    ['Plan at specify: {on|off}', 'step 10: the Plan at specify line missing'],
+    ['Turn it on for this filing (Recommended)', 'step 10: the recommended turn-on option missing'],
+  ];
+  for (const [literal, message] of literals) {
+    assertHas(STEP10, literal, message);
+    assert.throws(() => assertHas(mutate(STEP10, new RegExp(escapeRe(literal), 'g'), '@@'), literal, message), { message });
+  }
+  requireOrder(STEP10, PLAN_AT_SPECIFY_CALL, '/claude-tweaks:specify {design.md path}', 'step 10: plan-at-specify stated before specify');
+});
+
+test('step 10\'s Filing template carries the part check line', () => {
+  const literals = [
+    ['Part check: {checked} parts checked, {changed} changed, {asked} asked', 'step 10: the Part check line missing'],
+    ['Part check: not run — {reason}', 'step 10: the Part check not-run form missing'],
+  ];
+  for (const [literal, message] of literals) {
+    assertHas(STEP10, literal, message);
+    assert.throws(() => assertHas(mutate(STEP10, new RegExp(escapeRe(literal), 'g'), '@@'), literal, message), { message });
+  }
+  pinFacts(STEP10, [[/^Blockers check: \{checked\} rows checked, \{flagged\} flagged — \{kept\|staged\}\nPart check: \{checked\} parts checked, \{changed\} changed, \{asked\} asked\nPlan at specify: \{on\|off\}$/m, 'step 10: the Filing template lines in order']]);
+});
+
+test('step 10\'s plan-at-specify turn-on is for this filing only', () => {
+  const literals = [
+    ['restore', 'step 10: the restore after filing missing'],
+    ['never committed', 'step 10: the never-committed rule missing'],
+  ];
+  for (const [literal, message] of literals) {
+    assertHas(STEP10, literal, message);
+    assert.throws(() => assertHas(mutate(STEP10, new RegExp(escapeRe(literal), 'g'), '@@'), literal, message), { message });
+  }
+});
+
+test('SKILL\'s Model names step 10\'s part check among the readers', () => {
+  const literal = 'step 10\'s part check';
+  const message = 'SKILL: Model does not name step 10\'s part check';
+  const model = sectionOf(SKILL, '## Model');
+  assertHas(model, literal, message);
+  assert.throws(() => assertHas(mutate(model, new RegExp(escapeRe(literal), 'g'), '@@'), literal, message), { message });
 });
 
 const assertNoBareParent = (text) => assert.ok(!/\{record ref\}|Parent: #|backend's own form/.test(text), 'step 10 writes a bare Parent line');
