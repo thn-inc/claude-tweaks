@@ -165,10 +165,15 @@ function filenameNumberTokens(ledgerPath, text) {
 // removal and receive its saved rows, because a heading that merely cites a record (`found by the #2767
 // class map`) says nothing about whose rows these are. A token shorter than 3 digits counts only when the heading
 // cites it as `#N` (filenameNumberTokens). A filename with no counted number token falls back to
-// attributedRunDirs (the heading's `#N` tokens, then the slug). In input order.
+// attributedRunDirs (the heading's `#N` tokens, then the slug), except that a filename whose only number tokens
+// were ignored never uses the slug: `spec-5` is a substring of run `spec-57`. In input order.
 function ownRunDirs(ledgerPath, text, names) {
   const tokens = filenameNumberTokens(ledgerPath, text);
-  if (tokens.length === 0) return attributedRunDirs(ledgerPath, text, names);
+  if (tokens.length === 0) {
+    const ignored = ledgerFeatureSlug(ledgerPath).split('-').some((t) => /^\d+$/.test(t));
+    const headingCites = /#\d/.test(String(text).split(/\r?\n/)[0] || '');
+    return ignored && !headingCites ? [] : attributedRunDirs(ledgerPath, text, names);
+  }
   return names.filter((n) => tokens.some((t) => runDirNamesNumber(n, t)));
 }
 

@@ -27,7 +27,7 @@ The `{feature}` name matches the execution plan or spec topic. One ledger per pi
 ### Format
 
 ```markdown
-# Open Items — {spec title or design topic}
+# Open Items — {spec title or design topic} (#{N}[, #{M}…])
 
 | # | Phase | Item | Status | Resolution |
 |---|-------|------|--------|------------|

@@ -56,7 +56,7 @@ Create a new ledger file. Called by `/claude-tweaks:flow` Step 1 (only when no w
 File: `docs/plans/YYYY-MM-DD-{feature}-ledger.md` — or, for a run that will never have a worktree (#3036 — never keyed on `run-state.json`'s momentary lack of a `worktree` field), `{run-dir}/ledger.md`. See `_shared/ledger-format.md`'s Location section for the full condition; this file cites it rather than restating it. Name every record the run builds as `#N` in the heading, so a ledger that outlives its run is still attributed to it.
 
 ```
-# Open Items — {spec title or design topic}
+# Open Items — {spec title or design topic} (#{N}[, #{M}…])
 
 | # | Phase | Item | Status | Resolution |
 |---|-------|------|--------|------------|

@@ -1363,6 +1363,17 @@ test('a genuine short filename number still matches its run when the heading cit
   assert.deepStrictEqual([entry.reason, entry.dirs], [null, [own]], 'the filename\'s run alone receives the rows, not the heading\'s newer one');
 });
 
+test('a filename with only ignored number tokens and no heading citation never matches a run by slug', () => {
+  const FILE = 'docs/plans/2026-10-22-spec-5-ledger.md';
+  const root = scratchDir('ledger-residue-short-token-slug-');
+  fs.mkdirSync(path.join(root, 'docs', 'plans'), { recursive: true });
+  fs.writeFileSync(path.join(root, FILE), openLedger('# Open Items — legacy title'));
+  const unrelated = makeRun(root, '2026-10-22T000000-spec-57', { archived: true });
+  const [entry] = classifyLocalLedgers({ root, runRoot: root, listOpenRecords: noRecords });
+  assert.strictEqual(entry.reason, 'ledger-has-open-rows', '`spec-5` is a substring of `spec-57`, not its name');
+  assert.ok(!fs.existsSync(path.join(unrelated, 'ledger.md')));
+});
+
 test('a deferred-unstaged ledger is judged on blocking rows: classifier keeps it without a run directory', () => {
   const text = ledgerText({ heading: '# Open Items — #9001', rows: [['1', 'build', 'later', 'deferred', '—']] });
   const p = 'docs/plans/2026-10-22-x-ledger.md';
