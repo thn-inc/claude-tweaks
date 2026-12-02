@@ -31,6 +31,9 @@ const { LABELS, TIERS } = require('../issues/record-vocabulary');
 const { readInstalledPlugins, selectEntry } = require('../installed-plugins');
 const { canonicalRealpath } = require('../path-guard');
 const { resolveValue } = require('../policy-schema');
+const {
+  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
+} = require('./loop-setup');
 
 const PLUGIN_KEY = 'claude-tweaks@claude-tweaks-marketplace';
 const POLL_MS = 30 * 1000;
@@ -119,13 +122,14 @@ function candidatesOf(github, repo, grants = new Map()) {
   };
 }
 
-// -> { items, notes }: the candidates of every repository in one order, and a Map<repo, line> of the repositories skipped
-// this time. One repository's failure is its note; the others go on. A damaged repositories.json throws. `grants`: the grant
-// times kept across cycles (candidatesOf).
+// -> { items, notes, repos }: the candidates of every repository in one order, a Map<repo, line> of the repositories skipped
+// this time, and the repositories.json list read. One repository's failure is its note; the others go on. A damaged
+// repositories.json throws. `grants`: the grant times kept across cycles (candidatesOf).
 function listCandidates({ github, dir, grants }) {
   const all = [];
   const notes = new Map();
-  for (const repo of paths.readRepositories(dir)) {
+  const repos = paths.readRepositories(dir);
+  for (const repo of repos) {
     let r;
     try { r = candidatesOf(github, repo, grants); } catch (err) {
       r = { note: `${repo}: its backlog could not be read (${collapse(err && err.message, 200)}); nothing is taken there this time` };
@@ -133,7 +137,21 @@ function listCandidates({ github, dir, grants }) {
     if (r.note) notes.set(repo, r.note);
     else all.push(...r.items);
   }
-  return { items: orderCandidates(all), notes };
+  return { items: orderCandidates(all), notes, repos };
+}
+
+// Once a cycle, after the list: every open loop wait is asked about again, so it does not outlive its cause while its
+// repository has no candidate. On repositories.json with its card on (no note this cycle): the cycle's `may` reads it (`ok`
+// ends the waits, a refusal keeps the admin wait, unreadable keeps counting). Off repositories.json: the gate forgets it
+// (its waits end). A card off or invalid (a note): left as it is, so the wait shows again when the card is switched on.
+function sweepLoopWaits({ dir, gate, may, repos, notes }) {
+  for (const scope of Object.keys(events.readWaiting(dir))) {
+    const prefix = [ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX].find((p) => scope.startsWith(p));
+    if (!prefix) continue;
+    const repo = scope.slice(prefix.length);
+    if (!repos.includes(repo)) gate.forget(repo);
+    else if (!notes.has(repo)) may(repo);
+  }
 }
 
 const keyOf = (item) => `${item.repo}#${item.number}`;
@@ -292,6 +310,7 @@ async function runLoop(args, deps, engine) {
       }
       for (const repo of [...noted.keys()]) if (!list.notes.has(repo)) noted.delete(repo);
       for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
+      if (list.repos) sweepLoopWaits({ dir, gate, may: mayTake, repos: list.repos, notes: list.notes });
 
       const picker = makePicker({ items: list.items, cooldown, waited, strikes, stayUp, now: deps.now, may: mayTake });
       const turn = await engine.engineMain({
@@ -319,17 +338,8 @@ async function runLoop(args, deps, engine) {
 // The loop takes nothing in a repository where its fixed token's own login has admin rights (#6455):
 // the engine's acts there could not be told from the maintainer's. Closed rule: only a read answer
 // that is not `admin` lets the loop take an item; every other outcome is a refusal or unreadable.
-const ADMIN_SCOPE_PREFIX = 'loop-admin:';
-const UNREADABLE_SCOPE_PREFIX = 'loop-unreadable:';
-const UNREADABLE_WAIT_MS = 10 * 60 * 1000;
-const SETUP_REMEDIES = {
-  [ADMIN_SCOPE_PREFIX]: 'Store a token of an account without admin rights; then start the engine again.',
-  [UNREADABLE_SCOPE_PREFIX]: "Check that the keychain's token can read the repository; the loop asks again on every pass.",
-};
+// The setup waits' scopes and texts are loop-setup.js's, re-exported here.
 const NOT_ADMIN = new Set(['maintain', 'write', 'triage', 'read', 'none']);
-
-const adminWaitText = (slug) => `the loop takes nothing in ${slug}: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's`;
-const unreadableWaitText = (slug, sinceIso) => `the loop takes nothing in ${slug}: the permission of the engine's own login there could not be read from GitHub since ${hhmm(sinceIso)}`;
 
 function loopMayTake({ github, slug, tokenKind, login = (g) => pulls.viewerLogin(g) }) {
   if (tokenKind === 'hub') return { verdict: 'ok' };
@@ -347,11 +357,15 @@ function loopMayTake({ github, slug, tokenKind, login = (g) => pulls.viewerLogin
 // `unreadable` for the pass (one `cycle`) only, so a pass reads a repository's permission at most once however often the
 // picker or engine.js's nextItem asks. The login is read once per run, from the first read that succeeds. A refusal is
 // the repository's setup wait (scope loop-admin:), written and printed once; an unreadable streak is said once and becomes
-// a setup wait (scope loop-unreadable:) after UNREADABLE_WAIT_MS; `ok` ends both.
+// a setup wait (scope loop-unreadable:) after UNREADABLE_WAIT_MS of consecutive unreadable passes (a pass that did not ask
+// the repository breaks the streak); `ok` ends both. `forget(repo)` ends its loop waits and drops what the gate knows of
+// it, so a repository added back is checked again as when first met.
 function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
   const verdicts = new Map();
   const unreadableSince = new Map();
+  const lastUnreadable = new Map(); // repository -> the pass of its last unreadable answer
   const saidUnreadable = new Set();
+  let pass = 0;
   let me = null;
   const login = (github) => {
     if (me === null) me = pulls.viewerLogin(github);
@@ -364,6 +378,7 @@ function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
   const endWait = (scope) => events.endWait({ dir, scope, now, account });
   return {
     cycle(github) {
+      pass++;
       const unreadableNow = new Set();
       return (repo) => {
         if (verdicts.has(repo)) return verdicts.get(repo) === 'ok';
@@ -384,7 +399,8 @@ function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
         }
         unreadableNow.add(repo);
         const t = now().getTime();
-        if (!unreadableSince.has(repo)) unreadableSince.set(repo, t);
+        if (lastUnreadable.get(repo) !== pass - 1) unreadableSince.set(repo, t); // a new streak
+        lastUnreadable.set(repo, pass);
         if (!saidUnreadable.has(repo)) {
           saidUnreadable.add(repo);
           out(`${repo}: the permission of the engine's own login there could not be read from GitHub; nothing is taken there this pass`);
@@ -393,6 +409,15 @@ function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
         if (t - since >= UNREADABLE_WAIT_MS) wait(`${UNREADABLE_SCOPE_PREFIX}${repo}`, repo, unreadableWaitText(repo, new Date(since).toISOString()));
         return false;
       };
+    },
+    // a repository taken off repositories.json: its loop waits end and what the gate knew of it is dropped
+    forget(repo) {
+      endWait(`${ADMIN_SCOPE_PREFIX}${repo}`);
+      endWait(`${UNREADABLE_SCOPE_PREFIX}${repo}`);
+      verdicts.delete(repo);
+      unreadableSince.delete(repo);
+      lastUnreadable.delete(repo);
+      saidUnreadable.delete(repo);
     },
   };
 }

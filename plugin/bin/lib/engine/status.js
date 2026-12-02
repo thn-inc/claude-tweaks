@@ -18,7 +18,7 @@ const { parseEventLines, parseProjectCard } = require('./shapes');
 const { normalise, conventionLimit } = require('./conventions');
 const { CARD_PATH } = require('./admit');
 const { atMerge } = require('./merge');
-const { SETUP_REMEDIES } = require('./loop');
+const { SETUP_REMEDIES } = require('./loop-setup');
 const { pendingAccepts, ageText } = require('./accept');
 
 const { itemOf, phaseOf } = checkpoint;

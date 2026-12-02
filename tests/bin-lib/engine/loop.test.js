@@ -1694,3 +1694,132 @@ test('a wait write that fails caches no verdict: the error propagates and the ne
   assert.deepStrictEqual(Object.keys(eventsModule.readWaiting(dir)), [`${loop.ADMIN_SCOPE_PREFIX}acme/b`]);
   assert.deepStrictEqual(lines, [`waiting (setup): ${loop.adminWaitText('acme/b')}`]);
 });
+
+// ---- a loop wait ends with its cause; an unreadable streak counts consecutive passes only (#6455 fix wave) ----
+
+const ADMIN_SCOPE = `${loop.ADMIN_SCOPE_PREFIX}${W.SLUG}`;
+const statusText = async (w) => { const c = W.cliDeps(w); await engineCli.run(['status'], c.deps); return textOf(c.out); };
+
+test('a restart under write with the admin wait open and no candidate there ends the wait in the first cycle, and engine status no longer prints it', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin';
+  const c1 = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c1.deps), 130, textOf(c1.out));
+  assert.ok(ADMIN_SCOPE in eventsModule.readWaiting(w.dir));
+  assert.ok((await statusText(w)).includes(`setup: ${loop.adminWaitText(W.SLUG)}`), 'engine status prints the open wait');
+  w.issues.get(7).state = 'CLOSED'; // no candidate in the repository any more
+  w.permissions['engine-bot'] = 'write';
+  const before = permReads(w);
+  let openAtFirstSleep = null;
+  // mutation: drop the sweep of open loop waits in runLoop -> the wait stays open
+  const c2 = loopCli(w, { onSleep: (_c, n) => { if (n === 1) openAtFirstSleep = ADMIN_SCOPE in eventsModule.readWaiting(w.dir); return 'stop'; } });
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  assert.strictEqual(openAtFirstSleep, false, 'the wait ended within the first cycle');
+  assert.strictEqual(permReads(w) - before, 1, 'one read');
+  assert.ok(!(await statusText(w)).includes('the loop takes nothing'), 'engine status no longer prints it');
+});
+
+test('a restart under admin with the admin wait open and no candidate there writes no second event and keeps the wait', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin';
+  const c1 = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c1.deps), 130, textOf(c1.out));
+  w.issues.get(7).state = 'CLOSED';
+  const before = permReads(w);
+  const c2 = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  assert.strictEqual(setupWaits(w).length, 1, 'no second event');
+  assert.ok(ADMIN_SCOPE in eventsModule.readWaiting(w.dir), 'the wait stays');
+  assert.ok(!c2.out.some((l) => l.startsWith('waiting (setup)')), textOf(c2.out));
+  assert.strictEqual(permReads(w) - before, 1, 'read once for the run, the refusal kept');
+});
+
+test('a repository removed from repositories.json ends its open loop waits; added back, it is checked again as when first met', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin';
+  const reposFile = path.join(w.dir, 'repositories.json');
+  // a repository removed earlier, its waits still open: they end, with no permission read for it
+  const gone = 'acme/gone';
+  for (const prefix of [loop.ADMIN_SCOPE_PREFIX, loop.UNREADABLE_SCOPE_PREFIX]) {
+    eventsModule.startWait({ dir: w.dir, scope: `${prefix}${gone}`, event: { kind: 'waiting', repo: gone, item: null, reason: 'setup', text: 'seeded' }, now: () => new Date(w.now), account: 'primary' });
+  }
+  const at = {};
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      at[n] = Object.keys(eventsModule.readWaiting(w.dir)).sort();
+      if (n === 1) fs.writeFileSync(reposFile, '[]'); // the repository taken off
+      if (n === 2) fs.writeFileSync(reposFile, JSON.stringify([W.SLUG])); // and put back
+      return n > 2 ? 'stop' : null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  // mutation: drop the end of a removed repository's wait -> acme/gone's waits stay
+  assert.deepStrictEqual(at[1], [ADMIN_SCOPE], 'the removed repository\'s waits ended; the refusal wrote its wait');
+  assert.deepStrictEqual(at[2], [], 'taken off: its wait ended');
+  // mutation: drop the gate's forget -> the cached refusal answers, no read, no wait
+  assert.deepStrictEqual(at[3], [ADMIN_SCOPE], 'put back: checked again, its wait written again');
+  assert.strictEqual(permReads(w, gone), 0);
+  assert.strictEqual(permReads(w, W.SLUG), 2, 'read again once put back');
+  assert.strictEqual(setupWaits(w).filter((e) => e.repo === W.SLUG).length, 2);
+});
+
+test('a repository with no open wait and no candidate costs no permission read', async (t) => {
+  const w = loopWorld(t);
+  w.issues.get(7).state = 'CLOSED';
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 2, 'two cycles');
+  assert.strictEqual(permReads(w), 0);
+});
+
+test('a card switched off keeps its open loop wait and costs no read', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin';
+  const c1 = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c1.deps), 130, textOf(c1.out));
+  w.files.set(CARD_PATH, { text: CARD_OFF, sha7: '3fa9c02' });
+  w.permissions['engine-bot'] = 'write';
+  const before = permReads(w);
+  const c2 = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  // mutation: drop the notes check of the sweep -> the write answer ends the wait
+  assert.ok(ADMIN_SCOPE in eventsModule.readWaiting(w.dir), 'the wait stays');
+  assert.strictEqual(permReads(w) - before, 0);
+});
+
+test('an unreadable streak broken by a pass that did not ask starts again: the wait comes ten minutes after the new start', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const lines = [];
+  const { dir, gate } = gateOf(t, c, lines);
+  const g = gateGithub({ userDown: 0, perm: {} });
+  const scope = `${loop.UNREADABLE_SCOPE_PREFIX}acme/a`;
+  assert.strictEqual(gate.cycle(g)('acme/a'), false);
+  c.ms += 5 * MIN;
+  gate.cycle(g); // a pass that does not ask acme/a
+  c.ms += 10 * MIN;
+  // mutation: keep the first answer's time across the gap -> the wait is written here
+  assert.strictEqual(gate.cycle(g)('acme/a'), false);
+  assert.ok(!(scope in eventsModule.readWaiting(dir)), 'a new streak, no wait yet');
+  const start = new Date(c.ms).toISOString();
+  c.ms += 5 * MIN;
+  assert.strictEqual(gate.cycle(g)('acme/a'), false);
+  assert.ok(!(scope in eventsModule.readWaiting(dir)));
+  c.ms += 5 * MIN;
+  assert.strictEqual(gate.cycle(g)('acme/a'), false);
+  const waits = eventsModule.readWaiting(dir);
+  assert.strictEqual(waits[scope].event.text, loop.unreadableWaitText('acme/a', start), 'since the new streak\'s start');
+  assert.strictEqual(lines.filter((l) => l.startsWith('waiting (setup)')).length, 1);
+});
+
+test('forget drops a repository\'s cached verdict and unreadable state', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const lines = [];
+  const { gate } = gateOf(t, c, lines);
+  const state = { userDown: 0, perm: { 'acme/a': 'admin' } };
+  const g = gateGithub(state);
+  assert.strictEqual(gate.cycle(g)('acme/a'), false);
+  gate.forget('acme/a');
+  state.perm['acme/a'] = 'write';
+  assert.strictEqual(gate.cycle(g)('acme/a'), true, 'read again');
+  assert.strictEqual(g.calls.filter((x) => x.endsWith('/permission')).length, 2);
+});

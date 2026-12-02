@@ -213,6 +213,7 @@
     "tests/bin-lib/driver/run.test.js": 1551,
     "tests/bin-lib/driver/settle.test.js": 310,
     "tests/bin-lib/driver/worker.test.js": 492,
+    "tests/bin-lib/engine/loop.test.js": 32610,
     "tests/bin-lib/exit-code-conformance.test.js": 538,
     "tests/bin-lib/express/cli.test.js": 362,
     "tests/bin-lib/express/eligibility.test.js": 86,

@@ -783,3 +783,25 @@ test('AC12.1: with the could-not-be-read wait open, engine status prints its set
   loopWait(w, 'loop-unreadable:acme/widgets', loopModule.unreadableWaitText('acme/widgets', since));
   assert.deepStrictEqual(quietFloor(w).floor, [`setup: the loop takes nothing in acme/widgets: the permission of the engine's own login there could not be read from GitHub since ${hhmmOf(since)}. Check that the keychain's token can read the repository; the loop asks again on every pass.`]);
 });
+
+// A require cycle leaves an export undefined in whichever module is reached mid-load, so each order loads in a fresh process.
+test('status.js and loop-setup.js load in a fresh process, in either order, with every export defined', () => {
+  const { execFileSync } = require('node:child_process');
+  const statusFile = path.join(LIB, 'engine', 'status.js');
+  const setupFile = path.join(LIB, 'engine', 'loop-setup.js');
+  const loopFile = path.join(LIB, 'engine', 'loop.js');
+  // the two modules in the order given, then loop.js, whose re-exports of the setup names are read as well
+  const script = [
+    'const [a, b, loop] = process.argv.slice(1).map((f) => require(f));',
+    'const kinds = (m, names = Object.keys(m)) => Object.fromEntries(names.map((k) => [k, typeof m[k]]));',
+    'process.stdout.write(JSON.stringify([kinds(a), kinds(b), kinds(loop, Object.keys(b.SETUP_REMEDIES ? b : a))]));',
+  ].join('\n');
+  const load = (first, second) => JSON.parse(execFileSync(process.execPath, ['-e', script, first, second, loopFile], { encoding: 'utf8', windowsHide: true }));
+  const statusKinds = { statusLines: 'function', USAGE_STATUS: 'string' };
+  const setupKinds = {
+    ADMIN_SCOPE_PREFIX: 'string', UNREADABLE_SCOPE_PREFIX: 'string', UNREADABLE_WAIT_MS: 'number', SETUP_REMEDIES: 'object',
+    adminWaitText: 'function', unreadableWaitText: 'function',
+  };
+  assert.deepStrictEqual(load(statusFile, setupFile), [statusKinds, setupKinds, setupKinds]);
+  assert.deepStrictEqual(load(setupFile, statusFile), [setupKinds, statusKinds, setupKinds]);
+});
