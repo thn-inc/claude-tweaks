@@ -104,9 +104,9 @@ function sumTokens(...blocks) {
 // to the step's `tries`. A dead worker, a silence, or an end with no valid card (a done card with no change included)
 // uses a try and the next starts fresh from the recorded start (the base's tree and no card, until a try is continued); a ceiling or a partial card hands the next try
 // that worker's edits and card, and the earlier try's account; a gap card, a fault or a stop is never tried again.
-// Where the engine would hold the item with the worker's edits in hand (a gap card, or a ceiling or partial card on the
-// last try), the tree the worker left is still scored (storyboard 1: Review reads the worker's diff), with `held`
-// naming why; only an end that left no change stays not run.
+// Where the engine would hold the item after a worker that finished its turn (a gap card, or on the last try a ceiling,
+// a partial card or no valid card), the tree that worker left is still scored (storyboard 1: Review reads the worker's
+// diff), with `held` naming why; a dead or stopped last worker, or an end that left no change, stays not run.
 // -> { built, tree, blocks, held? }: the passing or held try, the tree it left, and every try's worker block.
 async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries }) {
   const ends = [];
@@ -126,7 +126,7 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
     if (verdict.kind === 'fault') stop('the Build worker printed nothing in two tries in a row');
     if (verdict.kind !== 'next') {
       const notRun = `the Build worker had no usable end in ${ends.length} tries (${why})`;
-      if (tries.familyOf(ends[ends.length - 1]) === 'ceiling') return heldOr(`no usable end in ${ends.length} tries (${why})`, notRun);
+      if (['ended', 'ceiling'].includes(ends[ends.length - 1].outcome)) return heldOr(`no usable end in ${ends.length} tries (${why})`, notRun);
       stop(notRun);
     }
     const earlier = ends[ends.length - 1];

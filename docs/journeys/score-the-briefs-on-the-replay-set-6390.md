@@ -32,7 +32,7 @@ files:
 - **Should understand:**
   - A scoring line holds `item`, `testsFirstTime`, `filesChanged`, `filesBesideMerged`, `tokens` (input, output, cacheWrite, cacheRead) and `findings`.
   - Build and Review each get the engine's own tries, so a worker that ends without a usable result is tried again as the engine would try it, and the line's tokens count every try.
-  - When the engine would have held the item after Build (a gap card, or still a partial card or a ceiling on the last try) but the worker left a change, that change is tested and reviewed anyway, and the line carries a seventh key, `held`, with the reason.
+  - When the engine would have held the item after Build (a gap card, or on the last try a ceiling, a partial card or no valid card) but the worker finished its turn and left a change, that change is tested and reviewed anyway, and the line carries a seventh key, `held`, with the reason.
   - No line names the replay set's location, the scratch folder, the checkout or the home folder: they print as `<replay set>`, `<scratch>`, `<checkout>` and `~`.
 - **Red flags:** an absolute path in any printed line; a line missing one of the six keys.
 

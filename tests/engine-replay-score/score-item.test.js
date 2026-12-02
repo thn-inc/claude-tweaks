@@ -208,6 +208,15 @@ test("Build's tries: a ceiling or a partial card is continued from the worker's 
   }
 });
 
+test("Build's tries: a last try that ended with no valid card is held and scored; a dead last worker is not run", async () => {
+  const noCard = (await score({ launcher: fakeLauncher({ card: null }) })).r;
+  assert.strictEqual(noCard.notRun, undefined, noCard.notRun);
+  assert.strictEqual(noCard.line.held, 'no usable end in 2 tries (ended)');
+  assert.deepStrictEqual(noCard.line.filesChanged, ['src/a.js']);
+  const deadLast = fakeLauncher({ card: null, build: (n) => (n === 2 ? { outcome: 'died', reason: 'exit' } : {}) });
+  assert.deepStrictEqual((await score({ launcher: deadLast })).r, { notRun: 'the Build worker had no usable end in 2 tries (died (exit))' });
+});
+
 test("Build's tries: a held end that changed nothing is not run", async () => {
   const partial = fakeLauncher({ card: 'partial', edit: false });
   assert.deepStrictEqual((await score({ launcher: partial })).r, { notRun: 'the Build worker had no usable end in 2 tries (a partial card)' });
