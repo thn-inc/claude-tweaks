@@ -110,6 +110,9 @@ Present a summary. The `Collapse outcome` line below renders in every decomposit
 
 **Collapse outcome:** {parent kept | collapsed: 2 units, independent | collapsed: 1 unit} — {one-line reason, e.g. "no `Blocked by` or internal-conflict signal between the two units" / "single work unit, no parent needed"}
 
+### Part check (optional — render only on the approved branch)
+Part check: {checked} parts checked, {changed} changed, {asked} asked
+
 ### Blockers check (optional — render only on the approved branch)
 Blockers check: {checked} rows checked, {flagged} flagged — {kept|staged}
 
@@ -134,7 +137,7 @@ Blockers check: {checked} rows checked, {flagged} flagged — {kept|staged}
 | {ref} | {the whole `<!-- ambiguity: ... -->` comment, or the whole `## Open Questions` table row, verbatim — never just the flagged sentence, which leaves the marker behind} | {the resolution the red-team persona proposed, or "—" if none was proposed} |
 ```
 
-The `Blockers check:` line reads `Blockers check: none — no blockers table` when the check printed that.
+The `Part check:` line reads `Part check: not run — {reason}` when the part check did not run (`no storyboard`, `readers used` or `reply unusable`); below it, name each filed part whose body could not be fetched and each finding dropped as a misreading, with its reason. The `Blockers check:` line reads `Blockers check: none — no blockers table` when the check printed that.
 
 **Under the approved branch** (`{argument}` is `check-approval`'s `designSlug` with each `-` read as a space, which slugs back to the same design folder) the summary's Artifacts line reads `Design folder kept: {path} (parts marked filed)` in place of `### Artifacts Removed`, and the Actions Performed row `Deleted design doc` reads `Marked design folder`. The `### Left for another repository` block lists each part in `filing.leftFor` with its repository and the rerun line `/claude-tweaks:design {argument}` (in that repository's checkout, from a copy of the folder as this step commits it; its `status` reads that repository, finds the part marked `left for` it and resumes at step 10), and the summary also names each `filing.writeBack` line Step 4 did not find, each issue whose `ready` Step 4 kept off (`{owner/name}#{n} — ready stays off: {each of the gate's printed `reasons`} remains`), each issue whose write-back failed on `ready-gate.js` exit 2 (`{owner/name}#{n} — write-back failed: "{the gate's stderr line}"`), and under `local-files` each entry it listed instead of editing. With an empty `filing.file` the summary says nothing was filed here and lists the left and skipped parts.
 
