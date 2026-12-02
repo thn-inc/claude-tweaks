@@ -63,8 +63,11 @@ const obj = (what, v) => {
 
 const actor = (u) => (u && typeof u.login === 'string' ? { login: u.login, type: typeof u.type === 'string' ? u.type : null } : null);
 
+// A client that knows its own login (claim.js's createGithub and routeGithub: the hub's token file names it) is asked;
+// any other github is read once with `user` and cached.
 const viewers = new WeakMap();
-function viewerLogin(github) {
+function viewerLogin(github, slug) {
+  if (typeof github.login === 'function') return github.login(slug);
   if (viewers.has(github)) return viewers.get(github);
   const what = 'the engine\'s own account';
   const j = obj(what, json(what, must(github, what, ['user'])));

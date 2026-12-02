@@ -3,14 +3,19 @@
 // which runs `gh api` through the injected `exec` (plugin/bin/lib/engine-exec/exec.js) with the engine's own token in
 // the child's environment; this file is the only one under plugin/bin/ that reads the keychain or names a token variable
 // (tests/bin-lib/engine/credential-scan.test.js).
-//  - Credential: the macOS keychain, service KEYCHAIN_SERVICE, read once through /usr/bin/security and cached in the
-//    closure. The token is trimmed; an empty one is NoCredentialError. It is never logged, written, or put in an argv:
+//  - Credential (#6457): picked before every call, as github-identity.json in the engine's folder says (identity.js). The
+//    keychain (no identity file, or a client made with no `dir`): service KEYCHAIN_SERVICE, read through
+//    /usr/bin/security once per client and cached in its closure, trimmed, an empty one NoCredentialError. The hub: the
+//    token file of the client's one repository, read on every call and held by the client no longer than that call (the
+//    process keeps it only in the scrub's set); a refusal is
+//    NoCredentialError with identity.js's words, thrown before any child starts. A client names its repository (`slug`)
+//    and refuses a call that names another. The token is never logged, written, or put in an argv:
 //    `gh` gets it as GH_TOKEN (github.com and *.ghe.com) or GH_ENTERPRISE_TOKEN (a server) in the child's env, `git` as
 //    GIT_CONFIG_* env (gitEnv). A token, GH_HOST or GH_REPO in the ambient environment never reaches a child (the
 //    `security` call included): the engine's own token goes only to the host `createGithub` was given (required, the
 //    repository's resolved host; exposed as `github.host`), named on every `gh` call by `--hostname` and GH_HOST. Every
-//    text this module returns or throws from a tool's output has the token (and its base64 header form) scrubbed first,
-//    and `github.scrub` is there for a caller's own `git` output.
+//    text this module returns or throws from a tool's output is scrubbed first of every token any client of this process
+//    has read (and its encoded and base64 header forms), and `github.scrub` is there for a caller's own `git` output.
 //  - ghOptions (repo-resolve.js) is not used: with no GH_HOST it probes the clone's origin by starting `git` outside
 //    exec.js. Every call here names its repository in the path, so the probe has nothing to add.
 //  - Reads (issue, defaultBranch, fileAtMain, listBranches) throw a named GithubError on a failed read; the caller
@@ -27,6 +32,7 @@
 //    alone. Adopting an own claim puts the label back (idempotent).
 const { run } = require('../engine-exec/exec');
 const { oneLine, msOf } = require('./files');
+const identity = require('./identity');
 const { claimPayload, releasePayload, classifyClaimBlob } = require('../issues/claims');
 const {
   readClaimBlob, writeClaimBlob, ensureClaimsBranch, classifyGhApiError, ghErrorText,
@@ -79,62 +85,127 @@ function checkSlug(slug) {
 
 const encodePath = (p) => String(p).split('/').map(encodeURIComponent).join('/');
 
+const cleanEnvOf = (env) => {
+  const out = { ...env };
+  for (const k of AMBIENT) delete out[k];
+  return out;
+};
+
+// Every token any client of this process has read, so that every client's scrub hides each of them (a token file replaced
+// between two calls leaves the first token in text a caller may still print).
+const READ_TOKENS = new Set();
+function scrubText(t) {
+  const secrets = [...READ_TOKENS].flatMap((s) => [s, encodeURIComponent(s), Buffer.from(`x-access-token:${s}`).toString('base64')]);
+  secrets.sort((a, b) => b.length - a.length);
+  return secrets.reduce((acc, s) => acc.split(s).join('***'), String(t === undefined || t === null ? '' : t));
+}
+
+// The repository a `gh api` argument list names: the owner/name of the first argument that starts with `repos/` (every
+// argument is scanned, so a flag's value such as `--method POST` is never taken for the path), else a graphql call's
+// owner= and name= fields, else null.
+function repoOfArgs(args) {
+  const list = Array.isArray(args) ? args.map(String) : [];
+  const rest = list.find((a) => a.startsWith('repos/'));
+  if (rest !== undefined) {
+    const m = /^repos\/([^/?#]+)\/([^/?#]+)/.exec(rest);
+    return m ? `${m[1]}/${m[2]}` : null;
+  }
+  if (!list.includes('graphql')) return null;
+  const fields = {};
+  for (let i = 0; i < list.length - 1; i++) {
+    if (list[i] !== '-f' && list[i] !== '-F') continue;
+    const m = /^(owner|name)=(.*)$/s.exec(list[i + 1]);
+    if (m) fields[m[1]] = m[2];
+    i++;
+  }
+  return fields.owner !== undefined && fields.name !== undefined ? `${fields.owner}/${fields.name}` : null;
+}
+
+const NO_REPOSITORY_TEXT = 'the GitHub call names no repository, and a token from the hub is good for one repository only';
+
 // exec: (file, args, opts) -> { code, signal, stdout, stderr, error } (engine-exec/exec.js's run).
 // host: the repository's resolved host (required: 'github.com', 'acme.ghe.com' or a server's name); the token goes there only.
-function createGithub({ exec: runTool = run, env = process.env, platform = process.platform, host } = {}) {
+// slug: the one repository this client calls (null: any, and on the hub path none). dir: the engine's folder, whose
+// github-identity.json picks the token on every call; null is the keychain, as before the hub.
+function createGithub({ exec: runTool = run, env = process.env, platform = process.platform, host, slug = null, dir = null, now = () => new Date() } = {}) {
   if (typeof host !== 'string' || !HOST.test(host.trim())) throw new GithubError('host', `createGithub needs the repository's host (such as github.com), got ${oneLine(JSON.stringify(host))}`);
   host = host.trim();
+  if (slug !== null) checkSlug(slug);
   let cached = null;
+  let cachedLogin = null;
   const defaults = new Map();
 
-  function token() {
+  function keychainToken() {
     if (cached !== null) return cached;
     if (platform !== 'darwin') throw new NoCredentialError(`the keychain is read on macOS only, this is ${oneLine(platform)}`);
     const r = runTool(SECURITY, ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-w'], { env: cleanEnv() });
     const value = r.code === 0 ? String(r.stdout || '').trim() : '';
     if (!value) {
-      if (r.code === 44) throw new NoCredentialError('the keychain has no item');
+      if (r.code === 44) throw new NoCredentialError('the keychain has no item', { noItem: true });
       throw new NoCredentialError(r.code === 0 ? 'the keychain item holds an empty value' : `the keychain could not be read (${oneLine(r.error || `exit ${r.code}`)})`);
     }
+    READ_TOKENS.add(value);
     cached = value;
     return cached;
   }
 
-  const secrets = () => (cached === null ? [] : [cached, encodeURIComponent(cached), Buffer.from(`x-access-token:${cached}`).toString('base64')]);
-  const scrub = (t) => secrets().reduce((acc, s) => acc.split(s).join('***'), String(t === undefined || t === null ? '' : t));
+  const source = () => (dir === null ? 'keychain' : identity.read(dir).source);
 
-  function cleanEnv() {
-    const out = { ...env };
-    for (const k of AMBIENT) delete out[k];
-    return out;
+  // The token for one call: -> { token, login, expiresAt, permissions } (the keychain's: login, expiresAt and permissions null).
+  // The hub's is read from its file every time and held by no one but the caller of this one call.
+  function pick() {
+    if (source() === 'keychain') return { token: keychainToken(), login: null, expiresAt: null, permissions: null };
+    if (platform !== 'darwin') throw new NoCredentialError(null, { text: `no GitHub credential: the engine uses a GitHub token on macOS only, this is ${oneLine(platform)}` });
+    if (slug === null) throw new NoCredentialError(null, { text: NO_REPOSITORY_TEXT });
+    const r = identity.tokenFor(dir, { host, slug, now: now() });
+    if (r.none) throw new NoCredentialError(null, { text: r.none.text, agent: r.none.agent, failedExpiresAt: r.none.expiresAt });
+    READ_TOKENS.add(r.token);
+    return { token: r.token, login: r.login, expiresAt: r.expiresAt, permissions: r.permissions };
   }
 
-  function ghEnv() {
-    const t = token();
-    return { ...cleanEnv(), [cloudHost(host) ? 'GH_TOKEN' : 'GH_ENTERPRISE_TOKEN']: t, GH_HOST: host, GH_PROMPT_DISABLED: '1' };
+  const token = () => pick().token;
+  const scrub = scrubText;
+
+  // A call naming another repository than the client's is refused before anything starts.
+  function mustBeMine(other) {
+    if (slug !== null && other !== null && other !== slug) throw new GithubError('repository', `this client is for ${slug}; the call names ${oneLine(other)}`);
+  }
+
+  function cleanEnv() {
+    return cleanEnvOf(env);
+  }
+
+  function ghEnv(picked) {
+    return { ...cleanEnv(), [cloudHost(host) ? 'GH_TOKEN' : 'GH_ENTERPRISE_TOKEN']: picked.token, GH_HOST: host, GH_PROMPT_DISABLED: '1' };
   }
 
   // The env for one `git` call (a clone, fetch or push of https://{host}/...): no ambient GIT_* variable survives; the
   // token is an extra header scoped to the host, credential.helper is emptied so a refusal cannot fall back to the
-  // maintainer's own credentials, and nothing prompts. Nothing in a config file or an argv.
-  function gitEnv() {
-    const t = token();
+  // maintainer's own credentials, and nothing prompts. Nothing in a config file or an argv. `remote: false` (a call that
+  // reaches no remote) picks no token and carries none. The pick goes back with the env as its non-enumerable `picked`,
+  // which no child sees: the client keeps none.
+  function gitEnv({ remote = true } = {}) {
     const out = {};
     for (const [k, v] of Object.entries(cleanEnv())) if (!k.startsWith('GIT_')) out[k] = v;
-    return {
+    if (!remote) return { ...out, GIT_TERMINAL_PROMPT: '0' };
+    const picked = pick();
+    const e = {
       ...out,
       GIT_CONFIG_COUNT: '2',
       GIT_CONFIG_KEY_0: `http.https://${host}/.extraheader`,
-      GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`x-access-token:${t}`).toString('base64')}`,
+      GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`x-access-token:${picked.token}`).toString('base64')}`,
       GIT_CONFIG_KEY_1: 'credential.helper',
       GIT_CONFIG_VALUE_1: '',
       GIT_TERMINAL_PROMPT: '0',
     };
+    Object.defineProperty(e, 'picked', { value: picked, enumerable: false });
+    return e;
   }
 
-  // One `gh api` call, its texts scrubbed: -> { ok, error, stdout, stderr }.
+  // One `gh api` call with the token picked for it, its texts scrubbed: -> { ok, error, stdout, stderr }.
   function exchange(args) {
-    const r = runTool('gh', ['api', '--hostname', host, ...args], { env: ghEnv() });
+    const picked = pick();
+    const r = runTool('gh', ['api', '--hostname', host, ...args], { env: ghEnv(picked) });
     return { ok: r.code === 0 && !r.error, error: scrub(r.error || ''), stdout: scrub(r.stdout), stderr: scrub(r.stderr) };
   }
 
@@ -142,6 +213,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
 
   // -> { stdout, failure, status, error? } as claim-store's defaultGhApi, through the injected exec.
   function api(args) {
+    mustBeMine(repoOfArgs(args));
     const r = exchange(args);
     if (r.ok) return { stdout: r.stdout, failure: null, status: null };
     const err = ghFailure(r);
@@ -196,6 +268,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   // `blockedBy` has the native shape record-dependencies.js reads; totalCount above nodes.length is a partial list.
   function issue(slug, number) {
     checkSlug(slug);
+    mustBeMine(slug);
     const what = `issue ${slug}#${number}`;
     const [owner, name] = slug.split('/');
     const r = exchange(['graphql', '-f', `query=${ISSUE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${Number(number)}`]);
@@ -219,6 +292,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   // The repository's default branch, resolved once per repository per engine process.
   function defaultBranch(slug) {
     checkSlug(slug);
+    mustBeMine(slug);
     if (defaults.has(slug)) return defaults.get(slug);
     const out = String(must(`default branch of ${slug}`, [`repos/${slug}`, '-q', '.default_branch'])).trim();
     if (!out) throw new GithubError(`default branch of ${slug}`, 'GitHub reported none');
@@ -229,6 +303,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   // -> { text, sha7 } | null when the file is not on the default branch. sha7 is the first 7 characters of the blob id.
   function fileAtMain(slug, filePath) {
     checkSlug(slug);
+    mustBeMine(slug);
     const what = oneLine(`${typeof filePath === 'string' ? filePath : JSON.stringify(filePath)} at ${slug}`);
     if (typeof filePath !== 'string' || filePath.split('/').some((s) => s === '' || s === '.' || s === '..')) {
       throw new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)');
@@ -245,12 +320,74 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   // Branch names (without refs/heads/) that start with `prefix`.
   function listBranches(slug, prefix) {
     checkSlug(slug);
+    mustBeMine(slug);
     const out = must(`branches of ${slug}`, [`repos/${slug}/git/matching-refs/heads/${encodePath(prefix)}`, '--paginate', '-q', '.[].ref']);
     return String(out).split('\n').map((l) => l.trim()).filter(Boolean).map((r) => r.replace(/^refs\/heads\//, ''));
   }
 
-  return { host, token, api, gitEnv, scrub, issue, defaultBranch, fileAtMain, listBranches };
+  // The engine's own login: on the hub path the picked token file's (no GitHub call), on the keychain path `gh api user`'s,
+  // read once per client.
+  function login() {
+    const picked = pick();
+    if (picked.login !== null) return picked.login;
+    if (cachedLogin !== null) return cachedLogin;
+    const what = 'the engine\'s own account';
+    const j = parse(what, must(what, ['user']));
+    if (!j || typeof j.login !== 'string' || j.login === '') throw new GithubError(what, 'GitHub reported no login');
+    cachedLogin = j.login;
+    return cachedLogin;
+  }
+
+  return { host, slug, token, source, api, gitEnv, scrub, issue, defaultBranch, fileAtMain, listBranches, login };
 }
+
+// One client per repository, made by `make(slug)` the first time a call names it (a call naming none goes to make(null)),
+// each call sent to the client of the repository it names. A router has no working copy, so no gitEnv.
+function routeGithub({ host, make }) {
+  const clients = new Map();
+  const forSlug = (slug = null) => {
+    if (!clients.has(slug)) clients.set(slug, make(slug));
+    return clients.get(slug);
+  };
+  return {
+    host,
+    token: () => forSlug(null).token(),
+    api: (args) => forSlug(repoOfArgs(args)).api(args),
+    issue: (slug, number) => forSlug(slug).issue(slug, number),
+    defaultBranch: (slug) => forSlug(slug).defaultBranch(slug),
+    fileAtMain: (slug, filePath) => forSlug(slug).fileAtMain(slug, filePath),
+    listBranches: (slug, prefix) => forSlug(slug).listBranches(slug, prefix),
+    login: (slug = null) => forSlug(slug).login(),
+    scrub: scrubText,
+    for: forSlug,
+    gitEnv: () => { throw new GithubError('repository', 'a router has no working copy'); },
+  };
+}
+
+// Whether the keychain holds the engine's item, never reading its secret (no -w): true, false, or null when the keychain
+// could not be asked.
+function keychainHolds({ exec: runTool = run, env = process.env } = {}) {
+  const r = runTool(SECURITY, ['find-generic-password', '-s', KEYCHAIN_SERVICE], { env: cleanEnvOf(env) });
+  if (r.code === 0 && !r.error) return true;
+  if (r.code === 44) return false;
+  return null;
+}
+
+// The lines that name the keychain item or speak of it (the storyboard's words). They are built here, the one file that
+// names the item, and printed by engine.js and status.js.
+const KEYCHAIN_TEXT = Object.freeze({
+  noIdentity: Object.freeze([
+    'engine: no GitHub identity on this machine (docs/engine-setup.md lists what comes first). Either',
+    '  engine identity hub      tokens come from the Dispatch hub, brought by cc-router\'s agent',
+    `  or keep a fixed token in the keychain under ${KEYCHAIN_SERVICE} (docs/engine-setup.md, "A machine with no hub")`,
+  ]),
+  chosenEmpty: `github identity: the keychain. It holds no fixed token (${KEYCHAIN_SERVICE}), so the engine has no GitHub identity on this machine until one is stored there.`,
+  chosenHeld: `github identity: the keychain. The engine uses its fixed token (${KEYCHAIN_SERVICE}).`,
+  holdsRefusal: `engine: the keychain holds a fixed token (${KEYCHAIN_SERVICE}). A machine has one identity: remove that item first. The identity was not changed.`,
+  beside: 'setup: the keychain also holds a fixed token. It is not used. Remove it: it would become this machine\'s identity if the engine\'s folder were lost.',
+  unused: 'github-tokens/ holds tokens from the hub, and the hub is not chosen on this machine. They are not used. Choose the hub with engine identity hub, or leave them: cc-router\'s agent removes each when it runs out.',
+  fixed: (login) => `github: ${login} · fixed token from the keychain`,
+});
 
 const failed = (r, { allow404 = false } = {}) => r.failure !== null || (r.status !== null && !(allow404 && r.status === 404));
 const why = (r) => oneLine(r.error || r.failure || `HTTP ${r.status}`);
@@ -368,6 +505,6 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
 }
 
 module.exports = {
-  ENGINE_RUN_ID, ENGINE_CLAIM_TTL_HOURS, KEYCHAIN_SERVICE, IN_PROGRESS_LABEL,
-  NoCredentialError, GithubError, checkSlug, encodePath, createGithub, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
+  ENGINE_RUN_ID, ENGINE_CLAIM_TTL_HOURS, KEYCHAIN_SERVICE, KEYCHAIN_TEXT, IN_PROGRESS_LABEL,
+  NoCredentialError, GithubError, checkSlug, encodePath, createGithub, routeGithub, repoOfArgs, keychainHolds, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
 };

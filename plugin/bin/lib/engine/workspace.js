@@ -5,8 +5,9 @@
 // cwd; nothing here starts a process otherwise.
 //
 // The credential. `github.gitEnv()` carries the engine's token as an extra header scoped to the host. It is passed on
-// the four calls that reach the remote (clone, fetch, push, ls-remote) and on no other: a local call gets the same environment
-// with every GIT_CONFIG_COUNT / _KEY_n / _VALUE_n entry removed. The clone's configuration keeps no credential: its
+// the four calls that reach the remote (clone, fetch, push, ls-remote) and on no other: a local call asks
+// `github.gitEnv({ remote: false })`, which picks no token, and every GIT_CONFIG_COUNT / _KEY_n / _VALUE_n entry is removed
+// from it all the same. The clone's configuration keeps no credential: its
 // `origin` is the plain https URL, the fetch and the push are made by engine code with the token in that call's
 // environment, so nothing a worker can read holds it. A failure's text is scrubbed of the token (github.scrub) before it
 // becomes a message, and each message is one printable line.
@@ -123,7 +124,7 @@ function checkBaseRef(baseRef) {
 
 // One git call. `remote` calls carry the credential; the others never do. -> the exec result.
 function git({ exec = defaultRun, github, cwd, hooksDir, args, remote = false, timeoutMs }) {
-  const base = github.gitEnv();
+  const base = github.gitEnv({ remote });
   const env = {};
   for (const [k, v] of Object.entries(base)) {
     if (CREDENTIAL_KEY.test(k) || k === 'GIT_ASKPASS' || k === 'SSH_ASKPASS') continue;
