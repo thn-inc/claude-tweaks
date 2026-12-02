@@ -32,6 +32,8 @@ One engine text often has two renderings. The `waiting` or `held` event leaves t
 
 The scrubber swaps only the root, so the rest of the path keeps the native separator. Build the expected event text with `path.join('<engine folder>', 'allowance.json')` and the expected line with `path.join(dir, 'allowance.json')`, never a literal `/` (`tests/bin-lib/engine/allowance.test.js`; a literal `/` was red on win32 in #6392's review).
 
+Those joined paths appear whole only while the path is 200 characters or fewer. `waitingText` cuts the path at 200 (`collapse`'s default) before either scrubber runs, `waitFor` cuts the text at 300, and `s.say` cuts the printed line at 300. A root the 200 cut reaches is dropped whole, so only the `...` is left. The engine's test sandbox has a long temporary directory, so build the expected text with the same cuts: `cut200`, `shownPath` and `printedLine` in `tests/bin-lib/engine/allowance.test.js` (#6489). Keep the 200 a literal in the test, so a change to `collapse`'s default fails it.
+
 ### Model-written text that leaves the machine
 
 A reviewer's or worker's own words can carry a secret or run long, which the path scrub does not touch. Text a model wrote that is published (an outside defect filed as a public issue) or written to an event (the reviewer's readings on a `finished` event) goes through three steps in order: the path scrub, then `redactOrWithhold` from `plugin/bin/lib/walkthrough/redact.js`, then a cut (event text stops at the 300 characters `waitFor` uses). Keep only the fields the shape names; drop any other key the model sent.
