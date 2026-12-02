@@ -4,7 +4,7 @@
 
 **Goal:** `engine run`'s loop reads its fixed token's own permission in a repository before the first item it picks there, and picks nothing in a repository where that answer is `admin`.
 
-**Architecture:** One pure-ish decision function, `loopMayTake`, in `plugin/bin/lib/engine/loop.js`. A per-run gate object (`makeRepoGate`) in the same module keeps each repository's `ok`/`refused` verdict in memory for the run, starts and ends the two `setup` waits, and is handed to `makePicker` as a `may(repo)` predicate that `pick` checks last, so `pick` (the loop's only place that hands out a new item) never returns an item of a repository without `ok`. `engine status` appends each wait's remedy sentence by its `waiting.json` scope.
+**Architecture:** One pure-ish decision function, `loopMayTake`, in `plugin/bin/lib/engine/loop.js`. A per-run gate object (`makeRepoGate`) in the same module keeps each repository's `ok`/`refused` verdict in memory for the run, starts and ends the two `setup` waits, and is handed to `makePicker` as a `may(repo)` predicate that `pick` checks last, so `pick` never returns a new item of a repository without `ok`; the same predicate rides on the `loop` object `runLoop` hands `engineMain` as `loop.may`, and `nextItem`'s checkpoint branches skip a held item of a repository without `ok`. `engine status` appends each wait's remedy sentence by its `waiting.json` scope.
 
 **Tech Stack:** Node 18+, `node:test`, the engine's fake world (`tests/bin-lib/engine/engine-world.js`).
 
@@ -22,7 +22,8 @@ Scope keywords: loopMayTake, makeRepoGate, SETUP_REMEDIES
 - Token kinds: `fixed` reads; `hub` → `ok` with no GitHub call; anything else → `unreadable`.
 - Unreadable becomes a wait only after 10 minutes of unreadable passes (`UNREADABLE_WAIT_MS = 10 * 60 * 1000`).
 - The wait event is `{ kind: 'waiting', repo, item: null, reason: 'setup', text }` — no new kind, reason or field. Scopes: `loop-admin:{owner/name}` and `loop-unreadable:{owner/name}` (two scopes, because both waits have reason `setup` and `startWait` writes one event per scope and reason).
-- `engine once` and held or named items are untouched: the gate sits only in the loop's picker. Edits to `plugin/bin/engine.js`: none.
+- `engine once` and named items are untouched. In loop mode the gate covers both ways the loop takes an item: a new pick (`makePicker`'s `pick`) and resuming an item it holds (the two checkpoint branches of `engine.js`'s `nextItem` that return a held item). A held item of a repository without `ok` is skipped, not dropped: it stays at its checkpoint. Edits to `plugin/bin/engine.js`: additive only — one `loop.may` guard per checkpoint branch, nothing else (other parts edit this file in parallel).
+- The gate's verdicts: `ok`/`refused` are kept for the run; `unreadable` is kept for the rest of the current pass (cycle) only, so one pass makes at most one permission read per repository however many times `pick` or `nextItem` asks.
 - Never print, log or commit a token. Public repo: no local paths or account names in code, tests or docs (the fake login `engine-bot` is fine).
 - `viewerLogin` is read at most once per run (a thrown read is not cached; it is tried on the next pass).
 
@@ -69,18 +70,20 @@ Proof(auth): `loopMayTake` reads the collaborator permission of the fixed token'
 **Review risk:** high
 
 **Files:**
-- Modify: `plugin/bin/lib/engine/loop.js` (`makePicker` gains a `may` option; new `makeRepoGate`; `runLoop` builds one gate per run and passes `may` into every `makePicker` call)
+- Modify: `plugin/bin/lib/engine/loop.js` (`makePicker` gains a `may` option; new `makeRepoGate`; `runLoop` builds one gate per run, one `may` per cycle, and passes it into every `makePicker` call and onto the `loop` object as `may`)
+- Modify: `plugin/bin/engine.js` (`workLoop`'s `nextItem`: in each of the two checkpoint branches that return a held item — the accept-phase branch and the general one — add `if (loop && loop.may && !loop.may(m[1])) continue;` before the `return`; nothing else in the file changes)
 - Test: `tests/bin-lib/engine/loop.test.js` (append; in `loopWorld`, add one line so the existing loop tests keep picking: `if (!('engine-bot' in w.permissions)) w.permissions['engine-bot'] = 'write';` — `engine-bot` is the world's `user` login)
 
 **Interfaces:**
 - Consumes: Task 1's `loopMayTake`, text builders, scope prefixes, `UNREADABLE_WAIT_MS`; `events.startWait`/`events.endWait`/`events.accountName` (`./events`).
 - Produces: `makePicker({ ..., may })` — `may(repo) → boolean`, default `() => true` (unit use only; Task 2's source scan requires `runLoop` to pass it). In `pick`, `may(item.repo)` is checked **last**, after `usedRepos`, `free` and the cooldown test, so a repository is asked only when it has an item to hand out.
-- Produces: `makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' })` → `{ may(repo, github) → boolean }`. State for the run: `verdicts: Map<repo, 'ok'|'refused'>`, `unreadableSince: Map<repo, ms>`, `saidUnreadable: Set<repo>`, one memoized login (set only from a successful `viewerLogin`).
-  - cached `ok` → `true`, cached `refused` → `false`, no read.
+- Produces: `makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' })` → `{ cycle(github) → may(repo) → boolean }`. State for the run: `verdicts: Map<repo, 'ok'|'refused'>`, `unreadableSince: Map<repo, ms>`, `saidUnreadable: Set<repo>`, one memoized login (set only from a successful `viewerLogin`). Each `cycle(github)` call returns a fresh `may` with its own per-cycle `Set` of repositories found unreadable in that cycle.
+  - cached `ok` → `true`, cached `refused` → `false`, already unreadable this cycle → `false`; no read in any of the three.
   - `ok`: cache; `endWait` both scopes of the repo; clear its unreadable state; `true`.
   - `refused`: cache; `endWait` the unreadable scope; `startWait` the admin scope with the event of Global Constraints; when `written`, `out('waiting (setup): ' + text)`; `false`.
   - `unreadable`: first of a streak → record `now()` and print once `{repo}: the permission of the engine's own login there could not be read from GitHub; nothing is taken there this pass` (the existing "GitHub could not be read" kind of line, no event); when `now - since >= UNREADABLE_WAIT_MS` → `startWait` the unreadable scope with `unreadableWaitText(repo, sinceIso)`, printed when written; `false`.
-- `runLoop`: one `makeRepoGate` before the `for (;;)`; each cycle's `makePicker` gets `may: (repo) => gate.may(repo, github)` with that cycle's client.
+  - `unreadable` also adds the repo to the cycle's set.
+- `runLoop`: one `makeRepoGate` before the `for (;;)`; each cycle, after `createGithub`, `const may = gate.cycle(github)`; that cycle's `makePicker` gets `may`, and the `loop` object handed to `engineMain` gets `may` beside `pick`/`ended`/`quiet`/`cooling`/`halt`.
 
 - [ ] **Step 1: Write the failing tests** (end-to-end with `loopWorld` + `loopCli`, counting permission reads as `w.calls` gh entries whose args include `collaborators/engine-bot/permission`):
   - `AC1.1 AC1.2: under an admin fixed token the loop takes nothing in the repository, writes one setup wait, and reads once` — `w.permissions['engine-bot'] = 'admin'`, two cycles: no `planned` event, exactly one `waiting`/`setup` event with `repo === W.SLUG`, `item === null`, text containing `the loop takes nothing in ${W.SLUG}` and `admin rights`; one permission read.
@@ -92,15 +95,18 @@ Proof(auth): `loopMayTake` reads the collaborator permission of the fixed token'
   - `AC10.1 AC10.2: a restart with the admin wait open: admin again writes no second event; write ends the wait and takes the item` — two `engine run` processes over one world.
   - `AC11.1: a login changed from write to admin while the loop runs is not read again` — flip to `admin` after cycle 1; cycle 2 still takes; one read.
   - `AC12.1 AC12.2 AC12.3: unreadable for 10 minutes gives one could-not-be-read wait; the first readable pass ends it and takes the item` — `w.tick` 5 min per sleep; one event at ≥10 min with `could not be read` and the `HH:MM` of the first failure; `engine status`'s line for it (Task 3 adds the remedy; assert here only the event); then restore `write`: the wait leaves `waiting.json` and the item is planned. Also an unknown answer (`owner`) behaves the same.
+  - `AC4.2: one pass with two candidates in an unreadable repository reads the permission once` — two issues in A, permission 404, two `pick` calls in one cycle (the second after the first item ends, as `engineMain` asks again): one read in that cycle; unit test on `makeRepoGate` + `makePicker` with a counting fake github.
+  - `the loop resumes no held item in a repository without ok, and resumes it once the answer is write` — `engine once #7` to a held-with-question state under `write` (as the existing AC1.1 test does), then `engine run` under `admin`: the held item's answer is not carried out (no `decided` event) and the admin wait is written; a later `engine run` under `write` ends the wait and carries the answer out. Also an item at Accept (the accept-phase branch) under `admin` is not read.
+  - `engine once with an item held under admin still works it` — the held item, worked by `engine once #7` (no loop), is not gated: `decided` happens.
   - `Review focus: a repository whose only candidates are cooling costs no permission read` — unit test on `makePicker` with a `may` spy.
   - `Review focus: an unreadable streak that recovers before 10 minutes writes no event and resets` — unit test on `makeRepoGate` with a fake clock and fake github.
   - `Review focus: a viewerLogin that throws first is read again and cached from the success` — unit test on `makeRepoGate`.
-  - `AC9.1: every picker the loop module builds is built with the gate` — read `plugin/bin/lib/engine/loop.js` through `tests/helpers/strip-comments.js`'s `stripComments`, check `stripperVerdict` per its contract; collect every `makePicker(` call outside the function's own definition and assert each argument object contains `may:`; collect every `.pick` reference and assert it is `picker.pick` of such a picker. Go-red: removing `may:` from `runLoop`'s call turns it red (run once, revert).
+  - `AC9.1: every picker the loop module builds is built with the gate` — read `plugin/bin/lib/engine/loop.js` through `tests/helpers/strip-comments.js`'s `stripComments`, check `stripperVerdict` per its contract; collect every `makePicker(` call outside the function's own definition and assert each argument object contains `may:`; collect every `.pick` reference and assert it is `picker.pick` of such a picker; assert the `loop:` object `runLoop` hands `engineMain` carries `may`. Then read `plugin/bin/engine.js` the same way, take `workLoop`'s `nextItem` body, and assert every `return { repo: m[1]` in it is preceded in its branch by `loop.may(`. Go-red: removing `may:` from `runLoop`'s call, or either `engine.js` guard, turns it red (run each once in a scratch copy, revert).
   - Guard discrimination: for each verdict branch of `makeRepoGate.may`, its test fails when that branch's line is deleted (state the mutation in the test's comment; prove each once).
 - [ ] **Step 2: Run** `node --test tests/bin-lib/engine/loop.test.js` — Expected: FAIL (the new tests), existing pass.
-- [ ] **Step 3: Implement** `makePicker`'s `may`, `makeRepoGate`, and `runLoop`'s wiring in `loop.js`; add `makeRepoGate` to the exports.
-- [ ] **Step 4: Run** `node --test tests/bin-lib/engine/loop.test.js tests/bin-lib/engine/engine-cli.test.js tests/bin-lib/engine/status.test.js` — Expected: PASS.
-- [ ] **Step 5: Commit** `git add plugin/bin/lib/engine/loop.js tests/bin-lib/engine/loop.test.js` then `git commit -m "Take nothing in a repository where the loop's fixed token has admin rights (#6455)"`.
+- [ ] **Step 3: Implement** `makePicker`'s `may`, `makeRepoGate`, and `runLoop`'s wiring in `loop.js`; add `makeRepoGate` to the exports; add the two guard lines in `engine.js`.
+- [ ] **Step 4: Run** `node --test tests/bin-lib/engine/loop.test.js tests/bin-lib/engine/engine-cli.test.js tests/bin-lib/engine/status.test.js tests/bin-lib/engine/accept.test.js tests/bin-lib/engine/once.test.js` — Expected: PASS.
+- [ ] **Step 5: Commit** `git add plugin/bin/lib/engine/loop.js plugin/bin/engine.js tests/bin-lib/engine/loop.test.js` then `git commit -m "Take nothing in a repository where the loop's fixed token has admin rights (#6455)"`.
 
 ### Task 3: `engine status` line and the setup document
 
