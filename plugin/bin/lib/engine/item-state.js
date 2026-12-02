@@ -174,6 +174,13 @@ function cutAtLine(text, max) {
 // `asking` names the question before it is posted and the move clears it: a kill between the two leaves a posted question
 // with no hold, which the next pass withdraws (withdrawAsking) before it goes on; a hold raised again then asks anew.
 const PRINT_LINE_MAX = 300;
+// A line printed with its columns kept (s.say would collapse them): made printable and cut at PRINT_LINE_MAX. The caller
+// scrubs it when it needs scrubbing.
+function printLine(s, line) {
+  if (!s.deps.print) return;
+  const shown = printable(line);
+  s.deps.print(shown.length > PRINT_LINE_MAX ? `${shown.slice(0, PRINT_LINE_MAX - 3)}...` : shown);
+}
 function hold(s, desc) {
   const { reason, where = IMPLEMENT, found, extra = {} } = desc;
   if (!shapes.HELD_REASONS.includes(reason)) throw new Error(`${reason} is not a held reason`);
@@ -197,9 +204,7 @@ function hold(s, desc) {
   // the question's own lines keep their columns (s.say would collapse them); the marker line is the comment's alone
   const lines = asked.text.split('\n');
   for (const line of lines.slice(0, -1)) {
-    if (line.trim() === '' || !s.deps.print) continue;
-    const shown = printable(`#${s.number}  ${line}`);
-    s.deps.print(shown.length > PRINT_LINE_MAX ? `${shown.slice(0, PRINT_LINE_MAX - 3)}...` : shown);
+    if (line.trim() !== '') printLine(s, `#${s.number}  ${line}`);
   }
   return { end: 'held', reason, text: one };
 }
@@ -230,5 +235,5 @@ function faulted(s, reason, text, { stop = false } = {}) {
 
 module.exports = {
   MACHINE, SetupFault, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
-  endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, closePullIfOpen, faulted,
+  endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, closePullIfOpen, faulted, cutAtLine, HELD_EVENT_MAX, printLine,
 };

@@ -21,11 +21,22 @@ const WORDS = freezeAll({
     usage: '/answer change <note>',
     withPr: 'close the pull request; back to Build with your note, then Test, Review and Merge again',
     withoutPr: 'back to Build with your note, then Test, Review and Merge again',
+    accepting: 'the issue is opened again; back to Build with your note, on a fresh branch from main;\na second pull request follows',
+    again: 'have a build undo it, with your note',
   },
   stop: {
     usage: '/answer stop',
     withPr: 'close the pull request and remove `ready`: the item returns to Shape. The branch is kept.',
     withoutPr: 'remove `ready`: the item returns to Shape. A branch the engine pushed is kept.', // a hold at Build may come before any push
+  },
+  accept: {
+    usage: '/answer accept',
+    accepting: 'the item is done',
+    again: 'leave it in',
+  },
+  'take-out': {
+    usage: '/answer take-out <note>',
+    accepting: 'the engine reverts the merge through a pull request, opens the issue again,\nremoves `ready`, and the item returns to Shape',
   },
 });
 
@@ -56,13 +67,13 @@ function parseAnswer(body, offers) {
   const note = [afterWord, ...lines.slice(1)].join('\n').trim();
   if (note === '') return { kind: 'unusable', why: `${word} needs a note` };
   if (note.length > NOTE_MAX) {
-    return { kind: 'unusable', why: `the note is ${note.length} characters; the limit is ${NOTE_MAX}` };
+    return { kind: 'unusable', why: `the note is ${note.length} characters; the limit is ${NOTE_MAX}`, length: note.length };
   }
   return { kind: 'answer', word, note };
 }
 
 function takesLine(offers) {
-  const usages = Object.keys(WORDS).filter((w) => offers.includes(w)).map((w) => WORDS[w].usage);
+  const usages = [...new Set(offers)].filter(isWord).map((w) => WORDS[w].usage); // in the offers' order, each once, words only
   return `This question takes: ${usages.join(', ')}.`;
 }
 
@@ -138,14 +149,18 @@ function readComment(github, slug, c, offers) {
   if (edited(c)) return { kind: 'edited' };
   return parsed;
 }
-// Whether the next pass of a held item with a pending question carries out an answer from its issue: one comment of
-// answerBatch that readComment reads as an answer. For `engine status` and the pause line, read while no engine carries
-// anything out (storyboard 2: an answer written while no engine runs waits on the issue). A failed read of the engine's
-// own account or the comments throws (GithubError); a permission that cannot be read is not an answer, as in carry.
+// Whether the next pass of an item with a pending question, held or waiting at Accept, carries out an answer from its issue:
+// one comment of answerBatch that readComment reads as an answer, or, at Accept, a verdict label of v6's an admin put on
+// (accept.js labelVerdict, the waiting pass's own reading). For `engine status` and the pause line, read while no engine
+// carries anything out (storyboard 2: an answer written while no engine runs waits on the issue). A failed read of the
+// engine's own account, the comments or the labels throws (GithubError); a permission that cannot be read is not an answer,
+// as in carry. accept.js is required when first called: it loads this file.
 function answerWaits(github, slug, number, cp) {
-  if (!cp || !cp.held || !cp.question) return false;
+  if (!cp || !cp.question || !(cp.held || lazy().checkpoint.atAccept(cp))) return false;
   const me = pulls.viewerLogin(github);
-  return answerBatch(pulls.comments(github, slug, number), cp, me).some((c) => readComment(github, slug, c, cp.question.offers).kind === 'answer');
+  const all = pulls.comments(github, slug, number);
+  if (answerBatch(all, cp, me).some((c) => readComment(github, slug, c, cp.question.offers).kind === 'answer')) return true;
+  return !cp.held && require('./accept').labelVerdict(github, slug, number, cp, all, me).verdict !== null;
 }
 // The step the hold was raised at (the question's `where`); a question written before it had one, the item's last step.
 const whereOf = (cp) => {
@@ -193,7 +208,8 @@ function handAction(s, cp) {
     const pr = pulls.pull(s.github, s.slug, cp.pr);
     if (pr.merged && counts(pr.mergedBy)) {
       replyOnce(`merged-pr${cp.pr}`, REPLY.handMerged);
-      state.mv(s, { held: null, question: null, mergeCommit: pr.mergeCommit, last: { ...shapes.STEPS.LAND, try: 1 } }, decidedEvent(where, 'merge'));
+      // merged by hand: no land of the engine's read the guarded files, so none is recorded (Accept says so)
+      state.mv(s, { held: null, question: null, mergeCommit: pr.mergeCommit, guardedTouched: null, squashedByEngine: false, last: { ...shapes.STEPS.LAND, try: 1 } }, decidedEvent(where, 'merge'));
       s.say(s.scrub(`pull request #${cp.pr} was merged by hand: taken as merge`));
       return { taken: true, out: null };
     }
@@ -369,4 +385,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided };
+module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, replier, decidedEvent };

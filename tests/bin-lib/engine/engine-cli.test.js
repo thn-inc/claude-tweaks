@@ -149,9 +149,9 @@ test('the named list resumes: a second engine once takes the items not yet taken
   assert.strictEqual(await engine.run(['once'], second.deps), 0, text(second.out));
   assert.strictEqual(w.launches.length, 2);
   assert.deepStrictEqual(JSON.parse(readText(path.join(w.dir, 'named-items.json'))).map((e) => e.taken), [true, true]);
-  // typed again with nothing left: it holds nothing and exits at once
+  // typed again with nothing left to take: it reads both Accept items' answers and exits 1, as for a held item
   const third = cli(w);
-  assert.strictEqual(await engine.run(['once'], third.deps), 0);
+  assert.strictEqual(await engine.run(['once'], third.deps), 1);
   assert.strictEqual(w.launches.length, 2);
 });
 
@@ -266,7 +266,7 @@ test('a held item is read again for its answers by a bare engine once, runs no w
   assert.deepStrictEqual([w.launches.length, second.state.slept.length], [1, 0]);
 });
 
-test('a held item named again says why it is held, exit 1; a merged one says so, exit 0; neither runs again', async (t) => {
+test('a held item named again says why it is held, exit 1; one waiting at Accept says so, exit 1; neither runs again', async (t) => {
   const w = world(t);
   w.queue.push({ ...edit(), card: cardText('gap', { open: 'Which?', reading: 'this' }) });
   assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 0);
@@ -286,9 +286,9 @@ test('a held item named again says why it is held, exit 1; a merged one says so,
   w2.queue.push(edit());
   assert.strictEqual(await engine.run(['once', '#7'], cli(w2).deps), 0);
   const done = cli(w2);
-  assert.strictEqual(await engine.run(['once', '#7'], done.deps), 0);
-  // since #6386 a reviewed item goes on through Merge in the same run, and waits at Accept
-  assert.deepStrictEqual(done.out.slice(1), ['#7 merged; waiting at Accept\n']);
+  assert.strictEqual(await engine.run(['once', '#7'], done.deps), 1);
+  // since #6387 an item at Accept is read like a held item with a question: its answers are read, and the exit is 1
+  assert.deepStrictEqual(done.out.slice(1), ['#7 held (accept): waiting at Accept for your answer on the issue\n']);
   assert.strictEqual(w2.launches.length, 1);
 });
 
@@ -314,15 +314,17 @@ test('a kill between the write that holds or ends an item and its event: a bare 
     const pending = await killedAtLastEvent(t, w, isLast);
     if (key === 'held') assert.ok(w.cp().held);
     else assert.deepStrictEqual(w.cp().last, { station: 'merge', step: 'clean-up', try: 1 });
-    // a held item's answers are read again (exit 1, it waits for a person); a merged one is not touched
+    // a held item's answers are read again (exit 1, it waits for a person); a merged one replays its clean-up event and then
+    // asks for acceptance in the same run (exit 0), and the next run reads that question (exit 1)
     const code = key === 'held' ? 1 : 0;
-    const before = [w.launches.length, w.testRuns.length, ...(key === 'held' ? [] : [w.reads.length])];
+    const before = [w.launches.length, w.testRuns.length];
     const bare = cli(w);
     assert.strictEqual(await engine.run(['once'], bare.deps), code, text(bare.out));
-    assert.deepStrictEqual(w.events().slice(-1), [pending], key);
+    assert.deepStrictEqual(w.events().slice(key === 'held' ? -1 : -2, key === 'held' ? undefined : -1), [pending], key);
+    if (key !== 'held') assert.deepStrictEqual(w.events().slice(-1).map((e) => [e.kind, e.station, e.step]), [['held', 'accept', 'ask']]);
     assert.strictEqual(w.cp().pending, undefined);
-    assert.deepStrictEqual([w.launches.length, w.testRuns.length, ...(key === 'held' ? [] : [w.reads.length])], before, 'nothing is started');
-    assert.strictEqual(await engine.run(['once'], cli(w).deps), code);
+    assert.deepStrictEqual([w.launches.length, w.testRuns.length], before, 'nothing is started');
+    assert.strictEqual(await engine.run(['once'], cli(w).deps), 1);
     assert.strictEqual(w.events().filter((e) => e.key === pending.key).length, 1);
   }
 });
@@ -413,7 +415,8 @@ test('an item keeps the host it was named on: handed over from another host it i
   w.queue.push(edit());
   assert.strictEqual(await engine.run(['once'], cli(w, onGhe).deps), 0);
   assert.strictEqual(w.cp().reviewed, true);
-  assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 0);
+  // it waits at Accept now (#6387): named again, its answers are read, and the exit is 1
+  assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 1);
   assert.ok(!('host' in named()[0]));
   // a request with a host that is no host name is removed, not taken
   fs.writeFileSync(path.join(w.dir, 'requests', '000000000000001-aaaaaaaa.json'), JSON.stringify({ repo: SLUG, numbers: [9], host: 'a b' }));
@@ -571,7 +574,8 @@ test('a saved request for a repository name that cannot be worked is said once, 
   assert.strictEqual(first.out.filter((l) => l.includes('a/b$c#3')).length, 1);
   assert.strictEqual(w.cp().reviewed, true);
   const later = cli(w);
-  assert.strictEqual(await engine.run(['once'], later.deps), 0, text(later.out));
+  // #7 waits at Accept (#6387): a later start reads its answers, and the exit is 1
+  assert.strictEqual(await engine.run(['once'], later.deps), 1, text(later.out));
 });
 
 test('a request written as the running engine lets go of its lock is not lost: the command becomes the engine, or the engine takes it', async (t) => {
@@ -592,7 +596,8 @@ test('a request written as the running engine lets go of its lock is not lost: t
   w2.queue.push(edit('seven'), edit('eight'));
   let wrote = false;
   const b = cli(w2, { onSignal: () => () => { if (!wrote) { wrote = true; request(w2, { numbers: [8] }); } } });
-  assert.strictEqual(await engine.run(['once', '#7'], b.deps), 0, text(b.out));
+  // the engine starts its loop again for the request: #7, at Accept by then, is read as a held item (#6387), so the exit is 1
+  assert.strictEqual(await engine.run(['once', '#7'], b.deps), 1, text(b.out));
   assert.ok(text(b.out).includes('#8 admitted'));
   assert.deepStrictEqual(fs.readdirSync(path.join(w2.dir, 'requests')), []);
   assert.strictEqual(b.out.filter((l) => l.startsWith('no engine is running')).length, 1);
@@ -618,7 +623,8 @@ test('a bad request that cannot be removed does not keep the engine up', chmodDe
   const { deps, out } = cli(w, { onSignal: () => () => { turns++; assert.ok(turns < 5, 'the engine goes on for ever'); } });
   let code;
   try { code = await engine.run(['once', '#7'], deps); } finally { fs.chmodSync(folder, 0o700); }
-  assert.deepStrictEqual([code, turns], [0, 2], text(out));
+  // the second start reads #7's Accept question (#6387): exit 1, and the same two turns
+  assert.deepStrictEqual([code, turns], [1, 2], text(out));
 });
 
 test('realDeps carries every seam run uses, and the verbs are a table', () => {

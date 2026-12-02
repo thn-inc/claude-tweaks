@@ -60,6 +60,12 @@ function grant({ events, labels, mergeGrantsFrom, permissionOf }) {
   return pass(`${LABEL} on the issue, put on by an account with admin rights on ${date}, on or after the card's merge-grants-from`);
 }
 
+// The newest of a commit's runs (pulls.runsFor rows), by id; null for none. Merge's ci step and a take-out's revert
+// (take-out.js) read the same run.
+const latest = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b : a), null);
+// The setup wait for a workflow that starts on a push: Merge's and a take-out's revert say the same.
+const PUSH_WAIT = 'the card\'s workflow starts on a push; the engine needs CI that starts on a pull request';
+
 // The jobs of a run read against the job the card names: -> { state: 'pending' | 'green' | 'red', failing: job|null }.
 function ciVerdict({ run, jobs, job }) {
   if (!run || run.status !== 'completed') return { state: 'pending', failing: null };
@@ -147,4 +153,4 @@ function check(inputs) {
   return rows.map(([name, r]) => ({ name, ...r }));
 }
 
-module.exports = { grant, ciGreen, ciVerdict, noConflict, noGuarded, noScreen, noOpenFindingFact, partHash, check };
+module.exports = { latest, PUSH_WAIT, grant, ciGreen, ciVerdict, noConflict, noGuarded, noScreen, noOpenFindingFact, partHash, check };

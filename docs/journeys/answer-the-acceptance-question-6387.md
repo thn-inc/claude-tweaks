@@ -1,0 +1,90 @@
+---
+files:
+  - plugin/bin/lib/engine/accept.js
+  - plugin/bin/lib/engine/take-out.js
+  - plugin/bin/lib/engine/answers.js
+  - plugin/bin/lib/engine/merge.js
+  - plugin/bin/lib/engine/status.js
+  - plugin/bin/lib/engine/admit.js
+  - plugin/bin/lib/engine/end.js
+  - plugin/bin/lib/engine/workspace.js
+  - plugin/bin/lib/engine/checkpoint.js
+  - plugin/bin/lib/engine/pulls.js
+  - plugin/bin/engine.js
+  - tests/bin-lib/engine/accept.test.js
+---
+
+# Answer the Acceptance Question on a Merged Item
+
+**Persona:** the maintainer of a repository the engine works in. An item the engine built has merged: its issue is closed and unclaimed, and the change is already on main. The maintainer reads the issue on GitHub from a phone or a browser, days later perhaps, away from the terminal.
+**Goal:** give the item's last verdict — keep it, send it back with a note, or take it out — with one comment on the issue, and have the engine carry it out without touching a branch or the terminal.
+**Entry point:** the engine's acceptance comment on the closed issue, and the `accept:pending` label beside it.
+**Success state:** one reply on the issue saying what was done (`Accepted. #N is done.`, or that a change or a take-out was carried out); the label reads `accept:approved`, or the item is back at Build on a fresh branch, or a revert is merged and the issue is open again without `ready`; `engine status` no longer lists the item as waiting.
+
+## Steps
+
+### 1. Read the acceptance question
+- **URL:** the closed issue. The engine's comment starts `Built by the engine and already on main: pull request #{n}, merged as {sha7}` with the diff link, then the route line, what changed, what was decided, the review's notes and outside defects, the guarded files touched, and the three answers.
+- **Action:** read it. When the reviewer read either of its first two readings as yes, that reading is the first line, marked `That is a model's reading and not a check.`
+- **Should feel:** like a closing summary you can judge in a minute — the pull request, the merge commit and the diff are one click away, and nothing needs to be done today.
+- **Should understand:**
+  - The change is already on main; this question decides whether it stays.
+  - Nothing is accepted by silence: the item waits as `accept:pending` for as long as it takes, and `engine status` lists it under waiting for you with its age.
+  - The answer is carried out when the engine next runs on the machine, and it replies when it has.
+- **Red flags:**
+  - A question on an issue whose merge did not happen.
+  - A second acceptance question for the same merge.
+  - A model's reading presented as a check.
+
+### 2. Accept
+- **URL:** the issue
+- **Action:** the **maintainer**, with admin rights, comments `/answer accept` as the first line.
+- **Should feel:** final. One line back, and the item is done.
+- **Should understand:**
+  - The engine sets `accept:approved`, removes `accept:pending`, replies once and records the verdict; the hub stops showing the item as waiting.
+  - v6's own acceptance counts too: `accept:approved` put on by an admin is taken as `accept`; `accept:changes-requested` put on by an admin ends the item as it stands. A label put on before the question was posted, by a non-admin, or by the engine itself is never a verdict.
+- **Red flags:**
+  - `accept:pending` left beside `accept:approved`.
+  - A verdict taken from a non-admin's comment or label.
+  - Two `Accepted` replies after a restart.
+
+### 3. Send it back with a note
+- **URL:** the issue
+- **Action:** the **maintainer** comments `/answer change <note>` (the note at most 2,000 characters).
+- **Should feel:** like reopening a ticket with one sentence of direction — the engine does the rest.
+- **Should understand:**
+  - The engine claims the item first, then opens the issue again, so no other lane can take it in between; then it starts a fresh branch `item/{N}-{run+1}` from main and builds with the note. Test, Review, Merge and Accept follow again, with the trip count back at zero.
+  - A note over 2,000 characters gets one reply asking for a shorter one, and nothing else happens.
+  - If the item's `auto:build` grant was removed, or another run holds the issue, or the issue cannot be opened again, the engine replies once that the answer was not carried out and the question stays.
+- **Red flags:**
+  - The issue reopened before the claim was written.
+  - A second branch number after a restart.
+  - "Carried out" followed by a close for a removed grant.
+
+### 4. Take it out
+- **URL:** the issue, then the revert pull request it names
+- **Action:** the **maintainer** comments `/answer take-out <note>`.
+- **Should feel:** safe. The revert goes through its own pull request and CI run before anything lands, and nothing is forced.
+- **Should understand:**
+  - The engine opens a revert pull request from `revert/{N}-{run}` with the note in its body, waits for that pull request's own CI run, merges it, removes `ready` and `accept:pending` while the issue is still closed, opens the issue again, and replies once naming the revert pull request and its merge commit. The item returns to Shape.
+  - Each step is recorded before the next starts, so a restart goes on from the step it reached and repeats none.
+  - A pull request merged by hand as more than one commit is never partly reverted: the engine says it has no record of making the merge as one squash commit and asks again.
+  - A revert pull request merged by hand — while the engine waits for its CI run, or after a red run left the second question — is read back, and the take-out goes on from the merge; an answer then waiting is not carried out. One merged at another commit than the engine's revert is a fault of the setup, never recorded as the take-out.
+- **Red flags:**
+  - A revert merged before its own CI run is green.
+  - `ready` still on the reopened issue.
+  - A second revert pull request, merge or reopen after a restart.
+
+### 5. Answer the second question when a take-out cannot land
+- **URL:** the issue. The engine's second question starts `The merge of #N can no longer be taken out cleanly: …` (naming the merges that changed the same lines), or `The merge of #N cannot be taken out: main no longer carries this change, so a revert would change nothing.`, or says why the revert did not land (a red CI run, no run within ten minutes, GitHub refusing the merge, the revert pull request closed without a merge).
+- **Action:** the **maintainer** answers `/answer change <note>` (have a build undo it) or `/answer accept` (leave it in).
+- **Should feel:** informed — the engine says what stopped it and leaves the choice to you.
+- **Should understand:**
+  - An unclean revert, or one main no longer needs, changes nothing on GitHub but the question; a revert pull request that did not land is left open for reading until the answer, then closed with its branch.
+  - Rate limits and transient errors are retried, not turned into a question.
+- **Red flags:**
+  - A question claiming a CI failure when no run happened.
+  - An open revert pull request left behind after the answer.
+
+## Origin
+- Created during the build of #6387 (run `2026-12-01T160402-record-6387`). That build added the Accept station: the acceptance question on the closed issue, the `accept`, `change` and `take-out` answers, v6's verdict labels, the second question for a take-out that cannot land, and the pending list in `engine status`.

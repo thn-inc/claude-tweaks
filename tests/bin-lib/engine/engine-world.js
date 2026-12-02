@@ -119,6 +119,7 @@ function world(t, opts = {}) {
     // GitHub reports no mergeability for a closed pull request
     head: { sha: headOf(pr), ref: pr.head || null }, base: { ref: 'trunk' }, mergeable: pr.state === 'closed' ? null : (pr.mergeable === undefined ? true : pr.mergeable),
     mergeable_state: pr.state === 'closed' ? 'unknown' : (pr.mergeableState || 'clean'), created_at: pr.createdAt || null, html_url: `https://${HOST}/${SLUG}/pull/${pr.number}`, draft: pr.draft === true,
+    ...(Number.isInteger(pr.commits) ? { commits: pr.commits } : {}),
   });
   // The pull request's files: its own `files` when a test set them, else the real diff of its branch against trunk.
   const filesOf = (pr) => {
@@ -158,7 +159,23 @@ function world(t, opts = {}) {
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(p);
       // a GET of the labels (issues.js's issueLabels, --paginate --slurp): the issue's labels as one page of label objects
       if (m && method === 'GET' && !m[2]) { w.labelReads = (w.labelReads || 0) + 1; const i = w.issues.get(Number(m[1])); return ok(JSON.stringify([(i ? i.labels : []).map((name) => ({ name }))])); }
-      if (m) { w.labels.push({ method, number: Number(m[1]), label: m[2] ? decodeURIComponent(m[2]) : fields['labels[]'] }); return ok('[]'); }
+      if (m) {
+        const label = m[2] ? decodeURIComponent(m[2]) : fields['labels[]'];
+        w.labels.push({ method, number: Number(m[1]), label });
+        // opt-in (labelsTrack): a label write changes the issue's labels, as GitHub's does
+        const tracked = w.labelsTrack ? w.issues.get(Number(m[1])) : null;
+        if (tracked && method === 'POST' && !tracked.labels.includes(label)) tracked.labels = [...tracked.labels, label];
+        if (tracked && method === 'DELETE') tracked.labels = tracked.labels.filter((l) => l !== label);
+        return ok('[]');
+      }
+      // PATCH of an issue (pulls.reopenIssue): its state, upper-cased as the issue reads carry it; `reopenDown` is a 502
+      m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)$/.exec(p);
+      if (m && method === 'PATCH') {
+        if (w.reopenDown) return bad('gh: Server Error (HTTP 502)');
+        const i = w.issues.get(Number(m[1]));
+        if (i && fields.state) i.state = String(fields.state).toUpperCase();
+        return ok('{}');
+      }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(p);
       if (m && method === 'GET') {
         if (w.commentReadsDown) return bad('gh: Server Error (HTTP 502)');
@@ -201,7 +218,9 @@ function world(t, opts = {}) {
         if (!pr) return bad('gh: Not Found (HTTP 404)');
         if (w.mergeRefused) return bad(`gh: ${w.mergeRefused} (HTTP 405)`);
         if (fields.sha !== (pr.headAtMerge || headOf(pr))) return bad('gh: Head branch was modified. Review and try the merge again. (HTTP 409)');
-        Object.assign(pr, { state: 'closed', merged: true, mergeCommit: sha(), mergeTitle: fields.commit_title, mergeMethod: fields.merge_method });
+        if (w.onMerge) w.onMerge(pr); // a test's hook: what the merge changes on the default branch
+        // merged by the engine's own account, as GitHub's merged_by reports it
+        Object.assign(pr, { state: 'closed', merged: true, mergedBy: { login: 'engine-bot', type: 'Bot' }, mergeCommit: sha(), mergeTitle: fields.commit_title, mergeMethod: fields.merge_method });
         return ok(JSON.stringify({ merged: true, sha: pr.mergeCommit, message: 'Pull Request successfully merged' }));
       }
       m = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(p);

@@ -862,6 +862,103 @@ test('the clone call keeps its empty hooks directory inside the item folder: ite
   assert.ok(fs.existsSync(path.join(w.itemDir, 'empty-hooks')));
 });
 
+// ---- revertOnto / pushRevert ----
+// The merge of item 7: a squash commit on trunk touching src/a.js. Returns { before, merge }.
+function squashed(w, text = 'merged\n') {
+  fs.mkdirSync(path.join(w.seed, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(w.seed, 'src', 'a.js'), 'one\n');
+  w.sh(w.seed, 'add', '-A');
+  w.sh(w.seed, 'commit', '-m', 'Add a');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  const before = w.base();
+  fs.writeFileSync(path.join(w.seed, 'src', 'a.js'), text);
+  w.sh(w.seed, 'commit', '-am', 'Change a (#7)');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  return { before, merge: w.base() };
+}
+const revertArgs = (w, merge, single = true) => ({ exec: w.exec, github: w.github, slug: SLUG, itemDir: w.itemDir, number: 7, run: 1, baseRef: 'trunk', mergeCommit: merge, single });
+
+test('revertOnto reverts a squash commit on a revert/{N}-{run} branch and pushRevert pushes it', (t) => {
+  const w = world(t);
+  const { before, merge } = squashed(w);
+  assert.strictEqual(ws.revertBranchName(7, 1), 'revert/7-1');
+  const res = ws.revertOnto(revertArgs(w, merge));
+  assert.strictEqual(res.state, 'reverted');
+  assert.strictEqual(res.branch, 'revert/7-1');
+  assert.strictEqual(res.commit, ws.headAt(w.ctx(res.workDir)));
+  assert.strictEqual(w.sh(res.workDir, 'rev-parse', `${res.commit}^{tree}`), w.sh(w.bare, 'rev-parse', `${before}^{tree}`));
+  assert.strictEqual(w.sh(res.workDir, 'show', '-s', '--format=%an <%ae>', res.commit), `${ws.ENGINE_IDENTITY.name} <${ws.ENGINE_IDENTITY.email}>`);
+  assert.strictEqual(w.sh(res.workDir, 'show', '-s', '--format=%cn <%ce>', res.commit), `${ws.ENGINE_IDENTITY.name} <${ws.ENGINE_IDENTITY.email}>`);
+  assert.deepStrictEqual(ws.pushRevert({ ...w.ctx(res.workDir), branch: res.branch }), { pushed: true });
+  assert.strictEqual(w.remoteBranch('revert/7-1'), res.commit);
+  assert.ok(w.calls.filter((c) => sub(c) === 'push').every((c) => !c.args.some((a) => /^(?:--force|-f|--force-with-lease)/.test(a))));
+});
+
+test('revertOnto names the commits since that touched the conflicting files and leaves no revert in progress', (t) => {
+  const w = world(t);
+  const { merge } = squashed(w);
+  fs.writeFileSync(path.join(w.seed, 'src', 'a.js'), 'later\n');
+  w.sh(w.seed, 'commit', '-am', 'Other change (#19)');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  const res = ws.revertOnto(revertArgs(w, merge));
+  assert.strictEqual(res.state, 'conflict');
+  assert.deepStrictEqual(res.files, ['src/a.js']);
+  assert.strictEqual(res.since[0].subject, 'Other change (#19)');
+  assert.match(res.since[0].sha, /^[0-9a-f]{40}$/);
+  const workDir = path.join(w.itemDir, 'work');
+  assert.strictEqual(fs.existsSync(path.join(workDir, '.git', 'REVERT_HEAD')), false);
+  assert.strictEqual(w.sh(workDir, 'status', '--porcelain'), '');
+});
+
+test('revertOnto reverts a merge commit (two parents) against its first parent: the tree is the mainline\'s', (t) => {
+  const w = world(t);
+  squashed(w);
+  const mainline = w.base();
+  w.sh(w.seed, 'checkout', '-b', 'topic');
+  fs.writeFileSync(path.join(w.seed, 'b.txt'), 'topic b\n');
+  w.sh(w.seed, 'commit', '-am', 'topic one');
+  fs.writeFileSync(path.join(w.seed, 'a.txt'), 'topic a\n');
+  w.sh(w.seed, 'commit', '-am', 'topic two');
+  w.sh(w.seed, 'checkout', 'trunk');
+  w.sh(w.seed, 'merge', '--no-ff', '-m', 'Merge pull request #50 from topic', 'topic');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  const merge = w.base();
+  // a merge commit is reverted whether or not the caller vouches for a single commit
+  for (const single of [true, false]) {
+    const res = ws.revertOnto(revertArgs(w, merge, single));
+    assert.strictEqual(res.state, 'reverted', String(single));
+    assert.strictEqual(w.sh(res.workDir, 'rev-parse', `${res.commit}^{tree}`), w.sh(w.bare, 'rev-parse', `${mainline}^{tree}`));
+    assert.ok(w.calls.some((c) => sub(c) === 'revert' && c.args.join(' ').includes('-m 1')));
+  }
+});
+
+test('revertOnto reverts a one-parent commit only when the caller vouches it is the whole pull request', (t) => {
+  const w = world(t);
+  const { merge } = squashed(w);
+  const before = w.calls.length;
+  assert.deepStrictEqual(ws.revertOnto(revertArgs(w, merge, false)), { state: 'not-single', parents: 1 });
+  assert.deepStrictEqual(w.calls.slice(before).filter((c) => sub(c) === 'revert'), [], 'no revert run');
+  assert.strictEqual(w.remoteBranch('revert/7-1'), null, 'nothing pushed');
+});
+
+test('revertOnto: a revert that fails with no conflicted path is git-failed', (t) => {
+  const w = world(t);
+  const { merge } = squashed(w);
+  const exec = stubbed(w, 'revert', exited(128, 'fatal: bad revision'));
+  assert.throws(() => ws.revertOnto({ ...revertArgs(w, merge), exec }), (e) => e.name === 'WorkspaceError' && e.code === 'git-failed' && /^git revert failed: /.test(e.message));
+});
+
+test('revertOnto refuses a merge commit that is not a full object id', (t) => {
+  const w = world(t);
+  assert.throws(() => ws.revertOnto(revertArgs(w, '--abbrev')), (e) => e.code === 'bad-argument');
+});
+
+test('pushRevert refuses an item branch', (t) => {
+  const w = world(t);
+  const r = w.make();
+  assert.throws(() => ws.pushRevert({ ...w.ctx(r.workDir), branch: r.branch }), (e) => e.code === 'bad-argument');
+});
+
 // ---- updateFromBase ----
 // A branch with one pushed commit of its own, and a default branch that moved on afterwards.
 function branched(w, file, content) {

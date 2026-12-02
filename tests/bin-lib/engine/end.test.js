@@ -39,7 +39,7 @@ const closing = (w) => w.comments.filter((c) => c.body.startsWith('The engine ha
 const stoppedEvents = (w) => w.events().filter((e) => e.kind === 'stopped');
 const readyRemovals = (w) => w.labels.filter((l) => l.method === 'DELETE' && l.label === LABELS.READY);
 
-for (const reason of ['stop', 'grant-removed', 'take-out']) {
+for (const reason of ['stop', 'grant-removed']) {
   test(`AC9: every end without a merge leaves the same things (${reason})`, (t) => {
     const { w, s } = seeded(t);
     const r = endFor(s, reason);
@@ -60,6 +60,31 @@ for (const reason of ['stop', 'grant-removed', 'take-out']) {
     assert.strictEqual(readyRemovals(w).length, reason === 'stop' ? 1 : 0);
   });
 }
+
+test('a take-out end names the revert and its merge, closes no pull request and stops at accept · ask', (t) => {
+  const MERGED = '9c1e2b3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const REVERTED = '7d5a0e4bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const { w, s } = seeded(t, {
+    extra: {
+      question: null, mergeCommit: MERGED, last: { station: 'merge', step: 'clean-up', try: 1 },
+      takeOut: { step: 'reopened', branch: 'revert/7-1', commit: 'c'.repeat(40), answer: 1001, note: 'not this', pr: 60, mergeCommit: REVERTED },
+    },
+  });
+  w.pulls.set(52, { state: 'closed', merged: true });
+  const r = endFor(s, 'take-out');
+  assert.deepStrictEqual(r, { end: 'stopped', reason: 'take-out', text: 'taken out: the revert of 9c1e2b3 merged as 7d5a0e4' });
+  assert.deepStrictEqual(w.comments.filter((c) => c.body.startsWith('The engine has')).map((c) => c.body), [[
+    'The engine has taken this item out at Accept: pull request #60 reverted 9c1e2b3 and was merged as 7d5a0e4.',
+    '`ready` is removed: the item returns to Shape.',
+    'If it is admitted again, it starts on a fresh branch from main.',
+  ].join('\n')]);
+  assert.deepStrictEqual(w.pullPatches, [], 'the item\'s own merged pull request is not closed');
+  assert.deepStrictEqual(stoppedEvents(w).map((e) => [e.reason, e.station, e.step]), [['take-out', 'accept', 'ask']]);
+  assert.strictEqual(readyRemovals(w).length, 0, 'Accept took ready off before the end');
+  assert.strictEqual(JSON.parse(w.blobs.get('claims/issue-7.json').content).released, true);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.ok(w.lines.some((l) => l.endsWith(' taken out: the revert of 9c1e2b3 merged as 7d5a0e4')), w.lines.join('\n'));
+});
 
 test('an end with no question names the last step, and one never pushed names no branch', (t) => {
   const { w, s } = seeded(t, { pr: null, extra: { question: null, pushed: false } });
