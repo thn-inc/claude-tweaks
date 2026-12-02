@@ -376,6 +376,10 @@ function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
     if (written) out(`waiting (setup): ${text}`);
   };
   const endWait = (scope) => events.endWait({ dir, scope, now, account });
+  const endSetupWaits = (repo) => {
+    endWait(`${ADMIN_SCOPE_PREFIX}${repo}`);
+    endWait(`${UNREADABLE_SCOPE_PREFIX}${repo}`);
+  };
   return {
     cycle(github) {
       pass++;
@@ -386,8 +390,7 @@ function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
         const r = loopMayTake({ github, slug: repo, tokenKind, login });
         if (r.verdict === 'ok') {
           // cached only once its wait writes succeeded: a throw ends `engine run` (exit 1) and leaves the next pass to read again
-          endWait(`${ADMIN_SCOPE_PREFIX}${repo}`);
-          endWait(`${UNREADABLE_SCOPE_PREFIX}${repo}`);
+          endSetupWaits(repo);
           verdicts.set(repo, 'ok');
           return true;
         }
@@ -412,8 +415,7 @@ function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
     },
     // a repository taken off repositories.json: its loop waits end and what the gate knew of it is dropped
     forget(repo) {
-      endWait(`${ADMIN_SCOPE_PREFIX}${repo}`);
-      endWait(`${UNREADABLE_SCOPE_PREFIX}${repo}`);
+      endSetupWaits(repo);
       verdicts.delete(repo);
       unreadableSince.delete(repo);
       lastUnreadable.delete(repo);
