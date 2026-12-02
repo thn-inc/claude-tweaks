@@ -14,6 +14,8 @@ const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const paths = require(path.join(LIB, 'engine', 'paths'));
 const claim = require(path.join(LIB, 'engine', 'claim'));
+const { POLICY_PATH } = require(path.join(LIB, 'engine', 'admit'));
+const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { phaseOf } = require(path.join(LIB, 'engine', 'checkpoint'));
 const { world, runWith, cardText, SLUG } = require('./engine-world');
 
@@ -86,7 +88,7 @@ const everyStep = (cases) => assert.deepStrictEqual(Object.keys(cases).sort(), [
 
 const counts = (w) => {
   const cp = fs.lstatSync(path.join(w.itemDir, 'checkpoint.json'), { throwIfNoEntry: false }) ? w.cp() : null; // none before the claim
-  return { events: w.events().length, ends: cp ? cp.ends.length : 0, runs: w.launchCount + w.reviewLaunches.length + w.testRuns.length };
+  return { events: w.events().length, ends: cp ? cp.ends.length : 0, last: cp ? cp.last : null, runs: w.launchCount + w.reviewLaunches.length + w.testRuns.length };
 };
 
 // One credential setup wait since `before`, and nothing a try, a trip or a launch would leave; `workerSteps` (the step is
@@ -101,6 +103,8 @@ function assertCredentialWait(w, before, { agent, workerSteps }) {
   const now = counts(w);
   assert.ok(now.ends - before.ends <= own, `ends grew from ${before.ends} to ${now.ends}`);
   assert.ok(now.runs - before.runs <= own, `workers and test runs grew from ${before.runs} to ${now.runs}`);
+  // Merge and Accept count a try in last.try, not in ends: a step that is no worker's nor Test's leaves `last` as it was
+  if (!workerSteps) assert.deepStrictEqual(now.last, before.last, 'no try: last is unchanged');
 }
 
 // The step passed once, in the run after the fault and the one before it together.
@@ -138,3 +142,66 @@ for (const [key, c] of Object.entries(CASES)) {
     assert.deepStrictEqual(w.events().filter((e) => e.kind === 'sent-back'), []);
   });
 }
+
+// ---- a station's own catch, reached by a later call of the step ----
+// The integration 403 is per endpoint (AC16): a token that lacks a permission is used until GitHub refuses that one call, so
+// an earlier call of the step succeeds and a later one, inside a station's try, throws NoCredentialError. Each case throws it
+// from the call inside that try and asserts the credential wait, not the station's own fallback.
+
+const refusal = (w) => new claim.NoCredentialError(null, { text: `GitHub refused a call the six permissions do not cover (403) for ${SLUG}`, agent: 'ok', failedExpiresAt: new Date(w.now + 60 * 60 * 1000).toISOString() });
+// the world's client with `api` refusing the calls `refuses(args)` names
+const refusingApi = (w, refuses) => ({ ...w.github, api: (args) => { if (refuses(args)) throw refusal(w); return w.github.api(args); } });
+const isClaimRead = (args) => !args.includes('--method') && args.some((a) => /\/contents\/claims\//.test(a));
+const isClaimWrite = (args) => args.includes('--method') && args.some((a) => /\/contents\/claims\//.test(a));
+// a grant taken off before a Merge step: the step ends the item without a merge (end.js)
+const grantRemoved = (w) => { const i = w.issues.get(7); i.labels = i.labels.filter((l) => l !== LABELS.AUTO_BUILD); };
+
+async function assertDirect(w, github) {
+  const before = counts(w);
+  const r = await go(w, { ctx: { github } });
+  assert.deepStrictEqual([r.end, r.reason, r.cause], ['waiting', 'setup', 'credential'], JSON.stringify(r));
+  assertCredentialWait(w, before, { agent: 'ok', workerSteps: false });
+}
+
+test('admit: a refused policy read is the credential wait, not "the policy file is not usable"', async (t) => {
+  const w = hubWorld(t);
+  await to(w, null);
+  await assertDirect(w, { ...w.github, fileAtMain: (slug, p) => { if (p === POLICY_PATH) throw refusal(w); return w.github.fileAtMain(slug, p); } });
+});
+
+test('facts: a refused read of the labeler\'s permission is the credential wait, not a failed grant', async (t) => {
+  const w = hubWorld(t);
+  await to(w, 'facts');
+  await assertDirect(w, refusingApi(w, (args) => args.some((a) => /\/collaborators\/[^/]+\/permission$/.test(a))));
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'held'), []);
+});
+
+test('releaseClaim: a refused label removal at clean-up is the credential wait, not a claim that stays', async (t) => {
+  const w = hubWorld(t);
+  await to(w, 'clean-up');
+  await assertDirect(w, refusingApi(w, (args) => args.includes('DELETE') && args.some((a) => /\/issues\/7\/labels\//.test(a))));
+});
+
+test('end: a refused read of the claim\'s run id (ownRunId) is the credential wait, not a claim left held', async (t) => {
+  const w = hubWorld(t);
+  await to(w, 'ci');
+  grantRemoved(w);
+  await assertDirect(w, refusingApi(w, isClaimRead));
+});
+
+test('end: a refused read of the claim after a failed release is the credential wait, not a claim left held', async (t) => {
+  const w = hubWorld(t);
+  await to(w, 'ci');
+  grantRemoved(w);
+  let wrote = false;
+  const github = {
+    ...w.github,
+    api: (args) => {
+      if (isClaimWrite(args)) { wrote = true; return { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' }; }
+      if (wrote && isClaimRead(args)) throw refusal(w);
+      return w.github.api(args);
+    },
+  };
+  await assertDirect(w, github);
+  assert.strictEqual(wrote, true, 'the release was tried and failed first');
+});

@@ -259,6 +259,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
     if (got.bad) return setup(got.bad);
     models = modelsFor(proc, got.policy);
   } catch (err) {
+    if (err && err.name === 'NoCredentialError') throw err;
     if (err instanceof GithubError) return setup(`the policy file could not be read (${oneLine(err.message)})`);
     return setup(`the policy file is not usable (${oneLine(err.message)})`);
   }

@@ -31,7 +31,7 @@
 //        (the claim, when the end still holds it, and the folder stay), and the next run repeats the end from here.
 //        A `stop` then removes `ready` (the item returns to Shape); a removal that fails is said, and the claim and the
 //        folder are kept, so the next run repeats the end from here.
-//     4. the claim is released (claim.releaseClaim never throws). When that fails and the claim is still this machine's,
+//     4. the claim is released (claim.releaseClaim never throws, except NoCredentialError). When that fails and the claim is still this machine's,
 //        or cannot be read, the folder is left: the next run finds `ending` and repeats from here.
 //        When the post failed, the claim's own run id (read before the release) is kept on the checkpoint as
 //        `ending.claimRunId`, for step 2's retry; a checkpoint with none retries the post without the claim check.
@@ -95,7 +95,10 @@ function release({ github, slug, number, now, host, machine, reason, runId, prin
   }
   print(collapse(r.detail, 300));
   let seen;
-  try { seen = claim.readClaim({ github, slug, number, host, machine, now }); } catch { return false; }
+  try { seen = claim.readClaim({ github, slug, number, host, machine, now }); } catch (err) {
+    if (err && err.name === 'NoCredentialError') throw err;
+    return false;
+  }
   return !(seen.state === 'own' || (seen.state === 'unreadable' && seen.transport));
 }
 
@@ -188,7 +191,11 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
   // it is left alone. Every caller holds a checkpoint; a claim with none is endUnheldClaim's.
   const owns = cp !== null && !superseded;
   if (owns) {
-    try { runId = ownRunId({ github, slug, number, now, host, machine }); } catch (err) { unread = true; print(collapse(oneLine(err && err.message), 300)); }
+    try { runId = ownRunId({ github, slug, number, now, host, machine }); } catch (err) {
+      if (err && err.name === 'NoCredentialError') throw err;
+      unread = true;
+      print(collapse(oneLine(err && err.message), 300));
+    }
     // the run id the claim carries is kept on the checkpoint, for the retry of a comment that did not post
     if (postFailed && runId) cp = checkpoint.writeCheckpoint(itemDir, { ...cp, ending: { ...cp.ending, commented: false, claimRunId: runId } }, now);
   }

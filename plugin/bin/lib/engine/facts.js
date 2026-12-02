@@ -50,7 +50,10 @@ function grant({ events, labels, mergeGrantsFrom, permissionOf }) {
     return fail(`${LABEL} was put on by a bot or a deleted account`);
   }
   let permission = null;
-  try { permission = permissionOf(actor.login); } catch { permission = null; }
+  try { permission = permissionOf(actor.login); } catch (err) {
+    if (err && err.name === 'NoCredentialError') throw err;
+    permission = null;
+  }
   if (permission === null || permission === undefined) return fail("the labeler's permission could not be read");
   if (permission !== 'admin') return fail(`${LABEL} was put on by an account without admin rights`);
   const at = new Date(typeof put.createdAt === 'string' ? put.createdAt : NaN); // new Date(null) is 1970, not unreadable

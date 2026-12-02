@@ -262,7 +262,7 @@ test('releaseClaim writes a tombstone conditional on the sha and removes the lab
   assert.deepStrictEqual(w.labels[w.labels.length - 1], { method: 'DELETE', number: 7, label: 'bot:in-progress' });
 });
 
-test('releaseClaim returns its failures, naming the one-year TTL, and never throws; it never releases a claim that is not the engine\'s', () => {
+test('releaseClaim returns its failures, naming the one-year TTL, and throws only NoCredentialError; it never releases a claim that is not the engine\'s', () => {
   let w = world();
   w.seed(7, liveClaim('2026-11-30T100000-spec-1'));
   let r = claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0, host: HOST });
@@ -274,8 +274,9 @@ test('releaseClaim returns its failures, naming the one-year TTL, and never thro
   w.hook = (a) => (a.includes('PUT') ? bad('HTTP 502 Bad Gateway') : null);
   r = claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0, host: HOST });
   assert.deepStrictEqual([r.ok, /8760-hour/.test(r.detail)], [false, true]);
+  // no credential is the setup's fault, not a release that failed: it goes on up for the caller's credential wait (#6457)
   w = world({ token: null });
-  assert.strictEqual(claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0, host: HOST }).ok, false);
+  assert.throws(() => claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0, host: HOST }), (err) => err.name === 'NoCredentialError');
 });
 
 test('releaseClaim never tombstones a live engine claim of another machine, nor one of another issue, nor with no host', () => {

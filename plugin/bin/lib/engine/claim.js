@@ -542,8 +542,9 @@ function claimIssue({ github, slug, number, runId, now, host, machine }) {
   return problems.length ? { ok: true, labelFailed: problems.join('; ') } : { ok: true };
 }
 
-// Writes the tombstone (conditional on the blob's current sha) and removes the label. Never throws: the failures are
-// returned, and a failed tombstone names the one-year TTL, which is all that is left to expire the claim.
+// Writes the tombstone (conditional on the blob's current sha) and removes the label. Never throws, except NoCredentialError
+// (the setup's fault, for the caller's credential wait): the failures are returned, and a failed tombstone names the one-year
+// TTL, which is all that is left to expire the claim.
 // -> { ok: true, labelFailed?: detail } | { ok: false, detail }
 // `host` and `machine` are this machine's name and id, as for claimIssue: a live claim is released only when it is this
 // machine's engine claim.
@@ -572,6 +573,7 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
     if (failed(d, { allow404: true })) problems.push(`label ${IN_PROGRESS_LABEL}: ${why(d)}`);
     return problems.length ? { ok: true, labelFailed: problems.join('; ') } : { ok: true };
   } catch (err) {
+    if (err && err.name === 'NoCredentialError') throw err;
     return stuck(oneLine(err && err.message));
   }
 }
