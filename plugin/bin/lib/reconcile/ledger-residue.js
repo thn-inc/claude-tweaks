@@ -19,26 +19,29 @@
 // candidate's blob is read at the tip and kept (a per-path skip) unless it
 // carries the ledger signature (`not-a-ledger`), has no unrecognized status
 // (`ledger-status-unrecognized`) — parsed by wrap-up/pack.js's parseLedger —
-// and no run directory attributed to it is live (`run-live`). Attribution reads
-// every `#{N}` token on the ledger's first line, matched as a whole
-// dash-separated token of a run-dir name after its leading timestamp, else the
-// filename's `{feature}` slug as a substring of the name, plus the filename's own
-// number tokens (a heading that merely cites a record decides neither removal nor
-// the save directory); it covers the non-archived directories under
-// {root}/.claude-tweaks/pipelines/ and, for a ledger with blocking rows, the
-// archived ones that are not tracked `work/` shells (every clone holds those for
-// runs it never ran). A run is finished (runFinished) by its OWN directory first:
-// run-state.json status `clean` (what closeRunState writes) or run-liveness's
-// verdict `dead`; an unknown verdict and an unreadable or absent run-state are
-// not finished. An archive twin never overrides a live directory (a failed
-// archive attempt leaves one behind): it counts only for a tracked shell with a
-// `clean` twin, or when no live directory exists. The liveness probe runs at
-// most once per directory per pass. An open (or deferred-unstaged) row no longer keeps a
-// ledger forever: with every attributed run finished the ledger goes, after its
-// rows are saved into the newest attributed run directory (saveOpenRows:
-// `ledger.md`, else the ledger's own basename; a failed write skips the ledger as
-// `open-rows-not-saved`). With open rows and no attributed run directory on this
-// machine (or the archived listing unreadable), the ledger is kept
+// and no run directory attributed to it is live (`run-live`). A run directory
+// is attributed by the ledger's heading (every `#{N}` token on its first line,
+// matched as a whole dash-separated token of a run-dir name after its leading
+// timestamp, else the filename's `{feature}` slug as a substring of the name) or
+// by the number tokens of its filename (`…-3315-ledger.md` -> run 3315). Only
+// the filename's runs are the ledger's OWN (the heading's when the filename has no
+// number token): a heading that merely cites a record can keep a ledger, never
+// permit its removal or receive its rows. Attribution covers the non-archived
+// directories under {root}/.claude-tweaks/pipelines/ and, for a ledger with
+// blocking rows, the archived ones that are not tracked `work/` shells (every
+// clone holds those for runs it never ran). A run is finished (runFinished) by
+// its OWN directory first: run-state.json status `clean` (what closeRunState
+// writes) or run-liveness's verdict `dead`; an unknown verdict and an unreadable
+// or absent run-state are not finished. An archive twin never overrides a live
+// directory (a failed archive attempt leaves one behind): it counts only for a
+// tracked shell with a `clean` twin, or when no live directory exists. The
+// liveness probe runs at most once per directory per pass. An open (or
+// deferred-unstaged) row no longer keeps a ledger forever: with at least one run
+// of its own and every attributed run finished the ledger goes, after its rows
+// are saved into the first of its own runs, newest name first (saveOpenRows:
+// `ledger.md`, else the ledger's own basename; a failed write skips the ledger
+// as `open-rows-not-saved`). With open rows and no run of its own on this machine
+// (or a run-directory listing unreadable), the ledger is kept
 // (`ledger-has-open-rows`) — there is nowhere to save them. Rows are saved only
 // in a non-dry pass, for a ledger about to be proposed, before the push. An open work
 // record that references it keeps it (`referenced-by-open-record`, carrying the
@@ -153,16 +156,23 @@ function filenameNumberTokens(ledgerPath) {
   return stem.split('-').filter((t) => /^\d+$/.test(t));
 }
 
-// Every run directory a ledger could belong to, for the finished-run rule that permits removal and
-// picks the save directory (#5637): the heading's attribution (attributedRunDirs) plus the filename's
-// number tokens, because a heading that merely cites a record (`found by the #2767 class map`) must not
-// decide either. Filename matches come first, then the heading's; each group newest name first.
-function ledgerRunDirs(ledgerPath, text, names) {
+// The run directories that are this ledger's own, for the finished-run rule (#5637): the ones whose name
+// carries a number token of the ledger's filename (`…-3315-ledger.md` -> run 3315). They alone permit
+// removal and receive its saved rows, because a heading that merely cites a record (`found by the #2767
+// class map`) says nothing about whose rows these are. A filename with no number token falls back to
+// attributedRunDirs (the heading's `#N` tokens, then the slug). In input order.
+function ownRunDirs(ledgerPath, text, names) {
   const tokens = filenameNumberTokens(ledgerPath);
-  const byFile = names.filter((n) => tokens.some((t) => runDirNamesNumber(n, t)));
-  const rest = attributedRunDirs(ledgerPath, text, names).filter((n) => !byFile.includes(n));
-  const newestFirst = (a, b) => (a < b ? 1 : a > b ? -1 : 0);
-  return [...byFile.sort(newestFirst), ...rest.sort(newestFirst)];
+  if (tokens.length === 0) return attributedRunDirs(ledgerPath, text, names);
+  return names.filter((n) => tokens.some((t) => runDirNamesNumber(n, t)));
+}
+
+// Every run directory that may be running this ledger: the own ones plus the heading's attribution. A
+// heading match can only keep a ledger (any one live keeps it), never permit its removal. In input order.
+function ledgerRunDirs(ledgerPath, text, names) {
+  const own = ownRunDirs(ledgerPath, text, names);
+  const cited = attributedRunDirs(ledgerPath, text, names);
+  return names.filter((n) => own.includes(n) || cited.includes(n));
 }
 
 // The first match of attributedRunDirs, or null.
@@ -198,8 +208,9 @@ function referencingRecords(ledgerPath, records) {
 // and archivedRunDirNames the archived names (null when the scan failed). Omit
 // runFinished and the older rule holds (an open row, or any attributed run
 // directory, keeps the ledger). With it, a ledger with open rows is kept
-// `run-live` while an attributed run is not finished, and `ledger-has-open-rows`
-// when nothing is attributed or either name list is not an array.
+// `run-live` while any run attributed by the filename or the heading is not
+// finished, and `ledger-has-open-rows` when no run of its own (ownRunDirs)
+// exists or either name list is not an array.
 function classifyLedgerCandidate({
   path: ledgerPath, text, runDirNames, loadOpenRecords, archivedRunDirNames, runFinished,
 }) {
@@ -214,12 +225,13 @@ function classifyLedgerCandidate({
   // Rows that must survive removal: an open row, or a deferred one with nothing staged (blockingRows).
   if (finishAware && require('../wrap-up/ledger-delete').blockingRows(text) > 0) {
     if (!Array.isArray(runDirNames) || !Array.isArray(archivedRunDirNames)) return 'ledger-has-open-rows';
-    const live = ledgerRunDirs(ledgerPath, text, runDirNames);
-    if (live.length + ledgerRunDirs(ledgerPath, text, archivedRunDirNames).length === 0) return 'ledger-has-open-rows';
-    if (!live.every((name) => runFinished(name))) return 'run-live';
+    // A run of the ledger's own, finished or archived, must exist to hold its rows; a heading match alone is not one.
+    if (ownRunDirs(ledgerPath, text, runDirNames).length + ownRunDirs(ledgerPath, text, archivedRunDirNames).length === 0) return 'ledger-has-open-rows';
+    if (!ledgerRunDirs(ledgerPath, text, runDirNames).every((name) => runFinished(name))) return 'run-live';
   } else {
     if (!Array.isArray(runDirNames)) return 'run-dir-scan-failed';
-    const live = ledgerRunDirs(ledgerPath, text, runDirNames);
+    // Without runFinished, today's attribution: the filename's number tokens are not read.
+    const live = finishAware ? ledgerRunDirs(ledgerPath, text, runDirNames) : attributedRunDirs(ledgerPath, text, runDirNames);
     if (live.length > 0 && !(finishAware && live.every((name) => runFinished(name)))) return 'run-live';
   }
   const records = typeof loadOpenRecords === 'function' ? loadOpenRecords() : null;
@@ -332,7 +344,8 @@ function runFinished(root, name) {
 // {root}/.claude-tweaks/pipelines/, in the caller's preference order). A tracked shell (only `work/`
 // content — what a clone holds for a run it never ran) never receives the copy: it is gitignored there
 // and a `ledger.md` in a live shell hides the pending tracked move from archive-merged. Of the rest, the
-// first directory holding a run-state.json wins, else the first. `{dir}/ledger.md` when absent; when a
+// first directory holding a run-state.json among those sharing the first one's name (a live directory
+// and its archive twin) wins, else the first. `{dir}/ledger.md` when absent; when a
 // different `ledger.md` is there, `{dir}/{ledger basename}`; a copy already holding these bytes is ok and
 // written again never. -> { ok: true, dest } or { ok: false, reason }. The write is create-only (`wx`),
 // so it never replaces a file.
@@ -346,7 +359,10 @@ function saveOpenRows({ root, ledgerPath, text, dirs }) {
   if (present.length === 0) return { ok: false, reason: 'run-dir-missing' };
   const real = present.filter((d) => !isTrackedShellDir(d));
   if (real.length === 0) return { ok: false, reason: 'tracked-shell' };
-  const dir = real.find((d) => lstatType(path.join(d, 'run-state.json')).type === 'file') || real[0];
+  // The state preference only breaks a tie between one run's live directory and its archive twin (same
+  // name); it never moves the rows to a different run than the first preference.
+  const tied = real.filter((d) => path.basename(d) === path.basename(real[0]));
+  const dir = tied.find((d) => lstatType(path.join(d, 'run-state.json')).type === 'file') || real[0];
   const bytes = Buffer.from(String(text), 'utf8');
   const dests = [path.join(dir, 'ledger.md'), path.join(dir, path.posix.basename(ledgerPath))];
   const absent = [];
@@ -543,7 +559,7 @@ function makeClassifier({ root, listRunDirs, listArchivedRunDirs, runFinished: f
     const all = archivedNames();
     if (!Array.isArray(all)) return all;
     const { isTrackedShellDir } = require('../hooks/context');
-    return ledgerRunDirs(p, text, all).filter((n) => !isTrackedShellDir(path.join(pipelines, 'archive', n)));
+    return ownRunDirs(p, text, all).filter((n) => !isTrackedShellDir(path.join(pipelines, 'archive', n)));
   };
   return {
     classify(p, text) {
@@ -556,14 +572,13 @@ function makeClassifier({ root, listRunDirs, listArchivedRunDirs, runFinished: f
       const rows = rowsOf(text);
       if (rows === 0) return null;
       const archivedQualified = qualifiedArchived(p, text);
-      const tokens = filenameNumberTokens(p);
       const entries = [
-        ...(Array.isArray(runDirNames) ? ledgerRunDirs(p, text, runDirNames).map((name) => ({ name, dir: path.join(pipelines, name) })) : []),
+        ...(Array.isArray(runDirNames) ? ownRunDirs(p, text, runDirNames).map((name) => ({ name, dir: path.join(pipelines, name) })) : []),
         ...(Array.isArray(archivedQualified) ? archivedQualified.map((name) => ({ name, dir: path.join(pipelines, 'archive', name) })) : []),
-      ].map((e) => ({ ...e, byFile: tokens.some((t) => runDirNamesNumber(e.name, t)) }));
-      // Filename matches first, then newest name first; a live directory and its archive twin tie, and
-      // saveOpenRows then prefers whichever holds the run's state.
-      entries.sort((a, b) => (a.byFile !== b.byFile ? (a.byFile ? -1 : 1) : (a.name < b.name ? 1 : a.name > b.name ? -1 : 0)));
+      ];
+      // Own runs only (a heading citation never receives rows), newest name first; a live directory and its
+      // archive twin tie, and saveOpenRows then prefers whichever holds the run's state.
+      entries.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0));
       return entries.length > 0 ? { text, rows, dirs: entries.map((e) => e.dir) } : null;
     },
   };
@@ -571,8 +586,10 @@ function makeClassifier({ root, listRunDirs, listArchivedRunDirs, runFinished: f
 
 // The working tree's `docs/plans/*-ledger.md` files through the same classifier, for tidy:
 // -> [{ path, reason, records?, rows?, dirs? }] sorted by path, `reason: null` = removable by the
-// ledger-residue rule; a removable ledger with blocking rows also carries `rows` and `dirs` (the absolute
-// save targets in preference order), ready for saveOpenRows({ root: runRoot, ledgerPath, text, dirs }).
+// ledger-residue rule; a removable ledger with blocking rows also carries `rows`, `dirs` (the absolute
+// save targets in preference order) and `runRoot` (the main checkout they sit under), ready for
+// saveOpenRows({ root: entry.runRoot, ledgerPath: entry.path, text, dirs: entry.dirs }). The linked
+// worktree is not a valid `root` there: saveOpenRows refuses it (`no-run-dir`) and the ledger stays.
 // Ledger files are read from `root`; run directories from the MAIN checkout (`runRoot`, resolved with
 // worktree-detect's mainCheckoutRoot, or injected), because inside a linked worktree the live run
 // directories are gitignored and absent. An unresolvable run root keeps every ledger
@@ -607,7 +624,7 @@ function classifyLocalLedgers({
     }
     const verdict = classifier.classify(p, text);
     const target = verdict.reason === null ? classifier.saveTarget(p, text) : null;
-    return { path: p, ...verdict, ...(target ? { rows: target.rows, dirs: target.dirs } : {}) };
+    return { path: p, ...verdict, ...(target ? { rows: target.rows, dirs: target.dirs, runRoot: resolvedRoot } : {}) };
   });
 }
 
