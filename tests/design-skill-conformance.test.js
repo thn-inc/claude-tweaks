@@ -713,6 +713,17 @@ test('step 10\'s plan-at-specify turn-on is for this filing only', () => {
     assertHas(STEP10, literal, message);
     assert.throws(() => assertHas(mutate(STEP10, new RegExp(escapeRe(literal), 'g'), '@@'), literal, message), { message });
   }
+  // crash recovery: the Decisions line records the prior values, and is appended before the edit
+  const section = sectionOf(STEP10, '## 2. Planning at specify');
+  pinFacts(section, [[/plan-at-specify turned on for this filing \(was: file \{present\|absent\}, plan-at-specify \{absent\|value\}, planning-decisions \{absent\|value\}\)/, 'step 10: the turned-on line records the prior values']]);
+  const APPEND = 'Before any edit, append `- {date} — plan-at-specify turned on for this filing (was:';
+  const SET = 'Set `plan-at-specify: on`';
+  const MSG = 'step 10: the Decisions line is appended before the edit';
+  requireOrder(section, APPEND, SET, MSG);
+  const setLine = section.split('\n').find((l) => l.includes(SET));
+  const moved = section.replace(`${setLine}\n`, '').replace(APPEND, `${setLine}\n${APPEND}`);
+  assert.notEqual(moved, section);
+  assert.throws(() => requireOrder(moved, APPEND, SET, MSG), { message: `${MSG}: order violated` });
 });
 
 test('SKILL\'s Model names step 10\'s part check among the readers', () => {
