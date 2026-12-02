@@ -1638,9 +1638,16 @@ test('AC9.1: every picker the loop module builds is built with the gate', () => 
   const code = scan(path.join(LIB, 'engine', 'loop.js'));
   const calls = [...code.matchAll(/\bmakePicker\(/g)].filter((m) => !/function\s+$/.test(code.slice(0, m.index)));
   assert.ok(calls.length >= 1, 'runLoop builds a picker');
+  assert.match(code, /\bconst gate = makeRepoGate\(/, 'runLoop builds one gate');
+  const closures = new Set();
   for (const m of calls) {
     const argsText = balanced(code, m.index + 'makePicker'.length);
     assert.match(argsText, /\bmay:/, `makePicker built without may: ${argsText}`);
+    // the per-cycle closure of the gate, by name: `may: () => true` or any other value is no gate
+    const named = /\bmay: ([A-Za-z_$][\w$]*)\s*[,}]/.exec(argsText);
+    assert.ok(named, `makePicker's may is not a named closure: ${argsText}`);
+    assert.match(code, new RegExp(`\\bconst ${named[1]} = gate\\.cycle\\(`), `${named[1]} is not assigned from gate.cycle(`);
+    closures.add(named[1]);
     assert.ok(/\bconst picker = $/.test(code.slice(0, m.index)), 'a picker is held as `picker`');
   }
   const picks = [...code.matchAll(/\.pick\b/g)];
@@ -1648,7 +1655,8 @@ test('AC9.1: every picker the loop module builds is built with the gate', () => 
   for (const m of picks) assert.strictEqual(code.slice(m.index - 'picker'.length, m.index), 'picker', 'every .pick is picker.pick');
   const loopObj = /\bloop: \{/.exec(code);
   assert.ok(loopObj, 'runLoop hands engineMain a loop object');
-  assert.match(balanced(code, loopObj.index + 'loop: '.length), /\bmay:/);
+  const loopMay = /\bmay: ([A-Za-z_$][\w$]*)\s*[,}]/.exec(balanced(code, loopObj.index + 'loop: '.length));
+  assert.ok(loopMay && closures.has(loopMay[1]), 'the loop object carries the same gate closure as the picker');
 
   const engine = scan(path.join(LIB, '..', 'engine.js'));
   const head = 'const nextItem = () => {';
@@ -1662,4 +1670,27 @@ test('AC9.1: every picker the loop module builds is built with the gate', () => 
     assert.ok(body.slice(from, r.index).includes('loop.may('), `a held item is returned without the gate: ${body.slice(r.index, r.index + 60)}`);
     from = r.index + 1;
   }
+});
+
+test('a wait write that fails caches no verdict: the error propagates and the next ask reads again', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const lines = [];
+  const { dir, gate } = gateOf(t, c, lines);
+  const state = { userDown: 0, perm: { 'acme/a': 'write', 'acme/b': 'admin' } };
+  const g = gateGithub(state);
+  const may = gate.cycle(g);
+  // waiting.json is a directory: every wait read and write throws (files.readText refuses what is not a regular file)
+  const blocker = path.join(dir, 'waiting.json');
+  fs.mkdirSync(blocker);
+  assert.throws(() => may('acme/b'), /not a regular file/);
+  assert.throws(() => may('acme/a'), /not a regular file/);
+  assert.deepStrictEqual(lines, [], 'no wait was said');
+  fs.rmdirSync(blocker);
+  // mutation: cache the verdict before the wait writes -> b answers false and a true without a second read, and no admin wait
+  assert.strictEqual(may('acme/b'), false);
+  assert.strictEqual(may('acme/a'), true);
+  const reads = g.calls.filter((x) => x.endsWith('/permission'));
+  assert.deepStrictEqual(reads, [`repos/acme/b/${PERM_PATH}`, `repos/acme/a/${PERM_PATH}`, `repos/acme/b/${PERM_PATH}`, `repos/acme/a/${PERM_PATH}`]);
+  assert.deepStrictEqual(Object.keys(eventsModule.readWaiting(dir)), [`${loop.ADMIN_SCOPE_PREFIX}acme/b`]);
+  assert.deepStrictEqual(lines, [`waiting (setup): ${loop.adminWaitText('acme/b')}`]);
 });

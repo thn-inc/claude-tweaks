@@ -370,17 +370,16 @@ function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
         if (unreadableNow.has(repo)) return false;
         const r = loopMayTake({ github, slug: repo, tokenKind, login });
         if (r.verdict === 'ok') {
-          verdicts.set(repo, 'ok');
+          // cached only once its wait writes succeeded: a throw ends `engine run` (exit 1) and leaves the next pass to read again
           endWait(`${ADMIN_SCOPE_PREFIX}${repo}`);
           endWait(`${UNREADABLE_SCOPE_PREFIX}${repo}`);
-          unreadableSince.delete(repo);
-          saidUnreadable.delete(repo);
+          verdicts.set(repo, 'ok');
           return true;
         }
         if (r.verdict === 'refused') {
-          verdicts.set(repo, 'refused');
           endWait(`${UNREADABLE_SCOPE_PREFIX}${repo}`);
           wait(`${ADMIN_SCOPE_PREFIX}${repo}`, repo, r.text);
+          verdicts.set(repo, 'refused'); // after its wait writes, as for ok
           return false;
         }
         unreadableNow.add(repo);
