@@ -30,6 +30,7 @@ const ENGINE_JS = path.join(BIN, 'engine.js');
 const engine = require(ENGINE_JS);
 const lock = require(path.join(LIB, 'engine', 'lock'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { collapse } = require(path.join(LIB, 'engine', 'files'));
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
 const { world, cliDeps: cli, cardText, goodIssue, SLUG } = require('./engine-world');
 
@@ -264,8 +265,11 @@ test('AC7.1: a hand run with no allowance file waits, says why once, and starts 
   assert.strictEqual(await engine.run(['once', '#7'], c.deps), 130, text(c.out));
   assert.strictEqual(c.out.length, 2, text(c.out));
   assert.strictEqual(c.out[0], 'no engine is running on this machine: this terminal is the engine until it exits · not watched: no version exit\n');
-  // the printed line names the real path of the allowance file
-  assert.strictEqual(c.out[1], `#7 waiting (no-allowance): starting no worker: there is no allowance file at ${path.join(w.dir, 'allowance.json')}; the engine cannot see how much room account primary has\n`);
+  // the printed line names the real path of the allowance file, cut as the product cuts it: the path at 200 characters
+  // (files.collapse), the text after "waiting (...): " and the whole line at 300 (item-state.js's waitFor and s.say carry
+  // the 300 as literals; neither is exported). A short path shows in full, a long one at the cap.
+  const waitingText = `starting no worker: there is no allowance file at ${collapse(path.join(w.dir, 'allowance.json'))}; the engine cannot see how much room account primary has`;
+  assert.strictEqual(c.out[1], `${collapse(`#7  waiting (no-allowance): ${collapse(waitingText, 300)}`, 300)}\n`);
   assert.ok(!c.out.some((l) => l.startsWith('refused')));
   assert.strictEqual(w.launches.length, 0);
   assert.strictEqual(w.testRuns.length, 0);
