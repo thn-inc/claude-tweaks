@@ -759,7 +759,7 @@ test('defaultListArchivedRunDirs: archived directories only; absent archive is n
 
 test('runFinished: archived, a clean run-state (closeRunState) and a dead liveness verdict are finished; nothing else is', () => {
   const root = scratchDir('ledger-residue-finished-');
-  makeRun(root, 'arch', { archived: true, status: null });
+  makeRun(root, 'arch', { archived: true });
   makeRun(root, 'closed');
   const running = makeRun(root, '2026-10-20T000000-running', { status: 'running' });
   makeRun(root, 'bare', { status: null });
@@ -835,12 +835,20 @@ test('saveOpenRows: writes ledger.md when absent, the ledger basename when a dif
   assert.strictEqual(fs.readFileSync(r.dest, 'utf8'), other);
 });
 
-test('saveOpenRows: the newest attributed directory receives the copy; a missing or out-of-tree directory is refused', () => {
+// A tracked shell: only `work/` content, as a clone of the repo has for a run it never held.
+function makeShell(root, name, { archived = false } = {}) {
+  const dir = archived ? path.join(pipelinesOf(root), 'archive', name) : path.join(pipelinesOf(root), name);
+  fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'work', '1-spec.md'), '# spec\n');
+  return dir;
+}
+
+test('saveOpenRows: the first directory in preference order receives the copy; a missing or out-of-tree directory is refused', () => {
   const root = scratchDir('ledger-residue-save-newest-');
-  const older = makeRun(root, '2026-10-01T000000-spec-3946', { archived: true, status: null });
-  const newer = makeRun(root, '2026-10-02T000000-spec-3946', { status: null });
+  const older = makeRun(root, '2026-10-01T000000-spec-3946', { archived: true });
+  const newer = makeRun(root, '2026-10-02T000000-spec-3946', { archived: true });
   const text = openLedger();
-  const r = saveOpenRows({ root, ledgerPath: RUN_LEDGER, text, dirs: [older, newer] });
+  const r = saveOpenRows({ root, ledgerPath: RUN_LEDGER, text, dirs: [newer, older] });
   assert.strictEqual(r.dest, path.join(newer, 'ledger.md'));
   assert.ok(!fs.existsSync(path.join(older, 'ledger.md')));
   assert.strictEqual(saveOpenRows({ root, ledgerPath: RUN_LEDGER, text, dirs: [path.join(pipelinesOf(root), 'gone')] }).ok, false);
@@ -863,7 +871,7 @@ test('AC2.1: an open-row ledger whose only run is archived is removed — rows s
   // The shape of spec-3946-3949-3816-3950: archived, no console.json, open rows on the ledger.
   const NAME = '2026-10-20T000000-spec-3946-3949-3816-3950';
   const { dir, origin } = makeRepo({ ledgers: { [RUN_LEDGER]: openLedger('# Open Items — #3946, #3949, #3816, #3950') } });
-  const archivedDir = makeRun(dir, NAME, { archived: true, status: null });
+  const archivedDir = makeRun(dir, NAME, { archived: true });
   const createPr = makeCreatePr();
   const r = ledgerResidue({ cwd: dir, integration: 'main', listRemovalPrs: noPrs, listOpenRecords: noRecords, refExists: () => false, createPr });
   const branch = removalBranchName([RUN_LEDGER]);
@@ -879,8 +887,13 @@ test('AC2.1: end to end for a finished non-archived run (clean) and a dead one; 
     ['clean', (d) => makeRun(d, RUN), true],
     ['running, unknown', (d) => makeRun(d, RUN, { status: 'running' }), false],
     ['no run-state', (d) => makeRun(d, RUN, { status: null }), false],
+    ['dead (legacy witness: no owner, no worktree, silent events.jsonl)', (d) => {
+      const runDir = makeRun(d, RUN, { status: 'running' });
+      fs.writeFileSync(path.join(runDir, 'events.jsonl'), '');
+      return runDir;
+    }, true],
   ]) {
-    const { dir, origin } = makeRepo({ ledgers: { [RUN_LEDGER]: openLedger() } });
+    const { dir } = makeRepo({ ledgers: { [RUN_LEDGER]: openLedger() } });
     const runDir = makeIt(dir);
     const createPr = makeCreatePr();
     const r = ledgerResidue({ cwd: dir, integration: 'main', listRemovalPrs: noPrs, listOpenRecords: noRecords, refExists: () => false, createPr });
@@ -888,12 +901,6 @@ test('AC2.1: end to end for a finished non-archived run (clean) and a dead one; 
     assert.strictEqual(fs.existsSync(path.join(runDir, 'ledger.md')), removed, `${label}: rows saved only when proposed`);
     assert.strictEqual(createPr.calls.length, removed ? 1 : 0, label);
   }
-  const { dir } = makeRepo({ ledgers: { [RUN_LEDGER]: openLedger() } });
-  makeRun(dir, RUN, { status: null });
-  const r = ledgerResidue({
-    cwd: dir, integration: 'main', listRemovalPrs: noPrs, listOpenRecords: noRecords, refExists: () => false, createPr: makeCreatePr(), runFinished: () => true,
-  });
-  assert.strictEqual(r.entries[0].reason, 'removal-pr-opened', 'a dead verdict (injected) is finished');
 });
 
 test('AC2.1: an open-row ledger with no run directory, or with an unreadable archived listing, is kept as ledger-has-open-rows', () => {
@@ -909,7 +916,7 @@ test('AC2.1: an open-row ledger with no run directory, or with an unreadable arc
 test('an unsaveable ledger is skipped as open-rows-not-saved and nothing is pushed; the other ledger still goes', () => {
   const OTHER = 'docs/plans/2026-10-21-other-ledger.md';
   const { dir, origin } = makeRepo({ ledgers: { [RUN_LEDGER]: openLedger(), [OTHER]: ledgerText({ heading: '# Open Items — #14' }) } });
-  const runDir = makeRun(dir, RUN, { archived: true, status: null });
+  const runDir = makeRun(dir, RUN, { archived: true });
   // Two different copies already there: neither name is free.
   fs.writeFileSync(path.join(runDir, 'ledger.md'), 'someone else\n');
   fs.writeFileSync(path.join(runDir, path.posix.basename(RUN_LEDGER)), 'someone else too\n');
@@ -924,7 +931,7 @@ test('an unsaveable ledger is skipped as open-rows-not-saved and nothing is push
 
 test('an unwritable run directory skips the ledger as open-rows-not-saved and pushes nothing', chmodDenialSkip('root ignores mode bits'), () => {
   const { dir, origin } = makeRepo({ ledgers: { [RUN_LEDGER]: openLedger() } });
-  const runDir = makeRun(dir, RUN, { archived: true, status: null });
+  const runDir = makeRun(dir, RUN, { archived: true });
   fs.chmodSync(runDir, 0o555);
   try {
     const r = ledgerResidue({ cwd: dir, integration: 'main', listRemovalPrs: noPrs, listOpenRecords: noRecords, refExists: () => false, createPr: mustNotCall('createPr') });
@@ -937,15 +944,16 @@ test('an unwritable run directory skips the ledger as open-rows-not-saved and pu
 
 test('dry-run saves nothing; an already-open removal PR saves nothing', () => {
   const { dir } = makeRepo({ ledgers: { [RUN_LEDGER]: openLedger() } });
-  const runDir = makeRun(dir, RUN, { archived: true, status: null });
+  const runDir = makeRun(dir, RUN, { archived: true });
+  const contents = fs.readdirSync(runDir).sort();
   const dry = ledgerResidue({ cwd: dir, integration: 'main', dryRun: true, listRemovalPrs: noPrs, listOpenRecords: noRecords, refExists: () => false, createPr: mustNotCall('createPr') });
   assert.deepStrictEqual(dry.entries.map((e) => e.reason), ['dry-run']);
-  assert.deepStrictEqual(fs.readdirSync(runDir), []);
+  assert.deepStrictEqual(fs.readdirSync(runDir).sort(), contents);
   const open = ledgerResidue({
     cwd: dir, integration: 'main', listOpenRecords: noRecords, listRemovalPrs: () => [pr(5, 'OPEN', [RUN_LEDGER])], refExists: mustNotCall('refExists'), createPr: mustNotCall('createPr'),
   });
   assert.deepStrictEqual(open.entries.map((e) => [e.reason, e.prNumber]), [['removal-pr-open', 5]]);
-  assert.deepStrictEqual(fs.readdirSync(runDir), []);
+  assert.deepStrictEqual(fs.readdirSync(runDir).sort(), contents);
 });
 
 test('run liveness is asked once per run directory per pass, only for an attributed non-archived directory', () => {
@@ -962,30 +970,33 @@ test('run liveness is asked once per run directory per pass, only for an attribu
   assert.deepStrictEqual(r.entries.map((e) => e.reason), ['removal-pr-opened', 'removal-pr-opened']);
 });
 
-test('a deferred row with nothing staged keeps today\'s outcome (removable) and is saved like an open row', () => {
+test('a deferred row with nothing staged blocks like an open row: saved with a finished run, kept with none', () => {
   const text = ledgerText({ heading: '# Open Items — #3946', rows: [['1', 'build', 'later', 'deferred', '—']] });
   assert.strictEqual(require('../../../plugin/bin/lib/wrap-up/ledger-delete').blockingRows(text), 1, 'the row blocks');
   const { dir } = makeRepo({ ledgers: { [RUN_LEDGER]: text } });
-  const runDir = makeRun(dir, RUN, { archived: true, status: null });
+  const runDir = makeRun(dir, RUN, { archived: true });
   const r = ledgerResidue({ cwd: dir, integration: 'main', listRemovalPrs: noPrs, listOpenRecords: noRecords, refExists: () => false, createPr: makeCreatePr() });
   assert.deepStrictEqual(r.entries.map((e) => e.reason), ['removal-pr-opened']);
   assert.strictEqual(fs.readFileSync(path.join(runDir, 'ledger.md'), 'utf8'), text);
-  // No run directory at all: today's outcome, removed with nothing to save.
+  // No run directory at all: nowhere to save the row, so the ledger stays.
   const bare = makeRepo({ ledgers: { [RUN_LEDGER]: text } });
-  const r2 = ledgerResidue({ cwd: bare.dir, integration: 'main', listRemovalPrs: noPrs, listOpenRecords: noRecords, refExists: () => false, createPr: makeCreatePr() });
-  assert.deepStrictEqual(r2.entries.map((e) => e.reason), ['removal-pr-opened']);
+  const r2 = ledgerResidue({
+    cwd: bare.dir, integration: 'main', listRemovalPrs: mustNotCall('listRemovalPrs'), listOpenRecords: noRecords, refExists: mustNotCall('refExists'), createPr: mustNotCall('createPr'),
+  });
+  assert.deepStrictEqual(r2.entries.map((e) => e.reason), ['ledger-has-open-rows']);
 });
 
 test('the removal PR body carries both markers and one path per bullet, with a saved-rows suffix; bodyLedgerPaths still reads it', () => {
   const PLAIN = 'docs/plans/2026-10-21-plain-ledger.md';
   const { dir } = makeRepo({ ledgers: { [RUN_LEDGER]: openLedger(), [PLAIN]: ledgerText({ heading: '# Open Items — #14' }) } });
-  makeRun(dir, RUN, { archived: true, status: null });
+  makeRun(dir, RUN, { archived: true });
   const createPr = makeCreatePr();
   ledgerResidue({ cwd: dir, integration: 'main', listRemovalPrs: noPrs, listOpenRecords: noRecords, refExists: () => false, createPr });
   const body = createPr.calls[0].body;
   assert.ok(body.includes(LEDGER_RESIDUE_MARKER) && body.includes('<!-- tidy-housekeeping-pr -->'));
   const bullets = body.split('\n').filter((l) => l.startsWith('- '));
   assert.deepStrictEqual(bullets, [`- \`${RUN_LEDGER}\` — 2 open row(s) saved to ${RUN}`, `- \`${PLAIN}\``]);
+  assert.ok(!/were saved|saved into its run directory first/.test(body), 'the sentence never claims every ledger had rows saved');
   // A merged PR with this body still names both paths, so a still-present one reads removal-merged-but-present.
   const parted = partitionByRemovalPrs([PLAIN, RUN_LEDGER], [{ number: 9, state: 'MERGED', headRefName: 'build/ledger-residue-x', body }]);
   assert.deepStrictEqual(parted.skips.map((s) => [s.path, s.reason]), [[PLAIN, 'removal-merged-but-present'], [RUN_LEDGER, 'removal-merged-but-present']]);
@@ -1021,13 +1032,155 @@ test('classifyLocalLedgers: the working tree\'s docs/plans ledgers through the s
   put('a-ledger.md', ledgerText({ heading: '# Open Items — #14' }));
   put('c-ledger.md', '# not a ledger\n');
   put('keep.html', '<p/>');
-  makeRun(root, RUN, { archived: true, status: null });
-  assert.deepStrictEqual(classifyLocalLedgers({ root, listOpenRecords: noRecords }), [
+  makeRun(root, RUN, { archived: true });
+  const local = (extra) => classifyLocalLedgers({ root, runRoot: root, listOpenRecords: noRecords, ...extra });
+  assert.deepStrictEqual(local(), [
     { path: 'docs/plans/a-ledger.md', reason: null },
-    { path: 'docs/plans/b-ledger.md', reason: null },
+    // the removable open-row ledger carries its save targets (absolute, preference order) and its row count
+    { path: 'docs/plans/b-ledger.md', reason: null, rows: 2, dirs: [path.join(pipelinesOf(root), 'archive', RUN)] },
     { path: 'docs/plans/c-ledger.md', reason: 'not-a-ledger' },
   ]);
-  assert.deepStrictEqual(classifyLocalLedgers({ root: scratchDir('ledger-residue-local-none-'), listOpenRecords: noRecords }), []);
-  const refd = classifyLocalLedgers({ root, listOpenRecords: () => [{ number: 3, body: 'see a-ledger.md', labels: [] }] });
+  assert.deepStrictEqual(classifyLocalLedgers({ root: scratchDir('ledger-residue-local-none-'), runRoot: root, listOpenRecords: noRecords }), []);
+  const refd = local({ listOpenRecords: () => [{ number: 3, body: 'see a-ledger.md', labels: [] }] });
   assert.deepStrictEqual(refd[0], { path: 'docs/plans/a-ledger.md', reason: 'referenced-by-open-record', records: [3] });
+});
+
+test('classifyLocalLedgers: an unreadable docs/plans is reported (not "no ledgers"), and an unresolvable run root keeps every ledger', () => {
+  const root = scratchDir('ledger-residue-local-bad-');
+  fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'docs', 'plans'), 'not a directory');
+  const bad = classifyLocalLedgers({ root, runRoot: root, listOpenRecords: noRecords });
+  assert.strictEqual(bad.length, 1);
+  assert.ok(bad[0].reason, 'a non-null reason keeps it');
+  // No .git anywhere above a scratch dir: the main checkout cannot be resolved, so nothing is judged removable.
+  const plain = scratchDir('ledger-residue-local-noroot-');
+  fs.mkdirSync(path.join(plain, 'docs', 'plans'), { recursive: true });
+  fs.writeFileSync(path.join(plain, 'docs', 'plans', 'a-ledger.md'), ledgerText({ heading: '# Open Items — #14' }));
+  const kept = classifyLocalLedgers({ root: plain, listOpenRecords: noRecords });
+  assert.deepStrictEqual(kept.map((e) => e.path), ['docs/plans/a-ledger.md']);
+  assert.ok(kept.every((e) => e.reason), 'every ledger is kept when the run root is unknown');
+});
+
+test('classifyLocalLedgers inside a linked worktree reads run directories from the main checkout: a live run keeps its ledger', () => {
+  const { dir: main } = makeRepo({ ledgers: {} });
+  const wt = path.join(scratchDir('ledger-residue-wt-parent-'), 'linked');
+  git(main, 'worktree', 'add', '-b', 'wt-branch', wt);
+  fs.mkdirSync(path.join(wt, 'docs', 'plans'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'docs', 'plans', 'live-ledger.md'), openLedger());
+  fs.writeFileSync(path.join(wt, 'docs', 'plans', 'done-ledger.md'), openLedger('# Open Items — #4001'));
+  makeRun(main, RUN, { status: 'running' }); // live, in the MAIN checkout only (gitignored there, absent in the worktree)
+  const finished = makeRun(main, '2026-10-21T000000-record-4001', {});
+  const local = classifyLocalLedgers({ root: wt, listOpenRecords: noRecords });
+  assert.deepStrictEqual(local.map((e) => [e.path, e.reason]), [['docs/plans/done-ledger.md', null], ['docs/plans/live-ledger.md', 'run-live']]);
+  assert.deepStrictEqual(local[0].dirs, [fs.realpathSync(finished)]);
+  assert.ok(!fs.existsSync(path.join(wt, '.claude-tweaks', 'pipelines')), 'nothing was looked up in the worktree');
+});
+
+test('runFinished: an archive twin is judged against the live directory\'s own state — bare existence only counts when no live directory exists', () => {
+  const root = scratchDir('ledger-residue-twin-');
+  const live = (name, status) => makeRun(root, name, { status });
+  const twin = (name, status) => makeRun(root, name, { archived: true, status });
+  // archiveRunDir creates the twin first and a failed attempt leaves it empty: the live run is not finished.
+  live('2026-11-22T104903-record-6001', 'running');
+  twin('2026-11-22T104903-record-6001', null);
+  assert.strictEqual(runFinished(root, '2026-11-22T104903-record-6001'), false, 'running + empty twin');
+  // A fresh `archiving` claim in the twin is an archive in progress, not a finished run.
+  live('2026-11-17T181818-spec-5408-5722', 'interrupted');
+  twin('2026-11-17T181818-spec-5408-5722', 'archiving');
+  assert.strictEqual(runFinished(root, '2026-11-17T181818-spec-5408-5722'), false, 'interrupted + archiving twin');
+  // A live directory with no run-state that is not a tracked shell is not finished either.
+  makeRun(root, 'stateless', { status: null });
+  fs.writeFileSync(path.join(pipelinesOf(root), 'stateless', 'decisions.md'), '# d\n');
+  twin('stateless', 'clean');
+  assert.strictEqual(runFinished(root, 'stateless'), false, 'live dir with content and no run-state, clean twin');
+  // The one split state that counts: a tracked shell live, its twin clean.
+  makeShell(root, 'split');
+  twin('split', 'clean');
+  assert.strictEqual(runFinished(root, 'split'), true, 'tracked shell + clean twin');
+  makeShell(root, 'split-empty-twin');
+  twin('split-empty-twin', null);
+  assert.strictEqual(runFinished(root, 'split-empty-twin'), false, 'tracked shell + twin with no clean state');
+  // Bare existence counts only when there is no live directory at all.
+  twin('gone', null);
+  assert.strictEqual(runFinished(root, 'gone'), true);
+  // The live directory's own clean state wins whatever the twin holds.
+  live('own-clean', 'clean');
+  twin('own-clean', 'archiving');
+  assert.strictEqual(runFinished(root, 'own-clean'), true);
+});
+
+test('a tracked-shell archive directory is not an attributed run: the ledger stays and nothing is saved or pushed', () => {
+  // Every clone carries archive/*/work/*-spec.md for runs it never held; saving ledger.md there is gitignored.
+  const { dir, origin } = makeRepo({ ledgers: { [RUN_LEDGER]: openLedger() } });
+  const shell = makeShell(dir, RUN, { archived: true });
+  const r = ledgerResidue({
+    cwd: dir, integration: 'main', listOpenRecords: noRecords, listRemovalPrs: mustNotCall('listRemovalPrs'), refExists: mustNotCall('refExists'), createPr: mustNotCall('createPr'),
+  });
+  assert.deepStrictEqual(r.entries, [{ path: RUN_LEDGER, kind: 'ledger', action: 'skip', reason: 'ledger-has-open-rows' }]);
+  assert.deepStrictEqual(fs.readdirSync(shell), ['work']);
+  assert.deepStrictEqual(originRefs(origin), ['refs/heads/main']);
+  // The same directory with real content (a run-state) qualifies.
+  fs.writeFileSync(path.join(shell, 'run-state.json'), JSON.stringify({ status: 'clean' }));
+  const ok = ledgerResidue({ cwd: dir, integration: 'main', listOpenRecords: noRecords, listRemovalPrs: noPrs, refExists: () => false, createPr: makeCreatePr() });
+  assert.deepStrictEqual(ok.entries.map((e) => e.reason), ['removal-pr-opened']);
+});
+
+test('saveOpenRows refuses a tracked shell and prefers the directory that holds the run\'s state', () => {
+  const root = scratchDir('ledger-residue-save-shell-');
+  const text = openLedger();
+  const shellOnly = makeShell(root, '2026-10-20T000000-spec-1', { archived: true });
+  assert.strictEqual(saveOpenRows({ root, ledgerPath: RUN_LEDGER, text, dirs: [shellOnly] }).ok, false);
+  assert.ok(!fs.existsSync(path.join(shellOnly, 'ledger.md')), 'nothing written into the shell');
+  // A tie between a live directory and its archive twin: the live one is a tracked shell, so the twin holding the state gets it.
+  const name = '2026-10-20T000000-spec-3946';
+  const liveShell = makeShell(root, name);
+  const twin = makeRun(root, name, { archived: true });
+  const r = saveOpenRows({ root, ledgerPath: RUN_LEDGER, text, dirs: [liveShell, twin] });
+  assert.strictEqual(r.dest, path.join(twin, 'ledger.md'));
+  assert.ok(!fs.existsSync(path.join(liveShell, 'ledger.md')), 'ledger.md in a live shell would hide the pending tracked move');
+  // Both hold state: the first in preference order wins; only the one holding state when the other has none.
+  const bare = path.join(pipelinesOf(root), '2026-10-22T000000-spec-3946');
+  fs.mkdirSync(bare);
+  const stateful = makeRun(root, '2026-10-21T000000-spec-3946', { archived: true });
+  assert.strictEqual(saveOpenRows({ root, ledgerPath: RUN_LEDGER, text: openLedger('# Open Items — #3946 x'), dirs: [bare, stateful] }).dest, path.join(stateful, 'ledger.md'));
+});
+
+test('attribution also reads the filename\'s number tokens: a heading citation alone neither blocks nor picks the save directory', () => {
+  const FILE = 'docs/plans/2026-10-22-windows-path-producers-3315-ledger.md';
+  const text = openLedger('# Open Items — found by the #2767 class map');
+  const CITED = '2026-10-16T195708-spec-2767';
+  const OWN = '2026-10-22T000000-record-3315';
+  const { dir } = makeRepo({ ledgers: { [FILE]: text } });
+  const cited = makeRun(dir, CITED, { archived: true });
+  const own = makeRun(dir, OWN, { archived: true });
+  const run = (extra) => ledgerResidue({
+    cwd: dir, integration: 'main', listRemovalPrs: noPrs, listOpenRecords: noRecords, refExists: () => false, createPr: makeCreatePr(), ...extra,
+  });
+  const r = run({});
+  assert.deepStrictEqual(r.entries.map((e) => e.reason), ['removal-pr-opened']);
+  assert.ok(fs.existsSync(path.join(own, 'ledger.md')), 'the filename-matched run receives the rows');
+  assert.ok(!fs.existsSync(path.join(cited, 'ledger.md')));
+  // Any live match on either keeps the ledger: the filename's run is live, the heading's is finished.
+  const { dir: dir2 } = makeRepo({ ledgers: { [FILE]: text } });
+  makeRun(dir2, CITED, { archived: true });
+  makeRun(dir2, OWN, { status: 'running' });
+  assert.deepStrictEqual(ledgerResidue({
+    cwd: dir2, integration: 'main', listRemovalPrs: mustNotCall('listRemovalPrs'), listOpenRecords: noRecords, refExists: mustNotCall('refExists'), createPr: mustNotCall('createPr'),
+  }).entries.map((e) => e.reason), ['run-live']);
+  // ...and the heading's run live, the filename's finished.
+  const { dir: dir3 } = makeRepo({ ledgers: { [FILE]: text } });
+  makeRun(dir3, CITED, { status: 'running' });
+  makeRun(dir3, OWN, { archived: true });
+  assert.deepStrictEqual(ledgerResidue({
+    cwd: dir3, integration: 'main', listRemovalPrs: mustNotCall('listRemovalPrs'), listOpenRecords: noRecords, refExists: mustNotCall('refExists'), createPr: mustNotCall('createPr'),
+  }).entries.map((e) => e.reason), ['run-live']);
+});
+
+test('a deferred-unstaged ledger is judged on blocking rows: classifier keeps it without a run directory', () => {
+  const text = ledgerText({ heading: '# Open Items — #9001', rows: [['1', 'build', 'later', 'deferred', '—']] });
+  const p = 'docs/plans/2026-10-22-x-ledger.md';
+  const base = { path: p, text, runDirNames: [], loadOpenRecords: () => [] };
+  assert.strictEqual(classifyLedgerCandidate({ ...base, archivedRunDirNames: [], runFinished: () => true }), 'ledger-has-open-rows');
+  assert.strictEqual(classifyLedgerCandidate({ ...base, archivedRunDirNames: ['2026-10-22T000000-record-9001'], runFinished: () => true }), null);
+  assert.strictEqual(classifyLedgerCandidate(base), null, 'without runFinished the older rule holds');
 });
