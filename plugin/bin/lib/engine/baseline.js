@@ -14,6 +14,7 @@ const path = require('node:path');
 const { readUsage, locateTranscripts, subagentsDirFor } = require('../timing/transcript');
 const { TOKEN_KINDS, result } = require('./shapes');
 const { lstatType } = require('../path-guard');
+const { isPathContained } = require('../shared-primitives');
 const { normalizeLabelNames } = require('../issues/record-vocabulary');
 
 const RULE = 'The thirty most recently merged size:low records that v6\'s session lane built one record to a run, '
@@ -53,12 +54,6 @@ function sessionIdsOf(state) {
   return [...new Set(ids.filter((id) => typeof id === 'string' && id))];
 }
 
-// A folder is the own worktree or under it: a shared name prefix ("wt-2" beside "wt") is not under.
-function isUnder(dir, own) {
-  const rel = path.relative(own, dir);
-  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
-}
-
 // An ad-hoc directory (the hooks open one in the session of any run) holds other work when its events.jsonl is there
 // and cannot be read or parsed, or records a `commit` event whose `dir` is not the run's own worktree or under it
 // (`own` null: a run with no worktree has none). No events.jsonl is no commit. Reads through fsImpl only.
@@ -69,7 +64,7 @@ function holdsOtherWork(adhocDir, own, fsImpl) {
     for (const text of fsImpl.readFileSync(file, 'utf8').split('\n')) {
       if (!text.trim()) continue;
       const ev = JSON.parse(text);
-      if (isObject(ev) && ev.type === 'commit' && !(own && typeof ev.dir === 'string' && isUnder(ev.dir, own))) return true;
+      if (isObject(ev) && ev.type === 'commit' && !(own && typeof ev.dir === 'string' && isPathContained(ev.dir, own, { orEqual: true }))) return true;
     }
   } catch { return true; }
   return false;
