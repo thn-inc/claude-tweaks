@@ -169,8 +169,8 @@ function cannedLanding(seen) {
 
 const POOL = Math.max(1, Math.min(4, (os.availableParallelism ? os.availableParallelism() : os.cpus().length) - 1));
 const PARITY_S1 = () => S1({ parity: true });
-// driver-lane (#6119) writes only under express-driver-runner: script, which no parity fixture sets (queue-pull.test.js covers it).
-const ALL_REASONS = [...new Set(PASSES.map((p) => p.reason).filter((r) => r && r !== 'driver-lane'))].sort();
+// driver-lane (#6119) writes only under express-driver-runner: script, and engine-small (#6395) only under engine-takes-small: on; no parity fixture sets either (queue-pull.test.js covers them).
+const ALL_REASONS = [...new Set(PASSES.map((p) => p.reason).filter((r) => r && r !== 'driver-lane' && r !== 'engine-small'))].sort();
 const FILES_S1_REASONS = ['blocked', 'malformed-blocker', 'neighbour-in-flight', 'not-spec-shaped', 'oversized', 'target-missing'];
 // `reasons`: the exclusion reasons the config's oracle run writes. On files the three gh-backed
 // probes (open-pr, shipped, unlanded-blocker) fail open as mcp-transport.md documents.
@@ -345,6 +345,9 @@ const FAULT_EXPECT = {
   'F-corrupt': { status: 1, stderr: [OPEN_STOP], entries: '{corrupt' },
   'F-driver-lane-read': { status: 0, base: 'SD-gh-miss', stderr: ['Warning: driver-lane comment read failed — no driver-lane exclusions this pull: '], drops: ['driver-lane:9201'] },
   'F-driver-lane-corrupt': { status: 1, base: 'SD-gh-miss', stderr: ['dispatch: queue-pull stopped -- driver-lane exclusion pass hit a corrupt exclusions file: '], entries: '{corrupt' },
+  // #6395: engine-takes-small is on and `git show` of the card fails: one Warning, no exclusion, the pull goes on.
+  'F-engine-small-card': { status: 0, base: 'S1-gh-miss', stderr: ['Warning: engine-small project card unreadable — no engine-small exclusions this pull: git show origin/main:.claude-tweaks/project-card.yml failed'], drops: [] },
+  'F-engine-small-on': { status: 0, stderr: ['engine-small: left to the engine: #9013'], drops: [], adds: ['engine-small:9013'], positive: true },
   'F-groups': { status: 1, stderr: [OPEN_FILTER_WARNING, STOP_LINE.target], entries: ['blocked:9002', 'oversized:9001+9003+9016', 'not-spec-shaped:9004', 'not-spec-shaped:9007'] },
 };
 const posture = (r) => (r.status === 0 ? 'open' : 'stop');
@@ -483,7 +486,8 @@ function assertFaultRow(row, expect, R, transport) {
     assert.equal(oracle.orderBlob, null, `${row.id}: the oracle writes no order blob`);
     assert.equal(pair.module.orderBlob, null, `${row.id}: the module writes no order blob`);
   }
-  if (transport === 'gh' && row.pass !== '(stop)') {
+  // `positive` rows (#6395's F-engine-small-on) inject no failing call: they pin a pass's own append on both sides.
+  if (transport === 'gh' && row.pass !== '(stop)' && !expect.positive) {
     // The fault fired: each side logged an injected call its base did not make.
     const baseInjected = new Set(injectedCalls(base.oracle));
     for (const [side, r] of sides(pair)) assert.ok(injectedCalls(r).some((c) => !baseInjected.has(c)), `${row.id} ${side}: the fault's call was injected`);
@@ -616,6 +620,7 @@ function pull(scenario, o = {}) {
       now: () => NOW,
       expressQueuePolicy: EXPRESS_OFF,
       readDriverRunner: () => 'session',
+      readEngineTakesSmall: () => false,
       // Production lets the library spawn resolve-foreign-blockers.js; tests inject through the seam.
       foreignDeps: { spawn: o.foreignSpawn || ((argv) => spawnCli(path.basename(argv[0]), argv.slice(1))) },
       queueOrder: {

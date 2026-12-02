@@ -2,6 +2,7 @@
 files:
   - plugin/bin/engine.js
   - plugin/bin/lib/engine/loop.js
+  - plugin/bin/lib/engine/old-check.js
   - plugin/bin/lib/engine/liveness.js
   - plugin/bin/lib/engine/liveness-worker.js
   - plugin/bin/lib/engine/status.js
@@ -39,6 +40,7 @@ files:
   - A candidate admit refuses (blocked, claimed, body too long) sits out 30 minutes, then longer each time it is refused again (up to a day), so it neither starves its repository nor prints its line every poll.
   - An item the engine already holds sits out the same way when its step ends in a wait the loop does not stay up for (a fault of the setup) or a fault that does not pause the engine: it is not run again, nor a worker launched for it, every 30 seconds. A held item with an open question is still read for its answers every cycle.
   - A card switched off prints `switched off in {owner/name}: nothing new is taken` once; the items the engine holds there still have their answers carried out.
+  - When the measured period ends, the loop asks the old merge check once between turns (see `answer-the-end-of-the-engine-period-6395.md`). Its wait for the allowance prints `the old merge check waits for the allowance: it runs when there is room` once per wait. A failed attempt prints its reason with `attempt {k} of 3`, and after the third this engine process does not ask it again.
 - **Red flags:**
   - A build-only item taken before a merge-granted one, or a newer grant before an older one.
   - Two items of one repository worked at once.
@@ -80,3 +82,4 @@ files:
 
 ## Origin
 - Created during the build of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run`, the liveness file every engine touches, `engine status`'s "silent since", and `engine once`'s "not watched: no version exit".
+- Updated during the build of #6395 (run `2026-12-02T063053-spec-6395`): step 2 says the loop asks the old merge check once when the period ends, and what it prints while waiting or failing. `files:` adds `plugin/bin/lib/engine/old-check.js`.
