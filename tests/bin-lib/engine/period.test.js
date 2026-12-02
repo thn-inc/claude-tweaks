@@ -517,6 +517,39 @@ test('keep again after the phase-1 pull request merged: no second record, no new
   assert.strictEqual(period.readPeriod(dir).phase1.pr, pr);
 });
 
+// a run killed after proposeFileChange and before the final write leaves phase1 record-only: { record, repo }
+const KILLED_PHASE1 = () => ({ ...KEEP_ONLY(), phase1: { record: 77, repo: 'o/r' } });
+
+test('keep again with a record-only phase1 whose pull request merged: phase1 gets pr and url, and engine period advances it', async () => {
+  const dir = endedDir();
+  const spec = ORPHANS();
+  spec.pulls = [{ number: 88, state: 'closed', merged: true, mergeCommit: 'abc1234', head: period.PHASE1_BRANCH, base: 'trunk' }];
+  const h = hub({ 'o/r': spec });
+  period.writePeriod(dir, KILLED_PHASE1());
+  const r = await answer(dir, h, 'keep');
+  assert.deepStrictEqual([r.code, r.out], [0, ['keep: phase 1 has merged in #88: engine period advances it; nothing more to open']]);
+  assert.strictEqual(h.writes().length, 0, 'no record filed, no pull request opened');
+  assert.deepStrictEqual(period.readPeriod(dir).phase1, { record: 77, repo: 'o/r', pr: 88, url: 'https://github.com/o/r/pull/88', mergeCommit: null, release: null, sessionAt: null });
+  const out = [];
+  assert.strictEqual(await period.periodStatus({ dir, github: h.github, now: new Date(NOW), out: (l) => out.push(l), version: null }), 0);
+  const doc = period.readPeriod(dir);
+  assert.deepStrictEqual([doc.phase, doc.phase1.mergeCommit], [1, 'abc1234']);
+  assert.ok(out.includes('phase 1 merged in #88'), out.join('\n'));
+});
+
+test('keep again with a record-only phase1 whose pull request is open: no new record, no second pull request, phase1 gets pr and url', async () => {
+  const dir = endedDir();
+  const h = hub({ 'o/r': ORPHANS() });
+  period.writePeriod(dir, KILLED_PHASE1());
+  const r = await answer(dir, h, 'keep');
+  assert.strictEqual(r.code, 0, r.out.join('\n'));
+  assert.strictEqual(h.writes().filter((c) => c.method === 'POST' && /\/issues$/.test(c.path)).length, 0, 'no record filed');
+  assert.strictEqual(h.writes().filter((c) => c.method === 'POST' && /\/pulls$/.test(c.path)).length, 0, 'no second pull request');
+  assert.strictEqual(h.s.repos['o/r'].pulls.length, 1);
+  const { pr, url } = period.readPeriod(dir).phase1;
+  assert.deepStrictEqual([pr, url], [88, 'https://github.com/o/r/pull/88']);
+});
+
 test('another after an open phase-1 change replaces keep: pull request and record closed, phase1 null', async () => {
   const dir = endedDir();
   const h = hub({ 'o/r': DRIVER_REPO });

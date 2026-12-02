@@ -445,6 +445,12 @@ async function deleteDriver({ dir, github, now, out, doc }) {
   if (slug === null) { out(`keep: no repository the engine checks has ${DRIVE_PATH} on its default branch; nothing to remove`); return 1; }
   if (prior) {
     const mergedIn = Number.isInteger(prior.pr) ? (pulls.pull(github, slug, prior.pr).merged ? prior.pr : null) : mergedPull(github, slug, PHASE1_BRANCH);
+    // a record-only phase1 (killed before its final write) gets the merged pull request written in, or periodStatus,
+    // which reads the repository from phase1.url, would never advance it
+    if (mergedIn !== null && !Number.isInteger(prior.pr)) {
+      const url = pulls.pull(github, slug, mergedIn).url || `https://${github.host || 'github.com'}/${slug}/pull/${mergedIn}`;
+      writePeriod(dir, { ...readPeriod(dir), phase1: { mergeCommit: null, release: null, sessionAt: null, ...prior, pr: mergedIn, url } });
+    }
     if (mergedIn !== null) { out(`keep: phase 1 has merged in #${mergedIn}: engine period advances it; nothing more to open`); return 0; }
   }
   const record = prior ? prior.record
