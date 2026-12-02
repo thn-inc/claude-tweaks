@@ -26,7 +26,8 @@ const exists = (rel) => fs.existsSync(path.join(ROOT, rel));
 
 // A cause is checked by proving the suite's code (comments blanked) reaches what the sandbox refuses.
 const CAUSES = {
-  'setuid ps': (code) => /run-liveness\/process-probe/.test(code) && /\bpidStartTime\(/.test(code),
+  // The real probe for this process: `pidStartTime(process.pid)` with no second argument, so no injected exec.
+  'setuid ps': (code) => /run-liveness\/process-probe/.test(code) && /\bpidStartTime\(\s*process\.pid\s*\)/.test(code),
 };
 
 // [{ entry, cause }] — cause is what follows `# refused: ` in the comment line right above the entry, up to the
@@ -72,14 +73,13 @@ test('AC5.1 AC5.2: the card names both lists, in a value the engine admits', () 
 
 test('AC7.1 AC7.2: every listed suite exists, names a known cause above it, and reaches it', () => {
   const text = read(LIST);
-  assert.equal(readExcludeList(text, { exists }).length, 2, 'the list names the two real-ps suites');
   assert.deepEqual(refusedProblems(text), []);
 });
 
 test('AC7.1: the list holds exactly the two files that moved, and nothing else', () => {
-  assert.deepEqual(readExcludeList(read(LIST), { exists }), [
-    'tests/bin-lib/run-liveness/real-ps.test.js',
+  assert.deepEqual([...readExcludeList(read(LIST), { exists })].sort(), [
     'tests/bin-lib/reconcile/archive-merged-real-ps.test.js',
+    'tests/bin-lib/run-liveness/real-ps.test.js',
   ]);
 });
 
@@ -107,6 +107,14 @@ test('AC7.2: an entry whose suite never calls pidStartTime fails the check', () 
   const rel = 'tests/run-tests-shard.test.js';
   assert.ok(exists(rel));
   assert.deepEqual(refusedProblems(`${COMMENT}${rel}\n`), [`${rel}: does not reach setuid ps`]);
+});
+
+test('AC7.2: a suite that only calls pidStartTime through an injected exec does not pass', () => {
+  const rel = 'tests/bin-lib/run-liveness/process-probe.test.js';
+  assert.ok(/require\([^)]*run-liveness\/process-probe/.test(read(rel)) && /\bpidStartTime\(/.test(read(rel)));
+  assert.deepEqual(refusedProblems(`${COMMENT}${rel}\n`), [`${rel}: does not reach setuid ps`]);
+  const only = (src) => refusedProblems(`${COMMENT}${REAL}\n`, { readFn: () => src });
+  assert.equal(only("require('../run-liveness/process-probe'); pidStartTime(process.pid, { platform: 'linux' });\n").length, 1);
 });
 
 test('AC7.2: a pidStartTime call only in a comment, or without the process-probe require, does not count', () => {

@@ -19,7 +19,7 @@ files:
 
 ### 1. Read the engine's Test step for an item
 - **URL:** the engine's `test · affected` line, and the item's folder `workers/test-{tag}/` while it runs
-- **Action:** let the engine run an item through Test, or run the card's command yourself with `npm test -- --exclude-from tests/loopback-suites.txt`.
+- **Action:** let the engine run an item through Test, or run the card's command yourself with `npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt`.
 - **Should feel:** like the item's own result. A run with nothing left after exclusion ends with `— nothing left to run` and exit 0, not an error.
 - **Should understand:**
   - The test command runs with `HOME` set to `home` under its private temp dir, and with git's global and system config off (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`). A test that runs `git init` in its temp dir no longer reads `~/.gitconfig`, which the sandbox denies.
