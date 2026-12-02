@@ -29,7 +29,8 @@ const mergeStep1 = slice(MERGE, '## Step 1:', '## Step 1.5');
 
 const CLOSE_OUT_PINS = [
   // The Landed check is single-sourced: step 3 cites the contract, it does not restate it.
-  /acceptance-labeling-landed\.md/,
+  // Anchored on the labeling rule's own sentence: the ledger-removal action (#5637) also cites the contract.
+  /Apply `_shared\/acceptance-labeling-landed\.md` to this PR/,
   /pr-first-merge\.md.{0,40}Step 1/,
   // Anchored on "Step 1": the Mark-ready sentence already says "before the confirmation gate".
   /Step 1 before the confirmation gate/,

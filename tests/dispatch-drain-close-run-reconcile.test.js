@@ -104,7 +104,7 @@ test('AC1.1: close-out takes the ledger off the branch before its CI re-read', (
     /fast-forward/,
     /delete-ledger --run "\{run-dir\}"/,
     /commit only the tracked/,
-    /then push/,
+    /then `git -C "\{worktree\}" push origin HEAD:\{headRefName\}`/,
     /Stop as `stopped: CI pending` only after a push that landed/,
     /\*\*Acceptance labeling first\*\*/,
     /Step 2 \(Mark ready\)/,
@@ -113,9 +113,25 @@ test('AC1.1: close-out takes the ledger off the branch before its CI re-read', (
   assert.match(step3, /gh pr diff \{number\} --name-only/);
   assert.match(step3, /stopped: CI pending/);
   assert.match(step3, /step 7's check is the backstop/);
-  assert.match(step3, /`headRefOid`/, 'a worktree not at the PR head is skipped');
   assert.match(step3, /cleanup-procedures\.md/, 'the report handling is cited, not restated');
   assert.match(step3, /failed commit or push: continue/, 'a failed commit or push continues to step 7');
+});
+
+// Each continue-path clause is pinned by its own wording, and each pin carries a removal control: deleting the clause
+// from a copy of the prose must make that pin fail, or other text in step 3 satisfies it.
+const CONTINUE_CLAUSES = [
+  [/unless its HEAD is then the PR's `headRefOid`, skip/, 'a worktree not at the PR head is skipped'],
+  [/worktree from that dir's `run-state\.json`/, 'the worktree is taken from the run dir'],
+  [/nothing tracked to commit, or a failed/, 'nothing tracked to commit continues'],
+];
+const missingClauses = (text) => CONTINUE_CLAUSES.filter(([re]) => !re.test(text)).map(([, label]) => label);
+test('AC1.1: close-out step 3 states each continue-path clause, and each pin fails without its clause', () => {
+  assert.deepStrictEqual(missingClauses(step3), []);
+  for (const [re, label] of CONTINUE_CLAUSES) {
+    const removed = step3.replace(re, '');
+    assert.notStrictEqual(removed, step3, `${label}: the removal changes the text`);
+    assert.deepStrictEqual(missingClauses(removed), [label], `${label}: deleting the clause fails exactly its own pin`);
+  }
 });
 
 const CHECKS_RE = /reconcile --checks ([a-z,-]+)/;
@@ -152,7 +168,7 @@ test('close-out step 7, post-merge Step 4.2 and the drain-end call run ledger-re
   assertListOrder(drainEnd, ['mirror', 'release', 'archive', 'reap', 'ledger-residue']);
 });
 
-test('the scoped sweeps no longer say they omit ledger-residue, and the removal PR follows tidy\'s Arm now', () => {
+test('the unscoped call defers ledger-residue while the scoped sweeps name it, and the removal PR follows tidy\'s Arm now', () => {
   // The unscoped call still defers ledger-residue to the background pass (bin/hooks.js CLI_DEFERRED_CHECKS); these
   // scoped calls name it, which is what makes it run now.
   assert.match(step42, /hands[^]*ledger-residue[^]*to the background pass/);

@@ -79,8 +79,9 @@ function makeRun(dir, { archived = false, status = 'clean' } = {}) {
 
 // One fixture per case: the ledger committed on origin/main's tip and present in the working tree, plus the run
 // directories and open records that decide its fate. No case names its expected reason: both entry points are run
-// and compared, so a reason's fixture needs no retyped expectation. A NEW reason still needs a NEW fixture here: the
-// distinct-reason count below fails until it has one, and a reason with no fixture is not compared at all.
+// and compared, so a reason's fixture needs no retyped expectation. A NEW reason still needs a NEW fixture here:
+// the distinct-reason count below only compares the fixtures with the reasons they reach, so a new reason with no
+// fixture stays green and is not compared at all; nothing here detects the missing fixture.
 const CASES = [
   { name: 'merged and archived run, rows settled after the merge', text: table(SETTLED), run: { archived: true } },
   { name: 'archived run, open rows to save', text: table(OPEN), run: { archived: true } },
