@@ -948,6 +948,7 @@ test('AC16.1 (status): a token lacking checks prints the line for the missing pe
   assert.strictEqual(r.lines[1], `github: ${LOGIN} · token from the hub · ${R1} good for 41 min`);
   assert.ok(r.lines.includes(`setup: the token for ${R1} lacks checks, which this engine uses: the hub asks for less than the engine needs. Update the hub.`), r.lines.join('\n'));
   assert.strictEqual(r.identity.noToken.size, 0);
+  assert.deepStrictEqual(r.asked, [R1], 'a call is made with that token');
 });
 
 test('an identity file that does not validate: no identity, the words once, every repository without a token', () => {
@@ -1034,4 +1035,33 @@ test('statusVerb routes its client: every createGithub call carries the host and
     assert.strictEqual(a.host, GH);
     assert.strictEqual(a.dir, w.dir, 'status never silently runs the keychain path under the hub');
   }
+});
+
+test('AC11.1: a repository not on the list prints section 5\'s line, through its credential wait in waiting.json', () => {
+  const dir = folder({ repos: [R2] });
+  const text = `${LEAD}: it is not on the engine's list. Typing engine check in its checkout puts it back.`;
+  fs.writeFileSync(path.join(dir, 'waiting.json'), JSON.stringify({ [`credential:${R1}`]: { since: '2026-12-09T11:55:00Z', appended: true, event: { reason: 'setup', text } } }));
+  assert.ok(identityStatus(dir).lines.includes(`setup: ${text}`));
+  assert.strictEqual(identityModule.tokenFor(dir, { host: GH, slug: R1, now: T0 }).none.text, text, 'the words are the closed rule\'s own');
+});
+
+test('a waiting line cut at 300 characters is not printed again beside the identity line of a long repository name', () => {
+  const long = `acme/${'x'.repeat(260)}`;
+  const dir = folder({ repos: [long] });
+  putReport(dir, { repos: refused(long, 'repo_not_enrolled', 404) });
+  const full = identityModule.tokenFor(dir, { host: GH, slug: long, now: T0 }).none.text;
+  assert.ok(full.length > 300);
+  fs.writeFileSync(path.join(dir, 'waiting.json'), JSON.stringify({ [`credential:${long}`]: { since: '2026-12-09T11:55:00Z', appended: true, event: { reason: 'setup', text: full } } }));
+  assert.strictEqual(identityStatus(dir).lines.filter((l) => l.startsWith('setup: no GitHub token for acme/xxx')).length, 1);
+});
+
+test('a held item of a repository with no token is not read: no "could not be read" line repeats the setup line, and the code stays 0', async (t) => {
+  const w = world(t);
+  await holdItems(w, [7]);
+  const refusing = { api: () => { throw new Error(`no GitHub token for ${SLUG}`); }, issue: () => { throw new Error(`no GitHub token for ${SLUG}`); }, fileAtMain: () => { throw new Error('read'); } };
+  const identity = { github: ['github: token from the hub'], setup: [`setup: no GitHub token for ${SLUG}: x`], noToken: new Set([SLUG]), code: 0 };
+  const r = ask(w, { github: refusing, identity });
+  assert.deepStrictEqual(r.lines.filter((l) => l.includes('could not be read')), []);
+  assert.strictEqual(r.lines.filter((l) => l === `setup: no GitHub token for ${SLUG}: x`).length, 1);
+  assert.strictEqual(r.code, 0);
 });

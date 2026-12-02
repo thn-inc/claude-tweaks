@@ -180,11 +180,13 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const waits = events.readWaiting(dir);
   const paused = pause.readPause(dir);
   // read from each held item's issue, only when a line says the count: paused, or no engine running
-  const waiting = paused || !live.running ? pause.answersWaiting(dir, () => github) : { items: [], unread: [] };
-  const answers = waiting.items;
-  let code = waiting.unread.length || (ident && ident.code) ? 1 : 0;
   const noToken = ident ? ident.noToken : new Set();
   const readable = repos.filter((r) => !noToken.has(r)); // no GitHub read is made for a repository with no token
+  const waiting = paused || !live.running ? pause.answersWaiting(dir, () => github) : { items: [], unread: [] };
+  // an item of a repository with no token cannot be read: its setup line says so, so no "could not be read" line repeats it
+  waiting.unread = waiting.unread.filter((u) => { const it = itemOf(u.item); return !(it && noToken.has(it.repo)); });
+  const answers = waiting.items;
+  let code = waiting.unread.length || (ident && ident.code) ? 1 : 0;
 
   // the quiet floor, in order
   const cards = cardLines(github, readable, proc);
@@ -192,11 +194,12 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const bad = damagedLines(dir, damaged);
   if (bad.length) code = 1;
   const floor = [...(ident ? ident.setup : []), ...bad];
+  const cut = (l) => (l.startsWith('setup: ') ? `setup: ${collapse(l.slice('setup: '.length), 300)}` : l); // a waiting line is cut at 300: compare on that form
   for (const key of Object.keys(waits).sort()) {
     if (!waits[key].event || waits[key].event.reason !== 'setup') continue;
     const prefix = Object.keys(SETUP_REMEDIES).find((p) => key.startsWith(p));
     const line = `setup: ${collapse(waits[key].event.text, 300)}${prefix ? `. ${SETUP_REMEDIES[prefix]}` : ''}`;
-    if (!floor.includes(line)) floor.push(line);
+    if (!floor.some((l) => cut(l) === line)) floor.push(line);
   }
   floor.push(...cards.setup, ...cards.off);
   if (paused) floor.push(...pause.pauseLines(paused, { answers: answers.length, home: env.HOME }));
