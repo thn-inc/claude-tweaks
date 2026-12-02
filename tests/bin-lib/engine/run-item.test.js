@@ -1506,6 +1506,17 @@ test('a held credential wait whose event a kill kept from the log has it appende
   assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1);
 });
 
+test('a token that runs out before Review launches no reviewer: the token is picked before the started move', async (t) => {
+  const w = world(t, { hub: true });
+  w.queue.push(edit());
+  w.testQueue.push({ act: () => w.expireToken() });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason, r.cause], ['waiting', 'setup', 'credential'], JSON.stringify(r));
+  assert.strictEqual(w.reviewLaunches.length, 0, 'no reviewer started');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'started' && e.station === 'review'), []);
+  assert.strictEqual(w.cp().worker, null);
+});
+
 test('a keychain credential wait is not held: the next run tries the step again', async (t) => {
   const w = world(t);
   let calls = 0;

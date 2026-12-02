@@ -259,7 +259,10 @@ function gapFound(end) {
 
 // The start of a worker step, one path for Build and Review: its name, the started move (with `extra` in the same
 // checkpoint write), its line, and the launch context both launchers share, so a launch field reaches both.
+// The token is picked first (#6457): one that has run out, or none, throws NoCredentialError before anything starts, and
+// `failure` makes it the credential wait; a worker needs no GitHub, so without this it would start on a dead token.
 function startWorker(s, cp, where, { prefix, tryNo, step, extra = {} }) {
+  s.github.token();
   const admitted = checkpoint.readAdmit(s.itemDir); // read before the started move, as a failed read must start nothing
   const name = `${prefix}-${s.number}-${(cp.starts || 0) + 1}`;
   const startedAt = s.now();
