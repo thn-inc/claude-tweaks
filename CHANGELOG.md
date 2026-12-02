@@ -53,6 +53,29 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.183.0](https://github.com/thn-inc/claude-tweaks/compare/v6.182.0...v6.183.0) (2026-12-02)
+
+
+### Features
+
+* Ask for acceptance and carry out the three answers ([#6387](https://github.com/thn-inc/claude-tweaks/issues/6387)) ([b633987](https://github.com/thn-inc/claude-tweaks/commit/b63398793164323bae334c2631abaa6b448efec9))
+* Check each blocker's kind against the drafted parts… ([#6404](https://github.com/thn-inc/claude-tweaks/issues/6404)) ([5201e6f](https://github.com/thn-inc/claude-tweaks/commit/5201e6fba31518046bbd449beba25fa3e84c3923))
+* Launch a sandboxed worker and count its tokens ([#6383](https://github.com/thn-inc/claude-tweaks/issues/6383)) ([c02462c](https://github.com/thn-inc/claude-tweaks/commit/c02462ce13185d52302c284e2c3f0a44de3d96a4))
+* Merge on six facts and ask every hold on the issue ([#6386](https://github.com/thn-inc/claude-tweaks/issues/6386)) ([7a1005b](https://github.com/thn-inc/claude-tweaks/commit/7a1005b6e856a2c0f0cac94be20a8fe2668b3767))
+* Refuse to run the loop under a fixed token of a login… ([#6455](https://github.com/thn-inc/claude-tweaks/issues/6455)) ([27d8e3a](https://github.com/thn-inc/claude-tweaks/commit/27d8e3abc16128ed4ab72dcee77b4801126945ad))
+* Report the measure and its guards ([#6394](https://github.com/thn-inc/claude-tweaks/issues/6394)) ([c0beb5f](https://github.com/thn-inc/claude-tweaks/commit/c0beb5f3b79d57e9c13ef851dd8980bd31836f1b))
+* Review an item and keep its findings ([#6385](https://github.com/thn-inc/claude-tweaks/issues/6385)) ([3b75f2c](https://github.com/thn-inc/claude-tweaks/commit/3b75f2c051a727f237990ba21dc36d1c16cb6518))
+* Run one named item from Schedule through Test ([#6384](https://github.com/thn-inc/claude-tweaks/issues/6384)) ([484b916](https://github.com/thn-inc/claude-tweaks/commit/484b9165b7213a3c552fca037a0630d1169b7586))
+* Run the loop ([#6393](https://github.com/thn-inc/claude-tweaks/issues/6393)) ([3b66c09](https://github.com/thn-inc/claude-tweaks/commit/3b66c09f8ccb97fc97a12f82d4a21ead9a55879f))
+* Ship the shapes of the engine's hub credential with… ([#6456](https://github.com/thn-inc/claude-tweaks/issues/6456)) ([8f8433a](https://github.com/thn-inc/claude-tweaks/commit/8f8433af0f925b476a7fe4e45f00286b9e1672ce))
+* Show the engine's status and pause or stop it ([#6388](https://github.com/thn-inc/claude-tweaks/issues/6388)) ([e1d71ab](https://github.com/thn-inc/claude-tweaks/commit/e1d71ab7bb898f7b94ca968018270704a5aa86d8))
+* Write a blockers table at design step 8 and show the… ([#6403](https://github.com/thn-inc/claude-tweaks/issues/6403)) ([1588167](https://github.com/thn-inc/claude-tweaks/commit/15881672cfac6fb4666b759cfc531e9759f4ad6e))
+
+
+### Bug Fixes
+
+* The engine's sandboxed test command fails this… ([#6453](https://github.com/thn-inc/claude-tweaks/issues/6453)) ([70f5935](https://github.com/thn-inc/claude-tweaks/commit/70f5935b70975ea14e83cae2d66159e6a5c39240))
+
 ## [6.182.0](https://github.com/thn-inc/claude-tweaks/compare/v6.181.0...v6.182.0) (2026-11-30)
 
 
