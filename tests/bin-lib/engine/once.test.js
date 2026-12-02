@@ -109,6 +109,7 @@ test('AC2.1: every move writes one event, and every line of events.jsonl validat
     'started:build.implement#1', 'finished:build.implement#1', 'finished:build.commit#1', 'finished:test.affected#1',
     'started:review.read#1', 'finished:review.read#1',
     'finished:merge.open#1', 'finished:merge.ci#1', 'finished:merge.facts#1', 'finished:merge.land#1', 'finished:merge.clean-up#1',
+    'held:accept.ask:accept',
   ]);
   const kinds = new Set(w.events().map((e) => e.kind));
   for (const k of ['planned', 'started', 'finished', 'sent-back']) assert.ok(kinds.has(k), k);
@@ -132,7 +133,7 @@ test('AC3.1: killing the engine in the middle of Build and running again repeats
   assert.strictEqual(before.issueReads, 1, 'admit read the issue once');
   const MERGE_ISSUE_READS = 4 * 2;
   assert.deepStrictEqual([w.cloneCount, w.claimWrites, w.reads.filter((r) => r === 'issue 7').length], [before.clones, before.claims + 1, before.issueReads + MERGE_ISSUE_READS], 'nothing of admit, claim or the working copy ran again');
-  assert.deepStrictEqual(seq(w).slice(2), ['started:build.implement#1', 'interrupted:build.implement#1:engine-restart', 'started:build.implement#1', 'finished:build.implement#1', 'finished:build.commit#1', 'finished:test.affected#1', 'started:review.read#1', 'finished:review.read#1', 'finished:merge.open#1', 'finished:merge.ci#1', 'finished:merge.facts#1', 'finished:merge.land#1', 'finished:merge.clean-up#1']);
+  assert.deepStrictEqual(seq(w).slice(2), ['started:build.implement#1', 'interrupted:build.implement#1:engine-restart', 'started:build.implement#1', 'finished:build.implement#1', 'finished:build.commit#1', 'finished:test.affected#1', 'started:review.read#1', 'finished:review.read#1', 'finished:merge.open#1', 'finished:merge.ci#1', 'finished:merge.facts#1', 'finished:merge.land#1', 'finished:merge.clean-up#1', 'held:accept.ask:accept']);
   const dead = w.events().find((e) => e.kind === 'interrupted');
   assert.deepStrictEqual(dead.worker.tokens, { input: 777, output: 10, cacheWrite: 5, cacheRead: 1 });
   // counted once: what the events carry is what the tally files on disk hold, the dead worker's included
@@ -151,7 +152,8 @@ test('AC4.1: a restart in the middle of a step uses no try and counts no trip', 
   const cp = w.cp();
   assert.strictEqual(cp.roundTrips, 0);
   assert.deepStrictEqual(cp.ends, []);
-  assert.ok(!seq(w).some((s) => s.startsWith('sent-back') || s.startsWith('held')));
+  // the one held event is the Accept question (#6387), asked once the item is merged
+  assert.ok(!seq(w).some((s) => s.startsWith('sent-back') || (s.startsWith('held') && s !== 'held:accept.ask:accept')));
 });
 
 // ---- AC4.2 ----

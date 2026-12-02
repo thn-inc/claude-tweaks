@@ -35,7 +35,10 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isCount = (v) => Number.isInteger(v) && v >= 0;
 const isStr = (v) => typeof v === 'string';
 const orNull = (check) => (v) => v === null || check(v);
-const ANSWERS = ['merge', 'change', 'stop'];
+const ANSWERS = ['merge', 'change', 'stop', 'accept', 'take-out'];
+// The steps of a take-out (Accept's third answer), in the order they are done and recorded; `unready` comes before `reopened`:
+// the labels come off while the issue is still closed.
+const TAKE_OUT_STEPS = Object.freeze(['pushing', 'opened', 'ci-green', 'merged', 'unready', 'reopened', 'red']);
 const isWhere = (v) => isObject(v) && isStr(v.station) && isStr(v.step);
 
 // key -> [check, description]; a key is checked only when present.
@@ -58,12 +61,18 @@ const ADDITIVE = Object.freeze({
   'null or {reason, commented, claimRunId?, eventDue?, superseded?} with eventDue and superseded true when present'],
   ciOnMain: [orNull(isStr), 'a string or null'],
   question: [orNull((v) => isObject(v) && Number.isInteger(v.id) && v.id >= 1 && HELD_REASONS.includes(v.kind) && Array.isArray(v.offers) && v.offers.every((o) => ANSWERS.includes(o))
-    && (v.where === undefined || isWhere(v.where))), 'null or {id, kind, offers, where?} with an integer id of 1 or more, a held reason as kind, offers from merge, change, stop and a where of {station, step}'],
+    && (v.where === undefined || isWhere(v.where))), 'null or {id, kind, offers, where?} with an integer id of 1 or more, a held reason as kind, offers from merge, change, stop, accept, take-out and a where of {station, step}'],
   lastAnswer: [orNull((v) => Number.isInteger(v) && v >= 1), 'an integer of 1 or more or null'],
   mergeCommit: [orNull(isStr), 'a string or null'],
   allowed: [orNull((v) => isObject(v) && Array.isArray(v.reasons) && v.reasons.every((r) => HELD_REASONS.includes(r)) && isObject(v.hashes) && Object.entries(v.hashes).every(([r, h]) => HELD_REASONS.includes(r) && isStr(h))), 'null or {reasons, hashes} with held reasons and a string hash per held reason'],
   asked: [isCount, 'a non-negative integer'],
   updating: [orNull(isStr), 'a string or null'],
+  takeOut: [orNull((v) => isObject(v) && TAKE_OUT_STEPS.includes(v.step) && isStr(v.branch) && isStr(v.commit) && Number.isInteger(v.answer) && v.answer >= 1
+    && (v.note === undefined || isStr(v.note)) && (v.pr === undefined || Number.isInteger(v.pr)) && (v.mergeCommit === undefined || isStr(v.mergeCommit)) && (v.probed === undefined || isStr(v.probed))),
+  'null or {step, branch, commit, answer, note?, pr?, mergeCommit?, probed?} with a step from the take-out steps, string branch, commit, note, mergeCommit and probed, an integer answer of 1 or more and an integer pr'],
+  verdict: [orNull((v) => v === 'accept' || v === 'changes-requested'), 'null, accept or changes-requested'],
+  guardedTouched: [orNull((v) => Array.isArray(v) && v.every(isStr)), 'null or an array of strings'],
+  squashedByEngine: [orNull((v) => typeof v === 'boolean'), 'null or a boolean'],
   asking: [orNull((v) => isObject(v) && Number.isInteger(v.ask) && v.ask >= 1 && HELD_REASONS.includes(v.reason)), 'null or {ask, reason} with an integer ask of 1 or more and a held reason'],
 });
 
@@ -171,9 +180,18 @@ function readAll(dir, { accept = () => true, damaged = new Set() } = {}) {
 // A checkpoint's `item` ("owner/repo#N") -> { repo, number }, or null when it is not shaped so.
 const itemOf = (key) => { const m = /^(.+)#(\d+)$/.exec(typeof key === 'string' ? key : ''); return m ? { repo: m[1], number: Number(m[2]) } : null; };
 
-// Whether an item waits for the maintainer: held, or with a pending question (held or not). What admit counts against
-// `waitingForYou` and what `engine status`'s "not admitting" line counts: one predicate, so the two never differ.
-const waitsForYou = (cp) => Boolean(cp && (cp.held || cp.question));
+// A take-out under way: the engine's own work at Accept, whatever `question` still holds (the question stays until the
+// revert pull request is opened). A red one is a question again.
+const takingOut = (cp) => Boolean(cp && cp.takeOut && cp.takeOut.step !== 'red');
+
+// An item waiting for the maintainer at Accept, asked or about to be: its last step is Merge's clean-up, no verdict is
+// recorded, and no take-out is under way.
+const atAccept = (cp) => Boolean(cp && cp.last && phaseOf(cp) === 'accept' && !cp.verdict && !takingOut(cp));
+
+// Whether an item waits for the maintainer: held, at Accept, or with a pending question (held or not), and no take-out under
+// way. What admit counts against `waitingForYou` and what `engine status`'s "not admitting" line counts: one predicate, so
+// the two never differ.
+const waitsForYou = (cp) => Boolean(cp && !takingOut(cp) && (cp.held || cp.question || atAccept(cp)));
 
 // Every readable checkpoint whose item is shaped "owner/repo#N" (itemOf), in folder order: what `engine status`, `engine
 // check` and `engine pause` read. `damaged` collects the folder names whose checkpoint cannot be read; they still hold one.
@@ -243,6 +261,6 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, waitsForYou, phaseOf,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemOf, waitsForYou, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
 };

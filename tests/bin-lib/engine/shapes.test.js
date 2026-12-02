@@ -710,7 +710,7 @@ test('STEPS: every step the engine names is one of the process data', () => {
   const S = require(path.join(LIB, 'engine', 'shapes'));
   const known = S.knownSteps(S.loadProcess());
   for (const [name, { station, step }] of Object.entries(S.STEPS)) assert.ok(known.has(`${station}.${step}`), name);
-  assert.deepStrictEqual(Object.keys(S.STEPS), ['ADMIT', 'CLAIM', 'WORKSPACE', 'IMPLEMENT', 'COMMIT', 'AFFECTED', 'READ', 'OPEN', 'CI', 'FACTS', 'LAND', 'CLEAN_UP']);
+  assert.deepStrictEqual(Object.keys(S.STEPS), ['ADMIT', 'CLAIM', 'WORKSPACE', 'IMPLEMENT', 'COMMIT', 'AFFECTED', 'READ', 'OPEN', 'CI', 'FACTS', 'LAND', 'CLEAN_UP', 'ASK']);
 });
 
 test('AC5.1: validateGithubIdentity fails for source keychain and for a missing chosenAt', () => {

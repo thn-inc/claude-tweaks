@@ -45,11 +45,11 @@ test('openPull never opens a draft', () => {
 test('pull parses state, merger (login and type), mergeability', () => {
   const gh = fake(good({
     number: 9, state: 'closed', merged: true, merged_by: { login: 'maint', type: 'User' }, merge_commit_sha: 'm1', head: { sha: 'h1' }, base: { ref: 'trunk' },
-    mergeable: null, mergeable_state: 'unknown', created_at: 'c', html_url: 'u',
+    mergeable: null, mergeable_state: 'unknown', created_at: 'c', html_url: 'u', commits: 3,
   }));
   assert.deepStrictEqual(pulls.pull(gh, SLUG, 9), {
     number: 9, state: 'closed', merged: true, mergedBy: { login: 'maint', type: 'User' }, mergeCommit: 'm1', headSha: 'h1', baseRef: 'trunk',
-    mergeable: null, mergeableState: 'unknown', createdAt: 'c', url: 'u',
+    mergeable: null, mergeableState: 'unknown', createdAt: 'c', url: 'u', commits: 3,
   });
   assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/pulls/9`]]);
   const open = pulls.pull(fake(good({ number: 9, state: 'open', merged: false, merged_by: null, merge_commit_sha: null, head: { sha: 'h' }, base: { ref: 'trunk' }, mergeable: true, mergeable_state: 'clean' })), SLUG, 9);
@@ -57,6 +57,7 @@ test('pull parses state, merger (login and type), mergeability', () => {
   assert.strictEqual(open.mergedBy, null);
   assert.strictEqual(open.mergeCommit, null);
   assert.strictEqual(open.mergeable, true);
+  assert.strictEqual(open.commits, null, 'no commit count: null, never a guess');
 });
 
 test('pullFiles lists a rename under both names', () => {
@@ -172,6 +173,24 @@ test('comments returns only ids after the given one, in id order', () => {
   assert.strictEqual(pulls.comments(gh, SLUG, 7, {}).length, 3);
 });
 
+test('reopenIssue sends PATCH state=open; addLabel sends one labels[] field; a refusal is a value', () => {
+  const re = fake(good({}));
+  assert.deepStrictEqual(pulls.reopenIssue(re, SLUG, 7), { ok: true });
+  assert.deepStrictEqual(re.calls, [['--method', 'PATCH', `repos/${SLUG}/issues/7`, '-f', 'state=open']]);
+  const add = fake(good([]));
+  assert.deepStrictEqual(pulls.addLabel(add, SLUG, 7, 'accept:pending'), { ok: true });
+  assert.deepStrictEqual(add.calls, [['--method', 'POST', `repos/${SLUG}/issues/7/labels`, '-f', 'labels[]=accept:pending']]);
+  const denied = pulls.reopenIssue(fake(http(403)), SLUG, 7);
+  assert.strictEqual(denied.ok, false);
+  assert.match(denied.detail, /403/);
+  const deniedLabel = pulls.addLabel(fake(http(403)), SLUG, 7, 'x');
+  assert.strictEqual(deniedLabel.ok, false);
+  assert.match(deniedLabel.detail, /403/);
+  const none = fake(good([]));
+  for (const bad of ['', '.', '..', 'a\nb']) assert.strictEqual(pulls.addLabel(none, SLUG, 7, bad).ok, false, JSON.stringify(bad));
+  assert.deepStrictEqual(none.calls, []);
+});
+
 test('postComment and removeLabel', () => {
   const gh = fake(good({ id: 99 }));
   assert.deepStrictEqual(pulls.postComment(gh, SLUG, 7, 'hello'), { ok: true, id: 99 });
@@ -242,7 +261,14 @@ test('squashMerge through the real createGithub: a 409 is a conflict, a 405 is r
     const o = merge(text);
     assert.strictEqual(o.conflict, false, text);
     assert.strictEqual(o.refused, undefined, text);
+    assert.strictEqual(o.refusal, false, text);
   }
+  // GitHub answered and did not merge: a refusal, whatever the code; a 5xx or a failure with no answer is not one
+  for (const text of ['gh: Pull Request is not mergeable (HTTP 405)', 'gh: Head branch was modified. (HTTP 409)', 'gh: Base branch was modified (HTTP 422)']) assert.strictEqual(merge(text).refusal, true, text);
+  assert.strictEqual(merge('error connecting to api.github.test').refusal, false);
+  // a credential or a rate limit: a later call may go through, so none is a refusal
+  for (const text of ['gh: Bad credentials (HTTP 401)', 'gh: API rate limit exceeded (HTTP 403)', 'gh: too many requests (HTTP 429)']) assert.strictEqual(merge(text).refusal, false, text);
+  assert.strictEqual(pulls.squashMerge(fake(good({ merged: false, message: 'nope' })), SLUG, 4, { sha: 'h', title: 'S' }).refusal, true);
 });
 
 test('squashMerge: a 200 answer that does not say merged is a failure, not a merge', () => {
@@ -251,6 +277,16 @@ test('squashMerge: a 200 answer that does not say merged is a failure, not a mer
   assert.strictEqual(r.conflict, false);
   assert.match(r.detail, /x/);
   assert.strictEqual(pulls.squashMerge(fake(good({ merged: 'true', sha: 's' })), SLUG, 4, { sha: 'h', title: 'S' }).ok, false);
+});
+
+test('squashMerge: a 200 whose body cannot be read is a failure but no refusal; one that says not merged is a refusal', () => {
+  for (const body of ['not json', '', 'null', '42']) {
+    const r = pulls.squashMerge(fake(good(body)), SLUG, 4, { sha: 'h', title: 'S' });
+    assert.deepStrictEqual([r.ok, r.refusal, r.detail], [false, false, 'merge: GitHub did not report the merge'], JSON.stringify(body));
+  }
+  // merged, with no sha to record: the merge went through, so no refusal either
+  assert.strictEqual(pulls.squashMerge(fake(good({ merged: true })), SLUG, 4, { sha: 'h', title: 'S' }).refusal, false);
+  assert.strictEqual(pulls.squashMerge(fake(good({ merged: false, message: 'nope' })), SLUG, 4, { sha: 'h', title: 'S' }).refusal, true);
 });
 
 test('checks behind the name guard: no run list, no sha, encoded branch on delete, strict merged and mergeable', () => {

@@ -1094,3 +1094,31 @@ test('a paused loop tries the pause comment again every cycle until it lands, sa
   assert.strictEqual(pauseModule.readPause(w.dir).commented, true);
   assert.strictEqual(new Set(c.out).size, c.out.length, `no line is said twice: ${textOf(c.out)}`);
 });
+
+// The test the record's Prerequisites give to whichever of #6393 and #6387 merged second: an item the loop took merges, its
+// acceptance question is asked, and that question counts toward the repository's five.
+test('an item the loop takes merges, its acceptance question is asked, and that question counts toward the five', async (t) => {
+  const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+  const w = loopWorld(t);
+  const held = [11, 12, 13, 14];
+  for (const n of held) w.issues.set(n, W.goodIssue({ number: n }));
+  for (const n of held) w.queue.push({ ...gap(), act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${n}\n`) });
+  const first = W.cliDeps(w);
+  await engineCli.run(['once', ...held.map((n) => `#${n}`)], first.deps);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 4, textOf(first.out));
+  w.issues.set(16, W.goodIssue({ number: 16 }));
+  w.queue.push(edit('seven'));
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  // #7 was the loop's own pick, went through Merge, and was asked for acceptance on its issue
+  assert.deepStrictEqual(planned(w).filter((e) => !held.includes(e.item)).map((e) => [e.item, e.mode]), [[7, 'loop']], textOf(c.out));
+  assert.deepStrictEqual([...w.pulls.values()].filter((p) => p.merged).map((p) => p.number), [50], textOf(c.out));
+  assert.strictEqual(w.comments.filter((x) => x.number === 7 && x.body.includes('<!-- engine-accept')).length, 1, textOf(c.out));
+  assert.ok(w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING), 'accept:pending is on #7');
+  const asked = w.events().filter((e) => e.kind === 'held' && e.item === 7);
+  assert.deepStrictEqual(asked.map((e) => [e.station, e.step]), [['accept', 'ask']]);
+  // four holds and the acceptance question are five: #16 is not admitted
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'waiting' && e.reason === 'questions').map((e) => e.repo), [W.SLUG], textOf(c.out));
+  assert.ok(c.out.includes(`#16 waiting (questions): 5 questions wait for you in ${W.SLUG}\n`), textOf(c.out));
+  assert.ok(!planned(w).some((e) => e.item === 16), 'no planned event for #16');
+});

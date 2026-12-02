@@ -304,6 +304,56 @@ test('additive fields are checked inside: ends reason and card, held question, p
   }
 });
 
+test('waitsForYou: held, a question, neither, and null', () => {
+  assert.strictEqual(cp.waitsForYou({ held: { reason: 'gap', text: 't' } }), true);
+  assert.strictEqual(cp.waitsForYou({ question: { id: 1, kind: 'gap', offers: ['change'] } }), true);
+  assert.strictEqual(cp.waitsForYou({ held: null, question: null }), false);
+  assert.strictEqual(cp.waitsForYou(null), false);
+});
+
+test('the Accept keys round trip; a wrong one is refused with the key named', () => {
+  const { i } = item();
+  const takeOut = { step: 'pushing', branch: 'b', commit: 'c', answer: 5 };
+  const ok = (patch) => { cp.writeCheckpoint(i, cp.bump(EXAMPLE, patch), NOW); return cp.readCheckpoint(i); };
+  assert.deepStrictEqual(ok({ question: { id: 3, kind: 'accept', offers: ['accept', 'change', 'take-out'] } }).question.offers, ['accept', 'change', 'take-out']);
+  for (const step of cp.TAKE_OUT_STEPS) assert.strictEqual(ok({ takeOut: { ...takeOut, step, note: 'n', pr: 9, mergeCommit: 'm', probed: 'p' } }).takeOut.step, step);
+  assert.strictEqual(ok({ takeOut: null }).takeOut, null);
+  assert.deepStrictEqual(ok({ takeOut }).takeOut, takeOut, 'a bare take-out round trips as written');
+  assert.strictEqual(ok({ verdict: 'accept' }).verdict, 'accept');
+  assert.strictEqual(ok({ verdict: 'changes-requested' }).verdict, 'changes-requested');
+  assert.deepStrictEqual(ok({ guardedTouched: ['a.js'] }).guardedTouched, ['a.js']);
+  assert.strictEqual(ok({ guardedTouched: null }).guardedTouched, null);
+  for (const v of [true, false, null]) assert.strictEqual(ok({ squashedByEngine: v }).squashedByEngine, v);
+  const { answer, ...noAnswer } = takeOut;
+  for (const [key, bad] of [['takeOut', { ...takeOut, step: 'later' }], ['takeOut', noAnswer], ['takeOut', { ...takeOut, probed: 7 }], ['takeOut', { ...takeOut, pr: '9' }], ['verdict', 'yes'], ['guardedTouched', 'a.js'], ['squashedByEngine', 'yes']]) {
+    assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), new RegExp(`${key} must be`));
+  }
+});
+
+test('atAccept and waitsForYou: an item at merge · clean-up waits for you until its verdict, and not while a take-out runs with no question', () => {
+  const last = { station: 'merge', step: 'clean-up', try: 1 };
+  const takeOut = (step) => ({ step, branch: 'b', commit: 'c', answer: 5 });
+  const question = { id: 3, kind: 'accept', offers: ['accept', 'change', 'take-out'] };
+  assert.strictEqual(cp.atAccept({ last }), true);
+  assert.strictEqual(cp.waitsForYou({ last }), true);
+  assert.strictEqual(cp.atAccept({ last, verdict: 'accept' }), false);
+  assert.strictEqual(cp.waitsForYou({ last, verdict: 'accept' }), false);
+  assert.strictEqual(cp.waitsForYou({ last, takeOut: takeOut('merged'), question: null }), false);
+  assert.strictEqual(cp.waitsForYou({ last, takeOut: takeOut('red'), question }), true);
+  assert.strictEqual(cp.atAccept({ last, takeOut: takeOut('red'), question }), true);
+  assert.strictEqual(cp.atAccept({ last, takeOut: takeOut('merged'), question: null }), false);
+  // a take-out at `pushing` keeps the question until the revert is opened: it is the engine's work, not a question
+  for (const step of cp.TAKE_OUT_STEPS.filter((x) => x !== 'red')) {
+    assert.strictEqual(cp.atAccept({ last, takeOut: takeOut(step), question }), false, step);
+    assert.strictEqual(cp.waitsForYou({ last, takeOut: takeOut(step), question }), false, step);
+    assert.strictEqual(cp.takingOut({ takeOut: takeOut(step) }), true, step);
+  }
+  assert.strictEqual(cp.takingOut({ takeOut: takeOut('red') }), false);
+  assert.strictEqual(cp.takingOut({ takeOut: null }), false);
+  assert.strictEqual(cp.atAccept({ question: false, held: false }), false);
+  assert.strictEqual(cp.waitsForYou({ question: false, held: false }), false);
+});
+
 test('sweepTemps removes stranded temporary files older than the minimum age, from the engine folder, requests and items', () => {
   const files = require(path.join(LIB, 'engine', 'files'));
   const { dir, i } = item();

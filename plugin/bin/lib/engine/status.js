@@ -18,6 +18,7 @@ const { parseEventLines, parseProjectCard } = require('./shapes');
 const { normalise, conventionLimit } = require('./conventions');
 const { CARD_PATH } = require('./admit');
 const { atMerge } = require('./merge');
+const { pendingAccepts, ageText } = require('./accept');
 
 const { itemOf, phaseOf } = checkpoint;
 const USAGE_STATUS = 'usage: engine status';
@@ -167,6 +168,10 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   for (const cp of cps) {
     const it = itemOf(cp.item);
     const name = label(it);
+    if (checkpoint.takingOut(cp) && !cp.verdict) { // a take-out under way: the engine's own work, not a question
+      working.push(row(name, `taking out at Accept: ${collapse(cp.takeOut.step, 20)}${Number.isInteger(cp.takeOut.pr) ? ` · revert pull request #${cp.takeOut.pr}` : ''}`));
+      continue;
+    }
     if (cp.held) {
       const held = lastOf(log, 'held', it);
       const station = held && typeof held.station === 'string' ? held.station : cp.last.station;
@@ -186,6 +191,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
       working.push(row(name, NEXT_STEP[phase] || phase, 'at its checkpoint'));
     }
   }
+  for (const p of pendingAccepts({ dir, now, checkpoints: cps, events: log })) you.push(row(label(itemOf(p.item)), `waiting at Accept, since ${hhmm(p.since)}${p.ageMs === null ? '' : ` (${ageText(p.ageMs)})`}`));
   const tokens = tokenKeys.map((k) => { const it = itemOf(k.slice('item:'.length)); return it ? row(label(it), `since ${hhmm(waits[k].since)}`) : null; }).filter(Boolean);
   const claimed = claimedRows({ github, dir, repos, held: new Set(cps.map((cp) => cp.item)), damaged, now, machine });
   if (claimed.failed) code = 1;

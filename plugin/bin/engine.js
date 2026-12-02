@@ -23,6 +23,7 @@
 //     question has its answers read on every start and once a minute while the process is up for another item, but it does
 //     not keep the process up itself; it makes the exit code non-zero. A tested or reviewed item goes on only while it is at
 //     Merge; past it (waiting at Accept) it is never run again by this part: named again, it prints one line saying so.
+//     Since #6387 an item waiting at Accept is read like a held item with a question (accept.js).
 //     A fault of the setup (two silences in a row, a second restart in the same step) ends the whole run: one line, exit 1,
 //     and the named items not yet taken keep their place for the next `engine once`.
 //   - The allowance gate. With no fresh allowance file (missing, unreadable, with no reserve, older than ten minutes, or
@@ -292,6 +293,11 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       if (m) own.add(cp.item);
       // a held item with a question is read again (its answers), a tested or reviewed one only while it is at Merge
       const idle = cp && (cp.held ? !cp.question : (cp.tested === true || cp.reviewed === true) && !atMerge(cp));
+      // an item at Accept is read like a held item with a question (#6387, accept.js): on every start and once a minute
+      if (m && idle && checkpoint.phaseOf(cp) === 'accept' && !settled.has(cp.item) && !waiting.has(cp.item) && !asked.has(cp.item)) {
+        const entry = named.find((e) => e.repo === m[1] && e.number === Number(m[2]));
+        return { repo: m[1], number: Number(m[2]), named: false, host: entry ? entry.host || HUB : null };
+      }
       if (!m || idle || settled.has(cp.item) || waiting.has(cp.item) || asked.has(cp.item)) continue;
       if (loop && loop.cooling(cp.item)) continue; // its last turn ended in a wait or a fault it would meet again (a held one carrying out an answer too); a turn that ends held clears it
       const entry = named.find((e) => e.repo === m[1] && e.number === Number(m[2]));

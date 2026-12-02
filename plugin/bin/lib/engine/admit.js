@@ -23,7 +23,7 @@ const path = require('node:path');
 const files = require('./files');
 const { GithubError, readClaim } = require('./claim');
 const { allowanceWait } = require('./allowance');
-const { readCheckpoint, waitsForYou } = require('./checkpoint');
+const { readCheckpoint, waitsForYou, atAccept } = require('./checkpoint');
 const { appendEvent } = require('./events');
 const { STEPS, workerSteps, parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
 const { conventionsFor, matchesAny } = require('./paths');
@@ -140,7 +140,7 @@ function blockers({ github, slug, issue }) {
   return [...new Set(refs)];
 }
 
-// The checkpoints of other items in this repository: [{ item, held, question, tested, reviewed }]; `tested` and `reviewed`
+// The checkpoints of other items in this repository: [{ item, held, question, takeOut, tested, reviewed }]; `tested` and `reviewed`
 // are false for an item at a Merge step, which is active.
 function siblings(dir, slug, number) {
   const root = path.join(dir, 'items');
@@ -160,7 +160,8 @@ function siblings(dir, slug, number) {
     if (!cp || typeof cp.item !== 'string' || !cp.item.startsWith(`${slug}#`) || cp.item === `${slug}#${number}`) continue;
     // a tested or reviewed item at a Merge step before Accept is still being worked (merge.js loads this file: required when called)
     const working = require('./merge').atMerge(cp);
-    out.push({ item: cp.item, held: Boolean(cp.held), question: Boolean(cp.question), tested: cp.tested === true && !working, reviewed: cp.reviewed === true && !working });
+    // `takeOut` rides along: checkpoint.waitsForYou reads it, so admit and `engine status` count a take-out the same way
+    out.push({ item: cp.item, held: Boolean(cp.held), question: Boolean(cp.question) || atAccept(cp), takeOut: cp.takeOut || null, tested: cp.tested === true && !working, reviewed: cp.reviewed === true && !working });
   }
   return out;
 }
@@ -282,7 +283,8 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   }
 
   const others = siblings(dir, slug, number);
-  // an item with a pending question, held or not, waits for the maintainer: it gives up its place and counts as a question
+  // an item that waits for the maintainer (held, waiting at Accept, or with a pending question: checkpoint.waitsForYou)
+  // gives up its place and counts as a question
   const active = others.filter((o) => !waitsForYou(o) && !o.tested && !o.reviewed);
   if (active.length) return { ok: false, queued: true, text: `${active[0].item} is being worked in ${slug}` };
   const questions = others.filter(waitsForYou).length;

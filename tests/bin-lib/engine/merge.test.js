@@ -212,7 +212,7 @@ test('AC1.1: all six facts pass and the item lands as a squash merge with the he
   const commit = w.cp().commit;
   ciRun(w);
   const r = await go(w);
-  assert.deepStrictEqual([r.end, r.text], ['merged', `merged as ${w.pulls.get(PR).mergeCommit.slice(0, 7)} (pull request #50)`]);
+  assert.deepStrictEqual([r.end, r.text], ['merged', `merged as ${w.pulls.get(PR).mergeCommit.slice(0, 7)} (pull request #50); acceptance is asked on the issue`]);
   const m = merges(w);
   assert.strictEqual(m.length, 1);
   assert.deepStrictEqual([m[0].fields.sha, m[0].fields.merge_method, m[0].fields.commit_title], [commit, 'squash', 'Do a thing (#7)']);
@@ -393,6 +393,7 @@ test('a checkpoint left with ending (a release that failed) finishes on the next
 
 test('clean-up removes the working copy and the branch and releases the claim; the item waits at Accept', async (t) => {
   const w = await opened(t);
+  w.labelsTrack = true; // the issue keeps the labels the engine writes, as GitHub does
   const branch = w.cp().branch;
   ciRun(w);
   assert.strictEqual((await go(w)).end, 'merged');
@@ -403,8 +404,10 @@ test('clean-up removes the working copy and the branch and releases the claim; t
   assert.ok(w.labels.some((l) => l.method === 'DELETE' && l.label === 'bot:in-progress'));
   assert.strictEqual(last(w), 'merge · clean-up');
   const writes = w.writes.length;
+  assert.ok(w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING));
   const again = await go(w);
-  assert.deepStrictEqual([again.end, again.text, again.before], ['merged', 'merged; waiting at Accept', true]);
+  // the clean-up went on into Accept in the first run (#6387): the second pass is the waiting pass
+  assert.deepStrictEqual([again.end, again.text, again.before], ['held', 'waiting at Accept for your answer on the issue', true]);
   assert.strictEqual(w.writes.length, writes, 'waiting at Accept writes nothing');
 });
 
@@ -620,6 +623,85 @@ function trunkCommit(w, file = null, text = 'elsewhere\n') {
   return w.remoteBranch('trunk');
 }
 
+test('the facts pass that goes on to land records the diff\'s guarded files, as the fact reads them, including one a merge answer allowed', async (t) => {
+  const w = await opened(t, { file: GUARDED });
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'guarded-file');
+  assert.strictEqual(w.cp().guardedTouched, undefined, 'a held facts pass records nothing');
+  comment(w, '/answer merge');
+  assert.strictEqual((await go(w)).end, 'merged');
+  assert.deepStrictEqual(w.cp().guardedTouched, [GUARDED]);
+  assert.strictEqual(w.cp().squashedByEngine, true, 'the engine made the squash');
+  const clean = await opened(t);
+  ciRun(clean);
+  assert.strictEqual((await go(clean)).end, 'merged');
+  assert.deepStrictEqual(clean.cp().guardedTouched, []);
+});
+
+test('guardedTouched is judged by the card before the merge: a change that edits the guarded list is not judged by its own edit', async (t) => {
+  const w = await opened(t, { file: GUARDED });
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'guarded-file');
+  comment(w, '/answer merge');
+  const CARD = '.claude-tweaks/project-card.yml';
+  // the merge brings the change's own edit of the card: no guarded glob is left on the default branch afterwards
+  w.onMerge = () => w.files.set(CARD, { ...w.files.get(CARD), text: w.files.get(CARD).text.replace(/^guarded:[\s\S]*?\n(?=\S)/m, 'guarded: []\n') });
+  assert.strictEqual((await go(w)).end, 'merged');
+  assert.ok(w.files.get(CARD).text.includes('guarded: []'), 'the hook rewrote the card after the merge');
+  assert.deepStrictEqual(w.cp().guardedTouched, [GUARDED]);
+});
+
+test('the pull request files that cannot be read at land record no guarded list, say so in one line, and the item still lands', async (t) => {
+  const w = await opened(t, { file: GUARDED });
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'guarded-file');
+  comment(w, '/answer merge');
+  // the files read at land only (the facts pass is done): GitHub answers 502
+  const api = (args) => (args.some((a) => /\/pulls\/50\/files$/.test(a)) && w.cp().last.step === 'facts' ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args));
+  w.lines.length = 0;
+  assert.strictEqual((await go(w, { ctx: { github: { ...w.github, api } } })).end, 'merged');
+  assert.strictEqual(w.cp().guardedTouched, null);
+  assert.strictEqual(merges(w).length, 1);
+  assert.strictEqual(w.lines.filter((l) => l.includes('the files of pull request #50 could not be read')).length, 1, w.lines.join('\n'));
+});
+
+test('guardedOf: a throw that is not GitHub\'s goes on up', async (t) => {
+  const w = await opened(t, { file: GUARDED });
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'guarded-file');
+  comment(w, '/answer merge');
+  const api = (args) => { if (args.some((a) => /\/pulls\/50\/files$/.test(a)) && w.cp().last.step === 'facts') throw new TypeError('a fault of the code'); return w.github.api(args); };
+  const r = await go(w, { ctx: { github: { ...w.github, api } } });
+  // a fault of the code ends the run as one, not as a list "not recorded"
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'error'], JSON.stringify(r));
+  assert.match(r.text, /a fault of the code/);
+  assert.strictEqual(merges(w).length, 0);
+});
+
+test('a kill between the merge call and land\'s move keeps the guarded list read before the call', async (t) => {
+  const w = await opened(t, { file: GUARDED });
+  ciRun(w);
+  assert.strictEqual((await go(w)).reason, 'guarded-file');
+  comment(w, '/answer merge');
+  let kills = 0;
+  const api = (args) => {
+    const r = w.github.api(args);
+    if (kills === 0 && args.includes('PUT') && args.some((a) => /\/pulls\/50\/merge$/.test(a))) { kills++; throw new Error('killed after the squash'); }
+    return r;
+  };
+  await go(w, { ctx: { github: { ...w.github, api } } }).catch(() => null);
+  assert.strictEqual(kills, 1);
+  assert.strictEqual(w.pulls.get(PR).merged, true);
+  assert.strictEqual(last(w), 'merge · facts', 'killed before the move');
+  // the card on main is changed afterwards: the list is not read again
+  const CARD = '.claude-tweaks/project-card.yml';
+  w.files.set(CARD, { ...w.files.get(CARD), text: w.files.get(CARD).text.replace(/^guarded:[\s\S]*?\n(?=\S)/m, 'guarded: []\n') });
+  assert.strictEqual((await go(w)).end, 'merged');
+  assert.deepStrictEqual(w.cp().guardedTouched, [GUARDED]);
+  assert.strictEqual(w.cp().squashedByEngine, false, 'found merged already: not counted as the engine\'s (fail closed)');
+  assert.strictEqual(merges(w).length, 1, 'merged once');
+});
+
 test('AC2.2: a merge answer to a guarded-file hold lands it when main has not moved', async (t) => {
   const w = await heldGuarded(t);
   const commit = w.cp().commit;
@@ -631,7 +713,7 @@ test('AC2.2: a merge answer to a guarded-file hold lands it when main has not mo
   assert.deepStrictEqual([merges(w).length, merges(w)[0].fields.sha, opens(w).length], [1, commit, 1]);
   assert.strictEqual(questions(w).length, 1);
   assert.deepStrictEqual(w.cp().allowed.reasons, ['guarded-file']);
-  assert.strictEqual(await go(w).then((x) => x.end), 'merged');
+  assert.strictEqual(await go(w).then((x) => x.end), 'held', 'the item waits at Accept for its question (#6387)');
   assert.deepStrictEqual([decisions(w).length, replies(w).length], [1, 1], 'a later pass carries nothing out again');
 });
 
@@ -722,6 +804,8 @@ test('AC8.1: a hand merge or close by an admin account is taken as merge or stop
     assert.deepStrictEqual(replies(w), ['The pull request was merged by hand: taken as /answer merge.']);
     assert.deepStrictEqual(decisions(w), [['merge', 'maintainer']]);
     assert.deepStrictEqual([w.cp().mergeCommit, merges(w).length], ['d'.repeat(40), 0]);
+    assert.strictEqual(w.cp().guardedTouched, null, 'merged by hand: no guarded list recorded');
+    assert.strictEqual(w.cp().squashedByEngine, false, 'merged by hand: not a squash of the engine');
     await go(w);
     assert.deepStrictEqual([replies(w).length, decisions(w).length], [1, 1]);
   });
@@ -1099,10 +1183,31 @@ test('engine once goes on with an item at Merge through its CI wait, to merged',
   assert.ok(added, 'it waited a minute for the CI run');
   assert.deepStrictEqual([merges(w).length, last(w)], [1, 'merge · clean-up']);
   assert.ok(a.out.join('').includes('waiting at Accept'), a.out.join(''));
-  // waiting at Accept, a bare engine once leaves it
+  assert.ok(a.out.join('').includes('asked on'), a.out.join(''));
+  // waiting at Accept, a bare engine once reads the question's answers (#6387) and exits 1, as for a held item
   const b = cliDeps(w);
-  assert.strictEqual(await engine.run(['once'], b.deps), 0);
-  assert.deepStrictEqual([b.out.length, b.state.slept.length, merges(w).length], [1, 0, 1]);
+  assert.strictEqual(await engine.run(['once'], b.deps), 1, b.out.join(''));
+  assert.deepStrictEqual([b.out.filter((l) => l.includes('held (accept)')).length, b.state.slept.length, merges(w).length], [1, 0, 1]);
+});
+
+test('engine once takes a granted item through Merge and asks for acceptance in the same run, then reads the issue again', async (t) => {
+  const w = await reviewed(t);
+  w.labelsTrack = true; // the issue keeps the labels the engine writes, as GitHub does
+  sameMachine(w);
+  let added = false;
+  const a = cliDeps(w, { sleep: async () => { if (!added) { added = true; ciRun(w); } } });
+  assert.strictEqual(await engine.run(['once'], a.deps), 0, a.out.join(''));
+  const asks = () => w.comments.filter((c) => c.body.includes('<!-- engine-accept'));
+  assert.strictEqual(asks().length, 1);
+  assert.ok(w.writes.some((x) => x.method === 'POST' && /\/issues\/7\/labels$/.test(x.path) && JSON.stringify(x).includes(LABELS.ACCEPT_PENDING)), 'accept:pending is put on');
+  const lastEvent = w.events().slice(-1)[0];
+  assert.deepStrictEqual([lastEvent.kind, lastEvent.station, lastEvent.step], ['held', 'accept', 'ask']);
+  const writes = w.writes.length;
+  assert.ok(w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING));
+  const b = cliDeps(w);
+  assert.strictEqual(await engine.run(['once'], b.deps), 1, b.out.join(''));
+  assert.ok(b.out.join('').includes('held (accept)'), b.out.join(''));
+  assert.deepStrictEqual([asks().length, w.writes.length], [1, writes], 'the second run posts and writes nothing');
 });
 
 test('engine once reads a held item\'s answers and carries one out', async (t) => {
@@ -1152,6 +1257,7 @@ test('one item goes through Build, Test, Review and Merge with the real findings
     'sent-back:review.read:finding', 'started:build.implement', 'finished:build.implement', 'finished:build.commit', 'finished:test.affected',
     'started:review.read', 'finished:review.read',
     'finished:merge.open', 'finished:merge.ci', 'finished:merge.facts', 'finished:merge.land', 'finished:merge.clean-up',
+    'held:accept.ask:accept',
   ]);
   // findings.json is the Review part's own writing: the finding it routed open, then closed by the second reviewer
   const doc = JSON.parse(fs.readFileSync(path.join(w.itemDir, 'findings.json'), 'utf8'));

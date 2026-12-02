@@ -27,6 +27,7 @@ const shapes = require('./shapes');
 const pulls = require('./pulls');
 const facts = require('./facts');
 const files = require('./files');
+const pathGlobs = require('./paths');
 const end = require('./end');
 const workspace = require('./workspace');
 const admitMod = require('./admit');
@@ -97,7 +98,7 @@ function openStep(s, cp) {
 
 // ---- ci ----
 
-const latest = (runs) => runs.reduce((a, b) => (a === null || b.id > a.id ? b : a), null);
+const { latest, PUSH_WAIT } = facts; // shared with a take-out's revert (take-out.js), which does not load this file
 
 // ci and facts read the pull request first. A closed one is the engine's own close whose trip back a kill interrupted
 // (an admin's close or merge by hand is read as an answer before this, answers.handAction): ci repeats a red verdict's
@@ -124,7 +125,7 @@ async function ciStep(s, cp, { tripBack, materialOf }) {
   // no Build worker can mend (spec Non-Goals: no change to any workflow file).
   if (runs.some((r) => r.event === 'push')) {
     if (await stopped(s.signal)) return interruptedEnd(s);
-    return waitFor(s, 'setup', 'the card\'s workflow starts on a push; the engine needs CI that starts on a pull request', { scope: 'repo' });
+    return waitFor(s, 'setup', PUSH_WAIT, { scope: 'repo' });
   }
   const run = latest(runs.filter((r) => r.event === 'pull_request'));
   if (!run) {
@@ -297,30 +298,61 @@ function conflictTrip(s, cp, { files: conflicted, where, tripBack, materialOf })
 
 // ---- land ----
 
+// The diff's files that match the card's guarded globs, as the "no guarded file" fact reads them (`paths.matching`): what Accept
+// shows, a file a merge answer let through among them. The facts judged this diff (the land step pins the head they judged), and
+// a merge answer goes on to land without a facts pass of its own, so the list is read here, not carried from the facts pass.
+// Called before the merge call only: afterwards the default branch's card is the one the change itself may have edited.
+// null when the card or the diff cannot be read: Accept then says the list was not recorded. A read GitHub fails is said in
+// one line naming it; any other throw is a fault of the code and goes on up.
+function guardedOf(s, cp) {
+  let what = 'the project card';
+  try {
+    const got = cardNow(s);
+    if (got.bad) return null;
+    what = `the files of pull request #${cp.pr}`;
+    return pathGlobs.matching(pulls.pullFiles(s.github, s.slug, cp.pr).map((f) => f.path), got.card.guarded || []);
+  } catch (err) {
+    if (!(err && err.name === 'GithubError')) throw err;
+    say(s, `${word(LAND)}         ${what} could not be read (${files.collapse(err.message, 200)}); Accept says the guarded files were not recorded`);
+    return null;
+  }
+}
+
 async function landStep(s, cp) {
   const began = s.now();
   const pr = pulls.pull(s.github, s.slug, cp.pr);
   let mergeCommit = null;
-  if (pr.merged) mergeCommit = pr.mergeCommit; // merged by hand since the facts step
+  // read before the merge call: main then still lacks the change, so the card is the one the facts judged the diff against
+  // (after it, a change that edits the card's guarded list would be judged by its own edit), and recorded before it, so a
+  // kill between the merge and its move keeps the list. Merged by hand since the facts step: main holds the change already,
+  // so nothing is read, and Accept says the list was not recorded unless this land recorded it before a call of its own.
+  let guardedTouched = Array.isArray(cp.guardedTouched) ? cp.guardedTouched : null;
+  // who made the squash, for a take-out at Accept: a pull request found merged already is not counted as the engine's, even
+  // after a kill between its own merge call and this move (fail closed: a take-out then asks rather than guess)
+  let squashedByEngine = false;
+  if (pr.merged) mergeCommit = pr.mergeCommit;
   else {
     if (pr.headSha !== cp.commit) {
       say(s, `${word(LAND)}         the head of pull request #${cp.pr} moved since the facts were checked; they are checked again`);
-      put(s, { last: { ...CI, try: 1 } });
+      put(s, { last: { ...CI, try: 1 }, guardedTouched: null });
       return null;
     }
+    guardedTouched = guardedOf(s, cp);
+    put(s, { guardedTouched });
     const r = pulls.squashMerge(s.github, s.slug, cp.pr, { sha: cp.commit, title: titleOf(s) });
     if (!r.ok && r.conflict) {
       // GitHub's 409: the head moved during the call. A head that reads the same still is no move: a fault of the setup,
       // never a loop of merge calls.
       if (pulls.pull(s.github, s.slug, cp.pr).headSha === cp.commit) return waitSetup(s, `GitHub did not merge pull request #${cp.pr}: ${r.detail}`, LAND);
       say(s, `${word(LAND)}         the head of pull request #${cp.pr} moved; the facts are checked again`);
-      put(s, { last: { ...CI, try: 1 } });
+      put(s, { last: { ...CI, try: 1 }, guardedTouched: null });
       return null;
     }
     if (!r.ok) return waitSetup(s, `GitHub did not merge pull request #${cp.pr}: ${r.detail}`, LAND);
     mergeCommit = r.sha;
+    squashedByEngine = true;
   }
-  mv(s, { mergeCommit, last: { ...LAND, try: 1 } }, finished(s, LAND, began));
+  mv(s, { mergeCommit, guardedTouched, squashedByEngine, last: { ...LAND, try: 1 } }, finished(s, LAND, began));
   say(s, `${word(LAND)}         merged as ${sha7(mergeCommit)} (pull request #${cp.pr})`);
   return null;
 }
@@ -343,7 +375,7 @@ async function cleanUpStep(s, cp) {
   mv(s, { last: { ...CLEAN_UP, try: 1 } }, finished(s, CLEAN_UP, began));
   const text = s.scrub(`merged as ${sha7(cp.mergeCommit)} (pull request #${cp.pr})`);
   say(s, `${word(CLEAN_UP)}     ${text}; waiting at Accept`);
-  return { end: 'merged', reason: null, text };
+  return null; // the run goes on into Accept (accept.js) with the same checkpoint
 }
 
 // ---- the station ----
@@ -352,8 +384,9 @@ async function cleanUpStep(s, cp) {
 async function runMerge(s, cp, { phase, tripBack, materialOf }) {
   if (await stopped(s.signal)) return interruptedEnd(s);
   if (phase === 'accept') {
-    say(s, 'merged; waiting at Accept');
-    return { end: 'merged', reason: null, text: 'merged; waiting at Accept', before: true };
+    // lazy, though no cycle needs it: neither accept.js nor take-out.js (which accept.js loads) loads this file; the CI
+    // bits a take-out shares with Merge live in facts.js
+    return require('./accept').runAccept(s, cp, { tripBack, materialOf });
   }
   let labels = null;
   // a pull request merged already (a kill between the merge call and its move) is recorded, whatever the labels say now

@@ -35,6 +35,15 @@ A post, a push or a close on GitHub is not part of a move, so a kill between the
 
 Each such call is a crash point in the enumeration above: stop after it and before its move, and assert one comment, one push and one closed or opened pull request. Pins: `tests/bin-lib/engine/merge.test.js` (the "kill between ... and its move" and "recorded as updating before the push" cases, and "a question posted by a hold whose move a kill took is withdrawn"), `tests/bin-lib/engine/end.test.js`.
 
+### A multi-step remote sequence records each step and reads the remote back at every step
+
+#6387's take-out (`plugin/bin/lib/engine/take-out.js`) is several GitHub and git effects in a row: push the revert branch, open its pull request, wait for its CI run, merge it, take `ready` off, open the issue again, reply. Each effect is recorded on the checkpoint as a named step (`takeOut.step`) before the next starts, so a restart goes on from the step it reached. Two rules beyond the single-move case above:
+
+- **Read the remote back at every step, not only the one that writes.** A human can act between any two passes: a revert pull request merged by hand while the take-out waits at `opened`, or after a red run's second question, must be noticed there (`pull().merged`), not only at the merge step. Each step's repeat reads its own remote state (`branchHead`, `findOpenPull`, `pull().merged`) before it writes.
+- **Branch on an exec result's `code` alone.** The engine's exec result sets `error` on every non-zero exit, so a test like `r.code === 1 && !r.error` (git's "nothing to revert") is never true. Check `r.code`.
+
+Add one kill test per step that asserts each effect happened exactly once. Pins: `tests/bin-lib/engine/accept.test.js` ("take-out resumes from each recorded step and repeats none", the "kill between the revert's ... call and its record" cases, "T8: a take-out killed ... ends once").
+
 ### A second worker step shares the start, the close and the restart
 
 #6385 added Review's `review·read` as a second worker step beside Build. It goes through the same two functions in `plugin/bin/lib/engine/run-item.js`: `startWorker` (the `started` move, which records the step in `worker.step`) and `afterWorker` (the closing move). `recoverRestart` takes the step to repeat from `cp.worker.step`, so a kill during the reviewer repeats Review, not Build. A new worker step uses both functions and adds its own crash points to the enumeration: a kill after its `started` move must restart that step.
