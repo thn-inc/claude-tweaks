@@ -100,6 +100,7 @@ A file the driver tells the worker to write goes under `.claude-tweaks/pipelines
 | Defanging only the exact closing marker of an untrusted wrap | Format characters and look-alike brackets forge it (#5228); neutralise the punctuation runs structurally, and fence diffs with `fenceFor` |
 | A second home-or-ancestor check for a new source of read paths | `reopensHome` in `roles.js` is the one rule for derived roots and caller `readPaths`, home real paths included; a hand-written copy (#5268's first review fix) drifts from it. Call it |
 | Setting the test command's `HOME` to its temp dir, or to any ancestor of its `TMPDIR` | Every temp path then sits under `~`, so `pathScrubber` prints it as `~/...` and engine suites that assert scrubbed text fail (allowance, once, run-item in #6453). Keep `HOME` a child of the temp dir (`testEnv` uses `<tmpDir>/home`, never created) so `TMPDIR` is never under `HOME` |
+| A test that hard-codes `/tmp`, or gives a child a hand-built environment with no `TMPDIR` | The engine's Test step refuses writes outside the working copy and its own `TMPDIR`. Without the variable a child's `os.tmpdir()` and git's external-diff file go to `/tmp`, and zsh's here-string files go there unless `TMPPREFIX` is set. Point them at the test's scratch directory (the causes are in `docs/engine-setup-measurements.md`, #6489) |
 
 ## Reference
 
