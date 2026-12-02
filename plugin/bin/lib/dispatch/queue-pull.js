@@ -1571,7 +1571,7 @@ const bandOf = (r) => (r.facets.priority ? RANK[r.facets.priority] : 3);
 // from the groups. drive.js --budget's pre-screen (driver/budget.js) leaves these groups alone.
 const STAYING_EXCLUSION_REASONS = Object.freeze([...new Set(PASSES.filter((p) => p.kind === 'exclusion' && !p.removes).map((p) => p.reason))]);
 // What the ranking skips: the staying reasons plus `firing`, which the Loop appends between pulls
-// and no pass writes. next-ranking.md's fence spells the same four as a literal;
+// and no pass writes. next-ranking.md's fence spells the same five as a literal;
 // queue-pull.test.js pins this list to exactly that set.
 const RANK_SKIP_REASONS = Object.freeze([...STAYING_EXCLUSION_REASONS, 'firing']);
 
