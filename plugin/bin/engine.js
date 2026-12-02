@@ -141,6 +141,7 @@ function checkoutOrigin(deps) {
 }
 
 // The line `engine once` and `engine check` print when they add the repository they are typed in to repositories.json.
+const TOKEN_WAIT_STOPPED = new Error('the wait for a GitHub token was stopped by a signal');
 const addedLine = (slug) => `engine: ${collapse(slug, 100)} was added to the engine's list (repositories.json); cc-router's agent now brings a token for it.`;
 
 async function once(args, deps) {
@@ -182,13 +183,18 @@ async function once(args, deps) {
 
   // The repository is listed and said first, then the hub's token is waited for (up to 90 s); whatever comes, the item runs: a
   // token still missing is then the item's own credential wait.
+  // A signal in the wait stops it: the sleep ends at once and the next poll throws TOKEN_WAIT_STOPPED, so the lock is let go.
+  const waitStop = new AbortController();
+  let waitStoppedBy = null;
+  const offWait = deps.onSignal && identity.read(dir).source === 'hub' ? deps.onSignal((name) => { waitStoppedBy = name; waitStop.abort(); }) : () => {}; // only a hub run waits
   try {
     if (paths.addRepository(dir, slug)) out(addedLine(slug));
-    await identity.awaitToken({ dir, host, slug, now: deps.now, sleep: deps.sleep, out });
+    await identity.awaitToken({ dir, host, slug, now: deps.now, out, sleep: async (ms) => { await deps.sleep(ms, waitStop.signal); if (waitStop.signal.aborted) throw TOKEN_WAIT_STOPPED; } });
   } catch (err) {
     try { lock.release({ dir, pid: deps.pid, bootId: boot, nonce: held.nonce }); } catch { /* a lock that is not ours any more is not ours to remove */ }
+    if (err === TOKEN_WAIT_STOPPED) return SIGNAL_CODES[waitStoppedBy] || 130;
     throw err;
-  }
+  } finally { offWait(); }
 
   let code = 0;
   let named = numbers;
@@ -510,11 +516,14 @@ async function checkVerb(args, deps) {
   if (!gate.spec) { out(gate.refusal ? `engine check: ${collapse(gate.refusal, 400)}` : 'engine check: the origin remote is not a GitHub repository'); return 2; }
   const slug = `${gate.spec.owner}/${gate.spec.repo}`;
   const github = deps.createGithub({ host: gate.spec.host, slug, dir });
-  if (identity.read(dir).source === 'hub') { // the repository is listed and said first: the agent brings no token for one that is not
+  let hub = identity.read(dir).source === 'hub';
+  if (hub) { // the repository is listed and said first: the agent brings no token for one that is not
     if (paths.addRepository(dir, slug)) out(addedLine(slug));
     const got = await identity.awaitToken({ dir, host: gate.spec.host, slug, now: deps.now, sleep: deps.sleep, out });
-    if (got.token === undefined) { out(`setup: ${collapse(got.none.text, 600)}`); return 1; }
-  } else {
+    if (got === null) hub = false; // the identity file went between the two reads: the keychain's way
+    else if (got.token === undefined) { out(`setup: ${collapse(got.none.text, 600)}`); return 1; }
+  }
+  if (!hub) {
     try { github.token(); } catch (err) {
       if (err instanceof claim.NoCredentialError) { out(`engine check: refused · ${collapse(err.message, 300)}`); return 1; }
       throw err;

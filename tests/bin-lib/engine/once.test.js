@@ -399,6 +399,20 @@ test('engine once with the hub chosen and no token waits up to 90 s before takin
   assert.ok(!w.calls.some((x) => x.file === '/usr/bin/security'), 'the keychain is never read under the hub');
 });
 
+test('engine once with the hub chosen goes on to the item when the token appears within the wait', async (t) => {
+  const w = world(t, { hub: true });
+  let slept = 0;
+  const c = cli(w, { sleep: async (ms) => { w.now += ms; if (++slept === 4) writeHubToken(w); } });
+  w.queue.push(edit());
+  assert.strictEqual(await engine.run(['once', '#7'], c.deps), 0, text(c.out));
+  assert.strictEqual(slept, 4, 'the wait ended on the fourth poll');
+  assert.strictEqual(c.out[0], `${ADDED}\n`);
+  assert.ok(c.out[1].startsWith(`engine: waiting for a GitHub token for ${SLUG}`), c.out[1]);
+  assert.strictEqual(w.launches.length, 1);
+  assert.ok(!w.events().some((e) => e.kind === 'waiting'), 'no credential wait');
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released at the end');
+});
+
 test('AC15.1 (once): with github-tokens/ and github-identity.json present, engine once reports neither as damaged or unknown', async (t) => {
   const w = world(t, { hub: true });
   writeHubToken(w);

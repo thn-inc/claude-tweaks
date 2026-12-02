@@ -39,7 +39,7 @@ test('a hand run with no usable allowance file waits instead of refusing: missin
   }
 });
 
-test('AC9.1: when an engine already runs, engine once #N prints exactly one line and exits', async (t) => {
+test('AC9.1: when an engine already runs, engine once #N prints the added line, then exactly one line, and exits', async (t) => {
   const w = world(t);
   w.alivePids.add(7777);
   assert.strictEqual(lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) }).held, true);
@@ -57,7 +57,7 @@ test('AC9.1: when an engine already runs, engine once #N prints exactly one line
   assert.ok(fs.existsSync(path.join(w.dir, 'lock')), 'the running engine keeps its lock');
 });
 
-test('engine once with no item while an engine runs prints one line and exits', async (t) => {
+test('engine once with no item while an engine runs prints the added line, then one line, and exits', async (t) => {
   const w = world(t);
   w.alivePids.add(7777);
   lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) });
