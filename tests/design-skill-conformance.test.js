@@ -654,7 +654,7 @@ test('step 10 files only through /claude-tweaks:specify', () => {
     [/`\/claude-tweaks:specify`'s Step 9 committed this folder, its marks included; the copy for that repository is taken from that commit\./, 'step 10: specify Step 9 committed the folder, the copy comes from that commit'],
     [/`status` there reads that repository, so the part marked `left for` it keeps step 10 open: it resumes at step 10/, 'step 10: the other repository\'s status resumes at step 10'],
     [/Then run `status` \(with `--repository \{owner\/name\}` when section 1 passed it to `check-approval`\)/, 'step 10: the closing status call carries --repository'],
-    [/check every part carries an Issue mark and none is still marked `left for` this checkout's repository/, 'step 10: section 2 checks no part is still left for this repository'],
+    [/check every part carries an Issue mark and none is still marked `left for` this checkout's repository/, 'step 10: section 3 checks no part is still left for this repository'],
     [/Every `Parent:` line is repository-qualified, in the same form as the filed marks: `\{owner\/name\}` is this checkout's repository \(`check-approval`'s `thisRepository`\), and `\{N\}` the parent's issue number under `github-issues` or its record id under `local-files`\./, 'step 10: every Parent line is repository-qualified'],
     [/There is one line per repository: a later repository's run keeps the earlier lines and adds its own below them\./, 'step 10: one Parent line per repository'],
   ]);
@@ -675,6 +675,21 @@ test('AC4.1: step 10 states the plan-at-specify value used for the filing', () =
   requireOrder(STEP10, PLAN_AT_SPECIFY_CALL, '/claude-tweaks:specify {design.md path}', 'step 10: plan-at-specify stated before specify');
 });
 
+test('step 10 offers plan-at-specify only under work-backend: github-issues', () => {
+  const section = sectionOf(STEP10, '## 2. Planning at specify');
+  pinFacts(section, [
+    [/Under any backend other than `github-issues`, `\/claude-tweaks:specify` never plans: say `Plan at specify: off — \{backend\} does not plan at specify`, never ask or edit/, 'step 10: another backend says off and never asks or edits'],
+    [/Under `github-issues`, resolve the key/, 'step 10: the resolve runs under github-issues'],
+  ]);
+  // the backend gate comes before the resolve call and the offer
+  requireOrder(section, 'Under any backend other than `github-issues`', PLAN_AT_SPECIFY_CALL, 'step 10: backend gate before the resolve');
+  requireOrder(section, 'Under any backend other than `github-issues`', 'Turn it on for this filing (Recommended)', 'step 10: backend gate before the offer');
+  const gate = section.match(/On exit 0, read the `work-backend` field[^\n]*\n/)[0];
+  const moved = `${section.replace(gate, '')}\n${gate}`;
+  assert.notEqual(moved, section);
+  assert.throws(() => requireOrder(moved, 'Under any backend other than `github-issues`', PLAN_AT_SPECIFY_CALL, 'step 10: backend gate before the resolve'), { message: 'step 10: backend gate before the resolve: order violated' });
+});
+
 test('step 10\'s Filing template carries the part check line', () => {
   const literals = [
     ['Part check: {checked} parts checked, {changed} changed, {asked} asked', 'step 10: the Part check line missing'],
@@ -689,7 +704,9 @@ test('step 10\'s Filing template carries the part check line', () => {
 
 test('step 10\'s plan-at-specify turn-on is for this filing only', () => {
   const literals = [
-    ['restore', 'step 10: the restore after filing missing'],
+    ['plan-at-specify turned on for this filing', 'step 10: the turned-on Decisions line missing'],
+    ['plan-at-specify restored after filing', 'step 10: the restored Decisions line missing'],
+    ['planning-decisions: asked-classes', 'step 10: the planning-decisions co-set missing'],
     ['never committed', 'step 10: the never-committed rule missing'],
   ];
   for (const [literal, message] of literals) {
