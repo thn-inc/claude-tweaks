@@ -430,8 +430,10 @@ async function deleteDriver({ dir, github, now, out, doc }) {
     const reason = slug === null ? 'phase 1 names no repository' : phase2Refusal({ doc, policyText: policy === null ? '' : policy.text });
     if (reason !== null) { out(`keep: phase 2 waits · ${reason}`); return 0; }
     if (Number.isInteger(doc.phase2Record)) { out(`keep: phase 2 is record #${doc.phase2Record} in ${slug}`); return 0; }
-    const record = markedIssue(github, slug, PHASE2_MARKER)
-      ?? fileIssue(github, slug, { title: PHASE2_TITLE, body: phase2RecordBody({ release: doc.phase1.release, requirers: requirersHere() }) });
+    const found = markedIssue(github, slug, PHASE2_MARKER);
+    // at phase 2 the driver is gone from main: a record asking to delete it would ask for nothing, so none is filed
+    if (found === null && doc.phase >= 2) { out('keep: the driver is already gone from the default branch: nothing to file'); return 0; }
+    const record = found ?? fileIssue(github, slug, { title: PHASE2_TITLE, body: phase2RecordBody({ release: doc.phase1.release, requirers: requirersHere() }) });
     writePeriod(dir, { ...readPeriod(dir), phase2Record: record });
     out(`keep: phase 2 is record #${record} in ${slug}: the driver's code is deleted by that record's change`);
     return 0;
@@ -544,7 +546,7 @@ async function recordAnswer({ answer, change, dir, github, now, out }) {
       answers[answers.length - 1] = { ...answers[answers.length - 1], note: `replaced by ${answer}` };
       doc = { ...doc, answers };
     }
-    doc ={ ...doc, answers: [...doc.answers, { answer, at, carriedOut: answer === 'another', ...(answer === 'another' ? { change } : {}) }] };
+    doc = { ...doc, answers: [...doc.answers, { answer, at, carriedOut: answer === 'another', ...(answer === 'another' ? { change } : {}) }] };
     writePeriod(dir, doc);
   }
 
@@ -662,7 +664,7 @@ async function periodStatus({ dir, github, now, out, version }) {
       out('phase 2: the driver is gone from the default branch');
     }
     // only `engine period keep` files the phase-2 record: say so once the removal condition holds and none is filed
-    if (next.phase >= 1 && !Number.isInteger(next.phase2Record)) {
+    if (next.phase === 1 && !Number.isInteger(next.phase2Record)) {
       const policy = github.fileAtMain(slug, POLICY_PATH);
       if (phase2Refusal({ doc: next, policyText: policy === null ? '' : policy.text }) === null) out('phase 2 is ready: answer engine period keep to file its record');
     }

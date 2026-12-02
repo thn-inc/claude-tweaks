@@ -786,6 +786,55 @@ test('periodStatus: phase 2 ready says to answer keep; refused or already filed 
   }
 });
 
+test('periodStatus: an advance to phase 2, or a phase-2 doc, prints no phase-2-ready line', async () => {
+  const clean = 'project-maturity: established\nengine-takes-small: on\n';
+  const READY = 'phase 2 is ready: answer engine period keep to file its record';
+  for (const doc of [GOOD(), { ...GOOD(), phase: 2 }]) {
+    const dir = endedDir();
+    const files = { ...DRIVER_REPO.files, [POLICY_PATH]: clean };
+    delete files[DRIVE];
+    const h = hub({ 'o/r': { ...DRIVER_REPO, files } });
+    period.writePeriod(dir, doc);
+    const out = [];
+    await period.periodStatus({ dir, github: h.github, now: new Date(NOW), out: (l) => out.push(l), version: null });
+    assert.strictEqual(period.readPeriod(dir).phase, 2);
+    assert.ok(!out.includes(READY), `phase ${doc.phase}: ${out.join(' | ')}`);
+  }
+});
+
+test('deleteDriver at phase 2 with no phase-2 record: refuses and files nothing; a marked record is still read back', async () => {
+  const clean = 'project-maturity: established\nengine-takes-small: on\n';
+  const PHASE2 = () => ({ ...GOOD(), phase: 2 });
+  const dir = endedDir();
+  const h = hub({ 'o/r': { ...DRIVER_REPO, files: { [POLICY_PATH]: clean, [CARD_PATH]: CARD_ON } } });
+  period.writePeriod(dir, PHASE2());
+  const before = periodText(dir);
+  const out = [];
+  assert.strictEqual(await period[NAME]({ dir, github: h.github, now: new Date(NOW), out: (l) => out.push(l), doc: period.readPeriod(dir) }), 0);
+  assert.deepStrictEqual(out, ['keep: the driver is already gone from the default branch: nothing to file']);
+  assert.deepStrictEqual(h.writes(), []);
+  assert.strictEqual(h.s.repos['o/r'].issues.length, 0);
+  assert.strictEqual(periodText(dir), before);
+  // a phase-2 record the engine filed earlier is found by its marker and recorded, as before
+  const dir2 = endedDir();
+  const h2 = hub({ 'o/r': { files: { [POLICY_PATH]: clean, [CARD_PATH]: CARD_ON }, issues: [{ number: 66, body: `${period.PHASE2_MARKER}\n## Overview\n`, creator: 'engine-bot' }] } });
+  period.writePeriod(dir2, PHASE2());
+  const out2 = [];
+  assert.strictEqual(await period[NAME]({ dir: dir2, github: h2.github, now: new Date(NOW), out: (l) => out2.push(l), doc: period.readPeriod(dir2) }), 0);
+  assert.strictEqual(period.readPeriod(dir2).phase2Record, 66);
+  assert.deepStrictEqual(h2.writes(), []);
+  assert.match(out2[0], /^keep: phase 2 is record #66 in o\/r/);
+});
+
+test('keep with no repository checked: the driver stays, exit 1, nothing compared', async () => {
+  const dir = endedDir({ repos: [] });
+  const h = hub({ 'o/r': DRIVER_REPO });
+  const r = await answer(dir, h, 'keep');
+  assert.deepStrictEqual([r.code, r.out], [1, ['the driver stays: no repository has been checked (engine check adds one)']]);
+  assert.strictEqual(period.readComparison(dir), null);
+  assert.deepStrictEqual(h.writes(), []);
+});
+
 test('keep re-run at phase 1: the phase-0 comparison that gated the change is left as it was', async () => {
   const dir = endedDir();
   const h = hub({ 'o/r': { ...DRIVER_REPO, files: { ...DRIVER_REPO.files, [POLICY_PATH]: 'project-maturity: established\nengine-takes-small: on\n' } } });
