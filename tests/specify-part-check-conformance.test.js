@@ -16,6 +16,7 @@ const read = (rel) => readText(path.join(ROOT, rel)).replace(/\s+/g, ' ');
 const DM = read('plugin/skills/specify/decomposition-mode.md');
 const CLOSE = read('plugin/skills/specify/decomposition-mode-closeout.md');
 const HAND = read('plugin/skills/specify/mechanical-handoff.md');
+const SUB = read('plugin/skills/specify/record-creation-subissues.md');
 const GRAPH = read('docs/skill-graph.md');
 
 const PC_HEAD = '### Part check (approved parts list)';
@@ -87,6 +88,38 @@ test('both CLI calls are ones the CLI accepts', () => {
   assert.deepEqual(check.flags, { '--folder': '/d', '--units': '/u.json', '--reply': '/r.txt' });
   // go-red: a misspelt flag is refused, so the parse measures the literal
   assert.throws(() => parseArgs(['check-parts', '--unit', '/u.json']), /unknown flag/);
+  // go-red: with the heading gone the section cannot be found, so the literals are read from it
+  assert.throws(() => PC(DM.replace(PC_HEAD, '### Something else')), /part check: start marker missing/);
+});
+
+test('the create loop runs the part check, then the blockers check, before the first create', () => {
+  pin(whole, SUB, [
+    'On an approved parts list, run `decomposition-mode.md`\'s `### Part check`, then its `### Blockers check`, after this pre-pass and before the first create, and create the parts either check\'s no-human branch names without `ready`.',
+    'On an approved list the part check ran on, `$SUB_ISSUE_BODY` is that unit\'s settled body from the part check, written as given and never re-drafted.',
+  ]);
+});
+
+test('a part the part check holds is created without ready whatever the blockers check prints', () => {
+  pin(PC, DM, [
+    'every part a staged row names is held: created without `ready` whatever the blockers check then prints, `none — no blockers table` and `kept` included.',
+  ]);
+  pin(whole, SUB, [
+    '**No `ready` on a part the blockers check or the part check holds.**',
+    'the run\'s summary names the check that held the part (`part check` or `blockers check`) as the reason',
+  ]);
+  pin(whole, HAND, [
+    'the names of the parts it holds (none when nothing was staged)',
+    'creates the held parts without `ready` whatever the Blockers check result says',
+    'never redraft it; create these parts without `ready`: {names, or none}]',
+  ]);
+});
+
+test('the limit step-down is recorded without asking, and checked and whereUnchecked are read from check-parts', () => {
+  pin(PC, DM, [
+    'A `limit` step-down is not asked here: record the gap without asking',
+    '`{checked}` is `check-parts`\' `checked`, which leaves filed units out',
+    'when `check-parts` printed `whereUnchecked: true` (the storyboard is not markdown) check each finding\'s `where` by hand too',
+  ]);
 });
 
 test('the section never edits the digest-covered sections and records a departure in Decisions', () => {

@@ -119,18 +119,18 @@ test('the check-blockers call is one the CLI accepts', () => {
 
 test('record-creation-subissues.md points to the check from the risk-flags pre-pass', () => {
   pin(whole, SUB, [
-    'On an approved parts list, run `decomposition-mode.md`\'s `### Blockers check` after this pre-pass and before the first create, and create the parts its no-human branch names without `ready`.',
+    'On an approved parts list, run `decomposition-mode.md`\'s `### Part check`, then its `### Blockers check`, after this pre-pass and before the first create, and create the parts either check\'s no-human branch names without `ready`.',
   ]);
 });
 
 test('a part the blockers check holds is created without ready, mechanically, under both backends', () => {
   pin(whole, SUB, [
-    '**No `ready` on a part the blockers check holds.**',
+    '**No `ready` on a part the blockers check or the part check holds.**',
     'set `SUB_ISSUE_HELD=1` before the create fence below (empty for every other part)',
     'sets `SUB_ISSUE_GATE` to `1` right after the `ready-gate.js` call, only when it is `0`',
     'an exit 2 stays 2 and the create fails as above',
     'Both backends read it, so neither `--label ready` nor `stage: \'ready\'` is added',
-    'the run\'s summary names `blockers check` as the reason',
+    'the run\'s summary names the check that held the part (`part check` or `blockers check`) as the reason',
   ]);
 });
 
