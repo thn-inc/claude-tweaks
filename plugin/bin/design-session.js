@@ -65,7 +65,7 @@
 //   1  a check failed or a brief was refused — stdout carries the JSON naming why
 //      (brief: { ok: false, reason, detail }, reason one of round-cap,
 //      pending-outcomes, no-frame, no-storyboard, stale-storyboard, symlink,
-//      unknown-reader, no-parts; check-parts: reason malformed-reply, reader-not-done (the reply's STATUS is NEEDS_CONTEXT or BLOCKED, whatever the body holds; checked before malformed-reply; carries status), no-frame, no-storyboard, symlink; check-approval: reason one of no-parts, invalid-parts,
+//      unknown-reader, no-parts; check-parts: reason malformed-reply, reader-not-done (the reply's STATUS is NEEDS_CONTEXT or BLOCKED, whatever the body holds; checked before malformed-reply; carries status), no-frame, no-parts, no-storyboard, symlink; check-approval: reason one of no-parts, invalid-parts,
 //      not-approved, digest-mismatch, no-repository; check-blockers: reason no-blockers-table)
 //   2  malformed invocation, or a folder or file the caller named that cannot be
 //      read (stderr says which). A missing evidence.md or notes-round-N.md is 2,
@@ -298,6 +298,11 @@ function runCheckParts(folder, flags, deps) {
   }
   if (designFile.state !== 'ok') {
     json(deps, { ok: false, reason: 'no-frame', detail: 'design.md is missing or not a regular file' });
+    return EXIT_REFUSED;
+  }
+  // the same refusal the brief gives: a reply over no unfiled part checked nothing, so it never passes
+  if (!units.some((u) => !isFiled(u))) {
+    json(deps, { ok: false, reason: 'no-parts', detail: 'every unit is already filed; there is no part to check' });
     return EXIT_REFUSED;
   }
   const board = namedStoryboard(folder, designFile.text, deps.fs);

@@ -743,6 +743,15 @@ test('brief --reader part-check with every unit filed exits 1 with no-parts', (t
   assert.strictEqual(JSON.parse(r.stdout).reason, 'no-parts');
 });
 
+test('check-parts with every unit filed exits 1 with no-parts, even over NO FINDINGS', (t) => {
+  const units = writeUnits(t, [{ name: 'Event log', body: 'x', filed: 'acme/tool#1' }]);
+  const reply = path.join(scratch(t), 'reply.txt');
+  fs.writeFileSync(reply, 'NO FINDINGS\n\nSTATUS: DONE\n');
+  const r = call(['check-parts', '--folder', PC_DIR, '--units', units, '--reply', reply], scratch(t));
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(JSON.parse(r.stdout).reason, 'no-parts');
+});
+
 test('check-parts over the fixtures reports the checked count and the findings', (t) => {
   const r = call(['check-parts', '--folder', PC_DIR, '--units', pc('units-disagree.json'), '--reply', pc('reply-disagree.txt')], scratch(t));
   assert.strictEqual(r.code, 0, r.stderr);

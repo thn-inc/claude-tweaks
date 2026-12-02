@@ -112,6 +112,18 @@ test('NO FINDINGS beside a finding is malformed', () => {
   assert.ok(r.malformed.length >= 1);
 });
 
+test('a reply holding only a STATUS line is malformed, never a clean pass', () => {
+  const r = parse('STATUS: DONE\n');
+  assert.strictEqual(r.ok, false);
+  assert.deepStrictEqual(r.malformed, ['the reply holds neither findings nor NO FINDINGS']);
+});
+
+test('a finding block with a line after SETTLE is malformed', () => {
+  const r = parse(reply(`${finding()}\nNOTE: extra`));
+  assert.strictEqual(r.ok, false);
+  assert.match(r.malformed[0], /text after SETTLE/);
+});
+
 test('a reply with no STATUS line is malformed (ok false, status null)', () => {
   const r = parse(finding());
   assert.strictEqual(r.ok, false);

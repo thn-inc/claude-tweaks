@@ -2,7 +2,7 @@
 
 Loaded by `/claude-tweaks:design` when `status` resumes at step 10.
 
-The approved parts become issues, filed by `/claude-tweaks:specify` and nothing else. `action: 'continue'` → run section 1 again, then go on at section 2: filing skips every part already marked `owner/name#N`.
+The approved parts become issues, filed by `/claude-tweaks:specify` and nothing else. `action: 'continue'` → run section 1 again, then go on at section 2; section 3's filing skips every part already marked `owner/name#N`.
 
 ## 1. Check the approval
 
