@@ -481,7 +481,14 @@ const CLEANUP_ONLY_FACTS = {
   'merged-pointer': /when that record's PR is `MERGED`, the stop names `\/claude-tweaks:wrap-up #\{n\} merge`/,
   // How cleanup-only learns the PR state when no run-state.json resolves: the flow resume check's lookup, adapted to merged.
   'merged-pr-lookup': /`gh pr list --search "closes:#\{n\}" --state merged --json number,closingIssuesReferences`, or the MCP equivalent/,
+  // #5637: cleanup-procedures.md's item 2 reads "always"; cleanup-only runs no execution step to commit and push a ledger removal, so it logs the one SKIP instead.
+  'item-2-skip': /Item 2 \(the open-items ledger\) is not run: its removal is a commit and push that Phase 4's execution step owns, so `cleanup-only` logs the one `Cleanup item 2` `SKIP` line \(`log-decision\.js --step "Cleanup item 2"`, naming `cleanup-only`\) and leaves the ledger where it is/,
 };
+
+test('#5637: cleanup-procedures.md item 2 names the cleanup-only exception its flags.md clause states', () => {
+  const procedures = flat(read('plugin', 'skills', 'wrap-up', 'cleanup-procedures.md'));
+  assert.match(procedures, /\| 2 \| Open items ledger \|[^|]*\|[^|]*always \(no ledger reports `not found`; `cleanup-only` logs one `SKIP` instead — `flags\.md`\)/);
+});
 
 test('AC6.1: flags.md states cleanup-only\'s run-dir lookup', () => {
   const flags = flat(read('plugin', 'skills', 'wrap-up', 'flags.md'));

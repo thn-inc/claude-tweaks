@@ -239,8 +239,6 @@ number — so a run whose worktree is already gone can converge in this same pas
 by design: a run that never rendered a console (the fast-lane auto-merge short-circuit writes no
 `console.json`) archives only when its `staged/` holds nothing pending.)
 
-`ledger-residue` runs after `archive` and opens a removal PR for a finished run's ledger still on the branch, this run's own included (its open rows are saved into the run dir first); a live or cited ledger is kept. When it opens one and `housekeeping-auto-merge` resolves `true`, follow `tidy/step-7-5-worktree-always.md`'s **Arm now** on that PR; otherwise report its number, and a kept ledger's reason.
-
 Resolve where this run lives after the reconcile call. When `$PIPELINE_RUN_DIR` is gone and
 `$RUN_ROOT/.claude-tweaks/pipelines/archive/{run-id}/` is present (`{run-id}` =
 `basename($PIPELINE_RUN_DIR)`), reconcile archived this run: every `decisions.md` line this step
@@ -251,6 +249,8 @@ would recreate an un-archived run dir holding one `decisions.md`. An archived ru
 construction not the stuck run (reconcile archives a never-rendered-console run only when its
 `staged/` holds nothing pending), so its own check is clean; the "other run dir(s)" line below
 targets that resolved path.
+
+`ledger-residue` runs after `archive` and opens a removal PR for a finished run's ledger still on the branch, this run's own included (its open rows are saved into the run dir first); a live or cited ledger is kept. When it opens one and `housekeeping-auto-merge` resolves `true`, follow `tidy/step-7-5-worktree-always.md`'s **Arm now** on that PR, its `--run` naming the path resolved above (the archive path when reconcile archived this run, never the moved `$PIPELINE_RUN_DIR`); otherwise report its number, and a kept ledger's reason.
 
 Decide whether **this run** is that stuck run by checking it directly — never from the reconcile
 summary, which sweeps every run dir in the main checkout and carries counts, not paths. This run

@@ -168,6 +168,24 @@ test('close-out step 7, post-merge Step 4.2 and the drain-end call run ledger-re
   assertListOrder(drainEnd, ['mirror', 'release', 'archive', 'reap', 'ledger-residue']);
 });
 
+test('Arm now follows the run-dir re-resolution, and takes the resolved path, in post-merge Step 4.2 and close-out step 7', () => {
+  // Arm now's ci-gate-record call writes decisions.md under its `--run`: archive may already have moved the run dir,
+  // so it must come after the path is resolved and name it (the archive path when archived).
+  assertSequence(step42, [
+    /Resolve where this run lives after the reconcile call/,
+    /targets that resolved path\./,
+    /`ledger-residue` runs after `archive`/,
+    /\*\*Arm now\*\*/,
+    /Decide whether \*\*this run\*\* is that stuck run/,
+  ]);
+  assert.match(step42, /\*\*Arm now\*\* on that PR, its `--run` naming the path resolved above \(the archive path when reconcile archived this run, never the moved `\$PIPELINE_RUN_DIR`\)/);
+  assertSequence(step7, [
+    /Section B \(run-dir archival\)/,
+    /\*\*Arm now\*\* on that PR, its `--run` naming/,
+    /pipelines\/archive\/\{run-id\}\/` when Section B archived the run/,
+  ]);
+});
+
 test('the unscoped call defers ledger-residue while the scoped sweeps name it, and the removal PR follows tidy\'s Arm now', () => {
   // The unscoped call still defers ledger-residue to the background pass (bin/hooks.js CLI_DEFERRED_CHECKS); these
   // scoped calls name it, which is what makes it run now.
