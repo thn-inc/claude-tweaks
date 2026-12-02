@@ -1,6 +1,6 @@
 ---
 name: engine-crash-and-signal-tests
-description: Use when adding or changing a move, a phase, a checkpoint or event write, or a stop check in the engine's step machine (`plugin/bin/lib/engine/`, `plugin/bin/engine.js`), or a test that claims a killed or signalled engine resumes correctly. Covers killing at every write and process start, the two ways to fake a kill in-process and what each hides, why an abort flag stays false through synchronous git phases, and sending a real signal to a real child with a handshake file. Keywords - engine, checkpoint, pending event, resume, SIGKILL, SIGINT, SIGHUP, crash window, kill between writes, signal.aborted, setImmediate, stopped, engine-world, engine-signal.
+description: Use when adding or changing a move, a phase, a checkpoint or event write, or a stop check in the engine's step machine (`plugin/bin/lib/engine/`, `plugin/bin/engine.js`), a timer that must keep firing while a phase blocks the main thread, or a test that claims a killed or signalled engine resumes correctly. Covers killing at every write and process start, the two ways to fake a kill in-process and what each hides, why an abort flag stays false and main-thread timers stop through synchronous git phases, and sending a real signal to a real child with a handshake file. Keywords - engine, checkpoint, pending event, resume, SIGKILL, SIGINT, SIGHUP, crash window, kill between writes, signal.aborted, setImmediate, stopped, engine-world, engine-signal, liveness, worker_threads, Atomics.wait.
 ---
 
 # Engine crash and signal tests
@@ -54,6 +54,17 @@ Then set another pid (`secondEngine`) and run again in the same world. Keep one 
 
 Every engine phase but the worker, the test command and the minute's wait is synchronous. An `await` that resolves at once runs microtasks only, so no signal handler runs and `signal.aborted` stays false. Ask `await stopped(signal)` (`plugin/bin/lib/engine/item-state.js`), which takes two whole event loop turns (`setImmediate`) first: before each phase, before each launch, and before anything is called a fault of the setup. A terminal's Ctrl-C also reaches the `git` or `gh` child, and its death must not be read as a setup fault.
 
+### A timer that must fire inside a synchronous phase runs on a worker thread
+
+The same block stops every main-thread timer: no `setInterval` callback runs while `execFileSync` waits on `git` or `gh`, and one call can outlast the two-minute `LIVENESS_MS`. The liveness file (#6393) is therefore touched from a `worker_threads` Worker that `startLiveness` (`plugin/bin/lib/engine/liveness.js`) starts from a sibling file (`liveness-worker.js`) with its own clock. A timer that must keep firing through a phase takes the same shape:
+
+- two seams: `every(ms, fn) -> cancel` runs the repeat in-process and `Worker` replaces the class. `cliDeps` in `engine-world.js` passes a no-op `every`, so a test's engine starts no thread unless the test hands one;
+- a worker that emits `error` or `exit` is replaced by an unref'd main-thread interval, said once (`FALLBACK_LINE`); cancel stops whichever runs.
+
+A timer that only has to act between synchronous calls stays on the main thread: `engineMain`'s `pauseTimer` aborts the worker or the test command, which are awaited.
+
+Test it by blocking the thread with `Atomics.wait` and reading the file before the first `await`. Beside it, keep the case that runs the repeat on the main thread through `every` and asserts no touch during the block: it shows the block really stops timers (`tests/bin-lib/engine/loop.test.js`).
+
 ### A signal test sends a real signal, with a handshake
 
 Calling the handler, or aborting a controller, proves nothing about whether the engine lets the handler run. `engine-signal-child.js` runs the real command over `engine-world.js`, writes `ready`, then blocks its whole process until the parent has sent the signal and made a file. The parent asserts the exit code, that nothing more was launched, that no `waiting` event was written, and that the lock is gone. Cover the child that dies with the signal and the one that survives it. Never sleep for a guessed time: the handshake replaced one in `5ecc7c7f65`.
@@ -66,9 +77,10 @@ Calling the handler, or aborting a controller, proves nothing about whether the 
 | Asserting only the second run's result | A duplicate event, a second worker or a lost token block still ends `tested` |
 | Reading GitHub between a worker's end and its closing event | A failed read throws the paid worker away (#6384, `b2e69871c6`; `headless-worker-launch`) |
 | Asserting a signal name on win32 | The engine's signals are POSIX ones; skip there, as the suite does |
+| Checking a worker-thread timer's effect after an `await` that follows the block | A main-thread timer fires in that turn too, so the test passes with no worker at all (#6393's planned test shape) |
 
 ## Reference
 
-- Code: `plugin/bin/lib/engine/checkpoint.js` (`move`, `replayPending`), `plugin/bin/lib/engine/item-state.js` (`mv`, `stopped`), `plugin/bin/lib/engine/step-start.js` (`establish`), `plugin/bin/lib/engine/resume.js`
-- Tests: `tests/bin-lib/engine/run-item.test.js`, `tests/bin-lib/engine/once.test.js`, `tests/bin-lib/engine/engine-signal.test.js`, `tests/bin-lib/engine/engine-world.js`
+- Code: `plugin/bin/lib/engine/checkpoint.js` (`move`, `replayPending`), `plugin/bin/lib/engine/item-state.js` (`mv`, `stopped`), `plugin/bin/lib/engine/step-start.js` (`establish`), `plugin/bin/lib/engine/resume.js`, `plugin/bin/lib/engine/liveness.js` (`startLiveness`), `plugin/bin/lib/engine/liveness-worker.js`
+- Tests: `tests/bin-lib/engine/run-item.test.js`, `tests/bin-lib/engine/once.test.js`, `tests/bin-lib/engine/engine-signal.test.js`, `tests/bin-lib/engine/engine-world.js`, `tests/bin-lib/engine/loop.test.js`
 - Related skills: `lock-race-test-seam` (a lock or a compare-and-swap), `headless-worker-launch` (what a worker may do and what its consumer owes), `driver-step-addition` (the v6 driver's own interrupt rules)

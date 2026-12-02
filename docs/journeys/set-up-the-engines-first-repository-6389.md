@@ -19,6 +19,7 @@ files:
 - The identity's collaborator role reads `write` (or, for a GitHub App, its installation is limited to the one repository with no Administration permission).
 - `node tools/engine-baseline.js` prints `baseline: {median} over {N} records[, thin] -> {engine dir}/baseline.json` and exits 0.
 - A merged pull request sets `engine: on` and `merge-grants-from: {that day}` on the card.
+- `engine run`, typed after the merge, prints `the loop is the engine on this machine, in this terminal · not watched: ...`.
 
 ## Steps
 
@@ -62,7 +63,9 @@ files:
 - **URL:** a pull request that changes `engine:` and `merge-grants-from:` on the card
 - **Action:** set `engine: on` and set `merge-grants-from` to today's date. Open the pull request and merge it by hand.
 - **Should feel:** deliberate. The card is on its own guarded list and in `merge-sensitive-paths`, so v6's merge check holds the pull request for a human.
-- **Should understand:** until that day, `merge-grants-from: 9999-12-31` makes every grant to merge ask at Merge.
+- **Should understand:**
+  - `merge-grants-from: 9999-12-31` makes every grant to merge ask at Merge until that day.
+  - Once the card is on main, the loop is `engine run`. Until the machine agent starts it at login, type it in a terminal that stays open. It works the repositories on the engine list (any `engine` command typed once in a checkout adds that repository) whose card on main says `engine: on`; a loop typed by hand never exits for a new plugin version (`run-the-engine-loop-6393.md`).
 - **Red flags:** the engine, or an unattended merge, changing the card.
 
 ### Keeping the worker convention documents current (any later edit)
@@ -73,3 +76,4 @@ files:
 
 ## Origin
 - Created during the build of #6389 (run `2026-11-30T183537-record-6389`). That build put the card on main with `engine: off`, copied its guarded list into `merge-sensitive-paths`, and wrote the two worker convention documents, the setup steps and the baseline command. Its real-input baseline run counted 4 records, so it was marked thin.
+- Updated at wrap-up of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run` and its setup paragraph: step 4 now says what starts the loop once the card is on.
