@@ -3,7 +3,7 @@
 // one read-only worker reads the period's merged pull requests (the first twenty loop items in merge order) against
 // Step 2 of the v6 merge check (skills/assess-agent-autonomy/merge-check.md, the skill-level mode the session lane uses,
 // never the driver's own worker) and says, for each, whether that check would have sent it to a human. The answers go
-// to merge-check-verdicts.json (period.js), appended, and the run is never repeated once that file holds an entry.
+// to merge-check-verdicts.json (period.js), appended, and the run is never repeated once that file holds a judged entry (a reply with no verdict line writes nothing and is retried).
 //
 // What the worker has. Only each pull request's title, file list and diff: not merge-check Step 1's blast-radius data
 // (the sensitive-path configuration, the merge base summary) and not any review's findings, which a v6 session had when
@@ -148,25 +148,24 @@ function stamp(dir) {
 // -> { ran, reason }: ran | done | not-ended | in-flight | none-merged | allowance | launch.
 // `now` is a function (or a time) as the engine's deps carry it; `launch` and `workerDeps` are the worker launch's seam;
 // `account` (a name) defaults to the one the environment names; `proc` to the installed process data. `seen` (an object
-// the caller keeps across calls) lets a `not-ended` answer skip the events read while neither file changed and the
-// period's end time has not come.
+// the caller keeps across calls) caches the period's computed state, so no call re-reads the events while neither file
+// changed (and, for a period that has not ended, its end time has not come).
 async function runIfDue({
   dir, github, now, launch = launchWorker, pluginRoot = PLUGIN_ROOT, out = () => {}, account, env = process.env,
   proc = shapes.loadProcess(), settingsDir, workerDeps, signal, seen = {},
 }) {
   const written = period.readVerdicts(dir);
-  if (written !== null && written.entries.length > 0) return { ran: false, reason: 'done' };
+  if (period.verdictsRan(written)) return { ran: false, reason: 'done' };
   const before = stamp(dir);
-  if (seen.notEnded && before !== null && seen.notEnded.stamp === before && files.msOf(now) < seen.notEnded.untilMs) {
-    return { ran: false, reason: 'not-ended' };
+  let state;
+  if (seen.state && before !== null && seen.state.stamp === before && files.msOf(now) < seen.state.untilMs) state = seen.state.value;
+  else {
+    const read = report.readEvents(files.readText(path.join(dir, 'events.jsonl')) ?? '', { process: proc });
+    state = period.periodState(read.events, period.readPeriod(dir), files.msOf(now));
+    // an ended period stays ended, and a period with no loop item yet stays so, until a file changes
+    seen.state = { stamp: before, untilMs: state.ended || state.period === null ? Infinity : Date.parse(state.period.end), value: state };
   }
-  const read = report.readEvents(files.readText(path.join(dir, 'events.jsonl')) ?? '', { process: proc });
-  const state = period.periodState(read.events, period.readPeriod(dir), files.msOf(now));
-  if (!state.ended) {
-    seen.notEnded = { stamp: before, untilMs: state.period === null ? Infinity : Date.parse(state.period.end) };
-    return { ran: false, reason: 'not-ended' };
-  }
-  delete seen.notEnded;
+  if (!state.ended) return { ran: false, reason: 'not-ended' };
   if (state.inFlight.length > 0) return { ran: false, reason: 'in-flight' };
   const merged = period.mergedInPeriod(state);
   if (merged.length === 0) return { ran: false, reason: 'none-merged' };
@@ -226,6 +225,12 @@ async function runIfDue({
     if (pr === null) return { repo: m.repo, item: m.item, pr: null, wouldSendToHuman: null, reason: NO_PULL, at };
     return { ...byPr.get(keyOf(m.repo, pr)), item: m.item };
   });
+  // a reply with no parseable verdict line leaves every entry unjudged: that is a check that did not run, so nothing is
+  // written and the loop counts it a failed attempt
+  if (prs.length > 0 && !entries.some((e) => e.wouldSendToHuman !== null)) {
+    out(`the old merge check's reply held no ${NO_LINE}: nothing is written`);
+    return { ran: false, reason: 'launch' };
+  }
   period.appendVerdicts(dir, entries);
   out(`the period has ended: the old merge check read ${prs.length} merged pull requests · see engine report`);
   return { ran: true, reason: 'ran' };

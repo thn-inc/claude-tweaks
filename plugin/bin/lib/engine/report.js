@@ -441,7 +441,9 @@ function laneFigures({ facts, period, inWindow, totalOf }) {
   const named = { count: namedIn.length, median: baseline.median(namedMerged.map(totalOf)) };
   const engineMerged = new Set();
   let engineLoopMerged = 0;
-  for (const f of [...facts.loop, ...facts.named]) {
+  // every taken item, not facts.loop: a loop item taken before `since` is dropped from it but is still the engine's merge
+  for (const f of facts.items.values()) {
+    if (f.takenAt === null) continue;
     const land = f.events.find(isLand);
     if (!land || !inWindow(ms(land))) continue;
     engineMerged.add(f.key);

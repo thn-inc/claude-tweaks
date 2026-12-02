@@ -194,7 +194,7 @@ test('runIfDue: not ended, nothing changed -> the events are not read again unti
     await assert.rejects(run(dir, { args: { seen, now: () => new Date(T0 + 29 * DAY) } }), /EACCES|permission/i, 'past the end time it reads again');
   } finally { fs.chmodSync(file, 0o644); }
   fs.appendFileSync(file, `${JSON.stringify(land(SLUG, 1, 2 * MIN))}\n`);
-  assert.notStrictEqual(seen.notEnded, undefined);
+  assert.notStrictEqual(seen.state, undefined);
   const r = await run(dir, { args: { seen } });
   assert.strictEqual(r.r.reason, 'not-ended');
 });
@@ -285,6 +285,16 @@ test('runIfDue: launch outcome died -> launch, nothing written', async () => {
   assert.strictEqual(period.readVerdicts(dir), null);
   assert.strictEqual(out.length, 1);
   assert.match(out[0], /died/);
+});
+
+test('runIfDue: a reply with no verdict line -> launch (a failed attempt), nothing written, asked again next time', async () => {
+  const dir = engineDir(20);
+  const { r, out } = await run(dir, { fl: fakeLaunch({ reply: () => 'I could not tell.' }) });
+  assert.deepStrictEqual(r, { ran: false, reason: 'launch' });
+  assert.strictEqual(period.readVerdicts(dir), null);
+  assert.match(out[0], /no verdict line/);
+  const again = await run(dir);
+  assert.strictEqual(again.r.reason, 'ran', 'the next call launches again, not done');
 });
 
 test('runIfDue: an item with no closing pull request -> pr null entry, still one launch for the rest', async () => {

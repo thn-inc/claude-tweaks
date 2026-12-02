@@ -20,6 +20,7 @@ const pulls = require('./pulls');
 const paths = require('./paths');
 const { CARD_PATH, POLICY_PATH } = require('./admit');
 const { compareAdmissions } = require('./check');
+const { LABELS, TIERS } = require('../issues/record-vocabulary');
 const { lstatType } = require('../path-guard');
 const { stripComments } = require('../strip-comments');
 const { compareVersions } = require('../changelog');
@@ -150,6 +151,11 @@ function writeChecked(dir, name, validate, doc) {
 const readPeriod = (dir) => readChecked(dir, PERIOD_FILE, validatePeriod) ?? { v: 1, answers: [], phase: 0 };
 const writePeriod = (dir, doc) => writeChecked(dir, PERIOD_FILE, validatePeriod, doc);
 const readVerdicts = (dir) => readChecked(dir, VERDICTS_FILE, validateVerdicts);
+// The old merge check has run when its verdict file holds at least one judged entry, or entries none of which had a
+// pull request to judge (no worker runs then, and running again would only append the same entries). A worker reply
+// with no parseable verdict line leaves pull requests unjudged: that is a check that did not run.
+const verdictsRan = (v) => v !== null && v !== undefined && v.entries.length > 0
+  && (v.entries.some((e) => e.wouldSendToHuman !== null) || v.entries.every((e) => e.pr === null));
 const readComparison = (dir) => readChecked(dir, COMPARISON_FILE, validateComparison);
 const writeComparison = (dir, doc) => writeChecked(dir, COMPARISON_FILE, validateComparison, doc);
 
@@ -309,11 +315,7 @@ function phase2Refusal({ doc, policyText }) {
 
 // GitHub reads and writes of the answers. A read that fails throws GithubError; so does a write, as nothing after it may
 // run on a guess.
-function apiJson(github, what, args) {
-  const r = github.api(args);
-  if (r.failure !== null || r.status !== null) throw new GithubError(what, files.oneLine(r.error || r.failure || `HTTP ${r.status}`), { status: r.status, failure: r.failure });
-  return r.stdout;
-}
+const apiJson = pulls.must;
 
 // The open issue the engine's own account filed whose body carries `marker` as a line, or null: the read-back before
 // a record is filed, so a run killed after filing finds its record instead of filing a second.
@@ -342,10 +344,7 @@ function closeIssue(github, slug, n) {
   apiJson(github, `closing ${slug}#${n}`, ['--method', 'PATCH', `repos/${slug}/issues/${n}`, '-f', 'state=closed', '-f', 'state_reason=not_planned']);
 }
 
-function readJson(github, what, args) {
-  const out = apiJson(github, what, args);
-  try { return JSON.parse(out); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
-}
+const readJson = (github, what, args) => pulls.json(what, apiJson(github, what, args));
 
 // The earliest published release whose tag holds `sha`, or null. Releases are read newest first; the walk stops at the
 // first that does not hold it.
@@ -441,7 +440,7 @@ async function deleteDriver({ dir, github, now, out, doc }) {
   const slug = driverRepository({ github, repos: paths.readRepositories(dir) });
   if (slug === null) { out(`keep: no repository the engine checks has ${DRIVE_PATH} on its default branch; nothing to remove`); return 1; }
   const record = markedIssue(github, slug, PHASE1_MARKER)
-    ?? fileIssue(github, slug, { title: PHASE1_TITLE, body: phase1RecordBody(), labels: ['type:task', 'ready', 'size:low'] });
+    ?? fileIssue(github, slug, { title: PHASE1_TITLE, body: phase1RecordBody(), labels: ['type:task', LABELS.READY, `size:${TIERS[0]}`] });
   // the record is written before the change is opened, so a later answer finds it after a kill or a failed change
   const current = readPeriod(dir);
   if (!current.phase1 || current.phase1.record !== record) writePeriod(dir, { ...current, phase1: { record, repo: slug } });
@@ -528,7 +527,7 @@ async function recordAnswer({ answer, change, dir, github, now, out }) {
   if (!state.ended) { out(`the period has not ended: ${periodLine(state, now)}`); return 1; }
   if (answer === 'keep') {
     const verdicts = readVerdicts(dir);
-    if (verdicts === null || verdicts.entries.length === 0) { out('keep is not offered: the old merge check has not run'); return 1; }
+    if (!verdictsRan(verdicts)) { out('keep is not offered: the old merge check has not run'); return 1; }
   }
   const at = files.isoOf(now);
   // a standing keep or stop answered again is read back and carried out again, not written a second time
@@ -546,6 +545,9 @@ async function recordAnswer({ answer, change, dir, github, now, out }) {
       answers[answers.length - 1] = { ...answers[answers.length - 1], note: `replaced by ${answer}` };
       doc = { ...doc, answers };
     }
+    // carriedOut: `another` is written carried out (it starts the new period, via sinceOf); `keep` and `stop` are written
+    // not carried out and flip only in periodStatus (keep once phase 2 is observed, stop once no card says engine: on);
+    // replacing a keep (above) resets its flag
     doc = { ...doc, answers: [...doc.answers, { answer, at, carriedOut: answer === 'another', ...(answer === 'another' ? { change } : {}) }] };
     writePeriod(dir, doc);
   }
@@ -628,7 +630,7 @@ async function periodStatus({ dir, github, now, out, version }) {
   const state = periodState(readEventsOf(dir), doc, files.msOf(now));
   out(`period: ${periodLine(state, now)}`);
   const verdicts = readVerdicts(dir);
-  out(verdicts && verdicts.entries.length ? `the old merge check ran: ${verdicts.entries.length} verdicts` : 'the old merge check has not run');
+  out(verdictsRan(verdicts) ? `the old merge check ran: ${verdicts.entries.length} verdicts` : 'the old merge check has not run');
   for (const a of doc.answers) {
     const parts = [`answer: ${a.answer} at ${a.at}`, a.carriedOut ? 'carried out' : 'not carried out'];
     if (a.change) parts.push(`change ${files.collapse(a.change, 220)}`);
@@ -657,6 +659,7 @@ async function periodStatus({ dir, github, now, out, version }) {
         if (!hasDriverKey(policy === null ? '' : policy.text)) { p1.sessionAt = files.isoOf(now); out(`a session on ${files.collapse(installed, 40)} ran with the express-driver keys absent`); }
       }
     }
+    // phase 2 is inferred from drive.js being gone from the default branch; this is also where `keep` becomes carried out
     if (next.phase === 1 && github.fileAtMain(slug, DRIVE_PATH) === null) {
       next.phase = 2;
       const k = next.answers.map((a) => a.answer).lastIndexOf('keep');
@@ -681,7 +684,7 @@ async function periodStatus({ dir, github, now, out, version }) {
 module.exports = {
   PERIOD_FILE, VERDICTS_FILE, COMPARISON_FILE, ANSWERS,
   readPeriod, writePeriod, validatePeriod,
-  readVerdicts, appendVerdicts, validateVerdicts,
+  readVerdicts, verdictsRan, appendVerdicts, validateVerdicts,
   readComparison, writeComparison, validateComparison,
   periodState, mergedInPeriod, sinceOf,
   USAGE_PERIOD, PHASE1_BRANCH, PHASE1_RELEASE_NOTE, PHASE1_MARKER, PHASE2_MARKER, DRIVER_KEY_RE,

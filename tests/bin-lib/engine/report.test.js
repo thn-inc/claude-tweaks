@@ -618,6 +618,15 @@ test('engine merges count only inside the period window', () => {
   assert.deepStrictEqual([...f.engineMerged], ['o/r#1']);
 });
 
+test('a loop item taken before the period\'s since but merged inside the new window is an engine merge', () => {
+  const evs = read([planned(1, 0), planned(2, 10), work(2, 0.1, 11), land(2, 12), land(1, 13)]).events;
+  const f = report.figures({
+    facts: report.itemFacts(evs, { since: at(5) }), weighed: report.weigh(evs, EXAMPLE_WEIGHTS), weights: { ok: EXAMPLE_WEIGHTS }, baseline: baselineOf(tenAt(1.0)), process: proc,
+  });
+  assert.ok(f.engineMerged.has('o/r#1') && f.engineMerged.has('o/r#2'));
+  assert.strictEqual(f.engineLoopMerged, 2);
+});
+
 test('the period end is exclusive for named items and engine merges, as for the loop items', () => {
   // The 21st loop item is taken at minute 20, so the period ends there; a later event puts now past the end.
   const f = fig([...twentyOneLoop(), planned(50, 20, 'named'), land(1, 20), land(2, 19), land(3, 30)]);

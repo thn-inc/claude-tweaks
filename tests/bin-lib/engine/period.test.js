@@ -431,6 +431,17 @@ test('keep: refused with no verdict file — keep is not offered', async () => {
   assert.deepStrictEqual(h.calls, []);
 });
 
+test('keep: refused when every verdict is unjudged — the check did not run', async () => {
+  const dir = endedDir({ verdicts: false });
+  period.appendVerdicts(dir, [verdict(1, { wouldSendToHuman: null, reason: 'no verdict line' })]);
+  assert.strictEqual(period.verdictsRan(period.readVerdicts(dir)), false);
+  const h = hub({ 'o/r': DRIVER_REPO });
+  const r = await answer(dir, h, 'keep');
+  assert.deepStrictEqual([r.code, r.out], [1, ['keep is not offered: the old merge check has not run']]);
+  assert.strictEqual(periodText(dir), null);
+  assert.deepStrictEqual(h.calls, []);
+});
+
 test('keep: comparison names an item the engine would not take — answer recorded, comparison file written, no pull request, driver stays line', async () => {
   const dir = endedDir();
   const h = hub({ 'o/r': { ...DRIVER_REPO, singles: [{ number: 10, labels: SMALL }, { number: 12, labels: [...SMALL, 'bot:in-progress'] }] } });
