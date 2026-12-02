@@ -257,21 +257,32 @@ async function runLoop(args, deps, engine) {
     let pauseSaid = null; // the `at` of the pause whose lines were printed
     let retrySaid = ''; // the lines the last pause-comment retry printed
     const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
-    // The one-time old merge check (old-check.js), asked after each unpaused turn until it ran, found its file written, or
-    // its worker ended any other way; a throw settles it too, so a broken check is not met again every cycle.
+    // The one-time old merge check (old-check.js), asked after each unpaused turn until it settles: at once when it ran,
+    // found its file written, or found a period that ended with nothing merged; after its third failure (a throw, or a
+    // worker that did not end), so a broken check is not met again every cycle. A wait for the period, an item in flight
+    // or the allowance never settles it.
     let oldCheckSettled = false;
+    let oldCheckFailures = 0;
+    const oldCheckSeen = {}; // old-check.js's cache of a period that has not ended, kept for this process
+    const OLD_CHECK_TRIES = 3;
+    const oldCheckFailed = (text) => {
+      oldCheckFailures += 1;
+      if (oldCheckFailures >= OLD_CHECK_TRIES) oldCheckSettled = true;
+      const next = oldCheckSettled ? 'this engine process does not ask it again' : 'it is asked again next cycle';
+      out(`${collapse(text, 200)}; ${next} · attempt ${oldCheckFailures} of ${OLD_CHECK_TRIES}`);
+    };
     const askOldCheck = async (github) => {
       const controller = new AbortController();
       let by = null;
       const off = deps.onSignal ? deps.onSignal((name) => { by = name; controller.abort(); }) : () => {};
       try {
         const r = await (deps.runIfDue || oldCheck.runIfDue)({
-          dir, github, now: deps.now, out, env: deps.env, launch: deps.launchWorker, workerDeps: deps.workerDeps, signal: controller.signal,
+          dir, github, now: deps.now, out, env: deps.env, launch: deps.launchWorker, workerDeps: deps.workerDeps, signal: controller.signal, seen: oldCheckSeen,
         });
-        if (['ran', 'done', 'launch'].includes(r.reason)) oldCheckSettled = true;
+        if (['ran', 'done', 'none-merged'].includes(r.reason)) oldCheckSettled = true;
+        else if (r.reason === 'launch') oldCheckFailed('the old merge check did not finish');
       } catch (err) {
-        oldCheckSettled = true;
-        out(collapse(`the old merge check could not run (${err && err.message ? err.message : String(err)}); this engine process does not ask it again`, 300));
+        oldCheckFailed(`the old merge check could not run (${err && err.message ? err.message : String(err)})`);
       } finally { off(); }
       return by;
     };

@@ -1128,19 +1128,36 @@ test('loop: the old check is asked once per process after it ran', async (t) => 
     engineMain: async () => ({ code: 0, goOn: true, signal: null, paused: false }), pauseLinesOf: () => [],
     SIGNAL_CODES: { SIGINT: 130 }, STAY_UP: new Set(), retryPauseComment: () => [],
   };
-  // two cycles each: a check that ran is not asked again; one that is not due yet is asked every cycle; a throw is said once
-  const cases = [[{ ran: true, reason: 'ran' }, 1], [{ ran: false, reason: 'not-ended' }, 2], [new Error('boom'), 1]];
+  // four cycles each: ran, done and none-merged settle at once; a wait (not ended, in flight, allowance) never settles;
+  // a throw or a launch that did not end settles on its third time, each said with its attempt number
+  const cases = [
+    [{ ran: true, reason: 'ran' }, 1], [{ ran: false, reason: 'done' }, 1], [{ ran: false, reason: 'none-merged' }, 1],
+    [{ ran: false, reason: 'not-ended' }, 4], [{ ran: false, reason: 'in-flight' }, 4], [{ ran: false, reason: 'allowance' }, 4],
+    [{ ran: false, reason: 'launch' }, 3], [new Error('boom'), 3],
+  ];
   for (const [answer, calls] of cases) {
     const asked = [];
     const c = loopCli(loopWorld(t), {
-      onSleep: (_c, n) => (n > 1 ? 'stop' : null),
+      onSleep: (_c, n) => (n > 3 ? 'stop' : null),
       runIfDue: async (a) => { asked.push(a); if (answer instanceof Error) throw answer; return answer; },
     });
+    const name = JSON.stringify(answer.reason || answer.message);
     assert.strictEqual(await loop.runLoop([], c.deps, fake), 130, textOf(c.out));
-    assert.strictEqual(c.state.slept.length, 2, textOf(c.out));
-    assert.strictEqual(asked.length, calls, `${JSON.stringify(answer.reason || answer.message)}: ${textOf(c.out)}`);
+    assert.strictEqual(c.state.slept.length, 4, textOf(c.out));
+    assert.strictEqual(asked.length, calls, `${name}: ${textOf(c.out)}`);
     assert.ok(typeof asked[0].dir === 'string' && asked[0].github && typeof asked[0].now === 'function');
-    assert.strictEqual(c.out.filter((l) => l.startsWith('the old merge check could not run')).length, answer instanceof Error ? 1 : 0, textOf(c.out));
+    assert.ok(asked.every((a) => a.seen === asked[0].seen && typeof a.seen === 'object'), 'one cache for the process');
+    const failing = answer instanceof Error || answer.reason === 'launch';
+    const lines = c.out.filter((l) => l.startsWith('the old merge check'));
+    if (!failing) assert.deepStrictEqual(lines, [], `${name}: ${textOf(c.out)}`);
+    else {
+      const lead = answer instanceof Error ? 'the old merge check could not run (boom)' : 'the old merge check did not finish';
+      assert.deepStrictEqual(lines, [
+        `${lead}; it is asked again next cycle · attempt 1 of 3\n`,
+        `${lead}; it is asked again next cycle · attempt 2 of 3\n`,
+        `${lead}; this engine process does not ask it again · attempt 3 of 3\n`,
+      ], name);
+    }
   }
   // a paused engine is not asked
   const w = loopWorld(t);

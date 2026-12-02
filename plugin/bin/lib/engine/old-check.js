@@ -5,6 +5,15 @@
 // never the driver's own worker) and says, for each, whether that check would have sent it to a human. The answers go
 // to merge-check-verdicts.json (period.js), appended, and the run is never repeated once that file holds an entry.
 //
+// What the worker has. Only each pull request's title, file list and diff: not merge-check Step 1's blast-radius data
+// (the sensitive-path configuration, the merge base summary) and not any review's findings, which a v6 session had when
+// it judged. Its verdicts are a reading of Step 2's rules over the diff alone, and the input says so.
+//
+// Size. The input is held to the read step's fit rule (shapes.js checkFit): the process data's fixed load plus the
+// input, counted at fit.charsPerToken characters to a token, stays under half the step's context; the other half is the
+// worker's room to read and reply. What the rules, titles and file lists leave of that is shared equally among the diffs,
+// each cut to its share (never more than DIFF_MAX), and each cut diff says at how many bytes it was cut.
+//
 // Order. Every GitHub read (the closing pull request, its diff, its files, the item's title) happens before the launch;
 // after it only the reply is parsed and the file appended. A kill between the launch and the append repeats the one
 // worker on the next loop start: accepted, as nothing is posted anywhere.
@@ -21,6 +30,7 @@ const report = require('./report');
 const pulls = require('./pulls');
 const shapes = require('./shapes');
 const { modelsFor } = require('./admit');
+const { allowanceWait } = require('./allowance');
 const { readStep, replyText } = require('./review');
 const { launchWorker } = require('./worker');
 const { pathScrubber } = require('./item-state');
@@ -31,7 +41,10 @@ const RULES_PATH = 'skills/assess-agent-autonomy/merge-check.md';
 const DIFF_MAX = 60000;
 const REASON_MAX = 300;
 const PLUGIN_ROOT = path.join(__dirname, '..', '..', '..');
-const INSTRUCTION = 'For each pull request above, answer on one line, exactly `PR #{n}: auto-merge — {reason}` or `PR #{n}: needs-human — {reason}`, judged by the rules above as v6\'s merge check judges a pull request before its merge.';
+const INSTRUCTION = [
+  'For each pull request above, answer on one line, exactly `PR {owner/name}#{n}: auto-merge — {reason}` or `PR {owner/name}#{n}: needs-human — {reason}`, judged by the rules above as v6\'s merge check judges a pull request before its merge.',
+  'You judge from each pull request\'s title, files and diff alone: you have neither merge-check Step 1\'s blast-radius data nor any review\'s findings.',
+].join(' ');
 const NO_LINE = 'no verdict line';
 const NO_PULL = 'no merged pull request found';
 
@@ -51,15 +64,16 @@ const fenced = (text) => {
   return `${fence}\n${text}\n${fence}`;
 };
 
-// prs: [{ pr, repo, item, title, files, diff, cut }]
+// prs: [{ pr, repo, item, title, files, diff, cut, items?, cutAt? }]. `items`: every record the pull request closed
+// (absent: [item]); `cutAt`: the bytes a cut diff was cut at (absent: DIFF_MAX).
 function oldCheckInput({ rules, prs }) {
   const blocks = prs.map((p) => [
-    `### PR #${p.pr} (${p.repo}, record #${p.item})`,
+    `### PR ${p.repo}#${p.pr} (record${(p.items || [p.item]).length > 1 ? 's' : ''} ${(p.items || [p.item]).map((n) => `#${n}`).join(', ')})`,
     'Title:',
     fenced(p.title),
     'Files changed:',
     fenced(p.files.join('\n')),
-    p.cut ? `Diff (cut at ${DIFF_MAX} bytes: the rest of this diff is not shown):` : 'Diff:',
+    p.cut ? `Diff (cut at ${p.cutAt ?? DIFF_MAX} bytes: the rest of this diff is not shown):` : 'Diff:',
     fenced(p.diff),
   ].join('\n'));
   return `${[
@@ -73,19 +87,32 @@ function oldCheckInput({ rules, prs }) {
   ].join('\n\n')}\n`;
 }
 
-const VERDICT_LINE = /^\s*(?:[-*]\s+)?PR #(\d+): (auto-merge|needs-human) [—–-] (.*)$/;
+const VERDICT_LINE = /^\s*(?:[-*]\s+)?PR ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#(\d+): (auto-merge|needs-human) [—–-] (.*)$/;
+const keyOf = (repo, pr) => `${repo}#${pr}`;
 
-// One entry per pull request in `prs`, in their order; the first line naming a pull request wins. `scrub` is the path
-// scrub run before the redaction and the cut; `now` stamps each entry.
+// One entry per pull request in `prs`, in their order. A line names its pull request as `owner/name#n`; a bare `#n` is
+// taken only when no two pull requests in `prs` share that number. The first line for a pull request wins. `scrub` is
+// the path scrub run before the redaction and the cut; `now` stamps each entry.
 function parseVerdicts(text, prs, { scrub = (t) => t, now = () => new Date() } = {}) {
+  const reposOf = new Map(); // number -> the repositories with a pull request of that number
+  for (const p of prs) reposOf.set(p.pr, new Set([...(reposOf.get(p.pr) || []), p.repo]));
   const found = new Map();
   for (const line of String(text === null || text === undefined ? '' : text).split('\n')) {
     const m = VERDICT_LINE.exec(line);
-    if (m && !found.has(Number(m[1]))) found.set(Number(m[1]), { verdict: m[2], reason: m[3] });
+    if (!m) continue;
+    const n = Number(m[2]);
+    let repo = m[1];
+    if (repo === undefined) {
+      const repos = reposOf.get(n);
+      if (!repos || repos.size !== 1) continue;
+      [repo] = repos;
+    }
+    const key = keyOf(repo, n);
+    if (!found.has(key)) found.set(key, { verdict: m[3], reason: m[4] });
   }
   const at = files.isoOf(now);
   return prs.map((p) => {
-    const hit = found.get(p.pr);
+    const hit = found.get(keyOf(p.repo, p.pr));
     if (!hit) return { repo: p.repo, item: p.item, pr: p.pr, wouldSendToHuman: null, reason: NO_LINE, at };
     const reason = files.collapse(redactOrWithhold(scrub(hit.reason)).text, REASON_MAX);
     return { repo: p.repo, item: p.item, pr: p.pr, wouldSendToHuman: hit.verdict === 'needs-human', reason, at };
@@ -94,43 +121,90 @@ function parseVerdicts(text, prs, { scrub = (t) => t, now = () => new Date() } =
 
 const splitModel = (v) => { const [model, effort] = String(v).split('/'); return { model, effort }; };
 
-// -> { ran, reason }. `now` is a function (or a time) as the engine's deps carry it; `launch` and `workerDeps` are the
-// worker launch's seam; `account` defaults to the one the environment names; `proc` to the installed process data.
+// Per block, room for what the skeleton cannot know yet: a diff's fence grows past three backticks when the diff holds a
+// longer run, and its cut line may name fewer digits than DIFF_MAX.
+const BLOCK_HEADROOM = 64;
+
+// The characters of diff the input may carry in all: the read step's fit rule, less everything but the diffs (`rest`, the
+// input built with every diff empty) and each block's headroom.
+function diffBudget(proc, step, rest, blocks) {
+  const { fixedLoad, charsPerToken } = proc.fit;
+  return Math.floor((step.context / 2 - fixedLoad) * charsPerToken) - rest.length - blocks * BLOCK_HEADROOM;
+}
+
+// The size and modification time of the files the period's state is read from, as one string; null when one cannot be had.
+function stamp(dir) {
+  try {
+    return ['events.jsonl', period.PERIOD_FILE].map((name) => {
+      const s = fs.statSync(path.join(dir, name), { throwIfNoEntry: false });
+      return s ? `${s.size}:${s.mtimeMs}` : '-';
+    }).join(' ');
+  } catch { return null; }
+}
+
+// -> { ran, reason }: ran | done | not-ended | in-flight | none-merged | allowance | launch.
+// `now` is a function (or a time) as the engine's deps carry it; `launch` and `workerDeps` are the worker launch's seam;
+// `account` (a name) defaults to the one the environment names; `proc` to the installed process data. `seen` (an object
+// the caller keeps across calls) lets a `not-ended` answer skip the events read while neither file changed and the
+// period's end time has not come.
 async function runIfDue({
   dir, github, now, launch = launchWorker, pluginRoot = PLUGIN_ROOT, out = () => {}, account, env = process.env,
-  proc = shapes.loadProcess(), settingsDir, workerDeps, signal,
+  proc = shapes.loadProcess(), settingsDir, workerDeps, signal, seen = {},
 }) {
   const written = period.readVerdicts(dir);
   if (written !== null && written.entries.length > 0) return { ran: false, reason: 'done' };
+  const before = stamp(dir);
+  if (seen.notEnded && before !== null && seen.notEnded.stamp === before && files.msOf(now) < seen.notEnded.untilMs) {
+    return { ran: false, reason: 'not-ended' };
+  }
   const read = report.readEvents(files.readText(path.join(dir, 'events.jsonl')) ?? '', { process: proc });
   const state = period.periodState(read.events, period.readPeriod(dir), files.msOf(now));
-  if (!state.ended) return { ran: false, reason: 'not-ended' };
+  if (!state.ended) {
+    seen.notEnded = { stamp: before, untilMs: state.period === null ? Infinity : Date.parse(state.period.end) };
+    return { ran: false, reason: 'not-ended' };
+  }
+  delete seen.notEnded;
   if (state.inFlight.length > 0) return { ran: false, reason: 'in-flight' };
   const merged = period.mergedInPeriod(state);
   if (merged.length === 0) return { ran: false, reason: 'none-merged' };
+  const who = account ? { name: account, source: null } : events.accountName(env);
+  if (allowanceWait({ dir, now, account: who })) return { ran: false, reason: 'allowance' };
 
   // every GitHub read before the launch
   const rules = mergeCheckRules(pluginRoot);
-  const prs = [];
+  const step = readStep(proc);
   const found = new Map(); // `repo#item` -> its pull request's number, or null
+  const byKey = new Map(); // `repo#pr` -> the input's block: one per pull request, however many records it closed
   for (const m of merged) {
     const pr = pulls.closingPull(github, m.repo, m.item);
     found.set(`${m.repo}#${m.item}`, pr);
     if (pr === null) continue;
-    const { text, cut } = pulls.pullDiff(github, m.repo, pr, DIFF_MAX);
+    const known = byKey.get(keyOf(m.repo, pr));
+    if (known) { known.items.push(m.item); continue; }
     const names = [...new Set(pulls.pullFiles(github, m.repo, pr).map((f) => f.path))];
-    prs.push({ pr, repo: m.repo, item: m.item, title: github.issue(m.repo, m.item).title, files: names, diff: text, cut });
+    byKey.set(keyOf(m.repo, pr), { pr, repo: m.repo, item: m.item, items: [m.item], title: github.issue(m.repo, m.item).title, files: names, diff: '', cut: true });
+  }
+  const prs = [...byKey.values()];
+  if (prs.length > 0) {
+    const budget = diffBudget(proc, step, oldCheckInput({ rules, prs }), prs.length);
+    const share = Math.min(DIFF_MAX, Math.floor(budget / prs.length));
+    if (share < 1) throw new Error(`the old merge check's input leaves no room for a diff in ${step.context / 2 - proc.fit.fixedLoad} tokens`);
+    for (const p of prs) {
+      const { text, cut } = pulls.pullDiff(github, p.repo, p.pr, share);
+      Object.assign(p, { diff: text, cut, cutAt: share });
+    }
   }
 
   let verdicts = [];
   if (prs.length > 0) {
-    const step = readStep(proc);
+    // The tier's defaults, with no repository's policy: the check spans repositories, so no one repository's model
+    // policy is the one that applies.
     const { model, effort } = splitModel(modelsFor(proc, {})[step.step]);
     const outDir = path.join(dir, 'period');
     const workingCopy = path.join(outDir, 'work');
     fs.mkdirSync(workingCopy, { recursive: true });
     const opts = {
-      step, worker: proc.worker, input: oldCheckInput({ rules, prs }), model, account: account || events.accountName(env).name,
+      step, worker: proc.worker, input: oldCheckInput({ rules, prs }), model, account: who.name,
       name: `old-check-${files.msOf(now)}`, workingCopy, outDir, settingsDir: settingsDir || path.join(dir, 'settings'),
       readPaths: [], testCommand: null, signal, ...(effort ? { effort } : {}),
     };
@@ -143,10 +217,11 @@ async function runIfDue({
   }
 
   const at = files.isoOf(now);
-  const byPr = new Map(verdicts.map((v) => [v.pr, v]));
+  const byPr = new Map(verdicts.map((v) => [keyOf(v.repo, v.pr), v]));
   const entries = merged.map((m) => {
     const pr = found.get(`${m.repo}#${m.item}`);
-    return pr === null ? { repo: m.repo, item: m.item, pr: null, wouldSendToHuman: null, reason: NO_PULL, at } : byPr.get(pr);
+    if (pr === null) return { repo: m.repo, item: m.item, pr: null, wouldSendToHuman: null, reason: NO_PULL, at };
+    return { ...byPr.get(keyOf(m.repo, pr)), item: m.item };
   });
   period.appendVerdicts(dir, entries);
   out(`the period has ended: the old merge check read ${prs.length} merged pull requests · see engine report`);

@@ -10,6 +10,9 @@ const LIB = path.join(ROOT, 'plugin', 'bin', 'lib');
 const oldCheck = require(path.join(LIB, 'engine', 'old-check'));
 const period = require(path.join(LIB, 'engine', 'period'));
 const report = require(path.join(LIB, 'engine', 'report'));
+const { loadProcess } = require(path.join(LIB, 'engine', 'shapes'));
+const { readStep } = require(path.join(LIB, 'engine', 'review'));
+const { chmodDenialSkip } = require('../../helpers/root');
 
 const dirs = [];
 test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
@@ -19,23 +22,24 @@ const MIN = 60000;
 const DAY = report.DAY_MS;
 const iso = (ms) => new Date(ms).toISOString();
 const SLUG = 'o/r';
+const OTHER = 'x/y';
 
 let k = 0;
 const ev = (kind, fields) => ({ v: 2, key: `k${++k}`, repo: SLUG, order: null, account: 'a1', kind, ...fields });
-const planned = (item, ms) => ev('planned', {
-  item, at: iso(T0 + ms), process: 'build-an-item@1', route: 'small', stations: ['schedule', 'build'], card: 'c1', models: {}, mode: 'loop',
+const planned = (repo, item, ms) => ev('planned', {
+  repo, item, at: iso(T0 + ms), process: 'build-an-item@1', route: 'small', stations: ['schedule', 'build'], card: 'c1', models: {}, mode: 'loop',
 });
-const land = (item, ms) => ev('finished', { item, at: iso(T0 + ms), station: 'merge', step: 'land', try: 1, outcome: 'passed' });
+const land = (repo, item, ms) => ev('finished', { repo, item, at: iso(T0 + ms), station: 'merge', step: 'land', try: 1, outcome: 'passed' });
 
 // An engine folder whose events.jsonl holds `items` loop items: each planned at its index and landed at `landAt(i)`
-// (absent: not landed, so in flight).
-function engineDir(items, landAt = (i) => i * MIN + 30000) {
+// (null: not landed, so in flight), in the repository `repoOf(i)`; and the item number `numberOf(i)`.
+function engineDir(items, landAt = (i) => i * MIN + 30000, { repoOf = () => SLUG, numberOf = (i) => i } = {}) {
   const dir = tmp();
   const list = [];
   for (let i = 1; i <= items; i++) {
-    list.push(planned(i, i * MIN));
+    list.push(planned(repoOf(i), numberOf(i), i * MIN));
     const at = landAt(i);
-    if (at !== null) list.push(land(i, at));
+    if (at !== null) list.push(land(repoOf(i), numberOf(i), at));
   }
   fs.writeFileSync(path.join(dir, 'events.jsonl'), list.map((e) => JSON.stringify(e)).join('\n') + '\n');
   return dir;
@@ -44,9 +48,10 @@ function engineDir(items, landAt = (i) => i * MIN + 30000) {
 const PR = (item) => 1000 + item;
 const SHA = (item) => `${String(item).padStart(4, '0')}${'a'.repeat(36)}`;
 
-// GitHub as the check reads it: issue N closed by commit SHA(N), which PR(N) merged as; its diff and files. `noPull`: items
-// whose close names no commit. `diffs`: Map<item, text>. Every call is recorded; any other call fails loudly.
-function fakeGithub({ noPull = [], diffs = new Map() } = {}) {
+// GitHub as the check reads it, in any repository: issue N closed by commit SHA(closer[N] || N), which PR(that) merged as;
+// its diff and files. `noPull`: items whose close names no commit. `diffs`: Map<item, text>. Every call is recorded; any
+// other call fails loudly.
+function fakeGithub({ noPull = [], diffs = new Map(), closer = {} } = {}) {
   const calls = [];
   const ok = (stdout) => ({ stdout, status: null, failure: null, error: null });
   return {
@@ -55,22 +60,23 @@ function fakeGithub({ noPull = [], diffs = new Map() } = {}) {
     api(args) {
       calls.push(args.join(' '));
       const p = args[0];
-      let m = /^repos\/o\/r\/issues\/(\d+)\/events$/.exec(p);
+      let m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(p);
       if (m) {
         const n = Number(m[1]);
-        return ok(noPull.includes(n) ? '' : `${JSON.stringify({ id: 1, event: 'closed', commit_id: SHA(n), created_at: iso(T0) })}\n`);
+        return ok(noPull.includes(n) ? '' : `${JSON.stringify({ id: 1, event: 'closed', commit_id: SHA(closer[n] || n), created_at: iso(T0) })}\n`);
       }
-      m = /^repos\/o\/r\/commits\/([0-9a]+)\/pulls$/.exec(p);
+      m = /^repos\/[^/]+\/[^/]+\/commits\/([0-9a]+)\/pulls$/.exec(p);
       if (m) {
         const n = Number(m[1].slice(0, 4));
         return ok(JSON.stringify([{ number: PR(n), merge_commit_sha: SHA(n) }]));
       }
-      m = /^repos\/o\/r\/pulls\/(\d+)\/files$/.exec(p);
+      m = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/files$/.exec(p);
       if (m) return ok(`${JSON.stringify({ filename: `src/f${m[1]}.js`, patch: '+x', sha: 'b1' })}\n`);
-      m = /^repos\/o\/r\/pulls\/(\d+)$/.exec(p);
+      m = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(p);
       if (m && args.includes('Accept: application/vnd.github.diff')) {
         const n = Number(m[1]) - 1000;
-        return ok(diffs.has(n) ? diffs.get(n) : `diff --git a/src/f${m[1]}.js b/src/f${m[1]}.js\n+line of ${n}\n`);
+        const full = diffs.has(n) ? diffs.get(n) : `diff --git a/src/f${m[1]}.js b/src/f${m[1]}.js\n+line of ${n}\n`;
+        return ok(full);
       }
       throw new Error(`unexpected ${args.join(' ')}`);
     },
@@ -90,21 +96,34 @@ function fakeLaunch({ reply = (input) => verdictLines(input), outcome = 'ended' 
   return { launch, launches };
 }
 
+const inputBlocks = (input) => [...input.matchAll(/^### PR (\S+)#(\d+)/gm)].map((m) => ({ repo: m[1], pr: Number(m[2]) }));
+const inputPrs = (input) => inputBlocks(input).map((b) => b.pr);
+
 // One verdict line per pull request the input names: even numbers to a human.
 function verdictLines(input) {
-  const prs = [...input.matchAll(/^### PR #(\d+)/gm)].map((m) => Number(m[1]));
-  return prs.map((n) => `PR #${n}: ${n % 2 === 0 ? 'needs-human' : 'auto-merge'} — reason for ${n}`).join('\n');
+  return inputBlocks(input).map(({ repo, pr }) => `PR ${repo}#${pr}: ${pr % 2 === 0 ? 'needs-human' : 'auto-merge'} — reason for ${pr}`).join('\n');
 }
 
-const inputPrs = (input) => [...input.matchAll(/^### PR #(\d+)/gm)].map((m) => Number(m[1]));
+// A fresh allowance file with room, for the account the runs use.
+function allow(dir, nowMs) {
+  const file = { v: 1, account: 'a1', weeklyLeft: 50, fiveHourLeft: 40, reserve: { weekly: 10, fiveHour: 10 }, readAt: iso(nowMs - MIN) };
+  fs.writeFileSync(path.join(dir, 'allowance.json'), JSON.stringify(file));
+}
 
 function run(dir, extra = {}) {
   const out = [];
   const github = extra.github || fakeGithub();
   const fl = extra.fl || fakeLaunch();
-  const done = oldCheck.runIfDue({ dir, github, now: () => new Date(T0 + DAY), launch: fl.launch, out: (l) => out.push(l), account: 'a1', ...extra.args });
+  const now = (extra.args && extra.args.now) || (() => new Date(T0 + DAY));
+  if (!extra.noAllowance) allow(dir, now().getTime());
+  const done = oldCheck.runIfDue({ dir, github, now, launch: fl.launch, out: (l) => out.push(l), account: 'a1', ...extra.args });
   return done.then((r) => ({ r, out, github, fl }));
 }
+
+const blockOf = (input, i) => {
+  const starts = [...input.matchAll(/^### PR /gm)].map((m) => m.index);
+  return input.slice(starts[i], i + 1 < starts.length ? starts[i + 1] : input.indexOf('## Your answer'));
+};
 
 test('mergeCheckRules: reads Step 2 of the shipped merge-check.md', () => {
   const rules = oldCheck.mergeCheckRules(path.join(ROOT, 'plugin'));
@@ -127,7 +146,7 @@ const PRS = [
 ];
 
 test('parseVerdicts: needs-human -> true, auto-merge -> false, missing -> null with no verdict line', () => {
-  const text = `Here is my reading.\nPR #11: needs-human — it changes a cap\nPR #12: auto-merge — ${'y'.repeat(400)}\n`;
+  const text = `Here is my reading.\nPR o/r#11: needs-human — it changes a cap\nPR #12: auto-merge — ${'y'.repeat(400)}\n`;
   const v = oldCheck.parseVerdicts(text, PRS);
   assert.deepStrictEqual(v.map((e) => [e.repo, e.item, e.pr, e.wouldSendToHuman]), [[SLUG, 1, 11, true], [SLUG, 2, 12, false], [SLUG, 3, 13, null]]);
   assert.strictEqual(v[0].reason, 'it changes a cap');
@@ -138,11 +157,20 @@ test('parseVerdicts: needs-human -> true, auto-merge -> false, missing -> null w
 
 test('parseVerdicts: a repeated PR line — the first wins; junk lines ignored', () => {
   const text = [
-    'PR #11 needs-human no colon', 'PR #99: needs-human — not one of ours', 'PR #11: maybe — not a verdict',
-    'PR #11: auto-merge — first', 'PR #11: needs-human — second', 'PR #13: needs-human — only',
+    'PR o/r#11 needs-human no colon', 'PR o/r#99: needs-human — not one of ours', 'PR x/y#11: needs-human — another repository',
+    'PR o/r#11: maybe — not a verdict', 'PR o/r#11: auto-merge — first', 'PR #11: needs-human — second', 'PR o/r#13: needs-human — only',
   ].join('\n');
   const v = oldCheck.parseVerdicts(text, PRS);
   assert.deepStrictEqual(v.map((e) => [e.pr, e.wouldSendToHuman, e.reason]), [[11, false, 'first'], [12, null, 'no verdict line'], [13, true, 'only']]);
+});
+
+test('parseVerdicts: two repositories sharing a number — each by its own line; a bare line is not taken', () => {
+  const prs = [{ pr: 1001, repo: SLUG, item: 1 }, { pr: 1001, repo: OTHER, item: 1 }, { pr: 1002, repo: OTHER, item: 2 }];
+  const text = ['PR #1001: needs-human — ambiguous', `PR ${OTHER}#1001: needs-human — other`, `PR ${SLUG}#1001: auto-merge — mine`, 'PR #1002: needs-human — unique'].join('\n');
+  const v = oldCheck.parseVerdicts(text, prs);
+  assert.deepStrictEqual(v.map((e) => [e.repo, e.pr, e.wouldSendToHuman, e.reason]), [
+    [SLUG, 1001, false, 'mine'], [OTHER, 1001, true, 'other'], [OTHER, 1002, true, 'unique'],
+  ]);
 });
 
 test('runIfDue: not ended -> not-ended, no launch, no file', async () => {
@@ -152,6 +180,23 @@ test('runIfDue: not ended -> not-ended, no launch, no file', async () => {
   assert.strictEqual(fl.launches.length, 0);
   assert.strictEqual(github.calls.length, 0);
   assert.strictEqual(period.readVerdicts(dir), null);
+});
+
+test('runIfDue: not ended, nothing changed -> the events are not read again until the period end time', chmodDenialSkip('an unreadable events file is the proof that no read happened'), async () => {
+  const dir = engineDir(5);
+  const seen = {};
+  assert.strictEqual((await run(dir, { args: { seen } })).r.reason, 'not-ended');
+  const file = path.join(dir, 'events.jsonl');
+  fs.chmodSync(file, 0o000); // a read now throws; the size and modification time stay
+  try {
+    assert.strictEqual((await run(dir, { args: { seen } })).r.reason, 'not-ended', 'answered from the cache');
+    await assert.rejects(run(dir, { args: {} }), /EACCES|permission/i, 'with no cache it reads the file');
+    await assert.rejects(run(dir, { args: { seen, now: () => new Date(T0 + 29 * DAY) } }), /EACCES|permission/i, 'past the end time it reads again');
+  } finally { fs.chmodSync(file, 0o644); }
+  fs.appendFileSync(file, `${JSON.stringify(land(SLUG, 1, 2 * MIN))}\n`);
+  assert.notStrictEqual(seen.notEnded, undefined);
+  const r = await run(dir, { args: { seen } });
+  assert.strictEqual(r.r.reason, 'not-ended');
 });
 
 test('runIfDue: ended with an item in flight -> in-flight, no launch', async () => {
@@ -171,6 +216,22 @@ test('runIfDue: ended, none merged -> none-merged, no launch', async () => {
   assert.strictEqual(fl.launches.length, 0);
 });
 
+test('runIfDue: no allowance -> allowance, no GitHub read, no launch, no file', async () => {
+  const dir = engineDir(20);
+  const { r, fl, github } = await run(dir, { noAllowance: true });
+  assert.deepStrictEqual(r, { ran: false, reason: 'allowance' });
+  assert.strictEqual(fl.launches.length, 0);
+  assert.strictEqual(github.calls.length, 0);
+  assert.strictEqual(period.readVerdicts(dir), null);
+  // a file with no room above the reserve waits too
+  allow(dir, T0 + DAY);
+  const file = JSON.parse(fs.readFileSync(path.join(dir, 'allowance.json'), 'utf8'));
+  fs.writeFileSync(path.join(dir, 'allowance.json'), JSON.stringify({ ...file, fiveHourLeft: 5 }));
+  const again = await run(dir, { noAllowance: true });
+  assert.deepStrictEqual(again.r, { ran: false, reason: 'allowance' });
+  assert.strictEqual(again.fl.launches.length, 0);
+});
+
 test('runIfDue: ended, all merged -> one launch over at most 20 diffs, verdicts appended, one line printed', async () => {
   // landed in the reverse of their taken order: the merge order is 20, 19, …, 1 (items 21 and 22 are past the period)
   const dir = engineDir(22, (i) => DAY - i * MIN);
@@ -180,8 +241,11 @@ test('runIfDue: ended, all merged -> one launch over at most 20 diffs, verdicts 
   const order = Array.from({ length: 20 }, (_, i) => PR(20 - i));
   const opts = fl.launches[0];
   assert.deepStrictEqual(inputPrs(opts.input), order, 'the first 20 by merge order');
+  assert.ok(opts.input.includes(`### PR ${SLUG}#${PR(20)} (record #20)`));
   assert.ok(opts.input.includes(oldCheck.mergeCheckRules(path.join(ROOT, 'plugin'))), 'the rules are in the input');
-  assert.ok(opts.input.trimEnd().endsWith('judged by the rules above as v6\'s merge check judges a pull request before its merge.'));
+  assert.ok(opts.input.includes('exactly `PR {owner/name}#{n}: auto-merge — {reason}` or `PR {owner/name}#{n}: needs-human — {reason}`'));
+  assert.ok(opts.input.includes('judged by the rules above as v6\'s merge check judges a pull request before its merge.'));
+  assert.ok(opts.input.includes("neither merge-check Step 1's blast-radius data nor any review's findings"));
   assert.ok(opts.input.includes('Item 20 title'));
   assert.ok(!opts.input.includes(dir), 'no local path');
   assert.ok(!opts.input.includes(os.homedir()), 'no home path');
@@ -237,16 +301,59 @@ test('runIfDue: an item with no closing pull request -> pr null entry, still one
   assert.deepStrictEqual(entries.map((e) => e.item), Array.from({ length: 20 }, (_, i) => i + 1), 'merge order kept');
 });
 
-test('runIfDue: a diff over DIFF_MAX is cut and the input says so', async () => {
+test('runIfDue: two repositories sharing PR #1001 — one block each, each verdict to its own repository', async () => {
+  // item 1 of o/r and item 1 of x/y both merged as PR 1001 of their repository; the rest in o/r
+  const dir = engineDir(20, undefined, { repoOf: (i) => (i === 2 ? OTHER : SLUG), numberOf: (i) => (i === 2 ? 1 : i) });
+  const reply = () => [`PR ${OTHER}#1001: needs-human — theirs`, `PR ${SLUG}#1001: auto-merge — ours`, 'PR #1003: needs-human — bare and unique'].join('\n');
+  const { fl } = await run(dir, { fl: fakeLaunch({ reply }) });
+  const blocks = inputBlocks(fl.launches[0].input);
+  assert.deepStrictEqual(blocks.slice(0, 2), [{ repo: SLUG, pr: 1001 }, { repo: OTHER, pr: 1001 }]);
+  const entries = period.readVerdicts(dir).entries;
+  const of = (repo, item) => entries.find((e) => e.repo === repo && e.item === item);
+  assert.deepStrictEqual([of(SLUG, 1).pr, of(SLUG, 1).wouldSendToHuman, of(SLUG, 1).reason], [1001, false, 'ours']);
+  assert.deepStrictEqual([of(OTHER, 1).pr, of(OTHER, 1).wouldSendToHuman, of(OTHER, 1).reason], [1001, true, 'theirs']);
+  assert.deepStrictEqual([of(SLUG, 3).wouldSendToHuman, of(SLUG, 3).reason], [true, 'bare and unique']);
+});
+
+test('runIfDue: one pull request that closed two records -> one block, an entry for each record', async () => {
   const dir = engineDir(20);
-  const big = `diff --git a/x b/x\n${'+'.repeat(oldCheck.DIFF_MAX + 500)}\n`;
-  const { fl } = await run(dir, { github: fakeGithub({ diffs: new Map([[3, big]]) }) });
+  const { fl } = await run(dir, { github: fakeGithub({ closer: { 3: 2 } }) });
   const input = fl.launches[0].input;
-  const block = (n) => input.slice(input.indexOf(`### PR #${PR(n)}`), input.indexOf(`### PR #${PR(n + 1)}`));
-  assert.match(block(3), /cut at 60000 bytes/);
-  assert.ok(!block(3).includes('+'.repeat(oldCheck.DIFF_MAX + 1)), 'the rest is not there');
-  assert.ok(block(3).includes('+'.repeat(oldCheck.DIFF_MAX - 100)));
-  assert.doesNotMatch(block(2), /cut at/);
+  assert.strictEqual(inputPrs(input).filter((n) => n === PR(2)).length, 1);
+  assert.ok(input.includes(`### PR ${SLUG}#${PR(2)} (records #2, #3)`));
+  const entries = period.readVerdicts(dir).entries;
+  assert.strictEqual(entries.length, 20);
+  assert.deepStrictEqual(entries.filter((e) => e.pr === PR(2)).map((e) => [e.item, e.wouldSendToHuman]), [[2, true], [3, true]]);
+});
+
+test('runIfDue: a diff over DIFF_MAX is cut and the input says so', async () => {
+  // one merged item: its share of the budget is above DIFF_MAX, so DIFF_MAX is the cut
+  const dir = engineDir(1);
+  const big = `diff --git a/x b/x\n${'+'.repeat(oldCheck.DIFF_MAX + 500)}\n`;
+  const { fl } = await run(dir, { github: fakeGithub({ diffs: new Map([[1, big]]) }), args: { now: () => new Date(T0 + 29 * DAY) } });
+  const block = blockOf(fl.launches[0].input, 0);
+  assert.match(block, /cut at 60000 bytes/);
+  assert.ok(!block.includes('+'.repeat(oldCheck.DIFF_MAX)), 'the rest is not there');
+  assert.ok(block.includes('+'.repeat(oldCheck.DIFF_MAX - 100)));
+});
+
+test('runIfDue: twenty diffs under DIFF_MAX but over the read step\'s budget -> each cut to an equal share, the input under the fit', async () => {
+  const dir = engineDir(20);
+  const diffs = new Map(Array.from({ length: 20 }, (_, i) => [i + 1, `diff --git a/x b/x\n${'+'.repeat(20000)}\n`]));
+  const { fl } = await run(dir, { github: fakeGithub({ diffs }) });
+  const input = fl.launches[0].input;
+  const shares = [...input.matchAll(/cut at (\d+) bytes/g)].map((m) => Number(m[1]));
+  assert.strictEqual(shares.length, 20, 'every diff says it was cut');
+  assert.strictEqual(new Set(shares).size, 1, 'one equal share');
+  const share = shares[0];
+  assert.ok(share < 20000 && share > 0, String(share));
+  for (let i = 0; i < 20; i++) {
+    const run20 = /\+{2,}/.exec(blockOf(input, i));
+    assert.ok(run20 && run20[0].length <= share, `block ${i}: ${run20 && run20[0].length} > ${share}`);
+  }
+  const proc = loadProcess();
+  const step = readStep(proc);
+  assert.ok(proc.fit.fixedLoad + Math.ceil(input.length / proc.fit.charsPerToken) < step.context / 2, `${input.length} characters is over the fit`);
 });
 
 test('runIfDue: a reason is path-scrubbed, redacted and cut before it is written; a fence holds each diff and title', async () => {
