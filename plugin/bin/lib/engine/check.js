@@ -77,6 +77,7 @@ function driverAdmitted(flat, singles) {
 // use. `isHeld(i)` says the engine holds a checkpoint for the issue (so a bot:in-progress label there is its own, not a
 // session's claim); `dir` is the run directory the checkpoints are read from. Throws on a failed list call.
 function readSingles({ github, slug, dir }) {
+  if (typeof dir !== 'string' || dir === '') throw new TypeError('readSingles: dir is required'); // readItems would read nothing and hide every held issue
   const policyFile = github.fileAtMain(slug, POLICY_PATH);
   const flat = parseFlatLines(policyFile === null ? '' : policyFile.text);
   const limit = resolveValue('backlog-fetch-limit', flat['backlog-fetch-limit']);

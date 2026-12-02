@@ -562,6 +562,11 @@ test('compareAdmissions: a raised size ceiling admits a medium or not-ready issu
   assert.deepStrictEqual(r.engineWouldNotTake, [20, 21]);
 });
 
+test('compareAdmissions: no dir throws, it never reads an empty held set', async (t) => {
+  const { f } = fixture(t, { policy: 'express-driver: on\n', issues: [issue(10, [...SHAPED, 'auto:build'])], history: {} });
+  assert.throws(() => check.compareAdmissions({ github: f.github, slug: SLUG }), /dir is required/);
+});
+
 test('compareAdmissions: all taken -> empty engineWouldNotTake', async (t) => {
   const { w, f } = fixture(t, { policy: 'express-driver: on\n', issues: [issue(10, [...SHAPED, 'auto:build']), issue(13, SHAPED)], history: {} });
   const r = check.compareAdmissions({ github: f.github, slug: SLUG, dir: w.dir });
