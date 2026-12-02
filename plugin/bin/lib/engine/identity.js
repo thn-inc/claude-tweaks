@@ -74,7 +74,7 @@ function refusedEnding(entry, slug) {
     case 'no_installation':
       return `the Dispatch app is not installed for ${owner(slug)}: install it on that organisation (docs/engine-setup.md, "The Dispatch app").${asked}`;
     case 'mint_failed':
-      return `GitHub refused the hub's request for a token (${entry.githubStatus}): look at the app's installation and its permissions.${asked}`;
+      return `GitHub refused the hub's request for a token${typeof entry.githubStatus === 'number' ? ` (${entry.githubStatus})` : ''}: look at the app's installation and its permissions.${asked}`;
     default:
       return `the hub answered ${entry.status} ${files.collapse(entry.error, 80)} to the token call: the hub may be older than the agent.${asked}`;
   }
@@ -137,7 +137,7 @@ function tokenFor(dir, { host, slug, now } = {}) {
   if (!isObject(value) || !shapes.validateGithubToken(value).ok) {
     return none('unparseable', cannot(`: it does not parse.${AGENT_REPLACES}`), st);
   }
-  if (value.host !== host) return none('other-host', cannot(`: it names another host.${AGENT_REPLACES}`), st);
+  if (String(value.host).toLowerCase() !== String(host).toLowerCase()) return none('other-host', cannot(`: it names another host.${AGENT_REPLACES}`), st);
   if (value.repo !== slug) return none('other-repository', cannot(`: it names another repository.${AGENT_REPLACES}`), st);
   const beyond = shapes.permissionsBeyond(value.permissions);
   if (beyond.length) {
@@ -171,14 +171,22 @@ async function awaitToken({ dir, host, slug, now, sleep, out } = {}) {
   }
 }
 
+// Removes the token file only while it holds `token`; false when it is gone or holds another (or does not parse). Any other
+// failure (an unlink refused, a file that cannot be read) is thrown: it is not "did not hold the token". The read, compare
+// and unlink are not one step: the agent may replace the file in between and the engine then removes a newer file. Nothing
+// wrong is used: the next call finds no file and waits for the agent's next pass.
 function removeIfHolds(dir, { host, slug, token } = {}) {
   const file = paths.tokenFile(dir, host, slug);
-  try {
-    const text = files.readText(file);
-    if (text === null || JSON.parse(text).token !== token) return false;
-    fs.unlinkSync(file);
-    return true;
-  } catch { return false; }
+  const text = files.readText(file); // null when gone; a link, a non-file or an unreadable file throws
+  if (text === null) return false;
+  let held;
+  try { held = JSON.parse(text).token; } catch { return false; }
+  if (held !== token) return false;
+  try { fs.unlinkSync(file); } catch (err) {
+    if (err.code === 'ENOENT') return false;
+    throw err;
+  }
+  return true;
 }
 
 const listDir = (d) => { try { return fs.readdirSync(d); } catch { return []; } };

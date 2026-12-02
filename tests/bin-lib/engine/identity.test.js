@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
+const { chmodDenialSkip } = require('../../helpers/root');
 
 const ROOT = path.join(__dirname, '..', '..', '..');
 const LIB = path.join(ROOT, 'plugin', 'bin', 'lib', 'engine');
@@ -203,7 +204,7 @@ test('agentWord: ok, refused, no-entry for a fresh report without the repo, sile
   assert.deepStrictEqual(identity.report(dir, { now: NOW }), { missing: true });
 });
 
-test('a token file that is a link or a directory is the general line, never a thrown fs error', () => {
+test('a token file that is a link or a directory is the general line, never a thrown fs error', (t) => {
   const general = `the GitHub token file for ${REPO} cannot be used. cc-router's agent replaces it on its next pass.`;
   const dir = hubDir();
   const file = paths.tokenFile(dir, HOST, REPO);
@@ -213,8 +214,31 @@ test('a token file that is a link or a directory is the general line, never a th
   fs.rmSync(file, { recursive: true });
   const real = path.join(dir, 'real.json');
   fs.writeFileSync(real, JSON.stringify(tokenObject()), { mode: 0o600 });
-  try { fs.symlinkSync(real, file); } catch { return; } // no link rights on this platform
+  try { fs.symlinkSync(real, file); } catch (err) { t.skip(`no link rights on this platform (${err.code})`); return; }
   assert.strictEqual(ask(dir).none.reason, 'general');
+});
+
+test('an unreadable token file is the general line, never a thrown fs error', chmodDenialSkip('root reads any file'), () => {
+  const dir = hubDir();
+  const file = writeToken(dir, undefined, { mode: 0o000 });
+  const r = ask(dir);
+  assert.strictEqual(r.none.reason, 'general');
+  assert.strictEqual(r.none.text, `the GitHub token file for ${REPO} cannot be used. cc-router's agent replaces it on its next pass.`);
+  fs.chmodSync(file, 0o600);
+});
+
+test('a token file naming its host in another case is the same host', () => {
+  const dir = hubDir();
+  writeToken(dir, (o) => ({ ...o, host: 'GitHub.com' }));
+  assert.strictEqual(ask(dir).token, TOKEN);
+});
+
+test('a mint_failed entry without githubStatus prints no status', () => {
+  const dir = hubDir();
+  writeReport(dir, { repos: { [REPO]: { state: 'refused', since: '2026-12-09T11:30:00Z', at: '2026-12-09T11:59:00Z', status: 502, error: 'mint_failed' } } });
+  const text = ask(dir).none.text;
+  assert.ok(text.includes("GitHub refused the hub's request for a token: look at the app's installation"), text);
+  assert.ok(!text.includes('undefined'), text);
 });
 
 test('two swapped token files each name another repository', () => {
@@ -236,6 +260,18 @@ test('removeIfHolds removes the file only while it holds the given token', () =>
   assert.strictEqual(identity.removeIfHolds(dir, { host: HOST, slug: REPO, token: TOKEN }), true);
   assert.ok(!fs.existsSync(file));
   assert.strictEqual(identity.removeIfHolds(dir, { host: HOST, slug: REPO, token: TOKEN }), false);
+});
+
+test('removeIfHolds: a gone file is false; an unlink that fails for another reason is thrown', chmodDenialSkip('root unlinks anywhere'), () => {
+  const dir = hubDir();
+  assert.strictEqual(identity.removeIfHolds(dir, { host: HOST, slug: REPO, token: TOKEN }), false);
+  const file = writeToken(dir);
+  const parent = path.dirname(file);
+  fs.chmodSync(parent, 0o500);
+  try {
+    assert.throws(() => identity.removeIfHolds(dir, { host: HOST, slug: REPO, token: TOKEN }), (e) => e.code === 'EACCES');
+  } finally { fs.chmodSync(parent, 0o700); }
+  assert.ok(fs.existsSync(file));
 });
 
 test('unusedTokens counts files not run out and skips report.json and run-out ones', () => {
