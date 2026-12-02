@@ -2,6 +2,7 @@
 files:
   - plugin/bin/engine.js
   - plugin/bin/lib/engine/loop.js
+  - plugin/bin/lib/engine/loop-setup.js
   - plugin/bin/lib/engine/old-check.js
   - plugin/bin/lib/engine/liveness.js
   - plugin/bin/lib/engine/liveness-worker.js
@@ -47,14 +48,29 @@ files:
   - The same `waiting`, `held` or `refused` line printed every 30 seconds.
   - An item the engine already holds being admitted again (a missing `bot:in-progress` label must not make the loop spin).
 
-### 3. Hand it one item from a checkout
+### 3. See the loop refuse a fixed token of a login with admin rights
+- **URL:** the line `waiting (setup): the loop takes nothing in {owner/name}: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's`, and `engine status`
+- **Action:** start the loop with the keychain's fixed token belonging to a login that has admin rights in a repository on the list (for example the maintainer's own token), and grant an item there.
+- **Should feel:** protected. The loop takes nothing in that repository, says why once, and goes on working the other repositories.
+- **Should understand:**
+  - Before the first item it takes or resumes in a repository in a run, the loop reads the permission there of the login its fixed token belongs to; `admin` refuses that repository for the rest of the run, any other answer lets it go on, and the answer is not read again in that run.
+  - `engine status` prints `setup: the loop takes nothing in {owner/name}: … could not be told from the maintainer's. Store a token of an account without admin rights; then start the engine again.` The way out is to store such a token and start the engine again; the wait ends then, even if that repository has no item yet.
+  - Items the engine already holds in that repository stay at their checkpoints: the loop does not resume them under that token. `engine once #N` is not refused by this rule, so a named item can still be run to try a repository.
+  - When GitHub cannot say the permission, the loop takes nothing there on that pass and asks again on the next one; after 10 minutes of passes that could not read it, `engine status` prints `setup: the loop takes nothing in {owner/name}: the permission of the engine's own login there could not be read from GitHub since {HH:MM}. Check that the keychain's token can read the repository; the loop asks again on every pass.`
+- **Red flags:**
+  - A `planned` event in a repository where the token's login has admin rights.
+  - The refusal line or event repeated every 30 seconds.
+  - The `setup:` line still shown after a restart with a token without admin rights.
+  - `engine once` refused by this rule.
+
+### 4. Hand it one item from a checkout
 - **URL:** `node plugin/bin/engine.js once #N` typed in another terminal, in a checkout
 - **Action:** type it while the loop runs.
 - **Should feel:** instant. One line, `handed to the running engine (since {HH:MM}) · it is next in {owner/name} · watch it with \`engine status\``, and exit 0.
 - **Should understand:** the loop takes that item next, after the step that is running, with `mode: named` on its `planned` event. A named item obeys every admit gate except the card's `engine: on` switch; one that waits at admit (five questions open) says its `waiting` line once, not every 30 seconds. The checkout's repository is added to the engine's list even though the command only hands over, so the loop reads its card from the next cycle.
 - **Red flags:** more than one line; the named item taken after a self-picked one; `mode: loop` on it.
 
-### 4. Pause, resume, and see whether it is alive
+### 5. Pause, resume, and see whether it is alive
 - **URL:** `engine pause`, `engine resume`, `engine status`
 - **Action:** pause it. The loop stays up, prints the pause once and admits nothing. Resume it and it goes on.
 - **Should feel:** in control, without the loop having to be restarted.
@@ -63,7 +79,7 @@ files:
   - A fault of the setup pauses the engine as it does for `engine once`; the loop then waits on the pause. The engine's own pause comment that did not land is posted when the loop starts or first sees the pause, as `engine once` does at its start. If even that pause could not be written, the loop stops with `the loop stops: a fault of the setup could not be paused, so it would come back every cycle · see \`engine status\`` and a non-zero exit, instead of retrying the fault every 30 seconds.
 - **Red flags:** a paused loop admitting an item; the pause printed every poll; a loop that exits on a pause it was told to wait on.
 
-### 5. Let a new plugin version take over
+### 6. Let a new plugin version take over
 - **URL:** the line `the installed plugin version changed ({old} → {new}): the loop exits at this step's end so the machine agent starts the new one`
 - **Action:** update the plugin while a watched loop runs.
 - **Should feel:** safe. The running step finishes and is recorded before the loop exits 0; the next engine goes on from the checkpoint.
@@ -73,7 +89,7 @@ files:
   - A loop typed by hand (and `engine once`) never exits for a new version.
 - **Red flags:** an exit in the middle of a step; an `interrupted` event for the step that was running; a typed-by-hand loop exiting for a new version.
 
-### 6. Stop it
+### 7. Stop it
 - **URL:** Ctrl-C, a closed terminal, or `kill`
 - **Action:** stop the loop.
 - **Should feel:** the same as stopping `engine once`: at most the running step is lost.
@@ -82,4 +98,5 @@ files:
 
 ## Origin
 - Created during the build of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run`, the liveness file every engine touches, `engine status`'s "silent since", and `engine once`'s "not watched: no version exit".
+- Updated during the build of #6455 (run `2026-12-02T063040-record-6455`), which added step 3: the loop takes nothing, and resumes nothing, in a repository where the keychain's fixed token belongs to a login with admin rights, and `engine status` names the way out.
 - Updated during the build of #6395 (run `2026-12-02T063053-spec-6395`): step 2 says the loop asks the old merge check once when the period ends, and what it prints while waiting or failing. `files:` adds `plugin/bin/lib/engine/old-check.js`.

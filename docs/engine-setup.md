@@ -18,6 +18,8 @@ Any other answer (`admin`, `maintain`, `read`, `triage`) means the grant is wron
 
 When the identity is a GitHub App rather than an account, it is not a collaborator and this check does not apply. Check instead, in the app's settings, that its installation is limited to the one repository, with Contents, Issues and Pull requests write permission, Actions read permission (Merge reads the pull request's CI run, its jobs and their logs), and no Administration permission.
 
+The loop does not run under a fixed token whose login has admin rights in the repository: it takes nothing there and `engine status` says why.
+
 ## The weights file
 
 The engine counts a worker's tokens by model and turns them into points with `weights.json`. The maintainer writes it into the engine's folder (`$CLAUDE_TWEAKS_ENGINE_DIR`, else `~/.claude-tweaks/engine`) from the token measurement in `docs/engine-setup-measurements.md`, in the shape of `plugin/engine/examples/weights.json`. Re-measure and rewrite it after a Claude Code upgrade changes the fixed load. A rewrite gives the file a new `measured` date, and the engine's report reads the bar only against a baseline weighed with the same date: after a rewrite, run the baseline again (below), or the report shows `the baseline was weighed with other weights` and no verdict.

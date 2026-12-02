@@ -80,6 +80,14 @@ Test it by blocking the thread with `Atomics.wait` and reading the file before t
 
 Calling the handler, or aborting a controller, proves nothing about whether the engine lets the handler run. `engine-signal-child.js` runs the real command over `engine-world.js`, writes `ready`, then blocks its whole process until the parent has sent the signal and made a file. The parent asserts the exit code, that nothing more was launched, that no `waiting` event was written, and that the lock is gone. Cover the child that dies with the signal and the one that survives it. Never sleep for a guessed time: the handshake replaced one in `5ecc7c7f65`.
 
+### A loop-level gate that writes a wait caches its verdict after the write
+
+#6455's repository gate (`makeRepoGate` in `plugin/bin/lib/engine/loop.js`) sits outside the step machine but writes `waiting` events of its own, keyed by scope (`loop-admin:`, `loop-unreadable:`). A new gate of that kind keeps three rules:
+
+- **Cache after the write.** A verdict is cached only once its `startWait`/`endWait` calls return, so a failed write leaves nothing cached and the next ask reads again. Pin it by making `waiting.json` a directory, asserting the throw, removing the block, and asserting a second read and exactly one wait (`loop.test.js`, "a wait write that fails caches no verdict").
+- **Let `startWait`'s `written` decide the line.** The scope key makes a repeat after a restart write no second event, so print only when `written` is true.
+- **Answer from memory for what the gate has dropped.** `engine.js`'s `nextItem` asks the gate every pass for a held item, even in a repository taken off `repositories.json`. Reading again there rewrote the ended wait every pass (#6455 review, `b40e608c7d`). Keep a forgotten set that answers false until the list names the repository again.
+
 ## Anti-Patterns
 
 | Pattern | Why It Fails in This Project |
