@@ -293,7 +293,7 @@ git commit -m "Name the hub in the admin-login setup line — or choose the hub 
 - Produces:
   - `createGithub({ exec, env, platform, host, slug = null, dir = null, now = () => new Date() })`. With `dir === null` the client is today's keychain client (every existing test builds it so). With `dir`, each call reads `identity.read(dir)`: `keychain` → today's keychain read, once per client, cached; `hub` → `identity.tokenFor(dir, { host, slug, now })` per call (a client with `slug === null` on the hub path throws `NoCredentialError` with text `the GitHub call names no repository, and a token from the hub is good for one repository only`); `none` → `throw new NoCredentialError(null, { text: none.text, agent: none.agent, failedExpiresAt: none.expiresAt })`. The keychain's exit 44 throws with `noItem: true`.
   - Client members: `host`, `slug`, `token()` (the pick; returns the token), `source()` → `'hub' | 'keychain'`, `api`, `gitEnv({ remote = true } = {})` (`remote: false` returns the environment with no credential and picks nothing), `scrub`, `issue`, `defaultBranch`, `fileAtMain`, `listBranches`, `login()` (hub: the picked file's `login`, no GitHub call; keychain: `gh api user`'s `login`, cached per client; a missing login is `GithubError('the engine\'s own account', 'GitHub reported no login')`).
-  - A call whose arguments name another repository throws `GithubError('repository', 'this client is for {slug}; the call names {other}')` before any child is started. `repoOfArgs(args) -> string | null` (exported): the first non-flag argument's `repos/{owner}/{name}` prefix, else a `graphql` call's `-f`/`-F` `owner=` and `name=` pair, else `null`.
+  - A call whose arguments name another repository throws `GithubError('repository', 'this client is for {slug}; the call names {other}')` before any child is started. `repoOfArgs(args) -> string | null` (exported): the `repos/{owner}/{name}` prefix of the first argument that starts with `repos/` (scanning every argument, so a flag's value such as `--method POST` or `-H Accept:…` is never taken for the path), else a `graphql` call's `-f`/`-F` `owner=` and `name=` pair, else `null`.
   - Every token any client of this process has read (a module-level `Set`, with its `encodeURIComponent` and `x-access-token:` base64 forms) is scrubbed by every client's `scrub`.
   - `routeGithub({ host, make }) -> { host, token, api, issue, defaultBranch, fileAtMain, listBranches, login(slug), scrub, for(slug), gitEnv }`: `make(slug)` is called once per slug (a slug-less call uses `make(null)`); each method sends the call to the client of the slug it names; `gitEnv` throws `GithubError('repository', 'a router has no working copy')`.
   - `keychainHolds({ exec, env }) -> true | false | null` (`security find-generic-password -s <service>` with no `-w`: exit 0 true, 44 false, anything else null).
@@ -316,7 +316,8 @@ git commit -m "Name the hub in the admin-login setup line — or choose the hub 
   - `AC4.1: a token file replaced between two calls is used by the second, and scrub hides both tokens` — `github.scrub('a example-hub-token-not-real-0001 b example-hub-token-not-real-0002')` is `'a *** b ***'`.
   - `AC5.1, AC5.2: on the hub path login() is the file's login and no user call is made; on the keychain path the user call is made` — assert via `pulls.viewerLogin(github)` and the recorded calls.
   - `AC16.1: a token file lacking checks is used for the call`.
-  - `AC21.1: a client made for acme/widgets refuses a call naming acme/gadgets before any child starts` — REST path and a GraphQL `-f owner=acme -f name=gadgets`.
+  - `AC21.1: a client made for acme/widgets refuses a call naming acme/gadgets before any child starts` — REST path, a write call `['--method', 'POST', 'repos/acme/gadgets/issues', …]` (as `period.js` `fileIssue`/`closeIssue` make), and a GraphQL `-f owner=acme -f name=gadgets`.
+  - `repoOfArgs finds the repository after a flag's value` — `['--method', 'POST', 'repos/acme/gadgets/issues']` and `['-X', 'PATCH', '-H', 'Accept: x', 'repos/acme/gadgets/issues/1']` both give `acme/gadgets`; and a router sends a `--method POST repos/acme/gadgets/…` call to the `acme/gadgets` client, never to `make(null)`.
   - `a router makes one client per repository and sends each call to the client of the repository it names; a call naming no repository on the hub path is NoCredentialError` (Review Focus 1, 5).
   - `a local git call through workspace never picks a token` — hub chosen, no token file; `workspace.headAt({ exec, github, workDir })` over a real temp repo does not throw `NoCredentialError`.
   - `keychainHolds: exit 0 true, exit 44 false, anything else null, and never passes -w`.
@@ -636,6 +637,7 @@ git commit -m "Show the engine's GitHub identity in engine status — each repos
 ### Task 11: `engine check` and `engine once` say when they add a repository, and wait for its token
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/engine.js` (`once`: lines 166 and before 182; `checkVerb`: lines 475-480)
