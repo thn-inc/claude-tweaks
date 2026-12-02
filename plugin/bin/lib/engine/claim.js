@@ -42,10 +42,16 @@ const AMBIENT = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTE
 const HOST = /^[A-Za-z0-9.-]+(?::\d+)?$/;
 const cloudHost = (h) => h.toLowerCase() === 'github.com' || h.toLowerCase().endsWith('.ghe.com');
 
+// `text` replaces the whole message (the hub credential's lines name no keychain); `cause` says which credential failed,
+// `agent` and `failedExpiresAt` are set only when given, and `noItem` marks a keychain with no item.
 class NoCredentialError extends Error {
-  constructor(detail) {
-    super(`no GitHub credential: ${detail}; keychain service ${KEYCHAIN_SERVICE}`);
+  constructor(detail, { text = null, cause = 'credential', agent, failedExpiresAt, noItem = false } = {}) {
+    super(text !== null ? text : `no GitHub credential: ${detail}; keychain service ${KEYCHAIN_SERVICE}`);
     this.name = 'NoCredentialError';
+    this.cause = cause;
+    if (agent !== undefined) this.agent = agent;
+    if (failedExpiresAt !== undefined) this.failedExpiresAt = failedExpiresAt;
+    this.noItem = noItem;
   }
 }
 

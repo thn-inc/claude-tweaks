@@ -1,0 +1,208 @@
+'use strict';
+// The engine's reading of the hub credential (#6457): which identity the engine uses (the keychain, or the hub's token
+// files), the token file of one repository, cc-router's agent's report, and the words of every case where there is no
+// token. It names no keychain item and starts no child: claim.js requires it, never the other way round, and the keychain
+// lines are claim.js's.
+//  - read(dir): github-identity.json. No file is the keychain; a file that cannot be read, parsed or validated is the hub
+//    with `invalid`, never the keychain: a damaged choice must not fall back to the credential it replaced.
+//  - tokenFor: the closed rule, in order, first that applies wins. A refusal is { none: { reason, text, row, agent } }, never
+//    a thrown fs error: a link, a directory or an unreadable file is the `general` line.
+//  - The report is cc-router's agent's; one that does not parse or validate reads as no report.
+const fs = require('node:fs');
+const files = require('./files');
+const paths = require('./paths');
+const shapes = require('./shapes');
+const path = require('node:path');
+
+const TOKEN_MIN_MS = 2 * 60 * 1000;
+const REPORT_FRESH_MS = 3 * 60 * 1000;
+const TOKEN_WAIT_MS = 90 * 1000;
+const POLL_MS = 1000;
+const USAGE_IDENTITY = 'usage: engine identity hub|keychain';
+
+const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function parseFile(file, validate) {
+  let text;
+  try { text = files.readText(file); } catch (err) { return { error: `cannot be read: ${files.collapse(err.message, 120)}` }; }
+  if (text === null) return { absent: true };
+  let value;
+  try { value = JSON.parse(text); } catch (err) { return { error: `does not parse: ${files.collapse(err.message, 120)}` }; }
+  const v = validate(value);
+  if (!v.ok) return { error: files.collapse(v.errors.join('; '), 200) };
+  return { value };
+}
+
+function read(dir) {
+  const r = parseFile(paths.identityFile(dir), shapes.validateGithubIdentity);
+  if (r.absent) return { source: 'keychain' };
+  if (r.error) return { source: 'hub', invalid: r.error };
+  return { source: 'hub', chosenAt: r.value.chosenAt };
+}
+
+function report(dir, { now } = {}) {
+  const r = parseFile(paths.reportFile(dir), shapes.validateGithubTokenReport);
+  if (r.absent || r.error) return { missing: true };
+  const { writtenAt, machine, list, repos } = r.value;
+  return { fresh: files.msOf(now) - Date.parse(writtenAt) < REPORT_FRESH_MS, writtenAt, machine, list, repos };
+}
+
+// The agent's word on one repository, with the report entry it came from (for the words that quote it).
+function agentState(dir, slug, now) {
+  const rep = report(dir, { now });
+  if (rep.missing || !rep.fresh) return { word: 'silent', rep };
+  const entry = own(rep.repos, slug) ? rep.repos[slug] : null;
+  if (entry === null) return { word: rep.machine === 'no-hub-token' ? 'no-hub-token' : 'no-entry', rep, entry };
+  return { word: entry.state, rep, entry };
+}
+
+const agentWord = (dir, slug, { now } = {}) => agentState(dir, slug, now).word;
+
+const owner = (slug) => slug.split('/')[0];
+const AGENT_REPLACES = " cc-router's agent replaces it on its next pass.";
+const RENEWAL = ' The agent then replaces the file at its next renewal, within 30 minutes; removing the file by hand brings a new one within a minute.';
+
+function refusedEnding(entry, slug) {
+  const asked = ` (the agent asked at ${files.hhmm(entry.since)})`;
+  switch (entry.error) {
+    case 'unauthorized':
+    case 'machine_credential_required':
+      return `the hub does not accept this machine's hub token: enrol the machine again (cc hub enrol).${asked}`;
+    case 'repo_not_enrolled':
+      return `the repository is not enrolled on the hub: enrol it there (docs/engine-setup.md, "Enrolling a repository on the hub"), or remove its line from repositories.json.${asked}`;
+    case 'no_installation':
+      return `the Dispatch app is not installed for ${owner(slug)}: install it on that organisation (docs/engine-setup.md, "The Dispatch app").${asked}`;
+    case 'mint_failed':
+      return `GitHub refused the hub's request for a token (${entry.githubStatus}): look at the app's installation and its permissions.${asked}`;
+    default:
+      return `the hub answered ${entry.status} ${files.collapse(entry.error, 80)} to the token call: the hub may be older than the agent.${asked}`;
+  }
+}
+
+// `lead` + the agent's words: what the engine tells the person when the agent has brought no token.
+function withAgentTail(lead, st, slug, { onList }) {
+  if (!onList) return `${lead}: it is not on the engine's list. Typing engine check in its checkout puts it back.`;
+  switch (st.word) {
+    case 'silent':
+      return st.rep.missing
+        ? `${lead}, and cc-router's agent has never reported on this machine: it is not installed, or it is older than the release that brings engine tokens.`
+        : `${lead}, and cc-router's agent has not reported since ${files.hhmm(st.rep.writtenAt)}: cc agent ensure starts it.`;
+    case 'ok':
+    case 'no-entry':
+      return `${lead}: cc-router's agent has not brought one yet; it looks once a minute.`;
+    case 'hub-unreachable':
+      return `${lead}: the hub could not be reached since ${files.hhmm(st.entry && st.entry.since)}. Nothing to do while the hub restarts; otherwise look at the hub.`;
+    case 'no-hub-token':
+      return `${lead}: this machine is not enrolled with the hub: run cc hub enrol.`;
+    default:
+      return `${lead}: ${refusedEnding(st.entry, slug)}`;
+  }
+}
+
+// The list is repositories.json; one that cannot be read counts as naming the repository, so this reader adds no line of
+// its own about it: `engine check` and `engine status` report a damaged list, and a missing token is said as it would be.
+function onListOf(dir, slug) {
+  try { return paths.readRepositories(dir).includes(slug); } catch { return true; }
+}
+
+function tokenFor(dir, { host, slug, now } = {}) {
+  const at = files.msOf(now);
+  const id = read(dir);
+  const none = (reason, text, st, extra = {}) => {
+    const lead = `no GitHub token for ${slug}: `;
+    return { none: { reason, text, row: text.startsWith(lead) ? text.slice(lead.length) : text, agent: st ? st.word : undefined, ...extra } };
+  };
+  if (id.invalid) {
+    return none('identity-invalid', `github-identity.json in the engine's folder does not validate (${id.invalid}), so the engine uses no GitHub token: type engine identity hub or engine identity keychain to choose again.`);
+  }
+  const st = agentState(dir, slug, at);
+  const cannot = (why) => `the GitHub token file for ${slug} cannot be used${why}`;
+  const file = paths.tokenFile(dir, host, slug);
+  let stat;
+  try { stat = fs.lstatSync(file); } catch (err) {
+    if (err.code === 'ENOENT') return none('missing', withAgentTail(`no GitHub token for ${slug}`, st, slug, { onList: onListOf(dir, slug) }), st);
+    return none('general', cannot(`.${AGENT_REPLACES}`), st);
+  }
+  if (!stat.isFile()) return none('general', cannot(`.${AGENT_REPLACES}`), st);
+  if (stat.mode & 0o077) return none('mode', cannot(`: other users can read it.${AGENT_REPLACES}`), st);
+  let text;
+  try { text = files.readText(file); } catch { return none('general', cannot(`.${AGENT_REPLACES}`), st); }
+  if (text === null) return none('missing', withAgentTail(`no GitHub token for ${slug}`, st, slug, { onList: onListOf(dir, slug) }), st);
+  let value;
+  try { value = JSON.parse(text); } catch { value = undefined; }
+  if (isObject(value) && (!own(value, 'login') || value.login === '')) {
+    return none('no-login', cannot(`: it names no login. Update the engine, or the hub.${RENEWAL}`), st);
+  }
+  if (!isObject(value) || !shapes.validateGithubToken(value).ok) {
+    return none('unparseable', cannot(`: it does not parse.${AGENT_REPLACES}`), st);
+  }
+  if (value.host !== host) return none('other-host', cannot(`: it names another host.${AGENT_REPLACES}`), st);
+  if (value.repo !== slug) return none('other-repository', cannot(`: it names another repository.${AGENT_REPLACES}`), st);
+  const beyond = shapes.permissionsBeyond(value.permissions);
+  if (beyond.length) {
+    const which = beyond.length === 1 ? `${beyond[0]}, which is not one of the six` : `${beyond.join(', ')}, which are not among the six`;
+    return none('beyond', cannot(`: it carries ${which} this engine accepts. The hub asks for more than the engine accepts: update the engine, or the hub.${RENEWAL}`), st);
+  }
+  if (Date.parse(value.expiresAt) - at < TOKEN_MIN_MS) {
+    const lead = `the GitHub token for ${slug} ran out at ${files.hhmm(value.expiresAt)} and no new one has come`;
+    return none('expiring', withAgentTail(lead, st, slug, { onList: true }), st, { expiresAt: value.expiresAt });
+  }
+  return { token: value.token, login: value.login, expiresAt: value.expiresAt, permissions: value.permissions, missing: shapes.permissionsMissing(value.permissions) };
+}
+
+// A token or a wait is for the states in which the agent will come: it is running and has no word against the repository, or
+// it is not reporting. An invalid identity never waits: the engine uses no token until the person chooses again.
+const waitsForToken = (none) => none.reason !== 'identity-invalid' && ['ok', 'no-entry', 'silent'].includes(none.agent);
+
+async function awaitToken({ dir, host, slug, now, sleep, out } = {}) {
+  if (read(dir).source !== 'hub') return null;
+  const start = files.msOf(now);
+  let printed = false;
+  for (;;) {
+    const r = tokenFor(dir, { host, slug, now: files.msOf(now) });
+    if (r.token !== undefined || !waitsForToken(r.none)) return r;
+    if (files.msOf(now) - start >= TOKEN_WAIT_MS) return r;
+    if (!printed) {
+      printed = true;
+      if (typeof out === 'function') out(`engine: waiting for a GitHub token for ${slug} (cc-router's agent looks once a minute) …`);
+    }
+    await sleep(POLL_MS);
+  }
+}
+
+function removeIfHolds(dir, { host, slug, token } = {}) {
+  const file = paths.tokenFile(dir, host, slug);
+  try {
+    const text = files.readText(file);
+    if (text === null || JSON.parse(text).token !== token) return false;
+    fs.unlinkSync(file);
+    return true;
+  } catch { return false; }
+}
+
+const listDir = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
+
+// Token files the engine has not run out of, under github-tokens/<host>/<owner>/ (report.json sits a level above).
+function unusedTokens(dir, { now } = {}) {
+  const at = files.msOf(now);
+  let n = 0;
+  const root = paths.tokensDir(dir);
+  for (const host of listDir(root)) {
+    for (const ownerName of listDir(path.join(root, host))) {
+      for (const name of listDir(path.join(root, host, ownerName))) {
+        if (!name.endsWith('.json')) continue;
+        const r = parseFile(path.join(root, host, ownerName, name), shapes.validateGithubToken);
+        if (r.value && Date.parse(r.value.expiresAt) > at) n += 1;
+      }
+    }
+  }
+  return n;
+}
+
+const missingText = (slug, missing) => `the token for ${slug} lacks ${missing.join(', ')}, which this engine uses: the hub asks for less than the engine needs. Update the hub.`;
+
+module.exports = {
+  TOKEN_MIN_MS, REPORT_FRESH_MS, TOKEN_WAIT_MS, POLL_MS, USAGE_IDENTITY,
+  read, report, agentWord, tokenFor, waitsForToken, awaitToken, removeIfHolds, unusedTokens, missingText,
+};
