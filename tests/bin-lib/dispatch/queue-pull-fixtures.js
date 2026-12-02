@@ -790,6 +790,8 @@ const FAULTS = [
   // #6119: the driver-lane pass's comment read fails (it fails open) / its append meets a corrupt exclusions file (it stops).
   { id: 'F-driver-lane-read', pass: 'driver-lane', scenario: () => failGraphql(SDriver(), 'comments') },
   { id: 'F-driver-lane-corrupt', pass: '(stop)', scenario: () => effectOn(SDriver(), 'comments', 'corrupt-exclusions') },
+  // #6395: engine-takes-small is on and the card read (`git show`) fails: the engine-small pass fails open with one Warning.
+  { id: 'F-engine-small-card', pass: 'engine-small', scenario: () => { const s = S1({ parity: true }); s.policy = { ...s.policy, 'engine-takes-small': 'on' }; return Object.assign(s, { gitFail: [['show', 'origin/main:.claude-tweaks/project-card.yml']] }); } },
 ];
 
 // FILES_FAULTS (files transport): { id, input, mode, pass, scenario(), agent(base agent files) ->

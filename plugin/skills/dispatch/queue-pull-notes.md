@@ -84,6 +84,14 @@ The rule's reason words. Resume and the driver (`drive.js`) print the same words
 
 `--json` is required on Step 2's `reconcile` call, not the plain default (#638's compact summary): the call site parses the result's `console.ready` array, which the compact default does not expose in a machine-readable shape. Dispatch runs from a worktree under `worktree-always`; the verb still converges the *main checkout's* mirror regardless (`mainCheckoutRoot` resolution).
 
+## Engine-small pass (#6395)
+
+Once `engine period keep` has set `engine-takes-small: on` and the repository's project card on its integration branch (`git show origin/{branch}:.claude-tweaks/project-card.yml`) says `engine: on`, the engine owns small ready granted records, so the `engine-small` pass (`bin/lib/dispatch/engine-small.js`) excludes each one with `reason: 'engine-small'` and prints `engine-small: left to the engine: #a, #b`. Default `off` changes nothing and reads no card.
+
+- **Position.** Right after `driver-lane`, before neighbour-in-flight, for the same reason: it is non-removing, so an earlier removal is never re-checked and a later pass sees the record. `#N`/`#N,#M,...` still dispatch it.
+- **Cache hit.** It runs on a cache hit: the key and the card change without touching a record's `updatedAt`.
+- **Fail-open.** An unreadable key or card, an invalid card, or no resolvable integration branch excludes nothing (one `Warning:` line); a refused `appendExclusion` stops the pull. A card read that fails leaves the records with the session drain; it never strands one. It needs no `gh`, so it runs the same on `--transport files`.
+
 ## Driver-lane pass (#6119)
 
 Under `express-driver-runner: script` (with `express-driver` `split` or `on`), a `drive.js --budget` script job drains driver-routable singletons, so the session drain leaves them alone: the `driver-lane` pass (`bin/lib/dispatch/driver-lane.js`) excludes each one with `reason: 'driver-lane'`, and prints `driver-lane: left to the script job: #a, #b`. Default `session` changes nothing.
