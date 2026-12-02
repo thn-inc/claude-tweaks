@@ -30,7 +30,7 @@ files:
   - `status` never starts, stops, writes or creates anything. It works with no engine running and before the machine was ever set up.
   - A claim it cannot read is listed with the error and the command exits 1, so the list is never silently short.
   - The answers that wait (`· 1 answer waits` on the pause line, `1 answer waits on #N` beside `no engine is running on this machine`) are counted by reading each held item's issue on GitHub, so an admin's `/answer` posted while no engine runs is counted. An issue that cannot be read is named on a line of its own, `answers on {owner/name} #N could not be read ({error}); they are not counted`, and the command exits 1.
-  - `silent since {HH:MM}` is when the `liveness` file in the engine folder was last touched (every engine process touches it every 30 seconds). It follows `running since` when an engine holds the lock but has not touched the file for two minutes, and follows `no engine is running on this machine` once the engine is gone (`run-the-engine-loop-6393.md`, step 4).
+  - `silent since {HH:MM}` is when the `liveness` file in the engine folder was last touched (every engine process touches it every 30 seconds). It follows `running since` when an engine holds the lock but has not touched the file for two minutes, and follows `no engine is running on this machine` once the engine is gone (`run-the-engine-loop-6393.md`, step 5).
 - **Red flags:**
   - An item under two headings.
   - A floor that is empty while nothing runs.
