@@ -7,6 +7,7 @@ files:
   - plugin/bin/lib/engine/liveness.js
   - plugin/bin/lib/engine/liveness-worker.js
   - plugin/bin/lib/engine/status.js
+  - plugin/bin/lib/engine/identity.js
   - tests/bin-lib/engine/loop.test.js
 ---
 
@@ -40,6 +41,7 @@ files:
   - Admit's gates all apply: five questions open in a repository (holds and Accept together) admits nothing there, and the loop admits in another repository. Its `waiting (questions)` line and event are said once, not every 30 seconds.
   - A candidate admit refuses (blocked, claimed, body too long) sits out 30 minutes, then longer each time it is refused again (up to a day), so it neither starves its repository nor prints its line every poll.
   - An item the engine already holds sits out the same way when its step ends in a wait the loop does not stay up for (a fault of the setup) or a fault that does not pause the engine: it is not run again, nor a worker launched for it, every 30 seconds. A held item with an open question is still read for its answers every cycle.
+  - With the hub chosen (`choose-the-engines-github-identity-6457.md`), a repository with no usable token is left out of the pass and the others are worked; its wait is written once, after 90 seconds when the agent's report gives no reason, at once when it does.
   - A card switched off prints `switched off in {owner/name}: nothing new is taken` once; the items the engine holds there still have their answers carried out.
   - When the measured period ends, the loop asks the old merge check once between turns (see `answer-the-end-of-the-engine-period-6395.md`). Its wait for the allowance prints `the old merge check waits for the allowance: it runs when there is room` once per wait. A failed attempt prints its reason with `attempt {k} of 3`, and after the third this engine process does not ask it again.
 - **Red flags:**
@@ -100,3 +102,4 @@ files:
 - Created during the build of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run`, the liveness file every engine touches, `engine status`'s "silent since", and `engine once`'s "not watched: no version exit".
 - Updated during the build of #6455 (run `2026-12-02T063040-record-6455`), which added step 3: the loop takes nothing, and resumes nothing, in a repository where the keychain's fixed token belongs to a login with admin rights, and `engine status` names the way out.
 - Updated during the build of #6395 (run `2026-12-02T063053-spec-6395`): step 2 says the loop asks the old merge check once when the period ends, and what it prints while waiting or failing. `files:` adds `plugin/bin/lib/engine/old-check.js`.
+- Updated during the build of #6457 (run `2026-12-02T142023-spec-6457`): step 2 says the loop leaves a repository with no hub token out of its passes. `files:` adds `plugin/bin/lib/engine/identity.js`.
