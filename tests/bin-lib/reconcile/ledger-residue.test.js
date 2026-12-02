@@ -879,6 +879,20 @@ test('saveOpenRows: writes ledger.md when absent, the ledger basename when a dif
   assert.strictEqual(fs.readFileSync(r.dest, 'utf8'), other);
 });
 
+test('saveOpenRows: a directory outside {root}/.claude-tweaks/pipelines/ is never written (sibling prefix, the directory itself, a ..-escape)', () => {
+  const root = scratchDir('ledger-residue-save-outside-');
+  const evil = path.join(root, '.claude-tweaks', 'pipelines-evil', RUN);
+  fs.mkdirSync(evil, { recursive: true });
+  fs.mkdirSync(pipelinesOf(root), { recursive: true });
+  const escape = path.join(pipelinesOf(root), '..', 'elsewhere');
+  fs.mkdirSync(escape, { recursive: true });
+  for (const d of [evil, pipelinesOf(root), escape]) {
+    assert.deepStrictEqual(saveOpenRows({ root, ledgerPath: RUN_LEDGER, text: openLedger(), dirs: [d] }), { ok: false, reason: 'no-run-dir' }, d);
+  }
+  assert.ok(!fs.existsSync(path.join(evil, 'ledger.md')));
+  assert.ok(!fs.existsSync(path.join(escape, 'ledger.md')));
+});
+
 // A tracked shell: only `work/` content, as a clone of the repo has for a run it never held.
 function makeShell(root, name, { archived = false } = {}) {
   const dir = archived ? path.join(pipelinesOf(root), 'archive', name) : path.join(pipelinesOf(root), name);

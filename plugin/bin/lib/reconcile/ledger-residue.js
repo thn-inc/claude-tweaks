@@ -350,10 +350,11 @@ function runFinished(root, name) {
 // written again never. -> { ok: true, dest } or { ok: false, reason }. The write is create-only (`wx`),
 // so it never replaces a file.
 function saveOpenRows({ root, ledgerPath, text, dirs }) {
-  const pipelines = path.resolve(root, '.claude-tweaks', 'pipelines') + path.sep;
-  const usable = (dirs || []).filter((d) => typeof d === 'string' && path.resolve(d).startsWith(pipelines));
+  const { lstatType, isAncestorOrSelf } = require('../path-guard');
+  const pipelines = path.resolve(root, '.claude-tweaks', 'pipelines');
+  // Strictly inside the pipelines directory: a sibling sharing its name prefix or the directory itself is not.
+  const usable = (dirs || []).filter((d) => typeof d === 'string' && path.resolve(d) !== pipelines && isAncestorOrSelf(pipelines, path.resolve(d)));
   if (usable.length === 0) return { ok: false, reason: 'no-run-dir' };
-  const { lstatType } = require('../path-guard');
   const { isTrackedShellDir } = require('../hooks/context');
   const present = usable.filter((d) => lstatType(d).type === 'directory');
   if (present.length === 0) return { ok: false, reason: 'run-dir-missing' };

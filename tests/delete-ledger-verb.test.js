@@ -12,6 +12,7 @@ const path = require('path');
 
 const { hookEnv, writeIdentity } = require('./helpers/git-fixtures');
 const { runCli, spawnCli } = require('./helpers/run-cli');
+const { chmodDenialSkip } = require('./helpers/root');
 
 const HOOKS = path.join(__dirname, '..', 'plugin', 'bin', 'hooks.js');
 
@@ -597,7 +598,7 @@ test('when the unlink fails and the source remains, the destination this call cr
   assert.ok(!fs.existsSync(path.join(runDir, 'ledger.md')));
 });
 
-test('an unreadable ledger is kept, reported as failed to delete, with the SKIP line', { skip: process.platform === 'win32' || (process.getuid && process.getuid() === 0) }, async () => {
+test('an unreadable ledger is kept, reported as failed to delete, with the SKIP line', chmodDenialSkip('root: mode bits do not deny a read'), async () => {
   const root = gitRoot();
   const runDir = runDirFixture(root);
   const src = plansLedger(root, ledgerText('open'));
