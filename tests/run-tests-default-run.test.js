@@ -47,7 +47,7 @@ function fakeDeps(over = {}) {
 const select = (over) => selectChangedTests({ repoRoot: ROOT, deps: fakeDeps(over) });
 
 test('AC2.1: --full is a run flag and selects the whole suite', () => {
-  assert.deepStrictEqual(extractRunFlags(['--full']), { rest: [], shard: null, recordDurations: null, full: true });
+  assert.deepStrictEqual(extractRunFlags(['--full']), { rest: [], shard: null, recordDurations: null, full: true, excludeFrom: null });
   assert.strictEqual(resolveRunMode({ rest: [], shard: null, recordDurations: null, full: true, env: {} }), 'whole');
 });
 
