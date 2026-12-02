@@ -9,7 +9,7 @@ const ADMIN_SCOPE_PREFIX = 'loop-admin:';
 const UNREADABLE_SCOPE_PREFIX = 'loop-unreadable:';
 const UNREADABLE_WAIT_MS = 10 * 60 * 1000;
 const SETUP_REMEDIES = {
-  [ADMIN_SCOPE_PREFIX]: 'Store a token of an account without admin rights; then start the engine again.',
+  [ADMIN_SCOPE_PREFIX]: 'Store a token of an account without admin rights, or choose the hub (engine identity hub); then start the engine again.',
   [UNREADABLE_SCOPE_PREFIX]: "Check that the keychain's token can read the repository; the loop asks again on every pass.",
 };
 

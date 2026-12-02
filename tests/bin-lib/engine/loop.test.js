@@ -1254,7 +1254,7 @@ test('loop setup constants', () => {
   assert.strictEqual(loop.UNREADABLE_SCOPE_PREFIX, 'loop-unreadable:');
   assert.strictEqual(loop.UNREADABLE_WAIT_MS, 10 * 60 * 1000);
   assert.deepStrictEqual(loop.SETUP_REMEDIES, {
-    'loop-admin:': 'Store a token of an account without admin rights; then start the engine again.',
+    'loop-admin:': 'Store a token of an account without admin rights, or choose the hub (engine identity hub); then start the engine again.',
     'loop-unreadable:': "Check that the keychain's token can read the repository; the loop asks again on every pass.",
   });
 });

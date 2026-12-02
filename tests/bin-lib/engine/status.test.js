@@ -773,7 +773,7 @@ function loopWait(w, scope, text) {
 test('AC7.1: with the admin wait open, engine status prints its setup line word for word', (t) => {
   const w = world(t);
   loopWait(w, 'loop-admin:acme/widgets', loopModule.adminWaitText('acme/widgets'));
-  assert.deepStrictEqual(quietFloor(w).floor, ["setup: the loop takes nothing in acme/widgets: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's. Store a token of an account without admin rights; then start the engine again."]);
+  assert.deepStrictEqual(quietFloor(w).floor, ["setup: the loop takes nothing in acme/widgets: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's. Store a token of an account without admin rights, or choose the hub (engine identity hub); then start the engine again."]);
 });
 
 test('AC12.1: with the could-not-be-read wait open, engine status prints its setup line', (t) => {
