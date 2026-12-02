@@ -567,19 +567,24 @@ Decision `docs/decisions/0026-ledger-residue-converges-in-reconcile.md` records 
   `origin/{integration}`'s tip (`git ls-tree`, so no checkout is read and no sub-directory matches).
   Nothing but the integration tip is ever examined: an in-flight run's branch legitimately carries
   its ledger until teardown, so an in-flight draft PR branch is never flagged (AC2.1).
-- **Removable residue is tidy's orphaned ledger.** Each candidate's blob is read at the tip
-  (`git cat-file -p {tip}:{path}`) and kept, as a per-path skip, unless it passes tidy's own
-  keep rule (`plugin/skills/tidy/scan-procedures.md`). Data loss is the reason: deleting a ledger
-  with unresolved items would silently drop them. The checks run in this order:
+- **Removable residue is a finished run's ledger (#5637).** Each candidate's blob is read at the tip
+  (`git cat-file -p {tip}:{path}`) and kept, as a per-path skip, unless it clears the rule below.
+  `/claude-tweaks:tidy` runs the same rule over the working tree's `docs/plans` through
+  `classifyLocalLedgers` (run directories read from the main checkout), and
+  `tests/ledger-residue-tidy-parity.test.js` pins that the two agree. Data loss is the reason for
+  each keep: removing a ledger with unresolved items would silently drop them, so blocking rows (open,
+  or deferred with nothing staged) are copied into the run's own directory first (`saveOpenRows`:
+  `ledger.md`, else the ledger's basename; a failed save skips the ledger as `open-rows-not-saved`).
+  The checks run in this order:
 
   | Kept when | Reason |
   |---|---|
   | the blob cannot be read | `ledger-read-failed` |
   | no `# Open Items` first line or no `\| # \| Phase \| Item \| Status \| Resolution \|` header | `not-a-ledger` |
-  | any row's status is `open` (`wrap-up/pack.js`'s `parseLedger`) | `ledger-has-open-rows` |
-  | any row's status is neither `open` nor terminal | `ledger-status-unrecognized` |
-  | the `.claude-tweaks/pipelines/` listing failed | `run-dir-scan-failed` |
-  | a non-`archive` run directory is attributed to it | `run-live` |
+  | any row's status is neither `open` nor terminal (`wrap-up/pack.js`'s `parseLedger`) | `ledger-status-unrecognized` |
+  | it has blocking rows and no run of its own to hold them on this machine, or a run-directory listing failed | `ledger-has-open-rows` |
+  | the `.claude-tweaks/pipelines/` listing failed (no blocking rows) | `run-dir-scan-failed` |
+  | an attributed run directory is not finished (`run-state.json` status `clean`, or run-liveness `dead`; an archived twin of a live directory never overrides it) | `run-live` |
   | the open-record list could not be read | `record-scan-failed` (or the classified `gh-absent` / `network-failure`) |
   | an open work record references it | `referenced-by-open-record` (the entry carries `records`) |
 
@@ -600,7 +605,7 @@ Decision `docs/decisions/0026-ledger-residue-converges-in-reconcile.md` records 
   difference from tidy: tidy deletes the ledger and closes the referencing records in one approved
   action, while this background check never closes a record. It keeps the ledger and leaves it to
   `/claude-tweaks:tidy`.
-- **Write posture.** A new ref plus a PR, never a push to the integration branch and never a force
+- **Write posture.** A new ref plus a PR (its body carries tidy's housekeeping marker, so `compose-subject` accepts the record-less PR; the check never arms or merges it, and a merge-path session follows `tidy/step-7-5-worktree-always.md`'s **Arm now** when `housekeeping-auto-merge` resolves `true`), never a push to the integration branch and never a force
   or lease. The removal commit is built with plumbing (`read-tree` → `update-index --force-remove`
   → `write-tree` → `commit-tree`) on a scratch `GIT_INDEX_FILE`, so the checkout's index, HEAD, and
   working tree are untouched, then pushed to `refs/heads/build/ledger-residue-{hash}`. The hash
@@ -645,7 +650,9 @@ Decision `docs/decisions/0026-ledger-residue-converges-in-reconcile.md` records 
   `fetch-failed` rather than flagging a ledger a merged removal PR already deleted. Hence its slot:
   after `remote-prune` (same fetched ref), before `reap` (which stays last).
 - **Side.** `BACKGROUND_CHECKS` — it pushes a ref and opens a PR, so it never runs inline at
-  SessionStart.
+  SessionStart. The merge paths name it in a scoped `--checks` call after `archive` (close-out step 7,
+  `_shared/pr-first-merge-post-merge.md` Step 4.2, the drain end), which is never deferred, so the
+  removal PR opens in the session that merged.
 
 ## Post-merge closes (#4599)
 

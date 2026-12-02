@@ -215,7 +215,7 @@ for a human to apply after the merge.
 ### Step 4.2: Reconcile
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" reconcile --checks mirror,release,archive
+node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" reconcile --checks mirror,release,archive,ledger-residue
 ```
 
 Run with an explicit, generous timeout (150000ms+) so it stays foreground rather than
@@ -223,9 +223,9 @@ auto-backgrounding on the harness's default command timeout (#1543 — a full un
 was observed taking ~2 minutes, at or past that default, twice tripping it in one dispatch
 firing and once stranding a firing whose one-shot turn ended waiting on the backgrounded call).
 
-`--checks mirror,release,archive` scopes the sweep to what this step needs, plus `post-merge`, which `archive` requires and the check expansion adds. When Step 4.0b wrote its marker, `post-merge` skips this run; with no marker (exit 3) the run sits inside the 10-minute merge grace, so `post-merge` defers it and `archive` leaves it in place as `post-merge-pending`. The full
+`--checks mirror,release,archive,ledger-residue` scopes the sweep to what this step needs, plus `post-merge`, which `archive` requires and the check expansion adds. When Step 4.0b wrote its marker, `post-merge` skips this run; with no marker (exit 3) the run sits inside the 10-minute merge grace, so `post-merge` defers it and `archive` leaves it in place as `post-merge-pending`. The full
 unscoped default also runs `red-tip`/`reap`/`console` inline (and hands `archive-branches`/
-`remote-prune`/`ledger-residue`/`plan-refs` to the background pass), none of which this step's own next
+`remote-prune`/`plan-refs` to the background pass), none of which this step's own next
 paragraph describes needing, and `remote-prune`'s inclusion is what forces the full
 `--prune all-refs` fetch (`shared-fetch.js`) instead of the single-ref fetch a `mirror`-only
 request uses. Fast-forwards the mirror (the local integration branch — "mirror" and
@@ -238,6 +238,8 @@ back past a torn-down worktree or deleted branch — `fallbackBranch`, then the 
 number — so a run whose worktree is already gone can converge in this same pass. One exception is
 by design: a run that never rendered a console (the fast-lane auto-merge short-circuit writes no
 `console.json`) archives only when its `staged/` holds nothing pending.)
+
+`ledger-residue` runs after `archive` and opens a removal PR for any ledger still on the branch, this run's own included (its open rows are saved into the run dir first). When it opens one and `housekeeping-auto-merge` resolves `true`, follow `tidy/step-7-5-worktree-always.md`'s **Arm now** on that PR; otherwise report its number.
 
 Resolve where this run lives after the reconcile call. When `$PIPELINE_RUN_DIR` is gone and
 `$RUN_ROOT/.claude-tweaks/pipelines/archive/{run-id}/` is present (`{run-id}` =

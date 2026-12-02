@@ -63,7 +63,7 @@ touching shared state runs one member at a time.
    read `close-out-update.md` too (it offers `gh pr update-branch`); declining continues, since
    BEHIND was never a stop — except on a resume (the existing `.worktrees/close-out-{number}` or pending marker above), where `close-out-update.md` step 1 offers no skip: declining stops, since that head is unverified. `mergeStateStatus: BLOCKED` with nothing else wrong is the forge
    waiting on required checks/reviews, not a conflict — proceed.
-3. **Convert draft to ready, if needed (AC2).** *Parked check (#4615):* run `node "${CLAUDE_PLUGIN_ROOT}/bin/accept-park.js" parked --record {n}` on each of the PR's `Fixes` records, adding `--run "{run-dir}"` when a run dir is already in hand (else omit it; the CLI then reads the repo-root policy). Any exit but 5: stop this candidate, with `stopped: parked awaiting local acceptance — run /claude-tweaks:accept #{record}` for exit 0 and `stopped: park state not confirmed (exit {code})` otherwise, before any Mark-ready call or Step 1 run below. **Acceptance labeling first** — the labeling check, and
+3. **Convert draft to ready, if needed (AC2).** *Parked check (#4615):* run `node "${CLAUDE_PLUGIN_ROOT}/bin/accept-park.js" parked --record {n}` on each of the PR's `Fixes` records, adding `--run "{run-dir}"` when a run dir is already in hand (else omit it; the CLI then reads the repo-root policy). Any exit but 5: stop this candidate, with `stopped: parked awaiting local acceptance — run /claude-tweaks:accept #{record}` for exit 0 and `stopped: park state not confirmed (exit {code})` otherwise, before any Mark-ready call or Step 1 run below. *Ledger off the branch (#5637):* when `gh pr diff {number} --name-only` lists a `docs/plans/*-ledger.md` and the run's worktree exists, run `node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" delete-ledger --run "{run-dir}"`; on `deleted` or `relocated` (open rows moved into the run dir), commit the tracked removal in that worktree, push, and stop this candidate as `stopped: CI pending` — the push made a new head, and the next `close-out #{number}` reads it. No worktree, no resolved run dir, or any other report: continue; step 7's check is the backstop. **Acceptance labeling first** — the labeling check, and
    any Step 1 run it leads to, precedes the Mark-ready call below, keeping
    `_shared/pr-first-merge.md`'s own Step 1 → Step 2 order. Apply
    `_shared/acceptance-labeling-landed.md` to this PR (the run-dir resolution, the `verify.json`
@@ -110,13 +110,13 @@ touching shared state runs one member at a time.
    `_shared/pr-first-merge-post-merge.md`'s Step 4.0, then Step 4.0b (`{pr-number}` = `{number}`), then Step 4.0c, with `PIPELINE_RUN_DIR` = step 3's resolved run dir. Then reuse
    `wrap-up/cleanup-procedures-execution.md` Section E (claim release, `bot:in-progress` removal)
    and Section B (run-dir archival) exactly as they are cited elsewhere in this skill — never
-   hand-roll the bookkeeping a canonical procedure already owns. Worktree removal (Section C, if
+   hand-roll the bookkeeping a canonical procedure already owns. Then run `node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" reconcile --checks mirror,archive,ledger-residue` (generous timeout, as `pr-first-merge-post-merge.md` Step 4.2): a ledger step 3 did not take off the branch leaves it in a removal PR. When one opens and `housekeeping-auto-merge` resolves `true`, follow `tidy/step-7-5-worktree-always.md`'s **Arm now** on that PR; otherwise report its number. Worktree removal (Section C, if
    the run's worktree still exists) defers to the reconciler on merged-PR evidence, the same
    outcome-independent convergence every other merge path in this skill already relies on
    (`settle-and-merge.md`'s worktree constraint) — this mode never runs `EnterWorktree` or
    `git worktree remove` against the run's own worktree. The one exception is the short-lived
    `.worktrees/close-out-{number}` that `close-out-update.md` creates for an update; its step 7
-   removes it. On `armed`, none of Sections B/C/E run yet — same as every other
+   removes it. On `armed`, none of Sections B/C/E or the reconcile call run yet — same as every other
    `armed` outcome in this skill, they wait for `merged` evidence.
    When `close-out-update.md` handed off a `{verified-sha}`, clear its marker on `merged` (`cleared (merged)`, that file's **Update marker**);
    on `armed` it stays pending, so a re-run before the merge lands re-verifies first.

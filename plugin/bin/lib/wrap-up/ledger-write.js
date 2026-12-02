@@ -5,7 +5,8 @@
 // cells in place, text-level, preserving every other row and the surrounding
 // markdown verbatim. Rows are split and written through ./ledger-cells.js, so
 // a `|` inside a cell is escaped as `\|`. Used by wrap-up-engine.js's
-// `finish-console` (#2546) and bin/hooks.js's `delete-ledger` subcommand;
+// `finish-console` (#2546) and bin/hooks.js's `delete-ledger` subcommand (which, run whatever the ledger
+// holds, moves a ledger with blocking rows to {run-dir}/ledger.md and deletes any other, #5637);
 // describeRunLedgers/formatLedgerReport (#3897) are the read side, for bin/hooks.js's
 // `resolve-ledger` subcommand; describeRunLedgers also backs `delete-ledger`'s
 // inherited-only not-found report (#3686).
