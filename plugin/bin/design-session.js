@@ -134,7 +134,7 @@ const USAGE = [
 
 const VALUE_FLAGS = new Set(['--topic', '--root', '--folder', '--round', '--reader', '--marks', '--repository', '--units', '--reply']);
 const BOOL_FLAGS = new Set(['--create']);
-const VERBS = new Set(['check-parts','folder', 'status', 'check-evidence', 'check-notes', 'brief', 'parts', 'digest', 'check-approval', 'mark-filed', 'check-blockers']);
+const VERBS = new Set(['folder', 'status', 'check-evidence', 'check-notes', 'brief', 'parts', 'digest', 'check-approval', 'mark-filed', 'check-blockers', 'check-parts']);
 
 class UsageError extends Error {}
 
@@ -280,10 +280,12 @@ function readPartCheckUnits(deps, flags) {
     if (u === null || typeof u !== 'object' || Array.isArray(u)) throw bad('must be an object');
     if (typeof u.name !== 'string' || !u.name.trim()) throw bad('name must be a non-empty string');
     if (typeof u.body !== 'string') throw bad('body must be a string');
-    if (u.filed !== undefined && typeof u.filed !== 'string') throw bad('filed must be a string');
+    if (u.filed !== undefined && (typeof u.filed !== 'string' || !u.filed.trim())) throw bad('filed must be a non-empty string');
   });
   return units;
 }
+
+const isFiled = (u) => typeof u.filed === 'string';
 
 function runCheckParts(folder, flags, deps) {
   need(flags, ['--units', '--reply']);
@@ -306,7 +308,7 @@ function runCheckParts(folder, flags, deps) {
   const markdown = /\.md$/i.test(sectionField(designFile.text, 'Storyboard', 'File'));
   const parsed = parsePartCheckReply(reply, {
     parts: units.map((u) => u.name),
-    filedParts: units.filter((u) => typeof u.filed === 'string').map((u) => u.name),
+    filedParts: units.filter(isFiled).map((u) => u.name),
     storyboard: { headings: markdown ? storyboardHeadings(board.text) : null },
     designSections: designSections(designFile.text),
   });
@@ -314,7 +316,7 @@ function runCheckParts(folder, flags, deps) {
     json(deps, { ok: false, reason: 'malformed-reply', malformed: parsed.malformed, status: parsed.status });
     return EXIT_REFUSED;
   }
-  json(deps, { ok: true, checked: units.filter((u) => !u.filed).length, findings: parsed.findings, whereUnchecked: !markdown });
+  json(deps, { ok: true, checked: units.filter((u) => !isFiled(u)).length, findings: parsed.findings, whereUnchecked: !markdown });
   return EXIT_OK;
 }
 

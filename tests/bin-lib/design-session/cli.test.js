@@ -796,6 +796,31 @@ test('check-parts exits 2 on a missing --reply file, a bad units shape, and a mi
   assert.match(stray.stderr, /--reply applies only to the check-parts verb/);
 });
 
+test('check-parts rejects an empty or blank filed mark with exit 2', (t) => {
+  for (const filed of ['', '  ']) {
+    const units = writeUnits(t, [{ name: 'Event log', body: 'x', filed }]);
+    const r = call(['check-parts', '--folder', PC_DIR, '--units', units, '--reply', pc('reply-disagree.txt')], '/');
+    assert.strictEqual(r.code, 2);
+    assert.match(r.stderr, /filed must be a non-empty string/);
+  }
+});
+
+test('check-parts over a non-markdown storyboard sets whereUnchecked and leaves WHERE unchecked', (t) => {
+  const dir = scratch(t);
+  fs.writeFileSync(path.join(dir, 'design.md'), fs.readFileSync(pc('design.md'), 'utf8').replace('File: storyboard.md', 'File: storyboard.txt'));
+  fs.writeFileSync(path.join(dir, 'storyboard.txt'), 'plain text storyboard\n');
+  const reply = path.join(dir, 'reply.txt');
+  fs.writeFileSync(reply, [
+    'FINDING', 'PART: Event log', 'AGAINST: storyboard', 'WHERE: No such heading',
+    'PART-SAYS: a', 'SOURCE-SAYS: b', 'SETTLE: source', '', 'STATUS: DONE_WITH_CONCERNS', '',
+  ].join('\n'));
+  const r = call(['check-parts', '--folder', dir, '--units', pc('units-disagree.json'), '--reply', reply], '/');
+  assert.strictEqual(r.code, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.whereUnchecked, true);
+  assert.strictEqual(out.findings[0].whereChecked, false);
+});
+
 test('--help lists check-parts and --reply', (t) => {
   const r = call(['--help'], scratch(t));
   assert.ok(r.stdout.includes('check-parts'));
