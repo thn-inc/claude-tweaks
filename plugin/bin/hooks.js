@@ -1142,6 +1142,15 @@ async function runCloseRun(argv, deps) {
   return 0;
 }
 
+// #5637: the checkout a ledger verb reads for a run — its `worktree`, else the `worktreeAtClose` a close kept (a
+// closed or parked run has no `worktree`; falling back to the caller's cwd there acts on whatever checkout the caller
+// stands in). A missing recorded directory is still that run's: the verbs report not found from it. A `clean` run
+// that recorded no worktree at all resolves to null (the run directory's own ledger only, never a checkout); any
+// other run with none (state unreadable, a run mid-flight on the previous release) keeps the caller's cwd.
+function runLedgerWorktree(state, cwd) {
+  return ctxLib.priorWorktree(state) || (state && state.status === 'clean' ? null : cwd);
+}
+
 async function runDeleteLedger(argv, deps) {
   // #2546: gives wrap-up cleanup item 2 (ledger deletion) a verb — before
   // this, deleting the run's ledger file was a hand-run `rm`/Bash call with
@@ -1168,7 +1177,7 @@ async function runDeleteLedger(argv, deps) {
     deps.stdout('claude-tweaks: no pipeline run dir found — ledger not deleted\n');
   } else {
     const { resolveLedgerPath, describeRunLedgers } = require('./lib/wrap-up/ledger-write');
-    const worktree = ctxLib.readRunState(runDir)?.worktree || deps.cwd();
+    const worktree = runLedgerWorktree(ctxLib.readRunState(runDir), deps.cwd());
     // `explicit` stays the typed value (resolveLedgerPath echoes it as candidates[0] and path, and a skill parses
     // the printed path); its fs calls join it onto cwd without normalizing, as a bare read would.
     const resolved = resolveLedgerPath({
@@ -1204,7 +1213,7 @@ async function runDeleteLedger(argv, deps) {
           }),
         });
       } catch (e) {
-        deps.stderr(`claude-tweaks: delete-ledger: decisions.md append failed (${e && e.message}) — hand-log the Item 2 SKIP line\n`);
+        deps.stderr(`claude-tweaks: delete-ledger: decisions.md append failed (${e && e.message}) — hand-log the Item 2 ${status} line\n`);
       }
     };
     const logLeftOnDisk = (report) => logItem2({
@@ -1266,9 +1275,9 @@ async function runDeleteLedger(argv, deps) {
           await deps.stdout(`claude-tweaks: relocated ledger ${resolved.path} to ${dest} — ${blocking} open row(s)\n`);
           logItem2({ status: 'AUTO', text: `relocated ledger ${resolved.path} to ${dest} — ${blocking} open row(s) kept in the run directory` });
         } else {
-          // Only a destination this call created is removed, and only while the source still exists: with the source
-          // gone the destination is the sole copy.
-          if (created && lstatType(source).type !== 'missing') { try { fs.rmSync(dest, { force: true }); } catch { /* best effort */ } }
+          // Only a destination this call created is removed, and only while the source is known to exist: with the
+          // source gone, or its state unreadable, the destination may be the sole copy.
+          if (created && !['missing', 'unreadable'].includes(lstatType(source).type)) { try { fs.rmSync(dest, { force: true }); } catch { /* best effort */ } }
           await deps.stdout(`claude-tweaks: delete-ledger: failed to relocate ${resolved.path} (${failure.message})\n`);
           logLeftOnDisk('failed to relocate');
         }
@@ -1308,7 +1317,7 @@ async function runResolveLedger(argv, deps) {
     deps.stderr('claude-tweaks: no pipeline run dir found — ledger not resolved\n');
   } else {
     const { describeRunLedgers, formatLedgerReport } = require('./lib/wrap-up/ledger-write');
-    const worktree = ctxLib.readRunState(runDir)?.worktree || deps.cwd();
+    const worktree = runLedgerWorktree(ctxLib.readRunState(runDir), deps.cwd());
     const text = formatLedgerReport(describeRunLedgers({ runDir, worktree, env: deps.env }));
     await deps.stdout(text);
   }
@@ -1402,11 +1411,11 @@ async function runLedgerRow(argv, deps) {
   const { checkLedgerStatus, appendRow, settleRow } = require('./lib/stage-item/ledger');
   const { ownRecordNumbers } = require('./lib/wrap-up/pack');
   const { resolveLedgerPath } = require('./lib/wrap-up/ledger-write');
-  const worktree = runState?.worktree || deps.cwd();
+  const worktree = runLedgerWorktree(runState, deps.cwd());
   const excludeRecords = ownRecordNumbers(runDir, worktree);
   // Only a `fixed` row matches its Resolution against the origin repo; unresolvable origin reads as null.
   let repo = null;
-  if (status === 'fixed') {
+  if (status === 'fixed' && worktree) {
     try {
       const repoResolve = require('./lib/repo-resolve');
       // #4794: read the origin the gate's way (userinfo, port and scheme dropped), so the verdict never depends on the URL's spelling.

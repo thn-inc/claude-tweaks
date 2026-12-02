@@ -74,6 +74,8 @@ function resolveLedgerPath({ runDir, worktree, explicit, env, deps = {}, cwd } =
   const runDirLedger = path.join(runDir, 'ledger.md');
   if (existsSync(runDirLedger)) return { ok: true, path: runDirLedger };
 
+  // No worktree (a clean run that recorded none): only the run directory's own ledger can be this run's.
+  if (!worktree) return { ok: false, reason: 'not-found', candidates: [] };
   const plansDir = path.join(worktree, 'docs', 'plans');
   let entries = [];
   try { entries = readdirSync(plansDir); } catch { entries = []; }
@@ -105,9 +107,9 @@ function resolveLedgerPath({ runDir, worktree, explicit, env, deps = {}, cwd } =
 // environment (#5375); absent, they inherit the real one.
 function describeRunLedgers({ runDir, worktree, env = process.env, deps = {} } = {}) {
   const readdirSync = deps.readdirSync || fs.readdirSync;
-  const plansDir = path.join(worktree, 'docs', 'plans');
+  const plansDir = worktree ? path.join(worktree, 'docs', 'plans') : null;
   let entries = [];
-  try { entries = readdirSync(plansDir); } catch { entries = []; }
+  try { entries = plansDir ? readdirSync(plansDir) : []; } catch { entries = []; }
   const plans = entries.filter((f) => f.endsWith('-ledger.md')).map((f) => path.join(plansDir, f));
   const without = (taken) => plans.filter((p) => !taken.includes(p));
 

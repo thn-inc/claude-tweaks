@@ -655,7 +655,7 @@ test('a relocation in an unanchored run dir logs nothing; a failed append adds o
   fs.mkdirSync(path.join(runDir, 'decisions.md'));
   const r2 = await runHookFull(['delete-ledger', '--run', runDir], { cwd: root2 });
   assert.match(r2.stdout, /^claude-tweaks: relocated ledger /);
-  assert.match(r2.stderr, /^claude-tweaks: delete-ledger: decisions\.md append failed \(.+\) — hand-log the Item 2 SKIP line\n$/);
+  assert.match(r2.stderr, /^claude-tweaks: delete-ledger: decisions\.md append failed \(.+\) — hand-log the Item 2 AUTO line\n$/);
 });
 
 test('the run dir\'s own ledger is recognised through an aliased spelling of the path', async () => {
@@ -677,4 +677,142 @@ test('a deferred row that names a staged path does not block deletion', async ()
   const r = await runHookFull(['delete-ledger', '--run', runDir], { cwd: root });
   assert.match(r.stdout, /^claude-tweaks: deleted ledger /);
   assert.ok(!fs.existsSync(src));
+});
+
+// #5637 final wave: a closed run has no `worktree` (closeRunState keeps the path as `worktreeAtClose`), so the verb
+// must act on that checkout, never on the caller's cwd. Every run below is closed by the real closeRunState.
+const { closeRunState } = require('../plugin/bin/lib/hooks/close-run-state');
+const { readRunState } = require('../plugin/bin/lib/hooks/context');
+
+const CLOSED_RUN_ID = '2026-08-14T120000-spec-999';
+
+function linkedWorktree(root, branch) {
+  const wt = path.join(fs.realpathSync(scratchDir('ct-delledger-wt-')), 'wt');
+  git(['worktree', 'add', '-q', wt, '-b', branch], root);
+  return wt;
+}
+
+function commitLedger(wt, name, text) {
+  fs.mkdirSync(path.join(wt, 'docs', 'plans'), { recursive: true });
+  const file = path.join(wt, 'docs', 'plans', name);
+  fs.writeFileSync(file, text);
+  git(['add', `docs/plans/${name}`], wt);
+  git(['commit', '-q', '-m', `add ${name}`], wt);
+  return file;
+}
+
+// A main checkout, the parked run's worktree `wt` (its ledger committed on its branch), a live sibling worktree `sib`
+// with its own committed ledger, and the run dir closed by closeRunState. The foreign ledger is untracked in main.
+function closedRun({ text = '# Open Items\n' } = {}) {
+  const root = gitRoot();
+  const wt = linkedWorktree(root, 'run-a');
+  const parked = commitLedger(wt, '2026-08-14-parked-ledger.md', text);
+  const sib = linkedWorktree(root, 'run-b');
+  const siblings = commitLedger(sib, '2026-08-14-sibling-ledger.md', ledgerText('open'));
+  const runDir = path.join(root, '.claude-tweaks', 'pipelines', CLOSED_RUN_ID);
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, 'run-state.json'), JSON.stringify({ status: 'active', worktree: wt }));
+  const closed = closeRunState(runDir, { explicit: true, checkLiveWorktree: false });
+  assert.deepStrictEqual([closed.status, closed.writeOk], ['closed', true]);
+  const state = readRunState(runDir);
+  assert.strictEqual(state.worktree, null);
+  assert.strictEqual(state.worktreeAtClose, wt);
+  const foreign = plansLedger(root, ledgerText('fixed', 'abc1234'));
+  return { root, wt, parked, sib, siblings, runDir, foreign };
+}
+
+test('a closed run deletes its ledger from its own worktree when called from the main checkout; an untracked foreign ledger there stays', async () => {
+  const f = closedRun();
+  const r = await runHookFull(['delete-ledger', '--run', f.runDir], { cwd: f.root });
+  assert.strictEqual(r.stdout, `claude-tweaks: deleted ledger ${f.parked}\n`);
+  assert.ok(!fs.existsSync(f.parked));
+  assert.ok(fs.existsSync(f.foreign));
+});
+
+test('a closed run called from a live sibling worktree deletes its own ledger and leaves the sibling\'s ledger and the run dir alone', async () => {
+  const f = closedRun();
+  const r = await runHookFull(['delete-ledger', '--run', f.runDir], { cwd: f.sib });
+  assert.strictEqual(r.stdout, `claude-tweaks: deleted ledger ${f.parked}\n`);
+  assert.ok(!fs.existsSync(f.parked));
+  assert.strictEqual(fs.readFileSync(f.siblings, 'utf8'), ledgerText('open'));
+  assert.ok(!fs.existsSync(path.join(f.runDir, 'ledger.md')));
+});
+
+test('an archived closed run relocates its open-row ledger into the archive directory, not the sibling\'s', async () => {
+  const f = closedRun({ text: ledgerText('open') });
+  const archive = path.join(f.root, '.claude-tweaks', 'pipelines', 'archive', CLOSED_RUN_ID);
+  fs.mkdirSync(path.dirname(archive), { recursive: true });
+  fs.renameSync(f.runDir, archive);
+  const r = await runHookFull(['delete-ledger', '--run', archive], { cwd: f.sib });
+  assert.strictEqual(r.stdout, `claude-tweaks: relocated ledger ${f.parked} to ${path.join(archive, 'ledger.md')} — 1 open row(s)\n`);
+  assert.ok(!fs.existsSync(f.parked));
+  assert.strictEqual(fs.readFileSync(path.join(archive, 'ledger.md'), 'utf8'), ledgerText('open'));
+  assert.strictEqual(fs.readFileSync(f.siblings, 'utf8'), ledgerText('open'));
+});
+
+test('a closed run whose worktree directory is gone reports not found and never reads the caller\'s checkout', async () => {
+  const f = closedRun();
+  git(['worktree', 'remove', '--force', f.wt], f.root);
+  const r = await runHookFull(['delete-ledger', '--run', f.runDir], { cwd: f.root });
+  assert.match(r.stdout, /no ledger found for 2026-08-14T120000-spec-999 — not found\n$/);
+  assert.ok(fs.existsSync(f.foreign));
+  assert.strictEqual(item2Lines(f.runDir).length, 1);
+});
+
+test('a clean run that recorded no worktree at all never falls back to the caller\'s checkout', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  fs.writeFileSync(path.join(runDir, 'run-state.json'), JSON.stringify({ status: 'clean', worktree: null }));
+  const foreign = plansLedger(root, ledgerText('fixed', 'abc1234'));
+  const r = await runHookFull(['delete-ledger', '--run', runDir], { cwd: root });
+  assert.match(r.stdout, /no ledger found for 2026-08-14T120000-spec-999 — not found\n$/);
+  assert.ok(fs.existsSync(foreign));
+});
+
+test('a clean run with no recorded worktree still deletes the run directory\'s own ledger', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  fs.writeFileSync(path.join(runDir, 'run-state.json'), JSON.stringify({ status: 'clean' }));
+  fs.writeFileSync(path.join(runDir, 'ledger.md'), '# Open Items\n');
+  const r = await runHookFull(['delete-ledger', '--run', runDir], { cwd: root });
+  assert.match(r.stdout, /^claude-tweaks: deleted ledger /);
+  assert.ok(!fs.existsSync(path.join(runDir, 'ledger.md')));
+});
+
+test('a run that is not clean and records no worktree still resolves against the caller\'s checkout', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  const src = plansLedger(root, '# Open Items\n');
+  const r = await runHookFull(['delete-ledger', '--run', runDir], { cwd: root });
+  assert.strictEqual(r.stdout, `claude-tweaks: deleted ledger ${src}\n`);
+});
+
+test('when the source lstat is unreadable after a failed unlink, the destination is kept (it may be the only copy)', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  const src = plansLedger(root, ledgerText('open'));
+  const dest = path.join(runDir, 'ledger.md');
+  const realLstat = fs.lstatSync;
+  let armed = false;
+  fs.unlinkSync = (p, ...rest) => { if (p === src) { armed = true; throw failing('EPERM'); } return realFs.unlinkSync(p, ...rest); };
+  fs.lstatSync = (p, ...rest) => { if (armed && p === src) throw failing('EACCES'); return realLstat(p, ...rest); };
+  try { await runHookFull(['delete-ledger', '--run', runDir], { cwd: root }); } finally { fs.unlinkSync = realFs.unlinkSync; fs.lstatSync = realLstat; }
+  assert.strictEqual(fs.readFileSync(dest, 'utf8'), ledgerText('open'));
+  assert.strictEqual(fs.readFileSync(src, 'utf8'), ledgerText('open'));
+});
+
+test('a failed append names the status that was being logged: AUTO for a relocation, SKIP for a left-on-disk report', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  plansLedger(root, ledgerText('open'));
+  fs.mkdirSync(path.join(runDir, 'decisions.md'));
+  const auto = await runHookFull(['delete-ledger', '--run', runDir], { cwd: root });
+  assert.match(auto.stdout, /^claude-tweaks: relocated ledger /);
+  assert.match(auto.stderr, /— hand-log the Item 2 AUTO line\n$/);
+  const root2 = gitRoot();
+  const runDir2 = runDirFixture(root2);
+  fs.mkdirSync(path.join(runDir2, 'ledger.md'));
+  fs.mkdirSync(path.join(runDir2, 'decisions.md'));
+  const skip = await runHookFull(['delete-ledger', '--run', runDir2], { cwd: root2 });
+  assert.match(skip.stderr, /— hand-log the Item 2 SKIP line\n$/);
 });

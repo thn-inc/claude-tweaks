@@ -13,6 +13,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { parseLedger } = require('../plugin/bin/lib/wrap-up/pack');
+const { closeRunState } = require('../plugin/bin/lib/hooks/close-run-state');
 const { cleanGitEnv, fixtureGit, writeIdentity } = require('./helpers/git-fixtures');
 const { runCli, spawnCli } = require('./helpers/run-cli');
 
@@ -119,6 +120,20 @@ test('AC1.1: from a linked worktree, ledger-row appends one row keeping the esca
     action: 'appended', row: 1, status: 'open', ledger: f.ledger,
   });
   assert.deepEqual(ledgerRows(f), ['| 1 | build | a \\| b | open | — |']);
+});
+
+// #5637: a closed run has no `worktree`; the ledger the verb writes is the one in its `worktreeAtClose`, not the caller's cwd.
+test('a closed run appends to the ledger in its closed worktree when called from the main checkout', async () => {
+  const f = await fixture();
+  const closed = closeRunState(f.runDir, { explicit: true, checkLiveWorktree: false });
+  assert.deepEqual([closed.status, closed.writeOk], ['closed', true]);
+  const r = await runHook(['ledger-row', '--run', f.runDir, ...APPEND], { cwd: f.root });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stderr, '');
+  assert.deepEqual(JSON.parse(r.stdout), {
+    action: 'appended', row: 1, status: 'open', ledger: f.ledger,
+  });
+  assert.deepEqual(ledgerRows(f), ['| 1 | build | item | open | — |']);
 });
 
 // In-process, with the lock wait threaded: the injected 30ms wait must be the one the lock uses. process.env
