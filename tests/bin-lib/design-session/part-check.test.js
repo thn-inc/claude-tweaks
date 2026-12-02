@@ -54,7 +54,8 @@ test('AC1.1: the disagreement is reported naming the storyboard section', () => 
   assert.strictEqual(r.ok, true, JSON.stringify(r));
   assert.strictEqual(r.findings.length, 2);
   for (const f of r.findings) {
-    assert.partialDeepStrictEqual(f, { part: 'Event log', against: 'storyboard', where: 'Interrupted run', whereChecked: true });
+    const { part, against, where, whereChecked } = f;
+    assert.deepStrictEqual({ part, against, where, whereChecked }, { part: 'Event log', against: 'storyboard', where: 'Interrupted run', whereChecked: true });
   }
 });
 
@@ -69,7 +70,8 @@ test('AC3.1: two parts pinning one shape differently are a cross-part finding', 
   const r = parse(fixture('reply-cross.txt'));
   assert.strictEqual(r.ok, true, JSON.stringify(r));
   assert.strictEqual(r.findings.length, 1);
-  assert.partialDeepStrictEqual(r.findings[0], { part: 'Reader', against: 'part', where: 'Writer' });
+  const { part, against, where } = r.findings[0];
+  assert.deepStrictEqual({ part, against, where }, { part: 'Reader', against: 'part', where: 'Writer' });
 });
 
 test('storyboardHeadings ignores a fenced heading', () => {
