@@ -1305,7 +1305,7 @@ function lensEnvFixture(t) {
   const root = fs.realpathSync(tmp(t));
   const home = path.join(root, 'home');
   fs.mkdirSync(home);
-  const base = { PATH: process.env.PATH, HOME: home };
+  const base = { PATH: process.env.PATH, HOME: home, TMPDIR: root };
   const hermetic = { ...base, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
   const markers = {};
   const scripts = {};
