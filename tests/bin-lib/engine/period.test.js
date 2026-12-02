@@ -522,7 +522,7 @@ test('another after an orphaned phase-1 change (no phase1 in period.json): the m
   const h2 = hub({ 'o/r': { ...DRIVER_REPO, failOpen: true } });
   await assert.rejects(answer(dir2, h2, 'keep'));
   const [rec] = h2.s.repos['o/r'].issues;
-  assert.deepStrictEqual(period.readPeriod(dir2).phase1, { record: rec.number });
+  assert.deepStrictEqual(period.readPeriod(dir2).phase1, { record: rec.number, repo: 'o/r' });
   h2.s.repos['o/r'].failOpen = false; // stop's own card change opens
   assert.strictEqual((await answer(dir2, h2, 'stop')).code, 0);
   assert.strictEqual(rec.state, 'closed');
@@ -540,6 +540,44 @@ test('another after an orphaned phase-1 change that has merged is refused as shi
   assert.deepStrictEqual([r.code, r.out], [1, ['keep has shipped (phase 1 merged in #88): it cannot be replaced']]);
   assert.strictEqual(periodText(dir), before);
   assert.deepStrictEqual(h.writes(), []);
+});
+
+// o/r with the orphaned record and pull request, but with no drive.js on its default branch: driverRepository finds nothing
+const NO_DRIVER = () => { const spec = ORPHANS(); spec.files = { ...spec.files }; delete spec.files[DRIVE]; return spec; };
+
+test('record-only phase1 with no repository resolvable: another is refused, names the record, period.json unchanged', async () => {
+  const dir = endedDir();
+  const h = hub({ 'o/r': NO_DRIVER() });
+  period.writePeriod(dir, { ...KEEP_ONLY(), phase1: { record: 77 } });
+  const before = periodText(dir);
+  const r = await answer(dir, h, 'another', '#12');
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(r.out.length, 1);
+  assert.match(r.out[0], /^keep cannot be replaced yet: its phase-1 record #77 /);
+  assert.strictEqual(periodText(dir), before);
+  assert.deepStrictEqual(h.writes(), []);
+});
+
+test('record-only phase1 with repo: another closes that record through phase1.repo when driverRepository resolves nothing', async () => {
+  const dir = endedDir();
+  const h = hub({ 'o/r': NO_DRIVER() });
+  period.writePeriod(dir, { ...KEEP_ONLY(), phase1: { record: 77, repo: 'o/r' } });
+  const r = await answer(dir, h, 'another', '#12');
+  assert.strictEqual(r.code, 0, r.out.join('\n'));
+  assert.deepStrictEqual([h.s.repos['o/r'].issues[0].state, h.s.repos['o/r'].issues[0].stateReason], ['closed', 'not_planned']);
+  assert.strictEqual(h.s.repos['o/r'].pulls[0].state, 'closed');
+  assert.strictEqual(period.readPeriod(dir).phase1, null);
+  assert.strictEqual(period.validatePeriod({ ...KEEP_ONLY(), phase1: { record: 77, repo: 'not a slug' } }).ok, false);
+});
+
+test('keep re-run with record-only phase1 and an open phase-1 pull request found by read-back: the driver stays line names it', async () => {
+  const dir = endedDir();
+  const spec = ORPHANS();
+  spec.singles = [...spec.singles, { number: 12, labels: [...SMALL, 'bot:in-progress'] }];
+  const h = hub({ 'o/r': spec });
+  period.writePeriod(dir, { ...KEEP_ONLY(), phase1: { record: 77, repo: 'o/r' } });
+  const r = await answer(dir, h, 'keep');
+  assert.deepStrictEqual([r.code, r.out], [0, ['the driver stays: the engine would not take o/r#12 · phase-1 pull request #88 is still open; answer another or stop to withdraw it']]);
 });
 
 test('stop twice: one answer, one PR per card', async () => {

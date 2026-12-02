@@ -61,7 +61,9 @@ function phase1Errors(p) {
   if (!isObject(p)) return ['phase1 must be null or an object'];
   const errors = [];
   if ('record' in p && !isPosInt(p.record)) errors.push('phase1.record must be an integer >= 1');
-  // between the phase-1 record's filing and its change, phase1 holds the record alone
+  if ('repo' in p && !isSlug(p.repo)) errors.push('phase1.repo must be owner/name');
+  // between the phase-1 record's filing and its change, phase1 holds the record and its repository alone ({ record }
+  // without `repo` is still read: the repository is then resolved again, or the answer refused)
   const recordOnly = isPosInt(p.record) && !('pr' in p) && !('url' in p);
   if (!recordOnly && !isPosInt(p.pr)) errors.push('phase1.pr must be an integer >= 1');
   if (!recordOnly && (!isText(p.url) || !p.url)) errors.push('phase1.url must be a non-empty string');
@@ -438,7 +440,7 @@ async function deleteDriver({ dir, github, now, out, doc }) {
     ?? fileIssue(github, slug, { title: PHASE1_TITLE, body: phase1RecordBody(), labels: ['type:task', 'ready', 'size:low'] });
   // the record is written before the change is opened, so a later answer finds it after a kill or a failed change
   const current = readPeriod(dir);
-  if (!current.phase1 || current.phase1.record !== record) writePeriod(dir, { ...current, phase1: { record } });
+  if (!current.phase1 || current.phase1.record !== record) writePeriod(dir, { ...current, phase1: { record, repo: slug } });
   const body = `${neutral('Removes the express-driver keys from `.claude-tweaks/policy.yml` and sets `engine-takes-small: on` (keep, phase 1). The engine opened this change and does not merge it: merging it ships phase 1.')}\n\nFixes #${record}\n`;
   const made = pulls.proposeFileChange(github, slug, {
     base: github.defaultBranch(slug), branch: PHASE1_BRANCH, path: POLICY_PATH, edit: withoutDriverKeys,
@@ -448,6 +450,12 @@ async function deleteDriver({ dir, github, now, out, doc }) {
   writePeriod(dir, { ...readPeriod(dir), phase1: { record, pr: made.pr, url, mergeCommit: null, release: null, sessionAt: null } });
   out(`keep: phase 1 · record #${record}, pull request #${made.pr} in ${slug} removes the express-driver settings; merging it ships phase 1`);
   return 0;
+}
+
+// The repository a record-only phase1 is in: its own `repo`, else the driver repository found again, else null.
+function phase1Repo({ github, dir, phase1 }) {
+  if (phase1 && typeof phase1.repo === 'string') return phase1.repo;
+  return driverRepository({ github, repos: paths.readRepositories(dir) });
 }
 
 // The number of a merged pull request from `branch`, or null.
@@ -466,9 +474,15 @@ function replaceKeep({ github, doc, dir }) {
   const shipped = (pr) => `keep has shipped (phase 1 merged in #${pr}): it cannot be replaced`;
   if (doc.phase >= 1) return shipped(doc.phase1 && doc.phase1.pr ? doc.phase1.pr : '?');
   const known = doc.phase1 && Number.isInteger(doc.phase1.pr) ? doc.phase1 : null;
-  const slug = known ? repoOfUrl(known.url) : driverRepository({ github, repos: paths.readRepositories(dir) });
+  const slug = known ? repoOfUrl(known.url) : phase1Repo({ github, dir, phase1: doc.phase1 });
   if (known && slug === null) throw new Error('period.json: phase1.url names no repository');
-  if (slug === null) return null;
+  if (slug === null) {
+    // a record the engine filed but cannot find again is refused, never forgotten: period.json keeps the pointer
+    if (doc.phase1 && Number.isInteger(doc.phase1.record)) {
+      return `keep cannot be replaced yet: its phase-1 record #${doc.phase1.record} is in no repository the engine can find (none it checks has ${DRIVE_PATH} on its default branch); run engine check in the repository that holds #${doc.phase1.record}, then answer again`;
+    }
+    return null;
+  }
   const close = (pr) => {
     const closed = pulls.closePull(github, slug, pr);
     if (!closed.ok) throw new GithubError(`closing ${slug}#${pr}`, closed.detail);
@@ -521,8 +535,17 @@ async function recordAnswer({ answer, change, dir, github, now, out }) {
     const notTaken = compared.flatMap((c) => c.engineWouldNotTake.map((n) => `${c.repo}#${n}`));
     if (notTaken.length) {
       const held = readPeriod(dir);
-      const open = held.phase < 1 && held.phase1 && Number.isInteger(held.phase1.pr)
-        ? ` · phase-1 pull request #${held.phase1.pr} is still open; answer another or stop to withdraw it` : '';
+      let pr = null;
+      if (held.phase < 1 && held.phase1) {
+        if (Number.isInteger(held.phase1.pr)) pr = held.phase1.pr;
+        else {
+          // killed after the change opened and before its number was written: read it back
+          const slug = phase1Repo({ github, dir, phase1: held.phase1 });
+          const found = slug === null ? null : pulls.findOpenPull(github, slug, PHASE1_BRANCH);
+          if (found) pr = found.number;
+        }
+      }
+      const open = pr !== null ? ` · phase-1 pull request #${pr} is still open; answer another or stop to withdraw it` : '';
       out(`the driver stays: the engine would not take ${notTaken.join(', ')}${open}`);
       return 0;
     }
