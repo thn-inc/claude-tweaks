@@ -244,11 +244,14 @@ function closingPull(github, slug, n) {
 function pullDiff(github, slug, n, max) {
   checkSlug(slug);
   const what = `diff of ${slug}#${n}`;
+  if (!Number.isInteger(max) || max < 0) throw new GithubError(what, `the cap ${oneLine(JSON.stringify(max))} is not a non-negative integer`);
   const out = String(must(github, what, [`repos/${slug}/pulls/${num(n)}`, '-H', 'Accept: application/vnd.github.diff']));
   const buf = Buffer.from(out);
   if (buf.length <= max) return { text: out, cut: false };
-  // a cut inside a multi-byte character leaves a replacement character at the end: drop it
-  return { text: buf.subarray(0, Math.max(0, max)).toString().replace(/�+$/, ''), cut: true };
+  // a cut inside a multi-byte character backs up to that character's first byte (a continuation byte is 10xxxxxx)
+  let end = max;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
+  return { text: buf.subarray(0, end).toString(), cut: true };
 }
 
 // A one-file change as a pull request: a new branch off `base`, the file rewritten by `edit(text)` (null or the same text is
@@ -267,22 +270,40 @@ function proposeFileChange(github, slug, { base, branch, path: file, edit, messa
   if (open) return { pr: open.number, url: open.url, reused: true };
   const baseSha = branchHead(github, slug, base);
   const made = github.api(['--method', 'POST', `repos/${slug}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${baseSha}`]);
+  let existed = false;
   if (failed(made)) {
     // 422 means both "already exists" and a ruleset refusal: only a re-read of the branch tells them apart
     if (made.status !== 422 && !/\bHTTP 422\b/.test(String(made.error || ''))) throw refused(what, made);
     try { branchHead(github, slug, branch); } catch { throw refused(what, made); }
+    existed = true;
   }
   const at = `repos/${slug}/contents/${encodePath(file)}`;
-  const read = obj(what, json(what, must(github, what, [`${at}?ref=${enc(branch)}`])));
-  if (typeof read.sha !== 'string' || typeof read.content !== 'string') throw new GithubError(what, 'GitHub answered without the file content');
-  const text = Buffer.from(read.content, 'base64').toString('utf8');
-  const next = edit(text);
-  if (next === null || next === text) {
-    deleteBranch(github, slug, branch);
-    throw new GithubError('propose file change', `no change to ${file}`);
+  const readAt = (ref) => {
+    const r = obj(what, json(what, must(github, what, [`${at}?ref=${enc(ref)}`])));
+    if (typeof r.sha !== 'string' || typeof r.content !== 'string') throw new GithubError(what, 'GitHub answered without the file content');
+    return { sha: r.sha, text: Buffer.from(r.content, 'base64').toString('utf8') };
+  };
+  const noChange = () => {
+    const gone = deleteBranch(github, slug, branch);
+    throw new GithubError('propose file change', `no change to ${file}${gone.ok ? '' : ` (${gone.detail})`}`);
+  };
+  const onBranch = readAt(branch);
+  let next;
+  let committed = false;
+  if (existed) {
+    // a branch left by an earlier call may already hold the change: judge "no change" against the base file, never the branch file
+    const baseText = readAt(base).text;
+    next = edit(baseText);
+    if (next === null || next === baseText) noChange();
+    committed = onBranch.text === next;
+  } else {
+    next = edit(onBranch.text);
+    if (next === null || next === onBranch.text) noChange();
   }
-  const put = github.api(['--method', 'PUT', at, '-f', `message=${message}`, '-f', `content=${Buffer.from(next, 'utf8').toString('base64')}`, '-f', `sha=${read.sha}`, '-f', `branch=${branch}`]);
-  if (failed(put)) throw refused(what, put);
+  if (!committed) {
+    const put = github.api(['--method', 'PUT', at, '-f', `message=${message}`, '-f', `content=${Buffer.from(next, 'utf8').toString('base64')}`, '-f', `sha=${onBranch.sha}`, '-f', `branch=${branch}`]);
+    if (failed(put)) throw refused(what, put);
+  }
   const pr = openPull(github, slug, { branch, base, title, body });
   if (!pr.ok) throw new GithubError(what, pr.detail);
   return { pr: pr.number, url: pr.url, reused: false };
