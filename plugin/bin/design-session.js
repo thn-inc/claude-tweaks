@@ -65,7 +65,7 @@
 //   1  a check failed or a brief was refused — stdout carries the JSON naming why
 //      (brief: { ok: false, reason, detail }, reason one of round-cap,
 //      pending-outcomes, no-frame, no-storyboard, stale-storyboard, symlink,
-//      unknown-reader, no-parts; check-parts: reason malformed-reply, no-frame, no-storyboard, symlink; check-approval: reason one of no-parts, invalid-parts,
+//      unknown-reader, no-parts; check-parts: reason malformed-reply, reader-not-done (the reply's STATUS is NEEDS_CONTEXT or BLOCKED; carries status), no-frame, no-storyboard, symlink; check-approval: reason one of no-parts, invalid-parts,
 //      not-approved, digest-mismatch, no-repository; check-blockers: reason no-blockers-table)
 //   2  malformed invocation, or a folder or file the caller named that cannot be
 //      read (stderr says which). A missing evidence.md or notes-round-N.md is 2,
@@ -314,6 +314,10 @@ function runCheckParts(folder, flags, deps) {
   });
   if (!parsed.ok) {
     json(deps, { ok: false, reason: 'malformed-reply', malformed: parsed.malformed, status: parsed.status });
+    return EXIT_REFUSED;
+  }
+  if (parsed.status === 'NEEDS_CONTEXT' || parsed.status === 'BLOCKED') {
+    json(deps, { ok: false, reason: 'reader-not-done', status: parsed.status });
     return EXIT_REFUSED;
   }
   json(deps, { ok: true, checked: units.filter((u) => !isFiled(u)).length, findings: parsed.findings, whereUnchecked: !markdown });

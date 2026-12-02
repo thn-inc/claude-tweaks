@@ -117,6 +117,7 @@ test('a part the part check holds is created without ready whatever the blockers
 test('the delegated subagent\'s output format names the Part check block', () => {
   pin((t) => between(t, 'OUTPUT FORMAT (required):', 'Status line (required):', 'output format'), HAND, [
     '`### Part check` with its `Part check:` line (render only on the approved branch)',
+    '`### Blockers check` with its `Blockers check:` line (render only on the approved branch)',
   ]);
 });
 
@@ -146,12 +147,19 @@ test('the blockers check gets its own units file with no filed unit', () => {
   ]);
 });
 
-test('the not-run forms are the three reasons the brief names', () => {
+test('the not-run forms cover every reason the brief and check-parts can refuse with', () => {
   pin(PC, DM, [
+    '`Part check: not run — no parts to check`',
+    '`Part check: not run — reader {status}`',
+    'whatever its findings say) → re-prompt the same agent once with `SendMessage`, then run `check-parts` again. Still not done',
     '`Part check: not run — no storyboard`',
     '`Part check: not run — readers used`',
     '`Part check: not run — reply unusable`',
   ]);
+});
+
+test('the closeout lists every not-run reason', () => {
+  pin(whole, CLOSE, ['(`no storyboard`, `no parts to check`, `readers used`, `reply unusable` or `reader {status}`)']);
 });
 
 test('Step 9 renders the part check line under an optional heading above the blockers check', () => {

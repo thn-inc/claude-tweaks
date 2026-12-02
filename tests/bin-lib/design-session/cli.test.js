@@ -763,6 +763,27 @@ test('check-parts with a reply lacking STATUS exits 1 with malformed-reply', (t)
   assert.ok(out.malformed.length > 0);
 });
 
+for (const status of ['BLOCKED', 'NEEDS_CONTEXT']) {
+  test(`check-parts refuses a ${status} reader with reader-not-done, even over NO FINDINGS`, (t) => {
+    const reply = path.join(scratch(t), 'reply.txt');
+    fs.writeFileSync(reply, `NO FINDINGS\n\nSTATUS: ${status}\n`);
+    const r = call(['check-parts', '--folder', PC_DIR, '--units', pc('units-agree.json'), '--reply', reply], '/');
+    assert.strictEqual(r.code, 1);
+    const out = JSON.parse(r.stdout);
+    assert.strictEqual(out.ok, false);
+    assert.strictEqual(out.reason, 'reader-not-done');
+    assert.strictEqual(out.status, status);
+  });
+}
+
+test('check-parts still passes DONE_WITH_CONCERNS, findings or not', (t) => {
+  const reply = path.join(scratch(t), 'reply.txt');
+  fs.writeFileSync(reply, 'NO FINDINGS\n\nSTATUS: DONE_WITH_CONCERNS\n');
+  const r = call(['check-parts', '--folder', PC_DIR, '--units', pc('units-agree.json'), '--reply', reply], '/');
+  assert.strictEqual(r.code, 0, r.stderr);
+  assert.strictEqual(JSON.parse(r.stdout).ok, true);
+});
+
 test('check-parts on a folder with no design.md exits 1 with no-frame', (t) => {
   const r = call(['check-parts', '--folder', scratch(t), '--units', pc('units-disagree.json'), '--reply', pc('reply-disagree.txt')], '/');
   assert.strictEqual(r.code, 1);
