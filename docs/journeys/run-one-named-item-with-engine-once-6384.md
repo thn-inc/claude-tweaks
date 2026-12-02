@@ -62,7 +62,7 @@ files:
 - **Should feel:** informed, not blocked. The readings say what to look at when the item is later asked about. They never hold the item.
 - **Should understand:**
   - A diff over 60,000 characters, open findings over 4,000 characters, or more than five new outside defects in one pass hold the item instead of being cut or filed.
-  - Two replies with no valid JSON hold it as `no-valid-card`.
+  - Two replies with no valid JSON hold it as `no-valid-card`. A reply counts as valid when it holds its object in a ```` ```json ```` fence, as the whole reply, or after a sentence of prose with the object starting its own line and running to the end of the reply. A reply with two objects, or with prose after the object, is still refused.
   - Before `review · read passed`, the reviewer's own line reads `review · read replied · {n} turns · {minutes}`: the reply was accepted and is being routed.
   - An item that passed Test under the previous release goes on into Review when it is named again. One that already passed Review prints `already passed Review; a later part goes on from here`.
 - **Red flags:**
@@ -85,3 +85,4 @@ files:
 - Updated during the build of #6385 (run `2026-12-01T054203-spec-6385`), which added the Review step: the read-only reviewer, `findings.json` and the routing of each finding.
 - Updated during the build of #6388 (run `2026-12-01T054210-spec-6388`), which made a fault of the setup pause the engine: the next `engine once` meets the pause instead of trying the step again.
 - Updated during the build of #6386 (run `2026-12-01T054217-spec-6386`), which added the Merge station: a held item with a question has its answers read on every start of `engine once`, named or not.
+- Updated during the build of #6483 (run `2026-12-02T213235-record-6483`): a Review reply that opens with prose and then gives its JSON object unfenced is accepted.
