@@ -587,10 +587,13 @@ function makeClassifier({ root, listRunDirs, listArchivedRunDirs, runFinished: f
 
 // The working tree's `docs/plans/*-ledger.md` files through the same classifier, for tidy:
 // -> [{ path, reason, records?, rows?, dirs? }] sorted by path, `reason: null` = removable by the
-// ledger-residue rule; a removable ledger with blocking rows also carries `rows`, `dirs` (the absolute
+// ledger-residue rule; a removable (`null`) or `referenced-by-open-record` ledger (tidy deletes it and closes
+// the records) with blocking rows also carries `rows`, `dirs` (the absolute
 // save targets in preference order) and `runRoot` (the main checkout they sit under), ready for
 // saveOpenRows({ root: entry.runRoot, ledgerPath: entry.path, text, dirs: entry.dirs }). The linked
-// worktree is not a valid `root` there: saveOpenRows refuses it (`no-run-dir`) and the ledger stays.
+// worktree is not a valid `root` there: saveOpenRows refuses it (`no-run-dir`) and the ledger stays. Blocking
+// rows with no run of the ledger's own are classified `ledger-has-open-rows` before the record scan, so a
+// removable or cited entry with `rows` always has `dirs` at classification time.
 // Ledger files are read from `root`; run directories from the MAIN checkout (`runRoot`, resolved with
 // worktree-detect's mainCheckoutRoot, or injected), because inside a linked worktree the live run
 // directories are gitignored and absent. An unresolvable run root keeps every ledger
@@ -624,7 +627,7 @@ function classifyLocalLedgers({
       /* unreadable: classified as ledger-read-failed */
     }
     const verdict = classifier.classify(p, text);
-    const target = verdict.reason === null ? classifier.saveTarget(p, text) : null;
+    const target = verdict.reason === null || verdict.reason === 'referenced-by-open-record' ? classifier.saveTarget(p, text) : null;
     return { path: p, ...verdict, ...(target ? { rows: target.rows, dirs: target.dirs, runRoot: resolvedRoot } : {}) };
   });
 }

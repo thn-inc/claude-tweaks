@@ -144,6 +144,50 @@ test('AC3.1: the documented save call moves a finished run\'s open rows into its
   assert.strictEqual(fs.readFileSync(path.join(pipelines(dir), RUN, 'ledger.md'), 'utf8'), table(OPEN));
 });
 
+// A cited ledger (an open record names it) is deleted by tidy together with its Close rows, so its open rows must be
+// saved first. Step 7 as scan-procedures.md writes it: an entry with rows and no save target is kept; otherwise the
+// documented save call runs and a non-zero exit keeps the ledger; only then is the ledger removed.
+function stepSeven(dir, entry) {
+  const m = /```bash\n(node -e [^\n]*saveOpenRows[^\n]*)\n```/.exec(ledgerSection(scan));
+  if (entry.rows && !(entry.dirs && entry.dirs.length)) return 'kept';
+  if (entry.rows) {
+    const env = { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN };
+    const saved = spawnSync('sh', ['-c', m[1].replace('{entry-json}', JSON.stringify(entry))], { cwd: dir, env, encoding: 'utf8' });
+    if (saved.status !== 0) return 'kept';
+  }
+  fs.rmSync(path.join(dir, entry.path));
+  return 'deleted';
+}
+const CITED = [{ number: 9, body: `see ${path.posix.basename(LEDGER)}`, labels: [] }];
+const savedCopy = (dir) => path.join(pipelines(dir), RUN, 'ledger.md');
+
+test('AC3.2: a cited ledger with an open row has its row in the run directory before tidy removes it', () => {
+  const dir = makeFixture({ text: table(OPEN), run: {} });
+  const [entry] = classifyLocalLedgers({ root: dir, runRoot: dir, listOpenRecords: () => CITED });
+  assert.strictEqual(entry.reason, 'referenced-by-open-record');
+  assert.deepStrictEqual(entry.records, [9]);
+  assert.strictEqual(stepSeven(dir, entry), 'deleted');
+  assert.ok(!fs.existsSync(path.join(dir, LEDGER)), 'the ledger is removed');
+  assert.match(fs.readFileSync(savedCopy(dir), 'utf8'), /\| 1 \| build \| thing \| open \|/, 'the open row survives in the saved copy');
+});
+
+test('AC3.2: a cited ledger whose rows have no save target is kept, never deleted', () => {
+  const dir = makeFixture({ text: table(OPEN), run: {} });
+  const [entry] = classifyLocalLedgers({ root: dir, runRoot: dir, listOpenRecords: () => CITED });
+  assert.strictEqual(stepSeven(dir, { ...entry, dirs: [] }), 'kept');
+  assert.strictEqual(stepSeven(dir, { ...entry, dirs: [path.join(dir, 'elsewhere')] }), 'kept', 'a save the module refuses keeps it too');
+  assert.ok(fs.existsSync(path.join(dir, LEDGER)));
+});
+
+test('AC3.2 go-red: an entry stripped of the save target the way the old classifier returned it loses the row', () => {
+  const dir = makeFixture({ text: table(OPEN), run: {} });
+  const [entry] = classifyLocalLedgers({ root: dir, runRoot: dir, listOpenRecords: () => CITED });
+  const { rows, dirs, runRoot, ...old } = entry;
+  assert.ok(rows > 0 && dirs.length > 0 && runRoot);
+  assert.strictEqual(stepSeven(dir, old), 'deleted');
+  assert.ok(!fs.existsSync(savedCopy(dir)), 'with the targets dropped the row is saved nowhere: the real entry must carry them');
+});
+
 test('AC3.2: classifyLocalLedgers and ledgerResidue agree on every fixture, one per distinct outcome', () => {
   const kept = new Set();
   let removable = 0;

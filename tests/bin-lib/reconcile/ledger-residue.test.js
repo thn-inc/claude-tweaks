@@ -1287,3 +1287,31 @@ test('a deferred-unstaged ledger is judged on blocking rows: classifier keeps it
   assert.strictEqual(classifyLedgerCandidate({ ...base, archivedRunDirNames: ['2026-10-22T000000-record-9001'], runFinished: () => true }), null);
   assert.strictEqual(classifyLedgerCandidate(base), null, 'without runFinished the older rule holds');
 });
+
+// #5637: a ledger an open record cites is proposed for deletion by tidy (with Close rows), so its open rows need
+// a save target exactly as a removable one's do. ledgerResidue itself never removes it.
+test('classifyLocalLedgers: a referenced-by-open-record ledger with open rows carries rows, dirs and runRoot; one without rows carries none', () => {
+  const root = scratchDir('ledger-residue-local-referenced-');
+  fs.mkdirSync(path.join(root, 'docs', 'plans'), { recursive: true });
+  const put = (name, text) => fs.writeFileSync(path.join(root, 'docs', 'plans', name), text);
+  put('2026-10-20-cited-3946-ledger.md', openLedger());
+  put('2026-10-20-cited-settled-ledger.md', ledgerText({ heading: '# Open Items — #14' }));
+  const finished = makeRun(root, RUN, { archived: true });
+  const cite = (n) => [{ number: n, body: 'see 2026-10-20-cited-3946-ledger.md and cited-settled-ledger.md', labels: [] }];
+  const [withRows, settled] = classifyLocalLedgers({ root, runRoot: root, listOpenRecords: () => cite(77) });
+  assert.deepStrictEqual(withRows, {
+    path: 'docs/plans/2026-10-20-cited-3946-ledger.md', reason: 'referenced-by-open-record', records: [77], rows: 2, dirs: [finished], runRoot: root,
+  });
+  assert.deepStrictEqual(settled, { path: 'docs/plans/2026-10-20-cited-settled-ledger.md', reason: 'referenced-by-open-record', records: [77] });
+  // The save target is real: saving through the entry lands the rows in the finished run's directory.
+  const saved = saveOpenRows({ root: withRows.runRoot, ledgerPath: withRows.path, text: openLedger(), dirs: withRows.dirs });
+  assert.deepStrictEqual(saved, { ok: true, dest: path.join(finished, 'ledger.md') });
+});
+
+test('classifyLocalLedgers: a cited ledger with open rows and no run of its own is kept as ledger-has-open-rows — no save target, no Delete', () => {
+  const root = scratchDir('ledger-residue-local-referenced-norun-');
+  fs.mkdirSync(path.join(root, 'docs', 'plans'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'docs', 'plans', 'a-ledger.md'), openLedger('# Open Items — #14'));
+  const [entry] = classifyLocalLedgers({ root, runRoot: root, listOpenRecords: () => [{ number: 3, body: 'a-ledger.md', labels: [] }] });
+  assert.deepStrictEqual(entry, { path: 'docs/plans/a-ledger.md', reason: 'ledger-has-open-rows' });
+});
