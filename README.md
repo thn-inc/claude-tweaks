@@ -82,7 +82,7 @@ a way to wrap an existing marketplace plugin instead of requiring a rewrite.
   wrap-up ──────────────►  Done               ◄───  finishing-a-dev-branch ⚙
      │  calls: reflect
      │         (full)
-                           (deletes ledger, design caches, and plans only under
+                           (removes the ledger from the branch, deletes design caches, and plans only under
                             superpowers-plans-retention: prune-after-wrapup;
                             legacy spec file deleted too — a record-mode build's materialized file
                             is archived on the branch at wrap-up (`archive/{run-id}/`) instead;
