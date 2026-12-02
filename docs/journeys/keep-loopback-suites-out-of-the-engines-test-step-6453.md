@@ -12,7 +12,7 @@ files:
 
 **Persona:** a claude-tweaks maintainer whose factory engine builds items in this repository on their Mac. The engine's Test step runs the project card's `tests.affected` command inside the sandbox, which keeps loopback closed.
 **Goal:** a Test step whose failures are about the item, never about a suite that needs to open a local port, and a list of left-out suites that cannot quietly grow.
-**Entry point:** `.claude-tweaks/project-card.yml`'s `tests.affected` line, `npm test -- --exclude-from tests/loopback-suites.txt`, as the engine runs it for an item.
+**Entry point:** `.claude-tweaks/project-card.yml`'s `tests.affected` line, `npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt`, as the engine runs it for an item.
 **Success state:** the engine's `test · affected` line reflects the item's own tests. Each of the 8 loopback suites is named in `tests/loopback-suites.txt` with the reason it listens, and `tests/engine-loopback-list.test.js` goes red for an entry that does not open loopback.
 
 ## Steps
