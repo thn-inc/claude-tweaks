@@ -52,7 +52,8 @@ function assertFinishOrder(text) {
 
   const step = text.slice(stepAt, finishAt);
   assert.match(step, /delete-ledger --run "\$MULTISPEC_PARENT_DIR" --ledger/);
-  assert.match(step, /zero `open` rows/);
+  assert.match(step, /On `deleted` or `relocated`, commit only that path/);
+  assert.doesNotMatch(step, /zero `open` rows|leave the ledger in place/);
   assert.match(step, /SKIP/);
   assert.match(step, /push/);
 }

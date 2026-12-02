@@ -53,7 +53,7 @@ Phase schema, the full phase table, and the `reason-not-auto` qualifier rules fo
 
 Create a new ledger file. Called by `/claude-tweaks:flow` Step 1 (only when no worktree is ever created for this run — `current-branch` strategy) or `/claude-tweaks:build` on first item (`build/manual-steps.md`'s "If the ledger doesn't exist, create it" still does — Spec Step 2.5's triage), by `build/worktree-setup.md` Step 4.6 or `flow/multi-spec.md`'s "Shared worktree" step 1 (right after the run's worktree exists), or — for a run that will never have a worktree — by `wrap-up/residue-sweep.md`'s preamble on its first finding.
 
-File: `docs/plans/YYYY-MM-DD-{feature}-ledger.md` — or, for a run that will never have a worktree (#3036 — never keyed on `run-state.json`'s momentary lack of a `worktree` field), `{run-dir}/ledger.md`. See `_shared/ledger-format.md`'s Location section for the full condition; this file cites it rather than restating it.
+File: `docs/plans/YYYY-MM-DD-{feature}-ledger.md` — or, for a run that will never have a worktree (#3036 — never keyed on `run-state.json`'s momentary lack of a `worktree` field), `{run-dir}/ledger.md`. See `_shared/ledger-format.md`'s Location section for the full condition; this file cites it rather than restating it. Name every record the run builds as `#N` in the heading, so a ledger that outlives its run is still attributed to it.
 
 ```
 # Open Items — {spec title or design topic}
@@ -103,9 +103,9 @@ The critical gate that prevents dropped work — three phases (Phase 1 fix-exhau
 
 ### Delete
 
-Delete the ledger file after all items are resolved — `node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" delete-ledger --run "$PIPELINE_RUN_DIR"` (#2544; exits 0 on every printed report, and reports `not found` rather than failing when the ledger is already gone). Called at `/claude-tweaks:wrap-up`'s Phase 4 execution step (planned in that phase's cleanup-planning step) — except a multi-spec `auto`/`hybrid` run's shared ledger, which `/claude-tweaks:flow` deletes once in `flow/multispec-review-console.md`'s Shared teardown step 0 (#3420).
+Take the ledger off the branch — `node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" delete-ledger --run "$PIPELINE_RUN_DIR"` (#2544; exits 0 on every printed report, and reports `not found` rather than failing when the ledger is already gone). A ledger with an `open` row, a `deferred` row with nothing staged or recorded, or an unrecognized status is moved to `{run-dir}/ledger.md` (`relocated`) instead of deleted, where `finish-console`, the row writer and the resolve gate read first: the rows stay open and the gate still reports them. Whatever the outcome, the verb logs the one item-2 line. Called at `/claude-tweaks:wrap-up`'s Phase 4 execution step (planned in that phase's cleanup-planning step) — except a multi-spec `auto`/`hybrid` run's shared ledger, which `/claude-tweaks:flow` deletes once in `flow/multispec-review-console.md`'s Shared teardown step 0 (#3420).
 
-Only delete when the resolve gate has passed — all items must have terminal statuses (an incomplete deferral — a `deferred` row naming no staged path or record reference — is not terminal).
+Run it whatever the ledger holds — the resolve gate, not this verb, decides whether rows are resolved (terminal statuses; an incomplete deferral — a `deferred` row naming no staged path or record reference — is not terminal).
 
 ## Standalone Usage
 
