@@ -1277,8 +1277,8 @@ async function runDeleteLedger(argv, deps) {
       let bytes = null;
       let readError = null;
       try { bytes = fs.readFileSync(source); } catch (e) { readError = e; }
-      // A directory keeps today's path (the unlink reports it); any other unreadable file is kept, never deleted unseen.
-      const unreadable = readError !== null && readError.code !== 'EISDIR';
+      // An unreadable ledger (a directory included) is kept, never deleted unseen.
+      const unreadable = readError !== null;
       const records = bytes === null ? [] : require('./lib/wrap-up/pack').ownRecordNumbers(runDir, worktree);
       const blocking = bytes === null
         ? 0

@@ -941,6 +941,9 @@ test('saveOpenRows: a directory outside {root}/.claude-tweaks/pipelines/ is neve
   for (const d of [evil, pipelinesOf(root), escape]) {
     assert.deepStrictEqual(saveOpenRows({ root, ledgerPath: RUN_LEDGER, text: openLedger(), dirs: [d] }), { ok: false, reason: 'no-run-dir' }, d);
   }
+  const gone = path.join(pipelinesOf(root), RUN);
+  assert.deepStrictEqual(saveOpenRows({ root, ledgerPath: RUN_LEDGER, text: openLedger(), dirs: [gone] }), { ok: false, reason: 'run-dir-missing' }, 'an absent run directory is named, and never created');
+  assert.ok(!fs.existsSync(gone));
   assert.ok(!fs.existsSync(path.join(evil, 'ledger.md')));
   assert.ok(!fs.existsSync(path.join(escape, 'ledger.md')));
 });
