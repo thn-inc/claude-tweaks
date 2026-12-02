@@ -528,7 +528,13 @@ function makeTokenGate({ dir, out, now, account, host, tokenKind = 'fixed' }) {
       for (const repo of [...firstNone.keys()]) if (!repos.includes(repo)) firstNone.delete(repo);
       const t = msOf(now);
       for (const repo of repos) {
-        const r = identity.tokenFor(dir, { host, slug: repo, now: t });
+        let r;
+        try { r = identity.tokenFor(dir, { host, slug: repo, now: t }); } catch (err) {
+          // a hand-edited entry that is not owner/name: left out, with no wait (`engine status` says it)
+          if (!err || err.code !== 'ENGINE_REPOSITORIES_INVALID') throw err;
+          skip.add(repo);
+          continue;
+        }
         if (!r.none) {
           events.endWait({ dir, scope: scopeOf(repo), now, account });
           firstNone.delete(repo);

@@ -1051,8 +1051,8 @@ test('the loop\'s client is a router: each client it makes is for one repository
   const made = [];
   const c = loopCli(w, { createGithub: (o) => { made.push(o); return w.github; }, onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
-  assert.ok(made.length > 0, 'the cycle asked a repository');
-  for (const o of made) assert.deepStrictEqual([o.dir, typeof o.slug], [w.dir, 'string'], JSON.stringify(o));
+  assert.deepStrictEqual([...new Set(made.map((o) => o.slug))], [W.SLUG], 'the cycle asked the client of the repository on the list');
+  for (const o of made) assert.strictEqual(o.dir, w.dir, JSON.stringify(o));
 });
 
 test('the loop reads a grant time once: a second cycle with the same queue asks no grant history', async (t) => {
@@ -2155,6 +2155,41 @@ test('on the keychain a failed end of a leftover loop-credential wait caches not
   fs.writeFileSync(file, kept);
   assert.deepStrictEqual([...gate.pass(['acme/a'])], []);
   assert.deepStrictEqual(eventsModule.readWaiting(dir), {});
+});
+
+test('on the keychain an end of a leftover loop-credential wait that fails partway sets nothing: the next pass ends the rest', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  for (const r of ['acme/a', 'acme/b', 'acme/c']) seedCredentialWait(dir, r, c.now);
+  const gate = loop.makeTokenGate({ dir, out: () => {}, now: c.now, account: 'primary', host: 'github.com', tokenKind: 'fixed' });
+  const real = eventsModule.endWait;
+  let ends = 0;
+  eventsModule.endWait = (o) => { if (++ends === 2) throw new Error('the second end failed'); return real(o); };
+  try {
+    assert.throws(() => gate.pass(['acme/a']), /the second end failed/);
+    assert.strictEqual(Object.keys(eventsModule.readWaiting(dir)).length, 2, 'the first was ended, the rest were not');
+    assert.deepStrictEqual([...gate.pass(['acme/a'])], []);
+    assert.deepStrictEqual(eventsModule.readWaiting(dir), {}, 'the next pass ended the rest');
+    const after = ends;
+    gate.pass(['acme/a']);
+    assert.strictEqual(ends, after, 'once they are all ended, no pass ends anything again');
+  } finally {
+    eventsModule.endWait = real;
+  }
+});
+
+test('a repositories.json entry that is not owner/name is left out of the hub\'s passes, with no wait and no throw', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  paths.addRepository(dir, 'acme/a');
+  fs.writeFileSync(path.join(dir, 'repositories.json'), JSON.stringify(['not-a-repository', 'acme/a']));
+  writeComToken(dir, 'acme/a', c.ms);
+  const lines = [];
+  const gate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
+  assert.deepStrictEqual([...gate.pass(['not-a-repository', 'acme/a'])], ['not-a-repository']);
+  c.ms += 2 * 60 * 1000; // past the 90 s
+  assert.deepStrictEqual([...gate.pass(['not-a-repository', 'acme/a'])], ['not-a-repository']);
+  assert.deepStrictEqual([lines, eventsModule.readWaiting(dir)], [[], {}]);
 });
 
 test('a repository that leaves the list before its wait is written gets the 90 s again when it comes back', (t) => {

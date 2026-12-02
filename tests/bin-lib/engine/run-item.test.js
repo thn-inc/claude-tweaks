@@ -1572,3 +1572,33 @@ test('startWait writes record keys beside the event, never in it, and an open wa
   assert.strictEqual(events.startWait({ dir: w.dir, scope: SETUP_SCOPE, event: plain, now, account: 'primary' }).written, true);
   assert.ok(!('failedExpiresAt' in events.readWaiting(w.dir)[SETUP_SCOPE]));
 });
+
+test('a held credential wait prints the line\'s form of its text: the engine folder\'s real path, never <engine folder>', async (t) => {
+  const w = world(t, { hub: true });
+  const file = path.join(w.dir, 'github-tokens', 'note.json');
+  const github = { ...w.github, issue: () => { throw new NoCredentialError(null, { text: `GitHub refused the token in ${file}`, agent: 'ok', failedExpiresAt: tokenNow(w).expiresAt }); } };
+  await go(w, { ctx: { github } });
+  assert.ok(w.events().find((e) => e.kind === 'waiting').text.includes(path.join('<engine folder>', 'github-tokens', 'note.json')), 'the event hides the folder');
+  w.lines.length = 0;
+  const held = await go(w, { ctx: { github } });
+  assert.strictEqual(held.cause, 'credential', JSON.stringify(held));
+  const line = w.lines.find((l) => l.includes('waiting (setup): '));
+  assert.ok(line && line.includes(file) && !line.includes('<engine folder>'), w.lines.join(' | '));
+});
+
+test('a same wait whose event a kill kept from the log is said when it is appended, also with quietWaits', async (t) => {
+  const w = world(t);
+  w.files.delete('.claude-tweaks/project-card.yml');
+  const first = await go(w);
+  assert.deepStrictEqual([first.end, first.reason], ['waiting', 'setup'], JSON.stringify(first));
+  // as a kill after startWait's first write leaves it: recorded, not appended, the event not in the log
+  const waits = events.readWaiting(w.dir);
+  const [scope] = Object.keys(waits);
+  waits[scope].appended = false;
+  fs.writeFileSync(path.join(w.dir, 'waiting.json'), JSON.stringify(waits));
+  fs.writeFileSync(path.join(w.dir, 'events.jsonl'), readText(path.join(w.dir, 'events.jsonl')).split('\n').filter((l) => l && !l.includes(waits[scope].event.key)).map((l) => `${l}\n`).join(''));
+  w.lines.length = 0;
+  await go(w, { deps: { quietWaits: true } });
+  assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1, 'appended once');
+  assert.ok(w.lines.some((l) => l.includes('waiting (setup): ')), w.lines.join(' | '));
+});

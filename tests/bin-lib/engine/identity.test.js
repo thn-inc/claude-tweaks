@@ -221,16 +221,27 @@ test('a token file that is a link or a directory is the general line, never a th
 test('an unreadable token file is the general line, never a thrown fs error', chmodDenialSkip('root reads any file'), () => {
   const dir = hubDir();
   const file = writeToken(dir, undefined, { mode: 0o000 });
-  const r = ask(dir);
-  assert.strictEqual(r.none.reason, 'general');
-  assert.strictEqual(r.none.text, `the GitHub token file for ${REPO} cannot be used. cc-router's agent replaces it on its next pass.`);
-  fs.chmodSync(file, 0o600);
+  try {
+    const r = ask(dir);
+    assert.strictEqual(r.none.reason, 'general');
+    assert.strictEqual(r.none.text, `the GitHub token file for ${REPO} cannot be used. cc-router's agent replaces it on its next pass.`);
+  } finally {
+    fs.chmodSync(file, 0o600);
+  }
 });
 
 test('a token file naming its host in another case is the same host', () => {
   const dir = hubDir();
   writeToken(dir, (o) => ({ ...o, host: 'GitHub.com' }));
   assert.strictEqual(ask(dir).token, TOKEN);
+});
+
+test('a token file naming its repository in another case is the same repository', () => {
+  const dir = hubDir();
+  writeToken(dir, (o) => ({ ...o, repo: 'Acme/Widgets' }));
+  assert.strictEqual(ask(dir).token, TOKEN);
+  writeToken(dir, (o) => ({ ...o, repo: 'acme/gadgets' })); // the control: another name is another repository
+  assert.strictEqual(ask(dir).none.reason, 'other-repository');
 });
 
 test('a mint_failed entry without githubStatus prints no status', () => {

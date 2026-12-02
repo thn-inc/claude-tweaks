@@ -698,7 +698,8 @@ test('every client the engine makes is for one repository or is a router', async
   const period = require(path.join(LIB, 'engine', 'period'));
   period.writePeriod(w3.dir, { v: 1, phase: 0, answers: [{ answer: 'keep', at: new Date(w3.now).toISOString(), carriedOut: false }], phase1: { record: 6, pr: 9, url: `https://github.com/${SLUG}/pull/9`, mergeCommit: null, release: null, sessionAt: null } });
   const m3 = [];
-  await engine.run(['period'], cli(w3, { createGithub: owned(w3, m3) }).deps).catch(() => {});
+  const c3 = cli(w3, { createGithub: owned(w3, m3) });
+  assert.strictEqual(await engine.run(['period'], c3.deps), 1, text(c3.out)); // the period has no loop item yet
   check(m3, w3, 'period');
   assert.deepStrictEqual([...new Set(m3.map((o) => o.slug))], [SLUG], 'period: the client of the repository its call names');
 

@@ -116,7 +116,8 @@ function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
 // The GitHub identity, as the lines after the header and the lines that open the floor (#6457). It reads the identity file,
 // the token files' metadata and the report, never waits and writes nothing. `login` (keychain path) names the fixed token's
 // account, `keychainHolds` says whether the keychain holds the item, `text` is claim.KEYCHAIN_TEXT (the one file that names it).
-// -> { github, setup, noToken (the repositories with no token, which no GitHub read is made for), code }
+// -> { github, setup, noToken (the repositories with no token, which no GitHub read is made for), code, hub (the hub chosen:
+//    a repository off the list has no token either) }
 function identityLines({ dir, now, repos, host, source, login, keychainHolds, text }) {
   const setup = [];
   const noToken = new Set();
@@ -135,10 +136,18 @@ function identityLines({ dir, now, repos, host, source, login, keychainHolds, te
   if (invalid) {
     const first = identity.tokenFor(dir, { host, slug: repos[0] || 'none/none', now });
     setup.push(`setup: ${first.none.text}`);
-    return { github: ['github: no identity · github-identity.json does not validate'], setup, noToken: new Set(repos), code: 0 };
+    return { github: ['github: no identity · github-identity.json does not validate'], setup, noToken: new Set(repos), code: 0, hub: true };
   }
   const ms = files.msOf(now);
-  const rows = repos.map((repo) => ({ repo, got: identity.tokenFor(dir, { host, slug: repo, now: ms }) }));
+  // a hand-edited entry that is not owner/name has no token file: its own "cannot be used" line, never a thrown error
+  const tokenOf = (repo) => {
+    try { return identity.tokenFor(dir, { host, slug: repo, now: ms }); } catch (err) {
+      if (!err || err.code !== 'ENGINE_REPOSITORIES_INVALID') throw err;
+      const text = `the GitHub token file for ${collapse(repo, 100)} cannot be used: it is not owner/name. Fix or remove its line in repositories.json.`;
+      return { none: { reason: 'general', text, row: text } };
+    }
+  };
+  const rows = repos.map((repo) => ({ repo, got: tokenOf(repo) }));
   const first = rows.find((r) => r.got.token !== undefined);
   const word = (r) => {
     if (r.got.token !== undefined) return `good for ${Math.floor((Date.parse(r.got.expiresAt) - ms) / 60000)} min`;
@@ -155,7 +164,7 @@ function identityLines({ dir, now, repos, host, source, login, keychainHolds, te
     github = [base, ...rows.map((r) => `  ${r.repo.padEnd(width)}   ${word(r)}`)];
   }
   if (keychainHolds() === true) setup.push(text.beside);
-  return { github, setup, noToken, code: 0 };
+  return { github, setup, noToken, code: 0, hub: true };
 }
 
 // -> { lines, code }: code 1 when something could not be read. `identity`: identityLines' answer, when the caller has one.
@@ -183,8 +192,10 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const noToken = ident ? ident.noToken : new Set();
   const readable = repos.filter((r) => !noToken.has(r)); // no GitHub read is made for a repository with no token
   const waiting = paused || !live.running ? pause.answersWaiting(dir, () => github) : { items: [], unread: [] };
-  // an item of a repository with no token cannot be read: its setup line says so, so no "could not be read" line repeats it
-  waiting.unread = waiting.unread.filter((u) => { const it = itemOf(u.item); return !(it && noToken.has(it.repo)); });
+  // an item of a repository with no token cannot be read: its setup line says so, so no "could not be read" line repeats it.
+  // On the hub path a repository taken off the list is one: the agent brings it no token.
+  const tokenless = (repo) => noToken.has(repo) || Boolean(ident && ident.hub && !repos.includes(repo));
+  waiting.unread = waiting.unread.filter((u) => { const it = itemOf(u.item); return !(it && tokenless(it.repo)); });
   const answers = waiting.items;
   let code = waiting.unread.length || (ident && ident.code) ? 1 : 0;
 

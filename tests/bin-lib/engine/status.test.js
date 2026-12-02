@@ -19,7 +19,7 @@ const pause = require(path.join(LIB, 'engine', 'pause'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const admitModule = require(path.join(LIB, 'engine', 'admit'));
-const { world, cliDeps: cli, cardText, goodIssue, SLUG, MACHINE, SKILL_DOC } = require('./engine-world');
+const { world, cliDeps: cli, cardText, goodIssue, SLUG, HOST, MACHINE, SKILL_DOC } = require('./engine-world');
 
 const VERSION = JSON.parse(readText(path.join(ROOT, 'plugin', '.claude-plugin', 'plugin.json'))).version;
 const CARD = '.claude-tweaks/project-card.yml';
@@ -934,6 +934,17 @@ test('AC11.2: with two repositories on the list it prints one line for each', ()
   assert.deepStrictEqual(r.asked, [R1], 'the repository with no token is not asked about');
 });
 
+test('a repositories.json entry that is not owner/name is its own cannot-be-used line, never a thrown error', () => {
+  const dir = folder({ repos: [R1, 'not-a-repository'] });
+  putToken(dir, R1);
+  const r = identityStatus(dir);
+  const text = 'the GitHub token file for not-a-repository cannot be used: it is not owner/name. Fix or remove its line in repositories.json.';
+  assert.ok(r.lines.includes(`setup: ${text}`), r.lines.join('\n'));
+  assert.ok(r.lines.includes(`  not-a-repository   no token: ${text}`), r.lines.join('\n'));
+  assert.deepStrictEqual([...r.identity.noToken], ['not-a-repository']);
+  assert.deepStrictEqual(r.asked, [R1]);
+});
+
 test('one repository with a token: one line with its minutes; no usable token anywhere: the head is github: token from the hub', () => {
   const one = folder({ repos: [R1] });
   putToken(one, R1);
@@ -1053,6 +1064,20 @@ test('a waiting line cut at 300 characters is not printed again beside the ident
   assert.ok(full.length > 300);
   fs.writeFileSync(path.join(dir, 'waiting.json'), JSON.stringify({ [`credential:${long}`]: { since: '2026-12-09T11:55:00Z', appended: true, event: { reason: 'setup', text: full } } }));
   assert.strictEqual(identityStatus(dir).lines.filter((l) => l.startsWith('setup: no GitHub token for acme/xxx')).length, 1);
+});
+
+test('a held item of a repository taken off the list is as one with no token: no "could not be read" line, and the code stays 0', async (t) => {
+  const w = world(t, { hub: true });
+  const com = putToken(w.dir, SLUG, (o) => ({ ...o, expiresAt: new Date(w.now + 60 * 60 * 1000).toISOString() })); // the checkout's host is github.com
+  await holdItems(w, [7]);
+  assert.ok(w.cp().held && w.cp().question, 'held with a question');
+  fs.writeFileSync(path.join(w.dir, 'repositories.json'), JSON.stringify([]));
+  for (const f of [com, pathsModule.tokenFile(w.dir, HOST, SLUG)]) fs.rmSync(f); // the agent brings no token for a repository off the list
+  const c = cli(w, { exec: () => ({ code: 44, signal: null, stdout: '', stderr: '', error: 'exited with 44' }) });
+  const code = await engine.run(['status'], c.deps);
+  const out = c.out.join('');
+  assert.ok(!out.includes('could not be read'), out);
+  assert.strictEqual(code, 0, out);
 });
 
 test('a held item of a repository with no token is not read: no "could not be read" line repeats the setup line, and the code stays 0', async (t) => {

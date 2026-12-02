@@ -140,7 +140,7 @@ function tokenFor(dir, { host, slug, now } = {}) {
     return none('unparseable', cannot(`: it does not parse.${AGENT_REPLACES}`), st);
   }
   if (String(value.host).toLowerCase() !== String(host).toLowerCase()) return none('other-host', cannot(`: it names another host.${AGENT_REPLACES}`), st);
-  if (value.repo !== slug) return none('other-repository', cannot(`: it names another repository.${AGENT_REPLACES}`), st);
+  if (String(value.repo).toLowerCase() !== String(slug).toLowerCase()) return none('other-repository', cannot(`: it names another repository.${AGENT_REPLACES}`), st);
   const beyond = shapes.permissionsBeyond(value.permissions);
   if (beyond.length) {
     const which = beyond.length === 1 ? `${beyond[0]}, which is not one of the six` : `${beyond.join(', ')}, which are not among the six`;

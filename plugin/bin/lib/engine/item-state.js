@@ -143,7 +143,8 @@ function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cau
   const fields = mine === MACHINE ? { repo: null, item: null } : mine === 'repo' ? { repo: s.slug, item: null } : { repo: s.slug, item: s.number };
   const why = { ...(cause !== undefined ? { cause } : {}), ...(agent !== undefined ? { agent } : {}) };
   const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, ...why, text: one }, now: s.ctx.now, account: s.account, record });
-  if (wrote.written || !s.deps.quietWaits) s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), room)}${suffix}`);
+  // `healed`: the same wait's event, which a kill kept from the log, was appended now; it is said as a new one is
+  if (wrote.written || wrote.healed || !s.deps.quietWaits) s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), room)}${suffix}`);
   return { end: 'waiting', reason, ...(cause !== undefined ? { cause } : {}), text: one, taken };
 }
 

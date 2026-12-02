@@ -1030,6 +1030,15 @@ test('AC13.1: engine report counts credential waits by the agent\'s word and the
   assert.strictEqual(lines[lines.findIndex((l) => l.startsWith('named by the maintainer, not counted above')) + 1], CRED_ROW(2, 2, 2));
 });
 
+test('credential measure: a wait after chosenAt but before the period\'s first loop item is not counted (the later of the two)', async () => {
+  // chosenAt at minute 0, the period starts at the first loop item (10): the wait at 5 is outside, the wait at 15 inside
+  const events = [planned(1, 10), planned(2, 20), credWait(5, 'ok'), credWait(15, 'ok')];
+  const r = await runOnce(engineFolder({ 'events.jsonl': text(events), ...identityAt(0) }));
+  assert.strictEqual(r.code, 0);
+  const lines = r.text.split('\n');
+  assert.strictEqual(lines[lines.findIndex((l) => l.startsWith('named by the maintainer, not counted above')) + 1], CRED_ROW(1, 0, 2));
+});
+
 test('AC13.1 (K is 0): with no item taken under the hub\'s identity the line is not measured', async () => {
   const events = [planned(1, 0), credWait(15, 'ok')];
   const r = await runOnce(engineFolder({ 'events.jsonl': text(events), ...identityAt(10) }));
