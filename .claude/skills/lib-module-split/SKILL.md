@@ -190,6 +190,16 @@ split so you know the checks bite on your module too.
   back the same things. The existing suites still own behavior.
 - Run it against the base of the split commit, not against a base that already contains other
   edits to the file. Any unrelated edit to a declaration reads as a failed move.
+- Check 3 follows edges only out of the files named on its command line. A cycle that runs
+  through a sibling outside that set is invisible to it. #6387 moved the take-out out of
+  `plugin/bin/lib/engine/accept.js` into `take-out.js` (`89498d26fe`), and check 3 reported no
+  cycle. But `take-out.js` required `./merge` at top level, and `merge.js` lazily required
+  `./accept` inside a function, so the chain ran take-out to merge to accept and back to
+  take-out. The review found it, and `377ea88fe` fixed it by moving `latest` and `PUSH_WAIT`
+  into `facts.js`. Before trusting check 3, list the siblings that require the facade or any
+  new module, lazily too. Grep with the module names, not only the module list:
+  `git grep -nE "require\(['\"]\./(accept|take-out)['\"]\)" -- plugin/bin/lib/engine` finds
+  `merge.js`. Then check whether any new module requires one of those siblings.
 
 ## The stale-location sweep
 
