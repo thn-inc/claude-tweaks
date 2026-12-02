@@ -776,6 +776,26 @@ for (const status of ['BLOCKED', 'NEEDS_CONTEXT']) {
   });
 }
 
+for (const status of ['BLOCKED', 'NEEDS_CONTEXT']) {
+  test(`check-parts: prose plus STATUS: ${status} is reader-not-done, not malformed-reply`, (t) => {
+    const reply = path.join(scratch(t), 'reply.txt');
+    fs.writeFileSync(reply, `I could not read the storyboard file.\n\nSTATUS: ${status}\n`);
+    const r = call(['check-parts', '--folder', PC_DIR, '--units', pc('units-agree.json'), '--reply', reply], '/');
+    assert.strictEqual(r.code, 1);
+    const out = JSON.parse(r.stdout);
+    assert.strictEqual(out.reason, 'reader-not-done');
+    assert.strictEqual(out.status, status);
+  });
+}
+
+test('check-parts: prose plus STATUS: DONE is still malformed-reply', (t) => {
+  const reply = path.join(scratch(t), 'reply.txt');
+  fs.writeFileSync(reply, 'I looked and all is well.\n\nSTATUS: DONE\n');
+  const r = call(['check-parts', '--folder', PC_DIR, '--units', pc('units-agree.json'), '--reply', reply], '/');
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(JSON.parse(r.stdout).reason, 'malformed-reply');
+});
+
 test('check-parts still passes DONE_WITH_CONCERNS, findings or not', (t) => {
   const reply = path.join(scratch(t), 'reply.txt');
   fs.writeFileSync(reply, 'NO FINDINGS\n\nSTATUS: DONE_WITH_CONCERNS\n');
