@@ -3,7 +3,9 @@
 // pull request, its CI, an issue's events and comments, and a commenter's repository permission. Every call goes through
 // `github.api(args)` (claim.js's createGithub): this file loads no process module, names no token and builds no host.
 //  - A read throws GithubError(what, detail, { status, failure }) when GitHub refused or answered with text that is not
-//    JSON; a write returns { ok: true, ... } | { ok: false, detail } and never throws for GitHub's refusal.
+//    JSON; a write returns { ok: true, ... } | { ok: false, detail } and never throws for GitHub's refusal, except a
+//    refusal of the credential (GitHub's 401 or the integration 403): `github.api` throws NoCredentialError for it, read
+//    or write, and it passes through.
 //  - A paginated read passes `-q '.[]'` (or the array's name) so every item is one JSON value on its own line: the
 //    listBranches pattern in claim.js.
 //  - A slug is checked with claim.js's rule and every path segment taken from a name is encoded.

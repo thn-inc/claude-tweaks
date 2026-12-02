@@ -1098,3 +1098,47 @@ test('updateFromBase refuses a working copy that is not on the branch, before an
   assert.throws(() => up(w, r), { name: 'WorkspaceError', code: 'git-failed' });
   assert.deepStrictEqual(w.calls.slice(before).filter((c) => ['fetch', 'merge'].includes(sub(c))), []);
 });
+
+// GitHub's 401 on a git call (#6457): git's authentication failure on the hub path is the credential fault.
+const enginePaths = require(path.join(LIB, 'engine', 'paths'));
+const { readText } = require('../../helpers/read-skill');
+const HUB_TOKEN = 'example-hub-token-not-real-0001';
+const EXAMPLES = path.join(LIB, '..', '..', 'engine', 'examples');
+const GIT_401 = 'fatal: could not read Username for \'https://github.com\': terminal prompts disabled\n';
+
+// A hub client over an engine folder in the world's root, holding a token file for SLUG at HOST.
+function hubGithub(w) {
+  const dir = path.join(w.root, 'engine');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(enginePaths.identityFile(dir), readText(path.join(EXAMPLES, 'github-identity.json')), { mode: 0o600 });
+  const file = enginePaths.tokenFile(dir, HOST, SLUG);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const token = { ...JSON.parse(readText(path.join(EXAMPLES, 'github-token.json'))), host: HOST, repo: SLUG, login: 'example-app[bot]', token: HUB_TOKEN, expiresAt: '2026-12-09T13:00:00Z' };
+  fs.writeFileSync(file, JSON.stringify(token), { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+  const github = createGithub({ exec: run, env: { PATH: process.env.PATH, HOME: w.home }, platform: 'darwin', host: HOST, slug: SLUG, dir, now: () => new Date('2026-12-09T12:00:00Z') });
+  return { github, file };
+}
+const present = (file) => { try { fs.lstatSync(file); return true; } catch { return false; } };
+
+test('AC18.1, AC18.2: a push refused by git\'s authentication failure on the hub path throws NoCredentialError and removes the token file; a push refused for another reason is the push-failed value it is today', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const hub = hubGithub(w);
+  const pushes = [];
+  const pushing = (stderr) => (f, a, o) => {
+    if (f !== 'git' || sub({ args: a }) !== 'push') return w.exec(f, a, o);
+    pushes.push(o.env);
+    return { code: stderr === GIT_401 ? 128 : 1, signal: null, stdout: '', stderr, error: 'exited' };
+  };
+  // another refusal: the value it is today, the token file left alone
+  const refused = ws.push({ exec: pushing('remote: error: GH006: Protected branch update failed\n'), github: hub.github, workDir: r.workDir, branch: r.branch });
+  assert.deepStrictEqual([refused.pushed, refused.code], [false, 'push-failed']);
+  assert.match(refused.detail, /GH006/);
+  assert.ok(present(hub.file));
+  // git's authentication failure: the credential fault, and the refused token's file is gone
+  assert.throws(() => ws.push({ exec: pushing(GIT_401), github: hub.github, workDir: r.workDir, branch: r.branch }), (e) => e.name === 'NoCredentialError' && e.cause === 'credential' && e.failedExpiresAt === '2026-12-09T13:00:00Z' && /^GitHub refused the token for acme\/widgets at 12:00 \(401\)\. The engine removed that token file;/.test(e.message));
+  assert.ok(!present(hub.file));
+  // the control: both pushes carried the hub's token
+  assert.deepStrictEqual(pushes.map((e) => e.GIT_CONFIG_VALUE_0), Array(2).fill(`Authorization: Basic ${Buffer.from(`x-access-token:${HUB_TOKEN}`).toString('base64')}`));
+});

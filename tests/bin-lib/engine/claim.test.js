@@ -518,8 +518,8 @@ test('issue() reads gh\'s own line on stderr as text only when stdout holds no e
     const e = issueError(answering(world(), gql(stdout, 'gh: HTTP 502 Bad Gateway')));
     assert.deepStrictEqual([e.status, e.failure], [null, 'network-failure'], JSON.stringify(stdout));
   }
-  const e3 = issueError(answering(world(), gql({ message: 'Bad credentials', status: '401' }, 'gh: Bad credentials (HTTP 401)')));
-  assert.deepStrictEqual([e3.status, e3.failure], [401, 'permission-denied']);
+  // a 401 is the credential fault (AC17 wins over AC1: one fault wherever it falls)
+  assert.throws(() => gh(answering(world(), gql({ message: 'Bad credentials', status: '401' }, 'gh: Bad credentials (HTTP 401)'))).issue(SLUG, 7), (e) => e.name === 'NoCredentialError');
   const e4 = issueError(answering(world(), { code: null, signal: null, stdout: '', stderr: '', error: 'ENOENT' }));
   assert.strictEqual(e4.failure, 'gh-absent');
 });
@@ -643,6 +643,7 @@ test('exec.run: never throws, never inherits stdin, reports the exit and the fai
 const fs = require('node:fs');
 const os = require('node:os');
 const { readText } = require('../../helpers/read-skill');
+const { chmodDenialSkip } = require('../../helpers/root');
 const identity = require(path.join(LIB, 'engine', 'identity'));
 const paths = require(path.join(LIB, 'engine', 'paths'));
 const pulls = require(path.join(LIB, 'engine', 'pulls'));
@@ -1048,4 +1049,163 @@ test('Proof(auth): on the hub path the token is in no argv, no returned or throw
     const text = readText(f);
     assert.ok(!text.includes(HUB_TOKEN) && !text.includes(b64Of(HUB_TOKEN)), f);
   }
+});
+
+// GitHub's 401 and the integration 403 are the credential fault (#6457). The fixtures are gh's probed output: a 401 on
+// REST and GraphQL alike, and (shape only) the integration 403 on REST, and on GraphQL as a FORBIDDEN entry.
+const fail = (stderr, stdout = '') => ({ code: 1, signal: null, stdout, stderr, error: 'exited with 1' });
+const R401 = fail('gh: Bad credentials (HTTP 401)\n', '{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest","status":"401"}');
+const R403_INTEGRATION = fail('gh: Resource not accessible by integration (HTTP 403)\n', '{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest","status":"403"}');
+const GQL_403_INTEGRATION = fail('gh: Resource not accessible by integration\n', '{"data":null,"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}');
+const LABELS = ['repos/acme/widgets/issues/7/labels'];
+const REMOVED_401 = 'GitHub refused the token for acme/widgets at 12:00 (401). The engine removed that token file; cc-router\'s agent brings a new one on its next pass.';
+const KEPT_401 = 'GitHub refused the token for acme/widgets at 12:00 (401). The token file already holds a newer one, which the next try uses.';
+const keychainRefused = (status) => `GitHub refused the keychain's fixed token (claude-tweaks-engine-github) at 12:00 (${status}). Store a token GitHub accepts there; the step is tried again once the engine has been started again.`;
+const tokenFileText = (dir) => { try { return readText(paths.tokenFile(dir, HUB_HOST, SLUG)); } catch { return null; } };
+const heldToken = (dir) => { const t = tokenFileText(dir); return t === null ? null : JSON.parse(t).token; };
+const BOTH_CALLS = [['api', (g) => g.api(LABELS)], ['issue', (g) => g.issue(SLUG, 7)]];
+
+test('AC6.1, AC6.2: a 401 on the hub path throws NoCredentialError and removes the token file only while it holds the refused token', () => {
+  for (const [name, call] of BOTH_CALLS) {
+    const h = hubClient({ answer: () => R401 });
+    assert.strictEqual(heldToken(h.dir), HUB_TOKEN); // the control: the file is there before the call
+    const err = thrown(() => call(h.github));
+    assert.ok(err instanceof claim.NoCredentialError, `${name}: ${err && err.message}`);
+    assert.strictEqual(err.message, REMOVED_401, name);
+    assert.strictEqual(err.cause, 'credential');
+    assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
+    assert.strictEqual(typeof err.agent, 'string');
+    assert.strictEqual(err.agent, identity.agentWord(h.dir, SLUG, { now: HUB_NOW }));
+    assert.strictEqual(tokenFileText(h.dir), null, `${name}: the refused token's file is gone`);
+    // the agent wrote the next token while the call was out: that file stays
+    const k = hubClient({ answer: () => { writeTokenFile(k.dir, { token: HUB_TOKEN_2 }); return R401; } });
+    const kept = thrown(() => call(k.github));
+    assert.ok(kept instanceof claim.NoCredentialError, `${name}: ${kept && kept.message}`);
+    assert.strictEqual(kept.message, KEPT_401, name);
+    assert.strictEqual(kept.failedExpiresAt, '2026-12-09T13:00:00Z');
+    assert.strictEqual(heldToken(k.dir), HUB_TOKEN_2, `${name}: the newer token's file stays`);
+  }
+});
+
+test('a 401 whose token file cannot be removed is still the credential fault, and says the file stayed', chmodDenialSkip('root unlinks anywhere'), () => {
+  const h = hubClient({ answer: () => { fs.chmodSync(path.dirname(paths.tokenFile(h.dir, HUB_HOST, SLUG)), 0o500); return R401; } });
+  const folder = path.dirname(paths.tokenFile(h.dir, HUB_HOST, SLUG));
+  try {
+    const err = thrown(() => h.github.api(LABELS));
+    assert.ok(err instanceof claim.NoCredentialError, String(err && err.message));
+    assert.strictEqual(err.message, 'GitHub refused the token for acme/widgets at 12:00 (401). The engine could not remove that token file: removing it by hand brings a new one within a minute; otherwise cc-router\'s agent replaces it at its next renewal, within 30 minutes.');
+    assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
+    assert.strictEqual(heldToken(h.dir), HUB_TOKEN); // the unlink was refused: the file is still there
+  } finally {
+    fs.chmodSync(folder, 0o700);
+  }
+});
+
+test('AC6.3: the integration 403 throws NoCredentialError and leaves the file', () => {
+  for (const [name, call, answer, where] of [
+    ['REST', (g) => g.api(LABELS), R403_INTEGRATION, LABELS[0]],
+    ['GraphQL', (g) => g.issue(SLUG, 7), GQL_403_INTEGRATION, 'graphql'],
+    ['GraphQL, the entry alone', (g) => g.issue(SLUG, 7), fail('', GQL_403_INTEGRATION.stdout), 'graphql'],
+  ]) {
+    const h = hubClient({ answer: () => answer });
+    const err = thrown(() => call(h.github));
+    assert.ok(err instanceof claim.NoCredentialError, `${name}: ${err && err.message}`);
+    assert.strictEqual(err.message, `GitHub refused a call the six permissions do not cover (403, ${where}). This is a defect of the engine: report it. The item waits at its checkpoint.`, name);
+    assert.strictEqual(err.cause, 'credential');
+    assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
+    assert.strictEqual(err.agent, identity.agentWord(h.dir, SLUG, { now: HUB_NOW }));
+    assert.strictEqual(heldToken(h.dir), HUB_TOKEN, `${name}: the file stays`);
+  }
+});
+
+test('AC6.4: a 403 rate limit, a 403 Forbidden, a 404 and a 502 stay the GithubError they are today', () => {
+  for (const [name, answer, status, failure] of [
+    ['403 rate limit', fail('gh: API rate limit exceeded for installation ID 1. (HTTP 403)\n'), null, 'network-failure'],
+    ['403 Forbidden', fail('gh: Forbidden (HTTP 403)\n', '{"message":"Forbidden","status":"403"}'), 403, 'permission-denied'],
+    ['404', fail('gh: Not Found (HTTP 404)\n', '{"message":"Not Found","status":"404"}'), 404, null],
+    ['502', fail('gh: HTTP 502: Bad Gateway\n'), null, 'network-failure'],
+  ]) {
+    const h = hubClient({ answer: () => answer });
+    const r = h.github.api(LABELS);
+    assert.deepStrictEqual([r.stdout, r.status, r.failure], [null, status, failure], name);
+    assert.ok(thrown(() => h.github.defaultBranch(SLUG)) instanceof claim.GithubError, name);
+    const e = thrown(() => h.github.issue(SLUG, 7));
+    assert.ok(e instanceof claim.GithubError, `${name}: ${e && e.message}`);
+    assert.strictEqual(heldToken(h.dir), HUB_TOKEN, `${name}: the file stays`);
+  }
+});
+
+test('AC16.2: with a token lacking checks the client throws nothing until the 403, which names checks', () => {
+  let refuse = false;
+  const h = hubClient({
+    file: { change: (o) => { const p = { ...o.permissions }; delete p.checks; return { ...o, permissions: p }; } },
+    answer: () => (refuse ? R403_INTEGRATION : null),
+  });
+  assert.strictEqual(h.github.api(LABELS).failure, null);
+  refuse = true;
+  const err = thrown(() => h.github.api(['repos/acme/widgets/commits/abc/check-runs']));
+  assert.ok(err instanceof claim.NoCredentialError, String(err && err.message));
+  assert.strictEqual(err.message, identity.missingText('acme/widgets', ['checks']));
+  assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
+  assert.ok(tokenFileText(h.dir) !== null, 'the file stays');
+});
+
+test('AC17.1, AC17.2: on the keychain path a 401 and the integration 403 throw NoCredentialError naming the keychain\'s fixed token, and no file is removed', () => {
+  for (const [name, call, answer, status] of [
+    ['api 401', (g) => g.api(LABELS), R401, 401],
+    ['issue 401', (g) => g.issue(SLUG, 7), R401, 401],
+    ['api 403', (g) => g.api(LABELS), R403_INTEGRATION, 403],
+    ['issue 403', (g) => g.issue(SLUG, 7), GQL_403_INTEGRATION, 403],
+  ]) {
+    const k = hubClient({ identity: false }); // the keychain chosen; a hub token file planted all the same
+    const w = world();
+    w.hook = () => answer;
+    const g = claim.createGithub({ exec: w.exec, env: {}, platform: 'darwin', host: HUB_HOST, slug: SLUG, dir: k.dir, now: () => new Date(HUB_NOW) });
+    const err = thrown(() => call(g));
+    assert.ok(err instanceof claim.NoCredentialError, `${name}: ${err && err.message}`);
+    assert.strictEqual(err.message, keychainRefused(status), name);
+    assert.strictEqual(err.cause, 'credential');
+    assert.strictEqual(err.noItem, false);
+    assert.ok(!('agent' in err) && !('failedExpiresAt' in err), name);
+    assert.strictEqual(heldToken(k.dir), HUB_TOKEN, `${name}: the planted file is still there`);
+  }
+  // a client with no engine folder is the keychain too
+  const w = world();
+  w.hook = () => R401;
+  assert.strictEqual(thrown(() => gh(w, { now: () => new Date(HUB_NOW) }).api(LABELS)).message, keychainRefused(401));
+});
+
+test('the words "Resource not accessible by integration" inside an issue body on stdout are not a credential fault', () => {
+  const words = 'Resource not accessible by integration';
+  const data = { repository: { issue: partialIssue(`${words}\ngh: ${words} (HTTP 403)`) } };
+  for (const answer of [
+    gql({ data, errors: [{ type: 'SERVICE_UNAVAILABLE', path: ['repository', 'issue'], message: 'Service unavailable' }] }, 'gh: Service unavailable'),
+    gql({ data, errors: [{ type: 'FORBIDDEN', path: ['repository', 'issue'], message: `the body says ${words}` }] }, 'gh: Forbidden'),
+    gql({ message: `${words} (HTTP 401)` }, 'gh: HTTP 502 Bad Gateway'),
+  ]) {
+    const h = hubClient({ answer: () => answer });
+    const e = thrown(() => h.github.issue(SLUG, 7));
+    assert.ok(e instanceof claim.GithubError, String(e && e.message));
+    assert.strictEqual(heldToken(h.dir), HUB_TOKEN);
+  }
+  // nor on a REST answer's stdout
+  const h = hubClient({ answer: () => fail('gh: Not Found (HTTP 404)\n', JSON.stringify({ message: `${words} (HTTP 403)` })) });
+  assert.strictEqual(h.github.api(LABELS).status, 404);
+});
+
+test('checkGit: git\'s authentication failure after a remote call is the 401; anything else, and a local call, returns', () => {
+  const GIT_401 = { code: 128, signal: null, stdout: '', stderr: 'fatal: could not read Username for \'https://github.com\': terminal prompts disabled\n', error: 'exited with 128' };
+  const h = hubClient();
+  const env = h.github.gitEnv();
+  assert.strictEqual(h.github.checkGit({ ...GIT_401, stderr: 'remote: error: GH006: Protected branch update failed\n' }, env), undefined);
+  assert.strictEqual(h.github.checkGit(GIT_401, h.github.gitEnv({ remote: false })), undefined); // no pick: nothing to judge
+  assert.strictEqual(heldToken(h.dir), HUB_TOKEN);
+  const err = thrown(() => h.github.checkGit(GIT_401, env));
+  assert.ok(err instanceof claim.NoCredentialError, String(err && err.message));
+  assert.strictEqual(err.message, REMOVED_401);
+  assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
+  assert.strictEqual(tokenFileText(h.dir), null);
+  const k = hubClient();
+  const other = thrown(() => k.github.checkGit({ ...GIT_401, stderr: 'remote: Invalid username or token.\nfatal: Authentication failed for \'https://github.com/acme/widgets.git/\'\n' }, k.github.gitEnv()));
+  assert.strictEqual(other && other.message, REMOVED_401);
 });
