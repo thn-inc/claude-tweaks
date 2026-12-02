@@ -10,11 +10,14 @@
 //    is updated under it.
 //  - listCandidates / orderCandidates: the queue, read from labels and grant times, never an issue body.
 //  - makePicker: one cycle's choice over that queue, with the caller's cooldown and waited sets kept across cycles.
+//  - makeRepoGate: whether the loop may take an item in a repository at all (#6455, loopMayTake), asked by the picker and by
+//    engine.js's nextItem for an item the loop holds.
 //  - runLoop: the verb. It holds the lock for its whole life and runs `engine once`'s turn (engine.js's engineMain, handed in:
 //    this module never requires engine.js) once a cycle, with a picker, a halt and no named items of its own.
 const fs = require('node:fs');
 const os = require('node:os');
 const claim = require('./claim');
+const events = require('./events');
 const issues = require('./issues');
 const paths = require('./paths');
 const pulls = require('./pulls');
@@ -139,8 +142,9 @@ const keyOf = (item) => `${item.repo}#${item.number}`;
 // row>) belong to the caller and outlive it. `stayUp`: the waits a turn stays up for (engine.js's STAY_UP). `ended` cools a
 // key this picker handed out after a refusal or a fault, and an item the item folders hand the turn (`named: false`, not
 // picked) after a wait the turn does not stay up for or a fault that did not stop the engine: either would come back every
-// cycle. A named item is never cooled.
-function makePicker({ items, cooldown, waited, strikes = new Map(), stayUp = new Set(), now }) {
+// cycle. A named item is never cooled. `may(repo)`: the gate of the run (makeRepoGate), asked last, so a repository is
+// asked only when it has an item to hand out; the default lets every repository through (runLoop always hands one in).
+function makePicker({ items, cooldown, waited, strikes = new Map(), stayUp = new Set(), now, may = () => true }) {
   const usedRepos = new Set();
   const picked = new Set();
   let progress = false;
@@ -156,7 +160,7 @@ function makePicker({ items, cooldown, waited, strikes = new Map(), stayUp = new
       for (const [key, until] of cooldown) if (until <= t) cooldown.delete(key); // every cooldown that is over, a candidate now or not
       for (const item of items) {
         const key = keyOf(item);
-        if (usedRepos.has(item.repo) || !free(key) || cooldown.has(key)) continue;
+        if (usedRepos.has(item.repo) || !free(key) || cooldown.has(key) || !may(item.repo)) continue;
         usedRepos.add(item.repo);
         picked.add(key);
         return { repo: item.repo, number: item.number };
@@ -258,6 +262,7 @@ async function runLoop(args, deps, engine) {
     let pauseSaid = null; // the `at` of the pause whose lines were printed
     let retrySaid = ''; // the lines the last pause-comment retry printed
     const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
+    const gate = makeRepoGate({ dir, out, now: deps.now, account: events.accountName(deps.env).name });
     for (;;) {
       const paused = pause.readPause(dir);
       if (paused) {
@@ -280,6 +285,7 @@ async function runLoop(args, deps, engine) {
       if (halt()) return exit(); // a version that changed while it slept: no further read
       // a client per cycle, as workLoop makes one per turn: its token is read again, so a rotated credential is taken up
       const github = deps.createGithub({ host: HUB });
+      const mayTake = gate.cycle(github);
       let list;
       try { list = listCandidates({ github, dir, grants }); } catch (err) {
         list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]) };
@@ -287,10 +293,10 @@ async function runLoop(args, deps, engine) {
       for (const repo of [...noted.keys()]) if (!list.notes.has(repo)) noted.delete(repo);
       for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
 
-      const picker = makePicker({ items: list.items, cooldown, waited, strikes, stayUp, now: deps.now });
+      const picker = makePicker({ items: list.items, cooldown, waited, strikes, stayUp, now: deps.now, may: mayTake });
       const turn = await engine.engineMain({
         deps, out, dir, slug: null, host: HUB, numbers: [], boot, said: true,
-        loop: { pick: picker.pick, ended: picker.ended, quiet: picker.quiet, cooling: picker.cooling, halt },
+        loop: { pick: picker.pick, ended: picker.ended, quiet: picker.quiet, cooling: picker.cooling, halt, may: mayTake },
       });
       if (turn.signal) return turn.code;
       const now = pause.readPause(dir);
@@ -337,8 +343,63 @@ function loopMayTake({ github, slug, tokenKind, login = (g) => pulls.viewerLogin
   }
 }
 
+// The run's gate over loopMayTake -> { cycle(github) -> may(repo) -> boolean }. `ok` and `refused` are kept for the run;
+// `unreadable` for the pass (one `cycle`) only, so a pass reads a repository's permission at most once however often the
+// picker or engine.js's nextItem asks. The login is read once per run, from the first read that succeeds. A refusal is
+// the repository's setup wait (scope loop-admin:), written and printed once; an unreadable streak is said once and becomes
+// a setup wait (scope loop-unreadable:) after UNREADABLE_WAIT_MS; `ok` ends both.
+function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
+  const verdicts = new Map();
+  const unreadableSince = new Map();
+  const saidUnreadable = new Set();
+  let me = null;
+  const login = (github) => {
+    if (me === null) me = pulls.viewerLogin(github);
+    return me;
+  };
+  const wait = (scope, repo, text) => {
+    const { written } = events.startWait({ dir, scope, event: { kind: 'waiting', repo, item: null, reason: 'setup', text }, now, account });
+    if (written) out(`waiting (setup): ${text}`);
+  };
+  const endWait = (scope) => events.endWait({ dir, scope, now, account });
+  return {
+    cycle(github) {
+      const unreadableNow = new Set();
+      return (repo) => {
+        if (verdicts.has(repo)) return verdicts.get(repo) === 'ok';
+        if (unreadableNow.has(repo)) return false;
+        const r = loopMayTake({ github, slug: repo, tokenKind, login });
+        if (r.verdict === 'ok') {
+          verdicts.set(repo, 'ok');
+          endWait(`${ADMIN_SCOPE_PREFIX}${repo}`);
+          endWait(`${UNREADABLE_SCOPE_PREFIX}${repo}`);
+          unreadableSince.delete(repo);
+          saidUnreadable.delete(repo);
+          return true;
+        }
+        if (r.verdict === 'refused') {
+          verdicts.set(repo, 'refused');
+          endWait(`${UNREADABLE_SCOPE_PREFIX}${repo}`);
+          wait(`${ADMIN_SCOPE_PREFIX}${repo}`, repo, r.text);
+          return false;
+        }
+        unreadableNow.add(repo);
+        const t = now().getTime();
+        if (!unreadableSince.has(repo)) unreadableSince.set(repo, t);
+        if (!saidUnreadable.has(repo)) {
+          saidUnreadable.add(repo);
+          out(`${repo}: the permission of the engine's own login there could not be read from GitHub; nothing is taken there this pass`);
+        }
+        const since = unreadableSince.get(repo);
+        if (t - since >= UNREADABLE_WAIT_MS) wait(`${UNREADABLE_SCOPE_PREFIX}${repo}`, repo, unreadableWaitText(repo, new Date(since).toISOString()));
+        return false;
+      };
+    },
+  };
+}
+
 module.exports = {
   PLUGIN_KEY, POLL_MS, COOLDOWN_MS, COOLDOWN_MAX_MS, WATCHED_ENV, USAGE_RUN,
   readInstalledVersion, orderCandidates, listCandidates, makePicker, runLoop,
-  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText, loopMayTake,
+  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText, loopMayTake, makeRepoGate,
 };

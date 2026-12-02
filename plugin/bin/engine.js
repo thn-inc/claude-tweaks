@@ -296,11 +296,13 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       // an item at Accept is read like a held item with a question (#6387, accept.js): on every start and once a minute
       if (m && idle && checkpoint.phaseOf(cp) === 'accept' && !settled.has(cp.item) && !waiting.has(cp.item) && !asked.has(cp.item)) {
         const entry = named.find((e) => e.repo === m[1] && e.number === Number(m[2]));
+        if (loop && loop.may && !loop.may(m[1])) continue;
         return { repo: m[1], number: Number(m[2]), named: false, host: entry ? entry.host || HUB : null };
       }
       if (!m || idle || settled.has(cp.item) || waiting.has(cp.item) || asked.has(cp.item)) continue;
       if (loop && loop.cooling(cp.item)) continue; // its last turn ended in a wait or a fault it would meet again (a held one carrying out an answer too); a turn that ends held clears it
       const entry = named.find((e) => e.repo === m[1] && e.number === Number(m[2]));
+      if (loop && loop.may && !loop.may(m[1])) continue;
       return { repo: m[1], number: Number(m[2]), named: false, host: entry ? entry.host || HUB : null };
     }
     const free = (key) => !settled.has(key) && !waiting.has(key) && !queued.has(key);
