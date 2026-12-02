@@ -217,6 +217,9 @@ test('readAt must be an ISO date-time with Z or an offset', () => {
   for (const bad of ['yesterday-ish 1', '12/1/2026 11:00', '2026-12-01T09:59:00', '2026-12-01', '2026-12-01 09:59:00Z']) {
     assert.strictEqual(read(setup(good({ readAt: bad }))).reason, 'unreadable', bad);
   }
+  const impossible = read(setup(good({ readAt: '2026-02-30T00:00:00Z' })));
+  assert.strictEqual(impossible.reason, 'unreadable');
+  assert.match(impossible.message || JSON.stringify(impossible), /readAt is not an ISO date-time with a zone/);
   assert.strictEqual(read(setup(good({ readAt: '2026-12-01T10:59:00+01:00' }))).ok, true);
   assert.strictEqual(read(setup(good({ readAt: '2026-12-01T09:59:30.250Z' }))).ok, true);
 });

@@ -25,6 +25,11 @@ const SHAPE_ROWS = {
   weights: { list: S.WEIGHTS_REQUIRED, version: 'v' },
   'model weights': { list: S.MODEL_WEIGHT_REQUIRED, version: '—' },
   allowance: { list: S.ALLOWANCE_REQUIRED, version: 'v' },
+  'github identity': { list: S.GITHUB_IDENTITY_REQUIRED, version: 'v' },
+  'github token file': { list: S.TOKEN_FILE_REQUIRED, version: 'v' },
+  'github token report': { list: S.TOKEN_REPORT_REQUIRED, version: 'v' },
+  'report entry': { list: S.REPORT_ENTRY_REQUIRED, version: '—' },
+  'refused report entry': { list: S.REFUSED_ENTRY_REQUIRED, version: '—' },
   'allowance.reserve': { list: S.RESERVE_REQUIRED, version: '—' },
   'project card': { list: S.PROJECT_CARD_REQUIRED, version: 'card' },
   'project card tests': { list: S.PROJECT_CARD_SECTIONS.tests, version: '—' },
@@ -74,11 +79,14 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'A worker block requires:'), [...S.WORKER_REQUIRED], 'worker block');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Refused reasons:'), [...S.REFUSED_REASONS], 'refused reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting reasons:'), [...S.WAITING_REASONS], 'waiting reasons');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting causes:'), [...S.WAIT_CAUSES], 'waiting causes');
+  assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Waiting agent:'), [...S.WAIT_AGENT], 'waiting agent');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause by:'), [...S.PAUSE_BY], 'pause by');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Pause reasons:'), [...S.PAUSE_REASONS], 'pause reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Held reasons:'), [...S.HELD_REASONS], 'held reasons');
   assert.deepStrictEqual(lineNames(text, 'Event kinds', 'Sent-back reasons:'), [...S.SENT_BACK_REASONS], 'sent-back reasons');
   const kindsText = section(text, 'Event kinds').join('\n');
+  assert.ok(kindsText.includes('`agent` is allowed only beside `cause`'), 'the document states the waiting agent rule');
   assert.ok(kindsText.includes('`item` is null for an event about a repository'), 'the document states the null-item rule');
   assert.ok(kindsText.includes('`repo` and `item` are both null for an event about the machine'), 'the document states the machine rule');
   assert.ok(kindsText.includes('A null `repo` with an `item` fails.'), 'the document states that a null repo with an item fails');
@@ -98,6 +106,12 @@ function assertDocMatchesCode(text) {
   assert.deepStrictEqual(lineNames(text, 'Required fields', 'Token kinds:'), [...S.TOKEN_KINDS], 'token kinds');
   assert.deepStrictEqual(lineNames(text, 'Required fields', 'Finding states:'), [...S.FINDING_STATES, 'filed #N'], 'finding states');
   assert.deepStrictEqual(lineNames(text, 'Required fields', 'Card statuses:'), [...S.CARD_STATUSES], 'card statuses');
+  assert.deepStrictEqual(lineNames(text, 'Required fields', 'GitHub identity sources:'), [...S.GITHUB_IDENTITY_SOURCES], 'github identity sources');
+  assert.deepStrictEqual(lineNames(text, 'Required fields', 'Permission levels:'), [...S.PERMISSION_LEVELS], 'permission levels');
+  assert.deepStrictEqual(lineNames(text, 'Required fields', 'Engine permissions:'), Object.entries(S.ENGINE_PERMISSIONS).map(([k, v]) => `${k}: ${v}`), 'engine permissions');
+  assert.deepStrictEqual(lineNames(text, 'Required fields', 'Report machine:'), [...S.REPORT_MACHINE], 'report machine');
+  assert.deepStrictEqual(lineNames(text, 'Required fields', 'Report list:'), [...S.REPORT_LIST], 'report list');
+  assert.deepStrictEqual(lineNames(text, 'Required fields', 'Report states:'), [...S.REPORT_STATES], 'report states');
   assert.deepStrictEqual(lineNames(text, 'Required fields', 'Engine values:'), [...S.ENGINE_VALUES], 'engine values');
   const fields = section(text, 'Required fields').join('\n');
   assert.ok(fields.includes('merge-grants-from is a YYYY-MM-DD date'), 'the document states the merge-grants-from format');
@@ -128,9 +142,21 @@ test('AC5.1: the document names every decided shared-file path', () => {
     '.claude-tweaks/project-card.yml', '~/.claude-tweaks/engine/', 'events.jsonl', 'allowance.json', 'weights.json',
     'baseline.json', '`lock`', 'items/{repository name}-{issue number}/', 'checkpoint.json', 'handoff-card.txt',
     'findings.json', 'workers/', 'pause.json',
+    'github-identity.json', 'github-tokens/{host}/{owner}/{name}.json', 'github-tokens/report.json',
   ]) {
     assert.ok(paths.includes(p), `the Paths section names ${p}`);
   }
+});
+
+test('AC8.1: the document states the hub-credential shapes\' change rules and field rules', () => {
+  const text = docText();
+  const versions = section(text, 'Versions and change').join('\n');
+  for (const s of ['`githubIdentity`, `githubToken`, `githubTokenReport` and `repositories` follow these rules', 'a change of type or meaning is a new field, never the old name under a new `v`', 'The release that first carries these four examples is the named release']) assert.ok(versions.includes(s), s);
+  const fields = section(text, 'Required fields').join('\n');
+  for (const s of ['is a string in ISO 8601 with a time zone', 'may name any permission, each `read` or `write`', '`no-entry`: a report written in the last 3 minutes that does not name the repository', '`silent`: a report that is older than that or missing', 'No error of the token file\'s validator holds a value from the file']) assert.ok(fields.includes(s), s);
+  const repos = text.split(/\r?\n/).find((l) => l.startsWith('| `repositories.json` |'));
+  assert.ok(repos, 'the Paths table has a repositories.json row');
+  assert.ok(repos.includes('cc-router\'s agent') && !repos.includes('the loop part'), repos);
 });
 
 test('the document\'s credential row names the keychain service the code reads', () => {
@@ -154,6 +180,9 @@ test('the pin goes red when a kind or field drifts', () => {
     'the resumed row deleted': text.split('\n').filter((l) => !l.startsWith('| `resumed` |')).join('\n'),
     'a refused reason removed': text.replace(', `not-granted`', ''),
     'a waiting reason added': text.replace('`questions`, `setup`', '`questions`, `setup`, `sleepy`'),
+    'a waiting agent dropped': text.replace(', `no-entry`, `silent`', ', `no-entry`'),
+    'a waiting cause added': text.replace('Waiting causes: `credential`', 'Waiting causes: `credential`, `quota`'),
+    'the waiting agent rule removed': text.replace('`agent` is allowed only beside `cause`', '`agent` is allowed anywhere'),
     'the pause-by line changed': text.replace('Pause by: `maintainer`, `engine`', 'Pause by: `maintainer`'),
     'the refused rule removed': text.replace('A `refused` event is about one item', 'A `refused` event is about an item'),
     'the supersedes sentence removed': text.replace('This supersedes', 'This replaces'),
@@ -165,6 +194,11 @@ test('the pin goes red when a kind or field drifts', () => {
     'starts-on removed from the project card ci row': text.split('\n')
       .map((l) => (l.startsWith('| `project card ci` |') ? l.replace(', `starts-on`', '') : l)).join('\n'),
     'cacheRead removed from the token kinds': text.replace('`cacheWrite`, `cacheRead`\n', '`cacheWrite`\n'),
+    'a github identity source added': text.replace('GitHub identity sources: `hub`', 'GitHub identity sources: `hub`, `keychain`'),
+    'checks dropped from the engine permissions': text.replace(', `checks: read`', ''),
+    'a report state dropped': text.replace(', `refused`\n', '\n'),
+    'a report machine added': text.replace('`enrolled`, `no-hub-token`', '`enrolled`, `no-hub-token`, `retired`'),
+    'metadata made write': text.replace('`metadata: read`', '`metadata: write`'),
     'the filed state removed': text.replace(', `filed #N`', ''),
     'the optional-conventions sentence removed': text.replace('conventions list is optional', 'conventions list is required'),
   };
