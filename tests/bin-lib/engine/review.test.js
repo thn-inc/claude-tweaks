@@ -245,6 +245,15 @@ test('parseReply: a bare object after prose parses; two objects, or prose after 
   const two = F.parseReply(`First:\n${JSON.stringify({ nonsense: true })}\nThen:\n${JSON.stringify(body)}`, opts);
   assert.strictEqual(two.ok, false);
   assert.match(two.why, /^the reply is not JSON: /);
+  // two whole valid objects back to back are still two candidates: refused, never the first or the last
+  const twoValid = F.parseReply(`Here:\n${JSON.stringify(body)}\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(twoValid.ok, false);
+  // an indented `{` does not begin a candidate: only column 0 does
+  const indented = F.parseReply(`Checked the diff.\n  ${JSON.stringify(body)}`, opts);
+  assert.strictEqual(indented.ok, false);
+  // a broken ```json fence is the reply's JSON: no fallback to a bare object after it
+  const brokenFence = F.parseReply(`\`\`\`json\nnot json yet\n\`\`\`\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(brokenFence.ok, false);
   const after = F.parseReply(`Done.\n${JSON.stringify(body)}\nThat is all.`, opts);
   assert.strictEqual(after.ok, false);
   const sample = F.parseReply(`The code reads:\n{ a: 1 }\nso:\n${JSON.stringify(body)}`, opts);

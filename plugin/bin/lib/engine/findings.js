@@ -28,6 +28,9 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 // The JSON the reply holds, by three rules in order: the last ```json or bare fenced block; else the whole text when it
 // parses; else the text from the first line that starts with `{` to the end when that parses (a sentence of prose, then
 // the object unfenced). A failed suffix leaves the whole text, so the refusal keeps today's whole-text reason.
+// Only the first line-starting `{` is tried, and only to the end of the reply (#6483): a reply holding two candidate
+// objects, or prose after its object, must fail rather than have one guessed at, and a suffix that holds both does
+// not parse. A `{` inside a sentence or an indented line does not begin a candidate. Never scan for a later candidate.
 function jsonText(text) {
   // Fences are lines: an opening line of backticks and an info string, a closing line of backticks alone.
   const blocks = [];
