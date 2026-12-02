@@ -1181,19 +1181,25 @@ async function runDeleteLedger(argv, deps) {
     // #4026: a report that leaves the ledger on disk logs its own SKIP line
     // (cleanup-procedures.md Item 2), only into an anchored run dir. A
     // failed append is one stderr line; stdout and the exit code stay as-is.
-    const logLeftOnDisk = (report) => {
+    // #5637: every outcome leaves exactly one `Cleanup item 2` line in this run's decisions.md; a run that
+    // already has one (any status) gets none.
+    const logItem2 = ({ status, text }) => {
       try {
         const { resolveTarget, formatEntry, appendEntry } = require('./lib/log-decision/append');
+        const { hasItem2Line, ITEM2_STEP } = require('./lib/wrap-up/ledger-delete');
         const target = resolveTarget({ runDir, cwd: deps.cwd() });
         if (!target.ok) return;
+        let existing = '';
+        try { existing = fs.readFileSync(target.file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+        if (hasItem2Line(existing)) return;
         appendEntry({
           runDir: path.dirname(target.file),
           section: '/wrap-up',
           entry: formatEntry({
-            status: 'SKIP',
+            status,
             now: Date.now(),
-            step: 'Cleanup item 2 delete-ledger (skipped)',
-            text: `condition: delete-ledger reported ${report} → fallback: ledger left on disk, nothing committed for item 2`,
+            step: status === 'SKIP' ? `${ITEM2_STEP} delete-ledger (skipped)` : `${ITEM2_STEP} delete-ledger`,
+            text,
             reversibility: 'n/a',
           }),
         });
@@ -1201,6 +1207,10 @@ async function runDeleteLedger(argv, deps) {
         deps.stderr(`claude-tweaks: delete-ledger: decisions.md append failed (${e && e.message}) — hand-log the Item 2 SKIP line\n`);
       }
     };
+    const logLeftOnDisk = (report) => logItem2({
+      status: 'SKIP',
+      text: `condition: delete-ledger reported ${report} → fallback: ledger left on disk, nothing committed for item 2`,
+    });
     if (!resolved.ok && resolved.reason === 'ambiguous') {
       deps.stdout(`claude-tweaks: delete-ledger: ${resolved.candidates.length} candidate ledgers found, cannot pick one — pass --ledger <path> explicitly:\n${resolved.candidates.map((c) => `  ${c}`).join('\n')}\nLedger not deleted.\n`);
       logLeftOnDisk('ambiguous');
@@ -1220,13 +1230,40 @@ async function runDeleteLedger(argv, deps) {
         }
       }
       deps.stdout(`claude-tweaks: delete-ledger: no ledger found for ${path.basename(runDir)}${inherited} — not found\n`);
+      logItem2({ status: 'SKIP', text: 'condition: no ledger found for this run → fallback: nothing deleted' });
     } else {
-      try {
-        fs.unlinkSync(resolveAgainst(deps.cwd(), resolved.path));
-        deps.stdout(`claude-tweaks: deleted ledger ${resolved.path}\n`);
-      } catch (e) {
-        deps.stdout(`claude-tweaks: delete-ledger: failed to delete ${resolved.path} (${e.message})\n`);
-        logLeftOnDisk('failed to delete');
+      const source = resolveAgainst(deps.cwd(), resolved.path);
+      const dest = path.join(runDir, 'ledger.md');
+      // An unreadable file has no countable rows: the unlink below reports it as it always did.
+      let bytes = null;
+      try { bytes = fs.readFileSync(source); } catch { bytes = null; }
+      const blocking = bytes === null ? 0 : require('./lib/wrap-up/ledger-delete').blockingRows(bytes.toString('utf8'));
+      if (blocking > 0 && path.resolve(source) === path.resolve(dest)) {
+        await deps.stdout(`claude-tweaks: ledger kept ${resolved.path} — ${blocking} open row(s)\n`);
+        logItem2({ status: 'SKIP', text: `condition: ${blocking} open row(s) in the run directory's own ledger → fallback: ledger kept` });
+      } else if (blocking > 0) {
+        let created = false;
+        try {
+          fs.writeFileSync(dest, bytes, { flag: 'wx' });
+          created = true;
+          fs.unlinkSync(source);
+          await deps.stdout(`claude-tweaks: relocated ledger ${resolved.path} to ${dest} — ${blocking} open row(s)\n`);
+          logItem2({ status: 'AUTO', text: `relocated ledger ${resolved.path} to ${dest} — ${blocking} open row(s) kept in the run directory` });
+        } catch (e) {
+          // Only a destination this call wrote is removed: EEXIST means it was already there, so it is never touched.
+          if (created || e.code !== 'EEXIST') { try { fs.rmSync(dest, { force: true }); } catch { /* best effort */ } }
+          await deps.stdout(`claude-tweaks: delete-ledger: failed to relocate ${resolved.path} (${e.message})\n`);
+          logLeftOnDisk('failed to relocate');
+        }
+      } else {
+        try {
+          fs.unlinkSync(source);
+          deps.stdout(`claude-tweaks: deleted ledger ${resolved.path}\n`);
+          logItem2({ status: 'AUTO', text: `deleted ledger ${resolved.path}` });
+        } catch (e) {
+          deps.stdout(`claude-tweaks: delete-ledger: failed to delete ${resolved.path} (${e.message})\n`);
+          logLeftOnDisk('failed to delete');
+        }
       }
     }
   }
