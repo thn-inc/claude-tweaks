@@ -29,8 +29,16 @@ test('--exclude-from= with an empty value needs a value, like the space form', (
 test('--exclude-from=<v> is accepted like --shard=<v>', () => {
   assert.deepStrictEqual(
     extractRunFlags(['--exclude-from=l.txt', 'tests']),
-    { rest: ['tests'], shard: null, recordDurations: null, full: false, excludeFrom: 'l.txt' },
+    { rest: ['tests'], shard: null, recordDurations: null, full: false, excludeFrom: ['l.txt'] },
   );
+});
+
+test('--exclude-from is repeatable: the lists come back in the order given, in either flag form', () => {
+  assert.deepStrictEqual(extractRunFlags(['--exclude-from', 'a.txt', '--exclude-from=b.txt']).excludeFrom, ['a.txt', 'b.txt']);
+  assert.deepStrictEqual(extractRunFlags(['--exclude-from=b.txt', 'tests', '--exclude-from', 'a.txt']).excludeFrom, ['b.txt', 'a.txt']);
+  assert.strictEqual(extractRunFlags(['tests']).excludeFrom, null);
+  assert.throws(() => extractRunFlags(['--exclude-from', 'a.txt', '--exclude-from=']), /--exclude-from needs a value/);
+  assert.throws(() => extractRunFlags(['--exclude-from', 'a.txt', '--exclude-from']), /--exclude-from needs a value/);
 });
 
 test('win32 whole-suite excluding run: a 1534-file command line is refused with the reason, never run as the full suite', () => {
@@ -52,7 +60,7 @@ test('darwin excluding run: the same long argument list is not refused', () => {
 
 test('AC3.1 mode-unchanged: --exclude-from is a run flag and leaves the run mode alone', () => {
   const flags = extractRunFlags(['--exclude-from', 'l.txt']);
-  assert.deepStrictEqual(flags, { rest: [], shard: null, recordDurations: null, full: false, excludeFrom: 'l.txt' });
+  assert.deepStrictEqual(flags, { rest: [], shard: null, recordDurations: null, full: false, excludeFrom: ['l.txt'] });
   assert.strictEqual(resolveRunMode({ ...flags, env: {} }), 'select');
   assert.throws(() => extractRunFlags(['--exclude-from']), /--exclude-from needs a value/);
 });
@@ -146,7 +154,7 @@ before(() => {
   childTmp = scratchDir('ct-exclude-childtmp-');
   fixtureDir = scratchDir('.ct-exclude-fixture-', { parent: ROOT, realpath: true });
   fixtureRel = path.basename(fixtureDir);
-  for (const [file, name] of [['keep.test.js', 'fixture-kept-case'], ['drop.test.js', 'fixture-dropped-case']]) {
+  for (const [file, name] of [['keep.test.js', 'fixture-kept-case'], ['drop.test.js', 'fixture-dropped-case'], ['drop2.test.js', 'fixture-dropped-two-case']]) {
     fs.writeFileSync(
       path.join(fixtureDir, file),
       `'use strict';\nrequire('node:test').test(${JSON.stringify(name)}, () => {});\n`,
@@ -209,7 +217,7 @@ test('AC3.1 AC3.2 whole mode: a root-operand run over a fixture directory leaves
   assert.match(r.stdout, /fixture-kept-case/);
   assert.doesNotMatch(r.stdout, /fixture-dropped-case/);
   assert.strictEqual(excludeLines(r.stderr).length, 1, r.stderr);
-  assert.match(excludeLines(r.stderr)[0], /left out 1 of 2 test files/);
+  assert.match(excludeLines(r.stderr)[0], /left out 1 of 3 test files/);
 });
 
 test('AC4.1: a bad list exits 1 before any test runs', () => {
@@ -219,6 +227,60 @@ test('AC4.1: a bad list exits 1 before any test runs', () => {
   assert.match(r.stderr, /tests\/does-not-exist\.test\.js/);
   assert.doesNotMatch(r.stdout, /^1\.\.\d+/m);
   assert.doesNotMatch(r.stdout, /fixture-kept-case/);
+});
+
+test('two lists: both listed files are left out and one line names both lists', () => {
+  const a = writeList('two-a.txt', [fixtureFile('drop.test.js')]);
+  const b = writeList('two-b.txt', [fixtureFile('drop2.test.js')]);
+  const r = run(['--exclude-from', a, '--exclude-from=' + b, fixtureRel]);
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /fixture-kept-case/);
+  assert.doesNotMatch(r.stdout, /fixture-dropped-case/);
+  assert.doesNotMatch(r.stdout, /fixture-dropped-two-case/);
+  assert.deepStrictEqual(excludeLines(r.stderr), ['run-tests.js: --exclude-from ' + a + ', ' + b + ' left out 2 of 3 test files']);
+});
+
+test('two lists that leave nothing exit 0 without running a test', () => {
+  const a = writeList('empty-a.txt', [fixtureFile('drop.test.js')]);
+  const b = writeList('empty-b.txt', [fixtureFile('drop2.test.js')]);
+  const r = run(['--exclude-from', a, '--exclude-from', b, fixtureFile('drop.test.js'), fixtureFile('drop2.test.js')]);
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stderr, /left out 2 of 2 test files — nothing left to run/);
+  assert.doesNotMatch(r.stdout, /fixture-dropped/);
+});
+
+test('a missing second list exits 1 and names that list only', () => {
+  const a = writeList('ok-first.txt', [fixtureFile('drop.test.js')]);
+  const absent = path.join(listDir, 'absent-second.txt');
+  const r = run(['--exclude-from', a, '--exclude-from', absent, fixtureFile('keep.test.js')]);
+  assert.strictEqual(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stderr, /--exclude-from .*absent-second\.txt: /);
+  assert.doesNotMatch(r.stderr, /ok-first/);
+  assert.doesNotMatch(r.stdout, /fixture-kept-case/);
+});
+
+test('a bad entry in the second list exits 1 naming that list and the entry', () => {
+  const a = writeList('good-first.txt', [fixtureFile('drop.test.js')]);
+  const b = writeList('bad-second.txt', ['tests/does-not-exist.test.js']);
+  const r = run(['--exclude-from', a, '--exclude-from', b, fixtureFile('keep.test.js')]);
+  assert.strictEqual(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stderr, /--exclude-from .*bad-second\.txt: .*"tests\/does-not-exist\.test\.js"/);
+  assert.doesNotMatch(r.stderr, /good-first/);
+});
+
+test('a single list prints the same one line as before, naming only that list', () => {
+  const a = writeList('single.txt', [fixtureFile('drop.test.js')]);
+  const r = run(['--exclude-from', a, fixtureFile('keep.test.js'), fixtureFile('drop.test.js')]);
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  assert.deepStrictEqual(excludeLines(r.stderr), ['run-tests.js: --exclude-from ' + a + ' left out 1 of 2 test files']);
+});
+
+test('a broken single list: exit 1, one stderr line naming the list, no test runs', () => {
+  const a = writeList('broken-single.txt', ['tests/does-not-exist.test.js']);
+  const r = run(['--exclude-from', a, fixtureFile('keep.test.js')]);
+  assert.strictEqual(r.status, 1, r.stderr + r.stdout);
+  assert.deepStrictEqual(r.stderr.split('\n').filter(Boolean).length, 1, r.stderr);
+  assert.ok(r.stderr.startsWith('run-tests.js: --exclude-from ' + a + ': '), r.stderr);
 });
 
 test('AC4.1: a missing list file exits 1 naming the list', () => {
@@ -242,6 +304,18 @@ test('AC4.1 bare run: a bad list exits 1 naming the entry before impact selectio
   assert.match(r.stderr, /--exclude-from .*bare-bad\.txt: .*"tests\/does-not-exist\.test\.js"/);
   assert.doesNotMatch(r.stderr, /impact|selected/i);
   assert.doesNotMatch(r.stdout, /^1\.\.\d+/m);
+});
+
+test('--record-durations with either of two lists exits 1', () => {
+  const a = writeList('rd-a.txt', [fixtureFile('drop.test.js')]);
+  const b = writeList('rd-b.txt', [fixtureFile('drop2.test.js')]);
+  const out = path.join(listDir, 'durations-two.json');
+  for (const args of [['--exclude-from', a, '--exclude-from', b], ['--exclude-from', a, '--record-durations', out, '--exclude-from', b]]) {
+    const r = run(args.includes('--record-durations') ? args : [...args, '--record-durations', out]);
+    assert.strictEqual(r.status, 1, r.stderr + r.stdout);
+    assert.match(r.stderr, /--record-durations needs the whole root set, so it cannot be combined with --exclude-from/);
+  }
+  assert.ok(!fs.existsSync(out), 'no durations file written');
 });
 
 test('--record-durations with --exclude-from exits 1: a durations file must cover the whole root set', () => {
