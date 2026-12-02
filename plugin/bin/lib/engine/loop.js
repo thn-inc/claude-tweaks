@@ -25,6 +25,7 @@ const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
 const { isSmallRoute } = require('./small-route');
+const oldCheck = require('./old-check');
 const { readInstalledPlugins, selectEntry } = require('../installed-plugins');
 const { canonicalRealpath } = require('../path-guard');
 const { resolveValue } = require('../policy-schema');
@@ -256,6 +257,24 @@ async function runLoop(args, deps, engine) {
     let pauseSaid = null; // the `at` of the pause whose lines were printed
     let retrySaid = ''; // the lines the last pause-comment retry printed
     const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
+    // The one-time old merge check (old-check.js), asked after each unpaused turn until it ran, found its file written, or
+    // its worker ended any other way; a throw settles it too, so a broken check is not met again every cycle.
+    let oldCheckSettled = false;
+    const askOldCheck = async (github) => {
+      const controller = new AbortController();
+      let by = null;
+      const off = deps.onSignal ? deps.onSignal((name) => { by = name; controller.abort(); }) : () => {};
+      try {
+        const r = await (deps.runIfDue || oldCheck.runIfDue)({
+          dir, github, now: deps.now, out, env: deps.env, launch: deps.launchWorker, workerDeps: deps.workerDeps, signal: controller.signal,
+        });
+        if (['ran', 'done', 'launch'].includes(r.reason)) oldCheckSettled = true;
+      } catch (err) {
+        oldCheckSettled = true;
+        out(collapse(`the old merge check could not run (${err && err.message ? err.message : String(err)}); this engine process does not ask it again`, 300));
+      } finally { off(); }
+      return by;
+    };
     for (;;) {
       const paused = pause.readPause(dir);
       if (paused) {
@@ -297,6 +316,10 @@ async function runLoop(args, deps, engine) {
       // A turn that ended on a pause is none, even when the pause was resumed before this read.
       if (!turn.goOn && !turn.signal && !turn.paused && !now) { out('the loop stops: a fault of the setup could not be paused, so it would come back every cycle · see `engine status`'); return turn.code || 1; }
       if (halt()) return exit();
+      if (!now && !oldCheckSettled) {
+        const by = await askOldCheck(github);
+        if (by) return engine.SIGNAL_CODES[by] || 130;
+      }
       if (!picker.progressed()) {
         const by = await nap();
         if (by) return engine.SIGNAL_CODES[by] || 130;
