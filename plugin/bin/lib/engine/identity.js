@@ -216,12 +216,12 @@ const missingText = (slug, missing) => `the token for ${slug} lacks ${missing.jo
 // folder name when the checkpoint cannot be read.
 function heldItems(dir) {
   let names;
-  try { names = fs.readdirSync(path.join(dir, 'items')).filter((n) => !n.startsWith('.')).sort(); } catch { return []; }
+  try { names = fs.readdirSync(path.join(dir, 'items'), { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name).sort(); } catch { return []; }
   return names.map((name) => {
     try {
       const cp = checkpoint.readCheckpoint(path.join(dir, 'items', name));
-      const m = cp && /^(.+)#(\d+)$/.exec(typeof cp.item === 'string' ? cp.item : '');
-      return m ? { repo: m[1], label: `#${m[2]}` } : { repo: null, label: name };
+      const m = cp ? checkpoint.itemOf(cp.item) : null;
+      return m ? { repo: m.repo, label: `#${m.number}` } : { repo: null, label: name };
     } catch { return { repo: null, label: name }; }
   });
 }
@@ -251,7 +251,8 @@ async function identityCommand(args, { dir, out, now, sleep, alive, bootId, keyc
   const file = paths.identityFile(dir);
   if (which === 'keychain') {
     fs.rmSync(file, { force: true });
-    out(keychainHolds() === true ? text.chosenHeld : text.chosenEmpty);
+    const holds = keychainHolds();
+    out(holds === true ? text.chosenHeld : holds === null ? text.chosenUnknown : text.chosenEmpty);
     return 0;
   }
   const holds = keychainHolds();
@@ -273,8 +274,11 @@ async function identityCommand(args, { dir, out, now, sleep, alive, bootId, keyc
   const chosen = read(dir);
   if (chosen.source !== 'hub' || chosen.invalid) files.writeJsonAtomic(file, { v: 1, source: 'hub', chosenAt: files.isoOf(now) });
   out(`github identity: the hub. cc-router's agent (reported ${files.hhmm(rep.writtenAt)}) now asks the hub for a token for each repository on the engine's list:`);
-  let list = [];
-  try { list = paths.readRepositories(dir); } catch { list = []; }
+  let list;
+  try { list = paths.readRepositories(dir); } catch {
+    out("The engine's list of repositories cannot be read: fix or remove repositories.json in the engine's folder, then type engine check in a checkout.");
+    return 0;
+  }
   if (list.length === 0) { out("No repository is on the engine's list yet: type engine check in a checkout."); return 0; }
   for (const repo of list) out(`  ${repo}`);
   out('Type engine status in a minute to see what came.');

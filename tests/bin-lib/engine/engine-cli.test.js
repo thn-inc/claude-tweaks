@@ -862,6 +862,59 @@ test('AC10.1, AC10.2: engine identity hub waits for the agent\'s report: it succ
   assert.ok(!fs.existsSync(identityPaths.identityFile(w3.dir)));
 });
 
+test('engine identity keychain refuses while an engine runs or an item is held, and leaves the identity file in place', async (t) => {
+  const present = (w) => fs.writeFileSync(identityPaths.identityFile(w.dir), JSON.stringify(exampleOf('github-identity.json')));
+  const cases = [
+    ['engine running', (w) => { w.alivePids.add(7777); lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) }); }, 'engine: an engine is running on this machine (since 10:00). Stop it first; the identity was not changed.\n'],
+    ['item held', (w) => {
+      const i = path.join(w.dir, 'items', 'widgets-7');
+      fs.mkdirSync(i, { recursive: true });
+      identityCp.writeCheckpoint(i, { ...exampleOf('checkpoint.json'), item: 'acme/widgets#7' }, () => new Date(w.now));
+    }, 'engine: 1 item is held on this machine (acme/widgets #7). Finish or stop them first, under the identity they were started with. If that cannot be done, docs/engine-setup.md says how to let an item go by hand ("Items that cannot be finished"). The identity was not changed.\n'],
+  ];
+  for (const [name, setup, line] of cases) {
+    const w = world(t);
+    present(w);
+    setup(w);
+    const before = listing(w.dir);
+    const r = await identityRun(w, ['keychain'], { exec: withKeychain(w, 44) });
+    assert.strictEqual(r.code, 1, `${name}: ${text(r.out)}`);
+    assert.deepStrictEqual(r.out, [line], name);
+    assert.deepStrictEqual(listing(w.dir), before, `${name}: the folder is byte-identical`);
+    assert.ok(fs.existsSync(identityPaths.identityFile(w.dir)), name);
+  }
+});
+
+test('a plain file under items/ is not a held item', async (t) => {
+  const w = world(t);
+  writeAgentReport(w);
+  fs.mkdirSync(path.join(w.dir, 'items'), { recursive: true });
+  fs.writeFileSync(path.join(w.dir, 'items', 'notes.txt'), 'x');
+  const r = await identityRun(w, ['hub']);
+  assert.strictEqual(r.code, 0, text(r.out));
+});
+
+test('engine identity keychain says so when the keychain could not be asked', async (t) => {
+  const w = world(t);
+  fs.writeFileSync(identityPaths.identityFile(w.dir), JSON.stringify(exampleOf('github-identity.json')));
+  const r = await identityRun(w, ['keychain'], { exec: withKeychain(w, 1) });
+  assert.strictEqual(r.code, 0);
+  assert.deepStrictEqual(r.out, ['github identity: the keychain. The keychain could not be asked whether it holds a fixed token (claude-tweaks-engine-github).\n']);
+  assert.ok(!fs.existsSync(identityPaths.identityFile(w.dir)));
+});
+
+test('engine identity hub says when the engine\'s list of repositories cannot be read, not that it is empty', async (t) => {
+  const w = world(t);
+  writeAgentReport(w);
+  fs.writeFileSync(path.join(w.dir, 'repositories.json'), '{ not json');
+  const r = await identityRun(w, ['hub']);
+  assert.strictEqual(r.code, 0, text(r.out));
+  assert.ok(fs.existsSync(identityPaths.identityFile(w.dir)));
+  assert.strictEqual(r.out.length, 2, text(r.out));
+  assert.strictEqual(r.out[1], "The engine's list of repositories cannot be read: fix or remove repositories.json in the engine's folder, then type engine check in a checkout.\n");
+  assert.ok(!text(r.out).includes('No repository is on'));
+});
+
 test('engine identity with no argument or another word prints its usage and exits 2', async (t) => {
   for (const args of [[], ['other'], ['hub', 'keychain'], ['HUB']]) {
     const w = world(t);

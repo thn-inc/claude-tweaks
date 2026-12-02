@@ -455,6 +455,7 @@ const KEYCHAIN_TEXT = Object.freeze({
   ]),
   chosenEmpty: `github identity: the keychain. It holds no fixed token (${KEYCHAIN_SERVICE}), so the engine has no GitHub identity on this machine until one is stored there.`,
   chosenHeld: `github identity: the keychain. The engine uses its fixed token (${KEYCHAIN_SERVICE}).`,
+  chosenUnknown: `github identity: the keychain. The keychain could not be asked whether it holds a fixed token (${KEYCHAIN_SERVICE}).`,
   holdsRefusal: `engine: the keychain holds a fixed token (${KEYCHAIN_SERVICE}). A machine has one identity: remove that item first. The identity was not changed.`,
   beside: 'setup: the keychain also holds a fixed token. It is not used. Remove it: it would become this machine\'s identity if the engine\'s folder were lost.',
   unused: 'github-tokens/ holds tokens from the hub, and the hub is not chosen on this machine. They are not used. Choose the hub with engine identity hub, or leave them: cc-router\'s agent removes each when it runs out.',
