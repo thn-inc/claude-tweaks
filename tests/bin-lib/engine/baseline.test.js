@@ -252,7 +252,7 @@ const kept = (w) => selectRuns({ archiveDir: w.archive }).map((r) => r.record);
 
 for (const live of [false, true]) {
   const where = live ? 'live' : 'archived';
-  test(`a ${where} ad-hoc directory of the run's session with no events, or only own-worktree commits, does not count`, () => {
+  test(`an ad-hoc directory (${where}) of the run's session with no events, or only own-worktree commits, does not count`, () => {
     const cases = [
       ['no events file', undefined, 'worktreeAtClose'],
       ['only skill_invoked and session-end', [{ type: 'skill_invoked', ts: 't' }, { type: 'session-end', ts: 't' }], 'worktreeAtClose'],
@@ -269,7 +269,7 @@ for (const live of [false, true]) {
     }
   });
 
-  test(`a ${where} ad-hoc directory that held other work leaves the run out as shared-session`, async () => {
+  test(`an ad-hoc directory (${where}) that held other work leaves the run out as shared-session`, async () => {
     const cases = [
       ['commit from another worktree', [commit(path.join(path.dirname(OWN), 'record-2'))], { worktreeAtClose: OWN }],
       ['commit from the main checkout', [commit(path.dirname(path.dirname(OWN)))], { worktreeAtClose: OWN }],
