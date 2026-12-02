@@ -51,8 +51,12 @@ test('removal tie: the committed tree satisfies the condition', () => {
 });
 
 test('removal tie: driver deleted while a key is still set fails', () => {
-  assert.match(REAL_POLICY, /^express-driver\s*:/m, 'the committed policy sets the key today');
-  const problems = removalProblems({ driverPresent: false, policyText: REAL_POLICY, changelogText: PHASE1_RELEASE_NOTE, driverDoc: GOOD_DOC, requirers: [] });
+  // a fixed settings text, not the live file: phase 1 removes the key from the committed policy
+  const WITH_KEY = 'merge-sensitive-paths: CLAUDE.md\nexpress-driver: on\nengine-takes-small: on\n';
+  const sets = (text) => text.split(/\r?\n/).some((l) => DRIVER_KEY_RE.test(l));
+  assert.ok(sets(WITH_KEY), 'the fixture sets the key');
+  assert.ok(!sets(withoutDriverKeys(WITH_KEY)), 'and phase 1 clears it');
+  const problems = removalProblems({ driverPresent: false, policyText: WITH_KEY, changelogText: PHASE1_RELEASE_NOTE, driverDoc: GOOD_DOC, requirers: [] });
   assert.deepEqual(problems, ['the settings file still sets an express-driver key']);
 });
 

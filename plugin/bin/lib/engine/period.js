@@ -437,20 +437,29 @@ async function deleteDriver({ dir, github, now, out, doc }) {
     out(`keep: phase 2 is record #${record} in ${slug}: the driver's code is deleted by that record's change`);
     return 0;
   }
-  const slug = driverRepository({ github, repos: paths.readRepositories(dir) });
+  // a phase1 already in period.json names its record (and pull request): it is used as it stands, never filed again, and
+  // never overwritten. Its record is closed once its pull request has merged, so markedIssue (open issues) cannot find it.
+  const prior = doc.phase1 && Number.isInteger(doc.phase1.record) ? doc.phase1 : null;
+  const slug = prior && Number.isInteger(prior.pr) && typeof prior.url === 'string' && repoOfUrl(prior.url) !== null
+    ? repoOfUrl(prior.url) : phase1Repo({ github, dir, phase1: prior });
   if (slug === null) { out(`keep: no repository the engine checks has ${DRIVE_PATH} on its default branch; nothing to remove`); return 1; }
-  const record = markedIssue(github, slug, PHASE1_MARKER)
-    ?? fileIssue(github, slug, { title: PHASE1_TITLE, body: phase1RecordBody(), labels: ['type:task', LABELS.READY, `size:${TIERS[0]}`] });
+  if (prior) {
+    const mergedIn = Number.isInteger(prior.pr) ? (pulls.pull(github, slug, prior.pr).merged ? prior.pr : null) : mergedPull(github, slug, PHASE1_BRANCH);
+    if (mergedIn !== null) { out(`keep: phase 1 has merged in #${mergedIn}: engine period advances it; nothing more to open`); return 0; }
+  }
+  const record = prior ? prior.record
+    : markedIssue(github, slug, PHASE1_MARKER)
+      ?? fileIssue(github, slug, { title: PHASE1_TITLE, body: phase1RecordBody(), labels: ['type:task', LABELS.READY, `size:${TIERS[0]}`] });
   // the record is written before the change is opened, so a later answer finds it after a kill or a failed change
   const current = readPeriod(dir);
-  if (!current.phase1 || current.phase1.record !== record) writePeriod(dir, { ...current, phase1: { record, repo: slug } });
+  if (!current.phase1) writePeriod(dir, { ...current, phase1: { record, repo: slug } });
   const body = `${neutral('Removes the express-driver keys from `.claude-tweaks/policy.yml` and sets `engine-takes-small: on` (keep, phase 1). The engine opened this change and does not merge it: merging it ships phase 1.')}\n\nFixes #${record}\n`;
   const made = pulls.proposeFileChange(github, slug, {
     base: github.defaultBranch(slug), branch: PHASE1_BRANCH, path: POLICY_PATH, edit: withoutDriverKeys,
     message: 'Remove the express-driver settings — keep, phase 1', title: `${PHASE1_TITLE} (#${record})`, body,
   });
   const url = made.url || `https://${github.host || 'github.com'}/${slug}/pull/${made.pr}`;
-  writePeriod(dir, { ...readPeriod(dir), phase1: { record, pr: made.pr, url, mergeCommit: null, release: null, sessionAt: null } });
+  writePeriod(dir, { ...readPeriod(dir), phase1: { mergeCommit: null, release: null, sessionAt: null, ...(prior || {}), record, pr: made.pr, url } });
   out(`keep: phase 1 · record #${record}, pull request #${made.pr} in ${slug} removes the express-driver settings; merging it ships phase 1`);
   return 0;
 }

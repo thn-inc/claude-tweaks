@@ -498,6 +498,25 @@ test('keep twice: one record, one pull request', async () => {
   assert.strictEqual(period.readPeriod(dir2).phase1.record, 77);
 });
 
+test('keep again after the phase-1 pull request merged: no second record, no new pull request, phase1 fields kept', async () => {
+  const dir = endedDir();
+  const h = hub({ 'o/r': DRIVER_REPO });
+  assert.strictEqual((await answer(dir, h, 'keep')).code, 0);
+  const { record, pr } = period.readPeriod(dir).phase1;
+  // merged on GitHub, its `Fixes #record` closed the record, before `engine period` advanced the phase
+  Object.assign(h.s.repos['o/r'].pulls.find((p) => p.number === pr), { state: 'closed', merged: true, mergeCommit: 'abc1234' });
+  Object.assign(h.s.repos['o/r'].issues.find((i) => i.number === record), { state: 'closed' });
+  const before = periodText(dir);
+  const writes = h.writes().length;
+  const r = await answer(dir, h, 'keep');
+  assert.deepStrictEqual([r.code, r.out], [0, [`keep: phase 1 has merged in #${pr}: engine period advances it; nothing more to open`]]);
+  assert.strictEqual(h.s.repos['o/r'].issues.length, 1, 'no second record');
+  assert.strictEqual(h.s.repos['o/r'].pulls.length, 1, 'no new pull request');
+  assert.strictEqual(h.writes().length, writes, 'nothing written to GitHub');
+  assert.strictEqual(periodText(dir), before, 'period.json untouched');
+  assert.strictEqual(period.readPeriod(dir).phase1.pr, pr);
+});
+
 test('another after an open phase-1 change replaces keep: pull request and record closed, phase1 null', async () => {
   const dir = endedDir();
   const h = hub({ 'o/r': DRIVER_REPO });
@@ -647,7 +666,16 @@ test('withoutDriverKeys: a block key express-driver-models: with indented rows i
 });
 
 test('withoutDriverKeys: drops the three committed express-driver lines and their comment, sets engine-takes-small: on', () => {
-  const committed = readText(path.join(ROOT, '.claude-tweaks', 'policy.yml'));
+  // a fixed copy of the committed policy's driver lines (2026-12-02): phase 1 itself removes them from the live file
+  const committed = [
+    'merge-sensitive-paths: .github/**, .claude-tweaks/policy.yml, CLAUDE.md',
+    'express-driver: on',
+    '# express-driver-runner (#6120): the driver trial is parked; `session` keeps driver-routable records with the session drain.',
+    'express-driver-runner: session',
+    '# implementer-tier (#5995): record runs a size:low record with one or two Key Files on Fast.',
+    'implementer-tier: low-fast',
+    '',
+  ].join('\n');
   const before = committed.split('\n');
   const driverLines = before.filter((l) => l.includes('express-driver'));
   assert.strictEqual(driverLines.length, 3, driverLines.join('\n'));
