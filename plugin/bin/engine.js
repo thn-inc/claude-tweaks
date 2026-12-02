@@ -57,6 +57,7 @@ const selfPause = require('./lib/engine/self-pause');
 const statusModule = require('./lib/engine/status');
 const checkModule = require('./lib/engine/check');
 const loopModule = require('./lib/engine/loop');
+const periodModule = require('./lib/engine/period');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
@@ -483,6 +484,23 @@ async function checkVerb(args, deps) {
   return result.code;
 }
 
+// `period [keep|another --change <#N|key: value>|stop]` (#6395): with no answer the period's state, which also advances
+// the keep phase on what GitHub shows; with one, the answer recorded and carried out (lib/engine/period.js).
+async function periodVerb(args, deps) {
+  const out = (line) => deps.stdout(`${line}\n`);
+  let dir;
+  try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  const now = deps.now;
+  if (args.length === 0) {
+    return periodModule.periodStatus({ dir, github: deps.createGithub({ host: HUB }), now, out, version: loopModule.installedVersionOf(deps) });
+  }
+  const [answer, ...rest] = args;
+  let change;
+  if (rest.length === 2 && rest[0] === '--change') change = rest[1];
+  else if (rest.length !== 0) { out(periodModule.USAGE_PERIOD); return 2; }
+  return periodModule.recordAnswer({ answer, change, dir, github: deps.createGithub({ host: HUB }), now, out });
+}
+
 // The report is given the checkout's origin so it finds each repository's host the way workLoop does.
 const runReport = (args, deps) => report.runReport(args, { ...deps, checkoutOrigin: () => checkoutOrigin(deps) });
 
@@ -493,6 +511,7 @@ const VERBS = {
   pause: { run: pauseVerb, usage: pause.USAGE_PAUSE },
   resume: { run: resumeVerb, usage: pause.USAGE_RESUME },
   check: { run: checkVerb, usage: checkModule.USAGE_CHECK },
+  period: { run: periodVerb, usage: periodModule.USAGE_PERIOD },
   run: { run: (args, deps) => loopModule.runLoop(args, deps, { engineMain, pauseLinesOf, SIGNAL_CODES, STAY_UP, retryPauseComment }), usage: loopModule.USAGE_RUN },
 };
 
