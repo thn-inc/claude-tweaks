@@ -104,6 +104,8 @@ test('AC1.1/AC1.2: stampAdHocRunDir writes the owner block', () => {
     assert.strictEqual(owner.host, require('os').hostname());
     assert.strictEqual(owner.pid, process.pid);
     assert.strictEqual(owner.pidSource, 'env');
+    // Compared with the probe's own answer, not required to be a string: the engine's test sandbox refuses to start the
+    // setuid `ps`, so both are null there (#6489). real-ps.test.js holds the cases that need a real start time.
     assert.strictEqual(owner.pidStartedAt, pidStartTime(process.pid));
     assert.ok(!Number.isNaN(Date.parse(owner.heartbeatAt)));
 

@@ -375,6 +375,7 @@ const ghShims = (t, scenario) => {
   const tablePath = path.join(root, 'shim-table.json');
   fs.writeFileSync(tablePath, JSON.stringify(table));
   writeShims({ bin, shimDir, root, realGit: '/usr/bin/git', table });
+  // TMPDIR: without it the shim's os.tmpdir() is /tmp, which the engine's test sandbox refuses (#6489).
   const env = { PATH: [bin, '/usr/bin', '/bin'].join(path.delimiter), QP_LOG_DIR: logs, QP_SHIM_TABLE: tablePath, TMPDIR: root };
   const gh = (args, { extra = {} } = {}) => spawnSync(path.join(bin, 'gh'), args, { cwd: root, env: { ...env, ...extra }, encoding: 'utf8' });
   return { root, shimDir, logs, gh };

@@ -77,6 +77,7 @@ function runBlock(shell, block, records) {
     fs.writeFileSync(path.join(dir, 'wrap-up-pack.json'), JSON.stringify({ inputs: { closingRecords: records } }));
     const script = path.join(dir, 'snippet.sh');
     fs.writeFileSync(script, `${block.split('${RUN_DIR}').join(posixDir)}\n${PROBE}\n`);
+    // TMPPREFIX: zsh writes here-string files there, by default under /tmp, which the engine's test sandbox refuses (#6489).
     const r = spawnSync(shell.cmd, [...shell.args, script.split(path.sep).join('/')], { cwd: dir, encoding: 'utf8', env: { ...process.env, TMPPREFIX: path.join(dir, 'zsh') } });
     assert.strictEqual(r.status, 0, `${shell.name} exited ${r.status}: ${r.stderr}`);
     assert.match(r.stdout, /^count=\d+\n/, `${shell.name} printed no count line: ${r.stdout}${r.stderr}`);
@@ -112,6 +113,7 @@ function runFallback(shell, block, specs, { workMode, pack } = {}) {
     const text = block.split(MIRROR_LITERAL).join(posix(mirror)).split('${RUN_DIR}').join(posix(dir));
     const script = path.join(dir, 'snippet.sh');
     fs.writeFileSync(script, `${text}\n${PROBE}\n`);
+    // TMPPREFIX: as in the run above (#6489).
     const r = spawnSync(shell.cmd, [...shell.args, posix(script)], { cwd: dir, encoding: 'utf8', env: { ...process.env, TMPPREFIX: path.join(dir, 'zsh') } });
     const countLine = /^count=(\d+)$/m.exec(r.stdout);
     return {
