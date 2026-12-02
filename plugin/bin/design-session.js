@@ -301,7 +301,7 @@ function runCheckParts(folder, flags, deps) {
     return EXIT_REFUSED;
   }
   // the same refusal the brief gives: a reply over no unfiled part checked nothing, so it never passes
-  if (!units.some((u) => !isFiled(u))) {
+  if (units.every(isFiled)) {
     json(deps, { ok: false, reason: 'no-parts', detail: 'every unit is already filed; there is no part to check' });
     return EXIT_REFUSED;
   }
