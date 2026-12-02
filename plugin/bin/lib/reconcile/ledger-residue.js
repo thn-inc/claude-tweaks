@@ -209,8 +209,8 @@ function referencingRecords(ledgerPath, records) {
 // runFinished and the older rule holds (an open row, or any attributed run
 // directory, keeps the ledger). With it, a ledger with open rows is kept
 // `run-live` while any run attributed by the filename or the heading is not
-// finished, and `ledger-has-open-rows` when no run of its own (ownRunDirs)
-// exists or either name list is not an array.
+// finished (checked first), and `ledger-has-open-rows` when either name list is
+// not an array or no run of its own (ownRunDirs) exists.
 function classifyLedgerCandidate({
   path: ledgerPath, text, runDirNames, loadOpenRecords, archivedRunDirNames, runFinished,
 }) {
@@ -225,9 +225,11 @@ function classifyLedgerCandidate({
   // Rows that must survive removal: an open row, or a deferred one with nothing staged (blockingRows).
   if (finishAware && require('../wrap-up/ledger-delete').blockingRows(text) > 0) {
     if (!Array.isArray(runDirNames) || !Array.isArray(archivedRunDirNames)) return 'ledger-has-open-rows';
+    // A live run keeps the ledger first, heading matches included: `run-live` is the quiet reason, and a ledger a live
+    // run is still writing must not read as one with nowhere to save its rows. `every` over no match is true.
+    if (!ledgerRunDirs(ledgerPath, text, runDirNames).every((name) => runFinished(name))) return 'run-live';
     // A run of the ledger's own, finished or archived, must exist to hold its rows; a heading match alone is not one.
     if (ownRunDirs(ledgerPath, text, runDirNames).length + ownRunDirs(ledgerPath, text, archivedRunDirNames).length === 0) return 'ledger-has-open-rows';
-    if (!ledgerRunDirs(ledgerPath, text, runDirNames).every((name) => runFinished(name))) return 'run-live';
   } else {
     if (!Array.isArray(runDirNames)) return 'run-dir-scan-failed';
     // Without runFinished, today's attribution: the filename's number tokens are not read.
@@ -376,9 +378,15 @@ function saveOpenRows({ root, ledgerPath, text, dirs }) {
     }
   }
   if (absent.length === 0) return { ok: false, reason: 'copy-exists' };
+  // Create-only: a failure after the file was created leaves a truncated copy readers would resolve first, so this
+  // call removes what it created (a failed `wx` open created nothing and is never removed).
+  let created = false;
   try {
-    fs.writeFileSync(absent[0], bytes, { flag: 'wx' });
+    const fd = fs.openSync(absent[0], 'wx');
+    created = true;
+    try { fs.writeFileSync(fd, bytes); } finally { fs.closeSync(fd); }
   } catch {
+    if (created) { try { fs.rmSync(absent[0], { force: true }); } catch { /* best effort */ } }
     return { ok: false, reason: 'write-failed' };
   }
   return { ok: true, dest: absent[0] };

@@ -856,6 +856,58 @@ test('classifyLedgerCandidate: a ledger with no open rows is judged on the filen
   }), 'run-live', 'a heading match still keeps it');
 });
 
+test('classifyLedgerCandidate: an open-row ledger whose only match is a live heading run is run-live (quiet), not ledger-has-open-rows; a finished or absent one still is', () => {
+  const text = openLedger('# Open Items — found by the #2767 class map');
+  const c = (extra) => classifyLedgerCandidate({
+    path: FILE_3315, text, runDirNames: [], archivedRunDirNames: [], loadOpenRecords: () => [], ...extra,
+  });
+  assert.strictEqual(c({ runDirNames: [CITED_2767], runFinished: () => false }), 'run-live', 'live heading run, no filename run');
+  assert.strictEqual(c({ runDirNames: [CITED_2767], runFinished: () => true }), 'ledger-has-open-rows', 'finished heading run');
+  // `every` over an empty attribution is true: nothing matched falls through to the own-run check.
+  assert.strictEqual(c({ runFinished: () => false }), 'ledger-has-open-rows', 'no run matches at all');
+  assert.strictEqual(c({ runDirNames: ['2026-10-22T000000-record-1111'], runFinished: () => false }), 'ledger-has-open-rows', 'only an unrelated run');
+  assert.ok(QUIET_SKIP_REASONS.has('run-live'));
+  assert.ok(!QUIET_SKIP_REASONS.has('ledger-has-open-rows'));
+});
+
+test('classifyLedgerCandidate: the zero-row branch keeps a ledger on a live heading run or any live filename run', () => {
+  const zero = ledgerText({ heading: '# Open Items — found by the #2767 class map' });
+  const c = (extra) => classifyLedgerCandidate({
+    path: FILE_3315, text: zero, runDirNames: [], archivedRunDirNames: [], loadOpenRecords: () => [], ...extra,
+  });
+  // Drops-the-heading-matches mutation: the live heading run would not be read and the ledger would go.
+  assert.strictEqual(c({ runDirNames: [CITED_2767, OWN_3315], runFinished: (n) => n !== CITED_2767 }), 'run-live', 'live heading run + finished filename run');
+  // every -> some mutation: one finished filename run would hide the live one.
+  assert.strictEqual(c({ runDirNames: [OWN_3315, OWN_3315_B], runFinished: (n) => n === OWN_3315 }), 'run-live', 'two filename runs, one live');
+  assert.strictEqual(c({ runDirNames: [CITED_2767, OWN_3315, OWN_3315_B], runFinished: () => true }), null, 'all finished');
+});
+
+test('saveOpenRows: a write that fails after the file was created removes the truncated copy; a copy that was already there is never removed', () => {
+  const root = scratchDir('ledger-residue-save-fail-');
+  const text = openLedger();
+  const dir = makeRun(root, RUN, { status: null });
+  const realWrite = fs.writeFileSync;
+  // A failure mid-write: part of the bytes land, then the call throws.
+  fs.writeFileSync = (target, data, opts) => {
+    realWrite(target, String(data).slice(0, 10), typeof target === 'string' ? opts : undefined);
+    throw Object.assign(new Error('ENOSPC: injected'), { code: 'ENOSPC' });
+  };
+  let r;
+  try { r = saveOpenRows({ root, ledgerPath: RUN_LEDGER, text, dirs: [dir] }); } finally { fs.writeFileSync = realWrite; }
+  assert.deepStrictEqual(r, { ok: false, reason: 'write-failed' });
+  assert.ok(!fs.existsSync(path.join(dir, 'ledger.md')), 'no truncated ledger.md left for a reader to resolve first');
+  // The same call with the destination raced into existence: the open fails, creating nothing, and the other file stays.
+  const raced = path.join(dir, 'ledger.md');
+  const realOpen = fs.openSync;
+  fs.openSync = (p, flags, ...rest) => {
+    if (p === raced && flags === 'wx') { realWrite(raced, 'someone else\n'); const e = new Error('EEXIST: injected'); e.code = 'EEXIST'; throw e; }
+    return realOpen(p, flags, ...rest);
+  };
+  try { r = saveOpenRows({ root, ledgerPath: RUN_LEDGER, text, dirs: [dir] }); } finally { fs.openSync = realOpen; }
+  assert.deepStrictEqual(r, { ok: false, reason: 'write-failed' });
+  assert.strictEqual(fs.readFileSync(raced, 'utf8'), 'someone else\n');
+});
+
 test('saveOpenRows: writes ledger.md when absent, the ledger basename when a different ledger.md is there, never overwrites', () => {
   const root = scratchDir('ledger-residue-save-');
   const text = openLedger();
