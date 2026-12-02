@@ -230,6 +230,30 @@ test('parseReply: a js fence before the json fence, and a finding text holding a
   assert.strictEqual(fenced.reply.findings[0].text, 'Use ``` fences here');
 });
 
+test('parseReply: a bare object after prose parses; two objects, or prose after the object, are refused (#6483)', () => {
+  const opts = { openIds: [] };
+  const body = reply([finding()]);
+  // the measured shape: one sentence of prose, a blank line, the object to the end
+  const measured = F.parseReply(`I'm finishing the review. I found one defect in the dispatch path.\n\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(measured.ok, true, measured.why);
+  assert.strictEqual(measured.reply.findings.length, 1);
+  const pretty = F.parseReply(`Checked the diff.\n${JSON.stringify(body, null, 2)}\n`, opts);
+  assert.strictEqual(pretty.ok, true, pretty.why);
+  const two = F.parseReply(`First:\n${JSON.stringify({ nonsense: true })}\nThen:\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(two.ok, false);
+  assert.match(two.why, /^the reply is not JSON: /);
+  const after = F.parseReply(`Done.\n${JSON.stringify(body)}\nThat is all.`, opts);
+  assert.strictEqual(after.ok, false);
+  const sample = F.parseReply(`The code reads:\n{ a: 1 }\nso:\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(sample.ok, false);
+  // braces inside prose are prose, not a candidate: only a line-starting `{` begins one
+  const inline = F.parseReply(`I'll answer as {"findings": []} with the \`{reason}\` slot filled.\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(inline.ok, true, inline.why);
+  // a non-json fence holding a line-starting `{`, then the object: the first candidate does not run to the end
+  const jsFence = F.parseReply(`Look:\n\`\`\`js\n{ a: 1 }\n\`\`\`\nThen:\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(jsFence.ok, false);
+});
+
 test('hunksOf: an added line that reads like a header, and a C-quoted path', () => {
   const diff = [
     'diff --git a/src/a.js b/src/a.js', '--- a/src/a.js', '+++ b/src/a.js',

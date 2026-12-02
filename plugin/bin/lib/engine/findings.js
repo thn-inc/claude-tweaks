@@ -25,7 +25,9 @@ const MAX_ISSUE_BODY = 60000;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-// The JSON the reply holds: the last fenced block when there is one, else the whole text.
+// The JSON the reply holds, by three rules in order: the last ```json or bare fenced block; else the whole text when it
+// parses; else the text from the first line that starts with `{` to the end when that parses (a sentence of prose, then
+// the object unfenced). A failed suffix leaves the whole text, so the refusal keeps today's whole-text reason.
 function jsonText(text) {
   // Fences are lines: an opening line of backticks and an info string, a closing line of backticks alone.
   const blocks = [];
@@ -40,7 +42,14 @@ function jsonText(text) {
     } else open.lines.push(line);
   }
   const json = blocks.filter((b) => b.info === 'json' || b.info === '');
-  return json.length > 0 ? json[json.length - 1].lines.join('\n').trim() : text.trim();
+  if (json.length > 0) return json[json.length - 1].lines.join('\n').trim();
+  const whole = text.trim();
+  try { JSON.parse(whole); return whole; } catch { /* not the whole text: look for a bare object after prose */ }
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.startsWith('{'));
+  if (start < 0) return whole;
+  const suffix = lines.slice(start).join('\n').trim();
+  try { JSON.parse(suffix); return suffix; } catch { return whole; }
 }
 
 function parseReply(text, { openIds = [] } = {}) {
