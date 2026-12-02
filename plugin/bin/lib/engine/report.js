@@ -46,7 +46,9 @@ function readEvents(text, { process: proc } = {}) {
   return out;
 }
 
-function itemFacts(events) {
+// `since` (an ISO time, from period.js: the last carried-out `another` answer) leaves loop items taken before it out of
+// `loop`, and so out of the period; they stay in `items`, and every other field keeps its meaning.
+function itemFacts(events, { since = null } = {}) {
   const items = new Map();
   let now = null;
   for (const e of events) {
@@ -78,7 +80,8 @@ function itemFacts(events) {
   }
   const taken = [...items.values()].filter((f) => f.takenAt !== null);
   const byTaken = (a, b) => Date.parse(a.takenAt) - Date.parse(b.takenAt);
-  const loop = taken.filter((f) => f.mode === 'loop').sort(byTaken);
+  const sinceMs = since === null ? -Infinity : Date.parse(since);
+  const loop = taken.filter((f) => f.mode === 'loop' && Date.parse(f.takenAt) >= sinceMs).sort(byTaken);
   const named = taken.filter((f) => f.mode === 'named').sort(byTaken);
   // The period is the first 20 loop items or 28 days from the first of them, whichever ends first. Its end is
   // exclusive: the 21st loop item's taken time, or day 28. Named items never count toward it.
@@ -612,4 +615,4 @@ async function runReport(args, deps) {
   return 0;
 }
 
-module.exports = { readEvents, itemFacts, blockTokens, weigh, readInputs, figures, render, laneCount, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+module.exports = { readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, render, laneCount, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
