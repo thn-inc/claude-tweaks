@@ -60,7 +60,7 @@ const { closeTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
   MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
-  endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, faulted,
+  scopeOf, endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
 const { modelWords } = require('./holds');
@@ -811,16 +811,19 @@ async function failure(s, err) {
 }
 
 // An item waiting for a credential with the hub chosen is not tried again while the token file has nothing new: no token
-// that can be used, or the one whose expiry failed. It reads no GitHub and writes nothing; its line is the wait's own text.
+// that can be used, or the one whose expiry failed. It reads no GitHub; its line is the wait's own text. A wait whose event a
+// kill kept from the log (recorded, not appended) has it appended here, by its key, as startWait's repair would have done.
 // -> a result | null (the keychain, no credential wait, or another token: go on).
 function credentialHold(s) {
   if (identity.read(s.dir).source !== 'hub') return null;
-  const entry = events.readWaiting(s.dir)[`setup:${s.where}`];
+  const scope = scopeOf(s, 'setup');
+  const entry = events.readWaiting(s.dir)[scope];
   if (!entry || !entry.event || entry.event.cause !== 'credential') return null;
   const r = identity.tokenFor(s.dir, { host: s.github.host || 'github.com', slug: s.slug, now: s.ctx.now });
   if (!r.none && r.expiresAt !== entry.failedExpiresAt) return null;
+  const healed = entry.appended ? false : events.startWait({ dir: s.dir, scope, event: entry.event, now: s.ctx.now, account: s.account }).healed;
   const { text } = entry.event;
-  if (!s.deps.quietWaits) s.say(`waiting (setup): ${text}`);
+  if (healed || !s.deps.quietWaits) s.say(`waiting (setup): ${text}`);
   return { end: 'waiting', reason: 'setup', cause: 'credential', text, taken: hasCheckpoint(s) };
 }
 

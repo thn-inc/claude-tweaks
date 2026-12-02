@@ -1489,6 +1489,61 @@ test('R32: a credential fault while a setup wait with no cause is open writes it
   assert.strictEqual(state.calls, 1, 'credentialHold holds');
 });
 
+test('a held credential wait whose event a kill kept from the log has it appended once, and is marked appended', async (t) => {
+  const w = world(t, { hub: true });
+  const now = () => new Date(w.now);
+  const event = events.completeEvent({ event: { kind: 'waiting', repo: SLUG, item: 7, reason: 'setup', cause: 'credential', agent: 'ok', text: `GitHub refused the token for ${SLUG}` }, now, account: 'primary' });
+  // as a kill after startWait's first write leaves it: recorded, not appended
+  fs.writeFileSync(path.join(w.dir, 'waiting.json'), JSON.stringify({ [SETUP_SCOPE]: { since: event.at, event, appended: false, failedExpiresAt: tokenNow(w).expiresAt } }));
+  const state = { calls: 0, failing: true };
+  const r = await go(w, { ctx: { github: refusingGithub(w, state) }, deps: { quietWaits: true } });
+  assert.deepStrictEqual([r.end, r.cause, state.calls], ['waiting', 'credential', 0], JSON.stringify(r));
+  const waits = w.events().filter((e) => e.kind === 'waiting');
+  assert.deepStrictEqual(waits.map((e) => e.key), [event.key]);
+  assert.strictEqual(events.readWaiting(w.dir)[SETUP_SCOPE].appended, true);
+  assert.ok(w.lines.some((l) => l.includes('waiting (setup): ')), 'the repaired event is said even with quietWaits');
+  await go(w, { ctx: { github: refusingGithub(w, state) } });
+  assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1);
+});
+
+test('a keychain credential wait is not held: the next run tries the step again', async (t) => {
+  const w = world(t);
+  let calls = 0;
+  const gone = new NoCredentialError('the keychain has no item', { noItem: true });
+  const github = { ...w.github, issue: () => { calls += 1; throw gone; } };
+  await go(w, { ctx: { github } });
+  await go(w, { ctx: { github } });
+  assert.strictEqual(calls, 2);
+});
+
+test('a hub item with an open setup wait of no cause is not held: it is tried', async (t) => {
+  const w = world(t, { hub: true });
+  fs.unlinkSync(paths.tokenFile(w.dir, HOST, SLUG));
+  const pushWait = { kind: 'waiting', repo: SLUG, item: 7, station: 'build', step: 'commit', reason: 'setup', text: `the branch could not be pushed.${PUSH_REFUSED_SUFFIX}` };
+  events.startWait({ dir: w.dir, scope: SETUP_SCOPE, event: pushWait, now: () => new Date(w.now), account: 'primary' });
+  let calls = 0;
+  const github = { ...w.github, issue: (slug, number) => { calls += 1; return w.github.issue(slug, number); } };
+  await go(w, { ctx: { github } });
+  assert.strictEqual(calls, 1);
+});
+
+test('a wait that began with no token file takes the first token\'s failed expiry with no second event, and then holds on it', async (t) => {
+  const w = world(t, { hub: true });
+  fs.unlinkSync(paths.tokenFile(w.dir, HOST, SLUG));
+  await go(w);
+  assert.ok(!('failedExpiresAt' in events.readWaiting(w.dir)[SETUP_SCOPE]));
+  w.writeToken();
+  const y = tokenNow(w).expiresAt;
+  const state = { calls: 0, failing: true };
+  const github = refusingGithub(w, state);
+  await go(w, { ctx: { github } });
+  assert.strictEqual(state.calls, 1);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1, 'the same wait: no second event');
+  assert.strictEqual(events.readWaiting(w.dir)[SETUP_SCOPE].failedExpiresAt, y);
+  await go(w, { ctx: { github } });
+  assert.strictEqual(state.calls, 1, 'held on Y');
+});
+
 test('startWait writes record keys beside the event, never in it, and an open wait of the same reason takes new record keys without a second event', (t) => {
   const w = world(t);
   const now = () => new Date(w.now);
