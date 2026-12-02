@@ -1170,7 +1170,8 @@ function ledgerNamesRun(ledgerName, text, runDir, records) {
   const { ledgerRunDirs } = require('./lib/reconcile/ledger-residue');
   if (ledgerRunDirs(ledgerName, text, [path.basename(runDir)]).length > 0) return true;
   const heading = String(text).split(/\r?\n/)[0] || '';
-  return [...heading.matchAll(/#(\d+)/g)].some((m) => records.map(Number).includes(Number(m[1])));
+  const recordNumbers = records.map(Number);
+  return [...heading.matchAll(/#(\d+)/g)].some((m) => recordNumbers.includes(Number(m[1])));
 }
 
 async function runDeleteLedger(argv, deps) {
@@ -1283,8 +1284,9 @@ async function runDeleteLedger(argv, deps) {
       const blocking = bytes === null
         ? 0
         : require('./lib/wrap-up/ledger-delete').blockingRows(bytes.toString('utf8'), { excludeRecords: records });
-      const sourceReal = blocking > 0 || (closedRun && bytes !== null) ? canonicalRealpath(source) : null;
-      const destReal = blocking > 0 || (closedRun && bytes !== null) ? canonicalRealpath(dest) : null;
+      const needsRealpaths = blocking > 0 || (closedRun && bytes !== null);
+      const sourceReal = needsRealpaths ? canonicalRealpath(source) : null;
+      const destReal = needsRealpaths ? canonicalRealpath(dest) : null;
       if (unreadable) {
         await deps.stdout(`claude-tweaks: delete-ledger: failed to delete ${resolved.path} (${readError.message})\n`);
         logLeftOnDisk('failed to delete');

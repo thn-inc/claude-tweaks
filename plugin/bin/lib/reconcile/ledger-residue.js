@@ -597,7 +597,10 @@ function makeClassifier({ root, listRunDirs, listArchivedRunDirs, runFinished: f
       ];
       // Own runs only (a heading citation never receives rows), newest name first; a live directory and its
       // archive twin tie, and saveOpenRows then prefers whichever holds the run's state.
-      entries.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0));
+      entries.sort((a, b) => {
+        if (a.name === b.name) return 0;
+        return a.name < b.name ? 1 : -1;
+      });
       return entries.length > 0 ? { text, rows, dirs: entries.map((e) => e.dir) } : null;
     },
   };
