@@ -337,25 +337,30 @@ function world(t, opts = {}) {
   // for SLUG alone: the keychain world's one client serves every repository of a test, as the engine's did before #6457.
   w.makeGithub = (mod = claimModule) => {
     const real = mod.createGithub({ exec: w.exec, env: { PATH: process.env.PATH, HOME: home }, platform: 'darwin', host: HOST, slug: w.hub ? SLUG : null, dir, now: () => new Date(w.now) });
-    const pick = () => { if (w.hub) real.token(); };
+    // as the real client: another repository is refused before the token is picked
+    const pick = (slug) => {
+      if (!w.hub) return;
+      if (slug !== SLUG) throw new mod.GithubError('repository', `this client is for ${SLUG}; the call names ${slug}`);
+      real.token();
+    };
     return {
       ...real,
       issue: (slug, number) => {
-        pick();
+        pick(slug);
         w.reads.push(`issue ${number}`);
         const i = w.issues.get(number);
         if (!i) throw new mod.GithubError(`issue ${slug}#${number}`, 'GitHub has no such issue', { status: 404 });
         return i;
       },
       fileAtMain: (slug, p) => {
-        pick();
+        pick(slug);
         w.reads.push(`file ${p}`);
         const f = w.files.get(p);
         if (f && f.down) throw new mod.GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
         return f || null;
       },
       listBranches: (slug, prefix) => {
-        pick();
+        pick(slug);
         const r = run('git', ['for-each-ref', '--format=%(refname:short)', `refs/heads/${prefix}`], { cwd: bare, env: hermetic(home) });
         return r.stdout.split('\n').filter(Boolean);
       },

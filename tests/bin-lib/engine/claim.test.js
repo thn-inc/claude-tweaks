@@ -952,6 +952,33 @@ test('R15: the client keeps no token after a successful remote git call', () => 
   assert.ok(!Object.keys(e).includes('picked'));
 });
 
+test('with the hub chosen off macOS every call is NoCredentialError with its own words, naming no keychain, and no child starts', () => {
+  const h = hubClient();
+  const g = claim.createGithub({ exec: h.exec, env: {}, platform: 'linux', host: HUB_HOST, slug: SLUG, dir: h.dir, now: () => new Date(HUB_NOW) });
+  for (const call of [() => g.api(['repos/acme/widgets/issues/7/labels']), () => g.issue(SLUG, 7), () => g.gitEnv(), () => g.token(), () => g.login()]) {
+    const err = thrown(call);
+    assert.ok(err instanceof claim.NoCredentialError, String(err && err.message));
+    assert.strictEqual(err.message, 'no GitHub credential: the engine uses a GitHub token on macOS only, this is linux');
+  }
+  assert.deepStrictEqual(h.calls, []);
+});
+
+test('the hub world\'s fake reads refuse another repository as the real client does, and pick the token for their own', (t) => {
+  const { world: hubWorld, SLUG: WORLD_SLUG } = require('./engine-world');
+  const w = hubWorld(t, { hub: true });
+  const other = 'repository: this client is for acme/widgets; the call names acme/gadgets';
+  for (const call of [() => w.github.issue('acme/gadgets', 7), () => w.github.fileAtMain('acme/gadgets', 'a.txt'), () => w.github.listBranches('acme/gadgets', 'item/')]) {
+    const err = thrown(call);
+    // by name: an earlier test here loads claim.js afresh, and the world may hold that load's classes
+    assert.strictEqual(err && err.name, 'GithubError', String(err && err.message));
+    assert.strictEqual(err.message, other);
+  }
+  assert.deepStrictEqual(w.reads, []);
+  assert.strictEqual(w.github.issue(WORLD_SLUG, 7).number, 7); // the control: its own repository is read
+  w.expireToken();
+  assert.throws(() => w.github.issue(WORLD_SLUG, 7), (e) => e.name === 'NoCredentialError');
+});
+
 test('keychainHolds: exit 0 true, exit 44 false, anything else null, and never passes -w', () => {
   const seen = [];
   const answer = (r) => (f, args, o) => { seen.push({ f, args, env: o.env }); return r; };
@@ -1011,6 +1038,8 @@ test('Proof(auth): on the hub path the token is in no argv, no returned or throw
     assert.notStrictEqual(c.file, '/usr/bin/security');
   }
   for (const t of texts) assert.ok(!t.includes(HUB_TOKEN) && !t.includes(b64Of(HUB_TOKEN)), t);
+  // the failing output reached the texts with the token scrubbed out, not dropped
+  assert.ok(texts.some((t) => t.includes('***')), texts.join('\n'));
   const own = paths.tokenFile(h.dir, HUB_HOST, SLUG);
   const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((x) => (x.isDirectory() ? walk(path.join(d, x.name)) : [path.join(d, x.name)]));
   const others = walk(h.dir).filter((f) => f !== own);
