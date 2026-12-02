@@ -229,6 +229,7 @@ async function processChanged(s, cp, where) {
     if (got.bad) return waitSetup(s, got.bad, where);
     models = admitMod.modelsFor(s.proc, got.policy);
   } catch (err) {
+    if (err && err.name === 'NoCredentialError') throw err;
     return waitSetup(s, `the policy file could not be used to resolve the tiers again (${collapse(err.message, 200)})`, where);
   }
   buildAgain(s, { process: s.installed, models });

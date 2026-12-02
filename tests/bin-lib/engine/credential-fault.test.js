@@ -169,6 +169,15 @@ test('admit: a refused policy read is the credential wait, not "the policy file 
   await assertDirect(w, { ...w.github, fileAtMain: (slug, p) => { if (p === POLICY_PATH) throw refusal(w); return w.github.fileAtMain(slug, p); } });
 });
 
+test('a changed process version: a refused policy read is the credential wait, not "the policy file could not be used", and no worker starts', async (t) => {
+  const w = hubWorld(t);
+  await to(w, 'implement');
+  // an item admitted under another process version: Build resolves the tiers again from the policy on main first
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), process: 'an-earlier-version' }));
+  await assertDirect(w, { ...w.github, fileAtMain: (slug, p) => { if (p === POLICY_PATH) throw refusal(w); return w.github.fileAtMain(slug, p); } });
+  assert.strictEqual(w.launchCount, 0);
+});
+
 test('facts: a refused read of the labeler\'s permission is the credential wait, not a failed grant', async (t) => {
   const w = hubWorld(t);
   await to(w, 'facts');
