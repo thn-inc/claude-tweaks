@@ -40,10 +40,11 @@ function world() {
   const calls = [];
   const w = {
     root, archive, config, engine, prs, issues, calls,
-    addRun(runId, { sessionId, pr, lane, ownerOnly = false } = {}) {
+    addRun(runId, { sessionId, pr, lane, ownerOnly = false, extra = {} } = {}) {
       const dir = path.join(w.archive, runId);
       fs.mkdirSync(dir, { recursive: true });
       const state = ownerOnly ? { owner: { sessionId } } : { sessionId, owner: { sessionId } };
+      Object.assign(state, extra);
       if (pr !== undefined) state.pr = { number: pr, url: 'x' };
       fs.writeFileSync(path.join(dir, 'run-state.json'), JSON.stringify(state));
       if (lane) fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ lane }));
@@ -227,6 +228,120 @@ test('a session that also served a run of another name is left out', () => {
   w.addRun('2026-11-04T000000-spec-8-9', { sessionId: 'spec-too', ownerOnly: true });
   w.addRun('2026-11-05T000000-record-10', { sessionId: 'alone', pr: 110 });
   assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [10]);
+});
+
+// The hooks open a `{ts}-adhoc-standalone` directory in the session of a record run (#6488). It counts against "the
+// session served that run alone" only when its events.jsonl shows a commit outside the run's own worktree, or the
+// file is there and cannot be read.
+const ADHOC = '2026-11-01T000100-adhoc-standalone';
+const evLine = (o) => JSON.stringify(o);
+// An ad-hoc directory of the session, archived or live (beside the archive); `events` is an array of objects, a raw
+// string, or 'dir' for a directory in the file's place; undefined leaves the file out.
+function addAdhoc(w, sessionId, { name = ADHOC, live = false, events } = {}) {
+  const dir = path.join(live ? w.root : w.archive, name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'run-state.json'), JSON.stringify({ sessionId }));
+  const file = path.join(dir, 'events.jsonl');
+  if (events === 'dir') fs.mkdirSync(file);
+  else if (typeof events === 'string') fs.writeFileSync(file, events);
+  else if (events) fs.writeFileSync(file, events.map(evLine).join('\n') + '\n');
+}
+const commit = (dir) => ({ action: 'push', ...(dir === undefined ? {} : { dir }), hash: 'abc', ts: '2026-11-01T00:00:00Z', type: 'commit' });
+const OWN = path.join(path.resolve(__dirname), 'wt', 'record-1');
+const kept = (w) => selectRuns({ archiveDir: w.archive }).map((r) => r.record);
+
+for (const live of [false, true]) {
+  const where = live ? 'live' : 'archived';
+  test(`a ${where} ad-hoc directory of the run's session with no events, or only own-worktree commits, does not count`, () => {
+    const cases = [
+      ['no events file', undefined, 'worktreeAtClose'],
+      ['only skill_invoked and session-end', [{ type: 'skill_invoked', ts: 't' }, { type: 'session-end', ts: 't' }], 'worktreeAtClose'],
+      ['commit in the own worktree (worktreeAtClose)', [commit(OWN)], 'worktreeAtClose'],
+      ['commit in a folder under it (worktreeAtClose)', [commit(path.join(OWN, 'plugin', 'bin'))], 'worktreeAtClose'],
+      ['commit in the own worktree (worktree)', [commit(OWN)], 'worktree'],
+      ['commit in a folder under it (worktree)', [commit(path.join(OWN, 'x'))], 'worktree'],
+    ];
+    for (const [label, events, key] of cases) {
+      const w = world();
+      w.addRun('2026-11-01T000000-record-1', { sessionId: 's', pr: 101, extra: { [key]: OWN } });
+      addAdhoc(w, 's', { live, events });
+      assert.deepStrictEqual(kept(w), [1], label);
+    }
+  });
+
+  test(`a ${where} ad-hoc directory that held other work leaves the run out as shared-session`, async () => {
+    const cases = [
+      ['commit from another worktree', [commit(path.join(path.dirname(OWN), 'record-2'))], { worktreeAtClose: OWN }],
+      ['commit from the main checkout', [commit(path.dirname(path.dirname(OWN)))], { worktreeAtClose: OWN }],
+      ['commit from a folder that only shares the name prefix', [commit(OWN + '-2')], { worktreeAtClose: OWN }],
+      ['commit with no dir', [commit()], { worktreeAtClose: OWN }],
+      ['a run with neither worktree nor worktreeAtClose', [commit(OWN)], {}],
+      ['an events.jsonl that is a directory', 'dir', { worktreeAtClose: OWN }],
+      ['an events.jsonl line that does not parse', evLine({ type: 'session-end' }) + '\n{not json\n', { worktreeAtClose: OWN }],
+    ];
+    for (const [label, events, extra] of cases) {
+      const w = world();
+      w.addQualifying(9, { mergedAt: day(9) });
+      w.addRun('2026-11-01T000000-record-1', { sessionId: 's', pr: 101, extra });
+      addAdhoc(w, 's', { live, events });
+      assert.deepStrictEqual(kept(w), [9], label);
+      const io = w.io();
+      assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+      assert.deepStrictEqual(w.written().skipped, [{ record: 1, reason: 'shared-session' }], label);
+    }
+  });
+}
+
+test('two record runs in one session are both left out, with and without an ad-hoc directory', () => {
+  for (const withAdhoc of [false, true]) {
+    const w = world();
+    w.addRun('2026-11-01T000000-record-1', { sessionId: 's', pr: 101, extra: { worktreeAtClose: OWN } });
+    w.addRun('2026-11-02T000000-record-2', { sessionId: 's', pr: 102, extra: { worktreeAtClose: OWN } });
+    if (withAdhoc) addAdhoc(w, 's');
+    assert.deepStrictEqual(kept(w), [], `adhoc ${withAdhoc}`);
+  }
+});
+
+test('a same-session tidy, release, dispatch or record-N standalone directory still leaves the run out', () => {
+  for (const name of ['tidy-standalone', 'release-standalone', 'dispatch-standalone', 'record-5-standalone']) {
+    const w = world();
+    w.addRun('2026-11-01T000000-record-1', { sessionId: 's', pr: 101, extra: { worktreeAtClose: OWN } });
+    w.addRun(`2026-11-02T000000-${name}`, { sessionId: 's', pr: 102 });
+    assert.deepStrictEqual(kept(w), [], name);
+  }
+});
+
+test('the real archive\'s shape: ad-hoc directories beside record runs, a drain session, and a push from another worktree', async () => {
+  const w = world();
+  const wt = (n) => path.join(w.root, 'worktrees', `record-${n}`);
+  // Records 1-4: each its own session, with one or more ad-hoc directories that only touched the run's own worktree.
+  for (let r = 1; r <= 4; r++) {
+    w.addQualifying(r, { mergedAt: day(r) });
+    const state = JSON.parse(readText(path.join(w.archive, `2026-11-01T000000-record-${r}`, 'run-state.json')));
+    state.worktree = null;
+    state.worktreeAtClose = wt(r);
+    fs.writeFileSync(path.join(w.archive, `2026-11-01T000000-record-${r}`, 'run-state.json'), JSON.stringify(state));
+    addAdhoc(w, `s-${r}`, { name: `2026-11-01T0001${r}0-adhoc-standalone`, events: [{ type: 'skill_invoked' }, commit(wt(r))] });
+    if (r % 2) addAdhoc(w, `s-${r}`, { name: `2026-11-01T0002${r}0-adhoc-standalone`, events: [commit(path.join(wt(r), 'plugin'))] });
+  }
+  // A drain session of two record runs.
+  for (const r of [5, 6]) {
+    w.addRun(`2026-11-01T000000-record-${r}`, { sessionId: 'drain', pr: 100 + r, extra: { worktreeAtClose: wt(r) } });
+  }
+  // A run whose ad-hoc directory pushed from another worktree.
+  w.addQualifying(7, { mergedAt: day(7) });
+  addAdhoc(w, 's-7', { name: '2026-11-01T000300-adhoc-standalone', events: [commit(wt(8))] });
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const b = w.written();
+  assert.deepStrictEqual(b.records.map((r) => r.record).sort((x, y) => x - y), [1, 2, 3, 4]);
+  assert.deepStrictEqual([...b.skipped].sort((x, y) => x.record - y.record), [
+    { record: 5, reason: 'shared-session' },
+    { record: 6, reason: 'shared-session' },
+    { record: 7, reason: 'shared-session' },
+  ]);
+  assert.notStrictEqual(b.median, null);
+  assert.deepStrictEqual(validateBaseline(b), { ok: true, errors: [] });
 });
 
 test('a session that also serves a live run beside the archive is left out', () => {

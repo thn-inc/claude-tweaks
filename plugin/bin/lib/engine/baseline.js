@@ -20,11 +20,13 @@ const RULE = 'The thirty most recently merged size:low records that v6\'s sessio
   + 'each run\'s session serving that run alone, ordered by their pull request\'s merge time; tokens by kind and model '
   + 'from the session transcript and its subagent transcripts, the largest value per message, weighted per million '
   + 'tokens with weights.json; tokens of a model weights.json has no entry for are listed but add no points; the '
-  + 'median of the records\' points.';
+  + 'median of the records\' points. An ad-hoc standalone run opened in a run\'s session does not count against that, '
+  + 'unless it committed outside the run\'s own worktree or its events cannot be read.';
 const SIZE_LABEL = 'size:low';
 const MAX_RECORDS = 30;
 const THIN_BELOW = 10;
 const RUN_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-record-(\d+)$/;
+const ADHOC_DIR_RE = /-adhoc-standalone$/;
 const STANDALONE_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-record-(\d+)-standalone$/;
 const SPEC_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-spec-(\d+(?:-\d+)*)$/;
 
@@ -51,12 +53,37 @@ function sessionIdsOf(state) {
   return [...new Set(ids.filter((id) => typeof id === 'string' && id))];
 }
 
+// A folder is the own worktree or under it: a shared name prefix ("wt-2" beside "wt") is not under.
+function isUnder(dir, own) {
+  const rel = path.relative(own, dir);
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+
+// An ad-hoc directory (the hooks open one in the session of any run) holds other work when its events.jsonl is there
+// and cannot be read or parsed, or records a `commit` event whose `dir` is not the run's own worktree or under it
+// (`own` null: a run with no worktree has none). No events.jsonl is no commit. Reads through fsImpl only.
+function holdsOtherWork(adhocDir, own, fsImpl) {
+  const file = path.join(adhocDir, 'events.jsonl');
+  if (lstatType(file, { fsImpl }).type === 'missing') return false;
+  try {
+    for (const text of fsImpl.readFileSync(file, 'utf8').split('\n')) {
+      if (!text.trim()) continue;
+      const ev = JSON.parse(text);
+      if (isObject(ev) && ev.type === 'commit' && !(own && typeof ev.dir === 'string' && isUnder(ev.dir, own))) return true;
+    }
+  } catch { return true; }
+  return false;
+}
+
 // { archiveDir, fsImpl? } -> [{ runId, record, sessionId, pr }] in run-id order. Throws when the archive cannot be
 // listed. A run is kept when its directory is one record's (not -standalone), its manifest's lane is not driver (an
 // absent manifest passes), its run-state names a session and a PR number, and no other directory of the archive, of
 // any name (standalone, multi-record, spec), nor any live run directory beside the archive in its parent, names a
 // session id it names (`sessionId` or `owner.sessionId`): the session must have served that run alone. `sessionId`
-// is the one whose transcript is read.
+// is the one whose transcript is read. The one exception is an `{ts}-adhoc-standalone` directory, archived or live
+// (the hooks open one in a session whatever it runs): it counts only when it holds other work than the run's own, see
+// holdsOtherWork. The run's own worktree is its run-state's `worktree`, else `worktreeAtClose` (an archived run's
+// `worktree` is null).
 function selectRuns({ archiveDir, fsImpl = fs }) {
   return selection({ archiveDir, fsImpl }).kept;
 }
@@ -68,12 +95,19 @@ function selection({ archiveDir, fsImpl = fs }) {
   const names = fsImpl.readdirSync(archiveDir).sort();
   const shaped = [];
   const sessionCount = new Map();
+  const adhoc = new Map(); // session id -> the ad-hoc directories naming it
+  const countDir = (name, dir, ids) => {
+    for (const id of ids) {
+      if (!ADHOC_DIR_RE.test(name)) { sessionCount.set(id, (sessionCount.get(id) || 0) + 1); continue; }
+      adhoc.set(id, [...(adhoc.get(id) || []), dir]);
+    }
+  };
   for (const runId of names) {
     const dir = path.join(archiveDir, runId);
     if (lstatType(dir, { fsImpl }).type !== 'directory') continue;
     const state = readJsonOrNull(fsImpl, path.join(dir, 'run-state.json'));
     const ids = sessionIdsOf(state);
-    for (const id of ids) sessionCount.set(id, (sessionCount.get(id) || 0) + 1);
+    countDir(runId, dir, ids);
     if (RUN_DIR_RE.test(runId)) shaped.push({ runId, dir, state, sessionId: ids[0] || null, ids });
   }
   // A run still live sits beside the archive in its parent (the pipelines directory): a session it names served more
@@ -85,9 +119,7 @@ function selection({ archiveDir, fsImpl = fs }) {
   for (const name of fsImpl.readdirSync(pipelinesDir)) {
     const dir = path.join(pipelinesDir, name);
     if (dir === archivePath || archived.has(name) || lstatType(dir, { fsImpl }).type !== 'directory') continue;
-    for (const id of sessionIdsOf(readJsonOrNull(fsImpl, path.join(dir, 'run-state.json')))) {
-      sessionCount.set(id, (sessionCount.get(id) || 0) + 1);
-    }
+    countDir(name, dir, sessionIdsOf(readJsonOrNull(fsImpl, path.join(dir, 'run-state.json'))));
   }
   const kept = [];
   const left = [];
@@ -96,6 +128,9 @@ function selection({ archiveDir, fsImpl = fs }) {
     const leave = (reason) => left.push({ runId, record, reason });
     if (!sessionId) { leave('no-session'); continue; }
     if (ids.some((id) => sessionCount.get(id) !== 1)) { leave('shared-session'); continue; }
+    const own = [state.worktree, state.worktreeAtClose].find((v) => typeof v === 'string' && v) || null;
+    const adhocDirs = new Set(ids.flatMap((id) => adhoc.get(id) || []));
+    if ([...adhocDirs].some((d) => holdsOtherWork(d, own, fsImpl))) { leave('shared-session'); continue; }
     const pr = isObject(state.pr) ? state.pr.number : null;
     if (!Number.isInteger(pr) || pr < 1) { leave('no-pr'); continue; }
     const manifestFile = path.join(dir, 'manifest.json');
