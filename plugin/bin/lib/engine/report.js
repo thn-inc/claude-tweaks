@@ -82,6 +82,8 @@ function itemFacts(events, { since = null } = {}) {
   const taken = [...items.values()].filter((f) => f.takenAt !== null);
   const byTaken = (a, b) => Date.parse(a.takenAt) - Date.parse(b.takenAt);
   const sinceMs = since === null ? -Infinity : Date.parse(since);
+  // a `since` that is not a date would leave every loop item out: it is refused, never read as an empty period
+  if (Number.isNaN(sinceMs)) throw new RangeError(`itemFacts: since ${files.collapse(JSON.stringify(since), 60)} is not a date`);
   const loop = taken.filter((f) => f.mode === 'loop' && Date.parse(f.takenAt) >= sinceMs).sort(byTaken);
   const named = taken.filter((f) => f.mode === 'named').sort(byTaken);
   // The period is the first 20 loop items or 28 days from the first of them, whichever ends first. Its end is
@@ -306,8 +308,9 @@ function measureFigures({ w, b, weightsInvalid, merged, totalOf }) {
 
 // The old merge check's verdicts and the admission comparison, from readInputs' tagged results (anything but a valid
 // file gives null and []). `notRaised`: the items judged to go to the maintainer whose last Review read had neither
-// the instruction nor the sensitive reading yes (the reading accept.js makes). An item prints as `#n` when every item
-// of the file is from one repository, `repo#n` otherwise.
+// the instruction nor the sensitive reading yes (the reading accept.js makes); an item with no events reads as not
+// raised. An item prints as `#n` when every item of its file (verdicts) or of its row (the driver stays) is from one
+// repository, `repo#n` otherwise.
 function verdictFigures(facts, verdicts, comparison) {
   const shown = (repos) => (x) => (repos.size === 1 ? `#${x.item}` : `${x.repo}#${x.item}`);
   const order = (a, b) => a.repo.localeCompare(b.repo) || a.item - b.item;
@@ -331,7 +334,7 @@ function verdictFigures(facts, verdicts, comparison) {
   }
   if (comparison && comparison.ok) {
     const list = comparison.ok.repositories.flatMap((r) => r.engineWouldNotTake.map((item) => ({ repo: r.repo, item })));
-    out.driverStays = list.sort(order).map(shown(new Set(comparison.ok.repositories.map((r) => r.repo))));
+    out.driverStays = list.sort(order).map(shown(new Set(list.map((x) => x.repo))));
   }
   return out;
 }
@@ -501,6 +504,9 @@ function render({ figures: fig, readResult, unweighted = [], lanes }) {
     // taken off the list so it is not printed again below.
     out.push(`  ${weightsLine !== null ? weightsLine : notices.shift()}`);
   }
+  if (inputs.period && inputs.period.invalid !== undefined) {
+    out.push(`  ${period.PERIOD_FILE} is not valid (${files.collapse(inputs.period.invalid, 160)}): no another answer is read, so the items count from the loop's first`);
+  }
   out.push('');
 
   out.push(cols(`  ${tokensOnly ? 'median tokens per merged item' : 'median weekly points per merged item'}`, value(measure.median), ''));
@@ -558,6 +564,9 @@ function render({ figures: fig, readResult, unweighted = [], lanes }) {
     out.push(row('  old merge check on the merged diffs', 'not run yet: it is run once, when the period ends'));
   }
   if (guards.driverStays.length) out.push(row('  the driver stays: the engine would not take', guards.driverStays.map((x) => safe(x, 80)).join(', ')));
+  else if (inputs.comparison && inputs.comparison.invalid !== undefined) {
+    out.push(row('  the two admissions compared', `${period.COMPARISON_FILE} is not valid (${files.collapse(inputs.comparison.invalid, 160)})`));
+  }
   out.push('');
 
   out.push(row('small items merged in the period, by lane', `engine ${fig.engineLoopMerged} · v6 session lane ${lanes.v6 === null ? `not read${lanes.reason ? ` (${files.collapse(lanes.reason, 80)})` : ''}` : lanes.v6}`));

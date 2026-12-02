@@ -950,6 +950,39 @@ test('report: after an another answer the header counts the new period', async (
   assert.match(r.text, /^items the loop took since its first on 2026-12-04 · 2 of 20/m);
 });
 
+test('itemFacts: a since that is not a date is refused, never read as an empty period', () => {
+  const list = [planned(1, 0), planned(2, 1)];
+  for (const since of ['not a date', '', 'yesterday']) assert.throws(() => report.itemFacts(read(list).events, { since }), /since .* is not a date/, since);
+  assert.deepStrictEqual(report.itemFacts(read(list).events, { since: null }).loop.map((f) => f.number), [1, 2]);
+});
+
+test('report: an invalid comparison file or period file is named, not hidden', async () => {
+  const evs = text([planned(7001, 0)]);
+  const bad = await runOnce(engineFolder({ 'events.jsonl': evs, 'admission-comparison.json': '{"v":1}' }));
+  const label = '  the two admissions compared';
+  assert.match(rowOf(bad.text, label), /^ {2}the two admissions compared +admission-comparison\.json is not valid \(/);
+  assert.ok(!bad.text.includes('the driver stays'));
+  const badPeriod = await runOnce(engineFolder({ 'events.jsonl': evs, 'period.json': '{"v":1,"answers":[],"phase":9}' }));
+  assert.match(badPeriod.text, /^ {2}period\.json is not valid \(phase must be 0, 1 or 2\): no another answer is read, so the items count from the loop's first$/m);
+  // missing or valid files print neither row
+  const fine = await runOnce(engineFolder({ 'events.jsonl': evs, 'period.json': JSON.stringify({ v: 1, answers: [], phase: 0 }) }));
+  assert.ok(!/is not valid/.test(fine.text), fine.text);
+});
+
+test('report: the driver-stays row prints #n when the items it lists are from one repository, whatever else the file holds', async () => {
+  const comparison = JSON.stringify({ v: 1, at: iso(T0), repositories: [
+    { repo: 'o/r', driverAdmits: [7020], engineWouldNotTake: [7020] }, { repo: 'o/other', driverAdmits: [5], engineWouldNotTake: [] },
+  ] });
+  const r = await runOnce(engineFolder({ 'events.jsonl': text([planned(7001, 0)]), 'admission-comparison.json': comparison }));
+  const label = '  the driver stays: the engine would not take';
+  assert.strictEqual(rowOf(r.text, label), `${label.padEnd(46)}#7020`);
+});
+
+test('report: a verdict item with no events reads as not raised', async () => {
+  const r = await verdictRun([verdictEntry(7050, true)], [planned(7001, 0)]);
+  assert.strictEqual(rowOf(r.text, NOT_RAISED), `${NOT_RAISED.padEnd(46)}1: #7050`);
+});
+
 test('report still writes nothing and makes GET calls only, with the new files present', async () => {
   const comparison = JSON.stringify({ v: 1, at: iso(T0), repositories: [{ repo: 'o/r', driverAdmits: [1], engineWouldNotTake: [1] }] });
   const dir = exampleFolder({

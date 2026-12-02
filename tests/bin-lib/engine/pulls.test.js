@@ -516,6 +516,15 @@ test('proposeFileChange: a leftover branch with no change yet is edited and push
   assert.ok(shape(gh.calls).includes('PUT contents/.claude-tweaks/policy.yml'));
 });
 
+test('proposeFileChange: a leftover branch whose edit changes nothing against the base deletes the branch and throws no change', () => {
+  for (const edit of [(t) => t, () => null]) {
+    const gh = changeWorld({ refStatus: 422 });
+    assert.throws(() => pulls.proposeFileChange(gh, SLUG, { ...CHANGE, edit }), /no change to \.claude-tweaks\/policy\.yml/);
+    assert.deepStrictEqual(shape(gh.calls).slice(-1), ['DELETE git/refs/heads/item/7-1']);
+    assert.ok(!shape(gh.calls).some((s) => s.startsWith('PUT') || s === 'POST pulls'), shape(gh.calls).join(' | '));
+  }
+});
+
 test('proposeFileChange: a failed delete in the no-change path is named in the error', () => {
   const real = changeWorld();
   const api = (args) => (args[0] === '--method' && args[1] === 'DELETE' ? http(403) : real.api(args));
