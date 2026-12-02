@@ -1046,6 +1046,15 @@ test('the loop makes a GitHub client each cycle, so a rotated credential is read
   assert.strictEqual(made, 3, 'one client a cycle');
 });
 
+test('the loop\'s client is a router: each client it makes is for one repository and carries the engine\'s folder', async (t) => {
+  const w = loopWorld(t);
+  const made = [];
+  const c = loopCli(w, { createGithub: (o) => { made.push(o); return w.github; }, onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(made.length > 0, 'the cycle asked a repository');
+  for (const o of made) assert.deepStrictEqual([o.dir, typeof o.slug], [w.dir, 'string'], JSON.stringify(o));
+});
+
 test('the loop reads a grant time once: a second cycle with the same queue asks no grant history', async (t) => {
   const w = loopWorld(t);
   w.issues.set(7, W.goodIssue({ labels: [...W.goodIssue().labels, 'auto:merge'], body: 'x'.repeat(200000) })); // refused, and cools down

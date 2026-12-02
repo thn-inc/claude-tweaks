@@ -657,3 +657,58 @@ test('realDeps carries every seam run uses, and the verbs are a table', () => {
     assert.strictEqual(typeof engine.VERBS[v].usage, 'string', v);
   }
 });
+
+// #6457: a client is made for one repository (its slug), or is a router that makes one per repository on use; none is made
+// without the engine's folder, or the hub path would silently run the keychain's.
+test('every client the engine makes is for one repository or is a router', async (t) => {
+  const paths = require(path.join(LIB, 'engine', 'paths'));
+  const pause = require(path.join(LIB, 'engine', 'pause'));
+  const SLUG2 = 'acme/gadgets';
+  const owned = (w, made) => (o) => { made.push(o); return w.github; };
+  const check = (made, w, label) => {
+    assert.ok(made.length > 0, `${label}: a client was made`);
+    for (const o of made) {
+      assert.strictEqual(o.dir, w.dir, `${label}: the engine's folder`);
+      assert.ok(o.slug === null || /^[^/]+\/[^/]+$/.test(o.slug), `${label}: ${JSON.stringify(o.slug)}`);
+    }
+  };
+
+  // once: one client, for the item's repository
+  const w1 = world(t);
+  w1.queue.push(edit());
+  const m1 = [];
+  const c1 = cli(w1, { createGithub: owned(w1, m1) });
+  assert.strictEqual(await engine.run(['once', '#7'], c1.deps), 0, text(c1.out));
+  check(m1, w1, 'once');
+  assert.deepStrictEqual(m1.map((o) => o.slug), [SLUG], 'once: exactly one client, for the one repository');
+
+  // a paused once with the engine's own pause comment still to land: the client is for the pause's repository
+  const w2 = world(t);
+  paths.addRepository(w2.dir, SLUG);
+  pause.createPause(w2.dir, { by: 'engine', now: false, at: '2026-11-30T09:00:00.000Z', reason: 'silence', item: `${SLUG}#7`, step: 'build · implement', outputs: '/x/workers', commented: false });
+  const m2 = [];
+  await engine.run(['once'], cli(w2, { createGithub: owned(w2, m2) }).deps);
+  check(m2, w2, 'pause retry');
+  assert.deepStrictEqual(m2.map((o) => o.slug), [SLUG]);
+
+  // period: a router, which makes the client of the repository the first call names, on use
+  const w3 = world(t);
+  const period = require(path.join(LIB, 'engine', 'period'));
+  period.writePeriod(w3.dir, { v: 1, phase: 0, answers: [{ answer: 'keep', at: new Date(w3.now).toISOString(), carriedOut: false }], phase1: { record: 6, pr: 9, url: `https://github.com/${SLUG}/pull/9`, mergeCommit: null, release: null, sessionAt: null } });
+  const m3 = [];
+  await engine.run(['period'], cli(w3, { createGithub: owned(w3, m3) }).deps).catch(() => {});
+  check(m3, w3, 'period');
+  assert.deepStrictEqual([...new Set(m3.map((o) => o.slug))], [SLUG], 'period: the client of the repository its call names');
+
+  // report: a client for each repository the period's events name
+  const w4 = world(t);
+  const lines = readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'events.jsonl')).split('\n').filter(Boolean);
+  const planned = JSON.parse(lines[0]); // the example's one loop item, and a second loop item of another repository
+  const events = lines.map((l) => ({ ...JSON.parse(l), repo: SLUG }));
+  events.splice(1, 0, { ...planned, key: '5b2c…', item: 7099, repo: SLUG2 });
+  fs.writeFileSync(path.join(w4.dir, 'events.jsonl'), `${events.map((e) => JSON.stringify(e)).join('\n')}\n`);
+  const m4 = [];
+  assert.strictEqual(await engine.run(['report'], cli(w4, { createGithub: owned(w4, m4) }).deps), 0);
+  check(m4, w4, 'report');
+  assert.deepStrictEqual(m4.map((o) => o.slug).sort(), [SLUG2, SLUG].sort(), 'report: one client for each repository');
+});

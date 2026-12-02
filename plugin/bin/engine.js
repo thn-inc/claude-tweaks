@@ -114,7 +114,7 @@ const realDeps = {
   cwd: () => process.cwd(),
   env: process.env,
   exec: execRun,
-  createGithub: ({ host }) => claim.createGithub({ host }),
+  createGithub: ({ host, slug = null, dir = null }) => claim.createGithub({ host, slug, dir }),
   pid: process.pid,
   bootId: () => lock.bootId({ exec: (cmd, args) => { const r = execRun(cmd, args, { env: childEnv(process.env) }); if (r.code !== 0) throw new Error('no boot id'); return r.stdout; } }),
   alive: alivePid,
@@ -243,8 +243,9 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   const githubs = new Map();
   const githubFor = (repo) => {
     const h = hosts.get(repo) || HUB;
-    if (!githubs.has(h)) githubs.set(h, deps.createGithub({ host: h }));
-    return githubs.get(h);
+    const key = `${h} ${repo}`;
+    if (!githubs.has(key)) githubs.set(key, deps.createGithub({ host: h, slug: repo, dir }));
+    return githubs.get(key);
   };
   const settled = new Set(); // items whose run ended for something only a person can settle, or that are done this run
   const waiting = new Set(); // items that wait for room: tried again once a minute
@@ -379,8 +380,9 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
 // The pause lines, as every place that says "paused" prints them (each through `out`): all of `pauseLines`, with the answers that wait.
 // The count is read from each held item's issue (as `engine status` reads it, on github.com) only for the line that says it.
 function pauseLinesOf(p, dir, deps) {
-  let github = null;
-  const waiting = !p.damaged && p.by !== 'engine' ? pause.answersWaiting(dir, () => github || (github = deps.createGithub({ host: HUB }))) : { items: [], unread: [] };
+  const githubs = new Map();
+  const githubOf = (repo) => { if (!githubs.has(repo)) githubs.set(repo, deps.createGithub({ host: HUB, slug: repo, dir })); return githubs.get(repo); };
+  const waiting = !p.damaged && p.by !== 'engine' ? pause.answersWaiting(dir, githubOf) : { items: [], unread: [] };
   return [...pause.pauseLines(p, { answers: waiting.items.length, home: deps.env.HOME }), ...pause.unreadLines(waiting.unread)];
 }
 
@@ -394,7 +396,7 @@ function postMissingComment(dir, p, deps) {
     if (m && !(SLUG.test(m[1]) && paths.readRepositories(dir).includes(m[1]))) {
       return ['the pause names an item this engine does not know, so its comment is not posted; `engine status` shows the pause'];
     }
-    return selfPause.postSelfComment({ dir, pause: p, github: deps.createGithub({ host: typeof p.host === 'string' && p.host ? p.host : HUB }), own: true });
+    return selfPause.postSelfComment({ dir, pause: p, github: deps.createGithub({ host: typeof p.host === 'string' && p.host ? p.host : HUB, slug: m && SLUG.test(m[1]) ? m[1] : null, dir }), own: true });
   } catch (err) {
     const n = /#(\d+)$/.exec(typeof p.item === 'string' ? p.item : '');
     return [`the engine could not post its pause${n ? ` on #${n[1]}` : ''} (${collapse(err.message, 200)}); \`engine status\` shows the pause`];
@@ -494,13 +496,13 @@ async function periodVerb(args, deps) {
   try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
   const now = deps.now;
   if (args.length === 0) {
-    return periodModule.periodStatus({ dir, github: deps.createGithub({ host: HUB }), now, out, version: loopModule.installedVersionOf(deps) });
+    return periodModule.periodStatus({ dir, github: claim.routeGithub({ host: HUB, make: (slug) => deps.createGithub({ host: HUB, slug, dir }) }), now, out, version: loopModule.installedVersionOf(deps) });
   }
   const [answer, ...rest] = args;
   let change;
   if (rest.length === 2 && rest[0] === '--change') change = rest[1];
   else if (rest.length !== 0) { out(periodModule.USAGE_PERIOD); return 2; }
-  return periodModule.recordAnswer({ answer, change, dir, github: deps.createGithub({ host: HUB }), now, out });
+  return periodModule.recordAnswer({ answer, change, dir, github: claim.routeGithub({ host: HUB, make: (slug) => deps.createGithub({ host: HUB, slug, dir }) }), now, out });
 }
 
 // The report is given the checkout's origin so it finds each repository's host the way workLoop does.

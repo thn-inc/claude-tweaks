@@ -72,7 +72,7 @@ function mergesSince(since) {
 function singleMerge(s, cp) {
   const pr = pulls.pull(s.github, s.slug, cp.pr);
   if (typeof cp.squashedByEngine === 'boolean') return cp.squashedByEngine || pr.commits === 1;
-  if (pr.mergedBy && pr.mergedBy.login === pulls.viewerLogin(s.github)) return true;
+  if (pr.mergedBy && pr.mergedBy.login === pulls.viewerLogin(s.github, s.slug)) return true;
   return pr.commits === 1;
 }
 
@@ -105,7 +105,7 @@ function askAgain(s, cp, why, { answer, takeOut, later }) {
   if (takeOut === null) workspace.removeCopy(s.itemDir);
   const text = s.scrub(againText({ repoName, number: s.number, ask: n, why }));
   const marker = markerLine(repoName, s.number, n);
-  const me = pulls.viewerLogin(s.github);
+  const me = pulls.viewerLogin(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => c.login === me && String(c.body).split(/\r?\n/).includes(marker));
   let id;
   let asked = text;

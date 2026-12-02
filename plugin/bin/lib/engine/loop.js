@@ -336,7 +336,7 @@ async function runLoop(args, deps, engine) {
 
       if (halt()) return exit(); // a version that changed while it slept: no further read
       // a client per cycle, as workLoop makes one per turn: its token is read again, so a rotated credential is taken up
-      const github = deps.createGithub({ host: HUB });
+      const github = claim.routeGithub({ host: HUB, make: (slug) => deps.createGithub({ host: HUB, slug, dir }) });
       const mayTake = gate.cycle(github);
       let list;
       try { list = listCandidates({ github, dir, grants }); } catch (err) {
@@ -382,11 +382,11 @@ async function runLoop(args, deps, engine) {
 // The setup waits' scopes and texts are loop-setup.js's, re-exported here.
 const NOT_ADMIN = new Set(['maintain', 'write', 'triage', 'read', 'none']);
 
-function loopMayTake({ github, slug, tokenKind, login = (g) => pulls.viewerLogin(g) }) {
+function loopMayTake({ github, slug, tokenKind, login = (g, s) => pulls.viewerLogin(g, s) }) {
   if (tokenKind === 'hub') return { verdict: 'ok' };
   if (tokenKind !== 'fixed') return { verdict: 'unreadable' };
   try {
-    const permission = pulls.permissionOf(github, slug, login(github));
+    const permission = pulls.permissionOf(github, slug, login(github, slug));
     if (permission === 'admin') return { verdict: 'refused', text: adminWaitText(slug) };
     return { verdict: NOT_ADMIN.has(permission) ? 'ok' : 'unreadable' };
   } catch (err) {
@@ -416,8 +416,8 @@ function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
   const saidUnreadable = new Set();
   let pass = 0;
   let me = null;
-  const login = (github) => {
-    if (me === null) me = pulls.viewerLogin(github);
+  const login = (github, slug) => {
+    if (me === null) me = pulls.viewerLogin(github, slug);
     return me;
   };
   const wait = (scope, repo, text) => {

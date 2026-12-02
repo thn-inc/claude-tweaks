@@ -659,8 +659,9 @@ async function runReport(args, deps) {
       const githubs = new Map();
       const githubFor = (slug) => {
         const host = hosts.get(slug) || HUB;
-        if (!githubs.has(host)) githubs.set(host, deps.createGithub({ host }));
-        return githubs.get(host);
+        const key = `${host} ${slug}`;
+        if (!githubs.has(key)) githubs.set(key, deps.createGithub({ host, slug, dir }));
+        return githubs.get(key);
       };
       lanes = laneCount({ githubFor, repos, since: facts.period.start, until, engineMerged: fig.engineMerged });
     } catch (err) {
