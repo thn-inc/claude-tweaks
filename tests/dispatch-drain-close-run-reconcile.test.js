@@ -34,7 +34,7 @@ test('#2430: the drain loop closes a minted run dir at termination, skips (and r
 test('#2430/AC5.1/AC5.2: drain termination re-runs a scoped reconcile a second time so merged-PR worktrees from this firing are reaped, not left for a future SessionStart; Step 2\'s own call stays unscoped', () => {
   const t = read('plugin/skills/dispatch/SKILL.md');
   const section = t.slice(t.indexOf('At loop termination'), t.indexOf('**`next` (deprecated alias'));
-  assert.match(section, /run `node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/hooks\.js" reconcile --checks mirror,release,archive,ledger-residue,reap` a second time/);
+  assert.match(section, /run `node "\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/hooks\.js" reconcile --checks mirror,release,archive,reap,ledger-residue` a second time/);
   assert.match(section, /same generous timeout as Step 2's call/);
   assert.match(section, /reaped now rather than left for a future session's SessionStart hook to discover/);
   // AC5.2: the pre-queue-pull reconcile call lives in Step 2 (Step 1 is run-id resolution) and
@@ -97,8 +97,15 @@ function assertSequence(text, spans) {
 }
 
 test('AC1.1: close-out takes the ledger off the branch before its CI re-read', () => {
+  // Reachable for a plain `close-out #N`: the run dir is resolved first, the worktree synced to the PR head, and the
+  // removal committed, then pushed, before the candidate stops; a stop on a push that never landed is the defect.
   assertSequence(step3, [
+    /Resolve the run dir/,
+    /fast-forward/,
     /delete-ledger --run "\{run-dir\}"/,
+    /commit only the tracked/,
+    /then push/,
+    /Stop as `stopped: CI pending` only after a push that landed/,
     /\*\*Acceptance labeling first\*\*/,
     /Step 2 \(Mark ready\)/,
     /\*\*Re-read CI after Mark ready\.\*\*/,
@@ -106,6 +113,9 @@ test('AC1.1: close-out takes the ledger off the branch before its CI re-read', (
   assert.match(step3, /gh pr diff \{number\} --name-only/);
   assert.match(step3, /stopped: CI pending/);
   assert.match(step3, /step 7's check is the backstop/);
+  assert.match(step3, /`headRefOid`/, 'a worktree not at the PR head is skipped');
+  assert.match(step3, /cleanup-procedures\.md/, 'the report handling is cited, not restated');
+  assert.match(step3, /failed commit or push: continue/, 'a failed commit or push continues to step 7');
 });
 
 const CHECKS_RE = /reconcile --checks ([a-z,-]+)/;
@@ -138,17 +148,20 @@ test('close-out step 7, post-merge Step 4.2 and the drain-end call run ledger-re
   ]);
   assertListOrder(step7, ['mirror', 'archive', 'ledger-residue']);
   assertListOrder(step42, ['mirror', 'release', 'archive', 'ledger-residue']);
-  assert.deepStrictEqual(checksList(drainEnd), ['mirror', 'release', 'archive', 'ledger-residue', 'reap']);
-  assertListOrder(drainEnd, ['mirror', 'release', 'archive', 'ledger-residue', 'reap']);
+  assert.deepStrictEqual(checksList(drainEnd), ['mirror', 'release', 'archive', 'reap', 'ledger-residue']);
+  assertListOrder(drainEnd, ['mirror', 'release', 'archive', 'reap', 'ledger-residue']);
 });
 
 test('the scoped sweeps no longer say they omit ledger-residue, and the removal PR follows tidy\'s Arm now', () => {
-  assert.doesNotMatch(step42, /hands[^]*ledger-residue[^]*to the background pass/);
-  assert.doesNotMatch(drainEnd, /defers[^.]*ledger-residue/);
-  for (const [label, text] of [['close-out step 7', step7], ['drain end', drainEnd]]) {
+  // The unscoped call still defers ledger-residue to the background pass (bin/hooks.js CLI_DEFERRED_CHECKS); these
+  // scoped calls name it, which is what makes it run now.
+  assert.match(step42, /hands[^]*ledger-residue[^]*to the background pass/);
+  assert.match(drainEnd, /defers[^;]*ledger-residue/);
+  for (const [label, text] of [['close-out step 7', step7], ['post-merge Step 4.2', step42], ['drain end', drainEnd]]) {
     assert.match(text, /housekeeping-auto-merge/, label);
     assert.match(text, /\*\*Arm now\*\*/, label);
     assert.match(text, /tidy\/step-7-5-worktree-always\.md/, label);
     assert.doesNotMatch(text, /reconcile[^.]*\b(?:merges|arms)\b/, `${label}: reconcile never merges or arms`);
+    assert.match(text, /report[^.]*kept ledger|kept ledger[^.]*report/, `${label}: a kept ledger's reason is reported`);
   }
 });

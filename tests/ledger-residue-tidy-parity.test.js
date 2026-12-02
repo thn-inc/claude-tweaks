@@ -79,9 +79,11 @@ function makeRun(dir, { archived = false, status = 'clean' } = {}) {
 
 // One fixture per case: the ledger committed on origin/main's tip and present in the working tree, plus the run
 // directories and open records that decide its fate. No case names its expected reason: both entry points are run
-// and compared, so a reason added to the module is exercised without retyping the set here.
+// and compared, so a reason's fixture needs no retyped expectation. A NEW reason still needs a NEW fixture here: the
+// distinct-reason count below fails until it has one, and a reason with no fixture is not compared at all.
 const CASES = [
   { name: 'merged and archived run, rows settled after the merge', text: table(SETTLED), run: { archived: true } },
+  { name: 'archived run, open rows to save', text: table(OPEN), run: { archived: true } },
   { name: 'finished run not yet archived, rows settled', text: table(SETTLED), run: {} },
   { name: 'finished run not yet archived, open rows to save', text: table(OPEN), run: {} },
   { name: 'not a ledger', text: '# notes\n' },
@@ -91,10 +93,12 @@ const CASES = [
   { name: 'referenced by an open record', text: table(SETTLED), records: [{ number: 9, body: `see ${path.posix.basename(LEDGER)}`, labels: [] }] },
   { name: 'record list unreadable', text: table(SETTLED), records: null },
   { name: 'gh absent', text: table(SETTLED), records: 'gh-absent' },
+  { name: 'network failure', text: table(SETTLED), records: 'network-failure' },
+  { name: 'ledger unreadable', text: table(SETTLED), unreadable: true },
   { name: 'run directories unlistable', text: table(SETTLED), runDirs: null },
 ];
 
-function makeFixture({ text, run }) {
+function makeFixture({ text, run, unreadable }) {
   const origin = scratchDir('tidy-parity-origin-');
   git(origin, 'init', '--bare', '-b', 'main');
   const dir = scratchDir('tidy-parity-');
@@ -106,6 +110,11 @@ function makeFixture({ text, run }) {
   git(dir, 'remote', 'add', 'origin', origin);
   git(dir, 'push', '-u', 'origin', 'main');
   if (run) makeRun(dir, run);
+  // The tip's blob stays readable; the working copy becomes a directory, which readFileSync refuses.
+  if (unreadable) {
+    fs.rmSync(path.join(dir, LEDGER));
+    fs.mkdirSync(path.join(dir, LEDGER));
+  }
   return dir;
 }
 
@@ -114,8 +123,12 @@ function bothReasons(c, tidyOverrides = {}) {
   const dir = makeFixture(c);
   const records = Object.hasOwn(c, 'records') ? () => c.records : () => [];
   const lists = Object.hasOwn(c, 'runDirs') ? { listRunDirs: () => c.runDirs } : {};
+  // An unreadable ledger is unreadable to both entry points: the check's blob read fails too.
+  const failingBlob = c.unreadable
+    ? { git: (args, opts) => { if (args[0] === 'cat-file') throw new Error('unreadable blob'); return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', ...opts }); } }
+    : {};
   const res = ledgerResidue({
-    cwd: dir, integration: 'main', skipFetch: true, dryRun: true, listRemovalPrs: () => [], refExists: () => false, listOpenRecords: records, ...lists,
+    cwd: dir, integration: 'main', skipFetch: true, dryRun: true, listRemovalPrs: () => [], refExists: () => false, listOpenRecords: records, ...lists, ...failingBlob,
   });
   assert.strictEqual(res.failure, null);
   const entry = res.entries.find((e) => e.path === LEDGER);
@@ -197,7 +210,7 @@ test('AC3.2: classifyLocalLedgers and ledgerResidue agree on every fixture, one 
     if (reconcile === null) removable += 1;
     else kept.add(reconcile);
   }
-  assert.strictEqual(removable, 3, 'the three finished-run fixtures are removable');
+  assert.strictEqual(removable, 4, 'the four finished-run fixtures are removable');
   assert.strictEqual(kept.size, CASES.length - removable, `every keep fixture reaches its own reason: ${[...kept].join(', ')}`);
 });
 

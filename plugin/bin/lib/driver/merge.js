@@ -1409,7 +1409,9 @@ function isDirectory(deps, p) {
   }
 }
 
-// Ports Step 4.2: reconcile, then follow the run directory, which reconcile may have archived.
+// Ports Step 4.2: reconcile, then follow the run directory, which reconcile may have archived. Step 4.2 also
+// names `ledger-residue`; it is left out here on purpose: nothing in this driver can arm or report the removal
+// PR it opens, and the background reconcile converges the same ledger.
 // Neither the original nor its archive twin existing leaves the original path in use and sends
 // the events to stdout only.
 function reconcile(s) {

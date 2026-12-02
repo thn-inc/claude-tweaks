@@ -713,7 +713,7 @@ Development-sidebar link names), within the 10-minute reopen window after `merge
     processed run is always strictly past the close window, which is where `closing-links` settles
     a still-open record (`settledOpen`) instead of logging it pending.
   - *Per-run claim file* (`{runDir}/.post-merge.lock`, created `wx`). Background passes serialize on
-    `background-lock.js`, but inline passes (Step 4.2's `--checks mirror,release,archive`, tidy's
+    `background-lock.js`, but inline passes (Step 4.2's `--checks mirror,release,archive,ledger-residue`, tidy's
     explicit list) do not.
     - *Heartbeat.* The claim file holds its owner token, `{pid}-{random}`. While a run holds the
       claim, every `gh` call it makes and every `decisions.md` write first checks that the claim still
