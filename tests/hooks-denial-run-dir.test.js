@@ -11,6 +11,7 @@ const os = require('os');
 const path = require('path');
 const ctxLib = require('../plugin/bin/lib/hooks/context');
 const { gitRepo, harnessWorktreeOf } = require('./helpers/git-fixtures');
+const { pidStartTime } = require('../plugin/bin/lib/run-liveness/process-probe');
 
 function adhocDirs(main) {
   try {
@@ -95,7 +96,7 @@ test('AC1.1/AC1.2: stampAdHocRunDirForDenial writes the owner block', () => {
     assert.strictEqual(owner.host, os.hostname());
     assert.strictEqual(owner.pid, process.pid);
     assert.strictEqual(owner.pidSource, 'env');
-    if (process.platform !== 'win32') assert.strictEqual(typeof owner.pidStartedAt, 'string');
+    assert.strictEqual(owner.pidStartedAt, pidStartTime(process.pid));
     assert.ok(!Number.isNaN(Date.parse(owner.heartbeatAt)));
 
     // A pid that is gone: a short child that has already exited.

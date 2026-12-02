@@ -530,7 +530,8 @@ test('file-level base failure + file-level HEAD failure but the checkout has nod
 // the scratch dir is realpath'd first, then reached through one deliberate
 // symlink hop, so the bug reproduces on every platform, not only macOS.
 test('#3167: a base worktree reached through a symlinked parent still classifies a same-site failure as baseline (realpath)', async () => {
-  const outer = scratchDir('baseline-head-');
+  // No node_modules above the head directory on any machine: a path under the filesystem root that does not exist.
+  const outer = path.join(path.parse(os.tmpdir()).root, 'baseline-no-such-head');
   const realScratch = fs.realpathSync(scratchDir('baseline-real-scratch-'));
   const wtDir = path.join(realScratch, 'wt');
   fs.mkdirSync(wtDir);
@@ -544,7 +545,7 @@ test('#3167: a base worktree reached through a symlinked parent still classifies
     logs: {
       // node prints the resolved real path, never the symlink.
       'baseline:tests/a.test.js': FILE_LEVEL(path.join(wtDir, 'tests/a.test.js')),
-      'isolated:tests/a.test.js': FILE_LEVEL(path.join(fs.realpathSync(outer), 'tests/a.test.js')),
+      'isolated:tests/a.test.js': FILE_LEVEL(path.join(outer, 'tests/a.test.js')),
     },
     repoRoot: outer,
   });
