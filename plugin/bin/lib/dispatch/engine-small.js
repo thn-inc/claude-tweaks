@@ -10,6 +10,8 @@
 const { isSmallRoute } = require('../engine/small-route');
 const { parseProjectCard, validateProjectCard } = require('../engine/shapes');
 
+// The same value as engine/admit.js's CARD_PATH, not imported: admit.js loads some forty modules the queue pull's fence does not need.
+// tests/bin-lib/dispatch/queue-pull.test.js pins the two equal.
 const CARD_PATH = '.claude-tweaks/project-card.yml';
 const KEY = 'engine-takes-small';
 const STOP_EXIT = 4;
@@ -62,9 +64,9 @@ function engineSmallExclusions({ groups, keyOn, readCard, stderr = process.stder
   }
   if (!state.engineOn) return [];
   const entries = [];
+  // Singleton groups only, as driver-lane does: a small record inside a bundle or related group goes with its group.
   for (const g of groups) {
-    if (!Array.isArray(g)) continue;
-    for (const rec of g) if (isSmallRoute(rec)) entries.push({ reason: 'engine-small', records: [rec.number], detail: { route: 'small' } });
+    if (Array.isArray(g) && g.length === 1 && isSmallRoute(g[0])) entries.push({ reason: 'engine-small', records: [g[0].number], detail: { route: 'small' } });
   }
   if (entries.length > 0) stderr.write(`engine-small: left to the engine: ${entries.map((e) => `#${e.records[0]}`).join(', ')}\n`);
   return entries;

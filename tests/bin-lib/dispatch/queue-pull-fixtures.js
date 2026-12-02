@@ -560,6 +560,18 @@ function SFast() {
   };
 }
 
+// #6395: P1 with engine-takes-small on, origin/main holding a card that says `engine: on`, and #9013 (a singleton) labelled small:
+// the engine-small pass appends one entry and prints its line, on both sides.
+const ENGINE_CARD_ON = 'card: 1\nengine: on\nmerge-grants-from: 2026-12-02\ntests:\n  affected: npm test\n  full: ci\nci:\n  workflow: test.yml\n  job: test\n  starts-on: pull-request\nguarded: []\nscreens: []\n';
+function SEngineSmall() {
+  const s = S1({ parity: true });
+  s.policy = { ...s.policy, 'engine-takes-small': 'on' };
+  s.origin = { branches: { ...s.origin.branches, main: { ...s.origin.branches.main, '.claude-tweaks/project-card.yml': ENGINE_CARD_ON } } };
+  const queue = s.gh.find((e) => e.argv && e.argv.join('\u0000') === QUEUE_ARGV.join('\u0000'));
+  queue.stdout = JSON.stringify(JSON.parse(queue.stdout).map((r) => (r.number === 9013 ? { ...r, labels: [...r.labels, ghLabel('size:low')] } : r))) + '\n';
+  return s;
+}
+
 // SDriver (#6119): the driver-lane pass's scenario. express-driver is on and express-driver-runner is script, so the
 // session drain leaves #9201 (driver-routable, no comments) to the script job; #9202 is routable too but carries a
 // trusted driver escalation marker, so it stays selectable; #9203 is a plain record the driver would not route.
@@ -790,6 +802,8 @@ const FAULTS = [
   // #6119: the driver-lane pass's comment read fails (it fails open) / its append meets a corrupt exclusions file (it stops).
   { id: 'F-driver-lane-read', pass: 'driver-lane', scenario: () => failGraphql(SDriver(), 'comments') },
   { id: 'F-driver-lane-corrupt', pass: '(stop)', scenario: () => effectOn(SDriver(), 'comments', 'corrupt-exclusions') },
+  // #6395: key on, card `engine: on`, a small singleton: the fence's append and its line match the module's.
+  { id: 'F-engine-small-on', pass: 'engine-small', scenario: () => SEngineSmall() },
   // #6395: engine-takes-small is on and the card read (`git show`) fails: the engine-small pass fails open with one Warning.
   { id: 'F-engine-small-card', pass: 'engine-small', scenario: () => { const s = S1({ parity: true }); s.policy = { ...s.policy, 'engine-takes-small': 'on' }; return Object.assign(s, { gitFail: [['show', 'origin/main:.claude-tweaks/project-card.yml']] }); } },
 ];

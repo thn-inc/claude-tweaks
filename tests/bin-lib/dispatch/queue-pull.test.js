@@ -4256,7 +4256,8 @@ const CARD_OFF = CARD_ON.replace('engine: on', 'engine: off');
 const smallRec = (number, labels) => ({ number, title: `r${number}`, labels: labels.map((name) => ({ name })), createdAt: '2026-11-01T10:00:00Z', updatedAt: '2026-11-10T10:00:00Z', facets: {} });
 const SMALL_LABELS = ['auto:build', 'ready', 'size:low'];
 // Two small ready granted records, one medium, one small without a grant: only #9101 and #9102 are small-route.
-const ES_GROUPS = [[smallRec(9101, SMALL_LABELS)], [smallRec(9102, SMALL_LABELS)], [smallRec(9103, ['auto:build', 'ready', 'size:medium'])], [smallRec(9104, ['ready', 'size:low'])]];
+// #9105 (small, granted) shares a group with #9106: only singleton groups are excluded, as driver-lane does.
+const ES_GROUPS = [[smallRec(9101, SMALL_LABELS)], [smallRec(9102, SMALL_LABELS)], [smallRec(9103, ['auto:build', 'ready', 'size:medium'])], [smallRec(9104, ['ready', 'size:low'])], [smallRec(9105, SMALL_LABELS), smallRec(9106, ['auto:build', 'ready', 'size:medium'])]];
 const engineSmallPull = ({ key = 'on', card = CARD_ON, cardFails = false, groups = ES_GROUPS, deps = {}, ...o } = {}) => {
   const gitCalls = [];
   const r = pull(S1(), {
@@ -4291,7 +4292,8 @@ test('engine-small: key on, card engine: on -> each small ready granted record e
     { reason: 'engine-small', records: [9102], detail: { route: 'small' } },
   ]);
   assert.deepEqual(r.gitCalls, [['git', 'show', 'origin/main:.claude-tweaks/project-card.yml']]);
-  assert.deepEqual(groupNumbers(r), [[9101], [9102], [9103], [9104]], 'non-removing: every record stays in dispatch-groups.json');
+  assert.deepEqual(entriesOf(r, 'engine-small').flatMap((e) => e.records), [9101, 9102], 'the small record inside the mixed two-record group goes with its group');
+  assert.deepEqual(groupNumbers(r), [[9101], [9102], [9103], [9104], [9105, 9106]], 'non-removing: every record stays in dispatch-groups.json');
   assert.ok(r.errs.includes('engine-small: left to the engine: #9101, #9102\n'), r.stderr);
 });
 
@@ -4334,6 +4336,12 @@ test('engine-small: omitting it excludes nothing and reads nothing; a corrupt ex
 // The sites a non-removing exclusion reason is registered in (dispatch-queue-exclusion-addition): the module's PASSES row, the retained
 // script's header bullet and pass block, the notes, SKILL.md's Step 2 queue sentence, the report file, the MCP transport, the two docs.
 const EXCLUSION_REASON_SITES = [
+  ['firing-exclusion.md ranking list', 'plugin/skills/dispatch/firing-exclusion.md', (t, r) => t.includes(`'${r}'`)],
+  ['next-ranking.md ranking list', 'plugin/skills/dispatch/next-ranking.md', (t, r) => t.includes(`'${r}'`)],
+  ['journey: drain past a chain', 'docs/journeys/drain-the-queue-past-a-chain-of-overlapping-records-3278.md', (t, r) => t.includes(`\`${r}\``)],
+  ['journey: driver budget', 'docs/journeys/let-the-driver-pick-records-under-a-budget-5229.md', (t, r) => t.includes(`\`${r}\``)],
+  ['journey: queue-pull CLI', 'docs/journeys/select-the-dispatch-queue-with-the-queue-pull-cli-5227.md', (t, r) => t.includes(`\`${r}\``)],
+  ['SKILL.md Loop exclusion list', 'plugin/skills/dispatch/SKILL.md', (t, r) => t.includes(`${r}, `)],
   ['queue-pull-script.md header bullet', 'plugin/skills/dispatch/queue-pull-script.md', (t, r) => t.includes(`- \`reason: '${r}'\``)],
   ['queue-pull-script.md pass block', 'plugin/skills/dispatch/queue-pull-script.md', (t, r) => new RegExp(`dispatch/${r}\\.js'\\)\\.runFence|${r} exclusion pass failed`).test(t)],
   ['queue-pull-notes.md', 'plugin/skills/dispatch/queue-pull-notes.md', (t, r) => t.includes(`\`${r}\``)],
@@ -4362,5 +4370,17 @@ test('AC4.1: the engine-small reason is registered in every place an exclusion r
   assert.throws(() => assertReasonRegistered.call(null, 'engine-smal'), /PASSES has no row/);
   const sites = EXCLUSION_REASON_SITES.map(([, , present]) => present);
   const text = readText(path.join(REPO, 'plugin/skills/dispatch/queue-pull-notes.md'));
-  assert.equal(sites[2](text, 'no-such-reason'), false, 'a site check goes red for a reason the file never names');
+  assert.equal(sites[8](text, 'no-such-reason'), false, 'a site check goes red for a reason the file never names');
+  // Per-site control on doctored text: each site's predicate is false on its file with the reason removed, so no site passes vacuously.
+  for (const reason of ['engine-small', 'driver-lane']) {
+    for (const [site, file, present] of EXCLUSION_REASON_SITES) {
+      const text = readText(path.join(REPO, file));
+      assert.ok(present(text, reason), `${site}: ${reason} is present (positive control)`);
+      assert.equal(present(text.split(reason).join(''), reason), false, `${site}: the predicate is false once ${reason} is removed`);
+    }
+  }
+});
+
+test('engine-small CARD_PATH equals engine/admit.js\'s (the module does not import it)', () => {
+  assert.equal(require('../../../plugin/bin/lib/dispatch/engine-small').CARD_PATH, require('../../../plugin/bin/lib/engine/admit').CARD_PATH);
 });
