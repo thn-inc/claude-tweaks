@@ -2122,3 +2122,132 @@ test('the token gate ends a repository\'s wait when its token comes, and when it
   assert.deepStrictEqual(eventsModule.readWaiting(dir), {});
   assert.strictEqual(lines.length, 2, lines.join(' | '));
 });
+
+// ---- #6457 review fixes: the token gate ----
+
+const seedCredentialWait = (dir, repo, now) => eventsModule.startWait({
+  dir, scope: CREDENTIAL_SCOPE(repo), now, account: 'primary',
+  event: { kind: 'waiting', repo, item: null, reason: 'setup', cause: 'credential', agent: 'silent', text: `no GitHub token for ${repo}, seeded` },
+});
+
+test('a loop-credential wait left by a hub run is ended by the first keychain pass, and engine status no longer prints it', async (t) => {
+  const w = loopWorld(t);
+  w.issues.delete(7);
+  seedCredentialWait(w.dir, W.SLUG, () => new Date(w.now));
+  assert.ok((await statusText(w)).includes(`no GitHub token for ${W.SLUG}, seeded`), 'engine status prints the seeded wait');
+  const c = loopCli(w, { onSleep: () => 'stop' });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(eventsModule.readWaiting(w.dir), {});
+  assert.ok(!(await statusText(w)).includes('no GitHub token for'), 'engine status no longer prints it');
+});
+
+test('on the keychain a failed end of a leftover loop-credential wait caches nothing: the next pass ends it', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  seedCredentialWait(dir, 'acme/a', c.now);
+  const gate = loop.makeTokenGate({ dir, out: () => {}, now: c.now, account: 'primary', host: 'github.com', tokenKind: 'fixed' });
+  const file = path.join(dir, 'waiting.json');
+  const kept = readText(file);
+  fs.rmSync(file);
+  fs.mkdirSync(file);
+  assert.throws(() => gate.pass(['acme/a']), { code: 'ENGINE_FILE_NOT_FILE' });
+  fs.rmdirSync(file);
+  fs.writeFileSync(file, kept);
+  assert.deepStrictEqual([...gate.pass(['acme/a'])], []);
+  assert.deepStrictEqual(eventsModule.readWaiting(dir), {});
+});
+
+test('a repository that leaves the list before its wait is written gets the 90 s again when it comes back', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  paths.addRepository(dir, 'acme/a');
+  const gate = loop.makeTokenGate({ dir, out: () => {}, now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
+  assert.deepStrictEqual([...gate.pass(['acme/a'])], ['acme/a']); // first found without a token
+  c.ms += 30 * 1000;
+  assert.deepStrictEqual([...gate.pass([])], [], 'off the list');
+  c.ms += 10 * 60 * 1000;
+  assert.deepStrictEqual([...gate.pass(['acme/a'])], ['acme/a'], 'back on the list');
+  assert.deepStrictEqual(eventsModule.readWaiting(dir), {}, 'a new 90 s: no wait at once');
+  c.ms += 90 * 1000;
+  gate.pass(['acme/a']);
+  assert.deepStrictEqual(Object.keys(eventsModule.readWaiting(dir)), [CREDENTIAL_SCOPE('acme/a')]);
+});
+
+test('an engine identity that does not validate leaves every repository out with a wait at once that names no agent', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  paths.addRepository(dir, 'acme/a');
+  fs.writeFileSync(paths.identityFile(dir), '{"v":1}', { mode: 0o600 });
+  writeComToken(dir, 'acme/a', c.ms);
+  const lines = [];
+  const gate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
+  assert.deepStrictEqual([...gate.pass(['acme/a'])], ['acme/a']);
+  const ev = readText(path.join(dir, 'events.jsonl')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.deepStrictEqual(ev.map((e) => [e.kind, e.repo, e.reason, e.cause]), [['waiting', 'acme/a', 'setup', 'credential']]);
+  assert.ok(!('agent' in ev[0]), JSON.stringify(ev[0]));
+  assert.ok(ev[0].text.startsWith("github-identity.json in the engine's folder does not validate"), ev[0].text);
+  assert.strictEqual(lines.length, 1, lines.join(' | '));
+});
+
+test('listCandidates reads the list it is handed, not repositories.json again', (t) => {
+  const A = 'acme/widgets';
+  const B = 'acme/gadgets';
+  const dir = engineDir(t, [A, B]); // B was added after the token gate's read
+  const f = fakeGithub({ cards: { [A]: CARD, [B]: CARD }, issues: { [A]: [iss(1, SHAPED)], [B]: [iss(2, SHAPED)] } });
+  const { items, repos } = loop.listCandidates({ github: f.github, dir, repos: [A] });
+  assert.deepStrictEqual(items.map((i) => `${i.repo}#${i.number}`), [`${A}#1`]);
+  assert.deepStrictEqual(repos, [A]);
+  assert.strictEqual(f.listedFor(B).length, 0);
+});
+
+// A held item (a question open) in the hub world, with the github.com token file the gate reads.
+const hubHeldWorld = async (t) => {
+  const w = loopWorld(t, { hub: true, granted: false });
+  writeComToken(w.dir, W.SLUG, w.now);
+  w.queue.push(gap());
+  const first = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['once', '#7'], first.deps), 0, textOf(first.out));
+  assert.ok(w.cp().held && w.cp().question, 'held with a question');
+  return w;
+};
+
+test('a held item in a repository the token gate leaves out is not resumed', async (t) => {
+  const w = await hubHeldWorld(t);
+  fs.rmSync(paths.tokenFile(w.dir, 'github.com', W.SLUG)); // the world's own token stays good: only the gate stops it
+  const base = issueReads(w);
+  const events = w.events().length;
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(issueReads(w), base, 'not resumed');
+  assert.strictEqual(w.events().length, events, 'no event within the 90 s');
+});
+
+test('one github.com token file run out: the loop leaves the repository out, and the item is resumed only once a token with another expiry comes', async (t) => {
+  const w = await hubHeldWorld(t);
+  const launches = w.launchCount;
+  // the item's own credential wait, kept with the failed expiry of the github.com file (credentialHold reads the client's host)
+  const failed = new Date(w.now + 60 * 1000).toISOString();
+  writeComToken(w.dir, W.SLUG, w.now, { expiresAt: failed });
+  eventsModule.startWait({
+    dir: w.dir, scope: `setup:${W.SLUG}#7`, now: () => new Date(w.now), account: 'primary', record: { failedExpiresAt: failed },
+    event: { kind: 'waiting', repo: W.SLUG, item: 7, reason: 'setup', cause: 'credential', agent: 'silent', text: `GitHub refused the token for ${W.SLUG}` },
+  });
+  const base = issueReads(w);
+  const seen = [];
+  const tried = [];
+  const c = loopCli(w, {
+    createGithub: () => ({ ...w.github, host: 'github.com' }),
+    onSleep: (cc, n) => {
+      seen.push(issueReads(w) - base);
+      tried.push(cc.out.some((l) => l.includes(`GitHub refused the token for ${W.SLUG}`))); // a run of the item says its held wait
+
+      if (n === 2) writeComToken(w.dir, W.SLUG, w.now, { token: SECOND_HUB_TOKEN });
+      return n > 2 ? 'stop' : null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(seen.slice(0, 2), [0, 0], 'left out while the file holds the run-out token');
+  assert.deepStrictEqual(tried.slice(0, 2), [false, false], `the item is not run while its repository is left out: ${textOf(c.out)}`);
+  assert.ok(seen[2] > 0, `resumed once another expiry came: ${JSON.stringify(seen)}`);
+  assert.strictEqual(w.launchCount, launches, 'no worker');
+});

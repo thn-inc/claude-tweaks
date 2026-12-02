@@ -127,11 +127,11 @@ function candidatesOf(github, repo, grants = new Map()) {
 // -> { items, notes, repos }: the candidates of every repository in one order, a Map<repo, line> of the repositories skipped
 // this time, and the repositories.json list read. One repository's failure is its note; the others go on. A damaged
 // repositories.json throws. `grants`: the grant times kept across cycles (candidatesOf). A repository in `skip` (the token
-// gate's, makeTokenGate) is not read: it gives no candidate and no note.
-function listCandidates({ github, dir, grants, skip = new Set() }) {
+// gate's, makeTokenGate) is not read: it gives no candidate and no note. `repos`: the list as the token gate read it this pass,
+// so a repository added in between is not read before the gate has asked about it; absent, repositories.json is read here.
+function listCandidates({ github, dir, grants, skip = new Set(), repos = paths.readRepositories(dir) }) {
   const all = [];
   const notes = new Map();
-  const repos = paths.readRepositories(dir);
   for (const repo of repos) {
     if (skip.has(repo)) continue;
     let r;
@@ -351,13 +351,14 @@ async function runLoop(args, deps, engine) {
       const github = claim.routeGithub({ host: HUB, make: (slug) => deps.createGithub({ host: HUB, slug, dir }) });
       const gateMay = gate.cycle(github);
       // the repositories with no usable token this pass (the hub chosen): not read, not picked, no held item resumed there.
-      // A list that cannot be read leaves nothing out here: listCandidates says so as its note.
+      // repositories.json is read once a pass, here, and listCandidates lists the same list. One that cannot be read leaves
+      // nothing out; listCandidates reads it again and says so as its note.
       let listed = null;
       try { listed = paths.readRepositories(dir); } catch { /* listCandidates' note */ }
       const skip = listed ? tokenGate.pass(listed) : new Set();
       const mayTake = (repo) => !skip.has(repo) && gateMay(repo);
       let list;
-      try { list = listCandidates({ github, dir, grants, skip }); } catch (err) {
+      try { list = listCandidates({ github, dir, grants, skip, ...(listed ? { repos: listed } : {}) }); } catch (err) {
         list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]) };
       }
       for (const repo of [...noted.keys()]) if (!list.notes.has(repo)) noted.delete(repo);
@@ -500,19 +501,31 @@ function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
 
 // The hub's token per repository, once a pass (#6457) -> { pass(repos) -> Set<repo> }: the repositories of `repos` (the list
 // read this pass) with no usable token file under `host`, left out of the pass so the loop works the others meanwhile. On the
-// keychain (`tokenKind` fixed) it reads nothing and leaves nothing out. Per repository: a token ends its setup wait (scope
-// loop-credential:) and forgets when it was first found without one; none in a state the agent will come out of
-// (identity.waitsForToken) is left out, and its wait is written once 90 seconds have passed since the pass that first found
-// none; none for a reason the fresh report gives is left out with its wait written at once. A wait is printed only when its
-// event was written. A repository off the list has its wait ended. The first-seen time is the only thing kept, and nothing is
-// kept before a write returns: a failed write throws (ending `engine run`, as makeRepoGate's does) and the next pass reads again.
+// keychain (`tokenKind` fixed) it reads no token and leaves nothing out; its first pass that succeeds ends every
+// loop-credential: wait an earlier hub run left, so `engine status` says no setup the keychain does not have. Per repository:
+// a token ends its setup wait (scope loop-credential:) and forgets when it was first found without one; none in a state the
+// agent will come out of (identity.waitsForToken) is left out, and its wait is written once 90 seconds have passed since the
+// pass that first found none; none for a reason the fresh report gives is left out with its wait written at once. A wait is
+// printed only when its event was written. A repository off the list has its wait ended and its first-seen time forgotten,
+// so when it comes back it has its 90 seconds again. Nothing is kept before a write returns: a failed write throws (ending
+// `engine run`, as makeRepoGate's does) and the next pass reads again.
 function makeTokenGate({ dir, out, now, account, host, tokenKind = 'fixed' }) {
   const firstNone = new Map(); // repository -> the time of the pass that first found it without a token
   const scopeOf = (repo) => `${CREDENTIAL_SCOPE_PREFIX}${repo}`;
+  let leftoversEnded = false; // the keychain: the hub's leftover waits ended (set only after the ends returned)
   return {
     pass(repos) {
       const skip = new Set();
-      if (tokenKind !== 'hub') return skip;
+      if (tokenKind !== 'hub') {
+        if (!leftoversEnded) {
+          for (const scope of Object.keys(events.readWaiting(dir))) {
+            if (scope.startsWith(CREDENTIAL_SCOPE_PREFIX)) events.endWait({ dir, scope, now, account });
+          }
+          leftoversEnded = true;
+        }
+        return skip;
+      }
+      for (const repo of [...firstNone.keys()]) if (!repos.includes(repo)) firstNone.delete(repo);
       const t = msOf(now);
       for (const repo of repos) {
         const r = identity.tokenFor(dir, { host, slug: repo, now: t });
@@ -537,9 +550,7 @@ function makeTokenGate({ dir, out, now, account, host, tokenKind = 'fixed' }) {
       for (const scope of Object.keys(events.readWaiting(dir))) {
         if (!scope.startsWith(CREDENTIAL_SCOPE_PREFIX)) continue;
         const repo = scope.slice(CREDENTIAL_SCOPE_PREFIX.length);
-        if (repos.includes(repo)) continue;
-        events.endWait({ dir, scope, now, account });
-        firstNone.delete(repo);
+        if (!repos.includes(repo)) events.endWait({ dir, scope, now, account });
       }
       return skip;
     },
