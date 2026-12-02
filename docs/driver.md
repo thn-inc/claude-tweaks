@@ -386,7 +386,7 @@ The driver is removed in two releases, on the maintainer's `keep` at the end of 
 
 **Removal condition:** the first release carrying `engine period keep`'s phase-1 change has been published, and a session on that release has run once with the `express-driver` keys absent.
 
-**Check:** `engine period` (phase 1 → `release`, `sessionAt`) and `tests/driver-removal-condition.test.js`. The test is green while `plugin/bin/drive.js` exists; once it is gone, the test fails until the settings carry no `express-driver` key, `CHANGELOG.md` carries phase 1's release note, the line below names a version, and no file outside the driver requires into `plugin/bin/lib/driver/`. It also reads the newest release's settings parser over the keys-absent settings, so a session still on that release keeps reading the driver's defaults.
+**Check:** `engine period` (phase 1 → `release`, `sessionAt`) and `tests/driver-removal-condition.test.js`. The test is green while `plugin/bin/drive.js` exists; once it is gone, the test fails until the settings carry no `express-driver` key, `CHANGELOG.md` carries phase 1's release note, the line below names a version, and no file outside the driver requires into `plugin/bin/lib/driver/`. It also reads the settings parser of the newest reachable release whose policy schema predates `engine-takes-small` over the keys-absent settings, so a session still on that release keeps reading the driver's defaults.
 
 First release: not yet — engine period records it in period.json, the phase-2 record carries it, and the deleting change writes it here
 

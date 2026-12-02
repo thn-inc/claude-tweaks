@@ -78,24 +78,47 @@ test('removal tie: driver deleted with requirers left fails; with all clean pass
 
 test('driverRequirers: finds today\'s outside requirers', () => {
   const found = driverRequirers(REPO, { dirs: ['plugin'] });
-  // a regression floor, not an exact count: 15 code requires on 2026-12-02
+  // a regression floor, not an exact count: 11 files (15 require lines) on 2026-12-02
   assert.ok(found.length >= 10, `expected at least 10 requirers, got ${found.length}: ${found.join(', ')}`);
   for (const p of ['plugin/bin/lib/engine/check.js', 'plugin/bin/review-lens-workers.js', 'plugin/bin/lib/policy-schema.js']) {
     assert.ok(found.includes(p), `${p} missing from ${found.join(', ')}`);
   }
 });
 
-function newestTag() {
-  try { return git(['describe', '--tags', '--abbrev=0', '--match', 'v*']).toString().trim() || null; } catch { return null; }
+// "The previous release" is the newest tag, newest first in `tags`, whose policy schema does not yet name
+// `engine-takes-small`; once this change ships, the newest tag is no longer it. readSchema(tag) -> text or null.
+function previousReleaseTag(tags, readSchema) {
+  for (const tag of tags) {
+    const text = readSchema(tag);
+    if (typeof text === 'string' && !text.includes('engine-takes-small')) return tag;
+  }
+  return null;
 }
 
+function previousRelease() {
+  try {
+    const tags = git(['tag', '--merged', 'HEAD', '--sort=-v:refname', '--list', 'v*']).toString().split(/\r?\n/).filter(Boolean);
+    return previousReleaseTag(tags, (tag) => {
+      try { return git(['show', `${tag}:plugin/bin/lib/policy-schema.js`]).toString(); } catch { return null; }
+    });
+  } catch { return null; }
+}
+
+test('previousReleaseTag: passes over a newer tag whose schema names the key', () => {
+  const schemas = { v3: 'knows engine-takes-small', v2: 'no such key', v1: 'no such key' };
+  assert.equal(previousReleaseTag(['v3', 'v2', 'v1'], (t) => schemas[t]), 'v2');
+  assert.equal(previousReleaseTag(['v3'], (t) => schemas[t]), null);
+  assert.equal(previousReleaseTag(['v2', 'v1'], () => null), null);
+});
+
+const PREVIOUS = previousRelease();
 test('AC5.1: the previous release still runs after the first release — the settings without the keys read with the previous release\'s parser',
-  { skip: newestTag() === null ? 'no v* tag reachable from HEAD (shallow checkout)' : false }, (t) => {
-    const tag = newestTag();
+  { skip: PREVIOUS === null ? 'no reachable v* tag whose policy schema predates engine-takes-small (shallow checkout)' : false }, (t) => {
+    const tag = PREVIOUS;
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'driver-removal-'));
     t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
     const tar = git(['archive', '--format=tar', tag, 'plugin/bin/lib']);
-    execFileSync('tar', ['-x', '-C', tmp], { input: tar, windowsHide: true });
+    execFileSync('tar', ['-x', '-f', '-', '-C', tmp], { input: tar, windowsHide: true });
     const previous = require(path.join(tmp, 'plugin/bin/lib/policy-schema.js'));
     const keysAbsent = withoutDriverKeys(REAL_POLICY);
     assert.doesNotMatch(keysAbsent, /^express-driver/m);
