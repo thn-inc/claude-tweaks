@@ -50,6 +50,12 @@
 //       array of { name, risk: low|medium|high, body, keyFiles: [{ path, change: new|modify }] });
 //       prints { ok: true, checked, flagged, flags, noKeyFiles, unmatched, uncarried }. Read-only.
 //       The blockers table is read first: no table is exit 1 whatever --units holds.
+//   design-session.js brief --folder <dir> --reader part-check --units <file>
+//       The part-check reader's prompt: the design, the storyboard and each drafted unit in --units
+//       (a JSON array of { name, body, filed? }; a filed unit is read-only context).
+//   design-session.js check-parts --folder <dir> --units <file> --reply <file>
+//       Validates the part-check reader's reply in --reply against the units and the storyboard;
+//       prints { ok: true, checked, findings, whereUnchecked } (whereUnchecked: the storyboard is not markdown).
 //   design-session.js --help
 //
 // Exit codes: 0/1/2, shaped like the Payload-1/Invocation-2 family but not a
@@ -59,7 +65,7 @@
 //   1  a check failed or a brief was refused — stdout carries the JSON naming why
 //      (brief: { ok: false, reason, detail }, reason one of round-cap,
 //      pending-outcomes, no-frame, no-storyboard, stale-storyboard, symlink,
-//      unknown-reader; check-approval: reason one of no-parts, invalid-parts,
+//      unknown-reader, no-parts; check-parts: reason malformed-reply, no-frame, no-storyboard, symlink; check-approval: reason one of no-parts, invalid-parts,
 //      not-approved, digest-mismatch, no-repository; check-blockers: reason no-blockers-table)
 //   2  malformed invocation, or a folder or file the caller named that cannot be
 //      read (stderr says which). A missing evidence.md or notes-round-N.md is 2,
@@ -75,7 +81,11 @@ const { slugFor, findFolder } = require('./lib/design-session/folder');
 const { readStatus } = require('./lib/design-session/status');
 const { checkEvidence } = require('./lib/design-session/evidence');
 const { PERSPECTIVES, checkNotes } = require('./lib/design-session/notes');
-const { composeBrief } = require('./lib/design-session/brief');
+const { composeBrief, namedStoryboard, readLeaf, symlinkRefusal } = require('./lib/design-session/brief');
+const { sectionField } = require('./lib/design-session/design-md');
+const {
+  composePartCheckBrief, parsePartCheckReply, storyboardHeadings, designSections,
+} = require('./lib/design-session/part-check');
 const {
   parseParts, partsDigest, checkApproval, estimate, markFiled, markRepository, REPO_RE, planFiling, designSlug,
   waitsForInAll, waves, longestChain, loosenable, sideBySide, orderLines,
@@ -102,6 +112,8 @@ const USAGE = [
   '  design-session.js check-approval --folder <dir> [--repository <owner/name>]',
   '  design-session.js mark-filed --folder <dir> --marks <file>',
   '  design-session.js check-blockers --folder <dir> --units <file>',
+  '  design-session.js brief --folder <dir> --reader part-check --units <file>',
+  '  design-session.js check-parts --folder <dir> --units <file> --reply <file>',
   '  design-session.js --help',
   '',
   'Flags:',
@@ -110,18 +122,19 @@ const USAGE = [
   '  --create          create the folder (folder only)',
   '  --folder <dir>    the session folder, relative to the current directory or absolute',
   '  --round <N>       the notes round, 1 to 4',
-  '  --reader <name>   user | smallest | ownership | token-cost | introduction | pre-mortem | builder',
+  '  --reader <name>   user | smallest | ownership | token-cost | introduction | pre-mortem | builder | part-check',
   '  --repository <r>  this checkout owner/name, instead of reading origin (check-approval and status)',
   '  --marks <file>    JSON object of Part name -> "owner/name#N" | "left for owner/name" (mark-filed only)',
-  '  --units <file>    JSON array of drafted units { name, risk, body, keyFiles } (check-blockers only)',
+  '  --units <file>    JSON array of drafted units { name, risk, body, keyFiles } (check-blockers), or { name, body, filed? } (check-parts and the part-check brief)',
+  '  --reply <file>    the part-check reader\'s reply text (check-parts only)',
   '',
   'Exit: 0 ok / check passed, 1 check failed or brief refused (JSON on stdout), 2 malformed invocation.',
   '',
 ].join('\n');
 
-const VALUE_FLAGS = new Set(['--topic', '--root', '--folder', '--round', '--reader', '--marks', '--repository', '--units']);
+const VALUE_FLAGS = new Set(['--topic', '--root', '--folder', '--round', '--reader', '--marks', '--repository', '--units', '--reply']);
 const BOOL_FLAGS = new Set(['--create']);
-const VERBS = new Set(['folder', 'status', 'check-evidence', 'check-notes', 'brief', 'parts', 'digest', 'check-approval', 'mark-filed', 'check-blockers']);
+const VERBS = new Set(['check-parts','folder', 'status', 'check-evidence', 'check-notes', 'brief', 'parts', 'digest', 'check-approval', 'mark-filed', 'check-blockers']);
 
 class UsageError extends Error {}
 
@@ -251,6 +264,60 @@ function readUnits(deps, flags) {
   return units;
 }
 
+// The part-check units file: { name, body, filed? } per entry; other keys are ignored.
+function readPartCheckUnits(deps, flags) {
+  const file = resolveIn(deps, flags['--units']);
+  const text = readFileOrUsage(deps, file, '--units file');
+  let units;
+  try {
+    units = JSON.parse(text);
+  } catch (err) {
+    throw new UsageError(`--units is not valid JSON: ${file} (${err.message})`);
+  }
+  if (!Array.isArray(units)) throw new UsageError(`--units must hold a JSON array of units: ${file}`);
+  units.forEach((u, i) => {
+    const bad = (msg) => new UsageError(`--units entry ${i}: ${msg}`);
+    if (u === null || typeof u !== 'object' || Array.isArray(u)) throw bad('must be an object');
+    if (typeof u.name !== 'string' || !u.name.trim()) throw bad('name must be a non-empty string');
+    if (typeof u.body !== 'string') throw bad('body must be a string');
+    if (u.filed !== undefined && typeof u.filed !== 'string') throw bad('filed must be a string');
+  });
+  return units;
+}
+
+function runCheckParts(folder, flags, deps) {
+  need(flags, ['--units', '--reply']);
+  const units = readPartCheckUnits(deps, flags);
+  const reply = readFileOrUsage(deps, resolveIn(deps, flags['--reply']), '--reply file');
+  const designFile = readLeaf(path.join(folder, 'design.md'), deps.fs);
+  if (designFile.state === 'symlink') {
+    json(deps, symlinkRefusal('design.md'));
+    return EXIT_REFUSED;
+  }
+  if (designFile.state !== 'ok') {
+    json(deps, { ok: false, reason: 'no-frame', detail: 'design.md is missing or not a regular file' });
+    return EXIT_REFUSED;
+  }
+  const board = namedStoryboard(folder, designFile.text, deps.fs);
+  if (!board.ok) {
+    json(deps, board);
+    return EXIT_REFUSED;
+  }
+  const markdown = /\.md$/i.test(sectionField(designFile.text, 'Storyboard', 'File'));
+  const parsed = parsePartCheckReply(reply, {
+    parts: units.map((u) => u.name),
+    filedParts: units.filter((u) => typeof u.filed === 'string').map((u) => u.name),
+    storyboard: { headings: markdown ? storyboardHeadings(board.text) : null },
+    designSections: designSections(designFile.text),
+  });
+  if (!parsed.ok) {
+    json(deps, { ok: false, reason: 'malformed-reply', malformed: parsed.malformed, status: parsed.status });
+    return EXIT_REFUSED;
+  }
+  json(deps, { ok: true, checked: units.filter((u) => !u.filed).length, findings: parsed.findings, whereUnchecked: !markdown });
+  return EXIT_OK;
+}
+
 function runPartsVerb(verb, folder, flags, deps) {
   if (verb === 'check-blockers') need(flags, ['--units']);
   if (verb === 'mark-filed') need(flags, ['--marks']);
@@ -331,7 +398,11 @@ function runVerb(verb, flags, deps) {
     if (verb !== 'check-approval' && verb !== 'status') throw new UsageError('--repository applies only to the check-approval and status verbs');
     if (!REPO_RE.test(flags['--repository'])) throw new UsageError('--repository must be owner/name');
   }
-  if (flags['--units'] !== undefined && verb !== 'check-blockers') throw new UsageError('--units applies only to the check-blockers verb');
+  const partCheckBrief = verb === 'brief' && flags['--reader'] === 'part-check';
+  if (flags['--units'] !== undefined && verb !== 'check-blockers' && verb !== 'check-parts' && !partCheckBrief) {
+    throw new UsageError('--units applies only to the check-blockers verb, the check-parts verb and the part-check brief');
+  }
+  if (flags['--reply'] !== undefined && verb !== 'check-parts') throw new UsageError('--reply applies only to the check-parts verb');
   if (flags['--create'] && verb !== 'folder') throw new UsageError('--create applies only to the folder verb');
   if (verb === 'folder') {
     need(flags, ['--topic', '--root']);
@@ -373,6 +444,8 @@ function runVerb(verb, flags, deps) {
     return r.ok ? EXIT_OK : EXIT_REFUSED;
   }
 
+  if (verb === 'check-parts') return runCheckParts(folder, flags, deps);
+
   if (verb === 'parts' || verb === 'digest' || verb === 'check-approval' || verb === 'mark-filed' || verb === 'check-blockers') {
     return runPartsVerb(verb, folder, flags, deps);
   }
@@ -380,6 +453,18 @@ function runVerb(verb, flags, deps) {
   // brief
   need(flags, ['--reader']);
   const reader = flags['--reader'];
+  if (reader === 'part-check') {
+    need(flags, ['--units']);
+    const units = readPartCheckUnits(deps, flags);
+    const briefsText = readFileOrUsage(deps, deps.briefsFile, 'reader-briefs.md');
+    const r = composePartCheckBrief({ folder, units, briefsText }, deps.fs);
+    if (r.ok) {
+      deps.stdout(`${r.text}\n`);
+      return EXIT_OK;
+    }
+    json(deps, r);
+    return EXIT_REFUSED;
+  }
   const round = flags['--round'] === undefined ? undefined : parseRound(flags);
   if (round === undefined && PERSPECTIVES.includes(reader)) {
     throw new UsageError('--round is required for a perspective reader');
