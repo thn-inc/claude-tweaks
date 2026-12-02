@@ -82,6 +82,8 @@ test('storyboardHeadings ignores a fenced heading', () => {
 
 test('storyboardHeadings strips closing hashes; designSections lists ## headings outside fences', () => {
   assert.deepStrictEqual(storyboardHeadings('### Step ###\n\n```\n# no\n```\n'), ['Step']);
+  assert.deepStrictEqual(storyboardHeadings('## Using C#\n\n## ###\n'), ['Using C#', '']);
+  assert.strictEqual(parse(reply(finding({ where: '## Using C#' })), { ...CTX, storyboard: { headings: ['Using C#'] } }).ok, true);
   assert.deepStrictEqual(designSections(fixture('design.md')), ['Frame', 'Storyboard', 'Perspectives', 'Decisions']);
 });
 
@@ -143,6 +145,16 @@ test('a filed unit is shown read-only and allowed as WHERE', (t) => {
   assert.ok(r.text.includes('### Part: Old (filed as acme/tool#12 — read-only)'));
   assert.ok(r.text.includes('### Part: Writer\n'));
   assert.strictEqual(parse(reply(finding({ part: 'Reader', against: 'part', where: 'Old' }))).ok, true);
+});
+
+test('a symlinked design.md refuses symlink', (t) => {
+  const dir = folderWith(t, { 'design.md': null });
+  const target = path.join(dir, 'real-design.md');
+  fs.writeFileSync(target, fixture('design.md'));
+  fs.symlinkSync(target, path.join(dir, 'design.md'));
+  const r = compose(dir, units('units-agree.json'));
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.reason, 'symlink');
 });
 
 test('no non-filed unit refuses no-parts', (t) => {

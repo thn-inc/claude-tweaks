@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { splitLines } = require('./notes');
-const { readBlocks, withoutDecisions, namedStoryboard, readLeaf } = require('./brief');
+const { readBlocks, withoutDecisions, namedStoryboard, readLeaf, symlinkRefusal } = require('./brief');
 const { fencedLineMask } = require('../markdown-blocks');
 
 const ATX_RE = /^ {0,3}(#{1,6})[ \t]+(.*)$/;
@@ -18,8 +18,10 @@ const AGAINST = ['storyboard', 'design', 'part'];
 const SETTLE = ['source', 'decision'];
 
 const refuse = (reason, detail) => ({ ok: false, reason, detail });
-const headingText = (s) => s.replace(/^#+/, '').replace(/#+$/, '').trim();
-const normalize = (s) => headingText(s).replace(/\s+/g, ' ').toLowerCase();
+// CommonMark closing sequence: a trailing # run counts only after whitespace
+// (or when it is the whole text), so `Using C#` keeps its #.
+const headingText = (s) => s.trim().replace(/^#+$/, '').replace(/[ \t]+#+$/, '').trim();
+const normalize = (s) => headingText(s.trim().replace(/^#+/, '')).replace(/\s+/g, ' ').toLowerCase();
 
 // [{ level, text }] for every ATX heading outside a fenced block.
 function atxHeadings(text) {
@@ -42,9 +44,7 @@ function composePartCheckBrief({ folder, units, briefsText }, fsImpl = fs) {
   const blocks = readBlocks(briefsText);
   if (!blocks.has('part-check')) throw new Error("reader-briefs.md has no 'part-check' block");
   const designFile = readLeaf(path.join(folder, 'design.md'), fsImpl);
-  if (designFile.state === 'symlink') {
-    return refuse('symlink', 'design.md is a symlink; the session reads only regular files in its folder');
-  }
+  if (designFile.state === 'symlink') return symlinkRefusal('design.md');
   if (designFile.state !== 'ok') return refuse('no-frame', 'design.md is missing or not a regular file');
   if (!units.some((u) => !u.filed)) return refuse('no-parts', 'every unit is already filed; there is no part to check');
   const board = namedStoryboard(folder, designFile.text, fsImpl);
