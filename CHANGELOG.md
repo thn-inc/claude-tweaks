@@ -76,6 +76,24 @@ Three conventions follow from how this repo works, and all are visible below:
 
 * The engine's sandboxed test command fails this… ([#6453](https://github.com/thn-inc/claude-tweaks/issues/6453)) ([70f5935](https://github.com/thn-inc/claude-tweaks/commit/70f5935b70975ea14e83cae2d66159e6a5c39240))
 
+### Highlights
+* Stopped the engine's loop from taking work in a repository where its fixed token belongs to a login with admin rights.
+* Added the end-of-period comparison with the old merge check, and, only when the maintainer answers keep, removal of the v6 driver in two releases.
+* Added `engine run`, the loop that takes small granted items by itself, one at a time per repository, and keeps itself replaceable by a new plugin version.
+* Added the engine's Accept step, which asks for acceptance on the merged issue and carries out accept, change and take-out answers.
+* Added the file shapes the engine, the Dispatch hub and cc-router's agent share for the engine's hub credential, each with an example and a validator: `github-identity.json`, `github-token.json` (the token file), `github-token-report.json` (the agent's report) and `repositories.json`.
+* Lets the engine's Test step pass on this repository: git under the test command no longer stops on the home directory's `.gitconfig`, and the suites that need loopback are left to PR CI.
+* Added the engine's Merge station, which merges only on six checkable facts and asks every hold as one question on the issue.
+* Added `engine status`, `engine check`, `engine pause` and `engine resume` so the maintainer can see what the engine holds and stop it.
+* Added the engine's Review step, which reads the diff with a fresh read-only worker, records its findings and routes each one by code.
+* Removed the unchecked option from the engine's one-item command, so a hand run now waits for the account's allowance file like the loop does.
+* Added `engine report`, which works out the engine's cost per merged item against the v6 baseline and prints the guards beside it.
+* Added `engine once`, which takes one named small item from Schedule through Build and Test using code and a fresh sandboxed worker per step.
+* Added this repository's engine project card, its worker convention documents and the v6 baseline, with the engine switched off.
+* Added a check that compares each blocker between an order's parts with the parts about to be filed, and asks once about any that look wrong before a record is created.
+* Added a sandboxed worker launcher for the engine, with a token tally kept as the worker runs and a proof that a worker and a test command cannot reach GitHub or a credential.
+* Added a blockers table to design sessions, so every blocker between an order's parts has a stated reason and the longest chain of serial builds is shown before the parts are approved.
+
 ## [6.182.0](https://github.com/thn-inc/claude-tweaks/compare/v6.181.0...v6.182.0) (2026-11-30)
 
 
