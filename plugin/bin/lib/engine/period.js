@@ -209,7 +209,9 @@ const DRIVER_TESTS = 'tests/bin-lib/driver/';
 const DRIVER_KEY_RE = /^express-driver[a-z-]*\s*:/;
 const TAKES_SMALL_RE = /^engine-takes-small\s*:/;
 const CHANGE_RES = [/^#\d+$/, /^[a-z][a-z0-9-]*: \S.{0,200}$/];
-const ENGINE_ON_RE = /^(engine:[ \t]*)on(?=[ \t]*(#|\r?$))/m;
+// `engine: on` exactly as the card parser reads it on: a top-level key, spaces after the colon, `on` bare or quoted, then
+// spaces to the line's end or a comment set off by a space or tab (shapes.js cardScalar). The value becomes a bare `off`.
+const ENGINE_ON_RE = /^(\uFEFF?engine: +)(?:on|"on"|'on')(?=[ \t]*\r?$|[ \t]+#)/m;
 const PLUGIN_ROOT = path.join(__dirname, '..', '..', '..');
 const DAYS = 28;
 
@@ -502,6 +504,19 @@ function replaceKeep({ github, doc, dir }) {
   return null;
 }
 
+// `keep` or `another` after a standing stop: stop's engine-off pull requests still open are closed, read back by their
+// branch in each repository, so a run killed after one close finds it closed and closes the rest. One already merged
+// stands: the card on main then says engine: off, and keep's comparison holds the driver there.
+function withdrawStop({ github, dir, answer, out }) {
+  for (const slug of paths.readRepositories(dir)) {
+    const open = pulls.findOpenPull(github, slug, STOP_BRANCH);
+    if (!open) continue;
+    const closed = pulls.closePull(github, slug, open.number);
+    if (!closed.ok) throw new GithubError(`closing ${slug}#${open.number}`, closed.detail);
+    out(`${answer}: ${slug} pull request #${open.number}, which switched the engine off, is closed`);
+  }
+}
+
 // `engine period keep|another|stop` -> exit code: 2 for a usage error, 1 for a refusal, 0 when the answer is recorded.
 async function recordAnswer({ answer, change, dir, github, now, out }) {
   if (!ANSWERS.includes(answer)) { out(USAGE_PERIOD); return 2; }
@@ -523,31 +538,41 @@ async function recordAnswer({ answer, change, dir, github, now, out }) {
       answers[answers.length - 1] = { ...answers[answers.length - 1], carriedOut: false, note: `replaced by ${answer}` };
       doc = { ...doc, answers, phase1: null };
     }
-    doc = { ...doc, answers: [...doc.answers, { answer, at, carriedOut: answer === 'another', ...(answer === 'another' ? { change } : {}) }] };
+    if (answer !== 'stop' && standing(doc, 'stop')) {
+      withdrawStop({ github, dir, answer, out });
+      const answers = doc.answers.slice();
+      answers[answers.length - 1] = { ...answers[answers.length - 1], note: `replaced by ${answer}` };
+      doc = { ...doc, answers };
+    }
+    doc ={ ...doc, answers: [...doc.answers, { answer, at, carriedOut: answer === 'another', ...(answer === 'another' ? { change } : {}) }] };
     writePeriod(dir, doc);
   }
 
   if (answer === 'keep') {
-    const repos = paths.readRepositories(dir);
-    if (repos.length === 0) { out('the driver stays: no repository has been checked (engine check adds one)'); return 1; }
-    const compared = repos.map((slug) => compareAdmissions({ github, slug, dir }));
-    writeComparison(dir, { v: 1, at, repositories: compared.map((c) => ({ repo: c.repo, driverAdmits: c.driverAdmits, engineWouldNotTake: c.engineWouldNotTake })) });
-    const notTaken = compared.flatMap((c) => c.engineWouldNotTake.map((n) => `${c.repo}#${n}`));
-    if (notTaken.length) {
-      const held = readPeriod(dir);
-      let pr = null;
-      if (held.phase < 1 && held.phase1) {
-        if (Number.isInteger(held.phase1.pr)) pr = held.phase1.pr;
-        else {
-          // killed after the change opened and before its number was written: read it back
-          const slug = phase1Repo({ github, dir, phase1: held.phase1 });
-          const found = slug === null ? null : pulls.findOpenPull(github, slug, PHASE1_BRANCH);
-          if (found) pr = found.number;
+    // from phase 1 on, main's settings hold no express-driver key, so the driver admits nothing: the phase-0 comparison
+    // that gated the change stands and is not written over
+    if (!(doc.phase >= 1)) {
+      const repos = paths.readRepositories(dir);
+      if (repos.length === 0) { out('the driver stays: no repository has been checked (engine check adds one)'); return 1; }
+      const compared = repos.map((slug) => compareAdmissions({ github, slug, dir }));
+      writeComparison(dir, { v: 1, at, repositories: compared.map((c) => ({ repo: c.repo, driverAdmits: c.driverAdmits, engineWouldNotTake: c.engineWouldNotTake })) });
+      const notTaken = compared.flatMap((c) => c.engineWouldNotTake.map((n) => `${c.repo}#${n}`));
+      if (notTaken.length) {
+        const held = readPeriod(dir);
+        let pr = null;
+        if (held.phase < 1 && held.phase1) {
+          if (Number.isInteger(held.phase1.pr)) pr = held.phase1.pr;
+          else {
+            // killed after the change opened and before its number was written: read it back
+            const slug = phase1Repo({ github, dir, phase1: held.phase1 });
+            const found = slug === null ? null : pulls.findOpenPull(github, slug, PHASE1_BRANCH);
+            if (found) pr = found.number;
+          }
         }
+        const open = pr !== null ? ` · phase-1 pull request #${pr} is still open; answer another or stop to withdraw it` : '';
+        out(`the driver stays: the engine would not take ${notTaken.join(', ')}${open}`);
+        return 0;
       }
-      const open = pr !== null ? ` · phase-1 pull request #${pr} is still open; answer another or stop to withdraw it` : '';
-      out(`the driver stays: the engine would not take ${notTaken.join(', ')}${open}`);
-      return 0;
     }
     return deleteDriver({ dir, github, now, out, doc: readPeriod(dir) });
   }
@@ -564,19 +589,28 @@ async function recordAnswer({ answer, change, dir, github, now, out }) {
     answers[answers.length - 1] = { ...last, prs: [...new Set([...(last.prs || []), ...prs])] };
     writePeriod(dir, { ...d, answers });
   };
+  let failed = 0;
   try {
     for (const slug of paths.readRepositories(dir)) {
-      const card = github.fileAtMain(slug, CARD_PATH);
-      if (card === null || !cardSaysOn(card.text)) continue;
-      const made = pulls.proposeFileChange(github, slug, {
-        base: github.defaultBranch(slug), branch: STOP_BRANCH, path: CARD_PATH, edit: (t) => t.replace(ENGINE_ON_RE, '$1off'),
-        message: 'Switch the engine off — stop', title: STOP_TITLE,
-        body: `${neutral('The maintainer answered stop at the end of the engine\'s measured period: this change sets `engine: off` on the project card. The engine opened it and does not merge it. Items the engine still holds are answered through.')}\n`,
-      });
-      prs.push(made.pr);
-      out(`stop: ${slug} pull request #${made.pr} switches the engine off`);
+      // a repository whose change cannot be made is said and passed over; the others still get theirs
+      try {
+        const card = github.fileAtMain(slug, CARD_PATH);
+        if (card === null || !cardSaysOn(card.text)) continue;
+        const made = pulls.proposeFileChange(github, slug, {
+          base: github.defaultBranch(slug), branch: STOP_BRANCH, path: CARD_PATH, edit: (t) => t.replace(ENGINE_ON_RE, '$1off'),
+          message: 'Switch the engine off — stop', title: STOP_TITLE,
+          body: `${neutral('The maintainer answered stop at the end of the engine\'s measured period: this change sets `engine: off` on the project card. The engine opened it and does not merge it. Items the engine still holds are answered through.')}\n`,
+        });
+        prs.push(made.pr);
+        out(`stop: ${slug} pull request #${made.pr} switches the engine off`);
+      } catch (err) {
+        if (!(err instanceof GithubError)) throw err;
+        failed += 1;
+        out(`stop: ${slug}: the change could not be made (${files.collapse(err.message, 200)}); answer stop again to try it`);
+      }
     }
   } finally { save(); }
+  if (failed > 0) return 1;
   if (prs.length === 0) out('stop: no project card says engine: on');
   return 0;
 }
@@ -626,6 +660,11 @@ async function periodStatus({ dir, github, now, out, version }) {
       const k = next.answers.map((a) => a.answer).lastIndexOf('keep');
       if (k >= 0) next.answers[k].carriedOut = true;
       out('phase 2: the driver is gone from the default branch');
+    }
+    // only `engine period keep` files the phase-2 record: say so once the removal condition holds and none is filed
+    if (next.phase >= 1 && !Number.isInteger(next.phase2Record)) {
+      const policy = github.fileAtMain(slug, POLICY_PATH);
+      if (phase2Refusal({ doc: next, policyText: policy === null ? '' : policy.text }) === null) out('phase 2 is ready: answer engine period keep to file its record');
     }
   }
   const s = next.answers.length ? next.answers[next.answers.length - 1] : null;

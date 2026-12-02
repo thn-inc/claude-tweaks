@@ -90,27 +90,39 @@ function readSingles({ github, slug, dir }) {
   return { flat, limit, all, singles, isHeld };
 }
 
+// The project card on main, read and validated: the one reader both checkRepository and compareAdmissions use.
+// -> { card } or, when there is no usable card, { refusal }: the line `engine check` prints for it.
+function readCard({ github, slug }) {
+  const found = github.fileAtMain(slug, CARD_PATH);
+  if (found === null) return { refusal: `${slug}: there is no project card at ${CARD_PATH} on the default branch; the engine takes nothing here` };
+  let card;
+  try { card = parseProjectCard(found.text); } catch (err) {
+    return { refusal: `${slug}: the project card does not parse (${collapse(err.message, 200)}); the engine takes nothing here` };
+  }
+  const verdict = validateProjectCard(card);
+  if (!verdict.ok) return { refusal: `${slug}: the project card is not valid (${verdict.errors.map((e) => collapse(e, 120)).join('; ')}); the engine takes nothing here` };
+  return { card };
+}
+
 // -> { repo, singles, driverAdmits, engineWouldNotTake }: the open single issue numbers, the ones the v6 driver's check admits,
 // and those of them the engine would not take (not in the `granted` row): an admitted issue the engine's row leaves out, such as
 // one claimed by a session, or one the driver's lane admits (a size ceiling raised in the policy) that is not small and ready.
-// `dir` is the run directory; throws on a failed list call.
+// The card is read as `engine check` reads it: with no usable card the engine takes nothing here, and a card saying
+// `engine: off` (`engine check`'s "switched off: nothing new is taken") takes nothing new, so in both every issue the driver
+// admits is one the engine would not take. `dir` is the run directory; throws on a failed list call.
 function compareAdmissions({ github, slug, dir }) {
+  const { card } = readCard({ github, slug });
   const { flat, singles, isHeld } = readSingles({ github, slug, dir });
   const driverAdmits = driverAdmitted(flat, singles);
-  const engineWouldNotTake = driverAdmits.filter((i) => rowFor(i.labels, isHeld(i)) !== 'granted');
+  const takes = card !== undefined && card.engine !== 'off';
+  const engineWouldNotTake = driverAdmits.filter((i) => !takes || rowFor(i.labels, isHeld(i)) !== 'granted');
   return { repo: slug, singles: singles.map((i) => i.number), driverAdmits: driverAdmits.map((i) => i.number), engineWouldNotTake: engineWouldNotTake.map((i) => i.number) };
 }
 
 // -> { lines, code }: code 1 when the repository has no usable project card.
 function checkRepository({ github, slug, dir }) {
-  const found = github.fileAtMain(slug, CARD_PATH);
-  if (found === null) return { lines: [`${slug}: there is no project card at ${CARD_PATH} on the default branch; the engine takes nothing here`], code: 1 };
-  let card;
-  try { card = parseProjectCard(found.text); } catch (err) {
-    return { lines: [`${slug}: the project card does not parse (${collapse(err.message, 200)}); the engine takes nothing here`], code: 1 };
-  }
-  const verdict = validateProjectCard(card);
-  if (!verdict.ok) return { lines: [`${slug}: the project card is not valid (${verdict.errors.map((e) => collapse(e, 120)).join('; ')}); the engine takes nothing here`], code: 1 };
+  const { card, refusal } = readCard({ github, slug });
+  if (card === undefined) return { lines: [refusal], code: 1 };
   const { flat, limit, all, singles, isHeld } = readSingles({ github, slug, dir });
   const total = Math.max(all.total, all.issues.length);
 

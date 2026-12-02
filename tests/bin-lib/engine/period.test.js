@@ -9,7 +9,7 @@ const ROOT = path.join(__dirname, '..', '..', '..');
 const LIB = path.join(ROOT, 'plugin', 'bin', 'lib');
 const period = require(path.join(LIB, 'engine', 'period'));
 const report = require(path.join(LIB, 'engine', 'report'));
-const { loadProcess } = require(path.join(LIB, 'engine', 'shapes'));
+const { loadProcess, parseProjectCard } = require(path.join(LIB, 'engine', 'shapes'));
 
 const dirs = [];
 test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
@@ -387,7 +387,7 @@ test('AC2.1: no deletion function is reachable without the answer', async () => 
   assert.notDeepStrictEqual(moved, sources, 'the move control changed the text');
   assert.throws(() => assertOnlyKeepCall(moved), /outside recordAnswer's keep branch/);
   // a reformatted keep branch is still found
-  const spaced = sources.map(([rel, t]) => [rel, rel === 'plugin/bin/lib/engine/period.js' ? t.replace("if (answer === 'keep') {\n    const repos", "if(answer==='keep'){\n    const repos") : t]);
+  const spaced = sources.map(([rel, t]) => [rel, rel === 'plugin/bin/lib/engine/period.js' ? t.replace("if (answer === 'keep') {\n    // from phase 1 on", "if(answer==='keep'){\n    // from phase 1 on") : t]);
   assert.notDeepStrictEqual(spaced, sources);
   assertOnlyKeepCall(spaced);
   const elsewhere = [...sources, ['plugin/bin/lib/engine/other.js', `require('./period').${NAME}({});\n`]];
@@ -763,4 +763,107 @@ test('periodStatus: merged phase-1 pull request advances phase to 1; drive.js ab
   doc = period.readPeriod(dir);
   assert.strictEqual(doc.phase, 2);
   assert.strictEqual(doc.answers[0].carriedOut, true);
+});
+
+// ---- the final review's fix wave ----
+
+test('periodStatus: phase 2 ready says to answer keep; refused or already filed says nothing of it', async () => {
+  const clean = 'project-maturity: established\nengine-takes-small: on\n';
+  const READY = 'phase 2 is ready: answer engine period keep to file its record';
+  const cases = [
+    ['ready', clean, GOOD(), true],
+    ['refused: a driver key on main', `${clean}express-driver-runner: session\n`, GOOD(), false],
+    ['refused: no session yet', clean, { ...GOOD(), phase1: { ...GOOD().phase1, sessionAt: null } }, false],
+    ['already filed', clean, { ...GOOD(), phase2Record: 501 }, false],
+  ];
+  for (const [name, policy, doc, said] of cases) {
+    const dir = endedDir();
+    const h = hub({ 'o/r': { ...DRIVER_REPO, files: { ...DRIVER_REPO.files, [POLICY_PATH]: policy } } });
+    period.writePeriod(dir, doc);
+    const out = [];
+    assert.strictEqual(await period.periodStatus({ dir, github: h.github, now: new Date(NOW), out: (l) => out.push(l), version: null }), 0, name);
+    assert.strictEqual(out.includes(READY), said, `${name}: ${out.join(' | ')}`);
+  }
+});
+
+test('keep re-run at phase 1: the phase-0 comparison that gated the change is left as it was', async () => {
+  const dir = endedDir();
+  const h = hub({ 'o/r': { ...DRIVER_REPO, files: { ...DRIVER_REPO.files, [POLICY_PATH]: 'project-maturity: established\nengine-takes-small: on\n' } } });
+  period.writePeriod(dir, GOOD());
+  period.writeComparison(dir, { v: 1, at: iso(T0), repositories: [{ repo: 'o/r', driverAdmits: [10], engineWouldNotTake: [] }] });
+  const before = readText(path.join(dir, period.COMPARISON_FILE));
+  const r = await answer(dir, h, 'keep');
+  assert.strictEqual(r.code, 0, r.out.join('\n'));
+  assert.strictEqual(readText(path.join(dir, period.COMPARISON_FILE)), before);
+  assert.match(r.out.join('\n'), /^keep: phase 2 is record #\d+ in o\/r/m);
+});
+
+const stopPulls = (h, slug) => h.s.repos[slug].pulls.filter((p) => p.head === 'engine/stop');
+
+test('another after stop: the open stop pull request is closed; a merged one is left alone', async () => {
+  const dir = endedDir({ repos: ['o/r', 'o/s'] });
+  const h = hub({ 'o/r': DRIVER_REPO, 'o/s': { files: { [CARD_PATH]: CARD_ON } } });
+  assert.strictEqual((await answer(dir, h, 'stop')).code, 0);
+  const [merged] = stopPulls(h, 'o/r');
+  Object.assign(merged, { state: 'closed', merged: true, mergeCommit: 'abc1234' });
+  const [open] = stopPulls(h, 'o/s');
+  const r = await answer(dir, h, 'another', '#12');
+  assert.strictEqual(r.code, 0, r.out.join('\n'));
+  assert.deepStrictEqual([merged.state, merged.merged, open.state], ['closed', true, 'closed']);
+  assert.ok(r.out.includes(`another: o/s pull request #${open.number}, which switched the engine off, is closed`), r.out.join('\n'));
+  const closes = h.writes().filter((c) => c.method === 'PATCH');
+  assert.deepStrictEqual(closes.map((c) => c.path), [`repos/o/s/pulls/${open.number}`], 'the merged change is not touched');
+  assert.ok(!h.writes().some((c) => /\/comments$/.test(c.path || '')), 'no comment written');
+  assert.deepStrictEqual(period.readPeriod(dir).answers.map((a) => [a.answer, a.note || null]), [['stop', 'replaced by another'], ['another', null]]);
+});
+
+test('another after stop, killed after the first close: the re-run closes the rest and records the answer once', async () => {
+  const dir = endedDir({ repos: ['o/r', 'o/s'] });
+  const h = hub({ 'o/r': DRIVER_REPO, 'o/s': { files: { [CARD_PATH]: CARD_ON } } });
+  assert.strictEqual((await answer(dir, h, 'stop')).code, 0);
+  const real = h.github.api;
+  let dying = true;
+  h.github.api = (args) => {
+    if (dying && args.some((a) => typeof a === 'string' && a.startsWith('repos/o/s/pulls?'))) { dying = false; throw new Error('killed'); }
+    return real(args);
+  };
+  await assert.rejects(answer(dir, h, 'another', '#12'), /killed/);
+  assert.strictEqual(stopPulls(h, 'o/r')[0].state, 'closed');
+  assert.strictEqual(stopPulls(h, 'o/s')[0].state, 'open');
+  assert.deepStrictEqual(period.readPeriod(dir).answers.map((a) => a.answer), ['stop'], 'nothing recorded before the withdrawal ends');
+  assert.strictEqual((await answer(dir, h, 'another', '#12')).code, 0);
+  assert.strictEqual(stopPulls(h, 'o/s')[0].state, 'closed');
+  assert.strictEqual(h.writes().filter((c) => c.method === 'PATCH').length, 2, 'each pull request closed once');
+  assert.deepStrictEqual(period.readPeriod(dir).answers.map((a) => a.answer), ['stop', 'another']);
+});
+
+test('stop: engine: on in every form the card parser reads as on is switched off, and the card still parses', async () => {
+  const forms = ['engine: "on"', "engine: 'on'", 'engine:   on   # the loop', 'engine: on\t# the loop', 'engine: "on" # quoted'];
+  for (const crlf of [false, true]) {
+    for (const form of forms) {
+      let card = CARD_ON.replace(/^engine: on/m, form);
+      if (crlf) card = card.replace(/\n/g, '\r\n');
+      const name = `${JSON.stringify(form)}${crlf ? ' crlf' : ''}`;
+      assert.strictEqual(parseProjectCard(card).engine, 'on', name);
+      const dir = endedDir();
+      const h = hub({ 'o/r': { ...DRIVER_REPO, files: { ...DRIVER_REPO.files, [CARD_PATH]: card } } });
+      const r = await answer(dir, h, 'stop');
+      assert.strictEqual(r.code, 0, `${name}: ${r.out.join('\n')}`);
+      const after = h.s.repos['o/r'].branches['engine/stop'][CARD_PATH];
+      assert.strictEqual(parseProjectCard(after).engine, 'off', name);
+      assert.deepStrictEqual({ ...parseProjectCard(after), engine: 'on' }, parseProjectCard(card), `${name}: nothing else changed`);
+    }
+  }
+});
+
+test('stop: a repository whose change cannot be made is said, and the others still get theirs', async () => {
+  const dir = endedDir({ repos: ['o/r', 'o/s'] });
+  const h = hub({ 'o/r': { ...DRIVER_REPO, failOpen: true }, 'o/s': { files: { [CARD_PATH]: CARD_ON } } });
+  const r = await answer(dir, h, 'stop');
+  assert.strictEqual(r.code, 1, r.out.join('\n'));
+  assert.match(r.out[0], /^stop: o\/r: the change could not be made \(.+\); answer stop again to try it$/);
+  const [pr] = stopPulls(h, 'o/s');
+  assert.deepStrictEqual(r.out.slice(1), [`stop: o/s pull request #${pr.number} switches the engine off`]);
+  assert.deepStrictEqual(period.readPeriod(dir).answers[0].prs, [pr.number]);
+  assert.ok(!r.out.includes('stop: no project card says engine: on'));
 });
