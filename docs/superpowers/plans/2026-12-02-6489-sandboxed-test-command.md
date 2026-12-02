@@ -33,9 +33,10 @@ Scope keywords: `exclude-from`, `loopback-suites`
 | `tests/bin-lib/verify/baseline.test.js` (#3167) | 1 | a `node_modules` directory above `TMPDIR` |
 | `tests/hooks-repo-info-cache.test.js`, `tests/hooks-repo-info-store.test.js`, `tests/hooks-env-params.test.js` | 5 | product bug: `GIT_CONFIG_GLOBAL=/dev/null` puts the null device's changing mtime in the signature |
 | `tests/hooks-denial-run-dir.test.js`, `tests/hooks-dispatcher.test.js`, `tests/hooks-post-tool-use-adhoc-rundir.test.js` | 3 | the sandbox refuses to start the setuid `/bin/ps` |
+| `tests/bin-lib/engine/allowance.test.js`, `tests/bin-lib/engine/once.test.js` | 4 | the product caps the waiting line; a long `TMPDIR` passes the caps |
 | `tests/bin-lib/run-liveness/index.test.js`, `tests/bin-lib/run-liveness/process-probe.test.js`, `tests/bin-lib/reconcile/archive-merged-live-skip.test.js` | 3 | the same `ps` refusal |
 
-`tests/bin-lib/engine/allowance.test.js` and `once.test.js` passed in the base runs and need no change.
+`tests/bin-lib/engine/allowance.test.js` (3 tests) and `once.test.js` (1) passed in the base runs only because the probe path was short. Under an 80+ character `TMPDIR` they fail: the product caps the path at 200 characters and the line after it, and the expected text does not. A real engine item folder is longer than the probe's, so they are fixed (Task 6).
 
 ## Review Focus
 
@@ -68,10 +69,12 @@ Scope keywords: `exclude-from`, `loopback-suites`
 Run: `node tools/run-tests.js tests/bin-lib/declined-learning/store.test.js tests/bin-lib/dispatch/queue-pull-shims.test.js tests/bin-lib/driver/worker.test.js tests/wrap-up-closing-records-array-fill.test.js`
 Expected: PASS, with no more skips than before.
 
-- [ ] **Step 6: Go-red.** For the zsh and lens cases, drop the new variable and confirm (with `TMPDIR` pointing at an unwritable directory, or by the controller's sandbox run) the case fails; record which was used in the report. Restore.
+- [ ] **Step 6: Go-red, one behaviour mutation per changed test** (temporary edits, each red run quoted in the report, then restored; `git diff` empty for the mutated file): `#4360` — make `storePath` return an absolute path when the cwd is gone; gh shim — make the generated fallback exit 0 on an unhandled argv; AC10.1 — remove one pinned setting from `lensGitEnv`; zsh — make the live block word-split an unquoted expansion (the frozen pre-change form) and confirm a zsh case fails.
 - [ ] **Step 7: Commit** `Create test files under the run's own temp directory — no test assumes /tmp (#6489)`
 
 ### Task 2: `repoInfo`'s cache never warms when git's global config is the null device
+
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/hooks/repo-info-cache.js` (`configKey`, and the `configs:` header comment)
@@ -139,7 +142,7 @@ Expected: PASS
 
 Run: `node tools/run-tests.js tests/bin-lib/phase-exit/phase-exit.test.js tests/bin-lib/verify/baseline.test.js tests/hooks-denial-run-dir.test.js tests/hooks-dispatcher.test.js tests/hooks-post-tool-use-adhoc-rundir.test.js`
 Expected: PASS. Also run `phase-exit.test.js` with `env TMPDIR=<a directory path of 80 or more characters that exists>`: PASS (#5924).
-- [ ] **Step 5: Go-red.** Change the product's `slice(0, 200)` to `slice(0, 100)` in a scratch copy of `phase-exit.js` (or by a temporary edit, restored): the phase-exit test fails. Make the owner-block writer drop `pidStartedAt` (temporary): a hook test fails. Restore both and confirm `git diff` is empty for product code.
+- [ ] **Step 5: Go-red, one behaviour mutation per changed test** (temporary edits, each red run quoted, then restored; `git diff` empty for product code): phase-exit — change the product's `slice(0, 200)` to `slice(0, 100)`; baseline — make the realpath helper return its argument unresolved; hooks — make the owner-block writer drop `pidStartedAt`, and confirm each of the three hook tests (denial, record-worktree, ad-hoc) fails.
 - [ ] **Step 6: Commit** `Compare capped commands and probe values, not fixed shapes — tests hold under any temp directory (#6489)`
 
 ### Task 4: `--exclude-from` takes more than one list
@@ -176,6 +179,8 @@ Expected: FAIL after Step 1
 - Modify: `.claude-tweaks/policy.yml:13`
 - Modify: `tests/bin-lib/engine/project-card.test.js:72`
 - Modify: `docs/REGISTRY.md:23`
+- Modify: `docs/journeys/keep-loopback-suites-out-of-the-engines-test-step-6453.md:15`
+- Modify: `.claude/skills/headless-worker-launch/SKILL.md:86`
 
 **Interfaces:**
 - Consumes: Task 4's repeatable `--exclude-from`; `readExcludeList` from `tools/run-tests.js`.
@@ -185,8 +190,8 @@ Task 4 must land first.
 
 - [ ] **Step 1: Move** the three tests, bodies unchanged, with the fixture helpers they need (require a shared helper if one exists; copy only a short local fixture). The source files keep every other test. Evidence the moves lost nothing: the names appear exactly once across the old and new files.
 - [ ] **Step 2: The list.** `tests/sandbox-refused-suites.txt`: a header comment saying it holds suites that need what the sandbox refuses on purpose, that CI runs them, and that `tests.affected` passes it; then, above each entry, `# refused: setuid ps — <one line: which test, and that the sandbox refuses to start the setuid-root ps>`. Entries: the two new files. Nothing else.
-- [ ] **Step 3: The check** `tests/engine-refused-list.test.js` (AC5.1 AC5.2 AC7.1 AC7.2 AC8.1), modelled on `tests/engine-loopback-list.test.js`: (a) the card names both lists and passes `AFFECTED` and `validateProjectCard`; (b) every entry exists; (c) the comment line right above each entry starts with `# refused: ` followed by a cause in a fixed set, today only `setuid ps`; (d) for `setuid ps`, the suite's source requires `run-liveness/process-probe` and calls `pidStartTime(`; (e) negatives: a missing file, an entry with no comment, an unknown cause, an entry whose suite does not call `pidStartTime`, each fail; (f) `.github/workflows/test.yml` contains no `--exclude-from`.
-- [ ] **Step 4: Card and policy.** `tests.affected` as above with its trailing comment updated; add `tests/sandbox-refused-suites.txt` to the card's `guarded:` with a reason and to `policy.yml`'s `merge-sensitive-paths`. The guarded list and the policy list must stay the same set. Update the pinned value in `tests/bin-lib/engine/project-card.test.js`. Add the list to the docs/REGISTRY.md row for `docs/engine-setup-measurements.md`.
+- [ ] **Step 3: The check** `tests/engine-refused-list.test.js` (AC5.1 AC5.2 AC7.1 AC7.2 AC8.1), modelled on `tests/engine-loopback-list.test.js`: (a) the card names both lists and passes `AFFECTED` and `validateProjectCard`; (b) every entry exists; (c) the comment line right above each entry starts with `# refused: ` followed by a cause in a fixed set, today only `setuid ps` (the spec's sentence "opening it is a widening (criterion 4), and a suite that truly needs it is a candidate for leaving out (criterion 5)." is the ground; the list header states it: the sandbox refuses to start a setuid program, and these suites need the real `ps`); (d) for `setuid ps`, the suite's source requires `run-liveness/process-probe` and calls `pidStartTime(`; (e) negatives: a missing file, an entry with no comment, an unknown cause, an entry whose suite does not call `pidStartTime`, each fail; (f) `.github/workflows/test.yml` contains no `--exclude-from`.
+- [ ] **Step 4: Card and policy.** `tests.affected` as above with its trailing comment updated; add `tests/sandbox-refused-suites.txt` to the card's `guarded:` with a reason and to `policy.yml`'s `merge-sensitive-paths`. The guarded list and the policy list must stay the same set. In `tests/bin-lib/engine/project-card.test.js` update the pinned `tests.affected` value, add `tests/sandbox-refused-suites.txt` to the `GUARDED` array, and update the title of the test that counts it. Add the list to the docs/REGISTRY.md row for `docs/engine-setup-measurements.md`. Update the journey's entry-point command and the skill's row to the new card command.
 - [ ] **Step 5: Verify.**
 
 Run: `node tools/run-tests.js tests/engine-refused-list.test.js tests/engine-loopback-list.test.js tests/bin-lib/engine/project-card.test.js tests/bin-lib/run-liveness/real-ps.test.js tests/bin-lib/run-liveness/index.test.js tests/bin-lib/run-liveness/process-probe.test.js tests/bin-lib/reconcile/archive-merged-real-ps.test.js tests/bin-lib/reconcile/archive-merged-live-skip.test.js tests/run-tests-exclude.test.js`
@@ -194,14 +199,28 @@ Expected: PASS
 - [ ] **Step 6: Go-red** for the check: each negative in (e) is its own test.
 - [ ] **Step 7: Commit** `Leave the suites that need ps out of the engine's Test step by name — the sandbox refuses setuid programs (#6489)`
 
-### Task 6: The measurement (the controller runs this, not a subagent)
+### Task 6: Engine waiting-line tests that assume a short path
+
+**Files:**
+- Modify: `tests/bin-lib/engine/allowance.test.js` (the two `AC2.1` tests and "waitingText for no file names the allowance file and the account")
+- Modify: `tests/bin-lib/engine/once.test.js` (`AC7.1`)
+
+**Interfaces:**
+- Consumes: `collapse(v, max = 200)` from `plugin/bin/lib/engine/files.js`; the caps the product applies on the printed line (read them from `plugin/bin/engine.js` and `plugin/bin/lib/engine/allowance.js`).
+- Produces: nothing.
+
+- [ ] **Step 1: Fix the expectations.** Build the expected text with the product's own caps (`collapse` for the path, the line's own cap after it), so a short path is checked in full as today and a long one is checked at the cap. Read the `~` test first: what prints there must come from the product's rule, not from a short path. No product change; a fix that needs one stops as NEEDS_CONTEXT.
+- [ ] **Step 2: Verify.** `node tools/run-tests.js tests/bin-lib/engine/allowance.test.js tests/bin-lib/engine/once.test.js` passes with the default `TMPDIR` and with `env TMPDIR=<an existing directory path of 100 or more characters>`.
+- [ ] **Step 3: Go-red:** change the 200 in `collapse` to 100 (temporary): the tests fail under the long `TMPDIR`; make `waitingText` omit the path: they fail under the default. Restore.
+- [ ] **Step 4: Commit** `Check the engine's waiting line at its own caps — the tests hold under any temp path (#6489)`
+
+### Task 7: The measurement (the controller runs this, not a subagent)
 
 **Files:**
 - Modify: `docs/engine-setup-measurements.md` ("The real `npm test`")
-- Modify: `docs/journeys/keep-loopback-suites-out-of-the-engines-test-step-6453.md` (only if the second list changes what it says)
 
 - [ ] **Step 1:** per-file sandboxed run of every file in the traced table: all pass.
-- [ ] **Step 2:** `tools/engine-sandbox-proof.js --affected "<the card's command> --full"` from the branch's final code commit, on a quiet machine: exit 0, fail 0, cancelled 0 (AC1.1). The card's own command, without `--full`, is run too and its selection recorded: on a commit with no change impact selection can choose no test file, which would make a pass empty, so both are recorded.
+- [ ] **Step 2:** from the branch's final code commit, on a quiet machine, `tools/engine-sandbox-proof.js` with the card's unmodified `tests.affected` (its default): exit 0, fail 0, cancelled 0 (AC1.1). The same card command with ` --full` through `--affected`: exit 0, fail 0, cancelled 0. Both runs' counts are recorded. The `--full` run is the non-empty proof: on a commit with no change the card's command may select no test file, and then it records `tests 0` and says so plainly.
 - [ ] **Step 3:** write the date, commit, Claude Code version and counts; replace the old verdict and failure table with the table of causes and outcomes; remove "The engine's test step cannot pass this repository's whole suite yet." (AC2.1–AC2.3). Keep the earlier measurements' history in one sentence.
 - [ ] **Step 4: Commit** `Record the passing sandboxed run — the card's test command passes on an unchanged commit (#6489)`
 
@@ -209,22 +228,20 @@ Expected: PASS
 
 | Clause | Where it is proved |
 |---|---|
-| AC1.1 | Task 6 Step 2 (the sandboxed run) |
-| AC2.1, AC2.2, AC2.3 | Task 6 Step 3 (the document) |
+| AC1.1 | Task 7 Step 2 (the sandboxed run) |
+| AC2.1, AC2.2, AC2.3 | Task 7 Step 3 (the document) |
 | AC3.1 | end check: `git diff` of `plugin/bin/lib/engine/` is empty; `tests/bin-lib/engine/sandbox.test.js` still passes |
 | AC4.1, AC4.2, AC4.3 | Global Constraints; the same empty diff |
 | AC5.1, AC5.3 | the traced-causes table; Task 5 |
 | AC5.2 | Task 5 Step 3(c) |
 | AC6.1 | Task 1; the traced-causes table |
-| AC6.2 | Task 1 Step 1 and Step 5; Task 6 Step 1 |
+| AC6.2 | Task 1 Step 1 and Step 5; Task 7 Step 1 |
 | AC7.1, AC7.2 | Task 5 Step 3 |
 | AC8.1 | Task 5 Step 3(f) |
 | AC9.1 | each task's go-red step |
 
 Waived tests/helpers/git-template.js: the trace ends in `queue-pull-shims.test.js`'s env, so it is only read
 Waived tests/bin-lib/dispatch/queue-pull-oracle.js: read only
-Waived tests/bin-lib/engine/allowance.test.js: passed in the base run
-Waived tests/bin-lib/engine/once.test.js: passed in the base run
 Waived tests/hooks-repo-info-store.test.js: run in Task 2 Step 5, not edited
 Waived tests/hooks-env-params.test.js: run in Task 2 Step 5, not edited
 Waived plugin/bin/lib/run-liveness/process-probe.js: read only
