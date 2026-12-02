@@ -38,7 +38,7 @@ Between shaping and build, two utility skills act on the record with no fixed li
 
 ```
 Code + Journey ──→ Story YAML     ──→ Test (mechanical gate)  ──→ Review (analytical)       ──→ Learnings Routed    ──→ Clean Slate
-src/ + journeys    stories/*.yaml     types + lint + tests + QA     code + visual + coverage       CLAUDE.md updates       (spec + plans + ledger deleted)
+src/ + journeys    stories/*.yaml     types + lint + tests + QA     code + visual + coverage       CLAUDE.md updates       (spec + plans deleted, ledger removed)
   /build             /stories           /test                         /review                         /wrap-up
              (auto in /flow          Sets TEST_PASSED=true      Gates on TEST_PASSED            ↕                       ↑
               when UI changed;       (QA when stories exist)    Journey-story coverage       Open Items Ledger
@@ -142,7 +142,7 @@ Every artifact that a skill produces must be consumed by a downstream skill or e
 - A build's materialized spec file is archived on the branch by `/wrap-up` before the merge (`.claude-tweaks/pipelines/archive/{run-id}/`)
 - Design docs are deleted by `/specify` after absorption into the surviving records; a `/claude-tweaks:design` session folder is kept, its parts marked filed
 - Plans are kept by default (`superpowers-plans-retention: keep-forever`) — deleted by `/wrap-up` only under `prune-after-wrapup`, and bulk-pruned by `/tidy` once enough accumulate
-- Ledger files are deleted by `/wrap-up` after all items are resolved (a multi-spec `auto`/`hybrid` run's shared ledger: by `/flow`'s Shared teardown, #3420)
+- `/wrap-up` removes the ledger from the branch: a resolved one is deleted, one with open rows moves to the run directory, where those rows stay open (a multi-spec `auto`/`hybrid` run's shared ledger: by `/flow`'s Shared teardown, #3420)
 - Backlog work records are promoted, absorbed, or explicitly kept by `/tidy`
 - Parked records have triggers that re-activate (wake) them when conditions are met
 

@@ -171,7 +171,7 @@ for either:
 
 ```bash
 git -C "$WORKTREE_PATH" rm "$LEDGER_FILE"
-git -C "$WORKTREE_PATH" commit -m "Wrap-up: delete resolved open items ledger for #{n} — auto-merge short-circuit"
+git -C "$WORKTREE_PATH" commit -m "Wrap-up: remove open items ledger from the branch for #{n} — auto-merge short-circuit"
 ```
 
 Every other report commits nothing; the verb logs the item-2 line for each, and `cleanup-procedures.md`'s Item 2 paragraph says where to hand-log one.

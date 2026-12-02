@@ -286,7 +286,7 @@ found plan or ledger can have:
 
 ```
 Work wrapped up. This run closed no record. {Measured plans/ledger clause —
-"It had no plans or ledger to delete" when the cleanup gate found neither;
+"It had no plans or ledger to remove" when the cleanup gate found neither;
 otherwise name what this run had and its actual disposition, e.g. "Its plan
 under docs/superpowers/plans/{file} and SDD ledger were resolved during
 cleanup" when deleted, or "Its plan under docs/superpowers/plans/{file}
@@ -301,7 +301,7 @@ place rather than deleted (`[IL-36]`), so "deleted" is not the only
 disposition a found plan or ledger can have:
 
 ```
-Work archived. Record #{n} closes via this merge (or the wrap-up commit, in current-branch mode); {Measured plans/ledger clause — "it had no plans or ledger to delete" when the cleanup gate found neither; otherwise name what this run had and its actual disposition, e.g. "its plan under docs/superpowers/plans/{file} and SDD ledger were resolved during cleanup" when deleted, or "its plan under docs/superpowers/plans/{file} remains in place — kept, not deleted, for a design-mode build" when kept}. The code and learnings remain.
+Work archived. Record #{n} closes via this merge (or the wrap-up commit, in current-branch mode); {Measured plans/ledger clause — "it had no plans or ledger to remove" when the cleanup gate found neither; otherwise name what this run had and its actual disposition, e.g. "its plan under docs/superpowers/plans/{file} and SDD ledger were resolved during cleanup" when deleted, or "its plan under docs/superpowers/plans/{file} remains in place — kept, not deleted, for a design-mode build" when kept}. The code and learnings remain.
 ```
 
 This signals clearly that the lifecycle is complete — there's nothing left to do for this spec.
