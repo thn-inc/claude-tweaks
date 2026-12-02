@@ -64,7 +64,7 @@ test('parseReply: a bare object after prose parses; two objects, or prose after 
 - [ ] **Step 2: Run test to verify it fails**
 
 Run: `node --test --test-name-pattern="bare object after prose" tests/bin-lib/engine/review.test.js`
-Expected: FAIL. `measured.ok` is false with `the reply is not JSON: Unexpected token 'I'…`.
+Expected: FAIL after Step 1. `measured.ok` is false with `the reply is not JSON: Unexpected token 'I'…`.
 
 - [ ] **Step 3: Implement the third rule in `jsonText(text)`**
 
