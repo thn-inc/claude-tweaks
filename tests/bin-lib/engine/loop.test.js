@@ -1196,6 +1196,45 @@ test('closed rule: a failed read, an unknown answer and a thrown login are unrea
   }
 });
 
+test('a missing keychain item is no unreadable answer: loopMayTake says no-credential, a GithubError stays unreadable, any other throw stays fail-closed', () => {
+  const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
+  const thrown = (err) => loop.loopMayTake({ github: permGithub(), slug: SLUG6455, tokenKind: 'fixed', login: () => { throw err; } });
+  // mutation: drop the NoCredentialError branch of loopMayTake -> unreadable here
+  assert.deepStrictEqual(thrown(new NoCredentialError('the keychain has no item')), { verdict: 'no-credential' });
+  assert.deepStrictEqual(thrown(new GithubError('the engine\'s own account', 'down')), { verdict: 'unreadable' });
+  for (const err of [new Error('boom'), new TypeError('x is not a function'), Object.assign(new Error('x'), { name: 'GithubErrorLike' })]) {
+    const r = thrown(err);
+    assert.notStrictEqual(r.verdict, 'ok', err.name);
+    assert.notStrictEqual(r.verdict, 'no-credential', err.name);
+  }
+});
+
+test('the gate lets a no-credential repository through, caching nothing and writing no wait', (t) => {
+  const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
+  const c = clock('2026-12-02T07:00:00Z');
+  const lines = [];
+  const dir = tmpDir(t);
+  const gate = loop.makeRepoGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary' });
+  let fail = true;
+  const g = {
+    calls: [],
+    api(args) {
+      this.calls.push(args[0]);
+      if (fail) throw new NoCredentialError('the keychain has no item');
+      if (args[0] === 'user') return { stdout: JSON.stringify({ login: 'engine-bot' }), failure: null, status: null };
+      return { stdout: JSON.stringify({ permission: 'admin' }), failure: null, status: null };
+    },
+  };
+  // mutation: treat no-credential as unreadable -> false here and the could-not-be-read line
+  assert.strictEqual(gate.cycle(g)('acme/a'), true, 'handed to the item runner, whose token read reports it');
+  assert.deepStrictEqual(lines, []);
+  assert.ok(!fs.existsSync(path.join(dir, 'events.jsonl')), 'no event');
+  fail = false;
+  // mutation: cache the no-credential answer as ok -> true here with no read
+  assert.strictEqual(gate.cycle(g)('acme/a'), false, 'read again once the keychain has its item');
+  assert.deepStrictEqual(lines, [`waiting (setup): ${loop.adminWaitText('acme/a')}`]);
+});
+
 test('the default login is read from GitHub', () => {
   const g = permGithub({ login: 'engine-bot', perm: { permission: 'admin' } });
   const r = loop.loopMayTake({ github: g, slug: SLUG6455, tokenKind: 'fixed' });
@@ -1682,8 +1721,8 @@ test('a wait write that fails caches no verdict: the error propagates and the ne
   // waiting.json is a directory: every wait read and write throws (files.readText refuses what is not a regular file)
   const blocker = path.join(dir, 'waiting.json');
   fs.mkdirSync(blocker);
-  assert.throws(() => may('acme/b'), /not a regular file/);
-  assert.throws(() => may('acme/a'), /not a regular file/);
+  assert.throws(() => may('acme/b'), { code: 'ENGINE_FILE_NOT_FILE' });
+  assert.throws(() => may('acme/a'), { code: 'ENGINE_FILE_NOT_FILE' });
   assert.deepStrictEqual(lines, [], 'no wait was said');
   fs.rmdirSync(blocker);
   // mutation: cache the verdict before the wait writes -> b answers false and a true without a second read, and no admin wait
@@ -1763,6 +1802,48 @@ test('a repository removed from repositories.json ends its open loop waits; adde
   assert.strictEqual(setupWaits(w).filter((e) => e.repo === W.SLUG).length, 2);
 });
 
+// a held item with a question, its answer posted, and the engine's own login given `perm`
+const heldWorld = async (t, perm) => {
+  const w = loopWorld(t, { granted: false });
+  w.queue.push(gap());
+  const first = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['once', '#7'], first.deps), 0, textOf(first.out));
+  assert.ok(w.cp().held && w.cp().question, 'held with a question');
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body: '/answer stop' });
+  w.permissions['engine-bot'] = perm;
+  return w;
+};
+
+test('a held item in an admin repository taken off repositories.json writes its wait once: no read, no event, no line on later passes', async (t) => {
+  const w = await heldWorld(t, 'admin');
+  fs.writeFileSync(path.join(w.dir, 'repositories.json'), '[]');
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 3 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(c.state.slept.length >= 3, 'three or more passes');
+  // mutation: drop the gate's memory of a forgotten repository -> a read, an event and a line every pass
+  assert.strictEqual(setupWaits(w).length, 1, textOf(c.out));
+  assert.strictEqual(permReads(w, W.SLUG), 1);
+  assert.strictEqual(c.out.filter((l) => l.startsWith('waiting (setup)')).length, 1, textOf(c.out));
+  assert.ok(!(ADMIN_SCOPE in eventsModule.readWaiting(w.dir)), 'its cause is gone: engine status prints no wait');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'decided'), [], 'the held item is not resumed');
+});
+
+test('a held item whose keychain item is missing reaches the item runner\'s no-credential setup wait, not the could-not-be-read line', async (t) => {
+  const w = await heldWorld(t, 'write');
+  const exec = w.exec;
+  w.exec = (file, args, o) => (file === '/usr/bin/security' ? { code: 44, signal: null, stdout: '', stderr: '', error: null } : exec(file, args, o));
+  w.github = w.makeGithub();
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  await engineCli.run(['run'], c.deps);
+  // mutation: drop the NoCredentialError branch of loopMayTake -> unreadable, the item never reaches its runner
+  assert.ok(!c.out.includes(`${unreadableLine(W.SLUG)}\n`), textOf(c.out));
+  const waits = setupWaits(w).filter((e) => e.item === 7);
+  assert.strictEqual(waits.length, 1, textOf(c.out));
+  assert.ok(waits[0].text.includes('no GitHub credential'), waits[0].text);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'decided'), [], 'nothing was done');
+});
+
 test('a repository with no open wait and no candidate costs no permission read', async (t) => {
   const w = loopWorld(t);
   w.issues.get(7).state = 'CLOSED';
@@ -1820,6 +1901,9 @@ test('forget drops a repository\'s cached verdict and unreadable state', (t) => 
   assert.strictEqual(gate.cycle(g)('acme/a'), false);
   gate.forget('acme/a');
   state.perm['acme/a'] = 'write';
-  assert.strictEqual(gate.cycle(g)('acme/a'), true, 'read again');
+  assert.strictEqual(gate.cycle(g)('acme/a'), false, 'off repositories.json: no read');
+  assert.strictEqual(g.calls.filter((x) => x.endsWith('/permission')).length, 1);
+  gate.listed(['acme/a']);
+  assert.strictEqual(gate.cycle(g)('acme/a'), true, 'listed again: read again');
   assert.strictEqual(g.calls.filter((x) => x.endsWith('/permission')).length, 2);
 });
