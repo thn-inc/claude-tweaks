@@ -237,6 +237,9 @@ test('parseReply: a bare object after prose parses; two objects, or prose after 
   const measured = F.parseReply(`I'm finishing the review. I found one defect in the dispatch path.\n\n${JSON.stringify(body)}`, opts);
   assert.strictEqual(measured.ok, true, measured.why);
   assert.strictEqual(measured.reply.findings.length, 1);
+  const crlf = F.parseReply(`I'm finishing the review.\r\n\r\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(crlf.ok, true, crlf.why);
+  assert.strictEqual(crlf.reply.findings.length, 1);
   const pretty = F.parseReply(`Checked the diff.\n${JSON.stringify(body, null, 2)}\n`, opts);
   assert.strictEqual(pretty.ok, true, pretty.why);
   const two = F.parseReply(`First:\n${JSON.stringify({ nonsense: true })}\nThen:\n${JSON.stringify(body)}`, opts);
