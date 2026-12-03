@@ -34,12 +34,15 @@ function parsePick({ code, stdout, stderr, error }) {
     try { parsed = JSON.parse(line); } catch { parsed = null; }
   }
   const obj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  // The fault texts name what was wrong and never quote the line: it can hold a configDir, which must not reach an event.
   if (code === 0) {
     if (obj && nonEmpty(obj.account)) {
       if (typeof obj.configDir === 'string' && path.isAbsolute(obj.configDir)) return { account: obj.account, configDir: obj.configDir };
-      return fault(`${WHO} printed no absolute configDir: ${line}`);
+      return fault(`${WHO} printed no absolute configDir`);
     }
-    return fault(`${WHO} printed no account: ${line === undefined ? 'nothing' : line}`);
+    if (line === undefined) return fault(`${WHO} printed nothing`);
+    if (!obj) return fault(`${WHO} printed a line that is not JSON`);
+    return fault(`${WHO} printed no account`);
   }
   if (code === 3) {
     if (obj && nonEmpty(obj.none)) return { none: obj.none };
@@ -57,6 +60,7 @@ function makePicker({ env, exec, platform = process.platform }) {
   if (!ccRouterPath(env, platform)) return null;
   return {
     pick(model) {
+      // Looked up again on every pick on purpose: a cc-router removed since start gives its own fault below.
       const file = ccRouterPath(env, platform);
       if (!file) return { fault: "cc-router is no longer on the engine's PATH" };
       return pickAccount({ file, env, model, exec });

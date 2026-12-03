@@ -26,7 +26,7 @@ files:
 - **Action:** run `engine period` with no answer. It prints `period: …` (the loop item count, the day and whether the period has ended) and `phase: 0`. While the loop runs, it asks the old merge check once, when the period ends: one worker over the first twenty merged pull requests of loop-taken items, in merge order. Its verdicts go to `merge-check-verdicts.json` beside the events. The report then reads `old merge check on the merged diffs · {h} of {n} would have gone to you` and `of those, not raised by Review · …`.
 - **Should feel:** settled. The engine measured itself against the check v6 already trusts.
 - **Should understand:**
-  - Waiting for the allowance prints `the old merge check waits for the allowance: it runs when there is room` once, and is never a failure.
+  - Waiting for the allowance prints `the old merge check waits for the allowance: it runs when there is room` once, and is never a failure. With `cc-router` on the engine's `PATH`, it waits for an account instead, printing `the old merge check waits for an account: {text}` once per change of text (see `run-the-engine-across-accounts-with-cc-router-6556.md`). Neither wait counts as an attempt.
   - Three failed attempts stop this engine process asking. A restart asks again.
 - **Red flags:**
   - A verdict file that was overwritten rather than appended to.
@@ -81,3 +81,4 @@ files:
 
 ## Origin
 - Created during the build of #6395 (run `2026-12-02T063053-spec-6395`). It added the period's end, the old check's one run, `engine period` and the driver's two-release removal.
+- Updated during the build of #6556 (run `2026-12-03T205320-spec-6556`): step 1 says the old merge check waits for an account, not the allowance, when `cc-router` is on the engine's `PATH`.

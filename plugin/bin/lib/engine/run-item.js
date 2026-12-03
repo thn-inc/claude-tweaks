@@ -306,11 +306,12 @@ async function implementPhase(s, cp) {
   const tryNo = cp.ends.length + 1;
   const { gate, pick } = await pickGate(s, IMPLEMENT, splitModel(cp.models[IMPLEMENT.step]).model);
   if (gate) return gate;
+  s.picked = pick ? pick.account : null;
   const material = { ...materialOf(s, cp) };
   const earlier = cp.ends[cp.ends.length - 1];
   if (verdict.continued && earlier && earlier.account) material['earlier-try'] = earlier.account;
   const limits = build.checkLimits(material, step.material);
-  if (!limits.ok) return waitSetup(s, `${limits.over.map((o) => `${o.kind} is ${o.size} characters; the limit is ${o.limit}`).join('; ')}`, IMPLEMENT);
+  if (!limits.ok) return waitSetup(s, `${limits.over.map((o) => `${o.kind} is ${o.size} characters; the limit is ${o.limit}`).join('; ')}`, IMPLEMENT, pick ? { account: pick.account } : {});
   const held = await accountFor(s, cp, IMPLEMENT);
   if (held) return held;
   if (!establish(s, cp)) return null;
@@ -583,6 +584,7 @@ async function reviewPhase(s, cp) {
   const tryNo = ends.length + 1;
   const { gate, pick } = await pickGate(s, READ, splitModel(cp.models[READ.step]).model);
   if (gate) return gate;
+  s.picked = pick ? pick.account : null;
   ensureCopy(s, cp); // the diff is read from the working copy
   const doc = readDoc(s);
   const open = findings.openFindings(doc);
@@ -700,6 +702,7 @@ async function recoverRestart(s, cp) {
   if (held) return held;
   const block = cp.worker && typeof cp.worker.tally === 'string' ? tallyBlock(s, cp.worker.tally, { outcome: 'interrupted', reason: 'engine-restart' }) : null;
   const count = ((cp.restarts || {})[key] || 0) + 1;
+  // the event carries the account the dead worker ran under: the step's picked one, kept on its worker record
   mv(s, { worker: null, engine: null, restarts: { ...cp.restarts, [key]: count } }, { kind: 'interrupted', ...where, try: isTest ? 1 : (cp.worker.try || cp.ends.length + 1), reason: 'engine-restart', ...(block ? { worker: block } : {}), ...(cp.worker && cp.worker.account ? { account: cp.worker.account } : {}) });
   if (count >= 2) {
     put(s, { restarts: without(checkpoint.readCheckpoint(s.itemDir).restarts, [key]) });
@@ -721,6 +724,7 @@ async function resumePrelude(s) {
 
 async function drive(s) {
   for (;;) {
+    s.picked = null; // the account picked for this step, set by a Build or Review step once its pick has passed (failure reads it)
     if (await stopped(s.signal)) return interruptedEnd(s);
     if (s.deps.between) s.deps.between();
     const cp = checkpoint.readCheckpoint(s.itemDir);
@@ -787,6 +791,8 @@ async function failure(s, err) {
     } else if (err instanceof SetupFault && err.suffix) {
       opts = { suffix: err.suffix };
     }
+    // thrown after this step's pick: the wait is inside the picked step and names its account (#6556)
+    if (s.picked) opts = { ...opts, account: s.picked };
     // unscrubbed on purpose, not `text`: waitFor scrubs the event itself and prints the real path for the person (#6392)
     try { return { ...await waitSetup(s, faultText(err), err.where, opts), taken }; } catch (inner) { return { ...faulted(s, 'setup', collapse(inner.message)), taken }; }
   }

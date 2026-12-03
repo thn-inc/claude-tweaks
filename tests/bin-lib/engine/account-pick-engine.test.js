@@ -217,6 +217,9 @@ test('engine run: a makePicker in the deps gives the item the picked account and
   const plain = cli(w2);
   assert.strictEqual(await engine.run(['once', '#7'], plain.deps), 0, plain.out.join(''));
   assert.notStrictEqual(w2.launches[0].opts.env && w2.launches[0].opts.env.CLAUDE_CONFIG_DIR, path.join(w2.root, 'cfg-a1'));
+  // AC4: with no picker the launch hands no env of its own, so launchWorker starts the worker on the engine process's env
+  // (realDeps.env is process.env) and its own CLAUDE_CONFIG_DIR, unchanged
+  assert.strictEqual(w2.launches[0].opts.env, undefined);
 });
 
 test('engine realDeps: makePicker is wired, and reads cc-router off the env it is given', () => {

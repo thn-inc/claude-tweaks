@@ -185,6 +185,8 @@ A machine with neither a hub identity nor a keychain item has no token to read. 
 
 With `cc-router` on the engine's `PATH` when the engine starts, the engine runs `cc-router engine account --model <the step's model>` before each worker step (Build, Review and the old merge check) and starts the worker with `CLAUDE_CONFIG_DIR` set to the folder it prints. The step's events, its tally and `engine status` name that account. The engine does not read `allowance.json` on this path, and it never picks another account itself. For Build and Review, exit 3 is a `tokens` wait carrying cc-router's reason, and any other failure is a `setup` wait that names it. The old merge check writes no waiting event: when the pick finds no room or fails, the check does not run, the loop prints `the old merge check waits for an account: {text}` once per change, and it asks again on the next cycle without counting a failed attempt. When it does run, its worker starts under the picked account.
 
+This path needs a `cc-router` that has the `engine account` command (thn-inc/terminal-config#544). With an older `cc-router` on the engine's `PATH`, every Build and Review step waits in setup, so install that `cc-router` first or keep `cc-router` off the engine's `PATH`.
+
 The engine looks for `cc-router` once, at its start. Installing it while the engine runs is noticed at the next engine start. Removing it while the engine runs leaves each step waiting with "no longer on the engine's PATH".
 
 Without `cc-router`, workers run under the account the engine was started under, and the `allowance.json` check applies as before.

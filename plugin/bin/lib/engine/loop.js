@@ -337,6 +337,7 @@ async function runLoop(args, deps, engine) {
     const oldCheckSeen = {}; // old-check.js's cache of a period that has not ended, kept for this process
     let allowanceSaid = false; // the old check's wait for the allowance is said once per wait, as the loop's other waits are
     let accountSaid = null; // the text of the account wait last said: said again only when it changes
+    const sayScrub = pathScrubber(dir, { engineFolder: false }); // the account wait's line has no event, but its home still reads ~
     const OLD_CHECK_TRIES = 3;
     const oldCheckFailed = (text) => {
       oldCheckFailures += 1;
@@ -355,7 +356,7 @@ async function runLoop(args, deps, engine) {
         if (r.reason === 'allowance' && !allowanceSaid) out('the old merge check waits for the allowance: it runs when there is room');
         allowanceSaid = r.reason === 'allowance';
         const accountText = r.reason === 'account' ? String(r.text) : null;
-        if (accountText !== null && accountText !== accountSaid) out(`the old merge check waits for an account: ${collapse(accountText, 200)}`);
+        if (accountText !== null && accountText !== accountSaid) out(`the old merge check waits for an account: ${collapse(sayScrub(accountText), 200)}`);
         accountSaid = accountText;
         if (['ran', 'done', 'none-merged'].includes(r.reason)) oldCheckSettled = true;
         else if (r.reason === 'launch') oldCheckFailed('the old merge check did not finish');

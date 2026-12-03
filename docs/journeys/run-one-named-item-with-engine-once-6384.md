@@ -30,15 +30,15 @@ files:
 
 ### 1. Name the item and become the engine
 - **URL:** `node plugin/bin/engine.js once #N` and its first line
-- **Action:** type it in the checkout. With a fresh allowance file the first line is `no engine is running on this machine: this terminal is the engine until it exits · not watched: no version exit`. With no allowance file the run prints that it waits, naming the file and the account, and stays up until a fresh file appears or Ctrl-C (exit 130).
+- **Action:** type it in the checkout. With a fresh allowance file the first line is `no engine is running on this machine: this terminal is the engine until it exits · not watched: no version exit`. With no allowance file the run prints that it waits, naming the file and the account, and stays up until a fresh file appears or Ctrl-C (exit 130). With `cc-router` on the engine's `PATH` there is no allowance gate: the engine does not read `allowance.json`, and each Build and Review step runs on the account `cc-router engine account` picks for it (see `run-the-engine-across-accounts-with-cc-router-6556.md`).
 - **Should feel:** plain about who does what. The terminal either is the engine or hands the item to the one that is.
 - **Should understand:**
   - An engine that already runs takes the item: one line, `handed to the running engine (since {HH:MM}) · it is next in {owner/name} · ...`, and exit 0.
-  - With no fresh allowance file (missing, unreadable, no reserve, older than ten minutes, or for another account) the item waits like any loop item: one line `waiting (no-allowance): starting no worker: there is no allowance file at ~/.claude-tweaks/engine/allowance.json; the engine cannot see how much room account {name} has` (or the reason that applies), then the file is read again once a minute and the item goes on by itself when a fresh file with room above the reserve appears. There is no flag to run without it: `--unchecked` is an unknown argument (usage line, exit 2).
+  - Without `cc-router` on the engine's `PATH`, with no fresh allowance file (missing, unreadable, no reserve, older than ten minutes, or for another account) the item waits like any loop item: one line `waiting (no-allowance): starting no worker: there is no allowance file at ~/.claude-tweaks/engine/allowance.json; the engine cannot see how much room account {name} has` (or the reason that applies), then the file is read again once a minute and the item goes on by itself when a fresh file with room above the reserve appears. There is no flag to run without it: `--unchecked` is an unknown argument (usage line, exit 2).
 - **Red flags:**
   - More than one line when an engine already runs.
   - A refused command that left a claim, a checkpoint or a lock.
-  - With no allowance file: a claim, a checkpoint or a worker before a fresh file appears, the waiting line printed again every minute, the engine exiting by itself, or a `paused` event.
+  - Without `cc-router`, with no allowance file: a claim, a checkpoint or a worker before a fresh file appears, the waiting line printed again every minute, the engine exiting by itself, or a `paused` event.
 
 ### 2. Read why an item was not admitted
 - **URL:** the line `refused ({reason}): ...`
@@ -86,3 +86,4 @@ files:
 - Updated during the build of #6388 (run `2026-12-01T054210-spec-6388`), which made a fault of the setup pause the engine: the next `engine once` meets the pause instead of trying the step again.
 - Updated during the build of #6386 (run `2026-12-01T054217-spec-6386`), which added the Merge station: a held item with a question has its answers read on every start of `engine once`, named or not.
 - Updated during the build of #6483 (run `2026-12-02T213235-record-6483`): a Review reply that opens with prose and then gives its JSON object unfenced is accepted.
+- Updated during the build of #6556 (run `2026-12-03T205320-spec-6556`): step 1 says there is no allowance gate when `cc-router` is on the engine's `PATH`, and each step's account is picked.

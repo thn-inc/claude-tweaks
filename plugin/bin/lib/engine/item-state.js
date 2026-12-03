@@ -175,17 +175,18 @@ function allowanceGate(s, where = IMPLEMENT) {
 async function pickGate(s, where, model) {
   const { picker } = s.deps;
   if (!picker) return { gate: allowanceGate(s, where), pick: null };
-  const unpicked = async (why) => ({ gate: await waitSetup(s, `the account for this step could not be picked: ${why}`, where), pick: null });
   const got = await askPicker(picker, model);
   if (got.account !== undefined) {
     endWaits(s, MACHINE, 'item');
     return { gate: null, pick: { account: got.account, configDir: got.configDir } };
   }
+  // as allowanceGate does, each wait ends the one it supersedes first, so the item never has a tokens and a setup wait open
   if (got.none !== undefined) {
-    endWaits(s, MACHINE);
+    endWaits(s, MACHINE, 'setup');
     return { gate: waitFor(s, 'tokens', `no account has room: ${got.none}`, { scope: 'item', where }), pick: null };
   }
-  return unpicked(got.fault);
+  endWaits(s, MACHINE, 'item');
+  return { gate: await waitSetup(s, `the account for this step could not be picked: ${got.fault}`, where), pick: null };
 }
 
 // ---- holds and faults ----

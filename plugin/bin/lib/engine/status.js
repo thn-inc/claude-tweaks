@@ -175,6 +175,8 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const allowance = picked ? null : readAllowance({ dir, now, account });
   const room = allowance && allowance.ok ? roomFor(allowance.file) : { ok: false };
   const log = eventsOf(dir);
+  // the newest `started` event carries the account its step's worker ran under, for every item, including a step whose
+  // checkpoint worker record is already cleared
   const lastStarted = log.filter((e) => e.kind === 'started').pop();
   const header = [
     `engine ${version()}`,

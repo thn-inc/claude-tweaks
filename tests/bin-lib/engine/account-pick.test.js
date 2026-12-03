@@ -29,17 +29,29 @@ test('parsePick fault texts', () => {
   assert.deepEqual(parsePick({ code: null, error: 'ETIMEDOUT', stdout: '' }), { fault: 'cc-router engine account did not answer within 30 seconds' });
   assert.deepEqual(parsePick({ code: null, error: 'ENOENT', stdout: '' }), { fault: 'cc-router engine account could not start: ENOENT' });
   assert.deepEqual(parsePick({ code: 0, stdout: 'a\nb\n' }), { fault: 'cc-router engine account printed more than one line' });
-  assert.deepEqual(parsePick({ code: 0, stdout: 'not json\n' }), { fault: 'cc-router engine account printed no account: not json' });
-  assert.deepEqual(parsePick({ code: 0, stdout: '' }), { fault: 'cc-router engine account printed no account: nothing' });
-  assert.deepEqual(parsePick({ code: 0, stdout: '{"account":"a","configDir":"rel/dir"}' }), { fault: 'cc-router engine account printed no absolute configDir: {"account":"a","configDir":"rel/dir"}' });
-  assert.deepEqual(parsePick({ code: 0, stdout: '{"account":"","configDir":"/x"}' }).fault.startsWith('cc-router engine account printed no account:'), true);
+  assert.deepEqual(parsePick({ code: 0, stdout: 'not json\n' }), { fault: 'cc-router engine account printed a line that is not JSON' });
+  assert.deepEqual(parsePick({ code: 0, stdout: '[1]\n' }), { fault: 'cc-router engine account printed a line that is not JSON' });
+  assert.deepEqual(parsePick({ code: 0, stdout: '' }), { fault: 'cc-router engine account printed nothing' });
+  assert.deepEqual(parsePick({ code: 0, stdout: '{"account":"a","configDir":"rel/dir"}' }), { fault: 'cc-router engine account printed no absolute configDir' });
+  assert.deepEqual(parsePick({ code: 0, stdout: '{"account":"","configDir":"/x"}' }), { fault: 'cc-router engine account printed no account' });
   assert.deepEqual(parsePick({ code: 3, stdout: '{"none":""}' }), { fault: 'cc-router engine account exited 3 without a reason' });
   assert.deepEqual(parsePick({ code: 3, stdout: '' }), { fault: 'cc-router engine account exited 3 without a reason' });
   assert.deepEqual(parsePick({ code: 1, stdout: '', stderr: 'boom\nmore\n' }), { fault: 'cc-router engine account exited 1: boom' });
   assert.deepEqual(parsePick({ code: 1, stdout: 'a\nb\n', stderr: 'settings unreadable\n' }), { fault: 'cc-router engine account exited 1: settings unreadable' });
   assert.deepEqual(parsePick({ code: 3, stdout: 'a\nb\n' }), { fault: 'cc-router engine account printed more than one line' });
-  assert.deepEqual(parsePick({ code: 0, stdout: '{"account":"a"}' }), { fault: 'cc-router engine account printed no absolute configDir: {"account":"a"}' });
+  assert.deepEqual(parsePick({ code: 0, stdout: '{"account":"a"}' }), { fault: 'cc-router engine account printed no absolute configDir' });
   assert.deepEqual(parsePick({ code: 2, stdout: '', stderr: '' }), { fault: 'cc-router engine account exited 2: no message' });
+});
+
+test('parsePick never echoes a configDir from a bad line into its fault', () => {
+  const outside = path.resolve(path.sep, 'srv', 'accts', 'a');
+  const noAccount = parsePick({ code: 0, stdout: JSON.stringify({ account: '', configDir: outside }) });
+  assert.equal(noAccount.fault, 'cc-router engine account printed no account');
+  assert.ok(!noAccount.fault.includes(outside));
+  assert.ok(!noAccount.fault.includes('accts'));
+  const relative = parsePick({ code: 0, stdout: JSON.stringify({ account: 'a', configDir: 'accts-rel/cfg-a' }) });
+  assert.equal(relative.fault, 'cc-router engine account printed no absolute configDir');
+  assert.ok(!relative.fault.includes('accts-rel'));
 });
 
 test('parsePick cuts a long fault to 200', () => {

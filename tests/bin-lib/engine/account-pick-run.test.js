@@ -13,6 +13,7 @@ const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
 const { pickGate } = require(path.join(LIB, 'engine', 'item-state'));
 const { checkLaunch } = require(path.join(LIB, 'engine', 'worker'));
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
+const events = require(path.join(LIB, 'engine', 'events'));
 const { world, runWith, cardText } = require('./engine-world');
 
 const go = (w, extra) => runWith(w, runItem, extra);
@@ -86,6 +87,25 @@ test('AC3.1, AC3.2: a pick that fails is a setup wait naming the failure, and st
   assert.ok(!kinds(w).includes('started'));
   const wait = w.events().find((e) => e.kind === 'waiting');
   assert.ok(wait.text.includes(fault), wait.text);
+});
+
+test('none, a fault, none again, then an account: the item has one wait open at each point, never a tokens and a setup wait together', async (t) => {
+  const w = world(t);
+  const open = () => Object.keys(events.readWaiting(w.dir)).map((k) => k.split(':')[0]).sort(); // the open waits' scope kinds
+  const fault = 'cc-router engine account exited 1: settings unreadable';
+  let r = await go(w, { deps: { picker: fakePicker([{ none: 'no room' }]) } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'tokens']);
+  assert.deepStrictEqual(open(), ['item']);
+  r = await go(w, { deps: { picker: fakePicker([{ fault }]) } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.deepStrictEqual(open(), ['setup']);
+  r = await go(w, { deps: { picker: fakePicker([{ none: 'no room' }]) } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'tokens']);
+  assert.deepStrictEqual(open(), ['item']);
+  w.queue.push(edit());
+  r = await go(w, { deps: { picker: fakePicker([account(w, 'a1'), account(w, 'a1')]) } });
+  assert.strictEqual(r.end, 'reviewed');
+  assert.deepStrictEqual(open(), []);
 });
 
 test('AC4.1: with no picker the allowance is still read: no room waits tokens', async (t) => {
@@ -182,6 +202,21 @@ test('no account with room at Review read is the tokens wait at review · read, 
   const wait = w.events().find((e) => e.kind === 'waiting');
   assert.deepStrictEqual([wait.station, wait.step, wait.item], ['review', 'read', 7]);
   assert.ok(wait.text.includes('no room'), wait.text);
+});
+
+test('a setup fault thrown after the Review pick waits on the picked account, and the engine\'s own is not named', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  const answers = [account(w, 'a1'), account(w, 'a2')];
+  // the second pick (Review read) leaves findings.json unreadable, so readDoc throws a setup fault after the pick
+  const picker = { pick() { if (answers.length === 1) fs.writeFileSync(path.join(w.itemDir, 'findings.json'), 'not json'); return answers.shift(); } };
+  const r = await go(w, { deps: { picker } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.strictEqual(w.reviewLaunches.length, 0);
+  const wait = w.events().find((e) => e.kind === 'waiting');
+  assert.deepStrictEqual([wait.station, wait.step], ['review', 'read']);
+  assert.match(wait.text, /findings\.json does not parse/);
+  assert.strictEqual(wait.account, 'a2', 'a wait after the pick inside the step names the picked account');
 });
 
 test('a pick that fails at Review read is the setup wait at review · read', async (t) => {
