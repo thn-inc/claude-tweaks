@@ -5,6 +5,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
 const { readText } = require('./helpers/read-skill');
@@ -84,8 +85,8 @@ const PULLS_CALLS = {
   comments: 'read the comments of an issue', postComment: 'comment on an issue', removeLabel: 'remove a label', reopenIssue: 'reopen an issue',
   addLabel: 'add a label', permissionOf: 'read a commenter\'s permission',
 };
-// must and json only shape what a caller's call returned, lastClosed reads rows, isEngine asks the client, and viewerLogin answers from the token file on the hub path.
-const PULLS_EXEMPT = ['must', 'json', 'lastClosed', 'isEngine', 'viewerLogin'];
+// must and json only shape what a caller's call returned, lastClosed reads rows, isEngine and engineMatcher ask the client, and viewerLogin answers from the token file on the hub path.
+const PULLS_EXEMPT = ['must', 'json', 'lastClosed', 'isEngine', 'engineMatcher', 'viewerLogin'];
 
 test('against the fake world it makes every call of the client once at least', async (t) => {
   const w = setup(t);
@@ -174,10 +175,10 @@ test('a failure partway through still cleans up, and a cleanup that fails is pri
   assert.ok(fired && lineOf(r3, 'write and release a claim') && lineOf(r3, 'FAILED: read the claim'), r3.out.join('\n'));
   assertNothingLeft(held);
 
-  // the close of the red pull request (the second call on a pull request's own path) is refused: it is still open when its group ends
+  // the close of a pull request (a PATCH setting state=closed on its own path, and the --include replay of it) is refused: it is still open when its group ends
   const open = setup(t);
-  let touches = 0;
-  open.refuse = { call: { test: (p) => /\/pulls\/\d+$/.test(p) && (++touches === 2 || touches === 3) }, needs: null }; // the refused call, and the --include replay of it
+  let closes = 0; // the first close and its replay are refused; cleanup's own close then goes through
+  open.refuse = { call: { test: (p, req) => /\/pulls\/\d+$/.test(p) && req.method === 'PATCH' && req.fields.state === 'closed' && ++closes <= 2 }, needs: null };
   const r4 = await proofRun(open);
   assert.equal(r4.code, 1);
   assert.ok(lineOf(r4, 'FAILED: close a pull request'), r4.out.join('\n'));
@@ -240,6 +241,54 @@ test('the engine knows its own acts in every spelling', async (t) => {
   assert.ok(lineOf(r2, 'FAILED: example-app[bot] is not taken for the engine'), r2.out.join('\n'));
   assert.match(r2.out[r2.out.length - 1], /example-app\[bot\] is not taken for the engine/);
   assertNothingLeft(other);
+});
+
+test('an isEngine that throws is a counted failure of the own-acts check, not a rejection', async (t) => {
+  const w = setup(t);
+  const r = await proofRun(w, {
+    createGithub: ({ slug, onCall }) => {
+      const g = w.makeGithub(claimModule, slug, onCall);
+      g.isEngine = () => { throw new claimModule.NoCredentialError('the token file ran out'); };
+      return g;
+    },
+  });
+  assert.equal(r.code, 1, r.out.join('\n'));
+  assert.ok(lineOf(r, 'the engine knows its own acts') && lineOf(r, 'FAILED: the engine knows its own acts: '), r.out.join('\n'));
+  assert.match(r.out[r.out.length - 1], /^identity proof: 1 call\(s\) failed: the engine knows its own acts$/);
+  assertNothingLeft(w);
+});
+
+test('a refusal whose error message holds the home directory prints ~ in its place', async (t) => {
+  const w = setup(t);
+  const home = os.homedir();
+  const r = await proofRun(w, {
+    createGithub: ({ slug, onCall }) => {
+      const g = w.makeGithub(claimModule, slug, onCall);
+      g.fileAtMain = () => { throw new Error(`cannot read ${path.join(home, 'engine', 'scratch.txt')}`); };
+      return g;
+    },
+  });
+  assert.equal(r.code, 2);
+  assert.equal(r.out.length, 1);
+  assert.ok(!r.all.includes(home), `the home directory is in the output: ${r.all}`);
+  assert.ok(r.out[0].includes(`cannot read ~${path.sep}engine${path.sep}scratch.txt`), r.out[0]);
+  assert.ok(proof.fatalLine(new Error(`failed at ${home}`)).endsWith('failed at ~'));
+});
+
+test('the first signal sets the flag, the second exits 130 at once and says cleanup was skipped', () => {
+  const handlers = {};
+  const signal = { interrupted: false };
+  const exits = [];
+  const printed = [];
+  proof.watchSignals(signal, { on: (name, fn) => { handlers[name] = fn; }, exit: (code) => exits.push(code), print: (s) => printed.push(s) });
+  assert.deepEqual(Object.keys(handlers).sort(), ['SIGINT', 'SIGTERM']);
+  handlers.SIGINT();
+  assert.equal(signal.interrupted, true);
+  assert.deepEqual([exits, printed], [[], []], 'the first signal only sets the flag');
+  handlers.SIGTERM();
+  assert.deepEqual(exits, [130]);
+  assert.equal(printed.length, 1);
+  assert.match(printed[0], /cleanup was skipped/);
 });
 
 test('the permission of a person is read for --person, else for the repository\'s owner', async (t) => {
@@ -401,7 +450,7 @@ test('a ruleset read uses a ruleset of the branch\'s rules; a 404 answer proves 
 test('the bot\'s own permission read answered 404 is shown as answered 404 and not counted ok', async (t) => {
   const none = setup(t);
   const r = await proofRun(none);
-  assert.ok(r.out.some((l) => l.startsWith('  read a commenter') && l.endsWith('1/2 ok, 1 answered 404')), r.out.join('\n'));
+  assert.ok(r.out.some((l) => l.startsWith('  read a commenter') && l.endsWith('1/2 ok, 1 answered 404 (nothing rests on the bot\'s own role)')), r.out.join('\n'));
   const known = setup(t);
   known.permissions['example-app[bot]'] = 'write';
   const r2 = await proofRun(known);

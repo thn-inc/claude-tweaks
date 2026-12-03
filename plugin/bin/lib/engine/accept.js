@@ -175,7 +175,8 @@ function askAccept(s, cp) {
   const repoName = s.slug.split('/')[1];
   const text = s.scrub(questionText(gather(s, cp, n)));
   const marker = markerLine(repoName, s.number, n);
-  const mine = pulls.comments(s.github, s.slug, s.number).find((c) => pulls.isEngine(s.github, s.slug, c.login) && String(c.body).split(/\r?\n/).includes(marker));
+  const isMine = pulls.engineMatcher(s.github, s.slug);
+  const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
   // a question found posted is the one asked: its own text goes on the event, not one composed again (a restart since the
   // kill adds an event the route line would count)
   let id;

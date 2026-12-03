@@ -72,7 +72,7 @@ const BIN = path.join(LIB, '..');
 // Sites that forward a name they were given or compute one from the table, by file and enclosing function. Inside an allowed
 // function a call passes only when one of its top-level arguments is `expr`, the forwarding expression it is allowed for.
 const ALLOW = [
-  { file: 'lib/engine/claim.js', fn: 'claimStoreApi', expr: 'call', why: 'claim-store hands the adapter no name; nameOf computes one from the table' },
+  { file: 'lib/engine/claim.js', fn: 'claimStoreApi', expr: 'call', why: 'the adapter forwards the name claim-store gave its ghApi call' },
   { file: 'lib/engine/claim.js', fn: 'routeGithub', expr: 'call', why: 'the router forwards the name its caller gave' },
   { file: 'lib/engine/claim.js', fn: 'must', expr: 'call', why: 'the client\'s own must forwards the name its caller gave' },
   { file: 'lib/engine/pulls.js', fn: 'must', expr: 'call', why: 'pulls.must forwards the name its caller gave' },
@@ -204,7 +204,9 @@ test('every GitHub call in the engine names a table entry', () => {
 
 test('every table entry is made somewhere', () => {
   const made = new Set();
-  for (const src of Object.values(engineFiles())) {
+  // claim-store names its own calls (claimStoreApi passes them on), so the claim's entries are made there
+  const sources = { ...engineFiles(), 'lib/issues/claim-store.js': readText(path.join(LIB, 'issues', 'claim-store.js')) };
+  for (const src of Object.values(sources)) {
     // a literal that is not an object key: the table's own `'name': entry(` lines make nothing
     // (a ternary's `? 'name' :` is a use)
     const s = stripComments(src);

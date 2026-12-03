@@ -86,6 +86,9 @@ class GithubError extends Error {
 // Every call the engine makes to GitHub, by name: the permission of the six (ENGINE_PERMISSIONS) it needs and at what level.
 // `api(args, call)` and `gitEnv({ call })` take a key of this table; a name it does not hold is a CallNameError. A refusal
 // names the call, so the line says which one the six do not cover. `keychainOnly` marks the one call only the keychain path makes.
+// The levels follow GitHub's fine-grained permission table for each endpoint. Three rows look odd and are right: the squash
+// merge is `contents: write` on purpose (GitHub asks for it, not pull_requests), and a commenter's permission and the branch
+// rule and ruleset reads are `metadata: read`.
 const entry = (permission, level, keychainOnly) => Object.freeze({ permission, level, ...(keychainOnly ? { keychainOnly: true } : {}) });
 const CALL_PERMISSIONS = Object.freeze({
   "read the engine's own account": entry('metadata', 'read', true),
@@ -577,7 +580,17 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
 
   const isEngine = (actor) => isEngineLogin(login(), actor, source());
 
-  const client = { host, slug, token, source, api, gitEnv, checkGit, scrub, issue, defaultBranch, fileAtMain, listBranches, login, isEngine, for: forSlug };
+  // A predicate for a loop over many actors: the engine's login and the identity source are read once, on its first use (not
+  // when it is made, so a loop over no actors reads nothing), where `isEngine` reads them on every comparison.
+  function engineMatcher() {
+    let bound = null;
+    return (actor) => {
+      if (bound === null) bound = { mine: login(), src: source() };
+      return isEngineLogin(bound.mine, actor, bound.src);
+    };
+  }
+
+  const client = { host, slug, token, source, api, gitEnv, checkGit, scrub, issue, defaultBranch, fileAtMain, listBranches, login, isEngine, engineMatcher, for: forSlug };
   return client;
 }
 
@@ -599,6 +612,7 @@ function routeGithub({ host, make }) {
     listBranches: (slug, prefix) => forSlug(slug).listBranches(slug, prefix),
     login: (slug = null) => forSlug(slug).login(),
     isEngine: (actor, slug = null) => forSlug(slug).isEngine(actor),
+    engineMatcher: (slug = null) => forSlug(slug).engineMatcher(),
     scrub: scrubText,
     for: forSlug,
     gitEnv: () => { throw new GithubError('repository', 'a router has no working copy'); },
@@ -642,23 +656,13 @@ const KEYCHAIN_TEXT = Object.freeze({
 const failed = (r, { allow404 = false } = {}) => r.failure !== null || (r.status !== null && !(allow404 && r.status === 404));
 const why = (r) => oneLine(r.error || r.failure || `HTTP ${r.status}`);
 
-// The call name of each of claim-store's `ghApi` calls, which it makes with no name of its own: the adapter that gives its
-// ghApi the client's named `api`. A call it does not know is a CallNameError, never an unnamed call.
-function nameOf(args) {
-  const given = args.map(String);
-  const method = given.includes('--method') ? (given[given.indexOf('--method') + 1] || '').toUpperCase() : 'GET';
-  const p = (given.find((a) => /^\/?repos\//.test(a)) || '').replace(/^\//, '');
-  if (/\/contents\/claims\//.test(p)) return method === 'PUT' ? 'write the claim' : (method === 'GET' ? 'read the claim' : null);
-  if (/\/branches\/claims-registry(?:[?#]|$)/.test(p)) return 'read the claims branch';
-  if (/^repos\/[^/]+\/[^/]+$/.test(p) && given.includes('.default_branch')) return 'read the repository';
-  if (/\/git\/ref\/heads\//.test(p)) return 'read a branch head';
-  if (method === 'POST' && /\/git\/refs$/.test(p)) return 'create a branch';
-  return null;
-}
+// The adapter that gives claim-store's `ghApi` the client's named `api`. claim-store passes each call's name as the second
+// argument; a missing name, or one the table does not hold, is a CallNameError, never an unnamed call.
 function claimStoreApi(github) {
-  return (args) => {
-    const call = nameOf(args);
-    if (call === null) throw new CallNameError(args.map(String).join(' '), 'is not a call claim-store makes');
+  return (args, call) => {
+    if (typeof call !== 'string' || !Object.hasOwn(CALL_PERMISSIONS, call)) {
+      throw new CallNameError(call === undefined ? args.map(String).join(' ') : call, 'is not a call claim-store makes');
+    }
     return github.api(args, call);
   };
 }

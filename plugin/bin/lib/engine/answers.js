@@ -139,7 +139,8 @@ const edited = (c) => typeof c.createdAt !== 'string' || c.updatedAt !== c.creat
 // The comments a held item's pass reads (`carry`): after max(lastAnswer, question.id), none of the engine's own.
 const answerBatch = (all, cp, mine) => all.filter((c) => c.id > Math.max(cp.lastAnswer || 0, cp.question.id) && !mine(c.login));
 // The predicate the readers below take: whether a login is the engine's own (every spelling GitHub gives it), by the client.
-const engineOf = (github, slug) => (actor) => pulls.isEngine(github, slug, actor);
+// One predicate per pass reads the engine's login and identity source once, however many comments it is asked about.
+const engineOf = (github, slug) => pulls.engineMatcher(github, slug);
 // What one comment of that read is, by carry's rules in carry's order: `none` (not an /answer), `not-admin` or `unreadable`
 // (whoseWord: its author's word does not count, or cannot be read), `edited`, `unusable` ({why}), or `answer` ({word, note}),
 // the only kind carry carries out.
@@ -178,9 +179,10 @@ function replier(s, all, mine, where) {
   return (key, text) => {
     const mark = replyMarker(repoName, s.number, key);
     if (all.some((c) => mine(c.login) && String(c.body).split(/\r?\n/).includes(mark))) return;
+    const me = pulls.viewerLogin(s.github, s.slug); // read before the post: a failed read after it would throw past the side effect
     const posted = pulls.postComment(s.github, s.slug, s.number, `${s.scrub(text)}\n${mark}`);
     if (!posted.ok) throw new (lazy().state.SetupFault)(`the reply could not be posted: ${posted.detail}`, where);
-    all.push({ id: posted.id, login: pulls.viewerLogin(s.github, s.slug), body: mark });
+    all.push({ id: posted.id, login: me, body: mark });
   };
 }
 

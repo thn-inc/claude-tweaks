@@ -1,7 +1,7 @@
 'use strict';
 // Merge's GitHub calls (#6386): the one place the Merge station, the holds and the answer reader talk to GitHub about a
 // pull request, its CI, an issue's events and comments, and a commenter's repository permission. Every call goes through
-// `github.api(args)` (claim.js's createGithub): this file loads no process module, names no token and builds no host.
+// `github.api(args, call)` (claim.js's createGithub; `call` is a key of its CALL_PERMISSIONS): this file loads no process module, names no token and builds no host.
 //  - A read throws GithubError(what, detail, { status, failure }) when GitHub refused or answered with text that is not
 //    JSON; a write returns { ok: true, ... } | { ok: false, detail } and never throws for GitHub's refusal, except a
 //    refusal of the credential (GitHub's 401 or the integration 403): `github.api` throws NoCredentialError for it, read
@@ -436,8 +436,15 @@ function isEngine(github, slug, actor) {
   return github.isEngine(actor, slug);
 }
 
+// The same question for a loop over many actors: a predicate bound to one read of the engine's login and identity source.
+// A client with no engineMatcher is a defect.
+function engineMatcher(github, slug) {
+  if (typeof github.engineMatcher !== 'function') throw new TypeError('github.engineMatcher is not a function');
+  return github.engineMatcher(slug);
+}
+
 module.exports = {
-  isEngine, visibleRepositories, branchRules, branchProtected, rulesetBypass,
+  isEngine, engineMatcher, visibleRepositories, branchRules, branchProtected, rulesetBypass,
   must, json, viewerLogin, findOpenPull, openPull, pull, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
   branchHead, deleteBranch, issueEvents, lastClosed, closingPull, pullDiff, proposeFileChange, comments, postComment, removeLabel, reopenIssue, addLabel, permissionOf,
 };

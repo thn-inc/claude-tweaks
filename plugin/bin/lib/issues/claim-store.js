@@ -22,6 +22,11 @@
 // with `status` so a 404 can be told apart from a genuine failure. A failed
 // call may also carry `error`, the thrown error's text (optional; `defaultGhApi`
 // sets it, #4495): a bootstrap refusal is surfaced to the user verbatim.
+// Every call also passes a second argument, `ghApi(args, call)`: the name of the call
+// ('read the claim', 'write the claim', 'read the claims branch', 'read the repository',
+// 'read a branch head', 'create a branch'). The engine's runner needs it to name the call
+// to GitHub; every other caller's runner ignores it (`defaultGhApi` reads its second argument as
+// options, and a name string holds no `cwd`).
 // `defaultGhApi` below is the real implementation; release-merged.js keeps
 // supplying its own ghApi (which never sets `status`) and no `gitRunner`,
 // so `readClaimBlob`'s `absent` branch simply never fires there and it stays
@@ -246,7 +251,7 @@ function listClaimEntries(ghApi, repoSlug) {
   const r = ghApi([
     `repos/${repoSlug}/git/trees/${CLAIMS_BRANCH}?recursive=1`,
     '-q', '{truncated: .truncated, entries: [.tree[] | select(.type == "blob" and (.path | startswith("claims/"))) | {name: (.path | split("/") | last), sha: .sha}]}',
-  ]);
+  ], 'read the claims branch');
   if (r.failure) return { entries: [], failure: r.failure };
   let parsed;
   try {
@@ -316,7 +321,7 @@ function permissionErrorField(r) {
 // `gh api` call) `readClaimBlob` has always produced on this path — a pure
 // extraction, no behavior change.
 function readClaimBlobContentsApi(ghApi, repoSlug, issueNumber) {
-  const r = ghApi([`repos/${repoSlug}/contents/${claimPath(issueNumber)}?ref=${CLAIMS_BRANCH}`, '-q', '{content: (.content | @base64d), sha: .sha}']);
+  const r = ghApi([`repos/${repoSlug}/contents/${claimPath(issueNumber)}?ref=${CLAIMS_BRANCH}`, '-q', '{content: (.content | @base64d), sha: .sha}'], 'read the claim');
   if (r.status === 404) return { content: null, sha: null, failure: null, absent: true };
   if (r.failure) return { content: null, sha: null, failure: r.failure, absent: false, ...permissionErrorField(r) };
   try {
@@ -539,7 +544,7 @@ function writeClaimBlob(deps, repoSlug, issueNumber, {
     '-f', `branch=${CLAIMS_BRANCH}`,
   ];
   if (!createOnly && sha) args.push('-f', `sha=${sha}`);
-  const r = deps.ghApi(args);
+  const r = deps.ghApi(args, 'write the claim');
   if (r.failure === 'secondary-rate-limit') return { ok: false, secondaryRateLimit: true, failure: null };
   // A 404 on the PUT joins 422/409 here — release.js's own header comment
   // has always documented all three as "not by itself evidence of
@@ -590,7 +595,7 @@ function readClaimsBranch(ghApi, repoSlug) {
 // The branch-parameterized read behind `readClaimsBranch` and `createBranchContentsApi`'s
 // 422 re-read (the release-state store creates its own branch through the latter).
 function readBranchRaw(ghApi, repoSlug, branch) {
-  const result = ghApi([`repos/${repoSlug}/branches/${branch}`, '-q', '.name']);
+  const result = ghApi([`repos/${repoSlug}/branches/${branch}`, '-q', '.name'], 'read the claims branch');
   if (result.status === 404) return { exists: false, result };
   if (result.failure) return { exists: null, result };
   return { exists: true, result };
@@ -629,12 +634,12 @@ function apiRefusal(r) {
 // `POST git/refs`. A ref-creation 422 is ambiguous (the branch already exists,
 // or a ruleset forbids creating it), so only a re-read of the branch settles it.
 function createBranchContentsApi(ghApi, repoSlug, branch) {
-  const branchRead = ghApi([`repos/${repoSlug}`, '-q', '.default_branch']);
+  const branchRead = ghApi([`repos/${repoSlug}`, '-q', '.default_branch'], 'read the repository');
   if (branchRead.failure || branchRead.status) return apiRefusal(branchRead);
   const defaultBranch = String(branchRead.stdout || '').trim();
   if (!defaultBranch) return { ok: false, reason: 'the repository reported no default branch' };
   const encoded = defaultBranch.split('/').map(encodeURIComponent).join('/');
-  const tipRead = ghApi([`repos/${repoSlug}/git/ref/heads/${encoded}`, '-q', '.object.sha']);
+  const tipRead = ghApi([`repos/${repoSlug}/git/ref/heads/${encoded}`, '-q', '.object.sha'], 'read a branch head');
   if (tipRead.failure || tipRead.status) return apiRefusal(tipRead);
   const tipSha = String(tipRead.stdout || '').trim();
   if (!tipSha) return { ok: false, reason: `the default branch ${defaultBranch} reported no tip sha` };
@@ -642,7 +647,7 @@ function createBranchContentsApi(ghApi, repoSlug, branch) {
     '--method', 'POST', `repos/${repoSlug}/git/refs`,
     '-f', `ref=refs/heads/${branch}`,
     '-f', `sha=${tipSha}`,
-  ]);
+  ], 'create a branch');
   if (r.failure === null && r.status === null) return { ok: true, created: true };
   if (r.status === 422) {
     // Branch on the raw re-read, not on `exists` (which counts any failure-free,

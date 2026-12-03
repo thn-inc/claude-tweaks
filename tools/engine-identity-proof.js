@@ -27,7 +27,8 @@
 // step that fails is printed and makes the exit 1. Nothing printed holds a token: every text from a tool goes through the
 // client's own scrub first.
 //
-// Exit codes: 0 green; 1 a call failed (or a cleanup step); 2 could not start. Seam: run(argv, deps).
+// Exit codes: 0 green; 1 a call failed (or a cleanup step); 2 could not start; 130 a second SIGINT or SIGTERM, which skips
+// cleanup (the first one stops the proof and cleans up). Seam: run(argv, deps).
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -45,6 +46,7 @@ const { claimsBranchExists } = require('../plugin/bin/lib/issues/claim-store');
 const { CLAIMS_BRANCH } = require('../plugin/bin/lib/issues/claims');
 const { run: execRun } = require('../plugin/bin/lib/engine-exec/exec');
 const { engineDir: engineDirOf } = require('../plugin/bin/lib/engine/lock');
+const { pathScrubber } = require('../plugin/bin/lib/engine/item-state');
 
 const SCRATCH_MARKER = '.engine-scratch';
 const SCRATCH_WORKFLOW = 'engine-scratch.yml';
@@ -66,6 +68,9 @@ const OWN_ACTS = 'the engine knows its own acts';
 const ownLine = (rest) => `  ${OWN_ACTS}            ${rest}`; // the storyboard's own line: its words start at a fixed column
 
 const enc = encodeURIComponent;
+// The user's home directory as `~` (engine-output-path-scrubbing: a maintainer tool scrubs at its own edge). Built per use, so
+// a home that changes between runs of a test is read again.
+const scrubHome = (text) => pathScrubber(null, { engineFolder: false })(text);
 const failedOf = (r) => r.failure !== null || r.status !== null;
 
 // ---- the start checks ----
@@ -75,8 +80,7 @@ const failedOf = (r) => r.failure !== null || r.status !== null;
 function startCheck(deps) {
   const { dir, host, slug, github } = deps;
   const refuse = (reason) => ({ ok: false, reason: collapse(reason, 240) });
-  let id;
-  try { id = identity.read(dir); } catch (err) { return refuse(`the identity file cannot be read (${err.message})`); }
+  const id = identity.read(dir); // never throws: an unreadable or invalid file comes back as `invalid`
   if (id.source !== 'hub') return refuse('the hub is not the chosen identity on this machine (engine identity hub chooses it)');
   if (id.invalid) return refuse(`github-identity.json does not validate (${id.invalid})`);
   let listed;
@@ -293,6 +297,8 @@ const GROUPS = [
       });
       c.v.workDir = clone.workDir;
       await c.step('git ls-remote', () => {
+        // HEAD's own tree is what makes commitAndPush find nothing to commit and skip it, so it reaches `git ls-remote`
+        // (workspace.js): the tree argument must stay HEAD's
         const r = workspace.commitAndPush({ exec: deps.exec, github, workDir: clone.workDir, branch: clone.branch, message: 'no change', tree: workspace.headTree({ exec: deps.exec, github, workDir: clone.workDir }) });
         if (r.detail) throw new claim.GithubError('the remote', r.detail);
       });
@@ -344,7 +350,10 @@ const GROUPS = [
     title: 'read a commenter\'s permission, for the bot and for a person',
     async run(c) {
       const { github, slug } = c;
-      await c.step('read a commenter\'s permission', () => pulls.permissionOf(github, slug, github.login(), { throwOnRefusal: true }), { answered404: true });
+      // The bot's reported permission may be admin because the app holds administration, so nothing rests on it and a 404
+      // there proves nothing: it is counted apart (`answered404`), not ok. A person's 404 means no collaborator role, which
+      // is an answer (`answered`).
+      await c.step('read a commenter\'s permission', () => pulls.permissionOf(github, slug, github.login(), { throwOnRefusal: true }), { answered404: 'nothing rests on the bot\'s own role' });
       await c.step('read a commenter\'s permission', () => pulls.permissionOf(github, slug, c.person, { throwOnRefusal: true }), { answered: true });
     },
   },
@@ -481,7 +490,11 @@ async function ownActs(c) {
     for (const act of missing) c.failures.push(`GitHub gave no ${act} to read back`);
     return say(ownLine(`FAILED: ${text}`));
   }
-  const wrong = spellings.filter((s) => !pulls.isEngine(github, slug, s));
+  let wrong;
+  try { wrong = spellings.filter((s) => !pulls.isEngine(github, slug, s)); } catch (err) { // a token file that ran out mid-run throws here
+    const f = c.fail(OWN_ACTS, err);
+    return say(ownLine(`FAILED: ${f.call}: ${f.text}`));
+  }
   if (wrong.length) {
     const text = `${wrong[0]} is not taken for the engine`;
     c.failures.push(text);
@@ -571,13 +584,15 @@ async function run(argv, given = {}) {
   let dir = deps.dir;
   if (dir === null || dir === undefined) {
     try { dir = engineDirOf(deps.env); } catch (err) {
-      deps.stdout(`identity proof: cannot start: ${collapse(err.message, 240)}`);
+      deps.stdout(scrubHome(`identity proof: cannot start: ${collapse(err.message, 240)}`));
       return 2;
     }
   }
   const seen = new Set();
   const github = deps.createGithub({ host: deps.host, slug, dir, onCall: (call) => { seen.add(call); } });
-  const say = (s) => deps.stdout(github.scrub(s));
+  // every printed line is scrubbed twice at the edge: tokens by the client, the home directory to `~` (an error's message can
+  // name the engine's folder, which lies under it)
+  const say = (s) => deps.stdout(scrubHome(github.scrub(s)));
   const start = startCheck({ dir, host: deps.host, slug, now: deps.now, github });
   if (!start.ok) {
     say(`identity proof: cannot start: ${start.reason}`);
@@ -630,10 +645,33 @@ async function run(argv, given = {}) {
   return 1;
 }
 
-module.exports = { run, startCheck, GROUPS, SCRATCH_MARKER, SCRATCH_WORKFLOW, SCRATCH_JOB, SCRATCH_FAIL_FILE };
+// The first SIGINT or SIGTERM sets the flag, and the proof stops and cleans up when it next reads it. A second one exits at once
+// with 130 and says cleanup was skipped. `on`, `exit` and `print` are the seam for a test.
+function watchSignals(signal, { on = (name, fn) => process.on(name, fn), exit = (code) => process.exit(code), print = (s) => fs.writeSync(2, `${s}\n`) } = {}) {
+  let count = 0;
+  for (const name of ['SIGINT', 'SIGTERM']) {
+    on(name, () => {
+      if (++count === 1) { signal.interrupted = true; return; }
+      print('identity proof: interrupted again; cleanup was skipped');
+      exit(130);
+    });
+  }
+}
+
+// The line for an error that escaped run(): one scrubbed line, never a stack.
+function fatalLine(err) {
+  let text = collapse(err && err.message ? err.message : String(err), 240);
+  try { text = claim.createGithub({ host: HUB_HOST }).scrub(text); } catch { /* the text stays as it is */ }
+  return `identity proof: failed: ${scrubHome(text)}`;
+}
+
+module.exports = { run, startCheck, watchSignals, fatalLine, GROUPS, SCRATCH_MARKER, SCRATCH_WORKFLOW, SCRATCH_JOB, SCRATCH_FAIL_FILE };
 
 if (require.main === module) {
   const signal = { interrupted: false };
-  for (const name of ['SIGINT', 'SIGTERM']) process.on(name, () => { signal.interrupted = true; });
-  run(process.argv.slice(2), { signal }).then((code) => { process.exitCode = code; });
+  watchSignals(signal);
+  run(process.argv.slice(2), { signal }).then((code) => { process.exitCode = code; }, (err) => {
+    process.stderr.write(`${fatalLine(err)}\n`);
+    process.exitCode = 1;
+  });
 }

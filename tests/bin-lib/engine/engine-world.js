@@ -167,7 +167,8 @@ function world(t, opts = {}) {
       for (let i = 0; i < a.length; i++) if (a[i] === '-f' || a[i] === '-F') { const [k, ...v] = a[i + 1].split('='); fields[k] = v.join('='); i++; }
       const method = a.includes('--method') ? a[a.indexOf('--method') + 1] : 'GET';
       const p = a.find((x) => x.startsWith('repos/')) || a[0];
-      if (w.refuse && w.refuse.call.test(p)) {
+      // a regex tests the path; an object with its own `test` also gets the request's method and fields
+      if (w.refuse && w.refuse.call.test(p, { method, fields })) {
         const needs = w.refuse.needs ? `X-Accepted-GitHub-Permissions: ${w.refuse.needs}\n` : '';
         return { code: 1, signal: null, stdout: a.includes('--include') ? `HTTP/2.0 403 Forbidden\n${needs}\n` : '', stderr: 'gh: Resource not accessible by integration (HTTP 403)', error: 'exited with 1' };
       }

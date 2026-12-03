@@ -1311,6 +1311,18 @@ test('isEngine on the hub path accepts the three spellings', () => {
   }
 });
 
+test('engineMatcher answers as isEngine does and reads the login and source once', () => {
+  const h = hubClient({ file: { login: 'dispatch-hub-5098[bot]' } });
+  const is = h.github.engineMatcher();
+  for (const who of ['dispatch-hub-5098[bot]', 'dispatch-hub-5098', 'app/dispatch-hub-5098', { login: 'dispatch-hub-5098' }]) assert.strictEqual(is(who), true, JSON.stringify(who));
+  for (const who of ['boss', 'dispatch-hub-5098x', null, {}]) assert.strictEqual(is(who), false, JSON.stringify(who));
+  const w = world();
+  w.hook = (a) => (a[0] === 'user' ? ok(JSON.stringify({ login: 'engine-bot' })) : null);
+  const m = gh(w).engineMatcher();
+  assert.strictEqual(m('engine-bot'), true);
+  assert.strictEqual(m('engine-bot[bot]'), false);
+});
+
 test('isEngine on the keychain path is the exact login', () => {
   const w = world();
   w.hook = (a) => (a[0] === 'user' ? ok(JSON.stringify({ login: 'engine-bot' })) : null);
@@ -1396,9 +1408,11 @@ test('an onCall that throws never changes the call\'s outcome', () => {
   assert.strictEqual(h.github.api(['repos/acme/widgets'], 'read the repository').failure, null);
 });
 
-test('claimStoreApi: a --method with no value is a CallNameError, not a TypeError', () => {
+test('claimStoreApi: a call with no name, or a name the table does not hold, is a CallNameError', () => {
   const w = world();
   assert.throws(() => claim.claimStoreApi(gh(w))(['repos/acme/widgets/git/refs', '--method']), claim.CallNameError);
+  assert.throws(() => claim.claimStoreApi(gh(w))(['repos/acme/widgets'], 'not a call'), claim.CallNameError);
+  assert.throws(() => claim.claimStoreApi(gh(w))(['repos/acme/widgets'], 'toString'), claim.CallNameError);
 });
 
 test('claimStoreApi names claim-store\'s calls', () => {
@@ -1423,5 +1437,4 @@ test('claimStoreApi names claim-store\'s calls', () => {
     assert.ok(names.has(want), `${want} was not named; saw ${[...names].join(', ')}`);
   }
   assert.strictEqual(seen.length, w.calls.filter((c) => c.file === 'gh').length, 'every gh call was named');
-  assert.throws(() => claim.claimStoreApi(g)(['repos/acme/widgets/pulls']), claim.CallNameError);
-});
+  assert.throws(() => claim.claimStoreApi(g)(['repos/acme/widgets/pulls']), claim.CallNameError);});

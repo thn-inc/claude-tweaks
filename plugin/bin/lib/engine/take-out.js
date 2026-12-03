@@ -105,7 +105,8 @@ function askAgain(s, cp, why, { answer, takeOut, later }) {
   if (takeOut === null) workspace.removeCopy(s.itemDir);
   const text = s.scrub(againText({ repoName, number: s.number, ask: n, why }));
   const marker = markerLine(repoName, s.number, n);
-  const mine = pulls.comments(s.github, s.slug, s.number).find((c) => pulls.isEngine(s.github, s.slug, c.login) && String(c.body).split(/\r?\n/).includes(marker));
+  const isMine = pulls.engineMatcher(s.github, s.slug);
+  const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
   let id;
   let asked = text;
   if (mine) { id = mine.id; asked = mine.body; } else {

@@ -240,7 +240,7 @@ github: example-app[bot] · token from the hub · good for 60 min
   write and release a claim                   3/3 ok
   clone, push a branch and open a pull request  6/6 ok
   find its CI run, read a named job and a failing job's output  4/4 ok
-  read a commenter's permission, for the bot and for a person  1/2 ok, 1 answered 404
+  read a commenter's permission, for the bot and for a person  1/2 ok, 1 answered 404 (nothing rests on the bot's own role)
   read the rules on the default branch        2/3 ok, 1 answered 404 (no ruleset on the default branch)
   close a pull request                        2/2 ok
   squash merge one and close its issue        4/4 ok
@@ -250,7 +250,7 @@ github: example-app[bot] · token from the hub · good for 60 min
 identity proof: green
 ```
 
-`{ok}/{made} ok` counts the calls GitHub answered as asked. A read GitHub answers with a 404 is an answer, not a refusal, and the run can still be green, but it proves nothing: the bot's own permission read (GitHub may answer 404 for an app's bot account) and the read of a ruleset when the default branch has none are printed as `{k} answered 404` and left out of `{ok}`; the ruleset's line says why. A person with no collaborator role is an answer too, and counts ok. The sample above is the fake GitHub's, which has no ruleset: a scratch repository prepared as above, with its one branch ruleset, prints `3/3 ok` on the rules line.
+`{ok}/{made} ok` counts the calls GitHub answered as asked. A read GitHub answers with a 404 is an answer, not a refusal, and the run can still be green, but it proves nothing: the bot's own permission read (GitHub may answer 404 for an app's bot account) and the read of a ruleset when the default branch has none are printed as `{k} answered 404` and left out of `{ok}`; each line says why. A person with no collaborator role is an answer too, and counts ok. The sample above is the fake GitHub's, which has no ruleset: a scratch repository prepared as above, with its one branch ruleset, prints `3/3 ok` on the rules line.
 
 A call GitHub refuses is named, with what GitHub says it needs, and the proof goes on with the next group:
 

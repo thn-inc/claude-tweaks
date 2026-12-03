@@ -610,3 +610,10 @@ test('isEngine asks the client', () => {
   assert.strictEqual(pulls.isEngine({ isEngine: () => false }, 'acme/widgets', 'x'), false);
   assert.throws(() => pulls.isEngine({}, 'acme/widgets', 'x'), TypeError);
 });
+
+test('engineMatcher asks the client for a predicate', () => {
+  const m = pulls.engineMatcher({ isEngine: () => false, engineMatcher: (s) => (a) => a === 'x' && s === 'acme/widgets' }, 'acme/widgets');
+  assert.strictEqual(m('x'), true);
+  assert.strictEqual(m('y'), false);
+  assert.throws(() => pulls.engineMatcher({ isEngine: () => true }, 'acme/widgets'), TypeError);
+});
