@@ -57,3 +57,19 @@ When the identity, the weights file and the baseline are in place, edit `.claude
 Make the change through a pull request a human merges. The card is on its own guarded list, so the engine never edits it and a merge-sensitive-paths check holds the pull request for review.
 
 The loop is `engine run`. Until the machine agent starts it at login, type it in a terminal that stays open: it works the repositories on the engine's list (any `engine` command typed once in a checkout adds that repository) whose card on main says `engine: on`, and a loop typed by hand never exits for a new plugin version (`docs/journeys/run-the-engine-loop-6393.md`). The machine agent starts the loop with `CLAUDE_TWEAKS_ENGINE_WATCHED=1`; only such a loop exits (code 0) at a step's end when the installed plugin version changes, so the agent can start the new one.
+
+## The sandbox proof
+
+When `engine run` starts, it tries once to read the engine's GitHub token from inside a test command's sandbox. It reads one byte and prints nothing.
+
+If the sandbox denies the read, the loop works as usual. If the read succeeds, or the engine cannot make the try, the loop takes no item. It writes one setup wait, and `engine status` shows it with this remedy: `Run the sandbox proof (docs/engine-setup.md); then start the engine again.` The loop then idles. It still stops on a signal, and for a new plugin version when it is watched. It makes no GitHub call.
+
+To fix it, run the sandbox proof from a checkout:
+
+```
+node tools/engine-sandbox-proof.js
+```
+
+Then follow `docs/journeys/prove-the-engine-sandbox-again-6383.md`. Start the engine again when the proof passes. The loop tries the read only at its start, so it does not notice a fix until it is restarted.
+
+A machine with neither a hub identity nor a keychain item has no token to read. The loop makes no try there and runs as usual.

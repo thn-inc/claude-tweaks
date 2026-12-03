@@ -992,3 +992,11 @@ test('engine identity with no argument or another word prints its usage and exit
     assert.deepStrictEqual(listing(w.dir), before);
   }
 });
+
+test('AC10.1: engine once #N runs where the start try would fail', async (t) => {
+  const w = world(t);
+  const c = cli(w, { runTestCommand: async (o) => (/head -c 1|find-generic-password/.test(o.command) ? { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null } : w.testRunner(o)) });
+  w.queue.push(edit());
+  assert.strictEqual(await engine.run(['once', '#7'], c.deps), 0, text(c.out));
+  assert.ok(w.events().some((e) => e.kind === 'planned' && e.item === 7), text(c.out));
+});
