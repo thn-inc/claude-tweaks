@@ -34,9 +34,13 @@ test('AC3.2: an exception line without a date or a reason fails', () => {
   assert.strictEqual(dup.errors.length, 1);
   assert.match(dup.errors[0], /:2: /);
 
-  const crlf = parseBaseline('p 10\r\nq 12 exception 2026-12-03: r\r\n');
-  assert.deepStrictEqual(crlf.errors, []);
-  assert.strictEqual(crlf.entries.get('q').exception.reason, 'r');
+  const lf = '# c\np 10\nq 12 exception 2026-12-03: r\n';
+  assert.deepStrictEqual(parseBaseline(lf.replace(/\n/g, '\r\n')), parseBaseline(lf));
+  assert.deepStrictEqual(parseBaseline(lf).errors, []);
+
+  const indented = parseBaseline(' p 10\n');
+  assert.strictEqual(indented.errors.length, 1);
+  assert.strictEqual(indented.entries.size, 0);
 });
 
 test('parseBaseline errors and checkFiles messages name the display path', () => {
@@ -45,6 +49,10 @@ test('parseBaseline errors and checkFiles messages name the display path', () =>
   const { entries } = parseBaseline('plugin/skills/x/SKILL.md 5\n');
   const c = checkFiles({ counts: new Map([['plugin/skills/x/SKILL.md', 9]]), entries, display: 'scratch/b.txt' });
   assert.ok(c.failures[0].message.includes('scratch/b.txt'));
+  const n = checkFiles({ counts: new Map([['plugin/skills/y/SKILL.md', 9]]), entries, display: 'scratch/b.txt' });
+  assert.ok(n.failures[0].message.includes('limit 0 (no baseline line)'));
+  assert.ok(n.failures[0].message.includes('scratch/b.txt'));
+  assert.ok(!n.failures[0].message.includes(BASELINE_REL));
 });
 
 test('AC1.1 AC1.2 AC1.3: a file over its limit fails naming file, limit and count', () => {
@@ -103,4 +111,9 @@ test('lowerBaseline lowers, drops exceptions and removed files, and keeps the re
   ]);
   assert.strictEqual(out, '# header  kept\n\na 8\nb 15\nc 30\n# tail\n');
   assert.ok(!out.includes('\r'));
+  assert.strictEqual(lowerBaseline(text.replace(/\n/g, '\r\n'), [
+    { path: 'a', limit: 10, count: 8 },
+    { path: 'b', limit: 20, count: 15 },
+    { path: 'gone', limit: 5, count: null },
+  ]), out);
 });

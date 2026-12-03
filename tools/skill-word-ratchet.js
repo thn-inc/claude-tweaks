@@ -30,6 +30,12 @@ function isComment(line) {
   return line.trim() === '' || line.startsWith('#');
 }
 
+// The path a data line starts with: the one rule parseBaseline and lowerBaseline share. Leading whitespace matches nothing.
+function linePath(raw) {
+  const m = /^(\S+) /.exec(raw);
+  return m ? m[1] : null;
+}
+
 function parseBaseline(text, display = BASELINE_REL) {
   const entries = new Map();
   const errors = [];
@@ -37,12 +43,14 @@ function parseBaseline(text, display = BASELINE_REL) {
     if (isComment(raw)) return;
     const line = i + 1;
     const fail = (what) => errors.push(`${display}:${line}: ${what}`);
-    const m = /^(\S+) (\d+)(?: exception (\S+?):(?: (.*))?)?$/.exec(raw.trimEnd());
+    const file = linePath(raw);
+    if (file === null) return fail('expected "<path> <limit>" or "<path> <limit> exception YYYY-MM-DD: reason"');
+    const m = /^(\S+) (\d+)(?: exception (\S+?):(?: (.*))?)?$/.exec(raw.replace(/[ \t]+$/, ''));
     if (!m) {
       if (/^\S+ \d+ exception\b/.test(raw)) return fail('an exception line needs "exception YYYY-MM-DD: reason"');
       return fail('expected "<path> <limit>" or "<path> <limit> exception YYYY-MM-DD: reason"');
     }
-    const [, file, limit, date, reason] = m;
+    const [, , limit, date, reason] = m;
     if (entries.has(file)) return fail(`duplicate line for ${file}`);
     let exception = null;
     if (date !== undefined) {
@@ -85,8 +93,8 @@ function lowerBaseline(text, stale) {
   const out = [];
   for (const raw of String(text).split(/\r?\n/)) {
     if (isComment(raw)) { out.push(raw); continue; }
-    const file = raw.trim().split(/\s+/)[0];
-    if (!byPath.has(file)) { out.push(raw); continue; }
+    const file = linePath(raw);
+    if (file === null || !byPath.has(file)) { out.push(raw); continue; }
     const count = byPath.get(file);
     if (count !== null) out.push(`${file} ${count}`);
   }
