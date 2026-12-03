@@ -1,4 +1,4 @@
-Source: docs/hooks.md sha256 b44ef32f8551d2655abd6c65702ac9713f21688ba60d7c28dec7d8d977468fc9
+Source: docs/hooks.md sha256 9711a66fb5433a22a3db859f05adf199bc124b04e696a884122bfa1bd6384ae0
 
 # Hooks: rules for a worker changing plugin/bin/lib/hooks/**
 
@@ -41,6 +41,7 @@ A short version written for workers. The long document is the source; follow the
 - An explicit `--run <dir>` must sit under the main checkout; refuse a path inside a linked worktree. `record-worktree` always requires `--run`.
 - Skills write `run-state.json` only through `hooks.js` verbs (`record-worktree`, `close-run`, …); `resolve-run-dir --create` never writes it.
 - Never re-create a run dir whose run id already exists under `pipelines/archive/`.
+- The ledger verbs (`delete-ledger`, `resolve-ledger`, `ledger-row`) read the run's recorded `worktree`, else `worktreeAtClose`; a `clean` or `archiving` run with neither sees only `{run-dir}/ledger.md`, never the caller's cwd. Refuse a closed run's checkout that another unfinished run records.
 
 ## Event context
 
