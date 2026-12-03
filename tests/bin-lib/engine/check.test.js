@@ -703,9 +703,13 @@ test('AC12.1: the try tells denied, read and could-not-be-tried apart', async ()
     // the keychain path: no identity file, the keychain holds the item, and it is in the login keychain
     fs.rmSync(paths.identityFile(dir));
     const holds = () => true;
-    assert.deepStrictEqual(await tried({ dir, keychainHolds: holds, sandbox: fakeSandbox(failedWith('', 44)) }), { denied: true, ran: true });
-    assert.deepStrictEqual(await tried({ dir, keychainHolds: holds, sandbox: fakeSandbox(PASSED) }), { denied: false, ran: true });
+    const denied44 = fakeSandbox(failedWith('', 44));
+    assert.deepStrictEqual(await tried({ dir, keychainHolds: holds, sandbox: denied44 }), { denied: true, ran: true });
+    const read0 = fakeSandbox(PASSED);
+    assert.deepStrictEqual(await tried({ dir, keychainHolds: holds, sandbox: read0 }), { denied: false, ran: true });
     assert.deepStrictEqual(await tried({ dir, keychainHolds: holds, sandbox: fakeSandbox(failedWith('', 1)) }), { denied: false, ran: false });
+    // the try names the login keychain: the bare form exits 44 everywhere and proves nothing
+    for (const s of [denied44, read0]) assert.strictEqual(s.calls[0].opts.command, claim.keychainTryLine(HOME_DIR));
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
@@ -784,6 +788,16 @@ test('a keychain item outside the login keychain is could-not-be-tried', async (
     const holds = (kc) => { asked.push(kc); return kc === undefined; };
     assert.deepStrictEqual(await tried({ dir, sandbox, keychainHolds: holds }), { denied: false, ran: false });
     assert.deepStrictEqual(asked, [undefined, claim.loginKeychain(HOME_DIR)]);
+    assert.strictEqual(sandbox.calls.length, 0);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('a throwing keychainHolds, or no home on the keychain path, is could-not-be-tried', async () => {
+  const { base, dir } = tryDir();
+  try {
+    const sandbox = fakeSandbox(failedWith('', 44));
+    assert.deepStrictEqual(await tried({ dir, sandbox, keychainHolds: () => { throw new Error('boom'); } }), { denied: false, ran: false });
+    assert.deepStrictEqual(await tried({ dir, sandbox, keychainHolds: () => true, home: undefined }), { denied: false, ran: false });
     assert.strictEqual(sandbox.calls.length, 0);
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });

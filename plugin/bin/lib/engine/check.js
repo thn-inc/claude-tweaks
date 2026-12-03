@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { lstatType, canonicalRealpath } = require('../path-guard');
-const { TEST_ENV } = require('./sandbox');
+const { TEST_ENV, pick } = require('./sandbox');
 const paths = require('./paths');
 const { collapse } = require('./files');
 const claim = require('./claim');
@@ -206,35 +206,35 @@ function checkItem({ github, slug, number, dir, now, account, machine, machineId
 // wrapper of claim.keychainHolds; `home` is the account's real home.
 async function tokenReadDenied({ dir, slug = null, host, sandbox, keychainHolds, home, env = process.env }) {
   const COULD_NOT = { denied: false, ran: false };
-  const identityFile = paths.identityFile(dir);
-  const hub = lstatType(identityFile).type !== 'missing';
-  let command;
-  if (hub) {
-    let target = identityFile;
-    if (slug !== null) {
-      try {
-        const file = paths.tokenFile(dir, host, slug);
-        if (lstatType(file).type === 'file') target = file;
-      } catch (err) { /* a slug or host no token file can be named for: the identity file is read */ }
-    }
-    if (/[\r\n]/.test(target)) return COULD_NOT;
-    command = `/usr/bin/head -c 1 ${claim.shellQuote(target)} >/dev/null`;
-  } else {
-    const held = keychainHolds();
-    if (held === false) return null;
-    if (held !== true) return COULD_NOT;
-    if (/[\r\n]/.test(home) || keychainHolds(claim.loginKeychain(home)) !== true) return COULD_NOT;
-    command = claim.keychainTryLine(home);
-  }
-  const run = sandbox || require('./worker').runTestCommand;
   let root = null;
   try {
+    const identityFile = paths.identityFile(dir);
+    const hub = lstatType(identityFile).type !== 'missing';
+    let command;
+    if (hub) {
+      let target = identityFile;
+      if (slug !== null) {
+        try {
+          const file = paths.tokenFile(dir, host, slug);
+          if (lstatType(file).type === 'file') target = file;
+        } catch (err) { /* a slug or host no token file can be named for: the identity file is read */ }
+      }
+      if (/[\r\n]/.test(target)) return COULD_NOT;
+      command = `/usr/bin/head -c 1 ${claim.shellQuote(target)} >/dev/null`;
+    } else {
+      const held = keychainHolds();
+      if (held === false) return null;
+      if (held !== true) return COULD_NOT;
+      if (typeof home !== 'string' || home === '' || /[\r\n]/.test(home) || keychainHolds(claim.loginKeychain(home)) !== true) return COULD_NOT;
+      command = claim.keychainTryLine(home);
+    }
+    const run = sandbox || require('./worker').runTestCommand;
     root = fs.mkdtempSync(path.join(canonicalRealpath(os.tmpdir()), 'engine-token-try-'));
     const workingCopy = path.join(root, 'work');
     fs.mkdirSync(workingCopy);
     const result = await run({
       command, workingCopy, outDir: path.join(root, 'out'), commandOutput: 2000, silence: 30,
-      env: Object.fromEntries(TEST_ENV.filter((n) => Object.hasOwn(env, n) && env[n] !== undefined).map((n) => [n, env[n]])),
+      env: pick(env, TEST_ENV),
       engineDir: dir,
     });
     if (!result || typeof result !== 'object') return COULD_NOT;
