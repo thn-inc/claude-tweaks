@@ -53,6 +53,25 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.184.0](https://github.com/thn-inc/claude-tweaks/compare/v6.183.0...v6.184.0) (2026-12-03)
+
+
+### Features
+
+* Prove the engine's identity with a real token and write… ([#6459](https://github.com/thn-inc/claude-tweaks/issues/6459)) ([1fc35c4](https://github.com/thn-inc/claude-tweaks/commit/1fc35c40729debe9af98a48c4c65550bedae44bb))
+* Read the engine's GitHub token from the hub's token file… ([#6457](https://github.com/thn-inc/claude-tweaks/issues/6457)) ([2d6fcca](https://github.com/thn-inc/claude-tweaks/commit/2d6fcca0ed8a933ef16269c2a5fcc57513230eaa))
+* Show the engine's identity in engine check and prove a… ([#6458](https://github.com/thn-inc/claude-tweaks/issues/6458)) ([9b03b9c](https://github.com/thn-inc/claude-tweaks/commit/9b03b9c04c6c166011318627433df2f380dadce2))
+* The engine baseline still counts no records: v6 drain… ([#6500](https://github.com/thn-inc/claude-tweaks/issues/6500)) ([20e46c9](https://github.com/thn-inc/claude-tweaks/commit/20e46c9439c0c0c1690b4585de053c9ce236da7d))
+
+
+### Bug Fixes
+
+* Check each filed part against the design session's… ([#6399](https://github.com/thn-inc/claude-tweaks/issues/6399)) ([d5eb361](https://github.com/thn-inc/claude-tweaks/commit/d5eb361c6d43ded369f7eac18303f55d0d4b741f))
+* Run ledgers kept at wrap-up for open human rows reach… ([#5637](https://github.com/thn-inc/claude-tweaks/issues/5637)) ([0a67a18](https://github.com/thn-inc/claude-tweaks/commit/0a67a187c9e06d611549c66e19eae964e81bb52f))
+* The engine baseline counts no records: a session-lane… ([#6488](https://github.com/thn-inc/claude-tweaks/issues/6488)) ([4b78b54](https://github.com/thn-inc/claude-tweaks/commit/4b78b541aad4fa19ae776d413fd142e70e9775e9))
+* The engine's Review worker sometimes replies in prose… ([#6483](https://github.com/thn-inc/claude-tweaks/issues/6483)) ([ba5b658](https://github.com/thn-inc/claude-tweaks/commit/ba5b658afa9a23bac7b6c13ab7ec2ac372691518))
+* The engine's sandboxed test command still fails 30 tests… ([#6489](https://github.com/thn-inc/claude-tweaks/issues/6489)) ([9a9c836](https://github.com/thn-inc/claude-tweaks/commit/9a9c836cafa8b3de27a0a7e5778384fcf547d5d4))
+
 ## [6.183.0](https://github.com/thn-inc/claude-tweaks/compare/v6.182.0...v6.183.0) (2026-12-02)
 
 
