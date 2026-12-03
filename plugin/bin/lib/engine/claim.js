@@ -22,13 +22,17 @@
 //  - Reads (issue, defaultBranch, fileAtMain, listBranches) throw a named GithubError on a failed read; the caller
 //    prints its one line, changes no state and writes no event.
 //  - GitHub refusing the credential is NoCredentialError, thrown by `api` and `issue` (and by `checkGit` for a remote git
-//    call): a 401, or a 403 whose gh line on stderr, or (issue) whose FORBIDDEN error entry, says exactly "Resource not
-//    accessible by integration" (never stdout's text, which can quote an issue). On the hub path a 401 removes the token
-//    file while it still holds the refused token; on the keychain path nothing is removed (credentialRefusal).
+//    call): a 401, or a 403 whose gh line on stderr, or (`api` on a graphql call, and `issue`) whose FORBIDDEN error entry,
+//    says exactly "Resource not accessible by integration" (never stdout's text, which can quote an issue). On the hub path
+//    a 401 removes the token file while it still holds the refused token; on the keychain path nothing is removed
+//    (credentialRefusal).
+//  - Every call carries a name, a key of CALL_PERMISSIONS (the one of the six it needs). A 403 with all six held is the
+//    defect line: it names the call, replays the refused REST call once with --include to read what GitHub says it needs
+//    (X-Accepted-GitHub-Permissions), and the error carries `call` and `needs` (null when GitHub said nothing).
 //  - The claim is v6's blob (`claimPayload`) with ttlHours ENGINE_CLAIM_TTL_HOURS (one year): v6's `isStale` reads the
 //    claim's own ttlHours, so a long build is never broken at 72 hours, and the cost is that an abandoned claim is
-//    released by the engine (releaseClaim) or by hand, not by the clock. claim-store gets `{ ghApi: github.api }` and no
-//    gitRunner: its git leg would use ambient git credentials.
+//    released by the engine (releaseClaim) or by hand, not by the clock. claim-store gets `{ ghApi: claimStoreApi(github) }`
+//    (its calls named) and no gitRunner: its git leg would use ambient git credentials.
 //  - A live claim is the engine's own only when its runId is an engine run id of THIS issue and it is this machine's. The
 //    blob's `machine` says which machine: the random id of the engine's folder (lock.js machineId), since a machine's name
 //    changes with its network. `host` is that name, for people and v6's readers; it decides only for a claim with no
@@ -273,7 +277,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   // response headers first. A refused call changed nothing on GitHub, so the replay is safe. No header, an empty one, or a
   // replay that throws or succeeds: null.
   function neededPermission(args) {
-    if (!Array.isArray(args)) return null;
+    if (!Array.isArray(args) || isGraphql(args)) return null; // GraphQL is answered at HTTP 200: the header is REST's only
     const kept = [];
     const given = args.map(String);
     for (let i = 0; i < given.length; i++) {
@@ -396,7 +400,9 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       if (err && err.name === 'NoCredentialError') outcome = 'refused';
       throw err;
     } finally {
-      if (call !== undefined) onCall(call, outcome);
+      if (call !== undefined) {
+        try { onCall(call, outcome); } catch { /* an observer never changes the call's outcome */ }
+      }
     }
   }
 
@@ -636,7 +642,7 @@ const why = (r) => oneLine(r.error || r.failure || `HTTP ${r.status}`);
 // ghApi the client's named `api`. A call it does not know is a CallNameError, never an unnamed call.
 function nameOf(args) {
   const given = args.map(String);
-  const method = given.includes('--method') ? given[given.indexOf('--method') + 1].toUpperCase() : 'GET';
+  const method = given.includes('--method') ? (given[given.indexOf('--method') + 1] || '').toUpperCase() : 'GET';
   const p = (given.find((a) => /^\/?repos\//.test(a)) || '').replace(/^\//, '');
   if (/\/contents\/claims\//.test(p)) return method === 'PUT' ? 'write the claim' : (method === 'GET' ? 'read the claim' : null);
   if (/\/branches\/claims-registry(?:[?#]|$)/.test(p)) return 'read the claims branch';

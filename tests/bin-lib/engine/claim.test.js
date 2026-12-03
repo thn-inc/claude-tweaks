@@ -1340,8 +1340,9 @@ test('a GraphQL answer carrying the integration refusal is the same line', () =>
   const args = ['graphql', '-f', 'query=…', '-f', 'owner=acme', '-f', 'name=widgets'];
   const body = '{"data":null,"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}';
   for (const [name, answer] of [['exit 0', ok(body)], ['exit 1', fail('', body)]]) {
-    const h = hubClient({ answer: (a) => (a.includes('--include') ? ok('{}') : answer) });
+    const h = hubClient({ answer: () => answer });
     const err = thrown(() => h.github.api(args, 'list open issues'));
+    assert.ok(h.calls.every((c) => !c.args.includes('--include')), `${name}: GraphQL is answered at 200, no replay`);
     assert.ok(err instanceof claim.NoCredentialError, `${name}: ${err && err.message}`);
     assert.strictEqual(err.message, DEFECT('list open issues'), name);
     assert.strictEqual(err.call, 'list open issues', name);
@@ -1366,6 +1367,17 @@ test('onCall sees each named call and its outcome', () => {
   assert.ok(thrown(() => h.github.api(JOB, 'read the result of a named job')) instanceof claim.NoCredentialError);
   h.github.api(['repos/acme/widgets/issues/7/labels']); // unnamed: not told
   assert.deepStrictEqual(seen, [['read the repository', 'ok'], ['read the result of a named job', 'refused']]);
+});
+
+test('an onCall that throws never changes the call\'s outcome', () => {
+  const h = hubClient({ onCall: () => { throw new Error('observer broke'); }, answer: (a) => (a.some((x) => x.includes('actions/jobs')) ? R403_INTEGRATION : null) });
+  assert.ok(thrown(() => h.github.api(JOB, 'read the result of a named job')) instanceof claim.NoCredentialError);
+  assert.strictEqual(h.github.api(['repos/acme/widgets'], 'read the repository').failure, null);
+});
+
+test('claimStoreApi: a --method with no value is a CallNameError, not a TypeError', () => {
+  const w = world();
+  assert.throws(() => claim.claimStoreApi(gh(w))(['repos/acme/widgets/git/refs', '--method']), claim.CallNameError);
 });
 
 test('claimStoreApi names claim-store\'s calls', () => {
