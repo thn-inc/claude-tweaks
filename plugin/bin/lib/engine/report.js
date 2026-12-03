@@ -539,7 +539,7 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
     out.push(cols('  baseline: v6 session lane, small records', points(b.median), `computed once on ${safe(b.date, 40)}: ${b.records} records' transcripts,`));
     out.push(`${' '.repeat(LABEL + VALUE)}largest value per message, the same weights;`);
     out.push(`${' '.repeat(LABEL + VALUE)}that lane also plans, documents and reviews in full`);
-    out.push(`  counting rule: ${safe(b.rule, 1000)}`);
+    out.push(`  counting rule: ${safe(b.rule, baseline.RULE.length)}`);
   } else if (inputs.baseline && inputs.baseline.invalid !== undefined) {
     out.push(`  baseline: baseline.json is not valid (${files.collapse(inputs.baseline.invalid, 160)}); the bar is not readable`);
   } else {

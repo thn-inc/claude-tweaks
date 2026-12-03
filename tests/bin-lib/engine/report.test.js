@@ -357,7 +357,8 @@ const baselineOf = (points, weightsDate = EXAMPLE_WEIGHTS.measured) => {
     thin: points.length < THIN_BELOW, skipped: [],
     records: points.map((p, i) => ({
       record: i + 1, pr: i + 1, mergedAt: at(0), runId: `r${i}`, sessionId: `s${i}`, points: p,
-      tokens: { sonnet: { input: 0, output: 1, cacheWrite: 0, cacheRead: 0 } }, unweighted: [],
+      tokens: { sonnet: { input: 0, output: 1, cacheWrite: 0, cacheRead: 0 } }, unattributedTokens: {},
+      sessionRuns: 1, attributedPoints: p, unattributedPoints: 0, unweighted: [],
     })),
   };
   assert.deepStrictEqual(validateBaseline(obj).errors || [], []);
