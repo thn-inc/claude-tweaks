@@ -1,0 +1,285 @@
+'use strict';
+// tools/engine-identity-proof.js (#6459) over the engine's fake world in hub mode: the hub's token file, the repository on the
+// list, a scratch marker, an `engine: off` or absent card, the scratch workflow's runs, and the engine's own acts spelled the three
+// ways GitHub spells them. Nothing here reaches GitHub or sleeps: the proof's sleep moves the world's clock.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { scratchDir } = require('./helpers/tmp-dir');
+const { world, SLUG, HOST, HUB_TOKEN } = require('./bin-lib/engine/engine-world');
+const claimModule = require('../plugin/bin/lib/engine/claim');
+const pullsModule = require('../plugin/bin/lib/engine/pulls');
+const paths = require('../plugin/bin/lib/engine/paths');
+const proof = require('../tools/engine-identity-proof');
+
+const MARKER = '.engine-scratch';
+const CARD = '.claude-tweaks/project-card.yml';
+const ROSTER = Object.entries(claimModule.CALL_PERMISSIONS).filter(([, e]) => !e.keychainOnly).map(([name]) => name);
+const PUSH_FAILS = (code) => ({ code, signal: null, stdout: '', stderr: `fatal: unable to access the remote with ${HUB_TOKEN}`, error: `exited with ${code}` });
+
+// A hub-mode world for the proof: the scratch marker on, the card absent (or `card`: 'on' keeps the world's, 'off' switches it off).
+function setup(t, { card = 'absent', marker = true, ...opts } = {}) {
+  const w = world(t, { hub: true, realReads: true, botSpellings: true, scratchCi: true, labelsTrack: true, granted: false, ...opts });
+  paths.addRepository(w.dir, SLUG);
+  if (marker) w.files.set(MARKER, { text: 'scratch\n', sha7: 'abc1234' });
+  if (card === 'absent') w.files.delete(CARD);
+  if (card === 'off') w.files.set(CARD, { text: w.files.get(CARD).text.replace('engine: on', 'engine: off'), sha7: 'abc1234' });
+  return w;
+}
+
+// The proof's deps over the world: output collected, a sleep that moves the clock, every call the client reports kept in `seen`.
+function depsOf(w, extra = {}) {
+  const out = [];
+  const err = [];
+  const seen = [];
+  const deps = {
+    stdout: (s) => out.push(s), stderr: (s) => err.push(s), env: { PATH: process.env.PATH, HOME: w.home }, now: () => new Date(w.now),
+    sleep: async (ms) => { w.tick(ms); }, exec: w.exec, dir: w.dir, host: HOST, workspaceRoot: scratchDir('engine-identity-proof-'), ciTimeoutMs: 60000,
+    createGithub: ({ slug, onCall }) => w.makeGithub(claimModule, slug, (call, outcome) => { seen.push(call); onCall(call, outcome); }),
+    ...extra,
+  };
+  return { deps, out, err, seen };
+}
+
+async function proofRun(w, { argv = [SLUG], ...extra } = {}) {
+  const d = depsOf(w, extra);
+  const code = await proof.run(argv, d.deps);
+  return { code, ...d, all: [...d.out, ...d.err].join('\n') };
+}
+
+const lineOf = (r, text) => r.out.find((l) => l.includes(text));
+
+// What the proof made is gone: no open issue, pull request, branch or label of its own, a claim that is a tombstone. The one
+// squash-merged file stays.
+function assertNothingLeft(w) {
+  const proofs = [...w.issues.values()].filter((i) => i.number >= 900);
+  assert.ok(proofs.length >= 1, 'the proof filed an issue');
+  assert.deepEqual(proofs.filter((i) => i.state !== 'CLOSED').map((i) => i.number), [], 'an issue the proof filed is open');
+  assert.deepEqual(proofs.flatMap((i) => i.labels.filter((l) => l === 'engine-identity-proof' || l === 'bot:in-progress')), [], 'a label the proof added is still on an issue');
+  assert.ok(w.pulls.size >= 1, 'the proof opened a pull request');
+  assert.deepEqual([...w.pulls.values()].filter((pr) => pr.state === 'open').map((pr) => pr.number), [], 'a pull request of the proof is open');
+  assert.equal(w.sh(w.bare, 'for-each-ref', '--format=%(refname)', 'refs/heads/engine-identity-proof/', 'refs/heads/item/'), '', 'a branch of the proof is on the remote');
+  for (const [file, blob] of w.blobs) assert.equal(JSON.parse(blob.content).released, true, `${file} is not a tombstone`);
+}
+
+test('the storyboard\'s groups, in order, and the scratch names', () => {
+  assert.deepEqual(proof.GROUPS.map((g) => g.title), [
+    'read the card, an issue and its history', 'label, comment and ask a question', 'write and release a claim',
+    'clone, push a branch and open a pull request', 'find its CI run, read a named job and a failing job\'s output',
+    'read a commenter\'s permission, for the bot and for a person', 'read the rules on the default branch', 'close a pull request',
+    'squash merge one and close its issue', 'the remaining calls of the client',
+  ]);
+  assert.deepEqual([proof.SCRATCH_MARKER, proof.SCRATCH_WORKFLOW, proof.SCRATCH_JOB, proof.SCRATCH_FAIL_FILE], [MARKER, 'engine-scratch.yml', 'scratch', 'engine-scratch-fail']);
+});
+
+// pulls.js exports that call GitHub, each through its call name; the exempt ones make no call of their own.
+const PULLS_CALLS = {
+  visibleRepositories: 'list the repositories a token sees', branchRules: 'read the rules of a branch', branchProtected: 'read a branch', rulesetBypass: 'read a ruleset',
+  findOpenPull: 'find an open pull request', openPull: 'open a pull request', pull: 'read a pull request', pullFiles: 'list the files of a pull request',
+  closePull: 'close a pull request', squashMerge: 'squash merge a pull request', runsFor: 'find the CI runs of a commit', jobsOf: 'read the result of a named job',
+  jobLog: 'read the output of a failing job', branchHead: 'read a branch head', deleteBranch: 'delete a branch', issueEvents: 'read the history of an issue',
+  closingPull: 'find the pull request of a commit', pullDiff: 'read the diff of a pull request', proposeFileChange: 'write a file on a branch',
+  comments: 'read the comments of an issue', postComment: 'comment on an issue', removeLabel: 'remove a label', reopenIssue: 'reopen an issue',
+  addLabel: 'add a label', permissionOf: 'read a commenter\'s permission',
+};
+// must and json only shape what a caller's call returned, lastClosed reads rows, isEngine asks the client, and viewerLogin answers from the token file on the hub path.
+const PULLS_EXEMPT = ['must', 'json', 'lastClosed', 'isEngine', 'viewerLogin'];
+
+test('against the fake world it makes every call of the client once at least', async (t) => {
+  const w = setup(t);
+  const r = await proofRun(w);
+  assert.equal(r.code, 0, r.out.join('\n'));
+  const seen = new Set(r.seen);
+  assert.deepEqual(ROSTER.filter((name) => !seen.has(name)), [], 'a call of the table the proof did not make');
+  // every pulls.js export that calls GitHub is named here, and each name was made
+  assert.deepEqual(Object.keys(pullsModule).filter((k) => !PULLS_EXEMPT.includes(k)).sort(), Object.keys(PULLS_CALLS).sort());
+  for (const [fn, call] of Object.entries(PULLS_CALLS)) {
+    assert.ok(Object.hasOwn(claimModule.CALL_PERMISSIONS, call), `${fn}: ${call} is not in the table`);
+    assert.ok(seen.has(call), `${fn}: ${call} was not made`);
+  }
+  assert.ok(!seen.has('read the engine\'s own account'), 'the keychain-only call is not made on the hub path');
+});
+
+test('with every call answered it exits 0 and its last line is identity proof: green', async (t) => {
+  const w = setup(t);
+  const r = await proofRun(w);
+  assert.equal(r.code, 0, r.out.join('\n'));
+  assert.equal(r.out[r.out.length - 1], 'identity proof: green');
+  assert.equal(r.out[0], 'github: example-app[bot] · token from the hub · good for 60 min');
+  for (const group of proof.GROUPS) assert.ok(r.out.some((l) => l.startsWith(`  ${group.title}`) && /\d+\/\d+ ok$/.test(l)), `no ok line for ${group.title}`);
+  assert.ok(r.out.some((l) => l.startsWith('  ' + 'read the rules on the default branch'.padEnd(44) + '3/3 ok')), 'the group line pads the title to 44');
+  assert.ok(!r.out.some((l) => l.includes('FAILED')));
+  assert.deepEqual(r.err, []);
+  const merged = [...w.pulls.values()].filter((pr) => pr.merged);
+  assert.equal(merged.length, 1, 'one pull request is squash merged, its file the one lasting change');
+  assert.equal(merged[0].mergeMethod, 'squash');
+});
+
+test('a refused call is named with what GitHub says it needs', async (t) => {
+  const w = setup(t);
+  w.refuse = { call: /actions\/runs\/\d+\/jobs/, needs: 'statuses=read' };
+  const r = await proofRun(w);
+  assert.equal(r.code, 1);
+  const line = lineOf(r, 'read the result of a named job');
+  assert.ok(line && line.includes('GitHub says the call needs statuses: read'), r.out.join('\n'));
+  assert.equal(r.out[r.out.length - 1], 'identity proof: 1 call(s) failed: read the result of a named job');
+  // a refusal GitHub gave no header for says so
+  const w2 = setup(t);
+  w2.refuse = { call: /actions\/runs\/\d+\/jobs/, needs: null };
+  const r2 = await proofRun(w2);
+  assert.equal(r2.code, 1);
+  assert.ok(lineOf(r2, 'did not say which permission it needs'), r2.out.join('\n'));
+});
+
+test('it leaves nothing behind: after a green run, a refused one and one that timed out waiting for CI', async (t) => {
+  const green = setup(t);
+  assert.equal((await proofRun(green)).code, 0);
+  assertNothingLeft(green);
+  assert.equal([...green.pulls.values()].filter((pr) => pr.merged).length, 1);
+
+  const refused = setup(t);
+  refused.refuse = { call: /actions\/runs\/\d+\/jobs/, needs: 'statuses=read' };
+  assert.equal((await proofRun(refused)).code, 1);
+  assertNothingLeft(refused);
+
+  // no run of the scratch workflow ever appears: the CI group fails at its timeout, the sleeps moved the clock, and the rest still runs and cleans
+  const stuck = setup(t, { scratchCi: false });
+  const before = stuck.now;
+  const r = await proofRun(stuck);
+  assert.equal(r.code, 1);
+  assert.ok(lineOf(r, 'none finished within 1 min'), r.out.join('\n'));
+  assert.ok(stuck.now - before >= 60000, 'the poll slept through the injected sleep');
+  assertNothingLeft(stuck);
+});
+
+test('a failure partway through still cleans up, and a cleanup that fails is printed and makes the exit 1', async (t) => {
+  const w = setup(t);
+  // the push of the green branch fails: its group fails, the claim, branches and issues are still taken down
+  let pushes = 0;
+  const exec = (file, args, o) => (file === 'git' && args.includes('push') && ++pushes === 2 ? PUSH_FAILS(1) : w.exec(file, args, o));
+  const r = await proofRun(w, { exec });
+  assert.equal(r.code, 1);
+  assert.ok(lineOf(r, 'squash merge one and close its issue') && lineOf(r, 'FAILED: git push'), r.out.join('\n'));
+  assertNothingLeft(w);
+
+  // the first read of the claim after it was written is refused (once): the release in its group fails, the claim is still held, and cleanup releases it
+  const held = setup(t);
+  let fired = false;
+  held.refuse = { call: { test: (p) => { if (/contents\/claims\//.test(p) && held.claimWrites >= 1 && !fired) { fired = true; return true; } return false; } }, needs: null };
+  const r3 = await proofRun(held);
+  assert.equal(r3.code, 1);
+  assert.ok(fired && lineOf(r3, 'write and release a claim') && lineOf(r3, 'FAILED: read the claim'), r3.out.join('\n'));
+  assertNothingLeft(held);
+
+  // the close of the red pull request (the second call on a pull request's own path) is refused: it is still open when its group ends
+  const open = setup(t);
+  let touches = 0;
+  open.refuse = { call: { test: (p) => /\/pulls\/\d+$/.test(p) && (++touches === 2 || touches === 3) }, needs: null }; // the refused call, and the --include replay of it
+  const r4 = await proofRun(open);
+  assert.equal(r4.code, 1);
+  assert.ok(lineOf(r4, 'FAILED: close a pull request'), r4.out.join('\n'));
+  assertNothingLeft(open);
+
+  const stuck = setup(t);
+  // every delete of a branch is refused: the proof says which cleanup step failed
+  stuck.refuse = { call: /git\/refs\/heads\/engine-identity-proof/, needs: null };
+  const r2 = await proofRun(stuck);
+  assert.equal(r2.code, 1);
+  assert.ok(r2.out.some((l) => /^ {2}cleanup: deleting branch engine-identity-proof\/.* failed: /.test(l)), r2.out.join('\n'));
+  assert.match(r2.out[r2.out.length - 1], /^identity proof: \d+ call\(s\) failed: .*cleanup: deleting branch/);
+});
+
+test('it refuses to start and writes nothing', async (t) => {
+  const cases = {
+    'the marker is missing': { opts: { marker: false } },
+    'the marker read fails': { opts: {}, then: (w) => { w.refuse = { call: /contents\/\.engine-scratch/, needs: null }; } },
+    'there is no token file for the slug': { opts: {}, then: (w) => fs.rmSync(paths.tokenFile(w.dir, HOST, SLUG)) },
+    'the card says engine: on': { opts: { card: 'on' } },
+    'the card read fails': { opts: {}, then: (w) => { w.refuse = { call: /contents\/\.claude-tweaks\/project-card/, needs: null }; } },
+    'the slug is not on the list': { opts: {}, then: (w) => fs.writeFileSync(path.join(w.dir, 'repositories.json'), '[]') },
+    'the hub is not chosen': { opts: {}, then: (w) => fs.rmSync(paths.identityFile(w.dir)) },
+  };
+  for (const [name, c] of Object.entries(cases)) {
+    const w = setup(t, c.opts);
+    if (c.then) c.then(w);
+    const r = await proofRun(w);
+    assert.equal(r.code, 2, `${name}: ${r.out.join('\n')}`);
+    assert.deepEqual(w.writes, [], `${name}: wrote`);
+    assert.equal(w.cloneCount, 0, `${name}: cloned`);
+    assert.equal(r.out.length, 1, `${name}: ${r.out.join('\n')}`);
+    assert.match(r.out[0], /^identity proof: cannot start: \S/, name);
+    assert.ok(!r.all.includes(HUB_TOKEN), `${name}: the token is in the output`);
+  }
+});
+
+test('with the marker and no card, or a card that says engine: off, the proof starts, and its first write comes after the start checks', async (t) => {
+  for (const card of ['absent', 'off']) {
+    const w = setup(t, { card });
+    const r = await proofRun(w);
+    assert.equal(r.code, 0, `${card}: ${r.out.join('\n')}`);
+    assert.equal(w.writes[0].method, 'POST');
+    assert.match(w.writes[0].path, /\/issues$/);
+    // the marker and the card were read before that write
+    assert.deepEqual(r.seen.slice(0, 3), ['read the repository', 'read a file on a branch', 'read a file on a branch']);
+  }
+});
+
+test('the engine knows its own acts in every spelling', async (t) => {
+  const w = setup(t);
+  const r = await proofRun(w);
+  const line = lineOf(r, 'the engine knows its own acts');
+  assert.equal(line, '  the engine knows its own acts            a comment, a close and a label it made, in every spelling GitHub gave (example-app[bot], example-app, app/example-app)');
+  // a token whose account is another app does not know them
+  const other = setup(t);
+  other.writeToken({ login: 'other-app[bot]' });
+  const r2 = await proofRun(other);
+  assert.equal(r2.code, 1);
+  assert.ok(lineOf(r2, 'FAILED: example-app[bot] is not taken for the engine'), r2.out.join('\n'));
+  assert.match(r2.out[r2.out.length - 1], /example-app\[bot\] is not taken for the engine/);
+  assertNothingLeft(other);
+});
+
+test('the permission of a person is read for --person, else for the repository\'s owner', async (t) => {
+  const w = setup(t);
+  w.permissions.someone = 'write';
+  assert.equal((await proofRun(w, { argv: [SLUG, '--person', 'someone'] })).code, 0);
+  const asked = (x) => x.calls.filter((c) => c.file === 'gh' && c.args.some((a) => /collaborators\/.*\/permission/.test(a))).map((c) => c.args.find((a) => /collaborators\//.test(a)));
+  assert.ok(asked(w).includes('repos/acme/widgets/collaborators/someone/permission'));
+  const w2 = setup(t);
+  assert.equal((await proofRun(w2)).code, 0, 'a 404 for a person who is no collaborator is an answer');
+  assert.ok(asked(w2).includes('repos/acme/widgets/collaborators/acme/permission'));
+});
+
+test('no output holds the token, green, refused, halfway failed, or when a tool\'s own text carries it', async (t) => {
+  const runs = [];
+  const green = setup(t);
+  runs.push(await proofRun(green));
+  const refused = setup(t);
+  refused.refuse = { call: /actions\/runs\/\d+\/jobs/, needs: 'statuses=read' };
+  runs.push(await proofRun(refused));
+  const noToken = setup(t);
+  fs.rmSync(paths.tokenFile(noToken.dir, HOST, SLUG));
+  runs.push(await proofRun(noToken));
+  // a push that fails with the token in git's own text
+  const leaky = setup(t);
+  let pushes = 0;
+  const exec = (file, args, o) => (file === 'git' && args.includes('push') && ++pushes === 1 ? PUSH_FAILS(1) : leaky.exec(file, args, o));
+  const leak = await proofRun(leaky, { exec });
+  runs.push(leak);
+  assert.equal(leak.code, 1);
+  assert.ok(lineOf(leak, 'FAILED: git push'), leak.out.join('\n'));
+  assert.ok(leak.all.includes('***'), 'the token was replaced where it was said');
+  for (const r of runs) assert.ok(!r.all.includes(HUB_TOKEN), `a token is in the output: ${r.out.slice(0, 3).join(' | ')}`);
+});
+
+test('a bad command line exits 2 with the usage on stderr', async (t) => {
+  const w = setup(t);
+  for (const argv of [[], ['--nope'], ['not-a-slug']]) {
+    const r = await proofRun(w, { argv });
+    assert.equal(r.code, 2, JSON.stringify(argv));
+    assert.match(r.err.join('\n'), /usage: node tools\/engine-identity-proof\.js/);
+    assert.deepEqual(r.out, []);
+  }
+  assert.deepEqual(w.writes, []);
+});
