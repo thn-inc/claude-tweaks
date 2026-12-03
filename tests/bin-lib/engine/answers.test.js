@@ -147,8 +147,9 @@ const REFUSED = 'Only an account with admin rights on this repository can answer
 const ALREADY = 'This question was already answered; this /answer was not carried out.';
 
 // Held at Merge's facts step for a guarded file: Build and Test ran, Review passed, the pull request is open, CI green.
-async function held(t) {
-  const w = world(t, { ghCap: GH_CAP, autoCi: false, granted: false });
+async function held(t, opts = {}) {
+  const w = world(t, { ghCap: GH_CAP, autoCi: false, granted: false, ...opts });
+  if (opts.hub) w.writeToken({ login: 'dispatch-hub-5098[bot]' });
   w.queue.push({ act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, '.github', 'workflows'), { recursive: true }); fs.appendFileSync(path.join(workDir, '.github', 'workflows', 'test.yml'), '# the change\n'); }, card: cardText('done') });
   assert.strictEqual((await go(w)).end, 'reviewed');
   w.untilMerge = false; // on into Merge from here
@@ -201,6 +202,32 @@ test('AC5.1: an /answer from an account without admin rights is refused in one r
   assert.deepStrictEqual([kinds(w, 'stopped').length, merges(w)], [0, 0]);
   await go(w);
   assert.strictEqual(replies(w).length, 3, 'one reply each, not one per pass');
+});
+
+// On the hub path the engine's own account is the app `dispatch-hub-5098[bot]`; GitHub spells it three ways.
+test('a comment by app/dispatch-hub-5098 is not an answer on the hub path', async (t) => {
+  const w = await held(t, { hub: true });
+  const { question } = w.cp();
+  comment(w, '/answer merge', 'app/dispatch-hub-5098', 'Bot');
+  comment(w, '/answer merge', 'dispatch-hub-5098', 'Bot');
+  const events = w.events().length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), [], 'no reply to the engine\'s own comments');
+  assert.strictEqual(w.events().length, events, 'no event');
+  unchanged(w, question.id);
+});
+
+test('an issue closed by dispatch-hub-5098 is not a stop on the hub path', async (t) => {
+  const w = await held(t, { hub: true });
+  const { question } = w.cp();
+  w.permissions['dispatch-hub-5098'] = 'admin'; // were it any other admin, its close would be a stop
+  w.issues.get(7).state = 'CLOSED';
+  w.events_.push({ id: 2, event: 'closed', actor: { login: 'dispatch-hub-5098', type: 'User' }, created_at: '2026-12-17T09:00:00Z' });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual([replies(w).length, kinds(w, 'decided').length, kinds(w, 'stopped').length], [0, 0, 0]);
+  unchanged(w, question.id);
 });
 
 test('an answer that cannot be used gets one reply listing what the question takes', async (t) => {

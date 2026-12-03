@@ -532,7 +532,7 @@ test('changes-requested closes a red take-out\'s revert pull request and deletes
 test('verdictFromLabels: the latest labeled row per label, an admin\'s and not the engine\'s, at or after the question, on the issue now', () => {
   const admin = (a) => a.login === 'boss' || a.login === 'engine-bot';
   const row = (id, name, login, at = AFTER) => ({ id, event: 'labeled', label: name, actor: { login, type: 'User' }, createdAt: at });
-  const base = { me: 'engine-bot', since: ASKED_AT, admin };
+  const base = { mine: (login) => login === 'engine-bot', since: ASKED_AT, admin };
   const A = LABELS.ACCEPT_APPROVED;
   const C = LABELS.ACCEPT_CHANGES_REQUESTED;
   const v = (over) => accept.verdictFromLabels({ ...base, ...over });

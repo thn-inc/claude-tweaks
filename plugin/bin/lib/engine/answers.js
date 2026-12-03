@@ -137,7 +137,9 @@ const replyMarker = (repoName, number, key) => `<!-- engine-reply ${repoName}#${
 // access can edit another's comment), so its words are nobody's answer. No times to compare is an edit too (fail closed).
 const edited = (c) => typeof c.createdAt !== 'string' || c.updatedAt !== c.createdAt;
 // The comments a held item's pass reads (`carry`): after max(lastAnswer, question.id), none of the engine's own.
-const answerBatch = (all, cp, me) => all.filter((c) => c.id > Math.max(cp.lastAnswer || 0, cp.question.id) && c.login !== me);
+const answerBatch = (all, cp, mine) => all.filter((c) => c.id > Math.max(cp.lastAnswer || 0, cp.question.id) && !mine(c.login));
+// The predicate the readers below take: whether a login is the engine's own (every spelling GitHub gives it), by the client.
+const engineOf = (github, slug) => (actor) => pulls.isEngine(github, slug, actor);
 // What one comment of that read is, by carry's rules in carry's order: `none` (not an /answer), `not-admin` or `unreadable`
 // (whoseWord: its author's word does not count, or cannot be read), `edited`, `unusable` ({why}), or `answer` ({word, note}),
 // the only kind carry carries out.
@@ -157,10 +159,10 @@ function readComment(github, slug, c, offers) {
 // as in carry. accept.js is required when first called: it loads this file.
 function answerWaits(github, slug, number, cp) {
   if (!cp || !cp.question || !(cp.held || lazy().checkpoint.atAccept(cp))) return false;
-  const me = pulls.viewerLogin(github, slug);
+  const mine = engineOf(github, slug);
   const all = pulls.comments(github, slug, number);
-  if (answerBatch(all, cp, me).some((c) => readComment(github, slug, c, cp.question.offers).kind === 'answer')) return true;
-  return !cp.held && require('./accept').labelVerdict(github, slug, number, cp, all, me).verdict !== null;
+  if (answerBatch(all, cp, mine).some((c) => readComment(github, slug, c, cp.question.offers).kind === 'answer')) return true;
+  return !cp.held && require('./accept').labelVerdict(github, slug, number, cp, all, mine).verdict !== null;
 }
 // The step the hold was raised at (the question's `where`); a question written before it had one, the item's last step.
 const whereOf = (cp) => {
@@ -171,14 +173,14 @@ const decidedEvent = (where, decision) => ({ kind: 'decided', ...where, decision
 
 // -> reply(key, text): posts `text` (scrubbed) with its marker unless `all` (the issue's comments) holds the engine's own
 // comment with it already. A failed post is a fault of the setup at `where`.
-function replier(s, all, me, where) {
+function replier(s, all, mine, where) {
   const repoName = s.slug.split('/')[1];
   return (key, text) => {
     const mark = replyMarker(repoName, s.number, key);
-    if (all.some((c) => c.login === me && String(c.body).split(/\r?\n/).includes(mark))) return;
+    if (all.some((c) => mine(c.login) && String(c.body).split(/\r?\n/).includes(mark))) return;
     const posted = pulls.postComment(s.github, s.slug, s.number, `${s.scrub(text)}\n${mark}`);
     if (!posted.ok) throw new (lazy().state.SetupFault)(`the reply could not be posted: ${posted.detail}`, where);
-    all.push({ id: posted.id, login: me, body: mark });
+    all.push({ id: posted.id, login: pulls.viewerLogin(s.github, s.slug), body: mark });
   };
 }
 
@@ -200,10 +202,10 @@ const NONE = Object.freeze({ taken: false });
 function handAction(s, cp) {
   if (s.ctx.paused === true || cp.mergeCommit) return NONE; // paused: no answer is carried out (a caller's seam; see the header)
   const { state, shapes } = lazy();
-  const me = pulls.viewerLogin(s.github, s.slug);
+  const mine = engineOf(s.github, s.slug);
   const where = whereOf(cp);
-  const counts = (who) => Boolean(who && who.login && who.login !== me && whoseWord(s.github, s.slug, who) === 'admin');
-  const replyOnce = (key, text) => replier(s, pulls.comments(s.github, s.slug, s.number), me, where)(key, text);
+  const counts = (who) => Boolean(who && who.login && !mine(who.login) && whoseWord(s.github, s.slug, who) === 'admin');
+  const replyOnce = (key, text) => replier(s, pulls.comments(s.github, s.slug, s.number), mine, where)(key, text);
   if (cp.pr !== null && cp.pr !== undefined) {
     const pr = pulls.pull(s.github, s.slug, cp.pr);
     if (pr.merged && counts(pr.mergedBy)) {
@@ -327,10 +329,10 @@ async function carry(s, cp, { tripBack, materialOf }) {
   if (hand.taken) return hand.out;
   if (!cp.question) return heldOut(); // an old checkpoint: no pending question
   const where = whereOf(cp);
-  const me = pulls.viewerLogin(s.github, s.slug);
+  const mine = engineOf(s.github, s.slug);
   const all = pulls.comments(s.github, s.slug, s.number);
-  const batch = answerBatch(all, cp, me);
-  const reply = replier(s, all, me, where);
+  const batch = answerBatch(all, cp, mine);
+  const reply = replier(s, all, mine, where);
   const { offers } = cp.question;
   let seen = null;
   for (let i = 0; i < batch.length; i++) {
@@ -371,11 +373,11 @@ function lateAnswers(s, cp) {
   const { state } = lazy();
   let seen = null;
   try {
-    const me = pulls.viewerLogin(s.github, s.slug);
+    const mine = engineOf(s.github, s.slug);
     const all = pulls.comments(s.github, s.slug, s.number);
-    const reply = replier(s, all, me, whereOf(cp));
+    const reply = replier(s, all, mine, whereOf(cp));
     for (const c of all.filter((x) => x.id > cp.lastAnswer)) {
-      if (c.login !== me && parseAnswer(c.body, Object.keys(WORDS)).kind !== 'none') reply(`c${c.id}`, REPLY.already);
+      if (!mine(c.login) && parseAnswer(c.body, Object.keys(WORDS)).kind !== 'none') reply(`c${c.id}`, REPLY.already);
       seen = c.id;
     }
   } catch (err) {
@@ -385,4 +387,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, replier, decidedEvent };
+module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, engineOf, replier, decidedEvent };

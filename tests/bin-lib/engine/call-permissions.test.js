@@ -246,3 +246,37 @@ test('the scan\'s matcher goes red', () => {
   // a source the stripper misreads is an offender, not zero sites
   assert.strictEqual(run('function f( {\n').length, 1);
 });
+
+// Who the engine is has three spellings on the hub path, so no file compares an actor with the engine's own login by
+// plain equality: `pulls.isEngine` (or a predicate built from it) is the one comparison. claim.js holds the client's own.
+const ENGINE_COMPARES = [/(===|!==)\s*(pulls\.)?(viewerLogin\(|me\b)/g, /(?:\bviewerLogin\([^)]*\)|\bme)\s*(===|!==)(?!\s*(?:null|undefined)\b)/g];
+function engineCompares(files) {
+  const offenders = [];
+  for (const [rel, src] of Object.entries(files)) {
+    if (rel === 'lib/engine/claim.js') continue;
+    const verdict = stripperVerdict(src);
+    if (verdict !== 'ok') { offenders.push(`${rel}: ${STRIPPER_VERDICT_MESSAGES[verdict]}`); continue; }
+    const s = stripComments(src);
+    for (const re of ENGINE_COMPARES) {
+      for (const m of s.matchAll(re)) offenders.push(`${rel}:${lineOf(s, m.index)}: ${m[0]}`);
+    }
+  }
+  return offenders;
+}
+
+test('no file of the engine compares an actor with the engine\'s login by itself', () => {
+  const files = engineFiles();
+  assert.ok(Object.keys(files).filter((f) => f.startsWith('lib/engine/')).length > 20, 'the scan reads the engine\'s files');
+  assert.deepStrictEqual(engineCompares(files), []);
+});
+
+test('the comparison scan goes red', () => {
+  const hits = (src) => engineCompares({ 'lib/engine/x.js': src }).length;
+  assert.strictEqual(hits('const a = c.login === me;'), 1);
+  assert.strictEqual(hits('const a = x.login !== pulls.viewerLogin(g, s);'), 1);
+  assert.strictEqual(hits('const a = me === c.login;'), 1);
+  assert.strictEqual(hits('if (me === null) me = 1;'), 0);
+  assert.strictEqual(hits('const a = c.login === me; // me === c.login'), 1, 'a comment is no comparison');
+  assert.strictEqual(engineCompares({ 'lib/engine/claim.js': 'const a = c.login === me;' }).length, 0);
+  assert.strictEqual(hits('function f( {\n'), 1);
+});

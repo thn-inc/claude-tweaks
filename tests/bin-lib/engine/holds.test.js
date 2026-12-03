@@ -195,6 +195,8 @@ test('a question whose comments or own login cannot be read holds nothing: the r
   for (const down of ['commentReadsDown', 'userDown']) {
     const { w, s } = seeded(t, RUNNING);
     w[down] = true;
+    // the own login is read when a comment is compared with it, so one comment is there to be compared
+    w.comments.push({ number: 7, id: ++w.commentIds, login: 'someone', type: 'User', body: 'hello' });
     assert.throws(() => hold(s, desc()), (err) => err.name === 'GithubError', down);
     heldNothing(w);
   }
