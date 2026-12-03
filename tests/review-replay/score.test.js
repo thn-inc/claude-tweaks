@@ -10,7 +10,7 @@ const { resolveTiebreak } = require('../../plugin/bin/lib/tiebreak.js');
 const { armLabel } = require('../../tools/review-replay/schema');
 const { makeDeps, FINDINGS, reply, chunkReply, setup, MSGS_ONE, MSGS_EIGHT, fullSet } = require('./helpers');
 
-test('AC3.1/AC3.2: score prints agreement in total, per verdict class and per severity, and agents and tokens per arm', async () => {
+test('AC2.3/AC2.4/AC3.1/AC3.2: score prints agreement in total, per verdict class and per severity, and agents and tokens per arm', async () => {
   const s = await setup();
   try {
     fullSet(s);
@@ -31,6 +31,7 @@ test('AC3.1/AC3.2: score prints agreement in total, per verdict class and per se
       byClass: { confirmed: { agree: 2, n: 2 }, refuted: { agree: 1, n: 2 }, 'cant-tell': { agree: 0, n: 0 } },
       bySeverity: { medium: { agree: 1, n: 1 }, low: { agree: 0, n: 1 }, high: { agree: 1, n: 1 }, unknown: { agree: 1, n: 1 } },
       vsReference: null,
+      comparison: null,
       cost: { agents: 4, requests: 8, output: 60, cacheRead: 1200, cacheCreate: 4000, seconds: 40 },
       recordedEffort: { unrecorded: 4 },
       effortFieldsDiffer: 0,
@@ -44,10 +45,77 @@ test('AC3.1/AC3.2: score prints agreement in total, per verdict class and per se
       byClass: { confirmed: { agree: 1, n: 2 }, refuted: { agree: 1, n: 2 }, 'cant-tell': { agree: 0, n: 0 } },
       bySeverity: { medium: { agree: 1, n: 1 }, low: { agree: 1, n: 1 }, high: { agree: 0, n: 1 }, unknown: { agree: 0, n: 1 } },
       vsReference: { agree: 1, n: 4 },
+      comparison: { reference: null, own: null, gap: null, verdict: null, reason: 'fewer than 3 runs' },
       cost: { agents: 2, requests: 4, output: 54, cacheRead: 220, cacheCreate: 1000, seconds: 60 },
       recordedEffort: { unrecorded: 2 },
       effortFieldsDiffer: 0,
     });
+  } finally {
+    s.cleanup();
+  }
+});
+
+// Overrides for arm `one` (chunk=1) at repeat r: the four prompts answered so `right` of the four agree with the archive
+// (a1 confirmed, a2 refuted, b1 confirmed, b2 refuted); ids `${tag}-1`..`${tag}-4`.
+function oneRepeat(r, right, tag = `one${r}`) {
+  const want = [['a1', 'confirmed', 'run-a--0'], ['a2', 'refuted', 'run-a--1'], ['b1', 'confirmed', 'run-b--0'], ['b2', 'refuted', 'run-b--1']];
+  const flip = { confirmed: 'refuted', refuted: 'confirmed' };
+  return Object.fromEntries(want.map(([key, verdict, prompt], i) => [`${tag}-${i + 1}`, {
+    label: armLabel('one', r, prompt), reply: reply(key, i < right ? verdict : flip[verdict]), messages: MSGS_ONE, seconds: 10,
+  }]));
+}
+// Overrides for arm `eight` (chunk=8) at repeat r: every finding answered against the archive, so it agrees on none.
+function eightWrong(r) {
+  return {
+    [`eight${r}-1`]: { label: armLabel('eight', r, 'run-a--0'), reply: chunkReply([['a1', reply('a1', 'refuted', { last: false })], ['a2', reply('a2', 'confirmed', { last: false })]]), messages: MSGS_EIGHT, seconds: 30 },
+    [`eight${r}-2`]: { label: armLabel('eight', r, 'run-b--0'), reply: chunkReply([['b1', reply('b1', 'refuted', { last: false })], ['b2', reply('b2', 'confirmed', { last: false })]]), messages: MSGS_EIGHT, seconds: 30 },
+  };
+}
+const DROP_EIGHT = { 'ag-5': null, 'ag-6': null };
+const dropOne = { 'ag-1': null, 'ag-2': null, 'ag-3': null, 'ag-4': null };
+
+test('AC2.1/AC2.4: an arm at repeat=3 prints byRepeat and spread', async () => {
+  const s = await setup({ arms: ['--arm', 'name=one,chunk=1,profile=fast,repeat=3', '--arm', 'name=eight,chunk=8,profile=fast'] });
+  try {
+    fullSet(s, { ...dropOne, ...oneRepeat(1, 4), ...oneRepeat(2, 3), ...oneRepeat(3, 2) });
+    const r = await s.score();
+    assert.equal(r.code, 0, r.deps.errs.join('\n'));
+    assert.deepEqual(r.json.arms.one.byRepeat, { 1: { judged: 4, agree: 4, share: 1 }, 2: { judged: 4, agree: 3, share: 0.75 }, 3: { judged: 4, agree: 2, share: 0.5 } });
+    assert.deepEqual(r.json.arms.one.spread, { runs: 3, lowest: 0.5, highest: 1, median: 0.75 });
+    assert.equal(r.json.arms.eight.byRepeat, undefined);
+    assert.equal(r.json.arms.eight.spread, undefined);
+    assert.deepEqual(r.json.arms.eight.comparison, { reference: r.json.arms.one.spread, own: null, gap: null, verdict: null, reason: 'fewer than 3 runs' });
+    const byEight = await s.score(['--reference', 'eight']);
+    assert.deepEqual(byEight.json.arms.one.comparison, { reference: null, own: { runs: 3, lowest: 0.5, highest: 1, median: 0.75 }, gap: null, verdict: null, reason: 'fewer than 3 runs' });
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('AC2.2/AC2.4: two arms at repeat=3 print a comparison with both spreads and a verdict', async () => {
+  const s = await setup({ arms: ['--arm', 'name=one,chunk=1,profile=fast,repeat=3', '--arm', 'name=eight,chunk=8,profile=fast,repeat=3'] });
+  try {
+    fullSet(s, { ...dropOne, ...DROP_EIGHT, ...oneRepeat(1, 4), ...oneRepeat(2, 3), ...oneRepeat(3, 2), ...eightWrong(1), ...eightWrong(2), ...eightWrong(3) });
+    const r = await s.score();
+    assert.equal(r.code, 0, r.deps.errs.join('\n'));
+    const { one, eight } = r.json.arms;
+    assert.equal(one.comparison, null);
+    assert.deepEqual(eight.spread, { runs: 3, lowest: 0, highest: 0, median: 0 });
+    assert.deepEqual(eight.comparison, { reference: one.spread, own: eight.spread, gap: -0.75, verdict: 'worse' });
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('a repeat with no judged finding has share null and is left out of the spread', async () => {
+  const s = await setup({ arms: ['--arm', 'name=one,chunk=1,profile=fast,repeat=3'] });
+  try {
+    fullSet(s, { ...dropOne, ...DROP_EIGHT, ...oneRepeat(1, 4), ...oneRepeat(2, 3) });
+    const r = await s.score();
+    assert.equal(r.code, 3);
+    assert.deepEqual(r.json.arms.one.byRepeat[3], { judged: 0, agree: 0, share: null });
+    assert.deepEqual(r.json.arms.one.spread, { runs: 2, lowest: 0.75, highest: 1, median: 0.875 });
+    assert.deepEqual(r.json.arms.one.notJudgedByReason, { 'no-reply': 4 });
   } finally {
     s.cleanup();
   }
@@ -366,6 +434,15 @@ test('agentIdentity reads the label from the first user entry, as a string or as
   assert.equal(agentIdentity([line({ type: 'user', message: { content: 'no identity' } }), line({ type: 'user', message: { content: `Replay judge ${label}.` } })].join('\n')), null, 'only the first user entry counts');
   assert.equal(agentIdentity(''), null);
   assert.equal(agentIdentity('not json'), null);
+});
+
+test('agentIdentity reads a label the harness indents inside its computed-task preamble', () => {
+  const line = (e) => JSON.stringify(e);
+  const preamble = '[Workflow harness — computed task] The task text below was computed at runtime by a workflow script. The computed task text follows:';
+  const content = `${preamble}\n  Replay judge baseline|2|run-a--1.\n  Read /x/prompt.md and follow it exactly; it is your whole task.`;
+  assert.equal(agentIdentity(line({ type: 'user', message: { content } })), 'baseline|2|run-a--1');
+  assert.equal(agentIdentity(line({ type: 'user', message: { content: '\tReplay judge a|1|p.' } })), 'a|1|p');
+  assert.equal(agentIdentity(line({ type: 'user', message: { content: 'x Replay judge a|1|p.' } })), null, 'text before the phrase on the same line is not an identity');
 });
 
 test('a finding whose file is absent from its run tree is notJudged under file-absent-in-tree, not settled as cant-tell', async () => {

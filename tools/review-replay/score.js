@@ -4,6 +4,7 @@
 // notJudged, never a silent disagreement or agreement.
 
 const path = require('path');
+const { spreadOf, compareSpreads } = require('./spread.js');
 const { split, bump } = require('./util.js');
 const {
   MANIFEST_FILE, FIXTURE_FILE, VERDICTS_FILE, JOURNAL_FILE, JOURNAL_EVENT_TYPES, VERDICT_CLASSES,
@@ -244,6 +245,8 @@ function score(opts, deps) {
       byClass: Object.fromEntries(VERDICT_CLASSES.map((c) => [c, tally()])),
       bySeverity: {},
       vsReference: arm.name === reference ? null : tally(),
+      ...(arm.repeat > 1 ? { byRepeat: Object.fromEntries(Array.from({ length: arm.repeat }, (_, i) => [i + 1, { judged: 0, agree: 0 }])), spread: null } : {}),
+      comparison: null,
       cost: emptyCost(),
       recordedEffort: {},
       effortFieldsDiffer: 0,
@@ -284,6 +287,10 @@ function score(opts, deps) {
       a.judged += 1;
       if (settled.verdict === 'cant-tell') a.cantTell += 1;
       add(a.total, agree);
+      if (a.byRepeat) {
+        a.byRepeat[slot.repeat].judged += 1;
+        if (agree) a.byRepeat[slot.repeat].agree += 1;
+      }
       tallyInto(a.byClass, want, agree);
       tallyInto(a.bySeverity, finding.severity, agree);
       const own = verdictsByArm[slot.arm.name];
@@ -298,6 +305,19 @@ function score(opts, deps) {
     for (const [k, mine] of verdictsByArm[arm.name]) {
       for (const v of mine) for (const refVerdict of ref.get(k) || []) add(arms[arm.name].vsReference, refVerdict === v);
     }
+  }
+
+  // A repeat's share is its agreement over its judged findings (null when it judged none, so it is left out of the spread).
+  for (const a of Object.values(arms)) {
+    if (!a.byRepeat) continue;
+    for (const r of Object.values(a.byRepeat)) r.share = r.judged === 0 ? null : r.agree / r.judged;
+    a.spread = spreadOf(Object.values(a.byRepeat).map((r) => r.share).filter((s) => s !== null));
+  }
+  const refSpread = arms[reference].spread || null;
+  for (const arm of manifest.arms) {
+    if (arm.name === reference) continue;
+    const own = arms[arm.name].spread || null;
+    arms[arm.name].comparison = { reference: refSpread, own, ...compareSpreads(own, refSpread) };
   }
 
   const baseline = { agents: 0, out: 0, cc: 0, cr: 0, seconds: 0 };

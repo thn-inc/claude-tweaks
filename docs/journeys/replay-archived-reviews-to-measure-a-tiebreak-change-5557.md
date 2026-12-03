@@ -5,6 +5,7 @@ files:
   - tools/review-replay/extract.js
   - tools/review-replay/prompt.js
   - tools/review-replay/score.js
+  - tools/review-replay/spread.js
   - tools/review-replay/counterfactual.js
   - tools/review-replay/schema.js
   - tools/review-replay/replay.workflow.js
@@ -59,12 +60,14 @@ files:
 - **Action:** settle every reply through `plugin/bin/lib/tiebreak.js`, the same settle a review runs. The output gives:
   - agreement with the archived verdicts, in total, per archived class and per severity;
   - each arm's agreement with the reference arm;
+  - for an arm at `repeat` above 1, agreement per repeat (`byRepeat`) and its run-to-run `spread`; on every non-reference arm, a `comparison` of its spread with the reference's;
   - agents and tokens per arm, read from `message.usage` in each `agent-{id}.jsonl`, with each `message.id` counted once at the maximum of each usage field across its lines.
 - **Should feel:** trustworthy. Exit 0 means every finding was judged by every arm. Exit 3 means some were not, and those are listed in `notJudged` by reason: `no-reply`, `chunk-split`, `unidentified-agent`, `file-absent-in-tree`, `effort-mismatch`, or a settle reason such as `status:BLOCKED`.
 - **Should understand:**
   - Only `verdict:cant-tell` and `evidence-unverified` settle as `cant-tell`. Every other non-verdict reason is notJudged.
   - When an arm's effort is not null (its `effort=`, or its profile's: `high` for standard, capable and frontier), every judge's turns must have recorded exactly that effort. A judge that recorded another, mixed or none is `effort-mismatch`, and `recordedEffort` per arm shows what was recorded. Synthetic error entries (`<synthetic>`) are ignored.
   - `effortFieldsDiffer` per arm counts the judges with a turn whose `perTurnEffort` differs from its `effort`. It is a report only: the check above reads `effort` alone, so a non-zero count does not cause `effort-mismatch`.
+  - The `comparison` verdict is `better` or `worse` only when the gap between the two arms' median agreement is wider than the wider of the two ranges (highest minus lowest), and `no difference` otherwise. It needs at least 3 runs on both sides; with fewer the verdict is null and `reason` says so.
   - Tokens from an agent with no identity line are reported in `unidentifiedCost`, never dropped.
   - `score` settles every arm the way a review settles a Capable judge's reply. It does not run the escalation a review applies to a Standard judge's reply (#5541): in a `profile=standard` arm, a reply that raises a finding to `medium` or higher is scored on the Standard judge's own verdict, where a review would discard it and judge the finding again at Capable.
 - **Red flags:**
@@ -85,3 +88,4 @@ files:
 - Created during the build of #5557 (run `2026-11-16T000458-record-5557`, PR #5574). That build turned the 2026-11-15 scratch replay into this tested tool. The first live run against the nine 2026-11-15 runs is tracked in #5630.
 - Updated during the wrap-up of #5541: step 4 notes that `score` does not apply the escalation a review runs on a Standard-tier judge's raised finding.
 - Updated during the build of #5990 (run `2026-11-21T173038-spec-5990`, PR #6014). Step 2 adds the `effort=` arm key. Step 4 adds the recorded-effort check (`effort-mismatch`, `recordedEffort`) and its red flag. This is the effort arm of the pipeline economy design's Phase 14.
+- Updated during the build of #6518 (run `2026-12-03T151447-spec-6518`, PR #6542). Step 4 adds `byRepeat`, `spread` and the `comparison` verdict, defined once in `tools/review-replay/spread.js`; the judge identity line may now be indented.

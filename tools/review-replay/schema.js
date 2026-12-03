@@ -31,7 +31,8 @@ const PROMPT_KEYS = ['file', 'name', 'run', 'findingIds'];
 const JOURNAL_EVENT_TYPES = ['started', 'result'];
 
 // The identity line the workflow puts first in each judge's prompt; score reads it back from the agent's transcript.
-const IDENTITY_RE = /^Replay judge (\S+)\.$/m;
+// The harness indents a workflow agent's computed task, so leading spaces or tabs are accepted (and nothing else before it).
+const IDENTITY_RE = /^[ \t]*Replay judge (\S+)\.$/m;
 
 // The archived runs' own records. The extracted tree leaves this directory out (extract's writeTree pathspec) and
 // eligibility treats a path under it as absent, both through this one definition so the two cannot drift. The only

@@ -303,10 +303,58 @@ test('archived, new, vsReference, byRepeat and cost per arm', async () => {
   assert.deepEqual(near.recordedEffort, { unrecorded: 2 });
   const far = r.json.arms.far.lenses['3a'];
   assert.ok(!('byRepeat' in far));
+  assert.ok(!('spread' in far));
+  assert.deepEqual(far.comparison, { reference: { runs: 2, lowest: 0, highest: 1, median: 0.5 }, own: null, gap: null, verdict: null, reason: 'fewer than 3 runs' });
+  assert.deepEqual(near.lenses['3a'].spread, { runs: 2, lowest: 0, highest: 1, median: 0.5 });
   // far's one repeat against both of near's: near raised 2 rows then 1, and far raised the a.js:40 one each time.
   assert.deepEqual(far.vsReference, { raised: 2, of: 3 });
   assert.deepEqual(r.json.arms.control.lenses['3a'].vsReference, { raised: 0, of: 3 });
   assert.equal(r.json.unidentifiedAgents, 0);
+});
+
+test('AC3.1/AC3.2: a lens at repeat=3 prints spread and a comparison against the reference arm\'s same lens', async () => {
+  const x = await extracted('repeat', [], ['--arm', 'name=near,profile=fast,repeat=3', '--arm', 'name=far,profile=fast,repeat=3']);
+  // First passes are 3a-a and 3a-b (of 2 per repeat): near catches both, then only 3a-a, then only 3a-b.
+  const nearCatches = { 1: ['3a-a', '3a-b'], 2: ['3a-a'], 3: ['3a-b'] };
+  const r = await scoreReviews(x, workflow(x, ({ arm, repeat, prompt, slot }) => {
+    if (prompt.lens !== '3a') return 'No findings.';
+    return arm.name === 'far' || nearCatches[repeat].includes(slot) ? table(rowAt('src/a.js', 13)) : 'No findings.';
+  }));
+  assert.equal(r.code, 0, r.deps.errs.join('\n'));
+  const near = r.json.arms.near.lenses['3a'];
+  const far = r.json.arms.far.lenses['3a'];
+  assert.deepEqual(near.byRepeat, { 1: { caught: 2, of: 2 }, 2: { caught: 1, of: 2 }, 3: { caught: 1, of: 2 } });
+  assert.deepEqual(near.spread, { runs: 3, lowest: 0.5, highest: 1, median: 0.5 });
+  assert.equal(near.comparison, null);
+  assert.deepEqual(far.comparison, { reference: near.spread, own: { runs: 3, lowest: 1, highest: 1, median: 1 }, gap: 0.5, verdict: 'no difference' });
+});
+
+test('a repeat with no judged first pass is left out of the lens spread', async () => {
+  const x = await extracted('repeat', [], ['--arm', 'name=near,profile=fast,repeat=3', '--arm', 'name=far,profile=fast,repeat=3']);
+  const r = await scoreReviews(x, workflow(x, ({ arm, repeat, prompt }) => {
+    if (arm.name === 'near' && repeat === 3) return undefined;
+    return prompt.lens === '3a' ? table(rowAt('src/a.js', 13)) : 'No findings.';
+  }));
+  assert.equal(r.code, 3);
+  const near = r.json.arms.near.lenses['3a'];
+  assert.deepEqual(near.spread, { runs: 2, lowest: 1, highest: 1, median: 1 });
+});
+
+test('a lens the reference arm lacks compares against null', async () => {
+  const x0 = await extracted('repeat', [], ['--arm', 'name=near,profile=fast,repeat=3', '--arm', 'name=far,profile=fast,repeat=3']);
+  const lens = x0.manifest.arms[1].prompts.map((p) => p.lens).find((l) => l !== '3a');
+  assert.ok(lens, 'the fixture has a second lens');
+  const copy = path.join(root, 'ref-lacks-lens');
+  fs.cpSync(x0.out, copy, { recursive: true });
+  const manifest = JSON.parse(fs.readFileSync(path.join(copy, REVIEWS_MANIFEST_FILE), 'utf8'));
+  manifest.arms[0].prompts = manifest.arms[0].prompts.filter((p) => p.lens !== lens);
+  fs.writeFileSync(path.join(copy, REVIEWS_MANIFEST_FILE), JSON.stringify(manifest));
+  const x = { ...x0, out: copy, manifest };
+  const r = await scoreReviews(x, workflow(x, () => 'No findings.'));
+  assert.equal(r.code, 0, r.deps.errs.join('\n'));
+  assert.ok(!(lens in r.json.arms.near.lenses));
+  const far = r.json.arms.far.lenses[lens];
+  assert.deepEqual(far.comparison, { reference: null, own: { runs: 3, lowest: 0, highest: 0, median: 0 }, gap: null, verdict: null, reason: 'fewer than 3 runs' });
 });
 
 test('an unknown --reference exits 2 and a malformed manifest exits 1', async () => {
