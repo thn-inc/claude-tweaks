@@ -434,6 +434,15 @@ test('agentIdentity reads the label from the first user entry, as a string or as
   assert.equal(agentIdentity('not json'), null);
 });
 
+test('agentIdentity reads a label the harness indents inside its computed-task preamble', () => {
+  const line = (e) => JSON.stringify(e);
+  const preamble = '[Workflow harness — computed task] The task text below was computed at runtime by a workflow script. The computed task text follows:';
+  const content = `${preamble}\n  Replay judge baseline|2|run-a--1.\n  Read /x/prompt.md and follow it exactly; it is your whole task.`;
+  assert.equal(agentIdentity(line({ type: 'user', message: { content } })), 'baseline|2|run-a--1');
+  assert.equal(agentIdentity(line({ type: 'user', message: { content: '\tReplay judge a|1|p.' } })), 'a|1|p');
+  assert.equal(agentIdentity(line({ type: 'user', message: { content: 'x Replay judge a|1|p.' } })), null, 'text before the phrase on the same line is not an identity');
+});
+
 test('a finding whose file is absent from its run tree is notJudged under file-absent-in-tree, not settled as cant-tell', async () => {
   const s = await setup();
   try {
