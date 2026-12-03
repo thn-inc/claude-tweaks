@@ -39,8 +39,8 @@ const failed = (r) => r.failure !== null || r.status !== null;
 const why = (r) => oneLine(r.error || r.failure || `HTTP ${r.status}`);
 const refused = (what, r) => new GithubError(what, why(r), { status: r.status, failure: r.failure });
 
-function must(github, what, args) {
-  const r = github.api(args);
+function must(github, what, args, call) {
+  const r = github.api(args, call);
   if (failed(r)) throw refused(what, r);
   return r.stdout;
 }
@@ -72,7 +72,7 @@ function viewerLogin(github, slug) {
   if (typeof github.login === 'function') return github.login(slug);
   if (viewers.has(github)) return viewers.get(github);
   const what = 'the engine\'s own account';
-  const j = obj(what, json(what, must(github, what, ['user'])));
+  const j = obj(what, json(what, must(github, what, ['user'], 'read the engine\'s own account')));
   if (typeof j.login !== 'string' || j.login === '') throw new GithubError(what, 'GitHub reported no login');
   viewers.set(github, j.login);
   return j.login;
@@ -86,14 +86,14 @@ function findOpenPull(github, slug, branch) {
   checkSlug(slug);
   const what = `open pull request of ${branch} in ${slug}`;
   const [owner] = slug.split('/');
-  const list = json(what, must(github, what, [`repos/${slug}/pulls?state=open&head=${enc(`${owner}:${branch}`)}`]));
+  const list = json(what, must(github, what, [`repos/${slug}/pulls?state=open&head=${enc(`${owner}:${branch}`)}`], 'find an open pull request'));
   if (!Array.isArray(list)) throw new GithubError(what, 'GitHub answered with something that is not a list');
   return list.length === 0 ? null : pullShape(list[0]);
 }
 
 function openPull(github, slug, { branch, base, title, body }) {
   checkSlug(slug);
-  const r = github.api(['--method', 'POST', `repos/${slug}/pulls`, '-f', `title=${title}`, '-f', `body=${body}`, '-f', `head=${branch}`, '-f', `base=${base}`, '-F', 'draft=false']);
+  const r = github.api(['--method', 'POST', `repos/${slug}/pulls`, '-f', `title=${title}`, '-f', `body=${body}`, '-f', `head=${branch}`, '-f', `base=${base}`, '-F', 'draft=false'], 'open a pull request');
   if (failed(r)) return { ok: false, detail: `open pull request: ${why(r)}` };
   let j;
   try { j = JSON.parse(r.stdout); } catch { return { ok: false, detail: 'open pull request: GitHub answered with text that is not JSON' }; }
@@ -104,7 +104,7 @@ function openPull(github, slug, { branch, base, title, body }) {
 function pull(github, slug, n) {
   checkSlug(slug);
   const what = `pull request ${slug}#${n}`;
-  const j = obj(what, json(what, must(github, what, [`repos/${slug}/pulls/${num(n)}`])));
+  const j = obj(what, json(what, must(github, what, [`repos/${slug}/pulls/${num(n)}`], 'read a pull request')));
   if (j.state !== 'open' && j.state !== 'closed') throw new GithubError(what, `GitHub answered with the state ${oneLine(JSON.stringify(j.state))}`);
   const mb = actor(j.merged_by);
   return {
@@ -128,7 +128,7 @@ function pullFiles(github, slug, n) {
   checkSlug(slug);
   const what = `files of ${slug}#${n}`;
   const out = [];
-  for (const f of lines(what, must(github, what, [`repos/${slug}/pulls/${num(n)}/files`, '--paginate', '-q', '.[]']))) {
+  for (const f of lines(what, must(github, what, [`repos/${slug}/pulls/${num(n)}/files`, '--paginate', '-q', '.[]'], 'list the files of a pull request'))) {
     const patch = typeof f.patch === 'string' ? f.patch : '';
     // the blob sha stands for the content when GitHub gives no patch (a binary file, a very large diff)
     const sha = typeof f.sha === 'string' && f.sha !== '' ? f.sha : null;
@@ -140,7 +140,7 @@ function pullFiles(github, slug, n) {
 
 function closePull(github, slug, n) {
   checkSlug(slug);
-  const r = github.api(['--method', 'PATCH', `repos/${slug}/pulls/${num(n)}`, '-f', 'state=closed']);
+  const r = github.api(['--method', 'PATCH', `repos/${slug}/pulls/${num(n)}`, '-f', 'state=closed'], 'close a pull request');
   return failed(r) ? { ok: false, detail: `close pull request: ${why(r)}` } : { ok: true };
 }
 
@@ -152,7 +152,7 @@ function closePull(github, slug, n) {
 // says merged with no sha (the merge may have gone through).
 function squashMerge(github, slug, n, { sha, title }) {
   checkSlug(slug);
-  const r = github.api(['--method', 'PUT', `repos/${slug}/pulls/${num(n)}/merge`, '-f', 'merge_method=squash', '-f', `sha=${sha}`, '-f', `commit_title=${title}`]);
+  const r = github.api(['--method', 'PUT', `repos/${slug}/pulls/${num(n)}/merge`, '-f', 'merge_method=squash', '-f', `sha=${sha}`, '-f', `commit_title=${title}`], 'squash merge a pull request');
   if (failed(r)) {
     const said = (code) => r.status === code || new RegExp(`\\bHTTP ${code}\\b`).test(String(r.error || ''));
     const m = /\bHTTP (\d{3})\b/.exec(String(r.error || ''));
@@ -173,7 +173,7 @@ function runsFor(github, slug, { workflow, headSha }) {
   checkSlug(slug);
   const what = `runs of ${workflow} for ${headSha} in ${slug}`;
   checkName(what, 'workflow', workflow);
-  const j = obj(what, json(what, must(github, what, [`repos/${slug}/actions/workflows/${enc(workflow)}/runs?head_sha=${enc(headSha)}&per_page=100`])));
+  const j = obj(what, json(what, must(github, what, [`repos/${slug}/actions/workflows/${enc(workflow)}/runs?head_sha=${enc(headSha)}&per_page=100`], 'find the CI runs of a commit')));
   if (!Array.isArray(j.workflow_runs)) throw new GithubError(what, 'GitHub answered without a run list');
   return j.workflow_runs.map((r) => ({ id: r.id, event: r.event, status: r.status, conclusion: r.conclusion || null, headSha: r.head_sha, createdAt: r.created_at }));
 }
@@ -181,7 +181,7 @@ function runsFor(github, slug, { workflow, headSha }) {
 function jobsOf(github, slug, runId) {
   checkSlug(slug);
   const what = `jobs of run ${runId} in ${slug}`;
-  return lines(what, must(github, what, [`repos/${slug}/actions/runs/${num(runId)}/jobs`, '--paginate', '-q', '.jobs[]']))
+  return lines(what, must(github, what, [`repos/${slug}/actions/runs/${num(runId)}/jobs`, '--paginate', '-q', '.jobs[]'], 'read the result of a named job'))
     .map((j) => ({ id: j.id, name: j.name, status: j.status, conclusion: j.conclusion || null }));
 }
 
@@ -190,8 +190,8 @@ function jobsOf(github, slug, runId) {
 function jobLog(github, slug, jobId, max) {
   checkSlug(slug);
   const p = `repos/${slug}/actions/jobs/${num(jobId)}/logs`;
-  let r = github.api(['--allow-escape-sequences', p]);
-  if (failed(r) && /unknown flag|unknown shorthand flag/i.test(String(r.error || ''))) r = github.api([p]);
+  let r = github.api(['--allow-escape-sequences', p], 'read the output of a failing job');
+  if (failed(r) && /unknown flag|unknown shorthand flag/i.test(String(r.error || ''))) r = github.api([p], 'read the output of a failing job');
   if (failed(r) || typeof r.stdout !== 'string') return '';
   const text = r.stdout.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b/g, '');
   if (!(max > 0)) return '';
@@ -202,7 +202,7 @@ function branchHead(github, slug, branch) {
   checkSlug(slug);
   const what = `head of ${branch} in ${slug}`;
   checkName(what, 'branch', branch);
-  const j = obj(what, json(what, must(github, what, [`repos/${slug}/git/ref/heads/${encodePath(branch)}`])));
+  const j = obj(what, json(what, must(github, what, [`repos/${slug}/git/ref/heads/${encodePath(branch)}`], 'read a branch head')));
   if (!j.object || typeof j.object.sha !== 'string') throw new GithubError(what, 'GitHub answered without a sha');
   return j.object.sha;
 }
@@ -212,7 +212,7 @@ function deleteBranch(github, slug, branch) {
   checkSlug(slug);
   const bad = badName(branch);
   if (bad) return { ok: false, detail: `delete branch: the branch ${oneLine(JSON.stringify(branch))} ${bad}` };
-  const r = github.api(['--method', 'DELETE', `repos/${slug}/git/refs/heads/${encodePath(branch)}`]);
+  const r = github.api(['--method', 'DELETE', `repos/${slug}/git/refs/heads/${encodePath(branch)}`], 'delete a branch');
   if (!failed(r)) return { ok: true };
   if (r.status === 404 || (r.status === 422 && /Reference does not exist/i.test(String(r.error || '')))) return { ok: true };
   return { ok: false, detail: `delete branch ${branch}: ${why(r)}` };
@@ -221,7 +221,7 @@ function deleteBranch(github, slug, branch) {
 function issueEvents(github, slug, n) {
   checkSlug(slug);
   const what = `events of ${slug}#${n}`;
-  return lines(what, must(github, what, [`repos/${slug}/issues/${num(n)}/events`, '--paginate', '-q', '.[]']))
+  return lines(what, must(github, what, [`repos/${slug}/issues/${num(n)}/events`, '--paginate', '-q', '.[]'], 'read the history of an issue'))
     .map((e) => ({
       id: e.id, event: e.event, label: e.label && typeof e.label.name === 'string' ? e.label.name : null, actor: actor(e.actor), createdAt: e.created_at,
       ...(typeof e.commit_id === 'string' && e.commit_id !== '' ? { commitId: e.commit_id } : {}),
@@ -239,7 +239,7 @@ function closingPull(github, slug, n) {
   const last = lastClosed(closed);
   if (last === null) return null;
   const what = `pull requests of commit ${last.commitId} in ${slug}`;
-  const list = json(what, must(github, what, [`repos/${slug}/commits/${enc(last.commitId)}/pulls`]));
+  const list = json(what, must(github, what, [`repos/${slug}/commits/${enc(last.commitId)}/pulls`], 'find the pull request of a commit'));
   if (!Array.isArray(list)) throw new GithubError(what, 'GitHub answered with something that is not a list');
   const hit = list.find((p) => p && p.merge_commit_sha === last.commitId && Number.isInteger(p.number));
   return hit ? hit.number : null;
@@ -250,7 +250,7 @@ function pullDiff(github, slug, n, max) {
   checkSlug(slug);
   const what = `diff of ${slug}#${n}`;
   if (!Number.isInteger(max) || max < 0) throw new GithubError(what, `the cap ${oneLine(JSON.stringify(max))} is not a non-negative integer`);
-  const out = String(must(github, what, [`repos/${slug}/pulls/${num(n)}`, '-H', 'Accept: application/vnd.github.diff']));
+  const out = String(must(github, what, [`repos/${slug}/pulls/${num(n)}`, '-H', 'Accept: application/vnd.github.diff'], 'read the diff of a pull request'));
   const buf = Buffer.from(out);
   if (buf.length <= max) return { text: out, cut: false };
   // a cut inside a multi-byte character backs up to that character's first byte (a continuation byte is 10xxxxxx)
@@ -274,7 +274,7 @@ function proposeFileChange(github, slug, { base, branch, path: file, edit, messa
   const open = findOpenPull(github, slug, branch);
   if (open) return { pr: open.number, url: open.url, reused: true };
   const baseSha = branchHead(github, slug, base);
-  const made = github.api(['--method', 'POST', `repos/${slug}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${baseSha}`]);
+  const made = github.api(['--method', 'POST', `repos/${slug}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${baseSha}`], 'create a branch');
   let existed = false;
   if (failed(made)) {
     // 422 means both "already exists" and a ruleset refusal: only a re-read of the branch tells them apart
@@ -287,7 +287,7 @@ function proposeFileChange(github, slug, { base, branch, path: file, edit, messa
   }
   const at = `repos/${slug}/contents/${encodePath(file)}`;
   const readAt = (ref) => {
-    const r = obj(what, json(what, must(github, what, [`${at}?ref=${enc(ref)}`])));
+    const r = obj(what, json(what, must(github, what, [`${at}?ref=${enc(ref)}`], 'read a file on a branch')));
     if (typeof r.sha !== 'string' || typeof r.content !== 'string') throw new GithubError(what, 'GitHub answered without the file content');
     return { sha: r.sha, text: Buffer.from(r.content, 'base64').toString('utf8') };
   };
@@ -309,7 +309,7 @@ function proposeFileChange(github, slug, { base, branch, path: file, edit, messa
     if (next === null || next === onBranch.text) noChange();
   }
   if (!committed) {
-    const put = github.api(['--method', 'PUT', at, '-f', `message=${message}`, '-f', `content=${Buffer.from(next, 'utf8').toString('base64')}`, '-f', `sha=${onBranch.sha}`, '-f', `branch=${branch}`]);
+    const put = github.api(['--method', 'PUT', at, '-f', `message=${message}`, '-f', `content=${Buffer.from(next, 'utf8').toString('base64')}`, '-f', `sha=${onBranch.sha}`, '-f', `branch=${branch}`], 'write a file on a branch');
     if (failed(put)) throw refused(what, put);
   }
   const pr = openPull(github, slug, { branch, base, title, body });
@@ -323,7 +323,7 @@ function comments(github, slug, n, { after = 0 } = {}) {
   checkSlug(slug);
   const what = `comments of ${slug}#${n}`;
   const time = (v) => (typeof v === 'string' && v !== '' ? v : null);
-  return lines(what, must(github, what, [`repos/${slug}/issues/${num(n)}/comments`, '--paginate', '-q', '.[]']))
+  return lines(what, must(github, what, [`repos/${slug}/issues/${num(n)}/comments`, '--paginate', '-q', '.[]'], 'read the comments of an issue'))
     .filter((c) => c.id > after)
     .sort((a, b) => a.id - b.id)
     .map((c) => {
@@ -337,7 +337,7 @@ function comments(github, slug, n, { after = 0 } = {}) {
 
 function postComment(github, slug, n, body) {
   checkSlug(slug);
-  const r = github.api(['--method', 'POST', `repos/${slug}/issues/${num(n)}/comments`, '-f', `body=${body}`]);
+  const r = github.api(['--method', 'POST', `repos/${slug}/issues/${num(n)}/comments`, '-f', `body=${body}`], 'comment on an issue');
   if (failed(r)) return { ok: false, detail: `comment: ${why(r)}` };
   let id = null;
   try { const j = JSON.parse(r.stdout); if (j && Number.isInteger(j.id)) id = j.id; } catch { /* posted; no id to report */ }
@@ -348,14 +348,14 @@ function removeLabel(github, slug, n, label) {
   checkSlug(slug);
   const bad = badName(label, { whole: true });
   if (bad) return { ok: false, detail: `remove label: the label ${oneLine(JSON.stringify(label))} ${bad}` };
-  const r = github.api(['--method', 'DELETE', `repos/${slug}/issues/${num(n)}/labels/${enc(label)}`]);
+  const r = github.api(['--method', 'DELETE', `repos/${slug}/issues/${num(n)}/labels/${enc(label)}`], 'remove a label');
   if (!failed(r) || r.status === 404) return { ok: true };
   return { ok: false, detail: `remove label ${label}: ${why(r)}` };
 }
 
 function reopenIssue(github, slug, n) {
   checkSlug(slug);
-  const r = github.api(['--method', 'PATCH', `repos/${slug}/issues/${num(n)}`, '-f', 'state=open']);
+  const r = github.api(['--method', 'PATCH', `repos/${slug}/issues/${num(n)}`, '-f', 'state=open'], 'reopen an issue');
   return failed(r) ? { ok: false, detail: `reopen issue: ${why(r)}` } : { ok: true };
 }
 
@@ -363,7 +363,7 @@ function addLabel(github, slug, n, label) {
   checkSlug(slug);
   const bad = badName(label, { whole: true });
   if (bad) return { ok: false, detail: `add label: the label ${oneLine(JSON.stringify(label))} ${bad}` };
-  const r = github.api(['--method', 'POST', `repos/${slug}/issues/${num(n)}/labels`, '-f', `labels[]=${label}`]);
+  const r = github.api(['--method', 'POST', `repos/${slug}/issues/${num(n)}/labels`, '-f', `labels[]=${label}`], 'add a label');
   return failed(r) ? { ok: false, detail: `add label ${label}: ${why(r)}` } : { ok: true };
 }
 
@@ -373,7 +373,7 @@ function addLabel(github, slug, n, label) {
 function permissionOf(github, slug, login, { throwOnRefusal = false } = {}) {
   checkSlug(slug);
   if (badName(login)) return null;
-  const r = github.api([`repos/${slug}/collaborators/${enc(login)}/permission`]);
+  const r = github.api([`repos/${slug}/collaborators/${enc(login)}/permission`], 'read a commenter\'s permission');
   if (failed(r)) {
     if (throwOnRefusal) throw refused(`permission of ${login} in ${slug}`, r);
     return null;
@@ -391,7 +391,7 @@ function permissionOf(github, slug, login, { throwOnRefusal = false } = {}) {
 // The `full_name` of every repository the installation token can see.
 function visibleRepositories(github) {
   const what = 'the repositories the token can see';
-  return lines(what, must(github, what, ['installation/repositories?per_page=100', '--paginate', '-q', '.repositories[]']))
+  return lines(what, must(github, what, ['installation/repositories?per_page=100', '--paginate', '-q', '.repositories[]'], 'list the repositories a token sees'))
     .map((r) => r.full_name).filter((n) => typeof n === 'string');
 }
 
@@ -400,7 +400,7 @@ function branchRules(github, slug, branch) {
   checkSlug(slug);
   const what = `rules of ${branch} in ${slug}`;
   checkName(what, 'branch', branch);
-  return lines(what, must(github, what, [`repos/${slug}/rules/branches/${encodePath(branch)}?per_page=100`, '--paginate', '-q', '.[]']))
+  return lines(what, must(github, what, [`repos/${slug}/rules/branches/${encodePath(branch)}?per_page=100`, '--paginate', '-q', '.[]'], 'read the rules of a branch'))
     .map((r) => ({
       type: typeof r.type === 'string' ? r.type : String(r.type),
       parameters: r.parameters && typeof r.parameters === 'object' ? r.parameters : {},
@@ -413,7 +413,7 @@ function branchProtected(github, slug, branch) {
   checkSlug(slug);
   const what = `branch ${branch} in ${slug}`;
   checkName(what, 'branch', branch);
-  const r = github.api([`repos/${slug}/branches/${encodePath(branch)}`]);
+  const r = github.api([`repos/${slug}/branches/${encodePath(branch)}`], 'read a branch');
   if (failed(r)) {
     if (r.status === 404) return false;
     throw refused(what, r);
@@ -426,12 +426,18 @@ const BYPASS_MODES = new Set(['always', 'pull_requests_only', 'never']);
 function rulesetBypass(github, slug, id) {
   checkSlug(slug);
   const what = `ruleset ${id} in ${slug}`;
-  const j = obj(what, json(what, must(github, what, [`repos/${slug}/rulesets/${num(id)}`])));
+  const j = obj(what, json(what, must(github, what, [`repos/${slug}/rulesets/${num(id)}`], 'read a ruleset')));
   return BYPASS_MODES.has(j.current_user_can_bypass) ? j.current_user_can_bypass : 'never';
 }
 
+// Whether `actor` is the engine's own identity in `slug`: the client's answer; a client with no isEngine is a defect.
+function isEngine(github, slug, actor) {
+  if (typeof github.isEngine !== 'function') throw new TypeError('github.isEngine is not a function');
+  return github.isEngine(actor, slug);
+}
+
 module.exports = {
-  visibleRepositories, branchRules, branchProtected, rulesetBypass,
+  isEngine, visibleRepositories, branchRules, branchProtected, rulesetBypass,
   must, json, viewerLogin, findOpenPull, openPull, pull, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
   branchHead, deleteBranch, issueEvents, lastClosed, closingPull, pullDiff, proposeFileChange, comments, postComment, removeLabel, reopenIssue, addLabel, permissionOf,
 };

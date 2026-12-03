@@ -1261,6 +1261,16 @@ test('checkGit: git\'s authentication failure after a remote call is the 401; an
   assert.strictEqual(other && other.message, REMOVED_401);
 });
 
+test('checkGit tells onCall how a named remote git call went', () => {
+  const seen = [];
+  const h = hubClient({ onCall: (call, outcome) => seen.push([call, outcome]) });
+  h.github.checkGit({ code: 0, stdout: '', stderr: '' }, h.github.gitEnv({ call: 'git ls-remote' }));
+  h.github.checkGit({ code: 1, stdout: '', stderr: 'fatal: boom\n' }, h.github.gitEnv({ call: 'git fetch' }));
+  const err = thrown(() => h.github.checkGit({ code: 128, stdout: '', stderr: 'fatal: Authentication failed for \'https://github.com/x/y.git/\'\n' }, h.github.gitEnv({ call: 'git push' })));
+  assert.ok(err instanceof claim.NoCredentialError);
+  assert.deepStrictEqual(seen, [['git ls-remote', 'ok'], ['git fetch', 'failed'], ['git push', 'refused']]);
+});
+
 test('keychainHolds with a keychain names it as the last argument', () => {
   const seen = [];
   const exec = (f, args) => { seen.push(args); return bad('not found', 44); };

@@ -1142,3 +1142,34 @@ test('AC18.1, AC18.2: a push refused by git\'s authentication failure on the hub
   // the control: both pushes carried the hub's token
   assert.deepStrictEqual(pushes.map((e) => e.GIT_CONFIG_VALUE_0), Array(2).fill(`Authorization: Basic ${Buffer.from(`x-access-token:${HUB_TOKEN}`).toString('base64')}`));
 });
+
+test('each remote git call names itself', (t) => {
+  const w = world(t);
+  const names = [];
+  const github = { ...w.github, gitEnv: ({ remote, call } = {}) => { if (remote) names.push(call); return w.github.gitEnv({ remote, call }); } };
+  const ctx = (workDir) => ({ exec: w.exec, github, workDir });
+  const r = ws.create({ exec: w.exec, github, slug: SLUG, itemDir: w.itemDir, number: 7, run: 1, baseRef: 'trunk' });
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'x\n');
+  const tree = ws.stageTree(ctx(r.workDir));
+  const done = ws.commitAndPush({ ...ctx(r.workDir), branch: r.branch, message: 'm', tree });
+  assert.deepStrictEqual([done.made, done.pushed], [true, true]);
+  ws.commitAndPush({ ...ctx(r.workDir), branch: r.branch, message: 'm', tree }); // the tree is HEAD's: the remote is asked
+  ws.finishCommit({ ...ctx(r.workDir), branch: r.branch, committing: { tree, parent: r.base } });
+  assert.deepStrictEqual(names, ['git clone', 'git push', 'git ls-remote', 'git fetch']);
+  names.length = 0;
+  ws.push({ ...ctx(r.workDir), branch: r.branch });
+  assert.deepStrictEqual(names, ['git push']);
+});
+
+test('a successful remote git call through a real client reports its call and ok to onCall', (t) => {
+  const w = world(t);
+  const seen = [];
+  const github = createGithub({
+    exec: (f, a, o) => (f === '/usr/bin/security' ? { code: 0, signal: null, stdout: `${TOKEN}\n`, stderr: '', error: null } : run(f, a, o)),
+    env: { PATH: process.env.PATH, HOME: w.home }, platform: 'darwin', host: HOST, onCall: (call, outcome) => seen.push([call, outcome]),
+  });
+  const r = ws.create({ exec: w.exec, github, slug: SLUG, itemDir: w.itemDir, number: 7, run: 1, baseRef: 'trunk' });
+  assert.deepStrictEqual(seen, [['git clone', 'ok']]);
+  ws.push({ exec: w.exec, github, workDir: r.workDir, branch: r.branch });
+  assert.deepStrictEqual(seen, [['git clone', 'ok'], ['git push', 'ok']]);
+});

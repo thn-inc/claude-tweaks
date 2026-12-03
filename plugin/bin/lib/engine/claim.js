@@ -429,12 +429,20 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
 
   // After a remote git call that failed (`env` is the gitEnv it ran with): git's authentication failure is GitHub's 401
   // and throws NoCredentialError as `api` does; anything else, and a call that carried no pick, returns.
+  // It also tells onCall how the named call went: 'ok' for exit 0, 'refused' for the 401, else 'failed'.
   function checkGit(r, env) {
     const picked = env && env.picked;
-    if (!picked || !r || r.code === 0) return;
+    if (!picked || !r) return;
+    const tell = (outcome) => {
+      if (picked.call === undefined) return;
+      try { onCall(picked.call, outcome); } catch { /* an observer never changes the call's outcome */ }
+    };
+    if (r.code === 0) { tell('ok'); return; }
     if (/could not read Username for '[^']*': terminal prompts disabled|Authentication failed for /.test(String(r.stderr || ''))) {
+      tell('refused');
       throw credentialRefusal({ status: 401, picked });
     }
+    tell('failed');
   }
 
   const refused = (what, r) => new GithubError(what, oneLine(r.error || r.failure || `HTTP ${r.status}`), { status: r.status, failure: r.failure });

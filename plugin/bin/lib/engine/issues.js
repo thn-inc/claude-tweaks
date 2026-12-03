@@ -14,7 +14,7 @@ const why = (r) => oneLine(r.error || r.failure || `HTTP ${r.status}`);
 // The issue's label names, every page: `--slurp` makes one array of pages, flattened and reduced to names here, once.
 function issueLabels(github, slug, number) {
   const what = `labels of ${slug}#${number}`;
-  const r = github.api(['--method', 'GET', `repos/${slug}/issues/${number}/labels`, '--paginate', '--slurp']);
+  const r = github.api(['--method', 'GET', `repos/${slug}/issues/${number}/labels`, '--paginate', '--slurp'], 'read the labels of an issue');
   if (failed(r)) throw new GithubError(what, why(r), { status: r.status, failure: r.failure });
   let pages;
   try { pages = JSON.parse(r.stdout); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
@@ -24,13 +24,13 @@ function issueLabels(github, slug, number) {
 
 // -> { ok: true } | { ok: false, detail }
 function postComment(github, slug, number, body) {
-  const r = github.api(['--method', 'POST', `repos/${slug}/issues/${number}/comments`, '-f', `body=${body}`]);
+  const r = github.api(['--method', 'POST', `repos/${slug}/issues/${number}/comments`, '-f', `body=${body}`], 'comment on an issue');
   return failed(r) ? { ok: false, detail: `the comment on #${number}: ${why(r)}` } : { ok: true };
 }
 
 // -> { ok: true } | { ok: false, detail }
 function closePull(github, slug, pr) {
-  const r = github.api(['--method', 'PATCH', `repos/${slug}/pulls/${pr}`, '-f', 'state=closed']);
+  const r = github.api(['--method', 'PATCH', `repos/${slug}/pulls/${pr}`, '-f', 'state=closed'], 'close a pull request');
   return failed(r) ? { ok: false, detail: `closing pull request #${pr}: ${why(r)}` } : { ok: true };
 }
 
@@ -48,7 +48,7 @@ function listOpenIssues(github, slug, { labels = [], limit = Infinity } = {}) {
   let total = 0;
   let cursor = null;
   for (let first = true; ; first = false) {
-    const r = github.api(['graphql', '-f', `query=${OPEN_ISSUES_QUERY(labels)}`, '-f', `owner=${owner}`, '-f', `name=${name}`, ...(cursor === null ? [] : ['-f', `endCursor=${cursor}`])]);
+    const r = github.api(['graphql', '-f', `query=${OPEN_ISSUES_QUERY(labels)}`, '-f', `owner=${owner}`, '-f', `name=${name}`, ...(cursor === null ? [] : ['-f', `endCursor=${cursor}`])], 'list open issues');
     if (failed(r)) throw new GithubError(what, why(r), { status: r.status, failure: r.failure });
     let page;
     try { page = JSON.parse(r.stdout); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
@@ -90,7 +90,7 @@ function grantHistory(github, slug, numbers, label) {
   for (let i = 0; i < numbers.length; i += HISTORY_BATCH) {
     const batch = numbers.slice(i, i + HISTORY_BATCH);
     const query = `query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ ${batch.map((n) => `i${n}: issue(number:${n}){ ${HISTORY_FIELDS} }`).join(' ')} } }`;
-    const r = github.api(['graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`]);
+    const r = github.api(['graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`], 'read the grant history');
     if (failed(r)) continue;
     let repository;
     try { repository = JSON.parse(r.stdout).data.repository; } catch { continue; }
