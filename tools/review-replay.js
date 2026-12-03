@@ -55,7 +55,8 @@
 // `confirmedRereview`; a slot whose
 // unit has no decisions.md adds to `confirmedMissingSource`, not to the recall; `rowsUnlocated` counts severity rows with
 // no path:line, which cannot raise a finding), the archived reviewers' rows they raised, the rows no archived reviewer
-// raised (`new`) and the reference arm's rows they also raised. `fidelity` per lens aggregates every control arm's recall of
+// raised (`new`) and the reference arm's rows they also raised. An arm at repeat > 1 also prints, per lens, `spread` (its
+// first-pass catch shares across repeats) and `comparison` against the reference arm's same lens. `fidelity` per lens aggregates every control arm's recall of
 // the archived rows, the figure an arm's numbers are read against; `fixture.byLens` repeats what the extraction selected
 // and excluded per lens (tools/review-replay/reviews-score.js). A reply that is missing, recorded at another effort than its
 // arm's, or not a lens report is notJudged; a `No findings` reply is a scored review with zero rows.

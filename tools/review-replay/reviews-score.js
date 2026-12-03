@@ -8,6 +8,7 @@
 const path = require('path');
 const { bump } = require('./util.js');
 const { replaySlots, readJson, stripTree, emptyCost, addCost } = require('./score.js');
+const { spreadOf, compareSpreads } = require('./spread.js');
 const { parseFindings, near } = require('./counterfactual.js');
 const { parseLensReport, parseTaskVerdict, SEVERITIES, locationMatches } = require('../pipeline-cost-report/reviews.js');
 const { walkReviewItems } = require('../pipeline-cost-report/guards.js');
@@ -53,6 +54,7 @@ function lensEntry(arm, reference) {
     new: 0,
     vsReference: arm.name === reference ? null : { raised: 0, of: 0 },
     fidelity: null,
+    comparison: null,
   };
   if (arm.repeat > 1) {
     entry.byRepeat = {};
@@ -161,6 +163,22 @@ function scoreReviews(opts, deps) {
           v.raised += caughtBy(refRows, rows);
         }
       }
+    }
+  }
+
+  // The spread of a lens's first-pass catch share over its repeats; the verdict needs enough runs on both sides.
+  for (const a of Object.values(arms)) {
+    for (const L of Object.values(a.lenses)) {
+      if (L.byRepeat) L.spread = spreadOf(Object.values(L.byRepeat).filter((b) => b.of > 0).map((b) => b.caught / b.of));
+    }
+  }
+  for (const arm of manifest.arms) {
+    if (arm.name === reference) continue;
+    for (const [lens, L] of Object.entries(arms[arm.name].lenses)) {
+      const refLens = arms[reference].lenses[lens];
+      const refSpread = (refLens && refLens.spread) || null;
+      const own = L.spread || null;
+      L.comparison = { reference: refSpread, own, ...compareSpreads(own, refSpread) };
     }
   }
 

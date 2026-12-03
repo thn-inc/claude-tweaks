@@ -303,10 +303,30 @@ test('archived, new, vsReference, byRepeat and cost per arm', async () => {
   assert.deepEqual(near.recordedEffort, { unrecorded: 2 });
   const far = r.json.arms.far.lenses['3a'];
   assert.ok(!('byRepeat' in far));
+  assert.ok(!('spread' in far));
+  assert.deepEqual(far.comparison, { reference: { runs: 2, lowest: 0, highest: 1, median: 0.5 }, own: null, gap: null, verdict: null, reason: 'fewer than 3 runs' });
+  assert.deepEqual(near.lenses['3a'].spread, { runs: 2, lowest: 0, highest: 1, median: 0.5 });
   // far's one repeat against both of near's: near raised 2 rows then 1, and far raised the a.js:40 one each time.
   assert.deepEqual(far.vsReference, { raised: 2, of: 3 });
   assert.deepEqual(r.json.arms.control.lenses['3a'].vsReference, { raised: 0, of: 3 });
   assert.equal(r.json.unidentifiedAgents, 0);
+});
+
+test('AC3.1/AC3.2: a lens at repeat=3 prints spread and a comparison against the reference arm\'s same lens', async () => {
+  const x = await extracted('repeat', [], ['--arm', 'name=near,profile=fast,repeat=3', '--arm', 'name=far,profile=fast,repeat=3']);
+  // First passes are 3a-a and 3a-b (of 2 per repeat): near catches both, then only 3a-a, then only 3a-b.
+  const nearCatches = { 1: ['3a-a', '3a-b'], 2: ['3a-a'], 3: ['3a-b'] };
+  const r = await scoreReviews(x, workflow(x, ({ arm, repeat, prompt, slot }) => {
+    if (prompt.lens !== '3a') return 'No findings.';
+    return arm.name === 'far' || nearCatches[repeat].includes(slot) ? table(rowAt('src/a.js', 13)) : 'No findings.';
+  }));
+  assert.equal(r.code, 0, r.deps.errs.join('\n'));
+  const near = r.json.arms.near.lenses['3a'];
+  const far = r.json.arms.far.lenses['3a'];
+  assert.deepEqual(near.byRepeat, { 1: { caught: 2, of: 2 }, 2: { caught: 1, of: 2 }, 3: { caught: 1, of: 2 } });
+  assert.deepEqual(near.spread, { runs: 3, lowest: 0.5, highest: 1, median: 0.5 });
+  assert.equal(near.comparison, null);
+  assert.deepEqual(far.comparison, { reference: near.spread, own: { runs: 3, lowest: 1, highest: 1, median: 1 }, gap: 0.5, verdict: 'no difference' });
 });
 
 test('an unknown --reference exits 2 and a malformed manifest exits 1', async () => {
