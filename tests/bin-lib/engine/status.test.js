@@ -837,7 +837,7 @@ function putToken(dir, slug, change = (o) => o, { mode = 0o600, text } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const obj = change({ ...example('github-token.json'), host: GH, repo: slug, login: LOGIN, token: FAKE_TOKEN, expiresAt: '2026-12-09T12:41:30Z' });
   fs.writeFileSync(file, text !== undefined ? text : JSON.stringify(obj), { mode });
-  fs.chmodSync(file, mode);
+  fs.chmodSync(file, mode); // root-safe: sets the token file's mode past the umask, not a denial simulation
   return file;
 }
 function putReport(dir, { writtenAt = '2026-12-09T11:59:00Z', repos = {}, machine = 'enrolled' } = {}) {

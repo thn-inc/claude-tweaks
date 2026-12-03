@@ -273,7 +273,7 @@ const otherToken = (w, token) => {
   const file = paths.tokenFile(w.dir, HOST, OTHER);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(readText(paths.tokenFile(w.dir, HOST, SLUG))), repo: OTHER, token }), { mode: 0o600 });
-  fs.chmodSync(file, 0o600);
+  fs.chmodSync(file, 0o600); // root-safe: sets the token file's mode past the umask, not a denial simulation
 };
 
 test('keychain path: a closed blocker in another repository admits, an open one refuses as blocked; one gh read, one keychain read', async (t) => {

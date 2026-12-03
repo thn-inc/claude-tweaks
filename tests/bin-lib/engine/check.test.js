@@ -611,7 +611,7 @@ function writeHubToken(w, host = 'github.com') {
   const body = { v: 1, host, repo: SLUG, login: 'example-app[bot]', token: 'example-hub-token-not-real-0001', expiresAt: new Date(w.now + 60 * 60 * 1000).toISOString(), permissions: { actions: 'read', checks: 'read', contents: 'write', issues: 'write', metadata: 'read', pull_requests: 'write' } };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(body), { mode: 0o600 });
-  fs.chmodSync(file, 0o600);
+  fs.chmodSync(file, 0o600); // root-safe: sets the token file's mode past the umask, not a denial simulation
 }
 const hubFixture = (t) => {
   const w = world(t, { hub: true });

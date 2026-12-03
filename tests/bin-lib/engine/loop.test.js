@@ -1983,7 +1983,7 @@ function writeComToken(dir, slug, nowMs, patch = {}) {
   const body = { v: 1, host: 'github.com', repo: slug, login: 'example-app[bot]', token: W.HUB_TOKEN, expiresAt: new Date(nowMs + 60 * 60 * 1000).toISOString(), permissions: SIX, ...patch };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(body), { mode: 0o600 });
-  fs.chmodSync(file, 0o600);
+  fs.chmodSync(file, 0o600); // root-safe: sets the token file's mode past the umask, not a denial simulation
 }
 function writeReport(dir, writtenAtMs, repos) {
   fs.mkdirSync(paths.tokensDir(dir), { recursive: true });
