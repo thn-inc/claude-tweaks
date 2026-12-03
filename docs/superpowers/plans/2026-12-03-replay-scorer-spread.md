@@ -26,7 +26,7 @@ Scope keywords: vsReference, byRepeat
 ## Review Focus
 
 1. A repeat with no judged finding (every slot notJudged) — it has no share; it is left out of `spread` (`runs` counts only repeats with a share) and still listed in `byRepeat` with `judged: 0`, `share: null`. Pinned in Task 2.
-2. Floating-point at the boundary — `|gap|` exactly equal to the wider range must read `no difference`; tests use binary-exact values (multiples of 0.25). Pinned in Task 1.
+2. Floating-point at the boundary — `|gap|` equal to the wider range must read `no difference`, including non-binary-exact shares such as tenths (10 findings per repeat); the comparison carries a `1e-9` tolerance. Pinned in Task 1 with a tenths case.
 3. Even run count — median is the mean of the two middle values, not the lower one. Pinned in Task 1.
 4. The reference arm itself — carries `comparison: null` (mirrors `vsReference: null`), never a self-comparison. Pinned in Task 2 and Task 3.
 5. Unsorted input — `spreadOf` must not depend on the order repeats arrive in, and must not mutate its argument. Pinned in Task 1.
@@ -36,6 +36,7 @@ Scope keywords: vsReference, byRepeat
 ### Task 1: The comparison rule
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `tools/review-replay/spread.js`
@@ -53,13 +54,14 @@ Scope keywords: vsReference, byRepeat
   - worse: the same two swapped → `{ gap: -0.5, verdict: 'worse' }`.
   - no difference inside: candidate `spreadOf([0.5, 0.75, 1])` vs reference `spreadOf([0.25, 0.5, 0.75])` → `gap: 0.25`, `verdict: 'no difference'`.
   - boundary: candidate `spreadOf([1, 1, 1])` vs reference `spreadOf([0, 0.5, 0.5])` → `gap: 0.5`, wider range 0.5 → `verdict: 'no difference'`.
+  - boundary in tenths (floating point): candidate `spreadOf([0.9, 0.9, 0.9])` vs reference `spreadOf([0.3, 0.6, 0.6])` → `verdict: 'no difference'` (in node `0.9 - 0.6` is `0.30000000000000004` against a range of `0.3`; live runs over 10 findings give tenths).
   - fewer than 3 runs: candidate with 2 runs vs reference with 3 → `verdict: null`, `reason: 'fewer than 3 runs'`, `gap` a number; and `compareSpreads(null, spreadOf([1, 1, 1]))` → `{ gap: null, verdict: null, reason: 'fewer than 3 runs' }`.
 
 - [ ] **Step 2: Run to verify they fail**
 Run: `node --test tests/review-replay/spread.test.js`
 Expected: FAIL (`Cannot find module '../../tools/review-replay/spread'`)
 
-- [ ] **Step 3: Implement `spreadOf` and `compareSpreads` in `tools/review-replay/spread.js`** with a header comment in the style of its siblings (`// tools/review-replay/spread.js — …`), stating the rule once. Sort a copy for `spreadOf`.
+- [ ] **Step 3: Implement `spreadOf` and `compareSpreads` in `tools/review-replay/spread.js`** with a header comment in the style of its siblings (`// tools/review-replay/spread.js — …`), stating the rule once. Sort a copy for `spreadOf`. Compare `Math.abs(gap) <= wider + EPSILON` with a module constant `EPSILON = 1e-9`, so a gap equal to the range up to floating-point error reads `no difference`; `gap` itself is reported unrounded.
 
 - [ ] **Step 4: Run to verify they pass**
 Run: `node --test tests/review-replay/spread.test.js`
@@ -110,6 +112,7 @@ Expected: PASS, every test
 ### Task 3: Spread and comparison in `score-reviews`
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/review-replay/reviews-score.js` (`lensEntry`, the vsReference pairing and the final assembly, lines 40-185)
