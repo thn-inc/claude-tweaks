@@ -143,11 +143,21 @@ A run's worktree is the one its `run-state.json` names, or for an archived run t
 
 A result of fewer than ten records is thin: `baseline.json` says so, and the report shows the comparison as thin until the number is larger. `baseline.json` is written once, into the engine's folder on the maintainer's machine. It is never committed.
 
+## Scoring the briefs on the replay set
+
+Before the engine's first item, score its briefs, process data and short convention documents on past items whose outcome is known (#6390). Score them again after any change to one of them: the scoring stamp test fails until you do. Keep the replay set outside every repository. It is one folder per item, named by the issue number and holding `issue.md` (the issue text; its first `# ` heading is the title), `base` (one full commit id of this checkout, the state the item was built from) and `merged.diff` (the diff the item merged as). Each item is built, tested and reviewed by the engine's own steps in a throwaway clone at its base, and nothing is pushed. It runs only on a platform the engine's sandbox was proved on (`docs/engine-setup-measurements.md`). Run:
+
+```
+node tools/engine-replay-score.js {replay set}
+```
+
+Each item prints one JSON line. Compare the lines against the previous run's lines, which you also keep outside the repository. The harness decides nothing, so a cheaper brief that finds less shows up only in that comparison. When every item ran, the harness writes `plugin/engine/scored.json`. Commit it with the change it scored. A run where any item could not run writes no stamp and exits 1, naming each such item and its reason. The scoring line's keys and every reason an item cannot run are in `docs/journeys/score-the-briefs-on-the-replay-set-6390.md`.
+
 ## Switching the loop on
 
 The project card ships `engine: off`, and `merge-grants-from: 9999-12-31`, a date later than any grant can be, so every grant to merge is asked at Merge until the loop is on.
 
-When the identity, the weights file and the baseline are in place, edit `.claude-tweaks/project-card.yml`: set `engine: on`, and set `merge-grants-from` to that day (`{YYYY-MM-DD}`). Grants given on or after that day may merge without asking; earlier ones are still asked.
+When the identity, the weights file and the baseline are in place, and the briefs are scored, edit `.claude-tweaks/project-card.yml`: set `engine: on`, and set `merge-grants-from` to that day (`{YYYY-MM-DD}`). Grants given on or after that day may merge without asking; earlier ones are still asked.
 
 Make the change through a pull request a human merges. The card is on its own guarded list, so the engine never edits it and a merge-sensitive-paths check holds the pull request for review.
 

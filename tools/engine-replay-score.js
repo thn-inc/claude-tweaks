@@ -1,0 +1,239 @@
+#!/usr/bin/env node
+'use strict';
+// tools/engine-replay-score.js: scores the engine's process data on a replay set, and writes the scoring stamp
+// (plugin/engine/scored.json) only when every item ran (#6390). Run it after a change to the engine's process data, briefs
+// or convention documents, which is what the stamp test fails on:
+//
+//   node tools/engine-replay-score.js <replay set>
+//
+// The replay set is a folder outside this repository, one subfolder per item, named by the issue number. Each holds
+// `issue.md` (the issue text; its first `# ` heading is the title), `base` (one full commit id of this checkout, the
+// state the item was built from) and `merged.diff` (the diff the item merged as, from which the merged files are read).
+// An item is built, tested and reviewed by the engine's own steps in a throwaway clone at its base; nothing is pushed.
+//
+// Each item prints one JSON line on stdout as soon as it is known: either the scoring line, whose six keys are `item`,
+// `testsFirstTime` (the affected tests passed on Build's tree), `filesChanged`, `filesBesideMerged` (changed files the
+// merged diff did not touch), `tokens` (input, output, cache read and write, summed over Build and Review) and `findings`
+// (what Review found), plus `held` when the engine would have held the item after Build (a gap card, or no usable end
+// in its tries), which is scored all the same. A held Build that left no change at all is scored too: `testsFirstTime`
+// false, both file lists empty, Build's tokens, `findings` null (Review is not run on an empty diff) and `held` saying
+// "no change"; it counts as run for the stamp. Otherwise `{ "item": ..., "notRun": "<reason>" }`, for an item the harness
+// could not carry to a scoring line: an item folder that cannot be used (a name that is no issue number, a file that
+// cannot be read, an empty issue.md, a base that is no full commit id, a merged.diff that names no file); a clone that
+// fails, a base not in this checkout, or a base project card with no usable tests.affected; a Build worker that could
+// not start, was stopped, or printed nothing twice in a row, or whose tries ran out on a dead or stopped worker or a stream
+// cut short; a tree that cannot be staged; a convention document a trip back cannot hand over (not in this checkout, or
+// over the convention limit); a local commit that fails, or a test command that could not run or was stopped; a diff
+// over the review material limit, or a git diff that fails; a Review worker that gave no usable reply (it could not
+// start, was stopped, or none of its tries replied validly) or printed nothing twice in a row; and any other throw, named
+// by its step. A Build worker that changed nothing is scored; a Review worker that replied nothing usable is not run.
+// The stamp says the files were scored, not that the
+// result was acceptable: the maintainer compares these lines against the previous run's lines, which are kept outside the
+// repository. Everything printed passes the path scrubber, so no absolute path to the replay set, the scratch directory,
+// the checkout or the home directory is printed.
+//
+// The workers get today's convention documents and briefs, while the code they work on is the replay commit's. An older
+// base may lack docs/workers/, and a worker told to read one reads the text handed to it in its material.
+//
+// Exit codes: 0 every item ran and the stamp was written; 1 an item could not run, the replay set cannot be read or is empty, the
+// platform has no sandbox, the run was stopped, or the stamp could not be written (no stamp then); 2 usage. Seam: run(argv, deps), where deps holds stdout, stderr, platform, homeDir, now, rename, signals, root and scoreItem.
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { PROBED_PLATFORMS } = require('../plugin/bin/lib/engine/sandbox');
+const { loadProcess, parseProjectCard } = require('../plugin/bin/lib/engine/shapes');
+const { modelsFor } = require('../plugin/bin/lib/engine/admit');
+const { parsePolicyModelConfig } = require('../plugin/bin/lib/model-profiles/policy-fragment');
+const { readReplaySet } = require('./engine-replay-score/replay-set');
+const { scoreItem, scrubOf } = require('./engine-replay-score/score-item');
+const { writeStamp, scoredFiles, stampHash, STAMP_PATH } = require('./engine-replay-score/stamp');
+
+const ROOT = path.join(__dirname, '..');
+const USAGE = 'usage: node tools/engine-replay-score.js <replay set>';
+const NAME = 'engine-replay-score.js';
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
+const realDeps = () => ({
+  stdout: (s) => process.stdout.write(`${s}\n`),
+  stderr: (s) => process.stderr.write(`${s}\n`),
+  platform: process.platform,
+  homeDir: os.userInfo().homedir,
+  now: () => new Date(),
+  rename: fs.renameSync,
+  signals: process,
+  root: ROOT,
+  scoreItem,
+});
+
+class ScoreError extends Error {}
+
+// Renames the throwaway directory before it is removed: a process that outlived its worker can write by the old path
+// alone, and could otherwise lead a removal by path elsewhere. A failed rename removes nothing.
+function takeAway(dir, { homeDir, rename = fs.renameSync, where = 'the home directory' }) {
+  const taken = path.join(homeDir, `.ct-engine-replay-gone-${crypto.randomBytes(8).toString('hex')}`);
+  try {
+    rename(dir, taken);
+  } catch {
+    return `the throwaway directory could not be taken away and was left in ${where}`;
+  }
+  try {
+    fs.rmSync(taken, { recursive: true, force: true, maxRetries: 3 });
+    return null;
+  } catch {
+    return `the throwaway directory could not be removed and was left in ${where}`;
+  }
+}
+
+// The scored files' names and hash. A file that cannot be read is the unsafe answer, never "unchanged": it throws a
+// ScoreError holding the kind alone, and the run writes no stamp.
+function scoredState(root) {
+  try {
+    const names = scoredFiles(root);
+    return { names, hash: stampHash(root, names) };
+  } catch (err) {
+    throw new ScoreError(`the scored files could not be read (${(err && (err.code || err.name)) || typeof err}); no stamp written`);
+  }
+}
+
+const firstLineOf = (err) => String((err && err.message) || (err && err.code) || err).split('\n')[0];
+
+function setupOf(root) {
+  const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+  const proc = loadProcess(path.join(root, 'plugin', 'engine', 'process.json'));
+  let policyText = '';
+  try {
+    policyText = read(path.join('.claude-tweaks', 'policy.yml'));
+  } catch (err) {
+    // No policy file: the defaults. A policy that is there but cannot be read is not scored on the defaults.
+    if (!err || err.code !== 'ENOENT') throw err;
+  }
+  const models = {};
+  for (const [step, value] of Object.entries(modelsFor(proc, parsePolicyModelConfig(policyText)))) {
+    const [model, effort = null] = value.split('/');
+    models[step] = { model, effort };
+  }
+  const card = parseProjectCard(read(path.join('.claude-tweaks', 'project-card.yml')));
+  return { proc, models, card };
+}
+
+async function run(argv, given = {}) {
+  const deps = { ...realDeps(), ...given };
+  if (argv.includes('--help') || argv.includes('-h')) {
+    deps.stdout(USAGE);
+    return 0;
+  }
+  if (argv.length !== 1 || argv[0].startsWith('-')) {
+    deps.stderr(USAGE);
+    return 2;
+  }
+  const replayDir = path.resolve(argv[0]);
+  const root = deps.root;
+  let scratch = null;
+  const scrubFor = () => scrubOf({ replayDir, scratch, home: deps.homeDir, root });
+  let scrub = scrubFor();
+  const say = (s) => deps.stdout(scrub(s));
+  const warn = (s) => deps.stderr(scrub(s));
+
+  const controller = new AbortController();
+  const onSignal = () => controller.abort('engine-restart');
+  for (const name of SIGNALS) deps.signals.on(name, onSignal);
+  let ran = 0;
+  let total = 0;
+  let finished = false;
+  let homeReal = deps.homeDir;
+  let startState = null;
+  try {
+    if (!PROBED_PLATFORMS.includes(deps.platform)) throw new ScoreError('the sandbox is not available on this platform');
+    let items;
+    try { ({ items } = readReplaySet(replayDir)); } catch { throw new ScoreError('the replay set cannot be read'); }
+    if (items.length === 0) throw new ScoreError('the replay set holds no items');
+    let setup;
+    try { setup = setupOf(root); } catch { throw new ScoreError('the process data, policy or project card cannot be read'); }
+    homeReal = fs.realpathSync(deps.homeDir);
+    // In the home directory, where tools/engine-measure.js and tools/engine-sandbox-proof.js make theirs: the sandbox
+    // rules (plugin/bin/lib/engine/sandbox.js) were proved with throwaway directories there. Probe again before moving it.
+    scratch = fs.mkdtempSync(path.join(homeReal, '.ct-engine-replay-'));
+    scrub = scrubFor();
+    total = items.length;
+    startState = scoredState(root);
+    for (const item of items) {
+      if (controller.signal.aborted) break;
+      let out;
+      if (item.notRun) {
+        out = { item: item.name, notRun: item.notRun };
+      } else {
+        let got;
+        try {
+          got = await deps.scoreItem({ item, root, scratch, proc: setup.proc, card: setup.card, models: setup.models, scrub,
+            deps: {}, signal: controller.signal });
+        } catch (err) {
+          got = { notRun: `the harness failed on this item: ${scrub(firstLineOf(err))}` };
+        }
+        out = got && got.line && !got.notRun ? got.line : { item: item.name, notRun: (got && got.notRun) || 'the harness gave no result' };
+      }
+      if (controller.signal.aborted) break;
+      if (!out.notRun) ran += 1;
+      say(JSON.stringify(out));
+      // An item's clone is a full checkout: take it away now, not at the end, so twenty items do not hold twenty clones.
+      const clone = path.join(scratch, 'items', `replay-${item.name}`);
+      if (fs.existsSync(clone)) {
+        const left = takeAway(clone, { homeDir: scratch, rename: deps.rename, where: 'the scratch directory' });
+        if (left) warn(`${NAME}: ${left}`);
+      }
+    }
+    finished = !controller.signal.aborted;
+  } catch (err) {
+    // The kind alone: a message can hold a local path, and what this prints is copied into a public document.
+    let why = `an unexpected error (${(err && (err.code || err.name)) || typeof err})`;
+    if (controller.signal.aborted) why = 'stopped by a signal';
+    else if (err instanceof ScoreError) why = err.message;
+    else if (err && err.code === 'SANDBOX_UNAVAILABLE') why = 'the sandbox is not available';
+    warn(`${NAME}: ${why}`);
+    finished = false;
+    total = -1;
+  } finally {
+    const left = scratch === null ? null : takeAway(scratch, { homeDir: homeReal, rename: deps.rename });
+    if (left) warn(`${NAME}: ${left}`);
+    for (const name of SIGNALS) deps.signals.off(name, onSignal);
+  }
+  if (total < 0) return 1;
+  if (!finished) {
+    warn(`${NAME}: stopped by a signal; no stamp written`);
+    return 1;
+  }
+  if (ran !== total) {
+    warn(`scored ${ran} of ${total} items; ${total - ran} could not run; no stamp written`);
+    return 1;
+  }
+  // The stamp says the files that were scored: a brief edited while the run took hours was not.
+  let endState;
+  try {
+    endState = scoredState(root);
+  } catch (err) {
+    warn(`${NAME}: ${err.message}`);
+    return 1;
+  }
+  if (startState && (startState.hash !== endState.hash || startState.names.join('\n') !== endState.names.join('\n'))) {
+    warn(`${NAME}: the scored files changed during the run; no stamp written`);
+    return 1;
+  }
+  try {
+    writeStamp(root, { items: total, date: deps.now().toISOString().slice(0, 10), state: endState });
+  } catch (err) {
+    warn(`${NAME}: the stamp could not be written (${(err && (err.code || err.name)) || typeof err})`);
+    return 1;
+  }
+  warn(`scored ${total} of ${total} items; stamp written to ${STAMP_PATH}`);
+  return 0;
+}
+
+module.exports = { run };
+
+if (require.main === module) {
+  run(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (err) => {
+    process.stderr.write(`${NAME}: an unexpected error (${(err && (err.code || err.name)) || typeof err})\n`);
+    process.exitCode = 1;
+  });
+}

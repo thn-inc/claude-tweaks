@@ -1,0 +1,657 @@
+'use strict';
+// Scoring one replay item: a clone at the item's base, the engine's Build step, the card's affected-test step and the
+// Review step, and one scoring line or a not-run reason. The git is real; the worker launcher and the test runner are
+// fakes passed through `deps`, so no worker or test command ever starts here.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const { scratchDir } = require('../helpers/tmp-dir');
+const { readText } = require('../helpers/read-skill');
+const { loadProcess, BRIEFS_DIR } = require('../../plugin/bin/lib/engine/shapes');
+const { scoreItem, scrubOf } = require('../../tools/engine-replay-score/score-item');
+
+const PROC = loadProcess();
+const MODELS = { implement: { model: 'sonnet', effort: 'medium' }, read: { model: 'opus', effort: 'medium' } };
+const CARD = { tests: { affected: 'node --test current', full: 'ci' }, conventions: [] };
+const BASE_CARD = 'card: 1\ntests:\n  affected: npm test\n  full: ci\n';
+const TOKENS = { input: 10, output: 2, cacheWrite: 3, cacheRead: 4 };
+const NOW = () => new Date('2026-12-01T12:00:00Z');
+const firstLine = (file) => readText(file).split('\n')[0];
+
+// The hermetic git environment of the fixture repositories, and a git call in `cwd` under it.
+const gitEnv = (home) => ({
+  PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.invalid',
+});
+const gitIn = (cwd, ...args) => execFileSync('git', ['-c', 'init.defaultBranch=main', '-c', 'commit.gpgsign=false', ...args], { cwd, env: gitEnv(cwd), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+// A scratch repository with one commit: src/a.js and, unless `card` is null, the project card. `later` adds a commit
+// after it (the item's merged answer, src/b.js) on main, on a branch and under a tag; `files` are more files of the seed.
+function fixture({ card = BASE_CARD, later = false, files = {} } = {}) {
+  const root = scratchDir('replay-score-root-', { realpath: true });
+  const git = (...args) => gitIn(root, ...args);
+  git('init', '--quiet');
+  fs.mkdirSync(path.join(root, 'src'));
+  fs.writeFileSync(path.join(root, 'src', 'a.js'), 'one\n');
+  if (card !== null) {
+    fs.mkdirSync(path.join(root, '.claude-tweaks'));
+    fs.writeFileSync(path.join(root, '.claude-tweaks', 'project-card.yml'), card);
+  }
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), text);
+  }
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'seed');
+  const base = git('rev-parse', 'HEAD');
+  if (!later) return { root, base };
+  fs.writeFileSync(path.join(root, 'src', 'b.js'), 'the answer\n');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'the merged answer');
+  git('branch', 'answer');
+  git('tag', 'v-answer');
+  return { root, base, later: git('rev-parse', 'HEAD') };
+}
+
+const reviewReply = (text = 'line two is wrong') => JSON.stringify({
+  readings: { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'nothing' },
+  findings: [{ inside: true, ship: false, where: 'src/a.js:2', text }],
+  verdicts: {},
+});
+
+// A card the Build worker leaves, with `status`; a gap's question goes in Open:.
+const cardText = (status, open = 'none') => `CARD 1\nItem: #42 Fix a\nDid: edited src/a.js\nChanged: src/a.js\nDecided: none\nFor the next step: none\nOpen: ${open}\nSTATUS: ${status}\n`;
+
+// A launcher fake: a build appends a line to src/a.js and leaves a card; a review answers `reply`. Each writes its
+// stream-json output file. `build`, `edit` and `card` may be functions of the build's try number (1, 2, ...): `card`
+// is a status, or null for no card.
+// `noResult`: a build's stream has no closing `result` line (a stream cut short).
+function fakeLauncher({ build = {}, review = {}, edit = true, card = 'done', reply = reviewReply(), act, buildThrows, noResult = false } = {}) {
+  const calls = [];
+  let builds = 0;
+  const at = (v, n) => (typeof v === 'function' ? v(n) : v);
+  const fn = async (opts) => {
+    calls.push(opts);
+    const isBuild = opts.name.startsWith('build-');
+    if (isBuild && buildThrows) throw new Error(buildThrows);
+    if (isBuild) builds += 1;
+    const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
+    const result = isBuild ? 'done' : (typeof reply === 'function' ? reply(opts) : reply);
+    if (isBuild && act) act(opts, builds);
+    if (isBuild && at(edit, builds)) fs.appendFileSync(path.join(opts.workingCopy, 'src', 'a.js'), 'two\n');
+    const status = isBuild ? at(card, builds) : null;
+    if (status) fs.writeFileSync(path.join(opts.workingCopy, 'HANDOFF-CARD.txt'), cardText(status, status === 'gap' ? 'should a.js keep line one?' : 'none'));
+    fs.writeFileSync(outputFile, isBuild && noResult ? '' : `${JSON.stringify({ type: 'result', result })}\n`);
+    return {
+      outcome: 'ended', reason: null, detail: null, block: { tokens: { ...TOKENS } }, outputFile,
+      tallyFile: path.join(opts.outDir, `${opts.name}.tally.json`), ...(isBuild ? at(build, builds) : review),
+    };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+function fakeRunner(result = { outcome: 'passed', output: '' }) {
+  const calls = [];
+  const fn = async (opts) => { calls.push(opts); return result; };
+  fn.calls = calls;
+  return fn;
+}
+
+async function score({ fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD } = {}) {
+  const dir = scratch || scratchDir('replay-score-scratch-');
+  const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles };
+  const r = await scoreItem({
+    item, root: fx.root, scratch: dir, proc, card, models: MODELS,
+    scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }),
+    deps: { launchWorker: launcher, runTestCommand: runner, now: NOW },
+  });
+  return { r, launcher, runner, scratch: dir, fx };
+}
+
+test('AC1.1: a scored item gives the four fields', async () => {
+  const fx = fixture();
+  const { r } = await score({ fx });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const { line } = r;
+  assert.strictEqual(line.item, '42');
+  assert.strictEqual(line.testsFirstTime, true);
+  assert.deepStrictEqual(line.filesChanged, ['src/a.js']);
+  assert.deepStrictEqual(line.filesBesideMerged, ['src/a.js']);
+  assert.deepStrictEqual(line.tokens, { input: 20, output: 4, cacheWrite: 6, cacheRead: 8 });
+  assert.strictEqual(line.findings.findings[0].where, 'src/a.js:2');
+  const inside = await score({ fx, mergedFiles: ['src/a.js'] });
+  assert.deepStrictEqual(inside.r.line.filesBesideMerged, []);
+});
+
+test('AC1.1: a failing first test run is testsFirstTime false', async () => {
+  const { r } = await score({ runner: fakeRunner({ outcome: 'failed', reason: null, output: 'not ok' }) });
+  assert.strictEqual(r.line.testsFirstTime, false);
+});
+
+test('the test command comes from the card at the base commit, else the current card', async () => {
+  const atBase = await score();
+  assert.strictEqual(atBase.runner.calls[0].command, 'npm test');
+  const none = await score({ fx: fixture({ card: null }) });
+  assert.strictEqual(none.runner.calls[0].command, 'node --test current');
+});
+
+test("the workers' clone holds the base and its history only: no remote, no path to the checkout, no later commit", async () => {
+  const fx = fixture({ later: true });
+  let seen = null;
+  const launcher = fakeLauncher({
+    act: (opts) => {
+      if (seen) return;
+      const dir = opts.workingCopy;
+      let laterObject = true;
+      try { gitIn(dir, 'cat-file', '-e', fx.later); } catch (_) { laterObject = false; }
+      const dotGit = path.join(dir, '.git');
+      const logs = [];
+      const walk = (d) => {
+        for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) walk(p); else logs.push({ file: path.relative(dotGit, p), text: readText(p) });
+        }
+      };
+      walk(path.join(dotGit, 'logs'));
+      seen = {
+        logs,
+        remotes: gitIn(dir, 'remote'),
+        config: fs.readFileSync(path.join(dotGit, 'config'), 'utf8'),
+        reachable: gitIn(dir, 'rev-list', '--all', '--reflog').split('\n'),
+        refs: gitIn(dir, 'for-each-ref', '--format=%(refname)'),
+        head: gitIn(dir, 'rev-parse', 'HEAD'),
+        fetchHead: fs.existsSync(path.join(dotGit, 'FETCH_HEAD')),
+        laterObject,
+      };
+    },
+  });
+  const { r } = await score({ fx, launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.ok(seen.logs.some((l) => l.file === path.join('logs', 'HEAD')), 'the reflog of HEAD is read');
+  for (const l of seen.logs) assert.ok(!l.text.includes(fx.root), `${l.file} names the checkout: ${l.text}`);
+  assert.strictEqual(seen.remotes, '', 'the clone has no remote');
+  assert.ok(!seen.config.includes(fx.root), seen.config);
+  assert.strictEqual(seen.fetchHead, false, 'no FETCH_HEAD names the checkout');
+  assert.strictEqual(seen.head, fx.base);
+  assert.strictEqual(seen.refs, '', 'no branch, tag or remote-tracking ref');
+  assert.deepStrictEqual(seen.reachable, [fx.base], 'nothing after the base is reachable from a ref or the reflog');
+  assert.strictEqual(seen.laterObject, false, "the later commit's object is not in the clone");
+});
+
+// Runs `fn` with HOME at a fresh folder whose .gitconfig is `config`: the harness's git calls read the user's global
+// config from HOME (it strips GIT_*), so this is the user's config as the harness sees it.
+async function withUserGitConfig(config, fn) {
+  const home = scratchDir('replay-score-home-', { realpath: true });
+  fs.writeFileSync(path.join(home, '.gitconfig'), config);
+  const was = process.env.HOME;
+  process.env.HOME = home;
+  try { return await fn(home); } finally { process.env.HOME = was; }
+}
+
+test("the base fetch names protocol v2: a user's protocol.version=0 does not refuse a base no ref points at", async () => {
+  const fx = fixture({ later: true }); // the base is no ref's tip, so v0 would not advertise it
+  const { r } = await withUserGitConfig('[protocol]\n\tversion = 0\n', () => score({ fx }));
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(r.line.filesChanged, ['src/a.js']);
+});
+
+test("a fetch that fails on a base the checkout holds says git's own first line, not that the base is absent", async () => {
+  const fx = fixture({ later: true });
+  const gone = path.join(scratchDir('replay-score-gone-', { realpath: true }), 'nowhere');
+  // the fetch's URL is rewritten to a folder that is not a repository; the checks of the root itself do not use a URL
+  const { r } = await withUserGitConfig(`[url "${gone}"]\n\tinsteadOf = ${fx.root}\n`, () => score({ fx }));
+  assert.ok(r.notRun.startsWith('the replay clone failed: fatal: '), r.notRun);
+  assert.ok(r.notRun.includes('nowhere'), `the fetch, the one call by URL, failed: ${r.notRun}`);
+  assert.ok(r.notRun.includes('does not appear to be a git repository'), r.notRun);
+  assert.ok(!r.notRun.includes('is not in this checkout'), r.notRun);
+});
+
+test("the workers get today's briefs", async () => {
+  const { launcher } = await score();
+  const [build, review] = launcher.calls;
+  assert.ok(build.input.includes(firstLine(path.join(BRIEFS_DIR, 'implement.md'))));
+  assert.ok(review.input.includes(firstLine(path.join(BRIEFS_DIR, 'review.md'))));
+});
+
+test('the issue material holds the title once: the engine puts the title in the card slot, not in the issue text', async () => {
+  const { launcher } = await score();
+  const text = launcher.calls[0].input;
+  assert.strictEqual(text.split('Fix a').length - 1, 1);
+  assert.ok(text.includes('Change `src/a.js`.'));
+});
+
+test('AC4.1: each failure is a reason, never a throw', async () => {
+  const missing = 'f'.repeat(40);
+  assert.deepStrictEqual((await score({ base: missing })).r, { notRun: `the base commit ${missing} is not in this checkout` });
+  assert.deepStrictEqual((await score({ fx: fixture({ card: 'card: 1\n' }) })).r, { notRun: 'the project card at the base commit has no usable tests.affected' });
+  assert.deepStrictEqual((await score({ launcher: fakeLauncher({ build: { outcome: 'died', reason: 'exit' } }) })).r, { notRun: 'the Build worker had no usable end in 2 tries (died (exit))' });
+  const launchError = fakeRunner({ outcome: 'failed', reason: 'launch-error', output: '', detail: 'the sandbox could not start' });
+  assert.deepStrictEqual((await score({ runner: launchError })).r, { notRun: 'the test command could not run on its commit: the sandbox could not start' });
+  let why;
+  try { JSON.parse('not json'); } catch (err) { why = err.message; }
+  assert.deepStrictEqual((await score({ launcher: fakeLauncher({ reply: 'not json' }) })).r, { notRun: `the Review worker gave no usable reply in 2 tries (the reply is not JSON: ${why})` });
+});
+
+test("Build takes the engine's tries: a done card with no change is tried again from the base, and both tries' tokens count", async () => {
+  const seen = [];
+  const launcher = fakeLauncher({ edit: (n) => n === 2, act: (opts) => seen.push(fs.readFileSync(path.join(opts.workingCopy, 'src', 'a.js'), 'utf8')) });
+  const { r } = await score({ launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const builds = launcher.calls.filter((c) => c.name.startsWith('build-'));
+  assert.strictEqual(builds.length, 2);
+  assert.deepStrictEqual(seen, ['one\n', 'one\n']);
+  assert.ok(!builds[1].input.includes('### earlier-try'), 'a try after no valid card starts fresh');
+  assert.deepStrictEqual(r.line.tokens, { input: 30, output: 6, cacheWrite: 9, cacheRead: 12 });
+  assert.deepStrictEqual(r.line.filesChanged, ['src/a.js']);
+});
+
+test("Build's tries: a fresh try starts from the base tree, whatever the earlier worker left", async () => {
+  const seen = [];
+  const launcher = fakeLauncher({ card: (n) => (n === 1 ? 'invalid-status' : 'done'), act: (opts) => seen.push(fs.readFileSync(path.join(opts.workingCopy, 'src', 'a.js'), 'utf8')) });
+  const { r } = await score({ launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(seen, ['one\n', 'one\n']);
+  assert.deepStrictEqual(r.line.filesChanged, ['src/a.js']);
+});
+
+test("Build's tries: a fresh try after a continued one starts from the recorded start, not the base", async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  proc.stations.build.find((s) => s.step === 'implement').tries = 3;
+  const seen = [];
+  const launcher = fakeLauncher({
+    build: (n) => (n === 1 ? { outcome: 'ceiling', reason: 'turns' } : n === 2 ? { outcome: 'died', reason: 'exit' } : {}),
+    card: (n) => (n === 1 ? 'partial' : n === 2 ? null : 'done'),
+    act: (opts) => seen.push(fs.readFileSync(path.join(opts.workingCopy, 'src', 'a.js'), 'utf8')),
+  });
+  const { r } = await score({ launcher, proc });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(seen, ['one\n', 'one\ntwo\n', 'one\ntwo\n'], "try 3 starts from try 1's staged tree, not try 2's edits or the base");
+  const builds = launcher.calls.filter((c) => c.name.startsWith('build-'));
+  assert.ok(builds[2].input.includes('STATUS: partial'), "try 3 is handed try 1's card");
+  assert.ok(!builds[2].input.includes('### earlier-try'), 'a try after a dead worker gets no earlier-try account');
+});
+
+test("Build's tries: a ceiling or a partial card is continued from the worker's edits and card, with the earlier try's account", async () => {
+  for (const first of [{ build: (n) => (n === 1 ? { outcome: 'ceiling', reason: 'turns' } : {}), card: 'partial' }, { card: (n) => (n === 1 ? 'partial' : 'done') }]) {
+    const seen = [];
+    const launcher = fakeLauncher({ ...first, act: (opts) => seen.push(fs.readFileSync(path.join(opts.workingCopy, 'src', 'a.js'), 'utf8')) });
+    const { r } = await score({ launcher });
+    const builds = launcher.calls.filter((c) => c.name.startsWith('build-'));
+    assert.strictEqual(r.notRun, undefined, r.notRun);
+    if (first.build) {
+      assert.strictEqual(r.line.held, 'no usable end in 2 tries (a partial card)', 'the engine would hold it; its tree is still scored');
+      assert.deepStrictEqual(r.line.filesChanged, ['src/a.js']);
+      assert.ok(launcher.calls.some((c) => c.name.startsWith('review-')), 'Review reads the held tree');
+    } else assert.strictEqual(r.line.held, undefined);
+    assert.strictEqual(builds.length, 2);
+    assert.deepStrictEqual(seen, ['one\n', 'one\ntwo\n'], "the second try starts from the first try's edits");
+    assert.ok(builds[1].input.includes('### earlier-try'), builds[1].input.slice(-600));
+    assert.ok(builds[1].input.includes('STATUS: partial'), "the second try is handed the first try's card");
+  }
+});
+
+test("Build's tries: a last try that ended with no valid card is held and scored; a dead last worker is not run", async () => {
+  const noCard = (await score({ launcher: fakeLauncher({ card: null }) })).r;
+  assert.strictEqual(noCard.notRun, undefined, noCard.notRun);
+  assert.strictEqual(noCard.line.held, 'no usable end in 2 tries (ended)');
+  assert.deepStrictEqual(noCard.line.filesChanged, ['src/a.js']);
+  const deadLast = fakeLauncher({ card: null, build: (n) => (n === 2 ? { outcome: 'died', reason: 'exit' } : {}) });
+  assert.deepStrictEqual((await score({ launcher: deadLast })).r, { notRun: 'the Build worker had no usable end in 2 tries (died (exit))' });
+});
+
+// The line of a Build that ended with no change: nothing tested, no files, Build's tokens (`builds` tries), no Review.
+const emptyLine = (held, builds) => ({
+  item: '42', testsFirstTime: false, filesChanged: [], filesBesideMerged: [],
+  tokens: { input: 10 * builds, output: 2 * builds, cacheWrite: 3 * builds, cacheRead: 4 * builds }, findings: null, held,
+});
+
+test("Build's tries: an end that left no change is scored, not run: nothing tested, no files, Build's tokens, no Review", async () => {
+  for (const [launcher, held, builds] of [
+    [fakeLauncher({ edit: false }), 'no usable end in 2 tries (a done card and no change)', 2],
+    [fakeLauncher({ card: null, edit: false }), 'no usable end in 2 tries (ended with no change)', 2],
+    [fakeLauncher({ card: 'partial', edit: false }), 'no usable end in 2 tries (a partial card with no change)', 2],
+    [fakeLauncher({ card: 'gap', edit: false }), 'a gap card: should a.js keep line one? (no change)', 1],
+  ]) {
+    const { r, runner } = await score({ launcher });
+    assert.deepStrictEqual(r, { line: emptyLine(held, builds) });
+    assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, builds);
+    assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 0, 'Review is not run on an empty diff');
+    assert.strictEqual(runner.calls.length, 0, 'nothing is tested');
+  }
+});
+
+test("Build's tries: a last end at a ceiling that left no change is scored, its reason the ceiling's with no change", async () => {
+  const launcher = fakeLauncher({ edit: false, card: null, build: { outcome: 'ceiling', reason: 'turns' } });
+  const { r, runner } = await score({ launcher });
+  assert.deepStrictEqual(r, { line: emptyLine('no usable end in 2 tries (ceiling (turns) with no change)', 2) });
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 0);
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test("Build's tries: a dead last worker or a stream cut short stays not run, change or none", async () => {
+  for (const edit of [true, false]) {
+    const deadLast = fakeLauncher({ edit, card: null, build: (n) => (n === 2 ? { outcome: 'died', reason: 'exit' } : {}) });
+    assert.deepStrictEqual((await score({ launcher: deadLast })).r, { notRun: 'the Build worker had no usable end in 2 tries (died (exit))' });
+    const cut = fakeLauncher({ edit, card: null, noResult: true });
+    assert.deepStrictEqual((await score({ launcher: cut })).r, { notRun: 'the Build worker had no usable end in 2 tries (ended)' });
+    const cutGap = fakeLauncher({ edit, card: 'gap', noResult: true });
+    assert.deepStrictEqual((await score({ launcher: cutGap })).r, { notRun: 'the Build worker met a gap it cannot settle: should a.js keep line one?' });
+  }
+});
+
+test("Build's tries: a gap card is held at once; a stop or a launch error is never tried again; two silences are the engine's fault", async () => {
+  const buildsOf = (l) => l.calls.filter((c) => c.name.startsWith('build-')).length;
+  const gap = fakeLauncher({ card: 'gap' });
+  const held = (await score({ launcher: gap })).r;
+  assert.strictEqual(held.notRun, undefined, held.notRun);
+  assert.strictEqual(held.line.held, 'a gap card: should a.js keep line one?');
+  assert.deepStrictEqual(held.line.filesChanged, ['src/a.js']);
+  assert.strictEqual(buildsOf(gap), 1);
+  const stopped = fakeLauncher({ build: { outcome: 'interrupted', reason: 'signal' } });
+  assert.deepStrictEqual((await score({ launcher: stopped })).r, { notRun: 'the Build worker was stopped (signal)' });
+  assert.strictEqual(buildsOf(stopped), 1);
+  const launchError = fakeLauncher({ build: { outcome: 'died', reason: 'launch-error', detail: 'no sandbox' } });
+  assert.deepStrictEqual((await score({ launcher: launchError })).r, { notRun: 'the Build step could not start: no sandbox' });
+  assert.strictEqual(buildsOf(launchError), 1);
+  const silent = fakeLauncher({ build: { outcome: 'interrupted', reason: 'silence' } });
+  assert.deepStrictEqual((await score({ launcher: silent })).r, { notRun: 'the Build worker printed nothing in two tries in a row' });
+  assert.strictEqual(buildsOf(silent), 2);
+});
+
+// A convention the issue's key files (src/a.js) do not name, so the first visit is not handed it, and a Build worker that
+// writes src/b.js under it on its first try without reading the document.
+const CONVENTION = 'B CONVENTION: name things plainly\n';
+const conventionCard = { ...CARD, conventions: [{ paths: ['src/b.js'], read: 'docs/b-conv.md' }] };
+const writesB = (seen) => fakeLauncher({
+  act: (opts, n) => {
+    const b = path.join(opts.workingCopy, 'src', 'b.js');
+    seen.push(fs.existsSync(b) ? fs.readFileSync(b, 'utf8') : null);
+    if (n === 1) fs.writeFileSync(b, 'b\n');
+  },
+});
+
+test("Build's checks: an end that did not read its convention is sent back once, handed the document, from the tree that was judged, with fresh tries", async () => {
+  // Visit 1 uses both its tries: try 1 writes b.js = first and leaves no card (no valid card: try 2 starts fresh, from
+  // the base), try 2 writes b.js = b and a done card, and is judged. Between the judging and the next visit a stray edit
+  // lands in the working copy (when the trip reads the last card), so a next visit that is not put back at the judged
+  // tree sees it, and one put back at the base or the visit's own start sees no b.js. Visit 2's first try also leaves no
+  // card: with its own two tries it has a second, but with visit 1's failed end carried over it would have none left, and
+  // the item would be held.
+  const seen = [];
+  const launcher = fakeLauncher({
+    card: (n) => (n === 1 || n === 3 ? null : 'done'),
+    act: (opts, n) => {
+      const b = path.join(opts.workingCopy, 'src', 'b.js');
+      seen.push(`${fs.existsSync(b) ? fs.readFileSync(b, 'utf8') : 'none'}${fs.existsSync(path.join(opts.workingCopy, 'src', 'stray.js')) ? ' +stray' : ''}`);
+      if (n === 1) fs.writeFileSync(b, 'first\n');
+      if (n === 2) fs.writeFileSync(b, 'b\n');
+    },
+  });
+  const checkpointMod = require('../../plugin/bin/lib/engine/checkpoint');
+  const readCard = checkpointMod.readCard;
+  let strayed = false;
+  checkpointMod.readCard = (itemDir) => {
+    const builds = launcher.calls.filter((c) => c.name.startsWith('build-')).length;
+    if (builds === 2 && !strayed) {
+      strayed = true;
+      const work = path.join(itemDir, 'work');
+      fs.writeFileSync(path.join(work, 'src', 'b.js'), 'stray edit\n');
+      fs.writeFileSync(path.join(work, 'src', 'stray.js'), 'stray\n');
+    }
+    return readCard(itemDir);
+  };
+  let r;
+  try {
+    ({ r } = await score({ fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher, card: conventionCard }));
+  } finally { checkpointMod.readCard = readCard; }
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.ok(strayed, 'the stray edit landed between the judging and the next visit');
+  const builds = launcher.calls.filter((c) => c.name.startsWith('build-'));
+  assert.strictEqual(r.line.held, undefined, 'the next visit was not held for the try visit 1 used');
+  assert.strictEqual(builds.length, 4, 'visit 1 used both its tries, and the trip back gave the next visit both of its own');
+  assert.ok(!builds[1].input.includes(CONVENTION), 'the first visit was not handed the document');
+  for (const b of builds.slice(2)) {
+    assert.ok(b.input.includes(CONVENTION), 'the visit after the trip is handed it');
+    assert.ok(b.input.includes('STATUS: done'), "the visit after the trip starts from the judged try's card");
+    assert.ok(!b.input.includes('### earlier-try'), 'the visit after the trip has no earlier try to continue');
+  }
+  assert.deepStrictEqual(seen, ['none', 'none', 'b\n', 'b\n'], 'try 2 starts from the base; both tries after the trip from the judged tree, the stray edit gone');
+  assert.deepStrictEqual(r.line.filesChanged, ['src/a.js', 'src/b.js']);
+  assert.deepStrictEqual(r.line.tokens, { input: 50, output: 10, cacheWrite: 15, cacheRead: 20 }, "every try's tokens count");
+});
+
+test("Build's checks: a trip past the process's round trips is held and scored; a document not in the checkout is not run", async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  proc.roundTrips = 0;
+  const seen = [];
+  const noTrips = writesB(seen);
+  const held = (await score({ fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher: noTrips, card: conventionCard, proc })).r;
+  assert.strictEqual(held.notRun, undefined, held.notRun);
+  assert.strictEqual(held.line.held, 'a third trip back to build would be needed (convention-not-read)');
+  assert.deepStrictEqual(held.line.filesChanged, ['src/a.js', 'src/b.js']);
+  assert.strictEqual(noTrips.calls.filter((c) => c.name.startsWith('build-')).length, 1);
+  const absent = (await score({ launcher: writesB([]), card: conventionCard })).r;
+  assert.deepStrictEqual(absent, { notRun: 'the convention document docs/b-conv.md is not in this checkout' });
+  // the engine asks for the documents before the round-trip limit: with no trip left, a missing one is still its fault
+  const absentNoTrips = (await score({ launcher: writesB([]), card: conventionCard, proc })).r;
+  assert.deepStrictEqual(absentNoTrips, { notRun: 'the convention document docs/b-conv.md is not in this checkout' });
+  const small = JSON.parse(JSON.stringify(proc));
+  small.stations.build.find((s) => s.step === 'implement').material.convention = 5;
+  const overNoTrips = (await score({ fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher: writesB([]), card: conventionCard, proc: small })).r;
+  assert.deepStrictEqual(overNoTrips, { notRun: `the convention documents would total ${CONVENTION.length} characters; the limit is 5, so the missing one cannot be handed over` });
+});
+
+test("Build's checks: an empty Build on the visit after a convention trip is scored with every visit's tokens", async () => {
+  // visit 1: src/b.js written without its document, a done card: a trip; visit 2: both tries put the tree back to the
+  // base's (no change) with a done card, so the item ends as an empty Build after three Build workers in all
+  const launcher = fakeLauncher({
+    edit: (n) => n === 1,
+    act: (opts, n) => {
+      const b = path.join(opts.workingCopy, 'src', 'b.js');
+      if (n === 1) fs.writeFileSync(b, 'b\n');
+      else {
+        fs.rmSync(b, { force: true });
+        fs.writeFileSync(path.join(opts.workingCopy, 'src', 'a.js'), 'one\n');
+      }
+    },
+  });
+  const { r, runner } = await score({ fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher, card: conventionCard });
+  const builds = launcher.calls.filter((c) => c.name.startsWith('build-'));
+  assert.strictEqual(builds.length, 3);
+  assert.ok(builds[1].input.includes(CONVENTION), 'the second visit came after the convention trip');
+  assert.deepStrictEqual(r, { line: emptyLine('no usable end in 2 tries (a done card and no change)', 3) }, "the line's tokens hold the first visit's worker too");
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test("Review takes the engine's tries: a reply that is not JSON is tried again, fresh, and both tries' tokens count", async () => {
+  let n = 0;
+  const launcher = fakeLauncher({ reply: () => { n += 1; return n === 1 ? 'not json' : reviewReply(); } });
+  const { r } = await score({ launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const reviews = launcher.calls.filter((c) => c.name.startsWith('review-'));
+  assert.strictEqual(reviews.length, 2);
+  assert.ok(!reviews[1].input.includes('### earlier-try'), 'a try after an invalid reply starts fresh');
+  assert.deepStrictEqual(r.line.tokens, { input: 30, output: 6, cacheWrite: 9, cacheRead: 12 });
+  assert.strictEqual(r.line.findings.findings[0].where, 'src/a.js:2');
+});
+
+test("Review's tries: a ceiling is continued with the earlier try's account; a stop is never tried again", async () => {
+  let n = 0;
+  const ceilingThenPass = fakeLauncher({ reply: () => reviewReply() });
+  const launch = ceilingThenPass;
+  const wrapped = async (opts) => {
+    const res = await launch(opts);
+    if (opts.name.startsWith('review-')) { n += 1; if (n === 1) return { ...res, outcome: 'ceiling', reason: 'turns' }; }
+    return res;
+  };
+  wrapped.calls = launch.calls;
+  const { r } = await score({ launcher: wrapped });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const reviews = launch.calls.filter((c) => c.name.startsWith('review-'));
+  assert.strictEqual(reviews.length, 2);
+  assert.ok(reviews[1].input.includes('The earlier try reached its turns ceiling'), reviews[1].input.slice(-400));
+  const stopped = fakeLauncher({ review: { outcome: 'interrupted', reason: 'signal' } });
+  assert.deepStrictEqual((await score({ launcher: stopped })).r, { notRun: 'the Review worker gave no usable reply (interrupted)' });
+  assert.strictEqual(stopped.calls.filter((c) => c.name.startsWith('review-')).length, 1);
+});
+
+test("Review's tries: a launch error or a launcher that throws is never tried again; two silences are the engine's fault", async () => {
+  const reviewsOf = (l) => l.calls.filter((c) => c.name.startsWith('review-')).length;
+  const launchError = fakeLauncher({ review: { outcome: 'died', reason: 'launch-error', detail: 'no sandbox' } });
+  assert.deepStrictEqual((await score({ launcher: launchError })).r, { notRun: 'the Review worker gave no usable reply (no sandbox)' });
+  assert.strictEqual(reviewsOf(launchError), 1);
+  const inner = fakeLauncher();
+  const throwing = async (opts) => {
+    if (opts.name.startsWith('review-')) { inner.calls.push(opts); throw new Error('spawn failed'); }
+    return inner(opts);
+  };
+  throwing.calls = inner.calls;
+  assert.deepStrictEqual((await score({ launcher: throwing })).r, { notRun: 'the Review worker gave no usable reply (spawn failed)' });
+  assert.strictEqual(reviewsOf(inner), 1);
+  const silent = fakeLauncher({ review: { outcome: 'interrupted', reason: 'silence' } });
+  assert.deepStrictEqual((await score({ launcher: silent })).r, { notRun: 'the Review worker printed nothing in two tries in a row' });
+  assert.strictEqual(reviewsOf(silent), 2);
+});
+
+test('AC4.1: a throw inside a step is a reason', async () => {
+  const notRepo = { root: scratchDir('replay-score-bare-', { realpath: true }), base: 'a'.repeat(40) };
+  const clone = await score({ fx: notRepo });
+  assert.ok(clone.r.notRun.startsWith('the replay clone failed: '), clone.r.notRun);
+  const nested = fakeLauncher({ act: (opts) => fs.mkdirSync(path.join(opts.workingCopy, 'src', '.git')) });
+  const staged = await score({ launcher: nested });
+  assert.ok(staged.r.notRun.startsWith("the worker's tree could not be staged: "), staged.r.notRun);
+  assert.ok(staged.r.notRun.includes('nested'), staged.r.notRun);
+});
+
+test("AC3.1: a finding's text is scrubbed", async () => {
+  const launcher = fakeLauncher({ reply: (opts) => reviewReply(`see ${opts.workingCopy}/src/a.js`) });
+  const { r, scratch } = await score({ launcher });
+  const text = r.line.findings.findings[0].text;
+  assert.ok(text.includes('<scratch>'), text);
+  assert.ok(!text.includes(scratch), text);
+  assert.ok(!text.includes(fs.realpathSync(scratch)), text);
+});
+
+test('AC3.1: a reason carries no scratch or home path', async () => {
+  const scratch = scratchDir('replay-score-scratch-');
+  const launcher = fakeLauncher({ build: { outcome: 'died', reason: 'exit', detail: `${scratch}/x failed` } });
+  const { r } = await score({ scratch, launcher });
+  assert.strictEqual(r.notRun, 'the Build worker had no usable end in 2 tries (died (exit))');
+  assert.ok(!r.notRun.includes(scratch));
+  const home = os.homedir();
+  const replayDir = path.join(scratch, 'set');
+  const root = path.join(scratch, 'checkout');
+  const scrub = scrubOf({ replayDir, scratch, home, root });
+  assert.strictEqual(scrub(`${home}/a`), '~/a');
+  assert.strictEqual(scrub(`${scratch}/b`), '<scratch>/b');
+  assert.strictEqual(scrub(`${replayDir}/c`), '<replay set>/c');
+  assert.strictEqual(scrub(`${root}/d`), '<checkout>/d');
+  assert.strictEqual(scrub(`${fs.realpathSync(scratch)}/b`), '<scratch>/b');
+});
+
+test('AC3.1: a reason that names a scratch path is scrubbed', async () => {
+  const scratch = scratchDir('replay-score-scratch-');
+  const { r } = await score({ scratch, launcher: fakeLauncher({ buildThrows: `${scratch}/x failed` }) });
+  assert.strictEqual(r.notRun, 'the Build step could not start: <scratch>/x failed');
+  assert.ok(!r.notRun.includes(scratch), r.notRun);
+});
+
+test('AC3.1: a root is replaced only as a whole path prefix', () => {
+  const scrub = scrubOf({ home: '/H/a' });
+  assert.strictEqual(scrub('/H/ab/x'), '/H/ab/x');
+  assert.strictEqual(scrub('/H/a/x'), '~/x');
+  assert.strictEqual(scrub('at /H/a: gone'), 'at ~: gone');
+  assert.strictEqual(scrub("'/H/a'"), "'~'");
+});
+
+test('AC3.1: a root that ends a sentence is scrubbed, and a period that continues a name is not an end', () => {
+  const scrub = scrubOf({ home: '/H/u' });
+  assert.strictEqual(scrub('at /H/u.'), 'at ~.');
+  assert.strictEqual(scrub('at /H/u. Then'), 'at ~. Then');
+  assert.strictEqual(scrub('(/H/u];'), '(~];');
+  assert.strictEqual(scrub('<a /H/u>'), '<a ~>');
+  assert.strictEqual(scrub('/H/u.x'), '/H/u.x');
+  assert.strictEqual(scrub('/H/u;x'), '/H/u;x');
+});
+
+// ---- parity with the engine's per-try judging ----
+
+// The same worker ends, handed once to the engine (runItem over the engine-world fakes) and once to the harness, must be
+// judged alike, try by try, and by the one judge-try.js both call: its buildEnd and reviewEnd are wrapped to record each
+// verdict, and launchEnd and continueEnd each call's answer, so a caller that judges by a copy of its own of any of the
+// four records less than the other side.
+const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
+const { runItem } = require('../../plugin/bin/lib/engine/run-item');
+const engineWorld = require('../bin-lib/engine/engine-world');
+
+function recordJudging() {
+  const seen = [];
+  const orig = { launchEnd: judgeTry.launchEnd, buildEnd: judgeTry.buildEnd, reviewEnd: judgeTry.reviewEnd, continueEnd: judgeTry.continueEnd };
+  const said = (v) => (v.passed ? 'passed' : `${v.entry.outcome}/${v.entry.card}`);
+  judgeTry.launchEnd = (...args) => { const v = orig.launchEnd(...args); seen.push(`launch ${JSON.stringify(v)}`); return v; };
+  judgeTry.buildEnd = (...args) => { const v = orig.buildEnd(...args); seen.push(`build ${said(v)}`); return v; };
+  judgeTry.reviewEnd = (...args) => { const v = orig.reviewEnd(...args); seen.push(`review ${said(v)}`); return v; };
+  judgeTry.continueEnd = (...args) => { const v = orig.continueEnd(...args); seen.push(`continue ${v}`); return v; };
+  return { seen, restore: () => Object.assign(judgeTry, orig) };
+}
+
+// A harness launcher whose Build try n ends as build(n) with card(n), and Review try n as review(n) (outcome fields over
+// the fake's) with reply(n) (default a valid reply).
+function endsLauncher({ build, card, review, reply = () => reviewReply() }) {
+  let reviews = 0;
+  const inner = fakeLauncher({ build, card, reply: () => reply(reviews) });
+  const fn = async (opts) => {
+    const isReview = opts.name.startsWith('review-');
+    if (isReview) reviews += 1;
+    const res = await inner(opts);
+    return isReview ? { ...res, ...review(reviews) } : res;
+  };
+  fn.calls = inner.calls;
+  return fn;
+}
+
+const PARITY = [
+  {
+    name: 'a partial card then a pass; a reply that is not JSON then a valid one',
+    engine: { queue: [{ edit: true, card: 'partial' }, { edit: true, card: 'done' }], reviewQueue: [{ reply: 'not json' }, {}] },
+    harness: { card: (n) => (n === 1 ? 'partial' : 'done'), reply: (n) => (n === 1 ? 'not json' : reviewReply()), review: () => ({}) },
+    want: [
+      'launch null', 'build ended/partial', 'continue true', 'launch null', 'build passed',
+      'launch null', 'review ended/invalid', 'continue false', 'launch null', 'review passed',
+    ],
+  },
+  {
+    name: 'a dead worker then a pass; a review ceiling then a valid reply',
+    engine: { queue: [{ edit: true, outcome: 'died', reason: 'exit' }, { edit: true, card: 'done' }], reviewQueue: [{ outcome: 'ceiling', reason: 'turns' }, {}] },
+    harness: { build: (n) => (n === 1 ? { outcome: 'died', reason: 'exit' } : {}), card: (n) => (n === 1 ? null : 'done'), review: (n) => (n === 1 ? { outcome: 'ceiling', reason: 'turns' } : {}) },
+    want: [
+      'launch null', 'build died/null', 'continue false', 'launch null', 'build passed',
+      'launch null', 'review ceiling/none', 'continue true', 'launch null', 'review passed',
+    ],
+  },
+];
+
+for (const c of PARITY) {
+  test(`parity: the engine and the harness judge each try alike, through judge-try.js (${c.name})`, async (t) => {
+    const engine = recordJudging();
+    try {
+      const w = engineWorld.world(t);
+      const edit = ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n');
+      w.queue.push(...c.engine.queue.map(({ edit: e, card, ...rest }) => ({ ...(e ? { act: edit } : {}), ...(card ? { card: engineWorld.cardText(card) } : {}), ...rest })));
+      w.reviewQueue.push(...c.engine.reviewQueue);
+      const r = await engineWorld.runWith(w, runItem);
+      assert.strictEqual(r.end, 'reviewed', JSON.stringify(r));
+    } finally { engine.restore(); }
+    const harness = recordJudging();
+    try {
+      const { r } = await score({ launcher: endsLauncher(c.harness) });
+      assert.strictEqual(r.notRun, undefined, r.notRun);
+    } finally { harness.restore(); }
+    assert.deepStrictEqual(engine.seen, c.want, 'the engine judged by judge-try.js');
+    assert.deepStrictEqual(harness.seen, engine.seen, 'the harness judged each try as the engine did');
+  });
+}

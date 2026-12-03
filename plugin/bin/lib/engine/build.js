@@ -336,4 +336,20 @@ function afterBuild({ ctx, workerStreams }) {
   return { ...built, screens, missingConventions };
 }
 
-module.exports = { CARD_FILE, buildInput, checkLimits, handedReads, readCardFile, removeCardFile, readsFromStream, runBuild, builtTree, afterBuild };
+// The convention documents a convention-not-read trip back hands the next visit: those the visit was handed, then each
+// of afterBuild's `missing` read by `read(rel)` (the text, or null when the document is not there), in order. A set is
+// never cut, so one over `limit` (the step's convention limit, in characters) is refused whole.
+// -> { docs } | { absent: rel } (the first document not there) | { over: { total, limit } }
+function tripConventions({ material, missing, read, limit }) {
+  const have = new Map(((material && material.convention) || []).map((d) => [d.read, d]));
+  for (const m of missing) {
+    const text = read(m.read);
+    if (text === null) return { absent: m.read };
+    have.set(m.read, { read: m.read, text });
+  }
+  const docs = [...have.values()];
+  const total = docs.reduce((n, d) => n + d.text.length, 0);
+  return total > limit ? { over: { total, limit } } : { docs };
+}
+
+module.exports = { CARD_FILE, buildInput, checkLimits, handedReads, readCardFile, removeCardFile, readsFromStream, runBuild, builtTree, afterBuild, tripConventions };

@@ -15,7 +15,7 @@ files:
 # Set Up claude-tweaks as the Engine's First Repository
 
 **Persona:** the maintainer of claude-tweaks, about to give the factory engine its first item. The project card is already on main with `engine: off`. The identity, the weights file and the baseline still have to be put in place by hand, on the machine the engine will run on.
-**Goal:** an identity with write access and nothing more, a `weights.json` and a `baseline.json` in the engine's folder, then the card switched on through a pull request that a human merges.
+**Goal:** an identity with write access and nothing more, a `weights.json` and a `baseline.json` in the engine's folder, the briefs scored on the replay set, then the card switched on through a pull request that a human merges.
 **Entry point:** `docs/engine-setup.md`, read top to bottom.
 **Success state:**
 - The identity's collaborator role reads `write` (or, for a GitHub App, its installation is limited to the one repository with no Administration permission).
@@ -69,7 +69,14 @@ files:
   - A median printed with no records.
   - A run that was the only record run of its session left out as `nothing-attributed` or `no-worktree`: those reasons apply only to a session of two or more record runs.
 
-### 4. Switch the loop on — `.claude-tweaks/project-card.yml`
+### 4. Score the briefs — `docs/engine-setup.md`, "Scoring the briefs on the replay set"
+- **URL:** `node tools/engine-replay-score.js {replay set}`, then `plugin/engine/scored.json`
+- **Action:** run it on a replay set of past items kept outside every repository, compare its lines with the previous run's, and commit the stamp it writes (`score-the-briefs-on-the-replay-set-6390.md`).
+- **Should feel:** like a gate before the first item. The engine's briefs, process data and short convention documents have met past items whose outcome is known.
+- **Should understand:** a run where any item could not run writes no stamp and exits 1. The stamp says the files were scored, not that the scores were good.
+- **Red flags:** switching the loop on before a run in which every item ran.
+
+### 5. Switch the loop on — `.claude-tweaks/project-card.yml`
 - **URL:** a pull request that changes `engine:` and `merge-grants-from:` on the card
 - **Action:** set `engine: on` and set `merge-grants-from` to today's date. Open the pull request and merge it by hand.
 - **Should feel:** deliberate. The card is on its own guarded list and in `merge-sensitive-paths`, so v6's merge check holds the pull request for a human.
@@ -84,7 +91,7 @@ files:
 ### Keeping the worker convention documents current (any later edit)
 - **URL:** `docs/workers/skill-text.md` and `docs/workers/hooks.md`, each starting with `Source: {long document} sha256 {hash}`
 - **Action:** after editing `docs/skill-authoring.md` or `docs/hooks.md`, re-read the short document, update it, and update the hash.
-- **Should feel:** enforced. `tests/bin-lib/engine/conventions.test.js` fails, naming the remedy, until the hash matches again. It also fails when the documents one item can be handed exceed 16,000 characters.
+- **Should feel:** enforced. `tests/bin-lib/engine/conventions.test.js` fails, naming the remedy, until the hash matches again. It also fails when the documents one item can be handed exceed 16,000 characters. The short documents are also scored files, so `tests/bin-lib/engine/scored-stamp.test.js` fails until they are scored again (step 4).
 - **Red flags:** the hash updated with no change to the short document.
 
 ## Origin
@@ -95,3 +102,4 @@ files:
 - Updated during the build of #6488 (run `2026-12-02T181452-record-6488`), which stopped a session's own ad-hoc directories from marking it as shared: step 3 now says which directories count.
 - Updated during the build of #6500 (run `2026-12-03T041245-record-6500`), which splits a shared session between its record runs by working folder: step 3 now says how a session's tokens are shared out and what each record lists. Its real-input baseline run counted 30 records.
 - Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`), which added `engine check`'s identity block and the loop's start-up token-read try: step 1 says the keychain credential goes in the login keychain, and step 4 says what `engine check` shows before the card is switched on and what `engine run` prints when the read is not denied.
+- Updated at wrap-up of #6390 (run `2026-12-01T114453-record-6390`), which added the replay-set scoring and its stamp test: a new step 4 scores the briefs before the loop is switched on (switching it on, with #6458's additions, is now step 5), and the convention documents' upkeep now also needs a rescore.
