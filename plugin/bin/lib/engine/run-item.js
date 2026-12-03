@@ -397,7 +397,7 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
   if (end.fault !== undefined) {
     // the worker is over and its tokens are counted by this event; the step is repeated by the next run, no try used
     mv(s, over, closer);
-    return waitSetup(s, end.fault, where);
+    return waitSetup(s, end.fault, where, account ? { account } : {});
   }
   if (end.interrupted) {
     mv(s, over, closer);

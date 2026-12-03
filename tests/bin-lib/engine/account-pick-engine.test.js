@@ -189,6 +189,16 @@ test('status: not picked is today\'s header and floor', (t) => {
   assert.ok(!r.lines[0].includes('picked per step'));
 });
 
+test('engine status: a picker in the deps says account picked per step; none does not (#6556)', async (t) => {
+  for (const [extra, has] of [[{ makePicker: () => fakePicker([]) }, true], [{}, false]]) {
+    const w = world(t, { allowance: false });
+    quiet(w);
+    const { deps, out } = cli(w, extra);
+    await engine.run(['status'], deps);
+    assert.strictEqual(out.join('').includes('account picked per step'), has, out.join(''));
+  }
+});
+
 // ---- the engine's one picker per process ----
 
 test('engine run: a makePicker in the deps gives the item the picked account and folder; none gives it no picker', async (t) => {

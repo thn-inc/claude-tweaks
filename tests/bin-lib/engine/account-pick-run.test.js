@@ -94,6 +94,7 @@ test('AC4.1: with no picker the allowance is still read: no room waits tokens', 
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'tokens']);
   assert.strictEqual(w.launches.length, 0);
+  assert.ok(w.events().filter((e) => e.kind === 'waiting').every((e) => e.account === 'primary'), 'a no-picker wait names the engine\'s own account');
 });
 
 test('AC7.1: with a picker the allowance file does not hold the item back: admitted, and both steps run on the picked account', async (t) => {
@@ -147,6 +148,7 @@ test('a picked folder inside the working copy is refused by the launch check: a 
   // the refused try is closed on the picked account, and the folder never reaches the log unscrubbed
   const build = stepEvents(w, 'build', 'implement');
   assert.deepStrictEqual(build.map((e) => [e.kind, e.account]), [['started', 'a1'], ['interrupted', 'a1']]);
+  assert.strictEqual(wait.account, 'a1', 'a wait inside a picked step names the picked account');
   assert.ok(!wait.text.includes(w.workDir), wait.text);
   assert.ok(!readText(path.join(w.dir, 'events.jsonl')).includes(w.workDir), 'no event holds the working copy path unscrubbed');
 });

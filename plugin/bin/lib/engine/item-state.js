@@ -135,8 +135,8 @@ function endWaits(s, ...names) {
 // to act on (the allowance file's, a setup fault's). Callers pass `text` unscrubbed for that reason.
 // `suffix` ends the text after the cut (a push's own reason may be long): the words that say where the way out is written.
 // `cause` and `agent` go on the event when given (a credential wait: which credential, and cc-router's agent's word);
-// `record` goes beside the event in waiting.json (events.startWait).
-function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cause, agent, record } = {}) {
+// `record` goes beside the event in waiting.json (events.startWait). `account`, the picked one, replaces the engine's on the event.
+function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cause, agent, record, account } = {}) {
   if (!shapes.WAITING_REASONS.includes(reason)) throw new Error(`${reason} is not a waiting reason`);
   const mine = scope || (reason === 'no-allowance' ? MACHINE : reason === 'setup' ? 'setup' : 'item');
   const room = 300 - suffix.length;
@@ -144,7 +144,8 @@ function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cau
   const fields = mine === MACHINE ? { repo: null, item: null } : mine === 'repo' ? { repo: s.slug, item: null } : { repo: s.slug, item: s.number };
   const causeField = cause !== undefined ? { cause } : {};
   const agentField = agent !== undefined ? { agent } : {};
-  const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, ...causeField, ...agentField, text: one }, now: s.ctx.now, account: s.account, record });
+  const accountField = account ? { account } : {}; // a wait inside a picked step names the picked account (#6556)
+  const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, ...causeField, ...agentField, ...accountField, text: one }, now: s.ctx.now, account: s.account, record });
   // `healed`: the same wait's event, which a kill kept from the log, was appended now; it is said as a new one is
   if (wrote.written || wrote.healed || !s.deps.quietWaits) s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), room)}${suffix}`);
   return { end: 'waiting', reason, ...causeField, text: one, taken };

@@ -28,7 +28,8 @@
 //     and the named items not yet taken keep their place for the next `engine once`.
 //   - The allowance gate. With no fresh allowance file (missing, unreadable, with no reserve, older than ten minutes, or
 //     naming another account) a named item waits like any other (`no-allowance`): the process stays up, reads the file again
-//     once a minute, and the item goes on by itself (storyboard 12).
+//     once a minute, and the item goes on by itself (storyboard 12). With cc-router on the engine's PATH at start, each worker
+//     step's account is picked per step instead and allowance.json is not read (docs/engine-setup.md, "The account each worker runs under").
 //   - Ctrl-C, a termination signal and a hangup (the terminal closed) abort the running worker (its tokens are counted),
 //     release the lock and exit 130 / 143 / 129; a hard kill leaves the lock, which the next engine takes over. An output
 //     nobody reads any more does not end the engine.
@@ -539,7 +540,7 @@ async function checkVerb(args, deps) {
   }
   if (number !== null) {
     const proc = shapes.loadProcess();
-    const result = checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), proc });
+    const result = checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), proc, checkAllowance: !deps.picker });
     for (const line of result.lines) out(line);
     return result.code;
   }
