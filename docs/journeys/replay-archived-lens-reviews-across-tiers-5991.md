@@ -82,3 +82,4 @@ Three more roles replay the other reviewers of an SDD run through the same two c
 
 ## Origin
 - Created during the build of #5991 (run `2026-11-22T104506-spec-5991`); extended for the task and whole-branch roles by #5992. This replays the lens reviewers where `replay-archived-reviews-to-measure-a-tiebreak-change-5557.md` replays the tiebreak judge.
+- Updated during the build of #6518 (run `2026-12-03T151447-spec-6518`, PR #6542). Step 3 adds `spread` and the `comparison` verdict against the reference arm's same lens.
