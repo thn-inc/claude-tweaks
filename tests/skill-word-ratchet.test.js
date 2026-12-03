@@ -117,3 +117,156 @@ test('lowerBaseline lowers, drops exceptions and removed files, and keeps the re
     { path: 'gone', limit: 5, count: null },
   ]), out);
 });
+
+test('lowerBaseline leaves an indented line byte-untouched even when its path is stale', () => {
+  const text = 'a 10\n a 10\n';
+  assert.strictEqual(lowerBaseline(text, [{ path: 'a', limit: 10, count: 4 }]), 'a 4\n a 10\n');
+  assert.strictEqual(lowerBaseline(' a 10\n', [{ path: 'a', limit: 10, count: null }]), ' a 10\n');
+});
+
+// --- real-checkout check, CLI and fixture trees (#6521 task 2) ---
+const fs = require('node:fs');
+const path = require('node:path');
+const { scratchDir } = require('./helpers/tmp-dir');
+const { skillCounts, runRatchet, run } = require('../tools/skill-word-ratchet');
+
+const ROOT = path.resolve(__dirname, '..');
+const CI = Boolean(process.env.CI);
+
+function fixture() {
+  const root = scratchDir('ct-swr-');
+  fs.mkdirSync(path.join(root, 'plugin', 'skills', 'a'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'tools'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'plugin', 'skills', 'a', 'SKILL.md'), 'one two three four five six\n');
+  return { root, baselinePath: path.join(root, 'tools', 'skill-word-baseline.txt'), skill: path.join(root, 'plugin', 'skills', 'a', 'SKILL.md') };
+}
+
+function cli(argv) {
+  let out = '';
+  let err = '';
+  const code = run(argv, { stdout: (s) => { out += s; }, stderr: (s) => { err += s; } });
+  return { code, out, err };
+}
+
+function written(f) {
+  const r = cli(['--root', f.root, '--write-baseline']);
+  assert.strictEqual(r.code, 0, r.err);
+  return f;
+}
+
+test('skillCounts keys each SKILL.md by its repo-relative path and skips directories without one', () => {
+  const f = fixture();
+  fs.mkdirSync(path.join(f.root, 'plugin', 'skills', '_shared'), { recursive: true });
+  fs.writeFileSync(path.join(f.root, 'plugin', 'skills', '_shared', 'x.md'), 'ignored words');
+  assert.deepStrictEqual([...skillCounts(f.root)], [['plugin/skills/a/SKILL.md', 6]]);
+});
+
+test('AC1.1 AC1.3: adding a sentence to a SKILL.md fails the check on a fixture tree', () => {
+  const f = written(fixture());
+  assert.deepStrictEqual(runRatchet({ root: f.root, baselinePath: f.baselinePath, ci: true }).failures, []);
+  fs.appendFileSync(f.skill, 'One more sentence here.\n');
+  const r = runRatchet({ root: f.root, baselinePath: f.baselinePath, ci: true });
+  assert.strictEqual(r.failures.length, 1);
+  assert.ok(r.failures[0].message.includes('plugin/skills/a/SKILL.md'));
+  assert.ok(r.failures[0].message.includes('tools/skill-word-baseline.txt'));
+  const c = cli(['--root', f.root]);
+  assert.strictEqual(c.code, 1);
+  assert.ok(c.out.includes('plugin/skills/a/SKILL.md: 10 words, limit 6'), c.out);
+});
+
+test('AC2.1 AC2.2 AC2.3: removing a sentence passes and lowers the fixture baseline line locally', () => {
+  const f = written(fixture());
+  fs.writeFileSync(f.skill, 'one two\n');
+  const r = runRatchet({ root: f.root, baselinePath: f.baselinePath, ci: false });
+  assert.deepStrictEqual(r.failures, []);
+  assert.strictEqual(r.wrote, true);
+  assert.match(fs.readFileSync(f.baselinePath, 'utf8'), /^plugin\/skills\/a\/SKILL\.md 2$/m);
+  assert.deepStrictEqual(runRatchet({ root: f.root, baselinePath: f.baselinePath, ci: false }).stale, []);
+});
+
+test('AC2.4: with CI set nothing is written and the run passes', () => {
+  const f = written(fixture());
+  fs.writeFileSync(f.skill, 'one two\n');
+  const before = fs.readFileSync(f.baselinePath);
+  const r = runRatchet({ root: f.root, baselinePath: f.baselinePath, ci: true });
+  assert.deepStrictEqual(r.failures, []);
+  assert.strictEqual(r.wrote, false);
+  assert.strictEqual(r.stale.length, 1);
+  assert.ok(before.equals(fs.readFileSync(f.baselinePath)));
+});
+
+test('a lowering write that throws leaves the run green', () => {
+  const f = written(fixture());
+  fs.writeFileSync(f.skill, 'one two\n');
+  const r = runRatchet({ root: f.root, baselinePath: f.baselinePath, ci: false, writeFile: () => { throw new Error('EPERM: no write'); } });
+  assert.deepStrictEqual(r.failures, []);
+  assert.strictEqual(r.wrote, false);
+  assert.match(r.writeError, /EPERM/);
+});
+
+test('a deleted skill directory removes its line locally', () => {
+  const f = written(fixture());
+  fs.rmSync(path.join(f.root, 'plugin', 'skills', 'a'), { recursive: true });
+  const r = runRatchet({ root: f.root, baselinePath: f.baselinePath, ci: false });
+  assert.deepStrictEqual(r.failures, []);
+  assert.strictEqual(r.wrote, true);
+  assert.ok(!fs.readFileSync(f.baselinePath, 'utf8').includes('plugin/skills/a/SKILL.md'));
+});
+
+test('a baseline syntax error is reported and never lowered over', () => {
+  const f = written(fixture());
+  fs.writeFileSync(f.skill, 'one two\n');
+  fs.appendFileSync(f.baselinePath, 'garbage line\n');
+  const before = fs.readFileSync(f.baselinePath);
+  const r = runRatchet({ root: f.root, baselinePath: f.baselinePath, ci: false });
+  assert.strictEqual(r.errors.length, 1);
+  assert.match(r.errors[0], /^tools\/skill-word-baseline\.txt:\d+: /);
+  assert.strictEqual(r.wrote, false);
+  assert.ok(before.equals(fs.readFileSync(f.baselinePath)));
+  assert.strictEqual(cli(['--root', f.root]).code, 1);
+});
+
+test('a missing baseline file is a baseline error, never a crash', () => {
+  const f = fixture();
+  const r = runRatchet({ root: f.root, baselinePath: f.baselinePath, ci: false });
+  assert.deepStrictEqual(r.errors, ['tools/skill-word-baseline.txt: baseline file not found']);
+  assert.strictEqual(r.wrote, false);
+  const c = cli(['--root', f.root]);
+  assert.strictEqual(c.code, 1);
+  assert.ok(c.out.includes('baseline file not found') || c.err.includes('baseline file not found'));
+});
+
+test('a baseline outside the root is displayed as given', () => {
+  const f = fixture();
+  const other = path.join(scratchDir('ct-swr-b-'), 'b.txt');
+  const r = runRatchet({ root: f.root, baselinePath: other, ci: true });
+  assert.deepStrictEqual(r.errors, [`${other}: baseline file not found`]);
+});
+
+test('CLI: --write-baseline writes a header and sorted data lines; check mode is read-only; bad flags exit 2', () => {
+  const f = fixture();
+  fs.mkdirSync(path.join(f.root, 'plugin', 'skills', '0first'), { recursive: true });
+  fs.writeFileSync(path.join(f.root, 'plugin', 'skills', '0first', 'SKILL.md'), 'x y\n');
+  written(f);
+  const text = fs.readFileSync(f.baselinePath, 'utf8');
+  assert.ok(text.startsWith('#'));
+  assert.ok(text.includes('exception'));
+  const data = text.split('\n').filter((l) => l && !l.startsWith('#'));
+  assert.deepStrictEqual(data, ['plugin/skills/0first/SKILL.md 2', 'plugin/skills/a/SKILL.md 6']);
+  fs.writeFileSync(f.skill, 'one\n');
+  const before = fs.readFileSync(f.baselinePath);
+  const c = cli(['--root', f.root]);
+  assert.strictEqual(c.code, 0);
+  assert.ok(before.equals(fs.readFileSync(f.baselinePath)));
+  assert.ok(c.out.includes('plugin/skills/a/SKILL.md'));
+  assert.strictEqual(cli(['--bogus']).code, 2);
+  assert.strictEqual(cli(['--root']).code, 2);
+});
+
+test('AC5.2: every SKILL.md is within its baseline limit', (t) => {
+  const r = runRatchet({ root: ROOT, baselinePath: path.join(ROOT, BASELINE_REL), ci: CI });
+  for (const s of r.stale) t.diagnostic(`stale: ${s.path} limit ${s.limit} count ${s.count}`);
+  if (r.writeError) t.diagnostic(`lowering write failed: ${r.writeError}`);
+  const problems = [...r.errors, ...r.failures.map((f) => f.message)];
+  assert.deepStrictEqual(problems, [], problems.join('\n'));
+});

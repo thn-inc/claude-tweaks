@@ -8,9 +8,15 @@
 // Baseline lines are `<path> <limit>` or `<path> <limit> exception <YYYY-MM-DD>: <reason>`; `#` lines and blank lines are
 // comments. A count above its limit (or a path with no line, limit 0) is a failure; a count below it, or a line whose file is
 // gone, is stale and lowerBaseline() rewrites it. Equal is neither.
-// Exit codes: none (a library); the CLI that wraps it owns them.
+// The pure core has no I/O; the real-checkout run and the CLI sit below it.
+//   node tools/skill-word-ratchet.js [--root <dir>] [--baseline <file>] [--write-baseline]
+// Exit codes: 0 pass (or baseline written); 1 a failure or a baseline error; 2 usage. Seam: run(argv, deps).
 
-const BASELINE_REL = 'tools/skill-word-baseline.txt';
+const fs = require('node:fs');
+const path = require('node:path');
+const { writeFileAtomic } = require('../plugin/bin/lib/atomic-write');
+
+const BASELINE_REL ='tools/skill-word-baseline.txt';
 
 // ASCII whitespace only, as `wc -w` counts: a no-break space is part of a word.
 function countWords(text) {
@@ -101,4 +107,115 @@ function lowerBaseline(text, stale) {
   return out.join('\n');
 }
 
-module.exports = { BASELINE_REL, countWords, parseBaseline, checkFiles, lowerBaseline };
+// --- real checkout: counting, the check-and-lower run, and the CLI ---
+
+function skillCounts(root) {
+  const counts = new Map();
+  const dir = path.join(root, 'plugin', 'skills');
+  for (const name of fs.readdirSync(dir).sort()) {
+    const file = path.join(dir, name, 'SKILL.md');
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') continue;
+      throw e;
+    }
+    counts.set(`plugin/skills/${name}/SKILL.md`, countWords(text));
+  }
+  return counts;
+}
+
+function displayPath(root, baselinePath) {
+  const rel = path.relative(root, baselinePath);
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return baselinePath;
+  return rel.split(path.sep).join('/');
+}
+
+function runRatchet({ root, baselinePath, ci, writeFile = writeFileAtomic }) {
+  const display = displayPath(root, baselinePath);
+  const result = { failures: [], stale: [], errors: [], wrote: false, writeError: null };
+  let text;
+  try { text = fs.readFileSync(baselinePath, 'utf8'); } catch (e) {
+    result.errors.push(e.code === 'ENOENT' ? `${display}: baseline file not found` : `${display}: cannot read the baseline file (${e.message})`);
+    return result;
+  }
+  const parsed = parseBaseline(text, display);
+  result.errors.push(...parsed.errors);
+  const checked = checkFiles({ counts: skillCounts(root), entries: parsed.entries, display });
+  result.failures = checked.failures;
+  result.stale = checked.stale;
+  if (!ci && result.stale.length > 0 && result.errors.length === 0) {
+    try {
+      writeFile(baselinePath, lowerBaseline(text, result.stale));
+      result.wrote = true;
+    } catch (e) {
+      result.writeError = e && e.message ? e.message : String(e);
+    }
+  }
+  return result;
+}
+
+const HEADER = [
+  '# Growth-only word limits for plugin/skills/*/SKILL.md (#6521). One line per skill file:',
+  '#   <path> <limit>',
+  '# A SKILL.md with more words than its limit fails the check; a path with no line has limit 0.',
+  '# Lowering is automatic: a local run rewrites a line whose file shrank (CI never writes).',
+  '# To allow a deliberate increase, set the limit to the new count and add an exception:',
+  '#   <path> <limit> exception YYYY-MM-DD: <reason>',
+  '# Regenerate everything with: node tools/skill-word-ratchet.js --write-baseline',
+  '',
+].join('\n');
+
+const USAGE = 'usage: node tools/skill-word-ratchet.js [--root <dir>] [--baseline <file>] [--write-baseline]\n';
+
+function parseArgs(argv) {
+  const opts = { root: null, baseline: null, writeBaseline: false };
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    if (flag === '--write-baseline') { opts.writeBaseline = true; continue; }
+    if (flag !== '--root' && flag !== '--baseline') return { error: `unknown argument: ${flag}` };
+    const value = argv[i + 1];
+    if (typeof value !== 'string' || !value || value.startsWith('--')) return { error: `${flag} needs a value` };
+    i++;
+    if (flag === '--root') opts.root = value; else opts.baseline = value;
+  }
+  return { opts };
+}
+
+function run(argv, deps = {}) {
+  const stdout = deps.stdout || ((s) => process.stdout.write(s));
+  const stderr = deps.stderr || ((s) => process.stderr.write(s));
+  const ci = deps.ci !== undefined ? deps.ci : Boolean(process.env.CI);
+  if (argv.includes('--help') || argv.includes('-h')) { stdout(USAGE); return 0; }
+  const parsed = parseArgs(argv);
+  if (parsed.error) { stderr(`skill-word-ratchet: ${parsed.error}\n${USAGE}`); return 2; }
+  const root = path.resolve(parsed.opts.root || path.join(__dirname, '..'));
+  const baselinePath = path.resolve(parsed.opts.baseline || path.join(root, BASELINE_REL));
+
+  if (parsed.opts.writeBaseline) {
+    const lines = [...skillCounts(root)].map(([file, count]) => `${file} ${count}`);
+    fs.mkdirSync(path.dirname(baselinePath), { recursive: true });
+    (deps.writeFile || writeFileAtomic)(baselinePath, `${HEADER}${lines.join('\n')}\n`);
+    stdout(`wrote ${lines.length} limits to ${displayPath(root, baselinePath)}\n`);
+    return 0;
+  }
+
+  // The CLI never lowers: a lowering write is the test's job (AC2.3), so check mode stays read-only.
+  const r = runRatchet({ root, baselinePath, ci: true, writeFile: deps.writeFile });
+  for (const e of r.errors) stdout(`${e}\n`);
+  for (const f of r.failures) stdout(`${f.message}\n`);
+  for (const s of r.stale) {
+    stdout(s.count === null ? `stale: ${s.path} no longer exists (limit ${s.limit})\n` : `stale: ${s.path} is ${s.count} words, below its limit ${s.limit}\n`);
+  }
+  return r.errors.length === 0 && r.failures.length === 0 ? 0 : 1;
+}
+
+if (require.main === module) {
+  let code;
+  try { code = run(process.argv.slice(2)); } catch (e) {
+    process.stderr.write(`skill-word-ratchet: ${e && e.message ? e.message : e}\n`);
+    code = 1;
+  }
+  process.exitCode = code;
+}
+
+module.exports = { BASELINE_REL, countWords, parseBaseline, checkFiles, lowerBaseline, skillCounts, runRatchet, run };
