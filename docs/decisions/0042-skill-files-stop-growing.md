@@ -31,8 +31,9 @@ Skill files stop growing. The 42 `SKILL.md` files are ratcheted by word count.
   the checkout. Its error names the file, the count, the limit and what to do.
 
 **What this amends in 0024.** 0024 rejected per-file ceilings. This decision allows a per-file limit
-for growth only. It counts words, not bytes, and it never fails on a lower count, so two merging
-branches cannot turn `main` red: each can only shrink a file or hold it. The Read-limit rail still
+for growth only. It counts words, not bytes, and it never fails on a lower count. While every
+baseline line on `main` is current, two merging branches cannot turn `main` red: each can only
+shrink a file or hold it. A stale line breaks that (see Consequences). The Read-limit rail still
 blocks oversize. No byte ceiling returns.
 
 **The baseline is the second source of skill-size numbers.** `budgets.js` stays the one place in
@@ -55,6 +56,14 @@ commit message, an issue or a decision file, or a short convention document.
   ruling until the measured period after slice 2 ends (hub item 289). `docs/workers/skill-text.md`,
   the scored worker convention engine workers read for `plugin/skills/**`, is pinned to that file by
   a sha256 `Source:` line, and `tests/bin-lib/engine/conventions.test.js` checks the pin.
+- The `docs/skill-authoring.md` **Size** paragraph still calls the rail the only blocking limit. It
+  stays knowingly stale while that hold lasts.
+- A stale baseline line gives silent headroom. CI never writes the file, the engine's Test step
+  restores the tree after its test command, and a local run lowers nothing when impact selection
+  does not pick the test. A shrink merged without a local run leaves a stale line, and that file
+  can regrow to the old limit with no exception line until a local run lowers it. If another
+  branch lowers the same line, the two can merge into a red `main`. The mechanism that closes this
+  is a follow-up awaiting a maintainer decision.
 - Prose that called the Read-limit rail "the only size limit that blocks" now says "the only byte
   limit that blocks".
 

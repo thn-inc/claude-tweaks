@@ -29,11 +29,11 @@ files:
 ### 2. Decide whether the number is a limit at all
 - **URL:** `docs/skill-authoring.md` (the per-file pin paragraph) and `plugin/bin/lib/skill-audit/budgets.js`'s header.
 - **Action:** Ask whether the number is a real platform limit or a budget someone picked.
-- **Should feel:** Like a settled rule, not a negotiation. Decision 0024 says no size number below the Read-limit rail may tip `main` red.
+- **Should feel:** Like a settled rule, not a negotiation. Decision 0024 says no byte number below the Read-limit rail may tip `main` red. Decision 0042's SKILL.md word ratchet is the one growth-only exception.
 - **Should understand:**
   - The only size limits are `RAIL_BYTES` (52,500 measured bytes), `RAIL_LINES` (2,000) and `DESCRIPTION_MAX_CHARS` (1,536), all in `budgets.js`, enforced by the `rail:` suite in `tests/bin-lib/skill-audit/context-cost.test.js`. Beside them, decision 0042's growth-only word limits for each SKILL.md live in tools/skill-word-baseline.txt (tests/skill-word-ratchet.test.js).
   - A test may compare against those names. They are never flagged.
-  - Growth below the rail is shown at review (`/review`'s load delta) and in `/harness-health`, never gated.
+  - Byte growth below the rail is shown at review (`/review`'s load delta) and in `/harness-health`, never gated. SKILL.md word growth is gated by decision 0042.
 - **Red flags:**
   - Renaming the constant (`MAX_SKILL_BYTES`, a lowercase `limit`) to slip past rule (a). That is the same pin under another name.
   - Adding the file to the guard's `ALLOWLIST` to keep a skill-file pin. The two allowlisted files each carry a reason for a different artifact (CLAUDE.md's own budget, and a fixture that proves discrimination).

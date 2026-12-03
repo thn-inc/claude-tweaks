@@ -161,7 +161,7 @@ const HEADER = [
   '# Lowering is automatic: a local run rewrites a line whose file shrank (CI never writes).',
   '# To allow a deliberate increase, set the limit to the new count and add an exception:',
   '#   <path> <limit> exception YYYY-MM-DD: <reason>',
-  '# Regenerate everything with: node tools/skill-word-ratchet.js --write-baseline',
+  '# --write-baseline is for creating the initial file only: it raises every limit to the current count and discards every exception.',
   '',
 ].join('\n');
 

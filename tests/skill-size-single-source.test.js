@@ -154,7 +154,7 @@ test('every allowlist entry names an existing file and carries a reason', () => 
   }
 });
 
-test("AC6.1: decision 0042's growth-only word limits live only in tools/skill-word-baseline.txt, outside the scanned trees", () => {
+test("AC6.1: decision 0042's word limits are a named second source (tools/skill-word-baseline.txt) that parses and sits outside the scanned trees", () => {
   for (const [rel, reason] of SECOND_SOURCES) {
     const abs = path.join(ROOT, rel);
     assert.ok(fs.existsSync(abs), `second source is gone: ${rel}`);
