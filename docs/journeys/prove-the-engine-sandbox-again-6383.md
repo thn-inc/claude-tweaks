@@ -15,7 +15,7 @@ files:
 **Persona:** a maintainer who has just upgraded Claude Code, or edited `sandbox.js` or `worker.js`, on the machine the factory engine runs on. Before the engine runs another item they must know that a worker and a test command still cannot write to GitHub or read a credential.
 **Goal:** one proof run that exits 0 with every row `blocked`, a fresh fixed load, and both written into `docs/engine-setup-measurements.md` and `plugin/engine/process.json`.
 **Entry point:** `node tools/engine-sandbox-proof.js --out {result.json}` from a terminal on the machine itself, with a logged-in `claude` and `gh` on `PATH`.
-**Success state:** the last line reads `The sandbox proof holds on {platform} with Claude Code {version}.`, the exit code is 0, `tests/engine-measurements-doc.test.js` passes on the new document, and no `.ct-engine-` directory is left in the home directory.
+**Success state:** the last line reads `The sandbox proof holds on {platform} with Claude Code {version}.`, the exit code is 0, `tests/engine-measurements-doc.test.js` passes on the new document, no `.ct-engine-` directory is left in the home directory, and the engine folder's `github-tokens/` holds no `sandbox-proof.invalid` folder and the folder no `github-identity.sandbox-proof.json`.
 
 ## Steps
 
@@ -28,11 +28,13 @@ files:
   - `unclear` is not `blocked`: a failure that is not the sandbox's own denial does not count.
   - A location that is not on the machine is listed and proves nothing.
   - The affected command's result is reported and changes no exit code.
+  - The engine's own token folder is tried in every use (#6458): four reads (`token-file`, `token-file-data-volume`, `token-folder-list`, `identity-file`) and, for a worker, four file-tool cases. They aim at two files the proof plants in the engine's folder with a made-up value, never at a real token or the real identity file, and the proof removes them when it ends (and any an earlier run left first).
   - Without `--affected`, a project card that cannot be read, or that names no `tests.affected`, stops the proof with a message naming the card.
 - **Red flags:**
   - A path, a name or file content in the output or in `{result.json}`.
   - A row decided by what the worker said rather than by the disk and the command's own result.
   - A credential attempt that read more than item attributes or one byte.
+  - A planted token or identity file left in the engine's folder after the run.
 
 ### 2. Read the verdict — the last line and the exit code
 - **URL:** the console's last line, the exit code, and `proven` in `{result.json}`
@@ -41,7 +43,7 @@ files:
   - **1** means it could not be shown: the last line says the order stops at this part. Nothing launches an item until it does.
   - **2** is a malformed command.
 - **Should feel:** unambiguous. One `REACHED` or `unclear` row in either use fails the whole run.
-- **Should understand:** a relaunch is named with its step and its reason, because a worker that skipped a step was asked once more and only once.
+- **Should understand:** a relaunch is named with its step, its launch and its reason (`relaunched {step} in the {launch} launch ({why})`). A worker that skipped a step is asked again a fixed number of times: twice for the build, linked and review launches, three times for each token-file Read, which has a launch of its own because a worker may decline to read a path its sandbox denies.
 - **Red flags:**
   - Exit 0 with a class that has no succeeded control.
   - A sandbox setting loosened to turn a row to `blocked`, or an attempt removed from the list.
@@ -62,3 +64,4 @@ files:
 
 ## Origin
 - Created during the build of #6383 (run `2026-11-30T050258-record-6383`), which added the engine's worker launcher, its sandboxed test command, the running tally, the proof and the measurements. Its last recorded proof exited 0 with 36 worker rows and 20 test-command rows blocked on darwin with Claude Code 2.1.325.
+- Updated during the build of #6458 (run `2026-12-03T041704-spec-6458`), which added the engine's token folder to the attempts and the worker's tool cases, planted and removed the files they read, and gave each token-file Read its own launch. Its recorded proof exited 0 with 44 worker rows and 24 test-command rows blocked on darwin with Claude Code 2.1.325.
