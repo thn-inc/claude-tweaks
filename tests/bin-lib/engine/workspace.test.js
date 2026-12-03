@@ -1216,6 +1216,7 @@ test('AC6.1: a stream-named entry that is not a regular file is not followed or 
   }
   const r = ws.keepBuildStreams(w.args);
   assert.strictEqual(r.copied, 1);
+  assert.strictEqual(r.keptDir, path.join(w.dir, 'kept-streams', 'widgets-7-1'));
   assert.deepStrictEqual(fs.readdirSync(r.keptDir), ['build-1-1.out.jsonl']);
 });
 
@@ -1243,6 +1244,7 @@ test('AC3.2: an unreadable checkpoint is a failed value, not a throw', (t) => {
   assert.doesNotThrow(() => { r = ws.keepBuildStreams(w.args); });
   assert.strictEqual(typeof r.failed, 'string');
   assert.ok(r.failed.length > 0);
+  assert.ok(r.failed.includes(path.join(w.itemDir, 'checkpoint.json')), r.failed);
   noKept(w.dir);
 });
 

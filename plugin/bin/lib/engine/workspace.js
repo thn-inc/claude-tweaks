@@ -50,8 +50,7 @@
 // when the branch lacks it, and pushes; a conflict is read from the index (`ls-files --unmerged`, no `diff`), the merge
 // is aborted, and the paths come back as a value, HEAD and the working copy as they were. It never force-pushes.
 //
-// Kept Build streams. keepBuildStreams copies an item's Build streams to {engine dir}/kept-streams/{repo}-{n}-{run}/
-// before `remove` deletes the folder they live in; no sweep deletes the kept folder (see its comment below).
+// Kept Build streams (#6544): see keepBuildStreams' comment below.
 //
 // Numbers: nextRun is one more than the highest `item/{N}-{run}` among the remote's branch names for item N, or 1.
 const fs = require('node:fs');
@@ -547,12 +546,31 @@ function remove(itemDir) {
 // {engine dir}/kept-streams/{repo name}-{number}-{run}/, run being the checkpoint branch's. No sweep deletes that folder
 // (files.sweepEngine walks items/ and the engine folder's temp files only); there is no retention rule. Never throws:
 // -> { copied, keptDir } (keptDir null when nothing was copied) | { failed } (one printable line, its path kept: a
-// terminal line, never an event). Repeatable: a second call overwrites with the same bytes.
+// terminal line, never an event). Repeatable: a second call overwrites with the same bytes. A failure part-way
+// through leaves a partial kept folder (some files may already be there); a repeated end overwrites them.
+// A link is never followed: the entry is lstat-checked, then opened with O_NOFOLLOW and fstat-checked, and the bytes are
+// copied from that descriptor, so a survivor swapping a stream for a link in between copies nothing. On win32
+// O_NOFOLLOW is undefined, so there the lstat check alone stands.
 const BUILD_STREAM = /^build-\d+-\d+\.(?:out|tally)\.jsonl$/;
+
+// Copies the regular file `src` to `dest` without following a link at `src`. -> whether it was copied
+function copyRegularFile(src, dest) {
+  let fd;
+  try { fd = fs.openSync(src, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
+    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return false; // swapped for a link
+    throw err;
+  }
+  try {
+    if (!fs.fstatSync(fd).isFile()) return false;
+    fs.writeFileSync(dest, fs.readFileSync(fd));
+    return true;
+  } finally { fs.closeSync(fd); }
+}
 
 function keepBuildStreams({ dir, itemDir, slug, number }) {
   try {
-    const cp = checkpoint.readCheckpoint(itemDir);
+    let cp;
+    try { cp = checkpoint.readCheckpoint(itemDir); } catch (err) { throw new Error(`${path.join(itemDir, 'checkpoint.json')}: ${err && err.message}`); }
     const run = cp ? runOf(cp.branch) : null;
     if (run === null) return { copied: 0, keptDir: null };
     const workers = path.join(itemDir, 'workers');
@@ -562,8 +580,9 @@ function keepBuildStreams({ dir, itemDir, slug, number }) {
     if (keep.length === 0) return { copied: 0, keptDir: null };
     const keptDir = path.join(dir, 'kept-streams', `${slug.split('/')[1]}-${number}-${run}`);
     fs.mkdirSync(keptDir, { recursive: true });
-    for (const n of keep) fs.copyFileSync(path.join(workers, n), path.join(keptDir, n));
-    return { copied: keep.length, keptDir };
+    let copied = 0;
+    for (const n of keep) if (copyRegularFile(path.join(workers, n), path.join(keptDir, n))) copied++;
+    return { copied, keptDir: copied > 0 ? keptDir : null };
   } catch (err) {
     return { failed: files.collapse(err && err.message, 200) };
   }
