@@ -1,0 +1,9 @@
+FINDING
+PART: Reader
+AGAINST: part
+WHERE: Writer
+PART-SAYS: The event shape is { type, timestamp, run_id }.
+SOURCE-SAYS: The event shape is { kind, at, run }.
+SETTLE: decision
+
+STATUS: DONE_WITH_CONCERNS

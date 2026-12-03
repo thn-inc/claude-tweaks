@@ -115,3 +115,30 @@ If you would not have to guess anything, return the literal text NO GUESSES.
 The last non-empty line of your reply, alone, is your status:
 STATUS: DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | BLOCKED
 <!-- brief:builder:end -->
+
+<!-- brief:part-check:start -->
+You are the part checker of a design. After this brief you get the design document (without its decisions), then the storyboard, then the drafted parts, each under a heading that starts with "### Part:". That is all you get, and that is deliberate.
+
+Read-only: do not create, change or delete any file, and run no command that changes anything.
+
+Task: compare every part that is not marked read-only against the storyboard, against the design document, and against every other part that pins the same shape. Compare its deliverables, acceptance criteria, named shapes, fields and numbers. A part marked "read-only" is already filed: never report a finding on it, but you may name it as the other side of a comparison.
+
+Report only disagreements: a part saying X where the storyboard, the design or another part says Y, including a field one side requires and the other omits. Do not report style, wording, or anything the sources leave open without a part pinning it.
+
+OUTPUT FORMAT (required):
+Return ONLY finding blocks separated by blank lines, no preamble and no narration. Each block starts with the line FINDING, then exactly these lines in this order:
+
+FINDING
+PART: {the name of the part that disagrees, exactly as in its heading, never a read-only one}
+AGAINST: {storyboard | design | part}
+WHERE: {the storyboard heading text, the design.md `##` heading text, or the other part's name that holds the other side}
+PART-SAYS: {what the part says}
+SOURCE-SAYS: {what the other side says}
+SETTLE: {source | decision}
+
+SETTLE: source when the storyboard or design text answers which side is right; decision when the sources are silent or conflict. A part named in WHERE must differ from PART. A storyboard heading in WHERE is written without its leading #.
+If no part disagrees with anything, return the literal line NO FINDINGS and no finding block.
+
+The last non-empty line of your reply, alone, is your status:
+STATUS: DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | BLOCKED
+<!-- brief:part-check:end -->

@@ -26,6 +26,7 @@ prompt, never a reason to fork the template.
 | Dependency graph | Step 1's Overlap Analysis resolutions (`Blocked by #N` from companion/extend/replace decisions) plus Step 2's Implicit Dependency Detection groups (file-overlap flags) | Step 4 (Link and order) wires every relationship this pass produces |
 | Step 2.5 answers (frontend specs only — omit entirely for backend/infra) | `design-intent:`, `ui-stack:`, and the resolved `shape` from Step 2.5 | Step 3 writes these onto each sub-issue's metadata lines |
 | Risk-flag answers (omit only when no human was reachable at the pre-pass) | `record-creation-subissues.md`'s Risk flags pre-pass, run in the main thread before this dispatch (a subagent cannot ask the flag question): per unit, the absolute path of its held answers file and its `--add` slugs | Step 3's per-unit `settle` applies them with `--answers-file`; with none passed, it takes the headless `settle` |
+| Part check result (omit unless the approved branch ran it) | `decomposition-mode.md`'s `### Part check`, run in the main thread before this dispatch: the `Part check:` line, every unit's body as settled, and the names of the parts it holds (none when nothing was staged) | Step 3 writes each body as given and never re-drafts it, and creates the held parts without `ready` whatever the Blockers check result says; Step 9 prints the line |
 | Blockers check result (omit unless the approved branch ran it) | `decomposition-mode.md`'s `### Blockers check`, run in the main thread before this dispatch: the `Blockers check:` line and the names of the parts to create without `ready` (none when kept) | Step 3 creates those parts without `ready` and every other part as usual; Step 9 prints the line. A pair the blockers check carries, settles or stages is left out of the Dependency graph row's file-overlap groups |
 | Judged risk per unit (omit unless the approved branch ran the blockers check) | The tiers `decomposition-mode.md`'s `### Blockers check` judged for the units file, without the `risk:` prefix | Step 3 takes each unit's `risk` as given and never judges it again; the part a `Blocks: no` row set beside a high risk part was held on that judgment |
 | Accepted scaffold path (frontend specs only — omit unless Step 2.5b-ii's variant exploration ran and a direction was accepted) | Step 2.5b-ii's `visual_reference` output (`design-pre-steps.md` item 5) | Step 3 prefixes `Visual-reference: {scaffold path}` on every generated sub-issue covering that surface — `record-creation-subissues.md`'s Body section (#1346's split of `record-creation.md`) |
@@ -66,6 +67,7 @@ folder; mark it with mark-filed instead of deleting it]
 shape: {value}]
 [Risk-flag answers — omit only when no human was reachable at the pre-pass: per unit, answers
 file {absolute path} and --add {slugs, or none}; run settle with these and never ask]
+[Part check result — omit unless the approved branch ran it: the `Part check:` line; each unit's settled body {unit name: body}; write each body as given, never redraft it; create these parts without `ready`: {names, or none}]
 [Blockers check result — omit unless the approved branch ran it: the `Blockers check:` line; create these parts without `ready`: {names, or none}]
 [Judged risk per unit — omit unless the approved branch ran the blockers check: {unit name: low | medium | high, one per unit}; take each as given, never judge it again]
 [Accepted scaffold path — frontend specs only, omit unless Step 2.5b-ii accepted a variant:
@@ -78,7 +80,7 @@ Run context: work-backend={value}, PIPELINE_RUN_DIR={value}
 
 OUTPUT FORMAT (required): Return the Step 9 summary exactly as `decomposition-mode-closeout.md`'s
 own Step 9 template renders it (Work Units Created table, Collapse outcome line, Existing Records
-Modified, Artifacts Removed (or the Design folder kept line and `### Left for another repository` on the approved branch), Diagram suggestions when present, Actions Performed table, and
+Modified, Artifacts Removed (or the Design folder kept line and `### Left for another repository` on the approved branch), `### Part check` with its `Part check:` line (render only on the approved branch), `### Blockers check` with its `Blockers check:` line (render only on the approved branch), Diagram suggestions when present, Actions Performed table, and
 `### Staged for caller` when Step 5's red-team left any decision-worthy finding unresolved — see
 that file's own template for its exact row shape) — no paraphrase, so the caller can relay it
 without having watched the work happen.
