@@ -9,7 +9,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const { readText } = require('../../helpers/read-skill');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { RULE, MAX_RECORDS, selectRuns, familyOf, tokensOf, pointsOf, median, validateBaseline } = require(path.join(LIB, 'engine', 'baseline'));
+const { RULE, MAX_RECORDS, selectRuns, familyOf, attribute, pointsOf, median, validateBaseline } = require(path.join(LIB, 'engine', 'baseline'));
 // The command line lives in tools/ (only worker.js under lib/engine/ may start a process).
 const { run } = require(path.join(__dirname, '..', '..', '..', 'tools', 'engine-baseline'));
 
@@ -17,8 +17,9 @@ const WEIGHTS_FILE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 
 const WEIGHTS = JSON.parse(readText(WEIGHTS_FILE));
 const NOW = new Date('2026-11-30T12:00:00Z');
 
-const line = (id, model, [input, output, cacheWrite, cacheRead]) => JSON.stringify({
-  timestamp: '2026-11-01T00:00:00Z', type: 'assistant',
+// `cwd`, when given, is the line's top-level working folder; `timestamp` defaults to one fixed instant.
+const line = (id, model, [input, output, cacheWrite, cacheRead], cwd, timestamp = '2026-11-01T00:00:00Z') => JSON.stringify({
+  timestamp, type: 'assistant', ...(cwd === undefined ? {} : { cwd }),
   message: {
     id, role: 'assistant', model,
     usage: { input_tokens: input, output_tokens: output, cache_creation_input_tokens: cacheWrite, cache_read_input_tokens: cacheRead },
@@ -157,13 +158,18 @@ test('AC4.1: no more than thirty records are counted, the most recently merged f
 
 test('a message split over lines counts once', async () => {
   const w = world();
+  w.addRun('2026-11-01T000000-record-4', { sessionId: 's-split', pr: 104 });
   w.addTranscript('s-split', [
     line('m1', 'claude-opus-5-5', [5, 10, 1000, 2000]),
     line('m1', 'claude-opus-5-5', [5, 150, 1000, 2000]),
     line('m1', 'claude-opus-5-5', [5, 300, 1000, 2000]),
   ]);
-  const tokens = await tokensOf([path.join(w.config, 'projects', '-proj', 's-split.jsonl')]);
-  assert.deepStrictEqual(tokens, { opus: { input: 5, output: 300, cacheWrite: 1000, cacheRead: 2000 } });
+  w.prs.set(104, { state: 'MERGED', mergedAt: day(4), closingIssuesReferences: [{ number: 4 }] });
+  w.issues.set(4, { labels: [{ name: 'size:low' }], state: 'CLOSED' });
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const [rec] = w.written().records;
+  assert.deepStrictEqual(rec.unattributedTokens, { opus: { input: 5, output: 300, cacheWrite: 1000, cacheRead: 2000 } });
 });
 
 test('subagent transcripts count with the session', async () => {
@@ -178,7 +184,9 @@ test('subagent transcripts count with the session', async () => {
   const io = w.io();
   assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
   const [rec] = w.written().records;
-  assert.deepStrictEqual(rec.tokens, {
+  // No line carries a cwd, so the lone run's tokens are all in its unattributed pool.
+  assert.deepStrictEqual(rec.tokens, {});
+  assert.deepStrictEqual(rec.unattributedTokens, {
     opus: { input: 4, output: 40, cacheWrite: 0, cacheRead: 0 },
     sonnet: { input: 2, output: 20, cacheWrite: 0, cacheRead: 0 },
   });
@@ -212,22 +220,31 @@ test('points are tokens weighted per million', () => {
   assert.strictEqual(median([]), null);
 });
 
-test('a session shared by two runs is left out', () => {
+test('a session shared by two runs keeps both', () => {
   const w = world();
-  w.addRun('2026-11-01T000000-record-1', { sessionId: 'shared', pr: 101 });
-  w.addRun('2026-11-02T000000-record-2', { sessionId: 'shared', pr: 102, ownerOnly: true });
+  const wt = (n) => path.join(w.root, 'worktrees', `record-${n}`);
+  w.addRun('2026-11-01T000000-record-1', { sessionId: 'shared', pr: 101, extra: { worktreeAtClose: wt(1) } });
+  w.addRun('2026-11-02T000000-record-2', { sessionId: 'shared', pr: 102, ownerOnly: true, extra: { worktreeAtClose: wt(2) } });
   w.addRun('2026-11-03T000000-record-3', { sessionId: 'alone', pr: 103 });
-  assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [3]);
+  assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [1, 2, 3]);
 });
 
-test('a session that also served a run of another name is left out', () => {
+test('a session that also served a record run of another name is kept, and computeBaseline leaves out a record built in several runs', async () => {
   const w = world();
-  w.addRun('2026-11-01T000000-record-7', { sessionId: 'both', pr: 107 });
+  const wt = (n) => path.join(w.root, 'worktrees', `record-${n}`);
+  w.addRun('2026-11-01T000000-record-7', { sessionId: 'both', pr: 107, extra: { worktreeAtClose: wt(7) } });
   w.addRun('2026-11-02T000000-record-7-standalone', { sessionId: 'both', pr: 108 });
-  w.addRun('2026-11-03T000000-record-8', { sessionId: 'spec-too', pr: 109 });
+  w.addRun('2026-11-03T000000-record-8', { sessionId: 'spec-too', pr: 109, extra: { worktreeAtClose: wt(8) } });
   w.addRun('2026-11-04T000000-spec-8-9', { sessionId: 'spec-too', ownerOnly: true });
   w.addRun('2026-11-05T000000-record-10', { sessionId: 'alone', pr: 110 });
-  assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [10]);
+  assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [7, 8, 10]);
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const skipped = [...w.written().skipped].sort((x, y) => x.record - y.record);
+  assert.deepStrictEqual(skipped.filter((s) => s.record !== 10), [
+    { record: 7, reason: 'record-in-several-runs' },
+    { record: 8, reason: 'record-in-several-runs' },
+  ]);
 });
 
 // The hooks open a `{ts}-adhoc-standalone` directory in the session of a record run (#6488). It counts against "the
@@ -307,26 +324,58 @@ test('one ad-hoc directory that held other work leaves the run out, archived or 
   }
 });
 
-test('two record runs in one session are both left out, with and without an ad-hoc directory', () => {
+test('two record runs in one session are both kept, with and without an ad-hoc directory', () => {
   for (const withAdhoc of [false, true]) {
     const w = world();
     w.addRun('2026-11-01T000000-record-1', { sessionId: 's', pr: 101, extra: { worktreeAtClose: OWN } });
-    w.addRun('2026-11-02T000000-record-2', { sessionId: 's', pr: 102, extra: { worktreeAtClose: OWN } });
+    w.addRun('2026-11-02T000000-record-2', { sessionId: 's', pr: 102, extra: { worktreeAtClose: path.join(path.dirname(OWN), 'record-2') } });
     if (withAdhoc) addAdhoc(w, 's');
-    assert.deepStrictEqual(kept(w), [], `adhoc ${withAdhoc}`);
+    assert.deepStrictEqual(kept(w), [1, 2], `adhoc ${withAdhoc}`);
   }
 });
 
-test('a same-session tidy, release, dispatch or record-N standalone directory still leaves the run out', () => {
+test('an ad-hoc directory that committed outside every record run\'s worktree, or cannot be read, leaves both runs of a two-run session out as shared-session', async () => {
+  const cases = [
+    ['commit outside both worktrees', [commit(path.join(path.dirname(OWN), 'record-3'))]],
+    ['an events.jsonl that is a directory', 'dir'],
+  ];
+  for (const [label, events] of cases) {
+    const w = world();
+    w.addQualifying(9, { mergedAt: day(9) });
+    w.addRun('2026-11-01T000000-record-1', { sessionId: 's', pr: 101, extra: { worktreeAtClose: OWN } });
+    w.addRun('2026-11-02T000000-record-2', { sessionId: 's', pr: 102, extra: { worktreeAtClose: path.join(path.dirname(OWN), 'record-2') } });
+    addAdhoc(w, 's', { events });
+    assert.deepStrictEqual(kept(w), [9], label);
+    const io = w.io();
+    assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+    assert.deepStrictEqual(w.written().skipped, [{ record: 1, reason: 'shared-session' }, { record: 2, reason: 'shared-session' }], label);
+  }
+});
+
+test('a same-session tidy, release or dispatch directory is the session\'s own work; a record-N standalone one is a second run', async () => {
   for (const name of ['tidy-standalone', 'release-standalone', 'dispatch-standalone', 'record-5-standalone']) {
     const w = world();
     w.addRun('2026-11-01T000000-record-1', { sessionId: 's', pr: 101, extra: { worktreeAtClose: OWN } });
     w.addRun(`2026-11-02T000000-${name}`, { sessionId: 's', pr: 102 });
-    assert.deepStrictEqual(kept(w), [], name);
+    w.addTranscript('s', [
+      line('m-own', 'claude-opus-5-5', [0, 1000000, 0, 0], OWN),
+      line('m-main', 'claude-opus-5-5', [0, 2000000, 0, 0], w.root),
+    ]);
+    w.prs.set(101, { state: 'MERGED', mergedAt: day(1), closingIssuesReferences: [{ number: 1 }] });
+    w.issues.set(1, { labels: [{ name: 'size:low' }], state: 'CLOSED' });
+    assert.deepStrictEqual(kept(w), [1], name);
+    const io = w.io();
+    assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+    const [rec] = w.written().records;
+    const runs = name === 'record-5-standalone' ? 2 : 1;
+    assert.strictEqual(rec.sessionRuns, runs, name);
+    assert.deepStrictEqual(rec.tokens, { opus: { input: 0, output: 1000000, cacheWrite: 0, cacheRead: 0 } }, name);
+    assert.deepStrictEqual(rec.unattributedTokens, { opus: { input: 0, output: 2000000, cacheWrite: 0, cacheRead: 0 } }, name);
+    assertClose(rec.points, 1.35 + 2.7 / runs);
   }
 });
 
-test('the real archive\'s shape: ad-hoc directories beside record runs, a drain session, and a push from another worktree', async () => {
+test('AC7.1: on the real shape (archived runs with worktreeAtClose, a drain of two runs, main and subagent transcripts, ad-hoc directories) the tool writes a baseline.json with a non-null median that validateBaseline accepts', async () => {
   const w = world();
   const wt = (n) => path.join(w.root, 'worktrees', `record-${n}`);
   // An archived run's run-state: worktree null, the path in worktreeAtClose.
@@ -344,10 +393,19 @@ test('the real archive\'s shape: ad-hoc directories beside record runs, a drain 
     addAdhoc(w, `s-${r}`, { name: `2026-11-01T0001${r}0-adhoc-standalone`, events: [{ type: 'skill_invoked' }, commit(wt(r))] });
     if (r % 2) addAdhoc(w, `s-${r}`, { name: `2026-11-01T0002${r}0-adhoc-standalone`, events: [commit(path.join(wt(r), 'plugin'))] });
   }
-  // A drain session of two record runs.
+  // A drain session of two record runs, its work in the main transcript and a subagent's, with the drain's own
+  // directories beside them and an ad-hoc directory that committed in one run's worktree.
   for (const r of [5, 6]) {
-    w.addRun(`2026-11-01T000000-record-${r}`, { sessionId: 'drain', pr: 100 + r, extra: { worktreeAtClose: wt(r) } });
+    w.addRun(`2026-11-01T000000-record-${r}`, { sessionId: 'drain', pr: 100 + r, extra: { worktree: null, worktreeAtClose: wt(r) } });
+    w.prs.set(100 + r, { state: 'MERGED', mergedAt: day(r), closingIssuesReferences: [{ number: r }] });
+    w.issues.set(r, { labels: [{ name: 'size:low' }], state: 'CLOSED' });
   }
+  w.addRun('2026-11-01T000010-dispatch-standalone', { sessionId: 'drain' });
+  addAdhoc(w, 'drain', { name: '2026-11-01T000400-adhoc-standalone', events: [commit(wt(6))] });
+  w.addTranscript('drain', [
+    line('d1', 'claude-opus-5-5', [0, 1000000, 0, 0], w.root),
+    line('d2', 'claude-opus-5-5', [0, 1000000, 0, 0], wt(5)),
+  ], { 'agent-x.jsonl': [line('d3', 'claude-sonnet-5', [0, 1000000, 0, 0], path.join(wt(6), 'plugin'))] });
   // A run, closed in its own worktree, whose ad-hoc directory pushed from another worktree.
   w.addQualifying(7, { mergedAt: day(7) });
   closeAt(7);
@@ -355,29 +413,283 @@ test('the real archive\'s shape: ad-hoc directories beside record runs, a drain 
   const io = w.io();
   assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
   const b = w.written();
-  assert.deepStrictEqual(b.records.map((r) => r.record).sort((x, y) => x - y), [1, 2, 3, 4]);
-  assert.deepStrictEqual([...b.skipped].sort((x, y) => x.record - y.record), [
-    { record: 5, reason: 'shared-session' },
-    { record: 6, reason: 'shared-session' },
-    { record: 7, reason: 'shared-session' },
-  ]);
+  assert.deepStrictEqual(b.records.map((r) => r.record).sort((x, y) => x - y), [1, 2, 3, 4, 5, 6]);
+  assert.deepStrictEqual(b.skipped, [{ record: 7, reason: 'shared-session' }]);
+  for (const r of b.records.filter((x) => x.record >= 5)) assert.strictEqual(r.sessionRuns, 2);
   assert.notStrictEqual(b.median, null);
   assert.deepStrictEqual(validateBaseline(b), { ok: true, errors: [] });
 });
 
-test('a session that also serves a live run beside the archive is left out', () => {
+test('a session that also serves a live run beside the archive is kept', () => {
   const w = world();
   // The archive's parent is the pipelines directory, where runs still in flight live.
   const live = (runId, state) => {
     fs.mkdirSync(path.join(w.root, runId), { recursive: true });
     fs.writeFileSync(path.join(w.root, runId, 'run-state.json'), JSON.stringify(state));
   };
-  w.addRun('2026-11-01T000000-record-1', { sessionId: 'live-main', pr: 101 });
-  w.addRun('2026-11-02T000000-record-2', { sessionId: 'live-owner', pr: 102 });
+  const wt = (n) => path.join(w.root, 'worktrees', `record-${n}`);
+  w.addRun('2026-11-01T000000-record-1', { sessionId: 'live-main', pr: 101, extra: { worktreeAtClose: wt(1) } });
+  w.addRun('2026-11-02T000000-record-2', { sessionId: 'live-owner', pr: 102, extra: { worktreeAtClose: wt(2) } });
   w.addRun('2026-11-03T000000-record-3', { sessionId: 'alone', pr: 103 });
   live('2026-11-29T000000-record-50', { sessionId: 'live-main' });
-  live('2026-11-29T010000-spec-51-52', { sessionId: 'x', owner: { sessionId: 'live-owner' } });
-  assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [3]);
+  live('2026-11-29T010000-spec-51-52', { sessionId: 'live-owner', owner: { sessionId: 'live-owner' } });
+  assert.deepStrictEqual(selectRuns({ archiveDir: w.archive }).map((r) => r.record), [1, 2, 3]);
+});
+
+// A drain session of record runs: each archived with worktree null and its path in worktreeAtClose, merged by its
+// own PR and size:low. `lines` and `subagents` make the session's transcript.
+const drainWt = (w, n) => path.join(w.root, 'worktrees', `dispatch-record-${n}`);
+function addDrain(w, records, lines, subagents = {}, { sessionId = 'drain' } = {}) {
+  for (const r of records) {
+    w.addRun(`2026-11-01T000000-record-${r}`, { sessionId, pr: 100000 + r, extra: { worktree: null, worktreeAtClose: drainWt(w, r) } });
+    w.prs.set(100000 + r, { state: 'MERGED', mergedAt: day(1), closingIssuesReferences: [{ number: r }] });
+    w.issues.set(r, { labels: [{ name: 'size:low' }], state: 'CLOSED' });
+  }
+  w.addTranscript(sessionId, lines, subagents);
+}
+const opusOut = (n) => ({ opus: { input: 0, output: n, cacheWrite: 0, cacheRead: 0 } });
+async function baselineOf(w) {
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const b = w.written();
+  assert.deepStrictEqual(validateBaseline(b), { ok: true, errors: [] });
+  return { b, rec: (n) => b.records.find((r) => r.record === n) };
+}
+
+test('AC1.1: a session of two record runs yields one record per run, each with its own worktree\'s tokens and an equal share of the rest', async () => {
+  const w = world();
+  addDrain(w, [5, 6], [
+    line('a', 'claude-opus-5-5', [0, 1000000, 0, 0], drainWt(w, 5)),
+    line('b', 'claude-opus-5-5', [0, 2000000, 0, 0], path.join(drainWt(w, 6), 'plugin')),
+    line('c', 'claude-opus-5-5', [0, 4000000, 0, 0], path.join(w.root, 'main')),
+  ]);
+  const { rec } = await baselineOf(w);
+  assert.deepStrictEqual(rec(5).tokens, opusOut(1000000));
+  assert.deepStrictEqual(rec(6).tokens, opusOut(2000000));
+  for (const n of [5, 6]) {
+    const r = rec(n);
+    assert.deepStrictEqual(r.unattributedTokens, opusOut(4000000));
+    assert.strictEqual(r.sessionRuns, 2);
+    assert.strictEqual(r.points, r.attributedPoints + r.unattributedPoints);
+    assertClose(r.unattributedPoints, pointsOf(opusOut(4000000), WEIGHTS) / 2);
+  }
+});
+
+test('AC2.1: subagent transcripts are attributed by their entries\' cwd', async () => {
+  const w = world();
+  addDrain(w, [5, 6], [line('a', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 5))], {
+    'agent-a.jsonl': [line('s1', 'claude-opus-5-5', [0, 10, 0, 0], drainWt(w, 6))],
+  });
+  const { rec } = await baselineOf(w);
+  assert.deepStrictEqual(rec(5).tokens, opusOut(1));
+  assert.deepStrictEqual(rec(6).tokens, opusOut(10));
+  assert.deepStrictEqual(rec(5).unattributedTokens, {});
+});
+
+test('AC2.2: a subagent whose entries span two runs\' worktrees splits per entry', async () => {
+  const w = world();
+  addDrain(w, [5, 6], [], {
+    'agent-x.jsonl': [
+      line('s1', 'claude-opus-5-5', [0, 10, 0, 0], drainWt(w, 5)),
+      line('s2', 'claude-opus-5-5', [0, 20, 0, 0], drainWt(w, 6)),
+    ],
+  });
+  const { rec } = await baselineOf(w);
+  assert.deepStrictEqual(rec(5).tokens, opusOut(10));
+  assert.deepStrictEqual(rec(6).tokens, opusOut(20));
+});
+
+test('AC3.1: runs whose entries interleave in time are attributed by folder, not by time', async () => {
+  const w = world();
+  const ts = (m) => `2026-11-01T00:0${m}:00Z`;
+  addDrain(w, [5, 6], [
+    line('a', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 5), ts(1)),
+    line('b', 'claude-opus-5-5', [0, 10, 0, 0], drainWt(w, 6), ts(2)),
+    line('c', 'claude-opus-5-5', [0, 100, 0, 0], drainWt(w, 5), ts(3)),
+    line('d', 'claude-opus-5-5', [0, 1000, 0, 0], drainWt(w, 6), ts(4)),
+  ]);
+  const { rec } = await baselineOf(w);
+  assert.deepStrictEqual(rec(5).tokens, opusOut(101));
+  assert.deepStrictEqual(rec(6).tokens, opusOut(1010));
+});
+
+test('AC4.1: a cwd that only shares a name prefix with a worktree is not attributed to it', async () => {
+  const w = world();
+  addDrain(w, [56, 5602], [
+    line('a', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 56)),
+    line('b', 'claude-opus-5-5', [0, 10, 0, 0], path.join(drainWt(w, 5602), 'plugin')),
+  ]);
+  const { rec } = await baselineOf(w);
+  assert.deepStrictEqual(rec(56).tokens, opusOut(1));
+  assert.deepStrictEqual(rec(5602).tokens, opusOut(10));
+});
+
+test('AC5.1: a run of a shared session with no worktree is left out as no-worktree', async () => {
+  const w = world();
+  addDrain(w, [5, 6], [line('a', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 5))]);
+  const file = path.join(w.archive, '2026-11-01T000000-record-6', 'run-state.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(readText(file)), worktreeAtClose: null }));
+  const { b, rec } = await baselineOf(w);
+  assert.deepStrictEqual(b.skipped, [{ record: 6, reason: 'no-worktree' }]);
+  assert.deepStrictEqual(b.records.map((r) => r.record), [5]);
+  assert.strictEqual(rec(5).sessionRuns, 2);
+});
+
+test('AC5.2: a run of a shared session with no entry in its worktree is left out as nothing-attributed', async () => {
+  const w = world();
+  addDrain(w, [5, 6], [
+    line('a', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 5)),
+    line('b', 'claude-opus-5-5', [0, 10, 0, 0], w.root),
+  ]);
+  const { b, rec } = await baselineOf(w);
+  assert.deepStrictEqual(b.skipped, [{ record: 6, reason: 'nothing-attributed' }]);
+  assert.deepStrictEqual(b.records.map((r) => r.record), [5]);
+  assert.strictEqual(rec(5).sessionRuns, 2);
+});
+
+test('AC6.1: a session that served one run alone gives the same points as before', async () => {
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  const { rec } = await baselineOf(w);
+  assert.strictEqual(rec(1).points, 1.35);
+  assert.deepStrictEqual(rec(1).tokens, {});
+  assert.deepStrictEqual(rec(1).unattributedTokens, opusOut(1000000));
+  assert.strictEqual(rec(1).sessionRuns, 1);
+  // With a worktree: one line inside it and one outside give the same total, split across the two fields.
+  const w2 = world();
+  addDrain(w2, [5], [
+    line('a', 'claude-opus-5-5', [0, 400000, 0, 0], drainWt(w2, 5)),
+    line('b', 'claude-opus-5-5', [0, 600000, 0, 0], w2.root),
+  ]);
+  const { rec: rec2 } = await baselineOf(w2);
+  assertClose(rec2(5).points, 1.35);
+  assert.deepStrictEqual(rec2(5).tokens, opusOut(400000));
+  assert.deepStrictEqual(rec2(5).unattributedTokens, opusOut(600000));
+  assert.strictEqual(rec2(5).sessionRuns, 1);
+});
+
+// Rows as readUsage returns them with keepCwd: only the fields attribute reads.
+const row = (cwd, output) => ({ cwd, role: 'assistant', model: 'claude-opus-5-5', inputTokens: 0, outputTokens: output, cacheCreate: 0, cacheRead: 0 });
+
+test('a relative cwd is unattributed', () => {
+  const wt = path.join(path.resolve(__dirname), 'wt', 'record-1');
+  const rel = path.relative(process.cwd(), path.join(wt, 'plugin'));
+  assert.ok(!path.isAbsolute(rel));
+  const { byRun, unattributed } = attribute([row(rel, 5), row(null, 7)], [{ runId: 'r1', worktree: wt }]);
+  assert.deepStrictEqual(byRun.get('r1'), {});
+  assert.deepStrictEqual(unattributed, opusOut(12));
+  // A relative worktree attributes nothing either.
+  const relWt = attribute([row(path.join(wt, 'x'), 3)], [{ runId: 'r1', worktree: path.relative(process.cwd(), wt) }]);
+  assert.deepStrictEqual(relWt.byRun.get('r1'), {});
+  assert.deepStrictEqual(relWt.unattributed, opusOut(3));
+});
+
+test('AC4.1: a cwd under a folder that only shares a name prefix with the one worktree is unattributed', () => {
+  const root = path.join(path.resolve(__dirname), 'wt');
+  const wt56 = path.join(root, 'dispatch-record-56');
+  const wt5602 = path.join(root, 'dispatch-record-5602');
+  const { byRun, unattributed } = attribute([row(path.join(wt5602, 'plugin'), 5)], [{ runId: '56', worktree: wt56 }]);
+  assert.deepStrictEqual(byRun.get('56'), {});
+  assert.deepStrictEqual(unattributed, opusOut(5));
+});
+
+test('the deepest worktree wins', () => {
+  const outer = path.join(path.resolve(__dirname), 'wt', 'outer');
+  const inner = path.join(outer, '.claude', 'worktrees', 'inner');
+  const { byRun, unattributed } = attribute(
+    [row(path.join(inner, 'plugin'), 5), row(path.join(outer, 'plugin'), 7)],
+    [{ runId: 'outer', worktree: outer }, { runId: 'inner', worktree: inner }],
+  );
+  assert.deepStrictEqual(byRun.get('inner'), opusOut(5));
+  assert.deepStrictEqual(byRun.get('outer'), opusOut(7));
+  assert.deepStrictEqual(unattributed, {});
+});
+
+test('a worktree held by two runs attributes to neither', () => {
+  const wt = path.join(path.resolve(__dirname), 'wt', 'same');
+  const { byRun, unattributed } = attribute([row(wt, 5)], [{ runId: 'a', worktree: wt }, { runId: 'b', worktree: wt }]);
+  assert.deepStrictEqual(byRun.get('a'), {});
+  assert.deepStrictEqual(byRun.get('b'), {});
+  assert.deepStrictEqual(unattributed, opusOut(5));
+});
+
+test('a live run of the session takes a share', async () => {
+  const w = world();
+  addDrain(w, [5], [
+    line('a', 'claude-opus-5-5', [0, 1000000, 0, 0], drainWt(w, 5)),
+    line('b', 'claude-opus-5-5', [0, 2000000, 0, 0], drainWt(w, 50)),
+    line('c', 'claude-opus-5-5', [0, 4000000, 0, 0], w.root),
+  ]);
+  fs.mkdirSync(path.join(w.root, '2026-11-29T000000-record-50'));
+  fs.writeFileSync(path.join(w.root, '2026-11-29T000000-record-50', 'run-state.json'),
+    JSON.stringify({ sessionId: 'drain', owner: { sessionId: 'drain' }, worktree: drainWt(w, 50) }));
+  const { b, rec } = await baselineOf(w);
+  assert.deepStrictEqual(b.records.map((r) => r.record), [5]);
+  assert.strictEqual(rec(5).sessionRuns, 2);
+  assert.deepStrictEqual(rec(5).tokens, opusOut(1000000));
+  assert.deepStrictEqual(rec(5).unattributedTokens, opusOut(4000000));
+  assertClose(rec(5).points, 1.35 + (4 * 1.35) / 2);
+});
+
+test('a live member of the session that names two different sessions leaves the session\'s record runs out as shared-session', async () => {
+  const w = world();
+  addDrain(w, [5], [line('a', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 5))]);
+  fs.mkdirSync(path.join(w.root, '2026-11-29T010000-spec-51-52'));
+  fs.writeFileSync(path.join(w.root, '2026-11-29T010000-spec-51-52', 'run-state.json'),
+    JSON.stringify({ sessionId: 's2', owner: { sessionId: 'drain' }, worktree: drainWt(w, 51) }));
+  assert.deepStrictEqual(kept(w), []);
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  assert.deepStrictEqual(w.written().skipped, [{ record: 5, reason: 'shared-session' }]);
+});
+
+test('an unreadable transcript of a shared session skips every record of that session', chmodDenialSkip('root bypasses mode bits'), async () => {
+  const w = world();
+  addDrain(w, [5, 6], [
+    line('a', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 5)),
+    line('b', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 6)),
+  ]);
+  const file = path.join(w.config, 'projects', '-proj', 'drain.jsonl');
+  fs.chmodSync(file, 0o000);
+  try {
+    const io = w.io();
+    assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+    const b = w.written();
+    assert.deepStrictEqual(b.records, []);
+    assert.deepStrictEqual([...b.skipped].sort((x, y) => x.record - y.record), [
+      { record: 5, reason: 'unreadable-transcript' },
+      { record: 6, reason: 'unreadable-transcript' },
+    ]);
+  } finally {
+    fs.chmodSync(file, 0o644);
+  }
+});
+
+test('an ad-hoc commit under another run\'s worktree of the session is not other work', async () => {
+  for (const live of [false, true]) {
+    const w = world();
+    addDrain(w, [5, 6], [
+      line('a', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 5)),
+      line('b', 'claude-opus-5-5', [0, 10, 0, 0], drainWt(w, 6)),
+    ]);
+    addAdhoc(w, 'drain', { live, events: [commit(path.join(drainWt(w, 6), 'plugin'))] });
+    assert.deepStrictEqual(kept(w), [5, 6], `live ${live}`);
+    const { b } = await baselineOf(w);
+    assert.deepStrictEqual(b.records.map((r) => r.record).sort((x, y) => x - y), [5, 6], `live ${live}`);
+  }
+});
+
+test('a standalone skill run of the session takes no share and attributes nothing', async () => {
+  const w = world();
+  addDrain(w, [5], [
+    line('a', 'claude-opus-5-5', [0, 1000000, 0, 0], drainWt(w, 5)),
+    line('b', 'claude-opus-5-5', [0, 2000000, 0, 0], drainWt(w, 9)),
+  ]);
+  w.addRun('2026-11-01T000100-tidy-standalone', { sessionId: 'drain', extra: { worktreeAtClose: drainWt(w, 9) } });
+  const { rec } = await baselineOf(w);
+  assert.strictEqual(rec(5).sessionRuns, 1);
+  assert.deepStrictEqual(rec(5).tokens, opusOut(1000000));
+  assert.deepStrictEqual(rec(5).unattributedTokens, opusOut(2000000));
 });
 
 test('a live directory with the same run id as an archived run is that run, not a second one', () => {
@@ -396,7 +708,9 @@ test('every record-shaped run the selection leaves out is listed in skipped with
   // A spec run of other records, so record 2 is not also a record built in several runs.
   fs.mkdirSync(path.join(w.archive, '2026-11-02T010000-spec-20-21'));
   fs.writeFileSync(path.join(w.archive, '2026-11-02T010000-spec-20-21', 'run-state.json'),
-    JSON.stringify({ sessionId: 'other', owner: { sessionId: 'shared' } })); // shares record 2's id as its owner id
+    // Shares record 2's id as its owner id: a member of record 2's session whose work is in another session's
+    // transcript, so that session cannot be split (ruling 4) and record 2 stays shared-session.
+    JSON.stringify({ sessionId: 'other', owner: { sessionId: 'shared' } }));
   w.addRun('2026-11-03T000000-record-3', { sessionId: 's-3', pr: 103, lane: 'driver' });
   w.addRun('2026-11-04T000000-record-4', { pr: 104 });
   w.addRun('2026-11-05T000000-record-5', { sessionId: 's-5' });
@@ -632,9 +946,22 @@ test('an unweighted model\'s tokens are listed and add no points', async () => {
   const io = w.io();
   assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
   const [rec] = w.written().records;
-  assert.deepStrictEqual(Object.keys(rec.tokens).sort(), ['haiku', 'opus']);
+  assert.deepStrictEqual(Object.keys(rec.unattributedTokens).sort(), ['haiku', 'opus']);
   assert.deepStrictEqual(rec.unweighted, ['haiku']);
   assert.strictEqual(rec.points, 1.35);
+});
+
+test('an unweighted model\'s tokens in a run\'s own worktree are listed and add no points', async () => {
+  const w = world();
+  addDrain(w, [5, 6], [
+    line('a', 'claude-opus-5-5', [0, 1000000, 0, 0], drainWt(w, 5)),
+    line('b', 'claude-haiku-5-5', [0, 2000000, 0, 0], drainWt(w, 5)),
+    line('c', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 6)),
+  ]);
+  const { rec } = await baselineOf(w);
+  assert.deepStrictEqual(rec(5).unattributedTokens, {});
+  assert.deepStrictEqual(rec(5).unweighted, ['haiku']);
+  assert.strictEqual(rec(5).points, pointsOf(opusOut(1000000), WEIGHTS));
 });
 
 test('model ids key by their family word for opus, sonnet, haiku and fable, and by the full id otherwise', () => {
@@ -670,7 +997,7 @@ async function haikuRecord(haiku) {
   const io = w.io();
   assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
   const [rec] = w.written().records;
-  assert.deepStrictEqual(Object.keys(rec.tokens).sort(), ['fable', 'haiku', 'opus']);
+  assert.deepStrictEqual(Object.keys(rec.unattributedTokens).sort(), ['fable', 'haiku', 'opus']);
   return rec;
 }
 
@@ -824,7 +1151,14 @@ test('validateBaseline rejects each malformed field with its own error', async (
     ['record entry not an object', { ...valid, records: [1, ...valid.records.slice(1)] }, 'records[0] must be an object'],
     ['record with a bad pr', { ...valid, records: [{ ...one, pr: 0 }, ...valid.records.slice(1)] }, 'records[0].pr must be a positive integer'],
     ['record with negative points', { ...valid, records: [{ ...one, points: -1 }, ...valid.records.slice(1)] }, 'records[0].points must be a non-negative number'],
-    ['record with unweighted outside tokens', { ...valid, records: [{ ...one, unweighted: ['ghost'] }, ...valid.records.slice(1)] }, 'records[0].unweighted must list keys of tokens'],
+    ['record with unweighted naming a key in neither tokens nor unattributedTokens', { ...valid, records: [{ ...one, unweighted: ['ghost'] }, ...valid.records.slice(1)] }, 'records[0].unweighted must list keys of tokens or unattributedTokens'],
+    ['record with points that are not the sum of the attributed and unattributed points', {
+      ...valid, records: [{ ...one, attributedPoints: one.attributedPoints + 1 }, ...valid.records.slice(1)],
+    }, 'records[0].points must be attributedPoints plus unattributedPoints'],
+    ['record with a sessionRuns below 1', { ...valid, records: [{ ...one, sessionRuns: 0 }, ...valid.records.slice(1)] }, 'records[0].sessionRuns must be a positive integer'],
+    ['record with unattributedTokens with a bad count', {
+      ...valid, records: [{ ...one, unattributedTokens: { opus: { input: -1, output: 0, cacheWrite: 0, cacheRead: 0 } } }, ...valid.records.slice(1)],
+    }, 'records[0].unattributedTokens.opus must hold a non-negative integer per token kind'],
     ['record with a bad token count', {
       ...valid, records: [{ ...one, tokens: { opus: { input: 1.5, output: 0, cacheWrite: 0, cacheRead: 0 } } }, ...valid.records.slice(1)],
     }, 'records[0].tokens.opus must hold a non-negative integer per token kind'],
@@ -833,5 +1167,21 @@ test('validateBaseline rejects each malformed field with its own error', async (
     const res = validateBaseline(obj);
     assert.strictEqual(res.ok, false, name);
     assert.ok(res.errors.includes(error), `${name}: ${JSON.stringify(res.errors)} lacks ${error}`);
+  }
+});
+
+test('AC8.1: RULE, the report fixture and docs/engine-setup.md state the split', () => {
+  const root = path.join(__dirname, '..', '..', '..');
+  const fixture = readText(path.join(__dirname, 'fixtures', 'report-expected.txt'));
+  const rule = fixture.split('\n').find((l) => l.includes('counting rule:')).split('counting rule: ')[1];
+  assert.strictEqual(rule, RULE);
+  const docs = readText(path.join(root, 'docs', 'engine-setup.md'));
+  const section = docs.slice(docs.indexOf('## The baseline'), docs.indexOf('## Switching the loop on'));
+  const common = ['working folder', 'no-worktree', 'nothing-attributed', 'shared equally', 'shared-session'];
+  for (const word of common) assert.ok(RULE.includes(word), `RULE lacks ${word}`);
+  for (const word of [...common, 'sessionRuns', 'unattributedPoints']) assert.ok(section.includes(word), `docs lack ${word}`);
+  const files = readText(path.join(root, 'docs', 'engine-files.md'));
+  for (const word of ['unattributedTokens', 'sessionRuns', 'attributedPoints', 'unattributedPoints']) {
+    assert.ok(files.includes(word), `engine-files.md lacks ${word}`);
   }
 });
