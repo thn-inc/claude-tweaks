@@ -61,7 +61,7 @@ const { closeTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
   MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
-  scopeOf, endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, faulted,
+  scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
 const { modelWords } = require('./holds');
@@ -172,7 +172,7 @@ function grantStep(s, cp) {
 
 async function admitPath(s) {
   const { ctx } = s;
-  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named' });
+  const a = admitMod.admit({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, dir: s.dir, process: s.proc, account: s.who, now: ctx.now, policy: ctx.policy, named: ctx.mode === 'named', checkAllowance: !s.deps.picker });
   if (await stopped(s.signal)) return interruptedEnd(s, false);
   if (a.gone) { s.say(a.text); return { end: 'refused', reason: 'gone', text: collapse(a.text), taken: true }; }
   // admit checks the size and ready labels before the grant: a grant removed together with one of them is a removed grant too
@@ -266,19 +266,22 @@ function gapFound(end) {
 // checkpoint write), its line, and the launch context both launchers share, so a launch field reaches both.
 // The token is picked first (#6457): one that has run out, or none, throws NoCredentialError before anything starts, and
 // `failure` makes it the credential wait; a worker needs no GitHub, so without this it would start on a dead token.
-function startWorker(s, cp, where, { prefix, tryNo, step, extra = {} }) {
+// `pick` (pickGate's, #6556): the worker runs on that account's CLAUDE_CONFIG_DIR, and its record, its started event and
+// its tally name the account; the folder goes to the launch alone. Without it the engine's own account, as before.
+function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = null }) {
   s.github.token();
   const admitted = checkpoint.readAdmit(s.itemDir); // read before the started move, as a failed read must start nothing
   const name = `${prefix}-${s.number}-${(cp.starts || 0) + 1}`;
   const startedAt = s.now();
   const { model, effort } = splitModel(cp.models[where.step]);
   const due = startedAt + step.due * 1000;
-  mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl` }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString() });
+  const picked = pick ? { account: pick.account } : {};
+  mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl`, ...picked }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString(), ...picked });
   s.say(`${stepColumn(where)}worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(due)}`);
   const ctx = {
     proc: s.proc, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
-    account: s.account, model, effort, exec: s.exec, github: s.github, outDir: s.outDir, readPaths: s.deps.readPaths || [], launchWorker: s.deps.launchWorker,
-    deps: s.deps.workerDeps, now: s.ctx.now, ...(s.deps.platform ? { platform: s.deps.platform } : {}), ...(s.deps.env ? { env: s.deps.env } : {}), ...(s.deps.bin ? { bin: s.deps.bin } : {}),
+    account: pick ? pick.account : s.account, model, effort, exec: s.exec, github: s.github, outDir: s.outDir, readPaths: s.deps.readPaths || [], launchWorker: s.deps.launchWorker,
+    deps: s.deps.workerDeps, now: s.ctx.now, ...(s.deps.platform ? { platform: s.deps.platform } : {}), ...(pick ? { env: { ...(s.deps.env || process.env), CLAUDE_CONFIG_DIR: pick.configDir } } : s.deps.env ? { env: s.deps.env } : {}), ...(s.deps.bin ? { bin: s.deps.bin } : {}),
   };
   return { name, startedAt, model, effort, ctx, admitted };
 }
@@ -300,7 +303,7 @@ async function implementPhase(s, cp) {
     });
   }
   const tryNo = cp.ends.length + 1;
-  const gate = allowanceGate(s);
+  const { gate, pick } = await pickGate(s, IMPLEMENT, splitModel(cp.models[IMPLEMENT.step]).model);
   if (gate) return gate;
   const material = { ...materialOf(s, cp) };
   const earlier = cp.ends[cp.ends.length - 1];
@@ -312,12 +315,12 @@ async function implementPhase(s, cp) {
   if (!establish(s, cp)) return null;
   if (await stopped(s.signal)) return interruptedEnd(s);
 
-  const { name, startedAt, ctx, admitted } = startWorker(s, cp, IMPLEMENT, { prefix: 'build', tryNo, step });
+  const { name, startedAt, ctx, admitted } = startWorker(s, cp, IMPLEMENT, { prefix: 'build', tryNo, step, pick });
   let r;
   try {
     r = await build.runBuild({ ctx: { ...ctx, projectCard: admitted.projectCard }, try: tryNo, material, signal: s.signal });
   } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
-  return afterWorker(s, cp, r, { tryNo, startedAt, name });
+  return afterWorker(s, cp, r, { tryNo, startedAt, name, account: pick && pick.account });
 }
 
 // The worker block from a tally on disk, closed when it is not: the tokens of a worker whose launcher gave none.
@@ -370,8 +373,8 @@ function judge(s, cp, r) {
 // launcher that gave no outcome, or an end whose tokens cannot be read (a `finished` event needs them), is `interrupted`
 // `launch-error`, or the stop's word when the engine was stopped.
 // `where` is Build's implement or Review's read (`ends` then the visit's review ends); a valid reply's readings ride on
-// its finished event.
-async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT, ends = cp.ends }) {
+// its finished event. `account`, the picked one (#6556), rides on the closing event.
+async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT, ends = cp.ends, account = null }) {
   const review = where === READ;
   const word = stepColumn(where);
   const allTries = review ? readStep(s.proc).tries : s.step.tries;
@@ -385,7 +388,7 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
     if (!block && ended) throw new Error('its tokens could not be read');
     end = review ? judgeReview(s, cp, r, ends) : judge(s, cp, r);
   } catch (err) { end = { fault: `the checks after ${review ? 'review' : 'build'} could not be made: ${messageOf(err)}` }; }
-  const closing = (kind, extra) => ({ kind, ...base, ...(block ? { worker: block } : {}), ...extra });
+  const closing = (kind, extra) => ({ kind, ...base, ...(block ? { worker: block } : {}), ...(account ? { account } : {}), ...extra });
   const over = { worker: null, engine: null };
   let closer;
   if (ended && block) closer = closing('finished', { outcome: r.outcome, ms, ...(r.reason ? { reason: r.reason } : {}), ...(end.readings ? { readings: end.readings } : {}) });
@@ -577,7 +580,7 @@ async function reviewPhase(s, cp) {
     });
   }
   const tryNo = ends.length + 1;
-  const gate = allowanceGate(s, READ);
+  const { gate, pick } = await pickGate(s, READ, splitModel(cp.models[READ.step]).model);
   if (gate) return gate;
   ensureCopy(s, cp); // the diff is read from the working copy
   const doc = readDoc(s);
@@ -601,12 +604,12 @@ async function reviewPhase(s, cp) {
   if (held) return held;
   if (await stopped(s.signal)) return interruptedEnd(s);
 
-  const { name, startedAt, ctx } = startWorker(s, cp, READ, { prefix: 'review', tryNo, step, extra: { ends } });
+  const { name, startedAt, ctx } = startWorker(s, cp, READ, { prefix: 'review', tryNo, step, extra: { ends }, pick });
   let r;
   try {
     r = await runReview({ ctx: { ...ctx, card: cp.startCard === undefined ? null : cp.startCard }, try: tryNo, material, openIds: open.map((f) => f.id), signal: s.signal });
   } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
-  return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: READ, ends });
+  return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: READ, ends, account: pick && pick.account });
 }
 
 // The open findings over what a worker can be handed: one question (holds.js), at review · read.
@@ -696,7 +699,7 @@ async function recoverRestart(s, cp) {
   if (held) return held;
   const block = cp.worker && typeof cp.worker.tally === 'string' ? tallyBlock(s, cp.worker.tally, { outcome: 'interrupted', reason: 'engine-restart' }) : null;
   const count = ((cp.restarts || {})[key] || 0) + 1;
-  mv(s, { worker: null, engine: null, restarts: { ...cp.restarts, [key]: count } }, { kind: 'interrupted', ...where, try: isTest ? 1 : (cp.worker.try || cp.ends.length + 1), reason: 'engine-restart', ...(block ? { worker: block } : {}) });
+  mv(s, { worker: null, engine: null, restarts: { ...cp.restarts, [key]: count } }, { kind: 'interrupted', ...where, try: isTest ? 1 : (cp.worker.try || cp.ends.length + 1), reason: 'engine-restart', ...(block ? { worker: block } : {}), ...(cp.worker && cp.worker.account ? { account: cp.worker.account } : {}) });
   if (count >= 2) {
     put(s, { restarts: without(checkpoint.readCheckpoint(s.itemDir).restarts, [key]) });
     return { ...faulted(s, 'restarts', `${s.where}: a second restart in ${stepWord(where)}; the engine pauses itself, the item stays at its checkpoint, and the first run after \`engine resume\` tries the step again`, { stop: true }), item: s.where, step: stepWord(where), outputs: s.outDir };

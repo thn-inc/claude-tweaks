@@ -218,8 +218,9 @@ function modelsFor(proc, policy) {
   return out;
 }
 
-// { github, slug, number, host, machine, dir, process, account, now, policy, named }
-function admit({ github, slug, number, host, machine, dir, process: proc, account, now, policy, named = false }) {
+// { github, slug, number, host, machine, dir, process, account, now, policy, named, checkAllowance }
+// `checkAllowance` false: the allowance file is not read (#6556: with cc-router each worker step picks its own account).
+function admit({ github, slug, number, host, machine, dir, process: proc, account, now, policy, named = false, checkAllowance = true }) {
   const who = account && typeof account === 'object' ? account : { name: account, source: null };
   const ctx = { slug, number };
   const where = `${slug}#${number}`;
@@ -301,7 +302,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   const questions = others.filter(waitsForYou).length;
   if (questions >= proc.waitingForYou) return wait('questions', `${questions} questions wait for you in ${slug}`);
 
-  const allowance = allowanceWait({ dir, now, account: who });
+  const allowance = checkAllowance ? allowanceWait({ dir, now, account: who }) : null;
   if (allowance) return wait(allowance.reason, allowance.text);
 
   return {
