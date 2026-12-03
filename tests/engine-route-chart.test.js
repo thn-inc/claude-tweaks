@@ -32,7 +32,9 @@ test('every step has a node that names code or worker', () => {
   const proc = loadProcess();
   const lines = renderRouteChart(proc).split('\n');
   for (const s of steps(proc)) {
-    const line = lines.find((l) => l.trim().startsWith(`${nodeId(s.station, s.step)}`) && /[\["(]/.test(l.trim().slice(nodeId(s.station, s.step).length, nodeId(s.station, s.step).length + 2)));
+    // A node line is the id, then `["` (code) or `(["` (worker); node ids hold only [A-Za-z0-9_], so they need no escaping.
+    const nodeLine = new RegExp(`^\\s*${nodeId(s.station, s.step)}\\(?\\["`);
+    const line = lines.find((l) => nodeLine.test(l));
     assert.ok(line, `${s.station}.${s.step} has a node`);
     assert.ok(line.includes(`${s.step}<br/>${s.by === 'worker' ? `worker: ${s.brief}` : 'code'}`), `${s.station}.${s.step} names who runs it`);
     assert.ok(line.endsWith(s.by === 'worker' ? ':::worker' : ':::code'), `${s.station}.${s.step} has its class`);
@@ -58,6 +60,16 @@ test('node ids keep clean-up valid and the output is deterministic LF text', () 
   assert.ok(!a.includes('/Users/') && !a.includes('@'));
 });
 
+test('names that sanitize to one chart id make the renderer throw, naming both', () => {
+  const stationClash = JSON.parse(JSON.stringify(loadProcess()));
+  stationClash.stations['a-b'] = [{ step: 'x', by: 'code' }];
+  stationClash.stations.a_b = [{ step: 'y', by: 'code' }];
+  assert.throws(() => renderRouteChart(stationClash), /station a-b and station a_b both become the chart id a_b/);
+  const stepClash = JSON.parse(JSON.stringify(loadProcess()));
+  stepClash.stations.schedule.push({ step: 'clean-up', by: 'code' }, { step: 'clean_up', by: 'code' });
+  assert.throws(() => renderRouteChart(stepClash), /schedule\.clean-up and step schedule\.clean_up/);
+});
+
 test('the shipped process data is valid and a second route labels the station arrows', () => {
   assert.strictEqual(validateProcess(loadProcess()).ok, true);
   const proc = JSON.parse(JSON.stringify(loadProcess()));
@@ -74,6 +86,9 @@ test('the CLI with --out writes there and leaves process.json byte-identical', (
     const res = cp.spawnSync(process.execPath, [path.join(ROOT, 'tools', 'engine-route-chart.js'), '--out', out], { encoding: 'utf8' });
     assert.strictEqual(res.status, 0, res.stderr);
     assert.strictEqual(fs.readFileSync(out, 'utf8'), renderRouteChart(loadProcess()));
+    const again = path.join(dir, 'chart-again.md');
+    assert.strictEqual(cp.spawnSync(process.execPath, [path.join(ROOT, 'tools', 'engine-route-chart.js'), '--out', again], { encoding: 'utf8' }).status, 0);
+    assert.ok(fs.readFileSync(out).equals(fs.readFileSync(again)), 'a second run writes byte-identical output');
     assert.ok(before.equals(fs.readFileSync(PROCESS_FILE)));
     assert.strictEqual(cp.spawnSync(process.execPath, [path.join(ROOT, 'tools', 'engine-route-chart.js'), '--bogus'], { encoding: 'utf8' }).status, 2);
   } finally {
