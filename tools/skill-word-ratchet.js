@@ -1,7 +1,7 @@
 'use strict';
 // tools/skill-word-ratchet.js: the pure core of the skill word ratchet (#6521). A growth-only limit on the word count of each
-// plugin/skills/*/SKILL.md: counting, parsing the baseline file, checking counts against it, and lowering it. No I/O here, so
-// the CLI and the tests share one set of rules.
+// plugin/skills/*/SKILL.md: counting, parsing the baseline file, checking counts against it, and lowering it. The core
+// functions below do no I/O, so the CLI and the tests share one set of rules.
 //
 //   const { countWords, parseBaseline, checkFiles, lowerBaseline } = require('./skill-word-ratchet');
 //
@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { writeFileAtomic } = require('../plugin/bin/lib/atomic-write');
 
-const BASELINE_REL ='tools/skill-word-baseline.txt';
+const BASELINE_REL = 'tools/skill-word-baseline.txt';
 
 // ASCII whitespace only, as `wc -w` counts: a no-break space is part of a word.
 function countWords(text) {
@@ -126,7 +126,7 @@ function skillCounts(root) {
 
 function displayPath(root, baselinePath) {
   const rel = path.relative(root, baselinePath);
-  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return baselinePath;
+  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return baselinePath;
   return rel.split(path.sep).join('/');
 }
 
@@ -184,7 +184,6 @@ function parseArgs(argv) {
 function run(argv, deps = {}) {
   const stdout = deps.stdout || ((s) => process.stdout.write(s));
   const stderr = deps.stderr || ((s) => process.stderr.write(s));
-  const ci = deps.ci !== undefined ? deps.ci : Boolean(process.env.CI);
   if (argv.includes('--help') || argv.includes('-h')) { stdout(USAGE); return 0; }
   const parsed = parseArgs(argv);
   if (parsed.error) { stderr(`skill-word-ratchet: ${parsed.error}\n${USAGE}`); return 2; }

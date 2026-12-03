@@ -233,7 +233,14 @@ test('a missing baseline file is a baseline error, never a crash', () => {
   assert.strictEqual(r.wrote, false);
   const c = cli(['--root', f.root]);
   assert.strictEqual(c.code, 1);
-  assert.ok(c.out.includes('baseline file not found') || c.err.includes('baseline file not found'));
+  assert.ok(c.out.includes('baseline file not found'), c.out);
+});
+
+test('a baseline in a root-level directory named like ..x is displayed relative to the root', () => {
+  const f = fixture();
+  const inside = path.join(f.root, '..x', 'b.txt');
+  const r = runRatchet({ root: f.root, baselinePath: inside, ci: true });
+  assert.deepStrictEqual(r.errors, ['..x/b.txt: baseline file not found']);
 });
 
 test('a baseline outside the root is displayed as given', () => {
