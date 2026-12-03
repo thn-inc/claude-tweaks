@@ -1284,6 +1284,21 @@ test('AC3.2: an unreadable checkpoint is a failed value, not a throw', (t) => {
   noKept(w.dir);
 });
 
+test('AC3.3: a read error names the stream', (t) => {
+  const w = streamWorld(t);
+  const src = path.join(w.itemDir, 'workers', 'build-1-1.out.jsonl');
+  fs.writeFileSync(src, 'x\n');
+  const real = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (p, ...rest) => {
+    if (typeof p === 'number') throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
+    return real(p, ...rest);
+  });
+  let r;
+  assert.doesNotThrow(() => { r = ws.keepBuildStreams(w.args); });
+  assert.strictEqual(typeof r.failed, 'string');
+  assert.ok(r.failed.includes(src) && r.failed.includes('EIO'), r.failed);
+});
+
 test('AC5.1: a second keepBuildStreams call overwrites with the same bytes', (t) => {
   const w = streamWorld(t);
   const body = Buffer.from('{"x":"å"}');

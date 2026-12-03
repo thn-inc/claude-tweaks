@@ -564,8 +564,12 @@ function copyRegularFile(src, dest, beforeWrite) {
     throw err;
   }
   try {
-    if (!fs.fstatSync(fd).isFile()) return false;
-    const bytes = fs.readFileSync(fd);
+    let bytes;
+    // a read or fstat by descriptor throws a message with no path; the open and the write carry theirs
+    try {
+      if (!fs.fstatSync(fd).isFile()) return false;
+      bytes = fs.readFileSync(fd);
+    } catch (err) { throw new Error(`${src}: ${err && err.message}`); }
     beforeWrite();
     fs.writeFileSync(dest, bytes);
     return true;
