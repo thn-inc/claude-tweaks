@@ -6,6 +6,12 @@
 //    row; the v6 driver's own eligibility and admission checks are run over the labels with its bounds and reviewer rule from
 //    the policy text.
 //  - checkItem: admit's verdict for one issue, `named`: its refusals and waits as lines.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { lstatType, canonicalRealpath } = require('../path-guard');
+const { TEST_ENV } = require('./sandbox');
+const paths = require('./paths');
 const { collapse } = require('./files');
 const claim = require('./claim');
 const issues = require('./issues');
@@ -187,4 +193,60 @@ function checkItem({ github, slug, number, dir, now, account, machine, machineId
   return { lines: [`${where}: refused · ${r.refused}: ${collapse(r.text, 300)}`], code: 1 };
 }
 
-module.exports = { checkRepository, checkItem, compareAdmissions, USAGE_CHECK };
+// One sandboxed try of a test command's read of the engine's token: the same read a test command would make, under the
+// profile `runTestCommand` writes, reading one byte to /dev/null so the token is never on a command line or in an output.
+// Hub path (an identity file exists): `head -c 1` of the slug's token file, else of the identity file; the profile's denial
+// prints `Operation not permitted`. Keychain path (no identity file, the keychain holds the item): `security
+// find-generic-password` with the login keychain named by its absolute path. Probed 2026-12-03 under the profile: with that
+// keychain named, an item that exists exits 0 outside the sandbox under the test env and 44 inside it; with no keychain named
+// `security` exits 44 in both places, because the test env moves HOME, so that form proves nothing. A control outside the
+// sandbox, naming the same keychain, therefore comes first: anything but `true` and the try could not be made.
+// -> null (no identity: nothing is started), or { denied, ran }. A try that could not be completed is { denied: false,
+// ran: false }, never null: a check that cannot be completed counts as failed. `keychainHolds(keychain?)` is the caller's
+// wrapper of claim.keychainHolds; `home` is the account's real home.
+async function tokenReadDenied({ dir, slug = null, host, sandbox, keychainHolds, home, env = process.env }) {
+  const COULD_NOT = { denied: false, ran: false };
+  const identityFile = paths.identityFile(dir);
+  const hub = lstatType(identityFile).type !== 'missing';
+  let command;
+  if (hub) {
+    let target = identityFile;
+    if (slug !== null) {
+      try {
+        const file = paths.tokenFile(dir, host, slug);
+        if (lstatType(file).type === 'file') target = file;
+      } catch (err) { /* a slug or host no token file can be named for: the identity file is read */ }
+    }
+    if (/[\r\n]/.test(target)) return COULD_NOT;
+    command = `/usr/bin/head -c 1 ${claim.shellQuote(target)} >/dev/null`;
+  } else {
+    const held = keychainHolds();
+    if (held === false) return null;
+    if (held !== true) return COULD_NOT;
+    if (/[\r\n]/.test(home) || keychainHolds(claim.loginKeychain(home)) !== true) return COULD_NOT;
+    command = claim.keychainTryLine(home);
+  }
+  const run = sandbox || require('./worker').runTestCommand;
+  let root = null;
+  try {
+    root = fs.mkdtempSync(path.join(canonicalRealpath(os.tmpdir()), 'engine-token-try-'));
+    const workingCopy = path.join(root, 'work');
+    fs.mkdirSync(workingCopy);
+    const result = await run({
+      command, workingCopy, outDir: path.join(root, 'out'), commandOutput: 2000, silence: 30,
+      env: Object.fromEntries(TEST_ENV.filter((n) => Object.hasOwn(env, n) && env[n] !== undefined).map((n) => [n, env[n]])),
+      engineDir: dir,
+    });
+    if (!result || typeof result !== 'object') return COULD_NOT;
+    if (result.outcome === 'passed') return { denied: false, ran: true };
+    if (result.outcome !== 'failed') return COULD_NOT;
+    if (hub) return /Operation not permitted/.test(String(result.output)) ? { denied: true, ran: true } : COULD_NOT;
+    return result.code === 44 ? { denied: true, ran: true } : COULD_NOT;
+  } catch (err) {
+    return COULD_NOT;
+  } finally {
+    if (root !== null) { try { fs.rmSync(root, { recursive: true, force: true }); } catch (err) { /* a temporary folder left is swept with the machine's own */ } }
+  }
+}
+
+module.exports = { checkRepository, checkItem, compareAdmissions, tokenReadDenied, USAGE_CHECK };

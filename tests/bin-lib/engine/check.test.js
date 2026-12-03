@@ -663,3 +663,139 @@ test('engine check: an identity file that is gone between the verb\'s read and t
   assert.strictEqual(got.lines[0], ADDED);
   assert.ok(!got.lines.some((l) => l.startsWith('setup:')));
 });
+
+// ---- tokenReadDenied (#6458): one sandboxed try of a test command's read of the token ----
+const os = require('node:os');
+const { TEST_ENV } = require(path.join(LIB, 'engine', 'sandbox'));
+
+const TRY_HOST = 'github.com';
+const TRY_SLUG = 'acme/widgets';
+const HOME_DIR = path.join(path.sep, 'home', 'someone');
+function tryDir(name = 'engine') {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'token-try-test-'));
+  const dir = path.join(base, name);
+  fs.mkdirSync(dir, { recursive: true });
+  return { base, dir };
+}
+// A fake sandbox that records its options (and what the working copy held) and answers a scripted result.
+function fakeSandbox(result) {
+  const calls = [];
+  const fn = async (opts) => {
+    calls.push({ opts, entries: fs.readdirSync(opts.workingCopy) });
+    if (result instanceof Error) throw result;
+    return result;
+  };
+  fn.calls = calls;
+  return fn;
+}
+const tried = (over) => check.tokenReadDenied({ host: TRY_HOST, home: HOME_DIR, env: {}, keychainHolds: () => false, ...over });
+const failedWith = (output, code = 1) => ({ outcome: 'failed', code, output });
+const PASSED = { outcome: 'passed', code: 0, output: '' };
+
+test('AC12.1: the try tells denied, read and could-not-be-tried apart', async () => {
+  const { base, dir } = tryDir();
+  try {
+    fs.writeFileSync(paths.identityFile(dir), '{}');
+    assert.deepStrictEqual(await tried({ dir, sandbox: fakeSandbox(failedWith('head: x: Operation not permitted')) }), { denied: true, ran: true });
+    assert.deepStrictEqual(await tried({ dir, sandbox: fakeSandbox(PASSED) }), { denied: false, ran: true });
+    assert.deepStrictEqual(await tried({ dir, sandbox: fakeSandbox(failedWith('head: x: No such file or directory')) }), { denied: false, ran: false });
+    assert.deepStrictEqual(await tried({ dir, sandbox: fakeSandbox(new Error('boom')) }), { denied: false, ran: false });
+    // the keychain path: no identity file, the keychain holds the item, and it is in the login keychain
+    fs.rmSync(paths.identityFile(dir));
+    const holds = () => true;
+    assert.deepStrictEqual(await tried({ dir, keychainHolds: holds, sandbox: fakeSandbox(failedWith('', 44)) }), { denied: true, ran: true });
+    assert.deepStrictEqual(await tried({ dir, keychainHolds: holds, sandbox: fakeSandbox(PASSED) }), { denied: false, ran: true });
+    assert.deepStrictEqual(await tried({ dir, keychainHolds: holds, sandbox: fakeSandbox(failedWith('', 1)) }), { denied: false, ran: false });
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('AC12.2: with no token file on the hub path the try reads github-identity.json', async () => {
+  const { base, dir } = tryDir();
+  try {
+    fs.writeFileSync(paths.identityFile(dir), '{}');
+    const none = fakeSandbox(PASSED);
+    await tried({ dir, slug: TRY_SLUG, sandbox: none });
+    assert.ok(none.calls[0].opts.command.includes('github-identity.json'), none.calls[0].opts.command);
+    const file = paths.tokenFile(dir, TRY_HOST, TRY_SLUG);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{}');
+    const present = fakeSandbox(PASSED);
+    await tried({ dir, slug: TRY_SLUG, sandbox: present });
+    assert.ok(present.calls[0].opts.command.includes('widgets.json') && !present.calls[0].opts.command.includes('github-identity.json'), present.calls[0].opts.command);
+    fs.rmSync(file);
+    fs.symlinkSync(paths.identityFile(dir), file);
+    const link = fakeSandbox(PASSED);
+    await tried({ dir, slug: TRY_SLUG, sandbox: link });
+    assert.ok(link.calls[0].opts.command.includes('github-identity.json'), link.calls[0].opts.command);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('AC14.1: the try\'s working copy is an empty temporary folder that is gone after it, and its env holds TEST_ENV\'s names and no other', async () => {
+  const { base, dir } = tryDir();
+  try {
+    fs.writeFileSync(paths.identityFile(dir), '{}');
+    const sandbox = fakeSandbox(PASSED);
+    await tried({ dir, sandbox, env: { PATH: '/usr/bin', HOME: '/h', GH_TOKEN: 'x', SECRET_X: 'y' } });
+    const { opts, entries } = sandbox.calls[0];
+    assert.deepStrictEqual(entries, []);
+    assert.ok(!fs.existsSync(path.dirname(opts.workingCopy)), 'the temporary folder is gone');
+    assert.ok(Object.keys(opts.env).every((k) => TEST_ENV.includes(k)), Object.keys(opts.env).join());
+    assert.deepStrictEqual(Object.keys(opts.env).sort(), ['HOME', 'PATH']);
+    assert.strictEqual(opts.engineDir, dir);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('AC7.2: the made-up token never appears in the try\'s command or options', async () => {
+  const { base, dir } = tryDir();
+  try {
+    fs.writeFileSync(paths.identityFile(dir), '{}');
+    const file = paths.tokenFile(dir, TRY_HOST, TRY_SLUG);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ token: 'ghs_madeup123' }));
+    const sandbox = fakeSandbox(PASSED);
+    await tried({ dir, slug: TRY_SLUG, sandbox });
+    assert.ok(!JSON.stringify(sandbox.calls[0].opts).includes('ghs_madeup123'));
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('no identity file and no keychain item: no try is made', async () => {
+  const { base, dir } = tryDir();
+  try {
+    const sandbox = fakeSandbox(PASSED);
+    assert.strictEqual(await tried({ dir, sandbox, keychainHolds: () => false }), null);
+    assert.strictEqual(sandbox.calls.length, 0);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('a keychain that could not be asked is could-not-be-tried, not no identity', async () => {
+  const { base, dir } = tryDir();
+  try {
+    const sandbox = fakeSandbox(PASSED);
+    assert.deepStrictEqual(await tried({ dir, sandbox, keychainHolds: () => null }), { denied: false, ran: false });
+    assert.strictEqual(sandbox.calls.length, 0);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('a keychain item outside the login keychain is could-not-be-tried', async () => {
+  const { base, dir } = tryDir();
+  try {
+    const sandbox = fakeSandbox(failedWith('', 44));
+    const asked = [];
+    const holds = (kc) => { asked.push(kc); return kc === undefined; };
+    assert.deepStrictEqual(await tried({ dir, sandbox, keychainHolds: holds }), { denied: false, ran: false });
+    assert.deepStrictEqual(asked, [undefined, claim.loginKeychain(HOME_DIR)]);
+    assert.strictEqual(sandbox.calls.length, 0);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('a target path with a quote is passed as one quoted word', async () => {
+  const { base, dir } = tryDir("it's here");
+  try {
+    fs.writeFileSync(paths.identityFile(dir), '{}');
+    const sandbox = fakeSandbox(PASSED);
+    await tried({ dir, sandbox });
+    const target = paths.identityFile(dir);
+    assert.strictEqual(sandbox.calls[0].opts.command, `/usr/bin/head -c 1 '${target.replace(/'/g, "'\\''")}' >/dev/null`);
+    assert.ok(sandbox.calls[0].opts.command.includes("it'\\''s here/github-identity.json' >/dev/null"));
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
