@@ -95,7 +95,7 @@ The permissions are reasoning (storyboard section 2) and the live proof settles 
 | AC1.2 | 5 | the same test, failing for a pulls export the proof does not make |
 | AC2.1 | 5 | `a refused call is named with what GitHub says it needs` |
 | AC2.2 | 5 | `with every call answered it exits 0 and its last line is identity proof: green` |
-| AC3.1 | 5 | `it leaves nothing behind` (none open or live: a closed issue or pull request cannot be deleted through the API) |
+| AC3.1 | 5 | `it leaves nothing behind`. Per the spec's Plan Review Clarifications, nothing the proof made stays open or live: branches deleted, labels removed, claim released, issue and pull requests closed. The one squash-merged file stays. |
 | AC4.1 | 1 | `isEngine on the hub path accepts the three spellings` |
 | AC4.2 | 1 | `isEngine on the keychain path is the exact login` |
 | AC5.1 | 4 | `a comment by app/dispatch-hub-5098 is not an answer on the hub path` and `an issue closed by dispatch-hub-5098 is not a stop on the hub path` |
@@ -120,6 +120,8 @@ Waived docs/engine-files.md: it lists no maintainer-side tools, so by the delive
 ---
 
 ### Task 1: The client's call table, named calls, `isEngine` and the defect line
+
+**Review risk:** high (decides who counts as the engine; branches between the defect line and the missing-permission line; replays a refused call)
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/claim.js`
@@ -179,6 +181,7 @@ Expected: FAIL. `CALL_PERMISSIONS` and `isEngine` are undefined, and the defect 
   - On the hub path, normalise both logins (strip a leading `app/` and a trailing `[bot]`), then compare.
   - On the keychain path, compare the logins exactly.
 - `client.isEngine(actor)` is `isEngineLogin(login(), actor, source())`. `routeGithub`'s `isEngine(actor, slug = null)` routes to `forSlug(slug).isEngine(actor)`.
+- `claim.js`'s internal helper becomes `must(what, args, call, { allow404 } = {})`, so every internal call site carries its name as a literal argument.
 - `login()`'s keychain read passes `read the engine's own account`. `defaultBranch` passes `read the repository`. `fileAtMain` passes `read a file on a branch`. `listBranches` passes `list branches`. `ensureLabel` passes `add a label`. `postComment` passes `comment on an issue`. `releaseClaim`'s DELETE passes `remove a label`.
 - `claimStoreApi(github)` returns `(args) => github.api(args, nameOf(args))`. `nameOf` maps:
   - a GET of `/contents/claims/` to `read the claim`
@@ -259,8 +262,9 @@ Expected: PASS (0 failures).
 
 - [ ] **Step 1: Write the failing tests** (in `call-permissions.test.js`)
 - `every GitHub call in the engine names a table entry`: a source scan with the shared comment stripper over `plugin/bin/lib/engine/*.js` and `plugin/bin/engine.js`.
-  - For every `.api(` call it finds the matching `)` (bracket-depth matcher), takes the last top-level argument, and requires a quoted literal that is a `CALL_PERMISSIONS` key.
-  - It does the same for `must(`, `apiJson(` (the last argument) and for `gitEnv({` with `remote` not `false` (the `call:` property).
+  - For every `.api(`, `must(` and `apiJson(` call it finds the matching `)` (bracket-depth matcher), splits the top-level arguments, and requires at least one of them to be a quoted literal that is a `CALL_PERMISSIONS` key. The position varies: `api(args, call)`, `pulls.must(github, what, args, call)`, `claim.js`'s `must(what, args, call, opts)`.
+  - For `gitEnv({` with `remote` not `false`, it requires the `call:` property to be such a literal.
+  - The definitions of `must` and `api` themselves are not calls; the matcher skips `function must(` and the client's `api(args, call) {` definition.
   - The positions `claimStoreApi`'s own `github.api(args, nameOf(args))` and the router's forwarding `api(args, call)` are listed by file and function name in an allow list.
   - An offender's file and line is reported. A floor of at least 40 matched sites guards against a matcher that matches nothing.
 - `every table entry is made somewhere`: each key appears as a literal in some scanned file (claim-store's names inside `claimStoreApi`'s map).
@@ -287,6 +291,8 @@ Expected: PASS (0 failures).
 
 ### Task 4: Every actor comparison goes through `isEngine`
 
+**Review risk:** high (rewrites who counts for answers, grants and stops)
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/answers.js`
 - Modify: `plugin/bin/lib/engine/holds.js`
@@ -304,7 +310,7 @@ Expected: PASS (0 failures).
 - `answers.test.js`, `a comment by app/dispatch-hub-5098 is not an answer on the hub path`: a hub-mode world whose token login is `dispatch-hub-5098[bot]` holds an open question. A comment `/answer go` by `app/dispatch-hub-5098` with type `Bot`, and the same comment by `dispatch-hub-5098` (the form without `[bot]`), give no answer and no reply.
 - `answers.test.js`, `an issue closed by dispatch-hub-5098 is not a stop on the hub path`: the issue's `closed` event actor is `dispatch-hub-5098`. The hand-action read gives no `stop`. Locate the reader through `handAction`'s `issueEvents` read; if the closing read is `merge.closedByOther`, put this test in `merge.test.js` instead and list that file in the commit.
 - Prove both by reverting: against the comparisons as they are before this task, both tests fail (AC5).
-- `call-permissions.test.js`, `no file of the engine compares an actor with the engine's login by itself`: the scan strips comments from every `plugin/bin/lib/engine/*.js` except `claim.js`, then searches for `/(===|!==)\s*(pulls\.)?(viewerLogin\(|me\b)/` and `/\b(viewerLogin\([^)]*\)|\bme)\s*(===|!==)/`. It expects no hit. A self-test runs it on `c.login === me` and `x.login !== pulls.viewerLogin(g, s)` and expects two hits.
+- `call-permissions.test.js`, `no file of the engine compares an actor with the engine's login by itself`: the scan strips comments from every `plugin/bin/lib/engine/*.js` except `claim.js`, then searches for `/(===|!==)\s*(pulls\.)?(viewerLogin\(|me\b)/` and `/\b(viewerLogin\([^)]*\)|\bme)\s*(===|!==)\s*(?!null\b|undefined\b)/`. A null check such as `loop.js`'s login cache (`if (me === null) …`) is not an actor comparison. It expects no hit. A self-test runs it on `c.login === me`, `x.login !== pulls.viewerLogin(g, s)` and `me === c.login`, expecting three hits, and on `if (me === null)`, expecting none.
 
 - [ ] **Step 2: Run to verify they fail**
 
@@ -330,6 +336,8 @@ Expected: no output (AC6). Before this task, the same command run against the co
 - [ ] **Step 5: Commit** — subject: `Move every own-actor comparison to isEngine — the bot's three spellings are never an answer or a stop`.
 
 ### Task 5: The fake world's proof routes and `tools/engine-identity-proof.js`
+
+**Review risk:** high (ordered real writes behind start checks, CI polling with a timeout, cleanup after a failure partway through)
 
 **Files:**
 - Modify: `tests/bin-lib/engine/engine-world.js` (additive; existing tests unchanged)
@@ -407,8 +415,10 @@ Proof(irreversible-side-effect): the same suite shows the proof's first write co
 - `with every call answered it exits 0 and its last line is identity proof: green` (AC2).
 - `a refused call is named with what GitHub says it needs` (AC2): with `w.refuse = { call: /actions\/runs\/\d+\/jobs/, needs: 'statuses=read' }`, the exit is 1, a line contains `read the result of a named job` and `GitHub says the call needs statuses: read`, and the last line names the call.
 - `it leaves nothing behind` (AC3): after a green run and after the refused run above, there is no open issue the proof filed, no open pull request, no `engine-identity-proof/` branch on the bare repository, no label it added, and the claim blob is a tombstone.
-- `it refuses to start and writes nothing` (AC11): five cases, each exit 2 with `w.writes` empty:
+- `it refuses to start and writes nothing` (AC11): seven cases, each exit 2 with `w.writes` empty:
   - the marker is missing;
+  - the marker read fails, via `w.refuse` on the marker path;
+  - there is no token file for the slug;
   - the card says `engine: on`;
   - the card read fails, via `w.refuse` on the card path;
   - the slug is not on the list;
