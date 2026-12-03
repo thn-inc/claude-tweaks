@@ -114,6 +114,7 @@ Expected: PASS, every test
 **Files:**
 - Modify: `tools/review-replay/reviews-score.js` (`lensEntry`, the vsReference pairing and the final assembly, lines 40-185)
 - Modify: `tools/review-replay.js` (header comment, the `score-reviews:` paragraph near lines 48-58)
+- Modify: `docs/journeys/replay-archived-lens-reviews-across-tiers-5991.md` (step for `score-reviews`, its Action at line 54 and the Should understand bullet at line 59 that names `byRepeat`)
 - Test: `tests/review-replay/reviews-score.test.js`
 
 **Interfaces:**
@@ -133,17 +134,17 @@ Expected: FAIL on the new and extended tests only
 
 - [ ] **Step 3: Implement in `tools/review-replay/reviews-score.js`**: `lensEntry` adds `comparison: null`; after the vsReference pairing, compute each lens's `spread` from `byRepeat`, then each non-reference arm's lens `comparison`.
 
-- [ ] **Step 4: Update `tools/review-replay.js`'s `score-reviews` header paragraph** with one sentence naming `spread` and `comparison` per lens.
+- [ ] **Step 4: Update the prose.** `tools/review-replay.js`'s `score-reviews` header paragraph gains one sentence naming `spread` and `comparison` per lens. The 5991 journey's `score-reviews` Action (line 54) names `spread` and `comparison` beside `vsReference`, and its Should understand gains one bullet: the spread is over `byRepeat`'s first-pass catch shares, and the verdict needs 3 runs on both sides.
 
 - [ ] **Step 5: Run to verify they pass**
 Run: `node --test tests/review-replay/reviews-score.test.js tests/review-replay/score.test.js tests/review-replay/spread.test.js`
 Expected: PASS, every test
 
-- [ ] **Step 6: Check the scope (AC7.1, AC7.2)**
+- [ ] **Step 6: Verify the scope (AC7.1, AC7.2)**
 Run: `git diff --name-only origin/main...HEAD`
 Expected: no path starting `plugin/`
 
-- [ ] **Step 7: Commit** the three files: `Report per-lens spread and a verdict in review-replay score-reviews — refs #6518`
+- [ ] **Step 7: Commit** the four files: `Report per-lens spread and a verdict in review-replay score-reviews — refs #6518`
 
 ## Orchestrator work (not plan tasks)
 
