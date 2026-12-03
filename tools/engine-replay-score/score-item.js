@@ -21,6 +21,7 @@ const admit = require('../../plugin/bin/lib/engine/admit');
 const { parseProjectCard, workerSteps, TOKEN_KINDS } = require('../../plugin/bin/lib/engine/shapes');
 const worker = require('../../plugin/bin/lib/engine/worker');
 const tries = require('../../plugin/bin/lib/engine/tries');
+const { escapeRegExp } = require('../../plugin/bin/lib/shared-primitives');
 
 const CARD_FILE = path.join('.claude-tweaks', 'project-card.yml');
 const IDENTITY = { name: 'replay', email: 'replay@localhost' };
@@ -28,7 +29,6 @@ const IDENTITY = { name: 'replay', email: 'replay@localhost' };
 // What may follow a root for it to be the whole path prefix: a separator, the end, a character no path name continues
 // with, or sentence punctuation (. ; ] >) that is itself followed by whitespace or the end: /H/u.x is a longer name.
 const ROOT_END = '(?=$|[/\\s\'"`),:]|[.;\\]>]+(?:\\s|$))';
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Replaces each root, by its given and its real spelling, longest first: a root inside another is replaced as itself.
 // A root is replaced only as a whole path prefix, so home /H/a leaves /H/ab alone.
@@ -40,7 +40,7 @@ function scrubOf({ replayDir, scratch, home, root }) {
     try { pairs.push([fs.realpathSync(dir), label]); } catch (_) { /* a root that is not there has its given spelling only */ }
   }
   pairs.sort((a, b) => b[0].length - a[0].length);
-  const rules = pairs.map(([dir, label]) => [new RegExp(`${escapeRe(dir)}${ROOT_END}`, 'g'), label]);
+  const rules = pairs.map(([dir, label]) => [new RegExp(`${escapeRegExp(dir)}${ROOT_END}`, 'g'), label]);
   return (text) => rules.reduce((s, [re, label]) => s.replace(re, () => label), String(text));
 }
 
@@ -237,6 +237,9 @@ async function score({ item, root, scratch, proc, card, models, deps, signal }) 
   const projectCard = await step('card', () => cardFor(workDir, card));
 
   // 3. the material and the checkpoint
+  // Stands in for the engine's GitHub client (claim.js createGithub), which these steps need only for git's environment
+  // and a scrub. The scrub is the identity: the harness scrubs once, at the edge, so a second scrubber here would
+  // relabel paths the edge scrubber names.
   const github = { gitEnv: cleanEnv, scrub: (t) => String(t) };
   const material = await step('material', () => {
     const convention = paths.conventionsFor(admit.keyFilesOf({ body: item.issue, labels: [] }), card.conventions)

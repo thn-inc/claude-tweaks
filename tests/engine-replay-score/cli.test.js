@@ -91,6 +91,24 @@ test('AC4.1: an item folder missing its base is reported from the reader, not sk
   assert.ok(!stamped(s.root));
 });
 
+test('a policy file that is there but cannot be read stops the run instead of scoring on the default models', async () => {
+  let scored = 0;
+  const s = setup({ scoreItem: async ({ item }) => { scored += 1; return { line: lineOf(item.name) }; } });
+  const policy = path.join(s.root, '.claude-tweaks', 'policy.yml');
+  fs.rmSync(policy);
+  fs.mkdirSync(policy);
+  assert.equal(await run([replaySet([1])], s.deps), 1);
+  assert.equal(scored, 0);
+  assert.ok(!stamped(s.root));
+  assert.match(s.err.join('\n'), /the process data, policy or project card cannot be read/);
+});
+
+test('no policy file scores on the default models', async () => {
+  const s = setup();
+  fs.rmSync(path.join(s.root, '.claude-tweaks', 'policy.yml'));
+  assert.equal(await run([replaySet([1])], s.deps), 0);
+});
+
 test('AC2.1: a run in which every item ran writes the stamp', async () => {
   const s = setup();
   const code = await run([replaySet([1, 2, 3])], s.deps);
@@ -260,12 +278,12 @@ test('a stamp that cannot be written is exit 1 with its kind and no path', chmod
 
 const UNREADABLE = /engine-replay-score\.js: the scored files could not be read \(EACCES\); no stamp written/;
 
-test('a scored file unreadable at the start, readable and edited mid-run, writes no stamp', chmodDenialSkip('mode bits are not honored here'), async () => {
+test('a scored file unreadable at the start stops the run before any item and writes no stamp', chmodDenialSkip('mode bits are not honored here'), async () => {
   const s = setup();
   const file = path.join(s.root, 'docs', 'workers', 'hooks.md');
+  let scored = 0;
   s.deps.scoreItem = async ({ item }) => {
-    fs.chmodSync(file, 0o644);
-    fs.appendFileSync(file, 'an edit during the run\n');
+    scored += 1;
     return { line: lineOf(item.name) };
   };
   fs.chmodSync(file, 0o000);
@@ -274,6 +292,7 @@ test('a scored file unreadable at the start, readable and edited mid-run, writes
   } finally {
     fs.chmodSync(file, 0o644);
   }
+  assert.equal(scored, 0);
   assert.ok(!stamped(s.root));
   const all = [...s.out, ...s.err].join('\n');
   assert.match(all, UNREADABLE);

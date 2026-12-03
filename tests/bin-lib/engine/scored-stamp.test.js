@@ -162,3 +162,32 @@ test('AC2.1: a stamp that lists a directory reports it as not existing and does 
   fs.writeFileSync(path.join(tmp, STAMP_PATH), JSON.stringify({ ...stamp, scored: [...stamp.scored, 'docs/workers'] }));
   assert.ok(checkStamp(tmp).errors.includes('docs/workers is in the stamp but does not exist'));
 });
+
+test('a linked file among the scored files is never left out of the stamp: listing the set throws', { skip: process.platform === 'win32' && 'a link needs a privilege on Windows' }, () => {
+  const tmp = tempRoot();
+  fs.symlinkSync(path.join(tmp, 'docs/workers/hooks.md'), path.join(tmp, 'docs/workers/linked.md'));
+  assert.throws(() => scoredFiles(tmp), /docs\/workers\/linked\.md is neither a file nor a folder/);
+  assert.throws(() => writeStamp(tmp, { items: 3, date: '2026-12-01' }));
+  assert.ok(!fs.existsSync(path.join(tmp, STAMP_PATH)));
+});
+
+test('a scored folder that cannot be read throws instead of listing nothing', { skip: (process.platform === 'win32' || (process.getuid && process.getuid() === 0)) && 'mode bits are not honored here' }, () => {
+  const tmp = tempRoot();
+  const dir = path.join(tmp, 'docs/workers');
+  fs.chmodSync(dir, 0o000);
+  try {
+    assert.throws(() => scoredFiles(tmp), (err) => err.code === 'EACCES');
+  } finally {
+    fs.chmodSync(dir, 0o755);
+  }
+});
+
+test('writeStamp given the checked state stamps that state, not a later read', () => {
+  const tmp = tempRoot();
+  const names = scoredFiles(tmp);
+  const state = { names, hash: stampHash(tmp, names) };
+  appendTo(tmp, 'docs/workers/hooks.md');
+  const stamp = writeStamp(tmp, { items: 3, date: '2026-12-01', state });
+  assert.equal(stamp.hash, state.hash);
+  assert.deepEqual(checkStamp(tmp).errors, [HASH_DIFFERS]);
+});

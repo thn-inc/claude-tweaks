@@ -91,7 +91,12 @@ function setupOf(root) {
   const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
   const proc = loadProcess(path.join(root, 'plugin', 'engine', 'process.json'));
   let policyText = '';
-  try { policyText = read(path.join('.claude-tweaks', 'policy.yml')); } catch { /* no policy file: the defaults */ }
+  try {
+    policyText = read(path.join('.claude-tweaks', 'policy.yml'));
+  } catch (err) {
+    // No policy file: the defaults. A policy that is there but cannot be read is not scored on the defaults.
+    if (!err || err.code !== 'ENOENT') throw err;
+  }
   const models = {};
   for (const [step, value] of Object.entries(modelsFor(proc, parsePolicyModelConfig(policyText)))) {
     const [model, effort = null] = value.split('/');
@@ -135,7 +140,9 @@ async function run(argv, given = {}) {
     let setup;
     try { setup = setupOf(root); } catch { throw new ScoreError('the process data, policy or project card cannot be read'); }
     homeReal = fs.realpathSync(deps.homeDir);
-    scratch = fs.mkdtempSync(path.join(homeReal, '.ct-engine-replay-'));
+    // In the home directory, where tools/engine-measure.js and tools/engine-sandbox-proof.js make theirs: the sandbox
+    // rules (plugin/bin/lib/engine/sandbox.js) were proved with throwaway directories there. Probe again before moving it.
+    scratch =fs.mkdtempSync(path.join(homeReal, '.ct-engine-replay-'));
     scrub = scrubFor();
     total = items.length;
     startState = scoredState(root);
@@ -201,7 +208,7 @@ async function run(argv, given = {}) {
     return 1;
   }
   try {
-    writeStamp(root, { items: total, date: deps.now().toISOString().slice(0, 10) });
+    writeStamp(root, { items: total, date: deps.now().toISOString().slice(0, 10), state: endState });
   } catch (err) {
     warn(`${NAME}: the stamp could not be written (${(err && (err.code || err.name)) || typeof err})`);
     return 1;

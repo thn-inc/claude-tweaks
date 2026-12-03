@@ -51,6 +51,14 @@ test('AC4.1: each missing or malformed part is a per-item reason, and the other 
   assert.strictEqual(by['5'].notRun, 'base does not hold one full commit id');
 });
 
+test('AC4.1: a part that is there but cannot be read is reported with its error code, not as missing', () => {
+  const root = scratchDir('replay-set-');
+  item(root, '6', { base: good.base, 'merged.diff': good['merged.diff'] });
+  fs.mkdirSync(path.join(root, '6', 'issue.md'));
+  const by = Object.fromEntries(readReplaySet(root).items.map((i) => [i.name, i]));
+  assert.strictEqual(by['6'].notRun, 'issue.md cannot be read (EISDIR)');
+});
+
 test('mergedFilesOf names added, deleted and renamed-by-pair files, and decodes a quoted path', () => {
   const diff = [
     'diff --git a/added.js b/added.js', '--- /dev/null', '+++ b/added.js', '@@ -0,0 +1 @@', '+x',

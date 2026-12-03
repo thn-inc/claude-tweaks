@@ -86,14 +86,25 @@ function byName(a, b) {
 function readItem(root, name) {
   if (!isNumber(name)) return { name, notRun: 'the folder name is not an issue number' };
   const dir = path.join(root, name);
-  const read = (f) => { try { return fs.readFileSync(path.join(dir, f), 'utf8'); } catch (_) { return null; } };
-  const issue = read('issue.md');
-  if (issue === null) return { name, notRun: 'issue.md is missing' };
+  // A file that is not there is missing; one that is there but cannot be read says so, with the error's code.
+  const read = (f) => {
+    try {
+      return { text: fs.readFileSync(path.join(dir, f), 'utf8') };
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return { why: `${f} is missing` };
+      return { why: `${f} cannot be read (${(err && (err.code || err.name)) || typeof err})` };
+    }
+  };
+  const issueRead = read('issue.md');
+  if (issueRead.why) return { name, notRun: issueRead.why };
+  const issue = issueRead.text;
   if (issue.trim() === '') return { name, notRun: 'issue.md is empty' };
-  const baseText = read('base');
-  if (baseText === null) return { name, notRun: 'base is missing' };
-  const diff = read('merged.diff');
-  if (diff === null) return { name, notRun: 'merged.diff is missing' };
+  const baseRead = read('base');
+  if (baseRead.why) return { name, notRun: baseRead.why };
+  const baseText = baseRead.text;
+  const diffRead = read('merged.diff');
+  if (diffRead.why) return { name, notRun: diffRead.why };
+  const diff = diffRead.text;
   const base = baseText.trim();
   if (!/^[0-9a-f]{40}$/.test(base)) return { name, notRun: 'base does not hold one full commit id' };
   const mergedFiles = mergedFilesOf(diff);
