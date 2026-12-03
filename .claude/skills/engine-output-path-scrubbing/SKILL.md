@@ -32,6 +32,10 @@ One engine text often has two renderings. The `waiting` or `held` event leaves t
 
 A loop-level gate in `plugin/bin/lib/engine/loop.js` writes `waiting` events with no item state, so it has no `s.scrub` or `s.sayScrub`. #6457's token gate first wrote an unreadable identity file's absolute path into the event and `waiting.json` (review, `ff97864362`). `makeTokenGate` now builds the pair itself: `pathScrubber(dir)` for the event text and `pathScrubber(dir, { engineFolder: false })` for the printed line, each from the unscrubbed text, each cut to 300. A new gate whose text can hold a path does the same. Pin: `loop.test.js`, "an identity file that cannot be read: the wait's event and waiting.json carry no path of the engine folder".
 
+### A line printed with no event still goes through `sayScrub`
+
+"The terminal line keeps the path" means the engine folder stays readable, not that the text is printed raw. A line that has no event beside it, such as a failure the engine reports and carries on past, still passes its path text through `s.sayScrub`, so the home reads `~`. #6544's "the Build streams could not be kept (...)" line first printed the error message raw at both call sites; review routed it through `sayScrub` (`3b7a49be5b`). A helper that prints through a `print` callback and gets no item state takes `sayScrub` as a parameter beside `print`: `endWithoutMerge` in `plugin/bin/lib/engine/end.js` defaults it to the identity, so every caller that has an item state passes `s.sayScrub` (`endFor` does).
+
 ### Assert the scrubbed path with the platform's separator
 
 The scrubber swaps only the root, so the rest of the path keeps the native separator. Build the expected event text with `path.join('<engine folder>', 'allowance.json')` and the expected line with `path.join(dir, 'allowance.json')`, never a literal `/` (`tests/bin-lib/engine/allowance.test.js`; a literal `/` was red on win32 in #6392's review).
@@ -70,6 +74,7 @@ A tool that calls the engine's GitHub client directly, without running a step, o
 |---|---|
 | Publishing a model's text with only the path scrub | A secret or a long text in the model's words reaches a public issue or the events file |
 | Scrubbing text before passing it to `waitFor` or `waitSetup` | The terminal line loses the path the person needs; the event was already scrubbed by `waitFor` |
+| Printing an error message raw in a terminal-only line, because no event carries it | The home directory reaches the terminal unshortened; every printed path goes through `sayScrub` (#6544 review) |
 | Printing `s.sayScrub` text into an event field | The engine folder's real location (and anything outside home, unscrubbed) leaves the machine; events promise `<engine folder>` (`item-state.js` header) |
 | Reading a task brief's "scrubbed like every engine line" as overriding an acceptance criterion that names a path | It decided #6392's Task 3 the wrong way; the criterion wins, and the event and line are scrubbed differently |
 
