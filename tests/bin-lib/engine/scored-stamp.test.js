@@ -10,6 +10,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const { parseProjectCard } = require('../../../plugin/bin/lib/engine/shapes.js');
 const { resolveBlastRadiusConfig } = require('../../../plugin/bin/lib/blast-radius-cli.js');
 const { removeScratchDir } = require('../../helpers/tmp-dir');
+const { chmodDenialSkip } = require('../../helpers/root');
 const { STAMP_PATH, scoredFiles, stampHash, writeStamp, checkStamp } = require('../../../tools/engine-replay-score/stamp.js');
 
 const ROOT = path.join(__dirname, '..', '..', '..');
@@ -171,7 +172,7 @@ test('a linked file among the scored files is never left out of the stamp: listi
   assert.ok(!fs.existsSync(path.join(tmp, STAMP_PATH)));
 });
 
-test('a scored folder that cannot be read throws instead of listing nothing', { skip: (process.platform === 'win32' || (process.getuid && process.getuid() === 0)) && 'mode bits are not honored here' }, () => {
+test('a scored folder that cannot be read throws instead of listing nothing', chmodDenialSkip('mode bits are not honored here'), () => {
   const tmp = tempRoot();
   const dir = path.join(tmp, 'docs/workers');
   fs.chmodSync(dir, 0o000);
