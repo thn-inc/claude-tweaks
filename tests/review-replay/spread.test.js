@@ -23,26 +23,22 @@ test('AC1.1 MIN_RUNS is 3', () => {
 
 test('AC1.1 better when the gap exceeds the wider range', () => {
   const r = compareSpreads(spreadOf([0.75, 1, 1]), spreadOf([0.25, 0.5, 0.5]));
-  assert.equal(r.gap, 0.5);
-  assert.equal(r.verdict, 'better');
+  assert.deepEqual(r, { gap: 0.5, verdict: 'better' });
 });
 
 test('AC1.1 worse when swapped', () => {
   const r = compareSpreads(spreadOf([0.25, 0.5, 0.5]), spreadOf([0.75, 1, 1]));
-  assert.equal(r.gap, -0.5);
-  assert.equal(r.verdict, 'worse');
+  assert.deepEqual(r, { gap: -0.5, verdict: 'worse' });
 });
 
 test('AC1.1 no difference when the gap is inside the range', () => {
   const r = compareSpreads(spreadOf([0.5, 0.75, 1]), spreadOf([0.25, 0.5, 0.75]));
-  assert.equal(r.gap, 0.25);
-  assert.equal(r.verdict, 'no difference');
+  assert.deepEqual(r, { gap: 0.25, verdict: 'no difference' });
 });
 
 test('AC1.1 boundary: gap equal to the wider range is no difference', () => {
   const r = compareSpreads(spreadOf([1, 1, 1]), spreadOf([0, 0.5, 0.5]));
-  assert.equal(r.gap, 0.5);
-  assert.equal(r.verdict, 'no difference');
+  assert.deepEqual(r, { gap: 0.5, verdict: 'no difference' });
 });
 
 test('AC1.1 boundary in tenths tolerates floating point error', () => {
@@ -56,6 +52,18 @@ test('AC1.1 fewer than 3 runs gives no verdict', () => {
   assert.equal(r.reason, 'fewer than 3 runs');
   assert.equal(typeof r.gap, 'number');
   assert.deepEqual(compareSpreads(null, spreadOf([1, 1, 1])), {
+    gap: null,
+    verdict: null,
+    reason: 'fewer than 3 runs',
+  });
+});
+
+test('AC1.1 fewer than 3 runs on the reference side gives no verdict', () => {
+  const r = compareSpreads(spreadOf([0, 0, 0]), spreadOf([1, 1]));
+  assert.equal(r.verdict, null);
+  assert.equal(r.reason, 'fewer than 3 runs');
+  assert.equal(typeof r.gap, 'number');
+  assert.deepEqual(compareSpreads(spreadOf([1, 1, 1]), null), {
     gap: null,
     verdict: null,
     reason: 'fewer than 3 runs',

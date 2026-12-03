@@ -7,6 +7,7 @@
 const MIN_RUNS = 3;
 // Absorbs floating-point error so a gap equal to the range (e.g. 0.9 - 0.6 vs 0.3) reads "no difference".
 const EPSILON = 1e-9;
+const REASON = `fewer than ${MIN_RUNS} runs`;
 
 // scores -> { runs, lowest, highest, median }, or null for no runs. Sorts a copy.
 const spreadOf = (scores) => {
@@ -19,10 +20,10 @@ const spreadOf = (scores) => {
 
 // (candidate, reference) -> { gap, verdict, reason? }. gap is candidate median - reference median, unrounded.
 const compareSpreads = (candidate, reference) => {
-  if (!candidate || !reference) return { gap: null, verdict: null, reason: 'fewer than 3 runs' };
+  if (!candidate || !reference) return { gap: null, verdict: null, reason: REASON };
   const gap = candidate.median - reference.median;
   if (candidate.runs < MIN_RUNS || reference.runs < MIN_RUNS) {
-    return { gap, verdict: null, reason: 'fewer than 3 runs' };
+    return { gap, verdict: null, reason: REASON };
   }
   const wider = Math.max(candidate.highest - candidate.lowest, reference.highest - reference.lowest);
   if (Math.abs(gap) <= wider + EPSILON) return { gap, verdict: 'no difference' };
