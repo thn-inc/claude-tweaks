@@ -15,7 +15,11 @@
 // `testsFirstTime` (the affected tests passed on Build's tree), `filesChanged`, `filesBesideMerged` (changed files the
 // merged diff did not touch), `tokens` (input, output, cache read and write, summed over Build and Review) and `findings`
 // (what Review found), plus `held` when the engine would have held the item after Build (a gap card, or no usable end
-// in its tries) yet the worker left a change, which is scored all the same; or `{ "item": ..., "notRun": "<reason>" }`. The stamp says the files were scored, not that the
+// in its tries), which is scored all the same. A held Build that left no change at all is scored too: `testsFirstTime`
+// false, both file lists empty, Build's tokens, `findings` null (Review is not run on an empty diff) and `held` saying
+// "no change"; it counts as run for the stamp. Otherwise `{ "item": ..., "notRun": "<reason>" }`, for an item the harness
+// itself could not run (a dead or stopped last worker, a stream cut short, a setup fault, a failed clone or base, an
+// unreadable input). The stamp says the files were scored, not that the
 // result was acceptable: the maintainer compares these lines against the previous run's lines, which are kept outside the
 // repository. Everything printed passes the path scrubber, so no absolute path to the replay set, the scratch directory,
 // the checkout or the home directory is printed.

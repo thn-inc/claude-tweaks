@@ -33,6 +33,7 @@ files:
   - A scoring line holds `item`, `testsFirstTime`, `filesChanged`, `filesBesideMerged`, `tokens` (input, output, cacheWrite, cacheRead) and `findings`.
   - Build and Review each get the engine's own tries, so a worker that ends without a usable result is tried again as the engine would try it, and the line's tokens count every try.
   - When the engine would have held the item after Build (a gap card, or on the last try a ceiling, a partial card or no valid card) but the worker finished its turn and left a change, that change is tested and reviewed anyway, and the line carries a seventh key, `held`, with the reason.
+  - When the worker finished its turn but Build left no change at all, that is scored too, not reported as not run. The line has `testsFirstTime: false` (nothing was tested), empty `filesChanged` and `filesBesideMerged`, the tokens of the Build tries that ran, and `findings: null` (Review is not run on an empty diff). `held` names why, for example `no usable end in 2 tries (ended with no change)` or `a gap card: {question} (no change)`.
   - No line names the replay set's location, the scratch folder, the checkout or the home folder: they print as `<replay set>`, `<scratch>`, `<checkout>` and `~`.
 - **Red flags:** an absolute path in any printed line; a line missing one of the six keys.
 
@@ -45,9 +46,9 @@ files:
 
 ### 4. Handle an item that could not run
 - **URL:** a line `{"item":"…","notRun":"<reason>"}` and the stderr line `scored {k} of {n} items; {n-k} could not run; no stamp written`
-- **Action:** read the reason, then fix the item in the replay set, for example by fixing its `base`, filling an empty `issue.md`, or replacing a `merged.diff` that names no file. Alternatively, accept a worker outcome such as `the Build worker had no usable end in 2 tries (died (exit))`, or a held end that changed nothing. Then run again.
+- **Action:** read the reason, then fix the item in the replay set, for example by fixing its `base`, filling an empty `issue.md`, or replacing a `merged.diff` that names no file. Alternatively, accept a worker outcome the harness could not score, such as `the Build worker had no usable end in 2 tries (died (exit))`. Then run again.
 - **Should feel:** firm. No item is skipped quietly, and the exit code is 1 until every item has run.
-- **Should understand:** the stamp is also withheld when a scored file changes during the run, cannot be read, or the run is stopped by a signal. Each of these prints its own line.
+- **Should understand:** not run is only for an item the harness itself could not run: a dead or stopped last worker, a worker stream that is cut short, a fault of the setup, a clone or base that fails, or an input that cannot be read. A worker that finished and produced nothing is a measurement, so it is scored (step 2) and counts as run for the stamp. The stamp is also withheld when a scored file changes during the run, cannot be read, or the run is stopped by a signal. Each of these prints its own line.
 - **Red flags:** a stamp written after any not-run item.
 
 ### 5. Commit the stamp with the change

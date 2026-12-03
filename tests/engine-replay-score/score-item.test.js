@@ -68,7 +68,8 @@ const cardText = (status, open = 'none') => `CARD 1\nItem: #42 Fix a\nDid: edite
 // A launcher fake: a build appends a line to src/a.js and leaves a card; a review answers `reply`. Each writes its
 // stream-json output file. `build`, `edit` and `card` may be functions of the build's try number (1, 2, ...): `card`
 // is a status, or null for no card.
-function fakeLauncher({ build = {}, review = {}, edit = true, card = 'done', reply = reviewReply(), act, buildThrows } = {}) {
+// `noResult`: a build's stream has no closing `result` line (a stream cut short).
+function fakeLauncher({ build = {}, review = {}, edit = true, card = 'done', reply = reviewReply(), act, buildThrows, noResult = false } = {}) {
   const calls = [];
   let builds = 0;
   const at = (v, n) => (typeof v === 'function' ? v(n) : v);
@@ -83,7 +84,7 @@ function fakeLauncher({ build = {}, review = {}, edit = true, card = 'done', rep
     if (isBuild && at(edit, builds)) fs.appendFileSync(path.join(opts.workingCopy, 'src', 'a.js'), 'two\n');
     const status = isBuild ? at(card, builds) : null;
     if (status) fs.writeFileSync(path.join(opts.workingCopy, 'HANDOFF-CARD.txt'), cardText(status, status === 'gap' ? 'should a.js keep line one?' : 'none'));
-    fs.writeFileSync(outputFile, `${JSON.stringify({ type: 'result', result })}\n`);
+    fs.writeFileSync(outputFile, isBuild && noResult ? '' : `${JSON.stringify({ type: 'result', result })}\n`);
     return {
       outcome: 'ended', reason: null, detail: null, block: { tokens: { ...TOKENS } }, outputFile,
       tallyFile: path.join(opts.outDir, `${opts.name}.tally.json`), ...(isBuild ? at(build, builds) : review),
@@ -228,7 +229,6 @@ test('AC4.1: each failure is a reason, never a throw', async () => {
   assert.deepStrictEqual((await score({ base: missing })).r, { notRun: `the base commit ${missing} is not in this checkout` });
   assert.deepStrictEqual((await score({ fx: fixture({ card: 'card: 1\n' }) })).r, { notRun: 'the project card at the base commit has no usable tests.affected' });
   assert.deepStrictEqual((await score({ launcher: fakeLauncher({ build: { outcome: 'died', reason: 'exit' } }) })).r, { notRun: 'the Build worker had no usable end in 2 tries (died (exit))' });
-  assert.deepStrictEqual((await score({ launcher: fakeLauncher({ edit: false }) })).r, { notRun: 'the Build worker had no usable end in 2 tries (a done card and no change)' });
   const launchError = fakeRunner({ outcome: 'failed', reason: 'launch-error', output: '', detail: 'the sandbox could not start' });
   assert.deepStrictEqual((await score({ runner: launchError })).r, { notRun: 'the test command could not run on its commit: the sandbox could not start' });
   let why;
@@ -303,11 +303,36 @@ test("Build's tries: a last try that ended with no valid card is held and scored
   assert.deepStrictEqual((await score({ launcher: deadLast })).r, { notRun: 'the Build worker had no usable end in 2 tries (died (exit))' });
 });
 
-test("Build's tries: a held end that changed nothing is not run", async () => {
-  const partial = fakeLauncher({ card: 'partial', edit: false });
-  assert.deepStrictEqual((await score({ launcher: partial })).r, { notRun: 'the Build worker had no usable end in 2 tries (a partial card)' });
-  const gap = fakeLauncher({ card: 'gap', edit: false });
-  assert.deepStrictEqual((await score({ launcher: gap })).r, { notRun: 'the Build worker met a gap it cannot settle: should a.js keep line one?' });
+// The line of a Build that ended with no change: nothing tested, no files, Build's tokens (`builds` tries), no Review.
+const emptyLine = (held, builds) => ({
+  item: '42', testsFirstTime: false, filesChanged: [], filesBesideMerged: [],
+  tokens: { input: 10 * builds, output: 2 * builds, cacheWrite: 3 * builds, cacheRead: 4 * builds }, findings: null, held,
+});
+
+test("Build's tries: an end that left no change is scored, not run: nothing tested, no files, Build's tokens, no Review", async () => {
+  for (const [launcher, held, builds] of [
+    [fakeLauncher({ edit: false }), 'no usable end in 2 tries (a done card and no change)', 2],
+    [fakeLauncher({ card: null, edit: false }), 'no usable end in 2 tries (ended with no change)', 2],
+    [fakeLauncher({ card: 'partial', edit: false }), 'no usable end in 2 tries (a partial card with no change)', 2],
+    [fakeLauncher({ card: 'gap', edit: false }), 'a gap card: should a.js keep line one? (no change)', 1],
+  ]) {
+    const { r, runner } = await score({ launcher });
+    assert.deepStrictEqual(r, { line: emptyLine(held, builds) });
+    assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, builds);
+    assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 0, 'Review is not run on an empty diff');
+    assert.strictEqual(runner.calls.length, 0, 'nothing is tested');
+  }
+});
+
+test("Build's tries: a dead last worker or a stream cut short stays not run, change or none", async () => {
+  for (const edit of [true, false]) {
+    const deadLast = fakeLauncher({ edit, card: null, build: (n) => (n === 2 ? { outcome: 'died', reason: 'exit' } : {}) });
+    assert.deepStrictEqual((await score({ launcher: deadLast })).r, { notRun: 'the Build worker had no usable end in 2 tries (died (exit))' });
+    const cut = fakeLauncher({ edit, card: null, noResult: true });
+    assert.deepStrictEqual((await score({ launcher: cut })).r, { notRun: 'the Build worker had no usable end in 2 tries (ended)' });
+    const cutGap = fakeLauncher({ edit, card: 'gap', noResult: true });
+    assert.deepStrictEqual((await score({ launcher: cutGap })).r, { notRun: 'the Build worker met a gap it cannot settle: should a.js keep line one?' });
+  }
 });
 
 test("Build's tries: a gap card is held at once; a stop or a launch error is never tried again; two silences are the engine's fault", async () => {

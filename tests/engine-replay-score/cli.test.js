@@ -10,7 +10,9 @@ const path = require('node:path');
 const { scratchDir } = require('../helpers/tmp-dir');
 const { chmodDenialSkip } = require('../helpers/root');
 const { readText } = require('../helpers/read-skill');
+const { execFileSync } = require('node:child_process');
 const { run } = require('../../tools/engine-replay-score');
+const { scoreItem } = require('../../tools/engine-replay-score/score-item');
 const { checkStamp, STAMP_PATH } = require('../../tools/engine-replay-score/stamp');
 const { PROBED_PLATFORMS } = require('../../plugin/bin/lib/engine/sandbox');
 
@@ -259,6 +261,45 @@ test('a result with notRun counts as not run even when it also has a line', asyn
   assert.equal(await run([replaySet([1])], s.deps), 1);
   assert.equal(s.out[0], '{"item":"1","notRun":"the Review worker gave no usable reply"}');
   assert.ok(!stamped(s.root));
+});
+
+test("an item whose Build ended with no change is scored, counts as run, and the stamp is written (the real harness, a fake worker)", async () => {
+  const s = setup();
+  // the scratch checkout as a repository, its one commit the item's base
+  const env = {
+    PATH: process.env.PATH, HOME: s.root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.invalid',
+  };
+  const git = (...args) => execFileSync('git', ['-c', 'init.defaultBranch=main', '-c', 'commit.gpgsign=false', ...args], { cwd: s.root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '--quiet');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'seed');
+  const base = git('rev-parse', 'HEAD');
+  const set = scratchDir('replay-cli-set-', { realpath: true });
+  fs.mkdirSync(path.join(set, '7'));
+  fs.writeFileSync(path.join(set, '7', 'issue.md'), '# Item 7\nbody\n');
+  fs.writeFileSync(path.join(set, '7', 'base'), `${base}\n`);
+  fs.writeFileSync(path.join(set, '7', 'merged.diff'), 'diff --git a/x.js b/x.js\n--- a/x.js\n+++ b/x.js\n');
+  // a Build worker that ends its turn with a done card and changes nothing; no Review or test may start
+  const launches = [];
+  const launchWorker = async (opts) => {
+    launches.push(opts.name);
+    const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
+    fs.writeFileSync(path.join(opts.workingCopy, 'HANDOFF-CARD.txt'), 'CARD 1\nItem: #7 Item 7\nDid: nothing\nChanged: none\nDecided: none\nFor the next step: none\nOpen: none\nSTATUS: done\n');
+    fs.writeFileSync(outputFile, `${JSON.stringify({ type: 'result', result: 'done' })}\n`);
+    return { outcome: 'ended', reason: null, detail: null, block: { tokens: { input: 5, output: 1, cacheWrite: 0, cacheRead: 2 } }, outputFile, tallyFile: path.join(opts.outDir, `${opts.name}.tally.json`) };
+  };
+  const runTestCommand = async () => { throw new Error('nothing is tested on an empty Build'); };
+  s.deps.scoreItem = (args) => scoreItem({ ...args, deps: { launchWorker, runTestCommand, now: () => new Date('2026-12-02T10:00:00Z') } });
+  const code = await run([set], s.deps);
+  assert.deepEqual(s.out.map((l) => JSON.parse(l)), [{
+    item: '7', testsFirstTime: false, filesChanged: [], filesBesideMerged: [], tokens: { input: 10, output: 2, cacheWrite: 0, cacheRead: 4 },
+    findings: null, held: 'no usable end in 2 tries (a done card and no change)',
+  }]);
+  assert.deepEqual(launches, ['build-7-1', 'build-7-2']);
+  assert.equal(code, 0, s.err.join('\n'));
+  assert.ok(checkStamp(s.root).ok);
+  assert.match(s.err.join('\n'), /scored 1 of 1 items; stamp written to plugin\/engine\/scored\.json/);
 });
 
 test('a stamp that cannot be written is exit 1 with its kind and no path', chmodDenialSkip('mode bits are not honored here'), async () => {

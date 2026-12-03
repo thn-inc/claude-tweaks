@@ -3,8 +3,10 @@
 // nothing later (no remote, no other ref: the item's merged answer is not in it), at that commit, it runs the engine's own
 // Build worker step and the convention check after it (with its trip back to Build), then the project card's
 // affected-test step on a local commit of what Build left (nothing is
-// pushed), then the Review worker step, and returns one scoring line or a not-run reason. Every failure, a throw
-// included, is a reason; later steps do not run. Every string returned passes `scrub`, so no local path leaves here.
+// pushed), then the Review worker step, and returns one scoring line or a not-run reason. A Build whose workers ended
+// with no change is a measurement, not a failure: its line has testsFirstTime false, no files, Build's tokens, findings
+// null (no Review of an empty diff) and `held`. A not-run reason is for what the harness could not run; every failure, a
+// throw included, is one, and later steps do not run. Every string returned passes `scrub`, so no local path leaves here.
 //
 // The harness's own git calls (the clone, the checkout, the local commit) go through execFileSync with an environment
 // stripped of GIT_* and of the GitHub tokens, hooks and templates off, as tools/engine-measure.js does; the engine's own
@@ -110,10 +112,12 @@ function sumTokens(...blocks) {
 // that worker's edits and card, and the earlier try's account; a gap card, a fault or a stop is never tried again.
 // Where the engine would hold the item after a worker that finished its turn (a gap card, or on the last try a ceiling,
 // a partial card or no valid card), the tree that worker left is still scored (storyboard 1: Review reads the worker's
-// diff), with `held` naming why; a dead or stopped last worker, or an end that left no change, stays not run.
+// diff), with `held` naming why. Such an end that left no change is a measurement too: `empty` is set and `held` says
+// "no change", and the caller scores it with nothing to test or review. A dead or stopped last worker, or a last stream
+// that is not whole (the tree cannot be read), stays not run: the harness could not run the item.
 // `start` is the visit's recorded start (null: the base's tree and no card); `streams` the item's worker streams so far,
 // oldest first, to which each try's is added.
-// -> { built, tree, blocks, held? }: the passing or held try, the tree it left, and every try's worker block.
+// -> { built, tree, blocks, held?, empty? }: the passing or held try, the tree it left, and every try's worker block.
 async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries, start: from = null, streams }) {
   const ends = [];
   const blocks = [];
@@ -126,9 +130,11 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
       throw new NotRun(`the worker's tree could not be staged: ${firstLine(err)}`);
     }
   };
-  const heldOr = (held, notRun) => {
+  // `held` is the reason with a change, `empty` the same reason when the end left none
+  const heldOr = ({ held, empty, notRun }) => {
     const tree = stage();
-    if (tree.incompleteStream || tree.noChange) stop(notRun);
+    if (tree.incompleteStream) stop(notRun);
+    if (tree.noChange) return { built: last, tree, blocks, held: empty, empty: true };
     return { built: last, tree, blocks, held };
   };
   for (;;) {
@@ -136,7 +142,9 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
     if (verdict.kind === 'fault') stop('the Build worker printed nothing in two tries in a row');
     if (verdict.kind !== 'next') {
       const notRun = `the Build worker had no usable end in ${ends.length} tries (${why})`;
-      if (['ended', 'ceiling'].includes(ends[ends.length - 1].outcome)) return heldOr(`no usable end in ${ends.length} tries (${why})`, notRun);
+      const said = `no usable end in ${ends.length} tries`;
+      const empty = `${said} (${why.endsWith('no change') ? why : `${why} with no change`})`;
+      if (['ended', 'ceiling'].includes(ends[ends.length - 1].outcome)) return heldOr({ held: `${said} (${why})`, empty, notRun });
       stop(notRun);
     }
     const earlier = ends[ends.length - 1];
@@ -154,7 +162,7 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
     const { entry } = end;
     if (entry.card === 'gap') {
       const question = entry.question || 'see its card';
-      return heldOr(`a gap card: ${question}`, `the Build worker met a gap it cannot settle: ${question}`);
+      return heldOr({ held: `a gap card: ${question}`, empty: `a gap card: ${question} (no change)`, notRun: `the Build worker met a gap it cannot settle: ${question}` });
     }
     if (end.built) why = end.built.incompleteStream ? 'a done card and an incomplete stream' : 'a done card and no change';
     else why = entry.card && entry.card !== 'none' ? `a ${entry.card} card` : `${entry.outcome}${entry.reason ? ` (${entry.reason})` : ''}`;
@@ -308,7 +316,11 @@ async function score({ item, root, scratch, proc, card, models, deps, signal }) 
     launchWorker: deps.launchWorker, now: deps.now,
   };
   // 4-5. Build, its checks (a convention-not-read trip back), and the tree it left
-  const { built, tree, blocks: buildBlocks, held } = await buildVisits({ ctx, itemDir, workDir, github, base, material, signal, proc, projectCard, root });
+  const { built, tree, blocks: buildBlocks, held, empty } = await buildVisits({ ctx, itemDir, workDir, github, base, material, signal, proc, projectCard, root });
+  // a Build that ended with no change is scored as it is: nothing to test, and Review is not run on an empty diff
+  if (empty) {
+    return { item: n, testsFirstTime: false, filesChanged: [], filesBesideMerged: [], tokens: sumTokens(...buildBlocks), findings: null, held };
+  }
 
   // 6. a local commit of that tree, then the affected tests on it
   const commit = await step('commit', () => {
