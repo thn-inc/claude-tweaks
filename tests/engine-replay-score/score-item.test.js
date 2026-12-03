@@ -148,7 +148,16 @@ test("the workers' clone holds the base and its history only: no remote, no path
       let laterObject = true;
       try { gitIn(dir, 'cat-file', '-e', fx.later); } catch (_) { laterObject = false; }
       const dotGit = path.join(dir, '.git');
+      const logs = [];
+      const walk = (d) => {
+        for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) walk(p); else logs.push({ file: path.relative(dotGit, p), text: readText(p) });
+        }
+      };
+      walk(path.join(dotGit, 'logs'));
       seen = {
+        logs,
         remotes: gitIn(dir, 'remote'),
         config: fs.readFileSync(path.join(dotGit, 'config'), 'utf8'),
         reachable: gitIn(dir, 'rev-list', '--all', '--reflog').split('\n'),
@@ -161,6 +170,8 @@ test("the workers' clone holds the base and its history only: no remote, no path
   });
   const { r } = await score({ fx, launcher });
   assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.ok(seen.logs.some((l) => l.file === path.join('logs', 'HEAD')), 'the reflog of HEAD is read');
+  for (const l of seen.logs) assert.ok(!l.text.includes(fx.root), `${l.file} names the checkout: ${l.text}`);
   assert.strictEqual(seen.remotes, '', 'the clone has no remote');
   assert.ok(!seen.config.includes(fx.root), seen.config);
   assert.strictEqual(seen.fetchHead, false, 'no FETCH_HEAD names the checkout');
@@ -330,20 +341,54 @@ const writesB = (seen) => fakeLauncher({
   },
 });
 
-test("Build's checks: an end that did not read its convention is sent back once, handed the document, from the tree that was judged", async () => {
+test("Build's checks: an end that did not read its convention is sent back once, handed the document, from the tree that was judged, with fresh tries", async () => {
+  // Visit 1 uses both its tries: try 1 writes b.js = first and leaves no card (no valid card: try 2 starts fresh, from
+  // the base), try 2 writes b.js = b and a done card, and is judged. Between the judging and the next visit a stray edit
+  // lands in the working copy (when the trip reads the last card), so a next visit that is not put back at the judged
+  // tree sees it, and one put back at the base or the visit's own start sees no b.js. Visit 2's first try also leaves no
+  // card: with its own two tries it has a second, but with visit 1's failed end carried over it would have none left, and
+  // the item would be held.
   const seen = [];
-  const launcher = writesB(seen);
-  const { r } = await score({ fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher, card: conventionCard });
+  const launcher = fakeLauncher({
+    card: (n) => (n === 1 || n === 3 ? null : 'done'),
+    act: (opts, n) => {
+      const b = path.join(opts.workingCopy, 'src', 'b.js');
+      seen.push(`${fs.existsSync(b) ? fs.readFileSync(b, 'utf8') : 'none'}${fs.existsSync(path.join(opts.workingCopy, 'src', 'stray.js')) ? ' +stray' : ''}`);
+      if (n === 1) fs.writeFileSync(b, 'first\n');
+      if (n === 2) fs.writeFileSync(b, 'b\n');
+    },
+  });
+  const checkpointMod = require('../../plugin/bin/lib/engine/checkpoint');
+  const readCard = checkpointMod.readCard;
+  let strayed = false;
+  checkpointMod.readCard = (itemDir) => {
+    const builds = launcher.calls.filter((c) => c.name.startsWith('build-')).length;
+    if (builds === 2 && !strayed) {
+      strayed = true;
+      const work = path.join(itemDir, 'work');
+      fs.writeFileSync(path.join(work, 'src', 'b.js'), 'stray edit\n');
+      fs.writeFileSync(path.join(work, 'src', 'stray.js'), 'stray\n');
+    }
+    return readCard(itemDir);
+  };
+  let r;
+  try {
+    ({ r } = await score({ fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher, card: conventionCard }));
+  } finally { checkpointMod.readCard = readCard; }
   assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.ok(strayed, 'the stray edit landed between the judging and the next visit');
   const builds = launcher.calls.filter((c) => c.name.startsWith('build-'));
-  assert.strictEqual(builds.length, 2, 'one trip back to Build, as the engine takes');
-  assert.ok(!builds[0].input.includes(CONVENTION), 'the first visit was not handed the document');
-  assert.ok(builds[1].input.includes(CONVENTION), 'the visit after the trip is handed it');
-  assert.ok(builds[1].input.includes('STATUS: done'), "the visit after the trip starts from the judged try's card");
-  assert.deepStrictEqual(seen, [null, 'b\n'], 'the visit after the trip starts from the tree that was judged');
-  assert.strictEqual(r.line.held, undefined);
+  assert.strictEqual(r.line.held, undefined, 'the next visit was not held for the try visit 1 used');
+  assert.strictEqual(builds.length, 4, 'visit 1 used both its tries, and the trip back gave the next visit both of its own');
+  assert.ok(!builds[1].input.includes(CONVENTION), 'the first visit was not handed the document');
+  for (const b of builds.slice(2)) {
+    assert.ok(b.input.includes(CONVENTION), 'the visit after the trip is handed it');
+    assert.ok(b.input.includes('STATUS: done'), "the visit after the trip starts from the judged try's card");
+    assert.ok(!b.input.includes('### earlier-try'), 'the visit after the trip has no earlier try to continue');
+  }
+  assert.deepStrictEqual(seen, ['none', 'none', 'b\n', 'b\n'], 'try 2 starts from the base; both tries after the trip from the judged tree, the stray edit gone');
   assert.deepStrictEqual(r.line.filesChanged, ['src/a.js', 'src/b.js']);
-  assert.deepStrictEqual(r.line.tokens, { input: 30, output: 6, cacheWrite: 9, cacheRead: 12 }, "both visits' tokens count");
+  assert.deepStrictEqual(r.line.tokens, { input: 50, output: 10, cacheWrite: 15, cacheRead: 20 }, "every try's tokens count");
 });
 
 test("Build's checks: a trip past the process's round trips is held and scored; a document not in the checkout is not run", async () => {
@@ -482,17 +527,20 @@ test('AC3.1: a root that ends a sentence is scrubbed, and a period that continue
 
 // The same worker ends, handed once to the engine (runItem over the engine-world fakes) and once to the harness, must be
 // judged alike, try by try, and by the one judge-try.js both call: its buildEnd and reviewEnd are wrapped to record each
-// verdict, so a caller that judges by a copy of its own records nothing.
+// verdict, and launchEnd and continueEnd each call's answer, so a caller that judges by a copy of its own of any of the
+// four records less than the other side.
 const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
 const { runItem } = require('../../plugin/bin/lib/engine/run-item');
 const engineWorld = require('../bin-lib/engine/engine-world');
 
 function recordJudging() {
   const seen = [];
-  const orig = { buildEnd: judgeTry.buildEnd, reviewEnd: judgeTry.reviewEnd };
+  const orig = { launchEnd: judgeTry.launchEnd, buildEnd: judgeTry.buildEnd, reviewEnd: judgeTry.reviewEnd, continueEnd: judgeTry.continueEnd };
   const said = (v) => (v.passed ? 'passed' : `${v.entry.outcome}/${v.entry.card}`);
+  judgeTry.launchEnd = (...args) => { const v = orig.launchEnd(...args); seen.push(`launch ${JSON.stringify(v)}`); return v; };
   judgeTry.buildEnd = (...args) => { const v = orig.buildEnd(...args); seen.push(`build ${said(v)}`); return v; };
   judgeTry.reviewEnd = (...args) => { const v = orig.reviewEnd(...args); seen.push(`review ${said(v)}`); return v; };
+  judgeTry.continueEnd = (...args) => { const v = orig.continueEnd(...args); seen.push(`continue ${v}`); return v; };
   return { seen, restore: () => Object.assign(judgeTry, orig) };
 }
 
@@ -516,13 +564,19 @@ const PARITY = [
     name: 'a partial card then a pass; a reply that is not JSON then a valid one',
     engine: { queue: [{ edit: true, card: 'partial' }, { edit: true, card: 'done' }], reviewQueue: [{ reply: 'not json' }, {}] },
     harness: { card: (n) => (n === 1 ? 'partial' : 'done'), reply: (n) => (n === 1 ? 'not json' : reviewReply()), review: () => ({}) },
-    want: ['build ended/partial', 'build passed', 'review ended/invalid', 'review passed'],
+    want: [
+      'launch null', 'build ended/partial', 'continue true', 'launch null', 'build passed',
+      'launch null', 'review ended/invalid', 'continue false', 'launch null', 'review passed',
+    ],
   },
   {
     name: 'a dead worker then a pass; a review ceiling then a valid reply',
     engine: { queue: [{ edit: true, outcome: 'died', reason: 'exit' }, { edit: true, card: 'done' }], reviewQueue: [{ outcome: 'ceiling', reason: 'turns' }, {}] },
     harness: { build: (n) => (n === 1 ? { outcome: 'died', reason: 'exit' } : {}), card: (n) => (n === 1 ? null : 'done'), review: (n) => (n === 1 ? { outcome: 'ceiling', reason: 'turns' } : {}) },
-    want: ['build died/null', 'build passed', 'review ceiling/none', 'review passed'],
+    want: [
+      'launch null', 'build died/null', 'continue false', 'launch null', 'build passed',
+      'launch null', 'review ceiling/none', 'continue true', 'launch null', 'review passed',
+    ],
   },
 ];
 
