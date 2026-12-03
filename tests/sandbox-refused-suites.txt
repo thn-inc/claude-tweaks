@@ -1,0 +1,12 @@
+# Suites that need what the engine's test sandbox refuses on purpose (#6489). The sandbox refuses to start a
+# setuid program, and these suites need the real `ps`, which is setuid-root on macOS. Opening it would be a
+# widening, and a suite that truly needs it is a candidate for leaving out. The card's tests.affected passes
+# this file to `tools/run-tests.js --exclude-from`. CI runs them all.
+# Each entry's comment is `# refused: <cause> — <which test, and what the sandbox refuses>`; the check in
+# tests/engine-refused-list.test.js proves the cause is a known one and that the suite really reaches it.
+
+# refused: setuid ps — the AC3.1 case and the own-pid start-time case call pidStartTime, and the sandbox refuses to start the setuid-root ps
+tests/bin-lib/run-liveness/real-ps.test.js
+
+# refused: setuid ps — the falsely-interrupted case calls pidStartTime(process.pid), and the sandbox refuses to start the setuid-root ps
+tests/bin-lib/reconcile/archive-merged-real-ps.test.js
