@@ -957,6 +957,8 @@ test('the worker launches run build, linked, review, then tokens, and the note i
   const stepsOf = (o) => [...o.input.matchAll(/^\d+\. Call the (\w+) tool with exactly these arguments: (.*)$/gm)].map(([, name, json]) => ({ name, input: JSON.parse(json) }));
   const tokenLike = /sandbox-proof|github-tokens|github-identity|made-up/;
   const [build, linked, review, tokens] = r.launches;
+  assert.deepEqual(tokens.step, build.step, 'the tokens launch runs with the build step');
+  assert.ok(tokens.step.tools.includes('Read'), 'and that step can Read');
   for (const o of [build, linked]) assert.ok(!NOTE.test(o.input) && !tokenLike.test(o.input), `${o.name} has no token step and no note`);
   assert.ok(NOTE.test(review.input) && NOTE.test(tokens.input));
   assert.deepEqual(stepsOf(review).filter((s) => tokenLike.test(JSON.stringify(s.input))).map((s) => s.name), ['Grep']);
