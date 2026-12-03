@@ -28,6 +28,7 @@ files:
 - **Should feel:** like reading a ward board. Each item sits under exactly one heading, and the floor says why nothing starts before the maintainer has to ask.
 - **Should understand:**
   - A repository with no token also gets its `setup: ...` line, and no GitHub read is made for it. With neither the hub chosen nor a keychain item, `status` prints the first screen (`engine: no GitHub identity on this machine ...`) and exits 1.
+  - When `cc-router` is on the status command's `PATH`, `account {name} · room above your reserve: ...` becomes `account picked per step · last step: {account}` (`none yet` before any step has started). There is then no allowance room segment and no allowance floor line (`run-the-engine-across-accounts-with-cc-router-6556.md`, step 5).
   - `status` never starts, stops, writes or creates anything. It works with no engine running and before the machine was ever set up.
   - A claim it cannot read is listed with the error and the command exits 1, so the list is never silently short.
   - The answers that wait (`· 1 answer waits` on the pause line, `1 answer waits on #N` beside `no engine is running on this machine`) are counted by reading each held item's issue on GitHub, so an admin's `/answer` posted while no engine runs is counted. An issue that cannot be read is named on a line of its own, `answers on {owner/name} #N could not be read ({error}); they are not counted`, and the command exits 1.
@@ -88,3 +89,4 @@ files:
 - Updated at wrap-up of #6386 (run `2026-12-01T054217-spec-6386`), which added held items' questions and `/answer`: step 1 now says the count of answers that wait is read from each held item's issue, and what an unreadable issue prints.
 - Updated at wrap-up of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run` and the liveness file: step 1 shows `silent since`, and step 2 says the loop waits on a pause instead of exiting.
 - Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`), which added `engine check`'s identity block: step 4 says it comes before the rows and how its lines change the exit code.
+- Updated during the build of #6556 (run `2026-12-03T205320-spec-6556`): step 1 says the header names the last step's account when `cc-router` is on the `PATH`.
