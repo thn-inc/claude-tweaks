@@ -9,8 +9,10 @@ const ITEM2_STEP = 'Cleanup item 2';
 // Rows that keep a ledger alive: open, deferred with nothing staged or recorded, or a status the
 // ledger format does not know. A text without the table counts 0. pack.js is heavy, so it loads here.
 // `excludeRecords` is the run's own record numbers, as wrap-up's own ledger probe passes them, so a row that
-// names only the run's own record counts the same here.
-function blockingRows(text, { excludeRecords = [] } = {}) {
+// names only the run's own record counts the same here. It is required: a caller that left it out once counted a
+// deferral to the run's own record as carried by a record and dropped it unsaved (#5637's review).
+function blockingRows(text, { excludeRecords } = {}) {
+  if (!Array.isArray(excludeRecords)) throw new TypeError('blockingRows: excludeRecords (the run\'s own record numbers, [] for none) is required');
   const { parseLedger } = require('./pack');
   const p = parseLedger(String(text), { excludeRecords });
   return p.open + p.deferredUnstaged + p.unrecognized;

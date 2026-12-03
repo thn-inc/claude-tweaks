@@ -1085,7 +1085,9 @@ test('run liveness is asked once per run directory per pass, only for an attribu
 
 test('a deferred row with nothing staged blocks like an open row: saved with a finished run, kept with none', () => {
   const text = ledgerText({ heading: '# Open Items — #3946', rows: [['1', 'build', 'later', 'deferred', '—']] });
-  assert.strictEqual(require('../../../plugin/bin/lib/wrap-up/ledger-delete').blockingRows(text), 1, 'the row blocks');
+  assert.strictEqual(require('../../../plugin/bin/lib/wrap-up/ledger-delete').blockingRows(text, { excludeRecords: [] }), 1, 'the row blocks');
+  // Every caller states the run's own records: leaving them out is an error, never a silent [].
+  assert.throws(() => require('../../../plugin/bin/lib/wrap-up/ledger-delete').blockingRows(text), /excludeRecords .* is required/);
   const { dir } = makeRepo({ ledgers: { [RUN_LEDGER]: text } });
   const runDir = makeRun(dir, RUN, { archived: true });
   const r = ledgerResidue({ cwd: dir, integration: 'main', listRemovalPrs: noPrs, listOpenRecords: noRecords, refExists: () => false, createPr: makeCreatePr() });
