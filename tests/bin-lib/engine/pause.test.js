@@ -571,7 +571,7 @@ test('endWithoutMerge closes the pull request when the checkpoint has one', asyn
   const calls = [];
   const answer = (stdout, status = null) => ({ stdout, failure: null, status });
   const github = {
-    api: (args) => {
+    api: (args, call) => {
       calls.push(args);
       const p = args.find((a) => a.startsWith('repos/'));
       if (p === 'repos/acme/widgets/issues/7/comments' || p === 'repos/acme/widgets/pulls/51') return answer('{}');

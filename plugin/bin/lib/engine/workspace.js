@@ -124,9 +124,10 @@ function checkBaseRef(baseRef) {
   return baseRef;
 }
 
-// One git call. `remote` calls carry the credential; the others never do. -> the exec result.
-function git({ exec = defaultRun, github, cwd, hooksDir, args, remote = false, timeoutMs }) {
-  const base = github.gitEnv({ remote });
+// The hardened environment and argument head of one git call (what git() runs; the identity proof's own git calls reuse it).
+// -> { base, env, argv }: base is the client's own env (what checkGit reads), env the one the call gets, argv the head plus args.
+function hardenedGit({ github, cwd, hooksDir, args, remote = false, call }) {
+  const base = github.gitEnv({ remote, call });
   const env = {};
   for (const [k, v] of Object.entries(base)) {
     if (CREDENTIAL_KEY.test(k) || k === 'GIT_ASKPASS' || k === 'SSH_ASKPASS') continue;
@@ -145,9 +146,15 @@ function git({ exec = defaultRun, github, cwd, hooksDir, args, remote = false, t
     '-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${hooksDir}`, '-c', 'core.askPass=',
     '-c', 'core.excludesFile=/dev/null', '-c', 'core.attributesFile=/dev/null', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
   ];
-  const r = (exec || defaultRun)('git', [...head, ...args], { cwd, env, timeoutMs: remote ? (timeoutMs || REMOTE_TIMEOUT_MS) : timeoutMs });
-  // a remote call GitHub refused with git's authentication failure is the credential fault: checkGit throws it
-  if (remote && r.code !== 0 && typeof github.checkGit === 'function') github.checkGit(r, base);
+  return { base, env, argv: [...head, ...args] };
+}
+
+// One git call. `remote` calls carry the credential; the others never do. -> the exec result.
+function git({ exec = defaultRun, github, cwd, hooksDir, args, remote = false, call, timeoutMs }) {
+  const { base, env, argv } = hardenedGit({ github, cwd, hooksDir, args, remote, call });
+  const r = (exec || defaultRun)('git', argv, { cwd, env, timeoutMs: remote ? (timeoutMs || REMOTE_TIMEOUT_MS) : timeoutMs });
+  // checkGit tells the call's observer how it went, and throws the credential fault for git's authentication failure
+  if (remote && typeof github.checkGit === 'function') github.checkGit(r, base);
   return r;
 }
 
@@ -251,7 +258,7 @@ function cloneInto({ exec, github, slug, itemDir, baseRef, finish }) {
   for (const n of fs.readdirSync(item)) if (/^\.(?:cloning|gone)-/.test(n)) { try { rmTree(path.join(item, n)); } catch { /* the next attempt, or sweepEngine, tries again */ } }
   const tmp = path.join(item, `.cloning-${hex(6)}`);
   const url = `https://${github.host}/${slug}.git`;
-  const r = caller({ exec, github, cwd: item, hooksDir: path.join(item, 'empty-hooks') }).call(['clone', '--template=', '--branch', baseRef, '--end-of-options', url, path.basename(tmp)], { remote: true });
+  const r = caller({ exec, github, cwd: item, hooksDir: path.join(item, 'empty-hooks') }).call(['clone', '--template=', '--branch', baseRef, '--end-of-options', url, path.basename(tmp)], { remote: true, call: 'git clone' });
   const cleanUp = () => { try { rmTree(tmp); } catch { /* the next attempt sweeps it */ } };
   if (r.code !== 0 || r.error) { cleanUp(); throw new WorkspaceError('clone-failed', `clone of ${slug} failed: ${failText(github, r)}`); }
   try { finish(gitIn(tmp, exec, github)); } catch (err) { cleanUp(); throw err; }
@@ -363,7 +370,7 @@ function restoreTree({ exec = defaultRun, github, workDir, tree }) {
 function push({ exec = defaultRun, github, workDir, branch }) {
   checkBranch(branch);
   const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
-  const r = g.call(['push', '--end-of-options', 'origin', `refs/heads/${branch}:refs/heads/${branch}`], { remote: true });
+  const r = g.call(['push', '--end-of-options', 'origin', `refs/heads/${branch}:refs/heads/${branch}`], { remote: true, call: 'git push' });
   if (r.code !== 0 || r.error) return { pushed: false, code: 'push-failed', detail: `push of ${branch} failed: ${failText(github, r)}` };
   return { pushed: true };
 }
@@ -387,7 +394,7 @@ function commitAndPush({ exec = defaultRun, github, workDir, branch, message, tr
   if (g.out(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${branch}`) throw new WorkspaceError('git-failed', `the working copy is not on ${branch}`);
   if (g.out(['rev-parse', '--verify', `${parent}^{tree}`]) === tree) {
     // no commit to make; whether HEAD is on the remote is what an earlier failed push left open
-    const r = g.call(['ls-remote', '--end-of-options', 'origin', `refs/heads/${branch}`], { remote: true });
+    const r = g.call(['ls-remote', '--end-of-options', 'origin', `refs/heads/${branch}`], { remote: true, call: 'git ls-remote' });
     if (r.code !== 0 || r.error) return { commit: parent, made: false, pushed: false, detail: `could not read ${branch} on the remote: ${failText(github, r)}` };
     return { commit: parent, made: false, pushed: r.stdout.trim().split(/\s+/)[0] === parent };
   }
@@ -430,7 +437,7 @@ function finishCommit({ exec = defaultRun, github, workDir, branch, committing, 
   const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
   const lost = (detail) => ({ state: 'lost', code: 'lost', pushed: false, detail });
   const matches = (c) => { const tp = treeAndParent(g, c); return tp !== null && tp.tree === committing.tree && tp.parent === committing.parent; };
-  const f = g.call(['fetch', '--end-of-options', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { remote: true });
+  const f = g.call(['fetch', '--end-of-options', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { remote: true, call: 'git fetch' });
   // A branch the remote does not have yet is no failure; any other failed fetch is, and must not read as "no commit
   // there": a second, different commit would then be made and every push of it rejected.
   let remoteTip = null;
@@ -468,7 +475,7 @@ function isIntact(workDir, exec, github) {
 
 // Fetch the item's pushed branch into the remote-tracking ref; a failed fetch is WorkspaceError fetch-failed.
 function fetchBranch(gc, github, branch) {
-  const f = gc.call(['fetch', '--end-of-options', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { remote: true });
+  const f = gc.call(['fetch', '--end-of-options', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { remote: true, call: 'git fetch' });
   if (f.code !== 0 || f.error) throw new WorkspaceError('fetch-failed', `fetch of ${branch} failed: ${failText(github, f)}`);
 }
 
@@ -551,7 +558,7 @@ function updateFromBase({ exec = defaultRun, github, workDir, branch, baseRef, i
   const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
   if (g.out(['symbolic-ref', '-q', 'HEAD']) !== `refs/heads/${branch}`) throw new WorkspaceError('git-failed', `the working copy is not on ${branch}`);
   const tracking = `refs/remotes/origin/${baseRef}`;
-  const f = g.call(['fetch', '--end-of-options', 'origin', `+refs/heads/${baseRef}:${tracking}`], { remote: true });
+  const f = g.call(['fetch', '--end-of-options', 'origin', `+refs/heads/${baseRef}:${tracking}`], { remote: true, call: 'git fetch' });
   if (f.code !== 0 || f.error) throw new WorkspaceError('fetch-failed', `fetch of ${baseRef} failed: ${failText(github, f)}`);
   const contained = g.call(['merge-base', '--is-ancestor', tracking, 'HEAD']);
   if (contained.code === null || contained.code === undefined) throw new WorkspaceError('git-failed', 'git merge-base did not run');
@@ -629,12 +636,12 @@ function revertOnto({ exec = defaultRun, github, slug, itemDir, number, run, bas
 function pushRevert({ exec = defaultRun, github, workDir, branch }) {
   if (typeof branch !== 'string' || !REVERT_BRANCH.test(branch)) throw new WorkspaceError('bad-argument', `${lineOf(null, JSON.stringify(branch))} is not a revert/{N}-{run} branch`);
   const g = caller({ exec, github, cwd: workDir, hooksDir: hooksDirOf(workDir) });
-  const r = g.call(['push', '--end-of-options', 'origin', `refs/heads/${branch}:refs/heads/${branch}`], { remote: true });
+  const r = g.call(['push', '--end-of-options', 'origin', `refs/heads/${branch}:refs/heads/${branch}`], { remote: true, call: 'git push' });
   if (r.code !== 0 || r.error) return { pushed: false, code: 'push-failed', detail: `push of ${branch} failed: ${failText(github, r)}` };
   return { pushed: true };
 }
 
 module.exports = {
-  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
+  WorkspaceError, ENGINE_IDENTITY, hardenedGit, BASE_REF, nextRun, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
   commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy,
 };

@@ -664,7 +664,7 @@ const reportDeps = (dir, github) => {
     out, calls,
     deps: {
       env: { CLAUDE_TWEAKS_ENGINE_DIR: dir }, stdout: (s) => out.push(s),
-      createGithub: ({ host }) => { calls.push({ host }); return { api: (args) => { calls.push({ args }); return api(args); } }; },
+      createGithub: ({ host }) => { calls.push({ host }); return { api: (args, call) => { calls.push({ args }); return api(args); } }; },
     },
   };
 };

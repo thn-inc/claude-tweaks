@@ -92,8 +92,8 @@ function ask(s, cp, desc) {
   const offers = offersFor(reason, { atFacts });
   const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr }));
   const marker = markerLine(repoName, s.number, n, reason);
-  const me = pulls.viewerLogin(s.github, s.slug);
-  const mine = pulls.comments(s.github, s.slug, s.number).find((c) => c.login === me && String(c.body).split(/\r?\n/).includes(marker));
+  const isMine = pulls.engineMatcher(s.github, s.slug);
+  const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
   if (mine) return { ok: true, id: mine.id, text, offers, ask: n };
   const posted = pulls.postComment(s.github, s.slug, s.number, text);
   if (!posted.ok) return { ok: false, detail: posted.detail };
@@ -105,9 +105,9 @@ function ask(s, cp, desc) {
 // it yet. -> { ok: true, found, posted } | { ok: false, detail }. Throws the read's GithubError.
 function withdraw(s, asking) {
   const repoName = s.slug.split('/')[1];
-  const me = pulls.viewerLogin(s.github, s.slug);
   const all = pulls.comments(s.github, s.slug, s.number);
-  const mine = (mark) => all.some((c) => c.login === me && String(c.body).split(/\r?\n/).includes(mark));
+  const isMine = pulls.engineMatcher(s.github, s.slug);
+  const mine = (mark) => all.some((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(mark));
   if (!mine(markerLine(repoName, s.number, asking.ask, asking.reason))) return { ok: true, found: false, posted: false };
   const mark = withdrawnLine(repoName, s.number, asking.ask);
   if (mine(mark)) return { ok: true, found: true, posted: false };

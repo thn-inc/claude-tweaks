@@ -15,7 +15,7 @@ const ndjson = (items) => items.map((i) => JSON.stringify(i)).join('\n');
 
 function fake(answer) {
   const calls = [];
-  return { calls, api(args) { calls.push(args); return typeof answer === 'function' ? answer(args) : answer; } };
+  return { calls, api(args, call) { calls.push(args); return typeof answer === 'function' ? answer(args) : answer; } };
 }
 
 test('viewerLogin reads GET user once per github object', () => {
@@ -418,7 +418,7 @@ test('pullDiff: cuts at max and says so', () => {
 
 function changeWorld({ open = [], text = 'a: 1\n', refStatus = null, branchExistsAfter = true } = {}) {
   const calls = [];
-  const api = (args) => {
+  const api = (args, call) => {
     calls.push(args);
     const p = args[0] === '--method' ? args[2] : args[0];
     const method = args[0] === '--method' ? args[1] : 'GET';
@@ -489,7 +489,7 @@ test('proposeFileChange: a slug or branch carrying ../ or a leading - is refused
 test('proposeFileChange: a retry after a failed openPull opens the pull request and keeps the committed branch', () => {
   const FILE = `repos/${SLUG}/contents/.claude-tweaks/policy.yml`;
   const st = { branch: false, branchText: null, pullFails: true, deleted: 0, puts: 0 };
-  const api = (args) => {
+  const api = (args, call) => {
     const method = args[0] === '--method' ? args[1] : 'GET';
     const p = args[0] === '--method' ? args[2] : args[0];
     if (method === 'GET' && p.startsWith(`repos/${SLUG}/pulls?state=open`)) return good([]);
@@ -529,7 +529,7 @@ test('proposeFileChange: a leftover branch whose edit changes nothing against th
 
 test('proposeFileChange: a failed delete in the no-change path is named in the error', () => {
   const real = changeWorld();
-  const api = (args) => (args[0] === '--method' && args[1] === 'DELETE' ? http(403) : real.api(args));
+  const api = (args, call) => (args[0] === '--method' && args[1] === 'DELETE' ? http(403) : real.api(args, call));
   assert.throws(() => pulls.proposeFileChange({ api }, SLUG, { ...CHANGE, edit: (t) => t }), (e) => /no change to \.claude-tweaks\/policy\.yml/.test(e.message) && /delete branch.*HTTP 403/.test(e.message));
 });
 
@@ -546,4 +546,74 @@ test('pullDiff: a cut inside a multi-byte character drops that character; a genu
   assert.deepStrictEqual(pulls.pullDiff(fake(good('ab€cd')), SLUG, 9, 3), { text: 'ab', cut: true });
   assert.deepStrictEqual(pulls.pullDiff(fake(good('ab€cd')), SLUG, 9, 5), { text: 'ab€', cut: true });
   assert.deepStrictEqual(pulls.pullDiff(fake(good('ab�cdef')), SLUG, 9, 5), { text: 'ab�', cut: true });
+});
+
+test('every pulls call passes its call name', () => {
+  const seen = [];
+  const gh = {
+    api(args, call) {
+      seen.push(call);
+      const p = args.find((a) => typeof a === 'string' && (a.startsWith('repos/') || a.startsWith('installation/'))) || args[0];
+      if (p.includes('/git/ref/heads/')) return good({ object: { sha: 's' } });
+      if (p.includes('/pulls?state=open')) return good([]);
+      if (p.endsWith('/pulls')) return good({ number: 1 });
+      if (p.endsWith('/merge')) return good({ merged: true, sha: 'm' });
+      if (p.includes('/runs?')) return good({ workflow_runs: [] });
+      if (p.includes('/permission')) return good({ permission: 'write' });
+      if (p.includes('/branches/')) return good({ protected: true });
+      if (p.includes('/rulesets/')) return good({ current_user_can_bypass: 'never' });
+      if (args.includes('Accept: application/vnd.github.diff')) return good('diff');
+      if (/\/pulls\/\d+$/.test(p)) return good({ state: 'open' });
+      if (p.includes('/logs')) return good('log');
+      return good('');
+    },
+  };
+  const eq = (fn, want) => { seen.length = 0; fn(); assert.deepStrictEqual(seen, want); };
+  eq(() => pulls.findOpenPull(gh, SLUG, BRANCH), ['find an open pull request']);
+  eq(() => pulls.openPull(gh, SLUG, { branch: BRANCH, base: 'main', title: 't', body: 'b' }), ['open a pull request']);
+  eq(() => pulls.pull(gh, SLUG, 3), ['read a pull request']);
+  eq(() => pulls.pullFiles(gh, SLUG, 3), ['list the files of a pull request']);
+  eq(() => pulls.pullDiff(gh, SLUG, 3, 10), ['read the diff of a pull request']);
+  eq(() => pulls.closePull(gh, SLUG, 3), ['close a pull request']);
+  eq(() => pulls.squashMerge(gh, SLUG, 3, { sha: 's', title: 't' }), ['squash merge a pull request']);
+  eq(() => pulls.runsFor(gh, SLUG, { workflow: 'ci.yml', headSha: 's' }), ['find the CI runs of a commit']);
+  eq(() => pulls.jobsOf(gh, SLUG, 9), ['read the result of a named job']);
+  eq(() => pulls.jobLog(gh, SLUG, 9, 100), ['read the output of a failing job']);
+  eq(() => pulls.branchHead(gh, SLUG, 'main'), ['read a branch head']);
+  eq(() => pulls.deleteBranch(gh, SLUG, BRANCH), ['delete a branch']);
+  eq(() => pulls.issueEvents(gh, SLUG, 3), ['read the history of an issue']);
+  eq(() => pulls.comments(gh, SLUG, 3), ['read the comments of an issue']);
+  eq(() => pulls.postComment(gh, SLUG, 3, 'b'), ['comment on an issue']);
+  eq(() => pulls.removeLabel(gh, SLUG, 3, 'l'), ['remove a label']);
+  eq(() => pulls.addLabel(gh, SLUG, 3, 'l'), ['add a label']);
+  eq(() => pulls.reopenIssue(gh, SLUG, 3), ['reopen an issue']);
+  eq(() => pulls.permissionOf(gh, SLUG, 'someone'), ['read a commenter\'s permission']);
+  eq(() => pulls.visibleRepositories(gh), ['list the repositories a token sees']);
+  eq(() => pulls.branchRules(gh, SLUG, 'main'), ['read the rules of a branch']);
+  eq(() => pulls.branchProtected(gh, SLUG, 'main'), ['read a branch']);
+  eq(() => pulls.rulesetBypass(gh, SLUG, 4), ['read a ruleset']);
+  // the viewer fallback reads `user` as the engine's own account
+  const viewer = { api(args, call) { seen.push(call); return good({ login: 'x' }); } };
+  eq(() => pulls.viewerLogin(viewer), ['read the engine\'s own account']);
+  // a pull request that closed an issue: the events read, then the commit's pull requests
+  const closing = { api(args, call) { seen.push(call); return args[0].includes('/events') ? good(ndjson([{ id: 1, event: 'closed', commit_id: 'c' }])) : good([]); } };
+  eq(() => pulls.closingPull(closing, SLUG, 3), ['read the history of an issue', 'find the pull request of a commit']);
+  const w = changeWorld();
+  const change = { api(args, call) { seen.push(call); return w.api(args, call); } };
+  eq(() => pulls.proposeFileChange(change, SLUG, { ...CHANGE, edit: (t) => `${t}b: 2\n` }), [
+    'find an open pull request', 'read a branch head', 'create a branch', 'read a file on a branch', 'write a file on a branch', 'open a pull request',
+  ]);
+});
+
+test('isEngine asks the client', () => {
+  assert.strictEqual(pulls.isEngine({ isEngine: (a, s) => a === 'x' && s === 'acme/widgets' }, 'acme/widgets', 'x'), true);
+  assert.strictEqual(pulls.isEngine({ isEngine: () => false }, 'acme/widgets', 'x'), false);
+  assert.throws(() => pulls.isEngine({}, 'acme/widgets', 'x'), TypeError);
+});
+
+test('engineMatcher asks the client for a predicate', () => {
+  const m = pulls.engineMatcher({ isEngine: () => false, engineMatcher: (s) => (a) => a === 'x' && s === 'acme/widgets' }, 'acme/widgets');
+  assert.strictEqual(m('x'), true);
+  assert.strictEqual(m('y'), false);
+  assert.throws(() => pulls.engineMatcher({ isEngine: () => true }, 'acme/widgets'), TypeError);
 });

@@ -153,7 +153,7 @@ function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [] }) {
       if (c instanceof Error) throw c;
       return c === undefined ? null : { text: c, sha7: 'aaaaaaa' };
     },
-    api: (args) => {
+    api: (args, call) => {
       calls.push(args);
       assert.strictEqual(args[0], 'graphql');
       const slug = slugOf(args);
@@ -1145,7 +1145,7 @@ function permGithub({ login = 'engine-bot', perm = { permission: 'write' }, perm
   const calls = [];
   return {
     calls,
-    api(args) {
+    api(args, call) {
       calls.push(args[0]);
       if (args[0] === 'user') return { stdout: JSON.stringify({ login }), failure: null, status: null };
       if (/^repos\/[^/]+\/[^/]+\/collaborators\/[^/]+\/permission$/.test(args[0])) {
@@ -1233,7 +1233,7 @@ test('the gate lets a no-credential repository through, caching nothing and writ
   let fail = true;
   const g = {
     calls: [],
-    api(args) {
+    api(args, call) {
       this.calls.push(args[0]);
       if (fail) throw new NoCredentialError('the keychain has no item');
       if (args[0] === 'user') return { stdout: JSON.stringify({ login: 'engine-bot' }), failure: null, status: null };
@@ -1281,7 +1281,7 @@ test('loop setup constants', () => {
 test('the default login path: a failed read of the engine\'s own login is unreadable', () => {
   const calls = [];
   const github = {
-    api(args) {
+    api(args, call) {
       calls.push(args[0]);
       if (args[0] === 'user') return { stdout: '', failure: null, status: 502, error: 'down' };
       return { stdout: JSON.stringify({ permission: 'write' }), failure: null, status: null };
@@ -1560,7 +1560,7 @@ function gateGithub(state) {
   const calls = [];
   return {
     calls,
-    api(args) {
+    api(args, call) {
       calls.push(args[0]);
       if (args[0] === 'user') {
         if (state.userDown > 0) { state.userDown--; return { stdout: '', failure: null, status: 502, error: 'down' }; }

@@ -234,7 +234,7 @@ function hub(spec) {
   const status = (n) => ({ stdout: '', failure: null, status: n, error: `HTTP ${n}` });
   const field = (args, name) => { const a = args.find((x) => typeof x === 'string' && x.startsWith(`${name}=`)); return a === undefined ? undefined : a.slice(name.length + 1); };
   const pullJson = (slug, p) => ({ number: p.number, state: p.state, merged: p.merged, merge_commit_sha: p.mergeCommit || null, merged_at: p.merged ? '2026-12-01T00:00:00Z' : null, html_url: `https://github.com/${slug}/pull/${p.number}`, head: { sha: `sha-${p.head}` }, base: { ref: p.base } });
-  const api = (args) => {
+  const api = (args, call) => {
     const m = args.indexOf('--method');
     const method = m >= 0 ? args[m + 1] : 'GET';
     const p = args.find((a) => typeof a === 'string' && (a.startsWith('repos/') || a === 'user' || a === 'graphql'));

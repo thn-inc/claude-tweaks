@@ -624,7 +624,7 @@ function laneCount({ github, githubFor = () => github, repos, since, until, engi
       // `since` filters on the issue's updated time, not its close: an issue closed at or after `since` was updated at
       // or after it too, so none is missed. The close time is filtered below.
       const r = githubFor(slug).api(['--paginate', `repos/${slug}/issues?state=closed&labels=size:low&since=${encodeURIComponent(since)}&per_page=100`,
-        '--jq', '.[] | select(.pull_request == null) | {number, closed_at, state_reason}']);
+        '--jq', '.[] | select(.pull_request == null) | {number, closed_at, state_reason}'], 'list issues');
       if (r.failure || r.status || typeof r.stdout !== 'string') return { v6: null, reason: unreadReason(r) };
       for (const line of r.stdout.split(/\r?\n/)) {
         if (line.trim() === '') continue;

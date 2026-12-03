@@ -67,7 +67,7 @@ function foreignState(github, ref) {
   let r;
   try {
     const client = typeof github.for === 'function' ? github.for(parsed.repository) : github;
-    r = client.api(['graphql', '-f', `query=${STATE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${parsed.number}`]);
+    r = client.api(['graphql', '-f', `query=${STATE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${parsed.number}`], 'read the state of an issue');
   } catch (err) {
     if (err && (err.name === 'GithubError' || err.name === 'NoCredentialError')) return null;
     throw err;
@@ -85,7 +85,7 @@ function localState(github, slug, number) {
   try { return github.issue(slug, number).state === 'CLOSED' ? 'CLOSED' : 'OPEN'; } catch (err) {
     if (!(err instanceof GithubError)) throw err;
     if (err.status !== 404) return 'OPEN';
-    const r = github.api([`repos/${slug}/pulls/${number}`, '-q', '.state']);
+    const r = github.api([`repos/${slug}/pulls/${number}`, '-q', '.state'], 'read a pull request');
     return String(r.stdout || '').trim().toLowerCase() === 'closed' ? 'CLOSED' : 'OPEN'; // a failed read prints nothing
   }
 }

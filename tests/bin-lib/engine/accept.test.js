@@ -197,9 +197,9 @@ test('a kill between the post and its move posts no second question', async (t) 
   const { w } = await toAccept(t);
   const killed = {
     ...w.github,
-    api: (args) => {
+    api: (args, call) => {
       if (args.includes('POST') && args.some((a) => /\/issues\/7\/labels$/.test(a))) throw new Error('killed at the label write');
-      return w.github.api(args);
+      return w.github.api(args, call);
     },
   };
   await assert.rejects(run(w, { ctx: { github: killed } }), /killed at the label write/);
@@ -221,7 +221,7 @@ test('a kill between the post and its move posts no second question', async (t) 
 
 test('a label that cannot be put on is a fault of the setup at accept · ask, and no move is made', async (t) => {
   const { w } = await toAccept(t);
-  const refused = { ...w.github, api: (args) => (args.includes('POST') && args.some((a) => /\/labels$/.test(a)) ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args)) };
+  const refused = { ...w.github, api: (args, call) => (args.includes('POST') && args.some((a) => /\/labels$/.test(a)) ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args, call)) };
   await assert.rejects(run(w, { ctx: { github: refused } }), (err) => err.name !== 'GithubError' && err.where && err.where.station === 'accept' && err.where.step === 'ask');
   assert.strictEqual(helds(w).length, 0);
   assert.strictEqual(w.cp().question, undefined);
@@ -330,7 +330,7 @@ test('a 403 on putting on accept:approved leaves no reply, no decided event and 
   const { w } = await asked(t);
   const question = w.cp().question;
   answer(w, '/answer accept');
-  const refused = { ...w.github, api: (args) => (args.includes('POST') && args.some((a) => /\/labels$/.test(a)) ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args)) };
+  const refused = { ...w.github, api: (args, call) => (args.includes('POST') && args.some((a) => /\/labels$/.test(a)) ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args, call)) };
   await assert.rejects(run(w, { ctx: { github: refused } }), (err) => err.name !== 'GithubError' && err.where && err.where.station === 'accept' && err.where.step === 'ask');
   assert.strictEqual(replies(w).length, 0);
   assert.strictEqual(decideds(w).length, 0);
@@ -345,7 +345,7 @@ test('a 403 on putting on accept:approved leaves no reply, no decided event and 
 test('a 403 on taking off accept:pending is a fault of the setup before the move', async (t) => {
   const { w } = await asked(t);
   answer(w, '/answer accept');
-  const refused = { ...w.github, api: (args) => (args.includes('DELETE') && args.some((a) => /\/labels\//.test(a)) ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args)) };
+  const refused = { ...w.github, api: (args, call) => (args.includes('DELETE') && args.some((a) => /\/labels\//.test(a)) ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args, call)) };
   await assert.rejects(run(w, { ctx: { github: refused } }), (err) => err.where && err.where.station === 'accept' && err.where.step === 'ask');
   assert.strictEqual(replies(w).length, 0);
   assert.strictEqual(decideds(w).length, 0);
@@ -494,7 +494,7 @@ test('a kill after the verdict\'s move removes the folder on the next run with n
 test('a kill between the label writes and the reply carries the same answer once on the next pass', async (t) => {
   const { w } = await asked(t);
   answer(w, '/answer accept');
-  const dying = { ...w.github, api: (args) => { if (args.includes('POST') && args.some((a) => /\/comments$/.test(a))) throw new Error('killed before the reply'); return w.github.api(args); } };
+  const dying = { ...w.github, api: (args, call) => { if (args.includes('POST') && args.some((a) => /\/comments$/.test(a))) throw new Error('killed before the reply'); return w.github.api(args, call); } };
   await assert.rejects(run(w, { ctx: { github: dying } }), /killed before the reply/);
   assert.strictEqual(decideds(w).length, 0);
   assert.ok(w.cp().question);
@@ -532,7 +532,7 @@ test('changes-requested closes a red take-out\'s revert pull request and deletes
 test('verdictFromLabels: the latest labeled row per label, an admin\'s and not the engine\'s, at or after the question, on the issue now', () => {
   const admin = (a) => a.login === 'boss' || a.login === 'engine-bot';
   const row = (id, name, login, at = AFTER) => ({ id, event: 'labeled', label: name, actor: { login, type: 'User' }, createdAt: at });
-  const base = { me: 'engine-bot', since: ASKED_AT, admin };
+  const base = { mine: (login) => login === 'engine-bot', since: ASKED_AT, admin };
   const A = LABELS.ACCEPT_APPROVED;
   const C = LABELS.ACCEPT_CHANGES_REQUESTED;
   const v = (over) => accept.verdictFromLabels({ ...base, ...over });
@@ -733,9 +733,9 @@ for (const [name, at] of CRASH_POINTS) {
     answer(w, '/answer change handle the empty list too');
     let kills = 0;
     const ac = new AbortController();
-    const api = (args) => {
+    const api = (args, call) => {
       const before = w.writes.length;
-      const r = w.github.api(args);
+      const r = w.github.api(args, call);
       const wrote = w.writes.slice(before);
       if (at.abortAfter && wrote.some(at.abortAfter)) ac.abort();
       if (at.api && kills === 0 && wrote.some(at.api)) { kills++; throw new Error(`killed ${name}`); }
@@ -995,9 +995,9 @@ for (const [name, isCall] of [['open', isPullOpen], ['merge', isMergeCall]]) {
     const { w } = await askedTakeOut(t);
     answer(w, '/answer take-out it broke the empty list');
     let kills = 0;
-    const api = (args) => {
+    const api = (args, call) => {
       const before = w.writes.length;
-      const r = w.github.api(args);
+      const r = w.github.api(args, call);
       if (kills === 0 && w.writes.slice(before).some(isCall)) { kills++; throw new Error(`killed after the ${name} call`); }
       return r;
     };
@@ -1156,8 +1156,8 @@ test('a kill between the second question\'s post and its move posts no second qu
   trunkMovesOn(w);
   answer(w, '/answer take-out it broke the empty list');
   let kills = 0;
-  const api = (args) => {
-    const r = w.github.api(args);
+  const api = (args, call) => {
+    const r = w.github.api(args, call);
     if (kills === 0 && againQuestions(w).length === 1) { kills++; throw new Error('killed after the post'); }
     return r;
   };
@@ -1503,8 +1503,8 @@ test('T8: a red revert merged by hand at another head is a fault of the setup, a
 test('a revert merge whose 200 answer cannot be read is no refusal: a setup wait, then the merge is read back once', async (t) => {
   const { w } = await takeOutAt(t, 'ci-green');
   let garbled = 0;
-  const api = (args) => {
-    const r = w.github.api(args);
+  const api = (args, call) => {
+    const r = w.github.api(args, call);
     if (garbled === 0 && args.includes('PUT') && args.some((a) => /\/pulls\/\d+\/merge$/.test(a))) { garbled++; return { stdout: '<html>', failure: null, status: null }; }
     return r;
   };
@@ -1580,9 +1580,9 @@ test('T7: a change answer on a checkpoint whose branch names no run is a fault o
 // A GitHub whose api throws once, right after the first write `when` matches has gone through: a kill there.
 function killedAfter(w, when) {
   const state = { kills: 0 };
-  const api = (args) => {
+  const api = (args, call) => {
     const before = w.writes.length;
-    const r = w.github.api(args);
+    const r = w.github.api(args, call);
     if (state.kills === 0 && w.writes.slice(before).some(when)) { state.kills++; throw new Error('killed here'); }
     return r;
   };
@@ -1615,7 +1615,7 @@ for (const [name, when, act] of [
 test('T6: after a 403 on taking off accept:pending, the healthy next pass carries the answer once', async (t) => {
   const { w } = await asked(t);
   answer(w, '/answer accept');
-  const refused = { ...w.github, api: (args) => (args.includes('DELETE') && args.some((a) => /\/labels\//.test(a)) ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args)) };
+  const refused = { ...w.github, api: (args, call) => (args.includes('DELETE') && args.some((a) => /\/labels\//.test(a)) ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args, call)) };
   await assert.rejects(run(w, { ctx: { github: refused } }), (err) => err.where && err.where.station === 'accept');
   assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
   assert.deepStrictEqual(w.issues.get(7).labels.filter((l) => l.startsWith('accept:')), [LABELS.ACCEPT_APPROVED]);
@@ -1662,9 +1662,9 @@ for (const [status, error] of [[429, 'HTTP 429 API rate limit exceeded'], [403, 
   test(`N1: a ${status} on the revert's merge is a setup wait at its step, retried next pass, never the second question`, async (t) => {
     const { w } = await takeOutAt(t, 'ci-green');
     let refused = 0;
-    const api = (args) => {
+    const api = (args, call) => {
       if (refused === 0 && args.includes('PUT') && args.some((a) => /\/pulls\/\d+\/merge$/.test(a))) { refused++; return { stdout: null, failure: 'http', status, error }; }
-      return w.github.api(args);
+      return w.github.api(args, call);
     };
     const r = await runOut(w, { ctx: { github: { ...w.github, api } } });
     assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
@@ -1676,7 +1676,7 @@ for (const [status, error] of [[429, 'HTTP 429 API rate limit exceeded'], [403, 
 
 test('N1: a genuine refusal (422, not mergeable) still asks once more', async (t) => {
   const { w } = await takeOutAt(t, 'ci-green');
-  const api = (args) => (args.includes('PUT') && args.some((a) => /\/pulls\/\d+\/merge$/.test(a)) ? { stdout: null, failure: 'http', status: 422, error: 'HTTP 422 Base branch was modified' } : w.github.api(args));
+  const api = (args, call) => (args.includes('PUT') && args.some((a) => /\/pulls\/\d+\/merge$/.test(a)) ? { stdout: null, failure: 'http', status: 422, error: 'HTTP 422 Base branch was modified' } : w.github.api(args, call));
   const r = await runOut(w, { ctx: { github: { ...w.github, api } } });
   assert.deepStrictEqual([r.end, r.reason], ['held', 'accept'], JSON.stringify(r));
   assert.strictEqual(w.cp().takeOut.step, 'red');

@@ -59,7 +59,7 @@ function world(opts = {}) {
       if (f && f.down) throw new GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
       return f || null;
     },
-    api: (args) => {
+    api: (args, call) => {
       w.apiCalls.push(args);
       const claim = /^repos\/[^/]+\/[^/]+\/contents\/claims\/issue-(\d+)\.json/.exec(args[0]);
       if (claim) {

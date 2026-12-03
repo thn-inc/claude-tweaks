@@ -31,7 +31,7 @@ const findings = require('./findings');
 const holds = require('./holds');
 const workspace = require('./workspace');
 const claim = require('./claim');
-const { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, readComment, answerBatch, replier, decidedEvent } = require('./answers');
+const { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent } = require('./answers');
 const { stopped, interruptedEnd, mv, put, endWaits, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -175,8 +175,8 @@ function askAccept(s, cp) {
   const repoName = s.slug.split('/')[1];
   const text = s.scrub(questionText(gather(s, cp, n)));
   const marker = markerLine(repoName, s.number, n);
-  const me = pulls.viewerLogin(s.github, s.slug);
-  const mine = pulls.comments(s.github, s.slug, s.number).find((c) => c.login === me && String(c.body).split(/\r?\n/).includes(marker));
+  const isMine = pulls.engineMatcher(s.github, s.slug);
+  const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
   // a question found posted is the one asked: its own text goes on the event, not one composed again (a restart since the
   // kill adds an event the route line would count)
   let id;
@@ -210,14 +210,14 @@ const ENDED = Object.freeze({ accept: 'accepted: the item is done', 'changes-req
 // `since` (the question's createdAt: a label left from an earlier cycle is no verdict on this question), and its actor is
 // an admin (`admin(actor)`) and not the engine's own login. changes-requested wins, as v6's acceptanceOf ranks it. No
 // question time, or a row with no time or actor, is no verdict (fail closed).
-function verdictFromLabels({ events, labels, me, since, admin }) {
+function verdictFromLabels({ events, labels, mine, since, admin }) {
   const from = typeof since === 'string' ? Date.parse(since) : NaN;
   if (Number.isNaN(from)) return null;
   const counts = (label) => {
     if (!labels.includes(label)) return false;
     const last = events.filter((e) => e && e.event === 'labeled' && e.label === label)
       .reduce((a, b) => (a === null || (b.id || 0) > (a.id || 0) ? b : a), null);
-    if (!last || !last.actor || !last.actor.login || last.actor.login === me) return false;
+    if (!last || !last.actor || !last.actor.login || mine(last.actor.login)) return false;
     const at = typeof last.createdAt === 'string' ? Date.parse(last.createdAt) : NaN;
     return !Number.isNaN(at) && at >= from && admin(last.actor) === true;
   };
@@ -229,12 +229,12 @@ function verdictFromLabels({ events, labels, me, since, admin }) {
 // v6's verdict labels on the issue now, read for the question `cp.question` (its createdAt from `all`, the issue's comments)
 // -> { labels, verdict: 'accept' | 'changes-requested' | null }. The timeline is read only when a verdict label is on the
 // issue. The waiting pass and `engine status` (answers.answerWaits) read it the same way.
-function labelVerdict(github, slug, number, cp, all, me) {
+function labelVerdict(github, slug, number, cp, all, mine) {
   const labels = issues.issueLabels(github, slug, number);
   if (!labels.includes(ACCEPT_APPROVED) && !labels.includes(ACCEPT_CHANGES_REQUESTED)) return { labels, verdict: null };
   const question = all.find((c) => c.id === cp.question.id);
   const verdict = verdictFromLabels({
-    events: pulls.issueEvents(github, slug, number), labels, me, since: question ? question.createdAt : null,
+    events: pulls.issueEvents(github, slug, number), labels, mine, since: question ? question.createdAt : null,
     admin: (actor) => whoseWord(github, slug, actor) === 'admin',
   });
   return { labels, verdict };
@@ -340,10 +340,10 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
 // an admin who swapped it for a verdict label is read first, so the put-back never sets it beside a verdict. Nothing else
 // is written; no clock is read and nothing accepts by silence.
 async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
-  const me = pulls.viewerLogin(s.github, s.slug);
+  const mine = engineOf(s.github, s.slug);
   const all = pulls.comments(s.github, s.slug, s.number);
-  const batch = answerBatch(all, cp, me);
-  const reply = replier(s, all, me, ASK);
+  const batch = answerBatch(all, cp, mine);
+  const reply = replier(s, all, mine, ASK);
   const { offers } = cp.question;
   let seen = null;
   for (let i = 0; i < batch.length; i++) {
@@ -376,7 +376,7 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
     seen = c.id;
   }
   if (seen !== null) put(s, { lastAnswer: seen });
-  const { labels, verdict } = labelVerdict(s.github, s.slug, s.number, cp, all, me);
+  const { labels, verdict } = labelVerdict(s.github, s.slug, s.number, cp, all, mine);
   if (verdict !== null) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     const [key, text] = verdict === 'accept' ? ['approved', REPLY_ACCEPT.approvedLabel(s.number)] : ['changes-requested', REPLY_ACCEPT.changesLabel];

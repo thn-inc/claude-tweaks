@@ -145,8 +145,8 @@ Why these six:
 | `issues: write` | read the issue and its history, label, comment, ask a question |
 | `pull_requests: write` | open and close its pull request |
 | `metadata: read` | read the repository and its branch rules, and read a commenter's permission (whose word counts) |
-| `actions: read` | find the CI run its pull request started, and read a failing job's output |
-| `checks: read` | read the result of the job the card names |
+| `actions: read` | find the CI run its pull request started, read the result of the job the card names, and read a failing job's output |
+| `checks: read` | none today: the client reads a named job's result through the Actions jobs list, which `actions: read` covers (#6459). Kept in the set as headroom until the identity proof's live run shows the jobs read passes without it; dropping it is a later change, made in the shapes part first and then in the hub's ask |
 
 The table is reasoning until it is tried, because no call of the engine has yet run under an app's token. The identity proof (section 17) makes every call once with a real one.
 

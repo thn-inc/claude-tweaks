@@ -150,7 +150,7 @@ for (const [key, c] of Object.entries(CASES)) {
 
 const refusal = (w) => new claim.NoCredentialError(null, { text: `GitHub refused a call the six permissions do not cover (403) for ${SLUG}`, agent: 'ok', failedExpiresAt: new Date(w.now + 60 * 60 * 1000).toISOString() });
 // the world's client with `api` refusing the calls `refuses(args)` names
-const refusingApi = (w, refuses) => ({ ...w.github, api: (args) => { if (refuses(args)) throw refusal(w); return w.github.api(args); } });
+const refusingApi = (w, refuses) => ({ ...w.github, api: (args, call) => { if (refuses(args)) throw refusal(w); return w.github.api(args, call); } });
 const isClaimRead = (args) => !args.includes('--method') && args.some((a) => /\/contents\/claims\//.test(a));
 const isClaimWrite = (args) => args.includes('--method') && args.some((a) => /\/contents\/claims\//.test(a));
 // a grant taken off before a Merge step: the step ends the item without a merge (end.js)
@@ -215,10 +215,10 @@ test('end: a refused read of the claim after a failed release is the credential 
   let wrote = false;
   const github = {
     ...w.github,
-    api: (args) => {
+    api: (args, call) => {
       if (isClaimWrite(args)) { wrote = true; return { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' }; }
       if (wrote && isClaimRead(args)) throw refusal(w);
-      return w.github.api(args);
+      return w.github.api(args, call);
     },
   };
   await assertDirect(w, github);
@@ -242,7 +242,7 @@ test('proposeFileChange: a refused re-read of a branch that already exists is No
   const pulls = require(path.join(LIB, 'engine', 'pulls'));
   let reads = 0;
   const github = {
-    api: (args) => {
+    api: (args, call) => {
       const p = args.find((a) => a.startsWith('repos/'));
       if (/\/pulls\?state=open/.test(p)) return { stdout: '[]', failure: null, status: null };
       if (/\/git\/ref\/heads\//.test(p) && ++reads === 2) throw new claim.NoCredentialError(null, { text: 'GitHub refused the token for acme/widgets at 12:00 (401).' });

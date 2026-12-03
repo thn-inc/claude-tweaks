@@ -3,6 +3,7 @@
 // standing in for the remote, an in-memory GitHub behind the engine's own `createGithub` (claims, labels, files, issues),
 // a fake worker that really writes a tally with `createTally`, a fake test runner, injectable clock, pids and processes.
 const assert = require('node:assert');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -99,6 +100,15 @@ function world(t, opts = {}) {
     // day after the card's merge-grants-from. Off, the Merge tests set runs and grants themselves.
     // `untilMerge` (runWith only; `engine once` hands runItem its own gate): a run ends where Review has routed its pass, as
     // it did before Merge was in the tree, through the step machine's gate before each step (where the pause is asked).
+    // The identity proof's routes (#6459, tools/engine-identity-proof.js), each opt-in and off by default so the suites above are unchanged:
+    // `realReads` leaves the real client's `issue`, `fileAtMain` and `listBranches` in place, so their gh calls reach the routes below
+    // (an issue the engine files is read back; a main-branch file is w.files'; a file on a branch is w.branchFiles' or the bare repository's;
+    // a merge whose pull request body says `Closes #N` closes that issue); `scratchCi` gives a pull request a run of the scratch workflow
+    // (failing when its head holds the fail file, with a log for the failing job); `botSpellings` records the engine's own acts under the
+    // hub token's login as GitHub spells it per interface; `refuse` = { call: /regex on the path/, needs: 'statuses=read' | null } answers
+    // a matching call with the integration 403 (and, for the --include replay, the header that says what it needs).
+    // `claimsBranch` models the claims-registry branch: 'present' makes it before the run, 'created' makes it when the first claim is written (as ensureClaimsBranch does); unset, the world has none and never makes one.
+    branchFiles: new Map(), releases: [],
     autoCi: true, granted: true, untilMerge: true, ...opts,
   };
   if (w.granted) {
@@ -114,7 +124,20 @@ function world(t, opts = {}) {
     const r = run('git', ['rev-parse', '--verify', '-q', `refs/heads/${branch}`], { cwd: bare, env: hermetic(home) });
     return r.code === 0 ? r.stdout.trim() : null;
   };
+  if (w.claimsBranch === 'present') sh(bare, 'update-ref', 'refs/heads/claims-registry', remoteSha('trunk'));
   const headOf = (pr) => pr.headSha || (pr.head ? remoteSha(pr.head) : null) || 'b'.repeat(40);
+  const blobSha = (text) => crypto.createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0`).update(text).digest('hex');
+  // a file as the contents API reads it at `ref`: the branch overlay (a PUT), the default branch's w.files, else the bare repository's own
+  const fileAt = (ref, file) => {
+    if (w.branchFiles.has(`${ref}\0${file}`)) return w.branchFiles.get(`${ref}\0${file}`);
+    if (ref === 'trunk' && w.files.has(file)) return w.files.get(file).text;
+    const r = run('git', ['show', `${ref}:${file}`], { cwd: bare, env: hermetic(home) });
+    if (r.code === 0) return r.stdout;
+    return w.files.has(file) ? w.files.get(file).text : null; // a branch is cut from the default branch, which w.files stands for
+  };
+  // the engine's own login as GitHub spells it per interface (botSpellings)
+  const SPELL = { rest: 'example-app[bot]', graphql: 'example-app', close: 'app/example-app' };
+  const who = () => (w.botSpellings ? SPELL.rest : 'engine-bot');
   const lineList = (rows) => ok(rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
   const pullJson = (pr) => ({
     number: pr.number, state: pr.state, merged: pr.merged === true, merged_by: pr.mergedBy || null, merge_commit_sha: pr.mergeCommit || null,
@@ -144,6 +167,11 @@ function world(t, opts = {}) {
       for (let i = 0; i < a.length; i++) if (a[i] === '-f' || a[i] === '-F') { const [k, ...v] = a[i + 1].split('='); fields[k] = v.join('='); i++; }
       const method = a.includes('--method') ? a[a.indexOf('--method') + 1] : 'GET';
       const p = a.find((x) => x.startsWith('repos/')) || a[0];
+      // a regex tests the path; an object with its own `test` also gets the request's method and fields
+      if (w.refuse && w.refuse.call.test(p, { method, fields })) {
+        const needs = w.refuse.needs ? `X-Accepted-GitHub-Permissions: ${w.refuse.needs}\n` : '';
+        return { code: 1, signal: null, stdout: a.includes('--include') ? `HTTP/2.0 403 Forbidden\n${needs}\n` : '', stderr: 'gh: Resource not accessible by integration (HTTP 403)', error: 'exited with 1' };
+      }
       if (method !== 'GET') w.writes.push({ method, path: p, fields });
       let m = /^repos\/([^/]+\/[^/]+)$/.exec(p);
       if (m) return ok('trunk\n');
@@ -154,9 +182,25 @@ function world(t, opts = {}) {
         const content = Buffer.from(fields.content, 'base64').toString('utf8');
         if (!('sha' in fields) && blob) return bad('HTTP 422 Validation failed: Target issue has already been taken');
         if ('sha' in fields && (!blob || fields.sha !== blob.sha)) return bad('HTTP 409 does not match');
+        if (w.claimsBranch === 'created' && !remoteSha('claims-registry')) sh(bare, 'update-ref', 'refs/heads/claims-registry', remoteSha('trunk'));
         w.blobs.set(m[1], { content, sha: sha() });
         w.claimWrites = (w.claimWrites || 0) + 1;
         return ok('{}');
+      }
+      // a file of the default branch or of a branch (realReads), and its write on a branch (a PUT with the file's blob sha)
+      m = /^repos\/[^/]+\/[^/]+\/contents\/([^?]+)(?:\?ref=(.*))?$/.exec(p);
+      if (m && w.realReads) {
+        const file = m[1].split('/').map(decodeURIComponent).join('/');
+        if (method === 'GET') {
+          const text = fileAt(m[2] ? decodeURIComponent(m[2]) : 'trunk', file);
+          return text === null ? bad('gh: Not Found (HTTP 404)') : ok(JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64'), sha: blobSha(text) }));
+        }
+        const branch = fields.branch;
+        if (!remoteSha(branch)) return bad('gh: Branch not found (HTTP 404)');
+        const text = fileAt(branch, file);
+        if (text !== null && fields.sha !== blobSha(text)) return bad('gh: does not match (HTTP 409)');
+        w.branchFiles.set(`${branch}\0${file}`, Buffer.from(fields.content, 'base64').toString('utf8'));
+        return ok(JSON.stringify({ content: { path: file }, commit: { sha: remoteSha(branch) } }));
       }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(p);
       // a GET of the labels (issues.js's issueLabels, --paginate --slurp): the issue's labels as one page of label objects
@@ -168,6 +212,11 @@ function world(t, opts = {}) {
         const tracked = w.labelsTrack ? w.issues.get(Number(m[1])) : null;
         if (tracked && method === 'POST' && !tracked.labels.includes(label)) tracked.labels = [...tracked.labels, label];
         if (tracked && method === 'DELETE') tracked.labels = tracked.labels.filter((l) => l !== label);
+        if (w.botSpellings && method === 'POST') {
+          const at = new Date(w.now).toISOString();
+          w.events_.push({ id: ++w.eventIds, event: 'labeled', label: { name: label }, actor: { login: SPELL.rest, type: 'Bot' }, created_at: at, number: Number(m[1]) });
+          (w.grants = w.grants || {})[Number(m[1])] = [...((w.grants || {})[Number(m[1])] || []), { at, name: label, by: SPELL.graphql }];
+        }
         return ok('[]');
       }
       // PATCH of an issue (pulls.reopenIssue): its state, upper-cased as the issue reads carry it; `reopenDown` is a 502
@@ -176,6 +225,7 @@ function world(t, opts = {}) {
         if (w.reopenDown) return bad('gh: Server Error (HTTP 502)');
         const i = w.issues.get(Number(m[1]));
         if (i && fields.state) i.state = String(fields.state).toUpperCase();
+        if (w.botSpellings && fields.state) w.events_.push({ id: ++w.eventIds, event: fields.state === 'closed' ? 'closed' : 'reopened', actor: { login: fields.state === 'closed' ? SPELL.close : SPELL.rest, type: 'Bot' }, created_at: new Date(w.now).toISOString(), number: Number(m[1]) });
         return ok('{}');
       }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(p);
@@ -192,13 +242,16 @@ function world(t, opts = {}) {
       if (m) {
         if (w.commentsDown) return bad('gh: Server Error (HTTP 502)');
         const id = ++w.commentIds;
-        w.comments.push({ number: Number(m[1]), body: fields.body, id, login: 'engine-bot' });
+        w.comments.push({ number: Number(m[1]), body: fields.body, id, login: who() });
         return ok(w.commentNoId ? '{}' : JSON.stringify({ id }));
       }
       m = /^repos\/[^/]+\/[^/]+\/pulls\?(.*)$/.exec(p);
       if (m) {
         const head = new URLSearchParams(m[1]).get('head') || '';
         const branch = head.slice(head.indexOf(':') + 1);
+        if (w.realReads && new URLSearchParams(m[1]).get('state') === 'closed') {
+          return ok(JSON.stringify([...w.pulls.values()].filter((pr) => pr.state === 'closed' && pr.head === branch).map((pr) => ({ ...pullJson(pr), merged_at: pr.merged ? new Date(w.now).toISOString() : null }))));
+        }
         return ok(JSON.stringify([...w.pulls.values()].filter((pr) => pr.state === 'open' && pr.head === branch).map(pullJson)));
       }
       if (/^repos\/[^/]+\/[^/]+\/pulls$/.test(p) && method === 'POST') {
@@ -209,6 +262,15 @@ function world(t, opts = {}) {
           const id = 7000 + number;
           w.runs.push({ id, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: headOf(pr), workflow: 'test.yml' });
           w.jobs.set(id, [{ id: id + 1, name: 'test', status: 'completed', conclusion: 'success' }]);
+        }
+        if (w.scratchCi) {
+          // the scratch workflow: its one job fails when the head carries the fail file
+          const id = 8000 + number;
+          const head = headOf(pr);
+          const fails = run('git', ['cat-file', '-e', `${head}:engine-scratch-fail`], { cwd: bare, env: hermetic(home) }).code === 0;
+          w.runs.push({ id, event: 'pull_request', status: 'completed', conclusion: fails ? 'failure' : 'success', headSha: head, workflow: 'engine-scratch.yml' });
+          w.jobs.set(id, [{ id: id + 1, name: 'scratch', status: 'completed', conclusion: fails ? 'failure' : 'success' }]);
+          if (fails) w.logs.set(id + 1, 'scratch: engine-scratch-fail is present, so this job fails\n');
         }
         return ok(JSON.stringify(pullJson(pr)));
       }
@@ -222,7 +284,14 @@ function world(t, opts = {}) {
         if (fields.sha !== (pr.headAtMerge || headOf(pr))) return bad('gh: Head branch was modified. Review and try the merge again. (HTTP 409)');
         if (w.onMerge) w.onMerge(pr); // a test's hook: what the merge changes on the default branch
         // merged by the engine's own account, as GitHub's merged_by reports it
-        Object.assign(pr, { state: 'closed', merged: true, mergedBy: { login: 'engine-bot', type: 'Bot' }, mergeCommit: sha(), mergeTitle: fields.commit_title, mergeMethod: fields.merge_method });
+        Object.assign(pr, { state: 'closed', merged: true, mergedBy: { login: who(), type: 'Bot' }, mergeCommit: sha(), mergeTitle: fields.commit_title, mergeMethod: fields.merge_method });
+        // GitHub closes the issues a merged pull request's body names with a closing keyword, the closed event carrying the merge commit
+        const closes = w.realReads ? /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/i.exec(pr.body || '') : null;
+        const closed = closes ? w.issues.get(Number(closes[1])) : null;
+        if (closed) {
+          closed.state = 'CLOSED';
+          w.events_.push({ id: ++w.eventIds, event: 'closed', actor: { login: who(), type: 'Bot' }, created_at: new Date(w.now).toISOString(), commit_id: pr.mergeCommit, number: closed.number });
+        }
         return ok(JSON.stringify({ merged: true, sha: pr.mergeCommit, message: 'Pull Request successfully merged' }));
       }
       m = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(p);
@@ -234,12 +303,13 @@ function world(t, opts = {}) {
           if (w.pullsDown) return bad('gh: Server Error (HTTP 502)');
           if (fields.state === 'closed' && pr.state !== 'closed') {
             const rows = w.prEvents.get(Number(m[1])) || [];
-            rows.push({ id: ++w.eventIds, event: 'closed', actor: { login: 'engine-bot', type: 'Bot' }, created_at: new Date(w.now).toISOString() });
+            rows.push({ id: ++w.eventIds, event: 'closed', actor: { login: who(), type: 'Bot' }, created_at: new Date(w.now).toISOString() });
             w.prEvents.set(Number(m[1]), rows);
           }
           pr.state = fields.state || pr.state;
           return ok('{}');
         }
+        if (a.some((x) => /application\/vnd\.github\.diff/.test(x))) return ok(run('git', ['diff', `trunk...${headOf(pr)}`], { cwd: bare, env: hermetic(home) }).stdout);
         return ok(JSON.stringify({ ...pullJson(pr), number: Number(m[1]) }));
       }
       m = /^repos\/[^/]+\/[^/]+\/actions\/workflows\/([^/]+)\/runs\?(.*)$/.exec(p);
@@ -263,7 +333,21 @@ function world(t, opts = {}) {
         return ok('');
       }
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(p);
-      if (m) return lineList(w.issues.has(Number(m[1])) ? w.events_ : (w.prEvents.get(Number(m[1])) || []));
+      if (m) return lineList(w.issues.has(Number(m[1])) ? w.events_.filter((e) => e.number === undefined || e.number === Number(m[1])) : (w.prEvents.get(Number(m[1])) || []));
+      // the identity proof's reads and ref writes: the pull requests of a commit, releases, a comparison, a branch made at a sha, the branches under a prefix
+      m = /^repos\/[^/]+\/[^/]+\/commits\/([^/]+)\/pulls$/.exec(p);
+      if (m) return ok(JSON.stringify([...w.pulls.values()].filter((pr) => pr.mergeCommit === m[1]).map((pr) => ({ number: pr.number, merge_commit_sha: pr.mergeCommit }))));
+      if (/^repos\/[^/]+\/[^/]+\/releases(?:\?.*)?$/.test(p)) return ok(JSON.stringify(w.releases));
+      if (/^repos\/[^/]+\/[^/]+\/compare\/[^/]+\.\.\.[^/]+$/.test(p)) return ok(JSON.stringify({ status: 'identical' }));
+      if (/^repos\/[^/]+\/[^/]+\/git\/refs$/.test(p) && method === 'POST') {
+        const ref = String(fields.ref || '');
+        if (!/^refs\/heads\/.+/.test(ref) || run('git', ['cat-file', '-e', `${fields.sha}^{commit}`], { cwd: bare, env: hermetic(home) }).code !== 0) return bad('gh: Object does not exist (HTTP 422)');
+        if (remoteSha(ref.slice('refs/heads/'.length))) return bad('gh: Reference already exists (HTTP 422)');
+        sh(bare, 'update-ref', ref, fields.sha);
+        return ok(JSON.stringify({ ref, object: { sha: fields.sha } }));
+      }
+      m = /^repos\/[^/]+\/[^/]+\/git\/matching-refs\/heads\/(.*)$/.exec(p);
+      if (m) return ok(run('git', ['for-each-ref', '--format=%(refname)', `refs/heads/${m[1].split('/').map(decodeURIComponent).join('/')}*`], { cwd: bare, env: hermetic(home) }).stdout);
       m = /^repos\/[^/]+\/[^/]+\/collaborators\/([^/]+)\/permission$/.exec(p);
       if (m) {
         const permission = w.permissions[decodeURIComponent(m[1])];
@@ -299,6 +383,7 @@ function world(t, opts = {}) {
         if (w.createFails) return bad('HTTP 500 create failed');
         const number = 900 + w.created.length;
         w.created.push({ number, title: fields.title, body: fields.body, fields: { ...fields } });
+        if (w.realReads) w.issues.set(number, goodIssue({ number, title: fields.title, body: fields.body, labels: fields['labels[]'] ? [fields['labels[]']] : [] }));
         return ok(JSON.stringify({ number }));
       }
       // The loop's reads (#6393): the open issues that carry every label the query names, of the asked repository (an issue's
@@ -311,14 +396,20 @@ function world(t, opts = {}) {
         if (/issue\(number:\$number\)\{ state \}/.test(query)) {
           const ref = `${slug}#${fields.number}`;
           (w.foreignReads = w.foreignReads || []).push({ ref, token: (o.env || {}).GH_ENTERPRISE_TOKEN }); // HOST is a server's name
-          const state = (w.foreign || {})[ref];
+          const state = (w.foreign || {})[ref] || (w.realReads && w.issues.has(Number(fields.number)) ? w.issues.get(Number(fields.number)).state : undefined);
           return state ? ok(JSON.stringify({ data: { repository: { issue: { state } } } })) : bad(`gh: Could not resolve to an Issue with the number of ${fields.number}.`);
+        }
+        // the client's own issue read (realReads): the issue of w.issues in GraphQL's shape, or GraphQL's NOT_FOUND
+        if (w.realReads && /issue\(number:\$number\)\{ number title/.test(query)) {
+          const i = w.issues.get(Number(fields.number));
+          if (!i) return { code: 1, signal: null, stdout: JSON.stringify({ data: { repository: { issue: null } }, errors: [{ type: 'NOT_FOUND', path: ['repository', 'issue'], message: 'Could not resolve to an Issue' }] }), stderr: 'gh: Could not resolve to an Issue', error: 'exited with 1' };
+          return ok(JSON.stringify({ data: { repository: { issue: { number: i.number, title: i.title, body: i.body, state: i.state, labels: { nodes: i.labels.map((name) => ({ name })) }, parent: i.parent === null ? null : { number: i.parent }, subIssues: { totalCount: i.subIssues }, blockedBy: i.blockedBy } } } }));
         }
         if (query.includes('timelineItems')) {
           const repository = {};
           for (const g of query.matchAll(/\bi(\d+): ?issue\(number: ?(\d+)\)/g)) {
             const rows = (w.grants || {})[Number(g[2])] || [];
-            repository[`i${g[1]}`] = { timelineItems: { nodes: rows.map((e) => ({ createdAt: e.at, actor: { login: 'boss' }, label: { name: e.name } })) } };
+            repository[`i${g[1]}`] = { timelineItems: { nodes: rows.map((e) => ({ createdAt: e.at, actor: { login: e.by || 'boss' }, label: { name: e.name } })) } };
           }
           return ok(JSON.stringify({ data: { repository } }));
         }
@@ -357,8 +448,9 @@ function world(t, opts = {}) {
   // reads pick the real client's token first, so a token that has run out refuses there too. The client is made for one
   // repository (`mine`, SLUG by default; null: any), as engine.js's realDeps makes it, slug and dir set on both paths (#6457
   // final review): it refuses another repository (AC21), and a read of another repository goes through `github.for(slug)`.
-  w.makeGithub = (mod = claimModule, mine = SLUG) => {
-    const real = mod.createGithub({ exec: w.exec, env: { PATH: process.env.PATH, HOME: home }, platform: 'darwin', host: HOST, slug: mine, dir, now: () => new Date(w.now) });
+  w.makeGithub = (mod = claimModule, mine = SLUG, onCall = undefined) => {
+    const real = mod.createGithub({ exec: w.exec, env: { PATH: process.env.PATH, HOME: home }, platform: 'darwin', host: HOST, slug: mine, dir, now: () => new Date(w.now), ...(onCall ? { onCall } : {}) });
+    if (w.realReads) return real; // the real issue, fileAtMain and listBranches: their gh calls reach the routes above
     // as the real client: another repository is refused before the hub's token is picked
     const pick = (slug) => {
       if (mine !== null && slug !== mine) throw new mod.GithubError('repository', `this client is for ${mine}; the call names ${slug}`);
