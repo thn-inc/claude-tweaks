@@ -5,6 +5,7 @@ files:
   - tools/review-replay/reviews-extract.js
   - tools/review-replay/reviews-rewrite.js
   - tools/review-replay/reviews-score.js
+  - tools/review-replay/spread.js
   - tools/review-replay/replay.workflow.js
   - tools/review-replay/schema.js
   - tools/pipeline-cost-report/reviews.js

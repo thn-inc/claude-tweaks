@@ -5,6 +5,7 @@ files:
   - tools/review-replay/extract.js
   - tools/review-replay/prompt.js
   - tools/review-replay/score.js
+  - tools/review-replay/spread.js
   - tools/review-replay/counterfactual.js
   - tools/review-replay/schema.js
   - tools/review-replay/replay.workflow.js

@@ -329,6 +329,23 @@ test('AC3.1/AC3.2: a lens at repeat=3 prints spread and a comparison against the
   assert.deepEqual(far.comparison, { reference: near.spread, own: { runs: 3, lowest: 1, highest: 1, median: 1 }, gap: 0.5, verdict: 'no difference' });
 });
 
+test('a lens the reference arm lacks compares against null', async () => {
+  const x0 = await extracted('repeat', [], ['--arm', 'name=near,profile=fast,repeat=3', '--arm', 'name=far,profile=fast,repeat=3']);
+  const lens = x0.manifest.arms[1].prompts.map((p) => p.lens).find((l) => l !== '3a');
+  assert.ok(lens, 'the fixture has a second lens');
+  const copy = path.join(root, 'ref-lacks-lens');
+  fs.cpSync(x0.out, copy, { recursive: true });
+  const manifest = JSON.parse(fs.readFileSync(path.join(copy, REVIEWS_MANIFEST_FILE), 'utf8'));
+  manifest.arms[0].prompts = manifest.arms[0].prompts.filter((p) => p.lens !== lens);
+  fs.writeFileSync(path.join(copy, REVIEWS_MANIFEST_FILE), JSON.stringify(manifest));
+  const x = { ...x0, out: copy, manifest };
+  const r = await scoreReviews(x, workflow(x, () => 'No findings.'));
+  assert.equal(r.code, 0, r.deps.errs.join('\n'));
+  assert.ok(!(lens in r.json.arms.near.lenses));
+  const far = r.json.arms.far.lenses[lens];
+  assert.deepEqual(far.comparison, { reference: null, own: far.spread, gap: null, verdict: null, reason: 'fewer than 3 runs' });
+});
+
 test('an unknown --reference exits 2 and a malformed manifest exits 1', async () => {
   const x = await extracted('plain', ONE_3A);
   const dir = workflow(x, noFindings);
