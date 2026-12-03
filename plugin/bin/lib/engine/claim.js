@@ -389,7 +389,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   // A graphql answer whose error entry is exactly the integration refusal.
   const forbiddenEntry = (stdout) => errorEntries(stdout).some((e) => e.type === 'FORBIDDEN' && e.message === 'Resource not accessible by integration');
 
-  // Runs `body`, then tells onCall how the named call `call` went (an unnamed one is not told).
+  // Runs `body`, then tells onCall how the named call `call` went.
   function observed(call, body) {
     let outcome = 'failed';
     try {
@@ -400,9 +400,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       if (err && err.name === 'NoCredentialError') outcome = 'refused';
       throw err;
     } finally {
-      if (call !== undefined) {
-        try { onCall(call, outcome); } catch { /* an observer never changes the call's outcome */ }
-      }
+      try { onCall(call, outcome); } catch { /* an observer never changes the call's outcome */ }
     }
   }
 
@@ -419,7 +417,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       if (r.ok && !forbidden) return { stdout: r.stdout, failure: null, status: null };
       const err = ghFailure(r);
       const { failure, status } = classifyGhApiError(err);
-      const what = call !== undefined ? call : args.map(String).find((a) => a.startsWith('repos/') || a.startsWith('/repos/')) || 'graphql';
+      const what = call;
       // the 401 from gh's own line only: a GraphQL answer's stdout can quote an issue's text
       if (!r.ok && classifyGhApiError({ ...err, stdout: '' }).status === 401) throw credentialRefusal({ status: 401, picked: r.picked, what, args });
       if (forbidden || integrationRefused(r)) throw credentialRefusal({ status: 403, picked: r.picked, what, args });
@@ -434,7 +432,6 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     const picked = env && env.picked;
     if (!picked || !r) return;
     const tell = (outcome) => {
-      if (picked.call === undefined) return;
       try { onCall(picked.call, outcome); } catch { /* an observer never changes the call's outcome */ }
     };
     if (r.code === 0) { tell('ok'); return; }

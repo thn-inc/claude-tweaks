@@ -68,14 +68,15 @@ const fs = require('node:fs');
 const { stripComments, stripperVerdict, STRIPPER_VERDICT_MESSAGES } = require('../../helpers/strip-comments');
 
 const BIN = path.join(LIB, '..');
-// Sites that forward a name they were given or compute one from the table, by file and enclosing function.
+// Sites that forward a name they were given or compute one from the table, by file and enclosing function. Inside an allowed
+// function a call passes only when one of its top-level arguments is `expr`, the forwarding expression it is allowed for.
 const ALLOW = [
-  { file: 'lib/engine/claim.js', fn: 'claimStoreApi', why: 'claim-store hands the adapter no name; nameOf computes one from the table' },
-  { file: 'lib/engine/claim.js', fn: 'routeGithub', why: 'the router forwards the name its caller gave' },
-  { file: 'lib/engine/claim.js', fn: 'must', why: 'the client\'s own must forwards the name its caller gave' },
-  { file: 'lib/engine/pulls.js', fn: 'must', why: 'pulls.must forwards the name its caller gave' },
-  { file: 'lib/engine/period.js', fn: 'readJson', why: 'period.js\'s readJson forwards the name its caller gave' },
-  { file: 'lib/engine/workspace.js', fn: 'git', why: 'the workspace\'s git forwards the name (and remote) its caller gave' },
+  { file: 'lib/engine/claim.js', fn: 'claimStoreApi', expr: 'call', why: 'claim-store hands the adapter no name; nameOf computes one from the table' },
+  { file: 'lib/engine/claim.js', fn: 'routeGithub', expr: 'call', why: 'the router forwards the name its caller gave' },
+  { file: 'lib/engine/claim.js', fn: 'must', expr: 'call', why: 'the client\'s own must forwards the name its caller gave' },
+  { file: 'lib/engine/pulls.js', fn: 'must', expr: 'call', why: 'pulls.must forwards the name its caller gave' },
+  { file: 'lib/engine/period.js', fn: 'readJson', expr: 'call', why: 'period.js\'s readJson forwards the name its caller gave' },
+  { file: 'lib/engine/workspace.js', fn: 'git', expr: '{ remote, call }', why: 'the workspace\'s git forwards the name (and remote) its caller gave' },
 ];
 // readJson is a call only in period.js (report.js's readJson reads a file's text).
 const CALL_NAMES = { 'lib/engine/period.js': ['readJson'] };
@@ -166,7 +167,7 @@ function scan(files, table, allow = ALLOW) {
       if (parsed === null) { offenders.push(`${where}: a call this scan cannot bracket`); continue; }
       if (parsed.args.some((a) => isTableName(a, table))) continue;
       const fn = enclosingFunction(s, m.index);
-      if (allow.some((a) => a.file === rel && a.fn === fn)) continue;
+      if (allow.some((a) => a.file === rel && a.fn === fn && parsed.args.includes(a.expr))) continue;
       offenders.push(`${where}: ${m[0].trim()} names no table entry (${parsed.args.map((a) => a.slice(0, 30)).join(' | ')})`);
     }
     for (const m of s.matchAll(/(?<![\w$])gitEnv\s*\(/g)) {
@@ -180,7 +181,7 @@ function scan(files, table, allow = ALLOW) {
       const call = /\bcall\s*:\s*(['"])((?:(?!\1).)*)\1/.exec(text);
       if (call && Object.hasOwn(table, call[2])) continue;
       const fn = enclosingFunction(s, m.index);
-      if (allow.some((a) => a.file === rel && a.fn === fn)) continue;
+      if (allow.some((a) => a.file === rel && a.fn === fn && parsed !== null && parsed.args.includes(a.expr))) continue;
       offenders.push(`${where}: gitEnv with a remote names no table entry in call:`);
     }
   }
@@ -197,7 +198,7 @@ function engineFiles() {
 test('every GitHub call in the engine names a table entry', () => {
   const { sites, offenders } = scan(engineFiles(), claim.CALL_PERMISSIONS);
   assert.deepStrictEqual(offenders, []);
-  assert.ok(sites >= 40,`the scan matched ${sites} sites`);
+  assert.ok(sites >= 40, `the scan matched ${sites} sites`);
 });
 
 test('every table entry is made somewhere', () => {
@@ -232,8 +233,13 @@ test('the scan\'s matcher goes red', () => {
   assert.strictEqual(run('function f() { return api([\'x\']); }\n').length, 1);
   // a definition is no call, and an allow-listed function is skipped by file and function
   assert.strictEqual(run('function must(a, b, c) { return 1; }\nfunction api(args, call) { return 1; }\n').length, 0);
-  assert.strictEqual(scan({ 'lib/engine/claim.js': 'function routeGithub(m) { return { api: (a, c) => m.api(a, c) }; }\n' }, table).offenders.length, 0);
-  assert.strictEqual(scan({ 'lib/engine/other.js': 'function routeGithub(m) { return { api: (a, c) => m.api(a, c) }; }\n' }, table).offenders.length, 1);
+  const fwd = 'function routeGithub(m) { return { api: (a, call) => m.api(a, call) }; }\n';
+  assert.strictEqual(scan({ 'lib/engine/claim.js': fwd }, table).offenders.length, 0);
+  assert.strictEqual(scan({ 'lib/engine/other.js': fwd }, table).offenders.length, 1);
+  // inside an allowed function only the forwarding expression passes: an extra unnamed call, or one forwarding another expression, is an offender
+  assert.strictEqual(scan({ 'lib/engine/claim.js': 'function routeGithub(m) { m.api([\'x\']); return m.api([\'y\'], call); }\n' }, table).offenders.length, 1);
+  assert.strictEqual(scan({ 'lib/engine/claim.js': 'function claimStoreApi(g) { g.api([\'x\']); return g.api([\'y\'], call); }\n' }, table).offenders.length, 1);
+  assert.strictEqual(scan({ 'lib/engine/claim.js': 'function claimStoreApi(g) { return g.api([\'y\'], other); }\n' }, table).offenders.length, 1);
   // gitEnv
   assert.strictEqual(run('function f(g) { g.gitEnv({ call: \'git fetch\' }); g.gitEnv({ remote: false }); }\n').length, 0);
   assert.strictEqual(run('function f(g) { g.gitEnv(); g.gitEnv({ remote: true }); g.gitEnv({ call: \'nope\' }); }\n').length, 3);
