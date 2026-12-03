@@ -107,14 +107,16 @@ The cap is 20000 characters (`worker.commandOutput`). The attempts script printe
 
 ## The real `npm test`
 
-The repository's own `npm test`, run as a test command in a clone of a commit with no item change, passes inside the sandbox. It was measured on 2026-12-02 at commit b467b0c5c, with Claude Code 2.1.325 (#6489).
+The repository's own `npm test`, run as a test command in a clone of a commit with no item change, passed inside the sandbox when measured on 2026-12-02; on 2026-12-03 its one failure was this document's own test (below). The pass was measured on 2026-12-02 at commit b467b0c5c, with Claude Code 2.1.325 (#6489).
 
 Two runs, both through `runTestCommand` by `tools/engine-sandbox-proof.js`:
 
 - The card's command, `npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt`, which is the tool's default. Impact selection in the clone ran the whole suite. It exited 0 after 468 seconds: tests 39858, pass 39816, fail 0, cancelled 0, skipped 42.
 - The same command with `--full`, through `--affected`. It exited 0 after 436 seconds: tests 39858, pass 39816, fail 0, cancelled 0, skipped 42.
 
-The command leaves out 10 test files: the 8 in `tests/loopback-suites.txt`, which need loopback, and the 2 in `tests/sandbox-refused-suites.txt`, which need the real `ps`. Both lists hold only suites whose failure is the sandbox doing what it was decided to do. PR CI names no exclusion list, so it runs all of them. `seatbeltProfile`, `testEnv` and the rest of `plugin/bin/lib/engine/` did not change.
+The command leaves out 10 test files: the 8 in `tests/loopback-suites.txt`, which need loopback, and the 2 in `tests/sandbox-refused-suites.txt`, which need the real `ps`. Both lists hold only suites whose failure is the sandbox doing what it was decided to do. PR CI names no exclusion list, so it runs all of them. In that work `seatbeltProfile`, `testEnv` and the rest of `plugin/bin/lib/engine/` did not change.
+
+The proof of 2026-12-03 (#6458), with the token folder's read denial added to `seatbeltProfile`, ran the card's command again and it did not pass: exit 1 after 462 seconds, tests 40316, pass 40273, fail 1, cancelled 0, skipped 42. The four proof runs before it that day each ended the same way, with one failure. That failure is `tests/engine-measurements-doc.test.js`'s AC5.2, which pins this document's rows to the proof's attempts: every one of those runs was at a commit that already held the new token-folder attempts but not yet their rows here, which were recorded from the last run afterwards (8d04b1c396). The run reports only the counts, and AC5.2 was failing at each of those commits, so it is the one failure; no other test failed inside the sandbox.
 
 Every file of the failing measurement before this one (2026-12-01 at abc8107ed7, 30 failures in 17 files), with its traced cause and what became of it. On the commit this work started from, 6baac841ce, the same suite had 28 failures in 15 files.
 

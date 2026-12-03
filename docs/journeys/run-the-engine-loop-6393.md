@@ -28,8 +28,10 @@ files:
   - The loop needs no checkout: it works the repositories on the engine's list (`repositories.json`, which an `engine` command typed in a checkout adds to) whose card on main says `engine: on`.
   - One engine per machine. When another one holds the lock, the command prints `an engine is already running on this machine (pid {pid}, since {HH:MM}) · engine run starts no second one`, exits 1 and changes nothing.
   - Any argument prints `usage: engine run` and exits 2.
+  - Before its first pass the loop tries once whether a test command can read the engine's GitHub token. When that read is not denied, or could not be tried, it prints `waiting (setup): the loop takes nothing on this machine: a test command could read the engine's GitHub token here, or that read could not be tried`, takes no item and idles until a signal (or, watched, a new plugin version); see `check-who-the-engine-is-in-a-repository-6458.md`, step 4. A machine with no identity makes no try.
 - **Red flags:**
   - A second engine starting beside the first, or a request file written by `engine run`.
+  - An item taken after that `waiting (setup):` line, before the engine is started again.
   - A typed-by-hand loop that exits by itself when the plugin updates.
 
 ### 2. Let it take items by itself
@@ -104,3 +106,4 @@ files:
 - Updated during the build of #6455 (run `2026-12-02T063040-record-6455`), which added step 3: the loop takes nothing, and resumes nothing, in a repository where the keychain's fixed token belongs to a login with admin rights, and `engine status` names the way out.
 - Updated during the build of #6395 (run `2026-12-02T063053-spec-6395`): step 2 says the loop asks the old merge check once when the period ends, and what it prints while waiting or failing. `files:` adds `plugin/bin/lib/engine/old-check.js`.
 - Updated during the build of #6457 (run `2026-12-02T142023-spec-6457`): step 2 says the loop leaves a repository with no hub token, or whose token GitHub refused on the backlog read, out of its passes. `files:` adds `plugin/bin/lib/engine/identity.js`.
+- Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`): step 1 says the loop tries a test command's read of the engine's token once at its start, and takes nothing while that read is not denied.
