@@ -2,7 +2,9 @@
 // The v6 baseline (#6389): what one merged size:low record cost v6's session lane, the number the engine's report
 // sets its own cost per merged item against. It counts by RULE below: the run-directory archive names the runs, gh
 // says which records were merged by their pull request and carried size:low, and the session transcripts (the main
-// one and every subagent one) give the tokens, weighted per million with the engine's weights.json.
+// one and every subagent one) give the tokens, weighted per million with the engine's weights.json. A session that
+// also opened an `{ts}-adhoc-standalone` directory still served its run alone, unless that directory's events cannot
+// be read or record a commit outside the run's own worktree.
 //
 // The maintainer runs it once by hand through tools/engine-baseline.js, which supplies the real gh runner and writes
 // baseline.json into the engine's folder on the machine ($CLAUDE_TWEAKS_ENGINE_DIR, else ~/.claude-tweaks/engine);
@@ -15,6 +17,7 @@ const { readUsage, locateTranscripts, subagentsDirFor } = require('../timing/tra
 const { TOKEN_KINDS, result } = require('./shapes');
 const { lstatType } = require('../path-guard');
 const { isPathContained } = require('../shared-primitives');
+const { priorWorktree } = require('../run-state-worktree');
 const { normalizeLabelNames } = require('../issues/record-vocabulary');
 
 const RULE = 'The thirty most recently merged size:low records that v6\'s session lane built one record to a run, '
@@ -27,6 +30,8 @@ const SIZE_LABEL = 'size:low';
 const MAX_RECORDS = 30;
 const THIN_BELOW = 10;
 const RUN_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-record-(\d+)$/;
+// The same test as isAdHocRunDir in ../hooks/context.js, copied rather than required: that module loads process
+// probes, and this one starts no process. The names read here are the archive's, already on disk.
 const ADHOC_DIR_RE = /-adhoc-standalone$/;
 const STANDALONE_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-record-(\d+)-standalone$/;
 const SPEC_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-spec-(\d+(?:-\d+)*)$/;
@@ -55,8 +60,9 @@ function sessionIdsOf(state) {
 }
 
 // An ad-hoc directory (the hooks open one in the session of any run) holds other work when its events.jsonl is there
-// and cannot be read or parsed, or records a `commit` event whose `dir` is not the run's own worktree or under it
-// (`own` null: a run with no worktree has none). No events.jsonl is no commit. Reads through fsImpl only.
+// and cannot be read or parsed, or records a `commit` event whose `dir` is not an absolute path to the run's own
+// worktree or under it (`own` null: a run with no worktree has none; a relative `dir` cannot be placed, so it counts).
+// No events.jsonl is no commit. Reads through fsImpl only.
 function holdsOtherWork(adhocDir, own, fsImpl) {
   const file = path.join(adhocDir, 'events.jsonl');
   if (lstatType(file, { fsImpl }).type === 'missing') return false;
@@ -64,7 +70,7 @@ function holdsOtherWork(adhocDir, own, fsImpl) {
     for (const text of fsImpl.readFileSync(file, 'utf8').split('\n')) {
       if (!text.trim()) continue;
       const ev = JSON.parse(text);
-      if (isObject(ev) && ev.type === 'commit' && !(own && typeof ev.dir === 'string' && isPathContained(ev.dir, own, { orEqual: true }))) return true;
+      if (isObject(ev) && ev.type === 'commit' && !(own && typeof ev.dir === 'string' && path.isAbsolute(ev.dir) && isPathContained(ev.dir, own, { orEqual: true }))) return true;
     }
   } catch { return true; }
   return false;
@@ -123,7 +129,7 @@ function selection({ archiveDir, fsImpl = fs }) {
     const leave = (reason) => left.push({ runId, record, reason });
     if (!sessionId) { leave('no-session'); continue; }
     if (ids.some((id) => sessionCount.get(id) !== 1)) { leave('shared-session'); continue; }
-    const own = [state.worktree, state.worktreeAtClose].find((v) => typeof v === 'string' && v) || null;
+    const own = priorWorktree(state);
     const adhocDirs = new Set(ids.flatMap((id) => adhoc.get(id) || []));
     if ([...adhocDirs].some((d) => holdsOtherWork(d, own, fsImpl))) { leave('shared-session'); continue; }
     const pr = isObject(state.pr) ? state.pr.number : null;

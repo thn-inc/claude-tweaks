@@ -260,10 +260,12 @@ for (const live of [false, true]) {
       ['commit in a folder under it (worktreeAtClose)', [commit(path.join(OWN, 'plugin', 'bin'))], 'worktreeAtClose'],
       ['commit in the own worktree (worktree)', [commit(OWN)], 'worktree'],
       ['commit in a folder under it (worktree)', [commit(path.join(OWN, 'x'))], 'worktree'],
+      ['a run with neither worktree field, no events file', undefined, null],
+      ['a run with neither worktree field, only skill_invoked', [{ type: 'skill_invoked', ts: 't' }], null],
     ];
     for (const [label, events, key] of cases) {
       const w = world();
-      w.addRun('2026-11-01T000000-record-1', { sessionId: 's', pr: 101, extra: { [key]: OWN } });
+      w.addRun('2026-11-01T000000-record-1', { sessionId: 's', pr: 101, extra: key ? { [key]: OWN } : {} });
       addAdhoc(w, 's', { live, events });
       assert.deepStrictEqual(kept(w), [1], label);
     }
@@ -275,6 +277,9 @@ for (const live of [false, true]) {
       ['commit from the main checkout', [commit(path.dirname(path.dirname(OWN)))], { worktreeAtClose: OWN }],
       ['commit from a folder that only shares the name prefix', [commit(OWN + '-2')], { worktreeAtClose: OWN }],
       ['commit with no dir', [commit()], { worktreeAtClose: OWN }],
+      // Relative from the cwd to the own worktree: placed against the cwd it would read as inside, so only the
+      // absolute-path check makes it count.
+      ['commit with a relative dir', [commit(path.relative(process.cwd(), OWN))], { worktreeAtClose: OWN }],
       ['a run with neither worktree nor worktreeAtClose', [commit(OWN)], {}],
       ['an events.jsonl that is a directory', 'dir', { worktreeAtClose: OWN }],
       ['an events.jsonl line that does not parse', evLine({ type: 'session-end' }) + '\n{not json\n', { worktreeAtClose: OWN }],
@@ -291,6 +296,16 @@ for (const live of [false, true]) {
     }
   });
 }
+
+test('one ad-hoc directory that held other work leaves the run out, archived or live, beside one that did not', () => {
+  for (const foreignLive of [false, true]) {
+    const w = world();
+    w.addRun('2026-11-01T000000-record-1', { sessionId: 's', pr: 101, extra: { worktreeAtClose: OWN } });
+    addAdhoc(w, 's', { live: !foreignLive, events: [commit(OWN)] });
+    addAdhoc(w, 's', { name: '2026-11-01T000200-adhoc-standalone', live: foreignLive, events: [commit(OWN + '-2')] });
+    assert.deepStrictEqual(kept(w), [], `foreign live ${foreignLive}`);
+  }
+});
 
 test('two record runs in one session are both left out, with and without an ad-hoc directory', () => {
   for (const withAdhoc of [false, true]) {
@@ -314,13 +329,18 @@ test('a same-session tidy, release, dispatch or record-N standalone directory st
 test('the real archive\'s shape: ad-hoc directories beside record runs, a drain session, and a push from another worktree', async () => {
   const w = world();
   const wt = (n) => path.join(w.root, 'worktrees', `record-${n}`);
+  // An archived run's run-state: worktree null, the path in worktreeAtClose.
+  const closeAt = (r) => {
+    const file = path.join(w.archive, `2026-11-01T000000-record-${r}`, 'run-state.json');
+    const state = JSON.parse(readText(file));
+    state.worktree = null;
+    state.worktreeAtClose = wt(r);
+    fs.writeFileSync(file, JSON.stringify(state));
+  };
   // Records 1-4: each its own session, with one or more ad-hoc directories that only touched the run's own worktree.
   for (let r = 1; r <= 4; r++) {
     w.addQualifying(r, { mergedAt: day(r) });
-    const state = JSON.parse(readText(path.join(w.archive, `2026-11-01T000000-record-${r}`, 'run-state.json')));
-    state.worktree = null;
-    state.worktreeAtClose = wt(r);
-    fs.writeFileSync(path.join(w.archive, `2026-11-01T000000-record-${r}`, 'run-state.json'), JSON.stringify(state));
+    closeAt(r);
     addAdhoc(w, `s-${r}`, { name: `2026-11-01T0001${r}0-adhoc-standalone`, events: [{ type: 'skill_invoked' }, commit(wt(r))] });
     if (r % 2) addAdhoc(w, `s-${r}`, { name: `2026-11-01T0002${r}0-adhoc-standalone`, events: [commit(path.join(wt(r), 'plugin'))] });
   }
@@ -328,8 +348,9 @@ test('the real archive\'s shape: ad-hoc directories beside record runs, a drain 
   for (const r of [5, 6]) {
     w.addRun(`2026-11-01T000000-record-${r}`, { sessionId: 'drain', pr: 100 + r, extra: { worktreeAtClose: wt(r) } });
   }
-  // A run whose ad-hoc directory pushed from another worktree.
+  // A run, closed in its own worktree, whose ad-hoc directory pushed from another worktree.
   w.addQualifying(7, { mergedAt: day(7) });
+  closeAt(7);
   addAdhoc(w, 's-7', { name: '2026-11-01T000300-adhoc-standalone', events: [commit(wt(8))] });
   const io = w.io();
   assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
