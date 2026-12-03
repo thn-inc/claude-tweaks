@@ -13,7 +13,8 @@
 //  - makeRepoGate: whether the loop may take an item in a repository at all (#6455, loopMayTake), asked by the picker and by
 //    engine.js's nextItem for an item the loop holds.
 //  - makeTokenGate: with the hub chosen (#6457), the repositories with no usable token file, left out of a pass; on either
-//    identity, a repository whose token GitHub refused on the backlog read, left out until the credential changes.
+//    identity, a repository whose token GitHub refused on the backlog read, left out until the hub's token file holds another
+//    token (on the keychain, until the engine is started again).
 //  - listPass: one pass's list, the token gate first.
 //  - runLoop: the verb. It holds the lock for its whole life and runs `engine once`'s turn (engine.js's engineMain, handed in:
 //    this module never requires engine.js) once a cycle, with a picker, a halt and no named items of its own.
