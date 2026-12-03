@@ -1,6 +1,6 @@
 # 0024. Skill size limits block only where they guard a platform limit
 
-- **Status:** accepted
+- **Status:** accepted — amended for SKILL.md growth by [0042](0042-skill-files-stop-growing.md) (a growth-only word ratchet; no byte ceiling returns)
 - **Date:** 2026-10-17
 - **Context:** #3230 (rethink skill byte ceilings), decomposed as parent #3305 into #3306–#3311; reverses #2020; supersedes the ceiling numbers of [0016](0016-composed-bundles-gate-context-size-not-per-file-ceilings.md)
 
