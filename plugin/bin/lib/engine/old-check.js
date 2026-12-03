@@ -145,14 +145,15 @@ function stamp(dir) {
   } catch { return null; }
 }
 
-// -> { ran, reason }: ran | done | not-ended | in-flight | none-merged | allowance | launch.
+// -> { ran, reason }: ran | done | not-ended | in-flight | none-merged | allowance | account | launch. `account` (with `text`) is
+// the pick's wait: with a `picker` (account-pick.js) the allowance is not read, and a pick that finds no account or fails ends here.
 // `now` is a function (or a time) as the engine's deps carry it; `launch` and `workerDeps` are the worker launch's seam;
 // `account` (a name) defaults to the one the environment names; `proc` to the installed process data. `seen` (an object
 // the caller keeps across calls) caches the period's computed state, so no call re-reads the events while neither file
 // changed (and, for a period that has not ended, its end time has not come).
 async function runIfDue({
   dir, github, now, launch = launchWorker, pluginRoot = PLUGIN_ROOT, out = () => {}, account, env = process.env,
-  proc = shapes.loadProcess(), settingsDir, workerDeps, signal, seen = {},
+  proc = shapes.loadProcess(), settingsDir, workerDeps, signal, seen = {}, picker = null,
 }) {
   const written = period.readVerdicts(dir);
   if (period.verdictsRan(written)) return { ran: false, reason: 'done' };
@@ -170,11 +171,19 @@ async function runIfDue({
   const merged = period.mergedInPeriod(state);
   if (merged.length === 0) return { ran: false, reason: 'none-merged' };
   const who = account ? { name: account, source: null } : events.accountName(env);
-  if (allowanceWait({ dir, now, account: who })) return { ran: false, reason: 'allowance' };
+  if (!picker && allowanceWait({ dir, now, account: who })) return { ran: false, reason: 'allowance' };
 
   // every GitHub read before the launch
   const rules = mergeCheckRules(pluginRoot);
   const step = readStep(proc);
+  // the tier's defaults, with no repository's policy: the check spans repositories, so no one repository's model policy is the one that applies
+  const { model, effort } = splitModel(modelsFor(proc, {})[step.step]);
+  let picked = null;
+  if (picker) {
+    picked = picker.pick(model);
+    if (picked.none !== undefined) return { ran: false, reason: 'account', text: `no account has room: ${picked.none}` };
+    if (picked.fault !== undefined) return { ran: false, reason: 'account', text: picked.fault };
+  }
   const found = new Map(); // `repo#item` -> its pull request's number, or null
   const byKey = new Map(); // `repo#pr` -> the input's block: one per pull request, however many records it closed
   for (const m of merged) {
@@ -199,16 +208,14 @@ async function runIfDue({
 
   let verdicts = [];
   if (prs.length > 0) {
-    // The tier's defaults, with no repository's policy: the check spans repositories, so no one repository's model
-    // policy is the one that applies.
-    const { model, effort } = splitModel(modelsFor(proc, {})[step.step]);
     const outDir = path.join(dir, 'period');
     const workingCopy = path.join(outDir, 'work');
     fs.mkdirSync(workingCopy, { recursive: true });
     const opts = {
-      step, worker: proc.worker, input: oldCheckInput({ rules, prs }), model, account: who.name,
+      step, worker: proc.worker, input: oldCheckInput({ rules, prs }), model, account: picked ? picked.account : who.name,
       name: `old-check-${files.msOf(now)}`, workingCopy, outDir, settingsDir: settingsDir || path.join(dir, 'settings'),
       readPaths: [], testCommand: null, signal, ...(effort ? { effort } : {}),
+      ...(picked ? { env: { ...env, CLAUDE_CONFIG_DIR: picked.configDir } } : {}),
     };
     const ran = await launch(opts, workerDeps);
     if (ran.outcome !== 'ended') {

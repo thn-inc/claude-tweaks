@@ -168,24 +168,30 @@ function identityLines({ dir, now, repos, host, source, login, keychainHolds, te
 }
 
 // -> { lines, code }: code 1 when something could not be read. `identity`: identityLines' answer, when the caller has one.
-function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine, proc, identity: ident = null }) {
+function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine, proc, identity: ident = null, picked = false }) {
   const account = events.accountName(env);
   const live = engineRunning({ dir, bootId, alive, now });
-  const allowance = readAllowance({ dir, now, account });
-  const room = allowance.ok ? roomFor(allowance.file) : { ok: false };
+  // `picked`: the account is chosen per step (cc-router), so the allowance file is not read
+  const allowance = picked ? null : readAllowance({ dir, now, account });
+  const room = allowance && allowance.ok ? roomFor(allowance.file) : { ok: false };
+  const log = eventsOf(dir);
+  const lastStarted = log.filter((e) => e.kind === 'started').pop();
   const header = [
     `engine ${version()}`,
     live.running ? `running since ${hhmm(live.owner && live.owner.since)}${live.silentSince ? `, silent since ${hhmm(live.silentSince)}` : ''}` : 'not running',
-    `account ${collapse(account.name, 60)}`,
-    allowance.ok
-      ? `room above your reserve: ${points(allowance.file.weeklyLeft - allowance.file.reserve.weekly)} weekly points, ${points(allowance.file.fiveHourLeft - allowance.file.reserve.fiveHour)} five-hour points`
-      : 'room above your reserve: unknown',
+    ...(picked
+      ? [`account picked per step · last step: ${lastStarted && typeof lastStarted.account === 'string' ? collapse(lastStarted.account, 60) : 'none yet'}`]
+      : [
+        `account ${collapse(account.name, 60)}`,
+        allowance.ok
+          ? `room above your reserve: ${points(allowance.file.weeklyLeft - allowance.file.reserve.weekly)} weekly points, ${points(allowance.file.fiveHourLeft - allowance.file.reserve.fiveHour)} five-hour points`
+          : 'room above your reserve: unknown',
+      ]),
   ].join(' · ');
 
   const repos = paths.readRepositories(dir);
   const damaged = new Set();
   const cps = checkpoint.readItems(dir, damaged);
-  const log = eventsOf(dir);
   const waits = events.readWaiting(dir);
   const paused = pause.readPause(dir);
   // read from each held item's issue, only when a line says the count: paused, or no engine running
@@ -214,7 +220,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   }
   floor.push(...cards.setup, ...cards.off);
   if (paused) floor.push(...pause.pauseLines(paused, { answers: answers.length, home: env.HOME }));
-  if (!allowance.ok || !room.ok) floor.push(waitingText(allowance, account));
+  if (!picked && (!allowance.ok || !room.ok)) floor.push(waitingText(allowance, account));
   for (const repo of repos) {
     const k = cps.filter((cp) => checkpoint.waitsForYou(cp) && cp.item.startsWith(`${repo}#`)).length; // admit's own count
     if (k >= proc.waitingForYou) floor.push(`not admitting in ${collapse(repo, 100)}: ${k} questions wait for you`);

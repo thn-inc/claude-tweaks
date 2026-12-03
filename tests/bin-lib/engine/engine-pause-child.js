@@ -23,7 +23,7 @@ const launchWorker = async (o) => {
 
 const lines = [];
 engine.run(['once', '#7'], {
-  ...engine.realDeps, stdout: (text) => lines.push(text), cwd: () => w.root,
+  ...engine.realDeps, makePicker: null, stdout: (text) => lines.push(text), cwd: () => w.root,
   env: { PATH: process.env.PATH, HOME: w.home, CLAUDE_TWEAKS_ENGINE_DIR: w.dir },
   exec: (file, args, o) => (file === 'git' && args[0] === 'remote' ? { code: 0, signal: null, stdout: 'https://github.com/acme/widgets.git\n', stderr: '', error: null } : w.exec(file, args, o)),
   createGithub: () => w.github, bootId: 'boot-A', now: () => new Date(w.now), pausePollMs: 50,

@@ -36,7 +36,7 @@ w.reviewQueue.push({ act: () => { if (where === 'review') block(); } });
 
 const lines = [];
 engine.run(['once', '#7', '#8'], {
-  ...engine.realDeps, exec, stdout: git === 'closed' ? engine.realDeps.stdout : (text) => { lines.push(text); if (where === 'token' && text.includes('waiting for a GitHub token')) fs.writeSync(1, 'ready\n'); }, cwd: () => w.root,
+  ...engine.realDeps, makePicker: null, exec, stdout: git === 'closed' ? engine.realDeps.stdout : (text) => { lines.push(text); if (where === 'token' && text.includes('waiting for a GitHub token')) fs.writeSync(1, 'ready\n'); }, cwd: () => w.root,
   env: { PATH: process.env.PATH, HOME: w.home, CLAUDE_TWEAKS_ENGINE_DIR: w.dir },
   createGithub: () => w.github, bootId: 'boot-A', alive: () => false, now: () => new Date(w.now),
   launchWorker: w.launch, runTestCommand: w.testRunner, workerDeps: w.workerDeps, machine: 'machine-a',
