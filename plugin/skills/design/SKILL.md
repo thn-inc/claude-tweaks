@@ -36,7 +36,7 @@ The maintainer may also name, at start, the repository that holds most of the or
 
 ## Session folder and resume
 
-The session's folder is `docs/superpowers/specs/{YYYY-MM-DD}-{slug}/` in the repository, holding `evidence.md`, `design.md`, `storyboard.{ext}` and `notes-round-{N}.md`. The skill writes nothing outside it except step 10, which files issues and commits through `/claude-tweaks:specify`, and never creates a worktree or a branch.
+The session's folder is `docs/superpowers/specs/{YYYY-MM-DD}-{slug}/` in the repository, holding `evidence.md`, `design.md`, `storyboard.{ext}` and `notes-round-{N}.md`. The skill writes nothing outside it except step 10, which files issues and commits through `/claude-tweaks:specify`, and never creates a worktree or a branch. Step 10 may also set the `plan-at-specify` line of `.claude-tweaks/policy.yml` for one filing; that edit stays uncommitted and is restored once the filing ends.
 
 1. `{repo root}` is `git rev-parse --show-toplevel` of the current checkout, or the absolute path of the local checkout the maintainer named.
 2. **Worktree gate, before the first write.** Read `node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-policy.js" --values worktree-always` (it reads the current directory's project; for a named other repository, read `{repo root}/.claude-tweaks/policy.yml` for the same keys the hook reads: its `worktree-always:` line, or when that line is absent its legacy `worktree.always:` line; both absent means `false`; unlike the hook, which treats any value other than `true` as off, a value other than `true` or `false` counts as `true`, so the gate fails closed). When it is `true` and the checkout is the main checkout, not a linked worktree — `git -C "{repo root}" rev-parse --git-dir` prints the same as `git -C "{repo root}" rev-parse --git-common-dir` — stop. Tell the maintainer to start the session inside a worktree (`/superpowers:using-git-worktrees`) and run `/claude-tweaks:design {argument}` again: the `worktree-always` gate would refuse the write.
@@ -75,7 +75,7 @@ Until step 10's `/claude-tweaks:specify` run commits it, the folder is uncommitt
 
 **Step 1's searchers** are the one exception to the top tier: they resolve with `node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-profile.js" fast` (`step-1-evidence.md`).
 
-**Readers** (steps 4, 6 and 7). Each reader resolves its tier with its own call:
+**Readers** (steps 4, 6 and 7, and step 10's part check, run inside `/claude-tweaks:specify`). Each reader resolves its tier with its own call:
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/bin/resolve-profile.js" frontier --exception design-reader --session-dir "{design folder}"
