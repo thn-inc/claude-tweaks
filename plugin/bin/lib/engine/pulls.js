@@ -368,12 +368,16 @@ function addLabel(github, slug, n, label) {
 }
 
 // Fails closed: any failure, non-JSON, missing field or unknown value is null. `permission` folds `maintain` into
-// `write`, so `role_name` names the maintain role.
-function permissionOf(github, slug, login) {
+// `write`, so `role_name` names the maintain role. `throwOnRefusal` (engine check, #6458): a call GitHub refuses or does
+// not answer throws GithubError with the status instead; an answer that is not a permission is still null.
+function permissionOf(github, slug, login, { throwOnRefusal = false } = {}) {
   checkSlug(slug);
   if (badName(login)) return null;
   const r = github.api([`repos/${slug}/collaborators/${enc(login)}/permission`]);
-  if (failed(r)) return null;
+  if (failed(r)) {
+    if (throwOnRefusal) throw refused(`permission of ${login} in ${slug}`, r);
+    return null;
+  }
   let j;
   try { j = JSON.parse(r.stdout); } catch { return null; }
   if (!j || typeof j.permission !== 'string' || !PERMISSIONS.includes(j.permission)) return null;

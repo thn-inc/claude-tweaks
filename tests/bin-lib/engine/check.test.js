@@ -845,7 +845,7 @@ function idGithub({ visible = [TRY_SLUG], permission = 'write', rules = {}, exis
       if (fail[p] !== undefined) { if (fail[p] instanceof Error) throw fail[p]; return refuse(fail[p]); }
       if (p === 'installation/repositories') return okLines(visible.map((full_name) => ({ full_name })));
       if (/^repos\/[^/]+\/[^/]+\/collaborators\/[^/]+\/permission$/.test(p)) {
-        return permission === null ? refuse(404) : okJson({ permission: permission === 'maintain' ? 'write' : permission, role_name: permission });
+        return permission === null ? okJson({ permission: null }) : okJson({ permission: permission === 'maintain' ? 'write' : permission, role_name: permission });
       }
       let m = /^repos\/[^/]+\/[^/]+\/rules\/branches\/(.+)$/.exec(p);
       if (m) return okLines(rules[decodeURIComponent(m[1])] || []);
@@ -870,7 +870,7 @@ async function blockOf(t, { source = 'hub', sandbox = DENIED(), ...gh } = {}) {
   const entries = await check.identityBlock({ github: g.github, slug: TRY_SLUG, dir, host: TRY_HOST, source, sandbox, keychainHolds: () => true, home: HOME_DIR, env: {} });
   return { entries, calls: g.calls, sandbox, of: (name) => entries.find((e) => e.name === name) };
 }
-const okRow = (name, text = '') => `  ${name.padEnd(38)}${text.padEnd(40)}ok`;
+const okRow = (name, text = '') => `  ${name.padEnd(38)}${text.padEnd(39)} ok`;
 const HUB_HEAD = 'github: engine-app[bot] · token from the hub · good for 52 min';
 
 test('AC1.1: with the hub and a token that sees only this repository, the block prints five ok lines under a github: line naming the token file\'s login and token from the hub', async (t) => {
@@ -912,6 +912,27 @@ test('AC3.2: the permission line fails when the read returns null', async (t) =>
   const { lines, code } = check.blockLines(HUB_HEAD, b.entries);
   assert.ok(lines.includes(`  ${ID.permission.padEnd(38)}could not be read: the read returned nothing`), lines.join('\n'));
   assert.strictEqual(code, 1);
+  // a read GitHub refuses carries GitHub's status, not "returned nothing"
+  const refused = await blockOf(t, { fail: { [`repos/${TRY_SLUG}/collaborators/engine-app%5Bbot%5D/permission`]: 403 } });
+  assert.deepStrictEqual(refused.of(ID.permission), { name: ID.permission, state: 'unread', text: 'GitHub answered HTTP 403' });
+  assert.ok(check.blockLines(HUB_HEAD, refused.entries).lines.includes(`  ${ID.permission.padEnd(38)}could not be read: GitHub answered HTTP 403`));
+});
+
+test('an ok line whose text reaches the column keeps a space before ok', () => {
+  const long = 'x'.repeat(39);
+  const { lines } = check.blockLines(HUB_HEAD, [{ name: ID.permission, state: 'ok', text: ADMIN_WORDS }, { name: ID.main, state: 'ok', text: long }, { name: ID.token, state: 'ok', text: '' }]);
+  assert.strictEqual(lines[1], `  ${ID.permission.padEnd(38)}${ADMIN_WORDS} ok`);
+  assert.strictEqual(lines[2], `  ${ID.main.padEnd(38)}${long} ok`);
+  assert.strictEqual(lines[3], `  ${ID.token.padEnd(38)}${' '.repeat(40)}ok`, 'a short text keeps the storyboard\'s column');
+});
+
+test('a no-approval pull_request rule on main that asks for code owner review or resolved threads is not proven and names it', async (t) => {
+  const owners = await blockOf(t, { rules: { main: [rule('pull_request', 7, { required_approving_review_count: 0, require_code_owner_review: true })] } });
+  assert.deepStrictEqual(owners.of(ID.main), { name: ID.main, state: 'not-proven', text: "main's pull_request rule requires code owner review, which this check does not judge" });
+  const threads = await blockOf(t, { rules: { main: [rule('pull_request', 7, { required_approving_review_count: 0, required_review_thread_resolution: true })] } });
+  assert.deepStrictEqual(threads.of(ID.main), { name: ID.main, state: 'not-proven', text: "main's pull_request rule requires every review thread resolved, which this check does not judge" });
+  const plain = await blockOf(t, { rules: { main: [rule('pull_request', 7, { required_approving_review_count: 0, require_code_owner_review: false, required_review_thread_resolution: false })] } });
+  assert.strictEqual(plain.of(ID.main).state, 'ok');
 });
 
 test('AC3.3: on the keychain path with admin the line carries the fixed-token words and passes', async (t) => {

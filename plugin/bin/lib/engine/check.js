@@ -263,33 +263,39 @@ const ADMIN_WORDS = 'its own: admin (a fixed token of a login with admin rights:
 const PROTECTED_WORDS = 'the branch is protected and its rules need administration to read';
 // The rule types that never refuse the engine on either branch.
 const HARMLESS = new Set(['deletion', 'non_fast_forward', 'required_linear_history', 'required_signatures']);
-const UNKNOWN = Symbol('unknown rule');
+// A rule this check cannot judge: the words of its `not proven` line.
+const unproven = (text) => ({ unproven: text });
+const unknownOf = (type, branch) => unproven(`${branch} holds a ${collapse(type, 60)} rule, which this check does not know`);
+// A pull request rule's parameters that can hold a merge with no approval asked, and how a line names them.
+const REVIEW_HOLDS = [['require_code_owner_review', 'code owner review'], ['required_review_thread_resolution', 'every review thread resolved']];
 
 // By name, as loop.js tells them: a module loaded twice still matches.
 const isGithubFault = (err) => err instanceof Error && (err.name === 'GithubError' || err.name === 'NoCredentialError');
 const unreadText = (err) => (err.name === 'GithubError' && Number.isInteger(err.status) ? `GitHub answered HTTP ${err.status}` : collapse(err.message, 300));
 
-// What one rule does to the engine's write of `branch`: null (nothing), UNKNOWN (a type this check does not know), or the
-// refusal's words. On main the engine only merges a pull request, so status checks and creation refuse nothing there; on
+// What one rule does to the engine's write of `branch`: null (nothing), { unproven } (a type or a parameter this check does
+// not judge), or the refusal's words. On main the engine only merges a pull request, so status checks and creation refuse nothing there; on
 // the claims branch it writes directly, and creates the branch when it is missing (`exists()` says whether it is there).
 function refusalOf({ type, parameters }, branch, onMain, exists) {
   if (HARMLESS.has(type)) return null;
   if (type === 'update') return `only the accounts on the rule's bypass list may update ${branch}.`;
   if (onMain) {
     if (type === 'required_status_checks' || type === 'creation') return null;
-    if (type !== 'pull_request') return UNKNOWN;
+    if (type !== 'pull_request') return unknownOf(type, branch);
     const n = parameters.required_approving_review_count;
-    if (!Number.isInteger(n) || n < 0) return UNKNOWN;
-    return n === 0 ? null : `${branch} requires ${n} approval${n === 1 ? '' : 's'}; the engine cannot approve its own pull request.`;
+    if (!Number.isInteger(n) || n < 0) return unknownOf(type, branch);
+    if (n > 0) return `${branch} requires ${n} approval${n === 1 ? '' : 's'}; the engine cannot approve its own pull request.`;
+    const held = REVIEW_HOLDS.find(([key]) => parameters[key] === true);
+    return held ? unproven(`${branch}'s pull_request rule requires ${held[1]}, which this check does not judge`) : null;
   }
   if (type === 'pull_request') return `${branch} requires a pull request; the engine writes it directly.`;
   if (type === 'required_status_checks') return `${branch} requires status checks before a write; the engine writes it directly.`;
   if (type === 'creation') return exists() ? null : `${branch} may not be created, and the engine creates it when it is missing.`;
-  return UNKNOWN;
+  return unknownOf(type, branch);
 }
 
 // One "may" line, first match wins: a refusing rule the engine cannot bypass (`always`, and on main `pull_requests_only`,
-// since the engine changes main only by merging a pull request), a rule of a type this check does not know, a protected
+// since the engine changes main only by merging a pull request), a rule this check does not judge, a protected
 // branch (its older-style protection cannot be read without administration), else ok. A ruleset read that fails is the
 // line's fault only when no other refusing rule fails it.
 function mayLine(github, slug, branch, onMain) {
@@ -307,7 +313,7 @@ function mayLine(github, slug, branch, onMain) {
   const refusing = [];
   for (const r of pulls.branchRules(github, slug, branch)) {
     const verdict = refusalOf(r, branch, onMain, existsNow);
-    if (verdict === UNKNOWN) { if (unknown === null) unknown = r.type; } else if (verdict !== null) refusing.push({ rule: r, text: verdict });
+    if (verdict !== null && typeof verdict === 'object') { if (unknown === null) unknown = verdict.unproven; } else if (verdict !== null) refusing.push({ rule: r, text: verdict });
   }
   const modes = new Map();
   let fault = null;
@@ -327,7 +333,7 @@ function mayLine(github, slug, branch, onMain) {
     return { state: 'failed', text: `${text}${REMEDY}` };
   }
   if (fault !== null) throw fault;
-  if (unknown !== null) return { state: 'not-proven', text: `${branch} holds a ${collapse(unknown, 60)} rule, which this check does not know` };
+  if (unknown !== null) return { state: 'not-proven', text: unknown };
   if (pulls.branchProtected(github, slug, branch)) return { state: 'not-proven', text: PROTECTED_WORDS };
   return { state: 'ok', text: 'no rule refuses the engine' };
 }
@@ -352,7 +358,7 @@ async function identityBlock({ github, slug, dir, host, source, sandbox, keychai
     });
   }
   await probe(LINE.permission, () => {
-    const permission = pulls.permissionOf(github, slug, pulls.viewerLogin(github, slug));
+    const permission = pulls.permissionOf(github, slug, pulls.viewerLogin(github, slug), { throwOnRefusal: true });
     if (permission === null) return { state: 'unread', text: 'the read returned nothing' };
     return { state: 'ok', text: permission === 'admin' && source !== 'hub' ? ADMIN_WORDS : `its own: ${permission}` };
   });
@@ -373,7 +379,7 @@ function blockLines(head, entries) {
   const lines = [head];
   for (const e of entries) {
     let tail;
-    if (e.state === 'ok') tail = `${e.text.padEnd(40)}ok`;
+    if (e.state === 'ok') tail = `${e.text.padEnd(39)} ok`; // a text past the column still keeps a space before ok
     else if (e.state === 'failed') tail = `FAILED: ${e.text}`;
     else if (e.state === 'not-proven') tail = `not proven: ${e.text}`;
     else tail = e.name === LINE.token ? 'could not be tried' : `could not be read: ${e.text}`;

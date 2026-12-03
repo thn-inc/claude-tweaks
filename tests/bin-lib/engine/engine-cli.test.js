@@ -960,7 +960,7 @@ test('engine check prints the identity block before the backlog rows', async (t)
   delete w.permissions['engine-bot'];
   const failed = cli(w, { runTestCommand: denyingTestCommand });
   assert.strictEqual(await engine.run(['check'], failed.deps), 1, text(failed.out));
-  assert.ok(failed.out.some((l) => l.includes('could not be read: the read returned nothing')), text(failed.out));
+  assert.ok(failed.out.some((l) => l.includes('could not be read: GitHub answered HTTP 404')), text(failed.out));
   assert.ok(failed.out.some((l) => l.startsWith(`${SLUG}: `)), 'the backlog rows are still printed');
 });
 
