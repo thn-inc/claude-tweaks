@@ -21,7 +21,9 @@
 // `engine-scratch-fail` exists, so the red branch's run gives the failing job whose output the proof reads.
 //
 // Cleanup runs in `finally`, whatever failed: its open pull requests are closed, its branches deleted, its labels removed, its claim
-// released and its issues closed. The one lasting change is the squash merge of `engine-identity-proof/{stamp}.txt`. A cleanup
+// released and its issues closed, and a `claims-registry` branch the proof's claim made is deleted (one the repository already had
+// stays, with the released claim file on it). The lasting changes are the squash merge of `engine-identity-proof/{stamp}.txt`, the
+// closed issues and pull requests, and that released claim file on a pre-existing `claims-registry`. A cleanup
 // step that fails is printed and makes the exit 1. Nothing printed holds a token: every text from a tool goes through the
 // client's own scrub first.
 //
@@ -40,6 +42,7 @@ const issues = require('../plugin/bin/lib/engine/issues');
 const workspace = require('../plugin/bin/lib/engine/workspace');
 const { collapse } = require('../plugin/bin/lib/engine/files');
 const { claimsBranchExists } = require('../plugin/bin/lib/issues/claim-store');
+const { CLAIMS_BRANCH } = require('../plugin/bin/lib/issues/claims');
 const { run: execRun } = require('../plugin/bin/lib/engine-exec/exec');
 const { engineDir: engineDirOf } = require('../plugin/bin/lib/engine/lock');
 
@@ -127,8 +130,10 @@ function newCtx(deps, github, slug, dir) {
     c.failures.push(name);
     return { call: name, text };
   };
-  // One step of a group: counted, and a failure ends the group. `answered`: a 404 is GitHub's answer, not a refusal.
-  c.step = async (call, fn, { answered = false } = {}) => {
+  // One step of a group: counted, and a failure ends the group. `answered`: a 404 is GitHub's answer, not a refusal, and counts ok.
+  // `answered404`: a 404 is likewise an answer, but proves nothing, so it is counted apart (never ok) and printed as such; a string
+  // is the reason printed beside it.
+  c.step = async (call, fn, { answered = false, answered404 = null } = {}) => {
     const g = c.group;
     g.made++;
     try {
@@ -138,6 +143,11 @@ function newCtx(deps, github, slug, dir) {
     } catch (err) {
       if (err instanceof Interrupted) throw err;
       if (answered && err && err.name === 'GithubError' && err.status === 404) { g.ok++; return null; }
+      if (answered404 !== null && err && err.name === 'GithubError' && err.status === 404) {
+        g.n404++;
+        if (typeof answered404 === 'string') g.notes.push(answered404);
+        return null;
+      }
       g.failure = c.fail(call, err);
       throw new Stop();
     }
@@ -155,10 +165,10 @@ const stepLine = (title, rest) => `  ${title.length >= PAD ? `${title}  ` : titl
 function localGit(c, workDir, args) {
   const { exec } = c.deps;
   const identityArgs = ['-c', `user.name=${workspace.ENGINE_IDENTITY.name}`, '-c', `user.email=${workspace.ENGINE_IDENTITY.email}`, '-c', 'commit.gpgsign=false'];
-  // an empty hooks folder, as workspace.js's caller does: the maintainer's global core.hooksPath never runs for the proof's commits
-  const hooks = path.join(c.root, 'empty-hooks');
-  fs.mkdirSync(hooks, { recursive: true });
-  const r = exec('git', ['-c', `core.hooksPath=${hooks}`, ...identityArgs, ...args], { cwd: workDir, env: c.github.gitEnv({ remote: false }) });
+  // workspace.js's own hardening (empty global and system config, an empty hooks folder, no ask-pass): the maintainer's global
+  // config and hooks never touch the proof's git calls
+  const { env, argv } = workspace.hardenedGit({ github: c.github, cwd: workDir, hooksDir: path.join(c.root, 'empty-hooks'), args: [...identityArgs, ...args], remote: false });
+  const r = exec('git', argv, { cwd: workDir, env });
   if (r.code !== 0 || r.error) throw new claim.GithubError(`git ${args[0]}`, collapse(c.github.scrub(r.stderr || r.error || `exit ${r.code}`), 160));
   return r.stdout;
 }
@@ -172,9 +182,9 @@ function pushBranch(c, workDir, branch, files) {
   }
   localGit(c, workDir, ['commit', '--quiet', '-m', `Engine identity proof ${c.stamp}`]);
   c.made.branches.push(branch);
-  const env = c.github.gitEnv({ remote: true, call: 'git push' });
-  const r = c.deps.exec('git', ['push', '--end-of-options', 'origin', `HEAD:refs/heads/${branch}`], { cwd: workDir, env });
-  c.github.checkGit(r, env);
+  const { base, env, argv } = workspace.hardenedGit({ github: c.github, cwd: workDir, hooksDir: path.join(c.root, 'empty-hooks'), args: ['push', '--end-of-options', 'origin', `HEAD:refs/heads/${branch}`], remote: true, call: 'git push' });
+  const r = c.deps.exec('git', argv, { cwd: workDir, env });
+  c.github.checkGit(r, base);
   if (r.code !== 0 || r.error) throw new claim.GithubError(`push of ${branch}`, collapse(c.github.scrub(r.stderr || r.error || `exit ${r.code}`), 160));
 }
 
@@ -239,7 +249,9 @@ const GROUPS = [
       const { github, slug } = c;
       const n = c.need('the proof\'s issue', c.v.issue);
       await c.step('read the claims branch', () => {
-        if (claimsBranchExists(claim.claimStoreApi(github), slug) === null) throw new claim.GithubError('the claims branch', 'GitHub could not say whether it exists');
+        const exists = claimsBranchExists(claim.claimStoreApi(github), slug);
+        if (exists === null) throw new claim.GithubError('the claims branch', 'GitHub could not say whether it exists');
+        c.v.claimsExisted = exists; // cleanup deletes the branch only when the proof's own claim made it
       });
       const runId = claim.mintRunId(n, c.deps.now());
       await c.step('write the claim', () => {
@@ -320,7 +332,7 @@ const GROUPS = [
     title: 'read a commenter\'s permission, for the bot and for a person',
     async run(c) {
       const { github, slug } = c;
-      await c.step('read a commenter\'s permission', () => pulls.permissionOf(github, slug, github.login(), { throwOnRefusal: true }), { answered: true });
+      await c.step('read a commenter\'s permission', () => pulls.permissionOf(github, slug, github.login(), { throwOnRefusal: true }), { answered404: true });
       await c.step('read a commenter\'s permission', () => pulls.permissionOf(github, slug, c.person, { throwOnRefusal: true }), { answered: true });
     },
   },
@@ -332,7 +344,8 @@ const GROUPS = [
       await c.step('read a branch', () => pulls.branchProtected(github, slug, base));
       const rules = await c.step('read the rules of a branch', () => pulls.branchRules(github, slug, base));
       const set = rules.find((r) => r.rulesetId !== null);
-      await c.step('read a ruleset', () => pulls.rulesetBypass(github, slug, set ? set.rulesetId : 1), { answered: true });
+      // with no ruleset on the branch the call is still made, on a stand-in id; its 404 is an answer that proves nothing
+      await c.step('read a ruleset', () => pulls.rulesetBypass(github, slug, set ? set.rulesetId : 1), set ? {} : { answered404: 'no ruleset on the default branch' });
     },
   },
   {
@@ -499,6 +512,9 @@ async function cleanup(c) {
       if (r.labelFailed) throw new claim.GithubError('the claim', r.labelFailed);
     });
   }
+  if (c.v.claimsExisted === false) {
+    attempt(`deleting the ${CLAIMS_BRANCH} branch its claim made`, () => gotOrThrow('branch', pulls.deleteBranch(github, slug, CLAIMS_BRANCH)));
+  }
   for (const number of c.made.issues) {
     attempt(`closing issue #${number}`, () => {
       if (github.issue(slug, number).state === 'OPEN') pulls.must(github, `closing #${number}`, ['--method', 'PATCH', `repos/${slug}/issues/${number}`, '-f', 'state=closed', '-f', 'state_reason=not_planned'], 'close an issue');
@@ -575,7 +591,7 @@ async function run(argv, given = {}) {
   c.root = ownRoot ? fs.mkdtempSync(path.join(os.tmpdir(), 'engine-identity-proof-')) : deps.workspaceRoot;
   try {
     for (const group of GROUPS) {
-      c.group = { made: 0, ok: 0, failure: null };
+      c.group = { made: 0, ok: 0, n404: 0, notes: [], failure: null };
       let skipped = null;
       if (deps.signal.interrupted) { c.interrupted = true; break; }
       try { await group.run(c); } catch (err) {
@@ -584,7 +600,7 @@ async function run(argv, given = {}) {
         else if (!(err instanceof Stop)) c.group.failure = c.fail(group.title, err);
       }
       const g = c.group;
-      say(stepLine(group.title, g.failure ? `FAILED: ${g.failure.call}: ${g.failure.text}` : skipped ? `skipped: it needs ${skipped}` : `${g.ok}/${g.made} ok`));
+      say(stepLine(group.title, g.failure ? `FAILED: ${g.failure.call}: ${g.failure.text}` : skipped ? `skipped: it needs ${skipped}` : `${g.ok}/${g.made} ok${g.n404 ? `, ${g.n404} answered 404${g.notes.length ? ` (${g.notes.join('; ')})` : ''}` : ''}`));
     }
     if (!c.interrupted) await ownActs(c);
     if (!c.interrupted && c.failures.length === 0) {

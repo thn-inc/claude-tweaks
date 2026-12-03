@@ -107,6 +107,7 @@ function world(t, opts = {}) {
     // (failing when its head holds the fail file, with a log for the failing job); `botSpellings` records the engine's own acts under the
     // hub token's login as GitHub spells it per interface; `refuse` = { call: /regex on the path/, needs: 'statuses=read' | null } answers
     // a matching call with the integration 403 (and, for the --include replay, the header that says what it needs).
+    // `claimsBranch` models the claims-registry branch: 'present' makes it before the run, 'created' makes it when the first claim is written (as ensureClaimsBranch does); unset, the world has none and never makes one.
     branchFiles: new Map(), releases: [],
     autoCi: true, granted: true, untilMerge: true, ...opts,
   };
@@ -123,6 +124,7 @@ function world(t, opts = {}) {
     const r = run('git', ['rev-parse', '--verify', '-q', `refs/heads/${branch}`], { cwd: bare, env: hermetic(home) });
     return r.code === 0 ? r.stdout.trim() : null;
   };
+  if (w.claimsBranch === 'present') sh(bare, 'update-ref', 'refs/heads/claims-registry', remoteSha('trunk'));
   const headOf = (pr) => pr.headSha || (pr.head ? remoteSha(pr.head) : null) || 'b'.repeat(40);
   const blobSha = (text) => crypto.createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0`).update(text).digest('hex');
   // a file as the contents API reads it at `ref`: the branch overlay (a PUT), the default branch's w.files, else the bare repository's own
@@ -179,6 +181,7 @@ function world(t, opts = {}) {
         const content = Buffer.from(fields.content, 'base64').toString('utf8');
         if (!('sha' in fields) && blob) return bad('HTTP 422 Validation failed: Target issue has already been taken');
         if ('sha' in fields && (!blob || fields.sha !== blob.sha)) return bad('HTTP 409 does not match');
+        if (w.claimsBranch === 'created' && !remoteSha('claims-registry')) sh(bare, 'update-ref', 'refs/heads/claims-registry', remoteSha('trunk'));
         w.blobs.set(m[1], { content, sha: sha() });
         w.claimWrites = (w.claimWrites || 0) + 1;
         return ok('{}');

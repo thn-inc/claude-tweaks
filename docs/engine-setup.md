@@ -17,14 +17,16 @@ On a machine where nothing was chosen and no keychain item exists, `engine statu
 
 **What the token may do.** Six permissions, and nothing else:
 
-| Permission | What the engine does with it |
+| Permission | The calls of the engine's client that use it |
 |---|---|
-| `contents: write` | clone, push its branch, write the claim, squash merge |
-| `issues: write` | read the issue and its history, label, comment, ask a question |
-| `pull_requests: write` | open and close its pull request |
-| `metadata: read` | read the repository and its branch rules, and read a commenter's permission (whose word counts) |
-| `actions: read` | find the CI run its pull request started, and read a failing job's output |
-| `checks: read` | read the result of the job the card names |
+| `contents: write` | clone, fetch, push its branch, read files, branches and the claim, write the claim, create and delete a branch, write a file on a branch, squash merge |
+| `issues: write` | read an issue, its labels, comments and history, list and search issues, file, label, comment, close and reopen |
+| `pull_requests: write` | open and close its pull request; find, read, list the files of and read the diff of a pull request |
+| `metadata: read` | read the repository, a branch, its rules and a ruleset, list the repositories a token sees, and read a commenter's permission (whose word counts) |
+| `actions: read` | find the CI run its pull request started, read the result of a named job, and read a failing job's output |
+| `checks: read` | none today: the hub asks for it, and no call of the client uses it |
+
+A write permission covers the reads of the same kind, which is why no row lists a read beside its write. The table is what the proof below checks, call by call, against the client's call table (`CALL_PERMISSIONS` in `plugin/bin/lib/engine/claim.js`).
 
 The token never carries `administration`, `workflows` or `actions_variables`. The engine refuses, on every read, a token file that names another repository, names no login, is readable by others, carries a permission beyond the six, or has less than 2 minutes left. A token that lacks one of the six is used, and `engine status` says which one the hub should add.
 
@@ -39,7 +41,7 @@ When a repository has no token it says why, in the engine's own words first and 
 
 **A fault of the token costs no worker run.** A token that is missing, has run out, or is refused (a 401, or the 403 GitHub gives an app's token that lacks the permission a call needs) is a setup wait: one `waiting` event, the item at its checkpoint, the step repeated when a token is there. It is never a try, and never an answer about the item. After a 401 the engine removes the token file it was refused with and the agent brings a new one within about a minute. After a 403 with all six permissions present, the call needs a permission outside the six: `engine status` says "a call the six permissions do not cover" and what GitHub says it needs. That is a defect of the engine, to report; the identity proof under "The first day" is there so it is found before the first item. A spent rate limit is none of this.
 
-**Whose word counts.** The engine's own login is the `login` of its token file. The test for "this actor is the engine" accepts every spelling GitHub gives the bot (`{app}[bot]`, `{app}`, `app/{app}`), and every such comparison in the engine goes through it.
+**Whose word counts.** The engine's own login is the `login` of its token file. The test for "this actor is the engine" accepts every spelling GitHub gives the bot (`{app}[bot]`, `{app}`, `app/{app}`), and every such comparison in the engine goes through it. The test is by login only, so the Dispatch app's slug must not be a person's login: the engine treats every actor whose login is the slug as itself. GitHub lets an app take a name only when no other account holds it, its owner's own excepted.
 
 | Who did it | Counts as |
 |---|---|
@@ -207,6 +209,7 @@ It writes to GitHub for real, so it starts only in a scratch repository. Make on
 - Private, enrolled on the hub, and on the engine's list (type `engine check` in its checkout).
 - An empty file `.engine-scratch` at the root of the default branch. It is how the repository says it is a scratch one.
 - The project card absent, or saying `engine: off`. An engine that is on would take the proof's issue.
+- One branch ruleset on the default branch (any rule, for example a rule that blocks force pushes). Without one the proof has no ruleset to read, and prints that read as `answered 404 (no ruleset on the default branch)`: GitHub answered, but nothing was proved, so the call is not counted ok. The proof is still green.
 - One workflow, `.github/workflows/engine-scratch.yml`, on the default branch, whose job is named `scratch` and fails when the pushed commit holds a file `engine-scratch-fail`. The proof pushes one branch with that file and one without, and reads the failing job's result and output. A minimal example:
 
 ```yaml
@@ -228,16 +231,26 @@ node tools/engine-identity-proof.js {owner}/{scratch-repo} [--person {login}]
 
 `--person` names the account whose permission the proof reads beside the bot's, as a person's `/answer` is judged; it defaults to the repository's owner. The proof checks before it writes anything. If a check fails it prints one line, `identity proof: cannot start: {reason}`, writes nothing and exits 2. Among the reasons: the identity file cannot be read, or `github-identity.json` does not validate; the hub is not the chosen identity; `repositories.json` cannot be read, or the repository is not on it; the token file cannot be read, or holds no token; `.engine-scratch` cannot be read on the default branch, or is not there; the project card cannot be read, does not parse, or does not say `engine: off`. A bad command line prints the usage line on its own and also exits 2.
 
-It then prints the token's source and one line per group of calls, and ends:
+It then prints the token's source and one line per group of calls, and ends (the output of a run against the test suite's fake GitHub, whose app is named `example-app`):
 
 ```
-github: dispatch-hub-5098[bot] · token from the hub · good for 57 min
-  read the card, an issue and its history  3/3 ok
-  …
-  every call of the client                 22/22 made
-  the engine knows its own acts            a comment, a close and a label it made, in every spelling GitHub gave
+github: example-app[bot] · token from the hub · good for 60 min
+  read the card, an issue and its history     6/6 ok
+  label, comment and ask a question           4/4 ok
+  write and release a claim                   3/3 ok
+  clone, push a branch and open a pull request  6/6 ok
+  find its CI run, read a named job and a failing job's output  4/4 ok
+  read a commenter's permission, for the bot and for a person  1/2 ok, 1 answered 404
+  read the rules on the default branch        2/3 ok, 1 answered 404 (no ruleset on the default branch)
+  close a pull request                        2/2 ok
+  squash merge one and close its issue        4/4 ok
+  the remaining calls of the client           20/20 ok
+  the engine knows its own acts            a comment, a close and a label it made, in every spelling GitHub gave (example-app[bot], example-app, app/example-app)
+  every call of the client                    48/48 made
 identity proof: green
 ```
+
+`{ok}/{made} ok` counts the calls GitHub answered as asked. A read GitHub answers with a 404 is an answer, not a refusal, and the run can still be green, but it proves nothing: the bot's own permission read (GitHub may answer 404 for an app's bot account) and the read of a ruleset when the default branch has none are printed as `{k} answered 404` and left out of `{ok}`; the ruleset's line says why. A person with no collaborator role is an answer too, and counts ok.
 
 A call GitHub refuses is named, with what GitHub says it needs, and the proof goes on with the next group:
 
@@ -247,4 +260,4 @@ A call GitHub refuses is named, with what GitHub says it needs, and the proof go
 
 A line `FAILED: 403. GitHub refused it and did not say which permission it needs.` is the same defect without GitHub's answer. A group that needs what an earlier failure did not make prints `skipped: it needs {what}`. A call of the client the proof did not make is a failure too (`the proof made no such call`). Exit codes: 0 when every group is `ok` and the last line is `identity proof: green`; 1 when a call failed, or a cleanup step did (`identity proof: {n} call(s) failed: …`, or on SIGINT or SIGTERM `identity proof: interrupted; cleaned up`, or `…; cleanup failed: {steps}`); 2 when it could not start. A refused call means the six are not enough for that call: report it as a defect of the engine, and do not take an item until a release mends it.
 
-What it leaves on the scratch repository. Whatever fails, it closes its pull requests, deletes its branches (`engine-identity-proof/{stamp}-red` and `-green`) and its label, releases its claim and closes its issues, so nothing stays open or live. The one lasting change is on the default branch: the squash merge of the green pull request adds one file, `engine-identity-proof/{stamp}.txt`, and the issue and pull requests it made stay there, closed. Expect them on the next run. Nothing it prints holds a token.
+What it leaves on the scratch repository. Whatever fails, it closes its pull requests, deletes its branches (`engine-identity-proof/{stamp}-red` and `-green`) and its label, releases its claim and closes its issues, so nothing stays open or live. A `claims-registry` branch that its claim created is deleted at the end. What stays: the squash-merged file `engine-identity-proof/{stamp}.txt` on the default branch; the closed issues and pull requests; and, when the scratch repository already had a `claims-registry` branch, the proof's released claim file on it. Expect them on the next run. Nothing it prints holds a token.

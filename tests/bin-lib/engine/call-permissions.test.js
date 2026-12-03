@@ -76,7 +76,7 @@ const ALLOW = [
   { file: 'lib/engine/claim.js', fn: 'must', expr: 'call', why: 'the client\'s own must forwards the name its caller gave' },
   { file: 'lib/engine/pulls.js', fn: 'must', expr: 'call', why: 'pulls.must forwards the name its caller gave' },
   { file: 'lib/engine/period.js', fn: 'readJson', expr: 'call', why: 'period.js\'s readJson forwards the name its caller gave' },
-  { file: 'lib/engine/workspace.js', fn: 'git', expr: '{ remote, call }', why: 'the workspace\'s git forwards the name (and remote) its caller gave' },
+  { file: 'lib/engine/workspace.js', fn: 'hardenedGit', expr: '{ remote, call }', why: 'the workspace\'s hardenedGit (behind git() and the identity proof) forwards the name (and remote) its caller gave' },
 ];
 // readJson is a call only in period.js (report.js's readJson reads a file's text).
 const CALL_NAMES = { 'lib/engine/period.js': ['readJson'] };
@@ -249,7 +249,11 @@ test('the scan\'s matcher goes red', () => {
 
 // Who the engine is has three spellings on the hub path, so no file compares an actor with the engine's own login by
 // plain equality: `pulls.isEngine` (or a predicate built from it) is the one comparison. claim.js holds the client's own.
-const ENGINE_COMPARES = [/(===|!==)\s*(pulls\.)?(viewerLogin\(|me\b)/g, /(?:\bviewerLogin\([^)]*\)|\bme)\s*(===|!==)(?!\s*(?:null|undefined)\b)/g];
+// `login()` is the client's own login (github.login(), s.github.login(slug)): a comparison against it, on either side, is the same defect.
+const ENGINE_COMPARES = [
+  /(===|!==)\s*(pulls\.)?(viewerLogin\(|me\b)/g, /(?:\bviewerLogin\([^)]*\)|\bme)\s*(===|!==)(?!\s*(?:null|undefined)\b)/g,
+  /(===|!==)\s*[\w$.]*\blogin\(/g, /\blogin\((?:[^()]|\([^()]*\))*\)\s*(===|!==)(?!\s*(?:null|undefined)\b)/g,
+];
 function engineCompares(files) {
   const offenders = [];
   for (const [rel, src] of Object.entries(files)) {
@@ -279,4 +283,12 @@ test('the comparison scan goes red', () => {
   assert.strictEqual(hits('const a = c.login === me; // me === c.login'), 1, 'a comment is no comparison');
   assert.strictEqual(engineCompares({ 'lib/engine/claim.js': 'const a = c.login === me;' }).length, 0);
   assert.strictEqual(hits('function f( {\n'), 1);
+  // the client's own login(), on either side of the operator
+  assert.strictEqual(hits('const a = c.login === github.login();'), 1);
+  assert.strictEqual(hits('const a = c.login !== s.github.login(slug);'), 1);
+  assert.strictEqual(hits('const a = s.github.login(slug) !== c.login;'), 1);
+  assert.strictEqual(hits('if (github.login() === x) y();'), 1);
+  assert.strictEqual(hits('if (github.login() === null) y();'), 0, 'a null check is no comparison');
+  assert.strictEqual(hits('const a = c.login === 1; // === github.login()'), 0, 'a comment is no comparison');
+  assert.strictEqual(hits('const a = c.login === pulls.viewerLogin(g, s);'), 1);
 });

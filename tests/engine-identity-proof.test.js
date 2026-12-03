@@ -107,8 +107,9 @@ test('with every call answered it exits 0 and its last line is identity proof: g
   assert.equal(r.code, 0, r.out.join('\n'));
   assert.equal(r.out[r.out.length - 1], 'identity proof: green');
   assert.equal(r.out[0], 'github: example-app[bot] · token from the hub · good for 60 min');
-  for (const group of proof.GROUPS) assert.ok(r.out.some((l) => l.startsWith(`  ${group.title}`) && /\d+\/\d+ ok$/.test(l)), `no ok line for ${group.title}`);
-  assert.ok(r.out.some((l) => l.startsWith('  ' + 'read the rules on the default branch'.padEnd(44) + '3/3 ok')), 'the group line pads the title to 44');
+  for (const group of proof.GROUPS) assert.ok(r.out.some((l) => l.startsWith(`  ${group.title}`) && /\d+\/\d+ ok(, \d+ answered 404.*)?$/.test(l)), `no ok line for ${group.title}`);
+  // no ruleset on the world's default branch: that read is answered 404, printed as such, and not counted ok
+  assert.ok(r.out.some((l) => l === '  ' + 'read the rules on the default branch'.padEnd(44) + '2/3 ok, 1 answered 404 (no ruleset on the default branch)'), 'the group line pads the title to 44');
   assert.ok(!r.out.some((l) => l.includes('FAILED')));
   assert.deepEqual(r.err, []);
   const merged = [...w.pulls.values()].filter((pr) => pr.merged);
@@ -342,4 +343,74 @@ test('the proof\'s own commits run no hooks', async (t) => {
   const commits = w.calls.filter((c) => c.file === 'git' && c.args.includes('commit'));
   assert.ok(commits.length >= 2);
   for (const c of commits) assert.ok(c.args.some((a) => /^core\.hooksPath=/.test(a)), 'a commit without core.hooksPath');
+});
+
+test('every push and commit the proof makes carries workspace.js\'s hardening: empty global and system config, a hook-neutral head', async (t) => {
+  const w = setup(t);
+  assert.equal((await proofRun(w)).code, 0);
+  const made = w.calls.filter((c) => c.file === 'git' && (c.args.includes('push') || c.args.includes('commit')));
+  assert.ok(made.some((c) => c.args.includes('push')) && made.some((c) => c.args.includes('commit')));
+  for (const c of made) {
+    const what = c.args.includes('push') ? 'push' : 'commit';
+    assert.equal(c.env.GIT_CONFIG_GLOBAL, '/dev/null', `${what}: GIT_CONFIG_GLOBAL`);
+    assert.equal(c.env.GIT_CONFIG_SYSTEM, '/dev/null', `${what}: GIT_CONFIG_SYSTEM`);
+    assert.ok(c.args.some((a) => /^core\.hooksPath=/.test(a)), `${what}: core.hooksPath`);
+    assert.ok(c.args.includes('core.askPass='), `${what}: core.askPass`);
+  }
+});
+
+test('a claims-registry branch the proof\'s claim made is deleted; one the repository had is kept', async (t) => {
+  const made = setup(t, { claimsBranch: 'created' });
+  assert.equal((await proofRun(made)).code, 0);
+  assert.equal(made.sh(made.bare, 'for-each-ref', '--format=%(refname)', 'refs/heads/claims-registry'), '', 'the proof left the branch its claim made');
+  const had = setup(t, { claimsBranch: 'present' });
+  assert.equal((await proofRun(had)).code, 0);
+  assert.equal(had.sh(had.bare, 'for-each-ref', '--format=%(refname)', 'refs/heads/claims-registry'), 'refs/heads/claims-registry', 'the proof deleted a branch that was there before it');
+  const none = setup(t);
+  assert.equal((await proofRun(none)).code, 0);
+  assert.equal(none.sh(none.bare, 'for-each-ref', '--format=%(refname)', 'refs/heads/claims-registry'), '');
+});
+
+test('a ruleset read uses a ruleset of the branch\'s rules; a 404 answer proves nothing and is not counted ok', async (t) => {
+  const with_ = setup(t);
+  with_.branchRules = { trunk: [{ type: 'pull_request', parameters: {}, ruleset_id: 5 }] };
+  with_.bypass = { 5: true };
+  const r = await proofRun(with_);
+  assert.equal(r.code, 0, r.out.join('\n'));
+  assert.ok(r.out.some((l) => l === '  ' + 'read the rules on the default branch'.padEnd(44) + '3/3 ok'), r.out.join('\n'));
+  assert.ok(with_.calls.some((c) => c.args.some((a) => a === 'repos/acme/widgets/rulesets/5')), 'the ruleset of the rules was read');
+  assert.ok(!with_.calls.some((c) => c.args.some((a) => a === 'repos/acme/widgets/rulesets/1')), 'no stand-in id');
+
+  // no ruleset: the call is still made, answered 404, shown, green still reachable
+  const none = setup(t);
+  const r2 = await proofRun(none);
+  assert.equal(r2.code, 0);
+  assert.ok(none.calls.some((c) => c.args.some((a) => a === 'repos/acme/widgets/rulesets/1')), 'the call is still made');
+  assert.ok(r2.out.some((l) => l.endsWith('2/3 ok, 1 answered 404 (no ruleset on the default branch)')));
+  assert.equal(r2.out[r2.out.length - 1], 'identity proof: green');
+
+  // a ruleset of the rules that answers 404 is a failure, not an answer
+  const gone = setup(t);
+  gone.branchRules = { trunk: [{ type: 'pull_request', parameters: {}, ruleset_id: 5 }] };
+  const r3 = await proofRun(gone);
+  assert.equal(r3.code, 1);
+  assert.ok(lineOf(r3, 'FAILED: read a ruleset'), r3.out.join('\n'));
+});
+
+test('the bot\'s own permission read answered 404 is shown as answered 404 and not counted ok', async (t) => {
+  const none = setup(t);
+  const r = await proofRun(none);
+  assert.ok(r.out.some((l) => l.startsWith('  read a commenter') && l.endsWith('1/2 ok, 1 answered 404')), r.out.join('\n'));
+  const known = setup(t);
+  known.permissions['example-app[bot]'] = 'write';
+  const r2 = await proofRun(known);
+  assert.ok(r2.out.some((l) => l.startsWith('  read a commenter') && l.endsWith('2/2 ok')), r2.out.join('\n'));
+});
+
+test('docs/engine-setup.md shows the lines a green run against the fake world prints', async (t) => {
+  const w = setup(t);
+  const r = await proofRun(w);
+  assert.equal(r.code, 0, r.out.join('\n'));
+  const doc = fs.readFileSync(path.join(__dirname, '..', 'docs', 'engine-setup.md'), 'utf8').split('\n');
+  for (const line of r.out) assert.ok(doc.includes(line), `the setup document does not show: ${line}`);
 });

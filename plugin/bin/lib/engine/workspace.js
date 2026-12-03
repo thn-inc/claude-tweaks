@@ -124,8 +124,9 @@ function checkBaseRef(baseRef) {
   return baseRef;
 }
 
-// One git call. `remote` calls carry the credential; the others never do. -> the exec result.
-function git({ exec = defaultRun, github, cwd, hooksDir, args, remote = false, call, timeoutMs }) {
+// The hardened environment and argument head of one git call (what git() runs; the identity proof's own git calls reuse it).
+// -> { base, env, argv }: base is the client's own env (what checkGit reads), env the one the call gets, argv the head plus args.
+function hardenedGit({ github, cwd, hooksDir, args, remote = false, call }) {
   const base = github.gitEnv({ remote, call });
   const env = {};
   for (const [k, v] of Object.entries(base)) {
@@ -145,7 +146,13 @@ function git({ exec = defaultRun, github, cwd, hooksDir, args, remote = false, c
     '-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${hooksDir}`, '-c', 'core.askPass=',
     '-c', 'core.excludesFile=/dev/null', '-c', 'core.attributesFile=/dev/null', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
   ];
-  const r = (exec || defaultRun)('git', [...head, ...args], { cwd, env, timeoutMs: remote ? (timeoutMs || REMOTE_TIMEOUT_MS) : timeoutMs });
+  return { base, env, argv: [...head, ...args] };
+}
+
+// One git call. `remote` calls carry the credential; the others never do. -> the exec result.
+function git({ exec = defaultRun, github, cwd, hooksDir, args, remote = false, call, timeoutMs }) {
+  const { base, env, argv } = hardenedGit({ github, cwd, hooksDir, args, remote, call });
+  const r = (exec || defaultRun)('git', argv, { cwd, env, timeoutMs: remote ? (timeoutMs || REMOTE_TIMEOUT_MS) : timeoutMs });
   // checkGit tells the call's observer how it went, and throws the credential fault for git's authentication failure
   if (remote && typeof github.checkGit === 'function') github.checkGit(r, base);
   return r;
@@ -635,6 +642,6 @@ function pushRevert({ exec = defaultRun, github, workDir, branch }) {
 }
 
 module.exports = {
-  WorkspaceError, ENGINE_IDENTITY, BASE_REF, nextRun, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
+  WorkspaceError, ENGINE_IDENTITY, hardenedGit, BASE_REF, nextRun, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
   commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy,
 };
