@@ -488,16 +488,11 @@ async function checksPhase(s, cp) {
 
 function conventionTrip(s, cp, chk) {
   const material = { ...materialOf(s, cp) };
-  const have = new Map((material.convention || []).map((d) => [d.read, d]));
-  for (const m of chk.missingConventions) {
-    const file = s.github.fileAtMain(s.slug, m.read);
-    if (file === null) throw new SetupFault(`the convention document ${collapse(m.read, 100)} is not on the default branch`, IMPLEMENT);
-    have.set(m.read, { read: m.read, text: file.text });
-  }
-  const docs = [...have.values()];
-  const total = docs.reduce((n, d) => n + d.text.length, 0);
-  const limit = s.step.material.convention;
-  if (total > limit) throw new SetupFault(`the convention documents would total ${total} characters; the limit is ${limit}, so the missing one cannot be handed over`, IMPLEMENT);
+  const read = (rel) => { const file = s.github.fileAtMain(s.slug, rel); return file === null ? null : file.text; };
+  const got = build.tripConventions({ material, missing: chk.missingConventions, read, limit: s.step.material.convention });
+  if (got.absent !== undefined) throw new SetupFault(`the convention document ${collapse(got.absent, 100)} is not on the default branch`, IMPLEMENT);
+  if (got.over) throw new SetupFault(`the convention documents would total ${got.over.total} characters; the limit is ${got.over.limit}, so the missing one cannot be handed over`, IMPLEMENT);
+  const { docs } = got;
   return tripBack(s, cp, { reason: 'convention-not-read', where: IMPLEMENT, tryNo: cp.last.try, startTree: chk.tree, material: () => ({ ...material, convention: docs }), added: chk.missingConventions.map((m) => m.read) });
 }
 

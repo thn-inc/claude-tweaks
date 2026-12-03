@@ -1,7 +1,8 @@
 'use strict';
 // Scores one replay item. In a throwaway clone of this checkout that holds the item's base commit and its history and
 // nothing later (no remote, no other ref: the item's merged answer is not in it), at that commit, it runs the engine's own
-// Build worker step, then the project card's affected-test step on a local commit of what Build left (nothing is
+// Build worker step and the convention check after it (with its trip back to Build), then the project card's
+// affected-test step on a local commit of what Build left (nothing is
 // pushed), then the Review worker step, and returns one scoring line or a not-run reason. Every failure, a throw
 // included, is a reason; later steps do not run. Every string returned passes `scrub`, so no local path leaves here.
 //
@@ -108,12 +109,13 @@ function sumTokens(...blocks) {
 // Where the engine would hold the item after a worker that finished its turn (a gap card, or on the last try a ceiling,
 // a partial card or no valid card), the tree that worker left is still scored (storyboard 1: Review reads the worker's
 // diff), with `held` naming why; a dead or stopped last worker, or an end that left no change, stays not run.
+// `start` is the visit's recorded start (null: the base's tree and no card); `streams` the item's worker streams so far,
+// oldest first, to which each try's is added.
 // -> { built, tree, blocks, held? }: the passing or held try, the tree it left, and every try's worker block.
-async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries }) {
+async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries, start: from = null, streams }) {
   const ends = [];
   const blocks = [];
-  const streams = [];
-  let start = { tree: git(['-C', workDir, 'rev-parse', `${base}^{tree}`]), card: null }; // the recorded start: the base's, until a try is continued
+  let start = from || { tree: git(['-C', workDir, 'rev-parse', `${base}^{tree}`]), card: null }; // the recorded start, until a try is continued
   let why = null;
   let last = null;
   const heldOr = async (held, notRun) => {
@@ -177,6 +179,39 @@ function startFrom({ itemDir, workDir, github, start, now }) {
   workspace.restoreTree({ github, workDir, tree: start.tree });
   if (start.card === null || start.card === undefined) checkpoint.removeCard(itemDir); else checkpoint.writeCard(itemDir, start.card);
   checkpoint.writeCheckpoint(itemDir, { ...checkpoint.readCheckpoint(itemDir), startCard: start.card === undefined ? null : start.card }, now);
+}
+
+// Build's visits as the engine runs them (run-item's checksPhase and conventionTrip): after a passing try, build.afterBuild
+// checks what every worker of the item read, and was handed, against the conventions of the paths the change touches. A
+// document neither read nor handed sends the item back to Build (a convention-not-read trip): the next visit is handed the
+// documents (build.tripConventions; today's text, as the first visit's material is), starts from the judged tree and the
+// last worker's card, and has its tries afresh. A trip past the process's `roundTrips` is where the engine would hold the
+// item: the judged tree is scored, with `held` naming why. The harness takes no other trip back, so only these count.
+// -> buildTries' result over every visit: the last visit's pass or hold, and every try's worker block.
+async function buildVisits({ ctx, itemDir, workDir, github, base, material: first, signal, proc, projectCard, root }) {
+  const implement = workerSteps(proc).get('build.implement');
+  const read = (rel) => {
+    try { return fs.readFileSync(path.join(root, rel), 'utf8'); } catch (err) { if (err && err.code === 'ENOENT') return null; throw err; }
+  };
+  const streams = [];
+  const blocks = [];
+  let material = first;
+  let start = null;
+  for (let trips = 0; ; trips += 1) {
+    const visit = await buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries: implement.tries, start, streams });
+    blocks.push(...visit.blocks);
+    if (visit.held) return { ...visit, blocks };
+    const chk = await step('stage', () => build.afterBuild({ ctx: { github, workDir, base, projectCard, material }, workerStreams: streams }),
+      (msg) => `the worker's tree could not be staged: ${msg}`);
+    if (chk.incompleteStream || chk.noChange) stop("the checks after Build found the worker's stream cut short or no change");
+    if (chk.missingConventions.length === 0) return { built: visit.built, tree: chk, blocks };
+    if (trips >= proc.roundTrips) return { built: visit.built, tree: chk, blocks, held: 'a third trip back to build would be needed (convention-not-read)' };
+    const got = await step('Build', () => build.tripConventions({ material, missing: chk.missingConventions, read, limit: implement.material.convention }));
+    if (got.absent !== undefined) stop(`the convention document ${got.absent} is not in this checkout`);
+    if (got.over) stop(`the convention documents would total ${got.over.total} characters; the limit is ${got.over.limit}, so the missing one cannot be handed over`);
+    material = { ...material, convention: got.docs };
+    start = { tree: chk.tree, card: checkpoint.readCard(itemDir) };
+  }
 }
 
 // The Review step as the engine runs it (run-item's reviewPhase and judgeReview): up to the step's `tries`, an invalid
@@ -271,8 +306,8 @@ async function score({ item, root, scratch, proc, card, models, deps, signal }) 
     account: 'replay', model: models.implement.model, effort: models.implement.effort, github, projectCard,
     launchWorker: deps.launchWorker, now: deps.now,
   };
-  // 4-5. Build, and the tree it left
-  const { built, tree, blocks: buildBlocks, held } = await buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries: workerSteps(proc).get('build.implement').tries });
+  // 4-5. Build, its checks (a convention-not-read trip back), and the tree it left
+  const { built, tree, blocks: buildBlocks, held } = await buildVisits({ ctx, itemDir, workDir, github, base, material, signal, proc, projectCard, root });
 
   // 6. a local commit of that tree, then the affected tests on it
   const commit = await step('commit', () => {

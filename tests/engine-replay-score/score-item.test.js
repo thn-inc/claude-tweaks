@@ -100,11 +100,11 @@ function fakeRunner(result = { outcome: 'passed', output: '' }) {
   return fn;
 }
 
-async function score({ fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC } = {}) {
+async function score({ fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD } = {}) {
   const dir = scratch || scratchDir('replay-score-scratch-');
   const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles };
   const r = await scoreItem({
-    item, root: fx.root, scratch: dir, proc, card: CARD, models: MODELS,
+    item, root: fx.root, scratch: dir, proc, card, models: MODELS,
     scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }),
     deps: { launchWorker: launcher, runTestCommand: runner, now: NOW },
   });
@@ -288,6 +288,48 @@ test("Build's tries: a gap card is held at once; a stop or a launch error is nev
   const silent = fakeLauncher({ build: { outcome: 'interrupted', reason: 'silence' } });
   assert.deepStrictEqual((await score({ launcher: silent })).r, { notRun: 'the Build worker printed nothing in two tries in a row' });
   assert.strictEqual(buildsOf(silent), 2);
+});
+
+// A convention the issue's key files (src/a.js) do not name, so the first visit is not handed it, and a Build worker that
+// writes src/b.js under it on its first try without reading the document.
+const CONVENTION = 'B CONVENTION: name things plainly\n';
+const conventionCard = { ...CARD, conventions: [{ paths: ['src/b.js'], read: 'docs/b-conv.md' }] };
+const writesB = (seen) => fakeLauncher({
+  act: (opts, n) => {
+    const b = path.join(opts.workingCopy, 'src', 'b.js');
+    seen.push(fs.existsSync(b) ? fs.readFileSync(b, 'utf8') : null);
+    if (n === 1) fs.writeFileSync(b, 'b\n');
+  },
+});
+
+test("Build's checks: an end that did not read its convention is sent back once, handed the document, from the tree that was judged", async () => {
+  const seen = [];
+  const launcher = writesB(seen);
+  const { r } = await score({ fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher, card: conventionCard });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const builds = launcher.calls.filter((c) => c.name.startsWith('build-'));
+  assert.strictEqual(builds.length, 2, 'one trip back to Build, as the engine takes');
+  assert.ok(!builds[0].input.includes(CONVENTION), 'the first visit was not handed the document');
+  assert.ok(builds[1].input.includes(CONVENTION), 'the visit after the trip is handed it');
+  assert.ok(builds[1].input.includes('STATUS: done'), "the visit after the trip starts from the judged try's card");
+  assert.deepStrictEqual(seen, [null, 'b\n'], 'the visit after the trip starts from the tree that was judged');
+  assert.strictEqual(r.line.held, undefined);
+  assert.deepStrictEqual(r.line.filesChanged, ['src/a.js', 'src/b.js']);
+  assert.deepStrictEqual(r.line.tokens, { input: 30, output: 6, cacheWrite: 9, cacheRead: 12 }, "both visits' tokens count");
+});
+
+test("Build's checks: a trip past the process's round trips is held and scored; a document not in the checkout is not run", async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  proc.roundTrips = 0;
+  const seen = [];
+  const noTrips = writesB(seen);
+  const held = (await score({ fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher: noTrips, card: conventionCard, proc })).r;
+  assert.strictEqual(held.notRun, undefined, held.notRun);
+  assert.strictEqual(held.line.held, 'a third trip back to build would be needed (convention-not-read)');
+  assert.deepStrictEqual(held.line.filesChanged, ['src/a.js', 'src/b.js']);
+  assert.strictEqual(noTrips.calls.filter((c) => c.name.startsWith('build-')).length, 1);
+  const absent = (await score({ launcher: writesB([]), card: conventionCard })).r;
+  assert.deepStrictEqual(absent, { notRun: 'the convention document docs/b-conv.md is not in this checkout' });
 });
 
 test("Review takes the engine's tries: a reply that is not JSON is tried again, fresh, and both tries' tokens count", async () => {
