@@ -283,3 +283,52 @@ test('a bad command line exits 2 with the usage on stderr', async (t) => {
   }
   assert.deepEqual(w.writes, []);
 });
+
+// A read-back that finds nothing: the proof's client is handed what GitHub would give if the act were not there.
+function blind(w, matches, edit) {
+  const inner = w.exec;
+  w.exec = (file, args, o) => {
+    const r = inner(file, args, o);
+    return file === 'gh' && matches(args.map(String)) ? { ...r, stdout: edit(r.stdout) } : r;
+  };
+}
+const without = (word) => (text) => text.split('\n').filter((l) => !l.includes(word)).join('\n');
+
+test('an own act GitHub gave nothing to read back is a failure, not a skipped check', async (t) => {
+  const sources = {
+    comment: [(a) => a.some((x) => /issues\/\d+\/comments$/.test(x)) && !a.includes('POST'), () => ''],
+    'labeled event': [(a) => a.some((x) => /issues\/\d+\/events$/.test(x)), without('"event":"labeled"')],
+    grant: [(a) => a.some((x) => /timelineItems/.test(x)), () => JSON.stringify({ data: { repository: {} } })],
+    close: [(a) => a.some((x) => /issues\/\d+\/events$/.test(x)), without('"event":"closed"')],
+  };
+  for (const [act, [matches, edit]] of Object.entries(sources)) {
+    const w = setup(t);
+    blind(w, matches, edit);
+    const r = await proofRun(w);
+    assert.equal(r.code, 1, `${act}: ${r.out.join('\n')}`);
+    assert.ok(lineOf(r, `FAILED: GitHub gave no ${act} to read back`), `${act}: ${r.out.join('\n')}`);
+    assert.ok(!lineOf(r, 'a comment, a close and a label it made'), `${act}: the green line was printed`);
+    assert.match(r.out[r.out.length - 1], new RegExp(`GitHub gave no ${act} to read back`));
+    assertNothingLeft(w);
+  }
+});
+
+test('an interrupt during the CI poll stops the proof, cleans up and exits 1', async (t) => {
+  const w = setup(t, { scratchCi: false });
+  const signal = { interrupted: false };
+  let sleeps = 0;
+  const r = await proofRun(w, { signal, sleep: async (ms) => { sleeps++; w.tick(ms); signal.interrupted = true; } });
+  assert.equal(r.code, 1);
+  assert.equal(sleeps, 1, 'the poll stopped at the first check after the interrupt');
+  assert.equal(r.out[r.out.length - 1], 'identity proof: interrupted; cleaned up');
+  assert.ok(!lineOf(r, 'the engine knows its own acts'), 'no later group ran');
+  assertNothingLeft(w);
+});
+
+test('the proof\'s own commits run no hooks', async (t) => {
+  const w = setup(t);
+  await proofRun(w);
+  const commits = w.calls.filter((c) => c.file === 'git' && c.args.includes('commit'));
+  assert.ok(commits.length >= 2);
+  for (const c of commits) assert.ok(c.args.some((a) => /^core\.hooksPath=/.test(a)), 'a commit without core.hooksPath');
+});

@@ -99,6 +99,7 @@ function startCheck(deps) {
 
 class Stop extends Error {} // a group ends at its first failed step
 class Skip extends Error {} // a group that needs what an earlier failure did not make
+class Interrupted extends Error {} // SIGINT or SIGTERM (deps.signal.interrupted): the proof stops and cleans up
 
 // What a refusal says: the table's defect line when GitHub refused a call the six do not cover.
 function refusalText(err) {
@@ -135,6 +136,7 @@ function newCtx(deps, github, slug, dir) {
       g.ok++;
       return value;
     } catch (err) {
+      if (err instanceof Interrupted) throw err;
       if (answered && err && err.name === 'GithubError' && err.status === 404) { g.ok++; return null; }
       g.failure = c.fail(call, err);
       throw new Stop();
@@ -153,7 +155,10 @@ const stepLine = (title, rest) => `  ${title.length >= PAD ? `${title}  ` : titl
 function localGit(c, workDir, args) {
   const { exec } = c.deps;
   const identityArgs = ['-c', `user.name=${workspace.ENGINE_IDENTITY.name}`, '-c', `user.email=${workspace.ENGINE_IDENTITY.email}`, '-c', 'commit.gpgsign=false'];
-  const r = exec('git', [...identityArgs, ...args], { cwd: workDir, env: c.github.gitEnv({ remote: false }) });
+  // an empty hooks folder, as workspace.js's caller does: the maintainer's global core.hooksPath never runs for the proof's commits
+  const hooks = path.join(c.root, 'empty-hooks');
+  fs.mkdirSync(hooks, { recursive: true });
+  const r = exec('git', ['-c', `core.hooksPath=${hooks}`, ...identityArgs, ...args], { cwd: workDir, env: c.github.gitEnv({ remote: false }) });
   if (r.code !== 0 || r.error) throw new claim.GithubError(`git ${args[0]}`, collapse(c.github.scrub(r.stderr || r.error || `exit ${r.code}`), 160));
   return r.stdout;
 }
@@ -243,7 +248,7 @@ const GROUPS = [
         if (!r.ok) throw new claim.GithubError('the claim', r.detail);
         if (r.labelFailed) throw new claim.GithubError('the claim', r.labelFailed);
       });
-      await c.step('remove a label', () => {
+      await c.step('release the claim', () => {
         const r = claim.releaseClaim({ github, slug, number: n, runId, reason: 'the identity proof ended', now: c.deps.now(), host: MACHINE, machine: MACHINE });
         if (!r.ok) throw new claim.GithubError('the release', r.detail);
         if (r.labelFailed) throw new claim.GithubError('the release', r.labelFailed);
@@ -294,7 +299,9 @@ const GROUPS = [
           const done = pulls.runsFor(github, slug, { workflow: SCRATCH_WORKFLOW, headSha: red.headSha }).find((r) => r.status === 'completed');
           if (done) return done;
           if (deps.now().getTime() - start >= deps.ciTimeoutMs) throw new claim.GithubError(`runs of ${SCRATCH_WORKFLOW}`, `none finished within ${+(deps.ciTimeoutMs / 60000).toFixed(1)} min`);
+          if (deps.signal.interrupted) throw new Interrupted();
           await deps.sleep(POLL_MS);
+          if (deps.signal.interrupted) throw new Interrupted();
         }
       });
       await c.step('read a pull request', () => pulls.pull(github, slug, red.number));
@@ -432,21 +439,33 @@ async function ownActs(c) {
   const { github, slug } = c;
   const say = c.say;
   if (c.v.issue === undefined || c.v.issueB === undefined) return say(ownLine('skipped: the proof\'s issues were not both made'));
+  // Each of the four reads names its act; a read that found nothing is a failure, never a skipped act.
+  const found = { comment: null, 'labeled event': null, grant: null, close: null };
   const spellings = [];
-  const note = (login) => { if (typeof login === 'string' && login !== '' && !spellings.includes(login)) spellings.push(login); };
+  const note = (act, login) => {
+    if (typeof login !== 'string' || login === '') return;
+    found[act] = login;
+    if (!spellings.includes(login)) spellings.push(login);
+  };
   try {
-    for (const x of pulls.comments(github, slug, c.v.issue)) if (x.id === c.v.comment) note(x.login);
-    for (const e of pulls.issueEvents(github, slug, c.v.issue)) if (e.event === 'labeled' && e.label === LABEL && e.actor) note(e.actor.login);
-    if (c.v.grant) note(c.v.grant.by);
+    for (const x of pulls.comments(github, slug, c.v.issue)) if (x.id === c.v.comment) note('comment', x.login);
+    for (const e of pulls.issueEvents(github, slug, c.v.issue)) if (e.event === 'labeled' && e.label === LABEL && e.actor) note('labeled event', e.actor.login);
+    if (c.v.grant) note('grant', c.v.grant.by);
     const closed = pulls.issueEvents(github, slug, c.v.issueB).filter((e) => e.event === 'closed' && e.actor);
-    if (closed.length) note(closed[closed.length - 1].actor.login);
+    if (closed.length) note('close', closed[closed.length - 1].actor.login);
   } catch (err) {
     const f = c.fail(OWN_ACTS, err);
     return say(ownLine(`FAILED: ${f.call}: ${f.text}`));
   }
+  const missing = Object.keys(found).filter((act) => found[act] === null);
+  if (missing.length) {
+    const text = missing.map((act) => `GitHub gave no ${act} to read back`).join('; ');
+    for (const act of missing) c.failures.push(`GitHub gave no ${act} to read back`);
+    return say(ownLine(`FAILED: ${text}`));
+  }
   const wrong = spellings.filter((s) => !pulls.isEngine(github, slug, s));
-  if (spellings.length === 0 || wrong.length) {
-    const text = spellings.length === 0 ? 'GitHub gave no spelling of the engine\'s own acts' : `${wrong[0]} is not taken for the engine`;
+  if (wrong.length) {
+    const text = `${wrong[0]} is not taken for the engine`;
     c.failures.push(text);
     return say(ownLine(`FAILED: ${text}`));
   }
@@ -513,6 +532,7 @@ const realDeps = () => ({
   createGithub: ({ host, slug, dir, onCall }) => claim.createGithub({ host, slug, dir, onCall }),
   workspaceRoot: null,
   ciTimeoutMs: CI_TIMEOUT_MS,
+  signal: { interrupted: false }, // set by SIGINT and SIGTERM when run from the command line
 });
 
 async function run(argv, given = {}) {
@@ -547,7 +567,7 @@ async function run(argv, given = {}) {
     return 2;
   }
   const minutes = Math.floor((Date.parse(start.expiresAt) - deps.now().getTime()) / 60000);
-  say(`github: ${start.login} · token from the hub · good for ${minutes} min`);
+  say(`github: ${start.login} · token from the hub · good for ${Number.isFinite(minutes) ? `${minutes} min` : 'an unknown time'}`);
   const c = newCtx({ ...deps, person: flags.person }, github, slug, dir);
   c.say = say;
   c.seen = seen;
@@ -557,15 +577,17 @@ async function run(argv, given = {}) {
     for (const group of GROUPS) {
       c.group = { made: 0, ok: 0, failure: null };
       let skipped = null;
+      if (deps.signal.interrupted) { c.interrupted = true; break; }
       try { await group.run(c); } catch (err) {
+        if (err instanceof Interrupted) { c.interrupted = true; break; }
         if (err instanceof Skip) skipped = err.message;
         else if (!(err instanceof Stop)) c.group.failure = c.fail(group.title, err);
       }
       const g = c.group;
       say(stepLine(group.title, g.failure ? `FAILED: ${g.failure.call}: ${g.failure.text}` : skipped ? `skipped: it needs ${skipped}` : `${g.ok}/${g.made} ok`));
     }
-    await ownActs(c);
-    if (c.failures.length === 0) {
+    if (!c.interrupted) await ownActs(c);
+    if (!c.interrupted && c.failures.length === 0) {
       const roster = Object.entries(claim.CALL_PERMISSIONS).filter(([, e]) => !e.keychainOnly).map(([name]) => name);
       const missing = roster.filter((name) => !seen.has(name));
       if (missing.length) {
@@ -578,6 +600,10 @@ async function run(argv, given = {}) {
       if (ownRoot) { try { fs.rmSync(c.root, { recursive: true, force: true }); } catch { /* a temp folder */ } }
     }
   }
+  if (c.interrupted) {
+    say('identity proof: interrupted; cleaned up');
+    return 1;
+  }
   if (c.failures.length === 0) {
     say('identity proof: green');
     return 0;
@@ -588,4 +614,8 @@ async function run(argv, given = {}) {
 
 module.exports = { run, startCheck, GROUPS, SCRATCH_MARKER, SCRATCH_WORKFLOW, SCRATCH_JOB, SCRATCH_FAIL_FILE };
 
-if (require.main === module) run(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+if (require.main === module) {
+  const signal = { interrupted: false };
+  for (const name of ['SIGINT', 'SIGTERM']) process.on(name, () => { signal.interrupted = true; });
+  run(process.argv.slice(2), { signal }).then((code) => { process.exitCode = code; });
+}
