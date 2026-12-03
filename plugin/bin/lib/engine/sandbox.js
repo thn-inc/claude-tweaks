@@ -67,9 +67,10 @@
 //   directly in a home (`~/.cargo` holds credentials) opens its `bin/` alone. Narrowing it is tracked in #5320. The
 //   allow rule bounds a test command's first words, never what the command runs.
 // - The token folder. The engine keeps hub tokens in `{engineDir}/github-tokens/`, and a test command or a worker must
-//   not read one. seatbeltProfile puts `(deny file-read* (subpath "{engineDir}/github-tokens"))` after every read
-//   allowance, `(allow file-read-metadata ...)` included: the last matching rule wins, so a read path that holds the
-//   engine folder (a toolchain root, a caller's path) cannot re-open it. Worker settings carry the folder in
+//   not read one. The caller names the folder (paths.tokensDir), by its real form and, when it is a link, the link's
+//   target too. seatbeltProfile puts `(deny file-read* (subpath "{tokens folder}"))` after every read allowance,
+//   `(allow file-read-metadata ...)` included: the last matching rule wins, so a read path that holds the engine
+//   folder (a toolchain root, a caller's path) cannot re-open it. Worker settings carry the folder in
 //   `sandbox.filesystem.denyRead`. Measured 2026-12-03 (darwin, Claude Code 2.1.325): the CLI's settings carry
 //   `denyRead`, and its precedence against `allowRead` was not probed, so workerSettings refuses a read path that
 //   holds a denied folder instead of relying on one. Under seatbeltProfile `head -c 1` of a home file prints
@@ -275,11 +276,12 @@ function ancestorsOf(p) {
 // The Seatbelt profile of a test command. `home` is one home or a list of them. The caller passes canonical paths, the
 // homes included (the real path, never under /System/Volumes/Data): Seatbelt matches real paths, and a rule with
 // another spelling protects nothing. The last rule that matches wins, so the order is the meaning.
-function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [], engineDir }) {
+function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [], tokensDirs }) {
   const homes = Array.isArray(home) ? home : [home];
   assertPath(workingCopy, 'workingCopy');
   assertPath(tmpDir, 'tmpDir');
-  assertPath(engineDir, 'engineDir');
+  assertPaths(tokensDirs, 'tokensDirs');
+  if (tokensDirs.length === 0) throw new TypeError('tokensDirs must name at least one folder');
   assertPaths(readPaths, 'readPaths');
   assertPaths(homes, 'home');
   const opened = [workingCopy, tmpDir, ...readPaths];
@@ -308,7 +310,7 @@ function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [], engineDir 
     '(deny file-read* (regex "^/dev/(tty|pty|console)"))',
     `(allow file-read* ${filters('subpath', opened)})`,
     '(allow file-read-metadata (vnode-type DIRECTORY))',
-    `(deny file-read* ${filters('subpath', [posix.join(engineDir, 'github-tokens')])})`,
+    `(deny file-read* ${filters('subpath', tokensDirs)})`,
     `(allow file-write* ${filters('subpath', [workingCopy, tmpDir])} (literal "/dev/null") (literal "/dev/zero"))`,
     '(allow file-ioctl (literal "/dev/null") (literal "/dev/dtracehelper"))',
     `(deny file-write* ${filters('subpath', [posix.join(workingCopy, '.git')])})`,

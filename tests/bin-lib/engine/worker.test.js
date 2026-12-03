@@ -307,6 +307,59 @@ test('checkLaunch resolves the engine folder by its real form when it exists, as
   assert.equal(byHome.engineDir, path.join(r.dir, 'home', '.claude-tweaks', 'engine'));
 });
 
+test('checkLaunch denies the token folder under both spellings when it is a link', POSIX, async () => {
+  const r = rig();
+  const { settingsDir, ...shared } = r.opts;
+  const engine = path.join(r.dir, 'engine');
+  const elsewhere = path.join(r.dir, 'elsewhere');
+  fs.mkdirSync(engine);
+  fs.mkdirSync(elsewhere);
+  fs.symlinkSync(elsewhere, path.join(engine, 'github-tokens'));
+  const checked = checkLaunch(shared, r.deps);
+  assert.deepStrictEqual(checked.tokensDirs, [path.join(engine, 'github-tokens'), elsewhere]);
+  const launch = await launched({ dir: r.dir });
+  assert.deepStrictEqual(JSON.parse(launch.spawns[0].settings).sandbox.filesystem.denyRead, [path.join(engine, 'github-tokens'), elsewhere]);
+  launch.exit(0);
+  await launch.done;
+  const plain = checkLaunch({ ...shared, engineDir: path.join(r.dir, 'plain') }, r.deps);
+  assert.deepStrictEqual(plain.tokensDirs, [path.join(r.dir, 'plain', 'github-tokens')]);
+});
+
+test('checkLaunch normalises the engine folder, resolves a missing one through its parent, and names the variable when refusing', POSIX, () => {
+  const r = rig();
+  const { settingsDir, ...shared } = r.opts;
+  const plain = path.join(r.dir, 'engine');
+  const withSlash = checkLaunch({ ...shared, env: { ...shared.env, CLAUDE_TWEAKS_ENGINE_DIR: `${plain}/` } }, r.deps);
+  assert.equal(withSlash.engineDir, plain);
+  const relative = path.relative(process.cwd(), plain);
+  assert.equal(checkLaunch({ ...shared, env: { ...shared.env, CLAUDE_TWEAKS_ENGINE_DIR: relative } }, r.deps).engineDir, plain);
+  const real = path.join(r.dir, 'real-parent');
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, path.join(r.dir, 'linked-parent'));
+  const viaParent = checkLaunch({ ...shared, engineDir: path.join(r.dir, 'linked-parent', 'not-yet', 'engine') }, r.deps);
+  assert.equal(viaParent.engineDir, path.join(real, 'not-yet', 'engine'));
+  assert.throws(
+    () => checkLaunch({ ...shared, env: { ...shared.env, CLAUDE_TWEAKS_ENGINE_DIR: '/bad\nname' } }, r.deps),
+    (err) => err instanceof TypeError && /CLAUDE_TWEAKS_ENGINE_DIR/.test(err.message),
+  );
+});
+
+test('runTestCommand denies a linked token folder under both spellings', POSIX, async () => {
+  const dir = tempDir();
+  const engine = path.join(dir, 'engine');
+  const elsewhere = path.join(dir, 'elsewhere');
+  fs.mkdirSync(engine);
+  fs.mkdirSync(elsewhere);
+  fs.symlinkSync(elsewhere, path.join(engine, 'github-tokens'));
+  const r = testRig({ dir });
+  r.run();
+  await settleIo();
+  const lines = r.spawns[0].args[1].split('\n');
+  assert.ok(lines.includes(`(deny file-read* (subpath ${JSON.stringify(path.join(engine, 'github-tokens'))}) (subpath ${JSON.stringify(elsewhere)}))`));
+  r.exit(0);
+  await r.done;
+});
+
 test("the test command's toolchain is readable, for a worker with Bash only", POSIX, async () => {
   const toolchain = { lookup: () => '/opt/tool/bin/npm', realpath: (p) => p, firstLine: () => '', isExecutable: () => true };
   for (const [tools, want] of [[['Read', 'Bash'], ['/opt/tool']], [['Read'], []]]) {
@@ -1261,7 +1314,7 @@ test('a test command runs sandbox-exec over /bin/sh -c with the engine profile, 
   const tmpDir = opts.env.TMPDIR;
   const homes = checkLaunch({ ...r.base(), workingCopy: copy }, r.deps).homes;
   assert.equal(file, SANDBOX_EXEC);
-  assert.deepStrictEqual(args, ['-p', seatbeltProfile({ workingCopy: copy, tmpDir, home: homes, readPaths: [], engineDir: path.join(dir, 'engine') }), '/bin/sh', '-c', COMMAND]);
+  assert.deepStrictEqual(args, ['-p', seatbeltProfile({ workingCopy: copy, tmpDir, home: homes, readPaths: [], tokensDirs: [path.join(dir, 'engine', 'github-tokens')] }), '/bin/sh', '-c', COMMAND]);
   assert.equal(opts.cwd, copy);
   assert.deepStrictEqual(opts.env, testEnv(r.opts.env, { tmpDir }));
   assert.equal(opts.env.HOME, path.join(tmpDir, 'home'));

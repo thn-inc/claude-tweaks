@@ -18,7 +18,7 @@ const GIT = ['Bash(git status *)', 'Bash(git diff *)', 'Bash(git log *)', 'Bash(
 const ENGINE = '/home/ann/.claude-tweaks/engine';
 const TOKENS = `${ENGINE}/github-tokens`;
 const profileOf = (over = {}) => seatbeltProfile({
-  workingCopy: '/home/ann/work/copy', tmpDir: '/home/ann/state/tmp', home: HOME, readPaths: ['/opt/tool'], engineDir: ENGINE, ...over,
+  workingCopy: '/home/ann/work/copy', tmpDir: '/home/ann/state/tmp', home: HOME, readPaths: ['/opt/tool'], tokensDirs: [TOKENS], ...over,
 });
 const identity = (p) => p;
 const CLOSED = ['/Users', '/home', '/root', '/mnt', '/media', '/run/media', '/Volumes', '/srv', '/private/tmp', '/private/var/folders', '/Library/Keychains'];
@@ -373,9 +373,9 @@ test("AC17.1: the token folder's read denial is the last rule matching a token f
   assert.ok(at < lines.findIndex((l) => l.startsWith('(allow file-write*')), 'placed before the write rules');
 });
 
-test('seatbeltProfile refuses a missing or relative engineDir', () => {
-  for (const engineDir of [undefined, null, '', 'engine', '.claude-tweaks/engine', '/a/../b', '/a/', 7]) {
-    assert.throws(() => profileOf({ engineDir }), TypeError, JSON.stringify(engineDir));
+test('seatbeltProfile refuses missing, empty or unsafe tokensDirs', () => {
+  for (const tokensDirs of [undefined, null, '', [], 'x', ['rel'], ['/a/../b'], ['/a/'], [7]]) {
+    assert.throws(() => profileOf({ tokensDirs }), TypeError, JSON.stringify(tokensDirs));
   }
 });
 
