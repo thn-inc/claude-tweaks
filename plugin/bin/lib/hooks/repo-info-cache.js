@@ -29,7 +29,9 @@
 //              null when there is no enclosing repo.
 //   - configs: "{mtimeNs}:{size}:{ino}" or 'missing' for the common config,
 //              the git dir's config.worktree, the global config(s) and the
-//              system config(s) git may read.
+//              system config(s) git may read. The null device (a character
+//              device at /dev/null) contributes the constant 'null-device':
+//              its mtime moves on every write while its content never does.
 // Every file whose content is read must be a regular file (a named pipe would
 // block the hook). Anything that cannot be looked at (an error other than
 // ENOENT, or a non-regular file where text is read) makes the signature null,
@@ -136,6 +138,8 @@ function kindOrMissing(p) {
 
 function configKey(p) {
   const st = statOrMissing(p);
+  // The null device reads empty whatever its mtime, and its mtime moves on every write to it.
+  if (p === '/dev/null' && st && st.isCharacterDevice()) return 'null-device';
   return st ? `${st.mtimeNs}:${st.size}:${st.ino}` : 'missing';
 }
 

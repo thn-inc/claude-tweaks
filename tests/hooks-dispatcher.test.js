@@ -15,6 +15,7 @@ const { shellQuote } = require('./helpers/shell-quote');
 const { spawnCli } = require('./helpers/run-cli');
 const { hookEnv, runHookCli } = require('./helpers/hook-event');
 const { fixtureHomeEnv } = require('./helpers/fixture-home');
+const { pidStartTime } = require('../plugin/bin/lib/run-liveness/process-probe');
 
 const HOOKS = path.join(__dirname, '..', 'plugin', 'bin', 'hooks.js');
 
@@ -592,7 +593,9 @@ test('AC1.1/AC1.2: record-worktree writes the owner block', async () => {
   assert.strictEqual(owner.host, os.hostname());
   assert.strictEqual(owner.pid, process.pid);
   assert.strictEqual(owner.pidSource, 'env');
-  if (process.platform !== 'win32') assert.strictEqual(typeof owner.pidStartedAt, 'string');
+  // Compared with the probe's own answer, not required to be a string: the engine's test sandbox refuses to start the
+  // setuid `ps`, so both are null there (#6489). real-ps.test.js holds the cases that need a real start time.
+  assert.strictEqual(owner.pidStartedAt, pidStartTime(process.pid));
   assert.ok(!Number.isNaN(Date.parse(owner.heartbeatAt)));
 
   const dead = deadPid();

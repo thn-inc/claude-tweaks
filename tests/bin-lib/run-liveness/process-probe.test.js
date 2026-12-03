@@ -20,14 +20,6 @@ function fakePs(map) {
   return fn;
 }
 
-test('pidStartTime: own pid yields a stable non-empty string (non-win32)', { skip: process.platform === 'win32' }, () => {
-  const a = pidStartTime(process.pid);
-  assert.strictEqual(typeof a, 'string');
-  assert.ok(a.length > 0);
-  assert.strictEqual(a, a.trim());
-  assert.strictEqual(pidStartTime(process.pid), a);
-});
-
 test('pidStartTime: win32 is null', () => {
   assert.strictEqual(pidStartTime(process.pid, { platform: 'win32' }), null);
 });
