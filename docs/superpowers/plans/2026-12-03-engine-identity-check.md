@@ -33,7 +33,8 @@
 - Governing skill `engine-output-path-scrubbing`: it does not apply, because the new wait text and the identity lines carry no path.
 - Measured at build, 2026-12-03, darwin, Claude Code 2.1.325, under `seatbeltProfile`:
   - `head -c 1` of a home file prints `Operation not permitted` and exits 1. A missing file prints `No such file or directory`.
-  - `security find-generic-password -s <service>` for an item that exists exits 44 inside the sandbox (not found) and 0 outside.
+  - `security find-generic-password -s <service>` with no keychain named exits 44 under `testEnv` both inside and outside the sandbox, because the moved HOME hides the keychain. It proves nothing.
+  - With the login keychain named by its absolute path (`{home}/Library/Keychains/login.keychain-db`), an item that exists exits 0 outside the sandbox under `testEnv` and 44 inside it. The try uses this form.
   - The CLI's settings carry `sandbox.filesystem.denyRead`. Its precedence against `allowRead` is not probed.
 
 ## Review Focus
@@ -131,17 +132,21 @@
 **Review risk:** high
 
 **Files:**
-- Modify: `plugin/bin/lib/engine/claim.js` (add `KEYCHAIN_TRY_LINE`)
+- Modify: `plugin/bin/lib/engine/claim.js` (add `keychainTryLine`, `loginKeychain`; `keychainHolds` gains an optional `keychain`)
 - Modify: `plugin/bin/lib/engine/check.js` (add `tokenReadDenied`)
-- Test: `tests/bin-lib/engine/check.test.js`
+- Test: `tests/bin-lib/engine/check.test.js`, `tests/bin-lib/engine/claim.test.js` (or the suite that already covers `keychainHolds`)
 
 **Interfaces:**
 - Consumes: `sandbox.TEST_ENV`, Task 1's `engineDir` option of `runTestCommand`.
 - Produces:
-  - `claim.KEYCHAIN_TRY_LINE` = `` `${SECURITY} find-generic-password -s ${KEYCHAIN_SERVICE}` `` (no `-w`).
-  - `async tokenReadDenied({ dir, slug = null, host, sandbox, keychainHolds, env = process.env })` → `null` (no identity: no identity file and `keychainHolds()` not `true`; nothing is started) or `{ denied: boolean, ran: boolean }`.
+  - `claim.loginKeychain(home)` → `path.join(home, 'Library', 'Keychains', 'login.keychain-db')`.
+  - `claim.keychainTryLine(home)` → `` `${SECURITY} find-generic-password -s ${KEYCHAIN_SERVICE} ${shellQuote(loginKeychain(home))}` `` (no `-w`).
+  - `claim.keychainHolds({ exec, env, keychain })`: when `keychain` is given, it is appended as the last argument; otherwise unchanged.
+  - `async tokenReadDenied({ dir, slug = null, host, sandbox, keychainHolds, home, env = process.env })` → `null` or `{ denied: boolean, ran: boolean }`. `keychainHolds(keychain?)` is the caller's wrapper of `claim.keychainHolds`. `home` is the account's real home (the caller passes `canonicalRealpath(os.homedir())`).
+    - `null` means no identity: no identity file and `keychainHolds()` is `false`. Nothing is started.
+    - `keychainHolds()` returning `null` (the keychain could not be asked) gives `{ denied: false, ran: false }`, never `null`: a check that cannot be completed counts as failed.
     - Hub path (an identity file exists, valid or not): the target is the token file of `slug` when `slug` is given and `lstatType` says `file`, else `paths.identityFile(dir)`. The line is `/usr/bin/head -c 1 {shell-quoted target} >/dev/null`.
-    - Keychain path: the line is `claim.KEYCHAIN_TRY_LINE`.
+    - Keychain path: first a control outside the sandbox, `keychainHolds(claim.loginKeychain(home))`. Anything but `true` gives `{ denied: false, ran: false }`: the item is not where the sandboxed line looks, so its exit 44 would prove nothing. The sandboxed line is `claim.keychainTryLine(home)`.
     - It calls `sandbox({ command, workingCopy, outDir, commandOutput: 2000, silence: 30, env: pick(env, TEST_ENV), engineDir: dir })`. `workingCopy` is `{root}/work` (empty) and `outDir` is `{root}/out`, where `root` = `fs.mkdtempSync(join(canonicalRealpath(os.tmpdir()), 'engine-token-try-'))`. `root` is removed in a `finally`.
     - Verdict: `passed` → `{ denied: false, ran: true }`. Hub path, `failed` with `/Operation not permitted/` in the output → `{ denied: true, ran: true }`. Keychain path, `failed` with `code === 44` → `{ denied: true, ran: true }`. Anything else, a throw, or a target path holding a newline → `{ denied: false, ran: false }`.
 
@@ -151,6 +156,9 @@
   - `AC14.1: the try's working copy is an empty temporary folder that is gone after it, and its env holds TEST_ENV's names and no other`. Inside the fake, `readdirSync(workingCopy)` is `[]`; after it returns, the folder is gone. `Object.keys(env)` is a subset of `TEST_ENV`, given a parent env holding `GH_TOKEN` and `SECRET_X`.
   - `AC7.2: the made-up token never appears in the try's command or options`. Plant a token file with `token: 'ghs_madeup123'`; `JSON.stringify(options)` does not contain it.
   - `no identity file and no keychain item: no try is made` → `null`, and the fake sandbox is never called.
+  - `a keychain that could not be asked is could-not-be-tried, not no identity`: `keychainHolds()` → `null` gives `{ denied: false, ran: false }`.
+  - `a keychain item outside the login keychain is could-not-be-tried`: `keychainHolds()` → `true` and `keychainHolds(loginKeychain)` → `false` give `ran: false`, and the sandbox is never called.
+  - In the claim suite: `keychainHolds with a keychain names it as the last argument` (fake exec records the args); `keychainTryLine quotes the login keychain path and carries no -w`.
   - `a target path with a quote is passed as one quoted word`. Use `dir` = `…/it's here`; the command is `/usr/bin/head -c 1 '…/it'\''s here/github-identity.json' >/dev/null`.
 
 - [ ] **Step 2: Run them to see them fail.**
@@ -182,6 +190,7 @@
   - `pulls.visibleRepositories(github)` → `string[]` of `full_name`, read from `installation/repositories?per_page=100` with `--paginate`. A failed read throws `GithubError` carrying `status`.
   - `pulls.branchRules(github, slug, branch)` → `[{ type, parameters }]` from `repos/{slug}/rules/branches/{branch}`. A failed read throws `GithubError` with `status`.
   - `pulls.branchProtected(github, slug, branch)` → `boolean` from `repos/{slug}/branches/{branch}` `.protected`. A 404 is `false`; any other failure throws.
+  - `pulls.rulesetBypass(github, slug, rulesetId)` → `'always' | 'pull_requests_only' | 'never'` from `repos/{slug}/rulesets/{id}` `.current_user_can_bypass`. A missing or unknown value is `'never'`; a failed read throws `GithubError` with `status`.
   - `async identityBlock({ github, slug, dir, host, source, sandbox, keychainHolds, env })` → `[{ name, state: 'ok'|'failed'|'not-proven'|'unread', text }]`. The names, in order: `reaches` (hub only), `reads a commenter's permission`, `may merge to main`, `may write the claims branch`, `a test command cannot read the token`. A `NoCredentialError` or `GithubError` from a probe makes that line `unread` with the status; it never escapes.
   - `blockLines(head, entries)` → `{ lines, code }`. Each line is `  ${name.padEnd(38)}` then:
     - ok: `${text.padEnd(40)}ok`
@@ -204,7 +213,13 @@ Claims branch: `ok` for `deletion`, `non_fast_forward`, `required_linear_history
 - `FAILED: {branch} requires status checks before a write; the engine writes it directly.` for `required_status_checks`.
 - `FAILED: {branch} may not be created, and the engine creates it when it is missing.` for `creation` when the branch is absent.
 
-Every FAILED text ends with ` Add the Dispatch app to the rule's bypass list, or leave engine: off on the repository's card.` Any other type is `not proven: {branch} holds a {type} rule, which this check does not know`. No refusing rule and `protected` true with zero rules is `not proven: the branch is protected and its rules need administration to read`. Otherwise the line is `ok` with `no rule refuses the engine`.
+A refusing rule does not refuse the engine when its ruleset (each rule's `ruleset_id`) answers `current_user_can_bypass` as `always`. On main, `pull_requests_only` also counts, because the engine changes main only by merging a pull request (planning decision 1). Every FAILED text ends with ` Add the Dispatch app to the rule's bypass list, or leave engine: off on the repository's card.` A ruleset read that fails makes the line `could not be read` with the status.
+
+Precedence, first match wins:
+1. A refusing rule the engine cannot bypass → FAILED.
+2. A rule of any other type → `not proven: {branch} holds a {type} rule, which this check does not know`.
+3. `protected: true` → `not proven: the branch is protected and its rules need administration to read`. The rulesets that can be read do not show what older-style protection on the same branch holds (planning decision 2).
+4. Otherwise → `ok` with `no rule refuses the engine`.
 
 - [ ] **Step 1: Write the failing tests** in `check.test.js`, using a fake github with `api(args)` scripted per path (the file's `fake`), `login(slug)`, and a fake sandbox answering denied:
   - `AC1.1: with the hub and a token that sees only this repository, the block prints five ok lines under a github: line naming the token file's login and token from the hub`.
@@ -222,9 +237,12 @@ Every FAILED text ends with ` Add the Dispatch app to the rule's bypass list, or
   - `AC16.1: an unknown rule type is not proven and names the type`.
   - `AC16.2: a rules read GitHub refuses is could not be read with the status, and the block's code is 1`.
   - `a 404 branch read for claims-registry judges the rules alone`.
+  - `a refusing rule whose ruleset the token can always bypass is ok; pull_requests_only is ok on main and FAILED on the claims branch; never is FAILED`.
+  - `a protected branch whose readable rules are all harmless is not proven`.
+  - `a ruleset read that fails makes the line could not be read`.
   - `reaches compares the repository name without letter case`.
 
-  In `engine-cli.test.js`, `engine check prints the identity block before the backlog rows`, with injected `runTestCommand` and the existing fake world. The block for `engine check #N` is not printed. Exit code is 1 when the block has a failed line, else the backlog's code.
+  In `engine-cli.test.js`, `engine check prints the identity block before the backlog rows`, with injected `runTestCommand` and the existing fake world. The block for `engine check #N` is not printed. Exit code is 1 when the block has a failed line, else the backlog's code. Also `AC7.2: engine check's stdout never holds the made-up token`: plant a hub token file holding `ghs_madeup123`; the captured stdout does not contain it.
 
 - [ ] **Step 2: Run them to see them fail.**
   Run: `node --test tests/bin-lib/engine/check.test.js tests/bin-lib/engine/engine-cli.test.js`
@@ -235,6 +253,11 @@ Every FAILED text ends with ` Add the Dispatch app to the rule's bypass list, or
   - `keychainHolds: () => claim.keychainHolds({ exec: deps.exec, env: childEnv(deps.env) })`
   - `source: identity.read(dir).source`
   - `host: gate.spec.host`
+  - `home: canonicalRealpath(os.homedir())`
+
+  Build the head line from what `checkVerb` already holds:
+  - Hub path: `got.login`, and `N = Math.floor((Date.parse(got.expiresAt) - files.msOf(deps.now)) / 60000)` (the floor `status.js` uses), from the `awaitToken` result.
+  - Keychain path: `claim.KEYCHAIN_TEXT.fixed(github.login())`.
 
   Keep the existing `engine-cli` tests green by giving their deps a `runTestCommand` that denies (`failed`, output `Operation not permitted`).
 
@@ -278,7 +301,7 @@ Every FAILED text ends with ` Add the Dispatch app to the rule's bypass list, or
   Expected: FAIL
 
 - [ ] **Step 3: Implement** in `runLoop`, after the start lines and before the `for (;;)`, with `slug: null` and `host: HUB`:
-  - `const tried = await check.tokenReadDenied({ dir, slug: null, host: HUB, sandbox: deps.runTestCommand, keychainHolds: () => claim.keychainHolds({ exec: deps.exec, env: deps.env }), env: deps.env })`
+  - `const tried = await check.tokenReadDenied({ dir, slug: null, host: HUB, sandbox: deps.runTestCommand, keychainHolds: (keychain) => claim.keychainHolds({ exec: deps.exec, env: deps.env, keychain }), home: canonicalRealpath(os.homedir()), env: deps.env })`
   - When `tried` is not null and `tried.denied` is false: `events.startWait({ dir, scope: TOKEN_READ_SCOPE, event: { kind: 'waiting', repo: null, item: null, reason: 'setup', text: TOKEN_READ_WAIT_TEXT }, now: deps.now, account })`. Print `waiting (setup): …` when written. Then loop forever on `halt()` → `exit()`, `nap()` → its signal code; take nothing.
   - Otherwise `events.endWait({ dir, scope: TOKEN_READ_SCOPE, … })` and go on as today.
 
