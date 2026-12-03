@@ -84,6 +84,7 @@ test('AC2.1/AC2.4: an arm at repeat=3 prints byRepeat and spread', async () => {
     assert.deepEqual(r.json.arms.one.spread, { runs: 3, lowest: 0.5, highest: 1, median: 0.75 });
     assert.equal(r.json.arms.eight.byRepeat, undefined);
     assert.equal(r.json.arms.eight.spread, undefined);
+    assert.deepEqual(r.json.arms.eight.comparison, { reference: r.json.arms.one.spread, own: null, gap: null, verdict: null, reason: 'fewer than 3 runs' });
   } finally {
     s.cleanup();
   }
@@ -111,7 +112,8 @@ test('a repeat with no judged finding has share null and is left out of the spre
     const r = await s.score();
     assert.equal(r.code, 3);
     assert.deepEqual(r.json.arms.one.byRepeat[3], { judged: 0, agree: 0, share: null });
-    assert.equal(r.json.arms.one.spread.runs, 2);
+    assert.deepEqual(r.json.arms.one.spread, { runs: 2, lowest: 0.75, highest: 1, median: 0.875 });
+    assert.deepEqual(r.json.arms.one.notJudgedByReason, { 'no-reply': 4 });
   } finally {
     s.cleanup();
   }
