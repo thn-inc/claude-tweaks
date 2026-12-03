@@ -85,6 +85,8 @@ test('AC2.1/AC2.4: an arm at repeat=3 prints byRepeat and spread', async () => {
     assert.equal(r.json.arms.eight.byRepeat, undefined);
     assert.equal(r.json.arms.eight.spread, undefined);
     assert.deepEqual(r.json.arms.eight.comparison, { reference: r.json.arms.one.spread, own: null, gap: null, verdict: null, reason: 'fewer than 3 runs' });
+    const byEight = await s.score(['--reference', 'eight']);
+    assert.deepEqual(byEight.json.arms.one.comparison, { reference: null, own: { runs: 3, lowest: 0.5, highest: 1, median: 0.75 }, gap: null, verdict: null, reason: 'fewer than 3 runs' });
   } finally {
     s.cleanup();
   }

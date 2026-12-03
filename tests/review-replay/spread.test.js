@@ -41,6 +41,11 @@ test('AC1.1 boundary: gap equal to the wider range is no difference', () => {
   assert.deepEqual(r, { gap: 0.5, verdict: 'no difference' });
 });
 
+test('AC1.1 a candidate range wider than the reference range sets the width', () => {
+  const r = compareSpreads(spreadOf([0.2, 1, 1]), spreadOf([0.4, 0.4, 0.4]));
+  assert.deepEqual(r, { gap: 0.6, verdict: 'no difference' });
+});
+
 test('AC1.1 boundary in tenths tolerates floating point error', () => {
   const r = compareSpreads(spreadOf([0.9, 0.9, 0.9]), spreadOf([0.3, 0.6, 0.6]));
   assert.equal(r.verdict, 'no difference');

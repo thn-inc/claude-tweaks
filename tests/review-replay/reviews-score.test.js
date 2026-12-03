@@ -329,6 +329,17 @@ test('AC3.1/AC3.2: a lens at repeat=3 prints spread and a comparison against the
   assert.deepEqual(far.comparison, { reference: near.spread, own: { runs: 3, lowest: 1, highest: 1, median: 1 }, gap: 0.5, verdict: 'no difference' });
 });
 
+test('a repeat with no judged first pass is left out of the lens spread', async () => {
+  const x = await extracted('repeat', [], ['--arm', 'name=near,profile=fast,repeat=3', '--arm', 'name=far,profile=fast,repeat=3']);
+  const r = await scoreReviews(x, workflow(x, ({ arm, repeat, prompt }) => {
+    if (arm.name === 'near' && repeat === 3) return undefined;
+    return prompt.lens === '3a' ? table(rowAt('src/a.js', 13)) : 'No findings.';
+  }));
+  assert.equal(r.code, 3);
+  const near = r.json.arms.near.lenses['3a'];
+  assert.deepEqual(near.spread, { runs: 2, lowest: 1, highest: 1, median: 1 });
+});
+
 test('a lens the reference arm lacks compares against null', async () => {
   const x0 = await extracted('repeat', [], ['--arm', 'name=near,profile=fast,repeat=3', '--arm', 'name=far,profile=fast,repeat=3']);
   const lens = x0.manifest.arms[1].prompts.map((p) => p.lens).find((l) => l !== '3a');
@@ -343,7 +354,7 @@ test('a lens the reference arm lacks compares against null', async () => {
   assert.equal(r.code, 0, r.deps.errs.join('\n'));
   assert.ok(!(lens in r.json.arms.near.lenses));
   const far = r.json.arms.far.lenses[lens];
-  assert.deepEqual(far.comparison, { reference: null, own: far.spread, gap: null, verdict: null, reason: 'fewer than 3 runs' });
+  assert.deepEqual(far.comparison, { reference: null, own: { runs: 3, lowest: 0, highest: 0, median: 0 }, gap: null, verdict: null, reason: 'fewer than 3 runs' });
 });
 
 test('an unknown --reference exits 2 and a malformed manifest exits 1', async () => {
