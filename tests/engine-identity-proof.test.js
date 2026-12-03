@@ -325,6 +325,17 @@ test('an interrupt during the CI poll stops the proof, cleans up and exits 1', a
   assertNothingLeft(w);
 });
 
+test('an interrupt whose cleanup fails says which cleanup step failed', async (t) => {
+  const w = setup(t, { scratchCi: false });
+  w.refuse = { call: /git\/refs\/heads\/engine-identity-proof/, needs: null }; // every delete of a branch is refused
+  const signal = { interrupted: false };
+  const r = await proofRun(w, { signal, sleep: async (ms) => { w.tick(ms); signal.interrupted = true; } });
+  assert.equal(r.code, 1);
+  const last = r.out[r.out.length - 1];
+  assert.match(last, /^identity proof: interrupted; cleanup failed: cleanup: deleting branch engine-identity-proof\/\S+(, cleanup: deleting branch \S+)*$/);
+  assert.ok(r.out.some((l) => /^ {2}cleanup: deleting branch /.test(l)));
+});
+
 test('the proof\'s own commits run no hooks', async (t) => {
   const w = setup(t);
   await proofRun(w);

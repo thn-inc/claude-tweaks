@@ -601,7 +601,8 @@ async function run(argv, given = {}) {
     }
   }
   if (c.interrupted) {
-    say('identity proof: interrupted; cleaned up');
+    const failedSteps = c.failures.filter((f) => f.startsWith('cleanup: '));
+    say(failedSteps.length ? `identity proof: interrupted; cleanup failed: ${failedSteps.join(', ')}` : 'identity proof: interrupted; cleaned up');
     return 1;
   }
   if (c.failures.length === 0) {
