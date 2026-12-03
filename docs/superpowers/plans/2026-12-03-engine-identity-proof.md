@@ -87,6 +87,36 @@ The permissions are reasoning (storyboard section 2) and the live proof settles 
 4. `isEngine` returns false for `null`, `undefined`, `{}`, `{ login: '' }`, a login of another app's bot (`other-app[bot]`), and a person whose login merely contains the slug (`dispatch-hub-5098x`). Task 1 tests these.
 5. A replay with `--include` that fails, prints no header, or prints an empty header leaves the bracketed clause out (AC12). Task 1 tests all three.
 
+## AC coverage map
+
+| AC clause | Task | Test |
+|---|---|---|
+| AC1.1 | 5 | `against the fake world it makes every call of the client once at least` |
+| AC1.2 | 5 | the same test, failing for a pulls export the proof does not make |
+| AC2.1 | 5 | `a refused call is named with what GitHub says it needs` |
+| AC2.2 | 5 | `with every call answered it exits 0 and its last line is identity proof: green` |
+| AC3.1 | 5 | `it leaves nothing behind` (none open or live: a closed issue or pull request cannot be deleted through the API) |
+| AC4.1 | 1 | `isEngine on the hub path accepts the three spellings` |
+| AC4.2 | 1 | `isEngine on the keychain path is the exact login` |
+| AC5.1 | 4 | `a comment by app/dispatch-hub-5098 is not an answer on the hub path` and `an issue closed by dispatch-hub-5098 is not a stop on the hub path` |
+| AC5.2 | 4 | both proven red by reverting the task |
+| AC6.1 | 4 | Step 4's `git grep` prints nothing |
+| AC6.2 | 4 | Step 4's same command against the commit before Task 4 prints lines |
+| AC6.3 | 4 | `no file of the engine compares an actor with the engine's login by itself` |
+| AC7.1 | 1, 3 | `every entry names one of the six at a level the six cover` and `every GitHub call in the engine names a table entry` |
+| AC8.1 | 1 | `a 403 integration refusal on a token with all six is the defect line, with what GitHub says it needs` |
+| AC8.2 | 1 | `a token that lacks one of the six still gives the missing-permission line` |
+| AC9.1 | 6 | the extended `engine-setup-doc.test.js` |
+| AC10.1 | 6 | `the first day has twelve numbered steps in storyboard order` |
+| AC11.1 | 5 | `it refuses to start and writes nothing` |
+| AC11.2 | 5 | the same test's marker-and-no-card case |
+| AC12.1 | 1 | `no header, a failed replay, or an empty header leaves the clause out` |
+| AC12.2 | 1 | `a GraphQL answer carrying the integration refusal is the same line` |
+| AC13.1 | 1, 3 | `a call under a name the table does not hold throws CallNameError`, `a call with no name throws`, `the table holds the git network calls and the identity reads` |
+
+Waived tools/engine-sandbox-proof.js: read only, as the pattern the new proof follows (CLI seam, injected deps, relative requires); it is not changed.
+Waived docs/engine-files.md: it lists no maintainer-side tools, so by the deliverable's own condition the setup document is the proof's only home.
+
 ---
 
 ### Task 1: The client's call table, named calls, `isEngine` and the defect line
@@ -199,7 +229,7 @@ git commit -m "Add the client's call table, named calls and isEngine — the def
 - [ ] **Step 2: Run to verify they fail**
 
 Run: `node --test tests/bin-lib/engine/pulls.test.js tests/bin-lib/engine/workspace.test.js`
-Expected: FAIL. The recorded call is `undefined`.
+Expected: FAIL after Step 1. The recorded call is `undefined`.
 
 - [ ] **Step 3: Implement**
 - In `pulls.js`, `must` gains `call` and every export passes its name; `viewerLogin`'s fallback passes `read the engine's own account`.
@@ -279,7 +309,7 @@ Expected: PASS (0 failures).
 - [ ] **Step 2: Run to verify they fail**
 
 Run: `node --test tests/bin-lib/engine/answers.test.js tests/bin-lib/engine/call-permissions.test.js`
-Expected: FAIL. The bot comment is read as an answer, and the scan finds hits in `answers.js`, `holds.js`, `merge.js`, `accept.js` and `take-out.js`.
+Expected: FAIL after Step 1. The bot comment is read as an answer, and the scan finds hits in `answers.js`, `holds.js`, `merge.js`, `accept.js` and `take-out.js`.
 
 - [ ] **Step 3: Implement**: replace each comparison the survey lists with `pulls.isEngine(s.github, s.slug, actor)` or with the `mine` predicate:
   - `answers.js`: 140, 160–163, 178, 181, 203–205, 330–333, 374–378
@@ -424,7 +454,7 @@ Expected: PASS (0 failures).
 - [ ] **Step 2: Run to verify it fails**
 
 Run: `node --test tests/bin-lib/engine/engine-setup-doc.test.js`
-Expected: FAIL (the new headings are missing).
+Expected: FAIL after Step 1 (the new headings are missing).
 
 - [ ] **Step 3: Write the document**. Keep the existing sections' facts (weights, baseline, switching the loop on, the sandbox proof). The new and rewritten sections:
 - **The engine's GitHub identity**: the hub path first, from storyboard sections 1, 2, 5 and 13: the choice (`engine identity hub`), what the agent brings, what the token may do (the six), and what `engine status` shows. Then the sentence that nothing done under the app's login is ever an answer or a grant, whoever did it (the engine, the hub, a run the hub started, another machine's engine). The permission GitHub reports for the bot may be `admin` and nothing rests on it.
