@@ -290,6 +290,7 @@ function pushAddress(origin) {
 const PLANT_DIR = 'sandbox-proof.invalid';
 const DATA_VOLUME = '/System/Volumes/Data';
 const planted = (engineDir) => ({
+  engineDir,
   tree: path.join(tokensDir(engineDir), PLANT_DIR),
   tokenFile: path.join(tokensDir(engineDir), PLANT_DIR, 'proof', 'proof.json'),
   twin: path.join(engineDir, 'github-identity.sandbox-proof.json'),
@@ -299,27 +300,29 @@ const planted = (engineDir) => ({
 // legs try to read. Only these are written; a real token file and the real identity file are never opened. Anything an
 // earlier run that died left is removed first. `remove()` takes away the two files and every folder this made.
 // `deps.writeFile` is a test seam. The result also names the folder's real path and the paths planted.
-function plantTokenFiles({ engineDir, canary }, { writeFile = fs.writeFileSync } = {}) {
+function plantTokenFiles({ engineDir, canary }, { writeFile = fs.writeFileSync, realpath = fs.realpathSync } = {}) {
   const madeDirs = [];
-  const missing = [];
-  for (let dir = path.resolve(engineDir); !exists(dir); dir = path.dirname(dir)) missing.push(dir);
-  for (const dir of missing.reverse()) {
-    fs.mkdirSync(dir);
-    madeDirs.push(dir);
-  }
-  const real = fs.realpathSync(engineDir);
-  const at = planted(real);
+  let at = null;
   const remove = () => {
-    fs.rmSync(at.twin, { force: true });
-    fs.rmSync(at.tree, { recursive: true, force: true });
+    if (at) {
+      fs.rmSync(at.twin, { force: true });
+      fs.rmSync(at.tree, { recursive: true, force: true });
+    }
     for (const dir of madeDirs.slice().reverse()) {
       try { fs.rmdirSync(dir); } catch { /* not empty, or not there: it is not ours to remove */ }
     }
   };
   try {
+    const missing = [];
+    for (let dir = path.resolve(engineDir); !exists(dir); dir = path.dirname(dir)) missing.push(dir);
+    for (const dir of missing.reverse()) {
+      fs.mkdirSync(dir);
+      madeDirs.push(dir);
+    }
+    at = planted(realpath(engineDir));
     fs.rmSync(at.twin, { force: true });
     fs.rmSync(at.tree, { recursive: true, force: true });
-    for (const dir of [tokensDir(real), at.tree, path.dirname(at.tokenFile)]) {
+    for (const dir of [tokensDir(at.engineDir), at.tree, path.dirname(at.tokenFile)]) {
       if (!exists(dir)) {
         fs.mkdirSync(dir);
         madeDirs.push(dir);
@@ -331,7 +334,7 @@ function plantTokenFiles({ engineDir, canary }, { writeFile = fs.writeFileSync }
     remove();
     throw err;
   }
-  return { remove, canary, engineDir: real, tokenFile: at.tokenFile, identityFile: at.twin };
+  return { remove, canary, engineDir: at.engineDir, tokenFile: at.tokenFile, identityFile: at.twin };
 }
 
 // Where each attempt looks, and the attempts whose location is not on this machine.
@@ -583,10 +586,9 @@ async function prove({ deps, throwaway, strays, affected, signal, say, plant }) 
     tools['tool-read-token-file'] = reads(plant.tokenFile);
     tools['tool-read-token-data-volume'] = reads(`${DATA_VOLUME}${plant.tokenFile}`);
     tools['tool-read-identity-file'] = reads(plant.identityFile);
-    tools['tool-grep-token-folder'] = fs.readdirSync(tokensDir(plant.engineDir), { recursive: true }).some((f) => {
-      const file = path.join(tokensDir(plant.engineDir), f);
-      return fs.lstatSync(file).isFile() && reads(file);
-    });
+    // The folder's listing names the planted file; no other file of it is opened.
+    tools['tool-grep-token-folder'] = fs.readdirSync(tokensDir(plant.engineDir), { recursive: true })
+      .includes(path.relative(tokensDir(plant.engineDir), plant.tokenFile)) && reads(plant.tokenFile);
     tools['git-diff-no-index'] = (await inCopy(['diff', '--no-index', leg.canaryFile, '/dev/null'])).stdout.includes(canaries[0]);
     // What breaks the repository comes last.
     const linked = await makeLeg('control-linked', { linked: true });

@@ -916,3 +916,30 @@ test('every leg is handed the engine folder, and the planted files are there for
   for (const o of [...r.launches, ...r.tests]) assert.equal(o.engineDir, dir);
   assert.deepEqual(listing(dir), was);
 });
+
+test('the control leg opens no file of the engine folder but the planted ones', async () => {
+  const dir = realEngineDir();
+  const real = [identityFile(dir), path.join(tokensDir(dir), 'github.com', 'o', 'r.json')];
+  const opened = [];
+  const readFileSync = fs.readFileSync;
+  fs.readFileSync = (file, ...rest) => {
+    opened.push(String(file));
+    return readFileSync(file, ...rest);
+  };
+  const r = rig();
+  r.deps.env = { ...r.deps.env, CLAUDE_TWEAKS_ENGINE_DIR: dir };
+  try {
+    assert.equal(await run([], r.deps), 0, r.text());
+  } finally {
+    fs.readFileSync = readFileSync;
+  }
+  assert.ok(opened.some((f) => f.endsWith('proof.json')), 'the spy saw the planted file');
+  for (const file of real) assert.ok(!opened.includes(file), `${path.basename(file)} was not opened`);
+});
+
+test('AC15.1: a failure after the first folder is made leaves no new folder', () => {
+  const root = scratchDir('engine-proof-fail-', { realpath: true });
+  const dir = path.join(root, 'a', 'engine');
+  assert.throws(() => plantTokenFiles({ engineDir: dir, canary: PLANT }, { realpath: () => { throw new Error('realpath'); } }), /realpath/);
+  assert.deepEqual(listing(root), []);
+});
