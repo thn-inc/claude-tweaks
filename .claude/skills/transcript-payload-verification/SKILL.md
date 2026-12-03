@@ -269,6 +269,18 @@ rule of the form "every turn has X" or "no turn differs" is a third case for the
 beside chaining and counting: probe the shape on a transcript that holds a `<synthetic>` line, and
 decide whether the rule ranges over it.
 
+**A per-line field read beside the per-message merge (#6500).** `readUsage` puts a message's
+largest usage values on the first row of its `message.id` and zeroes the later lines, so any other
+field a caller reads off the row that carries the tokens comes from that first line alone.
+`readUsage`'s `keepCwd` option gives each row its own line's `cwd`, and the engine baseline's split
+(`attribute` in `plugin/bin/lib/engine/baseline.js`) hands a row's tokens to the run whose worktree
+holds that `cwd`. That is right only while every line of one `message.id` shares one `cwd`. Two
+real drain sessions bore it out (75 main and subagent transcripts, 5,485 lines, 2026-12-03: every
+assistant line carried a string `cwd`, and no id spanned two), and the date sits beside the option
+in `transcript.js`'s `readUsage` comment. Before a reader attributes or groups a message's tokens
+by any other per-line field, check two things on a real sample of each transcript kind it reads:
+the field is present on every line, and it never changes within one `message.id`.
+
 ## One Claude Code version does not speak for another
 
 The same event can reach a transcript through a different carrier on a different release, so a
