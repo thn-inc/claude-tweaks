@@ -91,6 +91,24 @@ const engine = require(path.join(LIB, '..', 'engine.js'));
 const { world, cliDeps, cardText, SLUG } = require('./engine-world');
 const edit = () => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'), card: cardText('done') });
 const waits = (w) => w.events().filter((e) => e.kind === 'waiting');
+// The product caps what it prints: the path at 200 characters (files.collapse), the printed line at 300 (item-state.js's
+// waitFor and s.say, which carry the 300 as literals; for these two sites neither is exported). A real engine folder is longer than a short temp
+// path, so the expected text is built with the same caps: a short path is checked in full, a long one at the cap. The 200 cut is
+// a literal here, not the product's collapse, so a change to collapse's default cap shows as a failure.
+const { collapse } = require(path.join(LIB, 'engine', 'files'));
+const cut200 = (p) => (p.length > 200 ? `${p.slice(0, 197)}...` : p);
+const NO_FILE_LEAD = 'starting no worker: there is no allowance file at ';
+const NO_FILE_TAIL = '; the engine cannot see how much room account primary has';
+// The path as the waiting text shows it, with `root` named `name`: cut first (collapse), then the scrubber names the root; a root
+// cut by the "..." is dropped whole, so only the "..." is left.
+function shownPath(file, root, name) {
+  const cut = cut200(file);
+  if (!root) return cut;
+  if (cut.startsWith(root)) return name + cut.slice(root.length);
+  return cut === file ? cut : '...';
+}
+// The line the terminal gets for a waiting text: `waiting (reason): text`, each cut at 300, behind the item number.
+const printedLine = (item, reason, text) => collapse(`#${item}  waiting (${reason}): ${collapse(text, 300)}`, 300);
 const NO_FILE_SHAPES = {
   missing: () => {},
   unreadable: (w) => fs.writeFileSync(path.join(w.dir, 'allowance.json'), '{ no'),
@@ -107,24 +125,32 @@ test('AC2.1: with no allowance file a hand run waits and prints why once, howeve
   const lines = c.out.filter((l) => l.includes('waiting (no-allowance)'));
   assert.strictEqual(lines.length, 1, c.out.join(''));
   // the terminal line names the real path to act on; the event leaves the machine, so its text is fully scrubbed
-  assert.ok(lines[0].includes(path.join(w.dir, 'allowance.json')) && lines[0].includes('account primary'), lines[0]);
+  const file = path.join(w.dir, 'allowance.json');
+  assert.strictEqual(lines[0], `${printedLine(7, 'no-allowance', `${NO_FILE_LEAD}${shownPath(file)}${NO_FILE_TAIL}`)}\n`);
   assert.strictEqual(minutes, 5);
   const [e, ...rest] = waits(w);
   assert.deepStrictEqual([rest.length, e.reason, e.repo, e.item], [0, 'no-allowance', null, null]);
   // path.join, not a literal '/': the scrubber swaps only the folder root, so win32 keeps its own separator
-  assert.ok(e.text.includes(path.join('<engine folder>', 'allowance.json')) && e.text.includes('account primary'), e.text);
+  assert.strictEqual(e.text, collapse(`${NO_FILE_LEAD}${shownPath(file, w.dir, '<engine folder>')}${NO_FILE_TAIL}`, 300));
+  if (file.length <= 200) assert.ok(e.text.includes(path.join('<engine folder>', 'allowance.json')), e.text);
   assert.ok(!e.text.includes(w.dir), e.text);
 });
 
 test('AC2.1: a path under the home directory still prints as ~ on the waiting line', { skip: process.platform === 'win32' }, async (t) => {
   const w = world(t, { allowance: false });
   const saved = process.env.HOME;
-  process.env.HOME = path.dirname(w.dir);
+  // the nearest folder above the world that is short enough to survive the 200-character cut of the path (the home is
+  // named on the cut text, so a home cut by the "..." is not named)
+  let home = path.dirname(w.dir);
+  while (home.length >= 190 && path.dirname(home) !== home) home = path.dirname(home);
+  process.env.HOME = home;
   t.after(() => { process.env.HOME = saved; });
   const c = cliDeps(w, { sleep: async () => { c.state.handler('SIGINT'); } });
   assert.strictEqual(await engine.run(['once', '#7'], c.deps), 130, c.out.join(''));
   const line = c.out.find((l) => l.includes('waiting (no-allowance)'));
-  assert.ok(line.includes(`~/${path.basename(w.dir)}/allowance.json`) && !line.includes(w.dir), line);
+  const file = path.join(w.dir, 'allowance.json');
+  assert.strictEqual(line, `${printedLine(7, 'no-allowance', `${NO_FILE_LEAD}${shownPath(file, home, '~')}${NO_FILE_TAIL}`)}\n`);
+  assert.ok(line.includes(`${NO_FILE_LEAD}~/`) && !line.includes(w.dir), line);
 });
 
 test('AC2.2: waiting on the allowance file starts no worker, claims nothing and stays up until stopped', async (t) => {
@@ -244,12 +270,12 @@ test('waitingText for no file names the allowance file and the account', () => {
   const dir = setup();
   const file = path.join(dir, 'allowance.json');
   assert.strictEqual(read(dir).path, file);
-  assert.strictEqual(al.waitingText(read(dir), ACCOUNT), `starting no worker: there is no allowance file at ${file}; the engine cannot see how much room account primary has`);
+  assert.strictEqual(al.waitingText(read(dir), ACCOUNT), `starting no worker: there is no allowance file at ${cut200(file)}; the engine cannot see how much room account primary has`);
   const f = good(); delete f.reserve;
   const nr = setup(f);
-  assert.strictEqual(al.waitingText(read(nr), ACCOUNT), `starting no worker: the allowance file at ${path.join(nr, 'allowance.json')} has no reserve; the engine cannot see how much room account primary has`);
+  assert.strictEqual(al.waitingText(read(nr), ACCOUNT), `starting no worker: the allowance file at ${cut200(path.join(nr, 'allowance.json'))} has no reserve; the engine cannot see how much room account primary has`);
   const bad = setup(undefined, '{ no');
-  assert.strictEqual(al.waitingText(read(bad), ACCOUNT), `starting no worker: the allowance file at ${path.join(bad, 'allowance.json')} cannot be read (allowance.json does not parse); the engine cannot see how much room account primary has`);
+  assert.strictEqual(al.waitingText(read(bad), ACCOUNT), `starting no worker: the allowance file at ${cut200(path.join(bad, 'allowance.json'))} cannot be read (allowance.json does not parse); the engine cannot see how much room account primary has`);
   // storyboard 2's stale line is unchanged
   assert.strictEqual(al.waitingText(read(setup(good({ readAt: minutesBefore(14) }))), ACCOUNT), 'starting no worker: the allowance file is 14 minutes old');
 });

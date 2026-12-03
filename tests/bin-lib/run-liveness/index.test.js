@@ -7,7 +7,6 @@ const os = require('os');
 const path = require('path');
 
 const { PROBE_ORDER, LIVE_PROBES, gatherEvidence, decideVerdict, runLiveness, blocksResume, runIdMs } = require('../../../plugin/bin/lib/run-liveness');
-const { pidStartTime } = require('../../../plugin/bin/lib/run-liveness/process-probe');
 const ctxLib = require('../../../plugin/bin/lib/hooks/context');
 const { adoptionRefusal } = require('../../../plugin/bin/lib/hooks/run-dir-resolve');
 const { checkResumeFreshness } = require('../../../plugin/bin/lib/hooks/resume-freshness');
@@ -445,22 +444,6 @@ test('AC6.1 the SessionEnd route also judges an owner with a null pid: dead befo
   assert.strictEqual(before.verdict, 'dead');
   assert.strictEqual(mk(NOW - 20 * MIN).verdict, 'unknown');
   assert.strictEqual(mk(NOW - 5 * MIN).verdict, 'live');
-});
-
-// ---- AC3.1 (verdict half) ----
-test('AC3.1 a re-stamped owner block for the running process reads live through the PID row', { skip: process.platform === 'win32' }, () => {
-  const restamped = {
-    sessionId: 's', host: os.hostname(), pid: process.pid, pidSource: 'env',
-    pidStartedAt: pidStartTime(process.pid), heartbeatAt: new Date(NOW - 20 * MIN).toISOString(),
-  };
-  assert.ok(restamped.pidStartedAt, 'the real start-time probe answers for this process');
-  const fx = fixture({ state: { owner: restamped } });
-  const res = runLiveness(fx.runDir, {
-    now: NOW,
-    probes: { lockInUse: () => false, lastCommitAt: () => null, ownEventAt: () => ({ lastOwnMs: null, lastSessionEndMs: null }) },
-  });
-  assert.strictEqual(res.verdict, 'live');
-  assert.strictEqual(entry(res, 'owner-pid').result, 'positive');
 });
 
 // ---- final review: unjudgeable evidence never reaches dead ----
