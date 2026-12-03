@@ -66,6 +66,7 @@ node -e "const {scanText}=require('./tests/skill-size-single-source.test.js'); c
 | Seeding rule (a) from one naming vocabulary | A limit can be named `WRAP_UP_CEILING`, `SCAN_PROCEDURES_BASELINE` or `MAX_SKILL_BYTES` (#3311 final review). A name rule needs the comparison rule behind it. |
 | Asserting the AC's "no literal remains" grep over the whole tree | The guard's own self-test fixtures match it. Add `':!tests/skill-size-single-source.test.js'` to the sweep, and list the fixture lines in the PR body (spec decision 2, #3311). |
 | Matching `MEASURE_API` by method name alone | `x.totalBytes(...)` on any receiver seeds taint. It is a false positive that fails loud, so it is tolerable, but it is not a true positive (#3311 final review). |
+| Checking a named second source only by looping over `SECOND_SOURCES` | An emptied map leaves the loop nothing to check, so the test stays green with the source unnamed. #6521's AC6.1 shipped that way until review hindsight, and a mutation run with an emptied map confirmed it. Assert the known entry by name (`SECOND_SOURCES.has(BASELINE_REL)`) before the loop. |
 
 ## Reference
 
