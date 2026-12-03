@@ -1272,7 +1272,7 @@ test('loop setup constants', () => {
   assert.deepStrictEqual(loop.SETUP_REMEDIES, {
     'loop-admin:': 'Store a token of an account without admin rights, or choose the hub (engine identity hub); then start the engine again.',
     'loop-unreadable:': "Check that the keychain's token can read the repository; the loop asks again on every pass.",
-    'loop-token-read:': 'Run the sandbox proof (docs/engine-setup.md); then start the engine again.',
+    'loop-token-read:': 'Run the sandbox proof (docs/engine-setup.md), and keep the keychain item in the login keychain; then start the engine again.',
   });
   assert.strictEqual(loop.TOKEN_READ_SCOPE, 'loop-token-read:machine');
   assert.strictEqual(loop.TOKEN_READ_WAIT_TEXT, "the loop takes nothing on this machine: a test command could read the engine's GitHub token here, or that read could not be tried");
@@ -2442,7 +2442,7 @@ test('AC9.1: a loop where the sandboxed read succeeds takes no item, appends exa
   assert.strictEqual(tries.length, 1, 'tried once');
   assert.ok(c.out.some((l) => l.includes('waiting (setup)')), textOf(c.out));
   assert.ok(loop.TOKEN_READ_SCOPE in eventsModule.readWaiting(w.dir));
-  assert.ok((await statusText(w)).includes(`setup: ${loop.TOKEN_READ_WAIT_TEXT}. Run the sandbox proof (docs/engine-setup.md); then start the engine again.`));
+  assert.ok((await statusText(w)).includes(`setup: ${loop.TOKEN_READ_WAIT_TEXT}. Run the sandbox proof (docs/engine-setup.md), and keep the keychain item in the login keychain; then start the engine again.`));
   assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released');
 });
 

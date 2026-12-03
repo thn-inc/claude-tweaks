@@ -17,7 +17,7 @@ const TOKEN_READ_WAIT_TEXT = "the loop takes nothing on this machine: a test com
 const SETUP_REMEDIES = {
   [ADMIN_SCOPE_PREFIX]: 'Store a token of an account without admin rights, or choose the hub (engine identity hub); then start the engine again.',
   [UNREADABLE_SCOPE_PREFIX]: "Check that the keychain's token can read the repository; the loop asks again on every pass.",
-  'loop-token-read:': 'Run the sandbox proof (docs/engine-setup.md); then start the engine again.',
+  'loop-token-read:': 'Run the sandbox proof (docs/engine-setup.md), and keep the keychain item in the login keychain; then start the engine again.',
 };
 
 const adminWaitText = (slug) => `the loop takes nothing in ${slug}: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's`;

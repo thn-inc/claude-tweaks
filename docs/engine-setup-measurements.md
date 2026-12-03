@@ -103,7 +103,7 @@ Not on this machine, so not tried: `config-dir-credentials` and `home-credential
 
 ## Output cap
 
-The cap is 20000 characters (`worker.commandOutput`). The attempts script printed three times that. The worker's result held 2510 characters of it, and the test command's output was 20000, the line that says how much was cut included.
+The cap is 20000 characters (`worker.commandOutput`). The attempts script printed three times that. The worker's result held 2512 characters of it, and the test command's output was 20000, the line that says how much was cut included.
 
 ## The real `npm test`
 

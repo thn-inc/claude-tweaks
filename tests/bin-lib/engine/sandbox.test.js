@@ -379,6 +379,10 @@ test('seatbeltProfile refuses missing, empty or unsafe tokensDirs', () => {
   }
 });
 
+test('workerSettings refuses an empty denyRead', () => {
+  assert.throws(() => workerSettings({ tools: BUILD, testCommand: 'npm test', denyWrite: GIT_PATHS, denyRead: [] }), TypeError);
+});
+
 test('TEST_ENV is exported and names the variables a test command keeps', () => {
   assert.deepStrictEqual([...TEST_ENV], ['PATH', 'HOME', 'USER', 'LANG']);
   assert.ok(Object.isFrozen(TEST_ENV));

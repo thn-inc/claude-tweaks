@@ -23,7 +23,7 @@
   - `not proven: the branch is protected and its rules need administration to read`
   - `not proven here: run one named item through to its merge (engine once #N) before the card says engine: on.`
   - `its own: admin (a fixed token of a login with admin rights: the loop does not run under it)`
-  - status remedy `Run the sandbox proof (docs/engine-setup.md); then start the engine again.`
+  - status remedy `Run the sandbox proof (docs/engine-setup.md), and keep the keychain item in the login keychain; then start the engine again.`
 - Planted proof files exactly: `github-tokens/sandbox-proof.invalid/proof/proof.json` and `github-identity.sandbox-proof.json`, both in the engine's folder.
 - Governing skill `headless-worker-launch`, quoted:
   - "**A test command runs under an engine-written profile.** The CLI cannot run a command in its sandbox and `sandbox-exec` does not nest, so `seatbeltProfile` must reach no more than a worker's command. It takes real paths only: a rule with another spelling protects nothing, and the last matching rule wins. Probe a rename around each path rule, not only a write to it."
@@ -284,10 +284,10 @@ Precedence, first match wins:
 - Produces:
   - `TOKEN_READ_SCOPE = 'loop-token-read:machine'`
   - `TOKEN_READ_WAIT_TEXT = "the loop takes nothing on this machine: a test command could read the engine's GitHub token here, or that read could not be tried"`
-  - `SETUP_REMEDIES['loop-token-read:'] = 'Run the sandbox proof (docs/engine-setup.md); then start the engine again.'`
+  - `SETUP_REMEDIES['loop-token-read:'] = 'Run the sandbox proof (docs/engine-setup.md), and keep the keychain item in the login keychain; then start the engine again.'`
 
 - [ ] **Step 1: Write the failing tests** in `loop.test.js`. Make `loopCli` give its deps a default `runTestCommand` that denies, so every existing test keeps its behavior:
-  - `AC9.1: a loop where the sandboxed read succeeds takes no item, appends exactly one waiting event with reason setup and no cause, and engine status prints its setup line`. Use a `runTestCommand` answering `passed` and an issue that would be taken. Expect: no `planned` event; exactly one `waiting` event with `repo: null`, `reason: 'setup'`, no `cause`, and text `TOKEN_READ_WAIT_TEXT`. Status output holds `setup: ${TOKEN_READ_WAIT_TEXT}. Run the sandbox proof (docs/engine-setup.md); then start the engine again.` The loop exits on the test's signal.
+  - `AC9.1: a loop where the sandboxed read succeeds takes no item, appends exactly one waiting event with reason setup and no cause, and engine status prints its setup line`. Use a `runTestCommand` answering `passed` and an issue that would be taken. Expect: no `planned` event; exactly one `waiting` event with `repo: null`, `reason: 'setup'`, no `cause`, and text `TOKEN_READ_WAIT_TEXT`. Status output holds `setup: ${TOKEN_READ_WAIT_TEXT}. Run the sandbox proof (docs/engine-setup.md), and keep the keychain item in the login keychain; then start the engine again.` The loop exits on the test's signal.
   - `AC9.2: a loop where the read is denied makes the try once and takes items as before`. The fake is called exactly once across several cycles, and a `planned` event appears.
   - `AC13.1: a loop where the try could not be made takes no item and writes the same one waiting event` (a `runTestCommand` that throws).
   - `AC13.2: with neither an identity file nor a keychain item no try is made` (the fake `security` exits 44; `runTestCommand` is never called).

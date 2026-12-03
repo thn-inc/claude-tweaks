@@ -203,6 +203,7 @@ function workerSettings({ tools, testCommand, readPaths = [], denyWrite, denyRea
   assertPaths(readPaths, 'readPaths');
   assertPaths(denyWrite, 'denyWrite');
   assertPaths(denyRead, 'denyRead');
+  if (denyRead.length === 0) throw new TypeError('denyRead must name at least one folder');
   for (const [name, list] of [['denyWrite', denyWrite], ['denyRead', denyRead]]) {
     for (const p of list) {
       if (GLOB_CHARS.test(p)) throw new TypeError(name + ' entry must hold no pattern character, got ' + JSON.stringify(p));

@@ -7,7 +7,7 @@ The steps the maintainer carries out by hand before the engine takes its first i
 The engine acts on GitHub as its own identity, a bot account or an app, so every comment, push and merge it makes is attributable to it and not to the maintainer.
 
 1. Create the identity. Give it **write** access to `{owner}/{repo}` and nothing more: no **admin** rights on the repository, and no organisation scope (no organisation-level role, token scope or app installation beyond the one repository).
-2. Keep its credential in the machine's keychain. Never put it in a file inside a repository, in `.claude-tweaks/`, or in a shell profile that is committed anywhere.
+2. Keep its credential in the machine's login keychain; the engine's start-up try needs it there. Never put it in a file inside a repository, in `.claude-tweaks/`, or in a shell profile that is committed anywhere.
 3. Verify the permission before the first item. The collaborator role GitHub shows for the identity must read `write`:
 
 ```
@@ -60,9 +60,9 @@ The loop is `engine run`. Until the machine agent starts it at login, type it in
 
 ## The sandbox proof
 
-When `engine run` starts, it tries once to read the engine's GitHub token from inside a test command's sandbox. On the hub it reads one byte of the token file. On the keychain it asks for the item without its secret. It prints nothing.
+When `engine run` starts, it tries once to read the engine's GitHub token from inside a test command's sandbox. On the hub it reads one byte of the engine's identity file (`engine check` reads the repository's token file). On the keychain it asks for the item without its secret; an item outside the login keychain makes the try "could not be tried". It prints nothing.
 
-If the sandbox denies the read, the loop works as usual. If the read succeeds, or the engine cannot make the try, the loop takes no item. It writes one setup wait, and `engine status` shows it with this remedy: `Run the sandbox proof (docs/engine-setup.md); then start the engine again.` The loop then idles. It still stops on a signal, and for a new plugin version when it is watched. It makes no GitHub call.
+If the sandbox denies the read, the loop works as usual. If the read succeeds, or the engine cannot make the try, the loop takes no item. It writes one setup wait, and `engine status` shows it with this remedy: `Run the sandbox proof (docs/engine-setup.md), and keep the keychain item in the login keychain; then start the engine again.` The loop then idles. It still stops on a signal, and for a new plugin version when it is watched. It makes no GitHub call.
 
 To fix it, run the sandbox proof from a checkout:
 
