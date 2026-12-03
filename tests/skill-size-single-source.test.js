@@ -28,7 +28,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { readText } = require('./helpers/read-skill');
-const { parseBaseline } = require('../tools/skill-word-ratchet.js');
+const { parseBaseline, BASELINE_REL } = require('../tools/skill-word-ratchet.js');
 
 const ROOT = path.join(__dirname, '..');
 const SINGLE_SOURCE = 'plugin/bin/lib/skill-audit/budgets.js';
@@ -156,6 +156,7 @@ test('every allowlist entry names an existing file and carries a reason', () => 
 });
 
 test("AC6.1: decision 0042's word limits are a named second source (tools/skill-word-baseline.txt) that parses and sits outside the scanned trees", () => {
+  assert.ok(SECOND_SOURCES.has(BASELINE_REL), `${BASELINE_REL} must be named in SECOND_SOURCES`);
   for (const [rel, reason] of SECOND_SOURCES) {
     const abs = path.join(ROOT, rel);
     assert.ok(fs.existsSync(abs), `second source is gone: ${rel}`);
