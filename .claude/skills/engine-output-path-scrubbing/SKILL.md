@@ -62,6 +62,8 @@ A tool under `tools/` that runs the engine's steps outside the engine's folder p
 
 Pins: the `AC3.1` cases in `tests/engine-replay-score/score-item.test.js`.
 
+A tool that calls the engine's GitHub client directly, without running a step, owes the same edge. The client scrubs tokens from what it returns (`github.scrub`), not paths, and an error's message can name the engine's folder, which lies under home. `tools/engine-identity-proof.js` (#6459) prints every line through `say`, which runs `github.scrub` and then `scrubHome` (`pathScrubber(null, { engineFolder: false })`), and its `fatalLine` and cannot-start line scrub home too; review added the home scrub after the first version printed the raw message. Pin: `tests/engine-identity-proof.test.js`, "a refusal whose error message holds the home directory prints ~ in its place".
+
 ## Anti-Patterns
 
 | Pattern | Why It Fails in This Project |
