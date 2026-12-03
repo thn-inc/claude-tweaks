@@ -331,7 +331,11 @@ async function computeBaseline({ archiveDir, configDirs, weights, runner, now = 
     if (!sessions.has(q.sessionId)) {
       try {
         const rows = [];
-        for (const file of [q.transcript, ...agentFiles(subagentsDirFor(q.transcript))]) { for (const r of await readUsage(file, { keepCwd: true })) rows.push(r); }
+        for (const file of [q.transcript, ...agentFiles(subagentsDirFor(q.transcript))]) {
+          // A loop, not a spread: spreading a very large transcript's rows throws RangeError, which the catch below
+          // would misreport as an unreadable transcript.
+          for (const r of await readUsage(file, { keepCwd: true })) rows.push(r);
+        }
         sessions.set(q.sessionId, { rows });
       } catch {
         sessions.set(q.sessionId, { failed: true });
