@@ -98,9 +98,13 @@ function selection({ archiveDir, fsImpl = fs }) {
   const sessionCount = new Map();
   const adhoc = new Map(); // session id -> the ad-hoc directories naming it
   const countDir = (name, dir, ids) => {
+    const isAdhoc = ADHOC_DIR_RE.test(name);
     for (const id of ids) {
-      if (!ADHOC_DIR_RE.test(name)) { sessionCount.set(id, (sessionCount.get(id) || 0) + 1); continue; }
-      adhoc.set(id, [...(adhoc.get(id) || []), dir]);
+      if (isAdhoc) {
+        adhoc.set(id, [...(adhoc.get(id) || []), dir]);
+      } else {
+        sessionCount.set(id, (sessionCount.get(id) || 0) + 1);
+      }
     }
   };
   for (const runId of names) {
