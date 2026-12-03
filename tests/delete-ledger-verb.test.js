@@ -658,13 +658,16 @@ test('a relocation in an unanchored run dir logs nothing; a failed append adds o
   assert.match(r2.stderr, /^claude-tweaks: delete-ledger: decisions\.md append failed \(.+\) — hand-log the Item 2 AUTO line\n$/);
 });
 
-test('the run dir\'s own ledger is recognised through an aliased spelling of the path', async () => {
+test('the run dir\'s own ledger is recognised through an aliased spelling of the path', async (t) => {
   const root = gitRoot();
   const runDir = runDirFixture(root);
   const own = path.join(runDir, 'ledger.md');
   fs.writeFileSync(own, ledgerText('open'));
   const alias = path.join(fs.realpathSync(scratchDir('ct-delledger-alias-')), 'run-alias');
-  try { fs.symlinkSync(runDir, alias, 'dir'); } catch (e) { if (e.code === 'EPERM' || e.code === 'EACCES') return; throw e; }
+  try { fs.symlinkSync(runDir, alias, 'dir'); } catch (e) {
+    if (e.code === 'EPERM' || e.code === 'EACCES') { t.skip(`symlink creation denied (${e.code})`); return; }
+    throw e;
+  }
   const r = await runHookFull(['delete-ledger', '--run', runDir, '--ledger', path.join(alias, 'ledger.md')], { cwd: root });
   assert.match(r.stdout, /^claude-tweaks: ledger kept .* — 1 open row\(s\)\n$/);
   assert.strictEqual(fs.readFileSync(own, 'utf8'), ledgerText('open'));

@@ -105,7 +105,7 @@ test('AC1.1: close-out takes the ledger off the branch before its CI re-read', (
     /fast-forward/,
     /delete-ledger --run "\{run-dir\}"/,
     /commit only the tracked/,
-    /then `git -C "\{worktree\}" push origin HEAD:\{headRefName\}`/,
+    /then `git -C "\{worktree\}" push origin "HEAD:\{headRefName\}"`/,
     /Stop as `stopped: CI pending` only after a push that landed/,
     /\*\*Acceptance labeling first\*\*/,
     /Step 2 \(Mark ready\)/,

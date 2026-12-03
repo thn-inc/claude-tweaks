@@ -1160,6 +1160,8 @@ function runLedgerWorktree(state, cwd) {
 function runLedgerCheckout(state, cwd, runDir) {
   const worktree = runLedgerWorktree(state, cwd);
   if (!worktree || worktree !== ctxLib.priorWorktree(state) || state.worktree) return { worktree, holder: null };
+  // The run dir is passed as the lookup's cwd on purpose: the scan anchors on the main checkout found by walking up
+  // from it, which is always this run's own repository, whatever directory the verb was called from.
   const other = ctxLib.findRunsByWorktreePath(runDir, worktree, runDir).find((r) => !ctxLib.isAdHocRunDir(r.runDir));
   return other ? { worktree: null, holder: path.basename(other.runDir) } : { worktree, holder: null };
 }
@@ -1252,13 +1254,13 @@ async function runDeleteLedger(argv, deps) {
       await deps.stdout(`claude-tweaks: ledger kept — ${path.basename(runDir)}'s checkout is held by run ${holder}\n`);
       logItem2({ status: 'SKIP', text: `condition: this run's recorded checkout is held by run ${holder}, which is not finished → fallback: ledger kept` });
     } else if (!resolved.ok && resolved.reason === 'ambiguous') {
-      deps.stdout(`claude-tweaks: delete-ledger: ${resolved.candidates.length} candidate ledgers found, cannot pick one — pass --ledger <path> explicitly:\n${resolved.candidates.map((c) => `  ${c}`).join('\n')}\nLedger not deleted.\n`);
+      await deps.stdout(`claude-tweaks: delete-ledger: ${resolved.candidates.length} candidate ledgers found, cannot pick one — pass --ledger <path> explicitly:\n${resolved.candidates.map((c) => `  ${c}`).join('\n')}\nLedger not deleted.\n`);
       logLeftOnDisk('ambiguous');
     } else if (!resolved.ok && resolved.reason === 'rejected') {
-      deps.stdout(`claude-tweaks: delete-ledger: --ledger ${resolved.candidates[0]} rejected (${resolved.detail}) — ledger not deleted\n`);
+      await deps.stdout(`claude-tweaks: delete-ledger: --ledger ${resolved.candidates[0]} rejected (${resolved.detail}) — ledger not deleted\n`);
       logLeftOnDisk('rejected');
     } else if (!resolved.ok && resolved.reason === 'unattributable') {
-      deps.stdout(`claude-tweaks: delete-ledger: cannot attribute docs/plans ledgers to ${path.basename(runDir)} (${resolved.detail}) — pass --ledger <path> explicitly; ledger not deleted\n`);
+      await deps.stdout(`claude-tweaks: delete-ledger: cannot attribute docs/plans ledgers to ${path.basename(runDir)} (${resolved.detail}) — pass --ledger <path> explicitly; ledger not deleted\n`);
       logLeftOnDisk('unattributable');
     } else if (!resolved.ok) {
       // #3686: with no --ledger, an inherited-only docs/plans set is named here.
