@@ -2,7 +2,7 @@
 
 | # | Phase | Item | Status | Resolution |
 |---|-------|------|--------|------------|
-| 1 | build | SDD ruling — a parsed Review reply is JSON.parse-d twice (the suffix case three times), kept as is: ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | open | — |
+| 1 | build | SDD ruling — a parsed Review reply is JSON.parse-d twice (the suffix case three times), kept as is: ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | accepted | Ratified at the Review Console (auto-resolved at unattended): the double JSON.parse of a reply capped at 64 KiB is kept; the final reviewer judged it negligible |
 | 2 | review | Ownability (low) findings.js:44 — jsonText comment did not say why only the first line-starting { is tried or that two candidates must fail | fixed | Comment extended in b65a7f99d |
 | 3 | review | Test quality (low) findings.js:49 — column-0 candidate rule not pinned (a trimStart mutant passed) | fixed | Indented-object fixture added in b65a7f99d; red under the trimStart mutant |
 | 4 | review | Test quality (low) review.test.js:233 — no test for a broken json fence followed by a valid bare object | fixed | Broken-fence fixture added in b65a7f99d; red under a fence-fallback mutant |
