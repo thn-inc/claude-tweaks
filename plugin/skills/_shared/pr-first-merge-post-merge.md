@@ -215,7 +215,7 @@ for a human to apply after the merge.
 ### Step 4.2: Reconcile
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" reconcile --checks mirror,release,archive
+node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" reconcile --checks mirror,release,archive,ledger-residue
 ```
 
 Run with an explicit, generous timeout (150000ms+) so it stays foreground rather than
@@ -223,10 +223,10 @@ auto-backgrounding on the harness's default command timeout (#1543 — a full un
 was observed taking ~2 minutes, at or past that default, twice tripping it in one dispatch
 firing and once stranding a firing whose one-shot turn ended waiting on the backgrounded call).
 
-`--checks mirror,release,archive` scopes the sweep to what this step needs, plus `post-merge`, which `archive` requires and the check expansion adds. When Step 4.0b wrote its marker, `post-merge` skips this run; with no marker (exit 3) the run sits inside the 10-minute merge grace, so `post-merge` defers it and `archive` leaves it in place as `post-merge-pending`. The full
+`--checks mirror,release,archive,ledger-residue` scopes the sweep to what this step needs, plus `post-merge`, which `archive` requires and the check expansion adds. When Step 4.0b wrote its marker, `post-merge` skips this run; with no marker (exit 3) the run sits inside the 10-minute merge grace, so `post-merge` defers it and `archive` leaves it in place as `post-merge-pending`. The full
 unscoped default also runs `red-tip`/`reap`/`console` inline (and hands `archive-branches`/
 `remote-prune`/`ledger-residue`/`plan-refs` to the background pass), none of which this step's own next
-paragraph describes needing, and `remote-prune`'s inclusion is what forces the full
+paragraph describes needing (except `ledger-residue`, which this step's own `--checks` names), and `remote-prune`'s inclusion is what forces the full
 `--prune all-refs` fetch (`shared-fetch.js`) instead of the single-ref fetch a `mirror`-only
 request uses. Fast-forwards the mirror (the local integration branch — "mirror" and
 "local main" name the same object; this file uses "mirror" throughout since that is
@@ -249,6 +249,8 @@ would recreate an un-archived run dir holding one `decisions.md`. An archived ru
 construction not the stuck run (reconcile archives a never-rendered-console run only when its
 `staged/` holds nothing pending), so its own check is clean; the "other run dir(s)" line below
 targets that resolved path.
+
+`ledger-residue` runs after `archive` and opens a removal PR for a finished run's ledger still on the branch, this run's own included (its open rows are saved into the run dir first); a live or cited ledger is kept. When it opens one and `housekeeping-auto-merge` resolves `true`, follow `tidy/step-7-5-worktree-always.md`'s **Arm now** on that PR, its `--run` naming the path resolved above (the archive path when reconcile archived this run, never the moved `$PIPELINE_RUN_DIR`); otherwise report its number, and a kept ledger's reason.
 
 Decide whether **this run** is that stuck run by checking it directly — never from the reconcile
 summary, which sweeps every run dir in the main checkout and carries counts, not paths. This run

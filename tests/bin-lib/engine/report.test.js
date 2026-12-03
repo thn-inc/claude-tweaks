@@ -357,7 +357,8 @@ const baselineOf = (points, weightsDate = EXAMPLE_WEIGHTS.measured) => {
     thin: points.length < THIN_BELOW, skipped: [],
     records: points.map((p, i) => ({
       record: i + 1, pr: i + 1, mergedAt: at(0), runId: `r${i}`, sessionId: `s${i}`, points: p,
-      tokens: { sonnet: { input: 0, output: 1, cacheWrite: 0, cacheRead: 0 } }, unweighted: [],
+      tokens: { sonnet: { input: 0, output: 1, cacheWrite: 0, cacheRead: 0 } }, unattributedTokens: {},
+      sessionRuns: 1, attributedPoints: p, unattributedPoints: 0, unweighted: [],
     })),
   };
   assert.deepStrictEqual(validateBaseline(obj).errors || [], []);
@@ -1005,4 +1006,49 @@ test('report still writes nothing and makes GET calls only, with the new files p
     const method = c.args.indexOf('--method');
     assert.ok(method === -1 || c.args[method + 1] === 'GET');
   }
+});
+
+// ---- the credential-wait measure (#6457) ----
+const CRED_ROW = (r, g, k) => `credential waits with the hub reachable: ${r} (with the hub unreachable: ${g}; items the loop took under the hub's identity: ${k})`;
+const NOT_MEASURED = "credential waits: not measured, the loop took no item under the hub's identity";
+const credWait = (minutes, agent, fields = {}) => ev('waiting', { item: 1, reason: 'setup', cause: 'credential', ...(agent ? { agent } : {}), at: at(minutes), ...fields });
+const identityAt = (minutes) => ({ 'github-identity.json': JSON.stringify({ v: 1, source: 'hub', chosenAt: at(minutes) }) });
+
+test('AC13.1: engine report counts credential waits by the agent\'s word and the loop\'s items after chosenAt, within the period', async () => {
+  const DAY = 24 * 60;
+  // Hand count, chosenAt at minute 10: items taken at 0 (before chosenAt), 20 and 30 are in the period, so K is 2.
+  // Credential waits: 5 ok (before chosenAt), 15 ok and 16 silent (reachable: 2), 25 and 26 hub-unreachable
+  // (unreachable: 2), 29 days ok (after the period's end). The setup wait at 27 names no cause.
+  const events = [
+    planned(1, 0), planned(2, 20), planned(3, 30),
+    credWait(5, 'ok'), credWait(15, 'ok'), credWait(16, 'silent'), credWait(25, 'hub-unreachable'), credWait(26, 'hub-unreachable'),
+    ev('waiting', { item: 1, reason: 'setup', at: at(27) }),
+    credWait(29 * DAY, 'ok'),
+  ];
+  const r = await runOnce(engineFolder({ 'events.jsonl': text(events), ...identityAt(10) }));
+  assert.strictEqual(r.code, 0);
+  const lines = r.text.split('\n');
+  assert.strictEqual(lines[lines.findIndex((l) => l.startsWith('named by the maintainer, not counted above')) + 1], CRED_ROW(2, 2, 2));
+});
+
+test('credential measure: a wait after chosenAt but before the period\'s first loop item is not counted (the later of the two)', async () => {
+  // chosenAt at minute 0, the period starts at the first loop item (10): the wait at 5 is outside, the wait at 15 inside
+  const events = [planned(1, 10), planned(2, 20), credWait(5, 'ok'), credWait(15, 'ok')];
+  const r = await runOnce(engineFolder({ 'events.jsonl': text(events), ...identityAt(0) }));
+  assert.strictEqual(r.code, 0);
+  const lines = r.text.split('\n');
+  assert.strictEqual(lines[lines.findIndex((l) => l.startsWith('named by the maintainer, not counted above')) + 1], CRED_ROW(1, 0, 2));
+});
+
+test('AC13.1 (K is 0): with no item taken under the hub\'s identity the line is not measured', async () => {
+  const events = [planned(1, 0), credWait(15, 'ok')];
+  const r = await runOnce(engineFolder({ 'events.jsonl': text(events), ...identityAt(10) }));
+  assert.ok(r.text.includes(NOT_MEASURED), r.text);
+  assert.ok(!r.text.includes('credential waits with the hub reachable'));
+});
+
+test('credential measure: the keychain identity (no chosenAt) measures nothing', async () => {
+  const events = [planned(1, 0), planned(2, 20), credWait(15, 'ok')];
+  const r = await runOnce(engineFolder({ 'events.jsonl': text(events) }));
+  assert.ok(r.text.includes(NOT_MEASURED), r.text);
 });

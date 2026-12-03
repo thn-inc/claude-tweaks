@@ -1,7 +1,8 @@
 'use strict';
 // The engine's reads and writes of an issue and a pull request beyond the claim (#6388). Every call goes through
-// `github.api` (claim.js's createGithub), which never throws and returns { stdout, failure, status, error? }: a failed
-// read is thrown here as claim.GithubError, a failed write is returned as { ok: false, detail }.
+// `github.api` (claim.js's createGithub), which returns { stdout, failure, status, error? }: a failed read is thrown
+// here as claim.GithubError, a failed write is returned as { ok: false, detail }. `github.api` throws
+// NoCredentialError (no usable token, GitHub's 401 or the integration 403), which passes through to the item runner.
 const { GithubError } = require('./claim');
 const { oneLine } = require('./files');
 const { normalizeLabelNames } = require('../issues/record-vocabulary');

@@ -5,6 +5,7 @@ files:
   - plugin/bin/lib/stage-item/ledger.js
   - plugin/skills/ledger/SKILL.md
   - plugin/skills/review/step3-routing.md
+  - plugin/skills/wrap-up/review-console.md
   - tests/deferral-gate-conformance.test.js
 ---
 
@@ -53,11 +54,12 @@ files:
 - **URL:** `plugin/skills/_shared/ledger-format.md` → "Resolve Gate (Nothing-Left-Behind)"
 - **Action:** The next ledger resolve that reads this ledger finds the `open` row and drills it in Phase 2 per item: fix, Defer/Keep with a valid reason, or Accept/Drop.
 - **Should feel:** The finding gets a second, honest decision instead of disappearing.
-- **Should understand:** The refusal runs after the current run's resolve gate. So within the run, `review-console.md` step 13 only keeps the ledger file in place, with a `SKIP` naming the `open` row. The reopened row does not block the current run.
-- **Red flags:** The ledger file deleted at step 13's Ledger close-out (or the execution step's item 2) while an `open` row remains.
+- **Should understand:** The refusal runs after the current run's resolve gate. So within the run, `review-console.md` step 13's `hooks.js delete-ledger` moves the ledger to `{run-dir}/ledger.md` (`relocated`) instead of deleting it, the reopened row still `open` there, and the verb logs the one `Cleanup item 2` line. The reopened row does not block the current run, and it does not ride the PR to `main` (#5637).
+- **Red flags:** The ledger deleted outright at step 13's Ledger close-out (or the execution step's item 2) while an `open` row remains, instead of `relocated` into the run directory. A merged branch that still carries the ledger in `docs/plans/` because its row was `open`.
 
 ## Origin
 - Created during the build of #4772 (settle refused review-followup- proposals in the open-items ledger), run `2026-11-01T182343-record-4772`.
 - Steps 1, 3 and 4 describe existing behavior. Step 2 is what this build changed: the reopen used to cover only `staged/ledger-record-*.md` and keyed on the filename prefix. It now keys on the exact staged path named in a `deferred` row's Resolution, spec-qualified in multi-spec runs.
 - Updated during the build of #4439, run `2026-11-03T204945-record-4439`: step 2's status write now goes through `hooks.js ledger-row`. The verb holds the ledger lock and enforces the three reopen conditions, so a refused write is the existing "write fails" case. See `docs/journeys/record-or-settle-a-ledger-row-from-a-worktree-4439.md`.
+- Updated during wrap-up of #5637, run `2026-12-02T180940-spec-5637`: step 4's close-out no longer keeps a ledger with an `open` row on the branch with a `SKIP`; `delete-ledger` relocates it to `{run-dir}/ledger.md`. `wrap-up/review-console.md` (step 13) added to `files:`.
 - Related: `docs/journeys/close-a-run-whose-ledger-holds-an-incomplete-deferral-3327.md` (the incomplete-deferral rule this sits beside) and `docs/journeys/recover-a-queue-write-the-unattended-console-could-not-file-4170.md` (the failed-create path a refusal is distinct from).

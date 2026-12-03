@@ -109,7 +109,7 @@ invoke the same procedure.
 
 ## On stop (option 3)
 
-Halt before applying. Leave the run directory intact. User resumes with `/claude-tweaks:wrap-up resume` (re-reads the same run directory and re-presents the console).
+Halt before applying. Leave the run directory intact. The stop skips cleanup item 2, so the verb logs the one item-2 line only if a resumed run reaches it: log one `SKIP` now via `log-decision.js` (`--step "Cleanup item 2"`) naming the stop, and that resumed run writes nothing further. User resumes with `/claude-tweaks:wrap-up resume` (re-reads the same run directory and re-presents the console).
 
 The stop record is what makes a created standalone run resumable: the SessionEnd hook never stamps a created standalone dir (no owning session, so `fallback`), so `resume-halted-run.md` finds it by the `Review Console: terminal decision stop` line below plus `createdBy: "wrap-up-standalone"` with `status: active`. Write that line before halting, so it exists when the session ends.
 

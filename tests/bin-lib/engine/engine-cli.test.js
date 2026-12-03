@@ -39,14 +39,15 @@ test('a hand run with no usable allowance file waits instead of refusing: missin
   }
 });
 
-test('AC9.1: when an engine already runs, engine once #N prints exactly one line and exits', async (t) => {
+test('AC9.1: when an engine already runs, engine once #N prints the added line, then exactly one line, and exits', async (t) => {
   const w = world(t);
   w.alivePids.add(7777);
   assert.strictEqual(lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) }).held, true);
   const { deps, out } = cli(w);
   const code = await engine.run(['once', '#7'], deps);
   assert.strictEqual(code, 0);
-  assert.deepStrictEqual(out, ['handed to the running engine (since 10:00) · it is next in acme/widgets · watch it with `engine status`\n']);
+  // the first line is the one that says the repository was added to the list (#6457)
+  assert.deepStrictEqual(out, ["engine: acme/widgets was added to the engine's list (repositories.json); cc-router's agent now brings a token for it.\n", 'handed to the running engine (since 10:00) · it is next in acme/widgets · watch it with `engine status`\n']);
   const requests = fs.readdirSync(path.join(w.dir, 'requests'));
   assert.strictEqual(requests.length, 1);
   assert.deepStrictEqual(JSON.parse(readText(path.join(w.dir, 'requests', requests[0]))), { repo: SLUG, numbers: [7] });
@@ -56,14 +57,15 @@ test('AC9.1: when an engine already runs, engine once #N prints exactly one line
   assert.ok(fs.existsSync(path.join(w.dir, 'lock')), 'the running engine keeps its lock');
 });
 
-test('engine once with no item while an engine runs prints one line and exits', async (t) => {
+test('engine once with no item while an engine runs prints the added line, then one line, and exits', async (t) => {
   const w = world(t);
   w.alivePids.add(7777);
   lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) });
   const { deps, out } = cli(w);
   assert.strictEqual(await engine.run(['once'], deps), 0);
-  assert.strictEqual(out.length, 1);
-  assert.ok(/^an engine is already running on this machine \(since 10:00\)/.test(out[0]) && out[0].endsWith('\n'));
+  assert.strictEqual(out.length, 2); // the added line (#6457), then the one line
+  assert.ok(out[0].startsWith("engine: acme/widgets was added to the engine's list"), out[0]);
+  assert.ok(/^an engine is already running on this machine \(since 10:00\)/.test(out[1]) && out[1].endsWith('\n'));
   assert.ok(!fs.existsSync(path.join(w.dir, 'requests')), 'no request without an item');
 });
 
@@ -360,7 +362,7 @@ test('pending events are replayed before any item is taken; a damaged checkpoint
     fs.writeFileSync(path.join(w2.dir, 'items', 'aab-2', 'checkpoint.json'), bytes);
     const d = cli(w2);
     assert.strictEqual(await engine.run(['once'], d.deps), 1);
-    assert.deepStrictEqual(d.out.slice(1).map((l) => l.startsWith('aab-2: ')), [true], text(d.out));
+    assert.deepStrictEqual(d.out.slice(2).map((l) => l.startsWith('aab-2: ')), [true], text(d.out));
   }
 });
 
@@ -655,5 +657,290 @@ test('realDeps carries every seam run uses, and the verbs are a table', () => {
     assert.ok(Object.hasOwn(engine.VERBS, v), v);
     assert.strictEqual(typeof engine.VERBS[v].run, 'function', v);
     assert.strictEqual(typeof engine.VERBS[v].usage, 'string', v);
+  }
+});
+
+// #6457: a client is made for one repository (its slug), or is a router that makes one per repository on use; none is made
+// without the engine's folder, or the hub path would silently run the keychain's.
+test('every client the engine makes is for one repository or is a router', async (t) => {
+  const paths = require(path.join(LIB, 'engine', 'paths'));
+  const pause = require(path.join(LIB, 'engine', 'pause'));
+  const SLUG2 = 'acme/gadgets';
+  const owned = (w, made) => (o) => { made.push(o); return cli(w).deps.createGithub(o); }; // the world's client for that repository
+  const check = (made, w, label) => {
+    assert.ok(made.length > 0, `${label}: a client was made`);
+    for (const o of made) {
+      assert.strictEqual(o.dir, w.dir, `${label}: the engine's folder`);
+      assert.ok(o.slug === null || /^[^/]+\/[^/]+$/.test(o.slug), `${label}: ${JSON.stringify(o.slug)}`);
+    }
+  };
+
+  // once: one client, for the item's repository
+  const w1 = world(t);
+  w1.queue.push(edit());
+  const m1 = [];
+  const c1 = cli(w1, { createGithub: owned(w1, m1) });
+  assert.strictEqual(await engine.run(['once', '#7'], c1.deps), 0, text(c1.out));
+  check(m1, w1, 'once');
+  assert.deepStrictEqual(m1.map((o) => o.slug), [SLUG], 'once: exactly one client, for the one repository');
+
+  // a paused once with the engine's own pause comment still to land: the client is for the pause's repository
+  const w2 = world(t);
+  paths.addRepository(w2.dir, SLUG);
+  pause.createPause(w2.dir, { by: 'engine', now: false, at: '2026-11-30T09:00:00.000Z', reason: 'silence', item: `${SLUG}#7`, step: 'build · implement', outputs: '/x/workers', commented: false });
+  const m2 = [];
+  await engine.run(['once'], cli(w2, { createGithub: owned(w2, m2) }).deps);
+  check(m2, w2, 'pause retry');
+  assert.deepStrictEqual(m2.map((o) => o.slug), [SLUG]);
+
+  // period: a router, which makes the client of the repository the first call names, on use
+  const w3 = world(t);
+  const period = require(path.join(LIB, 'engine', 'period'));
+  period.writePeriod(w3.dir, { v: 1, phase: 0, answers: [{ answer: 'keep', at: new Date(w3.now).toISOString(), carriedOut: false }], phase1: { record: 6, pr: 9, url: `https://github.com/${SLUG}/pull/9`, mergeCommit: null, release: null, sessionAt: null } });
+  const m3 = [];
+  const c3 = cli(w3, { createGithub: owned(w3, m3) });
+  assert.strictEqual(await engine.run(['period'], c3.deps), 1, text(c3.out)); // the period has no loop item yet
+  check(m3, w3, 'period');
+  assert.deepStrictEqual([...new Set(m3.map((o) => o.slug))], [SLUG], 'period: the client of the repository its call names');
+
+  // report: a client for each repository the period's events name
+  const w4 = world(t);
+  const lines = readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'events.jsonl')).split('\n').filter(Boolean);
+  const planned = JSON.parse(lines[0]); // the example's one loop item, and a second loop item of another repository
+  const events = lines.map((l) => ({ ...JSON.parse(l), repo: SLUG }));
+  events.splice(1, 0, { ...planned, key: '5b2c…', item: 7099, repo: SLUG2 });
+  fs.writeFileSync(path.join(w4.dir, 'events.jsonl'), `${events.map((e) => JSON.stringify(e)).join('\n')}\n`);
+  const m4 = [];
+  assert.strictEqual(await engine.run(['report'], cli(w4, { createGithub: owned(w4, m4) }).deps), 0);
+  check(m4, w4, 'report');
+  assert.deepStrictEqual(m4.map((o) => o.slug).sort(), [SLUG2, SLUG].sort(), 'report: one client for each repository');
+});
+
+// ---- engine identity hub | keychain (#6457, Task 9) ----
+const identityPaths = require(path.join(LIB, 'engine', 'paths'));
+const identityCp = require(path.join(LIB, 'engine', 'checkpoint'));
+const EXAMPLES_DIR = path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples');
+const exampleOf = (name) => JSON.parse(readText(path.join(EXAMPLES_DIR, name)));
+// A keychain that answers `code` to the one `security` call; every other call goes to the world.
+const withKeychain = (w, code, calls = []) => (file, args, o) => {
+  if (file === '/usr/bin/security') { calls.push(args); return { code, signal: null, stdout: '', stderr: '', error: null }; }
+  return w.exec(file, args, o);
+};
+// Every file under `dir` with its bytes, recursively.
+function listing(dir) {
+  const out = {};
+  const walk = (d) => {
+    for (const name of fs.readdirSync(d).sort()) {
+      const p = path.join(d, name);
+      if (fs.lstatSync(p).isDirectory()) { out[`${path.relative(dir, p)}/`] = null; walk(p); } else out[path.relative(dir, p)] = fs.readFileSync(p, 'utf8');
+    }
+  };
+  walk(dir);
+  return out;
+}
+const isoZ = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+const hhmmOf = (ms) => new Date(ms).toISOString().slice(11, 16);
+const writeAgentReport = (w, { writtenAt = isoZ(w.now - 60000), machine = 'enrolled' } = {}) => {
+  fs.mkdirSync(identityPaths.tokensDir(w.dir), { recursive: true });
+  fs.writeFileSync(identityPaths.reportFile(w.dir), JSON.stringify({ ...exampleOf('github-token-report.json'), writtenAt, machine, repos: {} }));
+};
+const identityRun = async (w, args, extra = {}) => {
+  const c = cli(w, { exec: withKeychain(w, 44), ...extra });
+  const code = await engine.run(['identity', ...args], c.deps);
+  return { code, out: c.out, state: c.state };
+};
+const WAITING = "engine: waiting for cc-router's agent to report (it looks once a minute) …\n";
+const NOT_CHANGED = ' The identity was not changed.\n';
+
+test('AC9.1: engine identity hub writes the identity file and names every repository on the list, or says the list is empty', async (t) => {
+  const w = world(t);
+  writeAgentReport(w);
+  fs.writeFileSync(path.join(w.dir, 'repositories.json'), JSON.stringify(['acme/widgets', 'acme/gadgets']));
+  const calls = [];
+  const r = await identityRun(w, ['hub'], { exec: withKeychain(w, 44, calls) });
+  assert.strictEqual(r.code, 0, text(r.out));
+  assert.deepStrictEqual(JSON.parse(readText(identityPaths.identityFile(w.dir))), { v: 1, source: 'hub', chosenAt: new Date(w.now).toISOString() });
+  assert.deepStrictEqual(r.out, [
+    `github identity: the hub. cc-router's agent (reported ${hhmmOf(w.now - 60000)}) now asks the hub for a token for each repository on the engine's list:\n`,
+    '  acme/widgets\n', '  acme/gadgets\n', 'Type engine status in a minute to see what came.\n',
+  ]);
+  assert.deepStrictEqual(calls, [['find-generic-password', '-s', 'claude-tweaks-engine-github']], 'the keychain was asked once, without -w');
+  assert.deepStrictEqual(r.state.slept, []);
+  // a second choice keeps the file, chosenAt unchanged
+  const before = readText(identityPaths.identityFile(w.dir));
+  w.tick(5 * 60000);
+  writeAgentReport(w);
+  assert.strictEqual((await identityRun(w, ['hub'])).code, 0);
+  assert.strictEqual(readText(identityPaths.identityFile(w.dir)), before);
+  // an empty list
+  const w2 = world(t);
+  writeAgentReport(w2);
+  const r2 = await identityRun(w2, ['hub']);
+  assert.strictEqual(r2.code, 0);
+  assert.strictEqual(r2.out.length, 2);
+  assert.strictEqual(r2.out[1], "No repository is on the engine's list yet: type engine check in a checkout.\n");
+});
+
+test('AC9.2: each of the six refusals leaves the folder byte-identical and prints its line', async (t) => {
+  const cases = [
+    ['keychain holds', (w) => writeAgentReport(w), 0, 'engine: the keychain holds a fixed token (claude-tweaks-engine-github). A machine has one identity: remove that item first. The identity was not changed.\n'],
+    ['keychain cannot be asked', (w) => writeAgentReport(w), 1, `engine: the keychain could not be asked whether it holds a fixed token.${NOT_CHANGED}`],
+    ['no report', () => {}, 44, null],
+    ['not enrolled', (w) => writeAgentReport(w, { machine: 'no-hub-token' }), 44, `engine: this machine is not enrolled with the hub: run cc hub enrol.${NOT_CHANGED}`],
+    ['engine running', (w) => { w.alivePids.add(7777); lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) }); writeAgentReport(w); }, 44, `engine: an engine is running on this machine (since 10:00). Stop it first; the identity was not changed.\n`],
+    ['item held', (w) => {
+      writeAgentReport(w);
+      const i = path.join(w.dir, 'items', 'widgets-7');
+      fs.mkdirSync(i, { recursive: true });
+      identityCp.writeCheckpoint(i, { ...exampleOf('checkpoint.json'), item: 'acme/widgets#7' }, () => new Date(w.now));
+    }, 44, `engine: 1 item is held on this machine (acme/widgets #7). Finish or stop them first, under the identity they were started with. If that cannot be done, docs/engine-setup.md says how to let an item go by hand ("Items that cannot be finished").${NOT_CHANGED}`],
+  ];
+  for (const [name, setup, keychain, line] of cases) {
+    const w = world(t);
+    setup(w);
+    const before = listing(w.dir);
+    const r = await identityRun(w, ['hub'], { exec: withKeychain(w, keychain), sleep: async (ms) => { w.tick(ms); } });
+    assert.strictEqual(r.code, 1, `${name}: ${text(r.out)}`);
+    if (line !== null) assert.deepStrictEqual(r.out, [line], name);
+    else {
+      assert.deepStrictEqual(r.out, [WAITING, `engine: cc-router's agent has never reported on this machine: it is not installed, or it is older than the release that brings engine tokens. Update cc-router, then cc agent install.${NOT_CHANGED}`], name);
+    }
+    assert.deepStrictEqual(listing(w.dir), before, `${name}: the folder is byte-identical`);
+  }
+  // a damaged checkpoint's folder is named by its folder name; repositories are joined by a semicolon
+  const w = world(t);
+  writeAgentReport(w);
+  for (const [name, item] of [['widgets-7', 'acme/widgets#7'], ['widgets-9', 'acme/widgets#9'], ['gadgets-3', 'acme/gadgets#3']]) {
+    const i = path.join(w.dir, 'items', name);
+    fs.mkdirSync(i, { recursive: true });
+    identityCp.writeCheckpoint(i, { ...exampleOf('checkpoint.json'), item }, () => new Date(w.now));
+  }
+  fs.mkdirSync(path.join(w.dir, 'items', 'broken-1'));
+  fs.writeFileSync(path.join(w.dir, 'items', 'broken-1', 'checkpoint.json'), '{');
+  const r = await identityRun(w, ['hub']);
+  assert.ok(r.out[0].startsWith('engine: 4 items are held on this machine (broken-1; acme/gadgets #3; acme/widgets #7, #9). Finish or stop'), r.out[0]);
+});
+
+test('AC9.3: engine identity keychain removes the file and prints its line, also when the keychain holds no item', async (t) => {
+  const w = world(t);
+  fs.writeFileSync(identityPaths.identityFile(w.dir), JSON.stringify(exampleOf('github-identity.json')));
+  const empty = await identityRun(w, ['keychain'], { exec: withKeychain(w, 44) });
+  assert.strictEqual(empty.code, 0);
+  assert.deepStrictEqual(empty.out, ['github identity: the keychain. It holds no fixed token (claude-tweaks-engine-github), so the engine has no GitHub identity on this machine until one is stored there.\n']);
+  assert.ok(!fs.existsSync(identityPaths.identityFile(w.dir)));
+  fs.writeFileSync(identityPaths.identityFile(w.dir), JSON.stringify(exampleOf('github-identity.json')));
+  const held = await identityRun(w, ['keychain'], { exec: withKeychain(w, 0) });
+  assert.strictEqual(held.code, 0);
+  assert.deepStrictEqual(held.out, ['github identity: the keychain. The engine uses its fixed token (claude-tweaks-engine-github).\n']);
+  assert.ok(!fs.existsSync(identityPaths.identityFile(w.dir)));
+  // with no file already: the same line, still exit 0
+  assert.strictEqual((await identityRun(w, ['keychain'], { exec: withKeychain(w, 0) })).code, 0);
+});
+
+test('AC10.1, AC10.2: engine identity hub waits for the agent\'s report: it succeeds when a fresh enrolled report appears within 90 s, prints the never-reported line with none, and the stopped-reporting line for a report older than 3 minutes', async (t) => {
+  const w = world(t);
+  let sleeps = 0;
+  const r = await identityRun(w, ['hub'], { sleep: async (ms) => { w.tick(ms); if (++sleeps === 5) writeAgentReport(w, { writtenAt: isoZ(w.now) }); } });
+  assert.strictEqual(r.code, 0, text(r.out));
+  assert.strictEqual(sleeps, 5);
+  assert.strictEqual(r.out.filter((l) => l === WAITING).length, 1);
+  assert.ok(r.out[1].startsWith('github identity: the hub.'), text(r.out));
+  assert.ok(fs.existsSync(identityPaths.identityFile(w.dir)));
+  // never: the clock runs 90 s, a second a sleep
+  const w2 = world(t);
+  const slept = [];
+  const r2 = await identityRun(w2, ['hub'], { sleep: async (ms) => { slept.push(ms); w2.tick(ms); } });
+  assert.strictEqual(r2.code, 1);
+  assert.strictEqual(slept.length, 90);
+  assert.ok(slept.every((ms) => ms === 1000));
+  assert.ok(r2.out[1].startsWith("engine: cc-router's agent has never reported on this machine"), text(r2.out));
+  assert.ok(!fs.existsSync(identityPaths.identityFile(w2.dir)));
+  // stale: a report older than 3 minutes that no sleep refreshes
+  const w3 = world(t);
+  const stale = isoZ(w3.now - 10 * 60000);
+  writeAgentReport(w3, { writtenAt: stale });
+  const r3 = await identityRun(w3, ['hub'], { sleep: async (ms) => { w3.tick(ms); } });
+  assert.strictEqual(r3.code, 1);
+  assert.deepStrictEqual(r3.out, [WAITING, `engine: cc-router's agent stopped reporting at ${hhmmOf(Date.parse(stale))}: cc agent ensure starts it.${NOT_CHANGED}`]);
+  assert.ok(!fs.existsSync(identityPaths.identityFile(w3.dir)));
+});
+
+test('engine identity keychain refuses while an engine runs or an item is held, and leaves the identity file in place', async (t) => {
+  const present = (w) => fs.writeFileSync(identityPaths.identityFile(w.dir), JSON.stringify(exampleOf('github-identity.json')));
+  const cases = [
+    ['engine running', (w) => { w.alivePids.add(7777); lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) }); }, 'engine: an engine is running on this machine (since 10:00). Stop it first; the identity was not changed.\n'],
+    ['item held', (w) => {
+      const i = path.join(w.dir, 'items', 'widgets-7');
+      fs.mkdirSync(i, { recursive: true });
+      identityCp.writeCheckpoint(i, { ...exampleOf('checkpoint.json'), item: 'acme/widgets#7' }, () => new Date(w.now));
+    }, 'engine: 1 item is held on this machine (acme/widgets #7). Finish or stop them first, under the identity they were started with. If that cannot be done, docs/engine-setup.md says how to let an item go by hand ("Items that cannot be finished"). The identity was not changed.\n'],
+  ];
+  for (const [name, setup, line] of cases) {
+    const w = world(t);
+    present(w);
+    setup(w);
+    const before = listing(w.dir);
+    const r = await identityRun(w, ['keychain'], { exec: withKeychain(w, 44) });
+    assert.strictEqual(r.code, 1, `${name}: ${text(r.out)}`);
+    assert.deepStrictEqual(r.out, [line], name);
+    assert.deepStrictEqual(listing(w.dir), before, `${name}: the folder is byte-identical`);
+    assert.ok(fs.existsSync(identityPaths.identityFile(w.dir)), name);
+  }
+});
+
+test('engine identity refuses when the items folder cannot be read: only a missing one means nothing is held', async (t) => {
+  const line = `engine: the items folder in the engine's folder cannot be read, so it is not known whether an item is held.${NOT_CHANGED}`;
+  for (const which of ['hub', 'keychain']) {
+    const w = world(t);
+    writeAgentReport(w);
+    if (which === 'keychain') fs.writeFileSync(identityPaths.identityFile(w.dir), JSON.stringify(exampleOf('github-identity.json')));
+    fs.writeFileSync(path.join(w.dir, 'items'), 'not a folder'); // readdir fails with ENOTDIR, not ENOENT
+    const before = listing(w.dir);
+    // mutation: heldItems returning [] for any failure -> exit 0 and the identity changed
+    const r = await identityRun(w, [which], { exec: withKeychain(w, 44) });
+    assert.strictEqual(r.code, 1, `${which}: ${text(r.out)}`);
+    assert.deepStrictEqual(r.out, [line], which);
+    assert.deepStrictEqual(listing(w.dir), before, `${which}: the folder is byte-identical`);
+  }
+});
+
+test('a plain file under items/ is not a held item', async (t) => {
+  const w = world(t);
+  writeAgentReport(w);
+  fs.mkdirSync(path.join(w.dir, 'items'), { recursive: true });
+  fs.writeFileSync(path.join(w.dir, 'items', 'notes.txt'), 'x');
+  const r = await identityRun(w, ['hub']);
+  assert.strictEqual(r.code, 0, text(r.out));
+});
+
+test('engine identity keychain says so when the keychain could not be asked', async (t) => {
+  const w = world(t);
+  fs.writeFileSync(identityPaths.identityFile(w.dir), JSON.stringify(exampleOf('github-identity.json')));
+  const r = await identityRun(w, ['keychain'], { exec: withKeychain(w, 1) });
+  assert.strictEqual(r.code, 0);
+  assert.deepStrictEqual(r.out, ['github identity: the keychain. The keychain could not be asked whether it holds a fixed token (claude-tweaks-engine-github).\n']);
+  assert.ok(!fs.existsSync(identityPaths.identityFile(w.dir)));
+});
+
+test('engine identity hub says when the engine\'s list of repositories cannot be read, not that it is empty', async (t) => {
+  const w = world(t);
+  writeAgentReport(w);
+  fs.writeFileSync(path.join(w.dir, 'repositories.json'), '{ not json');
+  const r = await identityRun(w, ['hub']);
+  assert.strictEqual(r.code, 0, text(r.out));
+  assert.ok(fs.existsSync(identityPaths.identityFile(w.dir)));
+  assert.strictEqual(r.out.length, 2, text(r.out));
+  assert.strictEqual(r.out[1], "The engine's list of repositories cannot be read: fix or remove repositories.json in the engine's folder, then type engine check in a checkout.\n");
+  assert.ok(!text(r.out).includes('No repository is on'));
+});
+
+test('engine identity with no argument or another word prints its usage and exits 2', async (t) => {
+  for (const args of [[], ['other'], ['hub', 'keychain'], ['HUB']]) {
+    const w = world(t);
+    const before = listing(w.dir);
+    const r = await identityRun(w, args);
+    assert.strictEqual(r.code, 2, JSON.stringify(args));
+    assert.deepStrictEqual(r.out, ['usage: engine identity hub|keychain\n']);
+    assert.deepStrictEqual(listing(w.dir), before);
   }
 });

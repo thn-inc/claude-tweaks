@@ -45,6 +45,7 @@ const { collapse, faultText } = files;
 const paths = require('./lib/engine/paths');
 const events = require('./lib/engine/events');
 const claim = require('./lib/engine/claim');
+const identity = require('./lib/engine/identity');
 const checkpoint = require('./lib/engine/checkpoint');
 const shapes = require('./lib/engine/shapes');
 const report = require('./lib/engine/report');
@@ -114,7 +115,7 @@ const realDeps = {
   cwd: () => process.cwd(),
   env: process.env,
   exec: execRun,
-  createGithub: ({ host }) => claim.createGithub({ host }),
+  createGithub: ({ host, slug = null, dir = null }) => claim.createGithub({ host, slug, dir }),
   pid: process.pid,
   bootId: () => lock.bootId({ exec: (cmd, args) => { const r = execRun(cmd, args, { env: childEnv(process.env) }); if (r.code !== 0) throw new Error('no boot id'); return r.stdout; } }),
   alive: alivePid,
@@ -138,6 +139,10 @@ function checkoutOrigin(deps) {
   if (remote.code !== 0) return null;
   return gateOriginRepo(String(remote.stdout).trim(), { env: deps.env });
 }
+
+// The line `engine once` and `engine check` print when they add the repository they are typed in to repositories.json.
+const TOKEN_WAIT_STOPPED = new Error('the wait for a GitHub token was stopped by a signal');
+const addedLine = (slug) => `engine: ${collapse(slug, 100)} was added to the engine's list (repositories.json); cc-router's agent now brings a token for it.`;
 
 async function once(args, deps) {
   const out = (line) => deps.stdout(`${line}\n`); // external text is collapsed where it is put in
@@ -163,7 +168,7 @@ async function once(args, deps) {
   try {
     held = take();
     if (!held.held) {
-      paths.addRepository(dir, slug); // a hand-over adds its repository too: the running loop reads its card from the next cycle
+      if (paths.addRepository(dir, slug)) out(addedLine(slug)); // a hand-over adds its repository too: the running loop reads its card from the next cycle
       const since = hhmm(held.owner && held.owner.since);
       if (numbers.length === 0) { out(`an engine is already running on this machine (since ${since}) · it goes on with what it holds · watch it with \`engine status\``); return 0; }
       const file = lock.writeRequest({ dir, request: { repo: slug, numbers, ...(host === HUB ? {} : { host }) }, now: deps.now });
@@ -175,6 +180,21 @@ async function once(args, deps) {
       fs.rmSync(file, { force: true }); // it let go in the meantime: this process is the engine, and names the items itself
     }
   } catch (err) { out(collapse(err.message, 300)); return 1; }
+
+  // The repository is listed and said first, then the hub's token is waited for (up to 90 s); whatever comes, the item runs: a
+  // token still missing is then the item's own credential wait.
+  // A signal in the wait stops it: the sleep ends at once and the next poll throws TOKEN_WAIT_STOPPED, so the lock is let go.
+  const waitStop = new AbortController();
+  let waitStoppedBy = null;
+  const offWait = deps.onSignal && identity.read(dir).source === 'hub' ? deps.onSignal((name) => { waitStoppedBy = name; waitStop.abort(); }) : () => {}; // only a hub run waits
+  try {
+    if (paths.addRepository(dir, slug)) out(addedLine(slug));
+    await identity.awaitToken({ dir, host, slug, now: deps.now, out, sleep: async (ms) => { await deps.sleep(ms, waitStop.signal); if (waitStop.signal.aborted) throw TOKEN_WAIT_STOPPED; } });
+  } catch (err) {
+    try { lock.release({ dir, pid: deps.pid, bootId: boot, nonce: held.nonce }); } catch { /* a lock that is not ours any more is not ours to remove */ }
+    if (err === TOKEN_WAIT_STOPPED) return SIGNAL_CODES[waitStoppedBy] || 130;
+    throw err;
+  } finally { offWait(); }
 
   let code = 0;
   let named = numbers;
@@ -243,8 +263,9 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
   const githubs = new Map();
   const githubFor = (repo) => {
     const h = hosts.get(repo) || HUB;
-    if (!githubs.has(h)) githubs.set(h, deps.createGithub({ host: h }));
-    return githubs.get(h);
+    const key = `${h} ${repo}`;
+    if (!githubs.has(key)) githubs.set(key, deps.createGithub({ host: h, slug: repo, dir }));
+    return githubs.get(key);
   };
   const settled = new Set(); // items whose run ended for something only a person can settle, or that are done this run
   const waiting = new Set(); // items that wait for room: tried again once a minute
@@ -342,7 +363,9 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
     const quiet = again.delete(key) || Boolean(loop && loop.quiet(key));
     const result = await runItem({
       ctx: {
-        github: githubFor(item.repo), slug: item.repo, number: item.number, dir, account, runId: claim.mintRunId(item.number, deps.now), now: deps.now,
+        // made when runItem reads it: a saved name createGithub refuses is runItem's one "cannot be worked" line, never a throw here
+        get github() { return githubFor(item.repo); },
+        slug: item.repo, number: item.number, dir, account, runId: claim.mintRunId(item.number, deps.now), now: deps.now,
         mode: item.named ? 'named' : 'loop', process: proc, policy: deps.policy, machine: deps.machine || os.hostname(), machineId,
       },
       deps: {
@@ -379,8 +402,9 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
 // The pause lines, as every place that says "paused" prints them (each through `out`): all of `pauseLines`, with the answers that wait.
 // The count is read from each held item's issue (as `engine status` reads it, on github.com) only for the line that says it.
 function pauseLinesOf(p, dir, deps) {
-  let github = null;
-  const waiting = !p.damaged && p.by !== 'engine' ? pause.answersWaiting(dir, () => github || (github = deps.createGithub({ host: HUB }))) : { items: [], unread: [] };
+  const githubs = new Map();
+  const githubOf = (repo) => { if (!githubs.has(repo)) githubs.set(repo, deps.createGithub({ host: HUB, slug: repo, dir })); return githubs.get(repo); };
+  const waiting = !p.damaged && p.by !== 'engine' ? pause.answersWaiting(dir, githubOf) : { items: [], unread: [] };
   return [...pause.pauseLines(p, { answers: waiting.items.length, home: deps.env.HOME }), ...pause.unreadLines(waiting.unread)];
 }
 
@@ -394,7 +418,7 @@ function postMissingComment(dir, p, deps) {
     if (m && !(SLUG.test(m[1]) && paths.readRepositories(dir).includes(m[1]))) {
       return ['the pause names an item this engine does not know, so its comment is not posted; `engine status` shows the pause'];
     }
-    return selfPause.postSelfComment({ dir, pause: p, github: deps.createGithub({ host: typeof p.host === 'string' && p.host ? p.host : HUB }), own: true });
+    return selfPause.postSelfComment({ dir, pause: p, github: deps.createGithub({ host: typeof p.host === 'string' && p.host ? p.host : HUB, slug: m && SLUG.test(m[1]) ? m[1] : null, dir }), own: true });
   } catch (err) {
     const n = /#(\d+)$/.exec(typeof p.item === 'string' ? p.item : '');
     return [`the engine could not post its pause${n ? ` on #${n[1]}` : ''} (${collapse(err.message, 200)}); \`engine status\` shows the pause`];
@@ -440,6 +464,16 @@ const pauseVerbOf = (command) => async (args, deps) => {
   try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
   return command(args, { dir, out, now: deps.now, env: deps.env, bootId: bootOrNull(deps), alive: deps.alive, sleep: deps.sleep });
 };
+// `identity hub|keychain`: the maintainer's one choice of GitHub identity (lib/engine/identity.js); refuses while anything would change under it.
+async function identityVerb(args, deps) {
+  const out = (line) => deps.stdout(`${line}\n`);
+  let dir;
+  try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
+  return identity.identityCommand(args, {
+    dir, out, now: deps.now, sleep: deps.sleep, alive: deps.alive, bootId: bootOrNull(deps),
+    keychainHolds: () => claim.keychainHolds({ exec: deps.exec, env: childEnv(deps.env) }), text: claim.KEYCHAIN_TEXT,
+  });
+}
 const pauseVerb = pauseVerbOf(pause.pauseCommand);
 const resumeVerb = pauseVerbOf(pause.resumeCommand);
 
@@ -449,12 +483,23 @@ async function statusVerb(args, deps) {
   if (args.length) { out(statusModule.USAGE_STATUS); return 2; }
   let dir;
   try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
-  const github = deps.createGithub({ host: HUB });
-  try { github.token(); } catch (err) {
-    if (err instanceof claim.NoCredentialError) { out(`engine status: refused · ${collapse(err.message, 300)}`); return 1; }
-    throw err;
+  const github = claim.routeGithub({ host: HUB, make: (slug) => deps.createGithub({ host: HUB, slug, dir }) });
+  const source = identity.read(dir).source;
+  if (source === 'keychain') { // the hub's token is per repository: it is read in identityLines, and never waited for
+    try { github.token(); } catch (err) {
+      if (err instanceof claim.NoCredentialError) {
+        if (err.noItem) { for (const line of claim.KEYCHAIN_TEXT.noIdentity) out(line); return 1; }
+        out(`engine status: refused · ${collapse(err.message, 300)}`);
+        return 1;
+      }
+      throw err;
+    }
   }
-  const result = statusModule.statusLines({ dir, github, now: deps.now, env: deps.env, bootId: bootOrNull(deps), alive: deps.alive, machine: deps.machine || os.hostname(), proc: shapes.loadProcess() });
+  const idLines = statusModule.identityLines({
+    dir, now: deps.now, repos: paths.readRepositories(dir), host: HUB, source, login: () => github.login(),
+    keychainHolds: () => claim.keychainHolds({ exec: deps.exec, env: childEnv(deps.env) }), text: claim.KEYCHAIN_TEXT,
+  });
+  const result = statusModule.statusLines({ dir, github, now: deps.now, env: deps.env, bootId: bootOrNull(deps), alive: deps.alive, machine: deps.machine || os.hostname(), proc: shapes.loadProcess(), identity: idLines });
   for (const line of result.lines) out(line);
   return result.code;
 }
@@ -472,12 +517,21 @@ async function checkVerb(args, deps) {
   if (gate === null) { out('engine check: this is not a checkout with an origin remote; type it in the repository to check'); return 2; }
   if (!gate.spec) { out(gate.refusal ? `engine check: ${collapse(gate.refusal, 400)}` : 'engine check: the origin remote is not a GitHub repository'); return 2; }
   const slug = `${gate.spec.owner}/${gate.spec.repo}`;
-  const github = deps.createGithub({ host: gate.spec.host });
-  try { github.token(); } catch (err) {
-    if (err instanceof claim.NoCredentialError) { out(`engine check: refused · ${collapse(err.message, 300)}`); return 1; }
-    throw err;
+  const github = deps.createGithub({ host: gate.spec.host, slug, dir });
+  let hub = identity.read(dir).source === 'hub';
+  if (hub) { // the repository is listed and said first: the agent brings no token for one that is not
+    if (paths.addRepository(dir, slug)) out(addedLine(slug));
+    const got = await identity.awaitToken({ dir, host: gate.spec.host, slug, now: deps.now, sleep: deps.sleep, out });
+    if (got === null) hub = false; // the identity file went between the two reads: the keychain's way
+    else if (got.token === undefined) { out(`setup: ${collapse(got.none.text, 600)}`); return 1; }
   }
-  paths.addRepository(dir, slug);
+  if (!hub) {
+    try { github.token(); } catch (err) {
+      if (err instanceof claim.NoCredentialError) { out(`engine check: refused · ${collapse(err.message, 300)}`); return 1; }
+      throw err;
+    }
+    if (paths.addRepository(dir, slug)) out(addedLine(slug));
+  }
   const proc = shapes.loadProcess();
   const result = number === null
     ? checkModule.checkRepository({ github, slug, dir })
@@ -494,13 +548,13 @@ async function periodVerb(args, deps) {
   try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
   const now = deps.now;
   if (args.length === 0) {
-    return periodModule.periodStatus({ dir, github: deps.createGithub({ host: HUB }), now, out, version: loopModule.installedVersionOf(deps) });
+    return periodModule.periodStatus({ dir, github: claim.routeGithub({ host: HUB, make: (slug) => deps.createGithub({ host: HUB, slug, dir }) }), now, out, version: loopModule.installedVersionOf(deps) });
   }
   const [answer, ...rest] = args;
   let change;
   if (rest.length === 2 && rest[0] === '--change') change = rest[1];
   else if (rest.length !== 0) { out(periodModule.USAGE_PERIOD); return 2; }
-  return periodModule.recordAnswer({ answer, change, dir, github: deps.createGithub({ host: HUB }), now, out });
+  return periodModule.recordAnswer({ answer, change, dir, github: claim.routeGithub({ host: HUB, make: (slug) => deps.createGithub({ host: HUB, slug, dir }) }), now, out });
 }
 
 // The report is given the checkout's origin so it finds each repository's host the way workLoop does.
@@ -514,6 +568,7 @@ const VERBS = {
   resume: { run: resumeVerb, usage: pause.USAGE_RESUME },
   check: { run: checkVerb, usage: checkModule.USAGE_CHECK },
   period: { run: periodVerb, usage: periodModule.USAGE_PERIOD },
+  identity: { run: identityVerb, usage: identity.USAGE_IDENTITY },
   run: { run: (args, deps) => loopModule.runLoop(args, deps, { engineMain, pauseLinesOf, SIGNAL_CODES, STAY_UP, retryPauseComment }), usage: loopModule.USAGE_RUN },
 };
 

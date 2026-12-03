@@ -157,7 +157,7 @@ function readComment(github, slug, c, offers) {
 // as in carry. accept.js is required when first called: it loads this file.
 function answerWaits(github, slug, number, cp) {
   if (!cp || !cp.question || !(cp.held || lazy().checkpoint.atAccept(cp))) return false;
-  const me = pulls.viewerLogin(github);
+  const me = pulls.viewerLogin(github, slug);
   const all = pulls.comments(github, slug, number);
   if (answerBatch(all, cp, me).some((c) => readComment(github, slug, c, cp.question.offers).kind === 'answer')) return true;
   return !cp.held && require('./accept').labelVerdict(github, slug, number, cp, all, me).verdict !== null;
@@ -200,7 +200,7 @@ const NONE = Object.freeze({ taken: false });
 function handAction(s, cp) {
   if (s.ctx.paused === true || cp.mergeCommit) return NONE; // paused: no answer is carried out (a caller's seam; see the header)
   const { state, shapes } = lazy();
-  const me = pulls.viewerLogin(s.github);
+  const me = pulls.viewerLogin(s.github, s.slug);
   const where = whereOf(cp);
   const counts = (who) => Boolean(who && who.login && who.login !== me && whoseWord(s.github, s.slug, who) === 'admin');
   const replyOnce = (key, text) => replier(s, pulls.comments(s.github, s.slug, s.number), me, where)(key, text);
@@ -280,7 +280,7 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
     s.say('answer carried out: merge; the default branch moved and the branch conflicts with it');
     return merge.conflictTrip(s, checkpoint.readCheckpoint(s.itemDir), { files: r.files, where, tripBack, materialOf });
   }
-  if (r.state === 'merged' && r.pushed !== true) return state.waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, where);
+  if (r.state === 'merged' && r.pushed !== true) return state.waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, where, { suffix: state.PUSH_REFUSED_SUFFIX });
   replied();
   state.mv(s, { ...answered, pr: null, ciOnMain: null, commit: r.commit, pushed: true, last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 } }, decidedEvent(where, 'merge'));
   s.say(s.scrub(`answer carried out: merge; the default branch moved, so ${cp.branch} is brought up to date at ${r.commit.slice(0, 7)} and CI runs once more`));
@@ -327,7 +327,7 @@ async function carry(s, cp, { tripBack, materialOf }) {
   if (hand.taken) return hand.out;
   if (!cp.question) return heldOut(); // an old checkpoint: no pending question
   const where = whereOf(cp);
-  const me = pulls.viewerLogin(s.github);
+  const me = pulls.viewerLogin(s.github, s.slug);
   const all = pulls.comments(s.github, s.slug, s.number);
   const batch = answerBatch(all, cp, me);
   const reply = replier(s, all, me, where);
@@ -371,7 +371,7 @@ function lateAnswers(s, cp) {
   const { state } = lazy();
   let seen = null;
   try {
-    const me = pulls.viewerLogin(s.github);
+    const me = pulls.viewerLogin(s.github, s.slug);
     const all = pulls.comments(s.github, s.slug, s.number);
     const reply = replier(s, all, me, whereOf(cp));
     for (const c of all.filter((x) => x.id > cp.lastAnswer)) {

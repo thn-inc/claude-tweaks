@@ -5,11 +5,13 @@
 // cwd; nothing here starts a process otherwise.
 //
 // The credential. `github.gitEnv()` carries the engine's token as an extra header scoped to the host. It is passed on
-// the four calls that reach the remote (clone, fetch, push, ls-remote) and on no other: a local call gets the same environment
-// with every GIT_CONFIG_COUNT / _KEY_n / _VALUE_n entry removed. The clone's configuration keeps no credential: its
+// the four calls that reach the remote (clone, fetch, push, ls-remote) and on no other: a local call asks
+// `github.gitEnv({ remote: false })`, which picks no token, and every GIT_CONFIG_COUNT / _KEY_n / _VALUE_n entry is removed
+// from it all the same. The clone's configuration keeps no credential: its
 // `origin` is the plain https URL, the fetch and the push are made by engine code with the token in that call's
 // environment, so nothing a worker can read holds it. A failure's text is scrubbed of the token (github.scrub) before it
-// becomes a message, and each message is one printable line.
+// becomes a message, and each message is one printable line. A remote call GitHub refused with git's authentication
+// failure (its 401) is not a failure of the working copy: `github.checkGit` throws NoCredentialError for it.
 //
 // The engine's git. No program a git configuration names may run over a worker's files. Every call passes
 // `-c core.fsmonitor=false`, `-c core.askPass=` and `-c core.hooksPath=` an empty directory beside the working copy
@@ -41,7 +43,8 @@
 // (an object the resume needs is gone), too-large (a diff over the exec's output buffer), git-failed (any other local git
 // failure, and a git call that did not run), remove-failed
 // (a working copy or item folder could not be moved aside or deleted) and bad-argument. A push that fails is a
-// value, not a throw: { pushed: false, code: 'push-failed', detail }.
+// value, not a throw: { pushed: false, code: 'push-failed', detail }. The one exception, on every remote call (a push
+// among them): GitHub refusing it with git's authentication failure throws NoCredentialError.
 //
 // Bringing a branch up to date. updateFromBase fetches the default branch, merges it (`--no-ff`, the engine's identity)
 // when the branch lacks it, and pushes; a conflict is read from the index (`ls-files --unmerged`, no `diff`), the merge
@@ -123,7 +126,7 @@ function checkBaseRef(baseRef) {
 
 // One git call. `remote` calls carry the credential; the others never do. -> the exec result.
 function git({ exec = defaultRun, github, cwd, hooksDir, args, remote = false, timeoutMs }) {
-  const base = github.gitEnv();
+  const base = github.gitEnv({ remote });
   const env = {};
   for (const [k, v] of Object.entries(base)) {
     if (CREDENTIAL_KEY.test(k) || k === 'GIT_ASKPASS' || k === 'SSH_ASKPASS') continue;
@@ -142,7 +145,10 @@ function git({ exec = defaultRun, github, cwd, hooksDir, args, remote = false, t
     '-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${hooksDir}`, '-c', 'core.askPass=',
     '-c', 'core.excludesFile=/dev/null', '-c', 'core.attributesFile=/dev/null', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
   ];
-  return (exec || defaultRun)('git', [...head, ...args], { cwd, env, timeoutMs: remote ? (timeoutMs || REMOTE_TIMEOUT_MS) : timeoutMs });
+  const r = (exec || defaultRun)('git', [...head, ...args], { cwd, env, timeoutMs: remote ? (timeoutMs || REMOTE_TIMEOUT_MS) : timeoutMs });
+  // a remote call GitHub refused with git's authentication failure is the credential fault: checkGit throws it
+  if (remote && r.code !== 0 && typeof github.checkGit === 'function') github.checkGit(r, base);
+  return r;
 }
 
 const hooksDirOf = (workDir) => path.join(path.dirname(workDir), 'empty-hooks');

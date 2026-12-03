@@ -109,7 +109,7 @@ function closedByOther(s, cp, pr) {
   if (pr.state === 'open') return null;
   if (pr.merged) return `pull request #${cp.pr} was merged, not by the engine and not by an account with admin rights; the engine does not go on from it`;
   const closed = pulls.lastClosed(pulls.issueEvents(s.github, s.slug, cp.pr));
-  if (closed && closed.actor && closed.actor.login === pulls.viewerLogin(s.github)) return null;
+  if (closed && closed.actor && closed.actor.login === pulls.viewerLogin(s.github, s.slug)) return null;
   return `pull request #${cp.pr} was closed, not by the engine and not by an account with admin rights; the engine does not go on from it`;
 }
 
@@ -227,7 +227,10 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
   const { card } = got;
   const baseRef = s.github.defaultBranch(s.slug);
   let mainSha = null;
-  try { mainSha = pulls.branchHead(s.github, s.slug, baseRef); } catch { /* the sha is shown, not checked */ }
+  // the sha is shown, not checked: a failed read leaves it out, but a credential fault is the setup wait
+  try { mainSha = pulls.branchHead(s.github, s.slug, baseRef); } catch (err) {
+    if (err && err.name === 'NoCredentialError') throw err;
+  }
   const diff = pulls.pullFiles(s.github, s.slug, cp.pr);
   const events = pulls.issueEvents(s.github, s.slug, s.number);
   const run = latest(pulls.runsFor(s.github, s.slug, { workflow: card.ci.workflow, headSha: cp.commit }).filter((r) => r.event === 'pull_request'));

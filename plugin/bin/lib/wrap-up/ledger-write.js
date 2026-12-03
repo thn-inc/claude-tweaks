@@ -5,7 +5,8 @@
 // cells in place, text-level, preserving every other row and the surrounding
 // markdown verbatim. Rows are split and written through ./ledger-cells.js, so
 // a `|` inside a cell is escaped as `\|`. Used by wrap-up-engine.js's
-// `finish-console` (#2546) and bin/hooks.js's `delete-ledger` subcommand;
+// `finish-console` (#2546) and bin/hooks.js's `delete-ledger` subcommand (which, run whatever the ledger
+// holds, moves a ledger with blocking rows to {run-dir}/ledger.md and deletes any other, #5637);
 // describeRunLedgers/formatLedgerReport (#3897) are the read side, for bin/hooks.js's
 // `resolve-ledger` subcommand; describeRunLedgers also backs `delete-ledger`'s
 // inherited-only not-found report (#3686).
@@ -73,6 +74,8 @@ function resolveLedgerPath({ runDir, worktree, explicit, env, deps = {}, cwd } =
   const runDirLedger = path.join(runDir, 'ledger.md');
   if (existsSync(runDirLedger)) return { ok: true, path: runDirLedger };
 
+  // No worktree (a clean run that recorded none): only the run directory's own ledger can be this run's.
+  if (!worktree) return { ok: false, reason: 'not-found', candidates: [] };
   const plansDir = path.join(worktree, 'docs', 'plans');
   let entries = [];
   try { entries = readdirSync(plansDir); } catch { entries = []; }
@@ -104,9 +107,9 @@ function resolveLedgerPath({ runDir, worktree, explicit, env, deps = {}, cwd } =
 // environment (#5375); absent, they inherit the real one.
 function describeRunLedgers({ runDir, worktree, env = process.env, deps = {} } = {}) {
   const readdirSync = deps.readdirSync || fs.readdirSync;
-  const plansDir = path.join(worktree, 'docs', 'plans');
+  const plansDir = worktree ? path.join(worktree, 'docs', 'plans') : null;
   let entries = [];
-  try { entries = readdirSync(plansDir); } catch { entries = []; }
+  try { entries = plansDir ? readdirSync(plansDir) : []; } catch { entries = []; }
   const plans = entries.filter((f) => f.endsWith('-ledger.md')).map((f) => path.join(plansDir, f));
   const without = (taken) => plans.filter((p) => !taken.includes(p));
 

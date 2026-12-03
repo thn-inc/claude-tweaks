@@ -3,7 +3,9 @@
 // pull request, its CI, an issue's events and comments, and a commenter's repository permission. Every call goes through
 // `github.api(args)` (claim.js's createGithub): this file loads no process module, names no token and builds no host.
 //  - A read throws GithubError(what, detail, { status, failure }) when GitHub refused or answered with text that is not
-//    JSON; a write returns { ok: true, ... } | { ok: false, detail } and never throws for GitHub's refusal.
+//    JSON; a write returns { ok: true, ... } | { ok: false, detail } and never throws for GitHub's refusal, except a
+//    refusal of the credential (GitHub's 401 or the integration 403): `github.api` throws NoCredentialError for it, read
+//    or write, and it passes through.
 //  - A paginated read passes `-q '.[]'` (or the array's name) so every item is one JSON value on its own line: the
 //    listBranches pattern in claim.js.
 //  - A slug is checked with claim.js's rule and every path segment taken from a name is encoded.
@@ -63,8 +65,11 @@ const obj = (what, v) => {
 
 const actor = (u) => (u && typeof u.login === 'string' ? { login: u.login, type: typeof u.type === 'string' ? u.type : null } : null);
 
+// A client that knows its own login (claim.js's createGithub and routeGithub: the hub's token file names it) is asked;
+// any other github is read once with `user` and cached.
 const viewers = new WeakMap();
-function viewerLogin(github) {
+function viewerLogin(github, slug) {
+  if (typeof github.login === 'function') return github.login(slug);
   if (viewers.has(github)) return viewers.get(github);
   const what = 'the engine\'s own account';
   const j = obj(what, json(what, must(github, what, ['user'])));
@@ -274,7 +279,10 @@ function proposeFileChange(github, slug, { base, branch, path: file, edit, messa
   if (failed(made)) {
     // 422 means both "already exists" and a ruleset refusal: only a re-read of the branch tells them apart
     if (made.status !== 422 && !/\bHTTP 422\b/.test(String(made.error || ''))) throw refused(what, made);
-    try { branchHead(github, slug, branch); } catch { throw refused(what, made); }
+    try { branchHead(github, slug, branch); } catch (err) {
+      if (err && err.name === 'NoCredentialError') throw err;
+      throw refused(what, made);
+    }
     existed = true;
   }
   const at = `repos/${slug}/contents/${encodePath(file)}`;

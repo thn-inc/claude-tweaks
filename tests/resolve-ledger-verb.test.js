@@ -13,6 +13,7 @@ const path = require('path');
 
 const { hookEnv, writeIdentity } = require('./helpers/git-fixtures');
 const { runCli, spawnCli } = require('./helpers/run-cli');
+const { closeRunState } = require('../plugin/bin/lib/hooks/close-run-state');
 
 const HOOKS = path.join(__dirname, '..', 'plugin', 'bin', 'hooks.js');
 
@@ -256,4 +257,50 @@ test('AC5.1: resolve-ledger on a run-dir ledger through runCli and spawnCli retu
   const shape = (r, run) => ({ code: r.code, stdout: r.stdout.split(path.join(run, 'ledger.md')).join('<ledger>'), stderr: r.stderr });
   assert.deepStrictEqual(shape(a, runA), shape(b, runB));
   assert.deepStrictEqual(shape(a, runA), { code: 0, stdout: 'claude-tweaks: resolve-ledger: found\nthis-run: <ledger>\n', stderr: '' });
+});
+
+// #5637: a closed run has no `worktree`; the report is about its `worktreeAtClose`, never the caller's cwd.
+function closedRunWithLedger() {
+  const root = gitRoot();
+  const wt = path.join(fs.realpathSync(scratchDir('ct resolve ledger wt ')), 'wt');
+  git(['worktree', 'add', '-q', wt, '-b', 'run-a'], root);
+  fs.mkdirSync(path.join(wt, 'docs', 'plans'), { recursive: true });
+  const ledger = path.join(wt, 'docs', 'plans', '2026-08-14-parked-ledger.md');
+  fs.writeFileSync(ledger, '# Open Items\n');
+  git(['add', 'docs/plans/2026-08-14-parked-ledger.md'], wt);
+  git(['commit', '-q', '-m', 'parked ledger'], wt);
+  const runDir = runDirFixture(root);
+  fs.writeFileSync(path.join(runDir, 'run-state.json'), JSON.stringify({ status: 'active', worktree: wt }));
+  const closed = closeRunState(runDir, { explicit: true, checkLiveWorktree: false });
+  assert.deepStrictEqual([closed.status, closed.writeOk], ['closed', true]);
+  fs.mkdirSync(path.join(root, 'docs', 'plans'), { recursive: true });
+  const foreign = path.join(root, 'docs', 'plans', '2026-08-14-foreign-ledger.md');
+  fs.writeFileSync(foreign, '# Open Items\n');
+  return { root, wt, ledger, runDir, foreign };
+}
+
+test('a closed run reports the ledger in its closed worktree when called from the main checkout, never the untracked one there', async () => {
+  const f = closedRunWithLedger();
+  const r = await runHook(['resolve-ledger', '--run', f.runDir], { cwd: f.root });
+  assert.strictEqual(r.code, 0);
+  assert.strictEqual(r.stdout, `claude-tweaks: resolve-ledger: found\nthis-run: ${f.ledger}\n`);
+});
+
+test('a closed run whose checkout another live run now holds reports none, not that run\'s ledger', async () => {
+  const f = closedRunWithLedger();
+  const other = path.join(f.root, '.claude-tweaks', 'pipelines', '2026-08-14T130000-spec-777');
+  fs.mkdirSync(other, { recursive: true });
+  fs.writeFileSync(path.join(other, 'run-state.json'), JSON.stringify({ status: 'active', worktree: f.wt }));
+  const r = await runHook(['resolve-ledger', '--run', f.runDir], { cwd: f.root });
+  assert.strictEqual(r.stdout, 'claude-tweaks: resolve-ledger: none\n');
+});
+
+test('a clean run that recorded no worktree reports none and does not list the caller\'s docs/plans', async () => {
+  const root = gitRoot();
+  const runDir = runDirFixture(root);
+  fs.writeFileSync(path.join(runDir, 'run-state.json'), JSON.stringify({ status: 'clean' }));
+  fs.mkdirSync(path.join(root, 'docs', 'plans'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'docs', 'plans', '2026-08-14-foreign-ledger.md'), '# Open Items\n');
+  const r = await runHook(['resolve-ledger', '--run', runDir], { cwd: root });
+  assert.strictEqual(r.stdout, 'claude-tweaks: resolve-ledger: none\n');
 });

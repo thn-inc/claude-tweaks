@@ -8,12 +8,14 @@ const { hhmm } = require('./files');
 const ADMIN_SCOPE_PREFIX = 'loop-admin:';
 const UNREADABLE_SCOPE_PREFIX = 'loop-unreadable:';
 const UNREADABLE_WAIT_MS = 10 * 60 * 1000;
+// #6457: a repository the hub has brought no token for. Its wait's text names its own remedy, so it has none here.
+const CREDENTIAL_SCOPE_PREFIX = 'loop-credential:';
 const SETUP_REMEDIES = {
-  [ADMIN_SCOPE_PREFIX]: 'Store a token of an account without admin rights; then start the engine again.',
+  [ADMIN_SCOPE_PREFIX]: 'Store a token of an account without admin rights, or choose the hub (engine identity hub); then start the engine again.',
   [UNREADABLE_SCOPE_PREFIX]: "Check that the keychain's token can read the repository; the loop asks again on every pass.",
 };
 
 const adminWaitText = (slug) => `the loop takes nothing in ${slug}: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's`;
 const unreadableWaitText = (slug, sinceIso) => `the loop takes nothing in ${slug}: the permission of the engine's own login there could not be read from GitHub since ${hhmm(sinceIso)}`;
 
-module.exports = { ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText };
+module.exports = { ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, CREDENTIAL_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText };

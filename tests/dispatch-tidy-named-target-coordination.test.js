@@ -8,9 +8,10 @@
 //      whose AUTO line, staged body and id, `git cat-file -e <ref>:<path>` probe and origin/ ref are
 //      pinned in tests/bin-lib/dispatch/queue-pull.test.js (the AC2.1 target-missing tests and the
 //      integration-branch portability test); this file keeps only the registry row.
-//   2. tidy/scan-procedures.md's ledger Delete recommendation runs a mechanical namedTarget/
-//      body-text pass over open records before recommending Delete, bundling any referencing
-//      record's Close as a row in the same staged proposal, instead of a "quick judgment read".
+//   2. tidy/scan-procedures.md's ledger Delete recommendation takes its referencing records from the
+//      shared classifier (#5637; its pass is namedTarget plus body text) before recommending Delete,
+//      bundling any referencing record's Close as a row in the same staged proposal, instead of a
+//      "quick judgment read".
 //
 // A frozen pre-#1983 excerpt (this file's own prior state, read immediately before this record's
 // commits) proves each scan-procedures pattern can go red — a rewrite that drops the mechanism
@@ -47,9 +48,9 @@ test('the queue pull carries the target-missing exclusion: a removing reason wit
   assert.ok(PASSES.findIndex((p) => p.reason === 'open-pr') < at, 'target-missing runs after the open-PR exclusion');
 });
 
-test("tidy/scan-procedures.md's ledger Delete rule runs a mechanical namedTarget/body-text pass, not a judgment read", () => {
-  assertPinnedInScanProcedures(/namedTarget\(record\)/, 'reads namedTarget per open record');
-  assertPinnedInScanProcedures(/bin\/lib\/issues\/named-target\.js/, 'cites the named-target module');
+test("tidy/scan-procedures.md's ledger Delete rule gets its referencing records from the shared classifier (#5637), not a judgment read", () => {
+  assertPinnedInScanProcedures(/classifyLocalLedgers/, 'runs the shared classifier, whose referencing pass is namedTarget plus body text');
+  assertPinnedInScanProcedures(/`referenced-by-open-record`/, 'routes the classifier\'s referencing reason');
   assertPinnedInScanProcedures(/referencing record/, 'names the referencing-record concept');
 });
 

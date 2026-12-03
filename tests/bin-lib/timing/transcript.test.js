@@ -1655,3 +1655,46 @@ test('#6010: a non-object output_config records no effort', async () => {
   ]);
   for (const r of await readUsage(f)) assert.equal('effort' in r, false);
 });
+
+function cwdLine(role, ts, id, cwd, output) {
+  const message = role === 'assistant'
+    ? { id, role, model: 'm', content: [], usage: { input_tokens: 1, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }
+    : { role, content: [] };
+  const entry = { type: role, timestamp: ts, message };
+  if (cwd !== undefined) entry.cwd = cwd;
+  return JSON.stringify(entry);
+}
+function cwdTranscript() {
+  const dir = scratchDir('ct-keepcwd-');
+  const f = path.join(dir, 's.jsonl');
+  fs.writeFileSync(f, [
+    cwdLine('user', '2026-12-03T10:00:00.000Z', null, '/a'),
+    cwdLine('assistant', '2026-12-03T10:00:01.000Z', 'm1', '/a/wt', 3),
+    cwdLine('assistant', '2026-12-03T10:00:02.000Z', 'm1', '/a/wt', 7),
+    cwdLine('assistant', '2026-12-03T10:00:03.000Z', 'm2', undefined, 1),
+  ].join('\n') + '\n');
+  return f;
+}
+
+test('readUsage with keepCwd gives each row its line\'s cwd', async () => {
+  const rows = await readUsage(cwdTranscript(), { keepCwd: true });
+  assert.deepEqual(rows.map((r) => r.cwd), ['/a', '/a/wt', '/a/wt', null]);
+  assert.equal(rows[1].outputTokens, 7);
+});
+
+test('readUsage with keepCwd gives null for an empty-string or non-string cwd', async () => {
+  const dir = scratchDir('ct-keepcwd-bad-');
+  const f = path.join(dir, 's.jsonl');
+  fs.writeFileSync(f, [
+    cwdLine('assistant', '2026-12-03T10:00:01.000Z', 'm1', '', 1),
+    cwdLine('assistant', '2026-12-03T10:00:02.000Z', 'm2', 42, 1),
+  ].join('\n') + '\n');
+  const rows = await readUsage(f, { keepCwd: true });
+  assert.deepEqual(rows.map((r) => r.cwd), [null, null]);
+});
+
+test('readUsage without keepCwd adds no cwd key', async () => {
+  const rows = await readUsage(cwdTranscript());
+  assert.equal(rows.length, 4);
+  assert.ok(rows.every((r) => !('cwd' in r)));
+});

@@ -14,7 +14,7 @@ const end = require('./end');
 const { latest, PUSH_WAIT } = facts;
 const { MAX_AGE_MS } = require('./allowance');
 const { WORDS, decidedEvent } = require('./answers');
-const { stopped, interruptedEnd, mv, put, waitFor, commitMessage, closePullIfOpen, SetupFault, cutAtLine, HELD_EVENT_MAX, printLine } = require('./item-state');
+const { stopped, interruptedEnd, mv, put, waitFor, commitMessage, closePullIfOpen, SetupFault, PUSH_REFUSED_SUFFIX, cutAtLine, HELD_EVENT_MAX, printLine } = require('./item-state');
 const { LABELS } = require('../issues/record-vocabulary');
 
 const { ASK } = shapes.STEPS;
@@ -72,7 +72,7 @@ function mergesSince(since) {
 function singleMerge(s, cp) {
   const pr = pulls.pull(s.github, s.slug, cp.pr);
   if (typeof cp.squashedByEngine === 'boolean') return cp.squashedByEngine || pr.commits === 1;
-  if (pr.mergedBy && pr.mergedBy.login === pulls.viewerLogin(s.github)) return true;
+  if (pr.mergedBy && pr.mergedBy.login === pulls.viewerLogin(s.github, s.slug)) return true;
   return pr.commits === 1;
 }
 
@@ -105,7 +105,7 @@ function askAgain(s, cp, why, { answer, takeOut, later }) {
   if (takeOut === null) workspace.removeCopy(s.itemDir);
   const text = s.scrub(againText({ repoName, number: s.number, ask: n, why }));
   const marker = markerLine(repoName, s.number, n);
-  const me = pulls.viewerLogin(s.github);
+  const me = pulls.viewerLogin(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => c.login === me && String(c.body).split(/\r?\n/).includes(marker));
   let id;
   let asked = text;
@@ -169,7 +169,7 @@ async function cutRevert(s, cp, { answer, note, later }) {
   if (await stopped(s.signal)) return interruptedEnd(s);
   put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof note === 'string' ? { note } : {}) } });
   const pushed = workspace.pushRevert({ exec: s.exec, github: s.github, workDir: cut.workDir, branch: cut.branch });
-  if (!pushed.pushed) throw new SetupFault(`the revert could not be pushed: ${pushed.detail}`, ASK);
+  if (!pushed.pushed) throw new SetupFault(`the revert could not be pushed: ${pushed.detail}`, ASK, { suffix: PUSH_REFUSED_SUFFIX });
   sayTakeOut(s, `the revert of ${sha7(cp.mergeCommit)} pushed on ${cut.branch}`);
   return null;
 }

@@ -12,19 +12,24 @@
 //  - makePicker: one cycle's choice over that queue, with the caller's cooldown and waited sets kept across cycles.
 //  - makeRepoGate: whether the loop may take an item in a repository at all (#6455, loopMayTake), asked by the picker and by
 //    engine.js's nextItem for an item the loop holds.
+//  - makeTokenGate: with the hub chosen (#6457), the repositories with no usable token file, left out of a pass; on either
+//    identity, a repository whose token GitHub refused on the backlog read, left out until the hub's token file holds another
+//    token (on the keychain, until the engine is started again).
+//  - listPass: one pass's list, the token gate first.
 //  - runLoop: the verb. It holds the lock for its whole life and runs `engine once`'s turn (engine.js's engineMain, handed in:
 //    this module never requires engine.js) once a cycle, with a picker, a halt and no named items of its own.
 const fs = require('node:fs');
 const os = require('node:os');
 const claim = require('./claim');
 const events = require('./events');
+const identity = require('./identity');
 const issues = require('./issues');
 const paths = require('./paths');
 const pulls = require('./pulls');
 const lock = require('./lock');
 const pause = require('./pause');
 const liveness = require('./liveness');
-const { collapse, hhmm } = require('./files');
+const { collapse, hhmm, msOf } = require('./files');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -32,9 +37,10 @@ const { isSmallRoute } = require('./small-route');
 const oldCheck = require('./old-check');
 const { readInstalledPlugins, selectEntry } = require('../installed-plugins');
 const { canonicalRealpath } = require('../path-guard');
+const { pathScrubber } = require('./item-state');
 const { resolveValue } = require('../policy-schema');
 const {
-  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
+  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, CREDENTIAL_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
 } = require('./loop-setup');
 
 const PLUGIN_KEY = 'claude-tweaks@claude-tweaks-marketplace';
@@ -124,20 +130,48 @@ function candidatesOf(github, repo, grants = new Map()) {
 
 // -> { items, notes, repos }: the candidates of every repository in one order, a Map<repo, line> of the repositories skipped
 // this time, and the repositories.json list read. One repository's failure is its note; the others go on. A damaged
-// repositories.json throws. `grants`: the grant times kept across cycles (candidatesOf).
-function listCandidates({ github, dir, grants }) {
+// repositories.json throws. `grants`: the grant times kept across cycles (candidatesOf). A repository in `skip` (the token
+// gate's, makeTokenGate) is not read: it gives no candidate and no note. `repos`: the list as the token gate read it this pass,
+// so a repository added in between is not read before the gate has asked about it; absent, repositories.json is read here.
+// `credential(repo, err)`: asked for a NoCredentialError from the read; true means it wrote the repository's credential wait
+// (the token gate's refused), and the repository gets no note.
+function listCandidates({ github, dir, grants, skip = new Set(), repos = paths.readRepositories(dir), credential = () => false }) {
   const all = [];
   const notes = new Map();
-  const repos = paths.readRepositories(dir);
   for (const repo of repos) {
+    if (skip.has(repo)) continue;
     let r;
     try { r = candidatesOf(github, repo, grants); } catch (err) {
+      // by name, as run-item.js's failure tells it: a module loaded twice still matches
+      if (err && err.name === 'NoCredentialError' && credential(repo, err)) continue;
       r = { note: `${repo}: its backlog could not be read (${collapse(err && err.message, 200)}); nothing is taken there this time` };
     }
     if (r.note) notes.set(repo, r.note);
     else all.push(...r.items);
   }
   return { items: orderCandidates(all), notes, repos };
+}
+
+// One pass's list -> { skip, list }: the token gate first (the repositories with no usable token, left out), then the
+// candidates of the others. repositories.json is read once, here, and listCandidates lists the same list; one that cannot be
+// read leaves nothing out, and listCandidates reads it again and says so as its note. A backlog read whose token GitHub
+// refused is the token gate's credential wait (tokenGate.refused), and its repository is left out of the rest of the pass.
+function listPass({ github, dir, grants, tokenGate }) {
+  let listed = null;
+  try { listed = paths.readRepositories(dir); } catch { /* listCandidates' note */ }
+  const skip = listed ? tokenGate.pass(listed) : new Set();
+  const credential = (repo, err) => {
+    if (!tokenGate.refused(repo, err)) return false;
+    skip.add(repo);
+    return true;
+  };
+  let list;
+  try { list = listCandidates({ github, dir, grants, skip, credential, ...(listed ? { repos: listed } : {}) }); } catch (err) {
+    // with the list in hand nothing reads it again: the throw is a wait write that failed, which ends `engine run`
+    if (listed) throw err;
+    list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]) };
+  }
+  return { skip, list };
 }
 
 // Once a cycle, after the list: every open loop wait is asked about again, so it does not outlive its cause while its
@@ -164,7 +198,10 @@ const keyOf = (item) => `${item.repo}#${item.number}`;
 // picked) after a wait the turn does not stay up for or a fault that did not stop the engine: either would come back every
 // cycle. A named item is never cooled. `may(repo)`: the gate of the run (makeRepoGate), asked last, so a repository is
 // asked only when it has an item to hand out; the default lets every repository through (runLoop always hands one in).
-function makePicker({ items, cooldown, waited, strikes = new Map(), stayUp = new Set(), now, may = () => true }) {
+// `retryCredential` (the hub chosen, #6457): a turn that ended in a credential wait (`cause: 'credential'`) cools nothing and
+// counts no strike. The item runner holds such an item, reading no GitHub, until the token file holds another token
+// (run-item.js credentialHold), so the first pass after that tries it. On the keychain a credential wait is cooled as any other.
+function makePicker({ items, cooldown, waited, strikes = new Map(), stayUp = new Set(), now, may = () => true, retryCredential = false }) {
   const usedRepos = new Set();
   const picked = new Set();
   let progress = false;
@@ -193,13 +230,14 @@ function makePicker({ items, cooldown, waited, strikes = new Map(), stayUp = new
       // stays quiet on later cycles, until it ends any other way.
       if (result.end === 'held' || (result.end === 'waiting' && (picked.has(key) || item.named))) waited.add(key);
       else waited.delete(key);
+      const retried = retryCredential && result.cause === 'credential';
       if (picked.has(key)) {
-        if (result.end === 'refused' || result.end === 'faulted') cool(key);
+        if (!retried && (result.end === 'refused' || result.end === 'faulted')) cool(key);
         else strikes.delete(key); // admitted: a later refusal starts at thirty minutes again
         // progress: a picked item admitted and moved; a refusal, a fault or a wait is none, taken or not
         if (result.taken === true && !['refused', 'faulted', 'waiting'].includes(result.end)) progress = true;
       } else if (!item.named) {
-        if ((result.end === 'waiting' && !stayUp.has(result.reason)) || (result.end === 'faulted' && !result.stop)) cool(key);
+        if (!retried && ((result.end === 'waiting' && !stayUp.has(result.reason)) || (result.end === 'faulted' && !result.stop))) cool(key);
         else { strikes.delete(key); cooldown.delete(key); } // it moved, or ended: no cooldown left over
       }
     },
@@ -282,7 +320,11 @@ async function runLoop(args, deps, engine) {
     let pauseSaid = null; // the `at` of the pause whose lines were printed
     let retrySaid = ''; // the lines the last pause-comment retry printed
     const pauseKey = (p) => (typeof p.at === 'string' ? p.at : '');
-    const gate = makeRepoGate({ dir, out, now: deps.now, account: events.accountName(deps.env).name });
+    // the identity is read once: `engine identity` refuses to change it while an engine runs
+    const tokenKind = identity.read(dir).source === 'hub' ? 'hub' : 'fixed';
+    const account = events.accountName(deps.env).name;
+    const gate = makeRepoGate({ dir, out, now: deps.now, account, tokenKind });
+    const tokenGate = makeTokenGate({ dir, out, now: deps.now, account, host: HUB, tokenKind });
     // The one-time old merge check (old-check.js), asked after each unpaused turn until it settles: at once when it ran,
     // found its file written, or found a period that ended with nothing merged; after its third failure (a throw, or a
     // worker that did not end), so a broken check is not met again every cycle. A wait for the period, an item in flight
@@ -336,17 +378,17 @@ async function runLoop(args, deps, engine) {
 
       if (halt()) return exit(); // a version that changed while it slept: no further read
       // a client per cycle, as workLoop makes one per turn: its token is read again, so a rotated credential is taken up
-      const github = deps.createGithub({ host: HUB });
-      const mayTake = gate.cycle(github);
-      let list;
-      try { list = listCandidates({ github, dir, grants }); } catch (err) {
-        list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]) };
-      }
+      const github = claim.routeGithub({ host: HUB, make: (slug) => deps.createGithub({ host: HUB, slug, dir }) });
+      const gateMay = gate.cycle(github);
+      // the repositories with no usable token this pass, or whose token GitHub refused: not read, not picked, no held item
+      // resumed there (listPass)
+      const { skip, list } = listPass({ github, dir, grants, tokenGate });
+      const mayTake = (repo) => !skip.has(repo) && gateMay(repo);
       for (const repo of [...noted.keys()]) if (!list.notes.has(repo)) noted.delete(repo);
       for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
-      if (list.repos) sweepLoopWaits({ dir, gate, may: mayTake, repos: list.repos, notes: list.notes });
+      if (list.repos) sweepLoopWaits({ dir, gate, may: gateMay, repos: list.repos, notes: list.notes });
 
-      const picker = makePicker({ items: list.items, cooldown, waited, strikes, stayUp, now: deps.now, may: mayTake });
+      const picker = makePicker({ items: list.items, cooldown, waited, strikes, stayUp, now: deps.now, may: mayTake, retryCredential: tokenKind === 'hub' });
       const turn = await engine.engineMain({
         deps, out, dir, slug: null, host: HUB, numbers: [], boot, said: true,
         loop: { pick: picker.pick, ended: picker.ended, quiet: picker.quiet, cooling: picker.cooling, halt, may: mayTake },
@@ -382,11 +424,11 @@ async function runLoop(args, deps, engine) {
 // The setup waits' scopes and texts are loop-setup.js's, re-exported here.
 const NOT_ADMIN = new Set(['maintain', 'write', 'triage', 'read', 'none']);
 
-function loopMayTake({ github, slug, tokenKind, login = (g) => pulls.viewerLogin(g) }) {
+function loopMayTake({ github, slug, tokenKind, login = (g, s) => pulls.viewerLogin(g, s) }) {
   if (tokenKind === 'hub') return { verdict: 'ok' };
   if (tokenKind !== 'fixed') return { verdict: 'unreadable' };
   try {
-    const permission = pulls.permissionOf(github, slug, login(github));
+    const permission = pulls.permissionOf(github, slug, login(github, slug));
     if (permission === 'admin') return { verdict: 'refused', text: adminWaitText(slug) };
     return { verdict: NOT_ADMIN.has(permission) ? 'ok' : 'unreadable' };
   } catch (err) {
@@ -416,8 +458,8 @@ function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
   const saidUnreadable = new Set();
   let pass = 0;
   let me = null;
-  const login = (github) => {
-    if (me === null) me = pulls.viewerLogin(github);
+  const login = (github, slug) => {
+    if (me === null) me = pulls.viewerLogin(github, slug);
     return me;
   };
   const wait = (scope, repo, text) => {
@@ -480,8 +522,105 @@ function makeRepoGate({ dir, out, now, account, tokenKind = 'fixed' }) {
   };
 }
 
+// The hub's token per repository, once a pass (#6457) -> { pass(repos) -> Set<repo>, refused(repo, err) }: the repositories of
+// `repos` (the list read this pass) with no usable token file under `host`, left out of the pass so the loop works the others
+// meanwhile. On the keychain (`tokenKind` fixed) it reads no token and leaves out only what `refused` took; its first pass
+// that succeeds ends every loop-credential: wait an earlier hub run left, so `engine status` says no setup the keychain does
+// not have. Per repository on the hub:
+// a token ends its setup wait (scope loop-credential:) and forgets when it was first found without one; none in a state the
+// agent will come out of (identity.waitsForToken) is left out, and its wait is written once 90 seconds have passed since the
+// pass that first found none; none for a reason the fresh report gives is left out with its wait written at once. A wait is
+// printed only when its event was written. A repository off the list has its wait ended and its first-seen time forgotten,
+// so when it comes back it has its 90 seconds again. Nothing is kept before a write returns: a failed write throws (ending
+// `engine run`, as makeRepoGate's does) and the next pass reads again.
+// A wait's text can hold a path of this machine (an identity file that cannot be read): the event's goes through the item
+// runner's scrubber, the printed line keeps the engine folder (engine-output-path-scrubbing). When the reason changes while a
+// wait is open (other words, or another agent word), the old wait ends and the new one is written and printed: startWait
+// keeps an open wait of the same reason and cause as it is.
+// `refused(repo, err)`: GitHub refused the token a backlog read used (a NoCredentialError with `refused`; a token that could
+// not be read is no refusal: the item runner says it, as loopMayTake's no-credential lets it). Its wait is written now and
+// the repository is left out until the credential changes: on the hub while the token file holds no usable token or the one
+// whose expiry failed (waiting.json keeps failedExpiresAt, as run-item.js credentialHold); on the keychain, one token for the
+// process, for the run. -> true when it took the error.
+function makeTokenGate({ dir, out, now, account, host, tokenKind = 'fixed' }) {
+  const firstNone = new Map(); // repository -> the time of the pass that first found it without a token
+  const refusedForRun = new Set(); // the keychain: repositories whose fixed token GitHub refused
+  const scopeOf = (repo) => `${CREDENTIAL_SCOPE_PREFIX}${repo}`;
+  const scrub = pathScrubber(dir);
+  const sayScrub = pathScrubber(dir, { engineFolder: false });
+  let leftoversEnded = false; // the keychain: the hub's leftover waits ended (set only after the ends returned)
+  const wait = (repo, raw, agent, record = {}) => {
+    const scope = scopeOf(repo);
+    const text = collapse(scrub(raw), 300);
+    const event = { kind: 'waiting', repo, item: null, reason: 'setup', cause: 'credential', ...(agent !== undefined ? { agent } : {}), text };
+    const open = events.readWaiting(dir)[scope];
+    if (open && open.event && (open.event.text !== text || open.event.agent !== event.agent)) events.endWait({ dir, scope, now, account });
+    const { written } = events.startWait({ dir, scope, event, now, account, record });
+    if (written) out(`waiting (setup): ${collapse(sayScrub(raw), 300)}`);
+  };
+  return {
+    pass(repos) {
+      const skip = new Set();
+      if (tokenKind !== 'hub') {
+        if (!leftoversEnded) {
+          for (const scope of Object.keys(events.readWaiting(dir))) {
+            if (scope.startsWith(CREDENTIAL_SCOPE_PREFIX)) events.endWait({ dir, scope, now, account });
+          }
+          leftoversEnded = true;
+        }
+        for (const repo of refusedForRun) if (repos.includes(repo)) skip.add(repo);
+      } else {
+        for (const repo of [...firstNone.keys()]) if (!repos.includes(repo)) firstNone.delete(repo);
+        const t = msOf(now);
+        const waits = events.readWaiting(dir);
+        for (const repo of repos) {
+          let r;
+          try { r = identity.tokenFor(dir, { host, slug: repo, now: t }); } catch (err) {
+            // a hand-edited entry that is not owner/name: left out, with no wait (`engine status` says it)
+            if (!err || err.code !== 'ENGINE_REPOSITORIES_INVALID') throw err;
+            skip.add(repo);
+            continue;
+          }
+          if (!r.none) {
+            const open = waits[scopeOf(repo)];
+            // the token GitHub refused is still the file's: left out, its wait kept
+            if (open && open.failedExpiresAt !== undefined && open.failedExpiresAt === r.expiresAt) { skip.add(repo); continue; }
+            events.endWait({ dir, scope: scopeOf(repo), now, account });
+            firstNone.delete(repo);
+            continue;
+          }
+          skip.add(repo);
+          if (identity.waitsForToken(r.none)) {
+            const since = firstNone.has(repo) ? firstNone.get(repo) : t;
+            if (t - since < identity.TOKEN_WAIT_MS) {
+              firstNone.set(repo, since);
+              continue;
+            }
+          }
+          wait(repo, r.none.text, r.none.agent);
+        }
+      }
+      for (const scope of Object.keys(events.readWaiting(dir))) {
+        if (!scope.startsWith(CREDENTIAL_SCOPE_PREFIX)) continue;
+        const repo = scope.slice(CREDENTIAL_SCOPE_PREFIX.length);
+        if (!repos.includes(repo)) events.endWait({ dir, scope, now, account });
+      }
+      // off the list, its wait ended: when it comes back it is read again
+      for (const repo of [...refusedForRun]) if (!repos.includes(repo)) refusedForRun.delete(repo);
+      return skip;
+    },
+    refused(repo, err) {
+      if (!err || err.refused !== true) return false;
+      wait(repo, err.message, tokenKind === 'hub' ? err.agent : undefined, tokenKind === 'hub' && err.failedExpiresAt ? { failedExpiresAt: err.failedExpiresAt } : {});
+      if (tokenKind !== 'hub') refusedForRun.add(repo); // after its wait was written, as every other state here
+      return true;
+    },
+  };
+}
+
 module.exports = {
   PLUGIN_KEY, POLL_MS, COOLDOWN_MS, COOLDOWN_MAX_MS, WATCHED_ENV, USAGE_RUN,
-  readInstalledVersion, installedVersionOf, orderCandidates, listCandidates, makePicker, runLoop,
-  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText, loopMayTake, makeRepoGate,
+  readInstalledVersion, installedVersionOf, orderCandidates, listCandidates, listPass, makePicker, runLoop,
+  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, CREDENTIAL_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
+  loopMayTake, makeRepoGate, makeTokenGate,
 };

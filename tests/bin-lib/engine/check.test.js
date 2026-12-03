@@ -95,8 +95,10 @@ function fake(w, history = HISTORY, { bodyless = true, pageSize = 0 } = {}) {
   return { github, calls, listCalls: () => calls.filter((a) => a[0] === 'graphql' && !a.some((x) => String(x).includes('timelineItems'))), timelineCalls: () => calls.filter((a) => a.some((x) => String(x).includes('timelineItems'))) };
 }
 
-function fixture(t, { policy = null, card = null, issues = ISSUES, history = HISTORY, bodyless = true } = {}) {
+// `listed`: the repository is already on the engine's list, so a run's output has no added line (#6457) and the pins read exact output.
+function fixture(t, { policy = null, card = null, issues = ISSUES, history = HISTORY, bodyless = true, listed = true } = {}) {
   const w = world(t);
+  if (listed) paths.addRepository(w.dir, SLUG);
   w.issues = new Map(issues.map((i) => [i.number, i]));
   if (policy !== null) w.files.set(POLICY, { text: policy, sha7: 'bbbbbbb' });
   if (card !== null) w.files.set(CARD, { text: card, sha7: '3fa9c02' });
@@ -399,7 +401,7 @@ test('engine check #N: an item queued behind another of its repository is taken 
 // ---- the verb ----
 
 test('engine check adds the repository to repositories.json', async (t) => {
-  const { w, f } = fixture(t);
+  const { w, f } = fixture(t, { listed: false });
   assert.deepStrictEqual(paths.readRepositories(w.dir), []);
   assert.strictEqual((await runCli(w, f, ['check'])).code, 0);
   assert.deepStrictEqual(paths.readRepositories(w.dir), [SLUG]);
@@ -408,7 +410,7 @@ test('engine check adds the repository to repositories.json', async (t) => {
 });
 
 test('engine check: a bad argument or a second one prints the usage, exit 2; outside a checkout one line, exit 2', async (t) => {
-  const { w, f } = fixture(t);
+  const { w, f } = fixture(t, { listed: false });
   for (const args of [['check', 'x'], ['check', '#1', '#2'], ['check', '--now'], ['check', '#0']]) {
     const r = await runCli(w, f, args);
     assert.deepStrictEqual(r.lines, ['usage: engine check [#N]'], args.join(' '));
@@ -423,7 +425,7 @@ test('engine check: a bad argument or a second one prints the usage, exit 2; out
 
 test('AC9.1: engine check with an unreadable credential prints the refusal naming it and writes nothing', async (t) => {
   for (const args of [['check'], ['check', '#7']]) {
-    const { w } = fixture(t);
+    const { w } = fixture(t, { listed: false });
     const spawned = [];
     const exec = (file) => { spawned.push(file); return { code: 44, signal: null, stdout: '', stderr: '', error: 'exited with 44' }; };
     const before = snapshot(w.root);
@@ -596,4 +598,68 @@ test('compareAdmissions: no usable card, or a card saying engine: off, puts ever
 test('checkRepository output unchanged: the mixed case prints the same comparison line', async (t) => {
   const { w, f } = fixture(t, { policy: 'express-driver: on\n', issues: [issue(10, [...SHAPED, 'auto:build']), issue(11, [...SHAPED, 'auto:build']), issue(12, [...SHAPED, 'auto:build', 'bot:in-progress'])], history: {} });
   assert.deepStrictEqual(direct(w, f).lines.filter((l) => l.startsWith("the v6 driver's")), [V6(3, 2)]);
+});
+
+// ---- #6457: the repository is added and said, and the hub's token waited for ----
+
+const ADDED = `engine: ${SLUG} was added to the engine's list (repositories.json); cc-router's agent now brings a token for it.`;
+const identityLib = require(path.join(LIB, 'engine', 'identity'));
+
+// The hub's token file for the repository the command is typed in (its origin host is github.com).
+function writeHubToken(w, host = 'github.com') {
+  const file = paths.tokenFile(w.dir, host, SLUG);
+  const body = { v: 1, host, repo: SLUG, login: 'example-app[bot]', token: 'example-hub-token-not-real-0001', expiresAt: new Date(w.now + 60 * 60 * 1000).toISOString(), permissions: { actions: 'read', checks: 'read', contents: 'write', issues: 'write', metadata: 'read', pull_requests: 'write' } };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(body), { mode: 0o600 });
+  fs.chmodSync(file, 0o600); // root-safe: sets the token file's mode past the umask, not a denial simulation
+}
+const hubFixture = (t) => {
+  const w = world(t, { hub: true });
+  w.issues = new Map(ISSUES.map((i) => [i.number, i]));
+  return { w, f: fake(w) };
+};
+
+test('AC12.1: engine check in a repository not on the list prints the added line (keychain), and not again once it is listed', async (t) => {
+  const { w, f } = fixture(t, { listed: false });
+  const first = await runCli(w, f, ['check']);
+  assert.strictEqual(first.lines[0], ADDED);
+  assert.deepStrictEqual(paths.readRepositories(w.dir), [SLUG]);
+  const second = await runCli(w, f, ['check']);
+  assert.ok(!second.lines.includes(ADDED), second.lines.join('\n'));
+});
+
+test('AC12.2, AC12.3: engine check with the hub chosen and no token waits and goes on when the token appears within 90 s; with none it prints the setup line, writes no event and nothing on GitHub', async (t) => {
+  const { w, f } = hubFixture(t);
+  let slept = 0;
+  const sleep = async (ms) => { w.now += ms; if (++slept === 4) writeHubToken(w); };
+  const got = await runCli(w, f, ['check'], { sleep });
+  assert.strictEqual(got.code, 0, got.lines.join('\n'));
+  assert.strictEqual(got.lines[0], ADDED, 'the added line comes before the wait');
+  assert.ok(got.lines[1].startsWith(`engine: waiting for a GitHub token for ${SLUG}`), got.lines[1]);
+  assert.strictEqual(slept, 4);
+  assert.ok(!w.calls.some((c) => c.file === '/usr/bin/security'), 'the keychain is never read under the hub');
+
+  const none = hubFixture(t);
+  const calls0 = none.w.calls.length;
+  let n = 0;
+  const waited = await runCli(none.w, none.f, ['check'], { sleep: async (ms) => { none.w.now += ms; n++; } });
+  assert.strictEqual(waited.code, 1);
+  assert.strictEqual(waited.lines[0], ADDED);
+  const verdict = identityLib.tokenFor(none.w.dir, { host: 'github.com', slug: SLUG, now: none.w.now });
+  assert.strictEqual(waited.lines[waited.lines.length - 1], `setup: ${verdict.none.text}`);
+  assert.ok(n >= 89 && n <= 91, `polled once a second for 90 s, slept ${n} times`);
+  assert.ok(!fs.existsSync(path.join(none.w.dir, 'events.jsonl')), 'no event');
+  assert.deepStrictEqual(none.w.calls.slice(calls0).filter((c) => c.file === 'gh'), [], 'no GitHub call at all');
+  assert.ok(!none.w.calls.some((c) => c.file === '/usr/bin/security'));
+});
+
+test('engine check: an identity file that is gone between the verb\'s read and the wait goes on as the keychain does, no TypeError', async (t) => {
+  const { w, f } = fixture(t, { listed: false }); // the keychain world: no github-identity.json
+  const real = identityLib.read;
+  identityLib.read = (dir) => { identityLib.read = real; return { source: 'hub' }; }; // the verb saw the hub; the wait finds none
+  t.after(() => { identityLib.read = real; });
+  const got = await runCli(w, f, ['check']);
+  assert.strictEqual(got.code, 0, got.lines.join('\n'));
+  assert.strictEqual(got.lines[0], ADDED);
+  assert.ok(!got.lines.some((l) => l.startsWith('setup:')));
 });

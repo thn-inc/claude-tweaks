@@ -28,6 +28,10 @@ One engine text often has two renderings. The `waiting` or `held` event leaves t
 
 `hold` and `faulted` print the same `s.scrub` text the event carries. A new held or fault line that must name a file for the person to fix needs the same decision `waitFor` made; do not assume the terminal already shows the real path.
 
+### A wait written outside the item runner builds its own pair
+
+A loop-level gate in `plugin/bin/lib/engine/loop.js` writes `waiting` events with no item state, so it has no `s.scrub` or `s.sayScrub`. #6457's token gate first wrote an unreadable identity file's absolute path into the event and `waiting.json` (review, `ff97864362`). `makeTokenGate` now builds the pair itself: `pathScrubber(dir)` for the event text and `pathScrubber(dir, { engineFolder: false })` for the printed line, each from the unscrubbed text, each cut to 300. A new gate whose text can hold a path does the same. Pin: `loop.test.js`, "an identity file that cannot be read: the wait's event and waiting.json carry no path of the engine folder".
+
 ### Assert the scrubbed path with the platform's separator
 
 The scrubber swaps only the root, so the rest of the path keeps the native separator. Build the expected event text with `path.join('<engine folder>', 'allowance.json')` and the expected line with `path.join(dir, 'allowance.json')`, never a literal `/` (`tests/bin-lib/engine/allowance.test.js`; a literal `/` was red on win32 in #6392's review).

@@ -13,6 +13,7 @@ const claimModule = require(path.join(LIB, 'engine', 'claim'));
 const { createTally } = require(path.join(LIB, 'engine', 'tally'));
 const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const paths = require(path.join(LIB, 'engine', 'paths'));
 const { phaseOf } = require(path.join(LIB, 'engine', 'checkpoint'));
 const { LABELS, TIERS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 
@@ -21,6 +22,7 @@ const HOST = 'github.test';
 const MACHINE = 'machine-a';
 const MACHINE_ID = '11111111-2222-4333-8444-555555555555';
 const TOKEN = 'tok_WORLD_SECRET_0123456789';
+const HUB_TOKEN = 'example-hub-token-not-real-0001';
 const START = Date.parse('2026-11-30T10:00:00.000Z');
 const SKILL_DOC = 'docs/workers/skill-text.md';
 const PROJECT_CARD = readText(path.join(ENGINE, 'examples', 'project-card.yml'));
@@ -291,6 +293,14 @@ function world(t, opts = {}) {
       if (p === 'graphql') {
         const slug = `${fields.owner}/${fields.name}`;
         const query = fields.query || '';
+        // admit's read of a `Blocked by owner/name#N` blocker (#6457 final review): its state from `w.foreign`
+        // ('owner/name#N' -> 'OPEN' | 'CLOSED'), each read recorded in `w.foreignReads` with the token it carried
+        if (/issue\(number:\$number\)\{ state \}/.test(query)) {
+          const ref = `${slug}#${fields.number}`;
+          (w.foreignReads = w.foreignReads || []).push({ ref, token: (o.env || {}).GH_ENTERPRISE_TOKEN }); // HOST is a server's name
+          const state = (w.foreign || {})[ref];
+          return state ? ok(JSON.stringify({ data: { repository: { issue: { state } } } })) : bad(`gh: Could not resolve to an Issue with the number of ${fields.number}.`);
+        }
         if (query.includes('timelineItems')) {
           const repository = {};
           for (const g of query.matchAll(/\bi(\d+): ?issue\(number: ?(\d+)\)/g)) {
@@ -309,27 +319,61 @@ function world(t, opts = {}) {
     }
     return bad(`unexpected process ${file}`);
   };
+  // The hub chosen (#6457, `hub: true`): github-identity.json and the token file of SLUG on HOST, good for an hour.
+  // `w.writeToken(patch)` rewrites the token file with `patch` over it; `w.expireToken()` leaves it a minute.
+  const tokenFile = paths.tokenFile(dir, HOST, SLUG);
+  let tokenNow = null;
+  w.writeToken = (patch = {}) => {
+    tokenNow = {
+      v: 1, host: HOST, repo: SLUG, login: 'example-app[bot]', token: HUB_TOKEN, expiresAt: new Date(START + 60 * 60 * 1000).toISOString(),
+      permissions: { actions: 'read', checks: 'read', contents: 'write', issues: 'write', metadata: 'read', pull_requests: 'write' },
+      ...(tokenNow || {}), ...patch,
+    };
+    fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+    fs.writeFileSync(tokenFile, JSON.stringify(tokenNow), { mode: 0o600 });
+    fs.chmodSync(tokenFile, 0o600);
+  };
+  w.expireToken = () => w.writeToken({ expiresAt: new Date(w.now + 60 * 1000).toISOString() });
+  if (w.hub) {
+    fs.writeFileSync(paths.identityFile(dir), JSON.stringify({ v: 1, source: 'hub', chosenAt: new Date(START).toISOString() }), { mode: 0o600 });
+    w.writeToken();
+  }
+
   // The engine's own GitHub module over w.exec. `mod` is the claim.js to build it from: a test that loads the engine's modules
-  // again hands the fresh one over, so the GitHub object is not one of an earlier load.
-  w.makeGithub = (mod = claimModule) => ({
-    ...mod.createGithub({ exec: w.exec, env: { PATH: process.env.PATH, HOME: home }, platform: 'darwin', host: HOST }),
-    issue: (slug, number) => {
-      w.reads.push(`issue ${number}`);
-      const i = w.issues.get(number);
-      if (!i) throw new mod.GithubError(`issue ${slug}#${number}`, 'GitHub has no such issue', { status: 404 });
-      return i;
-    },
-    fileAtMain: (slug, p) => {
-      w.reads.push(`file ${p}`);
-      const f = w.files.get(p);
-      if (f && f.down) throw new mod.GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
-      return f || null;
-    },
-    listBranches: (slug, prefix) => {
-      const r = run('git', ['for-each-ref', '--format=%(refname:short)', `refs/heads/${prefix}`], { cwd: bare, env: hermetic(home) });
-      return r.stdout.split('\n').filter(Boolean);
-    },
-  });
+  // again hands the fresh one over, so the GitHub object is not one of an earlier load. With the hub chosen, the three fake
+  // reads pick the real client's token first, so a token that has run out refuses there too. The client is made for one
+  // repository (`mine`, SLUG by default; null: any), as engine.js's realDeps makes it, slug and dir set on both paths (#6457
+  // final review): it refuses another repository (AC21), and a read of another repository goes through `github.for(slug)`.
+  w.makeGithub = (mod = claimModule, mine = SLUG) => {
+    const real = mod.createGithub({ exec: w.exec, env: { PATH: process.env.PATH, HOME: home }, platform: 'darwin', host: HOST, slug: mine, dir, now: () => new Date(w.now) });
+    // as the real client: another repository is refused before the hub's token is picked
+    const pick = (slug) => {
+      if (mine !== null && slug !== mine) throw new mod.GithubError('repository', `this client is for ${mine}; the call names ${slug}`);
+      if (w.hub) real.token();
+    };
+    return {
+      ...real,
+      issue: (slug, number) => {
+        pick(slug);
+        w.reads.push(`issue ${number}`);
+        const i = w.issues.get(number);
+        if (!i) throw new mod.GithubError(`issue ${slug}#${number}`, 'GitHub has no such issue', { status: 404 });
+        return i;
+      },
+      fileAtMain: (slug, p) => {
+        pick(slug);
+        w.reads.push(`file ${p}`);
+        const f = w.files.get(p);
+        if (f && f.down) throw new mod.GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
+        return f || null;
+      },
+      listBranches: (slug, prefix) => {
+        pick(slug);
+        const r = run('git', ['for-each-ref', '--format=%(refname:short)', `refs/heads/${prefix}`], { cwd: bare, env: hermetic(home) });
+        return r.stdout.split('\n').filter(Boolean);
+      },
+    };
+  };
   w.github = w.makeGithub();
 
   w.tick = (ms) => { w.now += ms; };
@@ -433,7 +477,9 @@ function cliDeps(w, extra = {}) {
     stdout: (text) => out.push(text), cwd: () => w.root,
     env: { PATH: process.env.PATH, HOME: w.home, CLAUDE_TWEAKS_ENGINE_DIR: w.dir },
     exec: (file, args, o) => (file === 'git' && args[0] === 'remote' ? { code: 0, signal: null, stdout: 'https://github.com/acme/widgets.git\n', stderr: '', error: null } : w.exec(file, args, o)),
-    createGithub: () => w.github, pid: w.pid, bootId: 'boot-A', alive: (pid) => w.alivePids.has(pid), now: () => new Date(w.now),
+    // as realDeps: a client for the repository asked, with the world's fake reads (the world's own for SLUG)
+    createGithub: ({ slug = null } = {}) => (slug === SLUG ? w.github : w.makeGithub(claimModule, slug)),
+    pid: w.pid, bootId: 'boot-A', alive: (pid) => w.alivePids.has(pid), now: () => new Date(w.now),
     sleep: async (ms) => { if (state.slept.push(ms) > SLEEPS_MAX) throw new Error(`the engine slept more than ${SLEEPS_MAX} times`); },
     onSignal: (handler) => { state.handler = handler; return () => { state.offCalled = true; }; },
     // no real liveness worker thread for a test's engine: a no-op timer unless the test hands its own
@@ -442,4 +488,4 @@ function cliDeps(w, extra = {}) {
   return { deps, out, state };
 }
 
-module.exports = { world, runWith, cliDeps, cardText, goodIssue, SLUG, HOST, MACHINE, MACHINE_ID, START, SKILL_DOC, TOKEN };
+module.exports = { world, runWith, cliDeps, cardText, goodIssue, SLUG, HOST, MACHINE, MACHINE_ID, START, SKILL_DOC, TOKEN, HUB_TOKEN };

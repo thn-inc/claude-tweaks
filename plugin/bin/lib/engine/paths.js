@@ -107,7 +107,23 @@ function markTaken(dir, { repo, number }) {
   return changed;
 }
 
+// The hub credential's files in the engine's folder: the identity choice, and the token files cc-router's agent writes
+// (github-tokens/<host>/<owner>/<name>.json) with its report beside them.
+const identityFile = (dir) => path.join(dir, 'github-identity.json');
+const tokensDir = (dir) => path.join(dir, 'github-tokens');
+const reportFile = (dir) => path.join(tokensDir(dir), 'report.json');
+
+function tokenFile(dir, host, slug) {
+  const parts = typeof slug === 'string' ? slug.split('/') : [];
+  const bad = (s) => typeof s !== 'string' || s === '' || s === '.' || s === '..' || /[\\/]/.test(s);
+  if (bad(host) || parts.length !== 2 || parts.some(bad)) {
+    throw files.fileError('ENGINE_REPOSITORIES_INVALID', `no token file for host ${JSON.stringify(host)} and repository ${JSON.stringify(slug)}`);
+  }
+  return path.join(tokensDir(dir), host, parts[0], `${parts[1]}.json`);
+}
+
 module.exports = {
+  identityFile, tokensDir, tokenFile, reportFile,
   matchesAny, matching, conventionsFor, readRepositories, addRepository,
   readNamed, saveNamed, addNamed, namedFromRequest, takeNext, markTaken,
 };

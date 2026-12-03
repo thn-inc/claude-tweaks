@@ -2,7 +2,16 @@
 // The v6 baseline (#6389): what one merged size:low record cost v6's session lane, the number the engine's report
 // sets its own cost per merged item against. It counts by RULE below: the run-directory archive names the runs, gh
 // says which records were merged by their pull request and carried size:low, and the session transcripts (the main
-// one and every subagent one) give the tokens, weighted per million with the engine's weights.json.
+// one and every subagent one) give the tokens, weighted per million with the engine's weights.json. A session that
+// ran several record runs is split by working folder: each transcript entry goes to the record run whose worktree
+// holds its folder (the deepest worktree wins; two runs holding the same one attribute to neither), and the entries
+// under no record run's worktree are the session's pool, shared equally among its record runs. A session's runs are
+// its record runs only; the drain's own dispatch, tidy and release directories take no share. For a session of two or
+// more runs, a run with no worktree is left out as no-worktree and one with no entry of its own as nothing-attributed;
+// all of them are left out as shared-session when a run's work is in another session's transcript. A lone record run
+// is counted whole, its attributed tokens and its pool listed apart. In any session, an `{ts}-adhoc-standalone`
+// directory that committed outside every record run's worktree, or whose events cannot be read, leaves the runs out
+// as shared-session.
 //
 // The maintainer runs it once by hand through tools/engine-baseline.js, which supplies the real gh runner and writes
 // baseline.json into the engine's folder on the machine ($CLAUDE_TWEAKS_ENGINE_DIR, else ~/.claude-tweaks/engine);
@@ -14,17 +23,28 @@ const path = require('node:path');
 const { readUsage, locateTranscripts, subagentsDirFor } = require('../timing/transcript');
 const { TOKEN_KINDS, result } = require('./shapes');
 const { lstatType } = require('../path-guard');
+const { isPathContained } = require('../shared-primitives');
+const { priorWorktree } = require('../run-state-worktree');
 const { normalizeLabelNames } = require('../issues/record-vocabulary');
 
-const RULE = 'The thirty most recently merged size:low records that v6\'s session lane built one record to a run, '
-  + 'each run\'s session serving that run alone, ordered by their pull request\'s merge time; tokens by kind and model '
-  + 'from the session transcript and its subagent transcripts, the largest value per message, weighted per million '
-  + 'tokens with weights.json; tokens of a model weights.json has no entry for are listed but add no points; the '
-  + 'median of the records\' points.';
+const RULE = 'The thirty most recently merged size:low records that v6\'s session lane built one record to a run, ordered by '
+  + 'their pull request\'s merge time; tokens by kind and model from the session transcript and its subagent '
+  + 'transcripts, the largest value per message, weighted per million tokens with weights.json; tokens of a model '
+  + 'weights.json has no entry for are listed but add no points; the median of the records\' points. A session that '
+  + 'ran several record runs is split by working folder: each entry goes to the record run whose worktree holds its '
+  + 'folder, and the entries under no record run\'s worktree are shared equally among the session\'s record runs; a run '
+  + 'of such a session with no worktree is left out as no-worktree, one with no entry of its own as '
+  + 'nothing-attributed, and all of its runs as shared-session when one of them was run from another session\'s '
+  + 'transcript. A session\'s runs are also left out as shared-session when an ad-hoc standalone run opened in the '
+  + 'session committed outside every record run\'s worktree or its events cannot be read, and a run is left out as '
+  + 'shared-session when its second session id is named by another directory.';
 const SIZE_LABEL = 'size:low';
 const MAX_RECORDS = 30;
 const THIN_BELOW = 10;
 const RUN_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-record-(\d+)$/;
+// The same test as isAdHocRunDir in ../hooks/context.js, copied rather than required: that module loads process
+// probes, and this one starts no process. The names read here are the archive's, already on disk.
+const ADHOC_DIR_RE = /-adhoc-standalone$/;
 const STANDALONE_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-record-(\d+)-standalone$/;
 const SPEC_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-spec-(\d+(?:-\d+)*)$/;
 
@@ -38,6 +58,7 @@ function recordsOfRunName(name) {
 }
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isAbsPath = (p) => typeof p === 'string' && path.isAbsolute(p);
 
 function readJsonOrNull(fsImpl, file) {
   try { return JSON.parse(fsImpl.readFileSync(file, 'utf8')); } catch { return null; }
@@ -51,29 +72,70 @@ function sessionIdsOf(state) {
   return [...new Set(ids.filter((id) => typeof id === 'string' && id))];
 }
 
+// An ad-hoc directory (the hooks open one in the session of any run) holds other work when its events.jsonl is there
+// and cannot be read or parsed, or records a `commit` event whose `dir` is not an absolute path to one of the
+// session's record runs' `worktrees` or under it (a relative `dir` cannot be placed, so it counts; a null or relative
+// worktree holds nothing). No events.jsonl is no commit. Reads through fsImpl only.
+function holdsOtherWork(adhocDir, worktrees, fsImpl) {
+  const own = worktrees.filter(isAbsPath);
+  const inOwn = (dir) => isAbsPath(dir) && own.some((wt) => isPathContained(dir, wt, { orEqual: true }));
+  const file = path.join(adhocDir, 'events.jsonl');
+  if (lstatType(file, { fsImpl }).type === 'missing') return false;
+  try {
+    for (const text of fsImpl.readFileSync(file, 'utf8').split('\n')) {
+      if (!text.trim()) continue;
+      const ev = JSON.parse(text);
+      if (isObject(ev) && ev.type === 'commit' && !inOwn(ev.dir)) return true;
+    }
+  } catch { return true; }
+  return false;
+}
+
 // { archiveDir, fsImpl? } -> [{ runId, record, sessionId, pr }] in run-id order. Throws when the archive cannot be
 // listed. A run is kept when its directory is one record's (not -standalone), its manifest's lane is not driver (an
-// absent manifest passes), its run-state names a session and a PR number, and no other directory of the archive, of
-// any name (standalone, multi-record, spec), nor any live run directory beside the archive in its parent, names a
-// session id it names (`sessionId` or `owner.sessionId`): the session must have served that run alone. `sessionId`
-// is the one whose transcript is read.
+// absent manifest passes), and its run-state names a session and a PR number. `sessionId` is the one whose transcript
+// is read. The session's runs (its members) are every directory, archived or live beside the archive in its parent,
+// that builds a record (`-record-N`, `-record-N-standalone`, `-spec-…`) and names that session (`sessionId` or
+// `owner.sessionId`); any other directory naming it (dispatch, tidy, release standalone) is the session's own work.
+// A session of two or more members is split between them, so each needs a worktree (`no-worktree` otherwise). The
+// run is left out as shared-session when a member of a several-run session names two different sessions (its work is
+// in another transcript), when its own second id is named by any other directory, or when an
+// `{ts}-adhoc-standalone` directory of the session holds other work than its members', see holdsOtherWork. A run's
+// worktree is its run-state's `worktree`, else `worktreeAtClose` (an archived run's `worktree` is null).
 function selectRuns({ archiveDir, fsImpl = fs }) {
-  return selection({ archiveDir, fsImpl }).kept;
+  return selection({ archiveDir, fsImpl }).kept.map(({ runId, record, sessionId, pr }) => ({ runId, record, sessionId, pr }));
 }
 
 // selectRuns' work, plus every record-shaped directory it leaves out: { kept, left: [{ runId, record, reason }] }, the
-// reason one of no-session, shared-session, no-pr, unreadable-manifest, driver-lane. Directories that are not
-// record-shaped are never listed.
+// reason one of no-session, shared-session, no-worktree, no-pr, unreadable-manifest, driver-lane. Each kept entry
+// also carries the run's `worktree` and its session's `members` ([{ runId, worktree }], itself included). Directories
+// that are not record-shaped are never listed.
 function selection({ archiveDir, fsImpl = fs }) {
   const names = fsImpl.readdirSync(archiveDir).sort();
   const shaped = [];
   const sessionCount = new Map();
+  const adhoc = new Map(); // session id -> the ad-hoc directories naming it
+  const membersBySession = new Map(); // session id -> [{ runId, worktree, twoIds }], the record runs naming it
+  const countDir = (name, dir, state) => {
+    const ids = sessionIdsOf(state);
+    const isAdhoc = ADHOC_DIR_RE.test(name);
+    const member = recordsOfRunName(name).length > 0
+      ? { runId: name, worktree: priorWorktree(state), twoIds: ids.length > 1 } : null;
+    for (const id of ids) {
+      if (isAdhoc) {
+        adhoc.set(id, [...(adhoc.get(id) || []), dir]);
+      } else {
+        sessionCount.set(id, (sessionCount.get(id) || 0) + 1);
+      }
+      if (member) membersBySession.set(id, [...(membersBySession.get(id) || []), member]);
+    }
+    return ids;
+  };
   for (const runId of names) {
     const dir = path.join(archiveDir, runId);
     if (lstatType(dir, { fsImpl }).type !== 'directory') continue;
     const state = readJsonOrNull(fsImpl, path.join(dir, 'run-state.json'));
-    const ids = sessionIdsOf(state);
-    for (const id of ids) sessionCount.set(id, (sessionCount.get(id) || 0) + 1);
+    const ids = countDir(runId, dir, state);
     if (RUN_DIR_RE.test(runId)) shaped.push({ runId, dir, state, sessionId: ids[0] || null, ids });
   }
   // A run still live sits beside the archive in its parent (the pipelines directory): a session it names served more
@@ -85,9 +147,7 @@ function selection({ archiveDir, fsImpl = fs }) {
   for (const name of fsImpl.readdirSync(pipelinesDir)) {
     const dir = path.join(pipelinesDir, name);
     if (dir === archivePath || archived.has(name) || lstatType(dir, { fsImpl }).type !== 'directory') continue;
-    for (const id of sessionIdsOf(readJsonOrNull(fsImpl, path.join(dir, 'run-state.json')))) {
-      sessionCount.set(id, (sessionCount.get(id) || 0) + 1);
-    }
+    countDir(name, dir, readJsonOrNull(fsImpl, path.join(dir, 'run-state.json')));
   }
   const kept = [];
   const left = [];
@@ -95,7 +155,14 @@ function selection({ archiveDir, fsImpl = fs }) {
     const record = Number(RUN_DIR_RE.exec(runId)[1]);
     const leave = (reason) => left.push({ runId, record, reason });
     if (!sessionId) { leave('no-session'); continue; }
-    if (ids.some((id) => sessionCount.get(id) !== 1)) { leave('shared-session'); continue; }
+    const members = membersBySession.get(sessionId);
+    if (members.length > 1 && members.some((m) => m.twoIds)) { leave('shared-session'); continue; }
+    if (ids.slice(1).some((id) => sessionCount.get(id) !== 1)) { leave('shared-session'); continue; }
+    const adhocDirs = new Set(ids.flatMap((id) => adhoc.get(id) || []));
+    const worktrees = members.map((m) => m.worktree);
+    if ([...adhocDirs].some((d) => holdsOtherWork(d, worktrees, fsImpl))) { leave('shared-session'); continue; }
+    const worktree = priorWorktree(state);
+    if (members.length > 1 && !worktree) { leave('no-worktree'); continue; }
     const pr = isObject(state.pr) ? state.pr.number : null;
     if (!Number.isInteger(pr) || pr < 1) { leave('no-pr'); continue; }
     const manifestFile = path.join(dir, 'manifest.json');
@@ -104,7 +171,7 @@ function selection({ archiveDir, fsImpl = fs }) {
       if (!isObject(manifest)) { leave('unreadable-manifest'); continue; }
       if (manifest.lane === 'driver') { leave('driver-lane'); continue; }
     }
-    kept.push({ runId, record, sessionId, pr });
+    kept.push({ runId, record, sessionId, pr, worktree, members: members.map((m) => ({ runId: m.runId, worktree: m.worktree })) });
   }
   return { kept, left };
 }
@@ -118,21 +185,36 @@ function familyOf(modelId) {
 
 const zeroTokens = () => Object.fromEntries(TOKEN_KINDS.map((k) => [k, 0]));
 
-// paths -> { [modelKey]: { input, output, cacheWrite, cacheRead } }. readUsage keeps each message's largest values
-// on its first row and zeroes the rest, so summing rows counts a message once. A row with no tokens adds no key.
-async function tokensOf(paths) {
-  const out = {};
-  for (const file of paths) {
-    for (const row of await readUsage(file)) {
-      if (row.role !== 'assistant') continue;
-      const add = { input: row.inputTokens, output: row.outputTokens, cacheWrite: row.cacheCreate, cacheRead: row.cacheRead };
-      if (TOKEN_KINDS.every((k) => !add[k])) continue;
-      const key = familyOf(row.model) || row.model || 'unknown';
-      const t = out[key] || (out[key] = zeroTokens());
-      for (const k of TOKEN_KINDS) t[k] += add[k];
-    }
+// A usage row's tokens, keyed by model ({ input, output, cacheWrite, cacheRead }), added into `out`. A row that is
+// not an assistant's or holds no tokens adds nothing. readUsage keeps each message's largest values on its first row
+// and zeroes the rest, so summing rows counts a message once.
+function addRow(out, row) {
+  if (row.role !== 'assistant') return;
+  const add = { input: row.inputTokens, output: row.outputTokens, cacheWrite: row.cacheCreate, cacheRead: row.cacheRead };
+  if (TOKEN_KINDS.every((k) => !add[k])) return;
+  const key = familyOf(row.model) || row.model || 'unknown';
+  const t = out[key] || (out[key] = zeroTokens());
+  for (const k of TOKEN_KINDS) t[k] += add[k];
+}
+
+// (rows read with keepCwd, runs [{ runId, worktree }]) -> { byRun: Map<runId, tokens>, unattributed: tokens }. A row
+// goes to the run whose worktree is the deepest one holding its cwd, and only when exactly one run holds that
+// worktree; every other row (a relative or missing cwd, a cwd under no worktree, a worktree two runs hold) is
+// unattributed. A relative or missing worktree holds nothing.
+function attribute(rows, runs) {
+  const byRun = new Map(runs.map((r) => [r.runId, {}]));
+  const unattributed = {};
+  // A worktree's depth is its resolved path's length: every holder of a row contains the same cwd, so the holders lie
+  // on one chain of nested folders and the longest path is the deepest.
+  const held = runs.filter((r) => isAbsPath(r.worktree)).map((r) => ({ runId: r.runId, worktree: r.worktree, depth: path.resolve(r.worktree).length }));
+  for (const row of rows) {
+    const holders = isAbsPath(row.cwd) ? held.filter((r) => isPathContained(row.cwd, r.worktree, { orEqual: true })) : [];
+    // With no holder, Math.max() is -Infinity, no run matches it, and the row goes to the pool.
+    const deepest = Math.max(...holders.map((r) => r.depth));
+    const at = holders.filter((r) => r.depth === deepest);
+    addRow(at.length === 1 ? byRun.get(at[0].runId) : unattributed, row);
   }
-  return out;
+  return { byRun, unattributed };
 }
 
 // A token key is weighted when weights.json holds an entry for it with a non-negative number per token kind: the
@@ -237,22 +319,46 @@ async function computeBaseline({ archiveDir, configDirs, weights, runner, now = 
   }
   qualifying.sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : a.mergedAt > b.mergedAt ? -1 : 0));
   const records = [];
+  // A session is read and attributed once, whatever number of its runs is counted: sessionId -> { byRun, unattributed }
+  // or { failed: true }. Every kept run of a session carries the same members, so one attribution serves them all, and
+  // only its token sums are kept, never the rows: a drain session's rows run to hundreds of thousands.
+  const sessions = new Map();
+  const attributionOf = async (q) => {
+    if (!sessions.has(q.sessionId)) {
+      const rows = [];
+      try {
+        for (const file of [q.transcript, ...agentFiles(subagentsDirFor(q.transcript))]) {
+          // A loop, not a spread: spreading a very large transcript's rows throws RangeError, which the catch below
+          // would misreport as an unreadable transcript.
+          for (const r of await readUsage(file, { keepCwd: true })) rows.push(r);
+        }
+      } catch {
+        sessions.set(q.sessionId, { failed: true });
+        return sessions.get(q.sessionId);
+      }
+      sessions.set(q.sessionId, attribute(rows, q.members));
+    }
+    return sessions.get(q.sessionId);
+  };
   for (const q of qualifying) {
     if (records.length >= MAX_RECORDS) { skip(q.record, 'over-cap'); continue; }
-    let tokens;
-    try {
-      tokens = await tokensOf([q.transcript, ...agentFiles(subagentsDirFor(q.transcript))]);
-    } catch {
-      skip(q.record, 'unreadable-transcript');
-      continue;
-    }
+    const read = await attributionOf(q);
+    if (read.failed) { skip(q.record, 'unreadable-transcript'); continue; }
+    const { byRun, unattributed: unattributedTokens } = read;
+    const tokens = byRun.get(q.runId);
+    const sessionRuns = q.members.length;
+    if (sessionRuns > 1 && !Object.keys(tokens).length) { skip(q.record, 'nothing-attributed'); continue; }
     // A transcript that reads fine but holds no assistant usage is not a cost of zero: it says nothing.
-    if (!Object.keys(tokens).length) { skip(q.record, 'no-usage'); continue; }
-    const weighted = weightedKeys(tokens, weights);
+    if (sessionRuns === 1 && !Object.keys(tokens).length && !Object.keys(unattributedTokens).length) { skip(q.record, 'no-usage'); continue; }
+    const attributedPoints = pointsOf(tokens, weights);
+    const unattributedPoints = pointsOf(unattributedTokens, weights) / sessionRuns;
+    const weighted = new Set([...weightedKeys(tokens, weights), ...weightedKeys(unattributedTokens, weights)]);
+    const keys = [...new Set([...Object.keys(tokens), ...Object.keys(unattributedTokens)])];
     records.push({
       record: q.record, pr: q.pr, mergedAt: q.mergedAt, runId: q.runId, sessionId: q.sessionId,
-      points: pointsOf(tokens, weights), tokens,
-      unweighted: Object.keys(tokens).filter((k) => !weighted.includes(k)).sort(),
+      tokens, unattributedTokens, sessionRuns, attributedPoints, unattributedPoints,
+      points: attributedPoints + unattributedPoints,
+      unweighted: keys.filter((k) => !weighted.has(k)).sort(),
     });
   }
   return {
@@ -279,15 +385,24 @@ function recordErrors(r, i) {
   for (const key of ['mergedAt', 'runId', 'sessionId']) {
     if (typeof r[key] !== 'string' || !r[key]) errors.push(`${at}.${key} must be a non-empty string`);
   }
-  if (typeof r.points !== 'number' || !Number.isFinite(r.points) || r.points < 0) errors.push(`${at}.points must be a non-negative number`);
-  if (!isObject(r.tokens)) errors.push(`${at}.tokens must be an object`);
-  else {
-    for (const [key, t] of Object.entries(r.tokens)) {
-      if (!isObject(t) || !TOKEN_KINDS.every((k) => isCount(t[k]))) errors.push(`${at}.tokens.${key} must hold a non-negative integer per token kind`);
+  const isPoints = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  for (const key of ['points', 'attributedPoints', 'unattributedPoints']) {
+    if (!isPoints(r[key])) errors.push(`${at}.${key} must be a non-negative number`);
+  }
+  if (isPoints(r.points) && isPoints(r.attributedPoints) && isPoints(r.unattributedPoints)
+    && r.points !== r.attributedPoints + r.unattributedPoints) {
+    errors.push(`${at}.points must be attributedPoints plus unattributedPoints`);
+  }
+  if (!isPosInt(r.sessionRuns)) errors.push(`${at}.sessionRuns must be a positive integer`);
+  for (const field of ['tokens', 'unattributedTokens']) {
+    if (!isObject(r[field])) { errors.push(`${at}.${field} must be an object`); continue; }
+    for (const [key, t] of Object.entries(r[field])) {
+      if (!isObject(t) || !TOKEN_KINDS.every((k) => isCount(t[k]))) errors.push(`${at}.${field}.${key} must hold a non-negative integer per token kind`);
     }
   }
-  if (!Array.isArray(r.unweighted) || !r.unweighted.every((k) => typeof k === 'string' && isObject(r.tokens) && k in r.tokens)) {
-    errors.push(`${at}.unweighted must list keys of tokens`);
+  const listed = (k) => (isObject(r.tokens) && k in r.tokens) || (isObject(r.unattributedTokens) && k in r.unattributedTokens);
+  if (!Array.isArray(r.unweighted) || !r.unweighted.every((k) => typeof k === 'string' && listed(k))) {
+    errors.push(`${at}.unweighted must list keys of tokens or unattributedTokens`);
   }
   return errors;
 }
@@ -314,5 +429,5 @@ function validateBaseline(obj) {
 }
 
 module.exports = {
-  RULE, MAX_RECORDS, THIN_BELOW, selectRuns, familyOf, tokensOf, pointsOf, weightedKeys, median, computeBaseline, validateBaseline,
+  RULE, MAX_RECORDS, THIN_BELOW, selectRuns, familyOf, attribute, pointsOf, weightedKeys, median, computeBaseline, validateBaseline,
 };

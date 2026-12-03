@@ -321,7 +321,7 @@ const apiJson = pulls.must;
 // a record is filed, so a run killed after filing finds its record instead of filing a second.
 function markedIssue(github, slug, marker) {
   const what = `open issues of ${slug}`;
-  const login = pulls.viewerLogin(github);
+  const login = pulls.viewerLogin(github, slug);
   const out = apiJson(github, what, [`repos/${slug}/issues?state=open&creator=${encodeURIComponent(login)}&per_page=100`, '--paginate', '-q', '.[]']);
   for (const line of String(out).split('\n')) {
     if (line.trim() === '') continue;

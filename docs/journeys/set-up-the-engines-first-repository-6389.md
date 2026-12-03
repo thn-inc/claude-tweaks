@@ -7,6 +7,8 @@ files:
   - docs/workers/hooks.md
   - plugin/bin/lib/engine/conventions.js
   - plugin/bin/lib/engine/baseline.js
+  - plugin/bin/lib/engine/identity.js
+  - plugin/bin/lib/timing/transcript.js
   - tools/engine-baseline.js
 ---
 
@@ -32,6 +34,7 @@ files:
   - The check reads `.role_name`, not `.permission`: the older field folds `maintain` into `write`, so it cannot catch a maintain grant.
   - A fixed token whose login is left at `admin` is caught later too: the loop takes nothing in that repository under it, and `engine status` says why (`run-the-engine-loop-6393.md`, step 3).
   - A GitHub App is not a collaborator, so the command does not apply. Check in the app's settings instead that its installation covers the one repository, with Contents and Pull requests write and no Administration permission.
+  - On a machine with the Dispatch hub, the identity is chosen instead with `engine identity hub` (`choose-the-engines-github-identity-6457.md`): the hub's token for each repository on the engine's list replaces the keychain item, and a machine has one identity or the other.
 - **Red flags:**
   - The credential written to a file in a repository, in `.claude-tweaks/` or in a committed shell profile.
   - An organisation-level role or token scope.
@@ -56,9 +59,14 @@ files:
     - The archive or the main checkout was not found.
   - From a linked worktree, it reads the main checkout's archive, never a copy.
   - `baseline.json` stays on the machine and is never committed.
+  - A session of several record runs is split by working folder, and the pool of entries under no run's worktree is shared equally. An `{ts}-adhoc-standalone` directory the hooks opened in the session leaves its runs out as `shared-session` only when its events show a commit outside every record run's worktree or cannot be read.
+  - Each record in `baseline.json` lists its own attributed points and its share of the unattributed points apart, with their sum, which is what the median uses. The share shows how much of a record's cost was spent outside every record run's worktree: a drain's own work, or a lone run's own work from the main checkout.
+  - A `baseline.json` written before the counting rule last changed fails its check: `engine report` prints `baseline: baseline.json is not valid (rule must be the counting rule); the bar is not readable` until the command is run again.
 - **Red flags:**
-  - A record counted whose run shared its session with another run, so its transcript holds more than one record's tokens.
+  - A record counted although an ad-hoc run of its session committed outside every record run's worktree, or although one of its session's record runs was run from another session's transcript.
+  - No record counted, every run left out as `shared-session`: an ad-hoc directory committed outside every record run's worktree, or a run's work sits in another session's transcript.
   - A median printed with no records.
+  - A run that was the only record run of its session left out as `nothing-attributed` or `no-worktree`: those reasons apply only to a session of two or more record runs.
 
 ### 4. Score the briefs — `docs/engine-setup.md`, "Scoring the briefs on the replay set"
 - **URL:** `node tools/engine-replay-score.js {replay set}`, then `plugin/engine/scored.json`
@@ -74,6 +82,7 @@ files:
 - **Should understand:**
   - `merge-grants-from: 9999-12-31` makes every grant to merge ask at Merge until that day.
   - Once the card is on main, the loop is `engine run`. Until the machine agent starts it at login, type it in a terminal that stays open. It works the repositories on the engine list (any `engine` command typed once in a checkout adds that repository) whose card on main says `engine: on`; a loop typed by hand never exits for a new plugin version (`run-the-engine-loop-6393.md`).
+  - The first `engine check` or `engine once` typed in a checkout puts its repository on the list and says so: `engine: {owner/name} was added to the engine's list (repositories.json); cc-router's agent now brings a token for it.` On the hub path the command then waits up to 90 seconds for that token (`engine: waiting for a GitHub token for {owner/name} (cc-router's agent looks once a minute) …`) before it prints a `setup:` line and ends.
 - **Red flags:** the engine, or an unattended merge, changing the card.
 
 ### Keeping the worker convention documents current (any later edit)
@@ -86,4 +95,7 @@ files:
 - Created during the build of #6389 (run `2026-11-30T183537-record-6389`). That build put the card on main with `engine: off`, copied its guarded list into `merge-sensitive-paths`, and wrote the two worker convention documents, the setup steps and the baseline command. Its real-input baseline run counted 4 records, so it was marked thin.
 - Updated at wrap-up of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run` and its setup paragraph: step 4 now says what starts the loop once the card is on.
 - Updated at wrap-up of #6455 (run `2026-12-02T063040-record-6455`), which made the loop refuse a fixed token whose login has admin rights in the repository: step 1 now says what such a grant meets if it is not fixed.
+- Updated during the build of #6457 (run `2026-12-02T142023-spec-6457`), which added the hub as the other identity: step 1 points to `engine identity hub`, and step 4 says what a repository's first `engine check` or `engine once` prints and waits for.
+- Updated during the build of #6488 (run `2026-12-02T181452-record-6488`), which stopped a session's own ad-hoc directories from marking it as shared: step 3 now says which directories count.
+- Updated during the build of #6500 (run `2026-12-03T041245-record-6500`), which splits a shared session between its record runs by working folder: step 3 now says how a session's tokens are shared out and what each record lists. Its real-input baseline run counted 30 records.
 - Updated at wrap-up of #6390 (run `2026-12-01T114453-record-6390`), which added the replay-set scoring and its stamp test: a new step 4 scores the briefs before the loop is switched on (switching it on is now step 5), and the convention documents' upkeep now also needs a rescore.

@@ -10,6 +10,7 @@ const files = require('./files');
 const lock = require('./lock');
 const paths = require('./paths');
 const period = require('./period');
+const identity = require('./identity');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PERIOD_ITEMS = 20;
@@ -478,7 +479,28 @@ const row = (label, value = '') => `${label.padEnd(LABEL)}${value}`.trimEnd();
 const cols = (label, value, rest) => `${label.padEnd(LABEL)}${String(value).padEnd(VALUE)}${rest}`.trimEnd();
 const stepName = (step) => step.split('.').pop();
 
-function render({ figures: fig, readResult, unweighted = [], lanes }) {
+// The credential-wait measure (#6457), under the hub's identity only: the loop's items in the period taken at or after
+// `chosenAt`, and the credential waits inside the period at or after it, by the agent's word. No `chosenAt` (the
+// keychain identity) or no period measures nothing.
+function credentialMeasure({ events, facts, chosenAt }) {
+  const zero = { reachable: 0, unreachable: 0, taken: 0 };
+  if (typeof chosenAt !== 'string' || !facts.period || facts.now === null) return zero;
+  const from = Math.max(Date.parse(chosenAt), Date.parse(facts.period.start));
+  const to = untilOf(facts.period, facts.now);
+  if (Number.isNaN(from)) return zero;
+  const out = { ...zero };
+  out.taken = facts.loop.filter((f) => f.inPeriod && Date.parse(f.takenAt) >= from).length;
+  for (const e of events) {
+    if (e.kind !== 'waiting' || e.cause !== 'credential') continue;
+    const t = Date.parse(e.at);
+    if (t < from || t > to) continue;
+    if (e.agent === 'hub-unreachable') out.unreachable += 1;
+    else out.reachable += 1;
+  }
+  return out;
+}
+
+function render({ figures: fig, readResult, unweighted = [], lanes, credential = { reachable: 0, unreachable: 0, taken: 0 } }) {
   const { header, measure, guards, named } = fig;
   const inputs = readResult.inputs || {};
   const tokensOnly = measure.unit === 'tokens';
@@ -517,7 +539,7 @@ function render({ figures: fig, readResult, unweighted = [], lanes }) {
     out.push(cols('  baseline: v6 session lane, small records', points(b.median), `computed once on ${safe(b.date, 40)}: ${b.records} records' transcripts,`));
     out.push(`${' '.repeat(LABEL + VALUE)}largest value per message, the same weights;`);
     out.push(`${' '.repeat(LABEL + VALUE)}that lane also plans, documents and reviews in full`);
-    out.push(`  counting rule: ${safe(b.rule, 1000)}`);
+    out.push(`  counting rule: ${safe(b.rule, baseline.RULE.length)}`);
   } else if (inputs.baseline && inputs.baseline.invalid !== undefined) {
     out.push(`  baseline: baseline.json is not valid (${files.collapse(inputs.baseline.invalid, 160)}); the bar is not readable`);
   } else {
@@ -573,6 +595,8 @@ function render({ figures: fig, readResult, unweighted = [], lanes }) {
 
   out.push(row('small items merged in the period, by lane', `engine ${fig.engineLoopMerged} · v6 session lane ${lanes.v6 === null ? `not read${lanes.reason ? ` (${files.collapse(lanes.reason, 80)})` : ''}` : lanes.v6}`));
   out.push(row('named by the maintainer, not counted above', `${named.count} items, median ${value(named.median)}`));
+  if (credential.taken === 0) out.push("credential waits: not measured, the loop took no item under the hub's identity");
+  else out.push(`credential waits with the hub reachable: ${credential.reachable} (with the hub unreachable: ${credential.unreachable}; items the loop took under the hub's identity: ${credential.taken})`);
   out.push('');
 
   out.push(`events read ${readResult.read} · malformed ${readResult.malformed.length} · of an unknown kind ${readResult.unknown.length}`);
@@ -659,8 +683,9 @@ async function runReport(args, deps) {
       const githubs = new Map();
       const githubFor = (slug) => {
         const host = hosts.get(slug) || HUB;
-        if (!githubs.has(host)) githubs.set(host, deps.createGithub({ host }));
-        return githubs.get(host);
+        const key = `${host} ${slug}`;
+        if (!githubs.has(key)) githubs.set(key, deps.createGithub({ host, slug, dir }));
+        return githubs.get(key);
       };
       lanes = laneCount({ githubFor, repos, since: facts.period.start, until, engineMerged: fig.engineMerged });
     } catch (err) {
@@ -668,8 +693,9 @@ async function runReport(args, deps) {
       lanes = { v6: null, reason: err.message };
     }
   }
-  deps.stdout(render({ figures: fig, readResult, unweighted: weighed.unweighted, lanes }));
+  const credential = credentialMeasure({ events: readResult.events, facts, chosenAt: identity.read(dir).chosenAt });
+  deps.stdout(render({ figures: fig, readResult, unweighted: weighed.unweighted, lanes, credential }));
   return 0;
 }
 
-module.exports = { readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, render, laneCount, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+module.exports = { readEvents, itemFacts, isLand, blockTokens, weigh, readInputs, figures, render, laneCount, credentialMeasure, runReport, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };

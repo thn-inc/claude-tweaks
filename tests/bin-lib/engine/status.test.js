@@ -19,7 +19,7 @@ const pause = require(path.join(LIB, 'engine', 'pause'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const admitModule = require(path.join(LIB, 'engine', 'admit'));
-const { world, cliDeps: cli, cardText, goodIssue, SLUG, MACHINE, SKILL_DOC } = require('./engine-world');
+const { world, cliDeps: cli, cardText, goodIssue, SLUG, HOST, MACHINE, SKILL_DOC } = require('./engine-world');
 
 const VERSION = JSON.parse(readText(path.join(ROOT, 'plugin', '.claude-plugin', 'plugin.json'))).version;
 const CARD = '.claude-tweaks/project-card.yml';
@@ -45,7 +45,9 @@ function fake(w) {
         }));
         return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), failure: null, status: null };
       }
-      if (args.some((a) => typeof a === 'string' && a.startsWith('repos/')) || args[0] === 'user') return w.github.api(args);
+      // a repos/ call goes to the client of the repository it names, as the engine's router sends it
+      if (args.some((a) => typeof a === 'string' && a.startsWith('repos/'))) return w.github.for(claim.repoOfArgs(args)).api(args);
+      if (args[0] === 'user') return w.github.api(args);
       throw new Error(`unexpected ${args.join(' ')}`);
     },
   };
@@ -427,7 +429,7 @@ test('a list that fails in one repository does not hide the claims of the next',
   const repos = require(path.join(LIB, 'engine', 'paths'));
   repos.addRepository(w.dir, SLUG);
   repos.addRepository(w.dir, 'acme/gadgets');
-  const r0 = claim.claimIssue({ github: w.github, slug: 'acme/gadgets', number: 7, runId: claim.mintRunId(7, now(w)), now: now(w), host: MACHINE, machine: lock.machineId(w.dir) });
+  const r0 = claim.claimIssue({ github: w.github.for('acme/gadgets'), slug: 'acme/gadgets', number: 7, runId: claim.mintRunId(7, now(w)), now: now(w), host: MACHINE, machine: lock.machineId(w.dir) });
   assert.ok(r0.ok);
   w.issues.get(7).labels.push(claim.IN_PROGRESS_LABEL);
   const f = fake(w);
@@ -579,6 +581,7 @@ test('a fresh machine: no engine folder prints the header and every section empt
   assert.strictEqual(await engine.run(['status'], c.deps), 0);
   assert.deepStrictEqual(c.out.join('').split('\n'), [
     `engine ${VERSION} · not running · account primary · room above your reserve: unknown`,
+    'github: engine-bot · fixed token from the keychain',
     `starting no worker: there is no allowance file at ${path.join(fs.realpathSync(w.root), 'no-engine-here', 'allowance.json')}; the engine cannot see how much room account primary has`,
     'no engine is running on this machine',
     '',
@@ -608,11 +611,11 @@ test('AC9.1: engine status with an unreadable credential prints the refusal nami
   const w = world(t);
   await engine.run(['pause'], cli(w).deps);
   const spawned = [];
-  const exec = (file) => { spawned.push(file); return { code: 44, signal: null, stdout: '', stderr: '', error: 'exited with 44' }; };
+  const exec = (file) => { spawned.push(file); return { code: 1, signal: null, stdout: '', stderr: '', error: 'exited with 1' }; };
   const before = snapshot(w.dir);
   const c = cli(w, { createGithub: ({ host }) => claim.createGithub({ exec, env: { PATH: process.env.PATH }, platform: 'darwin', host }) });
   assert.strictEqual(await engine.run(['status'], c.deps), 1);
-  assert.deepStrictEqual(c.out, [`engine status: refused · ${new claim.NoCredentialError('the keychain has no item').message}\n`]);
+  assert.deepStrictEqual(c.out, [`engine status: refused · ${new claim.NoCredentialError('the keychain could not be read (exited with 1)').message}\n`]);
   assert.deepStrictEqual(spawned, ['/usr/bin/security'], 'no gh call');
   assert.deepStrictEqual(snapshot(w.dir), before);
 });
@@ -773,7 +776,7 @@ function loopWait(w, scope, text) {
 test('AC7.1: with the admin wait open, engine status prints its setup line word for word', (t) => {
   const w = world(t);
   loopWait(w, 'loop-admin:acme/widgets', loopModule.adminWaitText('acme/widgets'));
-  assert.deepStrictEqual(quietFloor(w).floor, ["setup: the loop takes nothing in acme/widgets: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's. Store a token of an account without admin rights; then start the engine again."]);
+  assert.deepStrictEqual(quietFloor(w).floor, ["setup: the loop takes nothing in acme/widgets: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's. Store a token of an account without admin rights, or choose the hub (engine identity hub); then start the engine again."]);
 });
 
 test('AC12.1: with the could-not-be-read wait open, engine status prints its setup line', (t) => {
@@ -796,11 +799,296 @@ test('status.js and loop-setup.js load in a fresh process, in either order, with
     'process.stdout.write(JSON.stringify([kinds(a), kinds(b), kinds(loop, Object.keys(b.SETUP_REMEDIES ? b : a))]));',
   ].join('\n');
   const load = (first, second) => JSON.parse(execFileSync(process.execPath, ['-e', script, first, second, loopFile], { encoding: 'utf8', windowsHide: true }));
-  const statusKinds = { statusLines: 'function', USAGE_STATUS: 'string' };
+  const statusKinds = { statusLines: 'function', identityLines: 'function', USAGE_STATUS: 'string' };
   const setupKinds = {
-    ADMIN_SCOPE_PREFIX: 'string', UNREADABLE_SCOPE_PREFIX: 'string', UNREADABLE_WAIT_MS: 'number', SETUP_REMEDIES: 'object',
+    ADMIN_SCOPE_PREFIX: 'string', UNREADABLE_SCOPE_PREFIX: 'string', CREDENTIAL_SCOPE_PREFIX: 'string', UNREADABLE_WAIT_MS: 'number', SETUP_REMEDIES: 'object',
     adminWaitText: 'function', unreadableWaitText: 'function',
   };
   assert.deepStrictEqual(load(statusFile, setupFile), [statusKinds, setupKinds, setupKinds]);
   assert.deepStrictEqual(load(setupFile, statusFile), [setupKinds, statusKinds, setupKinds]);
+});
+
+// ---- the GitHub identity (#6457): engine status says the identity, each repository's token and why there is none ----
+
+const os = require('node:os');
+const identityModule = require(path.join(LIB, 'engine', 'identity'));
+const pathsModule = require(path.join(LIB, 'engine', 'paths'));
+const EXAMPLES = path.join(ROOT, 'plugin', 'engine', 'examples');
+const example = (name) => JSON.parse(readText(path.join(EXAMPLES, name)));
+const WIN = process.platform === 'win32';
+const R1 = 'acme/widgets';
+const R2 = 'acme/gadgets';
+const GH = 'github.com';
+const T0 = Date.parse('2026-12-09T12:00:00Z');
+const FAKE_TOKEN = 'example-hub-token-not-real-0001';
+const LOGIN = 'example-app[bot]';
+const folders = [];
+test.after(() => { for (const d of folders) fs.rmSync(d, { recursive: true, force: true }); });
+
+function folder({ hub = true, repos = [R1, R2] } = {}) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-status-identity-'));
+  folders.push(d);
+  if (hub) fs.writeFileSync(pathsModule.identityFile(d), JSON.stringify(example('github-identity.json')), { mode: 0o600 });
+  fs.writeFileSync(path.join(d, 'repositories.json'), JSON.stringify(repos));
+  return d;
+}
+function putToken(dir, slug, change = (o) => o, { mode = 0o600, text } = {}) {
+  const file = pathsModule.tokenFile(dir, GH, slug);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const obj = change({ ...example('github-token.json'), host: GH, repo: slug, login: LOGIN, token: FAKE_TOKEN, expiresAt: '2026-12-09T12:41:30Z' });
+  fs.writeFileSync(file, text !== undefined ? text : JSON.stringify(obj), { mode });
+  fs.chmodSync(file, mode); // root-safe: sets the token file's mode past the umask, not a denial simulation
+  return file;
+}
+function putReport(dir, { writtenAt = '2026-12-09T11:59:00Z', repos = {}, machine = 'enrolled' } = {}) {
+  fs.mkdirSync(pathsModule.tokensDir(dir), { recursive: true });
+  fs.writeFileSync(pathsModule.reportFile(dir), JSON.stringify({ ...example('github-token-report.json'), writtenAt, machine, repos }), { mode: 0o600 });
+}
+const entry = (slug, state, extra = {}) => ({ [slug]: { state, since: '2026-12-09T11:30:00Z', at: '2026-12-09T11:59:00Z', ...extra } });
+const refused = (slug, error, status = 401, extra = {}) => entry(slug, 'refused', { error, status, ...extra });
+
+// What engine.js's statusVerb builds, over a folder: identityLines, then statusLines with it. `asked` records the repositories
+// whose files the fake GitHub is asked for.
+function identityStatus(dir, { identity: over = {} } = {}) {
+  const at = () => new Date(T0);
+  const repos = pathsModule.readRepositories(dir);
+  const id = identityModule.read(dir);
+  const asked = [];
+  const identity = status.identityLines({ dir, now: at, repos, host: GH, source: id.source, login: () => 'example-user', keychainHolds: () => false, text: claim.KEYCHAIN_TEXT, ...over });
+  const github = { fileAtMain: (slug) => { asked.push(slug); return null; }, api: () => { throw new Error('unexpected api'); }, issue: () => { throw new Error('unexpected issue'); } };
+  const result = status.statusLines({ dir, github, now: at, env: { HOME: dir }, bootId: 'boot-A', alive: () => false, machine: MACHINE, proc: shapes.loadProcess(), identity });
+  return { ...result, identity, asked };
+}
+
+const LEAD = `no GitHub token for ${R1}`;
+const NEVER = ", and cc-router's agent has never reported on this machine: it is not installed, or it is older than the release that brings engine tokens.";
+const RENEW = ' The agent then replaces the file at its next renewal, within 30 minutes; removing the file by hand brings a new one within a minute.';
+const REPLACE = " cc-router's agent replaces it on its next pass.";
+const FILE = `the GitHub token file for ${R1} cannot be used`;
+const AC11_ROWS = [
+  ['never reported', () => {}, `${LEAD}${NEVER}`],
+  ['stale report', (d) => putReport(d, { writtenAt: '2026-12-09T11:50:00Z' }), `${LEAD}, and cc-router's agent has not reported since 11:50: cc agent ensure starts it.`],
+  ['ok, none yet', (d) => putReport(d, { repos: entry(R1, 'ok') }), `${LEAD}: cc-router's agent has not brought one yet; it looks once a minute.`],
+  ['hub-unreachable', (d) => putReport(d, { repos: entry(R1, 'hub-unreachable') }), `${LEAD}: the hub could not be reached since 11:30. Nothing to do while the hub restarts; otherwise look at the hub.`],
+  ['no-hub-token', (d) => putReport(d, { repos: entry(R1, 'no-hub-token') }), `${LEAD}: this machine is not enrolled with the hub: run cc hub enrol.`],
+  ['unauthorized', (d) => putReport(d, { repos: refused(R1, 'unauthorized') }), `${LEAD}: the hub does not accept this machine's hub token: enrol the machine again (cc hub enrol). (the agent asked at 11:30)`],
+  ['machine_credential_required', (d) => putReport(d, { repos: refused(R1, 'machine_credential_required') }), `${LEAD}: the hub does not accept this machine's hub token: enrol the machine again (cc hub enrol). (the agent asked at 11:30)`],
+  ['repo_not_enrolled', (d) => putReport(d, { repos: refused(R1, 'repo_not_enrolled', 404) }), `${LEAD}: the repository is not enrolled on the hub: enrol it there (docs/engine-setup.md, "Enrolling a repository on the hub"), or remove its line from repositories.json. (the agent asked at 11:30)`],
+  ['no_installation', (d) => putReport(d, { repos: refused(R1, 'no_installation', 404) }), `${LEAD}: the Dispatch app is not installed for acme: install it on that organisation (docs/engine-setup.md, "The Dispatch app"). (the agent asked at 11:30)`],
+  ['mint_failed', (d) => putReport(d, { repos: refused(R1, 'mint_failed', 502, { githubStatus: 403 }) }), `${LEAD}: GitHub refused the hub's request for a token (403): look at the app's installation and its permissions. (the agent asked at 11:30)`],
+  ['not_found', (d) => putReport(d, { repos: refused(R1, 'not_found', 404) }), `${LEAD}: the hub answered 404 not_found to the token call: the hub may be older than the agent. (the agent asked at 11:30)`],
+  ['fault: does not parse', (d) => putToken(d, R1, undefined, { text: '{' }), `${FILE}: it does not parse.${REPLACE}`],
+  ['fault: names another repository', (d) => putToken(d, R1, (o) => ({ ...o, repo: R2 })), `${FILE}: it names another repository.${REPLACE}`],
+  ['fault: names another host', (d) => putToken(d, R1, (o) => ({ ...o, host: 'acme.ghe.com' })), `${FILE}: it names another host.${REPLACE}`],
+  ['fault: names no login', (d) => putToken(d, R1, (o) => { delete o.login; return o; }), `${FILE}: it names no login. Update the engine, or the hub.${RENEW}`],
+  ['fault: a directory', (d) => fs.mkdirSync(pathsModule.tokenFile(d, GH, R1), { recursive: true }), `${FILE}.${REPLACE}`],
+  ['fault: beyond the six', (d) => putToken(d, R1, (o) => ({ ...o, permissions: { ...o.permissions, administration: 'write' } })), `${FILE}: it carries administration, which is not one of the six this engine accepts. The hub asks for more than the engine accepts: update the engine, or the hub.${RENEW}`],
+  ['fault: other users can read it', (d) => putToken(d, R1, undefined, { mode: 0o644 }), `${FILE}: other users can read it.${REPLACE}`, WIN],
+  ['ran out, hub unreachable (section 7)', (d) => { putToken(d, R1, (o) => ({ ...o, expiresAt: '2026-12-09T11:59:00Z' })); putReport(d, { repos: entry(R1, 'hub-unreachable') }); },
+    `the GitHub token for ${R1} ran out at 11:59 and no new one has come: the hub could not be reached since 11:30. Nothing to do while the hub restarts; otherwise look at the hub.`],
+];
+
+test('AC11.1: for each row of section 4\'s table and each no-token case of section 5 status prints the line drawn there', async (t) => {
+  for (const [name, arrange, text, skip] of AC11_ROWS) {
+    await t.test(name, { skip: skip && 'file modes are POSIX' }, () => {
+      const dir = folder({ repos: [R1] });
+      arrange(dir);
+      const r = identityStatus(dir);
+      assert.ok(r.lines.includes(`setup: ${text}`), `${text}\n---\n${r.lines.join('\n')}`);
+      assert.ok(r.identity.noToken.has(R1));
+      assert.ok(r.lines[1].startsWith(`github: token from the hub · ${R1} has no token`), r.lines[1]);
+    });
+  }
+});
+
+test('AC11.1 (no wait): status returns without waiting in every case, and the folder is byte-identical after', async (t) => {
+  for (const [name, arrange, , skip] of AC11_ROWS) {
+    await t.test(name, { skip: skip && 'file modes are POSIX' }, () => {
+      const dir = folder({ repos: [R1] });
+      arrange(dir);
+      const before = snapshot(dir);
+      identityStatus(dir);
+      assert.deepStrictEqual(snapshot(dir), before);
+    });
+  }
+  // through the verb, a sleep that throws is never called
+  const w = world(t);
+  fs.writeFileSync(pathsModule.identityFile(w.dir), JSON.stringify(example('github-identity.json')), { mode: 0o600 });
+  pathsModule.addRepository(w.dir, SLUG);
+  const before = snapshot(w.dir);
+  const c = cli(w, { sleep: () => { throw new Error('status waited'); }, exec: () => ({ code: 44, signal: null, stdout: '', stderr: '', error: 'exited with 44' }) });
+  assert.strictEqual(await engine.run(['status'], c.deps), 0);
+  assert.deepStrictEqual(snapshot(w.dir), before);
+  assert.ok(c.out.join('').includes(`github: token from the hub · ${SLUG} has no token`), c.out.join(''));
+});
+
+test('AC11.2: with two repositories on the list it prints one line for each', () => {
+  const dir = folder();
+  putToken(dir, R1);
+  putReport(dir, { repos: refused(R2, 'repo_not_enrolled', 404) });
+  const r = identityStatus(dir);
+  assert.deepStrictEqual(r.lines.slice(1, 4), [
+    `github: ${LOGIN} · token from the hub`,
+    `  ${R1}   good for 41 min`,
+    `  ${R2}   no token: the repository is not enrolled on the hub: enrol it there (docs/engine-setup.md, "Enrolling a repository on the hub"), or remove its line from repositories.json. (the agent asked at 11:30)`,
+  ]);
+  assert.deepStrictEqual([...r.identity.noToken], [R2]);
+  assert.deepStrictEqual(r.asked, [R1], 'the repository with no token is not asked about');
+});
+
+test('a repositories.json entry that is not owner/name is its own cannot-be-used line, never a thrown error', () => {
+  const dir = folder({ repos: [R1, 'not-a-repository'] });
+  putToken(dir, R1);
+  const r = identityStatus(dir);
+  const text = 'the GitHub token file for not-a-repository cannot be used: it is not owner/name. Fix or remove its line in repositories.json.';
+  assert.ok(r.lines.includes(`setup: ${text}`), r.lines.join('\n'));
+  assert.ok(r.lines.includes(`  not-a-repository   no token: ${text}`), r.lines.join('\n'));
+  assert.deepStrictEqual([...r.identity.noToken], ['not-a-repository']);
+  assert.deepStrictEqual(r.asked, [R1]);
+});
+
+test('one repository with a token: one line with its minutes; no usable token anywhere: the head is github: token from the hub', () => {
+  const one = folder({ repos: [R1] });
+  putToken(one, R1);
+  assert.strictEqual(identityStatus(one).lines[1], `github: ${LOGIN} · token from the hub · ${R1} good for 41 min`);
+  assert.strictEqual(identityStatus(folder()).lines[1], 'github: token from the hub');
+});
+
+test('AC16.1 (status): a token lacking checks prints the line for the missing permission', () => {
+  const dir = folder({ repos: [R1] });
+  putToken(dir, R1, (o) => { delete o.permissions.checks; return o; });
+  const r = identityStatus(dir);
+  assert.strictEqual(r.lines[1], `github: ${LOGIN} · token from the hub · ${R1} good for 41 min`);
+  assert.ok(r.lines.includes(`setup: the token for ${R1} lacks checks, which this engine uses: the hub asks for less than the engine needs. Update the hub.`), r.lines.join('\n'));
+  assert.strictEqual(r.identity.noToken.size, 0);
+  assert.deepStrictEqual(r.asked, [R1], 'a call is made with that token');
+});
+
+test('an identity file that does not validate: no identity, the words once, every repository without a token', () => {
+  const dir = folder();
+  fs.writeFileSync(pathsModule.identityFile(dir), '{');
+  putToken(dir, R1);
+  const r = identityStatus(dir);
+  assert.strictEqual(r.lines[1], 'github: no identity · github-identity.json does not validate');
+  assert.strictEqual(r.lines.filter((l) => l.startsWith("setup: github-identity.json in the engine's folder does not validate")).length, 1);
+  assert.deepStrictEqual([...r.identity.noToken].sort(), [R2, R1].sort());
+  assert.deepStrictEqual(r.asked, []);
+});
+
+test('a setup wait already in the floor is not printed twice', () => {
+  const dir = folder({ repos: [R1] });
+  const text = `${LEAD}${NEVER}`;
+  fs.writeFileSync(path.join(dir, 'waiting.json'), JSON.stringify({ [`credential:${R1}`]: { since: '2026-12-09T11:55:00Z', appended: true, event: { reason: 'setup', text } } }));
+  const r = identityStatus(dir);
+  assert.strictEqual(r.lines.filter((l) => l === `setup: ${text}`).length, 1);
+});
+
+test('section 14: the keychain path names its login; a keychain item beside a chosen hub is said', () => {
+  const kc = folder({ hub: false });
+  const r = identityStatus(kc);
+  assert.strictEqual(r.lines[1], 'github: example-user · fixed token from the keychain');
+  assert.strictEqual(r.code, 0);
+  const bad = identityStatus(kc, { identity: { login: () => { throw new Error('boom'); } } });
+  assert.strictEqual(bad.lines[1], 'github: fixed token from the keychain (its login could not be read: boom)');
+  assert.strictEqual(bad.code, 1);
+  const hub = folder({ repos: [R1] });
+  putToken(hub, R1);
+  assert.ok(identityStatus(hub, { identity: { keychainHolds: () => true } }).lines.includes(claim.KEYCHAIN_TEXT.beside));
+  for (const holds of [false, null]) assert.ok(!identityStatus(hub, { identity: { keychainHolds: () => holds } }).lines.includes(claim.KEYCHAIN_TEXT.beside));
+  assert.ok(!identityStatus(kc, { identity: { keychainHolds: () => true } }).lines.includes(claim.KEYCHAIN_TEXT.beside), 'only on the hub path');
+});
+
+test('AC22.1, AC22.2: on the keychain path a token file not run out prints the unused-tokens line; none, or only run-out ones, print nothing', () => {
+  const dir = folder({ hub: false });
+  assert.ok(!identityStatus(dir).lines.includes(claim.KEYCHAIN_TEXT.unused));
+  putToken(dir, R1, (o) => ({ ...o, expiresAt: '2026-12-09T11:00:00Z' }));
+  assert.ok(!identityStatus(dir).lines.includes(claim.KEYCHAIN_TEXT.unused));
+  putToken(dir, R2);
+  assert.deepStrictEqual(identityStatus(dir).lines.slice(1, 3), ['github: example-user · fixed token from the keychain', claim.KEYCHAIN_TEXT.unused]);
+});
+
+test('AC15.1: with github-tokens/ and github-identity.json present, engine status reports neither as damaged or unknown', () => {
+  const bad = /(github-tokens|github-identity\.json).*(damaged|unknown|cannot be read|not valid)|(damaged|unknown|cannot be read|not valid).*(github-tokens|github-identity\.json)/;
+  const hub = folder();
+  putToken(hub, R1);
+  putReport(hub, { repos: {} });
+  const kc = folder({ hub: false });
+  putToken(kc, R1);
+  putReport(kc, { repos: {} });
+  for (const dir of [hub, kc]) assert.deepStrictEqual(identityStatus(dir).lines.filter((l) => bad.test(l)), []);
+});
+
+test('section 1: nothing chosen and no keychain item prints the first screen and exits 1; nothing is written', async (t) => {
+  const w = world(t);
+  const spawned = [];
+  const exec = (file) => { spawned.push(file); return { code: 44, signal: null, stdout: '', stderr: '', error: 'exited with 44' }; };
+  const before = snapshot(w.dir);
+  const c = cli(w, { createGithub: ({ host, slug, dir }) => claim.createGithub({ exec, env: { PATH: process.env.PATH }, platform: 'darwin', host, slug, dir }) });
+  assert.strictEqual(await engine.run(['status'], c.deps), 1);
+  assert.deepStrictEqual(c.out.join('').split('\n').slice(0, 3), [
+    'engine: no GitHub identity on this machine (docs/engine-setup.md lists what comes first). Either',
+    '  engine identity hub      tokens come from the Dispatch hub, brought by cc-router\'s agent',
+    '  or keep a fixed token in the keychain under claude-tweaks-engine-github (docs/engine-setup.md, "A machine with no hub")',
+  ]);
+  assert.strictEqual(c.out.length, 3);
+  assert.deepStrictEqual(spawned, ['/usr/bin/security'], 'no gh call');
+  assert.deepStrictEqual(snapshot(w.dir), before);
+});
+
+test('statusVerb routes its client: every createGithub call carries the host and the engine folder, and a repository call its slug', async (t) => {
+  const w = world(t);
+  fs.writeFileSync(pathsModule.identityFile(w.dir), JSON.stringify(example('github-identity.json')), { mode: 0o600 });
+  pathsModule.addRepository(w.dir, SLUG);
+  putToken(w.dir, SLUG);
+  const calls = [];
+  const c = cli(w, { createGithub: (a) => { calls.push(a); return w.github; }, exec: () => ({ code: 44, signal: null, stdout: '', stderr: '', error: 'exited with 44' }) });
+  await engine.run(['status'], c.deps);
+  assert.ok(calls.some((a) => a.slug === SLUG), JSON.stringify(calls));
+  for (const a of calls) {
+    assert.strictEqual(a.host, GH);
+    assert.strictEqual(a.dir, w.dir, 'status never silently runs the keychain path under the hub');
+  }
+});
+
+test('AC11.1: a repository not on the list prints section 5\'s line, through its credential wait in waiting.json', () => {
+  const dir = folder({ repos: [R2] });
+  const text = `${LEAD}: it is not on the engine's list. Typing engine check in its checkout puts it back.`;
+  fs.writeFileSync(path.join(dir, 'waiting.json'), JSON.stringify({ [`credential:${R1}`]: { since: '2026-12-09T11:55:00Z', appended: true, event: { reason: 'setup', text } } }));
+  assert.ok(identityStatus(dir).lines.includes(`setup: ${text}`));
+  assert.strictEqual(identityModule.tokenFor(dir, { host: GH, slug: R1, now: T0 }).none.text, text, 'the words are the closed rule\'s own');
+});
+
+test('a waiting line cut at 300 characters is not printed again beside the identity line of a long repository name', () => {
+  const long = `acme/${'x'.repeat(260)}`;
+  const dir = folder({ repos: [long] });
+  putReport(dir, { repos: refused(long, 'repo_not_enrolled', 404) });
+  const full = identityModule.tokenFor(dir, { host: GH, slug: long, now: T0 }).none.text;
+  assert.ok(full.length > 300);
+  fs.writeFileSync(path.join(dir, 'waiting.json'), JSON.stringify({ [`credential:${long}`]: { since: '2026-12-09T11:55:00Z', appended: true, event: { reason: 'setup', text: full } } }));
+  assert.strictEqual(identityStatus(dir).lines.filter((l) => l.startsWith('setup: no GitHub token for acme/xxx')).length, 1);
+});
+
+test('a held item of a repository taken off the list is as one with no token: no "could not be read" line, and the code stays 0', async (t) => {
+  const w = world(t, { hub: true });
+  const com = putToken(w.dir, SLUG, (o) => ({ ...o, expiresAt: new Date(w.now + 60 * 60 * 1000).toISOString() })); // the checkout's host is github.com
+  await holdItems(w, [7]);
+  assert.ok(w.cp().held && w.cp().question, 'held with a question');
+  fs.writeFileSync(path.join(w.dir, 'repositories.json'), JSON.stringify([]));
+  for (const f of [com, pathsModule.tokenFile(w.dir, HOST, SLUG)]) fs.rmSync(f); // the agent brings no token for a repository off the list
+  const c = cli(w, { exec: () => ({ code: 44, signal: null, stdout: '', stderr: '', error: 'exited with 44' }) });
+  const code = await engine.run(['status'], c.deps);
+  const out = c.out.join('');
+  assert.ok(!out.includes('could not be read'), out);
+  assert.strictEqual(code, 0, out);
+});
+
+test('a held item of a repository with no token is not read: no "could not be read" line repeats the setup line, and the code stays 0', async (t) => {
+  const w = world(t);
+  await holdItems(w, [7]);
+  const refusing = { api: () => { throw new Error(`no GitHub token for ${SLUG}`); }, issue: () => { throw new Error(`no GitHub token for ${SLUG}`); }, fileAtMain: () => { throw new Error('read'); } };
+  const identity = { github: ['github: token from the hub'], setup: [`setup: no GitHub token for ${SLUG}: x`], noToken: new Set([SLUG]), code: 0 };
+  const r = ask(w, { github: refusing, identity });
+  assert.deepStrictEqual(r.lines.filter((l) => l.includes('could not be read')), []);
+  assert.strictEqual(r.lines.filter((l) => l === `setup: no GitHub token for ${SLUG}: x`).length, 1);
+  assert.strictEqual(r.code, 0);
 });
