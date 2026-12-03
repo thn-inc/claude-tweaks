@@ -1,5 +1,6 @@
 'use strict';
-// Scores one replay item. In a throwaway clone of this checkout, at the item's base commit, it runs the engine's own
+// Scores one replay item. In a throwaway clone of this checkout that holds the item's base commit and its history and
+// nothing later (no remote, no other ref: the item's merged answer is not in it), at that commit, it runs the engine's own
 // Build worker step, then the project card's affected-test step on a local commit of what Build left (nothing is
 // pushed), then the Review worker step, and returns one scoring line or a not-run reason. Every failure, a throw
 // included, is a reason; later steps do not run. Every string returned passes `scrub`, so no local path leaves here.
@@ -226,12 +227,18 @@ async function score({ item, root, scratch, proc, card, models, deps, signal }) 
   const workDir = path.join(itemDir, 'work');
   const { base } = item;
 
-  // 1. the clone, at the base commit
+  // 1. the clone, at the base commit: a new repository that fetched the base and its history alone, by this checkout's
+  // path given once on the command line. It has no remote, no ref but HEAD, no FETCH_HEAD and no object of a commit
+  // after the base, so the workers cannot reach the item's merged answer or find the path of this checkout.
   await step('clone', () => {
     fs.mkdirSync(itemDir, { recursive: true });
-    git(['clone', '--quiet', '--no-hardlinks', root, workDir]);
+    git(['init', '--quiet', workDir]);
+    git(['ls-remote', '--end-of-options', root, 'HEAD']); // a root that is not a repository is the clone's failure
   }, (msg) => `the replay clone failed: ${msg}`);
-  try { git(['-C', workDir, 'checkout', '--quiet', '--detach', base]); } catch (_) { stop(`the base commit ${base} is not in this checkout`); }
+  try {
+    git(['-C', workDir, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--end-of-options', root, base]);
+    git(['-C', workDir, 'checkout', '--quiet', '--detach', base]);
+  } catch (_) { stop(`the base commit ${base} is not in this checkout`); }
 
   // 2. the card: the base commit's tests.affected, else the current card's
   const projectCard = await step('card', () => cardFor(workDir, card));

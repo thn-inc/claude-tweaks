@@ -21,14 +21,18 @@ const TOKENS = { input: 10, output: 2, cacheWrite: 3, cacheRead: 4 };
 const NOW = () => new Date('2026-12-01T12:00:00Z');
 const firstLine = (file) => readText(file).split('\n')[0];
 
-// A scratch repository with one commit: src/a.js and, unless `card` is null, the project card.
-function fixture({ card = BASE_CARD } = {}) {
+// The hermetic git environment of the fixture repositories, and a git call in `cwd` under it.
+const gitEnv = (home) => ({
+  PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.invalid',
+});
+const gitIn = (cwd, ...args) => execFileSync('git', ['-c', 'init.defaultBranch=main', '-c', 'commit.gpgsign=false', ...args], { cwd, env: gitEnv(cwd), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+// A scratch repository with one commit: src/a.js and, unless `card` is null, the project card. `later` adds a commit
+// after it (the item's merged answer, src/b.js) on main, on a branch and under a tag; `files` are more files of the seed.
+function fixture({ card = BASE_CARD, later = false, files = {} } = {}) {
   const root = scratchDir('replay-score-root-', { realpath: true });
-  const env = {
-    PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.invalid',
-  };
-  const git = (...args) => execFileSync('git', ['-c', 'init.defaultBranch=main', '-c', 'commit.gpgsign=false', ...args], { cwd: root, env, encoding: 'utf8' }).trim();
+  const git = (...args) => gitIn(root, ...args);
   git('init', '--quiet');
   fs.mkdirSync(path.join(root, 'src'));
   fs.writeFileSync(path.join(root, 'src', 'a.js'), 'one\n');
@@ -36,9 +40,20 @@ function fixture({ card = BASE_CARD } = {}) {
     fs.mkdirSync(path.join(root, '.claude-tweaks'));
     fs.writeFileSync(path.join(root, '.claude-tweaks', 'project-card.yml'), card);
   }
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), text);
+  }
   git('add', '-A');
   git('commit', '--quiet', '-m', 'seed');
-  return { root, base: git('rev-parse', 'HEAD') };
+  const base = git('rev-parse', 'HEAD');
+  if (!later) return { root, base };
+  fs.writeFileSync(path.join(root, 'src', 'b.js'), 'the answer\n');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'the merged answer');
+  git('branch', 'answer');
+  git('tag', 'v-answer');
+  return { root, base, later: git('rev-parse', 'HEAD') };
 }
 
 const reviewReply = (text = 'line two is wrong') => JSON.stringify({
@@ -121,6 +136,38 @@ test('the test command comes from the card at the base commit, else the current 
   assert.strictEqual(atBase.runner.calls[0].command, 'npm test');
   const none = await score({ fx: fixture({ card: null }) });
   assert.strictEqual(none.runner.calls[0].command, 'node --test current');
+});
+
+test("the workers' clone holds the base and its history only: no remote, no path to the checkout, no later commit", async () => {
+  const fx = fixture({ later: true });
+  let seen = null;
+  const launcher = fakeLauncher({
+    act: (opts) => {
+      if (seen) return;
+      const dir = opts.workingCopy;
+      let laterObject = true;
+      try { gitIn(dir, 'cat-file', '-e', fx.later); } catch (_) { laterObject = false; }
+      const dotGit = path.join(dir, '.git');
+      seen = {
+        remotes: gitIn(dir, 'remote'),
+        config: fs.readFileSync(path.join(dotGit, 'config'), 'utf8'),
+        reachable: gitIn(dir, 'rev-list', '--all', '--reflog').split('\n'),
+        refs: gitIn(dir, 'for-each-ref', '--format=%(refname)'),
+        head: gitIn(dir, 'rev-parse', 'HEAD'),
+        fetchHead: fs.existsSync(path.join(dotGit, 'FETCH_HEAD')),
+        laterObject,
+      };
+    },
+  });
+  const { r } = await score({ fx, launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(seen.remotes, '', 'the clone has no remote');
+  assert.ok(!seen.config.includes(fx.root), seen.config);
+  assert.strictEqual(seen.fetchHead, false, 'no FETCH_HEAD names the checkout');
+  assert.strictEqual(seen.head, fx.base);
+  assert.strictEqual(seen.refs, '', 'no branch, tag or remote-tracking ref');
+  assert.deepStrictEqual(seen.reachable, [fx.base], 'nothing after the base is reachable from a ref or the reflog');
+  assert.strictEqual(seen.laterObject, false, "the later commit's object is not in the clone");
 });
 
 test("the workers get today's briefs", async () => {
