@@ -34,6 +34,32 @@ test('AC3.1: tidy classifies ledgers with the shared classifier', () => {
   for (const reason of ['referenced-by-open-record', 'run-live', 'ledger-has-open-rows']) assert.ok(section.includes(reason), reason);
 });
 
+// The prose block just before the documented save call: the rule stepSeven below encodes by hand.
+const saveParagraph = (section) => {
+  const blocks = section.split('\n\n');
+  const fence = blocks.findIndex((b) => /^```bash\nnode -e [^\n]*saveOpenRows/.test(b));
+  return fence > 0 ? blocks[fence - 1] : '';
+};
+const savesBeforeRemoval = (para) => /first `Commands:` line that Step 7 runs before `git rm`/.test(para) && !/after `git rm`/.test(para);
+const keepsWithoutTarget = (para) => /`rows` with `dirs` empty or absent is Keep/.test(para);
+
+test('AC3.1: the save paragraph orders the save (saveOpenRows) before `git rm` and keeps a ledger with no save target', () => {
+  const para = saveParagraph(ledgerSection(scan));
+  assert.ok(para.length > 100, 'the paragraph before the save call was found');
+  assert.ok(savesBeforeRemoval(para), para);
+  assert.ok(keepsWithoutTarget(para), para);
+});
+
+test('AC3.1 go-red: a save paragraph reordered after `git rm`, or making a target-less ledger Delete, fails the checks', () => {
+  const para = saveParagraph(ledgerSection(scan));
+  const reordered = para.replace('runs before `git rm`', 'runs after `git rm`');
+  const deleting = para.replace('empty or absent is Keep', 'empty or absent is Delete');
+  assert.notStrictEqual(reordered, para, 'the order mutation applied');
+  assert.notStrictEqual(deleting, para, 'the keep mutation applied');
+  assert.strictEqual(savesBeforeRemoval(reordered), false, 'the control must be seen to fail');
+  assert.strictEqual(keepsWithoutTarget(deleting), false, 'the control must be seen to fail');
+});
+
 test('AC3.1: the documented call is one plain command that classifies, and fails loud', () => {
   const section = ledgerSection(scan);
   const fence = /```bash\n(node -e [^\n]*classifyLocalLedgers[^\n]*)\n```/.exec(section);

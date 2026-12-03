@@ -19,7 +19,9 @@
 // candidate's blob is read at the tip and kept (a per-path skip) unless it
 // carries the ledger signature (`not-a-ledger`), has no unrecognized status
 // (`ledger-status-unrecognized`) — parsed by wrap-up/pack.js's parseLedger —
-// and no run directory attributed to it is live (`run-live`). A run directory
+// and no run directory attributed to it is live (`run-live`). Blocking rows are counted as
+// delete-ledger counts them: a `#N` naming one of the ledger's own runs' records (the number tokens of
+// those run-dir names, live and archived) is not a record reference, so such a deferral still blocks. A run directory
 // is attributed by the ledger's heading (every `#{N}` token on its first line,
 // matched as a whole dash-separated token of a run-dir name after its leading
 // timestamp, else the filename's `{feature}` slug as a substring of the name) or
@@ -27,7 +29,8 @@
 // shorter than 3 digits, as in `phase-2-…`, counts only when the heading cites it as
 // `#N`). Only the filename's runs are the ledger's OWN (the heading's when no
 // filename token counts): a heading that merely cites a record can keep a ledger, never
-// permit its removal or receive its rows. Attribution covers the non-archived
+// permit its removal or receive its rows. ledgerRunDirs (this attribution) is also read by hooks.js's
+// delete-ledger verb (ledgerNamesRun), so a change to the rule reaches that verb too. Attribution covers the non-archived
 // directories under {root}/.claude-tweaks/pipelines/ and, for a ledger with
 // blocking rows, the archived ones that are not tracked `work/` shells (every
 // clone holds those for runs it never ran). A run is finished (runFinished) by
@@ -156,8 +159,14 @@ function attributedRunDirs(ledgerPath, text, runDirNames) {
 // as `#N`. A shorter token the heading does not cite is not a record number and is ignored.
 function filenameNumberTokens(ledgerPath, text) {
   const stem = path.posix.basename(ledgerPath).replace(/-ledger\.md$/, '').replace(/^\d{4}-\d{2}-\d{2}-/, '');
+  return stem.split('-').filter(recordNumberToken(text));
+}
+
+// The one rule for a dash-separated token that is a record number: 3 or more digits, or a shorter one the
+// ledger heading cites as `#N`. -> a `(token) => boolean` predicate for `text`'s heading.
+function recordNumberToken(text) {
   const cited = new Set([...(String(text).split(/\r?\n/)[0] || '').matchAll(/#(\d+)/g)].map((m) => m[1]));
-  return stem.split('-').filter((t) => /^\d+$/.test(t) && (t.length >= 3 || cited.has(t)));
+  return (t) => /^\d+$/.test(t) && (t.length >= 3 || cited.has(t));
 }
 
 // The run directories that are this ledger's own, for the finished-run rule (#5637): the ones whose name
@@ -183,6 +192,15 @@ function ledgerRunDirs(ledgerPath, text, names) {
   const own = ownRunDirs(ledgerPath, text, names);
   const cited = attributedRunDirs(ledgerPath, text, names);
   return names.filter((n) => own.includes(n) || cited.includes(n));
+}
+
+// The record numbers of the ledger's own runs among `names` (ownRunDirs): each run-dir name's number tokens after its
+// timestamp, by recordNumberToken (`…-spec-3898-4012-4041` -> 3898, 4012, 4041). The `excludeRecords` blockingRows takes,
+// as delete-ledger passes the run's own records: a deferral naming only these is not carried by a record.
+function ownRunRecordNumbers(ledgerPath, text, names) {
+  const counts = recordNumberToken(text);
+  const tokens = ownRunDirs(ledgerPath, text, names).flatMap((n) => n.replace(RUN_DIR_TIMESTAMP_RE, '').split('-').filter(counts));
+  return [...new Set(tokens)].map(Number);
 }
 
 // The first match of attributedRunDirs, or null.
@@ -221,8 +239,10 @@ function referencingRecords(ledgerPath, records) {
 // `run-live` while any run attributed by the filename or the heading is not
 // finished (checked first), and `ledger-has-open-rows` when either name list is
 // not an array or no run of its own (ownRunDirs) exists.
+//
+// excludeRecords is blockingRows' own-record list; omitted, it is ownRunRecordNumbers over both name lists.
 function classifyLedgerCandidate({
-  path: ledgerPath, text, runDirNames, loadOpenRecords, archivedRunDirNames, runFinished,
+  path: ledgerPath, text, runDirNames, loadOpenRecords, archivedRunDirNames, runFinished, excludeRecords,
 }) {
   if (typeof text !== 'string') return 'ledger-read-failed';
   const lines = text.split(/\r?\n/);
@@ -232,8 +252,11 @@ function classifyLedgerCandidate({
   const finishAware = typeof runFinished === 'function';
   if (!finishAware && parsed.open > 0) return 'ledger-has-open-rows';
   if (parsed.unrecognized > 0) return 'ledger-status-unrecognized';
-  // Rows that must survive removal: an open row, or a deferred one with nothing staged (blockingRows).
-  if (finishAware && require('../wrap-up/ledger-delete').blockingRows(text) > 0) {
+  // Rows that must survive removal: an open row, or a deferred one with nothing staged or recorded (blockingRows),
+  // where a `#N` naming one of the ledger's own runs' records is no record reference (as delete-ledger counts).
+  const exclude = Array.isArray(excludeRecords) ? excludeRecords
+    : ownRunRecordNumbers(ledgerPath, text, [runDirNames, archivedRunDirNames].flatMap((l) => (Array.isArray(l) ? l : [])));
+  if (finishAware && require('../wrap-up/ledger-delete').blockingRows(text, { excludeRecords: exclude }) > 0) {
     if (!Array.isArray(runDirNames) || !Array.isArray(archivedRunDirNames)) return 'ledger-has-open-rows';
     // A live run keeps the ledger first, heading matches included: `run-live` is the quiet reason, and a ledger a live
     // run is still writing must not read as one with nowhere to save its rows. `every` over no match is true.
@@ -549,7 +572,7 @@ function pushRemovalCommit({ git, tip, paths, branch }) {
 
 // The per-pass classification context: the run-dir listings read once, the finished verdict asked at
 // most once per run directory, the open-record list loaded at most once and only when a ledger clears
-// every local check, and the archived listing read only when some ledger has rows to save.
+// every local check, and the archived listing read only when some ledger may have rows to save.
 // classify(p, text) -> { reason, records? } (reason null = removable). saveTarget(p, text) -> null, or
 // { text, rows, dirs } when the ledger has rows to keep and run directories (absolute) to keep them in.
 function makeClassifier({ root, listRunDirs, listArchivedRunDirs, runFinished: finishedFn, listOpenRecords }) {
@@ -569,7 +592,21 @@ function makeClassifier({ root, listRunDirs, listArchivedRunDirs, runFinished: f
     if (openRecords === undefined) openRecords = listOpenRecords(root);
     return openRecords;
   };
-  const rowsOf = (text) => (typeof text === 'string' ? require('../wrap-up/ledger-delete').blockingRows(text) : 0);
+  const { blockingRows } = require('../wrap-up/ledger-delete');
+  // The ledger's own runs' record numbers, live and archived (every archived name: a tracked shell's record is still
+  // its run's own). Excluding a number only ever adds blocking rows, so a ledger with none even when every `#N` it
+  // holds is excluded needs no archived listing.
+  const excludeOf = (p, text) => {
+    if (typeof text !== 'string') return [];
+    const names = Array.isArray(runDirNames) ? [...runDirNames] : [];
+    const everyHash = [...text.matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
+    if (blockingRows(text, { excludeRecords: everyHash }) > 0) {
+      const all = archivedNames();
+      if (Array.isArray(all)) names.push(...all);
+    }
+    return ownRunRecordNumbers(p, text, names);
+  };
+  const rowsOf = (text, excludeRecords) => (typeof text === 'string' ? blockingRows(text, { excludeRecords }) : 0);
   const pipelines = path.join(root, '.claude-tweaks', 'pipelines');
   // An archived directory counts only when it holds a run's content: every clone carries tracked
   // `archive/*/work/*-spec.md` shells for runs it never held, and rows saved into one are lost with the clone.
@@ -582,13 +619,14 @@ function makeClassifier({ root, listRunDirs, listArchivedRunDirs, runFinished: f
   };
   return {
     classify(p, text) {
+      const excludeRecords = excludeOf(p, text);
       const reason = classifyLedgerCandidate({
-        path: p, text, runDirNames, loadOpenRecords, archivedRunDirNames: rowsOf(text) > 0 ? qualifiedArchived(p, text) : [], runFinished: finished,
+        path: p, text, runDirNames, loadOpenRecords, archivedRunDirNames: rowsOf(text, excludeRecords) > 0 ? qualifiedArchived(p, text) : [], runFinished: finished, excludeRecords,
       });
       return reason === 'referenced-by-open-record' ? { reason, records: referencingRecords(p, openRecords) } : { reason };
     },
     saveTarget(p, text) {
-      const rows = rowsOf(text);
+      const rows = rowsOf(text, excludeOf(p, text));
       if (rows === 0) return null;
       const archivedQualified = qualifiedArchived(p, text);
       const entries = [

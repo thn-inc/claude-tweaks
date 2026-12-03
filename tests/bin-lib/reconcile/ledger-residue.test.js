@@ -1099,6 +1099,34 @@ test('a deferred row with nothing staged blocks like an open row: saved with a f
   assert.deepStrictEqual(r2.entries.map((e) => e.reason), ['ledger-has-open-rows']);
 });
 
+// delete-ledger counts a deferral naming only the run's own record as blocking (excludeRecords), so residue must too:
+// once the merge closes that record, nothing else carries the row, and removing the ledger unsaved loses it.
+test('a deferred row naming only its own run\'s record blocks: saved before removal, live or archived, and tidy agrees', () => {
+  const NAME = '2026-12-02T180940-spec-3898-5637';
+  const FILE = 'docs/plans/2026-12-02-spec-3898-ledger.md';
+  const withResolution = (resolution) => ledgerText({
+    heading: '# Open Items — #3898', rows: [['1', 'review', 'later', 'deferred', resolution], ['2', 'build', 'thing', 'fixed', 'done']],
+  });
+  const own = withResolution('follow-up in #5637');
+  for (const archived of [false, true]) {
+    const { dir } = makeRepo({ ledgers: { [FILE]: own } });
+    const runDir = makeRun(dir, NAME, { archived });
+    const createPr = makeCreatePr();
+    const r = ledgerResidue({ cwd: dir, integration: 'main', listRemovalPrs: noPrs, listOpenRecords: noRecords, refExists: () => false, createPr });
+    assert.deepStrictEqual(r.entries.map((e) => e.reason), ['removal-pr-opened'], `archived: ${archived}`);
+    assert.strictEqual(fs.readFileSync(path.join(runDir, 'ledger.md'), 'utf8'), own, `archived: ${archived}: the row is saved first`);
+    assert.ok(createPr.calls[0].body.includes(`\`${FILE}\` — 1 open row(s) saved to ${NAME}`), createPr.calls[0].body);
+    const [entry] = classifyLocalLedgers({ root: dir, runRoot: dir, listOpenRecords: noRecords });
+    assert.deepStrictEqual([entry.reason, entry.rows, entry.dirs], [null, 1, [runDir]], `archived: ${archived}: tidy saves it too`);
+  }
+  // A deferral another record carries is settled: nothing blocks, so nothing is saved.
+  const { dir } = makeRepo({ ledgers: { [FILE]: withResolution('follow-up in #77') } });
+  const runDir = makeRun(dir, NAME);
+  const r = ledgerResidue({ cwd: dir, integration: 'main', listRemovalPrs: noPrs, listOpenRecords: noRecords, refExists: () => false, createPr: makeCreatePr() });
+  assert.deepStrictEqual(r.entries.map((e) => e.reason), ['removal-pr-opened']);
+  assert.ok(!fs.existsSync(path.join(runDir, 'ledger.md')));
+});
+
 test('the removal PR body carries both markers and one path per bullet, with a saved-rows suffix; bodyLedgerPaths still reads it', () => {
   const PLAIN = 'docs/plans/2026-10-21-plain-ledger.md';
   const { dir } = makeRepo({ ledgers: { [RUN_LEDGER]: openLedger(), [PLAIN]: ledgerText({ heading: '# Open Items — #14' }) } });
@@ -1127,7 +1155,7 @@ test('AC1.1: a parked PR that carried its ledger to the tip leaves none after th
   assert.deepStrictEqual(again.entries, []);
 });
 
-test('AC1.2: the same path without the classifier\'s finished-run branch leaves the ledger', () => {
+test('AC1.2: the same path with every attributed run unfinished keeps the ledger run-live', () => {
   const { dir, origin } = makeRepo({ ledgers: { [RUN_LEDGER]: openLedger() } });
   makeRun(dir, RUN);
   const r = ledgerResidue({
