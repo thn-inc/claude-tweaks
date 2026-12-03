@@ -1230,7 +1230,7 @@ test('AC6.2: a stream swapped for a link after the lstat check is not followed',
   fs.symlinkSync(outside, swapped);
   const real = fs.lstatSync;
   // stands in for an entry that was a regular file when lstat ran and became a link before the open
-  t.mock.method(fs, 'lstatSync', (p, ...rest) => (String(p) === swapped ? { isFile: () => true } : real(p, ...rest)));
+  t.mock.method(fs, 'lstatSync', (p, ...rest) => (String(p) === swapped ? { isFile: () => true, isSymbolicLink: () => false } : real(p, ...rest)));
   const r = ws.keepBuildStreams(w.args);
   assert.strictEqual('failed' in r, false, JSON.stringify(r));
   assert.strictEqual(r.copied, 1);
@@ -1244,7 +1244,7 @@ test('AC6.3: an entry swapped for a directory after the lstat check is skipped, 
   const swapped = path.join(w.workers, 'build-6-6.out.jsonl');
   fs.mkdirSync(swapped);
   const real = fs.lstatSync;
-  t.mock.method(fs, 'lstatSync', (p, ...rest) => (String(p) === swapped ? { isFile: () => true } : real(p, ...rest)));
+  t.mock.method(fs, 'lstatSync', (p, ...rest) => (String(p) === swapped ? { isFile: () => true, isSymbolicLink: () => false } : real(p, ...rest)));
   // the only entry: nothing is copied, and no kept folder is made
   assert.deepStrictEqual(ws.keepBuildStreams(w.args), { copied: 0, keptDir: null });
   noKept(w.dir);

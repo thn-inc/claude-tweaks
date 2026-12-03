@@ -59,6 +59,7 @@ const { run: defaultRun } = require('../engine-exec/exec');
 const checkpoint = require('./checkpoint');
 const { assertItemFolder } = checkpoint;
 const files = require('./files');
+const { lstatType } = require('../path-guard');
 
 const { hex } = files;
 
@@ -543,7 +544,9 @@ function remove(itemDir) {
 
 // The Build workers' streams (#6544). `remove` deletes the item's folder, `workers/` with it, so before it the Build
 // streams (`build-{number}-{starts}.out.jsonl` and `.tally.jsonl`, regular files only, never a link followed) are copied to
-// {engine dir}/kept-streams/{repo name}-{number}-{run}/, run being the checkpoint branch's. No sweep deletes that folder
+// {engine dir}/kept-streams/{repo name}-{number}-{run}/, run being the checkpoint branch's. A checkpoint whose branch is
+// not `item/{N}-{run}` (none, empty, or one the engine never wrote) names no run: nothing is copied and nothing is said,
+// the same as an item with no Build visit. No sweep deletes that folder
 // (files.sweepEngine walks items/ and the engine folder's temp files only); there is no retention rule. Never throws:
 // -> { copied, keptDir } (keptDir null when nothing was copied) | { failed } (one printable line, its path kept: a
 // terminal line, never an event). Repeatable: a second call overwrites with the same bytes. A failure part-way
@@ -571,7 +574,9 @@ function copyRegularFile(src, dest, beforeWrite) {
       bytes = fs.readFileSync(fd);
     } catch (err) { throw new Error(`${src}: ${err && err.message}`); }
     beforeWrite();
-    fs.writeFileSync(dest, bytes, { mode: 0o600 }); // the streams are private (0600); a repeated call keeps the mode
+    // through the engine's atomic writer: a private (0600) temp file renamed into place, a link at `dest` refused, so a kill
+    // mid-copy never leaves a truncated stream under its real name (a stranded `.{name}.tmp-*` beside it is not one)
+    files.writeAtomic(dest, bytes);
     return true;
   } finally { fs.closeSync(fd); }
 }
@@ -585,7 +590,11 @@ function keepBuildStreams({ dir, itemDir, slug, number }) {
     const workers = path.join(itemDir, 'workers');
     let names;
     try { names = fs.readdirSync(workers); } catch (err) { if (err && err.code === 'ENOENT') return { copied: 0, keptDir: null }; throw err; }
-    const isFile = (p) => { try { return fs.lstatSync(p).isFile(); } catch (err) { if (err && err.code === 'ENOENT') return false; throw err; } }; // gone since the listing: skip it
+    const isFile = (p) => { // gone since the listing: skip it; unreadable: a failure, as any other lstat error
+      const { type, code } = lstatType(p);
+      if (type === 'unreadable') throw new Error(`${p}: lstat ${code}`);
+      return type === 'file';
+    };
     const keep = names.filter((n) => BUILD_STREAM.test(n) && isFile(path.join(workers, n)));
     if (keep.length === 0) return { copied: 0, keptDir: null };
     const keptDir = path.join(dir, 'kept-streams', `${slug.split('/')[1]}-${number}-${run}`);

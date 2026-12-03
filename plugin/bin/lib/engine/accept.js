@@ -246,7 +246,7 @@ function finish(s, verdict) {
   const text = ENDED[verdict];
   endWaits(s, 'setup', 'item');
   const kept = workspace.keepBuildStreams({ dir: s.dir, itemDir: s.itemDir, slug: s.slug, number: s.number });
-  if (kept.failed) s.say(`the Build streams could not be kept (${kept.failed}); the item's folder is removed all the same`);
+  if (kept.failed) s.say(`the Build streams could not be kept (${s.sayScrub(kept.failed)}); the item's folder is removed all the same`);
   workspace.remove(s.itemDir);
   sayColumns(s, `${'accept'.padEnd(21)}${text}`);
   return { end: 'accepted', reason: verdict, text };
