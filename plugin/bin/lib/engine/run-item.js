@@ -278,10 +278,11 @@ function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = nul
   const picked = pick ? { account: pick.account } : {};
   mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl`, ...picked }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString(), ...picked });
   s.say(`${stepColumn(where)}worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(due)}`);
+  const launchEnv = pick ? { ...(s.deps.env || process.env), CLAUDE_CONFIG_DIR: pick.configDir } : s.deps.env;
   const ctx = {
     proc: s.proc, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
     account: pick ? pick.account : s.account, model, effort, exec: s.exec, github: s.github, outDir: s.outDir, readPaths: s.deps.readPaths || [], launchWorker: s.deps.launchWorker,
-    deps: s.deps.workerDeps, now: s.ctx.now, ...(s.deps.platform ? { platform: s.deps.platform } : {}), ...(pick ? { env: { ...(s.deps.env || process.env), CLAUDE_CONFIG_DIR: pick.configDir } } : s.deps.env ? { env: s.deps.env } : {}), ...(s.deps.bin ? { bin: s.deps.bin } : {}),
+    deps: s.deps.workerDeps, now: s.ctx.now, ...(s.deps.platform ? { platform: s.deps.platform } : {}), ...(launchEnv ? { env: launchEnv } : {}), ...(s.deps.bin ? { bin: s.deps.bin } : {}),
   };
   return { name, startedAt, model, effort, ctx, admitted };
 }
