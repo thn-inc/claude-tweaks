@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker } = require('../../../plugin/bin/lib/engine/account-pick');
+const { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, askPicker } = require('../../../plugin/bin/lib/engine/account-pick');
 const { run } = require('../../../plugin/bin/lib/engine-exec/exec');
 
 const made = [];
@@ -94,4 +94,19 @@ test('makePicker runs a real script through engine-exec', { skip: process.platfo
   const dir2 = tmp();
   fakeBin(dir2, `#!${process.execPath}\nconsole.log('{"none":"no room"}');\nprocess.exitCode = 3;\n`);
   assert.deepEqual(makePicker({ env: { PATH: dir2 }, exec: run }).pick('haiku'), { none: 'no room' });
+});
+
+test('askPicker: a sync or async answer passes through, and the model is handed on', async () => {
+  const seen = [];
+  const ok = { account: 'a1', configDir: '/x' };
+  assert.deepEqual(await askPicker({ pick: (m) => { seen.push(m); return ok; } }, 'haiku'), ok);
+  assert.deepEqual(await askPicker({ pick: async () => ({ none: 'no room' }) }, 'm'), { none: 'no room' });
+  assert.deepEqual(await askPicker({ pick: async () => ({ fault: 'boom' }) }, 'm'), { fault: 'boom' });
+  assert.deepEqual(seen, ['haiku']);
+});
+
+test('askPicker: a throw is a fault with its message; a non-answer is "the picker gave no answer"', async () => {
+  assert.deepEqual(await askPicker({ pick: () => { throw new Error('exploded'); } }, 'm'), { fault: 'exploded' });
+  assert.deepEqual(await askPicker({ pick: async () => { throw new Error('async exploded'); } }, 'm'), { fault: 'async exploded' });
+  for (const answer of [{}, null, undefined, 'a1', 3]) assert.deepEqual(await askPicker({ pick: () => answer }, 'm'), { fault: 'the picker gave no answer' });
 });

@@ -96,6 +96,16 @@ test('old check: a pick with no room or a fault is an account wait, and nothing 
   }
 });
 
+test('old check: a picker that throws or answers nothing is an account wait, not a throw, and nothing launches', async () => {
+  for (const [pick, text] of [[() => { throw new Error('picker exploded'); }, 'picker exploded'], [() => null, 'the picker gave no answer']]) {
+    const dir = dueDir();
+    const l = launcher();
+    const r = await due(dir, { launch: l.launch, picker: { pick } });
+    assert.deepStrictEqual(r, { ran: false, reason: 'account', text });
+    assert.strictEqual(l.launches.length, 0);
+  }
+});
+
 test('old check: with no picker the allowance still decides', async () => {
   const dir = dueDir();
   const l = launcher();

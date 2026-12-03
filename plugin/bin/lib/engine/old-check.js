@@ -33,6 +33,7 @@ const { modelsFor } = require('./admit');
 const { allowanceWait } = require('./allowance');
 const { readStep, replyText } = require('./review');
 const { launchWorker } = require('./worker');
+const { askPicker } = require('./account-pick');
 const { pathScrubber } = require('./item-state');
 const { fenceFor } = require('../markdown-blocks');
 const { redactOrWithhold } = require('../walkthrough/redact');
@@ -180,7 +181,7 @@ async function runIfDue({
   const { model, effort } = splitModel(modelsFor(proc, {})[step.step]);
   let picked = null;
   if (picker) {
-    picked = picker.pick(model);
+    picked = await askPicker(picker, model);
     if (picked.none !== undefined) return { ran: false, reason: 'account', text: `no account has room: ${picked.none}` };
     if (picked.fault !== undefined) return { ran: false, reason: 'account', text: picked.fault };
   }

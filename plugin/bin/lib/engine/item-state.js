@@ -18,6 +18,7 @@ const shapes = require('./shapes');
 const holds = require('./holds');
 const pulls = require('./pulls');
 const { allowanceWait } = require('./allowance');
+const { askPicker } = require('./account-pick');
 const { msOf, collapse, printable } = require('./files');
 const { canonicalRealpath } = require('../path-guard');
 
@@ -174,11 +175,7 @@ async function pickGate(s, where, model) {
   const { picker } = s.deps;
   if (!picker) return { gate: allowanceGate(s, where), pick: null };
   const unpicked = async (why) => ({ gate: await waitSetup(s, `the account for this step could not be picked: ${why}`, where), pick: null });
-  let got;
-  try { got = await picker.pick(model); } catch (err) { return unpicked(messageOf(err)); }
-  if (!got || typeof got !== 'object' || (got.account === undefined && got.none === undefined && got.fault === undefined)) {
-    return unpicked('the picker gave no answer');
-  }
+  const got = await askPicker(picker, model);
   if (got.account !== undefined) {
     endWaits(s, MACHINE, 'item');
     return { gate: null, pick: { account: got.account, configDir: got.configDir } };

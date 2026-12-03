@@ -64,4 +64,16 @@ function makePicker({ env, exec, platform = process.platform }) {
   };
 }
 
-module.exports = { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker };
+// The one guard every caller of a picker asks through: it awaits `picker.pick(model)` and always answers one of
+// { account, configDir } | { none } | { fault }. A throw is a fault carrying its message; so is an answer that is not an
+// object or holds none of the three.
+async function askPicker(picker, model) {
+  let got;
+  try { got = await picker.pick(model); } catch (err) { return { fault: err && err.message ? err.message : String(err) }; }
+  if (!got || typeof got !== 'object' || (got.account === undefined && got.none === undefined && got.fault === undefined)) {
+    return { fault: 'the picker gave no answer' };
+  }
+  return got;
+}
+
+module.exports = { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, askPicker };
