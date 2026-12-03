@@ -103,9 +103,12 @@ test('AC7.1: the events of an end are unchanged', (t) => {
     if (stub) workspace.keepBuildStreams.mock.restore();
     return bare(w);
   };
-  const kept = ended(false);
-  assert.ok(kept.length > 0);
-  assert.deepStrictEqual(kept, ended(true));
+  // the events a stop writes with the copy stubbed out (the engine before #6544): a new event at the call site fails both arms
+  const recorded = [
+    { kind: 'stopped', repo: 'acme/widgets', item: 7, station: 'merge', step: 'facts', reason: 'stop', v: 2, order: null, account: 'primary' },
+  ];
+  assert.deepStrictEqual(ended(false), recorded);
+  assert.deepStrictEqual(ended(true), recorded);
 });
 
 test('a take-out end names the revert and its merge, closes no pull request and stops at accept · ask', (t) => {

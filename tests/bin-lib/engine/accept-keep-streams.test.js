@@ -38,10 +38,12 @@ test('AC7.1: the events of an end at Accept are the same with and without a copy
     if (stub) workspace.keepBuildStreams.mock.restore();
     return events;
   };
-  const kept = await ended(false);
-  const none = await ended(true);
-  assert.ok(kept.length > 0);
-  assert.deepStrictEqual(kept, none);
+  // the events an end at Accept writes with the copy stubbed out (the engine before #6544): a new event at the call site fails both arms
+  const recorded = [
+    { repo: 'acme/widgets', item: 7, kind: 'decided', station: 'accept', step: 'ask', decision: 'accept', by: 'maintainer', v: 2, order: null, account: 'primary' },
+  ];
+  assert.deepStrictEqual(await ended(false), recorded);
+  assert.deepStrictEqual(await ended(true), recorded);
 });
 
 test('AC5.1: a kill after the copy and before the removal copies again on the next pass with the same bytes and no fault', async (t) => {
