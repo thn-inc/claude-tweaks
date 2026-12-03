@@ -27,7 +27,7 @@ function parsePick({ code, stdout, stderr, error }) {
     return error === 'ETIMEDOUT' ? fault(`${WHO} did not answer within ${PICK_TIMEOUT_MS / 1000} seconds`) : fault(`${WHO} could not start: ${error}`);
   }
   const lines = String(stdout || '').split(/\r?\n/).filter((l) => l.trim() !== '');
-  if (lines.length > 1) return fault(`${WHO} printed more than one line`);
+  if (lines.length > 1 && (code === 0 || code === 3)) return fault(`${WHO} printed more than one line`);
   const line = lines[0];
   let parsed = null;
   if (line !== undefined) {
@@ -35,7 +35,10 @@ function parsePick({ code, stdout, stderr, error }) {
   }
   const obj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   if (code === 0) {
-    if (obj && nonEmpty(obj.account) && typeof obj.configDir === 'string' && path.isAbsolute(obj.configDir)) return { account: obj.account, configDir: obj.configDir };
+    if (obj && nonEmpty(obj.account)) {
+      if (typeof obj.configDir === 'string' && path.isAbsolute(obj.configDir)) return { account: obj.account, configDir: obj.configDir };
+      return fault(`${WHO} printed no absolute configDir: ${line}`);
+    }
     return fault(`${WHO} printed no account: ${line === undefined ? 'nothing' : line}`);
   }
   if (code === 3) {
