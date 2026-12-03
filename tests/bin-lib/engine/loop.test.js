@@ -2511,3 +2511,43 @@ test('the idle loop exits on a signal and on a new plugin version, and makes no 
   assert.ok(v.out.some((l) => l.includes('the installed plugin version changed')), textOf(v.out));
   assert.strictEqual(ghCalls(w).length, before, 'no gh call');
 });
+
+test('a second start that still fails prints the waiting line again and appends no second event', async (t) => {
+  const w = loopWorld(t);
+  const c1 = loopCli(w, { runTestCommand: async () => passedRun });
+  assert.strictEqual(await engineCli.run(['run'], c1.deps), 130, textOf(c1.out));
+  const c2 = loopCli(w, { runTestCommand: async () => passedRun });
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  assert.strictEqual(tokenWaits(w).length, 1, 'one event in total');
+  for (const c of [c1, c2]) assert.strictEqual(c.out.filter((l) => l === `waiting (setup): ${loop.TOKEN_READ_WAIT_TEXT}\n`).length, 1, textOf(c.out));
+});
+
+test('a signal during the try returns its code once the try settles, and the lock is released', async (t) => {
+  const w = loopWorld(t);
+  let release;
+  let started;
+  const begun = new Promise((r) => { started = r; });
+  const c = loopCli(w, { runTestCommand: async () => { started(); await new Promise((r) => { release = r; }); return passedRun; } });
+  const run = engineCli.run(['run'], c.deps);
+  await begun;
+  c.state.handler('SIGINT');
+  release();
+  assert.strictEqual(await run, 130, textOf(c.out));
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released');
+  assert.strictEqual(tokenWaits(w).length, 0, 'no wait written');
+  assert.strictEqual(planned(w).length, 0);
+});
+
+test('a later start with no identity (the try returns null) ends the token-read wait', async (t) => {
+  const w = loopWorld(t);
+  const c1 = loopCli(w, { runTestCommand: async () => passedRun });
+  assert.strictEqual(await engineCli.run(['run'], c1.deps), 130, textOf(c1.out));
+  assert.ok(loop.TOKEN_READ_SCOPE in eventsModule.readWaiting(w.dir));
+  const c2 = loopCli(w);
+  const base = c2.deps.exec;
+  c2.deps.exec = (file, args, o) => (file === '/usr/bin/security' && args.includes('find-generic-password') && !args.includes('-w')
+    ? { code: 44, signal: null, stdout: '', stderr: '', error: null }
+    : base(file, args, o));
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  assert.ok(!(loop.TOKEN_READ_SCOPE in eventsModule.readWaiting(w.dir)));
+});

@@ -60,7 +60,7 @@ The loop is `engine run`. Until the machine agent starts it at login, type it in
 
 ## The sandbox proof
 
-When `engine run` starts, it tries once to read the engine's GitHub token from inside a test command's sandbox. It reads one byte and prints nothing.
+When `engine run` starts, it tries once to read the engine's GitHub token from inside a test command's sandbox. On the hub it reads one byte of the token file. On the keychain it asks for the item without its secret. It prints nothing.
 
 If the sandbox denies the read, the loop works as usual. If the read succeeds, or the engine cannot make the try, the loop takes no item. It writes one setup wait, and `engine status` shows it with this remedy: `Run the sandbox proof (docs/engine-setup.md); then start the engine again.` The loop then idles. It still stops on a signal, and for a new plugin version when it is watched. It makes no GitHub call.
 

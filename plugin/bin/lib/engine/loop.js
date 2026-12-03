@@ -362,17 +362,25 @@ async function runLoop(args, deps, engine) {
     };
     // Whether a test command can read the engine's token, tried once for this process. Unless the sandbox denies it, the loop
     // takes nothing: one setup wait, then it idles as the paused loop does (a signal, a new plugin version).
-    const tried = await check.tokenReadDenied({
-      dir, slug: null, host: HUB, sandbox: deps.runTestCommand,
-      keychainHolds: (keychain) => claim.keychainHolds({ exec: deps.exec, env: deps.env, keychain }),
-      home: canonicalRealpath(os.homedir()), env: deps.env,
-    });
+    // A signal during the try is noted and answered once the try has settled, so the folder it made is cleaned up first.
+    let triedBy = null;
+    const offTry = deps.onSignal ? deps.onSignal((name) => { triedBy = name; }) : () => {};
+    let tried;
+    try {
+      tried = await check.tokenReadDenied({
+        dir, slug: null, host: HUB, sandbox: deps.runTestCommand,
+        keychainHolds: (keychain) => claim.keychainHolds({ exec: deps.exec, env: deps.env, keychain }),
+        home: canonicalRealpath(os.homedir()), env: deps.env,
+      });
+    } finally { offTry(); }
+    if (triedBy) return engine.SIGNAL_CODES[triedBy] || 130;
     if (tried !== null && !tried.denied) {
-      const wait = events.startWait({
+      // the event is written once while the wait stays open; the line is said at every start, so an idle loop says why
+      events.startWait({
         dir, scope: TOKEN_READ_SCOPE, now: deps.now, account,
         event: { kind: 'waiting', repo: null, item: null, reason: 'setup', text: TOKEN_READ_WAIT_TEXT },
       });
-      if (wait.written) out(`waiting (setup): ${TOKEN_READ_WAIT_TEXT}`);
+      out(`waiting (setup): ${TOKEN_READ_WAIT_TEXT}`);
       for (;;) {
         if (halt()) return exit();
         const by = await nap();
