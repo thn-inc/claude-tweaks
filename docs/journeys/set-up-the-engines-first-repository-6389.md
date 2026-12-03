@@ -61,7 +61,7 @@ files:
   - A session of several record runs is split by working folder, and the pool of entries under no run's worktree is shared equally. An `{ts}-adhoc-standalone` directory the hooks opened in the session leaves its runs out as `shared-session` only when its events show a commit outside every record run's worktree or cannot be read.
   - A `baseline.json` written before the counting rule last changed fails its check: `engine report` prints `baseline: baseline.json is not valid (rule must be the counting rule); the bar is not readable` until the command is run again.
 - **Red flags:**
-  - A record counted whose run shared its session with another run's work that no record run's worktree holds, so its tokens include work that is not that record's.
+  - A record counted although an ad-hoc run of its session committed outside every record run's worktree, or although one of its session's record runs was run from another session's transcript.
   - No record counted, every run left out as `shared-session`: an ad-hoc directory committed outside every record run's worktree, or a run's work sits in another session's transcript.
   - A median printed with no records.
 

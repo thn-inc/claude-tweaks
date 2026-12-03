@@ -561,6 +561,15 @@ test('a relative cwd is unattributed', () => {
   assert.deepStrictEqual(relWt.unattributed, opusOut(3));
 });
 
+test('AC4.1: a cwd under a folder that only shares a name prefix with the one worktree is unattributed', () => {
+  const root = path.join(path.resolve(__dirname), 'wt');
+  const wt56 = path.join(root, 'dispatch-record-56');
+  const wt5602 = path.join(root, 'dispatch-record-5602');
+  const { byRun, unattributed } = attribute([row(path.join(wt5602, 'plugin'), 5)], [{ runId: '56', worktree: wt56 }]);
+  assert.deepStrictEqual(byRun.get('56'), {});
+  assert.deepStrictEqual(unattributed, opusOut(5));
+});
+
 test('the deepest worktree wins', () => {
   const outer = path.join(path.resolve(__dirname), 'wt', 'outer');
   const inner = path.join(outer, '.claude', 'worktrees', 'inner');

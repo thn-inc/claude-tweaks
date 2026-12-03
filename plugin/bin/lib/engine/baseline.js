@@ -186,6 +186,7 @@ const zeroTokens = () => Object.fromEntries(TOKEN_KINDS.map((k) => [k, 0]));
 
 // paths -> { [modelKey]: { input, output, cacheWrite, cacheRead } }. readUsage keeps each message's largest values
 // on its first row and zeroes the rest, so summing rows counts a message once. A row with no tokens adds no key.
+// The single-file token reader the per-message tests pin; the baseline itself goes through `attribute`.
 async function tokensOf(paths) {
   const out = {};
   for (const file of paths) {
@@ -330,7 +331,7 @@ async function computeBaseline({ archiveDir, configDirs, weights, runner, now = 
     if (!sessions.has(q.sessionId)) {
       try {
         const rows = [];
-        for (const file of [q.transcript, ...agentFiles(subagentsDirFor(q.transcript))]) rows.push(...await readUsage(file, { keepCwd: true }));
+        for (const file of [q.transcript, ...agentFiles(subagentsDirFor(q.transcript))]) { for (const r of await readUsage(file, { keepCwd: true })) rows.push(r); }
         sessions.set(q.sessionId, { rows });
       } catch {
         sessions.set(q.sessionId, { failed: true });
