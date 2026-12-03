@@ -599,6 +599,40 @@ test('a live run of the session takes a share', async () => {
   assertClose(rec(5).points, 1.35 + (4 * 1.35) / 2);
 });
 
+test('a live member of the session that names two different sessions leaves the session\'s record runs out as shared-session', async () => {
+  const w = world();
+  addDrain(w, [5], [line('a', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 5))]);
+  fs.mkdirSync(path.join(w.root, '2026-11-29T010000-spec-51-52'));
+  fs.writeFileSync(path.join(w.root, '2026-11-29T010000-spec-51-52', 'run-state.json'),
+    JSON.stringify({ sessionId: 's2', owner: { sessionId: 'drain' }, worktree: drainWt(w, 51) }));
+  assert.deepStrictEqual(kept(w), []);
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  assert.deepStrictEqual(w.written().skipped, [{ record: 5, reason: 'shared-session' }]);
+});
+
+test('an unreadable transcript of a shared session skips every record of that session', chmodDenialSkip('root bypasses mode bits'), async () => {
+  const w = world();
+  addDrain(w, [5, 6], [
+    line('a', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 5)),
+    line('b', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 6)),
+  ]);
+  const file = path.join(w.config, 'projects', '-proj', 'drain.jsonl');
+  fs.chmodSync(file, 0o000);
+  try {
+    const io = w.io();
+    assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+    const b = w.written();
+    assert.deepStrictEqual(b.records, []);
+    assert.deepStrictEqual([...b.skipped].sort((x, y) => x.record - y.record), [
+      { record: 5, reason: 'unreadable-transcript' },
+      { record: 6, reason: 'unreadable-transcript' },
+    ]);
+  } finally {
+    fs.chmodSync(file, 0o644);
+  }
+});
+
 test('an ad-hoc commit under another run\'s worktree of the session is not other work', async () => {
   for (const live of [false, true]) {
     const w = world();
