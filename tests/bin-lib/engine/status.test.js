@@ -801,7 +801,7 @@ test('status.js and loop-setup.js load in a fresh process, in either order, with
   const load = (first, second) => JSON.parse(execFileSync(process.execPath, ['-e', script, first, second, loopFile], { encoding: 'utf8', windowsHide: true }));
   const statusKinds = { statusLines: 'function', identityLines: 'function', USAGE_STATUS: 'string' };
   const setupKinds = {
-    ADMIN_SCOPE_PREFIX: 'string', UNREADABLE_SCOPE_PREFIX: 'string', CREDENTIAL_SCOPE_PREFIX: 'string', UNREADABLE_WAIT_MS: 'number', SETUP_REMEDIES: 'object',
+    ADMIN_SCOPE_PREFIX: 'string', UNREADABLE_SCOPE_PREFIX: 'string', CREDENTIAL_SCOPE_PREFIX: 'string', TOKEN_READ_SCOPE: 'string', TOKEN_READ_WAIT_TEXT: 'string', UNREADABLE_WAIT_MS: 'number', SETUP_REMEDIES: 'object',
     adminWaitText: 'function', unreadableWaitText: 'function',
   };
   assert.deepStrictEqual(load(statusFile, setupFile), [statusKinds, setupKinds, setupKinds]);

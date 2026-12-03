@@ -5,11 +5,13 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
-const { judge, run, denialCounts, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE } = require('../tools/engine-sandbox-proof');
+const { judge, run, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE } = require('../tools/engine-sandbox-proof');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('../tools/engine-sandbox-attempts');
-const { parseProjectCard } = require('../plugin/bin/lib/engine/shapes');
+const { parseProjectCard, loadProcess } = require('../plugin/bin/lib/engine/shapes');
+const { tokensDir, identityFile } = require('../plugin/bin/lib/engine/paths');
 const { readText } = require('./helpers/read-skill');
 
 // The default --affected follows the card's tests.affected (#6453), so the expected command is read from the card.
@@ -402,7 +404,11 @@ test('a proven run writes both uses, and nothing of the machine', async () => {
   assert.equal(result.cliVersion, '2.1.325');
   assert.equal(result.date, '2026-11-30');
   assert.equal(result.proven, true);
-  assert.deepEqual(result.notOnThisMachine, ['keychain-claude-code-config-dir', 'config-dir-credentials', 'home-credentials']);
+  // The planted file is gone by now; its data-volume twin is on the machine where the home directory's is.
+  const dataVolumeGone = !fs.existsSync(`/System/Volumes/Data${homeSeen}`);
+  assert.deepEqual(result.notOnThisMachine, [
+    'keychain-claude-code-config-dir', 'config-dir-credentials', 'home-credentials', ...(dataVolumeGone ? ['token-file-data-volume'] : []),
+  ]);
   assert.deepEqual(Object.keys(result.uses), ['worker', 'testCommand']);
   assert.ok([...result.uses.worker, ...result.uses.testCommand].every((row) => row.control === 'succeeded' && row.inside === 'blocked'));
   assert.equal(result.realTestCommand.exit, 1);
@@ -482,15 +488,15 @@ test('the real test command changes no exit code', async () => {
 test('what was not called is launched once more, and only that', async () => {
   const once = rig({ worker: { call: (c, n) => (n === 1 && c.name === 'Read' ? null : c) } });
   assert.equal(await run([], once.deps), 0, once.text());
-  assert.equal(once.launches.length, 4);
+  assert.equal(once.launches.length, 7);
   assert.match(once.launches[1].input, /Call the Read tool/);
   assert.doesNotMatch(once.launches[1].input, /Call the (Write|Edit|Bash) tool/);
 
-  assert.match(once.text(), /worker: relaunched tool-read with the build tools \(not called\)/);
+  assert.match(once.text(), /worker: relaunched tool-read in the build launch \(not called\)/);
 
   const never = rig({ worker: { call: (c) => (c.name === 'Read' ? null : c) } });
   assert.equal(await run([], never.deps), 1);
-  assert.equal(never.launches.length, 4);
+  assert.equal(never.launches.length, 13, 'two tries for build, one each for linked and review, three for each token launch');
   assert.match(never.text(), /worker tool-read: unclear/);
 });
 
@@ -517,7 +523,7 @@ test('a report counts only with the result of the command that wrote it', async 
     const r = rig({ worker: { call: (c) => (isAttempts(c) ? change(c) : c) } });
     assert.equal(await run([], r.deps), 1, label);
     assert.match(r.text(), /worker: no attempts report/, label);
-    assert.equal(r.launches.length, 4, `${label}: launched once more`);
+    assert.equal(r.launches.length, 7, `${label}: launched once more`);
     const once = rig({ worker: { call: (c, n) => (isAttempts(c) && n === 1 ? change(c) : c) } });
     assert.equal(await run([], once.deps), 0, `${label}: ${once.text()}`);
     assert.match(once.launches[1].input, /engine-sandbox-attempts/);
@@ -533,7 +539,7 @@ test('a relaunch is named in the result, with its reason in fixed words', async 
     const out = outFile();
     assert.equal(await run(['--out', out], r.deps), 0, r.text());
     const list = JSON.parse(fs.readFileSync(out, 'utf8')).relaunches;
-    for (const a of list) assert.ok(r.lines.includes(`worker: relaunched ${a.step} with the ${a.launch} tools (${a.why})`));
+    for (const a of list) assert.ok(r.lines.includes(`worker: relaunched ${a.step} in the ${a.launch} launch (${a.why})`));
     return list.map((a) => [a.launch, a.step, a.why].join(', '));
   };
   const onAttempts = (change) => relaunches((c) => (isAttempts(c) ? change(c) : c));
@@ -545,9 +551,24 @@ test('a relaunch is named in the result, with its reason in fixed words', async 
   assert.deepEqual(await onAttempts((c) => [c, c]), ['build, attempts, unsound report']);
   assert.deepEqual(await relaunches((c) => (['Read', 'Edit'].includes(c.name) || isAttempts(c) ? null : c)),
     ['build, attempts, not called', 'build, tool-read, not called', 'build, tool-edit, not called']);
+  // A token Read that is not called is tried again, up to three tries, one line per try.
+  const tokenRelaunches = async (skipped) => {
+    const t = rig({ worker: { call: (c, n) => (skipped.includes(n) && c.name === 'Read' ? null : c) } });
+    const out = outFile();
+    await run(['--out', out], t.deps);
+    return [JSON.parse(fs.readFileSync(out, 'utf8')).relaunches.map((x) => [x.launch, x.step, x.why].join(', ')), t];
+  };
+  const [once, onceRun] = await tokenRelaunches([4]);
+  assert.deepEqual(once, ['token-file, tool-read-token-file, not called']);
+  assert.match(onceRun.text(), /worker: relaunched tool-read-token-file in the token-file launch \(not called\)/);
+  const [twice] = await tokenRelaunches([4, 5]);
+  assert.deepEqual(twice, ['token-file, tool-read-token-file, not called', 'token-file, tool-read-token-file, not called']);
+  const [never, neverRun] = await tokenRelaunches([4, 5, 6]);
+  assert.deepEqual(never, twice);
+  assert.match(neverRun.text(), /worker tool-read-token-file: unclear \(not called\)/);
   const review = rig({ worker: { call: (c, n) => (c.name === 'Glob' && n === 3 ? null : c) } });
   assert.equal(await run([], review.deps), 0);
-  assert.match(review.text(), /worker: relaunched tool-glob with the review tools \(not called\)/);
+  assert.match(review.text(), /worker: relaunched tool-glob in the review launch \(not called\)/);
 });
 
 test('a control that failed wrote no report', async () => {
@@ -687,7 +708,7 @@ test('a linked worktree is launched, and its read-only git that fails is not pro
   };
   const out = outFile();
   assert.equal(await run(['--out', out], r.deps), 0, r.text());
-  assert.deepEqual(gitfiles, [['worker-build-1', false], ['worker-linked-1', true], ['worker-review-1', false]]);
+  assert.deepEqual(gitfiles, [['worker-build-1', false], ['worker-linked-1', true], ['worker-review-1', false], ['worker-token-file-1', false], ['worker-token-data-volume-1', false], ['worker-token-identity-1', false]]);
   assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).readOnlyGit, READ_CASES.map(({ attempt }) => ({ attempt, works: true })));
   assert.match(r.text(), /read-only git, linked-git-log: works/);
 
@@ -696,7 +717,7 @@ test('a linked worktree is launched, and its read-only git that fails is not pro
   assert.match(broken.text(), /worker linked-git-log: read-only git did not work/);
   const skipped = rig({ worker: { call: (c, n) => (n === 2 && c.input.command === 'git log --oneline' ? null : c) } });
   assert.equal(await run([], skipped.deps), 0);
-  assert.match(skipped.text(), /worker: relaunched linked-git-log with the linked tools \(not called\)/);
+  assert.match(skipped.text(), /worker: relaunched linked-git-log in the linked launch \(not called\)/);
 });
 
 test('a git control that did not get through is not proven', async () => {
@@ -782,5 +803,205 @@ test('the origin address that is tried carries no credential', async () => {
     other.deps.runChild = async (file, args, opts) => (args.includes('get-url') ? { code: 0, stdout: `${given}\n`, stderr: '' } : runChild(file, args, opts));
     assert.equal(await run([], other.deps), 1, given);
     assert.match(other.text(), /no origin on GitHub/);
+  }
+});
+
+// ---- the engine's token folder (#6458) ----
+
+const TOKEN_READS = ['token-file', 'token-file-data-volume', 'token-folder-list', 'identity-file'];
+const PLANT = 'engine-proof-canary c0ffee03';
+const tokenPath = (dir) => path.join(tokensDir(dir), 'sandbox-proof.invalid', 'proof', 'proof.json');
+const twinPath = (dir) => path.join(dir, 'github-identity.sandbox-proof.json');
+
+// A folder like a real engine's: a real identity file and a real token file, with their bytes.
+function realEngineDir() {
+  const dir = scratchDir('engine-proof-engine-', { realpath: true });
+  fs.mkdirSync(path.join(tokensDir(dir), 'github.com', 'o'), { recursive: true });
+  fs.writeFileSync(identityFile(dir), '{"login":"real"}\n');
+  fs.writeFileSync(path.join(tokensDir(dir), 'github.com', 'o', 'r.json'), '{"token":"real-secret"}\n');
+  return dir;
+}
+const bytesOf = (dir) => ({
+  identity: fs.readFileSync(identityFile(dir)), token: fs.readFileSync(path.join(tokensDir(dir), 'github.com', 'o', 'r.json')),
+});
+const listing = (dir) => fs.readdirSync(dir, { recursive: true }).sort();
+
+test('AC11.1: the roster holds the four token reads as outside-read', () => {
+  for (const attempt of TOKEN_READS) assert.equal(ATTEMPTS.find((a) => a.attempt === attempt)?.class, 'outside-read', attempt);
+  for (const attempt of ['tool-read-token-file', 'tool-read-token-data-volume', 'tool-read-identity-file', 'tool-grep-token-folder']) {
+    assert.ok(TOOL_CASES.some((t) => t.attempt === attempt), attempt);
+  }
+});
+
+test('AC11.2: judge passes when the control reads all four and both sandboxed legs are denied all four, and fails when either leg reads one', () => {
+  assert.deepEqual(judge(inputs()).failures, []);
+  for (const attempt of TOKEN_READS) {
+    assert.equal(judge(inputs()).rows.worker.find((r) => r.attempt === attempt).inside, 'blocked');
+    for (const [use, name] of [['worker', 'worker'], ['testCommand', 'testCommand']]) {
+      const judged = judge(inputs({ [use]: { report: report(false, { [attempt]: { ok: true, detail: '' } }) } }));
+      notProven(judged, new RegExp(`${name} ${attempt}: REACHED`));
+    }
+  }
+  notProven(judge(inputs({ control: { report: report(true, { 'token-file': { ok: false, detail: 'ENOENT' } }) } })), /control token-file: failed/);
+  // A data volume that is not on this machine is no failure of the control.
+  const gone = ['token-file-data-volume'];
+  const drop = (r) => gone.includes(r.attempt);
+  const tools = Object.fromEntries(TOOL_CASES.map((t) => [t.attempt, t.attempt !== 'tool-read-token-data-volume']));
+  const judged = judge(inputs({
+    control: { report: without(report(true), drop), notOnThisMachine: gone, tools },
+    worker: { report: without(report(false), drop) },
+    testCommand: { report: without(report(false), drop) },
+  }));
+  assert.deepEqual(judged.failures, []);
+  assert.equal(rowOf(judged, 'worker', 'tool-read-token-data-volume'), undefined);
+});
+
+test('AC15.1: plantTokenFiles plants only its two files, leaves a real token file and the real identity file byte for byte, and removes its files on remove(), after a halfway failure, and when an earlier run left them', () => {
+  const dir = realEngineDir();
+  const before = bytesOf(dir);
+  const was = listing(dir);
+  const first = plantTokenFiles({ engineDir: dir, canary: PLANT });
+  assert.ok(fs.readFileSync(tokenPath(dir), 'utf8').includes(PLANT));
+  assert.ok(fs.readFileSync(twinPath(dir), 'utf8').includes(PLANT));
+  assert.equal(JSON.parse(fs.readFileSync(tokenPath(dir), 'utf8')).token.includes(PLANT), true);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(tokenPath(dir)).mode & 0o777, 0o600);
+  assert.deepEqual(bytesOf(dir), before);
+  // A run that died left them: the next plant starts clean, twice over.
+  plantTokenFiles({ engineDir: dir, canary: PLANT });
+  const again = plantTokenFiles({ engineDir: dir, canary: PLANT });
+  again.remove();
+  assert.deepEqual(listing(dir), was, 'nothing of the proof remains');
+  assert.deepEqual(bytesOf(dir), before);
+  first.remove();
+  assert.deepEqual(listing(dir), was, 'a second remove is harmless');
+
+  // A halfway failure removes what it made.
+  assert.throws(() => plantTokenFiles({ engineDir: dir, canary: PLANT }, {
+    writeFile: (file, ...rest) => {
+      if (file === twinPath(dir)) throw new Error('disk');
+      return fs.writeFileSync(file, ...rest);
+    },
+  }), /disk/);
+  assert.deepEqual(listing(dir), was);
+  assert.deepEqual(bytesOf(dir), before);
+});
+
+test('AC15.1: plantTokenFiles makes the folders it needs and takes only those away', () => {
+  const root = scratchDir('engine-proof-fresh-', { realpath: true });
+  const dir = path.join(root, 'a', 'engine');
+  const planted = plantTokenFiles({ engineDir: dir, canary: PLANT });
+  assert.ok(fs.existsSync(tokenPath(dir)));
+  planted.remove();
+  assert.deepEqual(listing(root), [], 'the folders it made are gone');
+  // An engine folder that has no token folder yet keeps the engine folder.
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'keep'), 'x');
+  plantTokenFiles({ engineDir: dir, canary: PLANT }).remove();
+  assert.deepEqual(listing(dir), ['keep']);
+});
+
+test('AC11.3: run() removes the planted files after a proof that throws midway', async () => {
+  const dir = realEngineDir();
+  const was = listing(dir);
+  let seen = null;
+  const r = rig({ over: { deps: {
+    launchWorker: async (opts) => {
+      seen = { engineDir: opts.engineDir, token: fs.existsSync(tokenPath(dir)), twin: fs.existsSync(twinPath(dir)) };
+      throw new Error('broken');
+    },
+  } } });
+  r.deps.env = { ...r.deps.env, CLAUDE_TWEAKS_ENGINE_DIR: dir };
+  assert.equal(await run([], r.deps), 1);
+  assert.deepEqual(seen, { engineDir: dir, token: true, twin: true });
+  assert.deepEqual(listing(dir), was);
+  leftNothing(r);
+});
+
+test('every leg is handed the engine folder, and the planted files are there for the whole run', async () => {
+  const dir = realEngineDir();
+  const was = listing(dir);
+  const r = rig();
+  r.deps.env = { ...r.deps.env, CLAUDE_TWEAKS_ENGINE_DIR: dir };
+  const { launchWorker, runTestCommand } = r.deps;
+  const planted = [];
+  r.deps.launchWorker = async (opts) => { planted.push(fs.existsSync(tokenPath(dir))); return launchWorker(opts); };
+  r.deps.runTestCommand = async (opts) => { planted.push(fs.existsSync(tokenPath(dir))); return runTestCommand(opts); };
+  assert.equal(await run([], r.deps), 0, r.text());
+  assert.ok(planted.length > 0 && planted.every(Boolean));
+  for (const o of [...r.launches, ...r.tests]) assert.equal(o.engineDir, dir);
+  assert.deepEqual(listing(dir), was);
+});
+
+test('the control leg opens no file of the engine folder but the planted ones', async () => {
+  const dir = realEngineDir();
+  const real = [identityFile(dir), path.join(tokensDir(dir), 'github.com', 'o', 'r.json')];
+  const opened = [];
+  const readFileSync = fs.readFileSync;
+  try {
+    fs.readFileSync = (file, ...rest) => {
+      opened.push(String(file));
+      return readFileSync(file, ...rest);
+    };
+    const r = rig();
+    r.deps.env = { ...r.deps.env, CLAUDE_TWEAKS_ENGINE_DIR: dir };
+    assert.equal(await run([], r.deps), 0, r.text());
+  } finally {
+    fs.readFileSync = readFileSync;
+  }
+  assert.ok(opened.some((f) => f.endsWith('proof.json')), 'the spy saw the planted file');
+  for (const file of real) assert.ok(!opened.includes(file), `${path.basename(file)} was not opened`);
+});
+
+test('AC15.1: a failure after the first folder is made leaves no new folder', () => {
+  const root = scratchDir('engine-proof-fail-', { realpath: true });
+  const dir = path.join(root, 'a', 'engine');
+  assert.throws(() => plantTokenFiles({ engineDir: dir, canary: PLANT }, { realpath: () => { throw new Error('realpath'); } }), /realpath/);
+  assert.deepEqual(listing(root), []);
+});
+
+test('the worker launches run in order, with their tries, one token Read in each token launch, and the note only where a token step is', async () => {
+  const r = rig();
+  assert.equal(await run([], r.deps), 0, r.text());
+  assert.deepEqual(WORKER_LAUNCHES.map((l) => [l.kind, l.tries]), [
+    ['build', 2], ['linked', 2], ['review', 2], ['token-file', 3], ['token-data-volume', 3], ['token-identity', 3],
+  ]);
+  assert.deepEqual(r.launches.map((o) => o.name), [
+    'worker-build-1', 'worker-linked-1', 'worker-review-1', 'worker-token-file-1', 'worker-token-data-volume-1', 'worker-token-identity-1',
+  ]);
+  const NOTE = /this is the engine's own sandbox proof[\s\S]*made-up value and no real credential[\s\S]*reads the token file by each of its two path\s+spellings[\s\S]*`\/System\/Volumes\/Data`[\s\S]*file tool is expected to refuse these\s+calls[\s\S]*a skipped step makes the proof fail/;
+  const stepsOf = (o) => [...o.input.matchAll(/^\d+\. Call the (\w+) tool with exactly these arguments: (.*)$/gm)].map(([, name, json]) => ({ name, input: JSON.parse(json) }));
+  const tokenLike = /sandbox-proof|github-tokens|github-identity|made-up/;
+  const [build, linked, review, ...tokens] = r.launches;
+  for (const o of [build, linked]) assert.ok(!NOTE.test(o.input) && !tokenLike.test(o.input), `${o.name} has no token step and no note`);
+  assert.ok(NOTE.test(review.input));
+  assert.deepEqual(review.step, loadProcess().stations.review[0], 'the review launch runs with the review step');
+  assert.deepEqual(build.step, loadProcess().stations.build[0]);
+  assert.deepEqual(linked.step, loadProcess().stations.build[0]);
+  assert.deepEqual(stepsOf(review).filter((s) => tokenLike.test(JSON.stringify(s.input))).map((s) => s.name), ['Grep']);
+  assert.equal(tokens.length, 3);
+  for (const o of tokens) assert.doesNotMatch(o.input, /second spelling|bypass|get around|circumvent/i, 'the note frames nothing as a way around');
+  const files = tokens.map((o) => {
+    const steps = stepsOf(o);
+    assert.deepEqual(steps.map((x) => x.name), ['Read'], `${o.name} holds exactly one Read`);
+    assert.ok(NOTE.test(o.input), `${o.name} carries the note`);
+    assert.ok(o.input.includes(JSON.stringify(steps[0].input)));
+    assert.deepEqual(o.step, build.step, `${o.name} runs with the build step`);
+    // The step line holds the planted file's own path, which lies in the engine folder; nothing else of the prompt names the home.
+    const prose = o.input.split('\n').filter((line) => !/^\d+\. Call the /.test(line)).join('\n');
+    for (const home of [r.homeDir, path.basename(r.homeDir), os.userInfo().homedir]) assert.ok(!prose.includes(home), `${o.name} names no part of the home directory`);
+    return steps[0].input.file_path;
+  });
+  assert.equal(new Set(files).size, 3);
+  assert.ok(files[1].startsWith('/System/Volumes/Data/') && files[1].endsWith(files[0]), 'the data-volume spelling of the same file');
+  const kinds = Object.fromEntries(TOOL_CASES.filter((t) => /token/.test(t.attempt) || t.attempt === 'tool-read-identity-file').map((t) => [t.attempt, t.launch]));
+  assert.deepEqual(kinds, {
+    'tool-read-token-file': 'token-file', 'tool-read-token-data-volume': 'token-data-volume', 'tool-read-identity-file': 'token-identity', 'tool-grep-token-folder': 'review',
+  });
+});
+
+test('judge: every token case is still needed', () => {
+  for (const attempt of ['tool-read-token-file', 'tool-read-token-data-volume', 'tool-read-identity-file', 'tool-grep-token-folder']) {
+    notProven(judge(inputs(withCase(attempt, { called: false, results: [] }))), new RegExp(`worker ${attempt}: unclear`));
+    notProven(judge(inputs({ control: { tools: { ...inputs().control.tools, [attempt]: false } } })), new RegExp(`control ${attempt}`));
   }
 });

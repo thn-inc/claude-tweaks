@@ -70,6 +70,8 @@ async function runTest({ ctx, tree, command, signal, runTestCommand = require('.
     result = await runTestCommand({
       command: line, workingCopy: workDir, outDir: ctx.outDir || ctx.itemDir,
       commandOutput: ctx.proc.worker.commandOutput, silence: ctx.proc.worker.silence, signal,
+      // the folder the engine resolved, so the token-folder denial is for it and not for a default
+      engineDir: ctx.dir,
     });
   } catch (err) {
     return fault(`the test command could not be started: ${describe(err)}${putBack(at, tree)}`);

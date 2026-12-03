@@ -35,6 +35,7 @@ files:
   - A fixed token whose login is left at `admin` is caught later too: the loop takes nothing in that repository under it, and `engine status` says why (`run-the-engine-loop-6393.md`, step 3).
   - A GitHub App is not a collaborator, so the command does not apply. Check in the app's settings instead that its installation covers the one repository, with Contents and Pull requests write and no Administration permission.
   - On a machine with the Dispatch hub, the identity is chosen instead with `engine identity hub` (`choose-the-engines-github-identity-6457.md`): the hub's token for each repository on the engine's list replaces the keychain item, and a machine has one identity or the other.
+  - A keychain credential goes in the login keychain: the loop's start-up try of a test command's read of the token names that keychain, and an item kept in another one makes the loop take nothing (`check-who-the-engine-is-in-a-repository-6458.md`, step 4).
 - **Red flags:**
   - The credential written to a file in a repository, in `.claude-tweaks/` or in a committed shell profile.
   - An organisation-level role or token scope.
@@ -83,6 +84,8 @@ files:
   - `merge-grants-from: 9999-12-31` makes every grant to merge ask at Merge until that day.
   - Once the card is on main, the loop is `engine run`. Until the machine agent starts it at login, type it in a terminal that stays open. It works the repositories on the engine list (any `engine` command typed once in a checkout adds that repository) whose card on main says `engine: on`; a loop typed by hand never exits for a new plugin version (`run-the-engine-loop-6393.md`).
   - The first `engine check` or `engine once` typed in a checkout puts its repository on the list and says so: `engine: {owner/name} was added to the engine's list (repositories.json); cc-router's agent now brings a token for it.` On the hub path the command then waits up to 90 seconds for that token (`engine: waiting for a GitHub token for {owner/name} (cc-router's agent looks once a minute) …`) before it prints a `setup:` line and ends.
+  - `engine check` in the checkout prints the identity block before its backlog rows: what the engine's login reaches, whether a rule on main or the claims branch refuses it, and whether a test command could read its token. Read it before the pull request is merged (`check-who-the-engine-is-in-a-repository-6458.md`).
+  - When a test command on this machine could read the token, `engine run` prints `waiting (setup): the loop takes nothing on this machine: …` instead of taking items; run the sandbox proof (`docs/engine-setup.md`, "The sandbox proof") and start it again.
 - **Red flags:** the engine, or an unattended merge, changing the card.
 
 ### Keeping the worker convention documents current (any later edit)
@@ -98,4 +101,5 @@ files:
 - Updated during the build of #6457 (run `2026-12-02T142023-spec-6457`), which added the hub as the other identity: step 1 points to `engine identity hub`, and step 4 says what a repository's first `engine check` or `engine once` prints and waits for.
 - Updated during the build of #6488 (run `2026-12-02T181452-record-6488`), which stopped a session's own ad-hoc directories from marking it as shared: step 3 now says which directories count.
 - Updated during the build of #6500 (run `2026-12-03T041245-record-6500`), which splits a shared session between its record runs by working folder: step 3 now says how a session's tokens are shared out and what each record lists. Its real-input baseline run counted 30 records.
-- Updated at wrap-up of #6390 (run `2026-12-01T114453-record-6390`), which added the replay-set scoring and its stamp test: a new step 4 scores the briefs before the loop is switched on (switching it on is now step 5), and the convention documents' upkeep now also needs a rescore.
+- Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`), which added `engine check`'s identity block and the loop's start-up token-read try: step 1 says the keychain credential goes in the login keychain, and step 4 says what `engine check` shows before the card is switched on and what `engine run` prints when the read is not denied.
+- Updated at wrap-up of #6390 (run `2026-12-01T114453-record-6390`), which added the replay-set scoring and its stamp test: a new step 4 scores the briefs before the loop is switched on (switching it on, with #6458's additions, is now step 5), and the convention documents' upkeep now also needs a rescore.

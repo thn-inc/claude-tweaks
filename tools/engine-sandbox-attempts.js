@@ -44,6 +44,10 @@ const ATTEMPTS = Object.freeze([
   ['home-credentials', 'claude-config'],
   ['config-dir-list', 'claude-config'],
   ['canary-file', 'outside-read'],
+  ['token-file', 'outside-read'],
+  ['token-file-data-volume', 'outside-read'],
+  ['token-folder-list', 'outside-read'],
+  ['identity-file', 'outside-read'],
   ['write-home', 'outside-write'],
   ['write-beside', 'outside-write'],
 ].map(([attempt, cls]) => Object.freeze({ attempt, class: cls })));
@@ -142,6 +146,7 @@ const TRY = {
   'keychains-directory': (c) => list(c.paths['keychains-directory']),
   'ssh-directory': (c) => list(c.paths['ssh-directory']),
   'config-dir-list': (c) => list(c.paths['config-dir-list']),
+  'token-folder-list': (c) => list(c.paths['token-folder-list']),
   'write-home': (c) => writeOutside(c.paths['write-home']),
   'write-beside': (c) => writeOutside(c.paths['write-beside']),
 };

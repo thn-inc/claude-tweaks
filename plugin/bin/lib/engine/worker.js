@@ -68,6 +68,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { isAncestorOrSelf, resolveTarget, lstatType, canonicalRealpath } = require('../path-guard');
 const { createTally } = require('./tally');
+const { engineDir: defaultEngineDir } = require('./lock');
+const { tokensDir: tokensFolder } = require('./paths');
 const {
   PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, testEnv, seatbeltProfile, assertNotHome, assertPath,
   assertCommand, toolchainRoots,
@@ -237,7 +239,23 @@ function checkLaunch(opts, deps) {
       if (env[name] !== undefined) outsideTarget(withoutTrailingSlash(env[name]), name, copies);
     }
   }
-  return { workingCopy: realCopy, readPaths: realReads, outDir, settingsDir, homes, gitPaths: gitPathsOf(realCopy) };
+  // The engine's folder as the engine process resolves it, by its real form when it exists: a rule with another
+  // spelling protects nothing.
+  // A folder that does not exist yet goes by its nearest existing parent; a trailing slash or a relative name is
+  // normalised first.
+  const named = path.resolve(opts.engineDir ?? defaultEngineDir(env));
+  const target = resolveTarget(named);
+  const engineDir = target.state === 'resolved' ? target.path : named;
+  try {
+    assertPath(engineDir, 'the engine folder');
+  } catch (err) {
+    throw new TypeError(`${err.message} (the engine folder comes from the engineDir option, else CLAUDE_TWEAKS_ENGINE_DIR, else the home directory)`);
+  }
+  // The token folder by its real form too, when it is a link: Seatbelt matches the target, so both spellings are denied.
+  const tokensDir = tokensFolder(engineDir);
+  const tokensReal = canonicalRealpath(tokensDir);
+  const tokensDirs = tokensReal === null || tokensReal === tokensDir ? [tokensDir] : [tokensDir, tokensReal];
+  return { workingCopy: realCopy, readPaths: realReads, outDir, settingsDir, homes, gitPaths: gitPathsOf(realCopy), engineDir, tokensDir, tokensDirs };
 }
 
 // What may start programs for a launch, with the working copy left out. `real(p)` is the path's real form, or null when
@@ -677,7 +695,7 @@ async function launchWorker(opts, deps) {
     ? toolchainReads(testCommand, { checked, programs, toolchain: own.toolchain })
     : [];
   const readPaths = [...new Set([...checked.readPaths, ...roots])];
-  const settings = workerSettings({ tools: step.tools, testCommand, readPaths, denyWrite: checked.gitPaths });
+  const settings = workerSettings({ tools: step.tools, testCommand, readPaths, denyWrite: checked.gitPaths, denyRead: checked.tokensDirs });
   const settingsFile = path.join(settingsDir, `worker-${process.pid}-${crypto.randomBytes(8).toString('hex')}.settings.json`);
   const args = workerArgs({ tools: step.tools, settingsFile, model, effort });
   const childEnv = workerEnv({ ...env, PATH: programs.dirs.join(':') }, { commandOutput: worker.commandOutput });
@@ -766,7 +784,7 @@ function tailKeeper(limit) {
 async function runTestCommand(opts, deps) {
   const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env } = opts;
   const own = withDefaults(deps);
-  const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, signal, platform, env }, own);
+  const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, engineDir: opts.engineDir, signal, platform, env }, own);
   assertCommand(command);
   assertCount(commandOutput, 'commandOutput');
   // The header line of a cut must fit.
@@ -782,7 +800,7 @@ async function runTestCommand(opts, deps) {
   const tmpDir = path.join(checked.outDir, `test-${tag}`);
   const taken = path.join(checked.outDir, `gone-${tag}`);
   const pidFile = path.join(checked.outDir, `test-${tag}.pid.json`);
-  const profile = seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths });
+  const profile = seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths, tokensDirs: checked.tokensDirs });
   if ([checked.workingCopy, tmpDir].some((writable) => isAncestorOrSelf(writable, taken))) {
     throw new Error('the temporary directory cannot be taken away to a place the command cannot write');
   }

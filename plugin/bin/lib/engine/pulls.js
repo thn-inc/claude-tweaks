@@ -368,12 +368,16 @@ function addLabel(github, slug, n, label) {
 }
 
 // Fails closed: any failure, non-JSON, missing field or unknown value is null. `permission` folds `maintain` into
-// `write`, so `role_name` names the maintain role.
-function permissionOf(github, slug, login) {
+// `write`, so `role_name` names the maintain role. `throwOnRefusal` (engine check, #6458): a call GitHub refuses or does
+// not answer throws GithubError with the status instead; an answer that is not a permission is still null.
+function permissionOf(github, slug, login, { throwOnRefusal = false } = {}) {
   checkSlug(slug);
   if (badName(login)) return null;
   const r = github.api([`repos/${slug}/collaborators/${enc(login)}/permission`]);
-  if (failed(r)) return null;
+  if (failed(r)) {
+    if (throwOnRefusal) throw refused(`permission of ${login} in ${slug}`, r);
+    return null;
+  }
   let j;
   try { j = JSON.parse(r.stdout); } catch { return null; }
   if (!j || typeof j.permission !== 'string' || !PERMISSIONS.includes(j.permission)) return null;
@@ -381,7 +385,53 @@ function permissionOf(github, slug, login) {
   return j.permission;
 }
 
+// `engine check`'s identity reads (#6458): what the token sees and the rules GitHub applies to a branch. Each is a read;
+// a failed one throws GithubError with the status.
+
+// The `full_name` of every repository the installation token can see.
+function visibleRepositories(github) {
+  const what = 'the repositories the token can see';
+  return lines(what, must(github, what, ['installation/repositories?per_page=100', '--paginate', '-q', '.repositories[]']))
+    .map((r) => r.full_name).filter((n) => typeof n === 'string');
+}
+
+// The rules GitHub applies to `branch`, from every ruleset that targets it. -> [{ type, parameters, rulesetId }]
+function branchRules(github, slug, branch) {
+  checkSlug(slug);
+  const what = `rules of ${branch} in ${slug}`;
+  checkName(what, 'branch', branch);
+  return lines(what, must(github, what, [`repos/${slug}/rules/branches/${encodePath(branch)}?per_page=100`, '--paginate', '-q', '.[]']))
+    .map((r) => ({
+      type: typeof r.type === 'string' ? r.type : String(r.type),
+      parameters: r.parameters && typeof r.parameters === 'object' ? r.parameters : {},
+      rulesetId: Number.isInteger(r.ruleset_id) ? r.ruleset_id : null,
+    }));
+}
+
+// Whether GitHub reads `branch` as protected (older-style protection or a ruleset); a branch that does not exist is not.
+function branchProtected(github, slug, branch) {
+  checkSlug(slug);
+  const what = `branch ${branch} in ${slug}`;
+  checkName(what, 'branch', branch);
+  const r = github.api([`repos/${slug}/branches/${encodePath(branch)}`]);
+  if (failed(r)) {
+    if (r.status === 404) return false;
+    throw refused(what, r);
+  }
+  return obj(what, json(what, r.stdout)).protected === true;
+}
+
+const BYPASS_MODES = new Set(['always', 'pull_requests_only', 'never']);
+// Whether the token's own identity may bypass ruleset `id`: a missing or unknown answer is `never`.
+function rulesetBypass(github, slug, id) {
+  checkSlug(slug);
+  const what = `ruleset ${id} in ${slug}`;
+  const j = obj(what, json(what, must(github, what, [`repos/${slug}/rulesets/${num(id)}`])));
+  return BYPASS_MODES.has(j.current_user_can_bypass) ? j.current_user_can_bypass : 'never';
+}
+
 module.exports = {
+  visibleRepositories, branchRules, branchProtected, rulesetBypass,
   must, json, viewerLogin, findOpenPull, openPull, pull, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
   branchHead, deleteBranch, issueEvents, lastClosed, closingPull, pullDiff, proposeFileChange, comments, postComment, removeLabel, reopenIssue, addLabel, permissionOf,
 };

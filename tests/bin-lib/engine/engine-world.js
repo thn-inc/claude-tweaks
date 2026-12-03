@@ -270,6 +270,19 @@ function world(t, opts = {}) {
         return permission ? ok(JSON.stringify({ permission, role_name: permission })) : bad('gh: Not Found (HTTP 404)');
       }
       if (p === 'user') return w.userDown ? bad('gh: Server Error (HTTP 502)') : ok(JSON.stringify({ login: 'engine-bot' }));
+      // engine check's identity reads (#6458): the repositories the token sees (w.visible, SLUG alone by default), a branch's
+      // rules (w.branchRules: branch -> rule rows), a branch on the remote (w.protectedBranches: the protected ones; one not on
+      // the remote is a 404) and a ruleset's bypass (w.bypass: ruleset id -> current_user_can_bypass)
+      if (p.startsWith('installation/repositories')) return lineList((w.visible || [SLUG]).map((full_name) => ({ full_name })));
+      m = /^repos\/[^/]+\/[^/]+\/rules\/branches\/([^?]+)(?:\?.*)?$/.exec(p);
+      if (m) return lineList((w.branchRules || {})[decodeURIComponent(m[1])] || []);
+      m = /^repos\/[^/]+\/[^/]+\/branches\/([^?]+)$/.exec(p);
+      if (m) {
+        const branch = decodeURIComponent(m[1]);
+        return remoteSha(branch) ? ok(JSON.stringify({ name: branch, protected: (w.protectedBranches || []).includes(branch) })) : bad('gh: Branch not found (HTTP 404)');
+      }
+      m = /^repos\/[^/]+\/[^/]+\/rulesets\/(\d+)$/.exec(p);
+      if (m) { const v = (w.bypass || {})[m[1]]; return v === undefined ? bad('gh: Not Found (HTTP 404)') : ok(JSON.stringify({ id: Number(m[1]), current_user_can_bypass: v })); }
       // Issues filed by the engine (#6385): list, create, and the search that reaches past the list's newest 100.
       if (p.startsWith('search/issues')) {
         if (w.searchFails) return bad('HTTP 503 search is down');

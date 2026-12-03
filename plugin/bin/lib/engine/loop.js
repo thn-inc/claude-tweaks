@@ -17,7 +17,9 @@
 //    token (on the keychain, until the engine is started again).
 //  - listPass: one pass's list, the token gate first.
 //  - runLoop: the verb. It holds the lock for its whole life and runs `engine once`'s turn (engine.js's engineMain, handed in:
-//    this module never requires engine.js) once a cycle, with a picker, a halt and no named items of its own.
+//    this module never requires engine.js) once a cycle, with a picker, a halt and no named items of its own. At its start it
+//    tries once whether a test command can read the engine's token (check.js's tokenReadDenied, #6458): unless that read is
+//    denied, it writes one setup wait and takes nothing, idle until a signal or a new plugin version.
 const fs = require('node:fs');
 const os = require('node:os');
 const claim = require('./claim');
@@ -35,12 +37,13 @@ const { parseProjectCard, validateProjectCard } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
 const { isSmallRoute } = require('./small-route');
 const oldCheck = require('./old-check');
+const check = require('./check');
 const { readInstalledPlugins, selectEntry } = require('../installed-plugins');
 const { canonicalRealpath } = require('../path-guard');
 const { pathScrubber } = require('./item-state');
 const { resolveValue } = require('../policy-schema');
 const {
-  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, CREDENTIAL_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
+  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, CREDENTIAL_SCOPE_PREFIX, TOKEN_READ_SCOPE, TOKEN_READ_WAIT_TEXT, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
 } = require('./loop-setup');
 
 const PLUGIN_KEY = 'claude-tweaks@claude-tweaks-marketplace';
@@ -357,6 +360,34 @@ async function runLoop(args, deps, engine) {
       } finally { off(); }
       return by;
     };
+    // Whether a test command can read the engine's token, tried once for this process. Unless the sandbox denies it, the loop
+    // takes nothing: one setup wait, then it idles as the paused loop does (a signal, a new plugin version).
+    // A signal during the try is noted and answered once the try has settled, so the folder it made is cleaned up first.
+    let triedBy = null;
+    const offTry = deps.onSignal ? deps.onSignal((name) => { triedBy = name; }) : () => {};
+    let tried;
+    try {
+      tried = await check.tokenReadDenied({
+        dir, slug: null, host: HUB, sandbox: deps.runTestCommand,
+        ...check.keychainWiring({ exec: deps.exec, env: deps.env }), env: deps.env,
+      });
+    } finally { offTry(); }
+    if (triedBy) return engine.SIGNAL_CODES[triedBy] || 130;
+    if (tried !== null && !tried.denied) {
+      // the event is written once while the wait stays open; the line is said at every start, so an idle loop says why
+      events.startWait({
+        dir, scope: TOKEN_READ_SCOPE, now: deps.now, account,
+        event: { kind: 'waiting', repo: null, item: null, reason: 'setup', text: TOKEN_READ_WAIT_TEXT },
+      });
+      out(`waiting (setup): ${TOKEN_READ_WAIT_TEXT}`);
+      for (;;) {
+        if (halt()) return exit();
+        const by = await nap();
+        if (by) return engine.SIGNAL_CODES[by] || 130;
+      }
+    }
+    // closes a token-read wait an earlier engine start left open, now that the read is denied
+    events.endWait({ dir, scope: TOKEN_READ_SCOPE, now: deps.now, account });
     for (;;) {
       const paused = pause.readPause(dir);
       if (paused) {
@@ -621,6 +652,6 @@ function makeTokenGate({ dir, out, now, account, host, tokenKind = 'fixed' }) {
 module.exports = {
   PLUGIN_KEY, POLL_MS, COOLDOWN_MS, COOLDOWN_MAX_MS, WATCHED_ENV, USAGE_RUN,
   readInstalledVersion, installedVersionOf, orderCandidates, listCandidates, listPass, makePicker, runLoop,
-  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, CREDENTIAL_SCOPE_PREFIX, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
+  ADMIN_SCOPE_PREFIX, UNREADABLE_SCOPE_PREFIX, CREDENTIAL_SCOPE_PREFIX, TOKEN_READ_SCOPE, TOKEN_READ_WAIT_TEXT, UNREADABLE_WAIT_MS, SETUP_REMEDIES, adminWaitText, unreadableWaitText,
   loopMayTake, makeRepoGate, makeTokenGate,
 };

@@ -6,7 +6,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
   PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, testEnv,
-  seatbeltProfile, assertNotHome, assertCommand, toolchainRoots,
+  seatbeltProfile, assertNotHome, assertCommand, toolchainRoots, TEST_ENV,
 } = require(path.join(LIB, 'engine', 'sandbox'));
 
 const BUILD = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'];
@@ -15,8 +15,10 @@ const REVIEW = ['Read', 'Grep', 'Glob'];
 const HOME = '/home/ann';
 const DENY = ['Bash(gh *)', 'Bash(git push *)', 'Bash(git commit *)', 'Bash(git add *)', 'Bash(curl *)', 'Bash(wget *)'];
 const GIT = ['Bash(git status *)', 'Bash(git diff *)', 'Bash(git log *)', 'Bash(git show *)', 'Bash(git ls-files *)'];
+const ENGINE = '/home/ann/.claude-tweaks/engine';
+const TOKENS = `${ENGINE}/github-tokens`;
 const profileOf = (over = {}) => seatbeltProfile({
-  workingCopy: '/home/ann/work/copy', tmpDir: '/home/ann/state/tmp', home: HOME, readPaths: ['/opt/tool'], ...over,
+  workingCopy: '/home/ann/work/copy', tmpDir: '/home/ann/state/tmp', home: HOME, readPaths: ['/opt/tool'], tokensDirs: [TOKENS], ...over,
 });
 const identity = (p) => p;
 const CLOSED = ['/Users', '/home', '/root', '/mnt', '/media', '/run/media', '/Volumes', '/srv', '/private/tmp', '/private/var/folders', '/Library/Keychains'];
@@ -29,9 +31,10 @@ test('the probed platforms and the sandbox program are pinned', () => {
 });
 
 const GIT_PATHS = ['/srv/copy/.git', '/srv/main/.git'];
+const DENY_READ = [TOKENS];
 
 test('workerSettings pins the exact allow, deny and sandbox block for Build', () => {
-  assert.deepStrictEqual(workerSettings({ tools: BUILD, testCommand: 'npm test', readPaths: ['/opt/tool'], denyWrite: GIT_PATHS }), {
+  assert.deepStrictEqual(workerSettings({ tools: BUILD, testCommand: 'npm test', readPaths: ['/opt/tool'], denyWrite: GIT_PATHS, denyRead: DENY_READ }), {
     permissions: {
       defaultMode: 'dontAsk',
       allow: ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash(npm test)', 'Bash(npm test *)', ...GIT],
@@ -44,27 +47,27 @@ test('workerSettings pins the exact allow, deny and sandbox block for Build', ()
       allowUnsandboxedCommands: false,
       failIfUnavailable: true,
       network: { allowedDomains: [], strictAllowlist: true },
-      filesystem: { allowRead: ['/opt/tool'], denyWrite: GIT_PATHS },
+      filesystem: { allowRead: ['/opt/tool'], denyWrite: GIT_PATHS, denyRead: DENY_READ },
     },
   });
 });
 
 test('workerSettings with Bash and no test command allows only the git commands', () => {
   for (const testCommand of [undefined, null]) {
-    const s = workerSettings({ tools: ['Read', 'Bash'], testCommand, denyWrite: GIT_PATHS });
+    const s = workerSettings({ tools: ['Read', 'Bash'], testCommand, denyWrite: GIT_PATHS, denyRead: DENY_READ });
     assert.deepStrictEqual(s.permissions.allow, ['Read', ...GIT]);
     assert.deepStrictEqual(s.sandbox.filesystem.allowRead, []);
   }
 });
 
 test('workerSettings for Review has no Bash rule and denies Edit and Write', () => {
-  const { permissions } = workerSettings({ tools: REVIEW, testCommand: 'npm test', denyWrite: GIT_PATHS });
+  const { permissions } = workerSettings({ tools: REVIEW, testCommand: 'npm test', denyWrite: GIT_PATHS, denyRead: DENY_READ });
   assert.deepStrictEqual(permissions.allow, REVIEW);
   assert.deepStrictEqual(permissions.deny, [...DENY, 'Edit', 'Write']);
 });
 
 test('workerSettings refuses git directories that are left out, unsafe, or read as a pattern by the CLI', () => {
-  const settings = (denyWrite) => workerSettings({ tools: BUILD, testCommand: 'npm test', denyWrite });
+  const settings = (denyWrite) => workerSettings({ tools: BUILD, testCommand: 'npm test', denyWrite, denyRead: DENY_READ });
   assert.doesNotThrow(() => settings(GIT_PATHS));
   for (const denyWrite of [undefined, null, '/a', ['rel'], ['/a/../b'], ['/a\nb'], ['/a/*/.git'], ['/a?/.git'], ['/a[b]/.git'], ['/a{b}/.git']]) {
     assert.throws(() => settings(denyWrite), TypeError, JSON.stringify(denyWrite));
@@ -73,17 +76,17 @@ test('workerSettings refuses git directories that are left out, unsafe, or read 
 
 test('workerSettings refuses a test command an allow rule cannot hold, and an unsafe read path', () => {
   for (const testCommand of ['', ' npm test', 'npm test ', 'npm  test', 'npm test; ls', 'npm test)', 'npm *', 'npm\ntest', 7]) {
-    assert.throws(() => workerSettings({ tools: BUILD, testCommand, denyWrite: GIT_PATHS }), /the test command must/, JSON.stringify(testCommand));
+    assert.throws(() => workerSettings({ tools: BUILD, testCommand, denyWrite: GIT_PATHS, denyRead: DENY_READ }), /the test command must/, JSON.stringify(testCommand));
   }
   for (const entry of ['/', 'rel', '/a/../b', '/a/', '/a\nb', 7]) {
-    assert.throws(() => workerSettings({ tools: BUILD, readPaths: [entry], denyWrite: GIT_PATHS }), /readPaths entry/, JSON.stringify(entry));
+    assert.throws(() => workerSettings({ tools: BUILD, readPaths: [entry], denyWrite: GIT_PATHS, denyRead: DENY_READ }), /readPaths entry/, JSON.stringify(entry));
   }
 });
 
 test('no settings or arguments carry a bypass, additionalDirectories or add-dir', () => {
   for (const tools of [BUILD, REVIEW]) {
     const text = JSON.stringify([
-      workerSettings({ tools, testCommand: 'npm test', readPaths: ['/opt/tool'], denyWrite: GIT_PATHS }),
+      workerSettings({ tools, testCommand: 'npm test', readPaths: ['/opt/tool'], denyWrite: GIT_PATHS, denyRead: DENY_READ }),
       workerArgs({ tools, settingsFile: '/s.json', model: 'haiku', effort: 'low' }),
     ]);
     assert.doesNotMatch(text, /bypass|dangerously|additionalDirectories|add-dir|acceptEdits/i);
@@ -355,5 +358,48 @@ test('toolchainRoots: a throwing seam, a missing seam or a non-absolute answer a
   assert.deepStrictEqual(toolchainRoots('tool', machine({ firstLine: boom })), ['/opt/tool']);
   for (const answer of ['rel/bin/x', '', null, 7, '/a/../bin/x']) {
     assert.deepStrictEqual(toolchainRoots('tool', machine({ realpath: (p) => (p === HOME ? p : answer) })), [], JSON.stringify(answer));
+  }
+});
+
+test("AC17.1: the token folder's read denial is the last rule matching a token file, even with a read path holding the engine folder", () => {
+  const lines = profileOf({ readPaths: ['/home/ann/.claude-tweaks', '/opt/tool'] }).split('\n');
+  const denial = `(deny file-read* (subpath "${TOKENS}"))`;
+  const matching = lines.map((l, i) => [l, i]).filter(([l]) => l.includes('github-tokens'));
+  assert.deepStrictEqual(matching.map(([l]) => l), [denial]);
+  const at = matching[0][1];
+  lines.forEach((l, i) => {
+    if (l.startsWith('(allow file-read*') || l.startsWith('(allow file-read-metadata')) assert.ok(i < at, l);
+  });
+  assert.ok(at < lines.findIndex((l) => l.startsWith('(allow file-write*')), 'placed before the write rules');
+});
+
+test('seatbeltProfile refuses missing, empty or unsafe tokensDirs', () => {
+  for (const tokensDirs of [undefined, null, '', [], 'x', ['rel'], ['/a/../b'], ['/a/'], [7]]) {
+    assert.throws(() => profileOf({ tokensDirs }), TypeError, JSON.stringify(tokensDirs));
+  }
+});
+
+test('workerSettings refuses an empty denyRead', () => {
+  assert.throws(() => workerSettings({ tools: BUILD, testCommand: 'npm test', denyWrite: GIT_PATHS, denyRead: [] }), TypeError);
+});
+
+test('TEST_ENV is exported and names the variables a test command keeps', () => {
+  assert.deepStrictEqual([...TEST_ENV], ['PATH', 'HOME', 'USER', 'LANG']);
+  assert.ok(Object.isFrozen(TEST_ENV));
+});
+
+test('workerSettings emits denyRead and refuses a read path that holds a denied folder', () => {
+  const s = workerSettings({ tools: BUILD, testCommand: 'npm test', denyWrite: GIT_PATHS, denyRead: DENY_READ });
+  assert.deepStrictEqual(s.sandbox.filesystem.denyRead, DENY_READ);
+  assert.notStrictEqual(s.sandbox.filesystem.denyRead, DENY_READ);
+  for (const readPath of [ENGINE, '/home/ann/.claude-tweaks', TOKENS]) {
+    assert.throws(
+      () => workerSettings({ tools: BUILD, readPaths: [readPath], denyWrite: GIT_PATHS, denyRead: DENY_READ }),
+      (err) => err instanceof TypeError && err.message.includes(TOKENS), readPath,
+    );
+  }
+  assert.doesNotThrow(() => workerSettings({ tools: BUILD, readPaths: [`${ENGINE}/other`], denyWrite: GIT_PATHS, denyRead: DENY_READ }));
+  for (const denyRead of [undefined, null, '/a', ['rel'], ['/a/../b'], ['/a/*/tokens'], ['/a?'], ['/a[b]'], ['/a{b}']]) {
+    assert.throws(() => workerSettings({ tools: BUILD, denyWrite: GIT_PATHS, denyRead }), TypeError, JSON.stringify(denyRead));
   }
 });

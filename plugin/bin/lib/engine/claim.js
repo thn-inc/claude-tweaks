@@ -35,6 +35,7 @@
 //    `machine` key (an earlier version's). A restarted engine mints a new run id, so an exact match never happens; every
 //    v6 claim and an engine claim from another machine or for another issue is `claimed`, and releaseClaim leaves it
 //    alone. Adopting an own claim puts the label back (idempotent).
+const nodePath = require('node:path');
 const { run } = require('../engine-exec/exec');
 const { oneLine, msOf, isoOf, hhmm, readText } = require('./files');
 const identity = require('./identity');
@@ -455,13 +456,21 @@ function routeGithub({ host, make }) {
 }
 
 // Whether the keychain holds the engine's item, never reading its secret (no -w): true, false, or null when the keychain
-// could not be asked.
-function keychainHolds({ exec: runTool = run, env = process.env } = {}) {
-  const r = runTool(SECURITY, ['find-generic-password', '-s', KEYCHAIN_SERVICE], { env: cleanEnvOf(env) });
+// could not be asked. `keychain`, when given, is the one keychain file asked (the last argument); else the search list.
+function keychainHolds({ exec: runTool = run, env = process.env, keychain } = {}) {
+  const args = ['find-generic-password', '-s', KEYCHAIN_SERVICE, ...(keychain === undefined ? [] : [keychain])];
+  const r = runTool(SECURITY, args, { env: cleanEnvOf(env) });
   if (r.code === 0 && !r.error) return true;
   if (r.code === 44) return false;
   return null;
 }
+
+// POSIX single-quoting: one word whatever it holds.
+const shellQuote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+// The login keychain's file for an account's home: the one a sandboxed try names, so the moved HOME cannot hide it.
+const loginKeychain = (home) => nodePath.join(home, 'Library', 'Keychains', 'login.keychain-db');
+// The shell line a sandboxed try runs: the item's presence only, no -w, so the secret is never printed.
+const keychainTryLine = (home) => `${SECURITY} find-generic-password -s ${KEYCHAIN_SERVICE} ${shellQuote(loginKeychain(home))}`;
 
 // The lines that name the keychain item or speak of it (the storyboard's words). They are built here, the one file that
 // names the item, and printed by engine.js and status.js.
@@ -599,5 +608,5 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
 
 module.exports = {
   ENGINE_RUN_ID, ENGINE_CLAIM_TTL_HOURS, KEYCHAIN_SERVICE, KEYCHAIN_TEXT, IN_PROGRESS_LABEL,
-  NoCredentialError, GithubError, checkSlug, encodePath, createGithub, routeGithub, repoOfArgs, keychainHolds, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
+  NoCredentialError, GithubError, checkSlug, encodePath, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
 };

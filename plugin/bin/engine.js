@@ -519,11 +519,13 @@ async function checkVerb(args, deps) {
   const slug = `${gate.spec.owner}/${gate.spec.repo}`;
   const github = deps.createGithub({ host: gate.spec.host, slug, dir });
   let hub = identity.read(dir).source === 'hub';
+  let head = null;
   if (hub) { // the repository is listed and said first: the agent brings no token for one that is not
     if (paths.addRepository(dir, slug)) out(addedLine(slug));
     const got = await identity.awaitToken({ dir, host: gate.spec.host, slug, now: deps.now, sleep: deps.sleep, out });
     if (got === null) hub = false; // the identity file went between the two reads: the keychain's way
     else if (got.token === undefined) { out(`setup: ${collapse(got.none.text, 600)}`); return 1; }
+    else head = `github: ${collapse(got.login, 100)} · token from the hub · good for ${Math.floor((Date.parse(got.expiresAt) - files.msOf(deps.now)) / MINUTE)} min`;
   }
   if (!hub) {
     try { github.token(); } catch (err) {
@@ -532,12 +534,31 @@ async function checkVerb(args, deps) {
     }
     if (paths.addRepository(dir, slug)) out(addedLine(slug));
   }
-  const proc = shapes.loadProcess();
-  const result = number === null
-    ? checkModule.checkRepository({ github, slug, dir })
-    : checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), proc });
+  if (number !== null) {
+    const proc = shapes.loadProcess();
+    const result = checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), proc });
+    for (const line of result.lines) out(line);
+    return result.code;
+  }
+  // the identity block (#6458) comes before the backlog's lines; its fault fails the command whatever the backlog's code
+  if (head === null) {
+    let login;
+    try { login = github.login(); } catch (err) {
+      if (!(err instanceof claim.GithubError || err instanceof claim.NoCredentialError)) throw err;
+      login = 'a login that could not be read';
+    }
+    head = claim.KEYCHAIN_TEXT.fixed(login);
+  }
+  const entries = await checkModule.identityBlock({
+    github, slug, dir, host: gate.spec.host, source: hub ? 'hub' : 'keychain', env,
+    sandbox: deps.runTestCommand,
+    ...checkModule.keychainWiring({ exec: deps.exec, env }),
+  });
+  const block = checkModule.blockLines(head, entries);
+  for (const line of block.lines) out(line);
+  const result = checkModule.checkRepository({ github, slug, dir });
   for (const line of result.lines) out(line);
-  return result.code;
+  return Math.max(block.code, result.code);
 }
 
 // `period [keep|another --change <#N|key: value>|stop]` (#6395): with no answer the period's state, which also advances

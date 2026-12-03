@@ -68,6 +68,7 @@ files:
 - **Should understand:**
   - The card, the convention documents and the policy are read from main on GitHub, so an edit in the checkout changes nothing until it is merged.
   - A refused or unmended issue exits 1. One that would be taken (now or later) exits 0.
+  - `engine check` (the repository form, not `#N`) prints the identity block before its rows: the `github:` line, then what the engine's login reaches and may write, and whether a test command could read its token (`check-who-the-engine-is-in-a-repository-6458.md`). A `FAILED:`, `could not be read:` or `could not be tried` line there exits 1 whatever the rows say.
 - **Red flags:**
   - `check` claiming, labelling or commenting on anything.
   - A refusal with no reason named.
@@ -86,3 +87,4 @@ files:
 - Created during the build of #6388 (run `2026-12-01T054210-spec-6388`), which added `engine pause [--now]`, `engine resume`, `engine status`, `engine check [#N]`, the engine's self-pause with its comment, and the end of an unheld claim whose grant was removed.
 - Updated at wrap-up of #6386 (run `2026-12-01T054217-spec-6386`), which added held items' questions and `/answer`: step 1 now says the count of answers that wait is read from each held item's issue, and what an unreadable issue prints.
 - Updated at wrap-up of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run` and the liveness file: step 1 shows `silent since`, and step 2 says the loop waits on a pause instead of exiting.
+- Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`), which added `engine check`'s identity block: step 4 says it comes before the rows and how its lines change the exit code.
