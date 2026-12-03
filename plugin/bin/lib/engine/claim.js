@@ -417,10 +417,9 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       if (r.ok && !forbidden) return { stdout: r.stdout, failure: null, status: null };
       const err = ghFailure(r);
       const { failure, status } = classifyGhApiError(err);
-      const what = call;
       // the 401 from gh's own line only: a GraphQL answer's stdout can quote an issue's text
-      if (!r.ok && classifyGhApiError({ ...err, stdout: '' }).status === 401) throw credentialRefusal({ status: 401, picked: r.picked, what, args });
-      if (forbidden || integrationRefused(r)) throw credentialRefusal({ status: 403, picked: r.picked, what, args });
+      if (!r.ok && classifyGhApiError({ ...err, stdout: '' }).status === 401) throw credentialRefusal({ status: 401, picked: r.picked, what: call, args });
+      if (forbidden || integrationRefused(r)) throw credentialRefusal({ status: 403, picked: r.picked, what: call, args });
       return { stdout: null, failure, status, error: ghErrorText(err) };
     });
   }

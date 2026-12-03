@@ -190,6 +190,26 @@ function pushBranch(c, workDir, branch, files) {
 
 const issueBody = (c) => `Filed by tools/engine-identity-proof.js (${c.stamp}). It is closed when the proof ends.\n\nengine-identity-proof ${c.stamp}`;
 
+// Files one issue of the proof's and records it for cleanup -> its number.
+function fileProofIssue(c, title) {
+  const out = pulls.must(c.github, 'a new issue', ['--method', 'POST', `repos/${c.slug}/issues`, '-f', `title=${title}`, '-f', `body=${issueBody(c)}`], 'file an issue');
+  const n = pulls.json('a new issue', out).number;
+  if (!Number.isInteger(n)) throw new claim.GithubError('a new issue', 'GitHub answered without a number');
+  c.made.issues.push(n);
+  return n;
+}
+
+function closeProofIssue(github, slug, number) {
+  return pulls.must(github, `closing #${number}`, ['--method', 'PATCH', `repos/${slug}/issues/${number}`, '-f', 'state=closed', '-f', 'state_reason=not_planned'], 'close an issue');
+}
+
+// Releases the proof's claim on issue `number`; throws when the release did not fully succeed.
+function releaseProofClaim(c, number, runId, what) {
+  const r = claim.releaseClaim({ github: c.github, slug: c.slug, number, runId, reason: 'the identity proof ended', now: c.deps.now(), host: MACHINE, machine: MACHINE });
+  if (!r.ok) throw new claim.GithubError(what, r.detail);
+  if (r.labelFailed) throw new claim.GithubError(what, r.labelFailed);
+}
+
 // ---- the groups ----
 
 const GROUPS = [
@@ -198,13 +218,7 @@ const GROUPS = [
     async run(c) {
       const { github, slug } = c;
       c.v.base = await c.step('read the repository', () => github.defaultBranch(slug));
-      c.v.issue = await c.step('file an issue', () => {
-        const out = pulls.must(github, 'a new issue', ['--method', 'POST', `repos/${slug}/issues`, '-f', `title=Engine identity proof ${c.stamp}`, '-f', `body=${issueBody(c)}`], 'file an issue');
-        const n = pulls.json('a new issue', out).number;
-        if (!Number.isInteger(n)) throw new claim.GithubError('a new issue', 'GitHub answered without a number');
-        c.made.issues.push(n);
-        return n;
-      });
+      c.v.issue = await c.step('file an issue', () => fileProofIssue(c, `Engine identity proof ${c.stamp}`));
       await c.step('read a file on a branch', () => github.fileAtMain(slug, CARD_PATH));
       await c.step('read an issue', () => {
         const i = github.issue(slug, c.v.issue);
@@ -261,9 +275,7 @@ const GROUPS = [
         if (r.labelFailed) throw new claim.GithubError('the claim', r.labelFailed);
       });
       await c.step('release the claim', () => {
-        const r = claim.releaseClaim({ github, slug, number: n, runId, reason: 'the identity proof ended', now: c.deps.now(), host: MACHINE, machine: MACHINE });
-        if (!r.ok) throw new claim.GithubError('the release', r.detail);
-        if (r.labelFailed) throw new claim.GithubError('the release', r.labelFailed);
+        releaseProofClaim(c, n, runId, 'the release');
         c.made.claim = null;
       });
     },
@@ -408,17 +420,10 @@ const GROUPS = [
       });
       await c.step('list issues', () => pulls.must(github, 'issues', [`repos/${slug}/issues?state=all&sort=created&direction=desc&per_page=100`], 'list issues'));
       await c.step('search issues', () => pulls.must(github, 'issues', [`search/issues?q=${enc(`repo:${slug} in:body "engine-identity-proof ${c.stamp}"`)}`], 'search issues'));
-      c.v.issueB = await c.step('file an issue', () => {
-        const out = pulls.must(github, 'a new issue', ['--method', 'POST', `repos/${slug}/issues`, '-f', `title=Engine identity proof ${c.stamp} (second)`, '-f', `body=${issueBody(c)}`], 'file an issue');
-        const b = pulls.json('a new issue', out).number;
-        if (!Number.isInteger(b)) throw new claim.GithubError('a new issue', 'GitHub answered without a number');
-        c.made.issues.push(b);
-        return b;
-      });
-      const closeIssue = (number) => pulls.must(github, `closing #${number}`, ['--method', 'PATCH', `repos/${slug}/issues/${number}`, '-f', 'state=closed', '-f', 'state_reason=not_planned'], 'close an issue');
-      await c.step('close an issue', () => closeIssue(c.v.issueB));
+      c.v.issueB = await c.step('file an issue', () => fileProofIssue(c, `Engine identity proof ${c.stamp} (second)`));
+      await c.step('close an issue', () => closeProofIssue(github, slug, c.v.issueB));
       await c.step('reopen an issue', () => gotOrThrow('issue', pulls.reopenIssue(github, slug, c.v.issueB)));
-      await c.step('close an issue', () => closeIssue(c.v.issueB));
+      await c.step('close an issue', () => closeProofIssue(github, slug, c.v.issueB));
       await c.step('list open issues', () => issues.listOpenIssues(github, slug, { limit: 1 }));
       c.v.grant = await c.step('read the grant history', () => issues.grantHistory(github, slug, [n], LABEL).get(n));
       await c.step('find the pull request of a commit', () => pulls.closingPull(github, slug, n));
@@ -506,18 +511,14 @@ async function cleanup(c) {
   for (const { number, label } of c.made.labels) attempt(`removing label ${label} from #${number}`, () => gotOrThrow('label', pulls.removeLabel(github, slug, number, label)));
   if (c.made.claim) {
     const { number, runId } = c.made.claim;
-    attempt('releasing its claim', () => {
-      const r = claim.releaseClaim({ github, slug, number, runId, reason: 'the identity proof ended', now: c.deps.now(), host: MACHINE, machine: MACHINE });
-      if (!r.ok) throw new claim.GithubError('the claim', r.detail);
-      if (r.labelFailed) throw new claim.GithubError('the claim', r.labelFailed);
-    });
+    attempt('releasing its claim', () => releaseProofClaim(c, number, runId, 'the claim'));
   }
   if (c.v.claimsExisted === false) {
     attempt(`deleting the ${CLAIMS_BRANCH} branch its claim made`, () => gotOrThrow('branch', pulls.deleteBranch(github, slug, CLAIMS_BRANCH)));
   }
   for (const number of c.made.issues) {
     attempt(`closing issue #${number}`, () => {
-      if (github.issue(slug, number).state === 'OPEN') pulls.must(github, `closing #${number}`, ['--method', 'PATCH', `repos/${slug}/issues/${number}`, '-f', 'state=closed', '-f', 'state_reason=not_planned'], 'close an issue');
+      if (github.issue(slug, number).state === 'OPEN') closeProofIssue(github, slug, number);
     });
   }
 }
