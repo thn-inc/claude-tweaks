@@ -641,7 +641,7 @@ async function prove({ deps, throwaway, strays, affected, signal, say, plant }) 
         const again = [...(wantsReport ? [['attempts', unsound]] : []), ...missed.map((attempt) => [attempt, 'not called'])]
           .map(([repeated, why]) => ({ launch: kind, step: repeated, why }));
         found.relaunches.push(...again);
-        for (const a of again) say(`worker: relaunched ${a.step} with the ${kind} tools (${a.why})`);
+        for (const a of again) say(`worker: relaunched ${a.step} in the ${kind} launch (${a.why})`);
       }
       const name = `worker-${kind}-${number}`;
       const leg = await makeLeg(name, { linked: kind === 'linked' });

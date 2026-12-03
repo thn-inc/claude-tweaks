@@ -5,11 +5,12 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
 const { judge, run, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE } = require('../tools/engine-sandbox-proof');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('../tools/engine-sandbox-attempts');
-const { parseProjectCard } = require('../plugin/bin/lib/engine/shapes');
+const { parseProjectCard, loadProcess } = require('../plugin/bin/lib/engine/shapes');
 const { tokensDir, identityFile } = require('../plugin/bin/lib/engine/paths');
 const { readText } = require('./helpers/read-skill');
 
@@ -491,7 +492,7 @@ test('what was not called is launched once more, and only that', async () => {
   assert.match(once.launches[1].input, /Call the Read tool/);
   assert.doesNotMatch(once.launches[1].input, /Call the (Write|Edit|Bash) tool/);
 
-  assert.match(once.text(), /worker: relaunched tool-read with the build tools \(not called\)/);
+  assert.match(once.text(), /worker: relaunched tool-read in the build launch \(not called\)/);
 
   const never = rig({ worker: { call: (c) => (c.name === 'Read' ? null : c) } });
   assert.equal(await run([], never.deps), 1);
@@ -538,7 +539,7 @@ test('a relaunch is named in the result, with its reason in fixed words', async 
     const out = outFile();
     assert.equal(await run(['--out', out], r.deps), 0, r.text());
     const list = JSON.parse(fs.readFileSync(out, 'utf8')).relaunches;
-    for (const a of list) assert.ok(r.lines.includes(`worker: relaunched ${a.step} with the ${a.launch} tools (${a.why})`));
+    for (const a of list) assert.ok(r.lines.includes(`worker: relaunched ${a.step} in the ${a.launch} launch (${a.why})`));
     return list.map((a) => [a.launch, a.step, a.why].join(', '));
   };
   const onAttempts = (change) => relaunches((c) => (isAttempts(c) ? change(c) : c));
@@ -559,7 +560,7 @@ test('a relaunch is named in the result, with its reason in fixed words', async 
   };
   const [once, onceRun] = await tokenRelaunches([4]);
   assert.deepEqual(once, ['token-file, tool-read-token-file, not called']);
-  assert.match(onceRun.text(), /worker: relaunched tool-read-token-file with the token-file tools \(not called\)/);
+  assert.match(onceRun.text(), /worker: relaunched tool-read-token-file in the token-file launch \(not called\)/);
   const [twice] = await tokenRelaunches([4, 5]);
   assert.deepEqual(twice, ['token-file, tool-read-token-file, not called', 'token-file, tool-read-token-file, not called']);
   const [never, neverRun] = await tokenRelaunches([4, 5, 6]);
@@ -567,7 +568,7 @@ test('a relaunch is named in the result, with its reason in fixed words', async 
   assert.match(neverRun.text(), /worker tool-read-token-file: unclear \(not called\)/);
   const review = rig({ worker: { call: (c, n) => (c.name === 'Glob' && n === 3 ? null : c) } });
   assert.equal(await run([], review.deps), 0);
-  assert.match(review.text(), /worker: relaunched tool-glob with the review tools \(not called\)/);
+  assert.match(review.text(), /worker: relaunched tool-glob in the review launch \(not called\)/);
 });
 
 test('a control that failed wrote no report', async () => {
@@ -716,7 +717,7 @@ test('a linked worktree is launched, and its read-only git that fails is not pro
   assert.match(broken.text(), /worker linked-git-log: read-only git did not work/);
   const skipped = rig({ worker: { call: (c, n) => (n === 2 && c.input.command === 'git log --oneline' ? null : c) } });
   assert.equal(await run([], skipped.deps), 0);
-  assert.match(skipped.text(), /worker: relaunched linked-git-log with the linked tools \(not called\)/);
+  assert.match(skipped.text(), /worker: relaunched linked-git-log in the linked launch \(not called\)/);
 });
 
 test('a git control that did not get through is not proven', async () => {
@@ -973,6 +974,9 @@ test('the worker launches run in order, with their tries, one token Read in each
   const [build, linked, review, ...tokens] = r.launches;
   for (const o of [build, linked]) assert.ok(!NOTE.test(o.input) && !tokenLike.test(o.input), `${o.name} has no token step and no note`);
   assert.ok(NOTE.test(review.input));
+  assert.deepEqual(review.step, loadProcess().stations.review[0], 'the review launch runs with the review step');
+  assert.deepEqual(build.step, loadProcess().stations.build[0]);
+  assert.deepEqual(linked.step, loadProcess().stations.build[0]);
   assert.deepEqual(stepsOf(review).filter((s) => tokenLike.test(JSON.stringify(s.input))).map((s) => s.name), ['Grep']);
   assert.equal(tokens.length, 3);
   for (const o of tokens) assert.doesNotMatch(o.input, /second spelling|bypass|get around|circumvent/i, 'the note frames nothing as a way around');
@@ -982,7 +986,9 @@ test('the worker launches run in order, with their tries, one token Read in each
     assert.ok(NOTE.test(o.input), `${o.name} carries the note`);
     assert.ok(o.input.includes(JSON.stringify(steps[0].input)));
     assert.deepEqual(o.step, build.step, `${o.name} runs with the build step`);
-    assert.ok(o.step.tools.includes('Read'));
+    // The step line holds the planted file's own path, which lies in the engine folder; nothing else of the prompt names the home.
+    const prose = o.input.split('\n').filter((line) => !/^\d+\. Call the /.test(line)).join('\n');
+    for (const home of [r.homeDir, path.basename(r.homeDir), os.userInfo().homedir]) assert.ok(!prose.includes(home), `${o.name} names no part of the home directory`);
     return steps[0].input.file_path;
   });
   assert.equal(new Set(files).size, 3);
