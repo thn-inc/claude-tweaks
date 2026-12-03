@@ -325,7 +325,10 @@ function mergeUsage(prev, usage) {
 // the readline is closed, the stream destroyed and the promise rejects with an
 // Error whose code is 'ABORT_ERR' (#5555), so a deadline-bound caller never
 // leaves a stream open. Without it nothing changes.
-async function readUsage(filePath, { fsImpl = fs, worktree = null, signal = null } = {}) {
+// `keepCwd` (boolean, default false; #6500): when true every row also carries
+// cwd — its line's cwd when a non-empty string, else null. Without it rows have
+// no cwd key. A message.id's lines share one cwd, so the row is simply its own line's.
+async function readUsage(filePath, { fsImpl = fs, worktree = null, signal = null, keepCwd = false } = {}) {
   if (signal && signal.aborted) throw abortError();
   statTranscriptOrThrow(fsImpl, filePath);
   const rows = [];
@@ -365,6 +368,7 @@ async function readUsage(filePath, { fsImpl = fs, worktree = null, signal = null
       if (!entry || typeof entry.timestamp !== 'string' || !msg || typeof msg.role !== 'string') return;
       const content = Array.isArray(msg.content) ? msg.content : [];
       const row = { ts: entry.timestamp, role: msg.role, inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheCreate: 0, cacheWrite1h: 0, cacheWrite5m: 0, messageId: null, toolRoundTrip: false, procedureBytes: 0, model: null, turnClasses: {}, turnStart: false, contextTokens: 0, procedureFiles: {} };
+      if (keepCwd) row.cwd = typeof entry.cwd === 'string' && entry.cwd ? entry.cwd : null;
       if (msg.role === 'assistant') {
         row.model = typeof msg.model === 'string' ? msg.model : null;
         if (currentEffort !== null) row.effort = currentEffort;
