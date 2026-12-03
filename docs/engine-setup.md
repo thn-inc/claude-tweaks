@@ -91,7 +91,7 @@ setup: push of item/6512-1 failed: refusing to allow a GitHub App to create or u
 
 ## Items that cannot be finished
 
-An item held by an engine that is gone (a machine taken off the hub, a machine that will not come back, an identity that cannot be put right) is let go by hand. Release its claim: remove `claims/issue-{n}.json` on the repository's `claims-registry` branch, or release it with the claim tools `_shared/issue-claims.md` describes. Then remove the item's folder, `items/{item}`, from the engine's folder. Copy anything wanted from `items/{item}/work` first. Do this only when the item cannot be finished or stopped under the identity it was started with: a claim made by this machine is its own, and one made by another machine is released by hand.
+An item held by an engine that is gone (a machine taken off the hub, a machine that will not come back, an identity that cannot be put right) is let go by hand, in three parts. (a) Release its claim: remove `claims/issue-{n}.json` on the repository's `claims-registry` branch, or write a released blob in its place. Removing the blob frees the claim, but it writes no tombstone and posts no release comment, which the engine's own release does. (b) Remove the `bot:in-progress` label from the issue; the engine's release removes it, and nothing else does. (c) Remove the item's folder, `items/{item}`, from the engine's folder, after copying anything wanted from `items/{item}/work`. Do this only when the item cannot be finished or stopped under the identity it was started with: a claim made by this machine is its own, and one made by another machine is released by hand.
 
 ## Taking a machine off
 
@@ -216,7 +216,7 @@ Run it from a checkout on a machine where the hub is the chosen identity, with t
 node tools/engine-identity-proof.js {owner}/{scratch-repo} [--person {login}]
 ```
 
-`--person` names the account whose permission the proof reads beside the bot's, as a person's `/answer` is judged; it defaults to the repository's owner. The proof checks before it writes anything. If a check fails it prints one line, `identity proof: cannot start: {reason}`, writes nothing and exits 2. The reasons are: the hub is not the chosen identity; `github-identity.json` does not validate; the repository is not on `repositories.json`; the token file cannot be read; the default branch has no `.engine-scratch`; the project card does not say `engine: off`.
+`--person` names the account whose permission the proof reads beside the bot's, as a person's `/answer` is judged; it defaults to the repository's owner. The proof checks before it writes anything. If a check fails it prints one line, `identity proof: cannot start: {reason}`, writes nothing and exits 2. Among the reasons: the identity file cannot be read, or `github-identity.json` does not validate; the hub is not the chosen identity; `repositories.json` cannot be read, or the repository is not on it; the token file cannot be read, or holds no token; `.engine-scratch` cannot be read on the default branch, or is not there; the project card cannot be read, does not parse, or does not say `engine: off`. A bad command line prints the usage line on its own and also exits 2.
 
 It then prints the token's source and one line per group of calls, and ends:
 

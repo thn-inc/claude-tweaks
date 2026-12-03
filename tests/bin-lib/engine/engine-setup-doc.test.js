@@ -84,8 +84,8 @@ test('the first day has twelve numbered steps in storyboard order', () => {
   const items = section(readText(DOC), '## The first day').split('\n').filter((l) => /^\d+\. /.test(l));
   assert.strictEqual(items.length, 12, items.join('\n'));
   items.forEach((l, i) => assert.ok(l.startsWith(`${i + 1}. `), l));
-  const need = { 5: 'sandbox proof', 7: 'engine identity hub', 10: 'tools/engine-identity-proof.js', 11: 'engine once', 12: 'engine: on' };
-  for (const [n, word] of Object.entries(need)) assert.ok(items[n - 1].includes(word), `step ${n} lacks ${word}`);
+  const need = ['token call', 'report.json', 'release that has', 'enrolled on the hub', 'sandbox proof', 'No engine is running', 'engine identity hub', 'engine status', 'engine check', 'tools/engine-identity-proof.js', 'engine once', 'engine: on'];
+  need.forEach((word, i) => assert.ok(items[i].includes(word), `step ${i + 1} lacks ${word}`));
 });
 
 test('the identity section says nothing under the app\'s login is an answer or a grant', () => {
