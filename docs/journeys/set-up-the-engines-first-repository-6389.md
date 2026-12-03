@@ -58,11 +58,11 @@ files:
     - The archive or the main checkout was not found.
   - From a linked worktree, it reads the main checkout's archive, never a copy.
   - `baseline.json` stays on the machine and is never committed.
-  - An `{ts}-adhoc-standalone` directory the hooks opened in a run's session does not make that session shared, unless its events show a commit outside the run's own worktree or cannot be read.
+  - A session of several record runs is split by working folder, and the pool of entries under no run's worktree is shared equally. An `{ts}-adhoc-standalone` directory the hooks opened in the session leaves its runs out as `shared-session` only when its events show a commit outside every record run's worktree or cannot be read.
   - A `baseline.json` written before the counting rule last changed fails its check: `engine report` prints `baseline: baseline.json is not valid (rule must be the counting rule); the bar is not readable` until the command is run again.
 - **Red flags:**
-  - A record counted whose run shared its session with another record's run or with a skill's own standalone run, so its transcript holds more than that record's tokens.
-  - No record counted, every run left out as `shared-session`: an ad-hoc directory counted as a second run.
+  - A record counted whose run shared its session with another run's work that no record run's worktree holds, so its tokens include work that is not that record's.
+  - No record counted, every run left out as `shared-session`: an ad-hoc directory committed outside every record run's worktree, or a run's work sits in another session's transcript.
   - A median printed with no records.
 
 ### 4. Switch the loop on — `.claude-tweaks/project-card.yml`

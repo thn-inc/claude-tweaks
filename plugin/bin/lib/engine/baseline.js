@@ -3,8 +3,15 @@
 // sets its own cost per merged item against. It counts by RULE below: the run-directory archive names the runs, gh
 // says which records were merged by their pull request and carried size:low, and the session transcripts (the main
 // one and every subagent one) give the tokens, weighted per million with the engine's weights.json. A session that
-// also opened an `{ts}-adhoc-standalone` directory still served its run alone, unless that directory's events cannot
-// be read or record a commit outside the run's own worktree.
+// ran several record runs is split by working folder: each transcript entry goes to the record run whose worktree
+// holds its folder (the deepest worktree wins; two runs holding the same one attribute to neither), and the entries
+// under no record run's worktree are the session's pool, shared equally among its record runs. A session's runs are
+// its record runs only; the drain's own dispatch, tidy and release directories take no share. For a session of two or
+// more runs, a run with no worktree is left out as no-worktree and one with no entry of its own as nothing-attributed;
+// all of them are left out as shared-session when a run's work is in another session's transcript. A lone record run
+// is counted whole, its attributed tokens and its pool listed apart. In any session, an `{ts}-adhoc-standalone`
+// directory that committed outside every record run's worktree, or whose events cannot be read, leaves the runs out
+// as shared-session.
 //
 // The maintainer runs it once by hand through tools/engine-baseline.js, which supplies the real gh runner and writes
 // baseline.json into the engine's folder on the machine ($CLAUDE_TWEAKS_ENGINE_DIR, else ~/.claude-tweaks/engine);
@@ -20,12 +27,16 @@ const { isPathContained } = require('../shared-primitives');
 const { priorWorktree } = require('../run-state-worktree');
 const { normalizeLabelNames } = require('../issues/record-vocabulary');
 
-const RULE = 'The thirty most recently merged size:low records that v6\'s session lane built one record to a run, '
-  + 'each run\'s session serving that run alone, ordered by their pull request\'s merge time; tokens by kind and model '
-  + 'from the session transcript and its subagent transcripts, the largest value per message, weighted per million '
-  + 'tokens with weights.json; tokens of a model weights.json has no entry for are listed but add no points; the '
-  + 'median of the records\' points. An ad-hoc standalone run opened in a run\'s session does not count against that, '
-  + 'unless it committed outside the run\'s own worktree or its events cannot be read.';
+const RULE = 'The thirty most recently merged size:low records that v6\'s session lane built one record to a run, ordered by '
+  + 'their pull request\'s merge time; tokens by kind and model from the session transcript and its subagent '
+  + 'transcripts, the largest value per message, weighted per million tokens with weights.json; tokens of a model '
+  + 'weights.json has no entry for are listed but add no points; the median of the records\' points. A session that '
+  + 'ran several record runs is split by working folder: each entry goes to the record run whose worktree holds its '
+  + 'folder, and the entries under no record run\'s worktree are shared equally among the session\'s record runs; a run '
+  + 'of such a session with no worktree is left out as no-worktree, one with no entry of its own as '
+  + 'nothing-attributed, and all of its runs as shared-session when one of them was run from another session\'s '
+  + 'transcript. A session\'s runs are also left out as shared-session when an ad-hoc standalone run opened in the '
+  + 'session committed outside every record run\'s worktree or its events cannot be read.';
 const SIZE_LABEL = 'size:low';
 const MAX_RECORDS = 30;
 const THIN_BELOW = 10;

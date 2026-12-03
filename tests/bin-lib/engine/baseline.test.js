@@ -1124,3 +1124,17 @@ test('validateBaseline rejects each malformed field with its own error', async (
     assert.ok(res.errors.includes(error), `${name}: ${JSON.stringify(res.errors)} lacks ${error}`);
   }
 });
+
+test('AC8.1: RULE, the report fixture and docs/engine-setup.md state the split', () => {
+  const root = path.join(__dirname, '..', '..', '..');
+  const fixture = readText(path.join(__dirname, 'fixtures', 'report-expected.txt'));
+  const rule = fixture.split('\n').find((l) => l.includes('counting rule:')).split('counting rule: ')[1];
+  assert.strictEqual(rule, RULE);
+  const docs = readText(path.join(root, 'docs', 'engine-setup.md'));
+  const section = docs.slice(docs.indexOf('## The baseline'), docs.indexOf('## Switching the loop on'));
+  for (const text of [RULE, section]) {
+    for (const word of ['working folder', 'no-worktree', 'nothing-attributed', 'shared equally']) {
+      assert.ok(text.includes(word), `lacks ${word}`);
+    }
+  }
+});
