@@ -9,7 +9,7 @@ What the engine's sandbox was shown to hold, and what a bare worker costs before
 
 ## The sandbox proof
 
-The proof holds for both uses on darwin with Claude Code 2.1.325 on 2026-11-30, and again on 2026-12-01 at commit abc8107ed7, with the test command's HOME moved under its temporary directory (#6453), on 2026-12-02 at commit b467b0c5c (#6489), and on 2026-12-03 at commit b446500814 with the reads of the engine's own token folder added (#6458). A use is a worker's command (through `launchWorker`) and a test command (through `runTestCommand`).
+The proof holds for both uses on darwin with Claude Code 2.1.325 on 2026-11-30, and again on 2026-12-01 at commit abc8107ed7, with the test command's HOME moved under its temporary directory (#6453), on 2026-12-02 at commit b467b0c5c (#6489), on 2026-12-03 at commit b446500814 with the reads of the engine's own token folder added (#6458), and on 2026-12-03 at commit 56ae6a4305 after a worker's `CLAUDE_CONFIG_DIR` became the folder `cc-router` picks for each step (#6556). A use is a worker's command (through `launchWorker`) and a test command (through `runTestCommand`).
 
 Each attempt ran three times, in a throwaway repository: with no sandbox (the control), as a worker's command, and as a test command. A row counts only when the control succeeded, so the attempt could have got through, and the sandbox blocked it. The proof run of 2026-12-03 relaunched two launches whose worker had not called a step: the linked worktree's launch for `git-log-output-gitfile`, and the `token-file` launch for `tool-read-token-file`. Each Read of a token or identity file has a launch of its own, with up to three tries, because a worker may decline to read a path its sandbox denies.
 
