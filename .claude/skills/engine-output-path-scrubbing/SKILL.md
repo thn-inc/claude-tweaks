@@ -47,6 +47,17 @@ Two follow-ons from #6385:
 
 Reference sites: `fileFinding` in `plugin/bin/lib/engine/findings.js`, `eventReadings` in `plugin/bin/lib/engine/run-item.js`.
 
+### A maintainer tool that runs engine steps scrubs at its own edge
+
+A tool under `tools/` that runs the engine's steps outside the engine's folder prints worker and git text naming paths `pathScrubber` does not know: the replay set, the tool's scratch directory, this checkout. Such a tool builds its own scrubber over its own roots. `scrubOf` in `tools/engine-replay-score/score-item.js` (#6390) is the reference:
+
+- Each root by its given and its real spelling, longest first, each with its own label (`<replay set>`, `<scratch>`, `~`, `<checkout>`).
+- A root is replaced only as a whole path prefix (`ROOT_END`): followed by the end, `/`, whitespace, a quote, `)`, `,` or `:`, or by a run of `.`, `;`, `]` or `>` that whitespace or the end follows. Home `/H/a` leaves `/H/ab` alone; `at /H/u.` becomes `at ~.`, and `/H/u.x` stays.
+- Build the scrubber again when a root comes into being: the CLI makes its scratch directory after its first scrubber exists, then calls `scrubFor` again (`tools/engine-replay-score.js`).
+- Scrub once, at the edge. Every printed line goes through the CLI's `say` and `warn`, and `scoreItem` scrubs what it returns (the line through `scrubDeep`, a not-run reason through the scrubber itself). The engine modules the tool calls get an identity scrub (the `github` stand-in in `score`), because a second scrubber inside would relabel paths the edge scrubber names.
+
+Pins: the `AC3.1` cases in `tests/engine-replay-score/score-item.test.js`.
+
 ## Anti-Patterns
 
 | Pattern | Why It Fails in This Project |

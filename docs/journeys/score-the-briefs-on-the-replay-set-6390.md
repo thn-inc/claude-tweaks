@@ -27,12 +27,13 @@ files:
 
 ### 2. Run the replay set
 - **URL:** `node tools/engine-replay-score.js <replay set>`
-- **Action:** pass the folder of item folders. Each one is named by its issue number and holds `issue.md`, `base` (one full commit id) and `merged.diff`. Each item is built, tested and reviewed in a throwaway clone at its base with today's briefs and process data. A line prints as soon as its item finishes.
+- **Action:** pass the folder of item folders. Each one is named by its issue number and holds `issue.md`, `base` (one full commit id) and `merged.diff`. Each item is built, tested and reviewed in a throwaway clone that holds the item's base and its history and nothing later, so no worker can reach the merged answer. The workers get today's briefs, process data and convention documents. A line prints as soon as its item finishes.
 - **Should feel:** slow but legible. Each line arrives on its own; nothing is pushed and the repository is untouched until the end.
 - **Should understand:**
   - A scoring line holds `item`, `testsFirstTime`, `filesChanged`, `filesBesideMerged`, `tokens` (input, output, cacheWrite, cacheRead) and `findings`.
   - Build and Review each get the engine's own tries, so a worker that ends without a usable result is tried again as the engine would try it, and the line's tokens count every try.
-  - When the engine would have held the item after Build (a gap card, or on the last try a ceiling, a partial card or no valid card) but the worker finished its turn and left a change, that change is tested and reviewed anyway, and the line carries a seventh key, `held`, with the reason.
+  - After Build passes, the convention check runs as the engine's does. A change whose convention document the workers neither read nor were handed goes back to Build with that document, and the new visit gets its tries afresh. This is the only trip back the harness takes: a failing test or a Review finding is recorded in the line, not sent back.
+  - When the engine would have held the item after Build (a gap card; on the last try a ceiling, a partial card or no valid card; or a third convention trip back, `a third trip back to build would be needed (convention-not-read)`) but the worker finished its turn and left a change, that change is tested and reviewed anyway, and the line carries a seventh key, `held`, with the reason.
   - When the worker finished its turn but Build left no change at all, that is scored too, not reported as not run. The line has `testsFirstTime: false` (nothing was tested), empty `filesChanged` and `filesBesideMerged`, the tokens of the Build tries that ran, and `findings: null` (Review is not run on an empty diff). `held` names why, for example `no usable end in 2 tries (ended with no change)` or `a gap card: {question} (no change)`.
   - No line names the replay set's location, the scratch folder, the checkout or the home folder: they print as `<replay set>`, `<scratch>`, `<checkout>` and `~`.
 - **Red flags:** an absolute path in any printed line; a line missing one of the six keys.

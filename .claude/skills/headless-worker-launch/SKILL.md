@@ -19,6 +19,12 @@ For every command an allow rule admits, list its flags that write a file, read o
 
 An allow rule whose operand is a file the worker writes (`Bash(node tools/run-tests.js --files-from *)`, #5915) bounds the command's shape, never the file's contents: a list naming every test file runs the whole suite. State what the rule bounds separately from what it cannot, and name the gate that enforces the rest (there, the driver's own test step), rather than claiming a ceiling the rule cannot hold.
 
+### A worker that replays history must not be able to read the future
+
+A harness that launches a worker on a past commit (the engine replay harness, #6390) gives it a working copy that holds that commit and its history only: no remote, no ref, no `FETCH_HEAD` and no reflog entry after it, and no file under `.git/` naming the source checkout. A plain `git clone` of the checkout fails all of this: `origin` names the checkout's path and every later branch and tag stays reachable, so the merged answer is one `git log --all` away. #6390's harness ran six full scoring runs that way before review caught it (`93ff15cef6` switched to `git init` plus a protocol-v2 fetch of the base alone). Its per-task and whole-branch reviews had checked what the worker produced, never what it could read.
+
+Prove it with a test that runs inside the worker's launch: `git rev-list --all --reflog` holds no later commit, `git cat-file -e <later sha>` fails, `git remote` prints nothing, and no file under `.git/` (`config`, `logs/`) names the source checkout. The clone step in `tools/engine-replay-score/score-item.js` and its test in `tests/engine-replay-score/score-item.test.js` are the reference.
+
 ### How to probe a tool through the launcher
 
 Drive `launchWorker` from `worker.js` with the real `defaultRunner`, wrapped through the `runner` dependency so that it changes only what the probe tests (for a tool, its name in `--tools`). Every other flag, the environment and the generated settings stay the module's own; anything else measures a launch the driver never makes. Pass the `platform` whose generated settings you mean to test, and record the host it ran on, since settings generated for one platform on a host of another speak for that host only.

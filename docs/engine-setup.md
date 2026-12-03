@@ -46,13 +46,13 @@ A result of fewer than ten records is thin: `baseline.json` says so, and the rep
 
 ## Scoring the briefs on the replay set
 
-Before the engine's first item, score its briefs, process data and short convention documents on past items whose outcome is known (#6390). Score them again after any change to one of them: the scoring stamp test fails until you do. Keep the replay set outside every repository. It is one folder per item, named by the issue number and holding `issue.md`, `base` and `merged.diff`. Run:
+Before the engine's first item, score its briefs, process data and short convention documents on past items whose outcome is known (#6390). Score them again after any change to one of them: the scoring stamp test fails until you do. Keep the replay set outside every repository. It is one folder per item, named by the issue number and holding `issue.md` (the issue text; its first `# ` heading is the title), `base` (one full commit id of this checkout, the state the item was built from) and `merged.diff` (the diff the item merged as). Each item is built, tested and reviewed by the engine's own steps in a throwaway clone at its base, and nothing is pushed. It runs only on a platform the engine's sandbox was proved on (`docs/engine-setup-measurements.md`). Run:
 
 ```
 node tools/engine-replay-score.js {replay set}
 ```
 
-Each item prints one JSON line. Compare the lines against the previous run's lines, which you also keep outside the repository. The harness decides nothing, so a cheaper brief that finds less shows up only in that comparison. When every item ran, the harness writes `plugin/engine/scored.json`. Commit it with the change it scored. A run where any item could not run writes no stamp and exits 1, naming each such item and its reason.
+Each item prints one JSON line. Compare the lines against the previous run's lines, which you also keep outside the repository. The harness decides nothing, so a cheaper brief that finds less shows up only in that comparison. When every item ran, the harness writes `plugin/engine/scored.json`. Commit it with the change it scored. A run where any item could not run writes no stamp and exits 1, naming each such item and its reason. The scoring line's keys and every reason an item cannot run are in `docs/journeys/score-the-briefs-on-the-replay-set-6390.md`.
 
 ## Switching the loop on
 
