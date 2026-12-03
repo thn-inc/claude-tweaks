@@ -25,12 +25,18 @@ const MAX_ISSUE_BODY = 60000;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-// The JSON the reply holds: the last fenced block when there is one, else the whole text.
+// The JSON the reply holds, by three rules in order: the last ```json or bare fenced block; else the whole text when it
+// parses; else the text from the first line that starts with `{` to the end when that parses (a sentence of prose, then
+// the object unfenced). A failed suffix leaves the whole text, so the refusal keeps today's whole-text reason.
+// Only the first line-starting `{` is tried, and only to the end of the reply (#6483): a reply holding two candidate
+// objects, or prose after its object, must fail rather than have one guessed at, and a suffix that holds both does
+// not parse. A `{` inside a sentence or an indented line does not begin a candidate. Never scan for a later candidate.
 function jsonText(text) {
   // Fences are lines: an opening line of backticks and an info string, a closing line of backticks alone.
   const blocks = [];
+  const lines = text.split(/\r?\n/);
   let open = null;
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of lines) {
     if (open === null) {
       const m = /^```[ \t]*([A-Za-z0-9_-]*)[ \t]*$/.exec(line);
       if (m) open = { info: m[1].toLowerCase(), lines: [] };
@@ -40,7 +46,17 @@ function jsonText(text) {
     } else open.lines.push(line);
   }
   const json = blocks.filter((b) => b.info === 'json' || b.info === '');
-  return json.length > 0 ? json[json.length - 1].lines.join('\n').trim() : text.trim();
+  if (json.length > 0) return json[json.length - 1].lines.join('\n').trim();
+  const whole = text.trim();
+  if (parses(whole)) return whole;
+  const start = lines.findIndex((line) => line.startsWith('{'));
+  if (start < 0) return whole;
+  const suffix = lines.slice(start).join('\n').trim();
+  return parses(suffix) ? suffix : whole;
+}
+
+function parses(s) {
+  try { JSON.parse(s); return true; } catch { return false; }
 }
 
 function parseReply(text, { openIds = [] } = {}) {

@@ -1,0 +1,6 @@
+[
+  {
+    "name": "Event log",
+    "body": "Deliverable: the event log writer.\nEvent kinds: started, sent-back, interrupted.\nEvery event requires a rewritten field.\nAcceptance: an interrupted run logs a finished event with a rewritten field."
+  }
+]

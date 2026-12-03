@@ -58,8 +58,11 @@ files:
     - The archive or the main checkout was not found.
   - From a linked worktree, it reads the main checkout's archive, never a copy.
   - `baseline.json` stays on the machine and is never committed.
+  - An `{ts}-adhoc-standalone` directory the hooks opened in a run's session does not make that session shared, unless its events show a commit outside the run's own worktree or cannot be read.
+  - A `baseline.json` written before the counting rule last changed fails its check: `engine report` prints `baseline: baseline.json is not valid (rule must be the counting rule); the bar is not readable` until the command is run again.
 - **Red flags:**
-  - A record counted whose run shared its session with another run, so its transcript holds more than one record's tokens.
+  - A record counted whose run shared its session with another record's run or with a skill's own standalone run, so its transcript holds more than that record's tokens.
+  - No record counted, every run left out as `shared-session`: an ad-hoc directory counted as a second run.
   - A median printed with no records.
 
 ### 4. Switch the loop on — `.claude-tweaks/project-card.yml`
@@ -83,3 +86,4 @@ files:
 - Updated at wrap-up of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run` and its setup paragraph: step 4 now says what starts the loop once the card is on.
 - Updated at wrap-up of #6455 (run `2026-12-02T063040-record-6455`), which made the loop refuse a fixed token whose login has admin rights in the repository: step 1 now says what such a grant meets if it is not fixed.
 - Updated during the build of #6457 (run `2026-12-02T142023-spec-6457`), which added the hub as the other identity: step 1 points to `engine identity hub`, and step 4 says what a repository's first `engine check` or `engine once` prints and waits for.
+- Updated during the build of #6488 (run `2026-12-02T181452-record-6488`), which stopped a session's own ad-hoc directories from marking it as shared: step 3 now says which directories count.

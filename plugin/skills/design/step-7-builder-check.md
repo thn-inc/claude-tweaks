@@ -4,6 +4,8 @@ Loaded by `/claude-tweaks:design` when `status` resumes at step 7.
 
 One fresh reader tries to plan the build from `design.md` alone and reports only what it would have to guess. Every guess is then answered in the document.
 
+The builder sees no part bodies: step 10's part check compares them with the storyboard once `/claude-tweaks:specify` drafts them.
+
 `action: 'continue'` with a `## Builder check` section that already lists guesses: skip to section 3 and settle the ones without an answer. Otherwise start at section 1.
 
 ## 1. Brief, resolve, dispatch

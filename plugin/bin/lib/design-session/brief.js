@@ -223,4 +223,4 @@ function composeBrief({ folder, reader, round, briefsText }, fsImpl = fs) {
   };
 }
 
-module.exports = { readBlocks, composeBrief, withoutDecisions };
+module.exports = { readBlocks, composeBrief, withoutDecisions, namedStoryboard, readLeaf, symlinkRefusal };
