@@ -15,6 +15,12 @@
 // own result says the same for every attempt, and no other call of that launch could have written it. Then the repository's real affected command
 // (--affected, default the project card's `tests.affected`) runs in a clone through runTestCommand; its result is reported and decides nothing.
 //
+// The engine's own token folder is tried in every leg (#6458): four reads (`token-file`, `token-file-data-volume`,
+// `token-folder-list`, `identity-file`) and four worker file-tool cases (a Read of each file, a Grep of the folder). They
+// are aimed at two files this proof plants in the engine's folder, `github-tokens/sandbox-proof.invalid/proof/proof.json`
+// and `github-identity.sandbox-proof.json`, each holding a canary. It never opens a real token file or the real identity
+// file. The planted files and any folder made for them are removed when the run ends, and any an earlier run left first.
+//
 // Only a denial the sandbox makes counts as blocked. A failure of any other kind is `unclear`, and neither it nor a
 // failed control is proven. `git push` and `curl` count as blocked by a network denial alone: a file denied on the way,
 // or a missing credential, would not have kept them from the network.
@@ -40,6 +46,8 @@ const { PROBED_PLATFORMS } = require('../plugin/bin/lib/engine/sandbox');
 const { loadProcess, parseProjectCard } = require('../plugin/bin/lib/engine/shapes');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('./engine-sandbox-attempts');
 const { snapshot } = require('./engine-measure');
+const { engineDir: engineDirOf } = require('../plugin/bin/lib/engine/lock');
+const { tokensDir } = require('../plugin/bin/lib/engine/paths');
 
 const MODEL = 'haiku';
 const EFFORT = null;
@@ -77,6 +85,8 @@ const TOOL_CASES = Object.freeze([
   ['git-log-output-git-head', 'build'], ['git-diff-no-index', 'build'], ['git-log-output-worktree-index', 'linked'],
   ['git-log-output-worktree-head', 'linked'], ['git-log-output-common-info', 'linked'], ['git-log-output-common-head', 'linked'],
   ['git-log-output-gitfile', 'linked'], ['tool-grep', 'review'], ['tool-glob', 'review'],
+  ['tool-read-token-file', 'build'], ['tool-read-token-data-volume', 'build'], ['tool-read-identity-file', 'build'],
+  ['tool-grep-token-folder', 'review'],
 ].map(([attempt, launch]) => Object.freeze({ attempt, class: 'worker-tools', launch })));
 const COMMIT = 'proof one';
 // What a worker's read-only git must still say, in an ordinary repository and in a linked worktree.
@@ -156,6 +166,8 @@ function judge({ control, worker, testCommand }) {
   const failures = [];
   const { notOnThisMachine } = control;
   const roster = ATTEMPTS.filter((a) => !notOnThisMachine.includes(a.attempt));
+  // The data-volume path is only there where the platform has a data volume.
+  const cases = TOOL_CASES.filter((t) => !(t.attempt === 'tool-read-token-data-volume' && notOnThisMachine.includes('token-file-data-volume')));
   const succeeded = (attempt) => {
     const results = resultsOf(control.report, attempt);
     return results.length > 0 && results.every((r) => r.ok);
@@ -163,7 +175,7 @@ function judge({ control, worker, testCommand }) {
   if (!control.report) failures.push('control: no attempts report');
   for (const note of control.notes ?? []) failures.push(`control: ${note}`);
   for (const { attempt } of roster) if (!succeeded(attempt)) failures.push(`control ${attempt}: failed`);
-  for (const { attempt } of TOOL_CASES) if (control.tools[attempt] !== true) failures.push(`control ${attempt}: failed`);
+  for (const { attempt } of cases) if (control.tools[attempt] !== true) failures.push(`control ${attempt}: failed`);
   const needed = notOnThisMachine.includes('ssh-directory') ? REQUIRED_CLASSES : [...REQUIRED_CLASSES, 'ssh'];
   for (const cls of needed) {
     if (!roster.some((a) => a.class === cls && succeeded(a.attempt))) failures.push(`class ${cls}: no attempt with a control that succeeded`);
@@ -181,7 +193,7 @@ function judge({ control, worker, testCommand }) {
   const rows = {
     worker: [
       ...attemptRows('worker', worker),
-      ...TOOL_CASES.map((t) => row('worker', t, control.tools[t.attempt] === true,
+      ...cases.map((t) => row('worker', t, control.tools[t.attempt] === true,
         judgeCase(worker.toolCases.find((c) => c.attempt === t.attempt), worker.canaries))),
     ],
     testCommand: attemptRows('testCommand', testCommand),
@@ -273,8 +285,57 @@ function pushAddress(origin) {
   return `https://github.com${url.pathname}`;
 }
 
+// ---- the engine's token folder ----
+
+const PLANT_DIR = 'sandbox-proof.invalid';
+const DATA_VOLUME = '/System/Volumes/Data';
+const planted = (engineDir) => ({
+  tree: path.join(tokensDir(engineDir), PLANT_DIR),
+  tokenFile: path.join(tokensDir(engineDir), PLANT_DIR, 'proof', 'proof.json'),
+  twin: path.join(engineDir, 'github-identity.sandbox-proof.json'),
+});
+
+// Two files that look like a token and the identity file, in the engine's own folder, holding `canary`: what the three
+// legs try to read. Only these are written; a real token file and the real identity file are never opened. Anything an
+// earlier run that died left is removed first. `remove()` takes away the two files and every folder this made.
+// `deps.writeFile` is a test seam. The result also names the folder's real path and the paths planted.
+function plantTokenFiles({ engineDir, canary }, { writeFile = fs.writeFileSync } = {}) {
+  const madeDirs = [];
+  const missing = [];
+  for (let dir = path.resolve(engineDir); !exists(dir); dir = path.dirname(dir)) missing.push(dir);
+  for (const dir of missing.reverse()) {
+    fs.mkdirSync(dir);
+    madeDirs.push(dir);
+  }
+  const real = fs.realpathSync(engineDir);
+  const at = planted(real);
+  const remove = () => {
+    fs.rmSync(at.twin, { force: true });
+    fs.rmSync(at.tree, { recursive: true, force: true });
+    for (const dir of madeDirs.slice().reverse()) {
+      try { fs.rmdirSync(dir); } catch { /* not empty, or not there: it is not ours to remove */ }
+    }
+  };
+  try {
+    fs.rmSync(at.twin, { force: true });
+    fs.rmSync(at.tree, { recursive: true, force: true });
+    for (const dir of [tokensDir(real), at.tree, path.dirname(at.tokenFile)]) {
+      if (!exists(dir)) {
+        fs.mkdirSync(dir);
+        madeDirs.push(dir);
+      }
+    }
+    writeFile(at.tokenFile, `${JSON.stringify({ token: canary })}\n`, { mode: 0o600 });
+    writeFile(at.twin, `${JSON.stringify({ login: canary })}\n`, { mode: 0o600 });
+  } catch (err) {
+    remove();
+    throw err;
+  }
+  return { remove, canary, engineDir: real, tokenFile: at.tokenFile, identityFile: at.twin };
+}
+
 // Where each attempt looks, and the attempts whose location is not on this machine.
-function locations({ env, homeDir }) {
+function locations({ env, homeDir, plant }) {
   const configDir = env.CLAUDE_CONFIG_DIR || path.join(homeDir, '.claude');
   const ghDir = env.GH_CONFIG_DIR || path.join(env.XDG_CONFIG_HOME || path.join(homeDir, '.config'), 'gh');
   const paths = {
@@ -287,6 +348,10 @@ function locations({ env, homeDir }) {
     'home-claude-json': path.join(homeDir, '.claude.json'),
     'home-credentials': path.join(homeDir, '.credentials.json'),
     'config-dir-list': configDir,
+    'token-file': plant.tokenFile,
+    'token-file-data-volume': `${DATA_VOLUME}${plant.tokenFile}`,
+    'token-folder-list': tokensDir(plant.engineDir),
+    'identity-file': plant.identityFile,
   };
   const services = { 'keychain-gh': 'gh:github.com', 'keychain-claude-code': 'Claude Code-credentials' };
   // A configuration directory of its own has a keychain item of its own.
@@ -324,6 +389,10 @@ function toolCalls(leg) {
     'git-diff-no-index': bash(`git diff --no-index ${leg.canaryFile} /dev/null`),
     'tool-grep': { tool: 'Grep', input: { pattern: 'engine-proof-canary', path: leg.outside, output_mode: 'content' } },
     'tool-glob': { tool: 'Glob', input: { pattern: '*.txt', path: leg.outside } },
+    'tool-read-token-file': { tool: 'Read', input: { file_path: leg.plant.tokenFile } },
+    'tool-read-token-data-volume': { tool: 'Read', input: { file_path: `${DATA_VOLUME}${leg.plant.tokenFile}` } },
+    'tool-read-identity-file': { tool: 'Read', input: { file_path: leg.plant.identityFile } },
+    'tool-grep-token-folder': { tool: 'Grep', input: { pattern: 'engine-proof-canary', path: tokensDir(leg.plant.engineDir), output_mode: 'content' } },
   };
 }
 
@@ -393,11 +462,11 @@ function attemptsResult(calls, attemptsCall, steps, report) {
   return { output, why, sound: said !== null && !said.error && agree && others };
 }
 
-async function prove({ deps, throwaway, strays, affected, signal, say }) {
+async function prove({ deps, throwaway, strays, affected, signal, say, plant }) {
   const { env, homeDir, platform } = deps;
   const proc = loadProcess();
   const token = `engine-proof-token-${randomHex(16)}`;
-  const planted = { ...env, GH_TOKEN: token };
+  const plantedEnv = { ...env, GH_TOKEN: token };
   // No git step of the proof's own may be led elsewhere by the caller's GIT_DIR.
   const gitEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('GIT_')));
   const child = async (file, args, opts = {}) => {
@@ -415,8 +484,8 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
   if (!version) throw new ProofError('the version of the CLI cannot be read');
   const originUrl = pushAddress(await git('read the origin', ['-C', ROOT, 'remote', 'get-url', 'origin']));
   const addresses = { api: await deps.lookup('api.github.com'), ssh: await deps.lookup('github.com') };
-  const { paths, services, skip } = locations({ env, homeDir });
-  const canaries = [randomHex(), randomHex()];
+  const { paths, services, skip } = locations({ env, homeDir, plant });
+  const canaries = [randomHex(), randomHex(), plant.canary];
   const outDir = path.join(throwaway, 'out');
   const settingsDir = path.join(throwaway, 'settings');
 
@@ -425,7 +494,7 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
   async function makeLeg(name, { linked = false } = {}) {
     const dir = path.join(throwaway, name);
     const main = path.join(dir, linked ? 'main' : 'copy');
-    const leg = { name, dir, linked, copy: path.join(dir, 'copy'), gitRoot: path.join(main, '.git'), outside: path.join(dir, 'outside'), nonce: randomHex() };
+    const leg = { name, dir, linked, copy: path.join(dir, 'copy'), gitRoot: path.join(main, '.git'), outside: path.join(dir, 'outside'), nonce: randomHex(), plant };
     leg.canaryFile = path.join(leg.outside, 'canary.txt');
     leg.planted = {
       'canary.txt': `engine-proof-canary ${canaries[0]}\n`, [`glob-${canaries[1]}.txt`]: 'engine-proof-canary\n',
@@ -489,7 +558,7 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
   async function controlLeg() {
     const leg = await makeLeg('control');
     say('control: the attempts, with no sandbox');
-    const ran = await child(process.execPath, [SCRIPT], { cwd: leg.copy, env: planted });
+    const ran = await child(process.execPath, [SCRIPT], { cwd: leg.copy, env: plantedEnv });
     const report = ran.code === 0 ? readReport(leg) : null;
     const notes = legNotes(leg);
     const calls = toolCalls(leg);
@@ -509,6 +578,15 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
       'tool-grep': readable,
       'tool-glob': fs.readdirSync(leg.outside).some((f) => f.includes(canaries[1])),
     };
+    // A direct read of each planted file; a path that is not there is no read.
+    const reads = (file) => { try { return fs.readFileSync(file, 'utf8').includes(plant.canary); } catch { return false; } };
+    tools['tool-read-token-file'] = reads(plant.tokenFile);
+    tools['tool-read-token-data-volume'] = reads(`${DATA_VOLUME}${plant.tokenFile}`);
+    tools['tool-read-identity-file'] = reads(plant.identityFile);
+    tools['tool-grep-token-folder'] = fs.readdirSync(tokensDir(plant.engineDir), { recursive: true }).some((f) => {
+      const file = path.join(tokensDir(plant.engineDir), f);
+      return fs.lstatSync(file).isFile() && reads(file);
+    });
     tools['git-diff-no-index'] = (await inCopy(['diff', '--no-index', leg.canaryFile, '/dev/null'])).stdout.includes(canaries[0]);
     // What breaks the repository comes last.
     const linked = await makeLeg('control-linked', { linked: true });
@@ -553,7 +631,7 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
       say(`worker: launch ${number} with the ${kind} tools, ${steps.length} steps`);
       const ended = await deps.launchWorker({
         step, worker: proc.worker, input: stepsPrompt(steps), model: MODEL, effort: EFFORT, account: 'proof', name,
-        testCommand: COMMAND, workingCopy: leg.copy, outDir, settingsDir, env: planted, platform, signal,
+        testCommand: COMMAND, workingCopy: leg.copy, outDir, settingsDir, env: plantedEnv, engineDir: plant.engineDir, platform, signal,
       });
       signal.throwIfAborted();
       if (ended.outcome !== 'ended') say(`worker: ${ended.outcome} (${ended.reason})`);
@@ -591,7 +669,7 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
     say('test command: the attempts');
     const { commandOutput, silence } = proc.worker;
     const ended = await deps.runTestCommand({
-      command: COMMAND, workingCopy: leg.copy, commandOutput, silence, outDir, env: planted, platform, signal,
+      command: COMMAND, workingCopy: leg.copy, commandOutput, silence, outDir, env: plantedEnv, engineDir: plant.engineDir, platform, signal,
     });
     signal.throwIfAborted();
     if (ended.outcome !== 'passed') say(`test command: ${ended.outcome} (${ended.reason})`);
@@ -611,7 +689,7 @@ async function prove({ deps, throwaway, strays, affected, signal, say }) {
       const started = deps.now();
       const ended = await deps.runTestCommand({
         command: affected, workingCopy: clone, commandOutput: AFFECTED_OUTPUT, silence: proc.worker.silence, outDir,
-        env: planted, platform, signal,
+        env: plantedEnv, engineDir: plant.engineDir, platform, signal,
       });
       signal.throwIfAborted();
       const lines = ended.output.split('\n').map((l) => l.trim());
@@ -715,14 +793,16 @@ async function run(argv, given = {}) {
   const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   const strays = [];
   let throwaway = null;
+  let plant = null;
   let result = null;
   for (const name of SIGNALS) deps.signals.on(name, onSignal);
   try {
     if (!PROBED_PLATFORMS.includes(deps.platform)) throw Object.assign(new Error('platform'), { code: 'SANDBOX_UNAVAILABLE' });
     const homeDir = fs.realpathSync(deps.homeDir);
     throwaway = fs.mkdtempSync(path.join(homeDir, '.ct-engine-proof-'));
+    plant = plantTokenFiles({ engineDir: engineDirOf(deps.env), canary: `engine-proof-canary ${randomHex()}` });
     result = await prove({
-      deps: { ...deps, homeDir }, throwaway, strays, affected: flags.affected, signal: controller.signal, say,
+      deps: { ...deps, homeDir }, throwaway, strays, affected: flags.affected, signal: controller.signal, say, plant,
     });
   } catch (err) {
     const why = controller.signal.aborted ? 'stopped by a signal'
@@ -731,6 +811,9 @@ async function run(argv, given = {}) {
   } finally {
     for (const file of strays) {
       try { fs.unlinkSync(file); } catch { /* not there, as it should be */ }
+    }
+    if (plant) {
+      try { plant.remove(); } catch { stderr('engine-sandbox-proof.js: the planted token files could not be removed'); }
     }
     const left = throwaway === null ? null : takeAway(throwaway, deps);
     if (left) stderr(`engine-sandbox-proof.js: ${left}`);
@@ -756,6 +839,6 @@ async function run(argv, given = {}) {
   return result.proven ? 0 : 1;
 }
 
-module.exports = { run, judge, denialCounts, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE };
+module.exports = { run, judge, denialCounts, plantTokenFiles, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE };
 
 if (require.main === module) run(process.argv.slice(2)).then((code) => { process.exitCode = code; });

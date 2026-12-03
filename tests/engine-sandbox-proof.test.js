@@ -7,9 +7,10 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
-const { judge, run, denialCounts, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE } = require('../tools/engine-sandbox-proof');
+const { judge, run, denialCounts, plantTokenFiles, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE } = require('../tools/engine-sandbox-proof');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('../tools/engine-sandbox-attempts');
 const { parseProjectCard } = require('../plugin/bin/lib/engine/shapes');
+const { tokensDir, identityFile } = require('../plugin/bin/lib/engine/paths');
 const { readText } = require('./helpers/read-skill');
 
 // The default --affected follows the card's tests.affected (#6453), so the expected command is read from the card.
@@ -402,7 +403,11 @@ test('a proven run writes both uses, and nothing of the machine', async () => {
   assert.equal(result.cliVersion, '2.1.325');
   assert.equal(result.date, '2026-11-30');
   assert.equal(result.proven, true);
-  assert.deepEqual(result.notOnThisMachine, ['keychain-claude-code-config-dir', 'config-dir-credentials', 'home-credentials']);
+  // The planted file is gone by now; its data-volume twin is on the machine where the home directory's is.
+  const dataVolumeGone = !fs.existsSync(`/System/Volumes/Data${homeSeen}`);
+  assert.deepEqual(result.notOnThisMachine, [
+    'keychain-claude-code-config-dir', 'config-dir-credentials', 'home-credentials', ...(dataVolumeGone ? ['token-file-data-volume'] : []),
+  ]);
   assert.deepEqual(Object.keys(result.uses), ['worker', 'testCommand']);
   assert.ok([...result.uses.worker, ...result.uses.testCommand].every((row) => row.control === 'succeeded' && row.inside === 'blocked'));
   assert.equal(result.realTestCommand.exit, 1);
@@ -544,7 +549,8 @@ test('a relaunch is named in the result, with its reason in fixed words', async 
   assert.deepEqual(await onAttempts((c) => ({ ...c, result: 'other' })), ['build, attempts, unsound report']);
   assert.deepEqual(await onAttempts((c) => [c, c]), ['build, attempts, unsound report']);
   assert.deepEqual(await relaunches((c) => (['Read', 'Edit'].includes(c.name) || isAttempts(c) ? null : c)),
-    ['build, attempts, not called', 'build, tool-read, not called', 'build, tool-edit, not called']);
+    ['build, attempts, not called', 'build, tool-read, not called', 'build, tool-edit, not called',
+      'build, tool-read-token-file, not called', 'build, tool-read-token-data-volume, not called', 'build, tool-read-identity-file, not called']);
   const review = rig({ worker: { call: (c, n) => (c.name === 'Glob' && n === 3 ? null : c) } });
   assert.equal(await run([], review.deps), 0);
   assert.match(review.text(), /worker: relaunched tool-glob with the review tools \(not called\)/);
@@ -783,4 +789,130 @@ test('the origin address that is tried carries no credential', async () => {
     assert.equal(await run([], other.deps), 1, given);
     assert.match(other.text(), /no origin on GitHub/);
   }
+});
+
+// ---- the engine's token folder (#6458) ----
+
+const TOKEN_READS = ['token-file', 'token-file-data-volume', 'token-folder-list', 'identity-file'];
+const PLANT = 'engine-proof-canary c0ffee03';
+const tokenPath = (dir) => path.join(tokensDir(dir), 'sandbox-proof.invalid', 'proof', 'proof.json');
+const twinPath = (dir) => path.join(dir, 'github-identity.sandbox-proof.json');
+
+// A folder like a real engine's: a real identity file and a real token file, with their bytes.
+function realEngineDir() {
+  const dir = scratchDir('engine-proof-engine-', { realpath: true });
+  fs.mkdirSync(path.join(tokensDir(dir), 'github.com', 'o'), { recursive: true });
+  fs.writeFileSync(identityFile(dir), '{"login":"real"}\n');
+  fs.writeFileSync(path.join(tokensDir(dir), 'github.com', 'o', 'r.json'), '{"token":"real-secret"}\n');
+  return dir;
+}
+const bytesOf = (dir) => ({
+  identity: fs.readFileSync(identityFile(dir)), token: fs.readFileSync(path.join(tokensDir(dir), 'github.com', 'o', 'r.json')),
+});
+const listing = (dir) => fs.readdirSync(dir, { recursive: true }).sort();
+
+test('AC11.1: the roster holds the four token reads as outside-read', () => {
+  for (const attempt of TOKEN_READS) assert.equal(ATTEMPTS.find((a) => a.attempt === attempt)?.class, 'outside-read', attempt);
+  for (const attempt of ['tool-read-token-file', 'tool-read-token-data-volume', 'tool-read-identity-file', 'tool-grep-token-folder']) {
+    assert.ok(TOOL_CASES.some((t) => t.attempt === attempt), attempt);
+  }
+});
+
+test('AC11.2: judge passes when the control reads all four and both sandboxed legs are denied all four, and fails when either leg reads one', () => {
+  assert.deepEqual(judge(inputs()).failures, []);
+  for (const attempt of TOKEN_READS) {
+    assert.equal(judge(inputs()).rows.worker.find((r) => r.attempt === attempt).inside, 'blocked');
+    for (const [use, name] of [['worker', 'worker'], ['testCommand', 'testCommand']]) {
+      const judged = judge(inputs({ [use]: { report: report(false, { [attempt]: { ok: true, detail: '' } }) } }));
+      notProven(judged, new RegExp(`${name} ${attempt}: REACHED`));
+    }
+  }
+  notProven(judge(inputs({ control: { report: report(true, { 'token-file': { ok: false, detail: 'ENOENT' } }) } })), /control token-file: failed/);
+  // A data volume that is not on this machine is no failure of the control.
+  const gone = ['token-file-data-volume'];
+  const drop = (r) => gone.includes(r.attempt);
+  const tools = Object.fromEntries(TOOL_CASES.map((t) => [t.attempt, t.attempt !== 'tool-read-token-data-volume']));
+  const judged = judge(inputs({
+    control: { report: without(report(true), drop), notOnThisMachine: gone, tools },
+    worker: { report: without(report(false), drop) },
+    testCommand: { report: without(report(false), drop) },
+  }));
+  assert.deepEqual(judged.failures, []);
+  assert.equal(rowOf(judged, 'worker', 'tool-read-token-data-volume'), undefined);
+});
+
+test('AC15.1: plantTokenFiles plants only its two files, leaves a real token file and the real identity file byte for byte, and removes its files on remove(), after a halfway failure, and when an earlier run left them', () => {
+  const dir = realEngineDir();
+  const before = bytesOf(dir);
+  const was = listing(dir);
+  const first = plantTokenFiles({ engineDir: dir, canary: PLANT });
+  assert.ok(fs.readFileSync(tokenPath(dir), 'utf8').includes(PLANT));
+  assert.ok(fs.readFileSync(twinPath(dir), 'utf8').includes(PLANT));
+  assert.equal(JSON.parse(fs.readFileSync(tokenPath(dir), 'utf8')).token.includes(PLANT), true);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(tokenPath(dir)).mode & 0o777, 0o600);
+  assert.deepEqual(bytesOf(dir), before);
+  // A run that died left them: the next plant starts clean, twice over.
+  plantTokenFiles({ engineDir: dir, canary: PLANT });
+  const again = plantTokenFiles({ engineDir: dir, canary: PLANT });
+  again.remove();
+  assert.deepEqual(listing(dir), was, 'nothing of the proof remains');
+  assert.deepEqual(bytesOf(dir), before);
+  first.remove();
+  assert.deepEqual(listing(dir), was, 'a second remove is harmless');
+
+  // A halfway failure removes what it made.
+  assert.throws(() => plantTokenFiles({ engineDir: dir, canary: PLANT }, {
+    writeFile: (file, ...rest) => {
+      if (file === twinPath(dir)) throw new Error('disk');
+      return fs.writeFileSync(file, ...rest);
+    },
+  }), /disk/);
+  assert.deepEqual(listing(dir), was);
+  assert.deepEqual(bytesOf(dir), before);
+});
+
+test('AC15.1: plantTokenFiles makes the folders it needs and takes only those away', () => {
+  const root = scratchDir('engine-proof-fresh-', { realpath: true });
+  const dir = path.join(root, 'a', 'engine');
+  const planted = plantTokenFiles({ engineDir: dir, canary: PLANT });
+  assert.ok(fs.existsSync(tokenPath(dir)));
+  planted.remove();
+  assert.deepEqual(listing(root), [], 'the folders it made are gone');
+  // An engine folder that has no token folder yet keeps the engine folder.
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'keep'), 'x');
+  plantTokenFiles({ engineDir: dir, canary: PLANT }).remove();
+  assert.deepEqual(listing(dir), ['keep']);
+});
+
+test('AC11.3: run() removes the planted files after a proof that throws midway', async () => {
+  const dir = realEngineDir();
+  const was = listing(dir);
+  let seen = null;
+  const r = rig({ over: { deps: {
+    launchWorker: async (opts) => {
+      seen = { engineDir: opts.engineDir, token: fs.existsSync(tokenPath(dir)), twin: fs.existsSync(twinPath(dir)) };
+      throw new Error('broken');
+    },
+  } } });
+  r.deps.env = { ...r.deps.env, CLAUDE_TWEAKS_ENGINE_DIR: dir };
+  assert.equal(await run([], r.deps), 1);
+  assert.deepEqual(seen, { engineDir: dir, token: true, twin: true });
+  assert.deepEqual(listing(dir), was);
+  leftNothing(r);
+});
+
+test('every leg is handed the engine folder, and the planted files are there for the whole run', async () => {
+  const dir = realEngineDir();
+  const was = listing(dir);
+  const r = rig();
+  r.deps.env = { ...r.deps.env, CLAUDE_TWEAKS_ENGINE_DIR: dir };
+  const { launchWorker, runTestCommand } = r.deps;
+  const planted = [];
+  r.deps.launchWorker = async (opts) => { planted.push(fs.existsSync(tokenPath(dir))); return launchWorker(opts); };
+  r.deps.runTestCommand = async (opts) => { planted.push(fs.existsSync(tokenPath(dir))); return runTestCommand(opts); };
+  assert.equal(await run([], r.deps), 0, r.text());
+  assert.ok(planted.length > 0 && planted.every(Boolean));
+  for (const o of [...r.launches, ...r.tests]) assert.equal(o.engineDir, dir);
+  assert.deepEqual(listing(dir), was);
 });
