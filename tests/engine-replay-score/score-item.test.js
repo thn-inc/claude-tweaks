@@ -324,6 +324,14 @@ test("Build's tries: an end that left no change is scored, not run: nothing test
   }
 });
 
+test("Build's tries: a last end at a ceiling that left no change is scored, its reason the ceiling's with no change", async () => {
+  const launcher = fakeLauncher({ edit: false, card: null, build: { outcome: 'ceiling', reason: 'turns' } });
+  const { r, runner } = await score({ launcher });
+  assert.deepStrictEqual(r, { line: emptyLine('no usable end in 2 tries (ceiling (turns) with no change)', 2) });
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 0);
+  assert.strictEqual(runner.calls.length, 0);
+});
+
 test("Build's tries: a dead last worker or a stream cut short stays not run, change or none", async () => {
   for (const edit of [true, false]) {
     const deadLast = fakeLauncher({ edit, card: null, build: (n) => (n === 2 ? { outcome: 'died', reason: 'exit' } : {}) });
@@ -435,6 +443,28 @@ test("Build's checks: a trip past the process's round trips is held and scored; 
   small.stations.build.find((s) => s.step === 'implement').material.convention = 5;
   const overNoTrips = (await score({ fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher: writesB([]), card: conventionCard, proc: small })).r;
   assert.deepStrictEqual(overNoTrips, { notRun: `the convention documents would total ${CONVENTION.length} characters; the limit is 5, so the missing one cannot be handed over` });
+});
+
+test("Build's checks: an empty Build on the visit after a convention trip is scored with every visit's tokens", async () => {
+  // visit 1: src/b.js written without its document, a done card: a trip; visit 2: both tries put the tree back to the
+  // base's (no change) with a done card, so the item ends as an empty Build after three Build workers in all
+  const launcher = fakeLauncher({
+    edit: (n) => n === 1,
+    act: (opts, n) => {
+      const b = path.join(opts.workingCopy, 'src', 'b.js');
+      if (n === 1) fs.writeFileSync(b, 'b\n');
+      else {
+        fs.rmSync(b, { force: true });
+        fs.writeFileSync(path.join(opts.workingCopy, 'src', 'a.js'), 'one\n');
+      }
+    },
+  });
+  const { r, runner } = await score({ fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher, card: conventionCard });
+  const builds = launcher.calls.filter((c) => c.name.startsWith('build-'));
+  assert.strictEqual(builds.length, 3);
+  assert.ok(builds[1].input.includes(CONVENTION), 'the second visit came after the convention trip');
+  assert.deepStrictEqual(r, { line: emptyLine('no usable end in 2 tries (a done card and no change)', 3) }, "the line's tokens hold the first visit's worker too");
+  assert.strictEqual(runner.calls.length, 0);
 });
 
 test("Review takes the engine's tries: a reply that is not JSON is tried again, fresh, and both tries' tokens count", async () => {

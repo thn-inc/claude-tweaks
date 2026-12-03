@@ -48,7 +48,26 @@ files:
 - **URL:** a line `{"item":"…","notRun":"<reason>"}` and the stderr line `scored {k} of {n} items; {n-k} could not run; no stamp written`
 - **Action:** read the reason, then fix the item in the replay set, for example by fixing its `base`, filling an empty `issue.md`, or replacing a `merged.diff` that names no file. Alternatively, accept a worker outcome the harness could not score, such as `the Build worker had no usable end in 2 tries (died (exit))`. Then run again.
 - **Should feel:** firm. No item is skipped quietly, and the exit code is 1 until every item has run.
-- **Should understand:** not run is only for an item the harness itself could not run: a dead or stopped last worker, a worker stream that is cut short, a fault of the setup, a clone or base that fails, or an input that cannot be read. A worker that finished and produced nothing is a measurement, so it is scored (step 2) and counts as run for the stamp. The stamp is also withheld when a scored file changes during the run, cannot be read, or the run is stopped by a signal. Each of these prints its own line.
+- **Should understand:**
+  - Not run is for an item the harness could not carry to a scoring line. These are all of its reasons:
+    - **The item folder:** the name is not an issue number; `issue.md`, `base` or `merged.diff` cannot be read; `issue.md` is empty; `base` does not hold one full commit id; or `merged.diff` names no file.
+    - **The clone:** the clone fails; the base commit is not in this checkout; or the project card at the base has no usable `tests.affected`.
+    - **Build:**
+      - the worker could not start (a fault of the setup, a material kind over its limit, a launch error);
+      - the worker was stopped;
+      - it printed nothing in two tries in a row;
+      - its tries ran out and the last worker died, was stopped, or left a stream cut short (a gap card whose stream is cut short says the worker met a gap it cannot settle);
+      - the worker's tree could not be staged;
+      - a convention document the trip back must hand over is not in this checkout, or the documents would be over the convention limit.
+    - **Test:** the local commit fails; or the test command could not run on its commit, or was stopped.
+    - **Review:**
+      - the diff is over the review material limit;
+      - `git diff` fails;
+      - the Review worker gave no usable reply (it could not start or was stopped, or none of its tries gave a valid reply);
+      - it printed nothing in two tries in a row.
+    - **Anything else that throws:** the step that threw is named.
+  - A Build worker that finished its turn and changed nothing is a measurement, so it is scored (step 2) and counts as run for the stamp. A Review worker that gives no usable reply is not scored: the item is not run.
+  - The stamp is also withheld when a scored file changes during the run, cannot be read, or the run is stopped by a signal. Each of these prints its own line.
 - **Red flags:** a stamp written after any not-run item.
 
 ### 5. Commit the stamp with the change

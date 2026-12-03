@@ -74,11 +74,12 @@ test('AC1.1: one JSON line per item, in order, with the six keys', async () => {
 });
 
 test('AC4.1: an item that cannot run is reported with its reason and the exit is 1', async () => {
-  const s = setup({ scoreItem: async ({ item }) => (item.name === '2' ? { notRun: 'the Build worker changed nothing' } : { line: lineOf(item.name) }) });
+  const reason = 'the Review worker gave no usable reply in 2 tries (no reply)';
+  const s = setup({ scoreItem: async ({ item }) => (item.name === '2' ? { notRun: reason } : { line: lineOf(item.name) }) });
   const code = await run([replaySet([1, 2, 3])], s.deps);
   assert.equal(code, 1);
   assert.equal(s.out.length, 3);
-  assert.equal(s.out[1], '{"item":"2","notRun":"the Build worker changed nothing"}');
+  assert.equal(s.out[1], JSON.stringify({ item: '2', notRun: reason }));
   assert.equal(JSON.parse(s.out[2]).item, '3');
   assert.ok(!stamped(s.root));
   assert.match(s.err.join('\n'), /scored 2 of 3 items; 1 could not run; no stamp written/);

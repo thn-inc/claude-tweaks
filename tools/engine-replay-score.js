@@ -18,8 +18,16 @@
 // in its tries), which is scored all the same. A held Build that left no change at all is scored too: `testsFirstTime`
 // false, both file lists empty, Build's tokens, `findings` null (Review is not run on an empty diff) and `held` saying
 // "no change"; it counts as run for the stamp. Otherwise `{ "item": ..., "notRun": "<reason>" }`, for an item the harness
-// itself could not run (a dead or stopped last worker, a stream cut short, a setup fault, a failed clone or base, an
-// unreadable input). The stamp says the files were scored, not that the
+// could not carry to a scoring line: an item folder that cannot be used (a name that is no issue number, a file that
+// cannot be read, an empty issue.md, a base that is no full commit id, a merged.diff that names no file); a clone that
+// fails, a base not in this checkout, or a base project card with no usable tests.affected; a Build worker that could
+// not start, was stopped, or printed nothing twice in a row, or whose tries ran out on a dead or stopped worker or a stream
+// cut short; a tree that cannot be staged; a convention document a trip back cannot hand over (not in this checkout, or
+// over the convention limit); a local commit that fails, or a test command that could not run or was stopped; a diff
+// over the review material limit, or a git diff that fails; a Review worker that gave no usable reply (it could not
+// start, was stopped, or none of its tries replied validly) or printed nothing twice in a row; and any other throw, named
+// by its step. A Build worker that changed nothing is scored; a Review worker that replied nothing usable is not run.
+// The stamp says the files were scored, not that the
 // result was acceptable: the maintainer compares these lines against the previous run's lines, which are kept outside the
 // repository. Everything printed passes the path scrubber, so no absolute path to the replay set, the scratch directory,
 // the checkout or the home directory is printed.
