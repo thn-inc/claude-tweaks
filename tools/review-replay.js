@@ -15,7 +15,10 @@
 // score: settles every replay judge's reply through plugin/bin/lib/tiebreak.js and prints the agreement with the archived
 // verdicts and the cost per arm as one JSON object (tools/review-replay/score.js); --transcripts is the workflow's
 // directory holding journal.jsonl and agent-{id}.jsonl. score checks every arm whose effort is not null (from `effort=` or
-// its profile; only `fast` without `effort=` is null) against the effort each judge recorded.
+// its profile; only `fast` without `effort=` is null) against the effort each judge recorded. An arm at repeat > 1 also
+// prints `byRepeat` (each repeat's agreement share) and `spread` (runs, lowest, highest, median of those shares), and every
+// non-reference arm prints a `comparison` against the reference's spread: verdict `better`, `worse` or `no difference`,
+// or null with a reason when either side has fewer than 3 runs (tools/review-replay/spread.js).
 //
 // counterfactual: had each lens run one reviewer instead of a pair, how many confirmed findings would still have been
 // raised; reads each lens agent's own findings table from --transcripts (a directory searched recursively for
