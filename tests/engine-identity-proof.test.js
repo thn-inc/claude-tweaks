@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
+const { readText } = require('./helpers/read-skill');
 const { world, SLUG, HOST, HUB_TOKEN } = require('./bin-lib/engine/engine-world');
 const claimModule = require('../plugin/bin/lib/engine/claim');
 const pullsModule = require('../plugin/bin/lib/engine/pulls');
@@ -411,6 +412,6 @@ test('docs/engine-setup.md shows the lines a green run against the fake world pr
   const w = setup(t);
   const r = await proofRun(w);
   assert.equal(r.code, 0, r.out.join('\n'));
-  const doc = fs.readFileSync(path.join(__dirname, '..', 'docs', 'engine-setup.md'), 'utf8').split('\n');
+  const doc = readText(path.join(__dirname, '..', 'docs', 'engine-setup.md')).split('\n');
   for (const line of r.out) assert.ok(doc.includes(line), `the setup document does not show: ${line}`);
 });

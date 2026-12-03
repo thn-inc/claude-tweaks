@@ -66,6 +66,7 @@ test('a call with no name throws CallNameError', () => {
 
 const fs = require('node:fs');
 const { stripComments, stripperVerdict, STRIPPER_VERDICT_MESSAGES } = require('../../helpers/strip-comments');
+const { readText } = require('../../helpers/read-skill');
 
 const BIN = path.join(LIB, '..');
 // Sites that forward a name they were given or compute one from the table, by file and enclosing function. Inside an allowed
@@ -189,9 +190,9 @@ function scan(files, table, allow = ALLOW) {
 }
 
 function engineFiles() {
-  const files = { 'engine.js': fs.readFileSync(path.join(BIN, 'engine.js'), 'utf8') };
+  const files = { 'engine.js': readText(path.join(BIN, 'engine.js')) };
   const dir = path.join(LIB, 'engine');
-  for (const f of fs.readdirSync(dir)) if (f.endsWith('.js')) files[`lib/engine/${f}`] = fs.readFileSync(path.join(dir, f), 'utf8');
+  for (const f of fs.readdirSync(dir)) if (f.endsWith('.js')) files[`lib/engine/${f}`] = readText(path.join(dir, f));
   return files;
 }
 
