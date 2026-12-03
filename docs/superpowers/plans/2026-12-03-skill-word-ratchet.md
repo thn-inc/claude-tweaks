@@ -25,6 +25,7 @@ Scope keywords: only size limit
 - Commit style: `{Verb} {what} — {detail}`. Every commit ends with `Claude-Session: https://claude.ai/code/session_01BXYWNbHR9ZfZ8uYQCmNdDv`.
 Waived AC7.1: the `docs/skill-authoring.md` section is held by maintainer ruling (hub item 289); see the spec's Blocked / Future Work and ledger row 2.
 Waived AC7.2: the Size paragraph lives in the held `docs/skill-authoring.md` (hub item 289). Decision 0042 states the ratchet-blocks-growth, rail-blocks-oversize split meanwhile.
+Waived AC5.1: an exact match with no exception lines is a fact about this branch, not a lasting rule (a committed test would forbid the spec's own exception hatch). Checked once at Task 2 Step 4 and again at Step 4b after each update from main, both logged as AC evidence.
 Waived AC4.1: proven by Task 2 Step 7's scratch proof, not a committed test; evidence goes to `$PIPELINE_RUN_DIR/evidence/ac4-proof.txt` and an `AC evidence` decisions entry.
 Waived AC4.2: the same Task 2 Step 7 proof; its expected output line names reflect, limit 3518 and count 3742.
 Waived AC4.3: quoted into the PR body at wrap-up from `$PIPELINE_RUN_DIR/evidence/ac4-proof.txt` (Task 2 Step 7).
@@ -47,6 +48,8 @@ Waived tests/helpers/tmp-dir.js: only required for `scratchDir` in Tasks 1-2, ne
 
 ### Task 1: Ratchet core — count, parse, check, lower
 
+**Review risk:** high
+
 **Files:**
 - Create: `tools/skill-word-ratchet.js`
 - Test: `tests/skill-word-ratchet.test.js`
@@ -54,19 +57,21 @@ Waived tests/helpers/tmp-dir.js: only required for `scratchDir` in Tasks 1-2, ne
 **Interfaces:**
 - Produces (all exported from `tools/skill-word-ratchet.js`):
   - `countWords(text: string) -> number`
-  - `parseBaseline(text: string) -> { entries: Map<string, { limit: number, exception: null | { date: string, reason: string }, line: number }>, errors: string[] }`. Blank lines and lines starting with `#` are skipped. A data line is `<path> <limit>` or `<path> <limit> exception <YYYY-MM-DD>: <reason>`. Anything else, a duplicate path, a non-calendar date or an empty reason gives an error string `tools/skill-word-baseline.txt:<line>: <what is wrong>`.
-  - `checkFiles({ counts: Map<string, number>, entries: Map }) -> { failures: Array<{ path, limit, count, message }>, stale: Array<{ path, limit, count: number | null }> }`. A path in `counts` above its limit, or with no entry (limit 0), is a failure. A path whose count is below its limit, or whose entry has no file (`count: null`), is stale. Equal is neither.
+  - `parseBaseline(text: string, display = BASELINE_REL) -> { entries: Map<string, { limit: number, exception: null | { date: string, reason: string }, line: number }>, errors: string[] }`. Blank lines and lines starting with `#` are skipped. A data line is `<path> <limit>` or `<path> <limit> exception <YYYY-MM-DD>: <reason>`. Anything else, a duplicate path, a non-calendar date or an empty reason gives an error string `{display}:<line>: <what is wrong>`.
+  - `checkFiles({ counts: Map<string, number>, entries: Map, display = BASELINE_REL })` -> { failures: Array<{ path, limit, count, message }>, stale: Array<{ path, limit, count: number | null }> }`. A path in `counts` above its limit, or with no entry (limit 0), is a failure. A path whose count is below its limit, or whose entry has no file (`count: null`), is stale. Equal is neither.
   - `lowerBaseline(text: string, stale) -> string`. It rewrites each stale line to `<path> <count>`, dropping any exception, and removes lines whose `count` is `null`. Comments, blank lines and the order of untouched lines are kept. Output uses LF.
   - `BASELINE_REL = 'tools/skill-word-baseline.txt'`
 - A failure `message` names the file, the limit, the count and the fix, exactly:
-  `plugin/skills/{name}/SKILL.md: {count} words, limit {limit}. Move the new text into a check or delete it, or allow it with this line in tools/skill-word-baseline.txt: "plugin/skills/{name}/SKILL.md {count} exception YYYY-MM-DD: reason"`.
-  A new skill uses `limit 0 (no baseline line)` in place of `limit {limit}`.
+  `plugin/skills/{name}/SKILL.md: {count} words, limit {limit}. Move the new text into a check or delete it, or allow it with this line in {display}: "plugin/skills/{name}/SKILL.md {count} exception YYYY-MM-DD: reason"`.
+  A new skill instead reads `plugin/skills/{name}/SKILL.md: {count} words, limit 0 (no baseline line). Add this line to {display}: "plugin/skills/{name}/SKILL.md {count}"`. A new skill needs no exception, because its line is its starting limit.
+  `{display}` is the baseline path as the caller names it: repo-relative when the file is inside the root, otherwise the path as given. That way the AC4 proof's output names the scratch baseline it used.
 
 - [ ] **Step 1: Write the failing unit tests** in `tests/skill-word-ratchet.test.js` (require `../tools/skill-word-ratchet`):
   - `countWords`: `'a b\tc\n d'` → 4; `''` → 0; the CRLF form built with `.replace(/\n/g, '\r\n')` of a three-line fixture equals its LF count; `'a b'` → 1 (NBSP is not ASCII whitespace, as in `wc -w`).
   - `test('AC3.2: an exception line without a date or a reason fails')` — `parseBaseline`: a plain line and an exception line parse (limit and `exception.date`/`exception.reason`); `'# c\n\n'` → no entries, no errors; each of these is an error naming its line number: `p 12 exception`, `p 12 exception 2026-12-03:`, `p 12 exception 2026-13-40: r`, `p twelve`, a duplicate `p`. CRLF baseline text parses the same as LF.
   - `test('AC1.1 AC1.2 AC1.3: a file over its limit fails naming file, limit and count')`: `checkFiles` with count 3742 and limit 3518 → one failure whose `message` contains `plugin/skills/reflect/SKILL.md`, `limit 3518` and `3742 words`.
-  - `test('AC3.1: a SKILL.md with no baseline line fails and names the file')` → message contains the path and `limit 0 (no baseline line)`.
+  - `test('AC3.1: a SKILL.md with no baseline line fails and names the file')` → message contains the path, `limit 0 (no baseline line)` and the plain line `"plugin/skills/x/SKILL.md 120"`.
+  - A `parseBaseline(text, 'scratch/b.txt')` error and a `checkFiles({ ..., display: 'scratch/b.txt' })` message both name `scratch/b.txt`.
   - `test('AC3.3: an exception line raises the limit')`: a limit-4100 exception entry with count 4000 → no failure, not stale.
   - `test('AC2.1: a file under its limit passes and is stale')`, plus a removed file (entry with no count) → stale with `count: null`, no failure.
   - `lowerBaseline`: lowers a stale line, drops an exception on a lowered line, removes a `count: null` line, and keeps a comment line and an untouched line byte-identical.
@@ -78,6 +83,8 @@ Waived tests/helpers/tmp-dir.js: only required for `scratchDir` in Tasks 1-2, ne
 
 ### Task 2: Baseline file, real-checkout check, CLI and the 04302060ef proof
 
+**Review risk:** high
+
 **Files:**
 - Modify: `tools/skill-word-ratchet.js` (add `skillCounts`, `runRatchet`, CLI `run(argv, deps)`)
 - Create: `tools/skill-word-baseline.txt`
@@ -87,7 +94,7 @@ Waived tests/helpers/tmp-dir.js: only required for `scratchDir` in Tasks 1-2, ne
 - Consumes: Task 1's exports.
 - Produces:
   - `skillCounts(root: string) -> Map<string, number>`: lists `path.join(root, 'plugin', 'skills')` with `readdirSync`. For each directory with a `SKILL.md`, the key is `plugin/skills/{dir}/SKILL.md` (a `/` template) and the value is its count.
-  - `runRatchet({ root, baselinePath, ci: boolean, writeFile = writeFileAtomic }) -> { failures, stale, errors, wrote: boolean, writeError: string | null }`. Baseline syntax errors are returned in `errors` and count as failures for the test. It lowers with `writeFile(baselinePath, lowerBaseline(...))` only when `!ci && stale.length > 0 && errors.length === 0`. A thrown write sets `writeError` to its message and never throws.
+  - `runRatchet({ root, baselinePath, ci: boolean, writeFile = writeFileAtomic }) -> { failures, stale, errors, wrote: boolean, writeError: string | null }`. It passes `display` (the baseline path relative to `root` with `/` separators when inside `root`, otherwise `baselinePath` as given) to `parseBaseline` and `checkFiles`. Baseline syntax errors are returned in `errors` and count as failures for the test. It lowers with `writeFile(baselinePath, lowerBaseline(...))` only when `!ci && stale.length > 0 && errors.length === 0`. A thrown write sets `writeError` to its message and never throws.
   - CLI: `node tools/skill-word-ratchet.js [--root <dir>] [--baseline <file>] [--write-baseline]`. `--root` defaults to the repo root and `--baseline` to `<root>/tools/skill-word-baseline.txt`. Check mode is read-only: it prints each failure message and each stale entry and exits 0 when there are no failures and no errors, 1 otherwise. `--write-baseline` writes a fresh baseline (a header comment explaining the format and exception syntax, then `path count` lines sorted by path) and exits 0. A bad flag exits 2.
 - The test's `ci` value is `Boolean(process.env.CI)` (non-empty), the same rule as `tools/run-tests.js`.
 
@@ -97,11 +104,11 @@ Waived tests/helpers/tmp-dir.js: only required for `scratchDir` in Tasks 1-2, ne
   - `test('AC2.4: with CI set nothing is written and the run passes')`: same fixture with `ci: true` → `wrote: false`, no failures, and the baseline bytes unchanged.
   - `test('a lowering write that throws leaves the run green')`: inject a `writeFile` that throws `EPERM` → no failures, `writeError` contains `EPERM`.
   - `test('a deleted skill directory removes its line locally')`: remove the fixture's skill directory and run with `ci: false` → the line is gone.
-  - `test('AC5.1 AC5.2: every SKILL.md is within its baseline limit')`: the real-checkout check. Call `runRatchet({ root: ROOT, baselinePath: path.join(ROOT, BASELINE_REL), ci })` and assert `[...errors, ...failures.map(f => f.message)]` deep-equals `[]`, joining the messages into the assertion text. Print stale entries and any `writeError` with `t.diagnostic`.
-  - `test('AC5.1: the committed baseline carries no exception line')`: parse the real baseline and assert no entry has an exception.
+  - `test('AC5.2: every SKILL.md is within its baseline limit')`: the real-checkout check. Call `runRatchet({ root: ROOT, baselinePath: path.join(ROOT, BASELINE_REL), ci })` and assert `[...errors, ...failures.map(f => f.message)]` deep-equals `[]`, joining the messages into the assertion text. Print stale entries and any `writeError` with `t.diagnostic`.
 - [ ] **Step 2: Run** `node tools/run-tests.js tests/skill-word-ratchet.test.js`. Expected: FAIL (missing exports or missing baseline file).
 - [ ] **Step 3: Implement** `skillCounts`, `runRatchet` and the CLI (`run(argv, deps)` plus `if (require.main === module)`, the shape `tools/engine-baseline.js` uses).
-- [ ] **Step 4: Generate the baseline:** `node tools/skill-word-ratchet.js --write-baseline`. Then check `node tools/skill-word-ratchet.js`. Expected: exit 0 and 42 data lines summing to 158079. Confirm the sum with a one-off read: the summed counts must equal the `wc -w` total of 158079.
+- [ ] **Step 4: Generate the baseline:** `node tools/skill-word-ratchet.js --write-baseline`. Then check `node tools/skill-word-ratchet.js`. Expected: exit 0, one data line per `plugin/skills/*/SKILL.md`, and no exception line (AC5.1). Confirm exactness with a one-off read: the summed counts must equal a `wc -w` total taken at that moment over the same files (158079 at the plan's base). Log the result as an `AC evidence` entry naming AC5.1.
+- [ ] **Step 4b: Re-check after every update from main.** Whenever this branch merges `origin/main` (the pre-verification catch-up, or the update before the merge gate), re-run `node tools/skill-word-ratchet.js`. A sibling merge may have grown a `SKILL.md` (a failure: that growth belongs to the sibling's PR, so stop and report it) or shrunk one (stale). On stale only, re-run `--write-baseline` (this branch carries no exception lines, so a rewrite loses nothing), commit `tools/skill-word-baseline.txt`, and re-log AC5.1's evidence.
 - [ ] **Step 5: Run** `node tools/run-tests.js tests/skill-word-ratchet.test.js`. Expected: PASS, and `git status --porcelain` shows no change to `tools/skill-word-baseline.txt`.
 - [ ] **Step 6: Go-red control on the real check.** Append one sentence to a copy of the tree made by `git archive HEAD plugin/skills tools` extracted into a scratch directory (never edit the worktree's skills). Run `node tools/skill-word-ratchet.js --root <extract>`. Expected: exit 1, naming that file.
 - [ ] **Step 7: AC4 proof (AC4.1 AC4.2 AC4.3 AC4.4).** In a scratchpad node script (multi-step work stays out of the shell; the worktree guard refuses pipes and compound commands):
@@ -127,7 +134,7 @@ Waived tests/helpers/tmp-dir.js: only required for `scratchDir` in Tasks 1-2, ne
 **Interfaces:**
 - Consumes: `BASELINE_REL` and `parseBaseline` from `tools/skill-word-ratchet.js`.
 
-- [ ] **Step 1: Write the failing guard test** in `tests/skill-size-single-source.test.js`: `test('AC6.1: decision 0042's growth-only word limits live only in tools/skill-word-baseline.txt, outside the scanned trees')`. It requires `../tools/skill-word-ratchet`, asserts `fs.existsSync(path.join(ROOT, BASELINE_REL))`, asserts `parseBaseline(...).errors` deep-equals `[]` and its entries are non-empty, and asserts `docs/decisions/0042-skill-files-stop-growing.md` exists. Add one sentence to the file's header comment naming decision 0042 and the baseline file as the one data home for per-file word limits. Do not add an `ALLOWLIST` entry.
+- [ ] **Step 1: Write the failing guard test** in `tests/skill-size-single-source.test.js`: `test('AC6.1: decision 0042's growth-only word limits live only in tools/skill-word-baseline.txt, outside the scanned trees')`. Teach the scanner the baseline file (AC6, Reading A, plan review): add `const SECOND_SOURCES = new Map([['tools/skill-word-baseline.txt', "decision 0042's growth-only per-file word limits for plugin/skills/*/SKILL.md, data outside the scanned trees, read by tests/skill-word-ratchet.test.js"]]);` beside `SINGLE_SOURCE`. The new test iterates `SECOND_SOURCES`. For each entry it asserts the file exists, the reason is longer than 20 characters, `parseBaseline(text).errors` deep-equals `[]` with entries non-empty, and `docs/decisions/0042-skill-files-stop-growing.md` exists. Add one sentence to the file's header comment naming decision 0042 and `SECOND_SOURCES`. Do not add an `ALLOWLIST` entry: the new test file holds no size number, and an allowlist entry would exempt it from both rules.
 - [ ] **Step 2: Run** `node tools/run-tests.js tests/skill-size-single-source.test.js`. Expected: FAIL (0042 missing).
 - [ ] **Step 3: Write decision 0042** in 0041's shape (Status accepted, Date 2026-12-03, Context: #6521 and the factory design's Amendments of 2026-12-03; then Context / Decision / Consequences / Alternatives considered). It must state:
   - Skill files stop growing: the 42 `SKILL.md` files are ratcheted by word count. Growth fails unless a dated exception line allows it, and a shrink lowers the line in a local run.
@@ -139,7 +146,7 @@ Waived tests/helpers/tmp-dir.js: only required for `scratchDir` in Tasks 1-2, ne
 - [ ] **Step 4: Add the 0024 pointer**: one line after the "Per-file ceilings tuned per file: rejected" bullet: `Amended by [0042](0042-skill-files-stop-growing.md): SKILL.md files carry a growth-only word ratchet; no byte ceiling returns.`
 - [ ] **Step 5: Prose sweep** (the Behavior-change prose sweep; the ratchet makes "the rail is the only blocking size limit" false):
   - `docs/plugin-structure.md` line ~35: `the only size limit that blocks` → `the only byte limit that blocks; SKILL.md word growth is blocked by tools/skill-word-ratchet.js, decision 0042`. Add a `tools/` entry after `engine-sandbox-proof.js`: `skill-word-ratchet.js (#6521 — the growth-only word ratchet over plugin/skills/*/SKILL.md, decision 0042: `[--root <dir>] [--baseline <file>] [--write-baseline]`, exit 0 within limits, 1 growth, a new skill or a bad baseline line, 2 usage; limits in skill-word-baseline.txt, one `path count` line per file, an exception as `path count exception YYYY-MM-DD: reason`; tests/skill-word-ratchet.test.js runs it over the checkout, lowering a stale line only outside CI)`.
-  - `plugin/skills/build/plan-authoring-checks.md:29`: replace `this is the only size limit that blocks: no per-file byte pin exists any more (decision 0024)` with `the only byte limit that blocks: no per-file byte pin exists (decision 0024), and a SKILL.md may not gain words (decision 0042)`. **Byte-pin check:** this file is 52,476 B against `RAIL_BYTES` 52,500 on the merge base, 24 B of headroom. Measure with `wc -c` after the edit; it must be at most 52,500. If it is over, shorten the replacement, never another sentence. Run `git grep -n -F "only size limit that blocks" -- tests plugin` first (prose-held pin); none is expected.
+  - `plugin/skills/build/plan-authoring-checks.md:29`: replace `this is the only size limit that blocks: no per-file byte pin exists any more (decision 0024)` with `the only byte limit that blocks: no per-file byte pin exists (decision 0024; SKILL.md words: decision 0042)`. That is +14 B (measured with `Buffer.byteLength` at plan review), giving 52,490 of `RAIL_BYTES` 52,500. **Byte-pin check:** measure with `wc -c` after the edit; it must be at most 52,500. If it is over, shorten the replacement, never another sentence. Run `git grep -n -F "only size limit that blocks" -- tests plugin` first (prose-held pin); none is expected.
   - `docs/journeys/act-on-a-red-skill-size-guard-3311.md:34`: after `...enforced by the rail: suite in tests/bin-lib/skill-audit/context-cost.test.js.` append `Beside them, decision 0042's growth-only word limits for each SKILL.md live in tools/skill-word-baseline.txt (tests/skill-word-ratchet.test.js).`
   - `docs/journeys/compose-a-per-run-context-bundle-1988.md:122`: `the only size limit left` → `the only byte limit left`.
   - `tests/tidy-report-rules.test.js:139` (a comment): `the only size limit (decision 0024)` → `the only byte limit (decision 0024)`.
