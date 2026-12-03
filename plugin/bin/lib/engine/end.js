@@ -7,7 +7,7 @@
 // things: its `stopped` event is at `accept · ask`, the item's own pull request (merged) is not closed, and its closing
 // comment and result name the revert pull request and its merge (the checkpoint's `takeOut`). Keep the API small:
 //
-//   endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print })
+//   endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print, sayScrub? })
 //     -> { end: 'stopped', reason, text }
 //   An item with a checkpoint (a call that finds none touches no claim, pull request or label). `reason` is the stopped
 //   event's reason, `why` the clause the comment gives (WHY[reason]), `host`/`machine` this machine's name and id
@@ -37,7 +37,8 @@
 //        `ending.claimRunId`, for step 2's retry; a checkpoint with none retries the post without the claim check.
 //        A closing comment that was not posted keeps the folder after the release (step 5 is skipped): its checkpoint is what
 //        the next run's step 2 retries from.
-//     5. the item's waits are ended and its folder removed (workspace.remove); a throw is said, and the next run finishes.
+//     5. the item's waits are ended, its Build streams copied to `kept-streams/` (a failed copy is said, never stops the end), and its
+//        folder removed (workspace.remove); a throw is said, and the next run finishes.
 //
 //   endUnheldClaim({ github, slug, number, dir, account, now, host, machine, claimRunId, print })
 //     -> { end: 'stopped', reason: 'grant-removed', text }
@@ -121,7 +122,7 @@ function endWaits({ dir, slug, number, now, account }) {
   for (const scope of [`item:${slug}#${number}`, `setup:${slug}#${number}`]) events.endWait({ dir, scope, now, account });
 }
 
-function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print }) {
+function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print, sayScrub = (t) => t }) {
   let cp = checkpoint.readCheckpoint(itemDir);
   const text = takenOut(reason, cp) ? takenOutLine(cp) : lineOf(why);
   const retry = Boolean(cp && cp.ending);
@@ -206,6 +207,8 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
   }
   if (postFailed) { print(text); return { end: 'stopped', reason, text }; }
   endWaits({ dir, slug, number, now, account });
+  const kept = workspace.keepBuildStreams({ dir, itemDir, slug, number });
+  if (kept.failed) print(`the Build streams could not be kept (${sayScrub(kept.failed)}); the item's folder is removed all the same`);
   try { workspace.remove(itemDir); } catch (err) {
     print(`the item's folder could not be removed (${collapse(oneLine(err && err.message), 200)}); the next run finishes the end`);
   }
@@ -236,7 +239,7 @@ function endUnheldClaim({ github, slug, number, dir, account, now, host, machine
 // answers.js make, with `why` from WHY.
 const endFor = (s, reason) => endWithoutMerge({
   github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now,
-  host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say,
+  host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say, sayScrub: s.sayScrub,
 });
 
 module.exports = { WHY, endWithoutMerge, endUnheldClaim, endFor };

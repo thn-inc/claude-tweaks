@@ -50,12 +50,16 @@
 // when the branch lacks it, and pushes; a conflict is read from the index (`ls-files --unmerged`, no `diff`), the merge
 // is aborted, and the paths come back as a value, HEAD and the working copy as they were. It never force-pushes.
 //
+// Kept Build streams (#6544): see keepBuildStreams' comment below.
+//
 // Numbers: nextRun is one more than the highest `item/{N}-{run}` among the remote's branch names for item N, or 1.
 const fs = require('node:fs');
 const path = require('node:path');
 const { run: defaultRun } = require('../engine-exec/exec');
-const { assertItemFolder } = require('./checkpoint');
+const checkpoint = require('./checkpoint');
+const { assertItemFolder } = checkpoint;
 const files = require('./files');
+const { lstatType } = require('../path-guard');
 
 const { hex } = files;
 
@@ -538,6 +542,72 @@ function remove(itemDir) {
   takeAway(assertItemFolder(itemDir, 'remove'));
 }
 
+// The Build workers' streams (#6544). `remove` deletes the item's folder, `workers/` with it, so before it the Build
+// streams (`build-{number}-{starts}.out.jsonl` and `.tally.jsonl`, regular files only, never a link followed) are copied to
+// {engine dir}/kept-streams/{repo name}-{number}-{run}/, run being the checkpoint branch's. A checkpoint whose branch is
+// not `item/{N}-{run}` (none, empty, or one the engine never wrote) names no run: nothing is copied and nothing is said,
+// the same as an item with no Build visit. No sweep deletes that folder
+// (files.sweepEngine walks items/ and the engine folder's temp files only); there is no retention rule. Never throws:
+// -> { copied, keptDir } (keptDir null when nothing was copied) | { failed } (one printable line, its path kept: a
+// terminal line, never an event). Repeatable: a second call overwrites with the same bytes. A failure part-way
+// through leaves a partial kept folder (some files may already be there); a repeated end overwrites them.
+// A link is never followed: the entry is lstat-checked, then opened with O_NOFOLLOW and fstat-checked, and the bytes are
+// copied from that descriptor, so a survivor swapping a stream for a link in between copies nothing. On win32
+// O_NOFOLLOW is undefined, so there the lstat check alone stands. O_NONBLOCK keeps the open of a FIFO swapped in after the
+// lstat from hanging; its fstat then shows a non-file and it is skipped (no test: mkfifo is not portable). The kept
+// folder is made only before the first actual copy, so a race that skips every entry leaves none.
+const BUILD_STREAM = /^build-\d+-\d+\.(?:out|tally)\.jsonl$/;
+
+// Copies the regular file `src` to `dest` without following a link at `src`; `beforeWrite()` runs once the entry is known
+// to be a regular file. -> whether it was copied
+function copyRegularFile(src, dest, beforeWrite) {
+  let fd;
+  try { fd = fs.openSync(src, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0)); } catch (err) {
+    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK' || err.code === 'EISDIR' || err.code === 'ENOENT')) return false; // swapped for a link or a directory, or gone
+    throw err;
+  }
+  try {
+    let bytes;
+    // a read or fstat by descriptor throws a message with no path; the open and the write carry theirs
+    try {
+      if (!fs.fstatSync(fd).isFile()) return false;
+      bytes = fs.readFileSync(fd);
+    } catch (err) { throw new Error(`${src}: ${err && err.message}`); }
+    beforeWrite();
+    // through the engine's atomic writer: a private (0600) temp file renamed into place, a link at `dest` refused, so a kill
+    // mid-copy never leaves a truncated stream under its real name (a stranded `.{name}.tmp-*` beside it is not one)
+    files.writeAtomic(dest, bytes);
+    return true;
+  } finally { fs.closeSync(fd); }
+}
+
+function keepBuildStreams({ dir, itemDir, slug, number }) {
+  try {
+    let cp;
+    try { cp = checkpoint.readCheckpoint(itemDir); } catch (err) { throw new Error(`${itemDir}: ${err && err.message}`); }
+    const run = cp ? runOf(cp.branch) : null;
+    if (run === null) return { copied: 0, keptDir: null };
+    const workers = path.join(itemDir, 'workers');
+    let names;
+    try { names = fs.readdirSync(workers); } catch (err) { if (err && err.code === 'ENOENT') return { copied: 0, keptDir: null }; throw err; }
+    const isFile = (p) => { // gone since the listing: skip it; unreadable: a failure, as any other lstat error
+      const { type, code } = lstatType(p);
+      if (type === 'unreadable') throw new Error(`${p}: lstat ${code}`);
+      return type === 'file';
+    };
+    const keep = names.filter((n) => BUILD_STREAM.test(n) && isFile(path.join(workers, n)));
+    if (keep.length === 0) return { copied: 0, keptDir: null };
+    const keptDir = path.join(dir, 'kept-streams', `${slug.split('/')[1]}-${number}-${run}`);
+    let made = false;
+    const beforeWrite = () => { if (!made) { fs.mkdirSync(keptDir, { recursive: true, mode: 0o700 }); made = true; } };
+    let copied = 0;
+    for (const n of keep) if (copyRegularFile(path.join(workers, n), path.join(keptDir, n), beforeWrite)) copied++;
+    return { copied, keptDir: copied > 0 ? keptDir : null };
+  } catch (err) {
+    return { failed: files.collapse(err && err.message, 200) };
+  }
+}
+
 // The working copy only (items/{name}/work), through the same rename-aside path; absent is fine. The checkpoint stays.
 function removeCopy(itemDir) {
   takeAway(path.join(assertItemFolder(itemDir, 'removeCopy'), 'work'));
@@ -643,5 +713,5 @@ function pushRevert({ exec = defaultRun, github, workDir, branch }) {
 
 module.exports = {
   WorkspaceError, ENGINE_IDENTITY, hardenedGit, BASE_REF, nextRun, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
-  commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy,
+  commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy, keepBuildStreams,
 };

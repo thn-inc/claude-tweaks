@@ -34,6 +34,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `items/.gone-{hex}` | In the engine's folder, for a moment; an item's folder, renamed to be removed. One a kill stranded is removed when the next engine starts | the engine | nothing |
 | `items/{item}/.gone-{hex}` | In the item's folder, for a moment; a replaced working copy, or a directory a worker left where its card belongs, renamed to be removed. One a kill stranded is removed at the item's next clone | the engine | nothing |
 | `items/{item}/.cloning-{hex}` | In the item's folder while a clone is made, then renamed to `work/`. One a kill stranded is removed at the item's next clone | the engine | the engine |
+| `kept-streams/{repository name}-{issue number}-{run}/` | In the engine's folder; an ended item's Build streams (`build-*.out.jsonl` and `build-*.tally.jsonl`), copied from `items/{item}/workers/` just before the item's folder is removed, at Accept or at an end without a merge. No sweep removes it, and no rule removes it yet | the engine | nothing in the engine; a person reading Build steps (#6519) |
 | `.{name}.tmp-{pid}-{hex}` | Beside any file of the engine's folder, its `requests/` and an item's folder, for the moment before it is renamed or linked into place. One a kill stranded is removed when an engine starts, a minute or more later | the engine, and a command that hands over | nothing |
 | `checkpoint.json` | In the item's folder | the engine | the engine |
 | `handoff-card.txt` | In the item's folder | the engine | the engine |

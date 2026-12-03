@@ -12,6 +12,7 @@ files:
   - plugin/bin/lib/engine/pulls.js
   - plugin/bin/engine.js
   - tests/bin-lib/engine/accept.test.js
+  - tests/bin-lib/engine/accept-keep-streams.test.js
 ---
 
 # Answer the Acceptance Question on a Merged Item
@@ -43,10 +44,13 @@ files:
 - **Should understand:**
   - The engine sets `accept:approved`, removes `accept:pending`, replies once and records the verdict; the hub stops showing the item as waiting.
   - v6's own acceptance counts too: `accept:approved` put on by an admin is taken as `accept`; `accept:changes-requested` put on by an admin ends the item as it stands. A label put on before the question was posted, by a non-admin, or by the engine itself is never a verdict.
+  - Before the item's folder is removed, its Build workers' streams (`workers/build-*.out.jsonl` and their `.tally.jsonl`) are copied, byte for byte, to `kept-streams/{repository name}-{issue number}-{run}/` in the engine's folder (#6544). They stay there for reading Build steps later and never leave the machine. A copy that fails prints one terminal line, `the Build streams could not be kept (…); the item's folder is removed all the same`, naming the path to fix, and the item still ends.
 - **Red flags:**
   - `accept:pending` left beside `accept:approved`.
   - A verdict taken from a non-admin's comment or label.
   - Two `Accepted` replies after a restart.
+  - The item's folder gone with no `kept-streams/{repository name}-{issue number}-{run}/` beside it, though Build ran.
+  - A failed copy that stops the item from ending, or that writes an event.
 
 ### 3. Send it back with a note
 - **URL:** the issue
@@ -70,6 +74,7 @@ files:
   - Each step is recorded before the next starts, so a restart goes on from the step it reached and repeats none.
   - A pull request merged by hand as more than one commit is never partly reverted: the engine says it has no record of making the merge as one squash commit and asks again.
   - A revert pull request merged by hand — while the engine waits for its CI run, or after a red run left the second question — is read back, and the take-out goes on from the merge; an answer then waiting is not carried out. One merged at another commit than the engine's revert is a fault of the setup, never recorded as the take-out.
+  - As at Accept, the item's Build streams are copied to `kept-streams/{repository name}-{issue number}-{run}/` before its folder is removed (#6544).
 - **Red flags:**
   - A revert merged before its own CI run is green.
   - `ready` still on the reopened issue.
@@ -88,3 +93,4 @@ files:
 
 ## Origin
 - Created during the build of #6387 (run `2026-12-01T160402-record-6387`). That build added the Accept station: the acceptance question on the closed issue, the `accept`, `change` and `take-out` answers, v6's verdict labels, the second question for a take-out that cannot land, and the pending list in `engine status`.
+- Updated during the build of #6544 (run `2026-12-03T165114-spec-6544`), which keeps the item's Build streams in `kept-streams/` when Accept or a take-out ends it (steps 2 and 4).
