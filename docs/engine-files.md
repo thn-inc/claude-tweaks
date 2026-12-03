@@ -69,7 +69,7 @@ The closed set of twelve kinds. A line of `events.jsonl` is one JSON object with
 | `paused` | `by`, `text` |
 | `resumed` | `by`, `text` |
 
-When cc-router picked the account for a worker step, the step's `started` event and its closing `finished` or `interrupted` event carry that account in `account`. Every worker that was started ends in one event, the one the launcher's own outcome names: `finished` with `outcome` `ended` or `ceiling`, else `interrupted` with the launcher's reason. A check after it that cannot be made is a `waiting` event of its own.
+When cc-router picked the account for a worker step, the step's `started` event, the `waiting` events written inside the step, and its closing `finished` or `interrupted` event carry that account in `account`. Every worker that was started ends in one event, the one the launcher's own outcome names: `finished` with `outcome` `ended` or `ceiling`, else `interrupted` with the launcher's reason. A check after it that cannot be made is a `waiting` event of its own.
 
 Every event requires: `v`, `key`, `at`, `repo`, `item`, `order`, `account`, `kind`.
 
