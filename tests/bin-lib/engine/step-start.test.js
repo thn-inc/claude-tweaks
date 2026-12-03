@@ -649,8 +649,9 @@ test('a stop during admit claims nothing, and one that takes the claim\'s call d
   w = world(t);
   ctl = new AbortController();
   w.issues.set(7, goodIssue({ body: 'Blocked by other/repo#9\n\n### Key Files\n\n- `src/a.js`\n' }));
-  const api = w.github.api;
-  w.github.api = (args) => { if (args[0] !== 'graphql') return api(args); ctl.abort('engine-restart'); return { stdout: null, failure: 'network-failure', status: null }; };
+  const other = w.github.for('other/repo'); // the blocker is read through a client for its own repository
+  const api = other.api;
+  other.api = (args) => { if (args[0] !== 'graphql') return api(args); ctl.abort('engine-restart'); return { stdout: null, failure: 'network-failure', status: null }; };
   r = await go(w, { signal: ctl.signal });
   assert.deepStrictEqual([r.end, r.taken], ['interrupted', false]);
   assert.deepStrictEqual(w.events(), []);

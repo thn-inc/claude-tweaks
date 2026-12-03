@@ -45,6 +45,8 @@ const workspace = require('./workspace');
 const checkpoint = require('./checkpoint');
 const { phaseOf } = checkpoint;
 const claimMod = require('./claim');
+const identity = require('./identity');
+const events = require('./events');
 const admitMod = require('./admit');
 const endMod = require('./end');
 const issuesMod = require('./issues');
@@ -57,8 +59,8 @@ const { isRestart, sweepLeftovers } = require('./resume');
 const { closeTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
-  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
-  endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, faulted,
+  MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  scopeOf, endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
 const { modelWords } = require('./holds');
@@ -142,7 +144,10 @@ function endUnheld(s, lacksGrant = null) {
   if (seen.state !== 'own') return null;
   if (lacksGrant) {
     let granted;
-    try { granted = issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD); } catch { return null; }
+    try { granted = issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD); } catch (err) {
+      if (err && err.name === 'NoCredentialError') throw err;
+      return null;
+    }
     if (granted) return null;
   }
   const ended = endMod.endUnheldClaim({ github: s.github, slug: s.slug, number: s.number, dir: s.dir, account: s.account, now: s.ctx.now, host: s.machine, machine: s.machineId, claimRunId: seen.runId, print: s.say });
@@ -227,6 +232,7 @@ async function processChanged(s, cp, where) {
     if (got.bad) return waitSetup(s, got.bad, where);
     models = admitMod.modelsFor(s.proc, got.policy);
   } catch (err) {
+    if (err && err.name === 'NoCredentialError') throw err;
     return waitSetup(s, `the policy file could not be used to resolve the tiers again (${collapse(err.message, 200)})`, where);
   }
   buildAgain(s, { process: s.installed, models });
@@ -257,7 +263,10 @@ function gapFound(end) {
 
 // The start of a worker step, one path for Build and Review: its name, the started move (with `extra` in the same
 // checkpoint write), its line, and the launch context both launchers share, so a launch field reaches both.
+// The token is picked first (#6457): one that has run out, or none, throws NoCredentialError before anything starts, and
+// `failure` makes it the credential wait; a worker needs no GitHub, so without this it would start on a dead token.
 function startWorker(s, cp, where, { prefix, tryNo, step, extra = {} }) {
+  s.github.token();
   const admitted = checkpoint.readAdmit(s.itemDir); // read before the started move, as a failed read must start nothing
   const name = `${prefix}-${s.number}-${(cp.starts || 0) + 1}`;
   const startedAt = s.now();
@@ -525,7 +534,7 @@ async function commitDone(s, cp, r, began) {
   let pushed = r.pushed === true;
   if (!pushed) {
     const p = workspace.push({ ...at(s), branch: cp.branch });
-    if (!p.pushed) return waitSetup(s, p.detail || r.detail || 'the branch could not be pushed', COMMIT);
+    if (!p.pushed) return waitSetup(s, p.detail || r.detail || 'the branch could not be pushed', COMMIT, { suffix: PUSH_REFUSED_SUFFIX });
     pushed = true;
   }
   mv(s, { commit: r.commit, pushed, committing: null, last: { ...COMMIT, try: cp.last.try } }, { kind: 'finished', ...COMMIT, try: cp.last.try, outcome: 'passed', ms: Math.max(0, s.now() - began) });
@@ -796,11 +805,37 @@ async function failure(s, err) {
   if (name === 'CheckpointError') return { ...faulted(s, 'checkpoint-damaged', `its checkpoint is damaged (${text}); nothing was changed`), taken: true };
   if (err instanceof SetupFault || name === 'WorkspaceError' || name === 'NoCredentialError') {
     const taken = hasCheckpoint(s); // before the claim there is none: the item keeps its place among the named ones
+    // a credential wait carries its cause and the agent's word, and keeps the failed token's expiry (never the token):
+    // credentialHold reads it to know when another token has come
+    let opts = {};
+    if (name === 'NoCredentialError') {
+      opts = { cause: 'credential', agent: err.agent, record: err.failedExpiresAt ? { failedExpiresAt: err.failedExpiresAt } : {} };
+    } else if (err instanceof SetupFault && err.suffix) {
+      opts = { suffix: err.suffix };
+    }
     // unscrubbed on purpose, not `text`: waitFor scrubs the event itself and prints the real path for the person (#6392)
-    try { return { ...await waitSetup(s, faultText(err), err.where), taken }; } catch (inner) { return { ...faulted(s, 'setup', collapse(inner.message)), taken }; }
+    try { return { ...await waitSetup(s, faultText(err), err.where, opts), taken }; } catch (inner) { return { ...faulted(s, 'setup', collapse(inner.message)), taken }; }
   }
   const github = name === 'GithubError';
   return { ...faulted(s, github ? 'github' : 'error', `${github ? 'GitHub could not be read' : 'stopped'}: ${text}; nothing was changed`), taken: false };
+}
+
+// An item waiting for a credential with the hub chosen is not tried again while the token file has nothing new: no token
+// that can be used, or the one whose expiry failed. It reads no GitHub; its line is the wait's own text. A wait whose event a
+// kill kept from the log (recorded, not appended) has it appended here, by its key, as startWait's repair would have done.
+// -> a result | null (the keychain, no credential wait, or another token: go on).
+function credentialHold(s) {
+  if (identity.read(s.dir).source !== 'hub') return null;
+  const scope = scopeOf(s, 'setup');
+  const entry = events.readWaiting(s.dir)[scope];
+  if (!entry || !entry.event || entry.event.cause !== 'credential') return null;
+  const r = identity.tokenFor(s.dir, { host: s.github.host || 'github.com', slug: s.slug, now: s.ctx.now });
+  if (!r.none && r.expiresAt !== entry.failedExpiresAt) return null;
+  const healed = entry.appended ? false : events.startWait({ dir: s.dir, scope, event: entry.event, now: s.ctx.now, account: s.account }).healed;
+  const { text } = entry.event;
+  // the line's form (engine-output-path-scrubbing): the event hides the engine folder, the person gets its real path
+  if (healed || !s.deps.quietWaits) s.say(`waiting (setup): ${s.sayScrub(text.split('<engine folder>').join(s.dir))}`);
+  return { end: 'waiting', reason: 'setup', cause: 'credential', text, taken: hasCheckpoint(s) };
 }
 
 // ctx: { github, slug, number, dir, account, runId, now, mode, process, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main) }
@@ -819,6 +854,8 @@ async function runItem({ ctx, deps, signal }) {
     return { end: 'faulted', reason: 'item', text, taken: true };
   }
   try {
+    const waiting = credentialHold(s);
+    if (waiting) return waiting;
     const cp = checkpoint.readCheckpoint(s.itemDir);
     if (cp !== null && cp.item !== s.where) {
       return { ...faulted(s, 'other-item', `${s.where}: its folder holds the checkpoint of ${collapse(cp.item, 100)}; it was left as it is`), taken: false };
@@ -831,4 +868,4 @@ async function runItem({ ctx, deps, signal }) {
   }
 }
 
-module.exports = { runItem, grantStep, sweepLeftovers, isRestart, phaseOf };
+module.exports = { runItem, grantStep, credentialHold, sweepLeftovers, isRestart, phaseOf };

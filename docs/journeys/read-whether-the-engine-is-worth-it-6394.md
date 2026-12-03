@@ -67,8 +67,8 @@ files:
   - Trips back named by event reason codes (`tests-failed`) instead of the report's words (`tests failed`).
 
 ### 4. Read the lanes, the named items and the footer
-- **URL:** `small items merged in the period, by lane`, `named by the maintainer, not counted above`, and the `events read …` footer
-- **Action:** read how many small items each lane merged, and the named items' own count and median. Then check the footer for malformed lines and events of an unknown kind. Each one is named by its line number.
+- **URL:** `small items merged in the period, by lane`, `named by the maintainer, not counted above`, the `credential waits …` line, and the `events read …` footer
+- **Action:** read how many small items each lane merged, and the named items' own count and median. Read the credential line: the waits for a GitHub token with the hub reachable and unreachable, over the items the loop took under the hub's identity (`credential waits: not measured` when it took none). Then check the footer for malformed lines and events of an unknown kind. Each one is named by its line number.
 - **Should feel:** complete. Nothing in the event file was dropped without a trace.
 - **Should understand:**
   - The v6 lane's count comes from one read-only list call per repository: closed `size:low` issues the engine did not merge.

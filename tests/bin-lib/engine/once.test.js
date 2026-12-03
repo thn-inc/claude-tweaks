@@ -263,15 +263,16 @@ test('AC7.1: a hand run with no allowance file waits, says why once, and starts 
   const w = world(t, { allowance: false });
   const c = cli(w, { sleep: async () => { c.state.handler('SIGINT'); } });
   assert.strictEqual(await engine.run(['once', '#7'], c.deps), 130, text(c.out));
-  assert.strictEqual(c.out.length, 2, text(c.out));
-  assert.strictEqual(c.out[0], 'no engine is running on this machine: this terminal is the engine until it exits · not watched: no version exit\n');
+  assert.strictEqual(c.out.length, 3, text(c.out));
+  assert.strictEqual(c.out[0], `engine: ${SLUG} was added to the engine's list (repositories.json); cc-router's agent now brings a token for it.\n`); // #6457
+  assert.strictEqual(c.out[1], 'no engine is running on this machine: this terminal is the engine until it exits · not watched: no version exit\n');
   // the printed line names the real path of the allowance file, cut as the product cuts it: the path at 200 characters
   // (files.collapse), the text after "waiting (...): " and the whole line at 300 (item-state.js's waitFor and s.say carry
   // the 300 as literals; for these two sites neither is exported). A short path shows in full, a long one at the cap; the 200
   // cut is a literal, not the product's collapse, so a change to collapse's default cap shows as a failure.
   const cut200 = (p) => (p.length > 200 ? `${p.slice(0, 197)}...` : p);
   const waitingText = `starting no worker: there is no allowance file at ${cut200(path.join(w.dir, 'allowance.json'))}; the engine cannot see how much room account primary has`;
-  assert.strictEqual(c.out[1], `${collapse(`#7  waiting (no-allowance): ${collapse(waitingText, 300)}`, 300)}\n`);
+  assert.strictEqual(c.out[2], `${collapse(`#7  waiting (no-allowance): ${collapse(waitingText, 300)}`, 300)}\n`);
   assert.ok(!c.out.some((l) => l.startsWith('refused')));
   assert.strictEqual(w.launches.length, 0);
   assert.strictEqual(w.testRuns.length, 0);
@@ -334,6 +335,7 @@ test('AC9.1: when an engine already runs, engine once #N prints exactly one line
   const w = world(t);
   w.alivePids.add(7777);
   assert.strictEqual(lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) }).held, true);
+  require(path.join(LIB, 'engine', 'paths')).addRepository(w.dir, SLUG); // a listed repository: the added line (#6457) is not part of this case
   const { deps, out } = cli(w);
   assert.strictEqual(await engine.run(['once', '#7'], deps), 0);
   assert.strictEqual(out.length, 1);
@@ -345,4 +347,84 @@ test('AC9.1: when an engine already runs, engine once #N prints exactly one line
   assert.strictEqual(w.blobs.size, 0);
   assert.ok(!fs.existsSync(path.join(w.dir, 'events.jsonl')));
   assert.ok(fs.existsSync(path.join(w.dir, 'lock')), 'the running engine keeps its lock');
+});
+
+// ---- #6457: the added line, and the hub's token waited for ----
+
+const paths = require(path.join(LIB, 'engine', 'paths'));
+const { HOST } = require('./engine-world');
+const ADDED = `engine: ${SLUG} was added to the engine's list (repositories.json); cc-router's agent now brings a token for it.`;
+
+// The hub's token file for the repository `engine once` is typed in (its origin host is github.com).
+function writeHubToken(w) {
+  const file = paths.tokenFile(w.dir, 'github.com', SLUG);
+  const body = { v: 1, host: 'github.com', repo: SLUG, login: 'example-app[bot]', token: 'example-hub-token-not-real-0001', expiresAt: new Date(w.now + 60 * 60 * 1000).toISOString(), permissions: { actions: 'read', checks: 'read', contents: 'write', issues: 'write', metadata: 'read', pull_requests: 'write' } };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(body), { mode: 0o600 });
+  fs.chmodSync(file, 0o600); // root-safe: sets the token file's mode past the umask, not a denial simulation
+}
+
+test('engine once prints the added line once, also when it hands the item to a running engine', async (t) => {
+  const w = world(t);
+  w.alivePids.add(7777);
+  assert.strictEqual(lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) }).held, true);
+  const first = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], first.deps), 0);
+  assert.strictEqual(first.out.length, 2, text(first.out));
+  assert.strictEqual(first.out[0], `${ADDED}\n`);
+  assert.ok(first.out[1].startsWith('handed to the running engine'), first.out[1]);
+  const second = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], second.deps), 0);
+  assert.ok(second.out.every((l) => l !== `${ADDED}\n`), 'listed already: not said again');
+  assert.deepStrictEqual(paths.readRepositories(w.dir), [SLUG]);
+});
+
+test('engine once as the engine prints the added line before the engine\'s first line', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0, text(out));
+  assert.strictEqual(out[0], `${ADDED}\n`);
+  assert.strictEqual(out.filter((l) => l === `${ADDED}\n`).length, 1);
+  assert.strictEqual(out[1], 'no engine is running on this machine: this terminal is the engine until it exits · not watched: no version exit\n');
+});
+
+test('engine once with the hub chosen and no token waits up to 90 s before taking the item, then writes the item\'s credential wait', async (t) => {
+  const w = world(t, { hub: true });
+  fs.rmSync(paths.tokenFile(w.dir, HOST, SLUG)); // the client's own host has none either
+  const c = cli(w, { sleep: async (ms) => { w.now += ms; c.state.slept.push(ms); } });
+  assert.strictEqual(await engine.run(['once', '#7'], c.deps), 1, text(c.out));
+  const polls = c.state.slept.length;
+  assert.ok(polls >= 89 && polls <= 91, `90 s of one-second polls, got ${polls}`);
+  assert.strictEqual(c.out[0], `${ADDED}\n`);
+  assert.ok(c.out[1].startsWith(`engine: waiting for a GitHub token for ${SLUG}`), c.out[1]);
+  const waits = w.events().filter((e) => e.kind === 'waiting');
+  assert.strictEqual(waits.length, 1, JSON.stringify(w.events()));
+  assert.deepStrictEqual([waits[0].reason, waits[0].cause, waits[0].agent], ['setup', 'credential', 'silent']);
+  assert.strictEqual(w.launches.length, 0);
+  assert.ok(!w.calls.some((x) => x.file === '/usr/bin/security'), 'the keychain is never read under the hub');
+});
+
+test('engine once with the hub chosen goes on to the item when the token appears within the wait', async (t) => {
+  const w = world(t, { hub: true });
+  let slept = 0;
+  const c = cli(w, { sleep: async (ms) => { w.now += ms; if (++slept === 4) writeHubToken(w); } });
+  w.queue.push(edit());
+  assert.strictEqual(await engine.run(['once', '#7'], c.deps), 0, text(c.out));
+  assert.strictEqual(slept, 4, 'the wait ended on the fourth poll');
+  assert.strictEqual(c.out[0], `${ADDED}\n`);
+  assert.ok(c.out[1].startsWith(`engine: waiting for a GitHub token for ${SLUG}`), c.out[1]);
+  assert.strictEqual(w.launches.length, 1);
+  assert.ok(!w.events().some((e) => e.kind === 'waiting'), 'no credential wait');
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released at the end');
+});
+
+test('AC15.1 (once): with github-tokens/ and github-identity.json present, engine once reports neither as damaged or unknown', async (t) => {
+  const w = world(t, { hub: true });
+  writeHubToken(w);
+  assert.ok(fs.existsSync(paths.identityFile(w.dir)) && fs.existsSync(paths.tokensDir(w.dir)));
+  w.queue.push(edit());
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0, text(out));
+  assert.ok(!/github-tokens|github-identity|damaged|unknown/i.test(text(out)), text(out));
 });

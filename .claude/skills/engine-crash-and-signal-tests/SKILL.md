@@ -82,10 +82,11 @@ Calling the handler, or aborting a controller, proves nothing about whether the 
 
 ### A loop-level gate that writes a wait caches its verdict after the write
 
-#6455's repository gate (`makeRepoGate` in `plugin/bin/lib/engine/loop.js`) sits outside the step machine but writes `waiting` events of its own, keyed by scope (`loop-admin:`, `loop-unreadable:`). A new gate of that kind keeps three rules:
+#6455's repository gate (`makeRepoGate` in `plugin/bin/lib/engine/loop.js`) sits outside the step machine but writes `waiting` events of its own, keyed by scope (`loop-admin:`, `loop-unreadable:`). #6457's token gate (`makeTokenGate`, scope `loop-credential:`) is the second. A new gate of that kind keeps these rules:
 
 - **Cache after the write.** A verdict is cached only once its `startWait`/`endWait` calls return, so a failed write leaves nothing cached and the next ask reads again. Pin it by making `waiting.json` a directory, asserting the throw, removing the block, and asserting a second read and exactly one wait (`loop.test.js`, "a wait write that fails caches no verdict").
 - **Let `startWait`'s `written` decide the line.** The scope key makes a repeat after a restart write no second event, so print only when `written` is true.
+- **End the open wait when its words change.** `startWait` keeps an open wait of the same `reason` and `cause` as it is, so a gate that writes its scope again with new text (another reason for no token, another agent word) leaves the old text in `waiting.json`, `engine status` and the events, and prints nothing. `makeTokenGate` reads the open wait, ends it when its `text` or `agent` differs from the new event, then writes and prints the new one. No per-task or lens review saw the stale text; the whole-branch review's gap sweep found it (`ff97864362`). Pin: `loop.test.js`, "a changed reason for no token ends the open wait and writes and prints the new one".
 - **Answer from memory for what the gate has dropped.** `engine.js`'s `nextItem` asks the gate every pass for a held item, even in a repository taken off `repositories.json`. Reading again there rewrote the ended wait every pass (#6455 review, `b40e608c7d`). Keep a forgotten set that answers false until the list names the repository again.
 
 ## Anti-Patterns

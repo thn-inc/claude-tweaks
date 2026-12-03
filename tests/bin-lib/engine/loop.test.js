@@ -479,7 +479,7 @@ test('AC7.1: an engine started by engine once touches the liveness file and does
   assert.strictEqual(code, 0, out.join(''));
   assert.deepStrictEqual(everyCalls, [30000]);
   assert.strictEqual(mtime(w.dir), START);
-  assert.ok(out[0].endsWith(' · not watched: no version exit\n'), out[0]);
+  assert.ok(out[1].endsWith(' · not watched: no version exit\n'), out[1]); // out[0] says the repository was added (#6457)
   assert.strictEqual(asked, 0, 'the once path asks no version');
   assert.strictEqual(w.cp().last.station, 'merge', 'the item ran to its normal end');
   // the counter reads the seam the loop asks: the same reader through `engine run` is asked
@@ -1031,7 +1031,7 @@ test('engine once typed while an engine runs adds its repository to repositories
     assert.ok(lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) }).held);
     const c = W.cliDeps(w);
     assert.strictEqual(await engineCli.run(args, c.deps), 0, textOf(c.out));
-    assert.strictEqual(c.out.length, 1, textOf(c.out));
+    assert.strictEqual(c.out.length, 2, textOf(c.out)); // the added line (#6457), then the one line
     assert.deepStrictEqual(paths.readRepositories(w.dir), [W.SLUG], args.join(' '));
   }
 });
@@ -1044,6 +1044,15 @@ test('the loop makes a GitHub client each cycle, so a rotated credential is read
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
   assert.strictEqual(c.state.slept.length, 3);
   assert.strictEqual(made, 3, 'one client a cycle');
+});
+
+test('the loop\'s client is a router: each client it makes is for one repository and carries the engine\'s folder', async (t) => {
+  const w = loopWorld(t);
+  const made = [];
+  const c = loopCli(w, { createGithub: (o) => { made.push(o); return w.github; }, onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual([...new Set(made.map((o) => o.slug))], [W.SLUG], 'the cycle asked the client of the repository on the list');
+  for (const o of made) assert.strictEqual(o.dir, w.dir, JSON.stringify(o));
 });
 
 test('the loop reads a grant time once: a second cycle with the same queue asks no grant history', async (t) => {
@@ -1252,9 +1261,10 @@ test('unreadableWaitText names the repository and HH:MM', () => {
 test('loop setup constants', () => {
   assert.strictEqual(loop.ADMIN_SCOPE_PREFIX, 'loop-admin:');
   assert.strictEqual(loop.UNREADABLE_SCOPE_PREFIX, 'loop-unreadable:');
+  assert.strictEqual(loop.CREDENTIAL_SCOPE_PREFIX, 'loop-credential:');
   assert.strictEqual(loop.UNREADABLE_WAIT_MS, 10 * 60 * 1000);
   assert.deepStrictEqual(loop.SETUP_REMEDIES, {
-    'loop-admin:': 'Store a token of an account without admin rights; then start the engine again.',
+    'loop-admin:': 'Store a token of an account without admin rights, or choose the hub (engine identity hub); then start the engine again.',
     'loop-unreadable:': "Check that the keychain's token can read the repository; the loop asks again on every pass.",
   });
 });
@@ -1685,7 +1695,10 @@ test('AC9.1: every picker the loop module builds is built with the gate', () => 
     // the per-cycle closure of the gate, by name: `may: () => true` or any other value is no gate
     const named = /\bmay: ([A-Za-z_$][\w$]*)\s*[,}]/.exec(argsText);
     assert.ok(named, `makePicker's may is not a named closure: ${argsText}`);
-    assert.match(code, new RegExp(`\\bconst ${named[1]} = gate\\.cycle\\(`), `${named[1]} is not assigned from gate.cycle(`);
+    // the gate's closure itself, or the token gate's skip set before it (#6457): `(repo) => !skip.has(repo) && gated(repo)`
+    const composed = new RegExp(`\\bconst ${named[1]} = \\(repo\\) => !skip\\.has\\(repo\\) && ([A-Za-z_$][\\w$]*)\\(repo\\);`).exec(code);
+    const gated = composed ? composed[1] : named[1];
+    assert.match(code, new RegExp(`\\bconst ${gated} = gate\\.cycle\\(`), `${gated} is not assigned from gate.cycle(`);
     closures.add(named[1]);
     assert.ok(/\bconst picker = $/.test(code.slice(0, m.index)), 'a picker is held as `picker`');
   }
@@ -1957,4 +1970,444 @@ test('loop: the old check is asked once per process after it ran', async (t) => 
   const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null), runIfDue: async (a) => { asked.push(a); return { ran: false, reason: 'not-ended' }; } });
   assert.strictEqual(await loop.runLoop([], c.deps, { ...fake, pauseLinesOf: () => [] }), 130, textOf(c.out));
   assert.strictEqual(asked.length, 0);
+});
+
+// ---- the loop under the hub's identity (#6457): a repository with no token is left out of the loop's passes ----
+
+// The token gate reads the host runLoop hands its router (github.com); the world's own token file is on its fixture host.
+const CREDENTIAL_SCOPE = (repo) => `loop-credential:${repo}`;
+const SECOND_HUB_TOKEN = 'example-hub-token-not-real-0002';
+const SIX = { actions: 'read', checks: 'read', contents: 'write', issues: 'write', metadata: 'read', pull_requests: 'write' };
+function writeComToken(dir, slug, nowMs, patch = {}) {
+  const file = paths.tokenFile(dir, 'github.com', slug);
+  const body = { v: 1, host: 'github.com', repo: slug, login: 'example-app[bot]', token: W.HUB_TOKEN, expiresAt: new Date(nowMs + 60 * 60 * 1000).toISOString(), permissions: SIX, ...patch };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(body), { mode: 0o600 });
+  fs.chmodSync(file, 0o600); // root-safe: sets the token file's mode past the umask, not a denial simulation
+}
+function writeReport(dir, writtenAtMs, repos) {
+  fs.mkdirSync(paths.tokensDir(dir), { recursive: true });
+  fs.writeFileSync(paths.reportFile(dir), JSON.stringify({ v: 1, writtenAt: new Date(writtenAtMs).toISOString(), machine: 'enrolled', list: 'ok', repos }), { mode: 0o600 });
+}
+const notEnrolled = (ms) => ({ state: 'refused', since: new Date(ms).toISOString(), at: new Date(ms).toISOString(), error: 'repo_not_enrolled', status: 403 });
+const credentialWaits = (w, repo) => w.events().filter((e) => e.kind === 'waiting' && e.repo === repo && e.item === null && e.cause === 'credential');
+const issueReads = (w) => w.reads.filter((r) => r === 'issue 7').length;
+
+test('AC20.1: a loop with repository A (no token, no reason) and B (a usable token) takes B\'s item on its first pass and writes A\'s setup wait only after 90 s', async (t) => {
+  const w = loopWorld(t, { hub: true }, [W.SLUG, OTHER]);
+  writeComToken(w.dir, W.SLUG, w.now);
+  w.queue.push(edit());
+  const start = w.now;
+  const seen = [];
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      seen.push({ at: w.now - start, waits: credentialWaits(w, OTHER).length, planned: planned(w).map((e) => [e.repo, e.item]) });
+      if (n === 1) w.tick(60 * 1000); // the next pass at 60 s
+      else if (n === 2) w.tick(30 * 1000); // the next pass at 90 s
+      else return 'stop';
+      return null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(seen[0], { at: 0, waits: 0, planned: [[W.SLUG, 7]] }, textOf(c.out));
+  assert.deepStrictEqual(seen[1], { at: 60 * 1000, waits: 0, planned: [[W.SLUG, 7]] }, 'no wait at 60 s');
+  assert.strictEqual(seen[2].waits, 1, textOf(c.out));
+  const [wait] = credentialWaits(w, OTHER);
+  assert.deepStrictEqual([wait.reason, wait.cause, wait.agent], ['setup', 'credential', 'silent']);
+  assert.ok(wait.text.startsWith(`no GitHub token for ${OTHER}, and cc-router's agent has never reported on this machine`), wait.text);
+  assert.ok(CREDENTIAL_SCOPE(OTHER) in eventsModule.readWaiting(w.dir));
+  assert.strictEqual(c.out.filter((l) => l === `waiting (setup): ${wait.text}\n`).length, 1, textOf(c.out));
+  // A is never read: no card read, so no note
+  assert.ok(!c.out.some((l) => l.startsWith(`${OTHER}:`)), textOf(c.out));
+});
+
+test('a repository whose fresh report gives a reason is left out and its wait is written at once', async (t) => {
+  const w = loopWorld(t, { hub: true }, [W.SLUG, OTHER]);
+  writeComToken(w.dir, W.SLUG, w.now);
+  writeReport(w.dir, w.now - 30 * 1000, { [OTHER]: notEnrolled(w.now - 60 * 1000) });
+  w.queue.push(edit());
+  const seen = [];
+  const c = loopCli(w, { onSleep: (_c, n) => { seen.push(credentialWaits(w, OTHER).length); return n > 1 ? 'stop' : null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(seen, [1, 1], textOf(c.out));
+  const [wait] = credentialWaits(w, OTHER);
+  assert.deepStrictEqual([wait.reason, wait.cause, wait.agent], ['setup', 'credential', 'refused']);
+  assert.ok(wait.text.includes('the repository is not enrolled on the hub'), wait.text);
+  assert.strictEqual(c.out.filter((l) => l.startsWith('waiting (setup): ')).length, 1, textOf(c.out));
+  assert.deepStrictEqual(planned(w).map((e) => [e.repo, e.item]), [[W.SLUG, 7]], textOf(c.out));
+  assert.ok(!c.out.some((l) => l.startsWith(`${OTHER}:`)), textOf(c.out));
+});
+
+test('AC7.1 (the loop): on the hub path an item that waited for a credential fault is not cooled, and is tried on the first pass after the token file holds another token', async (t) => {
+  const w = loopWorld(t, { hub: true, granted: false });
+  writeComToken(w.dir, W.SLUG, w.now);
+  w.queue.push(gap());
+  const first = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['once', '#7'], first.deps), 0, textOf(first.out));
+  assert.ok(w.cp().held && w.cp().question, 'held with a question');
+  w.expireToken(); // the world's token file: the item's own GitHub calls fail with the hub's credential fault
+  const base = issueReads(w);
+  const seen = [];
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      seen.push(issueReads(w) - base);
+      if (n === 2) w.writeToken({ token: SECOND_HUB_TOKEN, expiresAt: new Date(w.now + 60 * 60 * 1000).toISOString() });
+      return n > 2 ? 'stop' : null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(seen.slice(0, 2), [0, 0], 'no issue read while the file holds no usable token');
+  assert.ok(seen[2] > 0, `the first pass after another token reads the issue: ${JSON.stringify(seen)} ${textOf(c.out)}`);
+  assert.strictEqual(setupWaits(w).filter((e) => e.item === 7 && e.cause === 'credential').length, 1, textOf(c.out));
+});
+
+test('on the keychain path the token gate leaves nothing out and a credential wait is cooled as today', async (t) => {
+  const c0 = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  const lines = [];
+  const fixed = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c0.now, account: 'primary', host: 'github.com', tokenKind: 'fixed' });
+  assert.deepStrictEqual([...fixed.pass(['acme/a', 'acme/b'])], [], 'no token file anywhere, nothing left out');
+  assert.deepStrictEqual([lines, fs.readdirSync(dir)], [[], []], 'nothing read into a line, nothing written');
+
+  const w = await heldWorld(t, 'write');
+  w.comments.length = 0; // no answer: the held item is read again every pass it is not cooling
+  const exec = w.exec;
+  w.exec = (file, args, o) => (file === '/usr/bin/security' ? { code: 44, signal: null, stdout: '', stderr: '', error: null } : exec(file, args, o));
+  w.github = w.makeGithub();
+  const runs = () => setupWaits(w).filter((e) => e.item === 7).length + w.reads.filter((r) => r === 'issue 7').length;
+  const before = runs();
+  const seen = [];
+  const c = loopCli(w, { onSleep: (_c, n) => { seen.push(runs() - before); return n > 2 ? 'stop' : null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(seen[0] > 0, `the first pass runs it: ${textOf(c.out)}`);
+  assert.deepStrictEqual(seen, [seen[0], seen[0], seen[0]], 'it cools down: the next passes do not run it');
+  const waits = setupWaits(w).filter((e) => e.item === 7);
+  assert.deepStrictEqual(waits.map((e) => e.cause), ['credential'], textOf(c.out));
+  assert.ok(!Object.keys(eventsModule.readWaiting(w.dir)).some((k) => k.startsWith('loop-credential:')));
+});
+
+test('a token gate wait write that fails caches nothing: the pass throws, and the next pass writes exactly one wait', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  paths.addRepository(dir, 'acme/gadgets');
+  writeReport(dir, c.ms - 1000, { 'acme/gadgets': notEnrolled(c.ms - 60 * 1000) });
+  const lines = [];
+  const gate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
+  // waiting.json is a directory: every wait read and write throws
+  const blocker = path.join(dir, 'waiting.json');
+  fs.mkdirSync(blocker);
+  assert.throws(() => gate.pass(['acme/gadgets']), { code: 'ENGINE_FILE_NOT_FILE' });
+  assert.deepStrictEqual(lines, [], 'no wait was said');
+  fs.rmdirSync(blocker);
+  assert.deepStrictEqual([...gate.pass(['acme/gadgets'])], ['acme/gadgets']);
+  assert.deepStrictEqual(Object.keys(eventsModule.readWaiting(dir)), [CREDENTIAL_SCOPE('acme/gadgets')]);
+  assert.deepStrictEqual([...gate.pass(['acme/gadgets'])], ['acme/gadgets']);
+  const events = readText(path.join(dir, 'events.jsonl')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.deepStrictEqual(events.map((e) => [e.kind, e.repo, e.reason, e.cause, e.agent]), [['waiting', 'acme/gadgets', 'setup', 'credential', 'refused']]);
+  assert.strictEqual(lines.length, 1, lines.join(' | '));
+  assert.ok(lines[0].startsWith('waiting (setup): no GitHub token for acme/gadgets: the repository is not enrolled on the hub'), lines[0]);
+});
+
+test('the token gate ends a repository\'s wait when its token comes, and when it leaves the list', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  for (const r of ['acme/a', 'acme/b']) paths.addRepository(dir, r);
+  writeReport(dir, c.ms - 1000, { 'acme/a': notEnrolled(c.ms), 'acme/b': notEnrolled(c.ms) });
+  const lines = [];
+  const gate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
+  assert.deepStrictEqual([...gate.pass(['acme/a', 'acme/b'])], ['acme/a', 'acme/b']);
+  assert.deepStrictEqual(Object.keys(eventsModule.readWaiting(dir)).sort(), [CREDENTIAL_SCOPE('acme/a'), CREDENTIAL_SCOPE('acme/b')]);
+  writeComToken(dir, 'acme/a', c.ms);
+  assert.deepStrictEqual([...gate.pass(['acme/a'])], [], 'a has its token; b is off the list');
+  assert.deepStrictEqual(eventsModule.readWaiting(dir), {});
+  assert.strictEqual(lines.length, 2, lines.join(' | '));
+});
+
+// ---- #6457 review fixes: the token gate ----
+
+const seedCredentialWait = (dir, repo, now) => eventsModule.startWait({
+  dir, scope: CREDENTIAL_SCOPE(repo), now, account: 'primary',
+  event: { kind: 'waiting', repo, item: null, reason: 'setup', cause: 'credential', agent: 'silent', text: `no GitHub token for ${repo}, seeded` },
+});
+
+test('a loop-credential wait left by a hub run is ended by the first keychain pass, and engine status no longer prints it', async (t) => {
+  const w = loopWorld(t);
+  w.issues.delete(7);
+  seedCredentialWait(w.dir, W.SLUG, () => new Date(w.now));
+  assert.ok((await statusText(w)).includes(`no GitHub token for ${W.SLUG}, seeded`), 'engine status prints the seeded wait');
+  const c = loopCli(w, { onSleep: () => 'stop' });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(eventsModule.readWaiting(w.dir), {});
+  assert.ok(!(await statusText(w)).includes('no GitHub token for'), 'engine status no longer prints it');
+});
+
+test('on the keychain a failed end of a leftover loop-credential wait caches nothing: the next pass ends it', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  seedCredentialWait(dir, 'acme/a', c.now);
+  const gate = loop.makeTokenGate({ dir, out: () => {}, now: c.now, account: 'primary', host: 'github.com', tokenKind: 'fixed' });
+  const file = path.join(dir, 'waiting.json');
+  const kept = readText(file);
+  fs.rmSync(file);
+  fs.mkdirSync(file);
+  assert.throws(() => gate.pass(['acme/a']), { code: 'ENGINE_FILE_NOT_FILE' });
+  fs.rmdirSync(file);
+  fs.writeFileSync(file, kept);
+  assert.deepStrictEqual([...gate.pass(['acme/a'])], []);
+  assert.deepStrictEqual(eventsModule.readWaiting(dir), {});
+});
+
+test('on the keychain an end of a leftover loop-credential wait that fails partway sets nothing: the next pass ends the rest', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  for (const r of ['acme/a', 'acme/b', 'acme/c']) seedCredentialWait(dir, r, c.now);
+  const gate = loop.makeTokenGate({ dir, out: () => {}, now: c.now, account: 'primary', host: 'github.com', tokenKind: 'fixed' });
+  const real = eventsModule.endWait;
+  let ends = 0;
+  eventsModule.endWait = (o) => { if (++ends === 2) throw new Error('the second end failed'); return real(o); };
+  try {
+    assert.throws(() => gate.pass(['acme/a']), /the second end failed/);
+    assert.strictEqual(Object.keys(eventsModule.readWaiting(dir)).length, 2, 'the first was ended, the rest were not');
+    assert.deepStrictEqual([...gate.pass(['acme/a'])], []);
+    assert.deepStrictEqual(eventsModule.readWaiting(dir), {}, 'the next pass ended the rest');
+    const after = ends;
+    gate.pass(['acme/a']);
+    assert.strictEqual(ends, after, 'once they are all ended, no pass ends anything again');
+  } finally {
+    eventsModule.endWait = real;
+  }
+});
+
+test('a repositories.json entry that is not owner/name is left out of the hub\'s passes, with no wait and no throw', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  paths.addRepository(dir, 'acme/a');
+  fs.writeFileSync(path.join(dir, 'repositories.json'), JSON.stringify(['not-a-repository', 'acme/a']));
+  writeComToken(dir, 'acme/a', c.ms);
+  const lines = [];
+  const gate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
+  assert.deepStrictEqual([...gate.pass(['not-a-repository', 'acme/a'])], ['not-a-repository']);
+  c.ms += 2 * 60 * 1000; // past the 90 s
+  assert.deepStrictEqual([...gate.pass(['not-a-repository', 'acme/a'])], ['not-a-repository']);
+  assert.deepStrictEqual([lines, eventsModule.readWaiting(dir)], [[], {}]);
+});
+
+test('a repository that leaves the list before its wait is written gets the 90 s again when it comes back', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  paths.addRepository(dir, 'acme/a');
+  const gate = loop.makeTokenGate({ dir, out: () => {}, now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
+  assert.deepStrictEqual([...gate.pass(['acme/a'])], ['acme/a']); // first found without a token
+  c.ms += 30 * 1000;
+  assert.deepStrictEqual([...gate.pass([])], [], 'off the list');
+  c.ms += 10 * 60 * 1000;
+  assert.deepStrictEqual([...gate.pass(['acme/a'])], ['acme/a'], 'back on the list');
+  assert.deepStrictEqual(eventsModule.readWaiting(dir), {}, 'a new 90 s: no wait at once');
+  c.ms += 90 * 1000;
+  gate.pass(['acme/a']);
+  assert.deepStrictEqual(Object.keys(eventsModule.readWaiting(dir)), [CREDENTIAL_SCOPE('acme/a')]);
+});
+
+test('an engine identity that does not validate leaves every repository out with a wait at once that names no agent', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = tmpDir(t);
+  paths.addRepository(dir, 'acme/a');
+  fs.writeFileSync(paths.identityFile(dir), '{"v":1}', { mode: 0o600 });
+  writeComToken(dir, 'acme/a', c.ms);
+  const lines = [];
+  const gate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
+  assert.deepStrictEqual([...gate.pass(['acme/a'])], ['acme/a']);
+  const ev = readText(path.join(dir, 'events.jsonl')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.deepStrictEqual(ev.map((e) => [e.kind, e.repo, e.reason, e.cause]), [['waiting', 'acme/a', 'setup', 'credential']]);
+  assert.ok(!('agent' in ev[0]), JSON.stringify(ev[0]));
+  assert.ok(ev[0].text.startsWith("github-identity.json in the engine's folder does not validate"), ev[0].text);
+  assert.strictEqual(lines.length, 1, lines.join(' | '));
+});
+
+test('listCandidates reads the list it is handed, not repositories.json again', (t) => {
+  const A = 'acme/widgets';
+  const B = 'acme/gadgets';
+  const dir = engineDir(t, [A, B]); // B was added after the token gate's read
+  const f = fakeGithub({ cards: { [A]: CARD, [B]: CARD }, issues: { [A]: [iss(1, SHAPED)], [B]: [iss(2, SHAPED)] } });
+  const { items, repos } = loop.listCandidates({ github: f.github, dir, repos: [A] });
+  assert.deepStrictEqual(items.map((i) => `${i.repo}#${i.number}`), [`${A}#1`]);
+  assert.deepStrictEqual(repos, [A]);
+  assert.strictEqual(f.listedFor(B).length, 0);
+});
+
+// A held item (a question open) in the hub world, with the github.com token file the gate reads.
+const hubHeldWorld = async (t) => {
+  const w = loopWorld(t, { hub: true, granted: false });
+  writeComToken(w.dir, W.SLUG, w.now);
+  w.queue.push(gap());
+  const first = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['once', '#7'], first.deps), 0, textOf(first.out));
+  assert.ok(w.cp().held && w.cp().question, 'held with a question');
+  return w;
+};
+
+test('a held item in a repository the token gate leaves out is not resumed', async (t) => {
+  const w = await hubHeldWorld(t);
+  fs.rmSync(paths.tokenFile(w.dir, 'github.com', W.SLUG)); // the world's own token stays good: only the gate stops it
+  const base = issueReads(w);
+  const events = w.events().length;
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(issueReads(w), base, 'not resumed');
+  assert.strictEqual(w.events().length, events, 'no event within the 90 s');
+});
+
+test('one github.com token file run out: the loop leaves the repository out, and the item is resumed only once a token with another expiry comes', async (t) => {
+  const w = await hubHeldWorld(t);
+  const launches = w.launchCount;
+  // the item's own credential wait, kept with the failed expiry of the github.com file (credentialHold reads the client's host)
+  const failed = new Date(w.now + 60 * 1000).toISOString();
+  writeComToken(w.dir, W.SLUG, w.now, { expiresAt: failed });
+  eventsModule.startWait({
+    dir: w.dir, scope: `setup:${W.SLUG}#7`, now: () => new Date(w.now), account: 'primary', record: { failedExpiresAt: failed },
+    event: { kind: 'waiting', repo: W.SLUG, item: 7, reason: 'setup', cause: 'credential', agent: 'silent', text: `GitHub refused the token for ${W.SLUG}` },
+  });
+  const base = issueReads(w);
+  const seen = [];
+  const tried = [];
+  const c = loopCli(w, {
+    createGithub: () => ({ ...w.github, host: 'github.com' }),
+    onSleep: (cc, n) => {
+      seen.push(issueReads(w) - base);
+      tried.push(cc.out.some((l) => l.includes(`GitHub refused the token for ${W.SLUG}`))); // a run of the item says its held wait
+
+      if (n === 2) writeComToken(w.dir, W.SLUG, w.now, { token: SECOND_HUB_TOKEN });
+      return n > 2 ? 'stop' : null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(seen.slice(0, 2), [0, 0], 'left out while the file holds the run-out token');
+  assert.deepStrictEqual(tried.slice(0, 2), [false, false], `the item is not run while its repository is left out: ${textOf(c.out)}`);
+  assert.ok(seen[2] > 0, `resumed once another expiry came: ${JSON.stringify(seen)}`);
+  assert.strictEqual(w.launchCount, launches, 'no worker');
+});
+
+// ---- #6457 review fixes, round 2: the token gate's text, a refused backlog read, a changed reason ----
+
+const { chmodDenialSkip } = require('../../helpers/root');
+const gateEvents = (dir) => {
+  const file = path.join(dir, 'events.jsonl');
+  return fs.existsSync(file) ? readText(file).split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+};
+const hubUnreachableEntry = (ms) => ({ state: 'hub-unreachable', since: new Date(ms).toISOString(), at: new Date(ms).toISOString() });
+
+test('an identity file that cannot be read: the wait\'s event and waiting.json carry no path of the engine folder', chmodDenialSkip('root reads any file'), (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const dir = engineDir(t, ['acme/a']);
+  const file = paths.identityFile(dir);
+  fs.writeFileSync(file, '{}', { mode: 0o600 });
+  fs.chmodSync(file, 0o000);
+  t.after(() => { try { fs.chmodSync(file, 0o600); } catch { /* the folder was removed first */ } });
+  const lines = [];
+  const gate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
+  assert.deepStrictEqual([...gate.pass(['acme/a'])], ['acme/a']);
+  const [ev] = gateEvents(dir);
+  assert.ok(ev.text.startsWith("github-identity.json in the engine's folder does not validate (cannot be read"), ev.text);
+  const kept = readText(path.join(dir, 'waiting.json'));
+  // the fs error names the file by its absolute path; a 120-character cut may leave only the start of the folder
+  // mutation: the event text not scrubbed -> the folder's start is in both
+  for (const root of new Set([dir, fs.realpathSync(dir)])) {
+    assert.ok(!ev.text.includes(root.slice(0, 12)), ev.text);
+    assert.ok(!kept.includes(root.slice(0, 12)), kept);
+  }
+  assert.strictEqual(lines.length, 1, lines.join(' | '));
+  assert.ok(lines[0].startsWith("waiting (setup): github-identity.json in the engine's folder does not validate (cannot be read"), lines[0]);
+});
+
+test('hub: GitHub refusing the token on the backlog read is one credential wait, not a note; the repository stays out while that token is the file\'s, and is read again once a token with another expiry comes', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  writeComToken(dir, A, c.ms);
+  const failed = new Date(c.ms + 60 * 60 * 1000).toISOString(); // writeComToken's expiry
+  const text = `GitHub refused a call the six permissions do not cover (403, repos/${A}/contents/${CARD_PATH}). This is a defect of the engine: report it. The item waits at its checkpoint.`;
+  const f = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: [iss(1, SHAPED)] } });
+  let refuse = true;
+  let reads = 0;
+  const github = {
+    ...f.github,
+    fileAtMain: (slug, p) => {
+      reads += 1;
+      if (refuse) throw new claimModule.NoCredentialError(null, { text, agent: 'ok', failedExpiresAt: failed, refused: true });
+      return f.github.fileAtMain(slug, p);
+    },
+  };
+  const lines = [];
+  const tokenGate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
+  const pass = () => loop.listPass({ github, dir, grants: new Map(), tokenGate });
+
+  // mutation: listCandidates keeping the note for a NoCredentialError -> a note and no wait
+  const first = pass();
+  assert.deepStrictEqual([first.list.items, [...first.list.notes.keys()], [...first.skip], reads], [[], [], [A], 1]);
+  assert.deepStrictEqual(gateEvents(dir).map((e) => [e.kind, e.repo, e.item, e.reason, e.cause, e.agent, e.text]), [['waiting', A, null, 'setup', 'credential', 'ok', text]]);
+  assert.strictEqual(eventsModule.readWaiting(dir)[CREDENTIAL_SCOPE(A)].failedExpiresAt, failed);
+  assert.deepStrictEqual(lines, [`waiting (setup): ${text}`]);
+
+  // mutation: the gate ending the wait for any usable token -> the repository read again and its wait ended here
+  const second = pass();
+  assert.deepStrictEqual([second.list.items, [...second.list.notes.keys()], [...second.skip], reads], [[], [], [A], 1], 'left out: the same token is the file\'s');
+  assert.strictEqual(gateEvents(dir).length, 1, 'no second event');
+  assert.ok(CREDENTIAL_SCOPE(A) in eventsModule.readWaiting(dir), 'the wait stays open');
+
+  refuse = false;
+  writeComToken(dir, A, c.ms, { token: SECOND_HUB_TOKEN, expiresAt: new Date(c.ms + 2 * 60 * 60 * 1000).toISOString() });
+  const third = pass();
+  assert.deepStrictEqual([third.list.items.map((i) => `${i.repo}#${i.number}`), [...third.skip], reads], [[`${A}#1`], [], 2]);
+  assert.deepStrictEqual(eventsModule.readWaiting(dir), {}, 'another token ended the wait');
+  assert.strictEqual(lines.length, 1, lines.join(' | '));
+});
+
+test('keychain: GitHub refusing the fixed token on the backlog read is a credential wait with no agent, and the repository stays out for the run; a keychain with no item stays a note', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const text = "GitHub refused the keychain's fixed token (claude-tweaks-engine-github) at 07:00 (401). Store a token GitHub accepts there; the step is tried again once the engine has been started again.";
+  const f = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: [iss(1, SHAPED)] } });
+  let thrown = () => new claimModule.NoCredentialError(null, { text, refused: true });
+  let reads = 0;
+  const github = { ...f.github, fileAtMain: () => { reads += 1; throw thrown(); } };
+  const lines = [];
+  const tokenGate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'fixed' });
+  const pass = () => loop.listPass({ github, dir, grants: new Map(), tokenGate });
+
+  // mutation: listCandidates keeping the note for a NoCredentialError -> a note and no wait
+  const first = pass();
+  assert.deepStrictEqual([[...first.list.notes.keys()], [...first.skip], reads], [[], [A], 1]);
+  const evs = gateEvents(dir);
+  assert.deepStrictEqual(evs.map((e) => [e.kind, e.repo, e.reason, e.cause, e.text]), [['waiting', A, 'setup', 'credential', text]]);
+  assert.ok(!('agent' in evs[0]), JSON.stringify(evs[0]));
+  assert.deepStrictEqual(lines, [`waiting (setup): ${text}`]);
+  const second = pass();
+  assert.deepStrictEqual([[...second.list.notes.keys()], [...second.skip], reads, gateEvents(dir).length], [[], [A], 1, 1], 'out for the run: no read, no second event');
+
+  // a token that could not be read is no refusal: the note, as loopMayTake hands it to the item runner
+  const other = engineDir(t, [A]);
+  thrown = () => new claimModule.NoCredentialError('the keychain has no item', { noItem: true });
+  const gate2 = loop.makeTokenGate({ dir: other, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'fixed' });
+  const r = loop.listPass({ github, dir: other, grants: new Map(), tokenGate: gate2 });
+  assert.deepStrictEqual([[...r.list.notes.keys()], [...r.skip], gateEvents(other)], [[A], [], []]);
+});
+
+test('a changed reason for no token ends the open wait and writes and prints the new one; the same reason again writes nothing', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const A = 'acme/a';
+  const dir = engineDir(t, [A]);
+  writeReport(dir, c.ms - 1000, { [A]: hubUnreachableEntry(c.ms - 60 * 1000) });
+  const lines = [];
+  const gate = loop.makeTokenGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary', host: 'github.com', tokenKind: 'hub' });
+  gate.pass([A]);
+  writeReport(dir, c.ms - 500, { [A]: notEnrolled(c.ms - 30 * 1000) });
+  // mutation: startWait alone (same reason and cause) -> one event, one line, the old words in waiting.json
+  gate.pass([A]);
+  gate.pass([A]);
+  const evs = gateEvents(dir);
+  assert.deepStrictEqual(evs.map((e) => [e.kind, e.cause, e.agent]), [['waiting', 'credential', 'hub-unreachable'], ['waiting', 'credential', 'refused']]);
+  assert.ok(evs[1].text.includes('the repository is not enrolled on the hub'), evs[1].text);
+  assert.deepStrictEqual(eventsModule.readWaiting(dir)[CREDENTIAL_SCOPE(A)].event.text, evs[1].text);
+  assert.deepStrictEqual(lines, evs.map((e) => `waiting (setup): ${e.text}`));
 });

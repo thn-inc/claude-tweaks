@@ -29,6 +29,7 @@ guards · read these with the bar; none of them is in the median
 
 small items merged in the period, by lane     engine 0 · v6 session lane 2
 named by the maintainer, not counted above    0 items, median —
+credential waits: not measured, the loop took no item under the hub's identity
 
 events read 16 · malformed 0 · of an unknown kind 0
 points are worked out here only, from the events' tokens and weights.json; the baseline is not shown on the hub

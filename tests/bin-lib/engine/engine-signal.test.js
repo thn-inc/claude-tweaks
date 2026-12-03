@@ -68,6 +68,15 @@ for (const [name, where, git] of [
   });
 }
 
+test('a real Ctrl-C during the hub token wait of engine once: exit 130, the lock is released, no item is tried', { skip }, async (t) => {
+  const r = await signalled(t, 'token');
+  assert.strictEqual(r.sent, true);
+  assert.deepStrictEqual([r.status, r.code], [130, 130], JSON.stringify(r));
+  assert.strictEqual(r.lock, false, 'a sibling engine once must not hand its item to a dead process');
+  assert.deepStrictEqual([r.launches, r.triedEight, r.kinds], [0, false, []]);
+  assert.ok(r.lines.some((l) => l.includes('waiting for a GitHub token')), JSON.stringify(r.lines));
+});
+
 test('a real hangup is a stop like the others: exit 129, the lock is released, nothing more is started', { skip }, async (t) => {
   const r = await signalled(t, 'clone', { signal: 'SIGHUP' });
   assert.deepStrictEqual([r.sent, r.status, r.code], [true, 129, 129], JSON.stringify(r));

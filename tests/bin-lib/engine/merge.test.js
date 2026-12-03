@@ -12,6 +12,7 @@ const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { readWaiting } = require(path.join(LIB, 'engine', 'events'));
 const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
+const { PUSH_REFUSED_SUFFIX } = require(path.join(LIB, 'engine', 'item-state'));
 const os = require('node:os');
 const { world, runWith, cliDeps, cardText, MACHINE_ID } = require('./engine-world');
 const engine = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engine.js'));
@@ -1049,6 +1050,11 @@ test('a merge answer that cannot be carried out posts no "Carried out" and keeps
     const exec = (file, args, o) => (file === 'git' && args.includes('push') ? { code: 1, signal: null, stdout: '', stderr: 'remote: refused', error: 'exited with 1' } : w.exec(file, args, o));
     const r = await go(w, { deps: { exec } });
     assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+    // AC14: the refused push's wait (answers.js carryMerge) ends with the suffix, in the event and the line
+    const ev = w.events().filter((e) => e.kind === 'waiting' && e.reason === 'setup').pop();
+    assert.ok(ev.text.endsWith(PUSH_REFUSED_SUFFIX), ev.text);
+    const line = w.lines.find((l) => l.includes('waiting (setup): '));
+    assert.ok(line && line.trimEnd().endsWith(PUSH_REFUSED_SUFFIX), w.lines.join(' | '));
     assert.deepStrictEqual([replies(w), decisions(w), w.cp().held.reason, Boolean(w.cp().question)], [[], [], 'guarded-file', true]);
     assert.strictEqual(w.pulls.get(PR).state, 'closed');
     const again = await go(w);

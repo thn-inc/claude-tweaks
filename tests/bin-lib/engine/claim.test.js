@@ -262,7 +262,7 @@ test('releaseClaim writes a tombstone conditional on the sha and removes the lab
   assert.deepStrictEqual(w.labels[w.labels.length - 1], { method: 'DELETE', number: 7, label: 'bot:in-progress' });
 });
 
-test('releaseClaim returns its failures, naming the one-year TTL, and never throws; it never releases a claim that is not the engine\'s', () => {
+test('releaseClaim returns its failures, naming the one-year TTL, and throws only NoCredentialError; it never releases a claim that is not the engine\'s', () => {
   let w = world();
   w.seed(7, liveClaim('2026-11-30T100000-spec-1'));
   let r = claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0, host: HOST });
@@ -274,8 +274,9 @@ test('releaseClaim returns its failures, naming the one-year TTL, and never thro
   w.hook = (a) => (a.includes('PUT') ? bad('HTTP 502 Bad Gateway') : null);
   r = claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0, host: HOST });
   assert.deepStrictEqual([r.ok, /8760-hour/.test(r.detail)], [false, true]);
+  // no credential is the setup's fault, not a release that failed: it goes on up for the caller's credential wait (#6457)
   w = world({ token: null });
-  assert.strictEqual(claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0, host: HOST }).ok, false);
+  assert.throws(() => claim.releaseClaim({ github: gh(w), slug: SLUG, number: 7, runId: 'x', reason: 'done', now: T0, host: HOST }), (err) => err.name === 'NoCredentialError');
 });
 
 test('releaseClaim never tombstones a live engine claim of another machine, nor one of another issue, nor with no host', () => {
@@ -518,8 +519,8 @@ test('issue() reads gh\'s own line on stderr as text only when stdout holds no e
     const e = issueError(answering(world(), gql(stdout, 'gh: HTTP 502 Bad Gateway')));
     assert.deepStrictEqual([e.status, e.failure], [null, 'network-failure'], JSON.stringify(stdout));
   }
-  const e3 = issueError(answering(world(), gql({ message: 'Bad credentials', status: '401' }, 'gh: Bad credentials (HTTP 401)')));
-  assert.deepStrictEqual([e3.status, e3.failure], [401, 'permission-denied']);
+  // a 401 is the credential fault (AC17 wins over AC1: one fault wherever it falls)
+  assert.throws(() => gh(answering(world(), gql({ message: 'Bad credentials', status: '401' }, 'gh: Bad credentials (HTTP 401)'))).issue(SLUG, 7), (e) => e.name === 'NoCredentialError');
   const e4 = issueError(answering(world(), { code: null, signal: null, stdout: '', stderr: '', error: 'ENOENT' }));
   assert.strictEqual(e4.failure, 'gh-absent');
 });
@@ -586,7 +587,10 @@ test('listBranches returns the names under a prefix without refs/heads/', () => 
 test('with child_process\'s start functions replaced by ones that throw, the reads and the claim run through the fake exec, each gh call carrying GH_TOKEN', () => {
   const names = ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork'];
   const saved = Object.fromEntries(names.map((n) => [n, cp[n]]));
-  const clear = () => { for (const k of Object.keys(require.cache)) if (k.startsWith(LIB)) delete require.cache[k]; };
+  const inLib = (k) => k.startsWith(LIB);
+  // the evicted modules are put back after, so a later lazy require loads the instances the rest of this file holds
+  const stash = Object.keys(require.cache).filter(inLib).map((k) => [k, require.cache[k]]);
+  const clear = () => { for (const k of Object.keys(require.cache)) if (inLib(k)) delete require.cache[k]; };
   try {
     for (const n of names) cp[n] = () => { throw new Error(`the engine started a process itself: ${n}`); };
     clear();
@@ -604,6 +608,7 @@ test('with child_process\'s start functions replaced by ones that throw, the rea
   } finally {
     for (const n of names) cp[n] = saved[n];
     clear();
+    for (const [k, m] of stash) require.cache[k] = m;
   }
 });
 
@@ -636,4 +641,622 @@ test('exec.run: never throws, never inherits stdin, reports the exit and the fai
   assert.strictEqual(runE(node, ['-e', 'process.stdout.write(process.cwd())'], { cwd: __dirname }).stdout, __dirname);
   const big = runE(node, ['-e', 'process.stdout.write("x".repeat(5000))'], { maxBuffer: 100 });
   assert.notStrictEqual(big.error, null);
+});
+
+// The hub credential (#6457): the client picks its token before every call, from the hub's token file of its one repository
+// or from the keychain, as github-identity.json in the engine's folder says.
+const fs = require('node:fs');
+const os = require('node:os');
+const { readText } = require('../../helpers/read-skill');
+const { chmodDenialSkip } = require('../../helpers/root');
+const identity = require(path.join(LIB, 'engine', 'identity'));
+const paths = require(path.join(LIB, 'engine', 'paths'));
+const pulls = require(path.join(LIB, 'engine', 'pulls'));
+const ws = require(path.join(LIB, 'engine', 'workspace'));
+
+const WIN = process.platform === 'win32';
+const HUB_TOKEN = 'example-hub-token-not-real-0001';
+const HUB_TOKEN_2 = 'example-hub-token-not-real-0002';
+const HUB_NOW = Date.parse('2026-12-09T12:00:00Z');
+const HUB_HOST = 'github.com';
+const b64Of = (t) => Buffer.from(`x-access-token:${t}`).toString('base64');
+const EXAMPLES = path.join(LIB, '..', '..', 'engine', 'examples');
+const example = (name) => JSON.parse(readText(path.join(EXAMPLES, name)));
+const hubDirs = [];
+test.after(() => { for (const d of hubDirs) fs.rmSync(d, { recursive: true, force: true }); });
+const hubTmp = () => { const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-claim-hub-'))); hubDirs.push(d); return d; };
+
+const tokenObject = (extra = {}) => ({
+  ...example('github-token.json'), host: HUB_HOST, repo: SLUG, login: 'example-app[bot]', token: HUB_TOKEN, expiresAt: '2026-12-09T13:00:00Z', ...extra,
+});
+// Writes the token file of `slug`; `text` replaces the JSON, `change` edits the object first.
+function writeTokenFile(dir, { slug = SLUG, change = (o) => o, text, mode = 0o600, ...extra } = {}) {
+  const file = paths.tokenFile(dir, HUB_HOST, slug);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text !== undefined ? text : JSON.stringify(change(tokenObject({ repo: slug, ...extra }))), { mode });
+  fs.chmodSync(file, mode);
+  return file;
+}
+const writeIdentityFile = (dir) => fs.writeFileSync(paths.identityFile(dir), JSON.stringify(example('github-identity.json')), { mode: 0o600 });
+
+// A client over a temp engine folder and a recording exec that answers gh and git and throws on any other process (the
+// keychain's /usr/bin/security among them). `token`: the token file's token, `file`: its other fields or null for no file,
+// `identity`: false for no github-identity.json (the keychain chosen).
+function hubClient({ token = HUB_TOKEN, file = {}, identity: chosen = true, slug = SLUG, answer = null } = {}) {
+  const dir = hubTmp();
+  if (chosen) writeIdentityFile(dir);
+  fs.writeFileSync(path.join(dir, 'repositories.json'), JSON.stringify([SLUG, 'acme/gadgets']));
+  if (file !== null) writeTokenFile(dir, { token, ...file });
+  const calls = [];
+  const exec = (f, args, o = {}) => {
+    calls.push({ file: f, args, env: o.env });
+    if (f === 'gh') {
+      const a = args.slice(3);
+      const hooked = answer && answer(a, o);
+      if (hooked) return hooked;
+      if (a[0] === 'user') return ok(JSON.stringify({ login: 'from-the-user-call' }));
+      return ok('{}');
+    }
+    if (f === 'git') return ok('');
+    throw new Error(`unexpected ${f} ${args.join(' ')}`);
+  };
+  const github = claim.createGithub({ exec, env: {}, platform: 'darwin', host: HUB_HOST, slug, dir, now: () => new Date(HUB_NOW) });
+  return { dir, calls, exec, github };
+}
+const thrown = (fn) => { try { fn(); } catch (err) { return err; } return null; };
+
+test('AC1.1, AC1.2: with no identity file no file under github-tokens/ is read and every call carries the keychain token', () => {
+  const dir = hubTmp();
+  writeTokenFile(dir); // a valid hub token, planted: the keychain is chosen, so it must not be read
+  const w = world();
+  w.issues.set(`${SLUG}#7`, { number: 7, title: 'T', body: '', state: 'OPEN', labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } });
+  const g = claim.createGithub({ exec: w.exec, env: {}, platform: 'darwin', host: HUB_HOST, slug: SLUG, dir, now: () => new Date(HUB_NOW) });
+  const seen = [];
+  const saved = { readFileSync: fs.readFileSync, lstatSync: fs.lstatSync };
+  fs.readFileSync = function (p, ...rest) { seen.push(String(p)); return saved.readFileSync.call(this, p, ...rest); };
+  fs.lstatSync = function (p, ...rest) { seen.push(String(p)); return saved.lstatSync.call(this, p, ...rest); };
+  try {
+    g.api(['repos/acme/widgets/issues/7/labels']);
+    g.issue(SLUG, 7);
+    g.gitEnv();
+  } finally {
+    Object.assign(fs, saved);
+  }
+  assert.ok(seen.length > 0, 'the identity file was looked for'); // the control: the wrapper sees the reads
+  assert.deepStrictEqual(seen.filter((p) => p.includes('github-tokens')), []);
+  const ghCalls = w.calls.filter((c) => c.file === 'gh');
+  assert.strictEqual(ghCalls.length, 2);
+  for (const c of ghCalls) assert.strictEqual(c.env.GH_TOKEN, TOKEN);
+  assert.strictEqual(g.source(), 'keychain');
+  assert.strictEqual(w.calls.filter((c) => c.file === '/usr/bin/security').length, 1); // read once per process
+});
+
+test('AC2.1, AC2.2, AC2.3: the hub\'s token reaches gh in the env and git in GIT_CONFIG_*, in no argv, with no security call', () => {
+  const h = hubClient();
+  assert.strictEqual(h.github.source(), 'hub');
+  h.github.api(['repos/acme/widgets/issues/7/labels']);
+  const e = h.github.gitEnv();
+  const gh1 = h.calls.find((c) => c.file === 'gh');
+  assert.strictEqual(gh1.env.GH_TOKEN, HUB_TOKEN);
+  assert.strictEqual(gh1.env.GH_HOST, HUB_HOST);
+  assert.strictEqual(e.GIT_CONFIG_KEY_0, `http.https://${HUB_HOST}/.extraheader`);
+  const header = /^Authorization: Basic (.+)$/.exec(e.GIT_CONFIG_VALUE_0);
+  assert.ok(header, e.GIT_CONFIG_VALUE_0);
+  assert.strictEqual(Buffer.from(header[1], 'base64').toString('utf8'), `x-access-token:${HUB_TOKEN}`);
+  for (const c of h.calls) assert.ok(![c.file, ...c.args].join('\u0000').includes(HUB_TOKEN), `argv of ${c.file} carries the token`);
+  assert.deepStrictEqual(h.calls.filter((c) => c.file === '/usr/bin/security'), []);
+  // a local call's environment carries no credential and picks nothing: it works with no token file at all
+  const local = hubClient({ file: null }).github.gitEnv({ remote: false });
+  assert.deepStrictEqual(Object.keys(local).filter((k) => k.startsWith('GIT_')), ['GIT_TERMINAL_PROMPT']);
+});
+
+const HUB_CLOSED = [
+  ['AC3.1', 'missing', () => {}],
+  ['AC3.2', 'unparseable', (d) => writeTokenFile(d, { text: '{' })],
+  ['AC3.3', 'other-repository', (d) => writeTokenFile(d, { change: (o) => ({ ...o, repo: 'acme/gadgets' }) })],
+  ['AC3.4', 'no-login', (d) => writeTokenFile(d, { change: (o) => { delete o.login; return o; } })],
+  ['AC3.5', 'mode', (d) => writeTokenFile(d, { mode: 0o644 }), WIN],
+  ['AC3.6', 'expiring', (d) => writeTokenFile(d, { expiresAt: '2026-12-09T12:01:30Z' })],
+  ['AC3.7', 'beyond', (d) => writeTokenFile(d, { change: (o) => ({ ...o, permissions: { ...o.permissions, administration: 'write' } }) })],
+  ['AC3.8', 'other-host', (d) => writeTokenFile(d, { change: (o) => ({ ...o, host: 'acme.ghe.com' }) })],
+];
+test('AC3.1, AC3.2, AC3.3, AC3.4, AC3.5, AC3.6, AC3.7, AC3.8: with the hub chosen each refusal throws NoCredentialError before any child starts, with its own words', async (t) => {
+  for (const [ac, reason, arrange, skip] of HUB_CLOSED) {
+    await t.test(`${ac} ${reason}`, { skip: skip && 'file modes are POSIX' }, () => {
+      const h = hubClient({ file: null });
+      arrange(h.dir);
+      const want = identity.tokenFor(h.dir, { host: HUB_HOST, slug: SLUG, now: HUB_NOW }).none;
+      assert.strictEqual(want.reason, reason);
+      for (const call of [() => h.github.api(['repos/acme/widgets/issues/7/labels']), () => h.github.issue(SLUG, 7), () => h.github.gitEnv(), () => h.github.token(), () => h.github.listBranches(SLUG, 'item/')]) {
+        const err = thrown(call);
+        assert.ok(err instanceof claim.NoCredentialError, `${reason}: ${err && err.message}`);
+        assert.strictEqual(err.message, want.text);
+        assert.strictEqual(err.agent, want.agent);
+        assert.strictEqual(err.noItem, false);
+        if (reason === 'expiring') assert.strictEqual(err.failedExpiresAt, '2026-12-09T12:01:30Z');
+      }
+      assert.deepStrictEqual(h.calls, []);
+    });
+  }
+});
+
+test('AC4.1: a token file replaced between two calls is used by the second, and scrub hides both tokens', () => {
+  const h = hubClient();
+  h.github.api(['repos/acme/widgets/issues/7/labels']);
+  writeTokenFile(h.dir, { token: HUB_TOKEN_2 });
+  h.github.api(['repos/acme/widgets/issues/7/labels']);
+  assert.deepStrictEqual(h.calls.map((c) => c.env.GH_TOKEN), [HUB_TOKEN, HUB_TOKEN_2]);
+  assert.strictEqual(h.github.scrub(`a ${HUB_TOKEN} b ${HUB_TOKEN_2}`), 'a *** b ***');
+  assert.strictEqual(h.github.scrub(`${b64Of(HUB_TOKEN)} ${encodeURIComponent(HUB_TOKEN_2)}`), '*** ***');
+});
+
+test('AC5.1, AC5.2: on the hub path login() is the file\'s login and no user call is made; on the keychain path the user call is made', () => {
+  const h = hubClient();
+  assert.strictEqual(pulls.viewerLogin(h.github, SLUG), 'example-app[bot]');
+  assert.strictEqual(h.github.login(), 'example-app[bot]');
+  assert.deepStrictEqual(h.calls, []);
+  const k = hubClient({ identity: false, file: {} });
+  const w = world();
+  w.hook = (a) => (a[0] === 'user' ? ok(JSON.stringify({ login: 'keychain-bot' })) : null);
+  const g = claim.createGithub({ exec: w.exec, env: {}, platform: 'darwin', host: HUB_HOST, slug: SLUG, dir: k.dir, now: () => new Date(HUB_NOW) });
+  assert.strictEqual(pulls.viewerLogin(g, SLUG), 'keychain-bot');
+  assert.strictEqual(g.login(), 'keychain-bot'); // cached per client
+  assert.deepStrictEqual(w.calls.filter((c) => c.file === 'gh').map((c) => c.args.slice(3)), [['user']]);
+  // a user answer with no login is a named GithubError
+  const w2 = world();
+  w2.hook = (a) => (a[0] === 'user' ? ok('{}') : null);
+  const err = thrown(() => claim.createGithub({ exec: w2.exec, env: {}, platform: 'darwin', host: HUB_HOST, slug: SLUG }).login());
+  assert.ok(err instanceof claim.GithubError);
+  assert.strictEqual(err.message, 'the engine\'s own account: GitHub reported no login');
+});
+
+test('AC16.1: a token file lacking checks is used for the call', () => {
+  const h = hubClient({ file: { change: (o) => { const p = { ...o.permissions }; delete p.checks; return { ...o, permissions: p }; } } });
+  assert.strictEqual(h.github.api(['repos/acme/widgets/issues/7/labels']).failure, null);
+  assert.strictEqual(h.calls[0].env.GH_TOKEN, HUB_TOKEN);
+});
+
+test('AC21.1: a client made for acme/widgets refuses a call naming acme/gadgets before any child starts, on both paths', () => {
+  for (const chosen of [true, false]) {
+    const h = hubClient({ identity: chosen });
+    const other = 'repository: this client is for acme/widgets; the call names acme/gadgets';
+    for (const call of [
+      () => h.github.api(['repos/acme/gadgets/issues/1']),
+      () => h.github.api(['/repos/acme/gadgets/issues/1']), // gh accepts the leading slash
+      () => h.github.api(['--method', 'POST', 'repos/acme/gadgets/issues', '-f', 'title=x', '-f', 'body=y']),
+      () => h.github.api(['graphql', '-f', 'query=q', '-f', 'owner=acme', '-f', 'name=gadgets']),
+      () => h.github.issue('acme/gadgets', 1),
+      () => h.github.defaultBranch('acme/gadgets'),
+      () => h.github.fileAtMain('acme/gadgets', 'a.md'),
+      () => h.github.listBranches('acme/gadgets', 'item/'),
+    ]) {
+      const err = thrown(call);
+      assert.ok(err instanceof claim.GithubError, String(err && err.message));
+      assert.strictEqual(err.message, other);
+    }
+    assert.deepStrictEqual(h.calls, [], `identity ${chosen}`);
+  }
+  const h = hubClient();
+  // through `for`, the call goes to a client of acme/gadgets, with acme/gadgets's token
+  writeTokenFile(h.dir, { slug: 'acme/gadgets', token: HUB_TOKEN_2 });
+  assert.strictEqual(h.github.for('acme/gadgets'), h.github.for('acme/gadgets'));
+  assert.strictEqual(h.github.for(SLUG), h.github);
+  h.github.for('acme/gadgets').api(['repos/acme/gadgets/issues/1']);
+  assert.deepStrictEqual(h.calls.map((c) => c.env.GH_TOKEN), [HUB_TOKEN_2]);
+});
+
+test('#6457 final review: on the keychain path another repository goes through its own client, and the keychain is read once per process by every client and router', () => {
+  const w = world();
+  const g = claim.createGithub({ exec: w.exec, env: {}, platform: 'darwin', host: HUB_HOST, slug: SLUG, dir: hubTmp(), now: () => new Date(HUB_NOW) });
+  assert.strictEqual(thrown(() => g.api(['repos/acme/gadgets/issues/1/labels'])).message, 'repository: this client is for acme/widgets; the call names acme/gadgets');
+  assert.strictEqual(g.api(['repos/acme/widgets/issues/1/labels']).failure, null);
+  assert.strictEqual(g.for('acme/gadgets').api(['repos/acme/gadgets/issues/1/labels']).failure, null);
+  const dir = hubTmp();
+  const router = claim.routeGithub({ host: HUB_HOST, make: (slug) => claim.createGithub({ exec: w.exec, env: {}, platform: 'darwin', host: HUB_HOST, slug, dir, now: () => new Date(HUB_NOW) }) });
+  for (const slug of [SLUG, 'acme/gadgets', 'acme/sprockets']) router.api([`repos/${slug}/issues/1/labels`]);
+  const ghCalls = w.calls.filter((c) => c.file === 'gh');
+  assert.strictEqual(ghCalls.length, 5);
+  for (const c of ghCalls) assert.strictEqual(c.env.GH_TOKEN, TOKEN);
+  assert.strictEqual(w.calls.filter((c) => c.file === '/usr/bin/security').length, 1);
+});
+
+test('repoOfArgs finds the repository after a flag\'s value', () => {
+  assert.strictEqual(claim.repoOfArgs(['--method', 'POST', 'repos/acme/gadgets/issues']), 'acme/gadgets');
+  assert.strictEqual(claim.repoOfArgs(['-X', 'PATCH', '-H', 'Accept: x', 'repos/acme/gadgets/issues/1']), 'acme/gadgets');
+  assert.strictEqual(claim.repoOfArgs(['repos/acme/gadgets/contents/a.md?ref=trunk']), 'acme/gadgets');
+  assert.strictEqual(claim.repoOfArgs(['repos/acme/gadgets', '-q', '.default_branch']), 'acme/gadgets');
+  assert.strictEqual(claim.repoOfArgs(['/repos/acme/gadgets/issues/1']), 'acme/gadgets');
+  assert.strictEqual(claim.repoOfArgs(['graphql', '-f', 'query=q', '-F', 'owner=acme', '-f', 'name=gadgets', '-F', 'number=3']), 'acme/gadgets');
+  assert.strictEqual(claim.repoOfArgs(['graphql', '-f', 'query=q', '-f', 'owner=acme']), null);
+  assert.strictEqual(claim.repoOfArgs(['user']), null);
+  assert.strictEqual(claim.repoOfArgs(['search/issues?q=x']), null);
+  const made = [];
+  const router = claim.routeGithub({ host: HUB_HOST, make: (slug) => { made.push(slug); return { api: (args) => ({ slug, args }) }; } });
+  assert.strictEqual(router.api(['--method', 'POST', 'repos/acme/gadgets/issues', '-f', 'title=x']).slug, 'acme/gadgets');
+  assert.deepStrictEqual(made, ['acme/gadgets']);
+});
+
+test('a router makes one client per repository and sends each call to the client of the repository it names; a call naming no repository on the hub path is NoCredentialError', () => {
+  const dir = hubTmp();
+  writeIdentityFile(dir);
+  fs.writeFileSync(path.join(dir, 'repositories.json'), JSON.stringify([SLUG, 'acme/gadgets']));
+  writeTokenFile(dir, { slug: SLUG, token: HUB_TOKEN });
+  writeTokenFile(dir, { slug: 'acme/gadgets', token: HUB_TOKEN_2 });
+  const calls = [];
+  const exec = (f, args, o = {}) => {
+    calls.push({ file: f, args, env: o.env });
+    if (f !== 'gh') throw new Error(`unexpected ${f} ${args.join(' ')}`);
+    if (args[3] === 'graphql') return ok(JSON.stringify({ data: { repository: { issue: { number: 1, title: '', body: '', state: 'OPEN', labels: { nodes: [] } } } } }));
+    return ok('trunk\n');
+  };
+  const made = [];
+  const router = claim.routeGithub({ host: HUB_HOST, make: (slug) => { made.push(slug); return claim.createGithub({ exec, env: {}, platform: 'darwin', host: HUB_HOST, slug, dir, now: () => new Date(HUB_NOW) }); } });
+  assert.strictEqual(router.host, HUB_HOST);
+  router.api(['repos/acme/widgets/issues/7/labels']);
+  router.issue('acme/gadgets', 1);
+  router.defaultBranch('acme/widgets');
+  router.listBranches('acme/gadgets', 'item/');
+  assert.strictEqual(router.login('acme/gadgets'), 'example-app[bot]');
+  assert.strictEqual(router.for('acme/widgets'), router.for('acme/widgets'));
+  assert.deepStrictEqual(made, ['acme/widgets', 'acme/gadgets']); // one client per repository
+  assert.deepStrictEqual(calls.map((c) => c.env.GH_TOKEN), [HUB_TOKEN, HUB_TOKEN_2, HUB_TOKEN, HUB_TOKEN_2]);
+  // a call that names no repository (Review Focus 1): no keychain read, no child, the hub's own words
+  const before = calls.length;
+  for (const call of [() => router.api(['user']), () => router.api(['search/issues?q=x']), () => router.token(), () => router.login()]) {
+    const err = thrown(call);
+    assert.ok(err instanceof claim.NoCredentialError, String(err && err.message));
+    assert.strictEqual(err.message, 'the GitHub call names no repository, and a token from the hub is good for one repository only');
+  }
+  assert.strictEqual(calls.length, before);
+  assert.deepStrictEqual(made, ['acme/widgets', 'acme/gadgets', null]);
+  assert.throws(() => router.gitEnv(), (e) => e instanceof claim.GithubError && e.message === 'repository: a router has no working copy');
+  assert.strictEqual(router.scrub(`${HUB_TOKEN} ${HUB_TOKEN_2}`), '*** ***');
+  // two files swapped, each naming the other (Review Focus 5): both refused, neither token is sent
+  writeTokenFile(dir, { slug: SLUG, change: (o) => ({ ...o, repo: 'acme/gadgets', token: HUB_TOKEN_2 }) });
+  writeTokenFile(dir, { slug: 'acme/gadgets', change: (o) => ({ ...o, repo: SLUG, token: HUB_TOKEN }) });
+  const n = calls.length;
+  for (const slug of [SLUG, 'acme/gadgets']) {
+    const err = thrown(() => router.api([`repos/${slug}/issues/1/labels`]));
+    assert.ok(err instanceof claim.NoCredentialError, slug);
+    assert.match(err.message, /cannot be used: it names another repository\./);
+  }
+  assert.strictEqual(calls.length, n);
+});
+
+// A real repository at `root/work` with one commit, a bare one it was pushed to, and the url the exec maps onto the bare one.
+function realRepo(root) {
+  const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const sh = (cwd, ...args) => {
+    const r = run('git', ['-c', 'user.name=Tester', '-c', 'user.email=tester@example.invalid', '-c', 'init.defaultBranch=trunk', '-c', 'commit.gpgsign=false', ...args], { cwd, env });
+    assert.strictEqual(r.code, 0, `git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const bare = path.join(root, 'remote.git');
+  fs.mkdirSync(bare);
+  sh(bare, 'init', '--bare');
+  const seed = path.join(root, 'seed');
+  fs.mkdirSync(seed);
+  sh(seed, 'init');
+  fs.writeFileSync(path.join(seed, 'a.txt'), 'a\n');
+  sh(seed, 'add', '-A');
+  sh(seed, 'commit', '-m', 'seed');
+  sh(seed, 'remote', 'add', 'origin', bare);
+  sh(seed, 'push', 'origin', 'trunk');
+  const url = `https://${HUB_HOST}/${SLUG}.git`;
+  const calls = [];
+  const exec = (f, args, o = {}) => {
+    calls.push({ file: f, args, env: o.env });
+    if (f !== 'git') throw new Error(`unexpected ${f} ${args.join(' ')}`);
+    return run(f, ['-c', `url.${bare}.insteadOf=${url}`, ...args], { ...o, env: { ...o.env, HOME: root } });
+  };
+  return { exec, calls, seed, sh };
+}
+
+test('a local git call through workspace never picks a token', () => {
+  const h = hubClient({ file: null }); // the hub chosen, no token file
+  const repo = realRepo(h.dir);
+  const head = repo.sh(repo.seed, 'rev-parse', 'HEAD');
+  assert.strictEqual(ws.headAt({ exec: repo.exec, github: h.github, workDir: repo.seed }), head);
+  assert.ok(repo.calls.length > 0);
+  for (const c of repo.calls) assert.ok(!('GIT_CONFIG_VALUE_0' in c.env));
+  assert.throws(() => h.github.gitEnv(), claim.NoCredentialError); // the control: a remote call would have refused
+});
+
+test('R15: the client keeps no token after a successful remote git call', () => {
+  const h = hubClient();
+  const repo = realRepo(h.dir);
+  const made = ws.create({ exec: repo.exec, github: h.github, slug: SLUG, itemDir: path.join(h.dir, 'items', 'widgets-7'), number: 7, run: 1, baseRef: 'trunk' });
+  const clone = repo.calls.find((c) => c.args.includes('clone'));
+  assert.strictEqual(clone.env.GIT_CONFIG_VALUE_0, `Authorization: Basic ${b64Of(HUB_TOKEN)}`); // the remote call carried it
+  fs.rmSync(paths.tokenFile(h.dir, HUB_HOST, SLUG));
+  // nothing the client holds names the token: the next pick reads the folder again and finds no file
+  const held = JSON.stringify(Object.entries(h.github).map(([k, v]) => [k, typeof v === 'function' ? null : v]));
+  assert.ok(!held.includes(HUB_TOKEN), held);
+  assert.throws(() => h.github.token(), claim.NoCredentialError);
+  assert.throws(() => h.github.gitEnv(), claim.NoCredentialError);
+  assert.strictEqual(ws.headAt({ exec: repo.exec, github: h.github, workDir: made.workDir }), made.base); // local calls go on
+  // gitEnv hands its pick back with the environment it made, out of the child's view
+  writeTokenFile(h.dir);
+  const e = h.github.gitEnv();
+  assert.strictEqual(e.picked.expiresAt, '2026-12-09T13:00:00Z');
+  assert.ok(!Object.keys(e).includes('picked'));
+});
+
+test('with the hub chosen off macOS every call is NoCredentialError with its own words, naming no keychain, and no child starts', () => {
+  const h = hubClient();
+  const g = claim.createGithub({ exec: h.exec, env: {}, platform: 'linux', host: HUB_HOST, slug: SLUG, dir: h.dir, now: () => new Date(HUB_NOW) });
+  for (const call of [() => g.api(['repos/acme/widgets/issues/7/labels']), () => g.issue(SLUG, 7), () => g.gitEnv(), () => g.token(), () => g.login()]) {
+    const err = thrown(call);
+    assert.ok(err instanceof claim.NoCredentialError, String(err && err.message));
+    assert.strictEqual(err.message, 'no GitHub credential: the engine uses a GitHub token on macOS only, this is linux');
+  }
+  assert.deepStrictEqual(h.calls, []);
+});
+
+test('the hub world\'s fake reads refuse another repository as the real client does, and pick the token for their own', (t) => {
+  const { world: hubWorld, SLUG: WORLD_SLUG } = require('./engine-world');
+  const w = hubWorld(t, { hub: true });
+  const other = 'repository: this client is for acme/widgets; the call names acme/gadgets';
+  for (const call of [() => w.github.issue('acme/gadgets', 7), () => w.github.fileAtMain('acme/gadgets', 'a.txt'), () => w.github.listBranches('acme/gadgets', 'item/')]) {
+    const err = thrown(call);
+    assert.ok(err instanceof claim.GithubError, String(err && err.message));
+    assert.strictEqual(err.message, other);
+  }
+  assert.deepStrictEqual(w.reads, []);
+  assert.strictEqual(w.github.issue(WORLD_SLUG, 7).number, 7); // the control: its own repository is read
+  w.expireToken();
+  assert.throws(() => w.github.issue(WORLD_SLUG, 7), (e) => e instanceof claim.NoCredentialError);
+});
+
+test('keychainHolds: exit 0 true, exit 44 false, anything else null, and never passes -w', () => {
+  const seen = [];
+  const answer = (r) => (f, args, o) => { seen.push({ f, args, env: o.env }); return r; };
+  assert.strictEqual(claim.keychainHolds({ exec: answer(ok('')), env: AMBIENT }), true);
+  assert.strictEqual(claim.keychainHolds({ exec: answer(bad('not found', 44)), env: {} }), false);
+  assert.strictEqual(claim.keychainHolds({ exec: answer(bad('locked', 36)), env: {} }), null);
+  assert.strictEqual(claim.keychainHolds({ exec: answer({ code: null, signal: null, stdout: '', stderr: '', error: 'ETIMEDOUT' }), env: {} }), null);
+  for (const s of seen) {
+    assert.strictEqual(s.f, '/usr/bin/security');
+    assert.deepStrictEqual(s.args, ['find-generic-password', '-s', 'claude-tweaks-engine-github']);
+  }
+  assert.ok(noAmbient(seen[0].env));
+});
+
+test('the keychain\'s exit 44 is NoCredentialError with noItem true, and its message is today\'s', () => {
+  const err = thrown(() => gh(world({ token: null })).token());
+  assert.ok(err instanceof claim.NoCredentialError);
+  assert.strictEqual(err.noItem, true);
+  assert.strictEqual(err.message, 'no GitHub credential: the keychain has no item; keychain service claude-tweaks-engine-github');
+  assert.strictEqual(thrown(() => gh(world({ token: '\n' })).token()).noItem, false);
+  assert.strictEqual(thrown(() => gh(world(), { platform: 'linux' }).token()).noItem, false);
+});
+
+test('KEYCHAIN_TEXT values are the storyboard\'s words', () => {
+  const k = claim.KEYCHAIN_TEXT;
+  assert.ok(Object.isFrozen(k) && Object.isFrozen(k.noIdentity));
+  assert.deepStrictEqual(k.noIdentity, [
+    'engine: no GitHub identity on this machine (docs/engine-setup.md lists what comes first). Either',
+    '  engine identity hub      tokens come from the Dispatch hub, brought by cc-router\'s agent',
+    '  or keep a fixed token in the keychain under claude-tweaks-engine-github (docs/engine-setup.md, "A machine with no hub")',
+  ]);
+  assert.strictEqual(k.chosenEmpty, 'github identity: the keychain. It holds no fixed token (claude-tweaks-engine-github), so the engine has no GitHub identity on this machine until one is stored there.');
+  assert.strictEqual(k.chosenHeld, 'github identity: the keychain. The engine uses its fixed token (claude-tweaks-engine-github).');
+  assert.strictEqual(k.holdsRefusal, 'engine: the keychain holds a fixed token (claude-tweaks-engine-github). A machine has one identity: remove that item first. The identity was not changed.');
+  assert.strictEqual(k.beside, 'setup: the keychain also holds a fixed token. It is not used. Remove it: it would become this machine\'s identity if the engine\'s folder were lost.');
+  assert.strictEqual(k.unused, 'github-tokens/ holds tokens from the hub, and the hub is not chosen on this machine. They are not used. Choose the hub with engine identity hub, or leave them: cc-router\'s agent removes each when it runs out.');
+  assert.strictEqual(k.fixed('example-app[bot]'), 'github: example-app[bot] · fixed token from the keychain');
+});
+
+test('Proof(auth): on the hub path the token is in no argv, no returned or thrown text, no other file of the engine folder, and the keychain is never asked', () => {
+  // every call but the labels read fails, echoing the token (and its header form) on stdout and stderr
+  const h = hubClient({ answer: (a) => (a[0] === 'repos/acme/widgets/issues/7/labels' ? null : { code: 1, signal: null, stdout: `echo ${HUB_TOKEN}`, stderr: `gh: bad ${HUB_TOKEN} ${b64Of(HUB_TOKEN)} (HTTP 500)`, error: 'exited with 1' }) });
+  const texts = [];
+  texts.push(JSON.stringify(h.github.api(['repos/acme/widgets/issues/7/labels'])));
+  texts.push(JSON.stringify(h.github.api(['repos/acme/widgets/issues/9'])));
+  const e = h.github.gitEnv();
+  assert.strictEqual(e.GIT_CONFIG_VALUE_0, `Authorization: Basic ${b64Of(HUB_TOKEN)}`); // the control: the header form is what it says
+  for (const call of [() => h.github.api(['repos/acme/gadgets/issues/1']), () => h.github.issue(SLUG, 9), () => h.github.defaultBranch(SLUG)]) {
+    const err = thrown(call);
+    assert.ok(err, 'the call was refused');
+    texts.push(err.message, err.stack);
+  }
+  assert.ok(h.calls.some((c) => c.file === 'gh' && c.env.GH_TOKEN === HUB_TOKEN)); // the control: the token was used
+  for (const c of h.calls) {
+    const argv = [c.file, ...c.args].join('\u0000');
+    assert.ok(!argv.includes(HUB_TOKEN) && !argv.includes(b64Of(HUB_TOKEN)), `argv of ${c.file}`);
+    assert.notStrictEqual(c.file, '/usr/bin/security');
+  }
+  for (const t of texts) assert.ok(!t.includes(HUB_TOKEN) && !t.includes(b64Of(HUB_TOKEN)), t);
+  // the failing output reached the texts with the token scrubbed out, not dropped
+  assert.ok(texts.some((t) => t.includes('***')), texts.join('\n'));
+  const own = paths.tokenFile(h.dir, HUB_HOST, SLUG);
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((x) => (x.isDirectory() ? walk(path.join(d, x.name)) : [path.join(d, x.name)]));
+  const others = walk(h.dir).filter((f) => f !== own);
+  assert.ok(others.length >= 2, others.join(', ')); // identity and repositories.json at least
+  for (const f of others) {
+    const text = readText(f);
+    assert.ok(!text.includes(HUB_TOKEN) && !text.includes(b64Of(HUB_TOKEN)), f);
+  }
+});
+
+// GitHub's 401 and the integration 403 are the credential fault (#6457). The fixtures are gh's probed output: a 401 on
+// REST and GraphQL alike, and (shape only) the integration 403 on REST, and on GraphQL as a FORBIDDEN entry.
+const fail = (stderr, stdout = '') => ({ code: 1, signal: null, stdout, stderr, error: 'exited with 1' });
+const R401 = fail('gh: Bad credentials (HTTP 401)\n', '{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest","status":"401"}');
+const R403_INTEGRATION = fail('gh: Resource not accessible by integration (HTTP 403)\n', '{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest","status":"403"}');
+const GQL_403_INTEGRATION = fail('gh: Resource not accessible by integration\n', '{"data":null,"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}');
+const LABELS = ['repos/acme/widgets/issues/7/labels'];
+const REMOVED_401 = 'GitHub refused the token for acme/widgets at 12:00 (401). The engine removed that token file; cc-router\'s agent brings a new one on its next pass.';
+const KEPT_401 = 'GitHub refused the token for acme/widgets at 12:00 (401). The token file already holds a newer one, which the next try uses.';
+const keychainRefused = (status) => `GitHub refused the keychain's fixed token (claude-tweaks-engine-github) at 12:00 (${status}). Store a token GitHub accepts there; the step is tried again once the engine has been started again.`;
+const tokenFileText = (dir) => { try { return readText(paths.tokenFile(dir, HUB_HOST, SLUG)); } catch { return null; } };
+const heldToken = (dir) => { const t = tokenFileText(dir); return t === null ? null : JSON.parse(t).token; };
+const BOTH_CALLS = [['api', (g) => g.api(LABELS)], ['issue', (g) => g.issue(SLUG, 7)]];
+
+test('AC6.1, AC6.2: a 401 on the hub path throws NoCredentialError and removes the token file only while it holds the refused token', () => {
+  for (const [name, call] of BOTH_CALLS) {
+    const h = hubClient({ answer: () => R401 });
+    assert.strictEqual(heldToken(h.dir), HUB_TOKEN); // the control: the file is there before the call
+    const err = thrown(() => call(h.github));
+    assert.ok(err instanceof claim.NoCredentialError, `${name}: ${err && err.message}`);
+    assert.strictEqual(err.message, REMOVED_401, name);
+    assert.strictEqual(err.cause, 'credential');
+    assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
+    assert.strictEqual(err.agent, 'silent'); // hubClient plants no report: the spec's word for a missing report
+    assert.strictEqual(err.refused, true, name);
+    assert.strictEqual(tokenFileText(h.dir), null, `${name}: the refused token's file is gone`);
+    // the agent wrote the next token while the call was out: that file stays
+    const k = hubClient({ answer: () => { writeTokenFile(k.dir, { token: HUB_TOKEN_2 }); return R401; } });
+    const kept = thrown(() => call(k.github));
+    assert.ok(kept instanceof claim.NoCredentialError, `${name}: ${kept && kept.message}`);
+    assert.strictEqual(kept.message, KEPT_401, name);
+    assert.strictEqual(kept.failedExpiresAt, '2026-12-09T13:00:00Z');
+    assert.strictEqual(heldToken(k.dir), HUB_TOKEN_2, `${name}: the newer token's file stays`);
+  }
+});
+
+test('a 401 whose token file is gone, or no longer parses, by the time of the removal says so, never "a newer one"', () => {
+  for (const [name, change, words] of [
+    ['gone', (dir) => fs.rmSync(paths.tokenFile(dir, HUB_HOST, SLUG)), 'The token file is already gone; cc-router\'s agent brings a new one on its next pass.'],
+    ['unparseable', (dir) => writeTokenFile(dir, { text: '{' }), 'The token file now holds no token the engine can read; cc-router\'s agent replaces it on its next pass.'],
+  ]) {
+    const h = hubClient({ answer: () => { change(h.dir); return R401; } });
+    const err = thrown(() => h.github.api(LABELS));
+    assert.ok(err instanceof claim.NoCredentialError, `${name}: ${err && err.message}`);
+    assert.strictEqual(err.message, `GitHub refused the token for acme/widgets at 12:00 (401). ${words}`, name);
+    assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
+  }
+});
+
+test('a GraphQL call through api whose partial answer quotes "HTTP 401" on stdout is not the credential fault, and the token file stays', () => {
+  const h = hubClient({ answer: () => gql({ data: { repository: { issues: { nodes: [{ number: 1, title: 'gh: Bad credentials (HTTP 401)' }] } } }, errors: [{ path: ['repository', 'issues'], message: 'Something went wrong' }] }, 'gh: Something went wrong') });
+  const r = h.github.api(['graphql', '-f', 'query=q', '-f', 'owner=acme', '-f', 'name=widgets']); // a value, as today: no throw
+  assert.strictEqual(r.stdout, null);
+  assert.match(r.error, /Something went wrong/);
+  assert.strictEqual(heldToken(h.dir), HUB_TOKEN);
+});
+
+test('a 401 whose token file cannot be removed is still the credential fault, and says the file stayed', chmodDenialSkip('root unlinks anywhere'), () => {
+  const h = hubClient({ answer: () => { fs.chmodSync(path.dirname(paths.tokenFile(h.dir, HUB_HOST, SLUG)), 0o500); return R401; } });
+  const folder = path.dirname(paths.tokenFile(h.dir, HUB_HOST, SLUG));
+  try {
+    const err = thrown(() => h.github.api(LABELS));
+    assert.ok(err instanceof claim.NoCredentialError, String(err && err.message));
+    assert.strictEqual(err.message, 'GitHub refused the token for acme/widgets at 12:00 (401). The engine could not remove that token file: removing it by hand brings a new one within a minute; otherwise cc-router\'s agent replaces it at its next renewal, within 30 minutes.');
+    assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
+    assert.strictEqual(heldToken(h.dir), HUB_TOKEN); // the unlink was refused: the file is still there
+  } finally {
+    fs.chmodSync(folder, 0o700);
+  }
+});
+
+test('AC6.3: the integration 403 throws NoCredentialError and leaves the file', () => {
+  for (const [name, call, answer, where] of [
+    ['REST', (g) => g.api(LABELS), R403_INTEGRATION, LABELS[0]],
+    ['GraphQL', (g) => g.issue(SLUG, 7), GQL_403_INTEGRATION, 'graphql'],
+    ['GraphQL, the entry alone', (g) => g.issue(SLUG, 7), fail('', GQL_403_INTEGRATION.stdout), 'graphql'],
+  ]) {
+    const h = hubClient({ answer: () => answer });
+    const err = thrown(() => call(h.github));
+    assert.ok(err instanceof claim.NoCredentialError, `${name}: ${err && err.message}`);
+    assert.strictEqual(err.message, `GitHub refused a call the six permissions do not cover (403, ${where}). This is a defect of the engine: report it. The item waits at its checkpoint.`, name);
+    assert.strictEqual(err.cause, 'credential');
+    assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
+    assert.strictEqual(err.agent, 'silent'); // no report planted
+    assert.strictEqual(err.refused, true, name);
+    assert.strictEqual(heldToken(h.dir), HUB_TOKEN, `${name}: the file stays`);
+  }
+});
+
+test('AC6.4: a 403 rate limit, a 403 Forbidden, a 404 and a 502 stay the GithubError they are today', () => {
+  for (const [name, answer, status, failure] of [
+    ['403 rate limit', fail('gh: API rate limit exceeded for installation ID 1. (HTTP 403)\n'), null, 'network-failure'],
+    ['403 Forbidden', fail('gh: Forbidden (HTTP 403)\n', '{"message":"Forbidden","status":"403"}'), 403, 'permission-denied'],
+    ['404', fail('gh: Not Found (HTTP 404)\n', '{"message":"Not Found","status":"404"}'), 404, null],
+    ['502', fail('gh: HTTP 502: Bad Gateway\n'), null, 'network-failure'],
+  ]) {
+    const h = hubClient({ answer: () => answer });
+    const r = h.github.api(LABELS);
+    assert.deepStrictEqual([r.stdout, r.status, r.failure], [null, status, failure], name);
+    assert.ok(thrown(() => h.github.defaultBranch(SLUG)) instanceof claim.GithubError, name);
+    const e = thrown(() => h.github.issue(SLUG, 7));
+    assert.ok(e instanceof claim.GithubError, `${name}: ${e && e.message}`);
+    assert.strictEqual(heldToken(h.dir), HUB_TOKEN, `${name}: the file stays`);
+  }
+});
+
+test('AC16.2: with a token lacking checks the client throws nothing until the 403, which names checks', () => {
+  let refuse = false;
+  const h = hubClient({
+    file: { change: (o) => { const p = { ...o.permissions }; delete p.checks; return { ...o, permissions: p }; } },
+    answer: () => (refuse ? R403_INTEGRATION : null),
+  });
+  assert.strictEqual(h.github.api(LABELS).failure, null);
+  refuse = true;
+  const err = thrown(() => h.github.api(['repos/acme/widgets/commits/abc/check-runs']));
+  assert.ok(err instanceof claim.NoCredentialError, String(err && err.message));
+  assert.strictEqual(err.message, identity.missingText('acme/widgets', ['checks']));
+  assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
+  assert.ok(tokenFileText(h.dir) !== null, 'the file stays');
+});
+
+test('AC17.1, AC17.2: on the keychain path a 401 and the integration 403 throw NoCredentialError naming the keychain\'s fixed token, and no file is removed', () => {
+  for (const [name, call, answer, status] of [
+    ['api 401', (g) => g.api(LABELS), R401, 401],
+    ['issue 401', (g) => g.issue(SLUG, 7), R401, 401],
+    ['api 403', (g) => g.api(LABELS), R403_INTEGRATION, 403],
+    ['issue 403', (g) => g.issue(SLUG, 7), GQL_403_INTEGRATION, 403],
+  ]) {
+    const k = hubClient({ identity: false }); // the keychain chosen; a hub token file planted all the same
+    const w = world();
+    w.hook = () => answer;
+    const g = claim.createGithub({ exec: w.exec, env: {}, platform: 'darwin', host: HUB_HOST, slug: SLUG, dir: k.dir, now: () => new Date(HUB_NOW) });
+    const err = thrown(() => call(g));
+    assert.ok(err instanceof claim.NoCredentialError, `${name}: ${err && err.message}`);
+    assert.strictEqual(err.message, keychainRefused(status), name);
+    assert.strictEqual(err.cause, 'credential');
+    assert.strictEqual(err.noItem, false);
+    assert.strictEqual(err.refused, true, name); // the loop leaves the repository out for the run on it
+    assert.ok(!('agent' in err) && !('failedExpiresAt' in err), name);
+    assert.strictEqual(heldToken(k.dir), HUB_TOKEN, `${name}: the planted file is still there`);
+  }
+  // a client with no engine folder is the keychain too
+  const w = world();
+  w.hook = () => R401;
+  assert.strictEqual(thrown(() => gh(w, { now: () => new Date(HUB_NOW) }).api(LABELS)).message, keychainRefused(401));
+});
+
+test('the words "Resource not accessible by integration" inside an issue body on stdout are not a credential fault', () => {
+  const words = 'Resource not accessible by integration';
+  const data = { repository: { issue: partialIssue(`${words}\ngh: ${words} (HTTP 403)`) } };
+  for (const answer of [
+    gql({ data, errors: [{ type: 'SERVICE_UNAVAILABLE', path: ['repository', 'issue'], message: 'Service unavailable' }] }, 'gh: Service unavailable'),
+    gql({ data, errors: [{ type: 'FORBIDDEN', path: ['repository', 'issue'], message: `the body says ${words}` }] }, 'gh: Forbidden'),
+    gql({ message: `${words} (HTTP 401)` }, 'gh: HTTP 502 Bad Gateway'),
+  ]) {
+    const h = hubClient({ answer: () => answer });
+    const e = thrown(() => h.github.issue(SLUG, 7));
+    assert.ok(e instanceof claim.GithubError, String(e && e.message));
+    assert.strictEqual(heldToken(h.dir), HUB_TOKEN);
+  }
+  // nor on a REST answer's stdout
+  const h = hubClient({ answer: () => fail('gh: Not Found (HTTP 404)\n', JSON.stringify({ message: `${words} (HTTP 403)` })) });
+  assert.strictEqual(h.github.api(LABELS).status, 404);
+});
+
+test('checkGit: git\'s authentication failure after a remote call is the 401; anything else, and a local call, returns', () => {
+  const GIT_401 = { code: 128, signal: null, stdout: '', stderr: 'fatal: could not read Username for \'https://github.com\': terminal prompts disabled\n', error: 'exited with 128' };
+  const h = hubClient();
+  const env = h.github.gitEnv();
+  assert.strictEqual(h.github.checkGit({ ...GIT_401, stderr: 'remote: error: GH006: Protected branch update failed\n' }, env), undefined);
+  assert.strictEqual(h.github.checkGit(GIT_401, h.github.gitEnv({ remote: false })), undefined); // no pick: nothing to judge
+  assert.strictEqual(heldToken(h.dir), HUB_TOKEN);
+  const err = thrown(() => h.github.checkGit(GIT_401, env));
+  assert.ok(err instanceof claim.NoCredentialError, String(err && err.message));
+  assert.strictEqual(err.message, REMOVED_401);
+  assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
+  assert.strictEqual(tokenFileText(h.dir), null);
+  const k = hubClient();
+  const other = thrown(() => k.github.checkGit({ ...GIT_401, stderr: 'remote: Invalid username or token.\nfatal: Authentication failed for \'https://github.com/acme/widgets.git/\'\n' }, k.github.gitEnv()));
+  assert.strictEqual(other && other.message, REMOVED_401);
 });

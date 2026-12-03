@@ -7,6 +7,7 @@ files:
   - docs/workers/hooks.md
   - plugin/bin/lib/engine/conventions.js
   - plugin/bin/lib/engine/baseline.js
+  - plugin/bin/lib/engine/identity.js
   - tools/engine-baseline.js
 ---
 
@@ -32,6 +33,7 @@ files:
   - The check reads `.role_name`, not `.permission`: the older field folds `maintain` into `write`, so it cannot catch a maintain grant.
   - A fixed token whose login is left at `admin` is caught later too: the loop takes nothing in that repository under it, and `engine status` says why (`run-the-engine-loop-6393.md`, step 3).
   - A GitHub App is not a collaborator, so the command does not apply. Check in the app's settings instead that its installation covers the one repository, with Contents and Pull requests write and no Administration permission.
+  - On a machine with the Dispatch hub, the identity is chosen instead with `engine identity hub` (`choose-the-engines-github-identity-6457.md`): the hub's token for each repository on the engine's list replaces the keychain item, and a machine has one identity or the other.
 - **Red flags:**
   - The credential written to a file in a repository, in `.claude-tweaks/` or in a committed shell profile.
   - An organisation-level role or token scope.
@@ -70,6 +72,7 @@ files:
 - **Should understand:**
   - `merge-grants-from: 9999-12-31` makes every grant to merge ask at Merge until that day.
   - Once the card is on main, the loop is `engine run`. Until the machine agent starts it at login, type it in a terminal that stays open. It works the repositories on the engine list (any `engine` command typed once in a checkout adds that repository) whose card on main says `engine: on`; a loop typed by hand never exits for a new plugin version (`run-the-engine-loop-6393.md`).
+  - The first `engine check` or `engine once` typed in a checkout puts its repository on the list and says so: `engine: {owner/name} was added to the engine's list (repositories.json); cc-router's agent now brings a token for it.` On the hub path the command then waits up to 90 seconds for that token (`engine: waiting for a GitHub token for {owner/name} (cc-router's agent looks once a minute) …`) before it prints a `setup:` line and ends.
 - **Red flags:** the engine, or an unattended merge, changing the card.
 
 ### Keeping the worker convention documents current (any later edit)
@@ -82,4 +85,5 @@ files:
 - Created during the build of #6389 (run `2026-11-30T183537-record-6389`). That build put the card on main with `engine: off`, copied its guarded list into `merge-sensitive-paths`, and wrote the two worker convention documents, the setup steps and the baseline command. Its real-input baseline run counted 4 records, so it was marked thin.
 - Updated at wrap-up of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run` and its setup paragraph: step 4 now says what starts the loop once the card is on.
 - Updated at wrap-up of #6455 (run `2026-12-02T063040-record-6455`), which made the loop refuse a fixed token whose login has admin rights in the repository: step 1 now says what such a grant meets if it is not fixed.
+- Updated during the build of #6457 (run `2026-12-02T142023-spec-6457`), which added the hub as the other identity: step 1 points to `engine identity hub`, and step 4 says what a repository's first `engine check` or `engine once` prints and waits for.
 - Updated during the build of #6488 (run `2026-12-02T181452-record-6488`), which stopped a session's own ad-hoc directories from marking it as shared: step 3 now says which directories count.

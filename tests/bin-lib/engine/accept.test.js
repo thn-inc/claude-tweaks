@@ -10,7 +10,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
 const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
-const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
+const { makeState, PUSH_REFUSED_SUFFIX } = require(path.join(LIB, 'engine', 'item-state'));
 const accept = require(path.join(LIB, 'engine', 'accept'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { world, runWith, cardText } = require('./engine-world');
@@ -811,6 +811,18 @@ function takeOutCounts(w) {
   };
 }
 const ONCE = { pushes: 1, opens: 1, merges: 1, reopens: 1, readyOff: 1, closings: 1 };
+
+test('AC14: a take-out whose revert push GitHub refuses is a setup wait that ends with the suffix', async (t) => {
+  const { w } = await askedTakeOut(t);
+  answer(w, '/answer take-out it broke the empty list');
+  const exec = (file, args, o) => (file === 'git' && args.includes('push') ? { code: 1, signal: null, stdout: '', stderr: 'remote: refused', error: 'exited with 1' } : w.exec(file, args, o));
+  const r = await runOut(w, { deps: { exec } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  const ev = w.events().filter((e) => e.kind === 'waiting' && e.reason === 'setup').pop();
+  assert.ok(ev.text.startsWith('the revert could not be pushed') && ev.text.endsWith(PUSH_REFUSED_SUFFIX), ev.text);
+  const line = w.lines.find((l) => l.includes('waiting (setup): '));
+  assert.ok(line && line.trimEnd().endsWith(PUSH_REFUSED_SUFFIX), w.lines.join(' | '));
+});
 
 test('AC2.1: take-out lands a revert, reopens the issue, removes ready and replies once', async (t) => {
   const { w, mergeCommit, sha7 } = await askedTakeOut(t);

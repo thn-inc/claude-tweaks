@@ -175,7 +175,7 @@ function askAccept(s, cp) {
   const repoName = s.slug.split('/')[1];
   const text = s.scrub(questionText(gather(s, cp, n)));
   const marker = markerLine(repoName, s.number, n);
-  const me = pulls.viewerLogin(s.github);
+  const me = pulls.viewerLogin(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => c.login === me && String(c.body).split(/\r?\n/).includes(marker));
   // a question found posted is the one asked: its own text goes on the event, not one composed again (a restart since the
   // kill adds an event the route line would count)
@@ -340,7 +340,7 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
 // an admin who swapped it for a verdict label is read first, so the put-back never sets it beside a verdict. Nothing else
 // is written; no clock is read and nothing accepts by silence.
 async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
-  const me = pulls.viewerLogin(s.github);
+  const me = pulls.viewerLogin(s.github, s.slug);
   const all = pulls.comments(s.github, s.slug, s.number);
   const batch = answerBatch(all, cp, me);
   const reply = replier(s, all, me, ASK);
