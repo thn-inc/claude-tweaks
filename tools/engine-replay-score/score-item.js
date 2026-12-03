@@ -23,6 +23,7 @@ const admit = require('../../plugin/bin/lib/engine/admit');
 const { parseProjectCard, workerSteps, TOKEN_KINDS } = require('../../plugin/bin/lib/engine/shapes');
 const worker = require('../../plugin/bin/lib/engine/worker');
 const tries = require('../../plugin/bin/lib/engine/tries');
+const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
 const { escapeRegExp } = require('../../plugin/bin/lib/shared-primitives');
 
 const CARD_FILE = path.join('.claude-tweaks', 'project-card.yml');
@@ -102,7 +103,8 @@ function sumTokens(...blocks) {
   return out;
 }
 
-// The Build step as the engine runs it (run-item's implementPhase and judge, step-start's establish and takeStart): up
+// The Build step as the engine runs it (run-item's implementPhase, each try judged by judge-try.js as run-item's judge
+// judges it, step-start's establish and takeStart): up
 // to the step's `tries`. A dead worker, a silence, or an end with no valid card (a done card with no change included)
 // uses a try and the next starts fresh from the recorded start (the base's tree and no card, until a try is continued); a ceiling or a partial card hands the next try
 // that worker's edits and card, and the earlier try's account; a gap card, a fault or a stop is never tried again.
@@ -118,9 +120,14 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
   let start = from || { tree: git(['-C', workDir, 'rev-parse', `${base}^{tree}`]), card: null }; // the recorded start, until a try is continued
   let why = null;
   let last = null;
-  const heldOr = async (held, notRun) => {
-    const tree = await step('stage', () => build.builtTree({ ctx: { github, workDir, base }, workerStreams: streams }),
-      (msg) => `the worker's tree could not be staged: ${msg}`);
+  // build.builtTree, a throw being the stage's not-run reason
+  const stage = () => {
+    try { return build.builtTree({ ctx: { github, workDir, base }, workerStreams: streams }); } catch (err) {
+      throw new NotRun(`the worker's tree could not be staged: ${firstLine(err)}`);
+    }
+  };
+  const heldOr = (held, notRun) => {
+    const tree = stage();
     if (tree.incompleteStream || tree.noChange) stop(notRun);
     return { built: last, tree, blocks, held };
   };
@@ -136,32 +143,23 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
     await step('Build', () => startFrom({ itemDir, workDir, github, now: ctx.now, start }));
     const handed = verdict.continued && earlier.account ? { ...material, 'earlier-try': earlier.account } : material;
     const built = await step('Build', () => build.runBuild({ ctx, try: ends.length + 1, material: handed, signal }));
-    if (built.refused) stop(`the ${built.refused.join(', ')} material is over its limit`);
-    if (built.setupFault) stop(`the Build step could not start: ${built.detail}`);
-    if (built.outcome === 'died' && built.reason === 'launch-error') stop(`the Build step could not start: ${built.detail || 'the worker could not be started'}`);
-    if (built.outcome === 'interrupted' && built.reason !== 'silence') stop(`the Build worker was stopped (${built.reason})`);
+    const early = judgeTry.launchEnd(built);
+    if (early && early.fault !== undefined) stop(built.refused ? `the ${built.refused.join(', ')} material is over its limit` : `the Build step could not start: ${early.fault}`);
+    if (early) stop(`the Build worker was stopped (${early.interrupted})`);
     blocks.push(built.block);
     if (built.outputFile) streams.push(built.outputFile);
     last = built;
-    const card = built.card || { status: 'none' };
-    let entry;
-    if (built.outcome === 'interrupted') entry = { outcome: 'interrupted', reason: 'silence', card: null };
-    else if (built.outcome === 'died') entry = { outcome: 'died', reason: built.reason, card: null };
-    else if (card.status === 'gap') {
-      const question = card.question || 'see its card';
+    const end = judgeTry.buildEnd(built, stage);
+    if (end.passed) return { built, tree: end.built, blocks };
+    const { entry } = end;
+    if (entry.card === 'gap') {
+      const question = entry.question || 'see its card';
       return heldOr(`a gap card: ${question}`, `the Build worker met a gap it cannot settle: ${question}`);
     }
-    else if (built.outcome === 'ceiling') entry = { outcome: 'ceiling', reason: built.reason, card: card.status };
-    else if (card.status === 'done') {
-      const tree = await step('stage', () => build.builtTree({ ctx: { github, workDir, base }, workerStreams: streams }),
-        (msg) => `the worker's tree could not be staged: ${msg}`);
-      if (!tree.incompleteStream && !tree.noChange) return { built, tree, blocks };
-      entry = { outcome: 'ended', reason: null, card: 'none', why: tree.incompleteStream ? 'a done card and an incomplete stream' : 'a done card and no change' };
-    } else entry = { outcome: 'ended', reason: null, card: card.status };
-    why = entry.why || (entry.card && entry.card !== 'none' ? `a ${entry.card} card` : `${entry.outcome}${entry.reason ? ` (${entry.reason})` : ''}`);
+    if (end.built) why = end.built.incompleteStream ? 'a done card and an incomplete stream' : 'a done card and no change';
+    else why = entry.card && entry.card !== 'none' ? `a ${entry.card} card` : `${entry.outcome}${entry.reason ? ` (${entry.reason})` : ''}`;
     ends.push(entry);
-    if (tries.familyOf(entry) === 'ceiling' && ends.length < stepTries) {
-      entry.account = tries.accountOf({ outputFile: built.outputFile, workDir, outcome: entry.outcome, reason: entry.reason, card: entry.card, block: built.block });
+    if (judgeTry.continueEnd(entry, built, { workDir, ends: ends.length, tries: stepTries })) {
       start = await step('Build', () => {
         const stuck = build.removeCardFile(workDir);
         if (stuck) throw new Error(stuck);
@@ -214,7 +212,8 @@ async function buildVisits({ ctx, itemDir, workDir, github, base, material: firs
   }
 }
 
-// The Review step as the engine runs it (run-item's reviewPhase and judgeReview): up to the step's `tries`, an invalid
+// The Review step as the engine runs it (run-item's reviewPhase; each try judged by judge-try.js, as judgeReview judges
+// it): up to the step's `tries`, an invalid
 // reply, a dead worker or a silence uses a try and the next starts fresh, a ceiling's next try is handed the earlier
 // try's account, and a fault or a stop is never tried again. -> { reply, name, blocks }: every try's worker block.
 async function reviewTries({ reviewCtx, diff, workDir, signal, stepTries, overLimit }) {
@@ -230,21 +229,16 @@ async function reviewTries({ reviewCtx, diff, workDir, signal, stepTries, overLi
     if (verdict.continued && earlier.account) material['earlier-try'] = earlier.account;
     const read = await step('Review', () => review.runReview({ ctx: reviewCtx, try: ends.length + 1, material, signal }));
     if (read.refused) stop(overLimit);
-    if (read.setupFault) stop(`the Review worker gave no usable reply (${read.detail})`);
-    if (read.outcome === 'died' && read.reason === 'launch-error') stop(`the Review worker gave no usable reply (${read.detail || 'it could not be started'})`);
-    if (read.outcome === 'interrupted' && read.reason !== 'silence') stop(`the Review worker gave no usable reply (${read.outcome})`);
+    const early = judgeTry.launchEnd(read);
+    if (early && early.fault !== undefined) stop(`the Review worker gave no usable reply (${early.fault})`);
+    if (early) stop(`the Review worker gave no usable reply (${read.outcome})`);
     blocks.push(read.block);
-    if (read.outcome === 'ended' && read.reply && read.reply.ok !== false) return { reply: read.reply, name: read.name, blocks };
-    let entry;
-    if (read.outcome === 'interrupted') entry = { outcome: 'interrupted', reason: 'silence', card: null };
-    else if (read.outcome === 'died') entry = { outcome: 'died', reason: read.reason, card: null };
-    else if (read.outcome === 'ceiling') entry = { outcome: 'ceiling', reason: read.reason, card: 'none' };
-    else entry = { outcome: 'ended', reason: null, card: 'invalid' };
+    const end = judgeTry.reviewEnd(read);
+    if (end.passed) return { reply: read.reply, name: read.name, blocks };
+    const { entry } = end;
     why = read.outcome === 'ended' ? (read.reply ? read.reply.why : 'no reply') : `${read.outcome}${read.reason ? ` (${read.reason})` : ''}`;
     ends.push(entry);
-    if (tries.familyOf(entry) === 'ceiling' && ends.length < stepTries) {
-      entry.account = tries.accountOf({ outputFile: read.outputFile, workDir, outcome: entry.outcome, reason: entry.reason, card: entry.card, block: read.block });
-    }
+    judgeTry.continueEnd(entry, read, { workDir, ends: ends.length, tries: stepTries });
   }
 }
 

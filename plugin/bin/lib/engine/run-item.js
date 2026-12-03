@@ -53,6 +53,7 @@ const build = require('./build');
 const { runTest } = require('./test-step');
 const shapes = require('./shapes');
 const tries = require('./tries');
+const judgeTry = require('./judge-try');
 const { isRestart, sweepLeftovers } = require('./resume');
 const { closeTally } = require('./tally');
 const { lstatType } = require('../path-guard');
@@ -316,15 +317,6 @@ function tallyBlock(s, tally, end) {
   return lstatType(file).type === 'file' ? workerBlock(closeTally(file, end)) : null;
 }
 
-// What a launch's end says before any card or reply is read: a fault of the setup, or a stop. -> null when neither.
-function launchEnd(r) {
-  if (r.setupFault) return { fault: r.detail };
-  if (r.refused) return { fault: `a material kind is over its limit (${r.refused.join(', ')})` };
-  if (r.outcome === 'died' && r.reason === 'launch-error') return { fault: r.detail || 'the worker could not be started' };
-  if (r.outcome === 'interrupted' && r.reason !== 'silence') return { interrupted: r.reason };
-  return null;
-}
-
 // The readings as the `finished` event carries them: the reviewer's text is a model's and leaves this machine with the
 // event, so each line has this machine's paths named and a secret-shaped value redacted, and is cut as a waiting event's text is.
 function eventReadings(s, readings) {
@@ -333,50 +325,33 @@ function eventReadings(s, readings) {
   return { instruction: reading(readings.instruction), sensitive: reading(readings.sensitive), asked: line(readings.asked) };
 }
 
-// The reviewer's end. It edits nothing, so a try that is to be continued takes no start: a valid reply is the pass, an
-// invalid or missing one an end with card `invalid`, a ceiling an end with card `none`. `ends` are the visit's review ends.
+// The reviewer's end (judge-try.js reviewEnd): `ends` are the visit's review ends.
 function judgeReview(s, cp, r, ends) {
-  const early = launchEnd(r);
+  const early = judgeTry.launchEnd(r);
   if (early) return early;
-  let entry;
-  if (r.outcome === 'interrupted') entry = { outcome: 'interrupted', reason: 'silence', card: null };
-  else if (r.outcome === 'died') entry = { outcome: 'died', reason: r.reason, card: null };
-  else if (r.outcome === 'ceiling') entry = { outcome: 'ceiling', reason: r.reason, card: 'none' };
-  else if (r.reply && r.reply.ok) return { passed: true, patch: {}, readings: eventReadings(s, r.reply.reply.readings) };
-  else entry = { outcome: 'ended', reason: null, card: 'invalid' };
+  const end = judgeTry.reviewEnd(r);
+  if (end.passed) return { passed: true, patch: {}, readings: eventReadings(s, r.reply.reply.readings) };
+  const { entry } = end;
   const keep = without(cp.restarts, [keyOf(READ), 'silences']);
   const next = [...ends, entry];
   const patch = { ends: next, last: { ...READ, try: next.length }, restarts: entry.reason === 'silence' ? { ...keep, silences: (cp.restarts.silences || 0) + 1 } : keep };
-  if (tries.familyOf(entry) === 'ceiling' && next.length < readStep(s.proc).tries) {
-    entry.account = tries.accountOf({ outputFile: r.outputFile, workDir: s.workDir, outcome: entry.outcome, reason: entry.reason, card: entry.card, block: r.block });
-  }
+  judgeTry.continueEnd(entry, r, { workDir: s.workDir, ends: next.length, tries: readStep(s.proc).tries });
   return { entry, patch };
 }
 
-// What a worker's end was -> { fault } | { interrupted: reason } | { passed: true, patch } | { entry, patch }.
+// What a worker's end was (judge-try.js buildEnd) -> { fault } | { interrupted: reason } | { passed: true, patch } | { entry, patch }.
 // It may throw: whatever fails between a worker's end and its closing move fails here, under afterWorker's one guard. It
 // reads nothing from GitHub: a failed read must not cost a worker that finished.
 function judge(s, cp, r) {
-  const early = launchEnd(r);
+  const early = judgeTry.launchEnd(r);
   if (early) return early;
-  const card = r.card || { status: 'none' };
-  let entry;
-  if (r.outcome === 'interrupted') entry = { outcome: 'interrupted', reason: 'silence', card: null };
-  else if (r.outcome === 'died') entry = { outcome: 'died', reason: r.reason, card: null };
-  else if (card.status === 'gap') entry = { outcome: r.outcome, reason: r.reason, card: 'gap', question: card.question || '', reading: card.reading || null };
-  else if (r.outcome === 'ceiling') entry = { outcome: 'ceiling', reason: r.reason, card: card.status };
-  else if (card.status === 'done') {
-    const built = build.builtTree({ ctx: { ...at(s), base: cp.base }, workerStreams: streamsOf(s) });
-    if (!built.incompleteStream && !built.noChange) return { passed: true, patch: { startTree: built.tree, startCard: checkpoint.readCard(s.itemDir) } };
-    entry = { outcome: 'ended', reason: null, card: 'none' };
-  } else entry = { outcome: 'ended', reason: null, card: card.status };
+  const end = judgeTry.buildEnd(r, () => build.builtTree({ ctx: { ...at(s), base: cp.base }, workerStreams: streamsOf(s) }));
+  if (end.passed) return { passed: true, patch: { startTree: end.built.tree, startCard: checkpoint.readCard(s.itemDir) } };
+  const { entry } = end;
   const keep = without(cp.restarts, [keyOf(IMPLEMENT), 'silences']);
   const ends = [...cp.ends, entry];
   const patch = { ends, last: { ...IMPLEMENT, try: ends.length }, restarts: entry.reason === 'silence' ? { ...keep, silences: (cp.restarts.silences || 0) + 1 } : keep };
-  if (tries.familyOf(entry) === 'ceiling' && ends.length < s.step.tries) {
-    entry.account = tries.accountOf({ outputFile: r.outputFile, workDir: s.workDir, outcome: entry.outcome, reason: entry.reason, card: entry.card, block: r.block });
-    Object.assign(patch, takeStart(s));
-  }
+  if (judgeTry.continueEnd(entry, r, { workDir: s.workDir, ends: ends.length, tries: s.step.tries })) Object.assign(patch, takeStart(s));
   return { entry, patch };
 }
 

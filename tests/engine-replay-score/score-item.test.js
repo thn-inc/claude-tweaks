@@ -442,3 +442,72 @@ test('AC3.1: a root that ends a sentence is scrubbed, and a period that continue
   assert.strictEqual(scrub('/H/u.x'), '/H/u.x');
   assert.strictEqual(scrub('/H/u;x'), '/H/u;x');
 });
+
+// ---- parity with the engine's per-try judging ----
+
+// The same worker ends, handed once to the engine (runItem over the engine-world fakes) and once to the harness, must be
+// judged alike, try by try, and by the one judge-try.js both call: its buildEnd and reviewEnd are wrapped to record each
+// verdict, so a caller that judges by a copy of its own records nothing.
+const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
+const { runItem } = require('../../plugin/bin/lib/engine/run-item');
+const engineWorld = require('../bin-lib/engine/engine-world');
+
+function recordJudging() {
+  const seen = [];
+  const orig = { buildEnd: judgeTry.buildEnd, reviewEnd: judgeTry.reviewEnd };
+  const said = (v) => (v.passed ? 'passed' : `${v.entry.outcome}/${v.entry.card}`);
+  judgeTry.buildEnd = (...args) => { const v = orig.buildEnd(...args); seen.push(`build ${said(v)}`); return v; };
+  judgeTry.reviewEnd = (...args) => { const v = orig.reviewEnd(...args); seen.push(`review ${said(v)}`); return v; };
+  return { seen, restore: () => Object.assign(judgeTry, orig) };
+}
+
+// A harness launcher whose Build try n ends as build(n) with card(n), and Review try n as review(n) (outcome fields over
+// the fake's) with reply(n) (default a valid reply).
+function endsLauncher({ build, card, review, reply = () => reviewReply() }) {
+  let reviews = 0;
+  const inner = fakeLauncher({ build, card, reply: () => reply(reviews) });
+  const fn = async (opts) => {
+    const isReview = opts.name.startsWith('review-');
+    if (isReview) reviews += 1;
+    const res = await inner(opts);
+    return isReview ? { ...res, ...review(reviews) } : res;
+  };
+  fn.calls = inner.calls;
+  return fn;
+}
+
+const PARITY = [
+  {
+    name: 'a partial card then a pass; a reply that is not JSON then a valid one',
+    engine: { queue: [{ edit: true, card: 'partial' }, { edit: true, card: 'done' }], reviewQueue: [{ reply: 'not json' }, {}] },
+    harness: { card: (n) => (n === 1 ? 'partial' : 'done'), reply: (n) => (n === 1 ? 'not json' : reviewReply()), review: () => ({}) },
+    want: ['build ended/partial', 'build passed', 'review ended/invalid', 'review passed'],
+  },
+  {
+    name: 'a dead worker then a pass; a review ceiling then a valid reply',
+    engine: { queue: [{ edit: true, outcome: 'died', reason: 'exit' }, { edit: true, card: 'done' }], reviewQueue: [{ outcome: 'ceiling', reason: 'turns' }, {}] },
+    harness: { build: (n) => (n === 1 ? { outcome: 'died', reason: 'exit' } : {}), card: (n) => (n === 1 ? null : 'done'), review: (n) => (n === 1 ? { outcome: 'ceiling', reason: 'turns' } : {}) },
+    want: ['build died/null', 'build passed', 'review ceiling/none', 'review passed'],
+  },
+];
+
+for (const c of PARITY) {
+  test(`parity: the engine and the harness judge each try alike, through judge-try.js (${c.name})`, async (t) => {
+    const engine = recordJudging();
+    try {
+      const w = engineWorld.world(t);
+      const edit = ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n');
+      w.queue.push(...c.engine.queue.map(({ edit: e, card, ...rest }) => ({ ...(e ? { act: edit } : {}), ...(card ? { card: engineWorld.cardText(card) } : {}), ...rest })));
+      w.reviewQueue.push(...c.engine.reviewQueue);
+      const r = await engineWorld.runWith(w, runItem);
+      assert.strictEqual(r.end, 'reviewed', JSON.stringify(r));
+    } finally { engine.restore(); }
+    const harness = recordJudging();
+    try {
+      const { r } = await score({ launcher: endsLauncher(c.harness) });
+      assert.strictEqual(r.notRun, undefined, r.notRun);
+    } finally { harness.restore(); }
+    assert.deepStrictEqual(engine.seen, c.want, 'the engine judged by judge-try.js');
+    assert.deepStrictEqual(harness.seen, engine.seen, 'the harness judged each try as the engine did');
+  });
+}
