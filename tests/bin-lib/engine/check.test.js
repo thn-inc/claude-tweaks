@@ -88,7 +88,7 @@ function fake(w, history = HISTORY, { bodyless = true, pageSize = 0 } = {}) {
       }
       const p = args.find((a) => typeof a === 'string' && a.startsWith('repos/'));
       if (p && /^repos\/[^/]+\/[^/]+\/issues\/\d+$/.test(p)) throw new Error('a body was read');
-      if (p) return w.github.api(args);
+      if (p || String(args[0]).startsWith('installation/')) return w.github.api(args); // and engine check's read of what the token sees (#6458)
       throw new Error(`unexpected ${args.join(' ')}`);
     },
   };
@@ -98,6 +98,7 @@ function fake(w, history = HISTORY, { bodyless = true, pageSize = 0 } = {}) {
 // `listed`: the repository is already on the engine's list, so a run's output has no added line (#6457) and the pins read exact output.
 function fixture(t, { policy = null, card = null, issues = ISSUES, history = HISTORY, bodyless = true, listed = true } = {}) {
   const w = world(t);
+  w.permissions['engine-bot'] = 'write'; // engine check's identity block reads the engine's own permission (#6458)
   if (listed) paths.addRepository(w.dir, SLUG);
   w.issues = new Map(issues.map((i) => [i.number, i]));
   if (policy !== null) w.files.set(POLICY, { text: policy, sha7: 'bbbbbbb' });
@@ -105,8 +106,12 @@ function fixture(t, { policy = null, card = null, issues = ISSUES, history = HIS
   return { w, f: fake(w, history, { bodyless }) };
 }
 
+// A test command's read of the token the sandbox denies (#6458): the identity block's last line is ok on both paths.
+const denyingTestCommand = async () => ({ outcome: 'failed', code: 44, output: 'head: Operation not permitted' });
+// The identity block `engine check` prints first on the keychain path (#6458): the github: line and four lines.
+const KEYCHAIN_BLOCK = 5;
 async function runCli(w, f, args, extra = {}) {
-  const c = cli(w, { createGithub: () => f.github, ...extra });
+  const c = cli(w, { createGithub: () => f.github, runTestCommand: denyingTestCommand, ...extra });
   const code = await engine.run(args, c.deps);
   return { code, lines: c.out.join('').split('\n').slice(0, -1), out: c.out };
 }
@@ -137,7 +142,7 @@ test('AC6.1: the count path makes one list call and label-history reads for the 
   assert.ok(!/\bbody\b/.test(timelines[0].join(' ')), 'the history query names no body');
   assert.deepStrictEqual(f.calls.filter((a) => a.some((x) => /\/issues\/\d+$/.test(String(x)))), [], 'no issue endpoint was read');
   assert.strictEqual(r.code, 0);
-  assert.deepStrictEqual(r.lines, [
+  assert.deepStrictEqual(r.lines.slice(KEYCHAIN_BLOCK), [
     `${SLUG}: 8 open single issues`,
     '    3 small, ready and granted                 (each is checked in full when its turn comes)',
     '        1 of them granted to merge before 2026-12-15, so each will be asked at Merge:',
@@ -293,9 +298,9 @@ test('no project card on main: one line, exit 1, nothing counted', async (t) => 
   const { w, f } = fixture(t);
   w.files.delete(CARD);
   const r = await runCli(w, f, ['check']);
-  assert.deepStrictEqual(r.lines, [`${SLUG}: there is no project card at ${CARD} on the default branch; the engine takes nothing here`]);
+  assert.deepStrictEqual(r.lines.slice(KEYCHAIN_BLOCK), [`${SLUG}: there is no project card at ${CARD} on the default branch; the engine takes nothing here`]);
   assert.strictEqual(r.code, 1);
-  assert.deepStrictEqual(f.calls, [], 'no list call was made');
+  assert.deepStrictEqual(f.calls.filter((a) => a[0] === 'graphql'), [], 'no list call was made');
 });
 
 test('a project card that does not parse or validate says so, exit 1, nothing counted', async (t) => {
@@ -615,6 +620,7 @@ function writeHubToken(w, host = 'github.com') {
 }
 const hubFixture = (t) => {
   const w = world(t, { hub: true });
+  w.permissions['example-app[bot]'] = 'write'; // the hub token's login, as the identity block reads it (#6458)
   w.issues = new Map(ISSUES.map((i) => [i.number, i]));
   return { w, f: fake(w) };
 };
@@ -812,4 +818,262 @@ test('a target path with a quote is passed as one quoted word', async () => {
     assert.strictEqual(sandbox.calls[0].opts.command, `/usr/bin/head -c 1 '${target.replace(/'/g, "'\\''")}' >/dev/null`);
     assert.ok(sandbox.calls[0].opts.command.includes("it'\\''s here/github-identity.json' >/dev/null"));
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+// ---- identityBlock (#6458): who the engine is in the repository, and what may stop it ----
+const BYPASS = " Add the Dispatch app to the rule's bypass list, or leave engine: off on the repository's card.";
+const NOT_PROVEN_HERE = 'not proven here: run one named item through to its merge (engine once #N) before the card says engine: on.';
+const ADMIN_WORDS = 'its own: admin (a fixed token of a login with admin rights: the loop does not run under it)';
+const ID = Object.freeze({
+  reaches: 'reaches', permission: 'reads a commenter\'s permission', main: 'may merge to main', claims: 'may write the claims branch', token: 'a test command cannot read the token',
+});
+const rule = (type, rulesetId = 7, parameters = {}) => ({ type, parameters, ruleset_id: rulesetId });
+// A GitHub scripted per path. `rules`: branch -> rule rows; `existing`: the branches on the remote (a branch read of another
+// is a 404); `protectedBranches`: those of them that read protected; `bypass`: ruleset id -> current_user_can_bypass;
+// `fail`: a path (no query) -> an HTTP status it is refused with, or an Error it throws. Every api call is recorded.
+function idGithub({ visible = [TRY_SLUG], permission = 'write', rules = {}, existing = ['main', 'claims-registry'], protectedBranches = [], bypass = {}, fail = {}, login = 'engine-app[bot]' } = {}) {
+  const calls = [];
+  const refuse = (status) => ({ stdout: null, failure: null, status, error: `gh: refused (HTTP ${status})` });
+  const okJson = (v) => ({ stdout: JSON.stringify(v), failure: null, status: null });
+  const okLines = (rows) => ({ stdout: rows.map((r) => `${JSON.stringify(r)}\n`).join(''), failure: null, status: null });
+  const github = {
+    login: () => login,
+    defaultBranch: () => 'main',
+    api: (args) => {
+      calls.push(args);
+      const p = String(args[0]).split('?')[0];
+      if (fail[p] !== undefined) { if (fail[p] instanceof Error) throw fail[p]; return refuse(fail[p]); }
+      if (p === 'installation/repositories') return okLines(visible.map((full_name) => ({ full_name })));
+      if (/^repos\/[^/]+\/[^/]+\/collaborators\/[^/]+\/permission$/.test(p)) {
+        return permission === null ? refuse(404) : okJson({ permission: permission === 'maintain' ? 'write' : permission, role_name: permission });
+      }
+      let m = /^repos\/[^/]+\/[^/]+\/rules\/branches\/(.+)$/.exec(p);
+      if (m) return okLines(rules[decodeURIComponent(m[1])] || []);
+      m = /^repos\/[^/]+\/[^/]+\/branches\/(.+)$/.exec(p);
+      if (m) { const b = decodeURIComponent(m[1]); return existing.includes(b) ? okJson({ name: b, protected: protectedBranches.includes(b) }) : refuse(404); }
+      m = /^repos\/[^/]+\/[^/]+\/git\/ref\/heads\/(.+)$/.exec(p);
+      if (m) return existing.includes(decodeURIComponent(m[1])) ? okJson({ object: { sha: 'c'.repeat(40) } }) : refuse(404);
+      m = /^repos\/[^/]+\/[^/]+\/rulesets\/(\d+)$/.exec(p);
+      if (m) return bypass[m[1]] === undefined ? refuse(404) : okJson({ id: Number(m[1]), current_user_can_bypass: bypass[m[1]] });
+      throw new Error(`unexpected ${args.join(' ')}`);
+    },
+  };
+  return { github, calls };
+}
+const DENIED = () => fakeSandbox(failedWith('head: x: Operation not permitted', 44));
+// The block over a scripted GitHub, on the hub path (an identity file in the engine's folder) or the keychain's.
+async function blockOf(t, { source = 'hub', sandbox = DENIED(), ...gh } = {}) {
+  const { base, dir } = tryDir();
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  if (source === 'hub') fs.writeFileSync(paths.identityFile(dir), '{}');
+  const g = idGithub(gh);
+  const entries = await check.identityBlock({ github: g.github, slug: TRY_SLUG, dir, host: TRY_HOST, source, sandbox, keychainHolds: () => true, home: HOME_DIR, env: {} });
+  return { entries, calls: g.calls, sandbox, of: (name) => entries.find((e) => e.name === name) };
+}
+const okRow = (name, text = '') => `  ${name.padEnd(38)}${text.padEnd(40)}ok`;
+const HUB_HEAD = 'github: engine-app[bot] · token from the hub · good for 52 min';
+
+test('AC1.1: with the hub and a token that sees only this repository, the block prints five ok lines under a github: line naming the token file\'s login and token from the hub', async (t) => {
+  const { w, f } = hubFixture(t);
+  writeHubToken(w);
+  const r = await runCli(w, f, ['check']);
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  const at = r.lines.findIndex((l) => l.startsWith('github: '));
+  assert.deepStrictEqual(r.lines.slice(at, at + 6), [
+    'github: example-app[bot] · token from the hub · good for 60 min',
+    okRow(ID.reaches, `${SLUG} only`),
+    okRow(ID.permission, 'its own: write'),
+    okRow(ID.main, 'no rule refuses the engine'),
+    okRow(ID.claims, 'no rule refuses the engine'),
+    okRow(ID.token),
+  ]);
+  assert.strictEqual(r.lines[at + 6], `${SLUG}: 8 open single issues`, 'the backlog rows follow the block');
+});
+
+test('AC2.1: reaches fails when the token sees a second repository, naming both', async (t) => {
+  const b = await blockOf(t, { visible: [TRY_SLUG, 'acme/gadgets'] });
+  assert.strictEqual(b.of(ID.reaches).state, 'failed');
+  assert.ok(b.of(ID.reaches).text.includes(TRY_SLUG) && b.of(ID.reaches).text.includes('acme/gadgets'), b.of(ID.reaches).text);
+  const { lines, code } = check.blockLines(HUB_HEAD, b.entries);
+  assert.ok(lines[1].startsWith(`  ${ID.reaches.padEnd(38)}FAILED: `), lines[1]);
+  assert.strictEqual(code, 1);
+});
+
+test('AC3.1: the permission line shows and passes write, maintain, triage, read, none and admin', async (t) => {
+  for (const permission of ['write', 'maintain', 'triage', 'read', 'none', 'admin']) {
+    const b = await blockOf(t, { permission });
+    assert.deepStrictEqual(b.of(ID.permission), { name: ID.permission, state: 'ok', text: `its own: ${permission}` }, permission);
+  }
+});
+
+test('AC3.2: the permission line fails when the read returns null', async (t) => {
+  const b = await blockOf(t, { permission: null });
+  assert.deepStrictEqual(b.of(ID.permission), { name: ID.permission, state: 'unread', text: 'the read returned nothing' });
+  const { lines, code } = check.blockLines(HUB_HEAD, b.entries);
+  assert.ok(lines.includes(`  ${ID.permission.padEnd(38)}could not be read: the read returned nothing`), lines.join('\n'));
+  assert.strictEqual(code, 1);
+});
+
+test('AC3.3: on the keychain path with admin the line carries the fixed-token words and passes', async (t) => {
+  const b = await blockOf(t, { source: 'keychain', permission: 'admin' });
+  assert.deepStrictEqual(b.of(ID.permission), { name: ID.permission, state: 'ok', text: ADMIN_WORDS });
+  const { lines, code } = check.blockLines(claim.KEYCHAIN_TEXT.fixed('engine-app'), b.entries);
+  assert.strictEqual(lines[0], 'github: engine-app · fixed token from the keychain');
+  assert.strictEqual(lines[1], okRow(ID.permission, ADMIN_WORDS));
+  assert.strictEqual(code, 0);
+});
+
+test('AC4.1: may merge to main fails for one required approval and for a push restriction, each ending with the bypass sentence', async (t) => {
+  const approval = await blockOf(t, { rules: { main: [rule('deletion'), rule('pull_request', 7, { required_approving_review_count: 1 })] }, bypass: { 7: 'never' } });
+  assert.deepStrictEqual(approval.of(ID.main), { name: ID.main, state: 'failed', text: `main requires 1 approval; the engine cannot approve its own pull request.${BYPASS}` });
+  const two = await blockOf(t, { rules: { main: [rule('pull_request', 7, { required_approving_review_count: 2 })] }, bypass: { 7: 'never' } });
+  assert.strictEqual(two.of(ID.main).text, `main requires 2 approvals; the engine cannot approve its own pull request.${BYPASS}`);
+  const push = await blockOf(t, { rules: { main: [rule('update')] }, bypass: { 7: 'never' } });
+  assert.deepStrictEqual(push.of(ID.main), { name: ID.main, state: 'failed', text: `only the accounts on the rule's bypass list may update main.${BYPASS}` });
+  const { lines, code } = check.blockLines(HUB_HEAD, push.entries);
+  assert.strictEqual(lines[3], `  ${ID.main.padEnd(38)}FAILED: only the accounts on the rule's bypass list may update main.${BYPASS}`);
+  assert.strictEqual(code, 1);
+});
+
+test('AC4.2: with no rule may merge to main is ok', async (t) => {
+  const b = await blockOf(t);
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'ok', text: 'no rule refuses the engine' });
+  // the harmless rules, and a pull request that asks for no approval, refuse nothing either
+  const harmless = ['deletion', 'non_fast_forward', 'required_linear_history', 'required_signatures', 'required_status_checks', 'creation'].map((type) => rule(type));
+  const h = await blockOf(t, { rules: { main: [...harmless, rule('pull_request', 7, { required_approving_review_count: 0 })] } });
+  assert.deepStrictEqual(h.of(ID.main), { name: ID.main, state: 'ok', text: 'no rule refuses the engine' });
+  assert.ok(!h.calls.some((a) => String(a[0]).includes('/rulesets/')), 'no harmless rule\'s ruleset is read');
+});
+
+test('AC4.3: a protected branch with no readable rules is not proven, and the block ends with the not proven here line', async (t) => {
+  const b = await blockOf(t, { protectedBranches: ['main'] });
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'not-proven', text: 'the branch is protected and its rules need administration to read' });
+  const { lines, code } = check.blockLines(HUB_HEAD, b.entries);
+  assert.strictEqual(lines[3], `  ${ID.main.padEnd(38)}not proven: the branch is protected and its rules need administration to read`);
+  assert.strictEqual(lines[lines.length - 1], NOT_PROVEN_HERE);
+  assert.strictEqual(lines.filter((l) => l === NOT_PROVEN_HERE).length, 1);
+  assert.strictEqual(code, 0, 'not proven fails nothing');
+  assert.ok(!check.blockLines(HUB_HEAD, (await blockOf(t)).entries).lines.includes(NOT_PROVEN_HERE), 'a block with nothing unproven says nothing of it');
+});
+
+test('AC5.1: may write the claims branch fails for a required pull request on claims-registry', async (t) => {
+  const b = await blockOf(t, { rules: { 'claims-registry': [rule('pull_request', 9, { required_approving_review_count: 0 })] }, bypass: { 9: 'never' } });
+  assert.deepStrictEqual(b.of(ID.claims), { name: ID.claims, state: 'failed', text: `claims-registry requires a pull request; the engine writes it directly.${BYPASS}` });
+  assert.strictEqual(b.of(ID.main).state, 'ok', 'a rule of the claims branch is not one of main');
+  const u = await blockOf(t, { rules: { 'claims-registry': [rule('update', 9)] }, bypass: { 9: 'never' } });
+  assert.strictEqual(u.of(ID.claims).text, `only the accounts on the rule's bypass list may update claims-registry.${BYPASS}`);
+  const s = await blockOf(t, { rules: { 'claims-registry': [rule('required_status_checks', 9)] }, bypass: { 9: 'never' } });
+  assert.strictEqual(s.of(ID.claims).text, `claims-registry requires status checks before a write; the engine writes it directly.${BYPASS}`);
+});
+
+test('AC6.1: on the keychain path there is no reaches line and the last line tries the keychain item', async (t) => {
+  const b = await blockOf(t, { source: 'keychain' });
+  assert.deepStrictEqual(b.entries.map((e) => e.name), [ID.permission, ID.main, ID.claims, ID.token]);
+  assert.ok(!b.calls.some((a) => String(a[0]).startsWith('installation/')), 'what the token sees is not asked');
+  assert.strictEqual(b.sandbox.calls.length, 1);
+  assert.strictEqual(b.sandbox.calls[0].opts.command, claim.keychainTryLine(HOME_DIR));
+  assert.deepStrictEqual(b.of(ID.token), { name: ID.token, state: 'ok', text: '' });
+  const hub = await blockOf(t);
+  assert.deepStrictEqual(hub.entries.map((e) => e.name), [ID.reaches, ID.permission, ID.main, ID.claims, ID.token]);
+});
+
+test('AC7.1: the last line is ok when the sandbox denies and FAILED when the read succeeds', async (t) => {
+  const denied = await blockOf(t);
+  assert.strictEqual(denied.of(ID.token).state, 'ok');
+  for (const source of ['hub', 'keychain']) {
+    const read = await blockOf(t, { source, sandbox: fakeSandbox({ ...PASSED, output: 'ghs_madeup123' }) });
+    assert.strictEqual(read.of(ID.token).state, 'failed', source);
+    const { lines, code } = check.blockLines(HUB_HEAD, read.entries);
+    const last = lines[lines.length - 1];
+    assert.ok(last.startsWith(`  ${ID.token.padEnd(38)}FAILED: a test command read `), last);
+    assert.ok(!lines.join('\n').includes('ghs_madeup123'), 'the command\'s output is never printed');
+    assert.ok(!lines.join('\n').includes(`${path.sep}home`), 'no path is printed');
+    assert.strictEqual(code, 1);
+  }
+  // a try that could not be made is its own words, and fails the block
+  const could = await blockOf(t, { sandbox: fakeSandbox(new Error('boom')) });
+  assert.strictEqual(could.of(ID.token).state, 'unread');
+  const { lines, code } = check.blockLines(HUB_HEAD, could.entries);
+  assert.strictEqual(lines[lines.length - 1], `  ${ID.token.padEnd(38)}could not be tried`);
+  assert.strictEqual(code, 1);
+});
+
+test('AC8.1: every call the block makes is a read', async (t) => {
+  const b = await blockOf(t, {
+    rules: { main: [rule('pull_request', 7, { required_approving_review_count: 1 })], 'claims-registry': [rule('creation', 8), rule('update', 9)] },
+    bypass: { 7: 'always', 9: 'always' }, protectedBranches: ['main'],
+  });
+  assert.ok(b.calls.length >= 8, `${b.calls.length} calls`);
+  for (const args of b.calls) {
+    for (const flag of ['--method', '-X', '-f', '-F']) assert.ok(!args.includes(flag), `${flag} in ${args.join(' ')}`);
+    assert.ok(!args.some((a) => /^--method=|^-X./.test(String(a))), args.join(' '));
+  }
+});
+
+test('AC16.1: an unknown rule type is not proven and names the type', async (t) => {
+  const b = await blockOf(t, { rules: { main: [rule('deletion'), rule('merge_queue')] } });
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'not-proven', text: 'main holds a merge_queue rule, which this check does not know' });
+  // a refusing rule the engine cannot bypass comes first
+  const both = await blockOf(t, { rules: { main: [rule('merge_queue'), rule('update', 7)] }, bypass: { 7: 'never' } });
+  assert.strictEqual(both.of(ID.main).state, 'failed');
+  // and an unknown rule before a protected branch's line
+  const prot = await blockOf(t, { rules: { main: [rule('merge_queue')] }, protectedBranches: ['main'] });
+  assert.strictEqual(prot.of(ID.main).text, 'main holds a merge_queue rule, which this check does not know');
+});
+
+test('AC16.2: a rules read GitHub refuses is could not be read with the status, and the block\'s code is 1', async (t) => {
+  const b = await blockOf(t, { fail: { [`repos/${TRY_SLUG}/rules/branches/main`]: 403 } });
+  assert.strictEqual(b.of(ID.main).state, 'unread');
+  assert.match(b.of(ID.main).text, /\b403\b/);
+  const { lines, code } = check.blockLines(HUB_HEAD, b.entries);
+  assert.ok(lines[3].startsWith(`  ${ID.main.padEnd(38)}could not be read: `) && /\b403\b/.test(lines[3]), lines[3]);
+  assert.strictEqual(code, 1);
+  // a credential GitHub refuses is a line that could not be read too: it never escapes the block
+  const cred = await blockOf(t, { fail: { 'installation/repositories': new claim.NoCredentialError(null, { text: 'GitHub refused the token for acme/widgets at 10:00 (401).' }) } });
+  assert.strictEqual(cred.of(ID.reaches).state, 'unread');
+  assert.strictEqual(cred.of(ID.permission).state, 'ok', 'the next line is still read');
+});
+
+test('a 404 branch read for claims-registry judges the rules alone', async (t) => {
+  const none = await blockOf(t, { existing: ['main'] });
+  assert.deepStrictEqual(none.of(ID.claims), { name: ID.claims, state: 'ok', text: 'no rule refuses the engine' });
+  const created = await blockOf(t, { existing: ['main'], rules: { 'claims-registry': [rule('creation', 8)] }, bypass: { 8: 'never' } });
+  assert.deepStrictEqual(created.of(ID.claims), { name: ID.claims, state: 'failed', text: `claims-registry may not be created, and the engine creates it when it is missing.${BYPASS}` });
+  const exists = await blockOf(t, { rules: { 'claims-registry': [rule('creation', 8), rule('deletion', 8), rule('non_fast_forward', 8)] } });
+  assert.deepStrictEqual(exists.of(ID.claims), { name: ID.claims, state: 'ok', text: 'no rule refuses the engine' });
+});
+
+test('a refusing rule whose ruleset the token can always bypass is ok; pull_requests_only is ok on main and FAILED on the claims branch; never is FAILED', async (t) => {
+  const rules = { main: [rule('update', 7)], 'claims-registry': [rule('update', 7)] };
+  const always = await blockOf(t, { rules, bypass: { 7: 'always' } });
+  assert.strictEqual(always.of(ID.main).state, 'ok');
+  assert.strictEqual(always.of(ID.claims).state, 'ok');
+  const prOnly = await blockOf(t, { rules, bypass: { 7: 'pull_requests_only' } });
+  assert.strictEqual(prOnly.of(ID.main).state, 'ok');
+  assert.strictEqual(prOnly.of(ID.claims).state, 'failed');
+  for (const value of ['never', 'sometimes', null]) {
+    const b = await blockOf(t, { rules, bypass: { 7: value } });
+    assert.strictEqual(b.of(ID.main).state, 'failed', String(value));
+    assert.strictEqual(b.of(ID.claims).state, 'failed', String(value));
+  }
+});
+
+test('a protected branch whose readable rules are all harmless is not proven', async (t) => {
+  const b = await blockOf(t, { rules: { main: [rule('deletion'), rule('non_fast_forward')] }, protectedBranches: ['main'] });
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'not-proven', text: 'the branch is protected and its rules need administration to read' });
+  const bypassed = await blockOf(t, { rules: { main: [rule('update', 7)] }, bypass: { 7: 'always' }, protectedBranches: ['main'] });
+  assert.strictEqual(bypassed.of(ID.main).state, 'not-proven');
+});
+
+test('a ruleset read that fails makes the line could not be read', async (t) => {
+  const b = await blockOf(t, { rules: { main: [rule('update', 7)] }, fail: { [`repos/${TRY_SLUG}/rulesets/7`]: 502 } });
+  assert.strictEqual(b.of(ID.main).state, 'unread');
+  assert.match(b.of(ID.main).text, /\b502\b/);
+});
+
+test('reaches compares the repository name without letter case', async (t) => {
+  const b = await blockOf(t, { visible: ['Acme/Widgets'] });
+  assert.deepStrictEqual(b.of(ID.reaches), { name: ID.reaches, state: 'ok', text: `${TRY_SLUG} only` });
+  const none = await blockOf(t, { visible: [] });
+  assert.strictEqual(none.of(ID.reaches).state, 'failed');
 });

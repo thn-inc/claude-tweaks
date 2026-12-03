@@ -934,6 +934,54 @@ test('engine identity hub says when the engine\'s list of repositories cannot be
   assert.ok(!text(r.out).includes('No repository is on'));
 });
 
+// ---- engine check's identity block (#6458) ----
+// A test command's read of the token the sandbox denies: the block's last line is ok on the hub path and the keychain's.
+const denyingTestCommand = async () => ({ outcome: 'failed', code: 44, output: 'head: Operation not permitted' });
+
+test('engine check prints the identity block before the backlog rows', async (t) => {
+  const w = world(t);
+  w.permissions['engine-bot'] = 'write';
+  const c = cli(w, { runTestCommand: denyingTestCommand });
+  assert.strictEqual(await engine.run(['check'], c.deps), 0, text(c.out));
+  const lines = text(c.out).split('\n');
+  const at = lines.indexOf('github: engine-bot · fixed token from the keychain');
+  assert.ok(at >= 0, text(c.out));
+  assert.deepStrictEqual(lines.slice(at + 1, at + 5).map((l) => l.slice(0, 40).trim()), ["reads a commenter's permission", 'may merge to main', 'may write the claims branch', 'a test command cannot read the token']);
+  assert.ok(lines.slice(at + 1, at + 5).every((l) => l.endsWith('ok')), text(c.out));
+  assert.match(lines[at + 5], new RegExp(`^${SLUG}: \\d+ open single issues`), 'the backlog rows follow');
+  assert.deepStrictEqual(w.writes, [], 'engine check writes nothing on GitHub');
+
+  // the item form prints no block
+  const item = cli(w, { runTestCommand: denyingTestCommand });
+  await engine.run(['check', '#7'], item.deps);
+  assert.ok(!item.out.some((l) => l.startsWith('github: ')), text(item.out));
+
+  // a failed line makes the exit 1, though the backlog's own code is 0
+  delete w.permissions['engine-bot'];
+  const failed = cli(w, { runTestCommand: denyingTestCommand });
+  assert.strictEqual(await engine.run(['check'], failed.deps), 1, text(failed.out));
+  assert.ok(failed.out.some((l) => l.includes('could not be read: the read returned nothing')), text(failed.out));
+  assert.ok(failed.out.some((l) => l.startsWith(`${SLUG}: `)), 'the backlog rows are still printed');
+});
+
+test('AC7.2: engine check\'s stdout never holds the made-up token', async (t) => {
+  for (const result of [{ outcome: 'failed', code: 1, output: 'head: Operation not permitted' }, { outcome: 'passed', code: 0, output: 'ghs_madeup123' }]) {
+    const w = world(t, { hub: true });
+    w.permissions['example-app[bot]'] = 'write';
+    const file = identityPaths.tokenFile(w.dir, 'github.com', SLUG); // the origin remote is github.com's
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({
+      v: 1, host: 'github.com', repo: SLUG, login: 'example-app[bot]', token: 'ghs_madeup123', expiresAt: new Date(w.now + 30 * 60 * 1000).toISOString(),
+      permissions: { actions: 'read', checks: 'read', contents: 'write', issues: 'write', metadata: 'read', pull_requests: 'write' },
+    }), { mode: 0o600 });
+    const c = cli(w, { runTestCommand: async () => result });
+    const code = await engine.run(['check'], c.deps);
+    assert.ok(c.out.includes('github: example-app[bot] · token from the hub · good for 30 min\n'), text(c.out));
+    assert.ok(!text(c.out).includes('ghs_madeup123'), text(c.out));
+    assert.strictEqual(code, result.outcome === 'passed' ? 1 : 0, text(c.out));
+  }
+});
+
 test('engine identity with no argument or another word prints its usage and exits 2', async (t) => {
   for (const args of [[], ['other'], ['hub', 'keychain'], ['HUB']]) {
     const w = world(t);
