@@ -37,7 +37,8 @@
 //        `ending.claimRunId`, for step 2's retry; a checkpoint with none retries the post without the claim check.
 //        A closing comment that was not posted keeps the folder after the release (step 5 is skipped): its checkpoint is what
 //        the next run's step 2 retries from.
-//     5. the item's waits are ended and its folder removed (workspace.remove); a throw is said, and the next run finishes.
+//     5. the item's waits are ended, its Build streams copied to `kept-streams/` (a failed copy is said, never stops the end), and its
+//        folder removed (workspace.remove); a throw is said, and the next run finishes.
 //
 //   endUnheldClaim({ github, slug, number, dir, account, now, host, machine, claimRunId, print })
 //     -> { end: 'stopped', reason: 'grant-removed', text }
@@ -206,6 +207,8 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
   }
   if (postFailed) { print(text); return { end: 'stopped', reason, text }; }
   endWaits({ dir, slug, number, now, account });
+  const kept = workspace.keepBuildStreams({ dir, itemDir, slug, number });
+  if (kept.failed) print(`the Build streams could not be kept (${kept.failed}); the item's folder is removed all the same`);
   try { workspace.remove(itemDir); } catch (err) {
     print(`the item's folder could not be removed (${collapse(oneLine(err && err.message), 200)}); the next run finishes the end`);
   }

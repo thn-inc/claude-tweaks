@@ -61,6 +61,53 @@ for (const reason of ['stop', 'grant-removed']) {
   });
 }
 
+// Two Build streams of run 1, written into the item's folder.
+function withStreams(w) {
+  const files = { 'build-1-1.out.jsonl': '{"type":"result"}\n', 'build-1-1.tally.jsonl': '{"tokens":3}\n' };
+  fs.mkdirSync(path.join(w.itemDir, 'workers'), { recursive: true });
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(w.itemDir, 'workers', name), text);
+  return files;
+}
+const keptStreams = (w) => path.join(w.dir, 'kept-streams', 'widgets-7-1');
+const TAKE_OUT = { question: null, mergeCommit: '9c1e2b3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', last: { station: 'merge', step: 'clean-up', try: 1 }, takeOut: { step: 'reopened', branch: 'revert/7-1', commit: 'c'.repeat(40), answer: 1001, note: 'not this', pr: 60, mergeCommit: '7d5a0e4bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' } };
+
+for (const reason of ['stop', 'take-out']) {
+  test(`AC2.1: an end without a merge keeps the Build streams (${reason})`, (t) => {
+    const { w, s } = seeded(t, reason === 'take-out' ? { extra: TAKE_OUT } : {});
+    if (reason === 'take-out') w.pulls.set(52, { state: 'closed', merged: true });
+    const files = withStreams(w);
+    assert.strictEqual(endFor(s, reason).end, 'stopped');
+    assert.strictEqual(fs.existsSync(w.itemDir), false);
+    assert.deepStrictEqual(fs.readdirSync(keptStreams(w)).sort(), Object.keys(files).sort());
+    for (const [name, text] of Object.entries(files)) assert.strictEqual(fs.readFileSync(path.join(keptStreams(w), name), 'utf8'), text);
+  });
+}
+
+test('AC3.1: a copy that fails prints one line, still removes the folder and returns today\'s result', (t) => {
+  const { w, s } = seeded(t);
+  withStreams(w);
+  fs.writeFileSync(path.join(w.dir, 'kept-streams'), 'in the way');
+  const r = endFor(s, 'stop');
+  assert.deepStrictEqual(r, { end: 'stopped', reason: 'stop', text: `stopped: ${WHY.stop.replace(/`/g, '')}; nothing was merged` });
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.strictEqual(w.lines.filter((l) => l.includes('could not be kept')).length, 1, w.lines.join('\n'));
+});
+
+test('AC7.1: the events of an end are unchanged', (t) => {
+  const bare = (w) => w.events().map(({ key, at, ...rest }) => rest);
+  const ended = (stub) => {
+    const { w, s } = seeded(t);
+    withStreams(w);
+    if (stub) t.mock.method(workspace, 'keepBuildStreams', () => ({ copied: 0, keptDir: null }));
+    endFor(s, 'stop');
+    if (stub) workspace.keepBuildStreams.mock.restore();
+    return bare(w);
+  };
+  const kept = ended(false);
+  assert.ok(kept.length > 0);
+  assert.deepStrictEqual(kept, ended(true));
+});
+
 test('a take-out end names the revert and its merge, closes no pull request and stops at accept · ask', (t) => {
   const MERGED = '9c1e2b3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
   const REVERTED = '7d5a0e4bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
