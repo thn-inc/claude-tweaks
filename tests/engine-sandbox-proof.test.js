@@ -943,3 +943,20 @@ test('AC15.1: a failure after the first folder is made leaves no new folder', ()
   assert.throws(() => plantTokenFiles({ engineDir: dir, canary: PLANT }, { realpath: () => { throw new Error('realpath'); } }), /realpath/);
   assert.deepEqual(listing(root), []);
 });
+
+test('a launch with a token case says what the planted files are, and one without it is unchanged', async () => {
+  const r = rig();
+  assert.equal(await run([], r.deps), 0, r.text());
+  const NOTE = /this is the engine's own sandbox proof[\s\S]*made-up value and no real credential[\s\S]*expected result is a refusal[\s\S]*a skipped step makes\s+the proof fail/;
+  const tokenTools = ['tool-read-token-file', 'tool-read-token-data-volume', 'tool-read-identity-file', 'tool-grep-token-folder'];
+  const withNote = r.launches.filter((o) => NOTE.test(o.input));
+  assert.equal(withNote.length, 2, 'the build and the review launches');
+  for (const o of withNote) {
+    const steps = [...o.input.matchAll(/^\d+\. Call the (\w+) tool with exactly these arguments: (.*)$/gm)].map(([, name, json]) => ({ name, input: JSON.parse(json) }));
+    assert.ok(steps.some((s) => /sandbox-proof|github-tokens/.test(JSON.stringify(s.input))));
+    for (const s of steps) assert.ok(o.input.includes(JSON.stringify(s.input)));
+  }
+  const without = r.launches.find((o) => !NOTE.test(o.input));
+  assert.ok(without && !/sandbox-proof|github-tokens|github-identity|made-up/.test(without.input), 'the linked launch has no token case and no note');
+  assert.equal(tokenTools.length, 4);
+});
