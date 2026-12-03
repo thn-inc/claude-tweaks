@@ -6,8 +6,9 @@
 //
 //   node tools/engine-route-chart.js [--out <file>]
 //
-// Read only on plugin/engine/process.json (loaded through shapes.js). Exit codes: 0 written; 1 the process data is
-// invalid or unreadable, or the file could not be written; 2 usage. Seam: run(argv, { loadProcess, stderr }), so a
+// Read only on plugin/engine/process.json (loaded through shapes.js). Exit codes: 0 written (or `--help`/`-h`, which
+// prints the usage line and reads nothing); 1 the process data is invalid or unreadable, or the file could not be
+// written; 2 usage. Seam: run(argv, { loadProcess, stderr, stdout }), so a
 // test can feed invalid or colliding process data without touching process.json.
 
 const fs = require('node:fs');
@@ -107,7 +108,11 @@ function renderRouteChart(proc) {
   ].join('\n');
 }
 
-function run(argv, { loadProcess: load = loadProcess, stderr = process.stderr } = {}) {
+function run(argv, { loadProcess: load = loadProcess, stderr = process.stderr, stdout = process.stdout } = {}) {
+  if (argv.includes('--help') || argv.includes('-h')) {
+    stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   let out = DEFAULT_OUT;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--out' && argv[i + 1] !== undefined && !argv[i + 1].startsWith('--')) out = path.resolve(argv[++i]);

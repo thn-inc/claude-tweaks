@@ -128,3 +128,17 @@ test('the CLI with --out writes there and leaves process.json byte-identical', (
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('--help and -h print the usage line on stdout, exit 0 and write nothing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'route-chart-help-'));
+  try {
+    for (const flag of ['--help', '-h']) {
+      const res = runCli(flag, '--out', path.join(dir, 'chart.md'));
+      assert.strictEqual(res.status, 0, `${flag}: ${res.stderr}`);
+      assert.match(res.stdout, /^usage: node tools\/engine-route-chart\.js/);
+    }
+    assert.deepStrictEqual(fs.readdirSync(dir), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
