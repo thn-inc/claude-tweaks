@@ -65,7 +65,7 @@ test('pickAccount calls exec once with the engine argv, timeout, and the env min
 const fakeBin = (dir, body) => {
   const f = path.join(dir, 'cc-router');
   fs.writeFileSync(f, body);
-  fs.chmodSync(f, 0o755);
+  fs.chmodSync(f, 0o755); // root-safe: an exec bit for the fake binary, not a permission-denial simulation
   return f;
 };
 

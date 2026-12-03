@@ -144,4 +144,52 @@ test('a picked folder inside the working copy is refused by the launch check: a 
   assert.strictEqual(w.launches.length, 0);
   const wait = w.events().find((e) => e.kind === 'waiting');
   assert.match(wait.text, /CLAUDE_CONFIG_DIR must/);
+  // the refused try is closed on the picked account, and the folder never reaches the log unscrubbed
+  const build = stepEvents(w, 'build', 'implement');
+  assert.deepStrictEqual(build.map((e) => [e.kind, e.account]), [['started', 'a1'], ['interrupted', 'a1']]);
+  assert.ok(!wait.text.includes(w.workDir), wait.text);
+  assert.ok(!readText(path.join(w.dir, 'events.jsonl')).includes(w.workDir), 'no event holds the working copy path unscrubbed');
+});
+
+// ---- a picker that misbehaves, and a pick that fails at Review ----
+
+for (const [label, picker, why] of [
+  ['throws', () => ({ pick() { throw new Error('the picker broke'); } }), 'the picker broke'],
+  ['answers {}', () => ({ pick: () => ({}) }), 'the picker gave no answer'],
+  ['answers nothing', () => ({ pick: () => undefined }), 'the picker gave no answer'],
+]) {
+  test(`a picker that ${label} is a setup wait at the step, and starts no worker`, async (t) => {
+    const w = world(t);
+    const r = await go(w, { deps: { picker: picker() } });
+    assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+    assert.strictEqual(w.launches.length, 0);
+    assert.ok(!kinds(w).includes('started'));
+    const wait = w.events().find((e) => e.kind === 'waiting');
+    assert.strictEqual(wait.text, `the account for this step could not be picked: ${why}`);
+    assert.deepStrictEqual([wait.station, wait.step], ['build', 'implement']);
+  });
+}
+
+test('no account with room at Review read is the tokens wait at review · read, after Build ran on its pick', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  const r = await go(w, { deps: { picker: fakePicker([account(w, 'a1'), { none: 'no room' }]) } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'tokens']);
+  assert.strictEqual(w.launches.length, 1);
+  assert.strictEqual(w.reviewLaunches.length, 0);
+  const wait = w.events().find((e) => e.kind === 'waiting');
+  assert.deepStrictEqual([wait.station, wait.step, wait.item], ['review', 'read', 7]);
+  assert.ok(wait.text.includes('no room'), wait.text);
+});
+
+test('a pick that fails at Review read is the setup wait at review · read', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  const fault = 'cc-router engine account exited 1: settings unreadable';
+  const r = await go(w, { deps: { picker: fakePicker([account(w, 'a1'), { fault }]) } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.strictEqual(w.reviewLaunches.length, 0);
+  const wait = w.events().find((e) => e.kind === 'waiting');
+  assert.deepStrictEqual([wait.station, wait.step], ['review', 'read']);
+  assert.ok(wait.text.includes(fault), wait.text);
 });
