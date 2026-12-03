@@ -542,7 +542,7 @@ function remove(itemDir) {
 }
 
 // The Build workers' streams (#6544). `remove` deletes the item's folder, `workers/` with it, so before it the Build
-// streams (`build-{n}-{try}.out.jsonl` and `.tally.jsonl`, regular files only, never a link followed) are copied to
+// streams (`build-{number}-{starts}.out.jsonl` and `.tally.jsonl`, regular files only, never a link followed) are copied to
 // {engine dir}/kept-streams/{repo name}-{number}-{run}/, run being the checkpoint branch's. No sweep deletes that folder
 // (files.sweepEngine walks items/ and the engine folder's temp files only); there is no retention rule. Never throws:
 // -> { copied, keptDir } (keptDir null when nothing was copied) | { failed } (one printable line, its path kept: a
@@ -560,7 +560,7 @@ const BUILD_STREAM = /^build-\d+-\d+\.(?:out|tally)\.jsonl$/;
 function copyRegularFile(src, dest, beforeWrite) {
   let fd;
   try { fd = fs.openSync(src, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0)); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK' || err.code === 'EISDIR')) return false; // swapped for a link or a directory
+    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK' || err.code === 'EISDIR' || err.code === 'ENOENT')) return false; // swapped for a link or a directory, or gone
     throw err;
   }
   try {
@@ -571,7 +571,7 @@ function copyRegularFile(src, dest, beforeWrite) {
       bytes = fs.readFileSync(fd);
     } catch (err) { throw new Error(`${src}: ${err && err.message}`); }
     beforeWrite();
-    fs.writeFileSync(dest, bytes);
+    fs.writeFileSync(dest, bytes, { mode: 0o600 }); // the streams are private (0600); a repeated call keeps the mode
     return true;
   } finally { fs.closeSync(fd); }
 }
@@ -585,11 +585,12 @@ function keepBuildStreams({ dir, itemDir, slug, number }) {
     const workers = path.join(itemDir, 'workers');
     let names;
     try { names = fs.readdirSync(workers); } catch (err) { if (err && err.code === 'ENOENT') return { copied: 0, keptDir: null }; throw err; }
-    const keep = names.filter((n) => BUILD_STREAM.test(n) && fs.lstatSync(path.join(workers, n)).isFile());
+    const isFile = (p) => { try { return fs.lstatSync(p).isFile(); } catch (err) { if (err && err.code === 'ENOENT') return false; throw err; } }; // gone since the listing: skip it
+    const keep = names.filter((n) => BUILD_STREAM.test(n) && isFile(path.join(workers, n)));
     if (keep.length === 0) return { copied: 0, keptDir: null };
     const keptDir = path.join(dir, 'kept-streams', `${slug.split('/')[1]}-${number}-${run}`);
     let made = false;
-    const beforeWrite = () => { if (!made) { fs.mkdirSync(keptDir, { recursive: true }); made = true; } };
+    const beforeWrite = () => { if (!made) { fs.mkdirSync(keptDir, { recursive: true, mode: 0o700 }); made = true; } };
     let copied = 0;
     for (const n of keep) if (copyRegularFile(path.join(workers, n), path.join(keptDir, n), beforeWrite)) copied++;
     return { copied, keptDir: copied > 0 ? keptDir : null };

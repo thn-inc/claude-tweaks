@@ -13,11 +13,11 @@ const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const { makeState, PUSH_REFUSED_SUFFIX } = require(path.join(LIB, 'engine', 'item-state'));
 const accept = require(path.join(LIB, 'engine', 'accept'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
-const { world, runWith, cardText } = require('./engine-world');
+const { runWith, cardText } = require('./engine-world');
 
 const PR = 50;
 const MARK = '<!-- engine-accept';
-const { edit, atAccept, writeCp, run, answer, toAccept, asked } = require('./accept-fixture');
+const { writeCp, run, answer, toAccept, asked } = require('./accept-fixture');
 const questions = (w) => w.comments.filter((c) => c.body.includes(MARK));
 const helds = (w) => w.events().filter((e) => e.kind === 'held');
 

@@ -1309,6 +1309,36 @@ test('AC5.1: a second keepBuildStreams call overwrites with the same bytes', (t)
   assert.ok(fs.readFileSync(path.join(second.keptDir, 'build-1-1.out.jsonl')).equals(body));
 });
 
+test('kept streams are private: files 0600, folder 0700', { skip: !POSIX }, (t) => {
+  const w = streamWorld(t);
+  fs.writeFileSync(path.join(w.workers, 'build-1-1.out.jsonl'), 'x\n', { mode: 0o644 });
+  fs.writeFileSync(path.join(w.workers, 'build-1-1.tally.jsonl'), 't\n', { mode: 0o644 });
+  const r = ws.keepBuildStreams(w.args);
+  assert.strictEqual(r.copied, 2);
+  assert.strictEqual(fs.statSync(r.keptDir).mode & 0o777, 0o700);
+  for (const n of fs.readdirSync(r.keptDir)) assert.strictEqual(fs.statSync(path.join(r.keptDir, n)).mode & 0o777, 0o600, n);
+});
+
+test('a stream that vanishes before it is copied is skipped, and the rest are kept', (t) => {
+  for (const call of ['lstatSync', 'openSync']) {
+    const w = streamWorld(t);
+    const bodies = { 'build-1-1.out.jsonl': Buffer.from('one\n'), 'build-2-2.out.jsonl': Buffer.from('two\n'), 'build-3-3.out.jsonl': Buffer.from('three\n') };
+    for (const [n, b] of Object.entries(bodies)) fs.writeFileSync(path.join(w.workers, n), b);
+    const gone = path.join(w.workers, 'build-2-2.out.jsonl');
+    const real = fs[call];
+    const mock = t.mock.method(fs, call, (p, ...rest) => {
+      if (String(p) === gone) throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+      return real(p, ...rest);
+    });
+    const r = ws.keepBuildStreams(w.args);
+    mock.mock.restore();
+    assert.strictEqual('failed' in r, false, `${call}: ${JSON.stringify(r)}`);
+    assert.strictEqual(r.copied, 2, call);
+    assert.deepStrictEqual(fs.readdirSync(r.keptDir).sort(), ['build-1-1.out.jsonl', 'build-3-3.out.jsonl'], call);
+    for (const n of ['build-1-1.out.jsonl', 'build-3-3.out.jsonl']) assert.ok(fs.readFileSync(path.join(r.keptDir, n)).equals(bodies[n]), `${call} ${n}`);
+  }
+});
+
 test('AC3.1: a failed copy is a value, not a throw', (t) => {
   const w = streamWorld(t);
   fs.writeFileSync(path.join(w.workers, 'build-1-1.out.jsonl'), 'x\n');
