@@ -57,7 +57,7 @@
   },
   "skill:gh-api-module-pattern": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796120724778
+    "lastAuditedMs": 1796270818772
   },
   "skill:skill-prose-conformance-tests": {
     "lastAuditedSha": null,
@@ -169,7 +169,7 @@
   },
   "skill:windows-checkout-test-parity": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796111229724
+    "lastAuditedMs": 1796270820705
   },
   "skill:node-test-output-evidence": {
     "lastAuditedSha": null,
@@ -209,7 +209,7 @@
   },
   "skill:bin-source-scan-conformance": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1795375885946
+    "lastAuditedMs": 1796270819785
   },
   "skill:hooks-js-verb-registration": {
     "lastAuditedSha": null,
@@ -321,10 +321,10 @@
   },
   "skill:engine-crash-and-signal-tests": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796252014641
+    "lastAuditedMs": 1796270817761
   },
   "skill:engine-output-path-scrubbing": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796252010346
+    "lastAuditedMs": 1796270816817
   }
 }
