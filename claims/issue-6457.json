@@ -1,7 +1,6 @@
 {
+  "released": true,
   "runId": "2026-12-02T142023-spec-6457",
-  "sessionId": "1a538c9a-12ac-40b3-8474-129a26317f69",
-  "claimedAt": "2026-12-02T14:25:38.746Z",
-  "ttlHours": 72,
-  "host": "Thomass-MacBook-Pro-3376.local"
+  "reason": "merged: reconciled from PR #6484",
+  "releasedAt": "2026-12-03T04:15:27.885Z"
 }
