@@ -7,8 +7,7 @@
 //
 // Baseline lines are `<path> <limit>` or `<path> <limit> exception <YYYY-MM-DD>: <reason>`; `#` lines and blank lines are
 // comments. A count above its limit (or a path with no line, limit 0) is a failure; a count below it, or a line whose file is
-// gone, is stale and lowerBaseline() rewrites it. Equal is neither.
-// The pure core has no I/O; the real-checkout run and the CLI sit below it.
+// gone, is stale and lowerBaseline() rewrites it. Equal is neither. The real-checkout run and the CLI sit below the core.
 //   node tools/skill-word-ratchet.js [--root <dir>] [--baseline <file>] [--write-baseline]
 // Exit codes: 0 pass (or baseline written); 1 a failure or a baseline error; 2 usage. Seam: run(argv, deps).
 
@@ -17,6 +16,7 @@ const path = require('node:path');
 const { writeFileAtomic } = require('../plugin/bin/lib/atomic-write');
 
 const BASELINE_REL = 'tools/skill-word-baseline.txt';
+const EXPECTED_FORMAT = 'expected "<path> <limit>" or "<path> <limit> exception YYYY-MM-DD: reason"';
 
 // ASCII whitespace only, as `wc -w` counts: a no-break space is part of a word.
 function countWords(text) {
@@ -50,11 +50,11 @@ function parseBaseline(text, display = BASELINE_REL) {
     const line = i + 1;
     const fail = (what) => errors.push(`${display}:${line}: ${what}`);
     const file = linePath(raw);
-    if (file === null) return fail('expected "<path> <limit>" or "<path> <limit> exception YYYY-MM-DD: reason"');
+    if (file === null) return fail(EXPECTED_FORMAT);
     const m = /^(\S+) (\d+)(?: exception (\S+?):(?: (.*))?)?$/.exec(raw.replace(/[ \t]+$/, ''));
     if (!m) {
       if (/^\S+ \d+ exception\b/.test(raw)) return fail('an exception line needs "exception YYYY-MM-DD: reason"');
-      return fail('expected "<path> <limit>" or "<path> <limit> exception YYYY-MM-DD: reason"');
+      return fail(EXPECTED_FORMAT);
     }
     const [, , limit, date, reason] = m;
     if (entries.has(file)) return fail(`duplicate line for ${file}`);

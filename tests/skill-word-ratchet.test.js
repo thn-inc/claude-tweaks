@@ -104,18 +104,15 @@ test('AC2.1: a file under its limit passes and is stale', () => {
 
 test('lowerBaseline lowers, drops exceptions and removed files, and keeps the rest byte-identical', () => {
   const text = '# header  kept\n\na 10\nb 20 exception 2026-12-03: r\nc 30\ngone 5\n# tail\n';
-  const out = lowerBaseline(text, [
+  const stale = [
     { path: 'a', limit: 10, count: 8 },
     { path: 'b', limit: 20, count: 15 },
     { path: 'gone', limit: 5, count: null },
-  ]);
+  ];
+  const out = lowerBaseline(text, stale);
   assert.strictEqual(out, '# header  kept\n\na 8\nb 15\nc 30\n# tail\n');
   assert.ok(!out.includes('\r'));
-  assert.strictEqual(lowerBaseline(text.replace(/\n/g, '\r\n'), [
-    { path: 'a', limit: 10, count: 8 },
-    { path: 'b', limit: 20, count: 15 },
-    { path: 'gone', limit: 5, count: null },
-  ]), out);
+  assert.strictEqual(lowerBaseline(text.replace(/\n/g, '\r\n'), stale), out);
 });
 
 test('lowerBaseline leaves an indented line byte-untouched even when its path is stale', () => {
