@@ -19,15 +19,21 @@
 // scanner still cannot resolve (an UPPER_CASE constant, or a name containing
 // ceiling/budget/cap) is reported as `unclassified` — distinct from a
 // violation, and never silently passed.
+//
+// Decision 0042 adds a second home for skill-size numbers: growth-only word
+// limits in a data file outside the scanned trees, named in SECOND_SOURCES.
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { readText } = require('./helpers/read-skill');
+const { parseBaseline, BASELINE_REL } = require('../tools/skill-word-ratchet.js');
 
 const ROOT = path.join(__dirname, '..');
 const SINGLE_SOURCE = 'plugin/bin/lib/skill-audit/budgets.js';
+const SCAN_ROOTS = ['tests', 'plugin/bin'];
+const SECOND_SOURCES = new Map([['tools/skill-word-baseline.txt', "decision 0042's growth-only per-file word limits for plugin/skills/*/SKILL.md, data outside the scanned trees, read by tests/skill-word-ratchet.test.js"]]);
 // Named exceptions — each is a size number about something other than a shipped skill file.
 const ALLOWLIST = new Map([
   ['tests/claude-md-budget.test.js', "CLAUDE.md's own line/byte budget — a different artifact from a shipped skill file"],
@@ -131,7 +137,7 @@ function walkJs(dir, out = []) {
 test('AC3.1: no file under tests/ or plugin/bin/ other than budgets.js defines or compares a skill-size number, and none is unclassified', () => {
   const violations = [];
   const unclassified = [];
-  for (const abs of [...walkJs(path.join(ROOT, 'tests')), ...walkJs(path.join(ROOT, 'plugin', 'bin'))]) {
+  for (const abs of SCAN_ROOTS.flatMap((r) => walkJs(path.join(ROOT, ...r.split('/'))))) {
     const rel = path.relative(ROOT, abs).split(path.sep).join('/');
     if (rel === SINGLE_SOURCE || ALLOWLIST.has(rel)) continue;
     const r = scanText(readText(abs));
@@ -147,6 +153,20 @@ test('every allowlist entry names an existing file and carries a reason', () => 
     assert.ok(fs.existsSync(path.join(ROOT, rel)), `allowlisted file is gone: ${rel}`);
     assert.ok(reason.length > 20, `allowlist entry needs a reason: ${rel}`);
   }
+});
+
+test("AC6.1: decision 0042's word limits are a named second source (tools/skill-word-baseline.txt) that parses and sits outside the scanned trees", () => {
+  assert.ok(SECOND_SOURCES.has(BASELINE_REL), `${BASELINE_REL} must be named in SECOND_SOURCES`);
+  for (const [rel, reason] of SECOND_SOURCES) {
+    const abs = path.join(ROOT, rel);
+    assert.ok(fs.existsSync(abs), `second source is gone: ${rel}`);
+    assert.ok(reason.length > 20, `second source needs a reason: ${rel}`);
+    const parsed = parseBaseline(readText(abs), rel);
+    assert.deepStrictEqual(parsed.errors, [], `second source does not parse: ${rel}`);
+    assert.ok(parsed.entries.size > 0, `second source holds no entries: ${rel}`);
+    assert.ok(!SCAN_ROOTS.some((r) => rel.startsWith(`${r}/`)), `second source sits inside a scanned tree: ${rel}`);
+  }
+  assert.ok(fs.existsSync(path.join(ROOT, 'docs/decisions/0042-skill-files-stop-growing.md')), 'decision 0042 is missing');
 });
 
 test('AC3.1: self-test — rule (a) goes red on a size-limit constant', () => {

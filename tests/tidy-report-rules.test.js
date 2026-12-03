@@ -136,7 +136,7 @@ const TIDY_SKILL = read('plugin', 'skills', 'tidy', 'SKILL.md');
 
 // The ceiling assertion this test used to carry alongside these four content
 // assertions was retired by #1997, and #3311 removed the per-file tier
-// entirely — the Read-limit rail is the only size limit (decision 0024).
+// entirely — the Read-limit rail is the only byte limit (decision 0024).
 test('tidy/SKILL.md: Next Actions derives one option per Yours group', () => {
   const na = section(TIDY_SKILL, '## Next Actions', '## Component-Skill Contract');
   assert.match(na, /Then take Yours \*\*groups\*\* \(`step-6-auto\.md`'s Yours grouping\)/);

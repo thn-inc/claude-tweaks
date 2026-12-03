@@ -23,7 +23,7 @@ files:
 - **Action:** Read `headroom.nearCeiling`, `headroom.breaches` and `headroom.composed` for each governed file the plan modifies (`Modify:`/`Delete:`/`Test:`, never `Create:`).
 - **Should feel:** Like a heads-up with a number attached, not a vague worry that "the file feels long". Each entry names the file, its bytes, and its remaining headroom against one constant.
 - **Should understand:**
-  - The only limit is `RAIL_BYTES` (52,500 B, from `plugin/bin/lib/skill-audit/budgets.js`), the size at which a file stops fitting in one Read call. There is no separate per-file or composed ceiling anymore (decision 0024).
+  - The only byte limit is `RAIL_BYTES` (52,500 B, from `plugin/bin/lib/skill-audit/budgets.js`), the size at which a file stops fitting in one Read call. There is no separate per-file or composed byte ceiling anymore (decision 0024). Decision 0042 adds a growth-only word ratchet over each SKILL.md.
   - Each file's bytes are measured the way the rail measures them: `context-cost.js`'s `measuredBytes`, with CRLF line endings normalized to LF and `<!-- when: … -->` marker lines stripped. A file's plan-audit bytes and its `rail:` test bytes are the same number.
   - `nearCeiling` means at or above 90% of the rail (47,250 B). It never fails the check.
   - A `breaches` entry (over 52,500 B) is a stop.
@@ -58,7 +58,7 @@ files:
 - **Should feel:** Quieter. A concurrent sibling's merge can no longer tip a file red at a line that predicted nothing about the Read limit.
 - **Should understand:**
   - The `rail:` tests in `tests/bin-lib/skill-audit/context-cost.test.js` run on the merged tree and fail CI only when a shipped skill file or composed bundle genuinely cannot be read in one call.
-  - Cost below the rail is shown, never gated: `/claude-tweaks:review`'s skill load delta, and `/claude-tweaks:harness-health`'s transcript-measured load.
+  - Byte cost below the rail is shown, never gated (SKILL.md word growth is gated by decision 0042): `/claude-tweaks:review`'s skill load delta, and `/claude-tweaks:harness-health`'s transcript-measured load.
 - **Red flags:**
   - A post-merge size-prediction line in a run summary.
   - A pre-merge refresh whose items are not numbered contiguously from 1.

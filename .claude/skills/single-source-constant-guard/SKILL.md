@@ -7,7 +7,7 @@ description: Use when writing or reviewing a `node --test` guard that keeps one 
 
 ## Overview
 
-Decision 0024 makes `plugin/bin/lib/skill-audit/budgets.js` the only file under `tests/` or `plugin/bin/` that may define a skill-size number. `tests/skill-size-single-source.test.js` (#3311) enforces it with a line-based taint scanner, `scanText(text) -> { violations, unclassified }`. Use the same shape for the next "only X may define Y" rule. Line-based scanning is a choice: it is cheap and has no dependencies, and its blind spots are listed rather than solved.
+Decision 0024 makes `plugin/bin/lib/skill-audit/budgets.js` the only file under `tests/` or `plugin/bin/` that may define a skill-size number. `tests/skill-size-single-source.test.js` (#3311) enforces it with a line-based taint scanner, `scanText(text) -> { violations, unclassified }`. Use the same shape for the next "only X may define Y" rule. Line-based scanning is a choice: it is cheap and has no dependencies, and its blind spots are listed rather than solved. Decision 0042's per-file word limits are a second source held as data in `tools/skill-word-baseline.txt`, outside the guard's scope.
 
 ## Key Patterns
 
@@ -66,10 +66,12 @@ node -e "const {scanText}=require('./tests/skill-size-single-source.test.js'); c
 | Seeding rule (a) from one naming vocabulary | A limit can be named `WRAP_UP_CEILING`, `SCAN_PROCEDURES_BASELINE` or `MAX_SKILL_BYTES` (#3311 final review). A name rule needs the comparison rule behind it. |
 | Asserting the AC's "no literal remains" grep over the whole tree | The guard's own self-test fixtures match it. Add `':!tests/skill-size-single-source.test.js'` to the sweep, and list the fixture lines in the PR body (spec decision 2, #3311). |
 | Matching `MEASURE_API` by method name alone | `x.totalBytes(...)` on any receiver seeds taint. It is a false positive that fails loud, so it is tolerable, but it is not a true positive (#3311 final review). |
+| Checking a named second source only by looping over `SECOND_SOURCES` | An emptied map leaves the loop nothing to check, so the test stays green with the source unnamed. #6521's AC6.1 shipped that way until review hindsight, and a mutation run with an emptied map confirmed it. Assert the known entry by name (`SECOND_SOURCES.has(BASELINE_REL)`) before the loop. |
 
 ## Reference
 
 - Guard: `tests/skill-size-single-source.test.js`. Single source: `plugin/bin/lib/skill-audit/budgets.js`. Decision: `docs/decisions/0024-skill-size-limits-guard-platform-limits-only.md`.
+- Second source (decision 0042, #6521): `tools/skill-word-baseline.txt` holds the growth-only per-file word limits for `plugin/skills/*/SKILL.md`. It is data outside `tests/` and `plugin/bin/`, so the scanner never reads it; the guard's `SECOND_SOURCES` map names it, and its AC6.1 test checks that it exists and parses.
 - Known line-based limits (accepted at #3311's final review): multi-line comparisons, left-side literals, equality pins, `40 * 1000`/`4e4` spellings, destructured/reassigned/helper-returned taint, relative `../skills/` paths, multi-line or object-property constant declarations, `MAX_SKILL_BYTES`-style names, `//` inside strings, a `MEASURE_API` name matching a same-named method on any receiver, and whole-file allowlist entries.
 - Related skills: `parse-signal-discipline` (the `unclassified` outcome), `skill-prose-conformance-tests` (go-red proofs, and the whole-file-sweep-with-allowlist instances over skill prose).
 - Origin: #3311.

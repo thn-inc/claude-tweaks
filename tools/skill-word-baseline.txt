@@ -1,0 +1,49 @@
+# Growth-only word limits for plugin/skills/*/SKILL.md (#6521). One line per skill file:
+#   <path> <limit>
+# A SKILL.md with more words than its limit fails the check; a path with no line has limit 0.
+# Lowering is automatic: a local run rewrites a line whose file shrank (CI never writes).
+# To allow a deliberate increase, set the limit to the new count and add an exception:
+#   <path> <limit> exception YYYY-MM-DD: <reason>
+# --write-baseline is for creating the initial file only: it raises every limit to the current count and discards every exception.
+plugin/skills/accept/SKILL.md 5509
+plugin/skills/activity/SKILL.md 1455
+plugin/skills/assess-agent-autonomy/SKILL.md 907
+plugin/skills/backlog/SKILL.md 3767
+plugin/skills/browse/SKILL.md 1795
+plugin/skills/build/SKILL.md 7100
+plugin/skills/capture/SKILL.md 6094
+plugin/skills/challenge/SKILL.md 2764
+plugin/skills/ci-health/SKILL.md 3667
+plugin/skills/code-health/SKILL.md 5704
+plugin/skills/deepen/SKILL.md 3107
+plugin/skills/demo/SKILL.md 271
+plugin/skills/design/SKILL.md 2525
+plugin/skills/design-wrapper/SKILL.md 5371
+plugin/skills/dispatch/SKILL.md 7233
+plugin/skills/docs-health/SKILL.md 4782
+plugin/skills/feedback/SKILL.md 4676
+plugin/skills/flow/SKILL.md 6996
+plugin/skills/harness-health/SKILL.md 6626
+plugin/skills/help/SKILL.md 1477
+plugin/skills/init/SKILL.md 5702
+plugin/skills/intake/SKILL.md 1888
+plugin/skills/journey-health/SKILL.md 4781
+plugin/skills/journeys/SKILL.md 2391
+plugin/skills/ledger/SKILL.md 2218
+plugin/skills/pipeline-smoke-test/SKILL.md 1814
+plugin/skills/reflect/SKILL.md 3968
+plugin/skills/release/SKILL.md 7987
+plugin/skills/research/SKILL.md 1466
+plugin/skills/review/SKILL.md 1885
+plugin/skills/routine/SKILL.md 2781
+plugin/skills/routine-kickoff/SKILL.md 1309
+plugin/skills/simplify/SKILL.md 1395
+plugin/skills/specify/SKILL.md 6054
+plugin/skills/stories/SKILL.md 5260
+plugin/skills/sweep/SKILL.md 1985
+plugin/skills/test/SKILL.md 3986
+plugin/skills/tidy/SKILL.md 6375
+plugin/skills/visual-review/SKILL.md 3322
+plugin/skills/visualize/SKILL.md 1877
+plugin/skills/walkthrough/SKILL.md 1468
+plugin/skills/wrap-up/SKILL.md 6341
