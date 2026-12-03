@@ -1220,6 +1220,25 @@ test('AC6.1: a stream-named entry that is not a regular file is not followed or 
   assert.deepStrictEqual(fs.readdirSync(r.keptDir), ['build-1-1.out.jsonl']);
 });
 
+test('AC6.2: a stream swapped for a link after the lstat check is not followed', { skip: !POSIX }, (t) => {
+  const w = streamWorld(t);
+  fs.writeFileSync(path.join(w.workers, 'build-1-1.out.jsonl'), 'real\n');
+  const secret = Buffer.from('outside the item folder\n');
+  const outside = path.join(w.dir, 'outside.txt');
+  fs.writeFileSync(outside, secret);
+  const swapped = path.join(w.workers, 'build-5-5.out.jsonl');
+  fs.symlinkSync(outside, swapped);
+  const real = fs.lstatSync;
+  // stands in for an entry that was a regular file when lstat ran and became a link before the open
+  t.mock.method(fs, 'lstatSync', (p, ...rest) => (String(p) === swapped ? { isFile: () => true } : real(p, ...rest)));
+  const r = ws.keepBuildStreams(w.args);
+  assert.strictEqual('failed' in r, false, JSON.stringify(r));
+  assert.strictEqual(r.copied, 1);
+  assert.strictEqual(r.keptDir, path.join(w.dir, 'kept-streams', 'widgets-7-1'));
+  assert.deepStrictEqual(fs.readdirSync(r.keptDir), ['build-1-1.out.jsonl']);
+  assert.ok(fs.readdirSync(r.keptDir).every((n) => !fs.readFileSync(path.join(r.keptDir, n)).equals(secret)));
+});
+
 test('keepBuildStreams with no workers folder, no checkpoint, or no branch copies nothing and makes no folder', (t) => {
   const none = { copied: 0, keptDir: null };
   const a = streamWorld(t);
