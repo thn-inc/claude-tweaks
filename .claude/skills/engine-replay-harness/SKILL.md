@@ -1,0 +1,55 @@
+---
+name: engine-replay-harness
+description: Use when changing how the engine's Build or Review step runs a try, a visit or a trip back (`plugin/bin/lib/engine/run-item.js`'s `implementPhase`, `checksPhase`, `conventionTrip` and `reviewPhase`, `tries.js`, `judge-try.js`, `build.tripConventions`), adding a worker brief or another scored file, editing `tools/engine-replay-score/`, or when `tests/bin-lib/engine/scored-stamp.test.js` is red. Covers the replay harness as a second caller of the engine's steps, what is shared and what is mirrored by hand, the parity test, the scoring stamp and how to clear it, and what counts as not run. Keywords - replay set, replay harness, engine-replay-score, scoreItem, buildTries, buildVisits, reviewTries, judge-try, launchEnd, buildEnd, reviewEnd, continueEnd, tripConventions, scored.json, scored-stamp, stamp, rescore, not run, empty Build, held, parity.
+---
+
+# Engine replay harness
+
+## Overview
+
+`tools/engine-replay-score.js` scores the engine's briefs, process data and worker convention documents on past items whose outcome is known (#6390). For each item it runs the engine's own Build, convention check, Test and Review steps in a throwaway repository that holds only the item's base, and prints one JSON line. It is a second caller of the engine's step modules. A change to how the engine runs a step can leave the harness scoring a machine the engine no longer is, and nothing in `run-item.js` points at the harness.
+
+## Key Patterns
+
+### Shared decisions live in engine modules; the order is mirrored by hand
+
+The harness calls the engine's modules (`build.runBuild`, `build.afterBuild`, `build.tripConventions`, `testStep.runTest`, `review.runReview`, `findings.mergePass`, `tries.afterEnds`) and judges each try through `plugin/bin/lib/engine/judge-try.js` (`launchEnd`, `buildEnd`, `reviewEnd`, `continueEnd`), which `run-item.js`'s `judge` and `judgeReview` also call. The order of tries, visits and trips is mirrored by hand in `tools/engine-replay-score/score-item.js`: `buildTries` follows `implementPhase`, `buildVisits` follows `checksPhase` and `conventionTrip`, `reviewTries` follows `reviewPhase`. Each mirror's comment names the engine function it follows.
+
+When you change one of those engine functions:
+
+- A decision the harness must take as the engine does (what a try's end means, which documents a trip hands over) goes into a shared engine module that both call. #6390's whole-branch review found the harness judging tries by its own copy and skipping the convention trip back; both were fixed by extraction (`judge-try.js`, `build.tripConventions`), not by a second copy.
+- A change to the order (a new trip reason, a new phase between Build and Test, a different round-trip limit) is made in the matching mirror in the same change.
+- Add a case to `PARITY` in `tests/engine-replay-score/score-item.test.js`. It records every `judge-try.js` call from `runItem` over `tests/bin-lib/engine/engine-world.js` and from the harness for the same worker ends, and asserts that the two lists are equal and that the engine's matches a literal list. A caller that judges by its own copy records fewer calls.
+
+### The scoring stamp
+
+`plugin/engine/scored.json` holds a hash of `plugin/engine/process.json`, `plugin/engine/briefs/` and `docs/workers/` (`tools/engine-replay-score/stamp.js`). `tests/bin-lib/engine/scored-stamp.test.js` turns red when one of them changes, or a new file appears under them, after the last scoring run. The stamp says the files were scored, not that they are good.
+
+- To clear it, run `node tools/engine-replay-score.js <replay set>` with a replay set kept outside every repository (one folder per item holding `issue.md`, `base` and `merged.diff`; `docs/engine-setup.md`), compare the lines with the previous run's, and commit the rewritten `scored.json` with the change it scored. The harness writes the stamp only when every item ran.
+- Never edit `scored.json` or its hash by hand, and never weaken `stamp.js` or the stamp test to get green: both are on the project card's guarded list and in `merge-sensitive-paths`.
+- A new brief (a later station's worker step) is unscored until the harness runs that step. The stamp test names it (`... is not in the stamp: score it`); extend `score` in `score-item.js` to run the step before writing a stamp over it.
+
+### A measurement is not a not-run
+
+The harness decides nothing; it reports. A Build whose workers ended with no change is an empty Build: its line has no files, Build's tokens, `findings: null` and `held`. A Build the engine would hold (a gap card; on the last try a ceiling, a partial card or no valid card; a trip back past the process's `roundTrips`) is scored on the tree it left, with `held` naming why. Not-run is only for what the harness could not run: a setup fault, a stopped or dead last worker, a stream that is not whole, a failed git call. A run with any not-run item writes no stamp, so calling a measurement not-run blocks the stamp for a result the harness did get (#6390 first did this, and reversed it in the same run).
+
+### Rules kept in other skills
+
+- What a replayed worker can read (no ref, remote or object after the base): `headless-worker-launch`.
+- The harness's own path scrubber: `engine-output-path-scrubbing`.
+
+## Anti-Patterns
+
+| Pattern | Why It Fails in This Project |
+|---|---|
+| Copying a piece of `run-item.js` into the harness | The copy drifts, and the harness scores tries the engine would not take |
+| Changing an engine phase without opening its mirror in `score-item.js` | Nothing in `run-item.js` names the harness, and the parity cases cover only the judging calls |
+| Hand-writing `scored.json` to clear a red stamp test | The stamp then says a scoring ran that never did |
+| Reporting a Build that changed nothing as not run | A worker that produced nothing is a measurement; the not-run also blocks the stamp |
+
+## Reference
+
+- Code: `tools/engine-replay-score.js`, `tools/engine-replay-score/score-item.js` (`scoreItem`, `buildTries`, `buildVisits`, `reviewTries`), `tools/engine-replay-score/replay-set.js`, `tools/engine-replay-score/stamp.js`, `plugin/bin/lib/engine/judge-try.js`, `plugin/bin/lib/engine/build.js` (`tripConventions`)
+- Tests: `tests/engine-replay-score/score-item.test.js` (`PARITY`), `tests/engine-replay-score/cli.test.js`, `tests/engine-replay-score/replay-set.test.js`, `tests/bin-lib/engine/scored-stamp.test.js`
+- Docs: `docs/engine-setup.md` ("Scoring the briefs on the replay set"), `docs/engine-files.md`, `docs/journeys/score-the-briefs-on-the-replay-set-6390.md`
+- Related skills: `engine-crash-and-signal-tests` (the step machine the harness mirrors), `headless-worker-launch`, `engine-output-path-scrubbing`

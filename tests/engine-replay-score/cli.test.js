@@ -1,0 +1,355 @@
+'use strict';
+// tools/engine-replay-score.js (#6390). Nothing here starts a worker: scoreItem is injected, `root` is a scratch checkout
+// holding copies of the scored files, and `homeDir` is a scratch directory, so the repository's own plugin/engine/ is
+// never written.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
+const { scratchDir } = require('../helpers/tmp-dir');
+const { chmodDenialSkip } = require('../helpers/root');
+const { readText } = require('../helpers/read-skill');
+const { execFileSync } = require('node:child_process');
+const { run } = require('../../tools/engine-replay-score');
+const { scoreItem } = require('../../tools/engine-replay-score/score-item');
+const { checkStamp, STAMP_PATH } = require('../../tools/engine-replay-score/stamp');
+const { PROBED_PLATFORMS } = require('../../plugin/bin/lib/engine/sandbox');
+
+const REPO = path.join(__dirname, '..', '..');
+const SHA = 'a'.repeat(40);
+const KEYS = ['item', 'testsFirstTime', 'filesChanged', 'filesBesideMerged', 'tokens', 'findings'];
+const lineOf = (item) => ({ item, testsFirstTime: true, filesChanged: ['x.js'], filesBesideMerged: [], tokens: { input: 1 }, findings: [] });
+
+function copyTree(from, to) {
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.cpSync(from, to, { recursive: true });
+}
+
+function checkout() {
+  const root = scratchDir('replay-cli-root-', { realpath: true });
+  copyTree(path.join(REPO, 'plugin', 'engine', 'process.json'), path.join(root, 'plugin', 'engine', 'process.json'));
+  copyTree(path.join(REPO, 'plugin', 'engine', 'briefs'), path.join(root, 'plugin', 'engine', 'briefs'));
+  copyTree(path.join(REPO, 'docs', 'workers'), path.join(root, 'docs', 'workers'));
+  copyTree(path.join(REPO, '.claude-tweaks', 'project-card.yml'), path.join(root, '.claude-tweaks', 'project-card.yml'));
+  copyTree(path.join(REPO, '.claude-tweaks', 'policy.yml'), path.join(root, '.claude-tweaks', 'policy.yml'));
+  return root;
+}
+
+function replaySet(names, { skipBase = [] } = {}) {
+  const dir = scratchDir('replay-cli-set-', { realpath: true });
+  for (const n of names) {
+    const d = path.join(dir, String(n));
+    fs.mkdirSync(d);
+    fs.writeFileSync(path.join(d, 'issue.md'), `# Item ${n}\nbody\n`);
+    if (!skipBase.includes(n)) fs.writeFileSync(path.join(d, 'base'), `${SHA}\n`);
+    fs.writeFileSync(path.join(d, 'merged.diff'), 'diff --git a/x.js b/x.js\n--- a/x.js\n+++ b/x.js\n');
+  }
+  return dir;
+}
+
+function setup(over = {}) {
+  const out = [];
+  const err = [];
+  const signals = new EventEmitter();
+  const root = checkout();
+  const homeDir = scratchDir('replay-cli-home-', { realpath: true });
+  const deps = {
+    stdout: (s) => out.push(s), stderr: (s) => err.push(s), platform: PROBED_PLATFORMS[0], homeDir,
+    now: () => new Date('2026-12-02T10:00:00Z'), signals, root,
+    scoreItem: async ({ item }) => ({ line: lineOf(item.name) }), ...over,
+  };
+  return { deps, out, err, root, homeDir, signals };
+}
+const stamped = (root) => fs.existsSync(path.join(root, STAMP_PATH));
+
+test('AC1.1: one JSON line per item, in order, with the six keys', async () => {
+  const s = setup();
+  const code = await run([replaySet([2, 10])], s.deps);
+  assert.equal(code, 0);
+  assert.equal(s.out.length, 2);
+  const lines = s.out.map((l) => JSON.parse(l));
+  assert.deepEqual(lines.map((l) => l.item), ['2', '10']);
+  for (const l of lines) assert.deepEqual(Object.keys(l), KEYS);
+});
+
+test('AC4.1: an item that cannot run is reported with its reason and the exit is 1', async () => {
+  const reason = 'the Review worker gave no usable reply in 2 tries (no reply)';
+  const s = setup({ scoreItem: async ({ item }) => (item.name === '2' ? { notRun: reason } : { line: lineOf(item.name) }) });
+  const code = await run([replaySet([1, 2, 3])], s.deps);
+  assert.equal(code, 1);
+  assert.equal(s.out.length, 3);
+  assert.equal(s.out[1], JSON.stringify({ item: '2', notRun: reason }));
+  assert.equal(JSON.parse(s.out[2]).item, '3');
+  assert.ok(!stamped(s.root));
+  assert.match(s.err.join('\n'), /scored 2 of 3 items; 1 could not run; no stamp written/);
+});
+
+test('AC4.1: an item folder missing its base is reported from the reader, not skipped', async () => {
+  const s = setup({ scoreItem: async ({ item }) => { assert.notEqual(item.name, '5'); return { line: lineOf(item.name) }; } });
+  const code = await run([replaySet([4, 5], { skipBase: [5] })], s.deps);
+  assert.equal(code, 1);
+  const lines = s.out.map((l) => JSON.parse(l));
+  assert.match(lines.find((l) => l.item === '5').notRun, /base is missing/);
+  assert.ok(!stamped(s.root));
+});
+
+test('a policy file that is there but cannot be read stops the run instead of scoring on the default models', async () => {
+  let scored = 0;
+  const s = setup({ scoreItem: async ({ item }) => { scored += 1; return { line: lineOf(item.name) }; } });
+  const policy = path.join(s.root, '.claude-tweaks', 'policy.yml');
+  fs.rmSync(policy);
+  fs.mkdirSync(policy);
+  assert.equal(await run([replaySet([1])], s.deps), 1);
+  assert.equal(scored, 0);
+  assert.ok(!stamped(s.root));
+  assert.match(s.err.join('\n'), /the process data, policy or project card cannot be read/);
+});
+
+test('no policy file scores on the default models', async () => {
+  const s = setup();
+  fs.rmSync(path.join(s.root, '.claude-tweaks', 'policy.yml'));
+  assert.equal(await run([replaySet([1])], s.deps), 0);
+});
+
+test('AC2.1: a run in which every item ran writes the stamp', async () => {
+  const s = setup();
+  const code = await run([replaySet([1, 2, 3])], s.deps);
+  assert.equal(code, 0);
+  assert.ok(checkStamp(s.root).ok);
+  const stamp = JSON.parse(fs.readFileSync(path.join(s.root, STAMP_PATH), 'utf8'));
+  assert.equal(stamp.items, 3);
+  assert.equal(stamp.date, '2026-12-02');
+  assert.match(s.err.join('\n'), /scored 3 of 3 items; stamp written to plugin\/engine\/scored\.json/);
+});
+
+test('AC3.1: nothing printed names the replay set, the scratch directory or the home directory', async () => {
+  const s = setup();
+  const set = replaySet([1, 2]);
+  s.deps.scoreItem = async ({ item, scratch }) => (item.name === '1'
+    ? { notRun: `failed in ${set}/1/base and ${scratch}/items and ${s.homeDir}/x and ${s.root}/plugin` }
+    : { line: { ...lineOf('2'), findings: [`see ${set}/2/issue.md`] } });
+  const code = await run([set], s.deps);
+  assert.equal(code, 1);
+  const all = [...s.out, ...s.err].join('\n');
+  for (const secret of [set, s.homeDir, s.root]) assert.ok(!all.includes(secret), 'printed a local path');
+  assert.match(all, /<replay set>/);
+});
+
+test('AC3.1: a failure of the reader names no path either', async () => {
+  const s = setup();
+  assert.equal(await run([path.join(s.homeDir, 'no-such-set')], s.deps), 1);
+  const all = [...s.out, ...s.err].join('\n');
+  assert.ok(!all.includes(s.homeDir));
+  assert.match(all, /the replay set cannot be read/);
+});
+
+test('AC3.1: the harness, the stamp module and the tests hold no absolute path', () => {
+  const ABSOLUTE = /(^|[\s"'`(])(\/Users\/|\/home\/|[A-Za-z]:\\)/m;
+  assert.ok(ABSOLUTE.test('"' + '/' + 'Users/someone/replay"'));
+  const files = [path.join(REPO, 'tools', 'engine-replay-score.js')];
+  for (const dir of ['tools/engine-replay-score', 'tests/engine-replay-score']) {
+    for (const f of fs.readdirSync(path.join(REPO, dir))) files.push(path.join(REPO, dir, f));
+  }
+  assert.ok(files.length >= 5);
+  for (const f of files) {
+    const text = readText(f);
+    assert.ok(!ABSOLUTE.test(text), `${path.basename(f)} holds an absolute path`);
+  }
+});
+
+test('a scored file edited during the run writes no stamp, exits 1 and says so', async () => {
+  const s = setup();
+  s.deps.scoreItem = async ({ item }) => {
+    fs.appendFileSync(path.join(s.root, 'plugin', 'engine', 'briefs', 'review.md'), 'an edit during the run\n');
+    return { line: lineOf(item.name) };
+  };
+  assert.equal(await run([replaySet([1])], s.deps), 1);
+  assert.ok(!stamped(s.root));
+  assert.ok(s.err.includes('engine-replay-score.js: the scored files changed during the run; no stamp written'));
+});
+
+test("an item's clone is taken away once its result is printed, before the next item starts", async () => {
+  const s = setup();
+  const seen = [];
+  s.deps.scoreItem = async ({ item, scratch }) => {
+    const items = path.join(scratch, 'items');
+    seen.push(fs.existsSync(items) ? fs.readdirSync(items) : []);
+    fs.mkdirSync(path.join(items, `replay-${item.name}`), { recursive: true });
+    fs.writeFileSync(path.join(items, `replay-${item.name}`, 'marker'), 'x');
+    return { line: lineOf(item.name) };
+  };
+  assert.equal(await run([replaySet([1, 2])], s.deps), 0);
+  assert.deepEqual(seen, [[], []]);
+});
+
+test("a failed take-away of an item's clone prints one scrubbed line and keeps the result", async () => {
+  const s = setup();
+  s.deps.scoreItem = async ({ item, scratch }) => {
+    fs.mkdirSync(path.join(scratch, 'items', `replay-${item.name}`), { recursive: true });
+    return { line: lineOf(item.name) };
+  };
+  let n = 0;
+  s.deps.rename = (from, to) => { n += 1; if (n === 1) throw new Error(`no ${from}`); fs.renameSync(from, to); };
+  assert.equal(await run([replaySet([1])], s.deps), 0);
+  assert.equal(JSON.parse(s.out[0]).item, '1');
+  assert.ok(s.err.some((l) => /could not be taken away/.test(l)));
+  assert.ok(![...s.err, ...s.out].join('\n').includes(s.homeDir));
+});
+
+test('AC4.1: a scoreItem that throws is reported and the next item still runs', async () => {
+  const s = setup({ scoreItem: async ({ item }) => { if (item.name === '1') throw new Error('boom\nsecond line'); return { line: lineOf(item.name) }; } });
+  const code = await run([replaySet([1, 2])], s.deps);
+  assert.equal(code, 1);
+  assert.equal(s.out[0], '{"item":"1","notRun":"the harness failed on this item: boom"}');
+  assert.equal(JSON.parse(s.out[1]).item, '2');
+  assert.ok(!stamped(s.root));
+});
+
+test('usage: no argument is exit 2, --help is exit 0, a flag or a second argument is exit 2', async () => {
+  const s = setup();
+  assert.equal(await run([], s.deps), 2);
+  assert.match(s.err[0], /^usage: /);
+  assert.equal(await run(['--help'], s.deps), 0);
+  assert.match(s.out[0], /^usage: /);
+  assert.equal(await run(['-x'], s.deps), 2);
+  assert.equal(await run(['a', 'b'], s.deps), 2);
+});
+
+test('a platform outside the probed ones is refused with exit 1', async () => {
+  const s = setup({ platform: 'plan9' });
+  assert.equal(await run([replaySet([1])], s.deps), 1);
+  assert.deepEqual(s.err, ['engine-replay-score.js: the sandbox is not available on this platform']);
+});
+
+test('an empty replay set is exit 1 with no stamp', async () => {
+  const s = setup();
+  assert.equal(await run([replaySet([])], s.deps), 1);
+  assert.ok(!stamped(s.root));
+  assert.equal(s.out.length, 0);
+});
+
+test('a signal stops the run with no stamp', async () => {
+  const s = setup();
+  s.deps.scoreItem = async ({ item }) => { s.signals.emit('SIGINT'); return { line: lineOf(item.name) }; };
+  assert.equal(await run([replaySet([1, 2])], s.deps), 1);
+  assert.ok(!stamped(s.root));
+  assert.equal(s.out.length, 0);
+  assert.equal(s.signals.listenerCount('SIGINT'), 0);
+});
+
+test('the throwaway directory is removed, and a failed rename leaves it and says so', async () => {
+  const s = setup();
+  await run([replaySet([1])], s.deps);
+  assert.deepEqual(fs.readdirSync(s.homeDir), []);
+  const t = setup({ rename: () => { throw new Error('nope'); } });
+  await run([replaySet([1])], t.deps);
+  assert.match(t.err.join('\n'), /could not be taken away/);
+});
+
+test('a signal during the only item prints nothing for it, removes the throwaway and writes no stamp', async () => {
+  const s = setup();
+  s.deps.scoreItem = async ({ item }) => { s.signals.emit('SIGINT'); return { line: lineOf(item.name) }; };
+  assert.equal(await run([replaySet([1])], s.deps), 1);
+  assert.ok(!stamped(s.root));
+  assert.equal(s.out.length, 0);
+  assert.ok(s.err.some((l) => l.endsWith('stopped by a signal; no stamp written')));
+  assert.deepEqual(fs.readdirSync(s.homeDir), []);
+});
+
+test('a result with notRun counts as not run even when it also has a line', async () => {
+  const s = setup({ scoreItem: async ({ item }) => ({ line: lineOf(item.name), notRun: 'the Review worker gave no usable reply' }) });
+  assert.equal(await run([replaySet([1])], s.deps), 1);
+  assert.equal(s.out[0], '{"item":"1","notRun":"the Review worker gave no usable reply"}');
+  assert.ok(!stamped(s.root));
+});
+
+test("an item whose Build ended with no change is scored, counts as run, and the stamp is written (the real harness, a fake worker)", async () => {
+  const s = setup();
+  // the scratch checkout as a repository, its one commit the item's base
+  const env = {
+    PATH: process.env.PATH, HOME: s.root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.invalid',
+  };
+  const git = (...args) => execFileSync('git', ['-c', 'init.defaultBranch=main', '-c', 'commit.gpgsign=false', ...args], { cwd: s.root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '--quiet');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'seed');
+  const base = git('rev-parse', 'HEAD');
+  const set = scratchDir('replay-cli-set-', { realpath: true });
+  fs.mkdirSync(path.join(set, '7'));
+  fs.writeFileSync(path.join(set, '7', 'issue.md'), '# Item 7\nbody\n');
+  fs.writeFileSync(path.join(set, '7', 'base'), `${base}\n`);
+  fs.writeFileSync(path.join(set, '7', 'merged.diff'), 'diff --git a/x.js b/x.js\n--- a/x.js\n+++ b/x.js\n');
+  // a Build worker that ends its turn with a done card and changes nothing; no Review or test may start
+  const launches = [];
+  const launchWorker = async (opts) => {
+    launches.push(opts.name);
+    const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
+    fs.writeFileSync(path.join(opts.workingCopy, 'HANDOFF-CARD.txt'), 'CARD 1\nItem: #7 Item 7\nDid: nothing\nChanged: none\nDecided: none\nFor the next step: none\nOpen: none\nSTATUS: done\n');
+    fs.writeFileSync(outputFile, `${JSON.stringify({ type: 'result', result: 'done' })}\n`);
+    return { outcome: 'ended', reason: null, detail: null, block: { tokens: { input: 5, output: 1, cacheWrite: 0, cacheRead: 2 } }, outputFile, tallyFile: path.join(opts.outDir, `${opts.name}.tally.json`) };
+  };
+  const runTestCommand = async () => { throw new Error('nothing is tested on an empty Build'); };
+  s.deps.scoreItem = (args) => scoreItem({ ...args, deps: { launchWorker, runTestCommand, now: () => new Date('2026-12-02T10:00:00Z') } });
+  const code = await run([set], s.deps);
+  assert.deepEqual(s.out.map((l) => JSON.parse(l)), [{
+    item: '7', testsFirstTime: false, filesChanged: [], filesBesideMerged: [], tokens: { input: 10, output: 2, cacheWrite: 0, cacheRead: 4 },
+    findings: null, held: 'no usable end in 2 tries (a done card and no change)',
+  }]);
+  assert.deepEqual(launches, ['build-7-1', 'build-7-2']);
+  assert.equal(code, 0, s.err.join('\n'));
+  assert.ok(checkStamp(s.root).ok);
+  assert.match(s.err.join('\n'), /scored 1 of 1 items; stamp written to plugin\/engine\/scored\.json/);
+});
+
+test('a stamp that cannot be written is exit 1 with its kind and no path', chmodDenialSkip('mode bits are not honored here'), async () => {
+  const s = setup();
+  // Every scored file reads fine at both snapshots; only the write of plugin/engine/scored.json is denied.
+  const dir = path.join(s.root, 'plugin', 'engine');
+  fs.chmodSync(dir, 0o555);
+  try {
+    assert.equal(await run([replaySet([1])], s.deps), 1);
+  } finally {
+    fs.chmodSync(dir, 0o755);
+  }
+  const all = [...s.out, ...s.err].join('\n');
+  assert.match(all, /engine-replay-score\.js: the stamp could not be written \(EACCES\)/);
+  assert.ok(!all.includes(s.root));
+});
+
+const UNREADABLE = /engine-replay-score\.js: the scored files could not be read \(EACCES\); no stamp written/;
+
+test('a scored file unreadable at the start stops the run before any item and writes no stamp', chmodDenialSkip('mode bits are not honored here'), async () => {
+  const s = setup();
+  const file = path.join(s.root, 'docs', 'workers', 'hooks.md');
+  let scored = 0;
+  s.deps.scoreItem = async ({ item }) => {
+    scored += 1;
+    return { line: lineOf(item.name) };
+  };
+  fs.chmodSync(file, 0o000);
+  try {
+    assert.equal(await run([replaySet([1])], s.deps), 1);
+  } finally {
+    fs.chmodSync(file, 0o644);
+  }
+  assert.equal(scored, 0);
+  assert.ok(!stamped(s.root));
+  const all = [...s.out, ...s.err].join('\n');
+  assert.match(all, UNREADABLE);
+  assert.ok(!all.includes(s.root));
+});
+
+test('a scored file that becomes unreadable by the end of the run writes no stamp', chmodDenialSkip('mode bits are not honored here'), async () => {
+  const s = setup();
+  const file = path.join(s.root, 'docs', 'workers', 'hooks.md');
+  s.deps.scoreItem = async ({ item }) => { fs.chmodSync(file, 0o000); return { line: lineOf(item.name) }; };
+  try {
+    assert.equal(await run([replaySet([1])], s.deps), 1);
+  } finally {
+    fs.chmodSync(file, 0o644);
+  }
+  assert.ok(!stamped(s.root));
+  assert.match(s.err.join('\n'), UNREADABLE);
+});

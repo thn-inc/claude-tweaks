@@ -20,6 +20,8 @@ guarded:                      # a change here is held for the maintainer at Merg
   - docs/workers/**           # what a worker is told about this repository
   - tests/loopback-suites.txt # decides what the engine's Test step leaves out
   - tests/sandbox-refused-suites.txt # decides what the engine's Test step leaves out, for the suites that need the real ps
+  - tests/bin-lib/engine/scored-stamp.test.js   # the stamp test: a scored file changed unscored
+  - tools/engine-replay-score/stamp.js          # the stamp's logic: an edit here can disable the gate the stamp test enforces
 conventions:                  # handed to a worker when the files it will touch match
   - paths: plugin/skills/**
     read: docs/workers/skill-text.md      # a short version written for workers; the long one stays for people

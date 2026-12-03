@@ -1,0 +1,53 @@
+'use strict';
+// What one worker try's end was (#6384, #6385): the per-try judging of Build and Review, in one place for the engine
+// (run-item's judge and judgeReview) and the replay harness (tools/engine-replay-score/score-item.js's buildTries and
+// reviewTries), so the harness scores the tries the engine would take. It writes nothing: what an end costs (a checkpoint
+// patch, a hold, a not-run reason) stays with each caller. An end's `entry` is the shape tries.js reads.
+const tries = require('./tries');
+
+// What a launch's end says before any card or reply is read: a fault of the setup, or a stop. -> null when neither.
+function launchEnd(r) {
+  if (r.setupFault) return { fault: r.detail };
+  if (r.refused) return { fault: `a material kind is over its limit (${r.refused.join(', ')})` };
+  if (r.outcome === 'died' && r.reason === 'launch-error') return { fault: r.detail || 'the worker could not be started' };
+  if (r.outcome === 'interrupted' && r.reason !== 'silence') return { interrupted: r.reason };
+  return null;
+}
+
+// A Build try's end, after launchEnd found neither. `stage()` is asked only for a done card: it returns build.builtTree's
+// result, and the try passed when that is a whole stream with a change.
+// -> { passed: true, built } | { entry, built? } (`built` when stage was asked)
+function buildEnd(r, stage) {
+  const card = r.card || { status: 'none' };
+  if (r.outcome === 'interrupted') return { entry: { outcome: 'interrupted', reason: 'silence', card: null } };
+  if (r.outcome === 'died') return { entry: { outcome: 'died', reason: r.reason, card: null } };
+  if (card.status === 'gap') return { entry: { outcome: r.outcome, reason: r.reason, card: 'gap', question: card.question || '', reading: card.reading || null } };
+  if (r.outcome === 'ceiling') return { entry: { outcome: 'ceiling', reason: r.reason, card: card.status } };
+  if (card.status === 'done') {
+    const built = stage();
+    if (!built.incompleteStream && !built.noChange) return { passed: true, built };
+    return { entry: { outcome: 'ended', reason: null, card: 'none' }, built };
+  }
+  return { entry: { outcome: 'ended', reason: null, card: card.status } };
+}
+
+// A Review try's end, after launchEnd found neither. The reviewer edits nothing, so a try that is to be continued takes no
+// start: a valid reply is the pass, an invalid or missing one an end with card `invalid`, a ceiling an end with card `none`.
+// -> { passed: true } | { entry }
+function reviewEnd(r) {
+  if (r.outcome === 'interrupted') return { entry: { outcome: 'interrupted', reason: 'silence', card: null } };
+  if (r.outcome === 'died') return { entry: { outcome: 'died', reason: r.reason, card: null } };
+  if (r.outcome === 'ceiling') return { entry: { outcome: 'ceiling', reason: r.reason, card: 'none' } };
+  if (r.reply && r.reply.ok) return { passed: true };
+  return { entry: { outcome: 'ended', reason: null, card: 'invalid' } };
+}
+
+// An end whose next try continues it (a ceiling or a partial card, with a try left after the `ends` count it is one of)
+// gets the engine's account of it, for the next try's `earlier-try` material. -> whether it is to be continued
+function continueEnd(entry, r, { workDir, ends, tries: allTries }) {
+  if (tries.familyOf(entry) !== 'ceiling' || ends >= allTries) return false;
+  entry.account = tries.accountOf({ outputFile: r.outputFile, workDir, outcome: entry.outcome, reason: entry.reason, card: entry.card, block: r.block });
+  return true;
+}
+
+module.exports = { launchEnd, buildEnd, reviewEnd, continueEnd };
