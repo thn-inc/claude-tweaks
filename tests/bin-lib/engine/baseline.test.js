@@ -1132,9 +1132,11 @@ test('AC8.1: RULE, the report fixture and docs/engine-setup.md state the split',
   assert.strictEqual(rule, RULE);
   const docs = readText(path.join(root, 'docs', 'engine-setup.md'));
   const section = docs.slice(docs.indexOf('## The baseline'), docs.indexOf('## Switching the loop on'));
-  for (const text of [RULE, section]) {
-    for (const word of ['working folder', 'no-worktree', 'nothing-attributed', 'shared equally']) {
-      assert.ok(text.includes(word), `lacks ${word}`);
-    }
+  const common = ['working folder', 'no-worktree', 'nothing-attributed', 'shared equally', 'shared-session'];
+  for (const word of common) assert.ok(RULE.includes(word), `RULE lacks ${word}`);
+  for (const word of [...common, 'sessionRuns', 'unattributedPoints']) assert.ok(section.includes(word), `docs lack ${word}`);
+  const files = readText(path.join(root, 'docs', 'engine-files.md'));
+  for (const word of ['unattributedTokens', 'sessionRuns', 'attributedPoints', 'unattributedPoints']) {
+    assert.ok(files.includes(word), `engine-files.md lacks ${word}`);
   }
 });

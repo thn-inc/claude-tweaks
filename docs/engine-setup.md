@@ -47,8 +47,11 @@ A session that ran one record run counts that run whole. A session that ran seve
 - Each transcript entry goes to the record run whose worktree holds its working folder. The deepest worktree wins. When two runs hold the same worktree, neither gets its entries. A relative or missing folder is unattributed.
 - The entries under no record run's worktree are the session's pool. The pool is shared equally among the session's record runs, including a run the baseline does not count.
 - In a session of two or more record runs, a run with no worktree is left out as `no-worktree`, and a run with no entry of its own as `nothing-attributed`. A lone record run is never left out for either reason. Its attributed tokens and its pool are listed apart, with `sessionRuns: 1`.
-- All of a session's runs are left out as `shared-session` when one of them was run from another session's transcript (its `sessionId` and `owner.sessionId` differ), or when a run's second session id is named by another directory.
-- In any session, an `{ts}-adhoc-standalone` directory, which the hooks open in a session whatever it runs, leaves the session's runs out as `shared-session` when its `events.jsonl` records a `commit` from a folder under no record run's worktree, or the file is there and cannot be read or parsed. A `commit` whose folder is a relative path cannot be placed, so it counts as other work. A `commit` under any record run's worktree does not.
+- All of a session's runs are left out as `shared-session` when one of them was run from another session's transcript. That is the case when its `sessionId` and `owner.sessionId` differ.
+- A run is also left out as `shared-session` when its second session id is named by another directory.
+- In any session, an `{ts}-adhoc-standalone` directory, which the hooks open in a session whatever it runs, leaves the session's runs out as `shared-session` in two cases.
+  - Its `events.jsonl` records a `commit` from a folder under no record run's worktree. A relative folder cannot be placed, so it counts. A `commit` under any record run's worktree does not.
+  - The file is there and cannot be read or parsed.
 
 A run's worktree is the one its `run-state.json` names, or for an archived run the one it recorded at close.
 
