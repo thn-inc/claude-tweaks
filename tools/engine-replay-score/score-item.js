@@ -203,10 +203,12 @@ async function buildVisits({ ctx, itemDir, workDir, github, base, material: firs
       (msg) => `the worker's tree could not be staged: ${msg}`);
     if (chk.incompleteStream || chk.noChange) stop("the checks after Build found the worker's stream cut short or no change");
     if (chk.missingConventions.length === 0) return { built: visit.built, tree: chk, blocks };
-    if (trips >= proc.roundTrips) return { built: visit.built, tree: chk, blocks, held: 'a third trip back to build would be needed (convention-not-read)' };
+    // the documents first, then the round-trip limit, as conventionTrip asks before tripBack: a document the engine cannot
+    // hand over is its setup fault (here a not-run reason) whether or not a trip is left
     const got = await step('Build', () => build.tripConventions({ material, missing: chk.missingConventions, read, limit: implement.material.convention }));
     if (got.absent !== undefined) stop(`the convention document ${got.absent} is not in this checkout`);
     if (got.over) stop(`the convention documents would total ${got.over.total} characters; the limit is ${got.over.limit}, so the missing one cannot be handed over`);
+    if (trips >= proc.roundTrips) return { built: visit.built, tree: chk, blocks, held: 'a third trip back to build would be needed (convention-not-read)' };
     material = { ...material, convention: got.docs };
     start = { tree: chk.tree, card: checkpoint.readCard(itemDir) };
   }
@@ -259,15 +261,20 @@ async function score({ item, root, scratch, proc, card, models, deps, signal }) 
   // 1. the clone, at the base commit: a new repository that fetched the base and its history alone, by this checkout's
   // path given once on the command line. It has no remote, no ref but HEAD, no FETCH_HEAD and no object of a commit
   // after the base, so the workers cannot reach the item's merged answer or find the path of this checkout.
+  const cloneFailed = (msg) => `the replay clone failed: ${msg}`;
   await step('clone', () => {
     fs.mkdirSync(itemDir, { recursive: true });
     git(['init', '--quiet', workDir]);
-    git(['ls-remote', '--end-of-options', root, 'HEAD']); // a root that is not a repository is the clone's failure
-  }, (msg) => `the replay clone failed: ${msg}`);
-  try {
-    git(['-C', workDir, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--end-of-options', root, base]);
+    // a root that is not a repository is the clone's failure; the ceiling keeps git from finding one above it
+    git(['-C', root, 'rev-parse', '--git-dir'], { GIT_CEILING_DIRECTORIES: path.dirname(root) });
+  }, cloneFailed);
+  try { git(['-C', root, 'cat-file', '-e', '--end-of-options', `${base}^{commit}`]); } catch (_) { stop(`the base commit ${base} is not in this checkout`); }
+  // A want of a commit no ref points at is served by protocol v2 only (v0 and v1 refuse an unadvertised object), so the
+  // fetch names v2 whatever the user's git config says; any failure here is git's own first line.
+  await step('clone', () => {
+    git(['-c', 'protocol.version=2', '-C', workDir, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--end-of-options', root, base]);
     git(['-C', workDir, 'checkout', '--quiet', '--detach', base]);
-  } catch (_) { stop(`the base commit ${base} is not in this checkout`); }
+  }, cloneFailed);
 
   // 2. the card: the base commit's tests.affected, else the current card's
   const projectCard = await step('card', () => cardFor(workDir, card));

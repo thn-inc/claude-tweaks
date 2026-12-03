@@ -170,6 +170,34 @@ test("the workers' clone holds the base and its history only: no remote, no path
   assert.strictEqual(seen.laterObject, false, "the later commit's object is not in the clone");
 });
 
+// Runs `fn` with HOME at a fresh folder whose .gitconfig is `config`: the harness's git calls read the user's global
+// config from HOME (it strips GIT_*), so this is the user's config as the harness sees it.
+async function withUserGitConfig(config, fn) {
+  const home = scratchDir('replay-score-home-', { realpath: true });
+  fs.writeFileSync(path.join(home, '.gitconfig'), config);
+  const was = process.env.HOME;
+  process.env.HOME = home;
+  try { return await fn(home); } finally { process.env.HOME = was; }
+}
+
+test("the base fetch names protocol v2: a user's protocol.version=0 does not refuse a base no ref points at", async () => {
+  const fx = fixture({ later: true }); // the base is no ref's tip, so v0 would not advertise it
+  const { r } = await withUserGitConfig('[protocol]\n\tversion = 0\n', () => score({ fx }));
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(r.line.filesChanged, ['src/a.js']);
+});
+
+test("a fetch that fails on a base the checkout holds says git's own first line, not that the base is absent", async () => {
+  const fx = fixture({ later: true });
+  const gone = path.join(scratchDir('replay-score-gone-', { realpath: true }), 'nowhere');
+  // the fetch's URL is rewritten to a folder that is not a repository; the checks of the root itself do not use a URL
+  const { r } = await withUserGitConfig(`[url "${gone}"]\n\tinsteadOf = ${fx.root}\n`, () => score({ fx }));
+  assert.ok(r.notRun.startsWith('the replay clone failed: fatal: '), r.notRun);
+  assert.ok(r.notRun.includes('nowhere'), `the fetch, the one call by URL, failed: ${r.notRun}`);
+  assert.ok(r.notRun.includes('does not appear to be a git repository'), r.notRun);
+  assert.ok(!r.notRun.includes('is not in this checkout'), r.notRun);
+});
+
 test("the workers get today's briefs", async () => {
   const { launcher } = await score();
   const [build, review] = launcher.calls;
@@ -330,6 +358,13 @@ test("Build's checks: a trip past the process's round trips is held and scored; 
   assert.strictEqual(noTrips.calls.filter((c) => c.name.startsWith('build-')).length, 1);
   const absent = (await score({ launcher: writesB([]), card: conventionCard })).r;
   assert.deepStrictEqual(absent, { notRun: 'the convention document docs/b-conv.md is not in this checkout' });
+  // the engine asks for the documents before the round-trip limit: with no trip left, a missing one is still its fault
+  const absentNoTrips = (await score({ launcher: writesB([]), card: conventionCard, proc })).r;
+  assert.deepStrictEqual(absentNoTrips, { notRun: 'the convention document docs/b-conv.md is not in this checkout' });
+  const small = JSON.parse(JSON.stringify(proc));
+  small.stations.build.find((s) => s.step === 'implement').material.convention = 5;
+  const overNoTrips = (await score({ fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher: writesB([]), card: conventionCard, proc: small })).r;
+  assert.deepStrictEqual(overNoTrips, { notRun: `the convention documents would total ${CONVENTION.length} characters; the limit is 5, so the missing one cannot be handed over` });
 });
 
 test("Review takes the engine's tries: a reply that is not JSON is tried again, fresh, and both tries' tokens count", async () => {
