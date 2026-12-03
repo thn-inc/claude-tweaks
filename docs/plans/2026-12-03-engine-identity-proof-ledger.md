@@ -13,3 +13,4 @@
 | 9 | build | SDD ruling — fix Important + all 4 Minor in round 1 (fix-now: cheap, touched code). Ruling: fake-world quirks (merge lea...: ratify or reverse at the Review Console (staged/sdd-ruling-6.md) | open | — |
 | 10 | build | SDD ruling (procedural) carried as audit, not staged: fix all 3 now (fix-now: cheap doc/test edits). Fix round 1 sent. | observation | — |
 | 11 | build | SDD ruling — fix 1,2,3,4,6 in one fix wave (fix-now). Ruling: finding 5 — keep the login-only predicate the spec fixes (...: ratify or reverse at the Review Console (staged/sdd-ruling-8.md) | open | — |
+| 12 | build/skill | Adding a GitHub call to the engine now needs a CALL_PERMISSIONS entry in claim.js, the call name as a string literal at the call site, and a forwarder on the call-permissions.test.js allow list (function declaration plus its forwarded expression); no skill covers it [skill: NEW - engine-github-call-naming] | observation | — |
