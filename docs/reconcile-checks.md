@@ -582,16 +582,22 @@ Decision `docs/decisions/0026-ledger-residue-converges-in-reconcile.md` records 
   | the blob cannot be read | `ledger-read-failed` |
   | no `# Open Items` first line or no `\| # \| Phase \| Item \| Status \| Resolution \|` header | `not-a-ledger` |
   | any row's status is neither `open` nor terminal (`wrap-up/pack.js`'s `parseLedger`) | `ledger-status-unrecognized` |
-  | it has blocking rows and no run of its own to hold them on this machine, or a run-directory listing failed | `ledger-has-open-rows` |
+  | it has blocking rows and a run-directory listing failed | `ledger-has-open-rows` |
   | the `.claude-tweaks/pipelines/` listing failed (no blocking rows) | `run-dir-scan-failed` |
-  | an attributed run directory is not finished (`run-state.json` status `clean`, or run-liveness `dead`; an archived twin of a live directory never overrides it) | `run-live` |
+  | an attributed run directory — its own or one its heading cites — is not finished (`run-state.json` status `clean`, or run-liveness `dead`; an archived twin of a live directory never overrides it) | `run-live` |
+  | it has blocking rows and no run of its own, finished or archived, to hold them on this machine | `ledger-has-open-rows` |
   | the open-record list could not be read | `record-scan-failed` (or the classified `gh-absent` / `network-failure`) |
   | an open work record references it | `referenced-by-open-record` (the entry carries `records`) |
 
   Attribution follows tidy, narrowed from tidy's substring match. Every `#{N}` token on the
   ledger's first line is matched as a whole dash-separated token of a run-dir name after its
   leading timestamp, so `#21` never matches `2026-10-21T…`. When the first line has no `#{N}`, the filename's `{feature}` slug
-  (`YYYY-MM-DD-{feature}-ledger.md`) is matched as a substring of the name. A kept ledger is
+  (`YYYY-MM-DD-{feature}-ledger.md`) is matched as a substring of the name. That attribution can
+  only keep a ledger. The run of its own — the one whose finish permits removal and which receives
+  the saved rows (`ownRunDirs`, #5637) — is a run directory whose name carries a number token of the
+  ledger's filename (`…-3315-ledger.md` → run 3315; a token under 3 digits counts only when the
+  heading cites it as `#N`). Only a filename with no such token falls back to the heading-then-slug
+  attribution, and never to the slug when its number tokens were all ignored. A kept ledger is
   still reported, so AC1 holds; it waits for a human or `/claude-tweaks:tidy` to resolve it.
 
   Referencing records follow tidy's referencing-record pass. An open work record keeps the ledger
