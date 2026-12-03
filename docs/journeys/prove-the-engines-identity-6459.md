@@ -48,6 +48,8 @@ files:
   - A refused call is named with its status and with what GitHub says it needs: `FAILED: 403. GitHub says the call needs {permission}, which is not one of the six.`
   - A call GitHub answered with a 404 (no ruleset, or the bot not being a collaborator) is shown as `answered 404`, not counted as ok.
   - The own-acts line checks a comment, a close and a label the proof made. Each is read back through every interface the engine reads, and `isEngine` must say "the engine" for each spelling GitHub gave.
+  - A check of a spelling that throws (a token file that ran out mid-run) prints that line as `FAILED:` and counts as a failed call, never as a spelling taken for the engine.
+  - A path under the home folder is printed with `~` in its place.
 - **Red flags:**
   - A token, a local path or an account name in the output.
   - A `git push` that went out under the maintainer's own credentials (an SSH `insteadOf`) instead of the token. The proof runs its git calls with the engine workspace's hardening, so this should never happen.
@@ -62,6 +64,7 @@ files:
 - **Should understand:**
   - A 403 on a token that carries all six is a defect of the engine, so report it; the fix is never to widen the six from the engine's side.
   - A Ctrl-C ends with `identity proof: interrupted; cleaned up`, or `…; cleanup failed: {steps}` naming what is left to remove by hand.
+  - An interrupted run exits 1. A second Ctrl-C exits 130 at once with `identity proof: interrupted again; cleanup was skipped`: the branches, label, claim, issues and pull requests it made are left for removal by hand.
 - **Red flags:**
   - Exit 0 with a `FAILED` line above it.
   - A cleanup line saying a branch, label or claim could not be removed, left unread.
