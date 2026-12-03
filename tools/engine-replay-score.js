@@ -142,7 +142,7 @@ async function run(argv, given = {}) {
     homeReal = fs.realpathSync(deps.homeDir);
     // In the home directory, where tools/engine-measure.js and tools/engine-sandbox-proof.js make theirs: the sandbox
     // rules (plugin/bin/lib/engine/sandbox.js) were proved with throwaway directories there. Probe again before moving it.
-    scratch =fs.mkdtempSync(path.join(homeReal, '.ct-engine-replay-'));
+    scratch = fs.mkdtempSync(path.join(homeReal, '.ct-engine-replay-'));
     scrub = scrubFor();
     total = items.length;
     startState = scoredState(root);
