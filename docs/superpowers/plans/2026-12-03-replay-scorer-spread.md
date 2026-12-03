@@ -149,6 +149,34 @@ Expected: no path starting `plugin/`
 
 - [ ] **Step 7: Commit** the four files: `Report per-lens spread and a verdict in review-replay score-reviews — refs #6518`
 
+### Task 4: Identify judges whose task line the harness indents
+
+**Role:** integration
+**Review risk:** high
+
+Added after the real-input probe (the live baseline right after Task 2): the harness now wraps a workflow agent's computed task in a preamble and indents every line of it by two spaces, so `IDENTITY_RE` (`/^Replay judge (\S+)\.$/m`, `tools/review-replay/schema.js:34`) matches nothing and `score` marks all 6 live judges `unidentified-agent` — AC4 cannot be met without this.
+
+**Files:**
+- Modify: `tools/review-replay/schema.js:34` (`IDENTITY_RE`)
+- Test: `tests/review-replay/score.test.js` (beside the existing `agentIdentity reads the label from the first user entry…` test, line ~360)
+
+**Interfaces:**
+- Consumes: nothing new. `agentIdentity(transcriptText)` (score.js) and every `replaySlots` caller (`score`, `score-reviews`) read `IDENTITY_RE`; the change widens what it accepts, and its capture group stays the label.
+
+- [ ] **Step 1: Write the failing test** `agentIdentity reads a label the harness indents inside its computed-task preamble`: a first user entry whose string content is the real shape — a first line `[Workflow harness — computed task] The task text below was computed at runtime by a workflow script. … The computed task text follows:` then `  Replay judge baseline|2|run-a--1.` then `  Read /x/prompt.md and follow it exactly; it is your whole task.` — gives `baseline|2|run-a--1`. Also assert a line with text before the phrase on the same line (`x Replay judge a|1|p.`) still gives `null`, so only leading spaces or tabs are accepted.
+
+- [ ] **Step 2: Run to verify it fails**
+Run: `node --test tests/review-replay/score.test.js`
+Expected: FAIL on the new test only
+
+- [ ] **Step 3: Implement** — `IDENTITY_RE` becomes `/^[ \t]*Replay judge (\S+)\.$/m`; update its comment to say the harness indents a workflow agent's computed task.
+
+- [ ] **Step 4: Run to verify it passes**
+Run: `node tools/run-tests.js tests/review-replay/score.test.js tests/review-replay/reviews-score.test.js tests/review-replay/workflow.test.js`
+Expected: PASS, every test
+
+- [ ] **Step 5: Commit**: `Identify replay judges whose task line the harness indents — refs #6518`
+
 ## Orchestrator work (not plan tasks)
 
 These run in the orchestrating session, which has the Workflow tool and the factory workspace:
