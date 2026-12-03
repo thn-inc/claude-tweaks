@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('../helpers/tmp-dir');
 const { chmodDenialSkip } = require('../helpers/root');
+const { readText } = require('../helpers/read-skill');
 const { run } = require('../../tools/engine-replay-score');
 const { checkStamp, STAMP_PATH } = require('../../tools/engine-replay-score/stamp');
 const { PROBED_PLATFORMS } = require('../../plugin/bin/lib/engine/sandbox');
@@ -131,7 +132,7 @@ test('AC3.1: the harness, the stamp module and the tests hold no absolute path',
   }
   assert.ok(files.length >= 5);
   for (const f of files) {
-    const text = fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
+    const text = readText(f);
     assert.ok(!ABSOLUTE.test(text), `${path.basename(f)} holds an absolute path`);
   }
 });
