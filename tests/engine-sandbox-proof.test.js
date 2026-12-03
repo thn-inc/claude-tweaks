@@ -937,13 +937,13 @@ test('the control leg opens no file of the engine folder but the planted ones', 
   const real = [identityFile(dir), path.join(tokensDir(dir), 'github.com', 'o', 'r.json')];
   const opened = [];
   const readFileSync = fs.readFileSync;
-  fs.readFileSync = (file, ...rest) => {
-    opened.push(String(file));
-    return readFileSync(file, ...rest);
-  };
-  const r = rig();
-  r.deps.env = { ...r.deps.env, CLAUDE_TWEAKS_ENGINE_DIR: dir };
   try {
+    fs.readFileSync = (file, ...rest) => {
+      opened.push(String(file));
+      return readFileSync(file, ...rest);
+    };
+    const r = rig();
+    r.deps.env = { ...r.deps.env, CLAUDE_TWEAKS_ENGINE_DIR: dir };
     assert.equal(await run([], r.deps), 0, r.text());
   } finally {
     fs.readFileSync = readFileSync;

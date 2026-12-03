@@ -39,7 +39,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { run: execRun } = require('./lib/engine-exec/exec');
-const { canonicalRealpath } = require('./lib/path-guard');
 const lock = require('./lib/engine/lock');
 const files = require('./lib/engine/files');
 const { collapse, faultText } = files;
@@ -553,8 +552,7 @@ async function checkVerb(args, deps) {
   const entries = await checkModule.identityBlock({
     github, slug, dir, host: gate.spec.host, source: hub ? 'hub' : 'keychain', env,
     sandbox: deps.runTestCommand,
-    keychainHolds: (keychain) => claim.keychainHolds({ exec: deps.exec, env: childEnv(env), keychain }),
-    home: canonicalRealpath(os.homedir()),
+    ...checkModule.keychainWiring({ exec: deps.exec, env }),
   });
   const block = checkModule.blockLines(head, entries);
   for (const line of block.lines) out(line);

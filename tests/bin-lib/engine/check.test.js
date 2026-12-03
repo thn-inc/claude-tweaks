@@ -300,7 +300,10 @@ test('no project card on main: one line, exit 1, nothing counted', async (t) => 
   const r = await runCli(w, f, ['check']);
   assert.deepStrictEqual(r.lines.slice(KEYCHAIN_BLOCK), [`${SLUG}: there is no project card at ${CARD} on the default branch; the engine takes nothing here`]);
   assert.strictEqual(r.code, 1);
-  assert.deepStrictEqual(f.calls.filter((a) => a[0] === 'graphql'), [], 'no list call was made');
+  // only the identity block's own reads (#6458) may be made: the viewer, its permission, the branch rules and rulesets, the branch
+  const identityRead = (a) => a[0] === 'user' || String(a[0]).startsWith('installation/')
+    || new RegExp(`^repos/${SLUG}/(collaborators/|rules/branches/|rulesets/|branches/)`).test(String(a[0]));
+  assert.deepStrictEqual(f.calls.filter((a) => !identityRead(a)), [], 'no list call, and no read but the identity block\'s, was made');
 });
 
 test('a project card that does not parse or validate says so, exit 1, nothing counted', async (t) => {

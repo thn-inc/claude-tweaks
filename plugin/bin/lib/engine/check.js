@@ -197,6 +197,15 @@ function checkItem({ github, slug, number, dir, now, account, machine, machineId
   return { lines: [`${where}: refused · ${r.refused}: ${collapse(r.text, 300)}`], code: 1 };
 }
 
+// The keychainHolds wrapper and the real home tokenReadDenied and identityBlock take, built one way for every caller;
+// claim.keychainHolds cleans the env it is handed, so callers pass their env whole.
+function keychainWiring({ exec, env }) {
+  return {
+    keychainHolds: (keychain) => claim.keychainHolds({ exec, env, keychain }),
+    home: canonicalRealpath(os.homedir()),
+  };
+}
+
 // One sandboxed try of a test command's read of the engine's token: the same read a test command would make, under the
 // profile `runTestCommand` writes, reading one byte to /dev/null so the token is never on a command line or in an output.
 // Hub path (an identity file exists): `head -c 1` of the slug's token file, else of the identity file; the profile's denial
@@ -207,7 +216,7 @@ function checkItem({ github, slug, number, dir, now, account, machine, machineId
 // sandbox, naming the same keychain, therefore comes first: anything but `true` and the try could not be made.
 // -> null (no identity: nothing is started), or { denied, ran }. A try that could not be completed is { denied: false,
 // ran: false }, never null: a check that cannot be completed counts as failed. `keychainHolds(keychain?)` is the caller's
-// wrapper of claim.keychainHolds; `home` is the account's real home.
+// wrapper of claim.keychainHolds; `home` is the account's real home. Both come from keychainWiring.
 async function tokenReadDenied({ dir, slug = null, host, sandbox, keychainHolds, home, env = process.env }) {
   const COULD_NOT = { denied: false, ran: false };
   let root = null;
@@ -323,6 +332,8 @@ function mayLine(github, slug, branch, onMain) {
   const modes = new Map();
   let fault = null;
   for (const { rule, text } of refusing) {
+    // with no ruleset id the bypass cannot be read, so the rule is one the engine can never bypass (fail closed), as
+    // pulls.rulesetBypass's own default
     let mode = 'never';
     if (rule.rulesetId !== null) {
       try {
@@ -394,4 +405,4 @@ function blockLines(head, entries) {
   return { lines, code: entries.some((e) => e.state !== 'ok' && e.state !== 'not-proven') ? 1 : 0 };
 }
 
-module.exports = { checkRepository, checkItem, compareAdmissions, tokenReadDenied, identityBlock, blockLines, USAGE_CHECK };
+module.exports = { checkRepository, checkItem, compareAdmissions, tokenReadDenied, keychainWiring, identityBlock, blockLines, USAGE_CHECK };

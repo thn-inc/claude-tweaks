@@ -369,8 +369,7 @@ async function runLoop(args, deps, engine) {
     try {
       tried = await check.tokenReadDenied({
         dir, slug: null, host: HUB, sandbox: deps.runTestCommand,
-        keychainHolds: (keychain) => claim.keychainHolds({ exec: deps.exec, env: deps.env, keychain }),
-        home: canonicalRealpath(os.homedir()), env: deps.env,
+        ...check.keychainWiring({ exec: deps.exec, env: deps.env }), env: deps.env,
       });
     } finally { offTry(); }
     if (triedBy) return engine.SIGNAL_CODES[triedBy] || 130;
@@ -387,6 +386,7 @@ async function runLoop(args, deps, engine) {
         if (by) return engine.SIGNAL_CODES[by] || 130;
       }
     }
+    // closes a token-read wait an earlier engine start left open, now that the read is denied
     events.endWait({ dir, scope: TOKEN_READ_SCOPE, now: deps.now, account });
     for (;;) {
       const paused = pause.readPause(dir);
