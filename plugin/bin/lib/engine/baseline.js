@@ -185,19 +185,9 @@ function familyOf(modelId) {
 
 const zeroTokens = () => Object.fromEntries(TOKEN_KINDS.map((k) => [k, 0]));
 
-// paths -> { [modelKey]: { input, output, cacheWrite, cacheRead } }. readUsage keeps each message's largest values
-// on its first row and zeroes the rest, so summing rows counts a message once. A row with no tokens adds no key.
-// The single-file token reader the per-message tests pin; the baseline itself goes through `attribute`.
-async function tokensOf(paths) {
-  const out = {};
-  for (const file of paths) {
-    for (const row of await readUsage(file)) addRow(out, row);
-  }
-  return out;
-}
-
-// A usage row's tokens, keyed by model, added into `out`. A row that is not an assistant's or holds no tokens adds
-// nothing.
+// A usage row's tokens, keyed by model ({ input, output, cacheWrite, cacheRead }), added into `out`. A row that is
+// not an assistant's or holds no tokens adds nothing. readUsage keeps each message's largest values on its first row
+// and zeroes the rest, so summing rows counts a message once.
 function addRow(out, row) {
   if (row.role !== 'assistant') return;
   const add = { input: row.inputTokens, output: row.outputTokens, cacheWrite: row.cacheCreate, cacheRead: row.cacheRead };
@@ -439,5 +429,5 @@ function validateBaseline(obj) {
 }
 
 module.exports = {
-  RULE, MAX_RECORDS, THIN_BELOW, selectRuns, familyOf, tokensOf, attribute, pointsOf, weightedKeys, median, computeBaseline, validateBaseline,
+  RULE, MAX_RECORDS, THIN_BELOW, selectRuns, familyOf, attribute, pointsOf, weightedKeys, median, computeBaseline, validateBaseline,
 };

@@ -9,7 +9,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const { readText } = require('../../helpers/read-skill');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { RULE, MAX_RECORDS, selectRuns, familyOf, tokensOf, attribute, pointsOf, median, validateBaseline } = require(path.join(LIB, 'engine', 'baseline'));
+const { RULE, MAX_RECORDS, selectRuns, familyOf, attribute, pointsOf, median, validateBaseline } = require(path.join(LIB, 'engine', 'baseline'));
 // The command line lives in tools/ (only worker.js under lib/engine/ may start a process).
 const { run } = require(path.join(__dirname, '..', '..', '..', 'tools', 'engine-baseline'));
 
@@ -158,13 +158,18 @@ test('AC4.1: no more than thirty records are counted, the most recently merged f
 
 test('a message split over lines counts once', async () => {
   const w = world();
+  w.addRun('2026-11-01T000000-record-4', { sessionId: 's-split', pr: 104 });
   w.addTranscript('s-split', [
     line('m1', 'claude-opus-5-5', [5, 10, 1000, 2000]),
     line('m1', 'claude-opus-5-5', [5, 150, 1000, 2000]),
     line('m1', 'claude-opus-5-5', [5, 300, 1000, 2000]),
   ]);
-  const tokens = await tokensOf([path.join(w.config, 'projects', '-proj', 's-split.jsonl')]);
-  assert.deepStrictEqual(tokens, { opus: { input: 5, output: 300, cacheWrite: 1000, cacheRead: 2000 } });
+  w.prs.set(104, { state: 'MERGED', mergedAt: day(4), closingIssuesReferences: [{ number: 4 }] });
+  w.issues.set(4, { labels: [{ name: 'size:low' }], state: 'CLOSED' });
+  const io = w.io();
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  const [rec] = w.written().records;
+  assert.deepStrictEqual(rec.unattributedTokens, { opus: { input: 5, output: 300, cacheWrite: 1000, cacheRead: 2000 } });
 });
 
 test('subagent transcripts count with the session', async () => {
