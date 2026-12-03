@@ -211,7 +211,7 @@ Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `wei
 
 ## Where the shapes live
 
-- `plugin/engine/process.json` — the process data: stations, steps, limits, material kinds and the fit numbers. `fit.fixedLoad` is measured, not pictured, and `fit.trialRewrittenShare` (optional, a number from 0 to 1) is the re-written share of the trial worker's tokens; both come from `tools/engine-measure.js` and are written down in `docs/engine-setup-measurements.md`.
+- `plugin/engine/process.json` — the process data: stations, steps, limits, material kinds and the fit numbers. `fit.fixedLoad` is measured, not pictured, and `fit.trialRewrittenShare` (optional, a number from 0 to 1) is the re-written share of the trial worker's tokens; both come from `tools/engine-measure.js` and are written down in `docs/engine-setup-measurements.md`. The route is drawn from it in `docs/engine-route.md`, which `tools/engine-route-chart.js` writes and `tests/engine-route-chart.test.js` keeps current.
 - `plugin/engine/briefs/{brief}.md` — the worker briefs, named by the process data's worker steps. `implement.md` (Build) and `review.md` (Review) are here; a later part adds the others. The fit test measures each against its pinned size in `fit.briefs`.
 - `plugin/engine/scored.json` — the scoring stamp: a hash of the process data, the briefs and `docs/workers/`, the files a replay-set scoring run covered. It attests those files were scored, not that they are acceptable; `tests/bin-lib/engine/scored-stamp.test.js` turns red when one changes without a rescore. Only `tools/engine-replay-score.js` writes it.
 - `plugin/engine/examples/` — one versioned example per shared file shape.
