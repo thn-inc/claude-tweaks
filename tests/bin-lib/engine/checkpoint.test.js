@@ -396,6 +396,22 @@ test('sweepEngine returns the .gone-* folders it could not delete, by path, and 
   assert.ok(fs.existsSync(stuck) && !fs.existsSync(fine));
 });
 
+test('AC4.1: sweepEngine leaves kept-streams byte-identical', () => {
+  // resume.sweepLeftovers and the clone sweep act only inside one item folder; sweepEngine walks items/ and the engine folder's own temps.
+  const files = require(path.join(LIB, 'engine', 'files'));
+  const { dir } = item();
+  const kept = path.join(dir, 'kept-streams', 'widgets-7-1');
+  fs.mkdirSync(kept, { recursive: true });
+  const stream = path.join(kept, 'build-1-1.out.jsonl');
+  const stray = path.join(kept, '.x.tmp-1-ab');
+  fs.writeFileSync(stream, Buffer.from('{"a":"å"}\n{"b":2}'));
+  fs.writeFileSync(stray, 'x');
+  const before = [stream, stray].map((f) => fs.readFileSync(f));
+  files.sweepEngine(dir, { minAgeMs: 0, now: Date.now() + 120000 });
+  assert.deepStrictEqual(fs.readdirSync(kept).sort(), ['.x.tmp-1-ab', 'build-1-1.out.jsonl']);
+  assert.ok([stream, stray].every((f, k) => fs.readFileSync(f).equals(before[k])));
+});
+
 test('readAll lists the readable checkpoints in folder order, skips hidden and empty folders, names the damaged ones and applies the caller filter', () => {
   const dir = tmp();
   const write = (name, body) => { const i = path.join(dir, 'items', name); fs.mkdirSync(i, { recursive: true }); if (body !== null) fs.writeFileSync(path.join(i, 'checkpoint.json'), body); };

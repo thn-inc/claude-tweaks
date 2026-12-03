@@ -1173,3 +1173,96 @@ test('a successful remote git call through a real client reports its call and ok
   ws.push({ exec: w.exec, github, workDir: r.workDir, branch: r.branch });
   assert.deepStrictEqual(seen, [['git clone', 'ok'], ['git push', 'ok']]);
 });
+
+// ---- keepBuildStreams (#6544): an item's Build streams are copied out before its folder is removed ----
+const checkpointLib = require(path.join(LIB, 'engine', 'checkpoint'));
+const CP_EXAMPLE = JSON.parse(fs.readFileSync(path.join(EXAMPLES, 'checkpoint.json'), 'utf8'));
+
+function streamWorld(t, { branch = 'item/7-1', checkpoint = true } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-keep-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const itemDir = path.join(dir, 'items', 'widgets-7');
+  const workers = path.join(itemDir, 'workers');
+  fs.mkdirSync(workers, { recursive: true });
+  if (checkpoint) checkpointLib.writeCheckpoint(itemDir, { ...CP_EXAMPLE, item: `${SLUG}#7`, branch }, () => new Date(CP_EXAMPLE.at));
+  return { dir, itemDir, workers, args: { dir, itemDir, slug: SLUG, number: 7 } };
+}
+const noKept = (dir) => assert.strictEqual(fs.existsSync(path.join(dir, 'kept-streams')), false);
+
+test('AC1.1: keepBuildStreams copies every build out and tally stream byte for byte into kept-streams/{name}-{n}-{run}', (t) => {
+  const w = streamWorld(t);
+  const bodies = {
+    'build-1-1.out.jsonl': Buffer.from('{"a":1}\n{"b":2}\n'),
+    'build-1-1.tally.jsonl': Buffer.from('{"t":1}\n'),
+    'build-2-2.out.jsonl': Buffer.from('{"text":"café ✓"}\n{"last":true}', 'utf8'), // non-ASCII, no trailing newline
+  };
+  for (const [n, b] of Object.entries(bodies)) fs.writeFileSync(path.join(w.workers, n), b);
+  fs.writeFileSync(path.join(w.workers, 'review-7-3.out.jsonl'), 'r\n');
+  fs.mkdirSync(path.join(w.workers, 'test-abc'));
+  const r = ws.keepBuildStreams(w.args);
+  assert.deepStrictEqual(r, { copied: 3, keptDir: path.join(w.dir, 'kept-streams', 'widgets-7-1') });
+  assert.deepStrictEqual(fs.readdirSync(r.keptDir).sort(), Object.keys(bodies).sort());
+  for (const [n, b] of Object.entries(bodies)) assert.ok(fs.readFileSync(path.join(r.keptDir, n)).equals(b), n);
+});
+
+test('AC6.1: a stream-named entry that is not a regular file is not followed or copied', (t) => {
+  const w = streamWorld(t);
+  fs.writeFileSync(path.join(w.workers, 'build-1-1.out.jsonl'), 'real\n');
+  fs.mkdirSync(path.join(w.workers, 'build-3-3.out.jsonl'));
+  if (POSIX) {
+    const outside = path.join(w.dir, 'outside.txt');
+    fs.writeFileSync(outside, 'secret\n');
+    fs.symlinkSync(outside, path.join(w.workers, 'build-4-4.out.jsonl'));
+  }
+  const r = ws.keepBuildStreams(w.args);
+  assert.strictEqual(r.copied, 1);
+  assert.deepStrictEqual(fs.readdirSync(r.keptDir), ['build-1-1.out.jsonl']);
+});
+
+test('keepBuildStreams with no workers folder, no checkpoint, or no branch copies nothing and makes no folder', (t) => {
+  const none = { copied: 0, keptDir: null };
+  const a = streamWorld(t);
+  fs.rmSync(a.workers, { recursive: true });
+  assert.deepStrictEqual(ws.keepBuildStreams(a.args), none);
+  noKept(a.dir);
+  const b = streamWorld(t, { checkpoint: false });
+  fs.writeFileSync(path.join(b.workers, 'build-1-1.out.jsonl'), 'x\n');
+  assert.deepStrictEqual(ws.keepBuildStreams(b.args), none);
+  noKept(b.dir);
+  const c = streamWorld(t, { branch: '' }); // the checkpoint shape takes a string only: an empty branch is the no-Build-visit value
+  fs.writeFileSync(path.join(c.workers, 'build-1-1.out.jsonl'), 'x\n');
+  assert.deepStrictEqual(ws.keepBuildStreams(c.args), none);
+  noKept(c.dir);
+});
+
+test('AC3.2: an unreadable checkpoint is a failed value, not a throw', (t) => {
+  const w = streamWorld(t, { checkpoint: false });
+  fs.writeFileSync(path.join(w.workers, 'build-1-1.out.jsonl'), 'x\n');
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), '{');
+  let r;
+  assert.doesNotThrow(() => { r = ws.keepBuildStreams(w.args); });
+  assert.strictEqual(typeof r.failed, 'string');
+  assert.ok(r.failed.length > 0);
+  noKept(w.dir);
+});
+
+test('AC5.1: a second keepBuildStreams call overwrites with the same bytes', (t) => {
+  const w = streamWorld(t);
+  const body = Buffer.from('{"x":"å"}');
+  fs.writeFileSync(path.join(w.workers, 'build-1-1.out.jsonl'), body);
+  const first = ws.keepBuildStreams(w.args);
+  const second = ws.keepBuildStreams(w.args);
+  assert.deepStrictEqual(second, first);
+  assert.ok(fs.readFileSync(path.join(second.keptDir, 'build-1-1.out.jsonl')).equals(body));
+});
+
+test('AC3.1: a failed copy is a value, not a throw', (t) => {
+  const w = streamWorld(t);
+  fs.writeFileSync(path.join(w.workers, 'build-1-1.out.jsonl'), 'x\n');
+  fs.writeFileSync(path.join(w.dir, 'kept-streams'), 'in the way');
+  let r;
+  assert.doesNotThrow(() => { r = ws.keepBuildStreams(w.args); });
+  assert.strictEqual(typeof r.failed, 'string');
+  assert.ok(r.failed.length > 0);
+  assert.strictEqual('copied' in r, false);
+});

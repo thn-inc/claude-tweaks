@@ -50,11 +50,15 @@
 // when the branch lacks it, and pushes; a conflict is read from the index (`ls-files --unmerged`, no `diff`), the merge
 // is aborted, and the paths come back as a value, HEAD and the working copy as they were. It never force-pushes.
 //
+// Kept Build streams. keepBuildStreams copies an item's Build streams to {engine dir}/kept-streams/{repo}-{n}-{run}/
+// before `remove` deletes the folder they live in; no sweep deletes the kept folder (see its comment below).
+//
 // Numbers: nextRun is one more than the highest `item/{N}-{run}` among the remote's branch names for item N, or 1.
 const fs = require('node:fs');
 const path = require('node:path');
 const { run: defaultRun } = require('../engine-exec/exec');
-const { assertItemFolder } = require('./checkpoint');
+const checkpoint = require('./checkpoint');
+const { assertItemFolder } = checkpoint;
 const files = require('./files');
 
 const { hex } = files;
@@ -538,6 +542,33 @@ function remove(itemDir) {
   takeAway(assertItemFolder(itemDir, 'remove'));
 }
 
+// The Build workers' streams (#6544). `remove` deletes the item's folder, `workers/` with it, so before it the Build
+// streams (`build-{n}-{try}.out.jsonl` and `.tally.jsonl`, regular files only, never a link followed) are copied to
+// {engine dir}/kept-streams/{repo name}-{number}-{run}/, run being the checkpoint branch's. No sweep deletes that folder
+// (files.sweepEngine walks items/ and the engine folder's temp files only); there is no retention rule. Never throws:
+// -> { copied, keptDir } (keptDir null when nothing was copied) | { failed } (one printable line, its path kept: a
+// terminal line, never an event). Repeatable: a second call overwrites with the same bytes.
+const BUILD_STREAM = /^build-\d+-\d+\.(?:out|tally)\.jsonl$/;
+
+function keepBuildStreams({ dir, itemDir, slug, number }) {
+  try {
+    const cp = checkpoint.readCheckpoint(itemDir);
+    const run = cp ? runOf(cp.branch) : null;
+    if (run === null) return { copied: 0, keptDir: null };
+    const workers = path.join(itemDir, 'workers');
+    let names;
+    try { names = fs.readdirSync(workers); } catch (err) { if (err && err.code === 'ENOENT') return { copied: 0, keptDir: null }; throw err; }
+    const keep = names.filter((n) => BUILD_STREAM.test(n) && fs.lstatSync(path.join(workers, n)).isFile());
+    if (keep.length === 0) return { copied: 0, keptDir: null };
+    const keptDir = path.join(dir, 'kept-streams', `${slug.split('/')[1]}-${number}-${run}`);
+    fs.mkdirSync(keptDir, { recursive: true });
+    for (const n of keep) fs.copyFileSync(path.join(workers, n), path.join(keptDir, n));
+    return { copied: keep.length, keptDir };
+  } catch (err) {
+    return { failed: files.collapse(err && err.message, 200) };
+  }
+}
+
 // The working copy only (items/{name}/work), through the same rename-aside path; absent is fine. The checkpoint stays.
 function removeCopy(itemDir) {
   takeAway(path.join(assertItemFolder(itemDir, 'removeCopy'), 'work'));
@@ -643,5 +674,5 @@ function pushRevert({ exec = defaultRun, github, workDir, branch }) {
 
 module.exports = {
   WorkspaceError, ENGINE_IDENTITY, hardenedGit, BASE_REF, nextRun, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
-  commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy,
+  commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy, keepBuildStreams,
 };
