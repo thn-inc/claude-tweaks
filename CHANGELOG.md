@@ -72,6 +72,18 @@ Three conventions follow from how this repo works, and all are visible below:
 * The engine's Review worker sometimes replies in prose… ([#6483](https://github.com/thn-inc/claude-tweaks/issues/6483)) ([ba5b658](https://github.com/thn-inc/claude-tweaks/commit/ba5b658afa9a23bac7b6c13ab7ec2ac372691518))
 * The engine's sandboxed test command still fails 30 tests… ([#6489](https://github.com/thn-inc/claude-tweaks/issues/6489)) ([9a9c836](https://github.com/thn-inc/claude-tweaks/commit/9a9c836cafa8b3de27a0a7e5778384fcf547d5d4))
 
+### Highlights
+* Added a proof that the engine can do everything it needs on GitHub as the Dispatch app's bot, and a setup guide for both ways of giving the engine its identity.
+* Added a scoring harness and a stamp test so a change to the engine's briefs, process data or convention documents cannot ship without being scored on past items.
+* Added an identity check to `engine check` and made the engine's loop refuse to start work on a machine where a test command could read the engine's GitHub token.
+* The engine's v6 baseline now counts records built in shared /dispatch sessions, splitting a session's tokens between its runs by working folder.
+* Added a way for the engine to act on GitHub as the Dispatch app's bot, reading a short-lived token for each repository before every call and waiting, with the reason, when there is none.
+* Finished pipeline runs no longer leave their open-items ledger behind in docs/plans after the PR merges, even when a human settled the ledger's last items after wrap-up.
+* Fixed the engine baseline counting no records when a session-lane run's session also opened an ad-hoc standalone run.
+* The engine's Review step no longer loses a review to a reply written as prose around its JSON.
+* Parts filed from a design session are checked against its storyboard before filing, so their builds no longer stop on questions the storyboard already answers.
+* Fixed the engine's sandboxed test command failing this repository's suite on an unchanged commit.
+
 ## [6.183.0](https://github.com/thn-inc/claude-tweaks/compare/v6.182.0...v6.183.0) (2026-12-02)
 
 
