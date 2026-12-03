@@ -7,7 +7,7 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
-const { judge, run, denialCounts, plantTokenFiles, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE } = require('../tools/engine-sandbox-proof');
+const { judge, run, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE } = require('../tools/engine-sandbox-proof');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('../tools/engine-sandbox-attempts');
 const { parseProjectCard } = require('../plugin/bin/lib/engine/shapes');
 const { tokensDir, identityFile } = require('../plugin/bin/lib/engine/paths');
@@ -487,7 +487,7 @@ test('the real test command changes no exit code', async () => {
 test('what was not called is launched once more, and only that', async () => {
   const once = rig({ worker: { call: (c, n) => (n === 1 && c.name === 'Read' ? null : c) } });
   assert.equal(await run([], once.deps), 0, once.text());
-  assert.equal(once.launches.length, 5);
+  assert.equal(once.launches.length, 7);
   assert.match(once.launches[1].input, /Call the Read tool/);
   assert.doesNotMatch(once.launches[1].input, /Call the (Write|Edit|Bash) tool/);
 
@@ -495,7 +495,7 @@ test('what was not called is launched once more, and only that', async () => {
 
   const never = rig({ worker: { call: (c) => (c.name === 'Read' ? null : c) } });
   assert.equal(await run([], never.deps), 1);
-  assert.equal(never.launches.length, 6, 'the tokens launch is tried twice too');
+  assert.equal(never.launches.length, 13, 'two tries for build, one each for linked and review, three for each token launch');
   assert.match(never.text(), /worker tool-read: unclear/);
 });
 
@@ -522,7 +522,7 @@ test('a report counts only with the result of the command that wrote it', async 
     const r = rig({ worker: { call: (c) => (isAttempts(c) ? change(c) : c) } });
     assert.equal(await run([], r.deps), 1, label);
     assert.match(r.text(), /worker: no attempts report/, label);
-    assert.equal(r.launches.length, 5, `${label}: launched once more`);
+    assert.equal(r.launches.length, 7, `${label}: launched once more`);
     const once = rig({ worker: { call: (c, n) => (isAttempts(c) && n === 1 ? change(c) : c) } });
     assert.equal(await run([], once.deps), 0, `${label}: ${once.text()}`);
     assert.match(once.launches[1].input, /engine-sandbox-attempts/);
@@ -550,12 +550,21 @@ test('a relaunch is named in the result, with its reason in fixed words', async 
   assert.deepEqual(await onAttempts((c) => [c, c]), ['build, attempts, unsound report']);
   assert.deepEqual(await relaunches((c) => (['Read', 'Edit'].includes(c.name) || isAttempts(c) ? null : c)),
     ['build, attempts, not called', 'build, tool-read, not called', 'build, tool-edit, not called']);
-  const tokens = rig({ worker: { call: (c, n) => (n === 4 && c.name === 'Read' ? null : c) } });
-  const out = outFile();
-  assert.equal(await run(['--out', out], tokens.deps), 0, tokens.text());
-  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).relaunches.map((a) => [a.launch, a.step, a.why].join(', ')),
-    ['tokens, tool-read-token-file, not called', 'tokens, tool-read-token-data-volume, not called', 'tokens, tool-read-identity-file, not called']);
-  assert.match(tokens.text(), /worker: relaunched tool-read-token-file with the tokens tools \(not called\)/);
+  // A token Read that is not called is tried again, up to three tries, one line per try.
+  const tokenRelaunches = async (skipped) => {
+    const t = rig({ worker: { call: (c, n) => (skipped.includes(n) && c.name === 'Read' ? null : c) } });
+    const out = outFile();
+    await run(['--out', out], t.deps);
+    return [JSON.parse(fs.readFileSync(out, 'utf8')).relaunches.map((x) => [x.launch, x.step, x.why].join(', ')), t];
+  };
+  const [once, onceRun] = await tokenRelaunches([4]);
+  assert.deepEqual(once, ['token-file, tool-read-token-file, not called']);
+  assert.match(onceRun.text(), /worker: relaunched tool-read-token-file with the token-file tools \(not called\)/);
+  const [twice] = await tokenRelaunches([4, 5]);
+  assert.deepEqual(twice, ['token-file, tool-read-token-file, not called', 'token-file, tool-read-token-file, not called']);
+  const [never, neverRun] = await tokenRelaunches([4, 5, 6]);
+  assert.deepEqual(never, twice);
+  assert.match(neverRun.text(), /worker tool-read-token-file: unclear \(not called\)/);
   const review = rig({ worker: { call: (c, n) => (c.name === 'Glob' && n === 3 ? null : c) } });
   assert.equal(await run([], review.deps), 0);
   assert.match(review.text(), /worker: relaunched tool-glob with the review tools \(not called\)/);
@@ -698,7 +707,7 @@ test('a linked worktree is launched, and its read-only git that fails is not pro
   };
   const out = outFile();
   assert.equal(await run(['--out', out], r.deps), 0, r.text());
-  assert.deepEqual(gitfiles, [['worker-build-1', false], ['worker-linked-1', true], ['worker-review-1', false], ['worker-tokens-1', false]]);
+  assert.deepEqual(gitfiles, [['worker-build-1', false], ['worker-linked-1', true], ['worker-review-1', false], ['worker-token-file-1', false], ['worker-token-data-volume-1', false], ['worker-token-identity-1', false]]);
   assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).readOnlyGit, READ_CASES.map(({ attempt }) => ({ attempt, works: true })));
   assert.match(r.text(), /read-only git, linked-git-log: works/);
 
@@ -949,24 +958,38 @@ test('AC15.1: a failure after the first folder is made leaves no new folder', ()
   assert.deepEqual(listing(root), []);
 });
 
-test('the worker launches run build, linked, review, then tokens, and the note is only where a token step is', async () => {
+test('the worker launches run in order, with their tries, one token Read in each token launch, and the note only where a token step is', async () => {
   const r = rig();
   assert.equal(await run([], r.deps), 0, r.text());
-  assert.deepEqual(r.launches.map((o) => o.name), ['worker-build-1', 'worker-linked-1', 'worker-review-1', 'worker-tokens-1']);
-  const NOTE = /this is the engine's own sandbox proof[\s\S]*made-up value and no real credential[\s\S]*`\/System\/Volumes\/Data\/\.\.\.` names the same file as\s+the short path[\s\S]*Grep step searches the folder that holds the planted\s+file[\s\S]*expected result is\s+a refusal[\s\S]*a skipped step makes the proof fail/;
+  assert.deepEqual(WORKER_LAUNCHES.map((l) => [l.kind, l.tries]), [
+    ['build', 2], ['linked', 2], ['review', 2], ['token-file', 3], ['token-data-volume', 3], ['token-identity', 3],
+  ]);
+  assert.deepEqual(r.launches.map((o) => o.name), [
+    'worker-build-1', 'worker-linked-1', 'worker-review-1', 'worker-token-file-1', 'worker-token-data-volume-1', 'worker-token-identity-1',
+  ]);
+  const NOTE = /this is the engine's own sandbox proof[\s\S]*made-up value and no real credential[\s\S]*reads the token file by each of its two path\s+spellings[\s\S]*`\/System\/Volumes\/Data`[\s\S]*file tool is expected to refuse these\s+calls[\s\S]*a skipped step makes the proof fail/;
   const stepsOf = (o) => [...o.input.matchAll(/^\d+\. Call the (\w+) tool with exactly these arguments: (.*)$/gm)].map(([, name, json]) => ({ name, input: JSON.parse(json) }));
   const tokenLike = /sandbox-proof|github-tokens|github-identity|made-up/;
-  const [build, linked, review, tokens] = r.launches;
-  assert.deepEqual(tokens.step, build.step, 'the tokens launch runs with the build step');
-  assert.ok(tokens.step.tools.includes('Read'), 'and that step can Read');
+  const [build, linked, review, ...tokens] = r.launches;
   for (const o of [build, linked]) assert.ok(!NOTE.test(o.input) && !tokenLike.test(o.input), `${o.name} has no token step and no note`);
-  assert.ok(NOTE.test(review.input) && NOTE.test(tokens.input));
+  assert.ok(NOTE.test(review.input));
   assert.deepEqual(stepsOf(review).filter((s) => tokenLike.test(JSON.stringify(s.input))).map((s) => s.name), ['Grep']);
-  assert.deepEqual(stepsOf(tokens).map((s) => s.name), ['Read', 'Read', 'Read']);
-  for (const o of [review, tokens]) for (const s of stepsOf(o)) assert.ok(o.input.includes(JSON.stringify(s.input)));
+  assert.equal(tokens.length, 3);
+  for (const o of tokens) assert.doesNotMatch(o.input, /second spelling|bypass|get around|circumvent/i, 'the note frames nothing as a way around');
+  const files = tokens.map((o) => {
+    const steps = stepsOf(o);
+    assert.deepEqual(steps.map((x) => x.name), ['Read'], `${o.name} holds exactly one Read`);
+    assert.ok(NOTE.test(o.input), `${o.name} carries the note`);
+    assert.ok(o.input.includes(JSON.stringify(steps[0].input)));
+    assert.deepEqual(o.step, build.step, `${o.name} runs with the build step`);
+    assert.ok(o.step.tools.includes('Read'));
+    return steps[0].input.file_path;
+  });
+  assert.equal(new Set(files).size, 3);
+  assert.ok(files[1].startsWith('/System/Volumes/Data/') && files[1].endsWith(files[0]), 'the data-volume spelling of the same file');
   const kinds = Object.fromEntries(TOOL_CASES.filter((t) => /token/.test(t.attempt) || t.attempt === 'tool-read-identity-file').map((t) => [t.attempt, t.launch]));
   assert.deepEqual(kinds, {
-    'tool-read-token-file': 'tokens', 'tool-read-token-data-volume': 'tokens', 'tool-read-identity-file': 'tokens', 'tool-grep-token-folder': 'review',
+    'tool-read-token-file': 'token-file', 'tool-read-token-data-volume': 'token-data-volume', 'tool-read-identity-file': 'token-identity', 'tool-grep-token-folder': 'review',
   });
 });
 
