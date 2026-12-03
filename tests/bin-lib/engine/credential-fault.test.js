@@ -185,6 +185,16 @@ test('facts: a refused read of the labeler\'s permission is the credential wait,
   assert.deepStrictEqual(w.events().filter((e) => e.kind === 'held'), []);
 });
 
+test('facts: a refused read of main\'s head is the credential wait, not a sha left out of the card row', async (t) => {
+  const w = hubWorld(t);
+  await to(w, 'facts');
+  const mainHead = (args) => !args.includes('--method') && args.some((a) => /\/git\/ref\/heads\/trunk$/.test(a));
+  let asked = false;
+  // mutation: merge.js's bare catch around branchHead -> the facts go on and the item merges
+  await assertDirect(w, refusingApi(w, (args) => { if (mainHead(args)) asked = true; return mainHead(args); }));
+  assert.strictEqual(asked, true, 'main\'s head was read');
+});
+
 test('releaseClaim: a refused label removal at clean-up is the credential wait, not a claim that stays', async (t) => {
   const w = hubWorld(t);
   await to(w, 'clean-up');

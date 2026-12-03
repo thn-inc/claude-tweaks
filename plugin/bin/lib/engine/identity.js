@@ -16,8 +16,13 @@ const path = require('node:path');
 const checkpoint = require('./checkpoint');
 const liveness = require('./liveness');
 
+// The spec's 2 minutes: a token with less left is not used, so no call starts on a token about to run out. The agent
+// renews a token with under 30 minutes left, so a running agent never lets one get this low.
 const TOKEN_MIN_MS = 2 * 60 * 1000;
+// The spec's 3 minutes: the agent reports once a minute, so a report this old means it missed its passes (a silent agent).
 const REPORT_FRESH_MS = 3 * 60 * 1000;
+// The spec's 90 seconds: the agent looks once a minute, so this covers one whole pass after a repository joins the list or
+// a machine wakes from sleep (storyboard section 5).
 const TOKEN_WAIT_MS = 90 * 1000;
 const POLL_MS = 1000;
 const USAGE_IDENTITY = 'usage: engine identity hub|keychain';
@@ -213,10 +218,13 @@ function unusedTokens(dir, { now } = {}) {
 const missingText = (slug, missing) => `the token for ${slug} lacks ${missing.join(', ')}, which this engine uses: the hub asks for less than the engine needs. Update the hub.`;
 
 // The items the engine holds on this machine: every non-dot folder under items/, named by its checkpoint's item, or by its
-// folder name when the checkpoint cannot be read.
+// folder name when the checkpoint cannot be read. No items/ folder holds nothing; one that cannot be read is null: whether
+// an item is held is not known.
 function heldItems(dir) {
   let names;
-  try { names = fs.readdirSync(path.join(dir, 'items'), { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name).sort(); } catch { return []; }
+  try { names = fs.readdirSync(path.join(dir, 'items'), { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name).sort(); } catch (err) {
+    return err && err.code === 'ENOENT' ? [] : null;
+  }
   return names.map((name) => {
     try {
       const cp = checkpoint.readCheckpoint(path.join(dir, 'items', name));
@@ -247,6 +255,7 @@ async function identityCommand(args, { dir, out, now, sleep, alive, bootId, keyc
   const run = liveness.engineRunning({ dir, bootId, alive, now });
   if (run.running) { out(`engine: an engine is running on this machine (since ${files.hhmm(run.owner.since)}). Stop it first; the identity was not changed.`); return 1; }
   const held = heldItems(dir);
+  if (held === null) { out("engine: the items folder in the engine's folder cannot be read, so it is not known whether an item is held. The identity was not changed."); return 1; }
   if (held.length) { out(heldLine(held)); return 1; }
   const file = paths.identityFile(dir);
   if (which === 'keychain') {

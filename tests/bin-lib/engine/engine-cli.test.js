@@ -888,6 +888,22 @@ test('engine identity keychain refuses while an engine runs or an item is held, 
   }
 });
 
+test('engine identity refuses when the items folder cannot be read: only a missing one means nothing is held', async (t) => {
+  const line = `engine: the items folder in the engine's folder cannot be read, so it is not known whether an item is held.${NOT_CHANGED}`;
+  for (const which of ['hub', 'keychain']) {
+    const w = world(t);
+    writeAgentReport(w);
+    if (which === 'keychain') fs.writeFileSync(identityPaths.identityFile(w.dir), JSON.stringify(exampleOf('github-identity.json')));
+    fs.writeFileSync(path.join(w.dir, 'items'), 'not a folder'); // readdir fails with ENOTDIR, not ENOENT
+    const before = listing(w.dir);
+    // mutation: heldItems returning [] for any failure -> exit 0 and the identity changed
+    const r = await identityRun(w, [which], { exec: withKeychain(w, 44) });
+    assert.strictEqual(r.code, 1, `${which}: ${text(r.out)}`);
+    assert.deepStrictEqual(r.out, [line], which);
+    assert.deepStrictEqual(listing(w.dir), before, `${which}: the folder is byte-identical`);
+  }
+});
+
 test('a plain file under items/ is not a held item', async (t) => {
   const w = world(t);
   writeAgentReport(w);

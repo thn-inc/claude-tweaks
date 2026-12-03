@@ -357,6 +357,7 @@ test('NoCredentialError keeps today\'s message without text, and carries text, c
   assert.strictEqual(plain.message, 'no GitHub credential: the keychain has no item; keychain service claude-tweaks-engine-github');
   assert.strictEqual(plain.cause, 'credential');
   assert.strictEqual(plain.noItem, false);
+  assert.strictEqual(plain.refused, false);
   assert.ok(!('agent' in plain));
   assert.ok(!('failedExpiresAt' in plain));
   const rich = new claim.NoCredentialError('d', { text: 'my words', cause: 'hub', agent: 'silent', failedExpiresAt: '2026-12-09T12:00:00Z', noItem: true });

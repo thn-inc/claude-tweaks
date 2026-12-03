@@ -587,7 +587,10 @@ test('listBranches returns the names under a prefix without refs/heads/', () => 
 test('with child_process\'s start functions replaced by ones that throw, the reads and the claim run through the fake exec, each gh call carrying GH_TOKEN', () => {
   const names = ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork'];
   const saved = Object.fromEntries(names.map((n) => [n, cp[n]]));
-  const clear = () => { for (const k of Object.keys(require.cache)) if (k.startsWith(LIB)) delete require.cache[k]; };
+  const inLib = (k) => k.startsWith(LIB);
+  // the evicted modules are put back after, so a later lazy require loads the instances the rest of this file holds
+  const stash = Object.keys(require.cache).filter(inLib).map((k) => [k, require.cache[k]]);
+  const clear = () => { for (const k of Object.keys(require.cache)) if (inLib(k)) delete require.cache[k]; };
   try {
     for (const n of names) cp[n] = () => { throw new Error(`the engine started a process itself: ${n}`); };
     clear();
@@ -605,6 +608,7 @@ test('with child_process\'s start functions replaced by ones that throw, the rea
   } finally {
     for (const n of names) cp[n] = saved[n];
     clear();
+    for (const [k, m] of stash) require.cache[k] = m;
   }
 });
 
@@ -818,6 +822,7 @@ test('AC21.1: a client made for acme/widgets refuses a call naming acme/gadgets 
     const other = 'repository: this client is for acme/widgets; the call names acme/gadgets';
     for (const call of [
       () => h.github.api(['repos/acme/gadgets/issues/1']),
+      () => h.github.api(['/repos/acme/gadgets/issues/1']), // gh accepts the leading slash
       () => h.github.api(['--method', 'POST', 'repos/acme/gadgets/issues', '-f', 'title=x', '-f', 'body=y']),
       () => h.github.api(['graphql', '-f', 'query=q', '-f', 'owner=acme', '-f', 'name=gadgets']),
       () => h.github.issue('acme/gadgets', 1),
@@ -860,6 +865,7 @@ test('repoOfArgs finds the repository after a flag\'s value', () => {
   assert.strictEqual(claim.repoOfArgs(['-X', 'PATCH', '-H', 'Accept: x', 'repos/acme/gadgets/issues/1']), 'acme/gadgets');
   assert.strictEqual(claim.repoOfArgs(['repos/acme/gadgets/contents/a.md?ref=trunk']), 'acme/gadgets');
   assert.strictEqual(claim.repoOfArgs(['repos/acme/gadgets', '-q', '.default_branch']), 'acme/gadgets');
+  assert.strictEqual(claim.repoOfArgs(['/repos/acme/gadgets/issues/1']), 'acme/gadgets');
   assert.strictEqual(claim.repoOfArgs(['graphql', '-f', 'query=q', '-F', 'owner=acme', '-f', 'name=gadgets', '-F', 'number=3']), 'acme/gadgets');
   assert.strictEqual(claim.repoOfArgs(['graphql', '-f', 'query=q', '-f', 'owner=acme']), null);
   assert.strictEqual(claim.repoOfArgs(['user']), null);
@@ -993,14 +999,13 @@ test('the hub world\'s fake reads refuse another repository as the real client d
   const other = 'repository: this client is for acme/widgets; the call names acme/gadgets';
   for (const call of [() => w.github.issue('acme/gadgets', 7), () => w.github.fileAtMain('acme/gadgets', 'a.txt'), () => w.github.listBranches('acme/gadgets', 'item/')]) {
     const err = thrown(call);
-    // by name: an earlier test here loads claim.js afresh, and the world may hold that load's classes
-    assert.strictEqual(err && err.name, 'GithubError', String(err && err.message));
+    assert.ok(err instanceof claim.GithubError, String(err && err.message));
     assert.strictEqual(err.message, other);
   }
   assert.deepStrictEqual(w.reads, []);
   assert.strictEqual(w.github.issue(WORLD_SLUG, 7).number, 7); // the control: its own repository is read
   w.expireToken();
-  assert.throws(() => w.github.issue(WORLD_SLUG, 7), (e) => e.name === 'NoCredentialError');
+  assert.throws(() => w.github.issue(WORLD_SLUG, 7), (e) => e instanceof claim.NoCredentialError);
 });
 
 test('keychainHolds: exit 0 true, exit 44 false, anything else null, and never passes -w', () => {
@@ -1097,8 +1102,8 @@ test('AC6.1, AC6.2: a 401 on the hub path throws NoCredentialError and removes t
     assert.strictEqual(err.message, REMOVED_401, name);
     assert.strictEqual(err.cause, 'credential');
     assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
-    assert.strictEqual(typeof err.agent, 'string');
-    assert.strictEqual(err.agent, identity.agentWord(h.dir, SLUG, { now: HUB_NOW }));
+    assert.strictEqual(err.agent, 'silent'); // hubClient plants no report: the spec's word for a missing report
+    assert.strictEqual(err.refused, true, name);
     assert.strictEqual(tokenFileText(h.dir), null, `${name}: the refused token's file is gone`);
     // the agent wrote the next token while the call was out: that file stays
     const k = hubClient({ answer: () => { writeTokenFile(k.dir, { token: HUB_TOKEN_2 }); return R401; } });
@@ -1157,7 +1162,8 @@ test('AC6.3: the integration 403 throws NoCredentialError and leaves the file', 
     assert.strictEqual(err.message, `GitHub refused a call the six permissions do not cover (403, ${where}). This is a defect of the engine: report it. The item waits at its checkpoint.`, name);
     assert.strictEqual(err.cause, 'credential');
     assert.strictEqual(err.failedExpiresAt, '2026-12-09T13:00:00Z');
-    assert.strictEqual(err.agent, identity.agentWord(h.dir, SLUG, { now: HUB_NOW }));
+    assert.strictEqual(err.agent, 'silent'); // no report planted
+    assert.strictEqual(err.refused, true, name);
     assert.strictEqual(heldToken(h.dir), HUB_TOKEN, `${name}: the file stays`);
   }
 });
@@ -1210,6 +1216,7 @@ test('AC17.1, AC17.2: on the keychain path a 401 and the integration 403 throw N
     assert.strictEqual(err.message, keychainRefused(status), name);
     assert.strictEqual(err.cause, 'credential');
     assert.strictEqual(err.noItem, false);
+    assert.strictEqual(err.refused, true, name); // the loop leaves the repository out for the run on it
     assert.ok(!('agent' in err) && !('failedExpiresAt' in err), name);
     assert.strictEqual(heldToken(k.dir), HUB_TOKEN, `${name}: the planted file is still there`);
   }

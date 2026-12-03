@@ -55,15 +55,17 @@ const HOST = /^[A-Za-z0-9.-]+(?::\d+)?$/;
 const cloudHost = (h) => h.toLowerCase() === 'github.com' || h.toLowerCase().endsWith('.ghe.com');
 
 // `text` replaces the whole message (the hub credential's lines name no keychain); `cause` says which credential failed,
-// `agent` and `failedExpiresAt` are set only when given, and `noItem` marks a keychain with no item.
+// `agent` and `failedExpiresAt` are set only when given, `noItem` marks a keychain with no item, and `refused` marks GitHub
+// refusing a token the engine read (a 401 or the integration 403), not a token that could not be read.
 class NoCredentialError extends Error {
-  constructor(detail, { text = null, cause = 'credential', agent, failedExpiresAt, noItem = false } = {}) {
+  constructor(detail, { text = null, cause = 'credential', agent, failedExpiresAt, noItem = false, refused = false } = {}) {
     super(text !== null ? text : `no GitHub credential: ${detail}; keychain service ${KEYCHAIN_SERVICE}`);
     this.name = 'NoCredentialError';
     this.cause = cause;
     if (agent !== undefined) this.agent = agent;
     if (failedExpiresAt !== undefined) this.failedExpiresAt = failedExpiresAt;
     this.noItem = noItem;
+    this.refused = refused;
   }
 }
 
@@ -106,14 +108,14 @@ function scrubText(t) {
   return secrets.reduce((acc, s) => acc.split(s).join('***'), String(t === undefined || t === null ? '' : t));
 }
 
-// The repository a `gh api` argument list names: the owner/name of the first argument that starts with `repos/` (every
-// argument is scanned, so a flag's value such as `--method POST` is never taken for the path), else a graphql call's
-// owner= and name= fields, else null.
+// The repository a `gh api` argument list names: the owner/name of the first argument that starts with `repos/` or
+// `/repos/` (gh accepts the leading slash; every argument is scanned, so a flag's value such as `--method POST` is never
+// taken for the path), else a graphql call's owner= and name= fields, else null.
 function repoOfArgs(args) {
   const list = Array.isArray(args) ? args.map(String) : [];
-  const rest = list.find((a) => a.startsWith('repos/'));
+  const rest = list.find((a) => a.startsWith('repos/') || a.startsWith('/repos/'));
   if (rest !== undefined) {
-    const m = /^repos\/([^/?#]+)\/([^/?#]+)/.exec(rest);
+    const m = /^\/?repos\/([^/?#]+)\/([^/?#]+)/.exec(rest);
     return m ? `${m[1]}/${m[2]}` : null;
   }
   if (!list.includes('graphql')) return null;
@@ -193,7 +195,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   function credentialRefusal({ status, picked, what }) {
     const at = hhmm(isoOf(now()));
     if (picked.source !== 'hub') {
-      return new NoCredentialError(null, { text: `GitHub refused the keychain's fixed token (${KEYCHAIN_SERVICE}) at ${at} (${status}). Store a token GitHub accepts there; the step is tried again once the engine has been started again.` });
+      return new NoCredentialError(null, { text: `GitHub refused the keychain's fixed token (${KEYCHAIN_SERVICE}) at ${at} (${status}). Store a token GitHub accepts there; the step is tried again once the engine has been started again.`, refused: true });
     }
     let text;
     if (status === 401) {
@@ -208,7 +210,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     } else {
       text = `GitHub refused a call the six permissions do not cover (403, ${oneLine(what)}). This is a defect of the engine: report it. The item waits at its checkpoint.`;
     }
-    return new NoCredentialError(null, { text, agent: identity.agentWord(dir, slug, { now: now() }), failedExpiresAt: picked.expiresAt });
+    return new NoCredentialError(null, { text, agent: identity.agentWord(dir, slug, { now: now() }), failedExpiresAt: picked.expiresAt, refused: true });
   }
 
   const token = () => pick().token;
@@ -282,7 +284,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     const { failure, status } = classifyGhApiError(err);
     // the 401 from gh's own line only: a GraphQL answer's stdout can quote an issue's text
     if (classifyGhApiError({ ...err, stdout: '' }).status === 401) throw credentialRefusal({ status: 401, picked: r.picked });
-    if (integrationRefused(r)) throw credentialRefusal({ status: 403, picked: r.picked, what: args.map(String).find((a) => a.startsWith('repos/')) || 'graphql' });
+    if (integrationRefused(r)) throw credentialRefusal({ status: 403, picked: r.picked, what: args.map(String).find((a) => a.startsWith('repos/') || a.startsWith('/repos/')) || 'graphql' });
     return { stdout: null, failure, status, error: ghErrorText(err) };
   }
 
