@@ -9,7 +9,7 @@ test('countWords splits on ASCII whitespace only', () => {
   assert.strictEqual(countWords(''), 0);
   const lf = 'one two\nthree four\nfive\n';
   assert.strictEqual(countWords(lf.replace(/\n/g, '\r\n')), countWords(lf));
-  assert.strictEqual(countWords('a b'), 1);
+  assert.strictEqual(countWords('a\u00a0b'), 1);
 });
 
 test('AC3.2: an exception line without a date or a reason fails', () => {
@@ -125,10 +125,10 @@ test('lowerBaseline leaves an indented line byte-untouched even when its path is
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
-const { skillCounts, runRatchet, run } = require('../tools/skill-word-ratchet');
+const { skillCounts, isCi, runRatchet, run } = require('../tools/skill-word-ratchet');
 
 const ROOT = path.resolve(__dirname, '..');
-const CI = Boolean(process.env.CI);
+const CI = isCi(process.env);
 
 function fixture() {
   const root = scratchDir('ct-swr-');
@@ -181,11 +181,18 @@ test('AC2.1 AC2.2 AC2.3: removing a sentence passes and lowers the fixture basel
   assert.deepStrictEqual(runRatchet({ root: f.root, baselinePath: f.baselinePath, ci: false }).stale, []);
 });
 
+test('isCi: CI set and non-empty means CI; unset or empty means a local run', () => {
+  assert.strictEqual(isCi({ CI: 'true' }), true);
+  assert.strictEqual(isCi({ CI: '1' }), true);
+  assert.strictEqual(isCi({ CI: '' }), false);
+  assert.strictEqual(isCi({}), false);
+});
+
 test('AC2.4: with CI set nothing is written and the run passes', () => {
   const f = written(fixture());
   fs.writeFileSync(f.skill, 'one two\n');
   const before = fs.readFileSync(f.baselinePath);
-  const r = runRatchet({ root: f.root, baselinePath: f.baselinePath, ci: true });
+  const r = runRatchet({ root: f.root, baselinePath: f.baselinePath, ci: isCi({ CI: 'true' }) });
   assert.deepStrictEqual(r.failures, []);
   assert.strictEqual(r.wrote, false);
   assert.strictEqual(r.stale.length, 1);
@@ -254,7 +261,7 @@ test('CLI: --write-baseline writes a header and sorted data lines; check mode is
   written(f);
   const text = fs.readFileSync(f.baselinePath, 'utf8');
   assert.ok(text.startsWith('#'));
-  assert.ok(text.includes('exception'));
+  assert.ok(text.includes('#   <path> <limit> exception YYYY-MM-DD: <reason>\n'), 'the header documents the exception line format');
   const data = text.split('\n').filter((l) => l && !l.startsWith('#'));
   assert.deepStrictEqual(data, ['plugin/skills/0first/SKILL.md 2', 'plugin/skills/a/SKILL.md 6']);
   fs.writeFileSync(f.skill, 'one\n');

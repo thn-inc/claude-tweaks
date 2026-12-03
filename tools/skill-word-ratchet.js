@@ -14,6 +14,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { writeFileAtomic } = require('../plugin/bin/lib/atomic-write');
+const { listSkillDirs } = require('../plugin/bin/lib/skill-audit/skill-catalog');
 
 const BASELINE_REL = 'tools/skill-word-baseline.txt';
 const EXPECTED_FORMAT = 'expected "<path> <limit>" or "<path> <limit> exception YYYY-MM-DD: reason"';
@@ -111,17 +112,16 @@ function lowerBaseline(text, stale) {
 
 function skillCounts(root) {
   const counts = new Map();
-  const dir = path.join(root, 'plugin', 'skills');
-  for (const name of fs.readdirSync(dir).sort()) {
-    const file = path.join(dir, name, 'SKILL.md');
-    let text;
-    try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
-      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') continue;
-      throw e;
-    }
+  for (const name of listSkillDirs(path.join(root, 'plugin'))) {
+    const text = fs.readFileSync(path.join(root, 'plugin', 'skills', name, 'SKILL.md'), 'utf8');
     counts.set(`plugin/skills/${name}/SKILL.md`, countWords(text));
   }
   return counts;
+}
+
+// The CI rule the real-checkout run uses: `CI` non-empty means CI, so nothing is written.
+function isCi(env) {
+  return Boolean(env.CI);
 }
 
 function displayPath(root, baselinePath) {
@@ -217,4 +217,4 @@ if (require.main === module) {
   process.exitCode = code;
 }
 
-module.exports = { BASELINE_REL, countWords, parseBaseline, checkFiles, lowerBaseline, skillCounts, runRatchet, run };
+module.exports = { BASELINE_REL, countWords, parseBaseline, checkFiles, lowerBaseline, skillCounts, isCi, runRatchet, run };
