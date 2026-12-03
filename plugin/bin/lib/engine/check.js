@@ -313,7 +313,12 @@ function mayLine(github, slug, branch, onMain) {
   const refusing = [];
   for (const r of pulls.branchRules(github, slug, branch)) {
     const verdict = refusalOf(r, branch, onMain, existsNow);
-    if (verdict !== null && typeof verdict === 'object') { if (unknown === null) unknown = verdict.unproven; } else if (verdict !== null) refusing.push({ rule: r, text: verdict });
+    if (verdict === null) continue;
+    if (typeof verdict === 'object') {
+      if (unknown === null) unknown = verdict.unproven;
+    } else {
+      refusing.push({ rule: r, text: verdict });
+    }
   }
   const modes = new Map();
   let fault = null;

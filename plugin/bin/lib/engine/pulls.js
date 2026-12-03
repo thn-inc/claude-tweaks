@@ -401,7 +401,11 @@ function branchRules(github, slug, branch) {
   const what = `rules of ${branch} in ${slug}`;
   checkName(what, 'branch', branch);
   return lines(what, must(github, what, [`repos/${slug}/rules/branches/${encodePath(branch)}?per_page=100`, '--paginate', '-q', '.[]']))
-    .map((r) => ({ type: typeof r.type === 'string' ? r.type : String(r.type), parameters: r.parameters && typeof r.parameters === 'object' ? r.parameters : {}, rulesetId: Number.isInteger(r.ruleset_id) ? r.ruleset_id : null }));
+    .map((r) => ({
+      type: typeof r.type === 'string' ? r.type : String(r.type),
+      parameters: r.parameters && typeof r.parameters === 'object' ? r.parameters : {},
+      rulesetId: Number.isInteger(r.ruleset_id) ? r.ruleset_id : null,
+    }));
 }
 
 // Whether GitHub reads `branch` as protected (older-style protection or a ruleset); a branch that does not exist is not.
