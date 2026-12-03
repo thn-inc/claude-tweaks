@@ -57,6 +57,7 @@ files:
   - From a linked worktree, it reads the main checkout's archive, never a copy.
   - `baseline.json` stays on the machine and is never committed.
   - An `{ts}-adhoc-standalone` directory the hooks opened in a run's session does not make that session shared, unless its events show a commit outside the run's own worktree or cannot be read.
+  - A `baseline.json` written before the counting rule last changed fails its check: `engine report` prints `baseline: baseline.json is not valid (rule must be the counting rule); the bar is not readable` until the command is run again.
 - **Red flags:**
   - A record counted whose run shared its session with another record's run or with a skill's own standalone run, so its transcript holds more than that record's tokens.
   - No record counted, every run left out as `shared-session`: an ad-hoc directory counted as a second run.
