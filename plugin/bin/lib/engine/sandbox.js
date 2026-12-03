@@ -66,6 +66,16 @@
 //   under /usr/local, a dot-directory's content when the binary is not in a `bin/`), except that a dot-directory
 //   directly in a home (`~/.cargo` holds credentials) opens its `bin/` alone. Narrowing it is tracked in #5320. The
 //   allow rule bounds a test command's first words, never what the command runs.
+// - The token folder. The engine keeps hub tokens in `{engineDir}/github-tokens/`, and a test command or a worker must
+//   not read one. seatbeltProfile puts `(deny file-read* (subpath "{engineDir}/github-tokens"))` after every read
+//   allowance, `(allow file-read-metadata ...)` included: the last matching rule wins, so a read path that holds the
+//   engine folder (a toolchain root, a caller's path) cannot re-open it. Worker settings carry the folder in
+//   `sandbox.filesystem.denyRead`. Measured 2026-12-03 (darwin, Claude Code 2.1.325): the CLI's settings carry
+//   `denyRead`, and its precedence against `allowRead` was not probed, so workerSettings refuses a read path that
+//   holds a denied folder instead of relying on one. Under seatbeltProfile `head -c 1` of a home file prints
+//   `Operation not permitted` and exits 1, a missing file `No such file or directory`; the moved HOME hides the
+//   keychain, so a test command's `security find-generic-password` proves nothing unless the login keychain is named
+//   by its absolute path.
 // - Other processes' environments. Seatbelt's default deny does not cover `process-info*`. Measured 2026-11-30 with
 //   native code reading the environment of a same-user process outside (sysctl KERN_PROCARGS2, a planted token):
 //   visible with no sandbox and under this profile without its `(deny process-info*)`, refused with it and under the
@@ -187,11 +197,20 @@ function assertNotHome(paths, { homes, realpath }) {
 
 // `denyWrite` is what no command of the worker may write: the working copy's git directories, by their real form. It has
 // no default, so a caller cannot leave them open by leaving it out.
-function workerSettings({ tools, testCommand, readPaths = [], denyWrite }) {
+// `denyRead` is what no command of the worker may read: the engine's token folder. It has no default either.
+function workerSettings({ tools, testCommand, readPaths = [], denyWrite, denyRead }) {
   assertPaths(readPaths, 'readPaths');
   assertPaths(denyWrite, 'denyWrite');
-  for (const p of denyWrite) {
-    if (GLOB_CHARS.test(p)) throw new TypeError('denyWrite entry must hold no pattern character, got ' + JSON.stringify(p));
+  assertPaths(denyRead, 'denyRead');
+  for (const [name, list] of [['denyWrite', denyWrite], ['denyRead', denyRead]]) {
+    for (const p of list) {
+      if (GLOB_CHARS.test(p)) throw new TypeError(name + ' entry must hold no pattern character, got ' + JSON.stringify(p));
+    }
+  }
+  // The CLI's precedence of allowRead over denyRead is not probed, so no read path may hold a denied folder.
+  for (const p of readPaths) {
+    const held = denyRead.find((d) => holds(p, d));
+    if (held !== undefined) throw new TypeError('readPaths entry ' + JSON.stringify(p) + ' holds the denied folder ' + JSON.stringify(held));
   }
   const allow = tools.filter((t) => t !== 'Bash');
   if (tools.includes('Bash')) {
@@ -214,7 +233,7 @@ function workerSettings({ tools, testCommand, readPaths = [], denyWrite }) {
       allowUnsandboxedCommands: false,
       failIfUnavailable: true,
       network: { allowedDomains: [], strictAllowlist: true },
-      filesystem: { allowRead: readPaths.slice(), denyWrite: denyWrite.slice() },
+      filesystem: { allowRead: readPaths.slice(), denyWrite: denyWrite.slice(), denyRead: denyRead.slice() },
     },
   };
 }
@@ -256,10 +275,11 @@ function ancestorsOf(p) {
 // The Seatbelt profile of a test command. `home` is one home or a list of them. The caller passes canonical paths, the
 // homes included (the real path, never under /System/Volumes/Data): Seatbelt matches real paths, and a rule with
 // another spelling protects nothing. The last rule that matches wins, so the order is the meaning.
-function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [] }) {
+function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [], engineDir }) {
   const homes = Array.isArray(home) ? home : [home];
   assertPath(workingCopy, 'workingCopy');
   assertPath(tmpDir, 'tmpDir');
+  assertPath(engineDir, 'engineDir');
   assertPaths(readPaths, 'readPaths');
   assertPaths(homes, 'home');
   const opened = [workingCopy, tmpDir, ...readPaths];
@@ -288,6 +308,7 @@ function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [] }) {
     '(deny file-read* (regex "^/dev/(tty|pty|console)"))',
     `(allow file-read* ${filters('subpath', opened)})`,
     '(allow file-read-metadata (vnode-type DIRECTORY))',
+    `(deny file-read* ${filters('subpath', [posix.join(engineDir, 'github-tokens')])})`,
     `(allow file-write* ${filters('subpath', [workingCopy, tmpDir])} (literal "/dev/null") (literal "/dev/zero"))`,
     '(allow file-ioctl (literal "/dev/null") (literal "/dev/dtracehelper"))',
     `(deny file-write* ${filters('subpath', [posix.join(workingCopy, '.git')])})`,
@@ -363,6 +384,6 @@ function toolchainRoots(command, { lookup, realpath, firstLine, isExecutable, ho
 }
 
 module.exports = {
-  PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, testEnv,
+  PROBED_PLATFORMS, SANDBOX_EXEC, TEST_ENV, workerSettings, workerArgs, workerEnv, testEnv,
   seatbeltProfile, assertPath, assertNotHome, assertCommand, toolchainRoots,
 };

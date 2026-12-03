@@ -426,7 +426,7 @@ test('Proof(auth): the reviewer is launched read-only: Read, Grep, Glob; Edit an
   const opts = w.launches[0];
   assert.deepStrictEqual(opts.step.tools, ['Read', 'Grep', 'Glob']);
   assert.strictEqual(opts.testCommand, null);
-  const s = sandbox.workerSettings({ tools: opts.step.tools, testCommand: null, denyWrite: [] });
+  const s = sandbox.workerSettings({ tools: opts.step.tools, testCommand: null, denyWrite: [], denyRead: [] });
   assert.ok(!s.permissions.allow.some((r) => r.startsWith('Bash(')));
   assert.ok(s.permissions.deny.includes('Edit') && s.permissions.deny.includes('Write'));
   const args = sandbox.workerArgs({ tools: opts.step.tools, settingsFile: 'x', model: 'm' });

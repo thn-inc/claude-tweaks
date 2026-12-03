@@ -68,6 +68,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { isAncestorOrSelf, resolveTarget, lstatType, canonicalRealpath } = require('../path-guard');
 const { createTally } = require('./tally');
+const { engineDir: defaultEngineDir } = require('./lock');
 const {
   PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, testEnv, seatbeltProfile, assertNotHome, assertPath,
   assertCommand, toolchainRoots,
@@ -237,7 +238,14 @@ function checkLaunch(opts, deps) {
       if (env[name] !== undefined) outsideTarget(withoutTrailingSlash(env[name]), name, copies);
     }
   }
-  return { workingCopy: realCopy, readPaths: realReads, outDir, settingsDir, homes, gitPaths: gitPathsOf(realCopy) };
+  // The engine's folder as the engine process resolves it, by its real form when it exists: a rule with another
+  // spelling protects nothing.
+  const named = opts.engineDir ?? defaultEngineDir(env);
+  assertPath(named, 'engineDir');
+  const engineDir = canonicalRealpath(named) ?? named;
+  assertPath(engineDir, 'the real form of engineDir');
+  const tokensDir = path.join(engineDir, 'github-tokens');
+  return { workingCopy: realCopy, readPaths: realReads, outDir, settingsDir, homes, gitPaths: gitPathsOf(realCopy), engineDir, tokensDir };
 }
 
 // What may start programs for a launch, with the working copy left out. `real(p)` is the path's real form, or null when
@@ -677,7 +685,7 @@ async function launchWorker(opts, deps) {
     ? toolchainReads(testCommand, { checked, programs, toolchain: own.toolchain })
     : [];
   const readPaths = [...new Set([...checked.readPaths, ...roots])];
-  const settings = workerSettings({ tools: step.tools, testCommand, readPaths, denyWrite: checked.gitPaths });
+  const settings = workerSettings({ tools: step.tools, testCommand, readPaths, denyWrite: checked.gitPaths, denyRead: [checked.tokensDir] });
   const settingsFile = path.join(settingsDir, `worker-${process.pid}-${crypto.randomBytes(8).toString('hex')}.settings.json`);
   const args = workerArgs({ tools: step.tools, settingsFile, model, effort });
   const childEnv = workerEnv({ ...env, PATH: programs.dirs.join(':') }, { commandOutput: worker.commandOutput });
@@ -766,7 +774,7 @@ function tailKeeper(limit) {
 async function runTestCommand(opts, deps) {
   const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env } = opts;
   const own = withDefaults(deps);
-  const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, signal, platform, env }, own);
+  const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, engineDir: opts.engineDir, signal, platform, env }, own);
   assertCommand(command);
   assertCount(commandOutput, 'commandOutput');
   // The header line of a cut must fit.
@@ -782,7 +790,7 @@ async function runTestCommand(opts, deps) {
   const tmpDir = path.join(checked.outDir, `test-${tag}`);
   const taken = path.join(checked.outDir, `gone-${tag}`);
   const pidFile = path.join(checked.outDir, `test-${tag}.pid.json`);
-  const profile = seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths });
+  const profile = seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths, engineDir: checked.engineDir });
   if ([checked.workingCopy, tmpDir].some((writable) => isAncestorOrSelf(writable, taken))) {
     throw new Error('the temporary directory cannot be taken away to a place the command cannot write');
   }
