@@ -99,7 +99,7 @@ test('a stop recorded with its decided event (eventDue), then a kill: the end wr
   const cp = checkpoint.readCheckpoint(w.itemDir);
   checkpoint.writeCheckpoint(w.itemDir, { ...cp, held: null, ending: { reason: 'stop', commented: false, eventDue: true } }, new Date(w.now));
   // a kill before anything of the end: the next run's end writes the stopped event, clears the question, drops eventDue
-  const failing = { ...w.github, api: (args) => (args.some((a) => /\/comments$/.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args)) };
+  const failing = { ...w.github, api: (args, call) => (args.some((a) => /\/comments$/.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args, call)) };
   endFor(makeState({ ctx: w.ctx({ github: failing }), deps: w.deps() }), 'stop');
   assert.deepStrictEqual(stoppedEvents(w).map((e) => [e.reason, e.step]), [['stop', 'facts']]);
   const kept = w.cp();
@@ -122,7 +122,7 @@ test('an ending without eventDue writes no stopped event on the repeat', (t) => 
 
 test('a ready label that cannot be removed keeps the claim and the folder; the repeat finishes with one comment', (t) => {
   const { w } = seeded(t);
-  const failing = { ...w.github, api: (args) => (args.some((a) => /\/labels\/ready$/.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args)) };
+  const failing = { ...w.github, api: (args, call) => (args.some((a) => /\/labels\/ready$/.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args, call)) };
   const r = endFor(makeState({ ctx: w.ctx({ github: failing }), deps: w.deps() }), 'stop');
   assert.strictEqual(r.end, 'stopped');
   assert.ok(fs.existsSync(w.itemDir), 'the folder stays');

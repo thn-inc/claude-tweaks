@@ -33,7 +33,7 @@ function fake(w) {
   const calls = [];
   const github = {
     ...w.github,
-    api: (args) => {
+    api: (args, call) => {
       calls.push(args);
       if (args[0] === 'graphql') {
         if (args.includes('--paginate') || args.includes('--slurp')) throw new Error(`unexpected ${args.join(' ')}`); // the list pages by hand
@@ -46,8 +46,8 @@ function fake(w) {
         return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), failure: null, status: null };
       }
       // a repos/ call goes to the client of the repository it names, as the engine's router sends it
-      if (args.some((a) => typeof a === 'string' && a.startsWith('repos/'))) return w.github.for(claim.repoOfArgs(args)).api(args);
-      if (args[0] === 'user') return w.github.api(args);
+      if (args.some((a) => typeof a === 'string' && a.startsWith('repos/'))) return w.github.for(claim.repoOfArgs(args)).api(args, call);
+      if (args[0] === 'user') return w.github.api(args, call);
       throw new Error(`unexpected ${args.join(' ')}`);
     },
   };
@@ -408,7 +408,7 @@ test('AC5.1: a claim-blob read that fails is listed with its detail and the code
   paths_add(w);
   claimed(w);
   const f = fake(w);
-  const github = { ...f.github, api: (args) => (args.some((a) => typeof a === 'string' && a.includes('/contents/') && a.includes('claims')) ? { stdout: null, failure: 'network-failure', status: null, error: 'connection reset' } : f.github.api(args)) };
+  const github = { ...f.github, api: (args, call) => (args.some((a) => typeof a === 'string' && a.includes('/contents/') && a.includes('claims')) ? { stdout: null, failure: 'network-failure', status: null, error: 'connection reset' } : f.github.api(args, call)) };
   const r = ask(w, { github });
   assert.strictEqual(r.code, 1);
   assert.deepStrictEqual(parts(r).sections.slice(-2), [CLAIMED, '  acme/widgets #7   (could not be read: reading the claim failed (network-failure))']);
@@ -433,7 +433,7 @@ test('a list that fails in one repository does not hide the claims of the next',
   assert.ok(r0.ok);
   w.issues.get(7).labels.push(claim.IN_PROGRESS_LABEL);
   const f = fake(w);
-  const github = { ...f.github, api: (args) => (args[0] === 'graphql' && args.includes('name=widgets') ? { stdout: null, failure: 'network-failure', status: null, error: 'boom' } : f.github.api(args)) };
+  const github = { ...f.github, api: (args, call) => (args[0] === 'graphql' && args.includes('name=widgets') ? { stdout: null, failure: 'network-failure', status: null, error: 'boom' } : f.github.api(args, call)) };
   const r = ask(w, { github });
   assert.strictEqual(r.code, 1);
   assert.deepStrictEqual(parts(r).sections.slice(-3), [CLAIMED, '  (could not be read: open issues of acme/widgets: boom)', '  acme/gadgets #7']);
@@ -531,7 +531,7 @@ test('listOpenIssues: one graphql read of a page, newest first, the labels in th
 function pagedGithub(count, size) {
   const calls = [];
   const nodes = Array.from({ length: count }, (_, k) => ({ number: count - k, title: `T${count - k}`, labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 } }));
-  const api = (args) => {
+  const api = (args, call) => {
     calls.push(args);
     if (args[0] !== 'graphql' || args.includes('--paginate') || args.includes('--slurp')) throw new Error(`unexpected ${args.join(' ')}`);
     const cursorArg = args.find((a) => a.startsWith('endCursor='));

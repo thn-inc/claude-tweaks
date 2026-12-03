@@ -51,7 +51,7 @@ function fake(w, history = HISTORY, { bodyless = true, pageSize = 0 } = {}) {
   const github = {
     ...w.github,
     ...(bodyless ? { issue: () => { throw new Error('a body was read'); } } : {}),
-    api: (args) => {
+    api: (args, call) => {
       calls.push(args);
       if (args[0] === 'graphql') {
         if (args.includes('--paginate') || args.includes('--slurp')) throw new Error(`unexpected ${args.join(' ')}`); // the list pages by hand
@@ -88,7 +88,7 @@ function fake(w, history = HISTORY, { bodyless = true, pageSize = 0 } = {}) {
       }
       const p = args.find((a) => typeof a === 'string' && a.startsWith('repos/'));
       if (p && /^repos\/[^/]+\/[^/]+\/issues\/\d+$/.test(p)) throw new Error('a body was read');
-      if (p || String(args[0]).startsWith('installation/')) return w.github.api(args); // and engine check's read of what the token sees (#6458)
+      if (p || String(args[0]).startsWith('installation/')) return w.github.api(args, call); // and engine check's read of what the token sees (#6458)
       throw new Error(`unexpected ${args.join(' ')}`);
     },
   };
@@ -497,7 +497,7 @@ test('every GraphQL query the engine sends is well formed: braces and parenthese
 
 const grantApi = (answer) => {
   const calls = [];
-  return { calls, api: (args) => { calls.push(args); return answer(args, calls.length); } };
+  return { calls, api: (args, call) => { calls.push(args); return answer(args, calls.length); } };
 };
 const answerOf = (repository) => ({ stdout: JSON.stringify({ data: { repository } }), failure: null, status: null });
 const event = (at, name, login = 'maintainer') => ({ createdAt: at, actor: login === null ? null : { login }, label: { name } });
@@ -842,7 +842,7 @@ function idGithub({ visible = [TRY_SLUG], permission = 'write', rules = {}, exis
   const github = {
     login: () => login,
     defaultBranch: () => 'main',
-    api: (args) => {
+    api: (args, call) => {
       calls.push(args);
       const p = String(args[0]).split('?')[0];
       if (fail[p] !== undefined) { if (fail[p] instanceof Error) throw fail[p]; return refuse(fail[p]); }

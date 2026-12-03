@@ -46,7 +46,7 @@ const questions = (w) => w.comments.filter((c) => c.body.includes('<!-- engine-q
 const kinds = (w, kind) => w.events().filter((e) => e.kind === kind);
 const closingComments = (w) => w.comments.filter((c) => c.body.startsWith('The engine has stopped this item: '));
 // a claim whose write fails while it still reads as this machine's: its release fails, and the end keeps the folder
-const claimWriteDown = (w) => ({ ...w.github, api: (args) => (args.includes('--method') && args.some((a) => /\/contents\/claims\//.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args)) });
+const claimWriteDown = (w) => ({ ...w.github, api: (args, call) => (args.includes('--method') && args.some((a) => /\/contents\/claims\//.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args, call)) });
 const last = (w) => { const l = w.cp().last; return `${l.station} · ${l.step}`; };
 
 function grant(w, at = '2026-12-16T09:00:00Z') {
@@ -433,7 +433,7 @@ test('a failed claim release or branch delete at clean-up is repeated by the nex
     const { branch } = w.cp();
     ciRun(w);
     let down = true;
-    const github = { ...w.github, api: (args) => (down && args.includes('DELETE') && args.some((a) => /\/git\/refs\/heads\//.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args)) };
+    const github = { ...w.github, api: (args, call) => (down && args.includes('DELETE') && args.some((a) => /\/git\/refs\/heads\//.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args, call)) };
     const r = await go(w, { ctx: { github } });
     assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
     assert.deepStrictEqual([last(w), Boolean(w.remoteBranch(branch))], ['merge · land', true]);
@@ -557,7 +557,7 @@ test('an end whose closing comment failed is repeated from ending, posts it once
   assert.ok(fs.existsSync(w.itemDir), 'the checkpoint is what the repeat posts from');
   // a repeat whose credential cannot be read when it posts: a fault of the setup, which waits at the checkpoint
   w.commentsDown = false;
-  const noCredential = { ...w.github, api: (args) => { if (args.includes('POST') && args.some((a) => /\/comments$/.test(a))) throw new NoCredentialError('the keychain has no item'); return w.github.api(args); } };
+  const noCredential = { ...w.github, api: (args, call) => { if (args.includes('POST') && args.some((a) => /\/comments$/.test(a))) throw new NoCredentialError('the keychain has no item'); return w.github.api(args, call); } };
   assert.strictEqual((await go(w, { ctx: { github: noCredential } })).end, 'waiting');
   assert.ok(readWaiting(w.dir)['setup:acme/widgets#7'], 'the setup wait the repeat ends is open before it');
   assert.strictEqual((await go(w)).end, 'stopped');
@@ -658,7 +658,7 @@ test('the pull request files that cannot be read at land record no guarded list,
   assert.strictEqual((await go(w)).reason, 'guarded-file');
   comment(w, '/answer merge');
   // the files read at land only (the facts pass is done): GitHub answers 502
-  const api = (args) => (args.some((a) => /\/pulls\/50\/files$/.test(a)) && w.cp().last.step === 'facts' ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args));
+  const api = (args, call) => (args.some((a) => /\/pulls\/50\/files$/.test(a)) && w.cp().last.step === 'facts' ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args, call));
   w.lines.length = 0;
   assert.strictEqual((await go(w, { ctx: { github: { ...w.github, api } } })).end, 'merged');
   assert.strictEqual(w.cp().guardedTouched, null);
@@ -671,7 +671,7 @@ test('guardedOf: a throw that is not GitHub\'s goes on up', async (t) => {
   ciRun(w);
   assert.strictEqual((await go(w)).reason, 'guarded-file');
   comment(w, '/answer merge');
-  const api = (args) => { if (args.some((a) => /\/pulls\/50\/files$/.test(a)) && w.cp().last.step === 'facts') throw new TypeError('a fault of the code'); return w.github.api(args); };
+  const api = (args, call) => { if (args.some((a) => /\/pulls\/50\/files$/.test(a)) && w.cp().last.step === 'facts') throw new TypeError('a fault of the code'); return w.github.api(args, call); };
   const r = await go(w, { ctx: { github: { ...w.github, api } } });
   // a fault of the code ends the run as one, not as a list "not recorded"
   assert.deepStrictEqual([r.end, r.reason], ['faulted', 'error'], JSON.stringify(r));
@@ -685,8 +685,8 @@ test('a kill between the merge call and land\'s move keeps the guarded list read
   assert.strictEqual((await go(w)).reason, 'guarded-file');
   comment(w, '/answer merge');
   let kills = 0;
-  const api = (args) => {
-    const r = w.github.api(args);
+  const api = (args, call) => {
+    const r = w.github.api(args, call);
     if (kills === 0 && args.includes('PUT') && args.some((a) => /\/pulls\/50\/merge$/.test(a))) { kills++; throw new Error('killed after the squash'); }
     return r;
   };
@@ -1131,7 +1131,7 @@ test('a kill between opening the pull request and its move keeps the head of mai
   const w = await reviewed(t);
   const before = w.remoteBranch('trunk');
   let dead = false;
-  const github = { ...w.github, api: (args) => { const r = w.github.api(args); if (!dead && args.includes('POST') && args.some((a) => /\/pulls$/.test(a))) { dead = true; throw new Error('killed here'); } return r; } };
+  const github = { ...w.github, api: (args, call) => { const r = w.github.api(args, call); if (!dead && args.includes('POST') && args.some((a) => /\/pulls$/.test(a))) { dead = true; throw new Error('killed here'); } return r; } };
   await go(w, { ctx: { github } });
   assert.ok(dead, 'killed after the open');
   assert.deepStrictEqual([w.cp().pr, w.cp().ciOnMain, w.pulls.get(PR).state], [null, before, 'open']);
@@ -1156,7 +1156,7 @@ test('a question posted by a hold whose move a kill took is withdrawn in one lin
   const w = await opened(t, { file: GUARDED });
   ciRun(w);
   let dead = false;
-  const github = { ...w.github, api: (args) => { const r = w.github.api(args); if (!dead && args.some((a) => /^body=[\s\S]*engine-question/.test(a))) { dead = true; throw new Error('killed here'); } return r; } };
+  const github = { ...w.github, api: (args, call) => { const r = w.github.api(args, call); if (!dead && args.some((a) => /^body=[\s\S]*engine-question/.test(a))) { dead = true; throw new Error('killed here'); } return r; } };
   await go(w, { ctx: { github } });
   assert.ok(dead, 'killed after the post');
   assert.deepStrictEqual([w.cp().asking, Boolean(w.cp().held), questions(w).length], [{ ask: 1, reason: 'guarded-file' }, false, 1]);
@@ -1164,7 +1164,7 @@ test('a question posted by a hold whose move a kill took is withdrawn in one lin
   Object.assign(w.pulls.get(PR), { mergeable: false, mergeableState: 'dirty' });
   const withdrawn = () => w.comments.filter((c) => c.body.includes('<!-- engine-withdrawn'));
   let dying = true;
-  const afterWithdraw = { ...w.github, api: (args) => { const res = w.github.api(args); if (dying && args.some((a) => /^body=[\s\S]*engine-withdrawn/.test(a))) { dying = false; throw new Error('killed here'); } return res; } };
+  const afterWithdraw = { ...w.github, api: (args, call) => { const res = w.github.api(args, call); if (dying && args.some((a) => /^body=[\s\S]*engine-withdrawn/.test(a))) { dying = false; throw new Error('killed here'); } return res; } };
   await go(w, { ctx: { github: afterWithdraw } });
   assert.deepStrictEqual([dying, withdrawn().length, w.cp().asking], [false, 1, { ask: 1, reason: 'guarded-file' }]);
   w.queue.push(edit('src/a.js', 'redone'));
@@ -1236,7 +1236,7 @@ test('a fault of the code while reading late answers is not swallowed; a failed 
   w.commentReadsDown = true;
   assert.strictEqual((await go(w)).reason, 'ci', 'a failed read is asked again on the next pass');
   w.commentReadsDown = false;
-  const github = { ...w.github, api: (args) => { if (args.some((a) => /\/issues\/7\/comments$/.test(a))) throw new TypeError('a fault of the code'); return w.github.api(args); } };
+  const github = { ...w.github, api: (args, call) => { if (args.some((a) => /\/issues\/7\/comments$/.test(a))) throw new TypeError('a fault of the code'); return w.github.api(args, call); } };
   const r = await go(w, { ctx: { github } });
   assert.deepStrictEqual([r.end, r.reason], ['faulted', 'error'], JSON.stringify(r));
   assert.strictEqual((await go(w)).reason, 'ci');

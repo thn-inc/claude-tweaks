@@ -322,7 +322,7 @@ const apiJson = pulls.must;
 function markedIssue(github, slug, marker) {
   const what = `open issues of ${slug}`;
   const login = pulls.viewerLogin(github, slug);
-  const out = apiJson(github, what, [`repos/${slug}/issues?state=open&creator=${encodeURIComponent(login)}&per_page=100`, '--paginate', '-q', '.[]']);
+  const out = apiJson(github, what, [`repos/${slug}/issues?state=open&creator=${encodeURIComponent(login)}&per_page=100`, '--paginate', '-q', '.[]'], 'list issues');
   for (const line of String(out).split('\n')) {
     if (line.trim() === '') continue;
     let i;
@@ -335,28 +335,30 @@ function markedIssue(github, slug, marker) {
 
 function fileIssue(github, slug, { title, body, labels = [] }) {
   const what = `a new issue in ${slug}`;
-  const j = readJson(github, what, ['--method', 'POST', `repos/${slug}/issues`, '-f', `title=${title}`, '-f', `body=${body}`, ...labels.flatMap((l) => ['-f', `labels[]=${l}`])]);
+  const j = readJson(github, what, ['--method', 'POST', `repos/${slug}/issues`, '-f', `title=${title}`, '-f', `body=${body}`, ...labels.flatMap((l) => ['-f', `labels[]=${l}`])], 'file an issue');
   if (!j || !Number.isInteger(j.number)) throw new GithubError(what, 'GitHub answered without a number');
   return j.number;
 }
 
 function closeIssue(github, slug, n) {
-  apiJson(github, `closing ${slug}#${n}`, ['--method', 'PATCH', `repos/${slug}/issues/${n}`, '-f', 'state=closed', '-f', 'state_reason=not_planned']);
+  apiJson(github, `closing ${slug}#${n}`, ['--method', 'PATCH', `repos/${slug}/issues/${n}`, '-f', 'state=closed', '-f', 'state_reason=not_planned'], 'close an issue');
 }
 
-const readJson = (github, what, args) => pulls.json(what, apiJson(github, what, args));
+function readJson(github, what, args, call) {
+  return pulls.json(what, apiJson(github, what, args, call));
+}
 
 // The earliest published release whose tag holds `sha`, or null. Releases are read newest first; the walk stops at the
 // first that does not hold it.
 function releaseWith(github, slug, sha) {
   const what = `releases of ${slug}`;
-  const list = readJson(github, what, [`repos/${slug}/releases?per_page=100`]);
+  const list = readJson(github, what, [`repos/${slug}/releases?per_page=100`], 'list releases');
   if (!Array.isArray(list)) throw new GithubError(what, 'GitHub answered with something that is not a list');
   const published = list.filter((r) => r && r.draft !== true && typeof r.tag_name === 'string' && r.tag_name !== '' && typeof r.published_at === 'string')
     .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at));
   let found = null;
   for (const r of published) {
-    const cmp = readJson(github, `${slug} ${sha} against ${r.tag_name}`, [`repos/${slug}/compare/${encodeURIComponent(sha)}...${encodeURIComponent(r.tag_name)}`]);
+    const cmp = readJson(github, `${slug} ${sha} against ${r.tag_name}`, [`repos/${slug}/compare/${encodeURIComponent(sha)}...${encodeURIComponent(r.tag_name)}`], 'compare two commits');
     if (!cmp || (cmp.status !== 'ahead' && cmp.status !== 'identical')) break;
     found = r.tag_name;
   }
@@ -479,7 +481,7 @@ function phase1Repo({ github, dir, phase1 }) {
 // The number of a merged pull request from `branch`, or null.
 function mergedPull(github, slug, branch) {
   const what = `merged pull requests of ${branch} in ${slug}`;
-  const list = readJson(github, what, [`repos/${slug}/pulls?state=closed&head=${encodeURIComponent(`${slug.split('/')[0]}:${branch}`)}&per_page=100`]);
+  const list = readJson(github, what, [`repos/${slug}/pulls?state=closed&head=${encodeURIComponent(`${slug.split('/')[0]}:${branch}`)}&per_page=100`], 'find a merged pull request');
   if (!Array.isArray(list)) throw new GithubError(what, 'GitHub answered with something that is not a list');
   const hit = list.find((p) => p && typeof p.merged_at === 'string' && p.merged_at !== '' && Number.isInteger(p.number));
   return hit ? hit.number : null;

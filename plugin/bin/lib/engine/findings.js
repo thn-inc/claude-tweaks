@@ -296,18 +296,18 @@ function fileFinding({ github, slug, number, finding, scrub = (t) => String(t), 
   // The marker must be a whole line (f1 is not f10), and the text is compared with line ends normalised.
   const holds = (body) => lf(body).split('\n').some((l) => l.trim() === marker) && lf(body).includes(lf(shown));
   const hit = (items) => (Array.isArray(items) ? items.find((i) => i && !i.pull_request && typeof i.body === 'string' && holds(i.body)) : null);
-  const list = github.api([`repos/${slug}/issues?state=all&sort=created&direction=desc&per_page=100`]);
+  const list = github.api([`repos/${slug}/issues?state=all&sort=created&direction=desc&per_page=100`], 'list issues');
   if (list.failure || list.status) return { ok: false, detail: collapse(`listing issues failed: ${list.error || list.failure || list.status}`, 200) };
   const listed = hit(parseJson(list.stdout));
   if (listed) return { ok: true, number: listed.number, found: true };
   const query = encodeURIComponent(`repo:${slug} in:body "engine-finding: ${slug}#${number} ${finding.id}"`);
-  const search = github.api([`search/issues?q=${query}`]);
+  const search = github.api([`search/issues?q=${query}`], 'search issues');
   if (search.failure || search.status) return { ok: false, detail: collapse(`searching issues failed: ${search.error || search.failure || search.status}`, 200) };
   const found = hit((parseJson(search.stdout) || {}).items);
   if (found) return { ok: true, number: found.number, found: true };
   const title = `Seen while reviewing #${number}: ${collapse(text, 80)}`;
   const body = [head, shown, '', marker].join('\n');
-  const made = github.api([`repos/${slug}/issues`, '--method', 'POST', '-f', `title=${title}`, '-f', `body=${body}`]);
+  const made = github.api([`repos/${slug}/issues`, '--method', 'POST', '-f', `title=${title}`, '-f', `body=${body}`], 'file an issue');
   if (made.failure || made.status) return { ok: false, detail: collapse(`creating the issue failed: ${made.error || made.failure || made.status}`, 200) };
   const n = (parseJson(made.stdout) || {}).number;
   if (!Number.isInteger(n)) return { ok: false, detail: 'GitHub answered the create without an issue number' };

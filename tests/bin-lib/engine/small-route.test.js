@@ -59,7 +59,7 @@ test('loop candidatesOf takes exactly what isSmallRoute admits, minus claimed', 
   ];
   const github = {
     fileAtMain: () => ({ text: card, sha7: 'aaaaaaa' }),
-    api: (args) => {
+    api: (args, call) => {
       const query = args.find((a) => a.startsWith('query=')).slice('query='.length);
       if (query.includes('timelineItems')) return { stdout: JSON.stringify({ data: { repository: {} } }), failure: null, status: null };
       const nodes = issues.map((i) => ({

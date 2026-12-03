@@ -57,7 +57,7 @@ function fakeGithub({ noPull = [], diffs = new Map(), closer = {} } = {}) {
   return {
     calls,
     issue(slug, n) { calls.push(`issue ${slug}#${n}`); return { number: n, title: `Item ${n} title` }; },
-    api(args) {
+    api(args, call) {
       calls.push(args.join(' '));
       const p = args[0];
       let m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(p);

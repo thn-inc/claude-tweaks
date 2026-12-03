@@ -14,7 +14,7 @@ const good = (out) => ({ stdout: JSON.stringify(out), failure: null, status: nul
 
 function fake(answer) {
   const calls = [];
-  return { calls, api(args) { calls.push(args); return answer; } };
+  return { calls, api(args, call) { calls.push(args); return answer; } };
 }
 
 test('AC4.1: a comment whose first line does not start with /answer is no answer', () => {

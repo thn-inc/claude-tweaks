@@ -53,3 +53,190 @@ test('gitEnv with remote and an unknown call throws CallNameError', () => {
   assert.throws(() => github.gitEnv({ call: 'no such call' }), claim.CallNameError);
   assert.throws(() => github.gitEnv({ call: 'read an issue' }), claim.CallNameError); // a table name, but not a git one
 });
+
+test('a call with no name throws CallNameError', () => {
+  const { github, calls } = client();
+  assert.throws(() => github.api(['repos/acme/widgets']), claim.CallNameError);
+  assert.throws(() => github.gitEnv({ remote: true }), claim.CallNameError);
+  assert.throws(() => github.gitEnv(), claim.CallNameError);
+  assert.deepStrictEqual(calls.filter((c) => c.file === 'gh'), []);
+});
+
+// ---- the standing source scan: every GitHub call of the engine names a table entry ----------------------------------
+
+const fs = require('node:fs');
+const { stripComments, stripperVerdict, STRIPPER_VERDICT_MESSAGES } = require('../../helpers/strip-comments');
+
+const BIN = path.join(LIB, '..');
+// Sites that forward a name they were given or compute one from the table, by file and enclosing function.
+const ALLOW = [
+  { file: 'lib/engine/claim.js', fn: 'claimStoreApi', why: 'claim-store hands the adapter no name; nameOf computes one from the table' },
+  { file: 'lib/engine/claim.js', fn: 'routeGithub', why: 'the router forwards the name its caller gave' },
+  { file: 'lib/engine/claim.js', fn: 'must', why: 'the client\'s own must forwards the name its caller gave' },
+  { file: 'lib/engine/pulls.js', fn: 'must', why: 'pulls.must forwards the name its caller gave' },
+  { file: 'lib/engine/period.js', fn: 'readJson', why: 'period.js\'s readJson forwards the name its caller gave' },
+  { file: 'lib/engine/workspace.js', fn: 'git', why: 'the workspace\'s git forwards the name (and remote) its caller gave' },
+];
+// readJson is a call only in period.js (report.js's readJson reads a file's text).
+const CALL_NAMES = { 'lib/engine/period.js': ['readJson'] };
+// workspace.js's must runs a local git command, not a GitHub call.
+const NOT_GITHUB = { 'lib/engine/workspace.js': ['\\.must', '(?<![\\w$.])must'] };
+
+// The index just past the string or template literal that opens at `i` (a `${...}` inside a template is code).
+function skipString(s, i) {
+  const q = s[i];
+  let k = i + 1;
+  while (k < s.length && s[k] !== q) {
+    if (s[k] === '\\') { k += 2; continue; }
+    if (q === '`' && s[k] === '$' && s[k + 1] === '{') { k = skipBrackets(s, k + 1); continue; }
+    k++;
+  }
+  return k + 1;
+}
+// The index just past the bracket that opens at `i`, or -1.
+function skipBrackets(s, i) {
+  let depth = 0;
+  let k = i;
+  while (k < s.length) {
+    const c = s[k];
+    if (c === '\'' || c === '"' || c === '`') { k = skipString(s, k); continue; }
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') { depth--; if (depth === 0) return k + 1; }
+    k++;
+  }
+  return -1;
+}
+// The top-level arguments of the call whose `(` is at `open`: -> { args: [text], end } or null.
+function argsAt(s, open) {
+  const end = skipBrackets(s, open);
+  if (end < 0) return null;
+  const args = [];
+  let depth = 0;
+  let from = open + 1;
+  for (let k = open + 1; k < end - 1;) {
+    const c = s[k];
+    if (c === '\'' || c === '"' || c === '`') { k = skipString(s, k); continue; }
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') depth--;
+    else if (c === ',' && depth === 0) { args.push(s.slice(from, k)); from = k + 1; }
+    k++;
+  }
+  args.push(s.slice(from, end - 1));
+  return { args: args.map((a) => a.trim()).filter((a) => a !== ''), end };
+}
+const literalOf = (a) => { const m = /^(['"])((?:\\.|(?!\1)[^\\])*)\1$/.exec(a); return m ? m[2].replace(/\\(.)/g, '$1') : null; };
+const isTableName = (a, table) => { const l = literalOf(a); return l !== null && Object.hasOwn(table, l); };
+
+// The innermost `function NAME(...) { ... }` declaration holding `pos`, or null.
+function enclosingFunction(s, pos) {
+  let best = null;
+  for (const m of s.matchAll(/\bfunction\s+([\w$]+)\s*\(/g)) {
+    const close = skipBrackets(s, m.index + m[0].length - 1);
+    if (close < 0) continue;
+    const open = s.indexOf('{', close);
+    if (open < 0) continue;
+    const end = skipBrackets(s, open);
+    if (m.index < pos && pos < end && (best === null || m.index > best.at)) best = { name: m[1], at: m.index };
+  }
+  return best && best.name;
+}
+const lineOf = (s, pos) => s.slice(0, pos).split('\n').length;
+const isDefinition = (s, pos) => /\bfunction\s+$/.test(s.slice(Math.max(0, pos - 40), pos));
+
+// files: { relPosixPath: source }; table: the call table -> { sites, offenders: [text] }
+function scan(files, table, allow = ALLOW) {
+  const offenders = [];
+  let sites = 0;
+  for (const [rel, src] of Object.entries(files)) {
+    const verdict = stripperVerdict(src);
+    if (verdict !== 'ok') { offenders.push(`${rel}: ${STRIPPER_VERDICT_MESSAGES[verdict]}`); continue; }
+    const s = stripComments(src);
+    const names = ['\\.api', '(?<![\\w$.])api', '(?<![\\w$.])must', '\\.must', 'apiJson', ...(CALL_NAMES[rel] || [])]
+      .filter((n) => !(NOT_GITHUB[rel] || []).includes(n));
+    const callRe = new RegExp(`(?:${names.join('|')})\\s*\\(`, 'g');
+    const seen = new Set();
+    for (const m of s.matchAll(callRe)) {
+      const open = m.index + m[0].length - 1;
+      if (seen.has(open)) continue;
+      seen.add(open);
+      if (isDefinition(s, m.index)) continue;
+      const parsed = argsAt(s, open);
+      sites++;
+      const where = `${rel}:${lineOf(s, m.index)}`;
+      if (parsed === null) { offenders.push(`${where}: a call this scan cannot bracket`); continue; }
+      if (parsed.args.some((a) => isTableName(a, table))) continue;
+      const fn = enclosingFunction(s, m.index);
+      if (allow.some((a) => a.file === rel && a.fn === fn)) continue;
+      offenders.push(`${where}: ${m[0].trim()} names no table entry (${parsed.args.map((a) => a.slice(0, 30)).join(' | ')})`);
+    }
+    for (const m of s.matchAll(/(?<![\w$])gitEnv\s*\(/g)) {
+      if (isDefinition(s, m.index)) continue;
+      const open = m.index + m[0].length - 1;
+      const parsed = argsAt(s, open);
+      sites++;
+      const where = `${rel}:${lineOf(s, m.index)}`;
+      const text = parsed === null ? '' : s.slice(open, parsed.end);
+      if (/\bremote\s*:\s*false\b/.test(text)) continue;
+      const call = /\bcall\s*:\s*(['"])((?:(?!\1).)*)\1/.exec(text);
+      if (call && Object.hasOwn(table, call[2])) continue;
+      const fn = enclosingFunction(s, m.index);
+      if (allow.some((a) => a.file === rel && a.fn === fn)) continue;
+      offenders.push(`${where}: gitEnv with a remote names no table entry in call:`);
+    }
+  }
+  return { sites, offenders };
+}
+
+function engineFiles() {
+  const files = { 'engine.js': fs.readFileSync(path.join(BIN, 'engine.js'), 'utf8') };
+  const dir = path.join(LIB, 'engine');
+  for (const f of fs.readdirSync(dir)) if (f.endsWith('.js')) files[`lib/engine/${f}`] = fs.readFileSync(path.join(dir, f), 'utf8');
+  return files;
+}
+
+test('every GitHub call in the engine names a table entry', () => {
+  const { sites, offenders } = scan(engineFiles(), claim.CALL_PERMISSIONS);
+  assert.deepStrictEqual(offenders, []);
+  assert.ok(sites >= 40,`the scan matched ${sites} sites`);
+});
+
+test('every table entry is made somewhere', () => {
+  const made = new Set();
+  for (const src of Object.values(engineFiles())) {
+    // a literal that is not an object key: the table's own `'name': entry(` lines make nothing
+    // (a ternary's `? 'name' :` is a use)
+    const s = stripComments(src);
+    for (const m of s.matchAll(/(['"])((?:\\.|(?!\1)[^\\\n])+)\1/g)) {
+      const isKey = /^\s*:/.test(s.slice(m.index + m[0].length)) && !/\?\s*$/.test(s.slice(0, m.index));
+      if (!isKey) made.add(m[2].replace(/\\(.)/g, '$1'));
+    }
+  }
+  assert.deepStrictEqual(Object.keys(claim.CALL_PERMISSIONS).filter((k) => !made.has(k)), []);
+});
+
+test('the scan\'s matcher goes red', () => {
+  const table = claim.CALL_PERMISSIONS;
+  const run = (src, rel = 'lib/engine/x.js') => scan({ [rel]: src }, table).offenders;
+  assert.strictEqual(run('function f(github) { github.api([\'x\']); github.api([\'x\'], \'no such call\'); }\n').length, 2);
+  assert.strictEqual(run('function f(github) { github.api([\'x\'], \'read an issue\'); }\n').length, 0);
+  // a name in a later argument, after a nested comma and a template
+  assert.strictEqual(run('function f(g) { pulls.must(g, `a ${1, 2}`, [\'a\', \'b\'], \'read an issue\'); }\n').length, 0);
+  assert.strictEqual(run('function f(g) { pulls.must(g, `a`, [\'a\', \'b\']); }\n').length, 1);
+  // a name only in a comment is no name, and a call only in a comment is no call
+  assert.strictEqual(run('function f(g) { g.api([\'x\']); // \'read an issue\'\n}\n').length, 1);
+  assert.strictEqual(run('function f(g) { // g.api([\'x\'])\n}\n').length, 0);
+  // alias and bare calls
+  assert.strictEqual(run('function f(g) { apiJson(g, \'w\', []); }\n').length, 1);
+  assert.strictEqual(run('function f(g) { readJson(g, \'w\', []); }\n', 'lib/engine/period.js').length, 1);
+  assert.strictEqual(run('function f(g) { readJson(g, \'w\', []); }\n').length, 0); // readJson is a call in period.js only
+  assert.strictEqual(run('function f() { return api([\'x\']); }\n').length, 1);
+  // a definition is no call, and an allow-listed function is skipped by file and function
+  assert.strictEqual(run('function must(a, b, c) { return 1; }\nfunction api(args, call) { return 1; }\n').length, 0);
+  assert.strictEqual(scan({ 'lib/engine/claim.js': 'function routeGithub(m) { return { api: (a, c) => m.api(a, c) }; }\n' }, table).offenders.length, 0);
+  assert.strictEqual(scan({ 'lib/engine/other.js': 'function routeGithub(m) { return { api: (a, c) => m.api(a, c) }; }\n' }, table).offenders.length, 1);
+  // gitEnv
+  assert.strictEqual(run('function f(g) { g.gitEnv({ call: \'git fetch\' }); g.gitEnv({ remote: false }); }\n').length, 0);
+  assert.strictEqual(run('function f(g) { g.gitEnv(); g.gitEnv({ remote: true }); g.gitEnv({ call: \'nope\' }); }\n').length, 3);
+  // a source the stripper misreads is an offender, not zero sites
+  assert.strictEqual(run('function f( {\n').length, 1);
+});

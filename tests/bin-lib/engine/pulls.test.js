@@ -15,7 +15,7 @@ const ndjson = (items) => items.map((i) => JSON.stringify(i)).join('\n');
 
 function fake(answer) {
   const calls = [];
-  return { calls, api(args) { calls.push(args); return typeof answer === 'function' ? answer(args) : answer; } };
+  return { calls, api(args, call) { calls.push(args); return typeof answer === 'function' ? answer(args) : answer; } };
 }
 
 test('viewerLogin reads GET user once per github object', () => {
@@ -418,7 +418,7 @@ test('pullDiff: cuts at max and says so', () => {
 
 function changeWorld({ open = [], text = 'a: 1\n', refStatus = null, branchExistsAfter = true } = {}) {
   const calls = [];
-  const api = (args) => {
+  const api = (args, call) => {
     calls.push(args);
     const p = args[0] === '--method' ? args[2] : args[0];
     const method = args[0] === '--method' ? args[1] : 'GET';
@@ -489,7 +489,7 @@ test('proposeFileChange: a slug or branch carrying ../ or a leading - is refused
 test('proposeFileChange: a retry after a failed openPull opens the pull request and keeps the committed branch', () => {
   const FILE = `repos/${SLUG}/contents/.claude-tweaks/policy.yml`;
   const st = { branch: false, branchText: null, pullFails: true, deleted: 0, puts: 0 };
-  const api = (args) => {
+  const api = (args, call) => {
     const method = args[0] === '--method' ? args[1] : 'GET';
     const p = args[0] === '--method' ? args[2] : args[0];
     if (method === 'GET' && p.startsWith(`repos/${SLUG}/pulls?state=open`)) return good([]);
@@ -529,7 +529,7 @@ test('proposeFileChange: a leftover branch whose edit changes nothing against th
 
 test('proposeFileChange: a failed delete in the no-change path is named in the error', () => {
   const real = changeWorld();
-  const api = (args) => (args[0] === '--method' && args[1] === 'DELETE' ? http(403) : real.api(args));
+  const api = (args, call) => (args[0] === '--method' && args[1] === 'DELETE' ? http(403) : real.api(args, call));
   assert.throws(() => pulls.proposeFileChange({ api }, SLUG, { ...CHANGE, edit: (t) => t }), (e) => /no change to \.claude-tweaks\/policy\.yml/.test(e.message) && /delete branch.*HTTP 403/.test(e.message));
 });
 
@@ -599,7 +599,7 @@ test('every pulls call passes its call name', () => {
   const closing = { api(args, call) { seen.push(call); return args[0].includes('/events') ? good(ndjson([{ id: 1, event: 'closed', commit_id: 'c' }])) : good([]); } };
   eq(() => pulls.closingPull(closing, SLUG, 3), ['read the history of an issue', 'find the pull request of a commit']);
   const w = changeWorld();
-  const change = { api(args, call) { seen.push(call); return w.api(args); } };
+  const change = { api(args, call) { seen.push(call); return w.api(args, call); } };
   eq(() => pulls.proposeFileChange(change, SLUG, { ...CHANGE, edit: (t) => `${t}b: 2\n` }), [
     'find an open pull request', 'read a branch head', 'create a branch', 'read a file on a branch', 'write a file on a branch', 'open a pull request',
   ]);

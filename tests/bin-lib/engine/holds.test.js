@@ -176,7 +176,7 @@ test('a failing clear of the engine does not mask the error that ended the quest
   w.commentReadsDown = true;
   // the folder turns read-only at the comments read: `asking` was written before it, the clear after it is refused
   const real = s.github;
-  s.github = { ...real, api: (args) => { if (args.some((a) => /\/comments$/.test(a))) fs.chmodSync(w.itemDir, 0o500); return real.api(args); } };
+  s.github = { ...real, api: (args, call) => { if (args.some((a) => /\/comments$/.test(a))) fs.chmodSync(w.itemDir, 0o500); return real.api(args, call); } };
   try {
     assert.throws(() => hold(s, desc()), (err) => err.name === 'GithubError');
   } finally { fs.chmodSync(w.itemDir, 0o700); }

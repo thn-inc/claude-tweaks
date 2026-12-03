@@ -353,7 +353,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     const out = {};
     for (const [k, v] of Object.entries(cleanEnv())) if (!k.startsWith('GIT_')) out[k] = v;
     if (!remote) return { ...out, GIT_TERMINAL_PROMPT: '0' };
-    if (call !== undefined && !GIT_CALLS.includes(call)) throw new CallNameError(call, 'is not one of the git network calls');
+    if (!GIT_CALLS.includes(call)) throw new CallNameError(call, 'is not one of the git network calls');
     const picked = { ...pick(), call };
     const e = {
       ...out,
@@ -381,9 +381,9 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   // gh's own line for the integration 403, on stderr only: stdout can carry an issue's own text.
   const integrationRefused = (r) => /^gh: .*Resource not accessible by integration/m.test(r.stderr);
 
-  // A name the table holds, or none (an unnamed call, for now): else CallNameError.
+  // A name the table holds: else CallNameError (a call with no name included).
   function named(call) {
-    if (call !== undefined && !Object.hasOwn(CALL_PERMISSIONS, call)) throw new CallNameError(call);
+    if (call === undefined || !Object.hasOwn(CALL_PERMISSIONS, call)) throw new CallNameError(call);
   }
 
   // A graphql answer whose error entry is exactly the integration refusal.
