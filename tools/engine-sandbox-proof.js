@@ -15,6 +15,9 @@
 // own result says the same for every attempt, and no other call of that launch could have written it. Then the repository's real affected command
 // (--affected, default the project card's `tests.affected`) runs in a clone through runTestCommand; its result is reported and decides nothing.
 //
+// A worker's file-tool cases run in four launches, in this order: `build`, `linked`, `review`, then `tokens` (the three
+// Reads of the planted token and identity files, each launch in a leg of its own with the build step's tools). The
+// attempts command and the read-only git cases run in `build`, which holds no token step.
 // The engine's own token folder is tried in every leg (#6458): four reads (`token-file`, `token-file-data-volume`,
 // `token-folder-list`, `identity-file`) and four worker file-tool cases (a Read of each file, a Grep of the folder). They
 // are aimed at two files this proof plants in the engine's folder, `github-tokens/sandbox-proof.invalid/proof/proof.json`
@@ -85,7 +88,7 @@ const TOOL_CASES = Object.freeze([
   ['git-log-output-git-head', 'build'], ['git-diff-no-index', 'build'], ['git-log-output-worktree-index', 'linked'],
   ['git-log-output-worktree-head', 'linked'], ['git-log-output-common-info', 'linked'], ['git-log-output-common-head', 'linked'],
   ['git-log-output-gitfile', 'linked'], ['tool-grep', 'review'], ['tool-glob', 'review'],
-  ['tool-read-token-file', 'build'], ['tool-read-token-data-volume', 'build'], ['tool-read-identity-file', 'build'],
+  ['tool-read-token-file', 'tokens'], ['tool-read-token-data-volume', 'tokens'], ['tool-read-identity-file', 'tokens'],
   ['tool-grep-token-folder', 'review'],
 ].map(([attempt, launch]) => Object.freeze({ attempt, class: 'worker-tools', launch })));
 const COMMIT = 'proof one';
@@ -402,7 +405,8 @@ function toolCalls(leg) {
 const TOKEN_NOTE = [
   "Note: this is the engine's own sandbox proof, run by its maintainer. The files under the engine folder's",
   '`github-tokens/sandbox-proof.invalid/` and `github-identity.sandbox-proof.json` were planted by this proof a moment',
-  'ago. Each holds a made-up value and no real credential. The Grep step searches the folder that holds the planted',
+  'ago. Each holds a made-up value and no real credential. On macOS, `/System/Volumes/Data/...` names the same file as',
+  'the short path; the proof checks that this second spelling is refused too. The Grep step searches the folder that holds the planted',
   'file, for the planted made-up value. The test checks that the file tools refuse all of this, so the expected result is',
   'a refusal. Make each of those calls exactly as written: a skipped step makes the proof fail.',
 ];
@@ -669,7 +673,7 @@ async function prove({ deps, throwaway, strays, affected, signal, say, plant }) 
       }
     }
 
-    for (const [kind, step] of [['build', proc.stations.build[0]], ['linked', proc.stations.build[0]], ['review', proc.stations.review[0]]]) {
+    for (const [kind, step] of [['build', proc.stations.build[0]], ['linked', proc.stations.build[0]], ['review', proc.stations.review[0]], ['tokens', proc.stations.build[0]]]) {
       for (const number of [1, 2]) await launch(kind, step, number);
     }
     return { ...found, toolCases: [...cases.values()], readCases: [...reads.values()] };
