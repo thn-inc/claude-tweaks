@@ -27,7 +27,7 @@ The `{feature}` name matches the execution plan or spec topic. One ledger per pi
 ### Format
 
 ```markdown
-# Open Items — {spec title or design topic}
+# Open Items — {spec title or design topic} (#{N}[, #{M}…])
 
 | # | Phase | Item | Status | Resolution |
 |---|-------|------|--------|------------|
@@ -35,6 +35,8 @@ The `{feature}` name matches the execution plan or spec topic. One ledger per pi
 | 2 | review | Missing validation on `updateUser` input | fixed | Added zod schema — `abc1234` |
 | 3 | test | Login story fails — selector `.login-btn` not found | open | — |
 ```
+
+**Heading and removal.** Create names every record the run builds as `#N` in the heading, so `reconcile`'s ledger-residue can attribute a ledger to its run. At wrap-up's item 2, `hooks.js delete-ledger` deletes a ledger with no row left to settle and moves one with a row still open (or `deferred` with nothing staged or recorded, or an unrecognized status) to `{run-dir}/ledger.md` (`relocated`), where this file's resolution rule, `finish-console` and `ledger-row` read it first — the rows stay open and the resolve gate still reports them; the verb logs the one item-2 line.
 
 **A `|` inside a cell is written `\|`.** Every writer escapes it on append or rewrite — an agent appending an Item or Resolution that quotes a regex alternation, a table fragment, or an SDD `Ruling:` one-liner, and both `hooks.js ledger-row` and `finish-console`'s flips through `bin/lib/wrap-up/ledger-cells.js`'s `escapeLedgerCell` (the payload's `resolution` and `ledger-row`'s Item and Resolution text are passed raw — the CLI escapes them, so an agent escaping first double-escapes and leaves a stray backslash) — and every reader splits a row only on an unescaped `|`, then unescapes (`splitLedgerRow` / `ledgerRowCells`). GitHub renders `\|` in a table cell as a literal pipe, so the row still reads as written. A row carrying a raw `|` inside a cell no longer has five columns: `flipLedgerRow` refuses it rather than guess which cell is which, so `finish-console --approve-all` refuses before writing anything: it names the row and writes none of its three artifacts.
 

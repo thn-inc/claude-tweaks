@@ -69,20 +69,27 @@ Scan `docs/superpowers/plans/` for execution plan files and `~/.claude/plans/`.
 
 Also glob `docs/plans/*-ledger.md` — the per-feature pipeline ledgers `/claude-tweaks:ledger` creates (`docs/plans/YYYY-MM-DD-{feature}-ledger.md`, `_shared/ledger-format.md`) and `/claude-tweaks:wrap-up`'s Phase 4 execution step deletes on successful completion. A pipeline that never reaches wrap-up leaves its ledger behind permanently; nothing else sweeps for it (the run-dir-scoped alternate location, `_shared/ledger-format.md`'s Location section, is gitignored and outside this glob's scope by design — it is cleaned up with the rest of its run directory, not by this sweep).
 
-For each matched file, read its content — cheap, these files are a few KB — and classify:
+Classify every match with reconcile's own rule (`bin/lib/reconcile/ledger-residue.js`) in one plain call from this worktree, the same under `pr-first` and `local-merge`: it reads these ledgers here and the run directories from the main checkout, because live ones are gitignored and absent in a linked worktree. A non-zero exit, or output that is not a JSON array, is a failed call: **Keep every ledger** and report why.
 
-| Status | Recommendation |
+```bash
+node -e 'console.log(JSON.stringify(require(process.argv[1]+"/bin/lib/reconcile/ledger-residue.js").classifyLocalLedgers()))' "${CLAUDE_PLUGIN_ROOT}"
+```
+
+Each entry is `{path, reason, records?, rows?, dirs?, runRoot?}`; `reason` says why it stays, `null` that it may go:
+
+| `reason` | Recommendation |
 |--------|---------------|
-| Any row's `Status` column reads `open` (`_shared/ledger-format.md`'s non-terminal status — "these items block pipeline completion") | Keep |
-| No `open` row (every row is a terminal status per `_shared/ledger-format.md`, or the ledger has zero rows), AND a directory under `.claude-tweaks/pipelines/` (not `archive/`) still exists whose name contains the ledger's own record/spec number(s) — extract every `#{N}` token appearing anywhere in the ledger's first line (real headings vary: a colon-prefixed list, a trailing `(#N)`, or embedded mid-sentence — scan the whole line, don't anchor to one position), or the filename's `{feature}` slug when the first line carries no `#{N}` token at all | Keep |
-| No `open` row AND no matching directory anywhere under `.claude-tweaks/pipelines/` (absent, or present only under `archive/`) | Delete (orphan) |
+| `null` | Delete |
+| `referenced-by-open-record` | Delete, plus one Close row per number in `records` |
+| `run-live`, `ledger-has-open-rows`, any other | Keep |
 
-The `Status` column is authoritative — directory placement (live/archived/absent) only breaks ties when no `open` row exists. Never classify by directory alone: archival is a time-based sweep, decoupled from whether a ledger's items were ever resolved — a ledger can carry a genuine `open` row despite an already-archived run directory, exactly the case this rule exists to catch.
+A referencing record is closed in the delete: the same staged proposal additionally lists one Close row per referencing record, using the `Finding`/`Proposed`/`Commands` staged-proposal shape `dispatch/queue-pull-script.md`'s named-target exclusion stages (`## Staged: Close (GitHub) — #{N}`, #1983), collected under a `Rows:` section beside the ledger delete; `Commands:` holds the `git rm {ledger path}` and each record's `gh issue comment`/`gh issue close` pair, so `tidy --approve` deletes the ledger and closes every record naming it in one action. No ledger is ever recommended Delete while a referencing record stays open and unproposed.
 
-Before recommending Delete, run a mechanical pass over Step 1's already-fetched open-record snapshot (`step-1-records.md`'s shared queue fetch — no separate request) instead of the prior "quick judgment read" (#1983): for each open record, resolve `namedTarget(record)` (`bin/lib/issues/named-target.js`) and compare its `path` against the ledger's own path; also check whether the record's body text contains the ledger's filename or feature slug as a substring (`namedTarget` only resolves a target for `by:docs-health` records today — this second check is what catches every other origin). Any record matching either check is a **referencing record** — this ledger is not orphaned regardless of what the table above concluded.
+Open rows are saved into the finished run's directory before any removal, a `null` or a `referenced-by-open-record` entry alike. An entry with `rows` and a non-empty `dirs` takes a first `Commands:` line that Step 7 runs before `git rm`, stopping on a non-zero exit (`{ok:false}`: the ledger stays), with the entry's JSON as the second argument; `rows` with `dirs` empty or absent is Keep, with no Close rows:
 
-- **No referencing record found:** render the single staged Delete proposal exactly as before.
-- **One or more referencing records found:** the same staged proposal additionally lists one Close row per referencing record, using the `Finding`/`Proposed`/`Commands` staged-proposal shape `dispatch/queue-pull-script.md`'s own named-target exclusion stages (`## Staged: Close (GitHub) — #{N}`, #1983) — not a pre-existing Action Vocabulary example, since none exists there; the Action Vocabulary's `Close (GitHub)` row only documents the two-step comment-then-close execution — collected under a `Rows:` section alongside the ledger delete itself, and the `Commands:` section includes both the `git rm {ledger path}` and each referencing record's `gh issue comment`/`gh issue close` pair. `tidy --approve` applying this one proposal therefore deletes the ledger and closes every record naming it in the same action. No ledger is ever recommended Delete while a referencing record stays open and unproposed.
+```bash
+node -e 'const e=JSON.parse(process.argv[2]),r=require(process.argv[1]+"/bin/lib/reconcile/ledger-residue.js").saveOpenRows({root:e.runRoot,ledgerPath:e.path,text:require("fs").readFileSync(e.path,"utf8"),dirs:e.dirs});console.log(JSON.stringify(r));process.exitCode=r.ok?0:1' "${CLAUDE_PLUGIN_ROOT}" '{entry-json}'
+```
 
 → Collect each as: `[ledger] {filename} — {recommendation}`
 

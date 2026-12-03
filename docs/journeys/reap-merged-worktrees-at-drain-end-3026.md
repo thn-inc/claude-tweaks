@@ -17,9 +17,9 @@ files:
 ## Steps
 
 1. **Drain reaches termination** — The firing has dispatched its groups; some PRs merged immediately, some were armed and merged later on GitHub.
-   - **Action:** Dispatch closes its own minted run dir (`close-run`), then runs `node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" reconcile --checks mirror,release,archive,reap` with the same 150000ms+ timeout as Step 2's first reconcile call.
-   - **Should feel:** Like housekeeping that simply happens — no prompt, no extra wait beyond a narrow fetch and the three cleanup checks.
-   - **Should understand:** The call is scoped on purpose: `mirror` fetches the integration branch (single ref) so `archive` can see a PR GitHub merged asynchronously; the `--prune` all-refs fetch, `archive-branches`, and `remote-prune` are left out.
+   - **Action:** Dispatch closes its own minted run dir (`close-run`), then runs `node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" reconcile --checks mirror,release,archive,reap,ledger-residue` with the same 150000ms+ timeout as Step 2's first reconcile call.
+   - **Should feel:** Like housekeeping that simply happens — no prompt, no extra wait beyond a narrow fetch and the cleanup checks.
+   - **Should understand:** The call is scoped on purpose: `mirror` fetches the integration branch (single ref) so `archive` can see a PR GitHub merged asynchronously; the `--prune` all-refs fetch, `archive-branches`, and `remote-prune` are left out. `ledger-residue` runs after `archive` (#5637), so a merged run's ledger is on its way off the branch in this firing (its removal PR still has to merge).
    - **Red flags:** The call runs unscoped again (an unscoped call runs `reap` last under the 18 s hot-path budget, so a slow pass on a large repo can still skip it as `budget-exceeded`; since #4032 it also hands `archive-branches`, `remote-prune`, `ledger-residue` and `plan-refs` to a detached background pass instead of running them); the call is backgrounded or has no explicit timeout and strands the firing.
 
 2. **The explicit subset runs to completion** — The `hooks.js reconcile` CLI sees a non-empty `--checks` list.

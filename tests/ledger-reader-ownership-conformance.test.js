@@ -208,11 +208,12 @@ test('auto-merge short-circuit deletes through delete-ledger (the rule\'s writer
   assert.match(text, /ownership-aware, never a glob, failing closed on a ledger it cannot attribute to this run/);
 });
 
-test('auto-merge short-circuit commits only a tracked deletion and leaves the ledger alone on any other report', () => {
+test('auto-merge short-circuit commits only a tracked deletion or relocation and nothing on any other report', () => {
   const text = read('wrap-up/auto-merge-short-circuit.md');
   assert.match(text, /ls-files --error-unmatch -- "\$LEDGER_FILE"/);
   assert.match(text, /Only a tracked `docs\/plans\/` path gets the deletion staged and committed/);
-  assert.match(text, /Every other report except `not found` leaves the ledger on disk: commit nothing; the verb logs its `SKIP`, hand-log one where Item 2 says/);
+  assert.match(text, /On `deleted ledger \{path\}` or `relocated ledger \{path\} to \{dest\}`, take `\{path\}` as `LEDGER_FILE`/);
+  assert.match(text, /Every other report commits nothing; the verb logs the item-2 line for each, and `cleanup-procedures\.md`'s Item 2 paragraph says where to hand-log one/);
 });
 
 test('AC2.1 go-red: the pre-#3687 reader sentences fail the no-bare-glob assertion', () => {

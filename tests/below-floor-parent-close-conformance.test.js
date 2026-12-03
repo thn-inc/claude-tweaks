@@ -399,7 +399,7 @@ test('#4599: the Step 4.2 reconcile call states that post-merge rides along as a
   const pm = collapse(read(POST_MERGE_REL));
   assert.ok(
     pm.includes(
-      '`--checks mirror,release,archive` scopes the sweep to what this step needs, plus `post-merge`, which `archive` requires and the check expansion adds. When Step 4.0b wrote its marker, `post-merge` skips this run; with no marker (exit 3) the run sits inside the 10-minute merge grace, so `post-merge` defers it and `archive` leaves it in place as `post-merge-pending`. The full unscoped default',
+      '`--checks mirror,release,archive,ledger-residue` scopes the sweep to what this step needs, plus `post-merge`, which `archive` requires and the check expansion adds. When Step 4.0b wrote its marker, `post-merge` skips this run; with no marker (exit 3) the run sits inside the 10-minute merge grace, so `post-merge` defers it and `archive` leaves it in place as `post-merge-pending`. The full unscoped default',
     ),
     'the --checks sentence names the post-merge expansion and both marker cases',
   );
