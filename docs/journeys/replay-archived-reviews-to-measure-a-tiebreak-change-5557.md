@@ -59,7 +59,7 @@ files:
 - **Action:** settle every reply through `plugin/bin/lib/tiebreak.js`, the same settle a review runs. The output gives:
   - agreement with the archived verdicts, in total, per archived class and per severity;
   - each arm's agreement with the reference arm;
-  - for an arm at `repeat` above 1, agreement per repeat (`byRepeat`) and its run-to-run `spread`, plus a `comparison` of each other arm's spread with the reference's;
+  - for an arm at `repeat` above 1, agreement per repeat (`byRepeat`) and its run-to-run `spread`; on every non-reference arm, a `comparison` of its spread with the reference's;
   - agents and tokens per arm, read from `message.usage` in each `agent-{id}.jsonl`, with each `message.id` counted once at the maximum of each usage field across its lines.
 - **Should feel:** trustworthy. Exit 0 means every finding was judged by every arm. Exit 3 means some were not, and those are listed in `notJudged` by reason: `no-reply`, `chunk-split`, `unidentified-agent`, `file-absent-in-tree`, `effort-mismatch`, or a settle reason such as `status:BLOCKED`.
 - **Should understand:**
