@@ -38,6 +38,7 @@ Plan-audit keeps its near band at 90% of the limit (now `RAIL_BYTES`), unchanged
 
 - **Keep one global ceiling and raise it again:** rejected. It is the cliff that kept tipping `main` red, and no limit derives its number.
 - **Per-file ceilings tuned per file:** rejected. Hundreds of numbers to maintain, still unrelated to any platform limit.
+  Amended by [0042](0042-skill-files-stop-growing.md): SKILL.md files carry a growth-only word ratchet; no byte ceiling returns.
 - **A rail at 80% of the Read cap:** rejected at #3306's plan gate. 42,000 B at the measured ratio sat under 17 shipped files.
 - **A rail on the Bash 30,000-character cap:** rejected. Skills read with Read, and the cap sits below files shipping today.
 

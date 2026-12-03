@@ -31,7 +31,7 @@ files:
 - **Action:** Ask whether the number is a real platform limit or a budget someone picked.
 - **Should feel:** Like a settled rule, not a negotiation. Decision 0024 says no size number below the Read-limit rail may tip `main` red.
 - **Should understand:**
-  - The only size limits are `RAIL_BYTES` (52,500 measured bytes), `RAIL_LINES` (2,000) and `DESCRIPTION_MAX_CHARS` (1,536), all in `budgets.js`, enforced by the `rail:` suite in `tests/bin-lib/skill-audit/context-cost.test.js`.
+  - The only size limits are `RAIL_BYTES` (52,500 measured bytes), `RAIL_LINES` (2,000) and `DESCRIPTION_MAX_CHARS` (1,536), all in `budgets.js`, enforced by the `rail:` suite in `tests/bin-lib/skill-audit/context-cost.test.js`. Beside them, decision 0042's growth-only word limits for each SKILL.md live in tools/skill-word-baseline.txt (tests/skill-word-ratchet.test.js).
   - A test may compare against those names. They are never flagged.
   - Growth below the rail is shown at review (`/review`'s load delta) and in `/harness-health`, never gated.
 - **Red flags:**
