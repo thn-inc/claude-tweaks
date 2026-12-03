@@ -9,3 +9,4 @@
 | 5 | build | SDD ruling — RULE leaves "a lone run is counted whole" implied: ratify or reverse at the Review Console (staged/sdd-ruling-4.md) | open | — |
 | 6 | build | SDD ruling — RULE omits the run's-own-second-id clause (docs and header state it): ratify or reverse at the Review Console (staged/sdd-ruling-5.md) | open | — |
 | 7 | build | SDD ruling — report.js prints the counting rule cut at RULE.length, not 1000: ratify or reverse at the Review Console (staged/sdd-ruling-6.md) | open | — |
+| 8 | build/skill | transcript-payload-verification extends: every main and subagent assistant line carries a string cwd and no message.id spans two cwds (two real drain sessions, 75 files, 5485 lines, 2026-12-03), which readUsage keepCwd and the engine baseline's split rely on | observation | — |
