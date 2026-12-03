@@ -35,6 +35,7 @@ files:
   - A fixed token whose login is left at `admin` is caught later too: the loop takes nothing in that repository under it, and `engine status` says why (`run-the-engine-loop-6393.md`, step 3).
   - A GitHub App is not a collaborator, so the command does not apply. Check in the app's settings instead that its installation covers the one repository, with Contents and Pull requests write and no Administration permission.
   - On a machine with the Dispatch hub, the identity is chosen instead with `engine identity hub` (`choose-the-engines-github-identity-6457.md`): the hub's token for each repository on the engine's list replaces the keychain item, and a machine has one identity or the other.
+  - On the hub path, `docs/engine-setup.md`'s "The first day" lists the twelve steps in order, and the identity proof against a scratch repository comes before the first named item (`prove-the-engines-identity-6459.md`).
   - A keychain credential goes in the login keychain: the loop's start-up try of a test command's read of the token names that keychain, and an item kept in another one makes the loop take nothing (`check-who-the-engine-is-in-a-repository-6458.md`, step 4).
 - **Red flags:**
   - The credential written to a file in a repository, in `.claude-tweaks/` or in a committed shell profile.
@@ -102,4 +103,5 @@ files:
 - Updated during the build of #6488 (run `2026-12-02T181452-record-6488`), which stopped a session's own ad-hoc directories from marking it as shared: step 3 now says which directories count.
 - Updated during the build of #6500 (run `2026-12-03T041245-record-6500`), which splits a shared session between its record runs by working folder: step 3 now says how a session's tokens are shared out and what each record lists. Its real-input baseline run counted 30 records.
 - Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`), which added `engine check`'s identity block and the loop's start-up token-read try: step 1 says the keychain credential goes in the login keychain, and step 4 says what `engine check` shows before the card is switched on and what `engine run` prints when the read is not denied.
+- Updated during the build of #6459 (run `2026-12-03T081827-spec-6459`), which rewrote `docs/engine-setup.md` for both identity paths and the first day, and added the identity proof: step 1 points to the first day and the proof.
 - Updated at wrap-up of #6390 (run `2026-12-01T114453-record-6390`), which added the replay-set scoring and its stamp test: a new step 4 scores the briefs before the loop is switched on (switching it on, with #6458's additions, is now step 5), and the convention documents' upkeep now also needs a rescore.
