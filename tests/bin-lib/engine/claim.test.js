@@ -1260,3 +1260,17 @@ test('checkGit: git\'s authentication failure after a remote call is the 401; an
   const other = thrown(() => k.github.checkGit({ ...GIT_401, stderr: 'remote: Invalid username or token.\nfatal: Authentication failed for \'https://github.com/acme/widgets.git/\'\n' }, k.github.gitEnv()));
   assert.strictEqual(other && other.message, REMOVED_401);
 });
+
+test('keychainHolds with a keychain names it as the last argument', () => {
+  const seen = [];
+  const exec = (f, args) => { seen.push(args); return bad('not found', 44); };
+  assert.strictEqual(claim.keychainHolds({ exec, env: {}, keychain: '/k/login.keychain-db' }), false);
+  assert.deepStrictEqual(seen[0], ['find-generic-password', '-s', 'claude-tweaks-engine-github', '/k/login.keychain-db']);
+});
+
+test('keychainTryLine quotes the login keychain path and carries no -w', () => {
+  const line = claim.keychainTryLine("/Users/it's me");
+  assert.strictEqual(line, "/usr/bin/security find-generic-password -s claude-tweaks-engine-github '/Users/it'\\''s me/Library/Keychains/login.keychain-db'");
+  assert.ok(!/ -w\b/.test(line));
+  assert.ok(claim.loginKeychain('/h').endsWith('Library/Keychains/login.keychain-db'));
+});

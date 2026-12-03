@@ -576,7 +576,13 @@ function loopWorld(t, opts = {}, repos = [W.SLUG]) {
 // loop to `onSleep(c, n)` (n: the how-many-th sleep) and fires Ctrl-C when there is none.
 function loopCli(w, { version = () => OLD, watched = false, onSleep = null, ...extra } = {}) {
   const every = [];
+  // A test command's read of the engine's token is denied by default (#6458), so a loop takes items as before; every other
+  // test command is the world's own.
+  const readsToken = (o) => /head -c 1|find-generic-password/.test(o.command);
   const c = W.cliDeps(w, {
+    runTestCommand: async (o) => (readsToken(o)
+      ? { outcome: 'failed', reason: null, code: 44, signal: null, output: 'Operation not permitted', cut: false, detail: null }
+      : w.testRunner(o)),
     every: (ms, fn) => { every.push({ ms, fn }); return () => { every.cancelled = true; }; },
     installedVersion: () => version(),
     sleep: async (ms) => {
@@ -1266,7 +1272,10 @@ test('loop setup constants', () => {
   assert.deepStrictEqual(loop.SETUP_REMEDIES, {
     'loop-admin:': 'Store a token of an account without admin rights, or choose the hub (engine identity hub); then start the engine again.',
     'loop-unreadable:': "Check that the keychain's token can read the repository; the loop asks again on every pass.",
+    'loop-token-read:': 'Run the sandbox proof (docs/engine-setup.md), and keep the keychain item in the login keychain; then start the engine again.',
   });
+  assert.strictEqual(loop.TOKEN_READ_SCOPE, 'loop-token-read:machine');
+  assert.strictEqual(loop.TOKEN_READ_WAIT_TEXT, "the loop takes nothing on this machine: a test command could read the engine's GitHub token here, or that read could not be tried");
 });
 
 test('the default login path: a failed read of the engine\'s own login is unreadable', () => {
@@ -2410,4 +2419,135 @@ test('a changed reason for no token ends the open wait and writes and prints the
   assert.ok(evs[1].text.includes('the repository is not enrolled on the hub'), evs[1].text);
   assert.deepStrictEqual(eventsModule.readWaiting(dir)[CREDENTIAL_SCOPE(A)].event.text, evs[1].text);
   assert.deepStrictEqual(lines, evs.map((e) => `waiting (setup): ${e.text}`));
+});
+
+// ---- the loop tries a test command's read of the engine's token once, at start (#6458) ----
+
+const TOKEN_TRY = (o) => /head -c 1|find-generic-password/.test(o.command);
+const passedRun = { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null };
+const deniedRun = { outcome: 'failed', reason: null, code: 44, signal: null, output: 'Operation not permitted', cut: false, detail: null };
+const tokenWaits = (w) => w.events().filter((e) => e.kind === 'waiting' && e.reason === 'setup' && e.repo === null);
+const ghCalls = (w) => w.calls.filter((x) => x.file === 'gh');
+
+test('AC9.1: a loop where the sandboxed read succeeds takes no item, appends exactly one waiting event with reason setup and no cause, and engine status prints its setup line', async (t) => {
+  const w = loopWorld(t);
+  const tries = [];
+  const c = loopCli(w, { runTestCommand: async (o) => { tries.push(o.command); return passedRun; }, onSleep: (_c, n) => (n > 2 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(planned(w).length, 0, 'no planned event');
+  const waits = tokenWaits(w);
+  assert.strictEqual(waits.length, 1, textOf(c.out));
+  assert.strictEqual(waits[0].cause, undefined);
+  assert.strictEqual(waits[0].text, loop.TOKEN_READ_WAIT_TEXT);
+  assert.strictEqual(tries.length, 1, 'tried once');
+  assert.ok(c.out.some((l) => l.includes('waiting (setup)')), textOf(c.out));
+  assert.ok(loop.TOKEN_READ_SCOPE in eventsModule.readWaiting(w.dir));
+  assert.ok((await statusText(w)).includes(`setup: ${loop.TOKEN_READ_WAIT_TEXT}. Run the sandbox proof (docs/engine-setup.md), and keep the keychain item in the login keychain; then start the engine again.`));
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released');
+});
+
+test('AC9.2: a loop where the read is denied makes the try once and takes items as before', async (t) => {
+  const w = loopWorld(t);
+  let tries = 0;
+  w.queue.push(edit());
+  const c = loopCli(w, {
+    runTestCommand: async (o) => { if (TOKEN_TRY(o)) { tries += 1; return deniedRun; } return w.testRunner(o); },
+    onSleep: (_c, n) => (n > 2 ? 'stop' : null),
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(tries, 1, 'the try is made once across several cycles');
+  assert.ok(c.state.slept.length >= 2);
+  assert.strictEqual(planned(w).length, 1, textOf(c.out));
+  assert.strictEqual(tokenWaits(w).length, 0);
+});
+
+test('AC13.1: a loop where the try could not be made takes no item and writes the same one waiting event', async (t) => {
+  const w = loopWorld(t);
+  const c = loopCli(w, { runTestCommand: async () => { throw new Error('no sandbox'); }, onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(planned(w).length, 0);
+  const waits = tokenWaits(w);
+  assert.strictEqual(waits.length, 1);
+  assert.strictEqual(waits[0].text, loop.TOKEN_READ_WAIT_TEXT);
+  assert.strictEqual(waits[0].cause, undefined);
+});
+
+test('AC13.2: with neither an identity file nor a keychain item no try is made', async (t) => {
+  const w = loopWorld(t);
+  let tries = 0;
+  const c = loopCli(w, { runTestCommand: async (o) => { if (TOKEN_TRY(o)) tries += 1; return w.testRunner(o); } });
+  const base = c.deps.exec;
+  c.deps.exec = (file, args, o) => (file === '/usr/bin/security' && args.includes('find-generic-password') && !args.includes('-w')
+    ? { code: 44, signal: null, stdout: '', stderr: '', error: null }
+    : base(file, args, o));
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(tries, 0);
+  assert.strictEqual(tokenWaits(w).length, 0);
+  assert.ok(!(loop.TOKEN_READ_SCOPE in eventsModule.readWaiting(w.dir)));
+});
+
+test('a later start whose try is denied ends the token-read wait', async (t) => {
+  const w = loopWorld(t);
+  const c1 = loopCli(w, { runTestCommand: async () => passedRun });
+  assert.strictEqual(await engineCli.run(['run'], c1.deps), 130, textOf(c1.out));
+  assert.ok(loop.TOKEN_READ_SCOPE in eventsModule.readWaiting(w.dir));
+  const c2 = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  assert.ok(!(loop.TOKEN_READ_SCOPE in eventsModule.readWaiting(w.dir)));
+  assert.ok(!(await statusText(w)).includes(loop.TOKEN_READ_WAIT_TEXT));
+});
+
+test('the idle loop exits on a signal and on a new plugin version, and makes no GitHub call', async (t) => {
+  const w = loopWorld(t);
+  const before = ghCalls(w).length;
+  const c = loopCli(w, { runTestCommand: async () => passedRun });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(ghCalls(w).length, before, 'no gh call');
+  assert.strictEqual(c.state.slept.length, 1);
+
+  let current = OLD;
+  const v = loopCli(w, { watched: true, version: () => current, runTestCommand: async () => passedRun, onSleep: () => { current = '6.183.0'; return null; } });
+  assert.strictEqual(await engineCli.run(['run'], v.deps), 0, textOf(v.out));
+  assert.ok(v.out.some((l) => l.includes('the installed plugin version changed')), textOf(v.out));
+  assert.strictEqual(ghCalls(w).length, before, 'no gh call');
+});
+
+test('a second start that still fails prints the waiting line again and appends no second event', async (t) => {
+  const w = loopWorld(t);
+  const c1 = loopCli(w, { runTestCommand: async () => passedRun });
+  assert.strictEqual(await engineCli.run(['run'], c1.deps), 130, textOf(c1.out));
+  const c2 = loopCli(w, { runTestCommand: async () => passedRun });
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  assert.strictEqual(tokenWaits(w).length, 1, 'one event in total');
+  for (const c of [c1, c2]) assert.strictEqual(c.out.filter((l) => l === `waiting (setup): ${loop.TOKEN_READ_WAIT_TEXT}\n`).length, 1, textOf(c.out));
+});
+
+test('a signal during the try returns its code once the try settles, and the lock is released', async (t) => {
+  const w = loopWorld(t);
+  let release;
+  let started;
+  const begun = new Promise((r) => { started = r; });
+  const c = loopCli(w, { runTestCommand: async () => { started(); await new Promise((r) => { release = r; }); return passedRun; } });
+  const run = engineCli.run(['run'], c.deps);
+  await begun;
+  c.state.handler('SIGINT');
+  release();
+  assert.strictEqual(await run, 130, textOf(c.out));
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released');
+  assert.strictEqual(tokenWaits(w).length, 0, 'no wait written');
+  assert.strictEqual(planned(w).length, 0);
+});
+
+test('a later start with no identity (the try returns null) ends the token-read wait', async (t) => {
+  const w = loopWorld(t);
+  const c1 = loopCli(w, { runTestCommand: async () => passedRun });
+  assert.strictEqual(await engineCli.run(['run'], c1.deps), 130, textOf(c1.out));
+  assert.ok(loop.TOKEN_READ_SCOPE in eventsModule.readWaiting(w.dir));
+  const c2 = loopCli(w);
+  const base = c2.deps.exec;
+  c2.deps.exec = (file, args, o) => (file === '/usr/bin/security' && args.includes('find-generic-password') && !args.includes('-w')
+    ? { code: 44, signal: null, stdout: '', stderr: '', error: null }
+    : base(file, args, o));
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  assert.ok(!(loop.TOKEN_READ_SCOPE in eventsModule.readWaiting(w.dir)));
 });

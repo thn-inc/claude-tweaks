@@ -99,6 +99,13 @@ test('the command is the one handed in, else the card\'s tests.affected', async 
   assert.strictEqual(runner.calls.length, 1);
 });
 
+test('ctx.dir is the runner\'s engineDir, the folder the engine resolved', async () => {
+  const w = world();
+  const runner = fakeRunner(w);
+  await go(w, runner, { ctx: { dir: path.join(w.root, 'engine') } });
+  assert.strictEqual(runner.calls[0].engineDir, path.join(w.root, 'engine'));
+});
+
 test('ctx.outDir is the runner\'s outDir when there is one', async () => {
   const w = world();
   const runner = fakeRunner(w);

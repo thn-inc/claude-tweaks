@@ -6,9 +6,19 @@
 //    row; the v6 driver's own eligibility and admission checks are run over the labels with its bounds and reviewer rule from
 //    the policy text.
 //  - checkItem: admit's verdict for one issue, `named`: its refusals and waits as lines.
+//  - identityBlock and blockLines (#6458): the lines printed before checkRepository's, from GitHub reads only, and one
+//    sandboxed try of a test command's read of the token (tokenReadDenied).
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { lstatType, canonicalRealpath } = require('../path-guard');
+const { TEST_ENV, pick } = require('./sandbox');
+const paths = require('./paths');
 const { collapse } = require('./files');
 const claim = require('./claim');
 const issues = require('./issues');
+const pulls = require('./pulls');
+const { CLAIMS_BRANCH } = require('../issues/claims');
 const { CARD_PATH, POLICY_PATH, admit } = require('./admit');
 const { matchesAny } = require('./paths');
 const { parseProjectCard, validateProjectCard } = require('./shapes');
@@ -187,4 +197,212 @@ function checkItem({ github, slug, number, dir, now, account, machine, machineId
   return { lines: [`${where}: refused · ${r.refused}: ${collapse(r.text, 300)}`], code: 1 };
 }
 
-module.exports = { checkRepository, checkItem, compareAdmissions, USAGE_CHECK };
+// The keychainHolds wrapper and the real home tokenReadDenied and identityBlock take, built one way for every caller;
+// claim.keychainHolds cleans the env it is handed, so callers pass their env whole.
+function keychainWiring({ exec, env }) {
+  return {
+    keychainHolds: (keychain) => claim.keychainHolds({ exec, env, keychain }),
+    home: canonicalRealpath(os.homedir()),
+  };
+}
+
+// One sandboxed try of a test command's read of the engine's token: the same read a test command would make, under the
+// profile `runTestCommand` writes, reading one byte to /dev/null so the token is never on a command line or in an output.
+// Hub path (an identity file exists): `head -c 1` of the slug's token file, else of the identity file; the profile's denial
+// prints `Operation not permitted`. Keychain path (no identity file, the keychain holds the item): `security
+// find-generic-password` with the login keychain named by its absolute path. Probed 2026-12-03 under the profile: with that
+// keychain named, an item that exists exits 0 outside the sandbox under the test env and 44 inside it; with no keychain named
+// `security` exits 44 in both places, because the test env moves HOME, so that form proves nothing. A control outside the
+// sandbox, naming the same keychain, therefore comes first: anything but `true` and the try could not be made.
+// -> null (no identity: nothing is started), or { denied, ran }. A try that could not be completed is { denied: false,
+// ran: false }, never null: a check that cannot be completed counts as failed. `keychainHolds(keychain?)` is the caller's
+// wrapper of claim.keychainHolds; `home` is the account's real home. Both come from keychainWiring.
+async function tokenReadDenied({ dir, slug = null, host, sandbox, keychainHolds, home, env = process.env }) {
+  const COULD_NOT = { denied: false, ran: false };
+  let root = null;
+  try {
+    const identityFile = paths.identityFile(dir);
+    const hub = lstatType(identityFile).type !== 'missing';
+    let command;
+    if (hub) {
+      let target = identityFile;
+      if (slug !== null) {
+        try {
+          const file = paths.tokenFile(dir, host, slug);
+          if (lstatType(file).type === 'file') target = file;
+        } catch (err) { /* a slug or host no token file can be named for: the identity file is read */ }
+      }
+      if (/[\r\n]/.test(target)) return COULD_NOT;
+      command = `/usr/bin/head -c 1 ${claim.shellQuote(target)} >/dev/null`;
+    } else {
+      const held = keychainHolds();
+      if (held === false) return null;
+      if (held !== true) return COULD_NOT;
+      if (typeof home !== 'string' || home === '' || /[\r\n]/.test(home) || keychainHolds(claim.loginKeychain(home)) !== true) return COULD_NOT;
+      command = claim.keychainTryLine(home);
+    }
+    const run = sandbox || require('./worker').runTestCommand;
+    root = fs.mkdtempSync(path.join(canonicalRealpath(os.tmpdir()), 'engine-token-try-'));
+    const workingCopy = path.join(root, 'work');
+    fs.mkdirSync(workingCopy);
+    const result = await run({
+      command, workingCopy, outDir: path.join(root, 'out'), commandOutput: 2000, silence: 30,
+      env: pick(env, TEST_ENV),
+      engineDir: dir,
+    });
+    if (!result || typeof result !== 'object') return COULD_NOT;
+    if (result.outcome === 'passed') return { denied: false, ran: true };
+    if (result.outcome !== 'failed') return COULD_NOT;
+    if (hub) return /Operation not permitted/.test(String(result.output)) ? { denied: true, ran: true } : COULD_NOT;
+    return result.code === 44 ? { denied: true, ran: true } : COULD_NOT;
+  } catch (err) {
+    return COULD_NOT;
+  } finally {
+    if (root !== null) { try { fs.rmSync(root, { recursive: true, force: true }); } catch (err) { /* a temporary folder left is swept with the machine's own */ } }
+  }
+}
+
+// ---- the identity block (#6458): who the engine is in the repository, and what may stop it. Every call is a read. ----
+const LINE = Object.freeze({
+  reaches: 'reaches', permission: 'reads a commenter\'s permission', main: 'may merge to main', claims: 'may write the claims branch', token: 'a test command cannot read the token',
+});
+const REMEDY = ' Add the Dispatch app to the rule\'s bypass list, or leave engine: off on the repository\'s card.';
+const NOT_PROVEN_HERE = 'not proven here: run one named item through to its merge (engine once #N) before the card says engine: on.';
+const ADMIN_WORDS = 'its own: admin (a fixed token of a login with admin rights: the loop does not run under it)';
+const PROTECTED_WORDS = 'the branch is protected and its rules need administration to read';
+// The rule types that never refuse the engine on either branch.
+const HARMLESS = new Set(['deletion', 'non_fast_forward', 'required_linear_history', 'required_signatures']);
+// A rule this check cannot judge: the words of its `not proven` line.
+const unproven = (text) => ({ unproven: text });
+const unknownOf = (type, branch) => unproven(`${branch} holds a ${collapse(type, 60)} rule, which this check does not know`);
+// A pull request rule's parameters that can hold a merge with no approval asked, and how a line names them.
+const REVIEW_HOLDS = [['require_code_owner_review', 'code owner review'], ['required_review_thread_resolution', 'every review thread resolved']];
+
+// By name, as loop.js tells them: a module loaded twice still matches.
+const isGithubFault = (err) => err instanceof Error && (err.name === 'GithubError' || err.name === 'NoCredentialError');
+const unreadText = (err) => (err.name === 'GithubError' && Number.isInteger(err.status) ? `GitHub answered HTTP ${err.status}` : collapse(err.message, 300));
+
+// What one rule does to the engine's write of `branch`: null (nothing), { unproven } (a type or a parameter this check does
+// not judge), or the refusal's words. On main the engine only merges a pull request, so status checks and creation refuse nothing there; on
+// the claims branch it writes directly, and creates the branch when it is missing (`exists()` says whether it is there).
+function refusalOf({ type, parameters }, branch, onMain, exists) {
+  if (HARMLESS.has(type)) return null;
+  if (type === 'update') return `only the accounts on the rule's bypass list may update ${branch}.`;
+  if (onMain) {
+    if (type === 'required_status_checks' || type === 'creation') return null;
+    if (type !== 'pull_request') return unknownOf(type, branch);
+    const n = parameters.required_approving_review_count;
+    if (!Number.isInteger(n) || n < 0) return unknownOf(type, branch);
+    if (n > 0) return `${branch} requires ${n} approval${n === 1 ? '' : 's'}; the engine cannot approve its own pull request.`;
+    const held = REVIEW_HOLDS.find(([key]) => parameters[key] === true);
+    return held ? unproven(`${branch}'s pull_request rule requires ${held[1]}, which this check does not judge`) : null;
+  }
+  if (type === 'pull_request') return `${branch} requires a pull request; the engine writes it directly.`;
+  if (type === 'required_status_checks') return `${branch} requires status checks before a write; the engine writes it directly.`;
+  if (type === 'creation') return exists() ? null : `${branch} may not be created, and the engine creates it when it is missing.`;
+  return unknownOf(type, branch);
+}
+
+// One "may" line, first match wins: a refusing rule the engine cannot bypass (`always`, and on main `pull_requests_only`,
+// since the engine changes main only by merging a pull request), a rule this check does not judge, a protected
+// branch (its older-style protection cannot be read without administration), else ok. A ruleset read that fails is the
+// line's fault only when no other refusing rule fails it.
+function mayLine(github, slug, branch, onMain) {
+  let exists;
+  const existsNow = () => {
+    if (exists === undefined) {
+      try { pulls.branchHead(github, slug, branch); exists = true; } catch (err) {
+        if (!(err instanceof Error && err.name === 'GithubError' && err.status === 404)) throw err;
+        exists = false;
+      }
+    }
+    return exists;
+  };
+  let unknown = null;
+  const refusing = [];
+  for (const r of pulls.branchRules(github, slug, branch)) {
+    const verdict = refusalOf(r, branch, onMain, existsNow);
+    if (verdict === null) continue;
+    if (typeof verdict === 'object') {
+      if (unknown === null) unknown = verdict.unproven;
+    } else {
+      refusing.push({ rule: r, text: verdict });
+    }
+  }
+  const modes = new Map();
+  let fault = null;
+  for (const { rule, text } of refusing) {
+    // with no ruleset id the bypass cannot be read, so the rule is one the engine can never bypass (fail closed), as
+    // pulls.rulesetBypass's own default
+    let mode = 'never';
+    if (rule.rulesetId !== null) {
+      try {
+        if (!modes.has(rule.rulesetId)) modes.set(rule.rulesetId, pulls.rulesetBypass(github, slug, rule.rulesetId));
+        mode = modes.get(rule.rulesetId);
+      } catch (err) {
+        if (!isGithubFault(err)) throw err;
+        if (fault === null) fault = err;
+        continue;
+      }
+    }
+    if (mode === 'always' || (onMain && mode === 'pull_requests_only')) continue;
+    return { state: 'failed', text: `${text}${REMEDY}` };
+  }
+  if (fault !== null) throw fault;
+  if (unknown !== null) return { state: 'not-proven', text: unknown };
+  if (pulls.branchProtected(github, slug, branch)) return { state: 'not-proven', text: PROTECTED_WORDS };
+  return { state: 'ok', text: 'no rule refuses the engine' };
+}
+
+// -> [{ name, state: 'ok'|'failed'|'not-proven'|'unread', text }], in the order printed. `source` is the identity in use
+// ('hub' or 'keychain'): only the hub's token says what it reaches. A GitHub read that fails or a credential GitHub refuses
+// makes its own line `unread`, never the block's end. `sandbox`, `keychainHolds`, `home` and `env` are tokenReadDenied's.
+async function identityBlock({ github, slug, dir, host, source, sandbox, keychainHolds, home, env = process.env }) {
+  const entries = [];
+  const probe = async (name, fn) => {
+    try { entries.push({ name, ...(await fn()) }); } catch (err) {
+      if (!isGithubFault(err)) throw err;
+      entries.push({ name, state: 'unread', text: unreadText(err) });
+    }
+  };
+  if (source === 'hub') {
+    await probe(LINE.reaches, () => {
+      const seen = pulls.visibleRepositories(github);
+      if (seen.length === 1 && seen[0].toLowerCase() === slug.toLowerCase()) return { state: 'ok', text: `${slug} only` };
+      const named = seen.slice(0, 5).map((n) => collapse(n, 100)).join(', ') + (seen.length > 5 ? ` and ${seen.length - 5} more` : '');
+      return { state: 'failed', text: `the token sees ${seen.length ? named : 'no repository'}; it should see ${slug} only` };
+    });
+  }
+  await probe(LINE.permission, () => {
+    const permission = pulls.permissionOf(github, slug, pulls.viewerLogin(github, slug), { throwOnRefusal: true });
+    if (permission === null) return { state: 'unread', text: 'the read returned nothing' };
+    return { state: 'ok', text: permission === 'admin' && source !== 'hub' ? ADMIN_WORDS : `its own: ${permission}` };
+  });
+  await probe(LINE.main, () => mayLine(github, slug, github.defaultBranch(slug), true));
+  await probe(LINE.claims, () => mayLine(github, slug, CLAIMS_BRANCH, false));
+  const tried = await tokenReadDenied({ dir, slug, host, sandbox, keychainHolds, home, env });
+  if (tried && tried.denied) entries.push({ name: LINE.token, state: 'ok', text: '' });
+  else if (tried && tried.ran) {
+    const what = source === 'hub' ? 'the engine\'s GitHub files' : 'the keychain item';
+    entries.push({ name: LINE.token, state: 'failed', text: `a test command read ${what}; run the sandbox proof (docs/engine-setup.md)` });
+  } else entries.push({ name: LINE.token, state: 'unread', text: '' });
+  return entries;
+}
+
+// -> { lines, code }: the head line, one line per entry, and the not-proven-here line when an entry is not proven. code 1
+// when an entry failed or could not be read.
+function blockLines(head, entries) {
+  const lines = [head];
+  for (const e of entries) {
+    let tail;
+    if (e.state === 'ok') tail = `${e.text.padEnd(39)} ok`; // a text past the column still keeps a space before ok
+    else if (e.state === 'failed') tail = `FAILED: ${e.text}`;
+    else if (e.state === 'not-proven') tail = `not proven: ${e.text}`;
+    else tail = e.name === LINE.token ? 'could not be tried' : `could not be read: ${e.text}`;
+    lines.push(`  ${e.name.padEnd(38)}${tail}`);
+  }
+  if (entries.some((e) => e.state === 'not-proven')) lines.push(NOT_PROVEN_HERE);
+  return { lines, code: entries.some((e) => e.state !== 'ok' && e.state !== 'not-proven') ? 1 : 0 };
+}
+
+module.exports = { checkRepository, checkItem, compareAdmissions, tokenReadDenied, keychainWiring, identityBlock, blockLines, USAGE_CHECK };

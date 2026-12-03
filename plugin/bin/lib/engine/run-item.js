@@ -554,7 +554,7 @@ async function testPhase(s, cp) {
   const began = s.now();
   put(s, { ...running(s), worker: null });
   const r = await runTest({
-    ctx: { ...at(s), itemDir: s.itemDir, outDir: s.outDir, proc: s.proc, projectCard: admitted.projectCard },
+    ctx: { ...at(s), dir: s.dir, itemDir: s.itemDir, outDir: s.outDir, proc: s.proc, projectCard: admitted.projectCard },
     tree, signal: s.signal, runTestCommand: s.deps.runTestCommand,
   });
   const base = { ...AFFECTED, try: 1 };

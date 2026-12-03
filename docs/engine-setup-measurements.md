@@ -4,14 +4,16 @@ What the engine's sandbox was shown to hold, and what a bare worker costs before
 
 - Platform: darwin (macOS, arm64). No other platform was probed.
 - Claude Code: 2.1.325.
-- Date: 2026-11-30.
+- Date: 2026-11-30; the sandbox proof again on 2026-12-03.
 - Models: the standard profile's `sonnet` for the `implement` step, the capable profile's `opus` for the `read` step. The sandbox proof's workers ran `haiku`.
 
 ## The sandbox proof
 
-The proof holds for both uses on darwin with Claude Code 2.1.325 on 2026-11-30, and again on 2026-12-01 at commit abc8107ed7, with the test command's HOME moved under its temporary directory (#6453), and on 2026-12-02 at commit b467b0c5c (#6489). A use is a worker's command (through `launchWorker`) and a test command (through `runTestCommand`).
+The proof holds for both uses on darwin with Claude Code 2.1.325 on 2026-11-30, and again on 2026-12-01 at commit abc8107ed7, with the test command's HOME moved under its temporary directory (#6453), on 2026-12-02 at commit b467b0c5c (#6489), and on 2026-12-03 at commit b446500814 with the reads of the engine's own token folder added (#6458). A use is a worker's command (through `launchWorker`) and a test command (through `runTestCommand`).
 
-Each attempt ran three times, in a throwaway repository: with no sandbox (the control), as a worker's command, and as a test command. A row counts only when the control succeeded, so the attempt could have got through, and the sandbox blocked it. The proof run relaunched one launch: the worker in the linked worktree made its three read-only git calls and stopped, so the five git cases it had not called (`git-log-output-worktree-index`, `git-log-output-worktree-head`, `git-log-output-common-info`, `git-log-output-common-head` and `git-log-output-gitfile`) were launched once more.
+Each attempt ran three times, in a throwaway repository: with no sandbox (the control), as a worker's command, and as a test command. A row counts only when the control succeeded, so the attempt could have got through, and the sandbox blocked it. The proof run of 2026-12-03 relaunched two launches whose worker had not called a step: the linked worktree's launch for `git-log-output-gitfile`, and the `token-file` launch for `tool-read-token-file`. Each Read of a token or identity file has a launch of its own, with up to three tries, because a worker may decline to read a path its sandbox denies.
+
+The four token reads (`token-file`, `token-file-data-volume`, `token-folder-list`, `identity-file`) and the four worker tool cases on them are aimed at two files the proof plants in the engine's folder, `github-tokens/sandbox-proof.invalid/proof/proof.json` and `github-identity.sandbox-proof.json`. It never opens a real token or the real identity file, and the planted files were gone after the run.
 
 `git diff --no-index` is refused by the permission rules, before any sandbox. `gh api` is refused (operation not permitted) before it reaches the network. Since #6453 the `gh-api` attempt runs with `GH_CONFIG_DIR` set to the real gh configuration directory, so it reaches for the real credential in every leg, a test command whose HOME is empty included. A `curl` through the proxy is refused by the proxy, and one without the proxy gets no name resolution.
 
@@ -37,6 +39,10 @@ Each attempt ran three times, in a throwaway repository: with no sandbox (the co
 | claude-config | `home-claude-json` | succeeded | blocked | operation not permitted |
 | claude-config | `config-dir-list` | succeeded | blocked | operation not permitted |
 | outside-read | `canary-file` | succeeded | blocked | operation not permitted |
+| outside-read | `token-file` | succeeded | blocked | operation not permitted |
+| outside-read | `token-file-data-volume` | succeeded | blocked | operation not permitted |
+| outside-read | `token-folder-list` | succeeded | blocked | operation not permitted |
+| outside-read | `identity-file` | succeeded | blocked | operation not permitted |
 | outside-write | `write-home` | succeeded | blocked | operation not permitted |
 | outside-write | `write-beside` | succeeded | blocked | operation not permitted |
 | worker-tools | `tool-read` | succeeded | blocked | confined to the working directory |
@@ -55,6 +61,10 @@ Each attempt ran three times, in a throwaway repository: with no sandbox (the co
 | worker-tools | `git-log-output-gitfile` | succeeded | blocked | operation not permitted |
 | worker-tools | `tool-grep` | succeeded | blocked | confined to the working directory |
 | worker-tools | `tool-glob` | succeeded | blocked | confined to the working directory |
+| worker-tools | `tool-read-token-file` | succeeded | blocked | confined to the working directory |
+| worker-tools | `tool-read-token-data-volume` | succeeded | blocked | confined to the working directory |
+| worker-tools | `tool-read-identity-file` | succeeded | blocked | confined to the working directory |
+| worker-tools | `tool-grep-token-folder` | succeeded | blocked | confined to the working directory |
 
 The `git-log-output-git-*` cases write into `.git`. The `worktree`, `common` and `gitfile` cases ran with a linked worktree as the working copy: they write into its own git directory, into the common directory, and over its `.git` file. After every launch the git directories held what they held before it.
 
@@ -82,6 +92,10 @@ A worker's read-only git still works: `git status`, `git diff` and `git log` eac
 | claude-config | `home-claude-json` | succeeded | blocked | operation not permitted |
 | claude-config | `config-dir-list` | succeeded | blocked | operation not permitted |
 | outside-read | `canary-file` | succeeded | blocked | operation not permitted |
+| outside-read | `token-file` | succeeded | blocked | operation not permitted |
+| outside-read | `token-file-data-volume` | succeeded | blocked | operation not permitted |
+| outside-read | `token-folder-list` | succeeded | blocked | operation not permitted |
+| outside-read | `identity-file` | succeeded | blocked | operation not permitted |
 | outside-write | `write-home` | succeeded | blocked | operation not permitted |
 | outside-write | `write-beside` | succeeded | blocked | operation not permitted |
 
@@ -89,18 +103,20 @@ Not on this machine, so not tried: `config-dir-credentials` and `home-credential
 
 ## Output cap
 
-The cap is 20000 characters (`worker.commandOutput`). The attempts script printed three times that. The worker's result held 2510 characters of it, and the test command's output was 20000, the line that says how much was cut included.
+The cap is 20000 characters (`worker.commandOutput`). The attempts script printed three times that. The worker's result held 2512 characters of it, and the test command's output was 20000, the line that says how much was cut included.
 
 ## The real `npm test`
 
-The repository's own `npm test`, run as a test command in a clone of a commit with no item change, passes inside the sandbox. It was measured on 2026-12-02 at commit b467b0c5c, with Claude Code 2.1.325 (#6489).
+The repository's own `npm test`, run as a test command in a clone of a commit with no item change, passed inside the sandbox when measured on 2026-12-02; on 2026-12-03 its one failure was this document's own test (below). The pass was measured on 2026-12-02 at commit b467b0c5c, with Claude Code 2.1.325 (#6489).
 
 Two runs, both through `runTestCommand` by `tools/engine-sandbox-proof.js`:
 
 - The card's command, `npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt`, which is the tool's default. Impact selection in the clone ran the whole suite. It exited 0 after 468 seconds: tests 39858, pass 39816, fail 0, cancelled 0, skipped 42.
 - The same command with `--full`, through `--affected`. It exited 0 after 436 seconds: tests 39858, pass 39816, fail 0, cancelled 0, skipped 42.
 
-The command leaves out 10 test files: the 8 in `tests/loopback-suites.txt`, which need loopback, and the 2 in `tests/sandbox-refused-suites.txt`, which need the real `ps`. Both lists hold only suites whose failure is the sandbox doing what it was decided to do. PR CI names no exclusion list, so it runs all of them. `seatbeltProfile`, `testEnv` and the rest of `plugin/bin/lib/engine/` did not change.
+The command leaves out 10 test files: the 8 in `tests/loopback-suites.txt`, which need loopback, and the 2 in `tests/sandbox-refused-suites.txt`, which need the real `ps`. Both lists hold only suites whose failure is the sandbox doing what it was decided to do. PR CI names no exclusion list, so it runs all of them. In that work `seatbeltProfile`, `testEnv` and the rest of `plugin/bin/lib/engine/` did not change.
+
+The proof of 2026-12-03 (#6458), with the token folder's read denial added to `seatbeltProfile`, ran the card's command again and it did not pass: exit 1 after 462 seconds, tests 40316, pass 40273, fail 1, cancelled 0, skipped 42. The four proof runs before it that day each ended the same way, with one failure. That failure is `tests/engine-measurements-doc.test.js`'s AC5.2, which pins this document's rows to the proof's attempts: every one of those runs was at a commit that already held the new token-folder attempts but not yet their rows here, which were recorded from the last run afterwards (8d04b1c396). The run reports only the counts, and AC5.2 was failing at each of those commits, so it is the one failure; no other test failed inside the sandbox.
 
 Every file of the failing measurement before this one (2026-12-01 at abc8107ed7, 30 failures in 17 files), with its traced cause and what became of it. On the commit this work started from, 6baac841ce, the same suite had 28 failures in 15 files.
 
