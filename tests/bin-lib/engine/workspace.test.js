@@ -1239,6 +1239,23 @@ test('AC6.2: a stream swapped for a link after the lstat check is not followed',
   assert.ok(fs.readdirSync(r.keptDir).every((n) => !fs.readFileSync(path.join(r.keptDir, n)).equals(secret)));
 });
 
+test('AC6.3: an entry swapped for a directory after the lstat check is skipped, not a failure', (t) => {
+  const w = streamWorld(t);
+  const swapped = path.join(w.workers, 'build-6-6.out.jsonl');
+  fs.mkdirSync(swapped);
+  const real = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (p, ...rest) => (String(p) === swapped ? { isFile: () => true } : real(p, ...rest)));
+  // the only entry: nothing is copied, and no kept folder is made
+  assert.deepStrictEqual(ws.keepBuildStreams(w.args), { copied: 0, keptDir: null });
+  noKept(w.dir);
+  // beside a regular stream: that one is kept, the directory is not
+  fs.writeFileSync(path.join(w.workers, 'build-1-1.out.jsonl'), 'real\n');
+  const r = ws.keepBuildStreams(w.args);
+  assert.strictEqual('failed' in r, false, JSON.stringify(r));
+  assert.strictEqual(r.copied, 1);
+  assert.deepStrictEqual(fs.readdirSync(r.keptDir), ['build-1-1.out.jsonl']);
+});
+
 test('keepBuildStreams with no workers folder, no checkpoint, or no branch copies nothing and makes no folder', (t) => {
   const none = { copied: 0, keptDir: null };
   const a = streamWorld(t);
@@ -1263,7 +1280,7 @@ test('AC3.2: an unreadable checkpoint is a failed value, not a throw', (t) => {
   assert.doesNotThrow(() => { r = ws.keepBuildStreams(w.args); });
   assert.strictEqual(typeof r.failed, 'string');
   assert.ok(r.failed.length > 0);
-  assert.ok(r.failed.includes(path.join(w.itemDir, 'checkpoint.json')), r.failed);
+  assert.ok(r.failed.includes(w.itemDir) && r.failed.includes('checkpoint.json'), r.failed);
   noKept(w.dir);
 });
 

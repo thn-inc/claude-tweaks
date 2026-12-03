@@ -550,19 +550,24 @@ function remove(itemDir) {
 // through leaves a partial kept folder (some files may already be there); a repeated end overwrites them.
 // A link is never followed: the entry is lstat-checked, then opened with O_NOFOLLOW and fstat-checked, and the bytes are
 // copied from that descriptor, so a survivor swapping a stream for a link in between copies nothing. On win32
-// O_NOFOLLOW is undefined, so there the lstat check alone stands.
+// O_NOFOLLOW is undefined, so there the lstat check alone stands. O_NONBLOCK keeps the open of a FIFO swapped in after the
+// lstat from hanging; its fstat then shows a non-file and it is skipped (no test: mkfifo is not portable). The kept
+// folder is made only before the first actual copy, so a race that skips every entry leaves none.
 const BUILD_STREAM = /^build-\d+-\d+\.(?:out|tally)\.jsonl$/;
 
-// Copies the regular file `src` to `dest` without following a link at `src`. -> whether it was copied
-function copyRegularFile(src, dest) {
+// Copies the regular file `src` to `dest` without following a link at `src`; `beforeWrite()` runs once the entry is known
+// to be a regular file. -> whether it was copied
+function copyRegularFile(src, dest, beforeWrite) {
   let fd;
-  try { fd = fs.openSync(src, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)); } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK')) return false; // swapped for a link
+  try { fd = fs.openSync(src, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0)); } catch (err) {
+    if (err && (err.code === 'ELOOP' || err.code === 'EMLINK' || err.code === 'EISDIR')) return false; // swapped for a link or a directory
     throw err;
   }
   try {
     if (!fs.fstatSync(fd).isFile()) return false;
-    fs.writeFileSync(dest, fs.readFileSync(fd));
+    const bytes = fs.readFileSync(fd);
+    beforeWrite();
+    fs.writeFileSync(dest, bytes);
     return true;
   } finally { fs.closeSync(fd); }
 }
@@ -570,7 +575,7 @@ function copyRegularFile(src, dest) {
 function keepBuildStreams({ dir, itemDir, slug, number }) {
   try {
     let cp;
-    try { cp = checkpoint.readCheckpoint(itemDir); } catch (err) { throw new Error(`${path.join(itemDir, 'checkpoint.json')}: ${err && err.message}`); }
+    try { cp = checkpoint.readCheckpoint(itemDir); } catch (err) { throw new Error(`${itemDir}: ${err && err.message}`); }
     const run = cp ? runOf(cp.branch) : null;
     if (run === null) return { copied: 0, keptDir: null };
     const workers = path.join(itemDir, 'workers');
@@ -579,9 +584,10 @@ function keepBuildStreams({ dir, itemDir, slug, number }) {
     const keep = names.filter((n) => BUILD_STREAM.test(n) && fs.lstatSync(path.join(workers, n)).isFile());
     if (keep.length === 0) return { copied: 0, keptDir: null };
     const keptDir = path.join(dir, 'kept-streams', `${slug.split('/')[1]}-${number}-${run}`);
-    fs.mkdirSync(keptDir, { recursive: true });
+    let made = false;
+    const beforeWrite = () => { if (!made) { fs.mkdirSync(keptDir, { recursive: true }); made = true; } };
     let copied = 0;
-    for (const n of keep) if (copyRegularFile(path.join(workers, n), path.join(keptDir, n))) copied++;
+    for (const n of keep) if (copyRegularFile(path.join(workers, n), path.join(keptDir, n), beforeWrite)) copied++;
     return { copied, keptDir: copied > 0 ? keptDir : null };
   } catch (err) {
     return { failed: files.collapse(err && err.message, 200) };
