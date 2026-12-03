@@ -20,6 +20,7 @@ const post = require('../plugin/bin/lib/hooks/post-tool-use');
 const ctxLib = require('../plugin/bin/lib/hooks/context');
 const { sessionTmpRoot, sessionTmpPath } = require('../plugin/bin/lib/session-tmp');
 const { gitRepo, harnessWorktreeOf } = require('./helpers/git-fixtures');
+const { pidStartTime } = require('../plugin/bin/lib/run-liveness/process-probe');
 
 // The non-EnterWorktree rate-limit marker (#1333) lives under a real,
 // persistent OS tmp path keyed only by session id (sessionTmpRoot), the same
@@ -103,7 +104,9 @@ test('AC1.1/AC1.2: stampAdHocRunDir writes the owner block', () => {
     assert.strictEqual(owner.host, require('os').hostname());
     assert.strictEqual(owner.pid, process.pid);
     assert.strictEqual(owner.pidSource, 'env');
-    if (process.platform !== 'win32') assert.strictEqual(typeof owner.pidStartedAt, 'string');
+    // Compared with the probe's own answer, not required to be a string: the engine's test sandbox refuses to start the
+    // setuid `ps`, so both are null there (#6489). real-ps.test.js holds the cases that need a real start time.
+    assert.strictEqual(owner.pidStartedAt, pidStartTime(process.pid));
     assert.ok(!Number.isNaN(Date.parse(owner.heartbeatAt)));
 
     // A pid that is gone: a short child that has already exited.

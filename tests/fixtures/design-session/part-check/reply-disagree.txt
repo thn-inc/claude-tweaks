@@ -1,0 +1,17 @@
+FINDING
+PART: Event log
+AGAINST: storyboard
+WHERE: Interrupted run
+PART-SAYS: Event kinds are started, sent-back, interrupted.
+SOURCE-SAYS: The storyboard shows a single finished event with outcome: interrupted.
+SETTLE: source
+
+FINDING
+PART: Event log
+AGAINST: storyboard
+WHERE: Interrupted run
+PART-SAYS: Every event requires a rewritten field.
+SOURCE-SAYS: The interrupted event carries no rewritten field.
+SETTLE: source
+
+STATUS: DONE_WITH_CONCERNS

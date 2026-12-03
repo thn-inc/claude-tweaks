@@ -148,11 +148,34 @@ When `### Approved parts list (checked first)` (Step 1) exited 0, its JSON decid
 - **Other repositories' parts.** Parts in `filing.leftFor` are not filed: Step 9's summary lists each as left for that repository's run, which rewrites its own `symbolic` blockers. Parts in `filing.skipped` are already filed, by a sibling repository's earlier run, and are never filed again.
 - **The parent**, when Step 2.6 keeps one, carries `## Worth-it measure` followed by `measure` word for word (`record-creation.md`'s Parent record).
 
+### Part check (approved parts list)
+
+When `### Approved parts list (checked first)` exited 0, run this check in the main thread, after `record-creation-subissues.md`'s Risk flags pre-pass has drafted every unit's body, and before `### Blockers check`: the bodies it settles are the text the blockers check reads.
+
+1. **Units file.** Write it with the Write tool to its own session temp path, separate from the blockers check's units file: one `{name, risk, body, keyFiles}` entry per unit of `filing.file`, built as the blockers check's step 1 builds them, risk judged first. Add each part named in `filing.skipped` as a read-only unit `{name, body, filed}`: `filed` is its `owner/name#N` from `check-approval`'s `parts[].issue` (`filing.skipped` holds names only), and `body` is `gh issue view {N} --repo {owner/name} --json body -q .body`. A failed fetch leaves that unit out, and Step 9's summary names it.
+2. **Brief and reader.**
+
+   ```bash
+   node "${CLAUDE_PLUGIN_ROOT}/bin/design-session.js" brief --folder "{folder}" --reader part-check --units "{units file}"
+   ```
+
+   Exit 1 `no-storyboard` → the result line is `Part check: not run — no storyboard`; go on to the blockers check. Exit 1 `no-parts` (every unit is filed, or `filing.file` is empty) → the result line is `Part check: not run — no parts to check`; go on to the blockers check. Any other exit 1, or exit 2 → stop and show it. Otherwise resolve and dispatch one reader with the printed brief per `/claude-tweaks:design`'s `## Model`, a group of one, with `--session-dir "{folder}"`. A `limit` step-down is not asked here: record the gap without asking, the result line being `Part check: not run — readers used`, and go on to the blockers check.
+3. **Verdict.** Write the reply verbatim with the Write tool to a session temp file, then run:
+
+   ```bash
+   node "${CLAUDE_PLUGIN_ROOT}/bin/design-session.js" check-parts --folder "{folder}" --units "{units file}" --reply "{reply file}"
+   ```
+
+   Exit 1 `malformed-reply` → re-prompt the same agent once with `SendMessage`, using `_shared/subagent-output-contract.md`'s Re-prompt on violation text and the brief's output format, and run `check-parts` again. Still malformed → the result line is `Part check: not run — reply unusable`; tell the maintainer and go on. Exit 1 `reader-not-done` (the reader's status is `NEEDS_CONTEXT` or `BLOCKED`, whatever its findings say) → re-prompt the same agent once with `SendMessage`, then run `check-parts` again. Still not done → the result line is `Part check: not run — reader {status}`; tell the maintainer and go on to the blockers check. Any other exit 1 (`no-frame`, `no-parts`, `no-storyboard`, `symlink`) or exit 2 → stop and show it.
+4. **Settle.** Read each finding against its cited source yourself, and when `check-parts` printed `whereUnchecked: true` (the storyboard is not markdown) check each finding's `where` by hand too; its `settle` is the reader's recommendation, not a ruling. Drop a finding you judge a misreading, and list it with its reason in the summary. When the source answers a finding, rewrite this run's part body to agree with it; when the other side is a filed part, only this run's part changes. Put the rest in one batch table (`| # | Part | Against | Where | Part says | Source says | Recommended |`), a recommendation and its reason on every row, then one `AskUserQuestion`: `Apply all recommended (Recommended)` / `Override specific rows`. Write each answer into the part bodies and append it to `design.md`'s `## Decisions` (`by: maintainer`); when an answer departs from the storyboard, correct the storyboard's text too, which no digest covers. Never edit `design.md`'s `## Frame`, `## Approaches` or `## Parts`: `parts.js`'s approval digest covers those three, so an edit turns every later `check-approval` into `digest-mismatch`, on a step 10 resume or another repository's run. A departure from them is recorded in `## Decisions` only.
+5. **No human reachable.** Stage the batch as the blockers check's step 6 stages its question; every part a staged row names is held: created without `ready` whatever the blockers check then prints, `none — no blockers table` and `kept` included.
+6. **Result line.** `Part check: {checked} parts checked, {changed} changed, {asked} asked`: `{checked}` is `check-parts`' `checked`, which leaves filed units out, `{changed}` counts parts whose body changed, `{asked}` the rows put to the maintainer. Step 9's summary carries it. Write the blockers check's units file (`filing.file` units only, never a `filed` unit) from the settled bodies before the blockers check.
+
 ### Blockers check (approved parts list)
 
 When `### Approved parts list (checked first)` exited 0, run this check in the main thread, after `record-creation-subissues.md`'s Risk flags pre-pass has drafted every unit's body and key files, and before the first record is created. Judge every unit's risk first, per that file's Scoring; the create loop uses those risks unchanged. When Steps 3-9 are delegated, the handoff carries every unit's judged `risk`, and the delegated Step 3 takes it as written; the check itself runs before `mechanical-handoff.md`'s dispatch, right after the pre-pass, as the pre-pass itself does.
 
-1. **The call.** Write the units file with the Write tool to a session temp path: `[{name, risk, body, keyFiles: [{path, change}]}]`, one entry per unit. `risk` is the judged risk without its `risk:` prefix. `keyFiles` come from the unit's `### Key Files` bullets: `path` is the bullet's first backticked span, and `change` is `new` or `modify` by the text after the dash (`modify` when it says neither). Then run:
+1. **The call.** When the part check ran, use the units file its step 6 last wrote, from the part check's settled bodies. Otherwise write the units file with the Write tool to a session temp path: `[{name, risk, body, keyFiles: [{path, change}]}]`, one entry per unit. `risk` is the judged risk without its `risk:` prefix. `keyFiles` come from the unit's `### Key Files` bullets: `path` is the bullet's first backticked span, and `change` is `new` or `modify` by the text after the dash (`modify` when it says neither). Then run:
 
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/bin/design-session.js" check-blockers --folder "{folder}" --units "{units file}"

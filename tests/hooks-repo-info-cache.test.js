@@ -135,6 +135,76 @@ test('#5294: an edited global git config is re-asked', (t) => {
   }
 });
 
+const cfgKeyOf = (sig, p) => sig.configs.find(([q]) => q === p)[1];
+
+test('#6489: a null-device global config does not change the signature as the device is written to', {
+  skip: process.platform === 'win32' && 'the null device is not /dev/null on Windows',
+}, (t) => {
+  isolateRepoInfoCache(t);
+  const dir = gitRepo();
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' };
+  let tick = 0n;
+  const real = fs.statSync;
+  t.mock.method(fs, 'statSync', (p, opts) => {
+    const st = real(p, opts);
+    if (p === '/dev/null') Object.defineProperty(st, 'mtimeNs', { value: (tick += 1n) });
+    return st;
+  });
+  const a = repoSignature(dir, env);
+  const b = repoSignature(dir, env);
+  assert.ok(a && b);
+  assert.strictEqual(cfgKeyOf(a, '/dev/null'), 'null-device');
+  assert.deepStrictEqual(a, b);
+});
+
+test('#6489: a /dev/null that is not a character device keeps the ordinary key', {
+  skip: process.platform === 'win32' && 'the null device is not /dev/null on Windows',
+}, (t) => {
+  isolateRepoInfoCache(t);
+  const dir = gitRepo();
+  const real = fs.statSync;
+  t.mock.method(fs, 'statSync', (p, opts) => {
+    const st = real(p, opts);
+    if (p === '/dev/null') Object.defineProperty(st, 'isCharacterDevice', { value: () => false });
+    return st;
+  });
+  const sig = repoSignature(dir, { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' });
+  assert.match(cfgKeyOf(sig, '/dev/null'), /^\d+:\d+:\d+$/);
+});
+
+test('#6489: a regular-file global config keeps its stat key, and an edit changes the signature', (t) => {
+  isolateRepoInfoCache(t);
+  const dir = gitRepo();
+  const cfg = path.join(scratchDir('ct-ric-key-'), 'gitconfig');
+  fs.writeFileSync(cfg, '');
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: cfg };
+  const a = repoSignature(dir, env);
+  const st = fs.statSync(cfg, { bigint: true });
+  assert.strictEqual(cfgKeyOf(a, cfg), `${st.mtimeNs}:${st.size}:${st.ino}`);
+  fs.writeFileSync(cfg, '[user]\n\tname = x\n');
+  const b = repoSignature(dir, env);
+  assert.notDeepStrictEqual(a, b);
+});
+
+test('#6489: a missing global config stays "missing"', (t) => {
+  isolateRepoInfoCache(t);
+  const dir = gitRepo();
+  const cfg = path.join(scratchDir('ct-ric-miss-'), 'absent');
+  const sig = repoSignature(dir, { ...process.env, GIT_CONFIG_GLOBAL: cfg });
+  assert.strictEqual(cfgKeyOf(sig, cfg), 'missing');
+});
+
+test('#6489: a symlink to /dev/null at another path keeps the ordinary key', {
+  skip: process.platform === 'win32' && 'symlinks and the null device differ on Windows',
+}, (t) => {
+  isolateRepoInfoCache(t);
+  const dir = gitRepo();
+  const link = path.join(scratchDir('ct-ric-link-'), 'gitconfig');
+  fs.symlinkSync('/dev/null', link);
+  const sig = repoSignature(dir, { ...process.env, GIT_CONFIG_GLOBAL: link });
+  assert.match(cfgKeyOf(sig, link), /^\d+:\d+:\d+$/);
+});
+
 test('#5294: with HOME unset, an edited USERPROFILE .gitconfig is re-asked', (t) => {
   isolateRepoInfoCache(t);
   const main = gitRepo();

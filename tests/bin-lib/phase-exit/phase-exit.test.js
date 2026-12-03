@@ -706,7 +706,10 @@ test('worktree guard — a --worktree other than the active run\'s refuses the p
   assert.equal(events.length, 1);
   const { ts, ...rest } = events[0];
   assert.match(ts, /^\d{4}-\d{2}-\d{2}T/);
-  assert.deepEqual(rest, { type: 'wd-push-mismatch', expected, actual, command: `git -C ${wt} push origin ${BRANCH}` });
+  // The product caps the event's command: `command: `git -C ${wt} push origin ${runBranch}`.slice(0, 200)` (phase-exit.js).
+  // Compare to the capped form so a long temp directory cannot change the expected value.
+  assert.ok(rest.command.length <= 200, 'the product caps the command at 200 characters');
+  assert.deepEqual(rest, { type: 'wd-push-mismatch', expected, actual, command: `git -C ${wt} push origin ${BRANCH}`.slice(0, 200) });
   assert.deepEqual(entriesOf(runDir).map(stripTime), [
     EXIT_LINE('review'),
     `- AUTO — Phase-exit push: refused to push ${BRANCH} at review exit — --worktree ${actual} is not the run's worktree ${expected}. Reversibility: n/a.`,

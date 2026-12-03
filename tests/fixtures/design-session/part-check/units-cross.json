@@ -1,0 +1,15 @@
+[
+  {
+    "name": "Writer",
+    "body": "Deliverable: writes the event shape { kind, at, run }."
+  },
+  {
+    "name": "Reader",
+    "body": "Deliverable: reads the event shape { type, timestamp, run_id }."
+  },
+  {
+    "name": "Old",
+    "body": "Already filed: the event shape { kind, at, run }.",
+    "filed": "acme/tool#12"
+  }
+]

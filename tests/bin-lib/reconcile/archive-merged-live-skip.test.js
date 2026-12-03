@@ -5,13 +5,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { writeIdentity } = require('../../helpers/git-fixtures');
 const { archiveMerged } = require('../../../plugin/bin/lib/reconcile/archive-merged');
-const { pidStartTime } = require('../../../plugin/bin/lib/run-liveness/process-probe');
 
 const DAY = 24 * 60 * 60 * 1000;
 const LIVE = () => ({ verdict: 'live', evidence: [{ probe: 'owner-pid', result: 'positive', detail: 'alive' }] });
@@ -125,25 +123,6 @@ test('live skips adhoc-session-ended', () => {
   const dead = archiveMerged({ cwd: root, dryRun: true, runVerdict: UNKNOWN, liveness: () => 'dead' });
   assert.ok(dead.archived.includes(dir), `control: the sweep acts without the live skip, got ${JSON.stringify(dead)}`);
   const r = archiveMerged({ cwd: root, dryRun: true, runVerdict: LIVE, liveness: () => 'dead' });
-  assert.ok(!r.archived.includes(dir), JSON.stringify(r));
-  assert.equal(r.skipped.find((s) => s.runDir === dir).reason, 'live');
-});
-
-// The #3845 shape: stamped `interrupted` by a nested session's SessionEnd while
-// the owner process is still alive. Real probes — no runVerdict injection.
-test('a falsely interrupted run with a live owner pid is live and left by abandoned-interrupted', () => {
-  const { root } = repo();
-  const startedAt = pidStartTime(process.pid);
-  assert.ok(typeof startedAt === 'string' && startedAt, 'ps must report this process start time');
-  const old = new Date(Date.now() - 4 * DAY).toISOString();
-  const dir = runDir(root, '2026-10-01T000000-record-88', {
-    state: {
-      status: 'interrupted', lastEvent: 'session-end', sessionId: 'S1',
-      owner: { sessionId: 'S1', host: os.hostname(), pid: process.pid, pidSource: 'env', pidStartedAt: startedAt, heartbeatAt: old },
-    },
-  });
-  fs.writeFileSync(path.join(dir, 'events.jsonl'), `${JSON.stringify({ ts: old, type: 'session-end', sessionId: 'S1' })}\n`);
-  const r = archiveMerged({ cwd: root, dryRun: true, sessionId: null });
   assert.ok(!r.archived.includes(dir), JSON.stringify(r));
   assert.equal(r.skipped.find((s) => s.runDir === dir).reason, 'live');
 });
