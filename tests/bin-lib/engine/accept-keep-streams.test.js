@@ -1,43 +1,13 @@
 'use strict';
 // An item that ends at Accept keeps its Build streams (#6544), over the engine world (real git, fake GitHub). A sibling of
-// accept.test.js, which sits at the duration ceiling (tests/run-tests-shard.test.js); the world set-up below mirrors its own.
+// accept.test.js, which sits at the duration ceiling (tests/run-tests-shard.test.js); the world set-up is accept-fixture.js.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
-const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
-const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
-const accept = require(path.join(LIB, 'engine', 'accept'));
 const workspace = require(path.join(LIB, 'engine', 'workspace'));
-const { world, runWith, cardText } = require('./engine-world');
-
-const edit = () => ({
-  act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// the change\n'); },
-  card: cardText('done'),
-});
-const atAccept = (s, cp) => (checkpoint.phaseOf(cp) === 'accept' ? { end: 'at-accept' } : null);
-const writeCp = (w, patch) => fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), ...patch }));
-const run = (w, { ctx, deps } = {}) => accept.runAccept(makeState({ ctx: w.ctx(ctx), deps: w.deps(deps) }), w.cp(), {});
-const answer = (w, body) => w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body });
-
-// An item taken through Build, Test, Review and Merge for real, stopped where Accept begins, with its question asked.
-async function asked(t) {
-  const w = world(t, { labelsTrack: true, untilMerge: false, ghCap: 2000 });
-  w.queue.push(edit());
-  const r = await runWith(w, runItem, { deps: { beforeStep: atAccept } });
-  assert.ok(['merged', 'at-accept'].includes(r.end), JSON.stringify(r));
-  fs.appendFileSync(path.join(w.seed, 'src', 'a.js'), '// the change\n');
-  w.sh(w.seed, 'commit', '-am', 'Do a thing (#7)');
-  w.sh(w.seed, 'push', 'origin', 'trunk');
-  writeCp(w, { mergeCommit: w.sh(w.seed, 'rev-parse', 'HEAD') });
-  w.issues.get(7).state = 'CLOSED';
-  w.lines.length = 0;
-  await run(w);
-  assert.ok(w.cp().question, 'the question is asked');
-  return { w };
-}
+const { run, answer, asked } = require('./accept-fixture');
 
 const BUILD_STREAM = /^build-\d+-\d+\.(?:out|tally)\.jsonl$/;
 const streamsIn = (dir) => new Map(fs.readdirSync(dir).filter((n) => BUILD_STREAM.test(n)).map((n) => [n, fs.readFileSync(path.join(dir, n))]));
@@ -92,4 +62,13 @@ test('AC5.1: a kill after the copy and before the removal copies again on the ne
   assert.deepStrictEqual([...kept.keys()].sort(), [...source.keys()].sort());
   for (const [name, bytes] of source) assert.ok(kept.get(name).equals(bytes), name);
   assert.ok(!w.lines.some((l) => l.includes('could not be kept')), w.lines.join('\n'));
+});
+
+test('AC3.1: a copy that fails at Accept prints one line, still removes the folder and returns today\'s result', async (t) => {
+  const { w } = await asked(t);
+  fs.writeFileSync(path.join(w.dir, 'kept-streams'), 'in the way');
+  answer(w, '/answer accept');
+  assert.deepStrictEqual(await run(w), { end: 'accepted', reason: 'accept', text: 'accepted: the item is done' });
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.strictEqual(w.lines.filter((l) => l.includes('could not be kept')).length, 1, w.lines.join('\n'));
 });

@@ -1,0 +1,57 @@
+'use strict';
+// The world set-up the Accept station's suites share (accept.test.js, accept-keep-streams.test.js): an item taken through
+// Build, Test, Review and Merge for real and stopped where Accept begins. Not a `.test.js` name, so the runner does not run it.
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
+const accept = require(path.join(LIB, 'engine', 'accept'));
+const { world, runWith, cardText } = require('./engine-world');
+
+const edit = () => ({
+  act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// the change\n'); },
+  card: cardText('done'),
+});
+const atAccept = (s, cp) => (checkpoint.phaseOf(cp) === 'accept' ? { end: 'at-accept' } : null);
+const writeCp = (w, patch) => fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), ...patch }));
+const run = (w, { ctx, deps } = {}) => accept.runAccept(makeState({ ctx: w.ctx(ctx), deps: w.deps(deps) }), w.cp(), {});
+const answer = (w, body, { login = 'boss', type = 'User', ...rest } = {}) => {
+  const c = { number: 7, id: ++w.commentIds, login, type, body, ...rest };
+  w.comments.push(c);
+  return c;
+};
+
+// An item taken through Build, Test, Review and Merge for real, stopped where Accept begins; the squash is planted as a
+// real commit on trunk and recorded as the merge commit, and the issue is closed, as the merge leaves it.
+async function toAccept(t, opts = {}) {
+  const { reviewReply, ...worldOpts } = opts;
+  const w = world(t, { labelsTrack: true, untilMerge: false, ghCap: 2000, ...worldOpts });
+  w.queue.push(edit());
+  if (reviewReply) w.reviewQueue.push({ reply: reviewReply });
+  const r = await runWith(w, runItem, { deps: { beforeStep: atAccept } });
+  assert.ok(['merged', 'at-accept'].includes(r.end), JSON.stringify(r));
+  assert.strictEqual(w.overCap, false);
+  const l = w.cp().last;
+  assert.strictEqual(`${l.station} · ${l.step}`, 'merge · clean-up');
+  fs.appendFileSync(path.join(w.seed, 'src', 'a.js'), '// the change\n');
+  w.sh(w.seed, 'commit', '-am', 'Do a thing (#7)');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  const mergeCommit = w.sh(w.seed, 'rev-parse', 'HEAD');
+  writeCp(w, { mergeCommit });
+  w.issues.get(7).state = 'CLOSED';
+  w.lines.length = 0;
+  w.reads.length = 0; // Merge reads the issue's labels through github.issue; Accept never does
+  return { w, mergeCommit, sha7: mergeCommit.slice(0, 7) };
+}
+
+async function asked(t, opts) {
+  const got = await toAccept(t, opts);
+  await run(got.w);
+  assert.ok(got.w.cp().question, 'the question is asked');
+  return got;
+}
+
+module.exports = { edit, atAccept, writeCp, run, answer, toAccept, asked };

@@ -17,38 +17,9 @@ const { world, runWith, cardText } = require('./engine-world');
 
 const PR = 50;
 const MARK = '<!-- engine-accept';
-const edit = () => ({
-  act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// the change\n'); },
-  card: cardText('done'),
-});
-const atAccept = (s, cp) => (checkpoint.phaseOf(cp) === 'accept' ? { end: 'at-accept' } : null);
+const { edit, atAccept, writeCp, run, answer, toAccept, asked } = require('./accept-fixture');
 const questions = (w) => w.comments.filter((c) => c.body.includes(MARK));
 const helds = (w) => w.events().filter((e) => e.kind === 'held');
-const writeCp = (w, patch) => fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), ...patch }));
-const run = (w, { ctx, deps } = {}) => accept.runAccept(makeState({ ctx: w.ctx(ctx), deps: w.deps(deps) }), w.cp(), {});
-
-// An item taken through Build, Test, Review and Merge for real, stopped where Accept begins; the squash is planted as a
-// real commit on trunk and recorded as the merge commit, and the issue is closed, as the merge leaves it.
-async function toAccept(t, opts = {}) {
-  const { reviewReply, ...worldOpts } = opts;
-  const w = world(t, { labelsTrack: true, untilMerge: false, ghCap: 2000, ...worldOpts });
-  w.queue.push(edit());
-  if (reviewReply) w.reviewQueue.push({ reply: reviewReply });
-  const r = await runWith(w, runItem, { deps: { beforeStep: atAccept } });
-  assert.ok(['merged', 'at-accept'].includes(r.end), JSON.stringify(r));
-  assert.strictEqual(w.overCap, false);
-  const l = w.cp().last;
-  assert.strictEqual(`${l.station} · ${l.step}`, 'merge · clean-up');
-  fs.appendFileSync(path.join(w.seed, 'src', 'a.js'), '// the change\n');
-  w.sh(w.seed, 'commit', '-am', 'Do a thing (#7)');
-  w.sh(w.seed, 'push', 'origin', 'trunk');
-  const mergeCommit = w.sh(w.seed, 'rev-parse', 'HEAD');
-  writeCp(w, { mergeCommit });
-  w.issues.get(7).state = 'CLOSED';
-  w.lines.length = 0;
-  w.reads.length = 0; // Merge reads the issue's labels through github.issue; Accept never does
-  return { w, mergeCommit, sha7: mergeCommit.slice(0, 7) };
-}
 
 const ANSWER_BLOCK = [
   'Your verdict, as the first line of a comment on this issue:',
@@ -271,11 +242,6 @@ const AFTER = '2026-12-17T10:00:00Z';
 const BEFORE = '2026-12-16T10:00:00Z';
 const decideds = (w) => w.events().filter((e) => e.kind === 'decided');
 const replies = (w) => w.comments.filter((c) => c.login === 'engine-bot' && c.body.includes('<!-- engine-reply'));
-const answer = (w, body, { login = 'boss', type = 'User', ...rest } = {}) => {
-  const c = { number: 7, id: ++w.commentIds, login, type, body, ...rest };
-  w.comments.push(c);
-  return c;
-};
 // A label put on by someone: on the issue, and its `labeled` row on the issue's timeline.
 const labelled = (w, name, { login = 'boss', type = 'User', at = AFTER } = {}) => {
   w.issues.get(7).labels = [...w.issues.get(7).labels.filter((l) => l !== name), name];
@@ -283,13 +249,6 @@ const labelled = (w, name, { login = 'boss', type = 'User', at = AFTER } = {}) =
 };
 const labelWrites = (w, from = 0) => w.labels.slice(from).map((l) => [l.method, l.label]);
 const WAITING_OUT = { end: 'held', reason: 'accept', text: 'waiting at Accept for your answer on the issue', before: true };
-
-async function asked(t, opts) {
-  const got = await toAccept(t, opts);
-  await run(got.w);
-  assert.ok(got.w.cp().question, 'the question is asked');
-  return got;
-}
 
 test('AC2.1: accept sets accept:approved, replies one line and writes decided accept', async (t) => {
   const { w } = await asked(t);
