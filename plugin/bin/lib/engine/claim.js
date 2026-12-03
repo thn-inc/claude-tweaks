@@ -79,6 +79,81 @@ class GithubError extends Error {
   }
 }
 
+// Every call the engine makes to GitHub, by name: the permission of the six (ENGINE_PERMISSIONS) it needs and at what level.
+// `api(args, call)` and `gitEnv({ call })` take a key of this table; a name it does not hold is a CallNameError. A refusal
+// names the call, so the line says which one the six do not cover. `keychainOnly` marks the one call only the keychain path makes.
+const entry = (permission, level, keychainOnly) => Object.freeze({ permission, level, ...(keychainOnly ? { keychainOnly: true } : {}) });
+const CALL_PERMISSIONS = Object.freeze({
+  "read the engine's own account": entry('metadata', 'read', true),
+  'read an issue': entry('issues', 'read'),
+  'read the state of an issue': entry('issues', 'read'),
+  'list open issues': entry('issues', 'read'),
+  'read the grant history': entry('issues', 'read'),
+  'read the labels of an issue': entry('issues', 'read'),
+  'read the history of an issue': entry('issues', 'read'),
+  'read the comments of an issue': entry('issues', 'read'),
+  'list issues': entry('issues', 'read'),
+  'search issues': entry('issues', 'read'),
+  'file an issue': entry('issues', 'write'),
+  'comment on an issue': entry('issues', 'write'),
+  'add a label': entry('issues', 'write'),
+  'remove a label': entry('issues', 'write'),
+  'reopen an issue': entry('issues', 'write'),
+  'close an issue': entry('issues', 'write'),
+  'find an open pull request': entry('pull_requests', 'read'),
+  'find a merged pull request': entry('pull_requests', 'read'),
+  'read a pull request': entry('pull_requests', 'read'),
+  'list the files of a pull request': entry('pull_requests', 'read'),
+  'read the diff of a pull request': entry('pull_requests', 'read'),
+  'find the pull request of a commit': entry('pull_requests', 'read'),
+  'open a pull request': entry('pull_requests', 'write'),
+  'close a pull request': entry('pull_requests', 'write'),
+  'squash merge a pull request': entry('contents', 'write'),
+  'read the repository': entry('metadata', 'read'),
+  'read a file on a branch': entry('contents', 'read'),
+  'write a file on a branch': entry('contents', 'write'),
+  'list branches': entry('contents', 'read'),
+  'read a branch head': entry('contents', 'read'),
+  'create a branch': entry('contents', 'write'),
+  'delete a branch': entry('contents', 'write'),
+  'read the claim': entry('contents', 'read'),
+  'write the claim': entry('contents', 'write'),
+  'read the claims branch': entry('contents', 'read'),
+  'list releases': entry('contents', 'read'),
+  'compare two commits': entry('contents', 'read'),
+  'find the CI runs of a commit': entry('actions', 'read'),
+  'read the result of a named job': entry('actions', 'read'),
+  'read the output of a failing job': entry('actions', 'read'),
+  "read a commenter's permission": entry('metadata', 'read'),
+  'list the repositories a token sees': entry('metadata', 'read'),
+  'read a branch': entry('metadata', 'read'),
+  'read the rules of a branch': entry('metadata', 'read'),
+  'read a ruleset': entry('metadata', 'read'),
+  'git clone': entry('contents', 'read'),
+  'git fetch': entry('contents', 'read'),
+  'git ls-remote': entry('contents', 'read'),
+  'git push': entry('contents', 'write'),
+});
+const GIT_CALLS = Object.freeze(['git clone', 'git fetch', 'git ls-remote', 'git push']);
+
+class CallNameError extends Error {
+  constructor(call, detail = 'is not a call the engine\'s table holds') {
+    super(`call name ${oneLine(JSON.stringify(call))} ${detail}`);
+    this.name = 'CallNameError';
+  }
+}
+
+// Whether `actor` (a login, or { login }) is the engine itself, given the engine's own login `mine`. On the hub path GitHub
+// spells an app's one login three ways (`name[bot]`, `name`, `app/name`), so both are brought to `name`; the keychain path
+// is a user account, compared exactly.
+function isEngineLogin(mine, actor, source) {
+  const theirs = typeof actor === 'string' ? actor : (actor && typeof actor.login === 'string' ? actor.login : '');
+  if (typeof mine !== 'string' || mine === '' || theirs === '') return false;
+  if (source !== 'hub') return mine === theirs;
+  const bare = (l) => l.replace(/^app\//, '').replace(/\[bot\]$/, '');
+  return bare(mine) === bare(theirs);
+}
+
 // A run id for the engine's claim on issue `number`: `{ISO date}T{hhmmss}-engine-{number}` (UTC).
 function mintRunId(number, now) {
   const d = new Date(msOf(now));
@@ -141,7 +216,8 @@ const KEYCHAIN_READ = new WeakMap();
 // host: the repository's resolved host (required: 'github.com', 'acme.ghe.com' or a server's name); the token goes there only.
 // slug: the one repository this client calls (null: any, and on the hub path none). dir: the engine's folder, whose
 // github-identity.json picks the token on every call; null is the keychain, as before the hub.
-function createGithub({ exec: runTool = run, env = process.env, platform = process.platform, host, slug = null, dir = null, now = () => new Date() } = {}) {
+// onCall(call, outcome): told after every named call, outcome 'ok', 'refused' (NoCredentialError) or 'failed'.
+function createGithub({ exec: runTool = run, env = process.env, platform = process.platform, host, slug = null, dir = null, now = () => new Date(), onCall = () => {} } = {}) {
   if (typeof host !== 'string' || !HOST.test(host.trim())) throw new GithubError('host', `createGithub needs the repository's host (such as github.com), got ${oneLine(JSON.stringify(host))}`);
   host = host.trim();
   if (slug !== null) checkSlug(slug);
@@ -193,12 +269,33 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     return 'The token file already holds a newer one, which the next try uses.';
   }
 
-  function credentialRefusal({ status, picked, what }) {
+  // What GitHub says the refused call needs, as "statuses: read": the call replayed once with --include, which prints the
+  // response headers first. A refused call changed nothing on GitHub, so the replay is safe. No header, an empty one, or a
+  // replay that throws or succeeds: null.
+  function neededPermission(args) {
+    if (!Array.isArray(args)) return null;
+    const kept = [];
+    const given = args.map(String);
+    for (let i = 0; i < given.length; i++) {
+      if (given[i] === '--paginate' || given[i] === '--slurp') continue;
+      if (given[i] === '-q' || given[i] === '--jq') { i++; continue; }
+      kept.push(given[i]);
+    }
+    let r;
+    try { r = exchange(['--include', ...kept]); } catch { return null; }
+    if (r.ok) return null;
+    const m = /^x-accepted-github-permissions:[ \t]*(.*)$/im.exec(r.stdout);
+    const value = m ? m[1].replace(/=/g, ': ').trim() : '';
+    return value === '' ? null : value;
+  }
+
+  function credentialRefusal({ status, picked, what, args }) {
     const at = hhmm(isoOf(now()));
     if (picked.source !== 'hub') {
       return new NoCredentialError(null, { text: `GitHub refused the keychain's fixed token (${KEYCHAIN_SERVICE}) at ${at} (${status}). Store a token GitHub accepts there; the step is tried again once the engine has been started again.`, refused: true });
     }
     let text;
+    let defect = null;
     if (status === 401) {
       let removed = null;
       try { removed = identity.removeIfHolds(dir, { host, slug, token: picked.token }); } catch { /* the file stays; said below */ }
@@ -209,9 +306,13 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     } else if (picked.missing.length) {
       text = identity.missingText(slug, picked.missing);
     } else {
-      text = `GitHub refused a call the six permissions do not cover (403, ${oneLine(what)}). This is a defect of the engine: report it. The item waits at its checkpoint.`;
+      const needs = neededPermission(args);
+      defect = { call: oneLine(what), needs };
+      text = `GitHub refused a call the six permissions do not cover (403, ${oneLine(what)}${needs === null ? '' : `; GitHub says it needs ${oneLine(needs)}`}). This is a defect of the engine: report it. The item waits at its checkpoint.`;
     }
-    return new NoCredentialError(null, { text, agent: identity.agentWord(dir, slug, { now: now() }), failedExpiresAt: picked.expiresAt, refused: true });
+    const error = new NoCredentialError(null, { text, agent: identity.agentWord(dir, slug, { now: now() }), failedExpiresAt: picked.expiresAt, refused: true });
+    if (defect !== null) Object.assign(error, defect);
+    return error;
   }
 
   const token = () => pick().token;
@@ -227,7 +328,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   // `Blocked by owner/name#N`) goes through it, so on the hub path it carries that repository's token.
   function forSlug(other) {
     if (other === slug) return client;
-    if (!siblings.has(other)) siblings.set(other, createGithub({ exec: runTool, env, platform, host, slug: other, dir, now }));
+    if (!siblings.has(other)) siblings.set(other, createGithub({ exec: runTool, env, platform, host, slug: other, dir, now, onCall }));
     return siblings.get(other);
   }
 
@@ -244,11 +345,12 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   // maintainer's own credentials, and nothing prompts. Nothing in a config file or an argv. `remote: false` (a call that
   // reaches no remote) picks no token and carries none. The pick goes back with the env as its non-enumerable `picked`,
   // which no child sees: the client keeps none.
-  function gitEnv({ remote = true } = {}) {
+  function gitEnv({ remote = true, call } = {}) {
     const out = {};
     for (const [k, v] of Object.entries(cleanEnv())) if (!k.startsWith('GIT_')) out[k] = v;
     if (!remote) return { ...out, GIT_TERMINAL_PROMPT: '0' };
-    const picked = pick();
+    if (call !== undefined && !GIT_CALLS.includes(call)) throw new CallNameError(call, 'is not one of the git network calls');
+    const picked = { ...pick(), call };
     const e = {
       ...out,
       GIT_CONFIG_COUNT: '2',
@@ -275,18 +377,48 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   // gh's own line for the integration 403, on stderr only: stdout can carry an issue's own text.
   const integrationRefused = (r) => /^gh: .*Resource not accessible by integration/m.test(r.stderr);
 
+  // A name the table holds, or none (an unnamed call, for now): else CallNameError.
+  function named(call) {
+    if (call !== undefined && !Object.hasOwn(CALL_PERMISSIONS, call)) throw new CallNameError(call);
+  }
+
+  // A graphql answer whose error entry is exactly the integration refusal.
+  const forbiddenEntry = (stdout) => errorEntries(stdout).some((e) => e.type === 'FORBIDDEN' && e.message === 'Resource not accessible by integration');
+
+  // Runs `body`, then tells onCall how the named call `call` went (an unnamed one is not told).
+  function observed(call, body) {
+    let outcome = 'failed';
+    try {
+      const r = body();
+      outcome = r && (r.failure || r.status) ? 'failed' : 'ok';
+      return r;
+    } catch (err) {
+      if (err && err.name === 'NoCredentialError') outcome = 'refused';
+      throw err;
+    } finally {
+      if (call !== undefined) onCall(call, outcome);
+    }
+  }
+
+  const isGraphql = (args) => Array.isArray(args) && args.map(String).includes('graphql');
+
   // -> { stdout, failure, status, error? } as claim-store's defaultGhApi, through the injected exec. A 401 and the
   // integration 403 are not a value: they throw NoCredentialError.
-  function api(args) {
-    mustBeMine(repoOfArgs(args));
-    const r = exchange(args);
-    if (r.ok) return { stdout: r.stdout, failure: null, status: null };
-    const err = ghFailure(r);
-    const { failure, status } = classifyGhApiError(err);
-    // the 401 from gh's own line only: a GraphQL answer's stdout can quote an issue's text
-    if (classifyGhApiError({ ...err, stdout: '' }).status === 401) throw credentialRefusal({ status: 401, picked: r.picked });
-    if (integrationRefused(r)) throw credentialRefusal({ status: 403, picked: r.picked, what: args.map(String).find((a) => a.startsWith('repos/') || a.startsWith('/repos/')) || 'graphql' });
-    return { stdout: null, failure, status, error: ghErrorText(err) };
+  function api(args, call) {
+    named(call);
+    return observed(call, () => {
+      mustBeMine(repoOfArgs(args));
+      const r = exchange(args);
+      const forbidden = isGraphql(args) && forbiddenEntry(r.stdout);
+      if (r.ok && !forbidden) return { stdout: r.stdout, failure: null, status: null };
+      const err = ghFailure(r);
+      const { failure, status } = classifyGhApiError(err);
+      const what = call !== undefined ? call : args.map(String).find((a) => a.startsWith('repos/') || a.startsWith('/repos/')) || 'graphql';
+      // the 401 from gh's own line only: a GraphQL answer's stdout can quote an issue's text
+      if (!r.ok && classifyGhApiError({ ...err, stdout: '' }).status === 401) throw credentialRefusal({ status: 401, picked: r.picked, what, args });
+      if (forbidden || integrationRefused(r)) throw credentialRefusal({ status: 403, picked: r.picked, what, args });
+      return { stdout: null, failure, status, error: ghErrorText(err) };
+    });
   }
 
   // After a remote git call that failed (`env` is the gitEnv it ran with): git's authentication failure is GitHub's 401
@@ -301,8 +433,8 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
 
   const refused = (what, r) => new GithubError(what, oneLine(r.error || r.failure || `HTTP ${r.status}`), { status: r.status, failure: r.failure });
 
-  function must(what, args, { allow404 = false } = {}) {
-    const r = api(args);
+  function must(what, args, call, { allow404 = false } = {}) {
+    const r = api(args, call);
     if (allow404 && r.status === 404) return null;
     if (r.failure || r.status) throw refused(what, r);
     return r.stdout;
@@ -353,13 +485,18 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     mustBeMine(slug);
     const what = `issue ${slug}#${number}`;
     const [owner, name] = slug.split('/');
-    const r = exchange(['graphql', '-f', `query=${ISSUE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${Number(number)}`]);
+    return observed('read an issue', () => readIssue(number, what, owner, name));
+  }
+
+  function readIssue(number, what, owner, name) {
+    const args = ['graphql', '-f', `query=${ISSUE_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${Number(number)}`];
+    const r = exchange(args);
     if (!r.ok) {
       // the credential fault first: gh's 401 line (stdout left out, as issueFailure reads it), gh's integration line, or
       // an error entry that is exactly the integration 403
-      if (classifyGhApiError({ ...ghFailure(r), stdout: '' }).status === 401) throw credentialRefusal({ status: 401, picked: r.picked });
-      if (integrationRefused(r) || errorEntries(r.stdout).some((e) => e.type === 'FORBIDDEN' && e.message === 'Resource not accessible by integration')) {
-        throw credentialRefusal({ status: 403, picked: r.picked, what: 'graphql' });
+      if (classifyGhApiError({ ...ghFailure(r), stdout: '' }).status === 401) throw credentialRefusal({ status: 401, picked: r.picked, what: 'read an issue', args });
+      if (integrationRefused(r) || forbiddenEntry(r.stdout)) {
+        throw credentialRefusal({ status: 403, picked: r.picked, what: 'read an issue', args });
       }
       throw issueFailure(what, r);
     }
@@ -384,7 +521,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     checkSlug(slug);
     mustBeMine(slug);
     if (defaults.has(slug)) return defaults.get(slug);
-    const out = String(must(`default branch of ${slug}`, [`repos/${slug}`, '-q', '.default_branch'])).trim();
+    const out = String(must(`default branch of ${slug}`, [`repos/${slug}`, '-q', '.default_branch'], 'read the repository')).trim();
     if (!out) throw new GithubError(`default branch of ${slug}`, 'GitHub reported none');
     defaults.set(slug, out);
     return out;
@@ -399,7 +536,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       throw new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)');
     }
     const branch = defaultBranch(slug);
-    const out = must(what, [`repos/${slug}/contents/${encodePath(filePath)}?ref=${encodeURIComponent(branch)}`], { allow404: true });
+    const out = must(what, [`repos/${slug}/contents/${encodePath(filePath)}?ref=${encodeURIComponent(branch)}`], 'read a file on a branch', { allow404: true });
     if (out === null) return null;
     const j = parse(what, out);
     if (!j || j.type !== 'file') throw new GithubError(what, 'is not a file');
@@ -411,7 +548,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   function listBranches(slug, prefix) {
     checkSlug(slug);
     mustBeMine(slug);
-    const out = must(`branches of ${slug}`, [`repos/${slug}/git/matching-refs/heads/${encodePath(prefix)}`, '--paginate', '-q', '.[].ref']);
+    const out = must(`branches of ${slug}`, [`repos/${slug}/git/matching-refs/heads/${encodePath(prefix)}`, '--paginate', '-q', '.[].ref'], 'list branches');
     return String(out).split('\n').map((l) => l.trim()).filter(Boolean).map((r) => r.replace(/^refs\/heads\//, ''));
   }
 
@@ -422,13 +559,15 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     if (picked.login !== null) return picked.login;
     if (cachedLogin !== null) return cachedLogin;
     const what = 'the engine\'s own account';
-    const j = parse(what, must(what, ['user']));
+    const j = parse(what, must(what, ['user'], "read the engine's own account"));
     if (!j || typeof j.login !== 'string' || j.login === '') throw new GithubError(what, 'GitHub reported no login');
     cachedLogin = j.login;
     return cachedLogin;
   }
 
-  const client = { host, slug, token, source, api, gitEnv, checkGit, scrub, issue, defaultBranch, fileAtMain, listBranches, login, for: forSlug };
+  const isEngine = (actor) => isEngineLogin(login(), actor, source());
+
+  const client = { host, slug, token, source, api, gitEnv, checkGit, scrub, issue, defaultBranch, fileAtMain, listBranches, login, isEngine, for: forSlug };
   return client;
 }
 
@@ -443,12 +582,13 @@ function routeGithub({ host, make }) {
   return {
     host,
     token: () => forSlug(null).token(),
-    api: (args) => forSlug(repoOfArgs(args)).api(args),
+    api: (args, call) => forSlug(repoOfArgs(args)).api(args, call),
     issue: (slug, number) => forSlug(slug).issue(slug, number),
     defaultBranch: (slug) => forSlug(slug).defaultBranch(slug),
     fileAtMain: (slug, filePath) => forSlug(slug).fileAtMain(slug, filePath),
     listBranches: (slug, prefix) => forSlug(slug).listBranches(slug, prefix),
     login: (slug = null) => forSlug(slug).login(),
+    isEngine: (actor, slug = null) => forSlug(slug).isEngine(actor),
     scrub: scrubText,
     for: forSlug,
     gitEnv: () => { throw new GithubError('repository', 'a router has no working copy'); },
@@ -492,15 +632,36 @@ const KEYCHAIN_TEXT = Object.freeze({
 const failed = (r, { allow404 = false } = {}) => r.failure !== null || (r.status !== null && !(allow404 && r.status === 404));
 const why = (r) => oneLine(r.error || r.failure || `HTTP ${r.status}`);
 
+// The call name of each of claim-store's `ghApi` calls, which it makes with no name of its own: the adapter that gives its
+// ghApi the client's named `api`. A call it does not know is a CallNameError, never an unnamed call.
+function nameOf(args) {
+  const given = args.map(String);
+  const method = given.includes('--method') ? given[given.indexOf('--method') + 1].toUpperCase() : 'GET';
+  const p = (given.find((a) => /^\/?repos\//.test(a)) || '').replace(/^\//, '');
+  if (/\/contents\/claims\//.test(p)) return method === 'PUT' ? 'write the claim' : (method === 'GET' ? 'read the claim' : null);
+  if (/\/branches\/claims-registry(?:[?#]|$)/.test(p)) return 'read the claims branch';
+  if (/^repos\/[^/]+\/[^/]+$/.test(p) && given.includes('.default_branch')) return 'read the repository';
+  if (/\/git\/ref\/heads\//.test(p)) return 'read a branch head';
+  if (method === 'POST' && /\/git\/refs$/.test(p)) return 'create a branch';
+  return null;
+}
+function claimStoreApi(github) {
+  return (args) => {
+    const call = nameOf(args);
+    if (call === null) throw new CallNameError(args.map(String).join(' '), 'is not a call claim-store makes');
+    return github.api(args, call);
+  };
+}
+
 // Add the in-progress label; called at the claim and again at each resume of the item. -> { ok: true } | { ok: false, detail }
 function ensureLabel({ github, slug, number }) {
   checkSlug(slug);
-  const r = github.api(['--method', 'POST', `repos/${slug}/issues/${number}/labels`, '-f', `labels[]=${IN_PROGRESS_LABEL}`]);
+  const r = github.api(['--method', 'POST', `repos/${slug}/issues/${number}/labels`, '-f', `labels[]=${IN_PROGRESS_LABEL}`], 'add a label');
   return failed(r) ? { ok: false, detail: `label ${IN_PROGRESS_LABEL}: ${why(r)}` } : { ok: true };
 }
 
 function postComment({ github, slug, number, body }) {
-  const r = github.api(['--method', 'POST', `repos/${slug}/issues/${number}/comments`, '-f', `body=${body}`]);
+  const r = github.api(['--method', 'POST', `repos/${slug}/issues/${number}/comments`, '-f', `body=${body}`], 'comment on an issue');
   return failed(r) ? { ok: false, detail: `comment: ${why(r)}` } : { ok: true };
 }
 
@@ -521,7 +682,7 @@ const isMine = (blob, number, { host, machine }) => {
 // `unreadable` is a failed read (`transport: true`) or a blob that does not parse (a claim nobody may break).
 function readClaim({ github, slug, number, host, machine, now }) {
   checkSlug(slug);
-  const r = readClaimBlob({ ghApi: github.api }, slug, number);
+  const r = readClaimBlob({ ghApi: claimStoreApi(github) }, slug, number);
   if (r.failure) return { state: 'unreadable', transport: true, detail: `reading the claim failed (${oneLine(r.failure)})` };
   if (r.absent) return { state: 'absent', kind: 'absent', sha: null, content: null, detail: 'no claim' };
   const c = classifyClaimBlob(r.content, msOf(now));
@@ -546,7 +707,7 @@ function claimIssue({ github, slug, number, runId, now, host, machine }) {
   if (seen.state === 'foreign') return { ok: false, reason: 'claimed', detail: seen.detail };
   if (seen.state === 'unreadable') return { ok: false, reason: seen.transport ? 'transport' : 'claimed', detail: seen.detail };
   const payload = claimPayload({ issueNumber: number, runId, ttlHours: ENGINE_CLAIM_TTL_HOURS, host, machine, owner, repo, now: t });
-  const deps = { ghApi: github.api };
+  const deps = { ghApi: claimStoreApi(github) };
   const write = () => writeClaimBlob(deps, slug, number, {
     content: payload.fileContent,
     sha: seen.kind === 'absent' ? undefined : seen.sha,
@@ -581,7 +742,7 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
   try {
     checkSlug(slug);
     const [owner, repo] = slug.split('/');
-    const r = readClaimBlob({ ghApi: github.api }, slug, number);
+    const r = readClaimBlob({ ghApi: claimStoreApi(github) }, slug, number);
     if (r.failure) return stuck(`reading the claim failed (${oneLine(r.failure)})`);
     const problems = [];
     if (!r.absent) {
@@ -591,13 +752,13 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
       if (blob.released !== true) {
         if (!isMine(blob, number, { host, machine })) return stuck(`the claim is not the engine's (run ${oneLine(blob.runId)})`);
         const p = releasePayload({ issueNumber: number, runId, reason, owner, repo, now: msOf(now) });
-        const w = writeClaimBlob({ ghApi: github.api }, slug, number, { content: p.tombstoneContent, sha: r.sha, expectedContent: r.content, message: `Release #${number} for ${runId}` });
+        const w = writeClaimBlob({ ghApi: claimStoreApi(github) }, slug, number, { content: p.tombstoneContent, sha: r.sha, expectedContent: r.content, message: `Release #${number} for ${runId}` });
         if (!w.ok) return stuck(w.conflict ? 'the claim changed under the release' : `writing the tombstone failed (${oneLine(w.failure || 'unknown')})`);
         const c = postComment({ github, slug, number, body: p.commentBody });
         if (!c.ok) problems.push(c.detail);
       }
     }
-    const d = github.api(['--method', 'DELETE', `repos/${slug}/issues/${number}/labels/${encodeURIComponent(IN_PROGRESS_LABEL)}`]);
+    const d = github.api(['--method', 'DELETE', `repos/${slug}/issues/${number}/labels/${encodeURIComponent(IN_PROGRESS_LABEL)}`], 'remove a label');
     if (failed(d, { allow404: true })) problems.push(`label ${IN_PROGRESS_LABEL}: ${why(d)}`);
     return problems.length ? { ok: true, labelFailed: problems.join('; ') } : { ok: true };
   } catch (err) {
@@ -607,6 +768,6 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
 }
 
 module.exports = {
-  ENGINE_RUN_ID, ENGINE_CLAIM_TTL_HOURS, KEYCHAIN_SERVICE, KEYCHAIN_TEXT, IN_PROGRESS_LABEL,
+  CALL_PERMISSIONS, CallNameError, isEngineLogin, claimStoreApi, ENGINE_RUN_ID, ENGINE_CLAIM_TTL_HOURS, KEYCHAIN_SERVICE, KEYCHAIN_TEXT, IN_PROGRESS_LABEL,
   NoCredentialError, GithubError, checkSlug, encodePath, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
 };

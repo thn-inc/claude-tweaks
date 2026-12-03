@@ -137,7 +137,7 @@ test('check.js takes exactly parseFlatLines and resolveValue from policy-schema,
 test('claim.js hands claim-store its injected ghApi and never names defaultGhApi', () => {
   const kept = stripComments(readText(path.join(ENGINE_DIR, 'claim.js')));
   assert.ok(!/defaultGhApi/.test(kept));
-  assert.ok(/ghApi:\s*github\.api/.test(kept));
+  assert.ok(/ghApi:\s*claimStoreApi\(github\)/.test(kept)); // the injected client's api, named call by call
   assert.ok(!/gitRunner/.test(kept));
 });
 
