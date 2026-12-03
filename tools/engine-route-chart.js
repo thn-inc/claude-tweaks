@@ -17,8 +17,13 @@ const ROOT = path.join(__dirname, '..');
 const DEFAULT_OUT = path.join(ROOT, 'docs', 'engine-route.md');
 const USAGE = 'usage: node tools/engine-route-chart.js [--out <file>]';
 
-const safe = (text) => String(text).replace(/[^A-Za-z0-9_]/g, '_');
-const nodeId = (station, step) => `${safe(station)}__${safe(step)}`;
+function safe(text) {
+  return String(text).replace(/[^A-Za-z0-9_]/g, '_');
+}
+
+function nodeId(station, step) {
+  return `${safe(station)}__${safe(step)}`;
+}
 
 // Route order first (every route in key order, unseen stations appended), then the stations no route names.
 function stationOrder(proc) {
@@ -70,13 +75,15 @@ function renderRouteChart(proc) {
       const from = proc.stations[route[i - 1]];
       const to = proc.stations[route[i]];
       if (!from || !to || !from.length || !to.length) continue;
-      const key = `${nodeId(route[i - 1], from[from.length - 1].step)} ${nodeId(route[i], to[0].step)}`;
-      between.set(key, [...(between.get(key) || []), name]);
+      const fromId = nodeId(route[i - 1], from[from.length - 1].step);
+      const toId = nodeId(route[i], to[0].step);
+      const key = `${fromId} ${toId}`;
+      if (!between.has(key)) between.set(key, { fromId, toId, names: [] });
+      between.get(key).names.push(name);
     }
   }
-  for (const [key, names] of between) {
-    const [from, to] = key.split(' ');
-    edges.push(`  ${from} ${labelled ? `-- ${names.join(', ')} -->` : '-->'} ${to}`);
+  for (const { fromId, toId, names } of between.values()) {
+    edges.push(`  ${fromId} ${labelled ? `-- ${names.join(', ')} -->` : '-->'} ${toId}`);
   }
   return [
     '# The engine route',

@@ -13,7 +13,15 @@ const { loadProcess, validateProcess } = require(path.join(ROOT, 'plugin', 'bin'
 const { renderRouteChart, nodeId } = require(path.join(ROOT, 'tools', 'engine-route-chart'));
 
 const PROCESS_FILE = path.join(ROOT, 'plugin', 'engine', 'process.json');
-const steps = (proc) => Object.entries(proc.stations).flatMap(([station, list]) => list.map((s) => ({ station, ...s })));
+const CLI = path.join(ROOT, 'tools', 'engine-route-chart.js');
+
+function steps(proc) {
+  return Object.entries(proc.stations).flatMap(([station, list]) => list.map((s) => ({ station, ...s })));
+}
+
+function runCli(...args) {
+  return cp.spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
+}
 
 test('docs/engine-route.md matches the process data', () => {
   const committed = readText(path.join(ROOT, 'docs', 'engine-route.md'));
@@ -83,14 +91,14 @@ test('the CLI with --out writes there and leaves process.json byte-identical', (
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'route-chart-'));
   try {
     const out = path.join(dir, 'chart.md');
-    const res = cp.spawnSync(process.execPath, [path.join(ROOT, 'tools', 'engine-route-chart.js'), '--out', out], { encoding: 'utf8' });
+    const res = runCli('--out', out);
     assert.strictEqual(res.status, 0, res.stderr);
     assert.strictEqual(fs.readFileSync(out, 'utf8'), renderRouteChart(loadProcess()));
     const again = path.join(dir, 'chart-again.md');
-    assert.strictEqual(cp.spawnSync(process.execPath, [path.join(ROOT, 'tools', 'engine-route-chart.js'), '--out', again], { encoding: 'utf8' }).status, 0);
+    assert.strictEqual(runCli('--out', again).status, 0);
     assert.ok(fs.readFileSync(out).equals(fs.readFileSync(again)), 'a second run writes byte-identical output');
     assert.ok(before.equals(fs.readFileSync(PROCESS_FILE)));
-    assert.strictEqual(cp.spawnSync(process.execPath, [path.join(ROOT, 'tools', 'engine-route-chart.js'), '--bogus'], { encoding: 'utf8' }).status, 2);
+    assert.strictEqual(runCli('--bogus').status, 2);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
