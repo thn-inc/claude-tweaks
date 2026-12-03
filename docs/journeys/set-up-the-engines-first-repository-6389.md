@@ -8,6 +8,7 @@ files:
   - plugin/bin/lib/engine/conventions.js
   - plugin/bin/lib/engine/baseline.js
   - plugin/bin/lib/engine/identity.js
+  - plugin/bin/lib/timing/transcript.js
   - tools/engine-baseline.js
 ---
 
@@ -59,11 +60,13 @@ files:
   - From a linked worktree, it reads the main checkout's archive, never a copy.
   - `baseline.json` stays on the machine and is never committed.
   - A session of several record runs is split by working folder, and the pool of entries under no run's worktree is shared equally. An `{ts}-adhoc-standalone` directory the hooks opened in the session leaves its runs out as `shared-session` only when its events show a commit outside every record run's worktree or cannot be read.
+  - Each record in `baseline.json` lists its own attributed points and its share of the unattributed points apart, with their sum, which is what the median uses. The share shows how much of a record's cost is the drain's own work.
   - A `baseline.json` written before the counting rule last changed fails its check: `engine report` prints `baseline: baseline.json is not valid (rule must be the counting rule); the bar is not readable` until the command is run again.
 - **Red flags:**
   - A record counted although an ad-hoc run of its session committed outside every record run's worktree, or although one of its session's record runs was run from another session's transcript.
   - No record counted, every run left out as `shared-session`: an ad-hoc directory committed outside every record run's worktree, or a run's work sits in another session's transcript.
   - A median printed with no records.
+  - A record counted alone in its session but left out as `nothing-attributed` or `no-worktree`: those reasons apply only to a session of two or more record runs.
 
 ### 4. Switch the loop on — `.claude-tweaks/project-card.yml`
 - **URL:** a pull request that changes `engine:` and `merge-grants-from:` on the card
@@ -87,3 +90,4 @@ files:
 - Updated at wrap-up of #6455 (run `2026-12-02T063040-record-6455`), which made the loop refuse a fixed token whose login has admin rights in the repository: step 1 now says what such a grant meets if it is not fixed.
 - Updated during the build of #6457 (run `2026-12-02T142023-spec-6457`), which added the hub as the other identity: step 1 points to `engine identity hub`, and step 4 says what a repository's first `engine check` or `engine once` prints and waits for.
 - Updated during the build of #6488 (run `2026-12-02T181452-record-6488`), which stopped a session's own ad-hoc directories from marking it as shared: step 3 now says which directories count.
+- Updated during the build of #6500 (run `2026-12-03T041245-record-6500`), which splits a shared session between its record runs by working folder: step 3 now says how a session's tokens are shared out and what each record lists. Its real-input baseline run counted 30 records.
