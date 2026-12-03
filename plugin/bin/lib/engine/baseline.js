@@ -36,7 +36,8 @@ const RULE = 'The thirty most recently merged size:low records that v6\'s sessio
   + 'of such a session with no worktree is left out as no-worktree, one with no entry of its own as '
   + 'nothing-attributed, and all of its runs as shared-session when one of them was run from another session\'s '
   + 'transcript. A session\'s runs are also left out as shared-session when an ad-hoc standalone run opened in the '
-  + 'session committed outside every record run\'s worktree or its events cannot be read.';
+  + 'session committed outside every record run\'s worktree or its events cannot be read, and a run is left out as '
+  + 'shared-session when its second session id is named by another directory.';
 const SIZE_LABEL = 'size:low';
 const MAX_RECORDS = 30;
 const THIN_BELOW = 10;
@@ -213,9 +214,12 @@ function addRow(out, row) {
 function attribute(rows, runs) {
   const byRun = new Map(runs.map((r) => [r.runId, {}]));
   const unattributed = {};
+  // A worktree's depth is its resolved path's length: every holder of a row contains the same cwd, so the holders lie
+  // on one chain of nested folders and the longest path is the deepest.
   const held = runs.filter((r) => isAbsPath(r.worktree)).map((r) => ({ runId: r.runId, worktree: r.worktree, depth: path.resolve(r.worktree).length }));
   for (const row of rows) {
     const holders = isAbsPath(row.cwd) ? held.filter((r) => isPathContained(row.cwd, r.worktree, { orEqual: true })) : [];
+    // With no holder, Math.max() is -Infinity, no run matches it, and the row goes to the pool.
     const deepest = Math.max(...holders.map((r) => r.depth));
     const at = holders.filter((r) => r.depth === deepest);
     addRow(at.length === 1 ? byRun.get(at[0].runId) : unattributed, row);
@@ -325,29 +329,32 @@ async function computeBaseline({ archiveDir, configDirs, weights, runner, now = 
   }
   qualifying.sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : a.mergedAt > b.mergedAt ? -1 : 0));
   const records = [];
-  // A session is read once, whatever number of its runs is counted: sessionId -> { rows } or { failed: true }.
+  // A session is read and attributed once, whatever number of its runs is counted: sessionId -> { byRun, unattributed }
+  // or { failed: true }. Every kept run of a session carries the same members, so one attribution serves them all, and
+  // only its token sums are kept, never the rows: a drain session's rows run to hundreds of thousands.
   const sessions = new Map();
-  const rowsOf = async (q) => {
+  const attributionOf = async (q) => {
     if (!sessions.has(q.sessionId)) {
+      const rows = [];
       try {
-        const rows = [];
         for (const file of [q.transcript, ...agentFiles(subagentsDirFor(q.transcript))]) {
           // A loop, not a spread: spreading a very large transcript's rows throws RangeError, which the catch below
           // would misreport as an unreadable transcript.
           for (const r of await readUsage(file, { keepCwd: true })) rows.push(r);
         }
-        sessions.set(q.sessionId, { rows });
       } catch {
         sessions.set(q.sessionId, { failed: true });
+        return sessions.get(q.sessionId);
       }
+      sessions.set(q.sessionId, attribute(rows, q.members));
     }
     return sessions.get(q.sessionId);
   };
   for (const q of qualifying) {
     if (records.length >= MAX_RECORDS) { skip(q.record, 'over-cap'); continue; }
-    const read = await rowsOf(q);
+    const read = await attributionOf(q);
     if (read.failed) { skip(q.record, 'unreadable-transcript'); continue; }
-    const { byRun, unattributed: unattributedTokens } = attribute(read.rows, q.members);
+    const { byRun, unattributed: unattributedTokens } = read;
     const tokens = byRun.get(q.runId);
     const sessionRuns = q.members.length;
     if (sessionRuns > 1 && !Object.keys(tokens).length) { skip(q.record, 'nothing-attributed'); continue; }

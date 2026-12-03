@@ -329,6 +329,24 @@ test('two record runs in one session are both kept, with and without an ad-hoc d
   }
 });
 
+test('an ad-hoc directory that committed outside every record run\'s worktree, or cannot be read, leaves both runs of a two-run session out as shared-session', async () => {
+  const cases = [
+    ['commit outside both worktrees', [commit(path.join(path.dirname(OWN), 'record-3'))]],
+    ['an events.jsonl that is a directory', 'dir'],
+  ];
+  for (const [label, events] of cases) {
+    const w = world();
+    w.addQualifying(9, { mergedAt: day(9) });
+    w.addRun('2026-11-01T000000-record-1', { sessionId: 's', pr: 101, extra: { worktreeAtClose: OWN } });
+    w.addRun('2026-11-02T000000-record-2', { sessionId: 's', pr: 102, extra: { worktreeAtClose: path.join(path.dirname(OWN), 'record-2') } });
+    addAdhoc(w, 's', { events });
+    assert.deepStrictEqual(kept(w), [9], label);
+    const io = w.io();
+    assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+    assert.deepStrictEqual(w.written().skipped, [{ record: 1, reason: 'shared-session' }, { record: 2, reason: 'shared-session' }], label);
+  }
+});
+
 test('a same-session tidy, release or dispatch directory is the session\'s own work; a record-N standalone one is a second run', async () => {
   for (const name of ['tidy-standalone', 'release-standalone', 'dispatch-standalone', 'record-5-standalone']) {
     const w = world();
@@ -926,6 +944,19 @@ test('an unweighted model\'s tokens are listed and add no points', async () => {
   assert.deepStrictEqual(Object.keys(rec.unattributedTokens).sort(), ['haiku', 'opus']);
   assert.deepStrictEqual(rec.unweighted, ['haiku']);
   assert.strictEqual(rec.points, 1.35);
+});
+
+test('an unweighted model\'s tokens in a run\'s own worktree are listed and add no points', async () => {
+  const w = world();
+  addDrain(w, [5, 6], [
+    line('a', 'claude-opus-5-5', [0, 1000000, 0, 0], drainWt(w, 5)),
+    line('b', 'claude-haiku-5-5', [0, 2000000, 0, 0], drainWt(w, 5)),
+    line('c', 'claude-opus-5-5', [0, 1, 0, 0], drainWt(w, 6)),
+  ]);
+  const { rec } = await baselineOf(w);
+  assert.deepStrictEqual(rec(5).unattributedTokens, {});
+  assert.deepStrictEqual(rec(5).unweighted, ['haiku']);
+  assert.strictEqual(rec(5).points, pointsOf(opusOut(1000000), WEIGHTS));
 });
 
 test('model ids key by their family word for opus, sonnet, haiku and fable, and by the full id otherwise', () => {
