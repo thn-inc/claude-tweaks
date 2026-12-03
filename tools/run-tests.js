@@ -46,7 +46,9 @@
 // run — impact-selected, whole suite, `--full`, `--files-from`, file operands or a shard (the exclusion
 // comes first, so shards slice what is left). The list is the `--files-from` format (one repo-relative
 // `*.test.js` path per line) plus `#` comment lines; a missing file, a non-test entry or a path outside the
-// checkout exits 1. One stderr line names how many files it left out; when none is left the run exits 0
+// checkout exits 1. The flag may be given more than once: each list is read and checked on its own (the exit-1
+// message names the broken one) and the stderr line names them joined by ", ". One stderr line names how many
+// files it left out; when none is left the run exits 0
 // without taking a slot. A run with a list passes the explicit file list to `node --test` on every platform,
 // so on Windows an excluding run whose file list overflows the command line exits 1 rather than falling back
 // to the full suite: `node --test` root globs cannot leave a file out, and the engine runs test commands only
@@ -563,9 +565,9 @@ function finishRecording(out, pid, { signalled }) {
   return `run-tests.js: ${out} left unchanged — ${signalled ? 'the run was interrupted' : 'the durations reporter wrote nothing'}`;
 }
 
-// Pulls `--shard <v>` / `--shard=<v>`, `--record-durations <path>`, `--exclude-from <path>` and `--full`
-// out of argv. Returns the remaining arguments with the three values (null when absent) and `full` (a
-// boolean). Throws on a flag with no value.
+// Pulls `--shard <v>` / `--shard=<v>`, `--record-durations <path>`, `--exclude-from <path>` (repeatable) and
+// `--full` out of argv. Returns the remaining arguments with the values (null when absent; `excludeFrom` is
+// an array of the lists in the order given) and `full` (a boolean). Throws on a flag with no value.
 function extractRunFlags(argv) {
   const rest = [];
   let shard = null;
@@ -579,13 +581,14 @@ function extractRunFlags(argv) {
     } else if (arg.startsWith('--shard=')) {
       shard = arg.slice('--shard='.length);
     } else if (arg.startsWith('--exclude-from=')) {
-      excludeFrom = arg.slice('--exclude-from='.length);
-      if (excludeFrom === '') throw new Error('--exclude-from needs a value');
+      const value = arg.slice('--exclude-from='.length);
+      if (value === '') throw new Error('--exclude-from needs a value');
+      (excludeFrom = excludeFrom || []).push(value);
     } else if (arg === '--shard' || arg === '--record-durations' || arg === '--exclude-from') {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
       if (arg === '--shard') shard = value;
-      else if (arg === '--exclude-from') excludeFrom = value;
+      else if (arg === '--exclude-from') (excludeFrom = excludeFrom || []).push(value);
       else recordDurations = value;
       i += 1;
     } else {
@@ -882,7 +885,8 @@ if (require.main === module) {
   // --exclude-from (#6453): the list is read and checked before impact selection (and before any file set is
   // built), so a broken list exits 1 on every path, including a bare run whose selection finds nothing.
   let excludedEntries = [];
-  if (excludeFrom !== null) {
+  const excludeLabel = excludeFrom === null ? null : excludeFrom.join(', ');
+  for (const listPath of excludeFrom || []) {
     try {
       const isListed = (entry) => {
         try {
@@ -891,10 +895,10 @@ if (require.main === module) {
           return false;
         }
       };
-      excludedEntries = readExcludeList(fs.readFileSync(excludeFrom, 'utf8'), { exists: isListed })
-        .map((entry) => path.relative(REPO_ROOT, path.resolve(REPO_ROOT, entry)));
+      excludedEntries.push(...readExcludeList(fs.readFileSync(listPath, 'utf8'), { exists: isListed })
+        .map((entry) => path.relative(REPO_ROOT, path.resolve(REPO_ROOT, entry))));
     } catch (err) {
-      console.error(`run-tests.js: --exclude-from ${excludeFrom}: ${err.message}`);
+      console.error(`run-tests.js: --exclude-from ${listPath}: ${err.message}`);
       process.exit(1);
     }
   }
@@ -958,7 +962,7 @@ if (require.main === module) {
   // The exclusion applies to whatever file set the mode above produced, before a shard slices it and
   // before any slot is taken.
   {
-    const excluded = excludeRunFiles({ files, excludeFrom, readList: () => excludedEntries, log: (line) => console.error(line) });
+    const excluded = excludeRunFiles({ files, excludeFrom: excludeLabel, readList: () => excludedEntries, log: (line) => console.error(line) });
     files = excluded.files;
     if (excluded.empty) process.exit(0);
   }
@@ -1001,7 +1005,7 @@ if (require.main === module) {
       const tooLong = subsetFallbackReason(process.execPath, testArgs, { platform: process.platform });
       if (tooLong) throw new Error(`--shard ${shard.index}/${shard.total}: ${tooLong}; use more shards`);
     } else if (excludeFrom !== null) {
-      const refusal = excludingArgsTooLong(process.execPath, testArgs, { platform: process.platform, excludeFrom });
+      const refusal = excludingArgsTooLong(process.execPath, testArgs, { platform: process.platform, excludeFrom: excludeLabel });
       if (refusal) throw new Error(refusal);
     }
     if (recordDurations !== null) {

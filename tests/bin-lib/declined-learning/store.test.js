@@ -460,10 +460,11 @@ test('#4360 outside a git repository storePath() stays the relative path and rec
 // Windows refuses to remove a directory that is a process's cwd (EBUSY/EPERM), so the removal in the
 // child below cannot happen there; the case is POSIX-only.
 test('#4360 a process whose cwd was deleted keeps the relative path and degrades open on read', { skip: process.platform === 'win32' }, () => {
-  // Outside the checkout, and not under the per-user temp dir on darwin. Observed on darwin:
-  // process.cwd() on a deleted cwd under /var/folders (os.tmpdir()) blocked instead of throwing
-  // ENOENT, while the same call threw ENOENT under /private/tmp.
-  const base = process.platform === 'darwin' ? '/private/tmp' : os.tmpdir();
+  // Outside the checkout, under the temp dir the run was given. An earlier darwin quirk (process.cwd()
+  // blocking instead of throwing under /var/folders) did not reproduce on Node 20, 22 or 26 outside
+  // the sandbox, and process.cwd() threw ENOENT inside it too. The precondition throw in the child
+  // below still proves the cwd is gone.
+  const base = os.tmpdir();
   const doomed = fs.realpathSync(fs.mkdtempSync(path.join(base, 'declined-store-gone-')));
   try {
     // chdir clears Node's cached cwd, so the removal below is observed by process.cwd().
