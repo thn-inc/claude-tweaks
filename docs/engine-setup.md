@@ -181,6 +181,16 @@ Then follow `docs/journeys/prove-the-engine-sandbox-again-6383.md`. Start the en
 
 A machine with neither a hub identity nor a keychain item has no token to read. The loop makes no try there and runs as usual.
 
+## The account each worker runs under
+
+With `cc-router` on the engine's `PATH` when the engine starts, the engine runs `cc-router engine account --model <the step's model>` before each worker step (Build, Review and the old merge check) and starts the worker with `CLAUDE_CONFIG_DIR` set to the folder it prints. The step's events, its tally and `engine status` name that account. The engine does not read `allowance.json` on this path, and it never picks another account itself: exit 3 is a `tokens` wait carrying cc-router's reason, and any other failure is a `setup` wait that names it.
+
+The engine looks for `cc-router` once, at its start. Installing it while the engine runs is noticed at the next engine start. Removing it while the engine runs leaves each step waiting with "no longer on the engine's PATH".
+
+Without `cc-router`, workers run under the account the engine was started under, and the `allowance.json` check applies as before.
+
+`engine status` says `account picked per step · last step: {account}` on the first path, judged by `cc-router` on the status command's own `PATH`.
+
 ## The first day
 
 The steps in order. Each can be checked before the next.
