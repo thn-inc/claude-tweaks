@@ -3,6 +3,7 @@ files:
   - plugin/bin/engine.js
   - plugin/bin/lib/engine/report.js
   - plugin/bin/lib/engine/baseline.js
+  - plugin/bin/lib/engine/period.js
   - tests/bin-lib/engine/report.test.js
   - tests/bin-lib/engine/fixtures/report-expected.txt
 ---
@@ -22,6 +23,7 @@ files:
 - **Should feel:** settled. These are counts the events already hold, not judgments.
 - **Should understand:**
   - The period starts at the first item the loop took by itself. Items the maintainer named with `engine once #N` never count toward the 20.
+  - After an `engine period another` answer, the items count from the first loop item after that answer.
   - With no loop item yet, the first line is `the loop has taken no item yet`, the header's counts are left out, and the median reads `—`. The baseline and the bar still print when `baseline.json` is there.
 - **Red flags:**
   - Any argument other than none: it prints `usage: engine report` and exits 2.
@@ -53,12 +55,14 @@ files:
   - Dearest item and dearest single step, worker starts per merged item, trips back by reason.
   - Points by kind of token, context written again, first turn of a worker.
   - Accepted without a change, held for a gap.
-  - Old merge check: `not run yet` until the period ends.
+  - Old merge check: `not run yet: it is run once, when the period ends` until the period ends. Afterwards it shows `{h} of {n} would have gone to you` (with `· {k} not judged` when any verdict is missing), followed by `of those, not raised by Review` listing the items Review's readings did not raise, or `none`.
+  - The driver stays: shown only when the recorded admission comparison names items the engine would not take.
 - **Should feel:** sober. A guard has no pass line of its own. It is read with the bar.
 - **Should understand:**
   - Total spend counts every worker and every try, held and stopped items included, and names their spend when there is any.
   - The time split counts every moment once, in the first class that holds: paused, working, waiting for tokens, waiting for you, nothing to take.
 - **Red flags:**
+  - An invalid `merge-check-verdicts.json`, `admission-comparison.json` or `period.json` that is not named as `… is not valid (…)`.
   - A time split that hides a long `paused` stretch under `working`.
   - Trips back named by event reason codes (`tests-failed`) instead of the report's words (`tests failed`).
 
@@ -77,3 +81,4 @@ files:
 
 ## Origin
 - Created during the build of #6394 (run `2026-12-01T054216-record-6394`). It added `engine report`, the one place the engine's points are worked out.
+- Updated during the build of #6395 (run `2026-12-02T063053-spec-6395`). The old merge check's verdicts, the admission comparison and the new period after `another` now show in the report.

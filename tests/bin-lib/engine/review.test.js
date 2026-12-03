@@ -230,6 +230,42 @@ test('parseReply: a js fence before the json fence, and a finding text holding a
   assert.strictEqual(fenced.reply.findings[0].text, 'Use ``` fences here');
 });
 
+test('parseReply: a bare object after prose parses; two objects, or prose after the object, are refused (#6483)', () => {
+  const opts = { openIds: [] };
+  const body = reply([finding()]);
+  // the measured shape: one sentence of prose, a blank line, the object to the end
+  const measured = F.parseReply(`I'm finishing the review. The CLI change and the flow path hold up. I found one defect in the dispatch path: nothing in the dispatch flow gives the session the PR number it needs.\n\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(measured.ok, true, measured.why);
+  assert.strictEqual(measured.reply.findings.length, 1);
+  const crlf = F.parseReply(`I'm finishing the review.\r\n\r\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(crlf.ok, true, crlf.why);
+  assert.strictEqual(crlf.reply.findings.length, 1);
+  const pretty = F.parseReply(`Checked the diff.\n${JSON.stringify(body, null, 2)}\n`, opts);
+  assert.strictEqual(pretty.ok, true, pretty.why);
+  const two = F.parseReply(`First:\n${JSON.stringify({ nonsense: true })}\nThen:\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(two.ok, false);
+  assert.match(two.why, /^the reply is not JSON: /);
+  // two whole valid objects back to back are still two candidates: refused, never the first or the last
+  const twoValid = F.parseReply(`Here:\n${JSON.stringify(body)}\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(twoValid.ok, false);
+  // an indented `{` does not begin a candidate: only column 0 does
+  const indented = F.parseReply(`Checked the diff.\n  ${JSON.stringify(body)}`, opts);
+  assert.strictEqual(indented.ok, false);
+  // a broken ```json fence is the reply's JSON: no fallback to a bare object after it
+  const brokenFence = F.parseReply(`\`\`\`json\nnot json yet\n\`\`\`\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(brokenFence.ok, false);
+  const after = F.parseReply(`Done.\n${JSON.stringify(body)}\nThat is all.`, opts);
+  assert.strictEqual(after.ok, false);
+  const sample = F.parseReply(`The code reads:\n{ a: 1 }\nso:\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(sample.ok, false);
+  // braces inside prose are prose, not a candidate: only a line-starting `{` begins one
+  const inline = F.parseReply(`I'll answer as {"findings": []} with the \`{reason}\` slot filled.\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(inline.ok, true, inline.why);
+  // a non-json fence holding a line-starting `{`, then the object: the first candidate does not run to the end
+  const jsFence = F.parseReply(`Look:\n\`\`\`js\n{ a: 1 }\n\`\`\`\nThen:\n${JSON.stringify(body)}`, opts);
+  assert.strictEqual(jsFence.ok, false);
+});
+
 test('hunksOf: an added line that reads like a header, and a C-quoted path', () => {
   const diff = [
     'diff --git a/src/a.js b/src/a.js', '--- a/src/a.js', '+++ b/src/a.js',
@@ -306,7 +342,7 @@ test('a body stored with CRLF line ends is still found', (t) => {
 test('a backtick in where cannot close the Where code span', (t) => {
   const w = world(t);
   fileIt(w, { ...FILED, where: 'src/a`b.js:3' });
-  assert.ok(w.created[0].body.includes('Where: `` src/a`b.js:3 ``'));
+  assert.ok(w.created[0].body.includes('Where: ``src/a`b.js:3``'));
 });
 
 test('a marked issue older than the newest 100 is found by the search and none is created', (t) => {
@@ -514,7 +550,19 @@ test('AC4.1: a diff over 60000 characters holds the item (diff-too-large) and st
   assert.deepStrictEqual([r.end, r.reason], ['held', 'diff-too-large']);
   assert.strictEqual(w.reviewLaunches.length, 0);
   const held = w.events().find((e) => e.kind === 'held');
-  assert.deepStrictEqual([held.station, held.step, held.reason, held.text], ['review', 'read', 'diff-too-large', 'diff-too-large']);
+  assert.deepStrictEqual([held.station, held.step, held.reason], ['review', 'read', 'diff-too-large']);
+  // the hold is one question on the issue with holds.js's rule text (#6386), and the held event carries it
+  const lines = held.text.split('\n');
+  assert.strictEqual(lines[0], 'Held at Review · widgets #7 · the diff is too large to review');
+  const told = /^ {2}the diff is (\d+) characters; the limit a reviewer can be handed is 60000$/.exec(lines[1]);
+  assert.ok(told, lines[1]);
+  // the 61000-character file alone puts the diff over 61000: a length below it is not the diff's own
+  assert.ok(Number(told[1]) > 61000, lines[1]);
+  assert.ok(lines.includes('The rule for this kind of hold: stop, to split it.'), held.text);
+  const asked = w.comments.filter((c) => c.body.includes('<!-- engine-question widgets#7 q1 diff-too-large -->'));
+  assert.strictEqual(asked.length, 1);
+  assert.ok(asked[0].body.startsWith(held.text.split('\n<!--')[0].split('\n')[0]));
+  assert.deepStrictEqual(w.cp().question.offers, ['change', 'stop']);
 });
 
 test('AC6.1: two replies with no valid JSON hold the item (no-valid-card), as the process data\'s tries say', async (t) => {
@@ -699,7 +747,9 @@ test('the held line at review·read is built on the 21-character step column', a
   w.queue.push(editIt());
   w.reviewQueue.push(passWith([{ ...INSIDE_NO, text: 'a'.repeat(2100) }, { ...INSIDE_NO, text: 'b'.repeat(2100) }]));
   await goItem(w);
-  assert.ok(w.lines.includes('#7 review · read held (findings-over-limit): findings-over-limit'), w.lines.join('\n'));
+  assert.ok(w.lines.includes('#7 review · read held (findings-over-limit):'), w.lines.join('\n'));
+  // the question's rule text, from holds.js (#6386)
+  assert.ok(w.lines.includes('#7  The rule for this kind of hold: stop, to split it.'), w.lines.join('\n'));
 });
 
 test('the route faults incomplete-stream when the stream the checkpoint names is gone', async (t) => {
@@ -831,7 +881,7 @@ test('a filed body and title hold no local path: the item state\'s scrub runs ov
   const { body, title } = w.created[0];
   for (const local of [w.dir, w.workDir, home]) assert.ok(!body.includes(local) && !title.includes(local), `${body}\n${title}`);
   assert.ok(body.includes('<engine folder>/cache'), body);
-  assert.ok(body.includes('Where: ` src/other.js:9 `'), 'an absolute where is shown as the diff names it');
+  assert.ok(body.includes('Where: `src/other.js:9`'), 'an absolute where is shown as the diff names it');
 });
 
 test('a filed issue cannot mention an account or link an issue from the reviewer\'s text; its marker is exact', (t) => {

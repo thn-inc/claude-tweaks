@@ -77,6 +77,77 @@ test('the additive keys round trip and a wrong type is refused with the key name
   }
 });
 
+test('the merge keys round trip: ciOnMain, question, lastAnswer, mergeCommit, allowed, asked', () => {
+  const { i } = item();
+  const extra = {
+    ciOnMain: 'abc', question: { id: 12, kind: 'guarded-file', offers: ['merge', 'change', 'stop'] }, lastAnswer: 13, mergeCommit: 'def',
+    allowed: { reasons: ['guarded-file'], hashes: { 'guarded-file': 'h' } }, asked: 2,
+  };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, extra), NOW);
+  assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...extra, at: undefined });
+  const cleared = { ciOnMain: null, question: null, lastAnswer: null, mergeCommit: null, allowed: null };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, cleared), NOW);
+  assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...cleared, at: undefined });
+});
+
+test('a wrong merge key is refused with the key named', () => {
+  const { i } = item();
+  const refused = [
+    ['question', { id: 'x' }, /question must be/],
+    ['question', { id: 0, kind: 'guarded-file', offers: [] }, /question must be/],
+    ['question', { id: 1, kind: 'nope', offers: [] }, /question must be/],
+    ['question', { id: 1, kind: 'guarded-file', offers: ['maybe'] }, /question must be/],
+    ['lastAnswer', -1, /lastAnswer must be/],
+    ['allowed', { reasons: ['nope'], hashes: {} }, /allowed must be/],
+    ['allowed', { reasons: [], hashes: { 'guarded-file': 5 } }, /allowed must be/],
+    ['allowed', { reasons: [] }, /allowed must be/],
+    ['allowed', { reasons: [], hashes: 'x' }, /allowed must be/],
+    ['allowed', { reasons: [], hashes: null }, /allowed must be/],
+    ['ending', 'quit', /ending must be/],
+    ['asked', -1, /asked must be/],
+    ['asked', null, /asked must be/],
+    ['ciOnMain', 5, /ciOnMain must be/],
+    ['mergeCommit', 5, /mergeCommit must be/],
+  ];
+  for (const [key, bad, re] of refused) {
+    assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), re, `${key} ${JSON.stringify(bad)}`);
+  }
+});
+
+test('an old checkpoint without the merge keys loads', () => {
+  const { i } = item();
+  cp.writeCheckpoint(i, EXAMPLE, NOW);
+  const read = cp.readCheckpoint(i);
+  for (const key of ['ciOnMain', 'question', 'lastAnswer', 'mergeCommit', 'allowed', 'asked', 'updating', 'asking']) assert.ok(!(key in read), key);
+  // a question written before it named its step loads as it is
+  const old = { id: 12, kind: 'gap', offers: ['change', 'stop'] };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { question: old }), NOW);
+  assert.deepStrictEqual(cp.readCheckpoint(i).question, old);
+});
+
+test('updating, asking, a question\'s where and an ending\'s eventDue and superseded round trip; a wrong one is refused with the key named', () => {
+  const { i } = item();
+  const extra = { updating: 'abc', ending: { reason: 'stop', commented: true, eventDue: true, superseded: true }, asking: { ask: 2, reason: 'guarded-file' }, question: { id: 12, kind: 'guarded-file', offers: ['merge', 'change', 'stop'], where: { station: 'merge', step: 'facts' } } };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, extra), NOW);
+  assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...extra, at: undefined });
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { updating: null, asking: null }), NOW);
+  assert.deepStrictEqual([cp.readCheckpoint(i).updating, cp.readCheckpoint(i).asking], [null, null]);
+  const refused = [
+    ['updating', 5, /updating must be/],
+    ['ending', { reason: 'stop', commented: false, eventDue: false }, /ending must be/],
+    ['ending', { reason: 'stop', commented: true, superseded: false }, /ending must be/],
+    ['ending', 'stop', /ending must be/],
+    ['asking', { ask: 0, reason: 'gap' }, /asking must be/],
+    ['asking', { ask: 1, reason: 'nope' }, /asking must be/],
+    ['asking', 'q1', /asking must be/],
+    ['question', { id: 1, kind: 'gap', offers: [], where: { station: 'merge' } }, /question must be/],
+    ['question', { id: 1, kind: 'gap', offers: [], where: 'merge · facts' }, /question must be/],
+  ];
+  for (const [key, bad, re] of refused) {
+    assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), re, `${key} ${JSON.stringify(bad)}`);
+  }
+});
+
 test('engine takes a null boot id (unreadable) and refuses a missing or non-string one', () => {
   const { i } = item();
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { engine: { pid: 5, bootId: null } }), NOW);
@@ -231,6 +302,56 @@ test('additive fields are checked inside: ends reason and card, held question, p
   for (const [key, bad] of [['ends', [{ outcome: 'ended', reason: 5 }]], ['ends', [{ outcome: 'ended', card: 5 }]], ['held', { reason: 'gap', text: 't', question: 5 }], ['pending', {}]]) {
     assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), new RegExp(`${key} must be`));
   }
+});
+
+test('waitsForYou: held, a question, neither, and null', () => {
+  assert.strictEqual(cp.waitsForYou({ held: { reason: 'gap', text: 't' } }), true);
+  assert.strictEqual(cp.waitsForYou({ question: { id: 1, kind: 'gap', offers: ['change'] } }), true);
+  assert.strictEqual(cp.waitsForYou({ held: null, question: null }), false);
+  assert.strictEqual(cp.waitsForYou(null), false);
+});
+
+test('the Accept keys round trip; a wrong one is refused with the key named', () => {
+  const { i } = item();
+  const takeOut = { step: 'pushing', branch: 'b', commit: 'c', answer: 5 };
+  const ok = (patch) => { cp.writeCheckpoint(i, cp.bump(EXAMPLE, patch), NOW); return cp.readCheckpoint(i); };
+  assert.deepStrictEqual(ok({ question: { id: 3, kind: 'accept', offers: ['accept', 'change', 'take-out'] } }).question.offers, ['accept', 'change', 'take-out']);
+  for (const step of cp.TAKE_OUT_STEPS) assert.strictEqual(ok({ takeOut: { ...takeOut, step, note: 'n', pr: 9, mergeCommit: 'm', probed: 'p' } }).takeOut.step, step);
+  assert.strictEqual(ok({ takeOut: null }).takeOut, null);
+  assert.deepStrictEqual(ok({ takeOut }).takeOut, takeOut, 'a bare take-out round trips as written');
+  assert.strictEqual(ok({ verdict: 'accept' }).verdict, 'accept');
+  assert.strictEqual(ok({ verdict: 'changes-requested' }).verdict, 'changes-requested');
+  assert.deepStrictEqual(ok({ guardedTouched: ['a.js'] }).guardedTouched, ['a.js']);
+  assert.strictEqual(ok({ guardedTouched: null }).guardedTouched, null);
+  for (const v of [true, false, null]) assert.strictEqual(ok({ squashedByEngine: v }).squashedByEngine, v);
+  const { answer, ...noAnswer } = takeOut;
+  for (const [key, bad] of [['takeOut', { ...takeOut, step: 'later' }], ['takeOut', noAnswer], ['takeOut', { ...takeOut, probed: 7 }], ['takeOut', { ...takeOut, pr: '9' }], ['verdict', 'yes'], ['guardedTouched', 'a.js'], ['squashedByEngine', 'yes']]) {
+    assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { [key]: bad }), NOW), new RegExp(`${key} must be`));
+  }
+});
+
+test('atAccept and waitsForYou: an item at merge · clean-up waits for you until its verdict, and not while a take-out runs with no question', () => {
+  const last = { station: 'merge', step: 'clean-up', try: 1 };
+  const takeOut = (step) => ({ step, branch: 'b', commit: 'c', answer: 5 });
+  const question = { id: 3, kind: 'accept', offers: ['accept', 'change', 'take-out'] };
+  assert.strictEqual(cp.atAccept({ last }), true);
+  assert.strictEqual(cp.waitsForYou({ last }), true);
+  assert.strictEqual(cp.atAccept({ last, verdict: 'accept' }), false);
+  assert.strictEqual(cp.waitsForYou({ last, verdict: 'accept' }), false);
+  assert.strictEqual(cp.waitsForYou({ last, takeOut: takeOut('merged'), question: null }), false);
+  assert.strictEqual(cp.waitsForYou({ last, takeOut: takeOut('red'), question }), true);
+  assert.strictEqual(cp.atAccept({ last, takeOut: takeOut('red'), question }), true);
+  assert.strictEqual(cp.atAccept({ last, takeOut: takeOut('merged'), question: null }), false);
+  // a take-out at `pushing` keeps the question until the revert is opened: it is the engine's work, not a question
+  for (const step of cp.TAKE_OUT_STEPS.filter((x) => x !== 'red')) {
+    assert.strictEqual(cp.atAccept({ last, takeOut: takeOut(step), question }), false, step);
+    assert.strictEqual(cp.waitsForYou({ last, takeOut: takeOut(step), question }), false, step);
+    assert.strictEqual(cp.takingOut({ takeOut: takeOut(step) }), true, step);
+  }
+  assert.strictEqual(cp.takingOut({ takeOut: takeOut('red') }), false);
+  assert.strictEqual(cp.takingOut({ takeOut: null }), false);
+  assert.strictEqual(cp.atAccept({ question: false, held: false }), false);
+  assert.strictEqual(cp.waitsForYou({ question: false, held: false }), false);
 });
 
 test('sweepTemps removes stranded temporary files older than the minimum age, from the engine folder, requests and items', () => {

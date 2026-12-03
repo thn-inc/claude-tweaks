@@ -716,3 +716,163 @@ test('AC7.1: status reads a ## Filing section that carries the Blockers check li
   assert.strictEqual(out.resumeAt, 'complete');
   assert.strictEqual(out.steps[10], 'done');
 });
+
+// --- part-check brief and check-parts (#6399) ---
+const PC_DIR = path.resolve(__dirname, '..', '..', 'fixtures', 'design-session', 'part-check');
+const pc = (name) => path.join(PC_DIR, name);
+
+test('brief --reader part-check prints the prompt with each unit as a part section', (t) => {
+  const r = call(['brief', '--folder', PC_DIR, '--reader', 'part-check', '--units', pc('units-disagree.json')], scratch(t));
+  assert.strictEqual(r.code, 0, r.stderr);
+  assert.ok(r.stdout.includes('### Part: Event log'));
+});
+
+test('--units on a reader other than part-check is exit 2, and part-check without --units too', (t) => {
+  const other = call(['brief', '--folder', PC_DIR, '--reader', 'builder', '--units', pc('units-disagree.json')], scratch(t));
+  assert.strictEqual(other.code, 2);
+  assert.match(other.stderr, /--units applies only to/);
+  const missing = call(['brief', '--folder', PC_DIR, '--reader', 'part-check'], scratch(t));
+  assert.strictEqual(missing.code, 2);
+  assert.match(missing.stderr, /--units is required/);
+});
+
+test('brief --reader part-check with every unit filed exits 1 with no-parts', (t) => {
+  const units = writeUnits(t, [{ name: 'Event log', body: 'x', filed: 'acme/tool#1' }]);
+  const r = call(['brief', '--folder', PC_DIR, '--reader', 'part-check', '--units', units], scratch(t));
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(JSON.parse(r.stdout).reason, 'no-parts');
+});
+
+test('check-parts with every unit filed exits 1 with no-parts, even over NO FINDINGS', (t) => {
+  const units = writeUnits(t, [{ name: 'Event log', body: 'x', filed: 'acme/tool#1' }]);
+  const reply = path.join(scratch(t), 'reply.txt');
+  fs.writeFileSync(reply, 'NO FINDINGS\n\nSTATUS: DONE\n');
+  const r = call(['check-parts', '--folder', PC_DIR, '--units', units, '--reply', reply], scratch(t));
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(JSON.parse(r.stdout).reason, 'no-parts');
+});
+
+test('check-parts over the fixtures reports the checked count and the findings', (t) => {
+  const r = call(['check-parts', '--folder', PC_DIR, '--units', pc('units-disagree.json'), '--reply', pc('reply-disagree.txt')], scratch(t));
+  assert.strictEqual(r.code, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.ok, true);
+  assert.strictEqual(out.checked, 1);
+  assert.strictEqual(out.findings.length, 2);
+  assert.strictEqual(out.whereUnchecked, false);
+});
+
+test('check-parts with a reply lacking STATUS exits 1 with malformed-reply', (t) => {
+  const reply = path.join(scratch(t), 'reply.txt');
+  fs.writeFileSync(reply, 'NO FINDINGS\n');
+  const r = call(['check-parts', '--folder', PC_DIR, '--units', pc('units-disagree.json'), '--reply', reply], '/');
+  assert.strictEqual(r.code, 1);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.reason, 'malformed-reply');
+  assert.ok(out.malformed.length > 0);
+});
+
+for (const status of ['BLOCKED', 'NEEDS_CONTEXT']) {
+  test(`check-parts refuses a ${status} reader with reader-not-done, even over NO FINDINGS`, (t) => {
+    const reply = path.join(scratch(t), 'reply.txt');
+    fs.writeFileSync(reply, `NO FINDINGS\n\nSTATUS: ${status}\n`);
+    const r = call(['check-parts', '--folder', PC_DIR, '--units', pc('units-agree.json'), '--reply', reply], '/');
+    assert.strictEqual(r.code, 1);
+    const out = JSON.parse(r.stdout);
+    assert.strictEqual(out.ok, false);
+    assert.strictEqual(out.reason, 'reader-not-done');
+    assert.strictEqual(out.status, status);
+  });
+}
+
+for (const status of ['BLOCKED', 'NEEDS_CONTEXT']) {
+  test(`check-parts: prose plus STATUS: ${status} is reader-not-done, not malformed-reply`, (t) => {
+    const reply = path.join(scratch(t), 'reply.txt');
+    fs.writeFileSync(reply, `I could not read the storyboard file.\n\nSTATUS: ${status}\n`);
+    const r = call(['check-parts', '--folder', PC_DIR, '--units', pc('units-agree.json'), '--reply', reply], '/');
+    assert.strictEqual(r.code, 1);
+    const out = JSON.parse(r.stdout);
+    assert.strictEqual(out.reason, 'reader-not-done');
+    assert.strictEqual(out.status, status);
+  });
+}
+
+test('check-parts: prose plus STATUS: DONE is still malformed-reply', (t) => {
+  const reply = path.join(scratch(t), 'reply.txt');
+  fs.writeFileSync(reply, 'I looked and all is well.\n\nSTATUS: DONE\n');
+  const r = call(['check-parts', '--folder', PC_DIR, '--units', pc('units-agree.json'), '--reply', reply], '/');
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(JSON.parse(r.stdout).reason, 'malformed-reply');
+});
+
+test('check-parts still passes DONE_WITH_CONCERNS, findings or not', (t) => {
+  const reply = path.join(scratch(t), 'reply.txt');
+  fs.writeFileSync(reply, 'NO FINDINGS\n\nSTATUS: DONE_WITH_CONCERNS\n');
+  const r = call(['check-parts', '--folder', PC_DIR, '--units', pc('units-agree.json'), '--reply', reply], '/');
+  assert.strictEqual(r.code, 0, r.stderr);
+  assert.strictEqual(JSON.parse(r.stdout).ok, true);
+});
+
+test('check-parts on a folder with no design.md exits 1 with no-frame', (t) => {
+  const r = call(['check-parts', '--folder', scratch(t), '--units', pc('units-disagree.json'), '--reply', pc('reply-disagree.txt')], '/');
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(JSON.parse(r.stdout).reason, 'no-frame');
+});
+
+test('check-parts accepts a filed unit with no risk or keyFiles, and counts only the unfiled', (t) => {
+  const units = writeUnits(t, [
+    { name: 'Event log', body: 'x' },
+    { name: 'Shipped', body: 'y', filed: 'acme/tool#2' },
+  ]);
+  const reply = path.join(scratch(t), 'reply.txt');
+  fs.writeFileSync(reply, 'NO FINDINGS\n\nSTATUS: DONE\n');
+  const r = call(['check-parts', '--folder', PC_DIR, '--units', units, '--reply', reply], '/');
+  assert.strictEqual(r.code, 0, r.stderr);
+  assert.strictEqual(JSON.parse(r.stdout).checked, 1);
+});
+
+test('check-parts exits 2 on a missing --reply file, a bad units shape, and a missing flag', (t) => {
+  const missing = call(['check-parts', '--folder', PC_DIR, '--units', pc('units-disagree.json'), '--reply', path.join(scratch(t), 'none.txt')], '/');
+  assert.strictEqual(missing.code, 2);
+  const reply = pc('reply-disagree.txt');
+  const bad = call(['check-parts', '--folder', PC_DIR, '--units', writeUnits(t, [{ name: 'A' }]), '--reply', reply], '/');
+  assert.strictEqual(bad.code, 2);
+  assert.match(bad.stderr, /body must be a string/);
+  const noReply = call(['check-parts', '--folder', PC_DIR, '--units', pc('units-disagree.json')], '/');
+  assert.strictEqual(noReply.code, 2);
+  assert.match(noReply.stderr, /--reply is required/);
+  const stray = call(['parts', '--folder', PC_DIR, '--reply', reply], '/');
+  assert.strictEqual(stray.code, 2);
+  assert.match(stray.stderr, /--reply applies only to the check-parts verb/);
+});
+
+test('check-parts rejects an empty or blank filed mark with exit 2', (t) => {
+  for (const filed of ['', '  ']) {
+    const units = writeUnits(t, [{ name: 'Event log', body: 'x', filed }]);
+    const r = call(['check-parts', '--folder', PC_DIR, '--units', units, '--reply', pc('reply-disagree.txt')], '/');
+    assert.strictEqual(r.code, 2);
+    assert.match(r.stderr, /filed must be a non-empty string/);
+  }
+});
+
+test('check-parts over a non-markdown storyboard sets whereUnchecked and leaves WHERE unchecked', (t) => {
+  const dir = scratch(t);
+  fs.writeFileSync(path.join(dir, 'design.md'), readText(pc('design.md')).replace('File: storyboard.md', 'File: storyboard.txt'));
+  fs.writeFileSync(path.join(dir, 'storyboard.txt'), 'plain text storyboard\n');
+  const reply = path.join(dir, 'reply.txt');
+  fs.writeFileSync(reply, [
+    'FINDING', 'PART: Event log', 'AGAINST: storyboard', 'WHERE: No such heading',
+    'PART-SAYS: a', 'SOURCE-SAYS: b', 'SETTLE: source', '', 'STATUS: DONE_WITH_CONCERNS', '',
+  ].join('\n'));
+  const r = call(['check-parts', '--folder', dir, '--units', pc('units-disagree.json'), '--reply', reply], '/');
+  assert.strictEqual(r.code, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.strictEqual(out.whereUnchecked, true);
+  assert.strictEqual(out.findings[0].whereChecked, false);
+});
+
+test('--help lists check-parts and --reply', (t) => {
+  const r = call(['--help'], scratch(t));
+  assert.ok(r.stdout.includes('check-parts'));
+  assert.ok(r.stdout.includes('--reply'));
+});

@@ -32,6 +32,8 @@ One engine text often has two renderings. The `waiting` or `held` event leaves t
 
 The scrubber swaps only the root, so the rest of the path keeps the native separator. Build the expected event text with `path.join('<engine folder>', 'allowance.json')` and the expected line with `path.join(dir, 'allowance.json')`, never a literal `/` (`tests/bin-lib/engine/allowance.test.js`; a literal `/` was red on win32 in #6392's review).
 
+Those joined paths appear whole only while the path is 200 characters or fewer. `waitingText` cuts the path at 200 (`collapse`'s default) before either scrubber runs, `waitFor` cuts the text at 300, and `s.say` cuts the printed line at 300. A root the 200 cut reaches is dropped whole, so only the `...` is left. The engine's test sandbox has a long temporary directory, so build the expected text with the same cuts: `cut200`, `shownPath` and `printedLine` in `tests/bin-lib/engine/allowance.test.js` (#6489). Keep the 200 a literal in the test, so a change to `collapse`'s default fails it.
+
 ### Model-written text that leaves the machine
 
 A reviewer's or worker's own words can carry a secret or run long, which the path scrub does not touch. Text a model wrote that is published (an outside defect filed as a public issue) or written to an event (the reviewer's readings on a `finished` event) goes through three steps in order: the path scrub, then `redactOrWithhold` from `plugin/bin/lib/walkthrough/redact.js`, then a cut (event text stops at the 300 characters `waitFor` uses). Keep only the fields the shape names; drop any other key the model sent.
@@ -40,6 +42,8 @@ Two follow-ons from #6385:
 
 - A text `redactOrWithhold` withholds whole comes back as one fixed string, so two withheld findings would read the same. When an idempotent lookup compares published text, publish the withheld string with a sha256 fingerprint of the original, and compare the redacted form.
 - Text filed on GitHub also passes through the driver's `neutralize` (`plugin/bin/lib/driver/events.js`) so a mention, an issue reference or a closing keyword stays inert. Reuse it; do not write another.
+
+#6386 added a third place: a hold's question, posted as a comment on the item's own issue (`questionText` and `ask` in `plugin/bin/lib/engine/holds.js`), carries the reviewer's reading and a worker's gap line. It is the same channel as a filed defect, but `neutralize` cannot run over it as it is: the question keeps its lines and names its own issue. `quiet` there makes every `@` inert and nothing else, so a `#N`, an `owner/repo#N` or an issue URL inside a reading still links, and backlinks the issue it names. A new post that carries model text applies `neutralize`'s patterns and tests to the model's part (`fact-validated-narration`), not a list of its own.
 
 Reference sites: `fileFinding` in `plugin/bin/lib/engine/findings.js`, `eventReadings` in `plugin/bin/lib/engine/run-item.js`.
 

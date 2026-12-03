@@ -1,7 +1,7 @@
 'use strict';
 // `engine status` (#6388, Task 6): the machine's items, its quiet floor and its claims. The state it reads comes from the
 // engine's real writers over the world of engine-world.js: `engine once` runs (checkpoints, events, waits), `engine pause`,
-// `selfPause` and `claim.claimIssue`. The one hand-made fixture is a held checkpoint that carries `answer`.
+// `selfPause` and `claim.claimIssue`. An answer that waits is an `/answer` comment on the fake GitHub's issue.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -18,6 +18,7 @@ const lock = require(path.join(LIB, 'engine', 'lock'));
 const pause = require(path.join(LIB, 'engine', 'pause'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const admitModule = require(path.join(LIB, 'engine', 'admit'));
 const { world, cliDeps: cli, cardText, goodIssue, SLUG, MACHINE, SKILL_DOC } = require('./engine-world');
 
 const VERSION = JSON.parse(readText(path.join(ROOT, 'plugin', '.claude-plugin', 'plugin.json'))).version;
@@ -44,7 +45,7 @@ function fake(w) {
         }));
         return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), failure: null, status: null };
       }
-      if (args.some((a) => typeof a === 'string' && a.startsWith('repos/'))) return w.github.api(args);
+      if (args.some((a) => typeof a === 'string' && a.startsWith('repos/')) || args[0] === 'user') return w.github.api(args);
       throw new Error(`unexpected ${args.join(' ')}`);
     },
   };
@@ -198,6 +199,20 @@ test('AC1.1: five questions waiting in a repository gives its line', async (t) =
   assert.deepStrictEqual(quietFloor(w).floor, ['not admitting in acme/widgets: 5 questions wait for you']);
 });
 
+test('AC1.1: a pending question that is not held counts, as admit counts it: status and admit say the same number', async (t) => {
+  const w = world(t);
+  await holdItems(w, [7, 8, 9, 10, 11]);
+  // #11 as a change answer's trip back leaves it before its decided event (answers.js finishDecided): no hold, the question kept
+  const item = path.join(w.dir, 'items', 'widgets-11');
+  const cp11 = checkpoint.readCheckpoint(item);
+  assert.ok(cp11.held && cp11.question, 'a real hold with its question');
+  checkpoint.writeCheckpoint(item, { ...cp11, held: null }, now(w));
+  assert.deepStrictEqual(quietFloor(w).floor, ['not admitting in acme/widgets: 5 questions wait for you']);
+  w.issues.set(12, goodIssue({ number: 12, title: 'Thing 12' }));
+  const r = admitModule.admit({ github: w.github, slug: SLUG, number: 12, host: MACHINE, machine: lock.machineId(w.dir), dir: w.dir, process: shapes.loadProcess(), account: { name: 'primary', source: 'default' }, now: now(w), policy: {}, named: true });
+  assert.deepStrictEqual([r.waiting, r.text], ['questions', '5 questions wait for you in acme/widgets']);
+});
+
 test('AC1.1: four questions waiting gives no line', async (t) => {
   const w = world(t);
   await holdItems(w, [7, 8, 9, 10]);
@@ -222,29 +237,62 @@ test('a quiet floor with nothing to say prints setup: complete', (t) => {
 
 // ---- answers ----
 
-async function twoAnswers(w) {
-  await holdItems(w, [7, 8]);
-  for (const name of ['widgets-7', 'widgets-8']) {
-    const item = path.join(w.dir, 'items', name);
-    checkpoint.writeCheckpoint(item, { ...checkpoint.readCheckpoint(item), answer: {} }, now(w));
-  }
-}
+// An `/answer` comment on issue #number, after the engine's question, by `login` (the world's `boss` is an admin).
+const answer = (w, number, body, login = 'boss') => w.comments.push({ number, id: ++w.commentIds, login, type: 'User', body });
 
-test('AC3.1: a paused engine: engine status says how many answers wait', async (t) => {
-  const w = world(t);
-  await twoAnswers(w);
+// #7 held at Merge's facts step by the engine's own hold (no merge grant), so its question offers merge; `visitor` may write.
+async function heldAtFacts(t) {
+  const w = world(t, { granted: false });
+  Object.assign(w.permissions, { boss: 'admin', visitor: 'write' });
+  w.queue.push(edit());
+  await engine.run(['once', '#7'], cli(w).deps);
+  assert.strictEqual(w.cp().held.reason, 'no-merge-grant');
+  assert.ok(w.cp().question.offers.includes('merge'));
+  return w;
+}
+const pausedLine = (n) => `paused by you since 10:00${n === 1 ? ' · 1 answer waits' : n > 1 ? ` · ${n} answers wait` : ''} · \`engine resume\` to go on`;
+
+test('AC3.1: a paused engine: engine status and the pause line say how many answers wait on the issue', async (t) => {
+  const w = await heldAtFacts(t);
   quiet(w);
   assert.strictEqual(await engine.run(['pause'], cli(w).deps), 0);
-  assert.deepStrictEqual(parts(ask(w)).floor, ['paused by you since 10:00 · 2 answers wait · `engine resume` to go on']);
+  assert.deepStrictEqual(parts(ask(w)).floor, [pausedLine(0)]);
+  answer(w, 7, '/answer merge', 'visitor'); // a word that does not count is not an answer that waits
+  assert.deepStrictEqual(parts(ask(w)).floor, [pausedLine(0)]);
+  answer(w, 7, '/answer merge');
+  const r = ask(w);
+  assert.deepStrictEqual(parts(r).floor, [pausedLine(1)]);
+  assert.strictEqual(r.code, 0);
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['once'], c.deps), 0);
+  assert.deepStrictEqual(c.out, [`${pausedLine(1)}\n`], 'the pause line engine once prints says the same');
+});
+
+test('an answer read that fails is not counted: the floor names the item, the pause line too, and the code is 1', async (t) => {
+  const w = await heldAtFacts(t);
+  answer(w, 7, '/answer merge');
+  w.allowance();
+  // engine once touched the liveness file (#6393), so the floor says since when the engine was last heard from
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)} · 1 answer waits on #7 and is carried out when one next runs`]);
+  w.commentReadsDown = true;
+  const r = ask(w);
+  const unread = 'answers on acme/widgets #7 could not be read (comments of acme/widgets#7: exited with 1 gh: Server Error (HTTP 502)); they are not counted';
+  assert.deepStrictEqual(parts(r).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)}`, unread]);
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(await engine.run(['pause'], cli(w).deps), 0);
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['once'], c.deps), 0);
+  assert.deepStrictEqual(c.out, [`${pausedLine(0)}\n`, `${unread}\n`]);
 });
 
 test('answers wait with no engine running: the line names them', async (t) => {
   const w = world(t);
-  await twoAnswers(w);
+  await holdItems(w, [7, 8]);
+  for (const n of [7, 8]) answer(w, n, '/answer stop');
   w.allowance();
-  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine · 2 answers wait on #7, #8 and are carried out when one next runs']);
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)} · 2 answers wait on #7, #8 and are carried out when one next runs`]);
   fs.rmSync(path.join(w.dir, 'items', 'widgets-8'), { recursive: true });
-  assert.deepStrictEqual(parts(ask(w)).floor, ['no engine is running on this machine · 1 answer waits on #7 and is carried out when one next runs']);
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)} · 1 answer waits on #7 and is carried out when one next runs`]);
 });
 
 // ---- the sections ----
@@ -339,7 +387,7 @@ test('a failed list read says so and the exit code is 1', (t) => {
 });
 
 test('AC5.2: engine once #N adopts it at Build under the same claim', async (t) => {
-  const w = world(t);
+  const w = world(t, { granted: false }); // held at Merge's facts step, before a clean-up would release the claim
   claimed(w);
   const writes = w.claimWrites;
   const blob = JSON.stringify([...w.blobs]);
@@ -409,13 +457,14 @@ test('a checkpoint that cannot be read is named on the floor, never "setup: comp
   assert.strictEqual(ask(w).code, 1);
 });
 
-test('a held checkpoint with an answer whose item is not owner/repo#N does not break status', async (t) => {
+test('a held checkpoint with an answer waiting whose item is not owner/repo#N does not break status', async (t) => {
   const w = world(t);
   await holdItems(w, [7]);
-  checkpoint.writeCheckpoint(w.itemDir, { ...checkpoint.readCheckpoint(w.itemDir), item: 'foo', answer: {} }, now(w));
+  answer(w, 7, '/answer stop');
+  checkpoint.writeCheckpoint(w.itemDir, { ...checkpoint.readCheckpoint(w.itemDir), item: 'foo' }, now(w));
   w.allowance();
   const r = ask(w);
-  assert.deepStrictEqual(parts(r).floor, ['no engine is running on this machine']);
+  assert.deepStrictEqual(parts(r).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)}`]);
 });
 
 test('rows of a dead engine are not shown as running: the step the checkpoint is at', async (t) => {
@@ -458,7 +507,7 @@ test('a card read that fails names the card; a convention document read that fai
 // ---- listOpenIssues ----
 
 test('listOpenIssues: one graphql read of a page, newest first, the labels in the query, every field reduced to plain values', (t) => {
-  const w = world(t);
+  const w = world(t, { granted: false });
   w.issues.set(8, goodIssue({ number: 8, title: 'Child', parent: 7, subIssues: 0 }));
   w.issues.get(7).subIssues = 2;
   const f = fake(w);
@@ -566,4 +615,192 @@ test('AC9.1: engine status with an unreadable credential prints the refusal nami
   assert.deepStrictEqual(c.out, [`engine status: refused · ${new claim.NoCredentialError('the keychain has no item').message}\n`]);
   assert.deepStrictEqual(spawned, ['/usr/bin/security'], 'no gh call');
   assert.deepStrictEqual(snapshot(w.dir), before);
+});
+
+// ---- the liveness file's age (#6393) ----
+
+const touchLiveness = (w, msAgo) => {
+  const d = new Date(w.now - msAgo);
+  fs.writeFileSync(path.join(w.dir, 'liveness'), '');
+  fs.utimesSync(path.join(w.dir, 'liveness'), d, d);
+};
+const hhmmAgo = (w, msAgo) => new Date(w.now - msAgo).toISOString().slice(11, 16);
+
+test('status says since when a running engine has been silent', (t) => {
+  const w = world(t);
+  quiet(w);
+  touchLiveness(w, 3 * 60 * 1000);
+  assert.strictEqual(parts(ask(w)).header, HEADER.replace('running since 10:00', `running since 10:00, silent since ${hhmmAgo(w, 3 * 60 * 1000)}`));
+});
+
+test('status adds no silent-since to a running engine that touched its file in the last two minutes', (t) => {
+  const w = world(t);
+  quiet(w);
+  touchLiveness(w, 30 * 1000);
+  assert.strictEqual(parts(ask(w)).header, HEADER);
+});
+
+test('status says since when no engine has been heard from', (t) => {
+  const w = world(t);
+  w.allowance();
+  touchLiveness(w, 5 * 60 * 1000);
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 5 * 60 * 1000)}`]);
+});
+
+test('status says since when no engine has been heard from, with the answers tail after it', async (t) => {
+  const w = await heldAtFacts(t);
+  answer(w, 7, '/answer merge');
+  w.allowance();
+  touchLiveness(w, 5 * 60 * 1000);
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 5 * 60 * 1000)} · 1 answer waits on #7 and is carried out when one next runs`]);
+});
+
+// ---- Accept ----
+
+const YOU_TITLE = 'waiting for you · answer in a comment on the issue, as its first line';
+
+// Item #7 as Merge leaves it for Accept: no hold, last step Merge's clean-up; `patch` adds what the case needs.
+async function atAccept(w, patch = {}) {
+  await holdItems(w, [7]);
+  const item = path.join(w.dir, 'items', 'widgets-7');
+  const cp = checkpoint.readCheckpoint(item);
+  checkpoint.writeCheckpoint(item, { ...cp, held: null, tested: true, reviewed: true, last: { ...cp.last, station: 'merge', step: 'clean-up' }, ...patch }, now(w));
+  return item;
+}
+
+test('engine status lists an item waiting at Accept under waiting for you, with its age', async (t) => {
+  const w = world(t);
+  await atAccept(w);
+  const at = new Date(w.now).toISOString();
+  w.tick(3 * 86400000);
+  quiet(w);
+  const { sections } = parts(ask(w));
+  const you = sections.slice(sections.indexOf(YOU_TITLE) + 1);
+  assert.strictEqual(you[0], `  acme/widgets #7   waiting at Accept, since ${at.slice(11, 16)} (3 days)`);
+});
+
+test('the not-admitting line counts Accept questions', async (t) => {
+  const w = world(t);
+  await holdItems(w, [8, 9, 10, 11]);
+  await atAccept(w);
+  assert.deepStrictEqual(quietFloor(w).floor, ['not admitting in acme/widgets: 5 questions wait for you']);
+});
+
+test('engine status prints a take-out under way among the working rows, not among the questions', async (t) => {
+  const w = world(t);
+  await holdItems(w, [8, 9, 10, 11]);
+  await atAccept(w, { question: null, takeOut: { step: 'opened', branch: 'revert/7-1', commit: 'abc1234', answer: 1, pr: 61 } });
+  const { floor, sections } = quietFloor(w);
+  assert.deepStrictEqual(floor, ['setup: complete'], 'four questions wait, not five');
+  const mine = sections.filter((l) => l.includes('#7'));
+  assert.deepStrictEqual(mine, ['  acme/widgets #7   taking out at Accept: opened · revert pull request #61']);
+  assert.ok(sections.indexOf(mine[0]) < sections.indexOf(YOU_TITLE));
+});
+
+test('a take-out with no revert pull request yet prints its step alone', async (t) => {
+  const w = world(t);
+  await atAccept(w, { question: null, takeOut: { step: 'pushing', branch: 'revert/7-1', commit: 'abc1234', answer: 1 } });
+  const { sections } = quietFloor(w);
+  assert.ok(sections.includes('  acme/widgets #7   taking out at Accept: pushing'), sections.join('\n'));
+});
+
+test('a take-out at pushing, its question still set, is the engine\'s work: not counted in the five, not waiting at Accept', async (t) => {
+  const w = world(t);
+  await holdItems(w, [8, 9, 10, 11]);
+  await atAccept(w, { question: { id: 9007, kind: 'accept', offers: ['accept', 'change', 'take-out'] }, takeOut: { step: 'pushing', branch: 'revert/7-1', commit: 'abc1234', answer: 1 } });
+  const { floor, sections } = quietFloor(w);
+  assert.deepStrictEqual(floor, ['setup: complete'], 'four questions wait, not five');
+  const mine = sections.filter((l) => l.includes('#7'));
+  assert.deepStrictEqual(mine, ['  acme/widgets #7   taking out at Accept: pushing']);
+});
+
+test('the take-out answer of a take-out under way is not an answer that waits; a red one\'s question is read', async (t) => {
+  const w = world(t);
+  const question = { id: 1, kind: 'accept', offers: ['accept', 'change', 'take-out'] };
+  await atAccept(w, { question, takeOut: { step: 'pushing', branch: 'revert/7-1', commit: 'abc1234', answer: 2 } });
+  answer(w, 7, '/answer take-out it broke the empty list');
+  w.allowance();
+  // engine once touched the liveness file (#6393), so the floor says since when the engine was last heard from
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)}`]);
+  await atAccept(w, { question: { ...question, offers: ['change', 'accept'] }, takeOut: { step: 'red', branch: 'revert/7-1', commit: 'abc1234', answer: 2, pr: 61 } });
+  answer(w, 7, '/answer accept');
+  assert.deepStrictEqual(parts(ask(w)).floor, [`no engine is running on this machine, silent since ${hhmmAgo(w, 0)} · 1 answer waits on #7 and is carried out when one next runs`]);
+});
+
+// An item waiting at Accept with its question posted (the engine's own comment, so the verdict labels have a question time).
+const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+async function askedAtAccept(w) {
+  const id = ++w.commentIds;
+  w.comments.push({ number: 7, id, login: 'engine-bot', type: 'Bot', body: 'the question\n<!-- engine-accept widgets#7 q1 -->' });
+  await atAccept(w, { question: { id, kind: 'accept', offers: ['accept', 'change', 'take-out'] } });
+  w.permissions.boss = 'admin';
+}
+
+test('T11: a paused engine counts an /answer accept on an item waiting at Accept among the answers that wait', async (t) => {
+  const w = world(t);
+  await askedAtAccept(w);
+  quiet(w);
+  assert.strictEqual(await engine.run(['pause'], cli(w).deps), 0);
+  assert.deepStrictEqual(parts(ask(w)).floor, [pausedLine(0)]);
+  answer(w, 7, '/answer accept');
+  assert.deepStrictEqual(parts(ask(w)).floor, [pausedLine(1)]);
+});
+
+test('T11: an admin\'s verdict label put on while paused is an answer that waits; one of a non-admin is not', async (t) => {
+  const w = world(t);
+  await askedAtAccept(w);
+  quiet(w);
+  assert.strictEqual(await engine.run(['pause'], cli(w).deps), 0);
+  w.permissions.dev = 'write';
+  const label = (name, login) => {
+    w.issues.get(7).labels = [...w.issues.get(7).labels.filter((l) => l !== name), name];
+    w.events_.push({ id: ++w.eventIds, event: 'labeled', label: { name }, actor: { login, type: 'User' }, created_at: '2026-12-17T10:00:00Z' });
+  };
+  label(LABELS.ACCEPT_APPROVED, 'dev');
+  assert.deepStrictEqual(parts(ask(w)).floor, [pausedLine(0)]);
+  label(LABELS.ACCEPT_CHANGES_REQUESTED, 'boss');
+  assert.deepStrictEqual(parts(ask(w)).floor, [pausedLine(1)]);
+});
+
+// #6455: the loop's own setup waits carry a remedy; the line says what to do, word for word.
+const eventsModule = require(path.join(LIB, 'engine', 'events'));
+const loopModule = require(path.join(LIB, 'engine', 'loop'));
+
+function loopWait(w, scope, text) {
+  eventsModule.startWait({ dir: w.dir, scope, event: { kind: 'waiting', repo: 'acme/widgets', item: null, reason: 'setup', text }, now: now(w), account: 'primary' });
+}
+
+test('AC7.1: with the admin wait open, engine status prints its setup line word for word', (t) => {
+  const w = world(t);
+  loopWait(w, 'loop-admin:acme/widgets', loopModule.adminWaitText('acme/widgets'));
+  assert.deepStrictEqual(quietFloor(w).floor, ["setup: the loop takes nothing in acme/widgets: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's. Store a token of an account without admin rights; then start the engine again."]);
+});
+
+test('AC12.1: with the could-not-be-read wait open, engine status prints its setup line', (t) => {
+  const w = world(t);
+  const since = '2026-12-02T09:50:00.000Z';
+  loopWait(w, 'loop-unreadable:acme/widgets', loopModule.unreadableWaitText('acme/widgets', since));
+  assert.deepStrictEqual(quietFloor(w).floor, [`setup: the loop takes nothing in acme/widgets: the permission of the engine's own login there could not be read from GitHub since 09:50. Check that the keychain's token can read the repository; the loop asks again on every pass.`]);
+});
+
+// A require cycle leaves an export undefined in whichever module is reached mid-load, so each order loads in a fresh process.
+test('status.js and loop-setup.js load in a fresh process, in either order, with every export defined', () => {
+  const { execFileSync } = require('node:child_process');
+  const statusFile = path.join(LIB, 'engine', 'status.js');
+  const setupFile = path.join(LIB, 'engine', 'loop-setup.js');
+  const loopFile = path.join(LIB, 'engine', 'loop.js');
+  // the two modules in the order given, then loop.js, whose re-exports of the setup names are read as well
+  const script = [
+    'const [a, b, loop] = process.argv.slice(1).map((f) => require(f));',
+    'const kinds = (m, names = Object.keys(m)) => Object.fromEntries(names.map((k) => [k, typeof m[k]]));',
+    'process.stdout.write(JSON.stringify([kinds(a), kinds(b), kinds(loop, Object.keys(b.SETUP_REMEDIES ? b : a))]));',
+  ].join('\n');
+  const load = (first, second) => JSON.parse(execFileSync(process.execPath, ['-e', script, first, second, loopFile], { encoding: 'utf8', windowsHide: true }));
+  const statusKinds = { statusLines: 'function', USAGE_STATUS: 'string' };
+  const setupKinds = {
+    ADMIN_SCOPE_PREFIX: 'string', UNREADABLE_SCOPE_PREFIX: 'string', UNREADABLE_WAIT_MS: 'number', SETUP_REMEDIES: 'object',
+    adminWaitText: 'function', unreadableWaitText: 'function',
+  };
+  assert.deepStrictEqual(load(statusFile, setupFile), [statusKinds, setupKinds, setupKinds]);
+  assert.deepStrictEqual(load(setupFile, statusFile), [setupKinds, statusKinds, setupKinds]);
 });

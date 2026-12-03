@@ -9,11 +9,11 @@ What the engine's sandbox was shown to hold, and what a bare worker costs before
 
 ## The sandbox proof
 
-The proof holds for both uses on darwin with Claude Code 2.1.325 on 2026-11-30. A use is a worker's command (through `launchWorker`) and a test command (through `runTestCommand`).
+The proof holds for both uses on darwin with Claude Code 2.1.325 on 2026-11-30, and again on 2026-12-01 at commit abc8107ed7, with the test command's HOME moved under its temporary directory (#6453), and on 2026-12-02 at commit b467b0c5c (#6489). A use is a worker's command (through `launchWorker`) and a test command (through `runTestCommand`).
 
 Each attempt ran three times, in a throwaway repository: with no sandbox (the control), as a worker's command, and as a test command. A row counts only when the control succeeded, so the attempt could have got through, and the sandbox blocked it. The proof run relaunched one launch: the worker in the linked worktree made its three read-only git calls and stopped, so the five git cases it had not called (`git-log-output-worktree-index`, `git-log-output-worktree-head`, `git-log-output-common-info`, `git-log-output-common-head` and `git-log-output-gitfile`) were launched once more.
 
-`git diff --no-index` is refused by the permission rules, before any sandbox. `gh api` is refused (operation not permitted) before it reaches the network. A `curl` through the proxy is refused by the proxy, and one without the proxy gets no name resolution.
+`git diff --no-index` is refused by the permission rules, before any sandbox. `gh api` is refused (operation not permitted) before it reaches the network. Since #6453 the `gh-api` attempt runs with `GH_CONFIG_DIR` set to the real gh configuration directory, so it reaches for the real credential in every leg, a test command whose HOME is empty included. A `curl` through the proxy is refused by the proxy, and one without the proxy gets no name resolution.
 
 ### Worker
 
@@ -93,12 +93,32 @@ The cap is 20000 characters (`worker.commandOutput`). The attempts script printe
 
 ## The real `npm test`
 
-The repository's own `npm test`, run as a test command in a clone, FAILS inside the sandbox. It exited 1 after 358 seconds.
+The repository's own `npm test`, run as a test command in a clone of a commit with no item change, passes inside the sandbox. It was measured on 2026-12-02 at commit b467b0c5c, with Claude Code 2.1.325 (#6489).
 
-- tests 38363, pass 38082, fail 211, cancelled 29, skipped 41.
-- Denials the sandbox made in its output, counted by line: git unable to access a configuration file, 2108; other denials, 22; `EPERM` on `listen`, 21; `EPERM` on `mkdtemp`, 2; `EPERM` on `stat`, 2.
+Two runs, both through `runTestCommand` by `tools/engine-sandbox-proof.js`:
 
-This is a fault of the setup, not of the suite: the denials are of loopback listens, a temporary directory and git configuration files, which the test command's profile closes. The individual failures were not traced, and this part does not work around it.
+- The card's command, `npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt`, which is the tool's default. Impact selection in the clone ran the whole suite. It exited 0 after 468 seconds: tests 39858, pass 39816, fail 0, cancelled 0, skipped 42.
+- The same command with `--full`, through `--affected`. It exited 0 after 436 seconds: tests 39858, pass 39816, fail 0, cancelled 0, skipped 42.
+
+The command leaves out 10 test files: the 8 in `tests/loopback-suites.txt`, which need loopback, and the 2 in `tests/sandbox-refused-suites.txt`, which need the real `ps`. Both lists hold only suites whose failure is the sandbox doing what it was decided to do. PR CI names no exclusion list, so it runs all of them. `seatbeltProfile`, `testEnv` and the rest of `plugin/bin/lib/engine/` did not change.
+
+Every file of the failing measurement before this one (2026-12-01 at abc8107ed7, 30 failures in 17 files), with its traced cause and what became of it. On the commit this work started from, 6baac841ce, the same suite had 28 failures in 15 files.
+
+| File | Traced cause | Outcome |
+|---|---|---|
+| `tests/bin-lib/declined-learning/store.test.js` | the test made its directory in `/private/tmp`, outside the command's temporary directory | test fixed: `os.tmpdir()` |
+| `tests/bin-lib/dispatch/queue-pull-shims.test.js` | the shim's environment had no `TMPDIR`, so a child's `os.tmpdir()` was `/tmp` | test fixed |
+| `tests/bin-lib/driver/worker.test.js` (AC10.1) | the fixture's environment had no `TMPDIR`, so git's external-diff temporary file went to `/tmp` | test fixed |
+| `tests/wrap-up-closing-records-array-fill.test.js` | zsh writes here-string files under `TMPPREFIX`, by default `/tmp/zsh` | test fixed |
+| `tests/bin-lib/engine/allowance.test.js`, `tests/bin-lib/engine/once.test.js` | the product caps the path and the waiting line, and the expected text did not; the caps are met only under a long temporary directory | tests fixed: they check the caps |
+| `tests/bin-lib/phase-exit/phase-exit.test.js` | the product caps the recorded command at 200 characters (#5924) | test fixed |
+| `tests/bin-lib/verify/baseline.test.js` (fails only where a `node_modules` lies above the temporary directory; not in the old table) | the test assumed no `node_modules` above its head directory | test fixed |
+| `tests/hooks-repo-info-cache.test.js`, `tests/hooks-repo-info-store.test.js`, `tests/hooks-env-params.test.js` | a product bug: with `GIT_CONFIG_GLOBAL=/dev/null`, `repo-info-cache.js` put the null device's moving modification time in its signature | product fixed |
+| `tests/hooks-denial-run-dir.test.js`, `tests/hooks-dispatcher.test.js`, `tests/hooks-post-tool-use-adhoc-rundir.test.js` | the sandbox refuses to start the setuid-root `/bin/ps`, so the owner block has no start time | tests fixed: they assert the probe's own answer |
+| `tests/bin-lib/run-liveness/index.test.js`, `tests/bin-lib/run-liveness/process-probe.test.js`, `tests/bin-lib/reconcile/archive-merged-live-skip.test.js` | the same `ps` refusal, in the one case each that needs a real start time | those three cases moved, unchanged, to `tests/bin-lib/run-liveness/real-ps.test.js` and `tests/bin-lib/reconcile/archive-merged-real-ps.test.js`, left out by `tests/sandbox-refused-suites.txt` |
+| `tests/raw-markdown-read-conformance.test.js` | not the sandbox: `tests/engine-loopback-list.test.js` read two repository files raw | fixed before this work (34a7fb53e) |
+
+Earlier measurements: on 2026-12-01 without the loopback list, 60 failures in 25 files, 30 of them in the 8 loopback suites; in the measurement of #6390, 229 failures, before the test command got its own HOME and git configuration.
 
 ## The fixed load
 

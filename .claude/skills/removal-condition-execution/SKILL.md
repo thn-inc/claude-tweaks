@@ -67,6 +67,13 @@ A test asserting that a file the removed code used to write is left untouched ca
 
 A removed function's tests mix assertions about the function itself with assertions about code it wrapped. Delete the first kind with it. For each of the second kind, cite the surviving test that already pins that behavior, or move the assertion onto the survivor and show it go red. #5542's `listClaimNames` had three tests in `tests/bin-lib/issues/claim-store.test.js`, asserting three things: the name mapping was its own behavior (deleted); the `recursive=1` path and no-`-f` rule were already pinned by `listClaimEntries`' tests (deleted, with those tests cited in the plan); the `gh-absent` failure passthrough had no other pin, so it moved onto `listClaimEntries` and was shown red with the passthrough line removed. #5535's three pins in `tests/review-tiebreak-step-conformance.test.js` read the retired verb's own comment and docs line, so they went with that text. This is the per-assertion inventory `skill-prose-conformance-tests` asks for when retargeting pins.
 
+### A test across the removal's releases pins a fixed state, never today's tree or tag
+
+The first half of an expand-contract removal can itself be an automated change. #6395's `keep` opens a pull request that strips the `express-driver` keys from `.claude-tweaks/policy.yml`. Tests written against what is true today go red once that change or the release ships:
+
+- **"The previous release" is picked by content.** `tests/driver-removal-condition.test.js`'s `previousReleaseTag` walks `v*` tags newest first and takes the first one whose `plugin/bin/lib/policy-schema.js` does not yet name `engine-takes-small`. The newest tag stops being the previous release on the first release after the change lands, and from then on a test that uses it goes red on main.
+- **A removal tie proves the relation on a fixed settings text** (a constant such as `CLEAN_POLICY`, or a copy with the keys present), never on the live committed file the first-release change edits. #6395's review caught two cases that had pinned the live file (`period.test.js`, and the `driver deleted while a key is still set` case asserting "the committed policy sets the key today"). A check against the live tree asserts only what holds both before and after that change.
+
 ## Decision Framework
 
 | A hit on the retired vocabulary in… | Verdict |

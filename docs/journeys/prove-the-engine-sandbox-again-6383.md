@@ -21,13 +21,14 @@ files:
 
 ### 1. Run the proof — `tools/engine-sandbox-proof.js`
 - **URL:** `node tools/engine-sandbox-proof.js --out {result.json}` and its stdout
-- **Action:** start it and wait some minutes. It runs the attempts three ways: with no sandbox, as a worker's command, and as a test command. Then it runs the repository's own `npm test` inside the sandbox.
+- **Action:** start it and wait some minutes. It runs the attempts three ways: with no sandbox, as a worker's command, and as a test command. Then it runs the repository's affected test command inside the sandbox: `--affected <command>` when given, otherwise the project card's `tests.affected`, the command the engine's Test step runs.
 - **Should feel:** like a measurement that cannot be talked into a pass. Each row shows what the attempt did outside and what stopped it inside.
 - **Should understand:**
   - A control that does not succeed outside is a failure of the proof, since a blocked attempt beside it shows nothing.
   - `unclear` is not `blocked`: a failure that is not the sandbox's own denial does not count.
   - A location that is not on the machine is listed and proves nothing.
-  - The real `npm test` result is reported and changes no exit code.
+  - The affected command's result is reported and changes no exit code.
+  - Without `--affected`, a project card that cannot be read, or that names no `tests.affected`, stops the proof with a message naming the card.
 - **Red flags:**
   - A path, a name or file content in the output or in `{result.json}`.
   - A row decided by what the worker said rather than by the disk and the command's own result.

@@ -536,3 +536,64 @@ test('grantHistory: a failed or unreadable call gives null for its numbers and d
   assert.strictEqual(text.get(1), null);
   assert.strictEqual(issuesModule.grantHistory({ api: () => { throw new Error('never called'); } }, SLUG, [], 'auto:merge').size, 0);
 });
+
+// ---- the two admissions, as data ----
+
+test('AC3.1: compareAdmissions lists the driver-admitted issues the engine would not take', async (t) => {
+  const { w, f } = fixture(t, { policy: 'express-driver: on\n', issues: [issue(10, [...SHAPED, 'auto:build']), issue(11, [...SHAPED, 'auto:build']), issue(12, [...SHAPED, 'auto:build', 'bot:in-progress']), issue(13, ['ready'])], history: {} });
+  const r = check.compareAdmissions({ github: f.github, slug: SLUG, dir: w.dir });
+  assert.deepStrictEqual(r, { repo: SLUG, singles: [10, 11, 12, 13], driverAdmits: [10, 11, 12], engineWouldNotTake: [12] });
+});
+
+test('compareAdmissions: a bot:in-progress issue the engine holds a checkpoint for counts as taken', async (t) => {
+  const { w, f } = fixture(t, { policy: 'express-driver: on\n', issues: [issue(10, [...SHAPED, 'auto:build']), issue(17, [...SHAPED, 'auto:build', 'bot:in-progress']), issue(18, [...SHAPED, 'auto:build', 'bot:in-progress'])], history: {} });
+  const item = path.join(w.dir, 'items', 'widgets-17');
+  fs.mkdirSync(item, { recursive: true });
+  checkpoint.writeCheckpoint(item, { ...JSON.parse(readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'checkpoint.json'))), item: `${SLUG}#17` }, new Date(w.now));
+  const r = check.compareAdmissions({ github: f.github, slug: SLUG, dir: w.dir });
+  assert.deepStrictEqual(r.driverAdmits, [10, 17, 18]);
+  assert.deepStrictEqual(r.engineWouldNotTake, [18], 'held #17 is the engine\'s own; #18 is a session\'s claim');
+});
+
+test('compareAdmissions: a raised size ceiling admits a medium or not-ready issue the engine would not take', async (t) => {
+  const { w, f } = fixture(t, { policy: 'express-driver: on\nexpress-driver-max-size: medium\n', issues: [issue(20, ['ready', 'size:medium', 'auto:build']), issue(21, ['size:low', 'auto:build'])], history: {} });
+  const r = check.compareAdmissions({ github: f.github, slug: SLUG, dir: w.dir });
+  assert.deepStrictEqual(r.driverAdmits, [20, 21]);
+  assert.deepStrictEqual(r.engineWouldNotTake, [20, 21]);
+});
+
+test('compareAdmissions: no dir throws, it never reads an empty held set', async (t) => {
+  const { f } = fixture(t, { policy: 'express-driver: on\n', issues: [issue(10, [...SHAPED, 'auto:build'])], history: {} });
+  assert.throws(() => check.compareAdmissions({ github: f.github, slug: SLUG }), /dir is required/);
+});
+
+test('compareAdmissions: all taken -> empty engineWouldNotTake', async (t) => {
+  const { w, f } = fixture(t, { policy: 'express-driver: on\n', issues: [issue(10, [...SHAPED, 'auto:build']), issue(13, SHAPED)], history: {} });
+  const r = check.compareAdmissions({ github: f.github, slug: SLUG, dir: w.dir });
+  assert.deepStrictEqual(r.driverAdmits, [10]);
+  assert.deepStrictEqual(r.engineWouldNotTake, []);
+});
+
+test('compareAdmissions: no usable card, or a card saying engine: off, puts every driver-admitted issue in engineWouldNotTake', async (t) => {
+  const issues = [issue(10, [...SHAPED, 'auto:build']), issue(13, SHAPED)];
+  const cardOf = (w) => w.files.get(CARD).text;
+  const cases = [
+    ['no card', (w) => w.files.delete(CARD)],
+    ['a card that does not parse', (w) => w.files.set(CARD, { text: 'engine: [on\n', sha7: '3fa9c02' })],
+    ['an invalid card', (w) => w.files.set(CARD, { text: cardOf(w).replace(/^engine: \w+/m, 'engine: maybe'), sha7: '3fa9c02' })],
+    ['engine: off', (w) => w.files.set(CARD, { text: cardOf(w).replace(/^engine: \w+/m, 'engine: off'), sha7: '3fa9c02' })],
+  ];
+  for (const [name, setup] of cases) {
+    const { w, f } = fixture(t, { policy: 'express-driver: on\n', issues, history: {} });
+    setup(w);
+    const r = check.compareAdmissions({ github: f.github, slug: SLUG, dir: w.dir });
+    assert.deepStrictEqual([r.driverAdmits, r.engineWouldNotTake], [[10], [10]], name);
+    if (name !== 'engine: off') assert.match(direct(w, f).lines[0], /the engine takes nothing here$/, name);
+    else assert.ok(direct(w, f).lines.includes(`switched off in ${SLUG}: nothing new is taken`), name);
+  }
+});
+
+test('checkRepository output unchanged: the mixed case prints the same comparison line', async (t) => {
+  const { w, f } = fixture(t, { policy: 'express-driver: on\n', issues: [issue(10, [...SHAPED, 'auto:build']), issue(11, [...SHAPED, 'auto:build']), issue(12, [...SHAPED, 'auto:build', 'bot:in-progress'])], history: {} });
+  assert.deepStrictEqual(direct(w, f).lines.filter((l) => l.startsWith("the v6 driver's")), [V6(3, 2)]);
+});

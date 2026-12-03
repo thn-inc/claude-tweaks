@@ -1,0 +1,361 @@
+'use strict';
+// The answer words and the comment reader (#6386).
+const test = require('node:test');
+const assert = require('node:assert');
+const path = require('node:path');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const answers = require(path.join(LIB, 'engine', 'answers'));
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
+
+const { parseAnswer, takesLine, whoseWord, WORDS, NOTE_MAX } = answers;
+const ALL = ['merge', 'change', 'stop'];
+const SLUG = 'acme/widgets';
+const good = (out) => ({ stdout: JSON.stringify(out), failure: null, status: null });
+
+function fake(answer) {
+  const calls = [];
+  return { calls, api(args) { calls.push(args); return answer; } };
+}
+
+test('AC4.1: a comment whose first line does not start with /answer is no answer', () => {
+  for (const body of ['Looks good', 'please /answer merge', '', '/answers merge', '/Answer merge', '/answermerge', 'ok\n/answer merge',
+    '\n/answer merge', '> /answer merge', '```\n/answer merge\n```']) {
+    assert.deepStrictEqual(parseAnswer(body, ALL), { kind: 'none' }, JSON.stringify(body));
+  }
+});
+
+test('a leading byte-order mark is not text the maintainer typed', () => {
+  assert.deepStrictEqual(parseAnswer('\uFEFF/answer merge', ALL), { kind: 'answer', word: 'merge', note: '' });
+  assert.deepStrictEqual(parseAnswer('\uFEFF/answer change fix it', ALL), { kind: 'answer', word: 'change', note: 'fix it' });
+});
+
+test('each answer word parses, CRLF and LF alike', () => {
+  assert.deepStrictEqual(parseAnswer('/answer merge', ALL), { kind: 'answer', word: 'merge', note: '' });
+  assert.deepStrictEqual(parseAnswer('  /answer stop\r\n', ALL), { kind: 'answer', word: 'stop', note: '' });
+  assert.deepStrictEqual(parseAnswer('/answer change use the second\r\nand this line', ALL),
+    { kind: 'answer', word: 'change', note: 'use the second\nand this line' });
+  assert.deepStrictEqual(parseAnswer('/answer change\nnote on line two', ALL),
+    { kind: 'answer', word: 'change', note: 'note on line two' });
+});
+
+test('later lines of a merge or stop answer are discussion, not part of it', () => {
+  for (const word of ['merge', 'stop']) {
+    for (const eol of ['\n', '\r\n']) {
+      assert.deepStrictEqual(parseAnswer(`/answer ${word}${eol}${eol}Thanks, looks good.${eol}More.`, ALL),
+        { kind: 'answer', word, note: '' }, `${word} ${JSON.stringify(eol)}`);
+    }
+  }
+  assert.strictEqual(parseAnswer('/answer stop now\nthanks', ALL).kind, 'unusable');
+});
+
+test('an answer that cannot be used names why', () => {
+  const why = (body) => parseAnswer(body, ALL);
+  assert.deepStrictEqual(why('/answer stop now'), { kind: 'unusable', why: '`stop` takes no note' });
+  assert.deepStrictEqual(why('/answer merge please'), { kind: 'unusable', why: '`merge` takes no note' });
+  assert.deepStrictEqual(why('/answer change'), { kind: 'unusable', why: 'change needs a note' });
+  assert.deepStrictEqual(why('/answer change  \r\n  '), { kind: 'unusable', why: 'change needs a note' });
+  // the comment's own word is never repeated: an @word there would notify an account from the engine's reply
+  for (const body of ['/answer merg', '/answer Merge', '/answer @someone', '/answer @someone merge']) {
+    assert.deepStrictEqual(why(body), { kind: 'unusable', why: 'the word after /answer is not an answer word' }, body);
+  }
+  assert.deepStrictEqual(why('/answer'), { kind: 'unusable', why: '/answer needs a word' });
+  assert.deepStrictEqual(why(`/answer change ${'x'.repeat(2001)}`),
+    { kind: 'unusable', why: 'the note is 2001 characters; the limit is 2000', length: 2001 });
+  const edge = parseAnswer(`/answer change ${'x'.repeat(2000)}`, ALL);
+  assert.strictEqual(edge.kind, 'answer');
+  assert.strictEqual(edge.note.length, 2000);
+});
+
+test('a word the question does not offer cannot be used', () => {
+  assert.deepStrictEqual(parseAnswer('/answer merge', ['change', 'stop']),
+    { kind: 'unusable', why: 'this question does not take merge' });
+  assert.strictEqual(parseAnswer('/answer stop', ['change', 'stop']).kind, 'answer');
+  assert.deepStrictEqual(parseAnswer('/answer constructor', ALL),
+    { kind: 'unusable', why: 'the word after /answer is not an answer word' });
+});
+
+test('NOTE_MAX is the process data note limit', () => {
+  const step = shapes.loadProcess().stations.build.find((s) => s.step === 'implement');
+  assert.strictEqual(NOTE_MAX, step.material.note);
+  assert.strictEqual(NOTE_MAX, 2000);
+});
+
+test('accept and take-out parse as answer words; accept takes no note, take-out needs one', () => {
+  const OFFERS = ['accept', 'change', 'take-out'];
+  assert.deepStrictEqual(parseAnswer('/answer accept', OFFERS), { kind: 'answer', word: 'accept', note: '' });
+  assert.deepStrictEqual(parseAnswer('/answer take-out broke the page', OFFERS), { kind: 'answer', word: 'take-out', note: 'broke the page' });
+  assert.deepStrictEqual(parseAnswer('/answer take-out', OFFERS), { kind: 'unusable', why: 'take-out needs a note' });
+  assert.deepStrictEqual(parseAnswer('/answer accept thanks', OFFERS), { kind: 'unusable', why: '`accept` takes no note' });
+  assert.deepStrictEqual(parseAnswer('/answer merge', OFFERS), { kind: 'unusable', why: 'this question does not take merge' });
+  assert.deepStrictEqual(parseAnswer(`/answer take-out ${'x'.repeat(2001)}`, OFFERS), { kind: 'unusable', why: 'the note is 2001 characters; the limit is 2000', length: 2001 });
+  assert.strictEqual(takesLine(['accept', 'change', 'take-out']), 'This question takes: /answer accept, /answer change <note>, /answer take-out <note>.');
+  assert.strictEqual(takesLine(['change', 'accept']), 'This question takes: /answer change <note>, /answer accept.');
+});
+
+test('WORDS is deeply frozen, in the order merge, change, stop, accept, take-out', () => {
+  assert.deepStrictEqual(Object.keys(WORDS), [...ALL, 'accept', 'take-out']);
+  assert.ok(Object.isFrozen(WORDS));
+  for (const row of Object.values(WORDS)) assert.ok(Object.isFrozen(row));
+  assert.strictEqual(WORDS.merge.withoutPr, undefined);
+  assert.strictEqual(WORDS.stop.usage, '/answer stop');
+});
+
+test('takesLine lists only the offered words', () => {
+  assert.strictEqual(takesLine(ALL),
+    'This question takes: /answer merge, /answer change <note>, /answer stop.');
+  assert.strictEqual(takesLine(['stop', 'change']), // in the offers' order (holds' offers are in WORDS order)
+    'This question takes: /answer stop, /answer change <note>.');
+  // an offer that is no word is left out, and a repeated one is listed once
+  assert.strictEqual(takesLine(['accept', 'nonsense', 'accept', 'change']), 'This question takes: /answer accept, /answer change <note>.');
+});
+
+test('whoseWord: admin only, a bot and an unreadable permission are never admin', () => {
+  const user = { login: 'maint', type: 'User' };
+  assert.strictEqual(whoseWord(fake(good({ permission: 'admin' })), SLUG, user), 'admin');
+  assert.strictEqual(whoseWord(fake(good({ permission: 'write' })), SLUG, user), 'not-admin');
+  assert.strictEqual(whoseWord(fake(good({ permission: 'write', role_name: 'maintain' })), SLUG, user), 'not-admin');
+  assert.strictEqual(whoseWord(fake({ stdout: null, failure: 'http', status: 403, error: 'HTTP 403' }), SLUG, user), 'unreadable');
+  assert.strictEqual(whoseWord(fake({ stdout: 'not json', failure: null, status: null }), SLUG, user), 'unreadable');
+  const bot = fake(good({ permission: 'admin' }));
+  assert.strictEqual(whoseWord(bot, SLUG, { login: 'robot[bot]', type: 'Bot' }), 'not-admin');
+  assert.strictEqual(whoseWord(bot, SLUG, { login: null, type: 'User' }), 'not-admin');
+  assert.strictEqual(whoseWord(bot, SLUG, { login: 'gone', type: undefined }), 'not-admin');
+  assert.strictEqual(whoseWord(bot, SLUG, null), 'not-admin');
+  assert.strictEqual(whoseWord(bot, SLUG, undefined), 'not-admin');
+  assert.deepStrictEqual(bot.calls, []);
+});
+
+// ---- carrying answers out (Task 10), over the engine world ----
+
+const fs = require('node:fs');
+const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
+const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+const { world, runWith, cardText } = require('./engine-world');
+
+const GH_CAP = 2000; // a run that loops ends here (engine-world's ghCap) instead of hanging the suite
+async function go(w, extra) {
+  const r = await runWith(w, runItem, extra);
+  assert.strictEqual(w.overCap, false, `the run looped (${JSON.stringify(r)})`);
+  return r;
+}
+const kinds = (w, kind) => w.events().filter((e) => e.kind === kind);
+const replies = (w) => w.comments.filter((c) => c.login === 'engine-bot' && c.body.includes('<!-- engine-reply')).map((c) => c.body.split('\n')[0]);
+const comment = (w, body, login = 'boss', type = 'User') => { const id = ++w.commentIds; w.comments.push({ number: 7, id, login, type, body }); return id; };
+const merges = (w) => w.writes.filter((x) => x.method === 'PUT' && /\/pulls\/\d+\/merge$/.test(x.path)).length;
+const ghCalls = (w, re) => w.calls.filter((c) => c.file === 'gh' && c.args.some((a) => re.test(a)));
+const REFUSED = 'Only an account with admin rights on this repository can answer; this /answer was not carried out.';
+const ALREADY = 'This question was already answered; this /answer was not carried out.';
+
+// Held at Merge's facts step for a guarded file: Build and Test ran, Review passed, the pull request is open, CI green.
+async function held(t) {
+  const w = world(t, { ghCap: GH_CAP, autoCi: false, granted: false });
+  w.queue.push({ act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, '.github', 'workflows'), { recursive: true }); fs.appendFileSync(path.join(workDir, '.github', 'workflows', 'test.yml'), '# the change\n'); }, card: cardText('done') });
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  w.untilMerge = false; // on into Merge from here
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), reviewed: true, last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
+  fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify({ v: 1, readings: { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'The diff changes only what the issue asks.' }, findings: [] }));
+  const issue = w.issues.get(7);
+  issue.labels = [...issue.labels, LABELS.AUTO_MERGE];
+  w.events_.push({ id: 1, event: 'labeled', label: { name: LABELS.AUTO_MERGE }, actor: { login: 'boss', type: 'User' }, created_at: '2026-12-16T09:00:00Z' });
+  w.permissions.boss = 'admin';
+  assert.strictEqual((await go(w)).reason, 'ci');
+  w.runs.push({ id: 4411, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: w.cp().commit, workflow: 'test.yml' });
+  w.jobs.set(4411, [{ id: 9001, name: 'test', status: 'completed', conclusion: 'success' }]);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  return w;
+}
+
+// Nothing was carried out: still held with its question, no decided event, the pull request open and unmerged.
+function unchanged(w, question) {
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.held.reason, cp.question.id], ['guarded-file', question]);
+  assert.deepStrictEqual(kinds(w, 'decided'), []);
+  assert.strictEqual(w.pulls.get(50).state, 'open');
+}
+
+test('AC4.1: a comment that does not start with /answer draws no reply and changes nothing', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  const id = comment(w, 'Looks fine to me, but please /answer merge yourself');
+  const events = w.events().length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), []);
+  assert.strictEqual(w.events().length, events, 'no event');
+  unchanged(w, question.id);
+  assert.strictEqual(w.cp().lastAnswer, id, 'read past it');
+});
+
+test('AC5.1: an /answer from an account without admin rights is refused in one reply and changes nothing', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  w.permissions.dev = 'write';
+  comment(w, '/answer merge', 'dev');
+  comment(w, '/answer stop', 'stranger'); // a permission that cannot be read (404)
+  comment(w, '/answer merge', 'robot[bot]', 'Bot');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), [REFUSED, REFUSED, REFUSED]);
+  unchanged(w, question.id);
+  assert.deepStrictEqual([kinds(w, 'stopped').length, merges(w)], [0, 0]);
+  await go(w);
+  assert.strictEqual(replies(w).length, 3, 'one reply each, not one per pass');
+});
+
+test('an answer that cannot be used gets one reply listing what the question takes', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  comment(w, '/answer merg');
+  comment(w, '/answer change');
+  comment(w, '/answer @someone');
+  await go(w);
+  assert.deepStrictEqual(replies(w), [
+    'That answer cannot be used: the word after /answer is not an answer word. This question takes: /answer merge, /answer change <note>, /answer stop.',
+    'That answer cannot be used: change needs a note. This question takes: /answer merge, /answer change <note>, /answer stop.',
+    'That answer cannot be used: the word after /answer is not an answer word. This question takes: /answer merge, /answer change <note>, /answer stop.',
+  ]);
+  const mine = w.comments.filter((c) => c.login === 'engine-bot').map((c) => c.body);
+  assert.ok(mine.every((b) => !b.includes('@someone')), 'no engine comment names the account');
+  unchanged(w, question.id);
+  await go(w);
+  assert.strictEqual(replies(w).length, 3);
+});
+
+test('an /answer comment edited after it was posted is not carried out: one reply, and a new answer still counts', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  // an admin's comment, edited later into an answer by an account that can write but is not an admin
+  const id = comment(w, '/answer merge');
+  w.comments.find((c) => c.id === id).updatedAt = '2026-12-17T10:00:00Z';
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), ['An edited comment is not an answer; this /answer was not carried out. Post a new /answer comment. This question takes: /answer merge, /answer change <note>, /answer stop.']);
+  unchanged(w, question.id);
+  assert.deepStrictEqual([merges(w), w.cp().lastAnswer], [0, id], 'read past it, nothing merged');
+  await go(w);
+  assert.strictEqual(replies(w).length, 1, 'one reply, not one per pass');
+  comment(w, '/answer stop');
+  assert.strictEqual((await go(w)).end, 'stopped');
+});
+
+test('a change answer to a gap hold hands the next worker the start it was held at: tree and card together', async (t) => {
+  const w = world(t, { ghCap: GH_CAP });
+  const a = (workDir) => path.join(workDir, 'src', 'a.js');
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(a(workDir), '// the gap try\n'), card: cardText('gap', { open: 'Which of the two readings?', reading: 'the first' }) });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'gap']);
+  w.permissions.boss = 'admin';
+  comment(w, '/answer change take the first reading');
+  let seen = null;
+  w.queue.push({ act: ({ workDir }) => { seen = fs.readFileSync(a(workDir), 'utf8'); fs.appendFileSync(a(workDir), '// the change\n'); }, card: cardText('done') });
+  assert.strictEqual((await go(w)).end, 'reviewed'); // Build, Test and Review again
+  // the held try started from the base with no card: its edits are not in the tree, so its card is not handed over
+  assert.strictEqual(seen, 'module.exports = 1;\n');
+  const input = w.launches[1].input;
+  assert.ok(!input.includes('Which of the two readings?'), 'the gap worker\'s card describes edits not in this tree');
+  assert.ok(input.includes('#7 Do a thing'), 'the issue number and title stand in for a card');
+  assert.ok(input.includes('take the first reading'));
+});
+
+test('first valid answer wins; a later one draws one already-answered reply', async (t) => {
+  const w = await held(t);
+  comment(w, '/answer merge');
+  comment(w, 'great');
+  comment(w, '/answer stop');
+  const r = await go(w);
+  assert.strictEqual(r.end, 'merged', JSON.stringify(r));
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer merge.', ALREADY]);
+  // the step the hold was raised at, not the item's last step (merge · ci)
+  assert.deepStrictEqual(kinds(w, 'decided').map((e) => [e.decision, e.by, e.station, e.step]), [['merge', 'maintainer', 'merge', 'facts']]);
+  assert.strictEqual(kinds(w, 'stopped').length, 0);
+  await go(w);
+  assert.deepStrictEqual([replies(w).length, kinds(w, 'decided').length], [2, 1]);
+});
+
+test('a restart after an answer was carried out does not carry it out twice', async (t) => {
+  await t.test('the checkpoint the move wrote, put back', async (tt) => {
+    const w = await held(tt);
+    comment(w, '/answer merge');
+    let saved = null;
+    const between = () => {
+      const file = path.join(w.itemDir, 'checkpoint.json');
+      if (saved === null && fs.existsSync(file) && w.cp().lastAnswer && !w.cp().held) saved = fs.readFileSync(file, 'utf8');
+    };
+    assert.strictEqual((await go(w, { deps: { between } })).end, 'merged');
+    assert.ok(saved, 'the move was seen');
+    fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), saved);
+    const r = await go(w);
+    assert.strictEqual(r.end, 'merged', JSON.stringify(r));
+    assert.deepStrictEqual([kinds(w, 'decided').length, replies(w).length, merges(w)], [1, 1, 1]);
+  });
+  await t.test('a kill between the reply and the move', async (tt) => {
+    const w = await held(tt);
+    comment(w, '/answer merge');
+    let dead = false;
+    // the clock is read first by the move's event: a throw there is a kill after the reply, before anything is written
+    const now = () => {
+      if (!dead && replies(w).length > 0 && kinds(w, 'decided').length === 0) { dead = true; throw new Error('killed here'); }
+      return new Date(w.now);
+    };
+    const killed = await go(w, { ctx: { now } });
+    assert.ok(dead, 'killed after the reply');
+    assert.notStrictEqual(killed.end, 'merged');
+    assert.deepStrictEqual([kinds(w, 'decided').length, replies(w).length, w.cp().held.reason], [0, 1, 'guarded-file']);
+    const r = await go(w);
+    assert.strictEqual(r.end, 'merged', JSON.stringify(r));
+    assert.deepStrictEqual([kinds(w, 'decided').length, replies(w).length], [1, 1]);
+  });
+});
+
+test('the engine\'s own comments are never read', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  w.permissions['engine-bot'] = 'admin';
+  comment(w, '/answer merge', 'engine-bot');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), []);
+  unchanged(w, question.id);
+  assert.deepStrictEqual(ghCalls(w, /collaborators\/engine-bot\/permission/), [], 'its permission is never asked');
+});
+
+test('a paused engine carries out no answer', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  comment(w, '/answer stop');
+  const reads = ghCalls(w, /\/comments$/).length;
+  const r = await go(w, { ctx: { paused: true } });
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.strictEqual(ghCalls(w, /\/comments$/).length, reads, 'no comment is read');
+  assert.deepStrictEqual(replies(w), []);
+  unchanged(w, question.id);
+  assert.strictEqual((await go(w)).end, 'stopped', 'carried out once the engine is not paused');
+});
+
+test('the decided and stopped events name the step the hold was raised at; a question written before it had one, the last step', async (t) => {
+  const named = await held(t);
+  assert.deepStrictEqual(named.cp().question.where, { station: 'merge', step: 'facts' });
+  comment(named, '/answer stop');
+  assert.strictEqual((await go(named)).end, 'stopped');
+  assert.deepStrictEqual([...kinds(named, 'decided'), ...kinds(named, 'stopped')].map((e) => [e.kind, e.step]), [['decided', 'facts'], ['stopped', 'facts']]);
+  const w = await held(t);
+  const cp = w.cp();
+  const { where, ...old } = cp.question; // eslint-disable-line no-unused-vars
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...cp, question: old }));
+  comment(w, '/answer stop');
+  assert.strictEqual((await go(w)).end, 'stopped');
+  assert.deepStrictEqual([...kinds(w, 'decided'), ...kinds(w, 'stopped')].map((e) => [e.kind, e.step]), [['decided', 'ci'], ['stopped', 'ci']]);
+});
+
+test('a late /answer accept or take-out on a hold question that was answered is told it was answered', async (t) => {
+  const w = await held(t);
+  const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
+  const first = comment(w, '/answer merge');
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), question: null, held: null, lastAnswer: first }));
+  comment(w, '/answer accept');
+  const last = comment(w, '/answer take-out not this');
+  answers.lateAnswers(makeState({ ctx: w.ctx(), deps: w.deps() }), w.cp());
+  assert.deepStrictEqual(replies(w), [ALREADY, ALREADY]);
+  assert.strictEqual(w.cp().lastAnswer, last);
+});

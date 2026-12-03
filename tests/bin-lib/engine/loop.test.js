@@ -1,0 +1,1960 @@
+'use strict';
+// The engine's loop (#6393, Run the loop): the liveness file every engine process touches every 30 seconds, and what reads its age.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const liveness = require(path.join(LIB, 'engine', 'liveness'));
+const lock = require(path.join(LIB, 'engine', 'lock'));
+
+function tmpDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-loop-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+const mtime = (dir) => fs.statSync(path.join(dir, liveness.LIVENESS_FILE)).mtimeMs;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('AC4.1: startLiveness touches at once and schedules a touch every 30 seconds; a touch writes no event', (t) => {
+  const dir = tmpDir(t);
+  let at = Date.parse('2026-12-01T10:00:00.000Z');
+  const calls = [];
+  const cancel = () => {};
+  const stop = liveness.startLiveness({ dir, now: () => new Date(at), every: (ms, fn) => { calls.push({ ms, fn }); return cancel; } });
+  assert.strictEqual(stop, cancel);
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].ms, 30000);
+  assert.strictEqual(mtime(dir), at);
+  at += 30000;
+  calls[0].fn();
+  assert.strictEqual(mtime(dir), at);
+  assert.strictEqual(fs.existsSync(path.join(dir, 'events.jsonl')), false);
+});
+
+test('touch never throws: a dir that does not exist returns false', (t) => {
+  const dir = path.join(tmpDir(t), 'missing', 'deeper');
+  assert.strictEqual(liveness.touch({ dir, now: () => new Date() }), false);
+  assert.strictEqual(liveness.lastTouch(dir), null);
+});
+
+test('the default liveness timer keeps touching while the main thread is blocked', async (t) => {
+  const dir = tmpDir(t);
+  const stop = liveness.startLiveness({ dir, now: () => new Date(), ms: 50 });
+  t.after(() => stop());
+  const began = Date.now();
+  // block this thread, as the engine's synchronous execFileSync calls do: 50 ms slices with no yield between them (no timer of
+  // this thread can fire), until the file is touched or about 5 s pass, so a worker slow to boot on a loaded runner still counts
+  for (let i = 0; i < 100 && mtime(dir) <= began; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  // read before the first await: only another thread can have touched the file while this one was blocked
+  assert.ok(mtime(dir) > began, 'the file was touched while the main thread was blocked');
+  stop();
+  await sleep(300);
+  const frozen = mtime(dir);
+  await sleep(300);
+  assert.strictEqual(mtime(dir), frozen, 'the worker is gone: the mtime stops advancing');
+});
+
+test('a main-thread timer cannot touch while the main thread is blocked: why the repeat runs on a worker', (t) => {
+  const dir = tmpDir(t);
+  const stop = liveness.startLiveness({ dir, now: () => new Date(), ms: 50, every: (ms, fn) => { const h = setInterval(fn, ms); return () => clearInterval(h); } });
+  t.after(() => stop());
+  const first = mtime(dir);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+  assert.strictEqual(mtime(dir), first, 'no touch during the block');
+});
+
+test('touch refuses a liveness file that is a link, and returns false', { skip: process.platform === 'win32' && 'a file link needs a privilege there' }, (t) => {
+  const dir = tmpDir(t);
+  const target = path.join(dir, 'elsewhere');
+  fs.writeFileSync(target, '');
+  const old = new Date('2020-01-01T00:00:00.000Z');
+  fs.utimesSync(target, old, old);
+  fs.symlinkSync(target, path.join(dir, liveness.LIVENESS_FILE));
+  assert.strictEqual(liveness.touch({ dir, now: () => new Date('2026-12-01T10:00:00.000Z') }), false);
+  assert.strictEqual(fs.statSync(target).mtimeMs, old.getTime(), 'the link\'s target is not touched');
+});
+
+// A Worker that fails in the given way: it emits the event on the next tick, as a real one would.
+const failingWorker = (event, ...args) => class {
+  constructor() { this.terminated = false; this.handlers = {}; setImmediate(() => (this.handlers[event] || []).forEach((h) => h(...args))); }
+  unref() {}
+  on(name, fn) { (this.handlers[name] = this.handlers[name] || []).push(fn); }
+  terminate() { this.terminated = true; return Promise.resolve(); }
+};
+
+for (const [event, args] of [['error', [new Error('boom')]], ['exit', [1]]]) {
+  test(`a worker that emits '${event}' leaves the touches to a main-thread timer; cancel stops them`, async (t) => {
+    const dir = tmpDir(t);
+    const said = [];
+    const stop = liveness.startLiveness({ dir, now: () => new Date(), ms: 30, Worker: failingWorker(event, ...args), out: (l) => said.push(l) });
+    t.after(() => stop());
+    assert.deepStrictEqual(said, [], 'nothing said while the worker may still run');
+    fs.rmSync(path.join(dir, liveness.LIVENESS_FILE));
+    let back = false;
+    for (let i = 0; i < 40 && !back; i++) { // up to 2 s
+      if (fs.existsSync(path.join(dir, liveness.LIVENESS_FILE))) back = true; else await sleep(25);
+    }
+    assert.ok(back, 'the main-thread timer touched the file again');
+    assert.deepStrictEqual(said, ['the liveness timer runs on the main thread: a long step can look silent'], 'the fallback is said once');
+    stop();
+    await sleep(100);
+    const frozen = mtime(dir);
+    await sleep(150);
+    assert.strictEqual(mtime(dir), frozen, 'cancel stopped the fallback');
+  });
+}
+
+test('engineRunning gives silentSince only when the file is stale or no engine runs', (t) => {
+  const dir = tmpDir(t);
+  const now = () => new Date('2026-12-01T10:10:00.000Z');
+  assert.ok(lock.acquire({ dir, pid: 777, bootId: 'boot-A', alive: () => false, now }).held);
+  const alive = () => true;
+  const touchAt = (iso) => { const d = new Date(iso); liveness.touch({ dir, now: () => d }); };
+
+  touchAt('2026-12-01T10:09:50.000Z');
+  assert.strictEqual(liveness.engineRunning({ dir, bootId: 'boot-A', alive, now }).silentSince, null, 'running and fresh');
+
+  touchAt('2026-12-01T10:07:00.000Z');
+  const stale = liveness.engineRunning({ dir, bootId: 'boot-A', alive, now });
+  assert.strictEqual(stale.running, true);
+  assert.strictEqual(stale.silentSince, '2026-12-01T10:07:00.000Z', 'running, touched 3 minutes ago');
+  assert.strictEqual(liveness.engineRunning({ dir, bootId: 'boot-A', alive }).silentSince, null, 'no now given');
+
+  const dead = liveness.engineRunning({ dir, bootId: 'boot-A', alive: () => false, now });
+  assert.strictEqual(dead.running, false);
+  assert.strictEqual(dead.silentSince, '2026-12-01T10:07:00.000Z', 'not running, file present');
+});
+
+// ---- what the loop takes: the candidates, their order, the picker, the installed version ----
+
+const loop = require(path.join(LIB, 'engine', 'loop'));
+const paths = require(path.join(LIB, 'engine', 'paths'));
+const { GithubError } = require(path.join(LIB, 'engine', 'claim'));
+const { readText } = require('../../helpers/read-skill');
+const CARD_PATH = '.claude-tweaks/project-card.yml';
+const CARD = readText(path.join(LIB, '..', '..', 'engine', 'examples', 'project-card.yml'));
+const CARD_OFF = CARD.replace(/^engine: on/m, 'engine: off');
+const SHAPED = ['ready', 'size:low', 'auto:build'];
+const iss = (number, labels, extra = {}) => ({ number, labels, parent: null, subIssues: 0, ...extra });
+const at = (hhmm) => `2026-12-01T${hhmm}:00Z`;
+
+// A fake GitHub as in check.test.js: `fileAtMain` from a map of cards (an Error is thrown), `api` answering the open-issues
+// query (filtered by the query's labels) and the `timelineItems` query from in-memory issues and label events per repository.
+function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [] }) {
+  const calls = [];
+  const slugOf = (args) => `${args.find((a) => a.startsWith('owner=')).slice(6)}/${args.find((a) => a.startsWith('name=')).slice(5)}`;
+  const github = {
+    fileAtMain: (slug, p) => {
+      calls.push(['fileAtMain', slug, p]);
+      assert.strictEqual(p, CARD_PATH);
+      const c = cards[slug];
+      if (c instanceof Error) throw c;
+      return c === undefined ? null : { text: c, sha7: 'aaaaaaa' };
+    },
+    api: (args) => {
+      calls.push(args);
+      assert.strictEqual(args[0], 'graphql');
+      const slug = slugOf(args);
+      const query = args.find((a) => a.startsWith('query=')).slice('query='.length);
+      if (query.includes('timelineItems')) {
+        const repository = {};
+        for (const m of query.matchAll(/\bi(\d+): ?issue\(number: ?(\d+)\)/g)) {
+          const events = (history[slug] || {})[Number(m[2])] || [];
+          repository[`i${m[1]}`] = { timelineItems: { nodes: events.map((e) => ({ createdAt: e.at, actor: { login: 'maintainer' }, label: { name: e.name } })) } };
+        }
+        return { stdout: JSON.stringify({ data: { repository } }), failure: null, status: null };
+      }
+      if (failList.includes(slug)) return { stdout: '', failure: 'network-failure', status: null, error: 'boom' };
+      const m = /labels:(\[[^\]]*\])/.exec(query);
+      const want = m ? JSON.parse(m[1]) : [];
+      const nodes = (issues[slug] || []).filter((i) => want.every((l) => i.labels.includes(l))).map((i) => ({
+        number: i.number, title: `Thing ${i.number}`, labels: { nodes: i.labels.map((name) => ({ name })) },
+        parent: i.parent === null ? null : { number: i.parent }, subIssues: { totalCount: i.subIssues },
+      }));
+      return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), failure: null, status: null };
+    },
+  };
+  return { github, calls, listedFor: (slug) => calls.filter((a) => a[0] === 'graphql' && slugOf(a) === slug && !a.some((x) => x.includes('timelineItems'))) };
+}
+
+function engineDir(t, repos) {
+  const dir = tmpDir(t);
+  for (const r of repos) paths.addRepository(dir, r);
+  return dir;
+}
+const keys = (items) => items.map((i) => `${i.repo}#${i.number}${i.merge ? ' merge' : ''} ${i.grantedAt}`);
+
+test('AC6.1: a mixed queue is ordered granted to merge first, oldest grant first, then granted only to build', (t) => {
+  const A = 'acme/widgets';
+  const B = 'acme/gadgets';
+  const dir = engineDir(t, [A, B]);
+  const { github } = fakeGithub({
+    cards: { [A]: CARD, [B]: CARD },
+    issues: {
+      [A]: [iss(5, SHAPED), iss(6, [...SHAPED, 'auto:merge']), iss(7, [...SHAPED, 'auto:merge']), iss(8, [...SHAPED, 'auto:merge'])],
+      [B]: [iss(3, SHAPED), iss(2, SHAPED)],
+    },
+    history: {
+      // #6 was granted to build early and to merge at 11:00: its merge grant is what counts
+      [A]: { 5: [{ at: at('09:00'), name: 'auto:build' }], 6: [{ at: at('07:00'), name: 'auto:build' }, { at: at('11:00'), name: 'auto:merge' }], 7: [{ at: at('10:00'), name: 'auto:merge' }] },
+      [B]: { 3: [{ at: at('08:00'), name: 'auto:build' }], 2: [{ at: at('08:00'), name: 'auto:build' }] },
+    },
+  });
+  const { items, notes } = loop.listCandidates({ github, dir });
+  assert.strictEqual(notes.size, 0);
+  assert.deepStrictEqual(keys(items), [
+    `${A}#7 merge ${at('10:00')}`,
+    `${A}#6 merge ${at('11:00')}`,
+    `${A}#8 merge null`, // an unreadable grant time sorts last in its group
+    `${B}#2 ${at('08:00')}`, // a tie on time breaks by issue number
+    `${B}#3 ${at('08:00')}`,
+    `${A}#5 ${at('09:00')}`,
+  ]);
+  // orderCandidates is pure: a new array, the input untouched; a tie on time and number breaks by repository
+  const list = [
+    { repo: 'b/b', number: 1, merge: false, grantedAt: null },
+    { repo: 'b/b', number: 4, merge: false, grantedAt: at('08:00') },
+    { repo: 'a/a', number: 4, merge: false, grantedAt: at('08:00') },
+    { repo: 'c/c', number: 9, merge: true, grantedAt: null },
+    { repo: 'c/c', number: 2, merge: true, grantedAt: null },
+  ];
+  const copy = JSON.parse(JSON.stringify(list));
+  const ordered = loop.orderCandidates(list);
+  assert.notStrictEqual(ordered, list);
+  assert.deepStrictEqual(list, copy);
+  assert.deepStrictEqual(ordered.map((i) => `${i.repo}#${i.number}`), ['c/c#2', 'c/c#9', 'a/a#4', 'b/b#4', 'b/b#1']);
+});
+
+test('AC1.1: a repository whose card says engine: off gives no candidate and one note', (t) => {
+  const A = 'acme/widgets';
+  const B = 'acme/gadgets';
+  const dir = engineDir(t, [A, B]);
+  const f = fakeGithub({ cards: { [A]: CARD, [B]: CARD_OFF }, issues: { [A]: [iss(1, SHAPED)], [B]: [iss(2, SHAPED)] } });
+  const { items, notes } = loop.listCandidates({ github: f.github, dir });
+  assert.deepStrictEqual(items.map((i) => `${i.repo}#${i.number}`), [`${A}#1`]);
+  assert.deepStrictEqual([...notes.entries()], [[B, `switched off in ${B}: nothing new is taken`]]);
+  assert.strictEqual(f.listedFor(B).length, 0, 'its issues are not listed');
+  assert.strictEqual(f.listedFor(A).length, 1);
+  assert.ok(f.listedFor(A)[0].some((a) => a.includes('labels:["auto:build"]')), 'the list asks for auto:build issues only');
+});
+
+test('a card that is missing, invalid, or a list call that fails skips that repository with a note; the other repository still gives candidates', (t) => {
+  const [MISSING, INVALID, UNPARSED, THROWN, FAILING, GOOD] = ['acme/missing', 'acme/invalid', 'acme/unparsed', 'acme/thrown', 'acme/failing', 'acme/good'];
+  const dir = engineDir(t, [MISSING, INVALID, UNPARSED, THROWN, FAILING, GOOD]);
+  const f = fakeGithub({
+    cards: { [INVALID]: 'card: 1\nengine: maybe\n', [UNPARSED]: 'card: 1\n\tengine: on\n', [THROWN]: new GithubError(`${CARD_PATH} at ${THROWN}`, 'HTTP 502'), [FAILING]: CARD, [GOOD]: CARD },
+    issues: { [FAILING]: [iss(1, SHAPED)], [GOOD]: [iss(4, SHAPED)] },
+    failList: [FAILING],
+  });
+  const { items, notes } = loop.listCandidates({ github: f.github, dir });
+  assert.deepStrictEqual(items.map((i) => `${i.repo}#${i.number}`), [`${GOOD}#4`]);
+  assert.deepStrictEqual([...notes.keys()], [MISSING, INVALID, UNPARSED, THROWN, FAILING]);
+  assert.strictEqual(notes.get(MISSING), `${MISSING}: there is no project card at ${CARD_PATH} on the default branch; the engine takes nothing here`);
+  assert.match(notes.get(INVALID), new RegExp(`^${INVALID}: the project card is not valid \\(.+\\); the engine takes nothing here$`), 'the validator path');
+  assert.match(notes.get(UNPARSED), new RegExp(`^${UNPARSED}: the project card does not parse \\(.+\\); the engine takes nothing here$`), 'the parse-throw path');
+  assert.strictEqual(notes.get(THROWN), `${THROWN}: its backlog could not be read (${CARD_PATH} at ${THROWN}: HTTP 502); nothing is taken there this time`);
+  assert.strictEqual(notes.get(FAILING), `${FAILING}: its backlog could not be read (open issues of ${FAILING}: boom); nothing is taken there this time`);
+  for (const r of [MISSING, INVALID, UNPARSED, THROWN]) assert.strictEqual(f.listedFor(r).length, 0, r);
+});
+
+test('claimed, medium, unready, part-of-an-order issues are no candidates', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const { github } = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [
+      iss(1, SHAPED),
+      iss(2, [...SHAPED, 'bot:in-progress']),
+      iss(3, ['ready', 'size:medium', 'auto:build']),
+      iss(4, ['size:low', 'auto:build']),
+      iss(5, SHAPED, { parent: 40 }),
+      iss(6, SHAPED, { subIssues: 2 }),
+      iss(7, ['ready', 'size:low']), // not granted: the list does not even return it
+    ] },
+  });
+  const { items } = loop.listCandidates({ github, dir });
+  assert.deepStrictEqual(items, [{ repo: A, number: 1, merge: false, grantedAt: null }]);
+});
+
+test('the issue list is bounded by backlog-fetch-limit\'s default, read from no repository\'s policy', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const { github, calls } = fakeGithub({ cards: { [A]: CARD } });
+  let pages = 0;
+  github.api = (args) => {
+    calls.push(args);
+    if (++pages > 30) throw new Error('the list never stops');
+    const nodes = Array.from({ length: 100 }, (_, i) => ({ number: pages * 100 + i, title: 't', labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 } }));
+    return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: 5000, pageInfo: { hasNextPage: true, endCursor: `c${pages}` }, nodes } } } }), failure: null, status: null };
+  };
+  const { items, notes } = loop.listCandidates({ github, dir });
+  assert.deepStrictEqual([items.length, notes.size], [0, 0]);
+  assert.strictEqual(pages, 10, 'a thousand issues, the policy-schema default');
+  assert.ok(!calls.some((c) => Array.isArray(c) && c.some((a) => String(a).includes('policy'))), 'no policy file is read');
+});
+
+test('grant times are read once while the label stays on: an unchanged queue asks no grant history the second time', (t) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const f = fakeGithub({
+    cards: { [A]: CARD },
+    issues: { [A]: [iss(5, SHAPED), iss(6, [...SHAPED, 'auto:merge'])] },
+    history: { [A]: { 5: [{ at: at('09:00'), name: 'auto:build' }], 6: [{ at: at('10:00'), name: 'auto:merge' }] } },
+  });
+  const history = () => f.calls.filter((a) => Array.isArray(a) && a.some((x) => String(x).includes('timelineItems'))).length;
+  const grants = new Map();
+  const first = loop.listCandidates({ github: f.github, dir, grants });
+  assert.strictEqual(history(), 2, 'one batch per label');
+  const second = loop.listCandidates({ github: f.github, dir, grants });
+  assert.strictEqual(history(), 2, 'no grant history asked again');
+  assert.deepStrictEqual(keys(second.items), keys(first.items));
+  assert.deepStrictEqual(keys(second.items), [`${A}#6 merge ${at('10:00')}`, `${A}#5 ${at('09:00')}`]);
+  // #6 leaves the list: its entry goes; a new #7 is asked for alone
+  const g =fakeGithub({ cards: { [A]: CARD }, issues: { [A]: [iss(5, SHAPED), iss(7, SHAPED)] }, history: { [A]: { 7: [{ at: at('11:00'), name: 'auto:build' }] } } });
+  loop.listCandidates({ github: g.github, dir, grants });
+  const asked = g.calls.filter((a) => Array.isArray(a) && a.some((x) => String(x).includes('timelineItems')));
+  assert.strictEqual(asked.length, 1);
+  assert.ok(!asked[0].some((x) => /issue\(number: ?5\)/.test(String(x))), 'the cached #5 is not asked again');
+  assert.deepStrictEqual([...grants.keys()].sort(), [`${A}#5 auto:build`, `${A}#7 auto:build`]);
+});
+
+const clock = (iso) => { const c = { ms: Date.parse(iso) }; c.now = () => new Date(c.ms); return c; };
+const ITEMS = [{ repo: 'acme/a', number: 1 }, { repo: 'acme/a', number: 2 }, { repo: 'acme/b', number: 3 }];
+
+test('the picker gives one item per repository per cycle and skips an item cooling down', () => {
+  const c = clock('2026-12-01T10:00:00.000Z');
+  const cooldown = new Map();
+  const waited = new Set();
+  const all = () => true;
+  const p1 = loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now });
+  assert.deepStrictEqual(p1.pick(all), { repo: 'acme/a', number: 1 });
+  assert.deepStrictEqual(p1.pick(all), { repo: 'acme/b', number: 3 }, 'acme/a has had its pick this cycle');
+  assert.strictEqual(p1.pick(all), null);
+  p1.ended({ repo: 'acme/a', number: 1, named: false }, { end: 'refused', reason: 'x', text: 'x', taken: false });
+  assert.strictEqual(cooldown.get('acme/a#1'), c.ms + loop.COOLDOWN_MS);
+  assert.strictEqual(p1.progressed(), false);
+  p1.ended({ repo: 'acme/b', number: 3, named: false }, { end: 'faulted', reason: 'x', text: 'x', taken: true });
+  assert.strictEqual(cooldown.get('acme/b#3'), c.ms + loop.COOLDOWN_MS, 'a fault cools down too');
+  assert.strictEqual(p1.progressed(), false, 'a refusal or a fault is no progress, taken or not');
+  for (const end of ['refused', 'waiting']) {
+    const p = loop.makePicker({ items: ITEMS, cooldown: new Map(), waited: new Set(), now: c.now });
+    p.ended({ ...p.pick(all), named: false }, { end, reason: 'x', text: 'x', taken: true });
+    assert.strictEqual(p.progressed(), false, `${end} with taken: true is no progress`);
+  }
+  for (const end of ['held', 'merged', 'tested']) {
+    const p = loop.makePicker({ items: ITEMS, cooldown: new Map(), waited: new Set(), now: c.now });
+    p.ended({ ...p.pick(all), named: false }, { end, reason: null, text: '', taken: true });
+    assert.strictEqual(p.progressed(), true, `${end}: admitted and moved`);
+  }
+
+  c.ms += 60 * 1000;
+  const p2 = loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now });
+  assert.deepStrictEqual(p2.pick(all), { repo: 'acme/a', number: 2 }, 'the repository\'s next candidate');
+  assert.strictEqual(p2.pick(all), null, 'acme/b#3 cools down');
+  const p3 = loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now });
+  assert.strictEqual(p3.pick((key) => key !== 'acme/a#2'), null, 'free(key) false skips an item');
+
+  c.ms += loop.COOLDOWN_MS;
+  const p4 = loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now });
+  assert.deepStrictEqual(p4.pick(all), { repo: 'acme/a', number: 1 }, 'thirty minutes on, it is picked again');
+  assert.deepStrictEqual(p4.pick(all), { repo: 'acme/b', number: 3 });
+  assert.strictEqual(cooldown.size, 0, 'an expired key is dropped, not kept for the loop\'s life');
+  assert.strictEqual(loop.COOLDOWN_MS, 30 * 60 * 1000);
+  assert.strictEqual(loop.POLL_MS, 30 * 1000);
+});
+
+test('ended sets no cooldown for an item the picker did not hand out but for a held one\'s wait or fault, and quiet remembers a wait across pickers', () => {
+  const c = clock('2026-12-01T10:00:00.000Z');
+  const cooldown = new Map();
+  const waited = new Set();
+  const p1 = loop.makePicker({ items: ITEMS, cooldown, waited, stayUp: new Set(['ci']), now: c.now });
+  const picked = p1.pick(() => true);
+  p1.ended({ repo: 'acme/a', number: 9, named: false }, { end: 'refused', taken: true }); // a held item from the item folders
+  p1.ended({ repo: 'acme/b', number: 3, named: false }, { end: 'waiting', reason: 'ci', taken: true }); // listed, not picked: a wait the turn stays up for
+  p1.ended({ repo: 'acme/b', number: 4, named: true }, { end: 'faulted', reason: 'x', taken: true }); // a named item
+  assert.strictEqual(cooldown.size, 0);
+  assert.strictEqual(waited.size, 0);
+  assert.strictEqual(p1.progressed(), false);
+
+  p1.ended({ ...picked, named: false }, { end: 'waiting', reason: 'questions', taken: false });
+  const p2 = loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now });
+  assert.strictEqual(p2.quiet('acme/a#1'), true);
+  assert.strictEqual(p2.quiet('acme/a#2'), false);
+  assert.deepStrictEqual(p2.pick(() => true), picked);
+  p2.ended({ ...picked, named: false }, { end: 'merged', taken: true });
+  const p3 = loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now });
+  assert.strictEqual(p3.quiet('acme/a#1'), false, 'any other end forgets the wait');
+
+  // a held item, picked or not (the item folders hand the turn their held items), is quiet on later cycles until it ends otherwise
+  p3.ended({ repo: 'acme/z', number: 40, named: false }, { end: 'held', reason: 'gap', taken: true });
+  const p4 = loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now });
+  assert.strictEqual(p4.quiet('acme/z#40'), true);
+  assert.deepStrictEqual([cooldown.size, p3.progressed()], [0, false], 'an item it did not hand out sets no cooldown and is no progress');
+  p4.ended({ repo: 'acme/z', number: 40, named: false }, { end: 'stopped', taken: true });
+  assert.strictEqual(loop.makePicker({ items: ITEMS, cooldown, waited, now: c.now }).quiet('acme/z#40'), false);
+});
+
+test('a held item cools down after a wait the turn does not stay up for or a fault that did not stop the engine, and not otherwise', () => {
+  const c = clock('2026-12-01T10:00:00.000Z');
+  const cooldown = new Map();
+  const strikes = new Map();
+  const picker = () => loop.makePicker({ items: ITEMS, cooldown, waited: new Set(), strikes, stayUp: new Set(['tokens', 'no-allowance', 'ci']), now: c.now });
+  const held = { repo: 'acme/z', number: 40, named: false };
+  picker().ended(held, { end: 'waiting', reason: 'setup', taken: true });
+  assert.strictEqual(picker().cooling('acme/z#40'), true, 'a setup wait');
+  assert.strictEqual(cooldown.get('acme/z#40'), c.ms + loop.COOLDOWN_MS);
+  picker().ended(held, { end: 'waiting', reason: 'setup', taken: true });
+  assert.strictEqual(cooldown.get('acme/z#40'), c.ms + 2 * loop.COOLDOWN_MS, 'again in a row: twice as long');
+  picker().ended(held, { end: 'tested', taken: true });
+  assert.deepStrictEqual([cooldown.size, strikes.size], [0, 0], 'it moved: no cooldown left');
+  for (const result of [{ end: 'waiting', reason: 'ci' }, { end: 'faulted', reason: 'restarts', stop: true }, { end: 'held', reason: 'gap' }]) {
+    picker().ended(held, { ...result, taken: true });
+    assert.strictEqual(picker().cooling('acme/z#40'), false, JSON.stringify(result));
+  }
+  picker().ended(held, { end: 'faulted', reason: 'error', taken: true });
+  assert.strictEqual(picker().cooling('acme/z#40'), true, 'a fault that did not stop the engine');
+  c.ms += loop.COOLDOWN_MS;
+  assert.strictEqual(picker().cooling('acme/z#40'), false, 'over after thirty minutes');
+});
+
+test('a named item\'s wait is remembered: quiet on the next cycle', () => {
+  const c = clock('2026-12-01T10:00:00.000Z');
+  const waited = new Set();
+  const p1 = loop.makePicker({ items: [], cooldown: new Map(), waited, now: c.now });
+  p1.ended({ repo: 'acme/a', number: 16, named: true }, { end: 'waiting', reason: 'questions', taken: false });
+  assert.strictEqual(loop.makePicker({ items: [], cooldown: new Map(), waited, now: c.now }).quiet('acme/a#16'), true);
+});
+
+test('pick drops every expired cooldown, a key that is no candidate now included', () => {
+  const c = clock('2026-12-01T10:00:00.000Z');
+  const cooldown = new Map([['gone/x#5', c.ms - 1], ['acme/a#1', c.ms + 1000]]);
+  const p = loop.makePicker({ items: ITEMS, cooldown, waited: new Set(), now: c.now });
+  assert.deepStrictEqual(p.pick(() => true), { repo: 'acme/a', number: 2 });
+  assert.deepStrictEqual([...cooldown.keys()], ['acme/a#1']);
+});
+
+test('readInstalledVersion reads the selected entry and is null for a missing, malformed or keyless file', () => {
+  const HOME = path.join(path.sep, 'h');
+  const CFG = path.join(path.sep, 'cfg');
+  const CWD = path.join(path.sep, 'work', 'proj');
+  const fileIn = (config) => path.join(config, 'plugins', 'installed_plugins.json');
+  const enoent = (p) => Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
+  const read = (files) => (p) => { if (p in files) return files[p]; throw enoent(p); };
+  const version = (files, env = {}) => loop.readInstalledVersion({ env, homedir: () => HOME, readFile: read(files), realpath: (p) => p, cwd: CWD });
+  const json = (entries) => JSON.stringify({ version: 2, plugins: { [loop.PLUGIN_KEY]: entries, 'other@x': [{ scope: 'user', version: '9.9.9' }] } });
+  const other = { scope: 'project', projectPath: path.join(path.sep, 'elsewhere'), version: '1.0.0' };
+  const user = { scope: 'user', installPath: '/x', version: '6.182.0' };
+  const own = { scope: 'project', projectPath: CWD, version: '6.100.0' };
+
+  assert.strictEqual(version({ [fileIn(path.join(HOME, '.claude'))]: json([other, user, own]) }), '6.182.0');
+  assert.strictEqual(version({ [fileIn(path.join(HOME, '.claude'))]: json([other, own, user]) }), '6.100.0', 'the first applicable entry wins');
+  assert.strictEqual(version({ [fileIn(CFG)]: json([user]), [fileIn(path.join(HOME, '.claude'))]: json([own]) }, { CLAUDE_CONFIG_DIR: CFG }), '6.182.0', 'CLAUDE_CONFIG_DIR is honored');
+  assert.strictEqual(version({}), null, 'no file');
+  assert.strictEqual(version({ [fileIn(path.join(HOME, '.claude'))]: '{ not json' }), null, 'malformed');
+  assert.strictEqual(version({ [fileIn(path.join(HOME, '.claude'))]: JSON.stringify({ plugins: {} }) }), null, 'no key');
+  assert.strictEqual(version({ [fileIn(path.join(HOME, '.claude'))]: JSON.stringify(null) }), null, 'not an object');
+  assert.strictEqual(version({ [fileIn(path.join(HOME, '.claude'))]: json([other]) }), null, 'no applicable entry');
+  assert.strictEqual(version({ [fileIn(path.join(HOME, '.claude'))]: json([{ scope: 'user', version: 6 }]) }), null, 'a version that is not text');
+  assert.strictEqual(version({ [fileIn(path.join(HOME, '.claude'))]: JSON.stringify({ plugins: { [loop.PLUGIN_KEY]: 'x' } }) }), null, 'entries that are not a list');
+  assert.strictEqual(loop.readInstalledVersion({ env: {}, homedir: () => { throw new Error('no home'); }, readFile: read({}), realpath: (p) => p, cwd: CWD }), null, 'never throws');
+});
+
+// ---- the turn's hooks: engine once touches the liveness file, and a loop's halt ends an item at its checkpoint ----
+
+test('AC7.1: an engine started by engine once touches the liveness file and does not exit for a new version', async (t) => {
+  const { world, cliDeps, cardText, START } = require('./engine-world');
+  const engine = require(path.join(LIB, '..', 'engine.js'));
+  const w = world(t);
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'), card: cardText('done') });
+  const everyCalls = [];
+  let asked = 0;
+  const { deps, out } = cliDeps(w, {
+    every: (ms) => { everyCalls.push(ms); return () => {}; },
+    installedVersion: () => `6.${++asked}.0`,
+  });
+  deps.env.CLAUDE_TWEAKS_ENGINE_WATCHED = '1';
+  const code = await engine.run(['once', '#7'], deps);
+  assert.strictEqual(code, 0, out.join(''));
+  assert.deepStrictEqual(everyCalls, [30000]);
+  assert.strictEqual(mtime(w.dir), START);
+  assert.ok(out[0].endsWith(' · not watched: no version exit\n'), out[0]);
+  assert.strictEqual(asked, 0, 'the once path asks no version');
+  assert.strictEqual(w.cp().last.station, 'merge', 'the item ran to its normal end');
+  // the counter reads the seam the loop asks: the same reader through `engine run` is asked
+  const probe = cliDeps(world(t), { installedVersion: () => `6.${++asked}.0` });
+  probe.deps.sleep = async () => { probe.state.handler('SIGINT'); };
+  assert.strictEqual(await engine.run(['run'], probe.deps), 130, probe.out.join(''));
+  assert.ok(asked > 0, 'engine run asks deps.installedVersion');
+});
+
+const HALTED_AT = { station: 'schedule', step: 'workspace' }; // the first step after admit: the second ask of the halt comes before the next one
+test('workLoop asks the halt before every step and ends the item at its checkpoint', async (t) => {
+  const { world, cliDeps, SLUG } = require('./engine-world');
+  const engine = require(path.join(LIB, '..', 'engine.js'));
+  const w = world(t);
+  const { deps, out } = cliDeps(w, { every: () => () => {} });
+  const ended = [];
+  let picked = false;
+  let halts = 0;
+  const hook = {
+    pick: () => { if (picked) return null; picked = true; return { repo: SLUG, number: 7 }; },
+    ended: (item, result) => ended.push({ item, result }),
+    quiet: () => false,
+    halt: () => ++halts >= 3, // the top of the iteration, the first step, then the second step
+  };
+  const ran = await engine.engineMain({ deps, out: (l) => out.push(`${l}\n`), dir: w.dir, slug: SLUG, host: 'github.com', numbers: [], boot: 'boot-A', said: true, loop: hook });
+  assert.strictEqual(ran.signal, null);
+  assert.strictEqual(ended.length, 1, out.join(''));
+  assert.strictEqual(ended[0].result.end, 'paused');
+  assert.strictEqual(ended[0].result.reason, 'new-version');
+  const cp = w.cp();
+  assert.ok(cp && cp.item === `${SLUG}#7`, 'the item stays at its checkpoint');
+  assert.deepStrictEqual([cp.last.station, cp.last.step], [HALTED_AT.station, HALTED_AT.step], 'the step it reached before the halt');
+  assert.ok(!w.events().some((e) => e.kind === 'interrupted'), 'no interrupted event');
+  assert.ok(!w.events().some((e) => e.kind === 'paused'), 'no paused event');
+
+  // a halt true from the first ask: the top of the iteration ends the turn, and the picker is never asked
+  const w2 = world(t);
+  const c2 = cliDeps(w2);
+  let asks = 0;
+  const first = await engine.engineMain({
+    deps: c2.deps, out: (l) => c2.out.push(`${l}\n`), dir: w2.dir, slug: SLUG, host: 'github.com', numbers: [], boot: 'boot-A', said: true,
+    loop: { pick: () => { asks++; return { repo: SLUG, number: 7 }; }, ended: () => {}, quiet: () => false, halt: () => true },
+  });
+  assert.deepStrictEqual([first.code, first.signal, asks], [0, null, 0]);
+  assert.deepStrictEqual(w2.events(), []);
+});
+
+// ---- engine run: the loop over the engine world ----
+
+const W = require('./engine-world');
+const engineCli = require(path.join(LIB, '..', 'engine.js'));
+const claimModule = require(path.join(LIB, 'engine', 'claim'));
+const OTHER = 'acme/gadgets';
+const OLD = '6.182.0';
+const NEW = '6.183.0';
+const textOf = (out) => out.join('');
+const edit = (text = 'x') => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${text}\n`), card: W.cardText('done') });
+const gap = () => ({ ...edit('gap'), card: W.cardText('gap', { open: 'Which?', reading: 'the first' }) });
+const planned = (w) => w.events().filter((e) => e.kind === 'planned');
+const startLine = (v) => `the loop is the engine on this machine, in this terminal · not watched: no version exit, it finishes on ${v}\n`;
+
+// The world as the loop reads GitHub: a label put on or taken off an issue is on it (the claim's bot:in-progress), a merged
+// pull request closes the issue its body names (`Closes #N`), a second repository OTHER clones from the same bare remote, and
+// the repositories the loop looks at are on repositories.json. An issue of OTHER carries `repo: OTHER` (absent: SLUG).
+function loopWorld(t, opts = {}, repos = [W.SLUG]) {
+  const w = W.world(t, opts);
+  if (!('engine-bot' in w.permissions)) w.permissions['engine-bot'] = 'write';
+  const exec = w.exec;
+  w.exec = (file, args, o = {}) => {
+    if (file === 'git') return exec(file, ['-c', `url.${w.bare}.insteadOf=https://${W.HOST}/${OTHER}.git`, ...args], o);
+    const r = exec(file, args, o);
+    if (file === 'gh' && r.code === 0) {
+      const a = args.slice(args[1] === '--hostname' ? 3 : 1);
+      const method = a.includes('--method') ? a[a.indexOf('--method') + 1] : 'GET';
+      const p = a.find((x) => x.startsWith('repos/')) || a[0];
+      const field = (k) => { const i = a.findIndex((x, j) => (a[j - 1] === '-f' || a[j - 1] === '-F') && x.startsWith(`${k}=`)); return i < 0 ? null : a[i].slice(k.length + 1); };
+      let m = /\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(p);
+      const issue = m && w.issues.get(Number(m[1]));
+      if (issue && method === 'POST') issue.labels = [...new Set([...issue.labels, field('labels[]')])];
+      if (issue && method === 'DELETE' && m[2]) issue.labels = issue.labels.filter((l) => l !== decodeURIComponent(m[2]));
+      m = /\/pulls\/(\d+)\/merge$/.exec(p);
+      const pr = m && method === 'PUT' && w.pulls.get(Number(m[1]));
+      const closes = pr && pr.merged && /Closes #(\d+)/.exec(pr.body || '');
+      if (closes && w.issues.has(Number(closes[1]))) w.issues.get(Number(closes[1])).state = 'CLOSED';
+    }
+    return r;
+  };
+  w.github = w.makeGithub();
+  for (const r of repos) paths.addRepository(w.dir, r);
+  return w;
+}
+
+// The deps of `engine run` over that world: a fake `every` (recorded), a fake installed version, and a sleep that hands the
+// loop to `onSleep(c, n)` (n: the how-many-th sleep) and fires Ctrl-C when there is none.
+function loopCli(w, { version = () => OLD, watched = false, onSleep = null, ...extra } = {}) {
+  const every = [];
+  const c = W.cliDeps(w, {
+    every: (ms, fn) => { every.push({ ms, fn }); return () => { every.cancelled = true; }; },
+    installedVersion: () => version(),
+    sleep: async (ms) => {
+      const n = c.state.slept.push(ms);
+      if (n > 20) throw new Error('the loop slept more than 20 times');
+      if (!onSleep || (await onSleep(c, n)) === 'stop') c.state.handler('SIGINT');
+    },
+    ...extra,
+  });
+  if (watched) c.deps.env.CLAUDE_TWEAKS_ENGINE_WATCHED = '1';
+  c.every = every;
+  return c;
+}
+
+test('AC1.1: with engine: off the loop takes no new item and still carries out the answer on an item it holds', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  w.queue.push(gap());
+  const first = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['once', '#7'], first.deps), 0, textOf(first.out));
+  assert.ok(w.cp().held && w.cp().question, 'held with a question');
+  w.files.set(CARD_PATH, { text: CARD_OFF, sha7: '3fa9c02' });
+  w.issues.set(8, W.goodIssue({ number: 8, title: 'Another thing' }));
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body: '/answer stop' });
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) }); // two cycles: the note is said once
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 2);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'decided').map((e) => [e.item, e.decision]), [[7, 'stop']], textOf(c.out));
+  assert.deepStrictEqual(planned(w).map((e) => e.item), [7], 'no planned event for the candidate');
+  assert.strictEqual(c.out.filter((l) => l === `switched off in ${W.SLUG}: nothing new is taken\n`).length, 1, textOf(c.out));
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released');
+});
+
+test('AC2.1: with five questions open in a repository the loop admits nothing there and admits in another repository', async (t) => {
+  const w = loopWorld(t, { granted: false }, [W.SLUG, OTHER]);
+  const held = [7, 11, 12, 13, 14];
+  for (const n of held.slice(1)) w.issues.set(n, W.goodIssue({ number: n }));
+  for (const n of held) w.queue.push({ ...gap(), act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${n}\n`) });
+  const first = W.cliDeps(w);
+  await engineCli.run(['once', ...held.map((n) => `#${n}`)], first.deps);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 5, textOf(first.out));
+  w.issues.set(16, W.goodIssue({ number: 16 }));
+  w.issues.set(8, W.goodIssue({ number: 8, repo: OTHER }));
+  w.queue.push(edit('other'));
+  const c = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  const fresh = planned(w).filter((e) => !held.includes(e.item));
+  assert.deepStrictEqual(fresh.map((e) => [e.repo, e.item, e.mode]), [[OTHER, 8, 'loop']], textOf(c.out));
+  const lists = w.calls.filter((x) => x.file === 'gh' && x.args.includes('name=widgets') && !x.args.some((a) => a.includes('timelineItems')));
+  assert.ok(lists.length >= 2, `at least two cycles (${lists.length})`);
+  const waits = w.events().filter((e) => e.kind === 'waiting' && e.reason === 'questions');
+  assert.deepStrictEqual(waits.map((e) => e.repo), [W.SLUG]);
+  assert.strictEqual(c.out.filter((l) => l.includes('waiting (questions)')).length, 1, textOf(c.out));
+  // each held item's line is said once across the cycles, not once a cycle, and no held event is added
+  for (const n of held) assert.strictEqual(c.out.filter((l) => l.includes('held (gap)') && new RegExp(`#${n}\\b`).test(l)).length, 1, `#${n}: ${textOf(c.out)}`);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held' && held.includes(e.item)).length, 5);
+});
+
+test('AC3.1: engine once #N while the loop runs prints exactly one line and exits, and the loop takes that item next with mode named', async (t) => {
+  const w = loopWorld(t);
+  w.issues.delete(7); // nothing to pick in the first cycle
+  w.alivePids.add(w.pid);
+  w.queue.push(edit('named'), edit('picked'));
+  let handed = null;
+  const c = loopCli(w, {
+    onSleep: async (_c, n) => {
+      if (n > 1) return 'stop';
+      w.issues.set(7, W.goodIssue({ labels: [...W.goodIssue().labels, 'auto:merge'] }));
+      w.issues.set(9, W.goodIssue({ number: 9 }));
+      const other = W.cliDeps(w, { pid: 5151 });
+      handed = { code: await engineCli.run(['once', '#7'], other.deps), out: other.out };
+      return null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(handed.code, 0);
+  assert.strictEqual(handed.out.length, 1, textOf(handed.out));
+  assert.ok(handed.out[0].startsWith('handed to the running engine'), handed.out[0]);
+  assert.deepStrictEqual(planned(w).map((e) => [e.item, e.mode]), [[7, 'named'], [9, 'loop']], textOf(c.out));
+});
+
+test('AC4.1: the loop touches the liveness file every 30 seconds', async (t) => {
+  const w = loopWorld(t);
+  w.issues.delete(7);
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 2 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 3, 'three cycles');
+  assert.deepStrictEqual(c.every.map((e) => e.ms), [30000], 'one timer for the loop\'s life');
+  assert.strictEqual(c.every.cancelled, true, 'cancelled at the end');
+  assert.strictEqual(mtime(w.dir), W.START, 'touched at the start');
+  w.tick(30000);
+  c.every[0].fn();
+  assert.strictEqual(mtime(w.dir), W.START + 30000);
+  assert.deepStrictEqual(w.events(), [], 'a touch writes no event');
+});
+
+test('AC5.1: a watched loop exits at a step\'s end when the installed version changed, and not in the middle of a step', async (t) => {
+  const w = loopWorld(t);
+  let version = OLD;
+  w.queue.push({ ...edit(), act: ({ workDir }) => { version = NEW; fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'); } });
+  const c = loopCli(w, { watched: true, version: () => version });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 0, textOf(c.out));
+  assert.strictEqual(c.out[0], `the loop is the engine on this machine · watched: it exits for a new plugin version (installed now: ${OLD})\n`);
+  assert.ok(w.events().some((e) => e.kind === 'finished' && e.station === 'build' && e.step === 'implement'), 'Build finished and is recorded');
+  assert.strictEqual(w.testRuns.length, 0, 'Test does not start');
+  assert.strictEqual(w.cp().last.station, 'build');
+  assert.strictEqual(c.out[c.out.length - 1], `the installed plugin version changed (${OLD} → ${NEW}): the loop exits at this step's end so the machine agent starts the new one\n`);
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released');
+});
+
+test('AC5.2: a loop started without CLAUDE_TWEAKS_ENGINE_WATCHED does not exit for a new version', async (t) => {
+  const w = loopWorld(t);
+  let version = OLD;
+  w.queue.push({ ...edit(), act: ({ workDir }) => { version = NEW; fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'); } });
+  const c = loopCli(w, { version: () => version });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.out[0], startLine(OLD));
+  assert.strictEqual(w.testRuns.length, 1, 'the loop goes on to the next step');
+  assert.ok(!c.out.some((l) => l.includes('version changed')), textOf(c.out));
+  // with no version known at the start it says what it finishes on all the same
+  const w2 = loopWorld(t);
+  w2.issues.delete(7);
+  const c2 = loopCli(w2, { version: () => null });
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130);
+  assert.strictEqual(c2.out[0], startLine('the version it started with'));
+});
+
+test('AC6.1: the loop takes a mixed queue in the stated order', async (t) => {
+  const w = loopWorld(t, {}, [W.SLUG, OTHER]);
+  const merge = [...W.goodIssue().labels, 'auto:merge'];
+  w.issues.set(7, W.goodIssue({ labels: merge }));
+  w.issues.set(9, W.goodIssue({ number: 9 }));
+  w.issues.set(8, W.goodIssue({ number: 8, repo: OTHER, labels: merge }));
+  w.issues.set(10, W.goodIssue({ number: 10, repo: OTHER }));
+  w.grants = {
+    7: [{ at: '2026-12-01T10:00:00Z', name: 'auto:merge' }], 9: [{ at: '2026-12-01T09:00:00Z', name: 'auto:build' }],
+    8: [{ at: '2026-12-01T09:30:00Z', name: 'auto:merge' }], 10: [{ at: '2026-12-01T08:00:00Z', name: 'auto:build' }],
+  };
+  for (const n of [8, 7, 10]) w.queue.push(edit(String(n)));
+  // the version changes once the fourth item is planned: the loop exits before that item's first step
+  const c = loopCli(w, { watched: true, version: () => (planned(w).length >= 4 ? NEW : OLD) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 0, textOf(c.out));
+  assert.deepStrictEqual(planned(w).map((e) => `${e.repo}#${e.item} ${e.mode}`), [`${OTHER}#8 loop`, `${W.SLUG}#7 loop`, `${OTHER}#10 loop`, `${W.SLUG}#9 loop`], textOf(c.out));
+});
+
+// Every file under `dir` with its bytes.
+function snapshot(dir) {
+  const out = {};
+  (function walk(d) {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p); else out[path.relative(dir, p)] = fs.readFileSync(p, 'utf8');
+    }
+  })(dir);
+  return out;
+}
+
+test('a second engine run prints one line naming the running engine and exits 1, writing nothing', async (t) => {
+  const w = loopWorld(t);
+  w.alivePids.add(7777);
+  assert.ok(lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) }).held);
+  const before = snapshot(w.dir);
+  const c = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 1);
+  assert.deepStrictEqual(c.out, ['an engine is already running on this machine (pid 7777, since 10:00) · engine run starts no second one\n']);
+  assert.deepStrictEqual(snapshot(w.dir), before, 'nothing written: no request, no event, no repositories.json change');
+  assert.deepStrictEqual([c.every.length, w.calls.length], [0, 0], 'no timer, no call');
+});
+
+test('a paused loop stays up, admits nothing, says the pause once, and goes on after resume', async (t) => {
+  const w = loopWorld(t);
+  const p = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['pause'], p.deps), 0, textOf(p.out));
+  const seen = [];
+  const c = loopCli(w, {
+    onSleep: async (_c, n) => {
+      seen.push(planned(w).length);
+      if (n === 2) { const r = W.cliDeps(w); assert.strictEqual(await engineCli.run(['resume'], r.deps), 0, textOf(r.out)); }
+      return n > 2 ? 'stop' : null;
+    },
+  });
+  w.queue.push(edit());
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(seen.slice(0, 2), [0, 0], 'nothing admitted while paused');
+  assert.deepStrictEqual(planned(w).map((e) => e.item), [7], 'taken after the resume');
+  assert.strictEqual(c.out.filter((l) => l.startsWith('paused by you since 10:00')).length, 1, textOf(c.out));
+
+  // a watched loop exits for a version change while paused: a pause is no open step
+  const w2 = loopWorld(t);
+  const p2 = W.cliDeps(w2);
+  await engineCli.run(['pause'], p2.deps);
+  let version = OLD;
+  const c2 = loopCli(w2, { watched: true, version: () => version, onSleep: () => { version = NEW; return null; } });
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 0, textOf(c2.out));
+  assert.strictEqual(c2.state.slept.length, 1);
+  assert.strictEqual(c2.out.filter((l) => l.startsWith('paused by you')).length, 1);
+  assert.ok(c2.out[c2.out.length - 1].startsWith(`the installed plugin version changed (${OLD} → ${NEW})`), textOf(c2.out));
+  assert.deepStrictEqual(planned(w2), []);
+});
+
+test('a refused candidate cools down and does not starve its repository', async (t) => {
+  const w = loopWorld(t);
+  w.issues.set(7, W.goodIssue({ labels: [...W.goodIssue().labels, 'auto:merge'], body: 'x'.repeat(200000) }));
+  w.issues.set(9, W.goodIssue({ number: 9 }));
+  w.queue.push(edit());
+  // cycle 1: #7 (granted to merge, first) is refused and cools down; no progress, so the loop sleeps (1). Cycle 2: #7 cools,
+  // #9 is taken: progress, no sleep. Cycle 3: nothing to take, sleep (2), past the thirty minutes. Cycle 4: #7 is tried and
+  // refused again; sleep (3) ends the loop.
+  const takenAtSleep = [];
+  const c = loopCli(w, { onSleep: (_c, n) => { takenAtSleep.push(planned(w).length); if (n === 2) w.tick(loop.COOLDOWN_MS + 1000); return n === 3 ? 'stop' : null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(takenAtSleep, [0, 1, 1], 'a refusal is no progress: the loop sleeps after it, before #9 is taken');
+  assert.deepStrictEqual(planned(w).map((e) => e.item), [9], 'the next candidate of its repository is taken');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'refused' && e.item === 7).length, 1, 'one refused event (admit writes a refusal once)');
+  // admitted again only after the thirty minutes: refused, #9 taken in the next cycle, then refused again past the cooldown
+  const seen = c.out.filter((l) => l.includes('refused (body-too-long)') || l.includes('#9 admitted')).map((l) => (l.includes('#9') ? 'admitted #9' : 'refused #7'));
+  assert.deepStrictEqual(seen, ['refused #7', 'admitted #9', 'refused #7'], textOf(c.out));
+});
+
+test('a signal during a turn ends the loop with its code: the lock released, the timer cancelled, nothing more taken', async (t) => {
+  const w = loopWorld(t);
+  w.issues.set(9, W.goodIssue({ number: 9, repo: OTHER }));
+  paths.addRepository(w.dir, OTHER);
+  let c = null;
+  w.queue.push({ outcome: 'interrupted', reason: 'engine-restart', card: null, act: () => c.state.handler('SIGTERM') });
+  w.queue.push(edit('never'));
+  c = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 143, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 0, 'it ended inside the turn, not in the loop\'s sleep');
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released');
+  assert.strictEqual(c.every.cancelled, true, 'the liveness timer is cancelled');
+  assert.strictEqual(planned(w).length, 1, 'no item is taken after the signal');
+  assert.strictEqual(w.launches.length, 1);
+});
+
+// The loop's exit code for each signal, through its own sleep, is engine once's for the same signal (engine.js's SIGNAL_CODES).
+test('each signal ends engine run with the code engine once ends with: SIGHUP 129, SIGINT 130, SIGTERM 143', async (t) => {
+  for (const [name, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
+    const w = loopWorld(t);
+    w.issues.delete(7);
+    const c = loopCli(w, { onSleep: (cc) => { cc.state.handler(name); return null; } });
+    const viaLoop = await engineCli.run(['run'], c.deps);
+    assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), `${name}: the lock is released`);
+
+    const w2 = W.world(t);
+    const o = W.cliDeps(w2);
+    w2.queue.push({ outcome: 'interrupted', reason: 'engine-restart', card: null, act: () => o.state.handler(name) });
+    const viaOnce = await engineCli.run(['once', '#7'], o.deps);
+    assert.deepStrictEqual([viaLoop, viaOnce], [code, code], name);
+  }
+});
+
+test('the claim limit stays at least one year', () => {
+  assert.ok(claimModule.ENGINE_CLAIM_TTL_HOURS >= 365 * 24);
+});
+
+test('engine run with an argument prints the usage and exits 2', async (t) => {
+  const w = loopWorld(t);
+  const c = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run', '#7'], c.deps), 2);
+  assert.deepStrictEqual(c.out, [`${loop.USAGE_RUN}\n`]);
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')));
+  assert.ok(engineCli.VERBS.run && engineCli.VERBS.run.usage === loop.USAGE_RUN, 'a row of VERBS');
+});
+
+test('the default version reader reads installed_plugins.json through CLAUDE_CONFIG_DIR, with a real file read and realpath', async (t) => {
+  const w = loopWorld(t);
+  w.issues.delete(7);
+  // the project entry names the checkout through a link: only a real realpath matches it to the loop's cwd
+  const link = path.join(w.root, 'link');
+  fs.symlinkSync(w.root, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const config = path.join(w.root, 'config');
+  fs.mkdirSync(path.join(config, 'plugins'), { recursive: true });
+  const entries = [{ scope: 'project', projectPath: link, installPath: '/x', version: '9.8.7' }];
+  fs.writeFileSync(path.join(config, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { [loop.PLUGIN_KEY]: entries } }));
+  const c = W.cliDeps(w);
+  c.deps.sleep = async () => { c.state.handler('SIGINT'); };
+  c.deps.env.CLAUDE_CONFIG_DIR = config;
+  c.deps.env.CLAUDE_TWEAKS_ENGINE_WATCHED = '1';
+  assert.strictEqual('installedVersion' in c.deps, false, 'the production default');
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.out[0], 'the loop is the engine on this machine · watched: it exits for a new plugin version (installed now: 9.8.7)\n');
+});
+
+test('a watched loop that cannot read the version keeps running and says so once', async (t) => {
+  const w = loopWorld(t);
+  w.issues.delete(7);
+  const c = loopCli(w, { watched: true, version: () => null });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130);
+  assert.strictEqual(c.out[0], 'the loop is the engine on this machine · watched, but the installed plugin version cannot be read: it keeps running\n');
+  // known at the start, unreadable later: one line, however many times it is read
+  const w2 = loopWorld(t);
+  w2.issues.delete(7);
+  let reads = 0;
+  const c2 = loopCli(w2, { watched: true, version: () => (++reads === 1 ? OLD : null), onSleep: (_c, n) => (n > 2 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130);
+  assert.ok(reads >= 3, `read ${reads} times`);
+  assert.strictEqual(c2.out.filter((l) => l === 'the installed plugin version cannot be read; the loop keeps running\n').length, 1, textOf(c2.out));
+});
+
+// ---- the final review's fix wave ----
+
+test('a held item whose issue lost bot:in-progress is not picked again, and the loop sleeps between cycles', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  w.queue.push(gap());
+  const first = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['once', '#7'], first.deps), 0, textOf(first.out));
+  assert.ok(w.cp().held && w.cp().question, 'held with a question');
+  const issue = w.issues.get(7);
+  issue.labels = issue.labels.filter((l) => l !== claimModule.IN_PROGRESS_LABEL);
+  assert.ok(issue.labels.includes('auto:build') && issue.labels.includes('ready'), `still a candidate by its labels: ${issue.labels}`);
+  w.ghCap = w.ghCalls + 400; // a loop that spins with no sleep ends here instead of hanging the suite
+  const cardReads = () => w.reads.filter((r) => r === `file ${CARD_PATH}`).length;
+  const before = cardReads();
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 2 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 3, textOf(c.out));
+  assert.strictEqual(cardReads() - before, 3, 'one list a cycle');
+  assert.strictEqual(w.overCap, false);
+});
+
+test('a setup fault whose self-pause cannot be written stops the loop with one line, a non-zero exit and the lock released', async (t) => {
+  const w = loopWorld(t);
+  const quiet = { outcome: 'interrupted', reason: 'silence', card: null };
+  w.queue.push(quiet, quiet, quiet, quiet);
+  const real = lock.createExclusive;
+  t.mock.method(lock, 'createExclusive', (file, text) => {
+    if (path.basename(file) === 'pause.json') throw new Error('the disk is read-only');
+    return real(file, text);
+  });
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 2 ? 'stop' : null) });
+  const code = await engineCli.run(['run'], c.deps);
+  assert.notStrictEqual(code, 0, textOf(c.out));
+  assert.notStrictEqual(code, 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 0, textOf(c.out));
+  assert.strictEqual(c.out.filter((l) => l.startsWith('the engine could not pause itself')).length, 1, textOf(c.out));
+  assert.strictEqual(c.out.filter((l) => l.includes('`engine status`') && l.includes('the loop stops')).length, 1, textOf(c.out));
+  assert.strictEqual(w.launches.length, 2, 'no worker launched after the fault');
+  assert.ok(!fs.existsSync(path.join(w.dir, 'pause.json')));
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released');
+});
+
+test('a version change during the idle sleep exits before any further read', async (t) => {
+  const w = loopWorld(t);
+  w.issues.delete(7);
+  let version = OLD;
+  const c = loopCli(w, { watched: true, version: () => version, onSleep: () => { version = NEW; return null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 0, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 1);
+  assert.strictEqual(w.reads.filter((r) => r === `file ${CARD_PATH}`).length, 1, 'only the first cycle read the card');
+  assert.strictEqual(c.out[c.out.length - 1], `the installed plugin version changed (${OLD} → ${NEW}): the loop exits at this step's end so the machine agent starts the new one\n`);
+});
+
+test('a key refused again cools down twice as long each time, up to a day; an admission resets it', () => {
+  const c = clock('2026-12-01T10:00:00.000Z');
+  const cooldown = new Map();
+  const waited = new Set();
+  const strikes = new Map();
+  const one = [{ repo: 'acme/a', number: 1 }];
+  const cycle = (end) => {
+    const p = loop.makePicker({ items: one, cooldown, waited, strikes, now: c.now });
+    const got = p.pick(() => true);
+    assert.ok(got, 'picked once its cooldown is over');
+    p.ended({ ...got, named: false }, { end, reason: 'x', text: 'x', taken: false });
+    const until = cooldown.get('acme/a#1');
+    if (until !== undefined) c.ms = until; // to the end of its cooldown
+    return until === undefined ? null : until;
+  };
+  const steps = [];
+  for (let i = 0; i < 8; i++) { const from = c.ms; steps.push(cycle(i % 2 ? 'faulted' : 'refused') - from); }
+  const M = 60 * 1000;
+  assert.deepStrictEqual(steps, [30, 60, 120, 240, 480, 960, 1440, 1440].map((m) => m * M));
+  assert.strictEqual(loop.COOLDOWN_MAX_MS, 24 * 60 * M);
+  assert.strictEqual(cycle('merged'), null, 'admitted: no cooldown');
+  const from = c.ms;
+  assert.strictEqual(cycle('refused') - from, loop.COOLDOWN_MS, 'the next refusal starts at thirty minutes again');
+});
+
+const pauseModule = require(path.join(LIB, 'engine', 'pause'));
+const STOP_LINE = /^the loop stops: a fault of the setup could not be paused/;
+
+test('a turn that ends on a written pause keeps the loop up: it sleeps on the pause, with no stop line', async (t) => {
+  // a setup fault whose self-pause was written: the turn says goOn false, and pause.json is there
+  const w = loopWorld(t);
+  const quiet = { outcome: 'interrupted', reason: 'silence', card: null };
+  w.queue.push(quiet, quiet);
+  const c = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(pauseModule.readPause(w.dir).by, 'engine', 'the self-pause was written');
+  assert.strictEqual(c.state.slept.length, 1, textOf(c.out));
+  assert.ok(!c.out.some((l) => STOP_LINE.test(l)), textOf(c.out));
+  assert.strictEqual(w.launches.length, 2);
+
+  // a pause typed during the turn: engineMain says so in its result
+  const w2 = loopWorld(t);
+  w2.queue.push({ ...edit(), act: ({ workDir }) => { pauseModule.createPause(w2.dir, { by: 'maintainer', now: false, at: new Date(w2.now).toISOString() }); fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'); } });
+  const c2 = W.cliDeps(w2);
+  let picked = false;
+  const ran = await engineCli.engineMain({
+    deps: c2.deps, out: (l) => c2.out.push(`${l}\n`), dir: w2.dir, slug: W.SLUG, host: 'github.com', numbers: [], boot: 'boot-A', said: true,
+    loop: { pick: () => { if (picked) return null; picked = true; return { repo: W.SLUG, number: 7 }; }, ended: () => {}, quiet: () => false, halt: () => false },
+  });
+  assert.deepStrictEqual(ran, { code: 0, goOn: false, signal: null, paused: true }, textOf(c2.out));
+});
+
+test('a turn that ended paused, with the pause resumed before the loop reads it, is no unpaused fault: the loop stays up', async (t) => {
+  const w = loopWorld(t);
+  const c = loopCli(w);
+  const turns = [];
+  const fake = {
+    engineMain: async () => { turns.push(1); return { code: 0, goOn: false, signal: null, paused: true }; }, pauseLinesOf: () => [],
+    SIGNAL_CODES: { SIGINT: 130 }, STAY_UP: new Set(), retryPauseComment: () => [],
+  };
+  assert.strictEqual(await loop.runLoop([], c.deps, fake), 130, textOf(c.out));
+  assert.deepStrictEqual([turns.length, c.state.slept.length], [1, 1], textOf(c.out));
+  assert.ok(!c.out.some((l) => STOP_LINE.test(l)), textOf(c.out));
+});
+
+test('a version change during a turn that makes no progress exits at once, with no sleep first', async (t) => {
+  const w = loopWorld(t);
+  w.issues.set(7, W.goodIssue({ labels: [...W.goodIssue().labels, 'auto:merge'], body: 'x'.repeat(200000) }));
+  const c = loopCli(w, { watched: true, version: () => (w.events().some((e) => e.kind === 'refused') ? NEW : OLD) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 0, textOf(c.out));
+  assert.ok(c.out.some((l) => l.includes('refused (body-too-long)')), textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 0, textOf(c.out));
+  assert.strictEqual(c.out[c.out.length - 1], `the installed plugin version changed (${OLD} → ${NEW}): the loop exits at this step's end so the machine agent starts the new one\n`);
+});
+
+// ---- the second review's fix wave ----
+
+test('an item the engine holds whose step keeps ending in a setup wait is not run again on the next cycles', async (t) => {
+  const w = loopWorld(t);
+  w.workerDeps.kill = (pid, signal) => w.kills.push([pid, signal]); // the first worker survives its signals: the next step waits (setup)
+  w.queue.push({ outcome: 'interrupted', reason: 'silence', card: null, pid: 93001, survives: true }, edit());
+  const first = W.cliDeps(w);
+  await engineCli.run(['once', '#7'], first.deps);
+  assert.ok(w.events().some((e) => e.kind === 'waiting' && e.reason === 'setup'), textOf(first.out));
+  const runs = () => w.kills.length; // each run of #7 tries to kill the survivor before it waits again
+  const before = runs();
+  const atSleep = [];
+  const c = loopCli(w, { onSleep: (_c, n) => { atSleep.push(runs() - before); return n > 2 ? 'stop' : null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(atSleep[0] > 0, 'the first cycle runs it once');
+  assert.deepStrictEqual(atSleep, [atSleep[0], atSleep[0], atSleep[0]], 'it cools down: the next cycles do not run it');
+  assert.strictEqual(w.launches.length, 1, 'no worker launched again');
+});
+
+test('engine once typed while an engine runs adds its repository to repositories.json, with or without a hand-over', async (t) => {
+  for (const args of [['once', '#7'], ['once']]) {
+    const w = loopWorld(t, {}, []);
+    w.alivePids.add(7777);
+    assert.ok(lock.acquire({ dir: w.dir, pid: 7777, bootId: 'boot-A', alive: () => true, now: () => new Date(w.now) }).held);
+    const c = W.cliDeps(w);
+    assert.strictEqual(await engineCli.run(args, c.deps), 0, textOf(c.out));
+    assert.strictEqual(c.out.length, 1, textOf(c.out));
+    assert.deepStrictEqual(paths.readRepositories(w.dir), [W.SLUG], args.join(' '));
+  }
+});
+
+test('the loop makes a GitHub client each cycle, so a rotated credential is read again', async (t) => {
+  const w = loopWorld(t);
+  w.issues.delete(7);
+  let made = 0;
+  const c = loopCli(w, { createGithub: () => { made++; return w.github; }, onSleep: (_c, n) => (n > 2 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 3);
+  assert.strictEqual(made, 3, 'one client a cycle');
+});
+
+test('the loop reads a grant time once: a second cycle with the same queue asks no grant history', async (t) => {
+  const w = loopWorld(t);
+  w.issues.set(7, W.goodIssue({ labels: [...W.goodIssue().labels, 'auto:merge'], body: 'x'.repeat(200000) })); // refused, and cools down
+  w.grants = { 7: [{ at: '2026-12-01T10:00:00Z', name: 'auto:merge' }] };
+  const history = () => w.calls.filter((x) => x.file === 'gh' && x.args.some((a) => String(a).includes('timelineItems'))).length;
+  const atSleep = [];
+  const c = loopCli(w, { onSleep: (_c, n) => { atSleep.push(history()); return n > 2 ? 'stop' : null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(atSleep, [1, 1, 1], textOf(c.out));
+});
+
+test('a named item that waits at admit says its wait once across cycles', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  const held = [7, 11, 12, 13, 14];
+  for (const n of held.slice(1)) w.issues.set(n, W.goodIssue({ number: n }));
+  for (const n of held) w.queue.push({ ...gap(), act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${n}\n`) });
+  const first = W.cliDeps(w);
+  await engineCli.run(['once', ...held.map((n) => `#${n}`)], first.deps);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 5, textOf(first.out));
+  w.issues.set(16, W.goodIssue({ number: 16 }));
+  paths.addNamed(w.dir, [{ repo: W.SLUG, number: 16, host: 'github.com' }]);
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 2 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 3);
+  assert.strictEqual(c.out.filter((l) => l.includes('waiting (questions)')).length, 1, textOf(c.out));
+});
+
+test('a paused loop posts the engine\'s own pause comment that did not land, once, at its start', async (t) => {
+  const w = loopWorld(t);
+  pauseModule.createPause(w.dir, { by: 'engine', now: false, at: '2026-11-30T09:00:00.000Z', reason: 'silence', item: `${W.SLUG}#7`, step: 'build · implement', outputs: '/x/workers', commented: false });
+  const posted = () => w.comments.filter((x) => x.number === 7 && x.body.startsWith('The engine has paused itself'));
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(posted().length, 1, textOf(c.out));
+  assert.strictEqual(pauseModule.readPause(w.dir).commented, true);
+  assert.deepStrictEqual(planned(w), [], 'nothing taken while paused');
+});
+
+test('a paused loop tries the pause comment again every cycle until it lands, saying a failure once', async (t) => {
+  const w = loopWorld(t);
+  pauseModule.createPause(w.dir, { by: 'engine', now: false, at: '2026-11-30T09:00:00.000Z', reason: 'silence', item: `${W.SLUG}#7`, step: 'build · implement', outputs: '/x/workers', commented: false });
+  const posted = () => w.comments.filter((x) => x.number === 7 && x.body.startsWith('The engine has paused itself'));
+  w.commentsDown = true; // the first two cycles cannot post it
+  const c = loopCli(w, { onSleep: (_c, n) => { if (n === 2) w.commentsDown = false; return n > 3 ? 'stop' : null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(posted().length, 1, textOf(c.out));
+  assert.strictEqual(pauseModule.readPause(w.dir).commented, true);
+  assert.strictEqual(new Set(c.out).size, c.out.length, `no line is said twice: ${textOf(c.out)}`);
+});
+
+// The test the record's Prerequisites give to whichever of #6393 and #6387 merged second: an item the loop took merges, its
+// acceptance question is asked, and that question counts toward the repository's five.
+test('an item the loop takes merges, its acceptance question is asked, and that question counts toward the five', async (t) => {
+  const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+  const w = loopWorld(t);
+  const held = [11, 12, 13, 14];
+  for (const n of held) w.issues.set(n, W.goodIssue({ number: n }));
+  for (const n of held) w.queue.push({ ...gap(), act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${n}\n`) });
+  const first = W.cliDeps(w);
+  await engineCli.run(['once', ...held.map((n) => `#${n}`)], first.deps);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 4, textOf(first.out));
+  w.issues.set(16, W.goodIssue({ number: 16 }));
+  w.queue.push(edit('seven'));
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  // #7 was the loop's own pick, went through Merge, and was asked for acceptance on its issue
+  assert.deepStrictEqual(planned(w).filter((e) => !held.includes(e.item)).map((e) => [e.item, e.mode]), [[7, 'loop']], textOf(c.out));
+  assert.deepStrictEqual([...w.pulls.values()].filter((p) => p.merged).map((p) => p.number), [50], textOf(c.out));
+  assert.strictEqual(w.comments.filter((x) => x.number === 7 && x.body.includes('<!-- engine-accept')).length, 1, textOf(c.out));
+  assert.ok(w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING), 'accept:pending is on #7');
+  const asked = w.events().filter((e) => e.kind === 'held' && e.item === 7);
+  assert.deepStrictEqual(asked.map((e) => [e.station, e.step]), [['accept', 'ask']]);
+  // four holds and the acceptance question are five: #16 is not admitted
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'waiting' && e.reason === 'questions').map((e) => e.repo), [W.SLUG], textOf(c.out));
+  assert.ok(c.out.includes(`#16 waiting (questions): 5 questions wait for you in ${W.SLUG}\n`), textOf(c.out));
+  assert.ok(!planned(w).some((e) => e.item === 16), 'no planned event for #16');
+});
+
+// ---- loopMayTake (#6455): the loop refuses a repository where its fixed token's login has admin rights ----
+
+function permGithub({ login = 'engine-bot', perm = { permission: 'write' }, permCode = 0 } = {}) {
+  const calls = [];
+  return {
+    calls,
+    api(args) {
+      calls.push(args[0]);
+      if (args[0] === 'user') return { stdout: JSON.stringify({ login }), failure: null, status: null };
+      if (/^repos\/[^/]+\/[^/]+\/collaborators\/[^/]+\/permission$/.test(args[0])) {
+        return permCode === 0
+          ? { stdout: JSON.stringify(perm), failure: null, status: null }
+          : { stdout: '', failure: null, status: permCode, error: 'boom' };
+      }
+      return { stdout: '', failure: null, status: 404, error: 'unexpected' };
+    },
+  };
+}
+const SLUG6455 = 'acme/widgets';
+const ADMIN_TEXT = `the loop takes nothing in ${SLUG6455}: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's`;
+
+test('AC8.1: loopMayTake with tokenKind hub returns ok and makes no GitHub call', () => {
+  const g = permGithub();
+  const r = loop.loopMayTake({ github: g, slug: SLUG6455, tokenKind: 'hub' });
+  assert.strictEqual(r.verdict, 'ok');
+  assert.deepStrictEqual(g.calls, []);
+  assert.strictEqual(r.text, undefined);
+});
+
+test('AC8.2: a token kind that is neither fixed nor hub is unreadable', () => {
+  for (const tokenKind of ['keychain', undefined, '']) {
+    const g = permGithub();
+    const r = loop.loopMayTake({ github: g, slug: SLUG6455, tokenKind });
+    assert.strictEqual(r.verdict, 'unreadable', String(tokenKind));
+    assert.deepStrictEqual(g.calls, [], String(tokenKind));
+  }
+});
+
+test('closed rule: admin refuses with the admin text; maintain, write, triage, read, none pass', () => {
+  const table = [
+    [{ permission: 'admin' }, 'refused'],
+    [{ permission: 'write', role_name: 'maintain' }, 'ok'],
+    [{ permission: 'write' }, 'ok'],
+    [{ permission: 'triage' }, 'ok'],
+    [{ permission: 'read' }, 'ok'],
+    [{ permission: 'none' }, 'ok'],
+  ];
+  for (const [perm, verdict] of table) {
+    const r = loop.loopMayTake({ github: permGithub({ perm }), slug: SLUG6455, tokenKind: 'fixed', login: () => 'engine-bot' });
+    assert.strictEqual(r.verdict, verdict, JSON.stringify(perm));
+    if (verdict === 'refused') {
+      assert.strictEqual(r.text, loop.adminWaitText(SLUG6455));
+      assert.strictEqual(r.text, ADMIN_TEXT);
+    } else {
+      assert.strictEqual(r.text, undefined);
+    }
+  }
+});
+
+test('closed rule: a failed read, an unknown answer and a thrown login are unreadable', () => {
+  const cases = [
+    [permGithub({ permCode: 1 }), () => 'engine-bot'],
+    [permGithub({ perm: { permission: 'owner' } }), () => 'engine-bot'],
+    [permGithub(), () => { throw new GithubError('the engine\'s own account', 'down'); }],
+  ];
+  for (const [github, login] of cases) {
+    const r = loop.loopMayTake({ github, slug: SLUG6455, tokenKind: 'fixed', login });
+    assert.strictEqual(r.verdict, 'unreadable');
+    assert.strictEqual(r.text, undefined);
+  }
+});
+
+test('a missing keychain item is no unreadable answer: loopMayTake says no-credential, a GithubError stays unreadable, any other throw stays fail-closed', () => {
+  const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
+  const thrown = (err) => loop.loopMayTake({ github: permGithub(), slug: SLUG6455, tokenKind: 'fixed', login: () => { throw err; } });
+  // mutation: drop the NoCredentialError branch of loopMayTake -> unreadable here
+  assert.deepStrictEqual(thrown(new NoCredentialError('the keychain has no item')), { verdict: 'no-credential' });
+  assert.deepStrictEqual(thrown(new GithubError('the engine\'s own account', 'down')), { verdict: 'unreadable' });
+  for (const err of [new Error('boom'), new TypeError('x is not a function'), Object.assign(new Error('x'), { name: 'GithubErrorLike' })]) {
+    const r = thrown(err);
+    assert.notStrictEqual(r.verdict, 'ok', err.name);
+    assert.notStrictEqual(r.verdict, 'no-credential', err.name);
+  }
+});
+
+test('the gate lets a no-credential repository through, caching nothing and writing no wait', (t) => {
+  const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
+  const c = clock('2026-12-02T07:00:00Z');
+  const lines = [];
+  const dir = tmpDir(t);
+  const gate = loop.makeRepoGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary' });
+  let fail = true;
+  const g = {
+    calls: [],
+    api(args) {
+      this.calls.push(args[0]);
+      if (fail) throw new NoCredentialError('the keychain has no item');
+      if (args[0] === 'user') return { stdout: JSON.stringify({ login: 'engine-bot' }), failure: null, status: null };
+      return { stdout: JSON.stringify({ permission: 'admin' }), failure: null, status: null };
+    },
+  };
+  // mutation: treat no-credential as unreadable -> false here and the could-not-be-read line
+  assert.strictEqual(gate.cycle(g)('acme/a'), true, 'handed to the item runner, whose token read reports it');
+  assert.deepStrictEqual(lines, []);
+  assert.ok(!fs.existsSync(path.join(dir, 'events.jsonl')), 'no event');
+  fail = false;
+  // mutation: cache the no-credential answer as ok -> true here with no read
+  assert.strictEqual(gate.cycle(g)('acme/a'), false, 'read again once the keychain has its item');
+  assert.deepStrictEqual(lines, [`waiting (setup): ${loop.adminWaitText('acme/a')}`]);
+});
+
+test('the default login is read from GitHub', () => {
+  const g = permGithub({ login: 'engine-bot', perm: { permission: 'admin' } });
+  const r = loop.loopMayTake({ github: g, slug: SLUG6455, tokenKind: 'fixed' });
+  assert.strictEqual(r.verdict, 'refused');
+  assert.deepStrictEqual(g.calls, ['user', `repos/${SLUG6455}/collaborators/engine-bot/permission`]);
+});
+
+test('unreadableWaitText names the repository and HH:MM', () => {
+  assert.strictEqual(
+    loop.unreadableWaitText(SLUG6455, '2026-12-02T07:45:10Z'),
+    `the loop takes nothing in ${SLUG6455}: the permission of the engine's own login there could not be read from GitHub since 07:45`,
+  );
+});
+
+test('loop setup constants', () => {
+  assert.strictEqual(loop.ADMIN_SCOPE_PREFIX, 'loop-admin:');
+  assert.strictEqual(loop.UNREADABLE_SCOPE_PREFIX, 'loop-unreadable:');
+  assert.strictEqual(loop.UNREADABLE_WAIT_MS, 10 * 60 * 1000);
+  assert.deepStrictEqual(loop.SETUP_REMEDIES, {
+    'loop-admin:': 'Store a token of an account without admin rights; then start the engine again.',
+    'loop-unreadable:': "Check that the keychain's token can read the repository; the loop asks again on every pass.",
+  });
+});
+
+test('the default login path: a failed read of the engine\'s own login is unreadable', () => {
+  const calls = [];
+  const github = {
+    api(args) {
+      calls.push(args[0]);
+      if (args[0] === 'user') return { stdout: '', failure: null, status: 502, error: 'down' };
+      return { stdout: JSON.stringify({ permission: 'write' }), failure: null, status: null };
+    },
+  };
+  const r = loop.loopMayTake({ github, slug: SLUG6455, tokenKind: 'fixed' });
+  assert.strictEqual(r.verdict, 'unreadable');
+  assert.strictEqual(r.text, undefined);
+  assert.deepStrictEqual(calls, ['user'], 'no permission read without a login');
+});
+
+// ---- the gate in the loop's picker (#6455, Task 2) ----
+
+const eventsModule = require(path.join(LIB, 'engine', 'events'));
+const checkpointModule = require(path.join(LIB, 'engine', 'checkpoint'));
+const PERM_PATH = 'collaborators/engine-bot/permission';
+const permReads = (w, repo = null) => w.calls.filter((x) => x.file === 'gh' && x.args.some((a) => (repo ? a === `repos/${repo}/${PERM_PATH}` : a.endsWith(PERM_PATH)))).length;
+const setupWaits = (w) => w.events().filter((e) => e.kind === 'waiting' && e.reason === 'setup');
+const unreadableLine = (repo) => `${repo}: the permission of the engine's own login there could not be read from GitHub; nothing is taken there this pass`;
+const MIN = 60 * 1000;
+
+test('AC1.1 AC1.2: under an admin fixed token the loop takes nothing in the repository, writes one setup wait, and reads once', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin';
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 2, 'two cycles');
+  assert.deepStrictEqual(planned(w), [], textOf(c.out));
+  const waits = setupWaits(w);
+  assert.strictEqual(waits.length, 1, textOf(c.out));
+  assert.strictEqual(waits[0].repo, W.SLUG);
+  assert.strictEqual(waits[0].item, null);
+  assert.ok(waits[0].text.includes(`the loop takes nothing in ${W.SLUG}`) && waits[0].text.includes('admin rights'), waits[0].text);
+  assert.strictEqual(waits[0].text, loop.adminWaitText(W.SLUG));
+  assert.strictEqual(c.out.filter((l) => l === `waiting (setup): ${loop.adminWaitText(W.SLUG)}\n`).length, 1, textOf(c.out));
+  assert.strictEqual(permReads(w), 1);
+});
+
+test('AC2.1 AC2.2: under a write token the loop takes items as before and reads the permission once', async (t) => {
+  const w = loopWorld(t);
+  w.issues.set(8, W.goodIssue({ number: 8 }));
+  w.queue.push(edit('7'), edit('8'));
+  const c = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(planned(w).map((e) => [e.item, e.mode]), [[7, 'loop'], [8, 'loop']], textOf(c.out));
+  assert.strictEqual(permReads(w), 1);
+  assert.deepStrictEqual(setupWaits(w), []);
+});
+
+test('AC3.1: admin in one repository and write in another: items are taken only in the other', async (t) => {
+  const w = loopWorld(t, {}, [W.SLUG, OTHER]);
+  w.permissions['engine-bot'] = 'admin';
+  const exec = w.exec;
+  // the engine's own login has write in OTHER, admin in SLUG
+  w.exec = (file, args, o) => {
+    const r = exec(file, args, o);
+    if (file === 'gh' && args.includes(`repos/${OTHER}/${PERM_PATH}`)) return { ...r, code: 0, stdout: JSON.stringify({ permission: 'write', role_name: 'write' }), stderr: '', error: null };
+    return r;
+  };
+  w.github = w.makeGithub();
+  w.issues.set(8, W.goodIssue({ number: 8, repo: OTHER }));
+  w.queue.push(edit('8'));
+  const c = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(planned(w).map((e) => [e.repo, e.item]), [[OTHER, 8]], textOf(c.out));
+  assert.deepStrictEqual(setupWaits(w).map((e) => e.repo), [W.SLUG]);
+  assert.strictEqual(permReads(w, W.SLUG), 1);
+  assert.strictEqual(permReads(w, OTHER), 1);
+});
+
+test('AC4.1: a failed permission read takes nothing, writes no event, and reads again on the next pass', async (t) => {
+  const w = loopWorld(t);
+  delete w.permissions['engine-bot']; // the world answers 404
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 2, 'two cycles');
+  assert.deepStrictEqual(planned(w), []);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'waiting'), []);
+  assert.strictEqual(permReads(w), 2);
+  assert.strictEqual(c.out.filter((l) => l === `${unreadableLine(W.SLUG)}\n`).length, 1, textOf(c.out));
+});
+
+test('AC5.1: a card switched to engine: on after the loop started is checked before the first item there', async (t) => {
+  const w = loopWorld(t);
+  w.files.set(CARD_PATH, { text: CARD_OFF, sha7: '3fa9c02' });
+  w.queue.push(edit());
+  const plannedAtRead = [];
+  const exec = w.exec;
+  w.exec = (file, args, o) => {
+    if (file === 'gh' && args.some((a) => a.endsWith(PERM_PATH))) plannedAtRead.push(planned(w).length);
+    return exec(file, args, o);
+  };
+  w.github = w.makeGithub();
+  let readsWhileOff = null;
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      if (n > 1) return 'stop';
+      readsWhileOff = permReads(w);
+      w.files.set(CARD_PATH, { text: CARD, sha7: '3fa9c02' });
+      return null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(readsWhileOff, 0, 'a switched-off repository costs no read');
+  assert.deepStrictEqual(plannedAtRead, [0], 'read once, before the item is planned');
+  assert.deepStrictEqual(planned(w).map((e) => e.item), [7], textOf(c.out));
+});
+
+test('AC6.1: engine once under the admin token is not refused', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin';
+  w.queue.push(edit());
+  const c = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['once', '#7'], c.deps), 0, textOf(c.out));
+  assert.deepStrictEqual(planned(w).map((e) => [e.item, e.mode]), [[7, 'named']], textOf(c.out));
+  assert.ok(!setupWaits(w).some((e) => e.text.includes('the loop takes nothing')), textOf(c.out));
+  assert.strictEqual(permReads(w), 0);
+});
+
+test('AC10.1 AC10.2: a restart with the admin wait open: admin again writes no second event; write ends the wait and takes the item', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin';
+  const c1 = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c1.deps), 130, textOf(c1.out));
+  assert.strictEqual(setupWaits(w).length, 1);
+  const c2 = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  assert.strictEqual(setupWaits(w).length, 1, 'no second event');
+  assert.ok(!c2.out.some((l) => l.startsWith('waiting (setup)')), textOf(c2.out));
+  assert.ok(`${loop.ADMIN_SCOPE_PREFIX}${W.SLUG}` in eventsModule.readWaiting(w.dir), 'the wait is still open');
+  w.permissions['engine-bot'] = 'write';
+  w.queue.push(edit());
+  const c3 = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c3.deps), 130, textOf(c3.out));
+  assert.ok(!(`${loop.ADMIN_SCOPE_PREFIX}${W.SLUG}` in eventsModule.readWaiting(w.dir)), 'the wait ended');
+  assert.deepStrictEqual(planned(w).map((e) => e.item), [7], textOf(c3.out));
+});
+
+test('AC11.1: a login changed from write to admin while the loop runs is not read again', async (t) => {
+  const w = loopWorld(t);
+  w.issues.set(8, W.goodIssue({ number: 8 }));
+  w.queue.push({ ...edit('7'), act: ({ workDir }) => { w.permissions['engine-bot'] = 'admin'; fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// 7\n'); } }, edit('8'));
+  const c = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(planned(w).map((e) => e.item), [7, 8], textOf(c.out));
+  assert.strictEqual(permReads(w), 1);
+  assert.deepStrictEqual(setupWaits(w), []);
+});
+
+test('AC12.1 AC12.2 AC12.3: unreadable for 10 minutes gives one could-not-be-read wait; the first readable pass ends it and takes the item', async (t) => {
+  const w = loopWorld(t);
+  delete w.permissions['engine-bot'];
+  w.queue.push(edit());
+  const since = new Date(W.START).toISOString();
+  let eventsAtSleep3 = null;
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      if (n < 3) { w.tick(5 * MIN); return null; }
+      if (n === 3) {
+        eventsAtSleep3 = setupWaits(w);
+        w.permissions['engine-bot'] = 'write';
+        w.allowance();
+        return null;
+      }
+      return 'stop';
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(eventsAtSleep3.length, 1, textOf(c.out));
+  assert.strictEqual(eventsAtSleep3[0].text, loop.unreadableWaitText(W.SLUG, since));
+  assert.ok(eventsAtSleep3[0].text.includes('could not be read') && eventsAtSleep3[0].text.endsWith(' since 10:00'), eventsAtSleep3[0].text);
+  assert.deepStrictEqual([eventsAtSleep3[0].repo, eventsAtSleep3[0].item], [W.SLUG, null]);
+  assert.strictEqual(eventsAtSleep3[0].at, new Date(W.START + 10 * MIN).toISOString(), 'written at ten minutes, not before');
+  assert.strictEqual(c.out.filter((l) => l === `waiting (setup): ${loop.unreadableWaitText(W.SLUG, since)}\n`).length, 1, textOf(c.out));
+  assert.strictEqual(c.out.filter((l) => l === `${unreadableLine(W.SLUG)}\n`).length, 1, 'said once for the streak');
+  assert.strictEqual(setupWaits(w).length, 1, 'no further event');
+  assert.ok(!(`${loop.UNREADABLE_SCOPE_PREFIX}${W.SLUG}` in eventsModule.readWaiting(w.dir)), 'the wait ended');
+  assert.deepStrictEqual(planned(w).map((e) => e.item), [7], textOf(c.out));
+
+  // an unknown answer is unreadable as well
+  const w2 = loopWorld(t);
+  w2.permissions['engine-bot'] = 'owner';
+  const c2 = loopCli(w2, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  assert.deepStrictEqual(planned(w2), []);
+  assert.deepStrictEqual(w2.events().filter((e) => e.kind === 'waiting'), []);
+  assert.strictEqual(permReads(w2), 2);
+  assert.strictEqual(c2.out.filter((l) => l === `${unreadableLine(W.SLUG)}\n`).length, 1, textOf(c2.out));
+});
+
+test('AC4.2: one pass with two candidates in an unreadable repository reads the permission once', (t) => {
+  const dir = tmpDir(t);
+  const c = clock('2026-12-02T07:00:00Z');
+  const gate = loop.makeRepoGate({ dir, out: () => {}, now: c.now, account: 'primary' });
+  const g = permGithub({ permCode: 1 });
+  const items = [{ repo: 'acme/a', number: 1 }, { repo: 'acme/a', number: 2 }];
+  const reads = () => g.calls.filter((x) => x.endsWith('/permission')).length;
+  // mutation: drop the "already unreadable this cycle" line of makeRepoGate's may -> 2+ reads here
+  const picker = loop.makePicker({ items, cooldown: new Map(), waited: new Set(), now: c.now, may: gate.cycle(g) });
+  assert.strictEqual(picker.pick(() => true), null);
+  assert.strictEqual(picker.pick(() => true), null, 'asked again, as engineMain asks after an item ends');
+  assert.strictEqual(reads(), 1);
+  const next = loop.makePicker({ items, cooldown: new Map(), waited: new Set(), now: c.now, may: gate.cycle(g) });
+  assert.strictEqual(next.pick(() => true), null);
+  assert.strictEqual(reads(), 2, 'the next pass reads again');
+});
+
+test('the loop resumes no held item in a repository without ok, and resumes it once the answer is write', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  w.queue.push(gap());
+  const first = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['once', '#7'], first.deps), 0, textOf(first.out));
+  assert.ok(w.cp().held && w.cp().question, 'held with a question');
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body: '/answer stop' });
+  w.permissions['engine-bot'] = 'admin';
+  const c = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'decided'), [], textOf(c.out));
+  assert.deepStrictEqual(setupWaits(w).map((e) => e.text), [loop.adminWaitText(W.SLUG)]);
+  assert.ok(w.cp().held && w.cp().question, 'still at its checkpoint');
+  w.permissions['engine-bot'] = 'write';
+  const c2 = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'decided').map((e) => [e.item, e.decision]), [[7, 'stop']], textOf(c2.out));
+  assert.ok(!(`${loop.ADMIN_SCOPE_PREFIX}${W.SLUG}` in eventsModule.readWaiting(w.dir)), 'the wait ended');
+});
+
+test('the loop does not read an item at Accept in a repository without ok', async (t) => {
+  const w = loopWorld(t);
+  w.queue.push(edit());
+  const first = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['once', '#7'], first.deps), 0, textOf(first.out));
+  assert.strictEqual(checkpointModule.phaseOf(w.cp()), 'accept', textOf(first.out));
+  w.permissions['engine-bot'] = 'admin';
+  const itemCalls = () => w.calls.filter((x) => x.file === 'gh' && x.args.some((a) => a.includes(`${W.SLUG}/issues/7`))).length;
+  const before = itemCalls();
+  const c = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(itemCalls(), before, textOf(c.out));
+  assert.deepStrictEqual(setupWaits(w).map((e) => e.text), [loop.adminWaitText(W.SLUG)]);
+});
+
+test('engine once with an item held under admin still works it', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  w.queue.push(gap());
+  const first = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['once', '#7'], first.deps), 0, textOf(first.out));
+  assert.ok(w.cp().held && w.cp().question, 'held with a question');
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body: '/answer stop' });
+  w.permissions['engine-bot'] = 'admin';
+  const second = W.cliDeps(w);
+  await engineCli.run(['once', '#7'], second.deps);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'decided').map((e) => [e.item, e.decision]), [[7, 'stop']], textOf(second.out));
+  assert.strictEqual(permReads(w), 0);
+});
+
+test('Review focus: a repository whose only candidates are cooling costs no permission read', () => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const asked = [];
+  const may = (repo) => { asked.push(repo); return repo !== 'acme/c'; };
+  const items = [{ repo: 'acme/a', number: 1 }, { repo: 'acme/c', number: 4 }, { repo: 'acme/b', number: 3 }, { repo: 'acme/d', number: 5 }];
+  const cooldown = new Map([['acme/a#1', c.ms + 1000]]);
+  const picker = loop.makePicker({ items, cooldown, waited: new Set(), now: c.now, may });
+  // may is asked last: not for a#1 (cooling) nor d#5 (not free); c refuses, b is handed out
+  assert.deepStrictEqual(picker.pick((k) => k !== 'acme/d#5'), { repo: 'acme/b', number: 3 });
+  assert.deepStrictEqual(asked, ['acme/c', 'acme/b']);
+  assert.strictEqual(picker.pick((k) => k !== 'acme/d#5'), null);
+  assert.deepStrictEqual(asked, ['acme/c', 'acme/b', 'acme/c'], 'a used repository is not asked again');
+});
+
+// A fake GitHub for the gate: the `user` read fails while `userDown` > 0 (counting down), and the permission answers from
+// `perm[repo]` (absent: a failed read).
+function gateGithub(state) {
+  const calls = [];
+  return {
+    calls,
+    api(args) {
+      calls.push(args[0]);
+      if (args[0] === 'user') {
+        if (state.userDown > 0) { state.userDown--; return { stdout: '', failure: null, status: 502, error: 'down' }; }
+        return { stdout: JSON.stringify({ login: 'engine-bot' }), failure: null, status: null };
+      }
+      const m = /^repos\/([^/]+\/[^/]+)\/collaborators\/[^/]+\/permission$/.exec(args[0]);
+      if (m && state.perm[m[1]]) return { stdout: JSON.stringify({ permission: state.perm[m[1]] }), failure: null, status: null };
+      return { stdout: '', failure: null, status: 404, error: 'not found' };
+    },
+  };
+}
+const gateOf = (t, c, lines) => {
+  const dir = tmpDir(t);
+  return { dir, gate: loop.makeRepoGate({ dir, out: (l) => lines.push(l), now: c.now, account: 'primary' }) };
+};
+const seedWait = (dir, c, scope) => eventsModule.startWait({ dir, scope, event: { kind: 'waiting', repo: 'acme/a', item: null, reason: 'setup', text: 'seeded' }, now: c.now, account: 'primary' });
+
+test('Review focus: an unreadable streak that recovers before 10 minutes writes no event and resets', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const lines = [];
+  const { dir, gate } = gateOf(t, c, lines);
+  const state = { userDown: 0, perm: {} };
+  assert.strictEqual(gate.cycle(gateGithub(state))('acme/a'), false);
+  assert.deepStrictEqual(lines, [unreadableLine('acme/a')]);
+  c.ms += 5 * MIN;
+  assert.strictEqual(gate.cycle(gateGithub(state))('acme/a'), false);
+  c.ms += 4 * MIN;
+  assert.strictEqual(gate.cycle(gateGithub(state))('acme/a'), false);
+  assert.deepStrictEqual(lines, [unreadableLine('acme/a')], 'said once for the streak');
+  state.perm['acme/a'] = 'write';
+  assert.strictEqual(gate.cycle(gateGithub(state))('acme/a'), true);
+  assert.deepStrictEqual(eventsModule.readWaiting(dir), {});
+  assert.ok(!fs.existsSync(path.join(dir, 'events.jsonl')), 'no event');
+});
+
+test('Review focus: unreadable for ten minutes writes one wait, printed once; the readable pass ends it', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const lines = [];
+  const { dir, gate } = gateOf(t, c, lines);
+  const state = { userDown: 0, perm: {} };
+  const scope = `${loop.UNREADABLE_SCOPE_PREFIX}acme/a`;
+  assert.strictEqual(gate.cycle(gateGithub(state))('acme/a'), false);
+  c.ms += 10 * MIN - 1;
+  assert.strictEqual(gate.cycle(gateGithub(state))('acme/a'), false);
+  assert.ok(!(scope in eventsModule.readWaiting(dir)), 'not before ten minutes');
+  c.ms += 1;
+  // mutation: drop the startWait of the unreadable branch -> no wait here
+  assert.strictEqual(gate.cycle(gateGithub(state))('acme/a'), false);
+  const text = loop.unreadableWaitText('acme/a', '2026-12-02T07:00:00.000Z');
+  assert.strictEqual(eventsModule.readWaiting(dir)[scope].event.text, text);
+  assert.strictEqual(gate.cycle(gateGithub(state))('acme/a'), false);
+  assert.deepStrictEqual(lines, [unreadableLine('acme/a'), `waiting (setup): ${text}`], 'the wait is printed once');
+  state.perm['acme/a'] = 'read';
+  // mutation: drop the endWait of the ok branch -> the wait stays
+  assert.strictEqual(gate.cycle(gateGithub(state))('acme/a'), true);
+  assert.ok(!(scope in eventsModule.readWaiting(dir)), 'the wait ended');
+});
+
+test('Review focus: a viewerLogin that throws first is read again and cached from the success', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const lines = [];
+  const { gate } = gateOf(t, c, lines);
+  const state = { userDown: 1, perm: { 'acme/a': 'write', 'acme/b': 'write', 'acme/c': 'write' } };
+  const g1 = gateGithub(state);
+  assert.strictEqual(gate.cycle(g1)('acme/a'), false, 'a login that cannot be read is unreadable');
+  assert.deepStrictEqual(g1.calls, ['user']);
+  // a new client each pass, as runLoop makes one: the login is the gate's, not the client's
+  const g2 = gateGithub(state);
+  const may2 = gate.cycle(g2);
+  assert.strictEqual(may2('acme/a'), true);
+  assert.strictEqual(may2('acme/b'), true);
+  assert.deepStrictEqual(g2.calls, ['user', `repos/acme/a/${PERM_PATH}`, `repos/acme/b/${PERM_PATH}`]);
+  const g3 = gateGithub(state);
+  assert.strictEqual(gate.cycle(g3)('acme/c'), true);
+  assert.deepStrictEqual(g3.calls, [`repos/acme/c/${PERM_PATH}`], 'the login is read once per run');
+});
+
+test('the gate keeps ok and refused for the run and unreadable for the pass; refused writes the admin wait', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const lines = [];
+  const { dir, gate } = gateOf(t, c, lines);
+  const state = { userDown: 0, perm: { 'acme/a': 'write', 'acme/b': 'admin' } };
+  seedWait(dir, c, `${loop.ADMIN_SCOPE_PREFIX}acme/a`);
+  seedWait(dir, c, `${loop.UNREADABLE_SCOPE_PREFIX}acme/a`);
+  seedWait(dir, c, `${loop.UNREADABLE_SCOPE_PREFIX}acme/b`);
+  const g1 = gateGithub(state);
+  const may1 = gate.cycle(g1);
+  // mutation: drop the endWait of either scope in the ok branch -> that scope stays
+  assert.strictEqual(may1('acme/a'), true);
+  assert.deepStrictEqual(Object.keys(eventsModule.readWaiting(dir)), [`${loop.UNREADABLE_SCOPE_PREFIX}acme/b`]);
+  // mutation: drop the refused branch's endWait (unreadable stays) or its startWait (no admin wait)
+  assert.strictEqual(may1('acme/b'), false);
+  assert.deepStrictEqual(Object.keys(eventsModule.readWaiting(dir)), [`${loop.ADMIN_SCOPE_PREFIX}acme/b`]);
+  assert.strictEqual(eventsModule.readWaiting(dir)[`${loop.ADMIN_SCOPE_PREFIX}acme/b`].event.text, loop.adminWaitText('acme/b'));
+  assert.deepStrictEqual(lines, [`waiting (setup): ${loop.adminWaitText('acme/b')}`]);
+  assert.strictEqual(may1('acme/c'), false);
+  assert.strictEqual(may1('acme/c'), false);
+  const reads1 = g1.calls.filter((x) => x.endsWith('/permission'));
+  // mutation: drop the cycle's unreadable line -> acme/c is read twice here
+  assert.deepStrictEqual(reads1, [`repos/acme/a/${PERM_PATH}`, `repos/acme/b/${PERM_PATH}`, `repos/acme/c/${PERM_PATH}`]);
+  state.perm['acme/a'] = 'admin';
+  state.perm['acme/b'] = 'write';
+  const g2 = gateGithub(state);
+  const may2 = gate.cycle(g2);
+  // mutation: drop the cached ok line or the cached refused line -> a second read and a flipped verdict
+  assert.strictEqual(may2('acme/a'), true);
+  assert.strictEqual(may2('acme/b'), false);
+  assert.strictEqual(may2('acme/c'), false);
+  assert.deepStrictEqual(g2.calls, [`repos/acme/c/${PERM_PATH}`], 'only the unreadable repository is read again');
+  assert.deepStrictEqual(lines, [`waiting (setup): ${loop.adminWaitText('acme/b')}`, unreadableLine('acme/c')]);
+});
+
+test('AC9.1: every picker the loop module builds is built with the gate', () => {
+  const { stripComments, stripperVerdict, STRIPPER_VERDICT_MESSAGES } = require('../../helpers/strip-comments');
+  const scan = (file) => {
+    const raw = readText(file);
+    const code = stripComments(raw);
+    const verdict = stripperVerdict(raw, code);
+    assert.strictEqual(verdict, 'ok', STRIPPER_VERDICT_MESSAGES[verdict]);
+    return code;
+  };
+  // the text from the bracket at `open` to its match
+  const balanced = (text, open) => {
+    const close = { '(': ')', '{': '}' }[text[open]];
+    let depth = 0;
+    for (let i = open; i < text.length; i++) {
+      if (text[i] === text[open]) depth++;
+      else if (text[i] === close && --depth === 0) return text.slice(open, i + 1);
+    }
+    throw new Error(`no match for ${text[open]} at ${open}`);
+  };
+
+  const code = scan(path.join(LIB, 'engine', 'loop.js'));
+  const calls = [...code.matchAll(/\bmakePicker\(/g)].filter((m) => !/function\s+$/.test(code.slice(0, m.index)));
+  assert.ok(calls.length >= 1, 'runLoop builds a picker');
+  assert.match(code, /\bconst gate = makeRepoGate\(/, 'runLoop builds one gate');
+  const closures = new Set();
+  for (const m of calls) {
+    const argsText = balanced(code, m.index + 'makePicker'.length);
+    assert.match(argsText, /\bmay:/, `makePicker built without may: ${argsText}`);
+    // the per-cycle closure of the gate, by name: `may: () => true` or any other value is no gate
+    const named = /\bmay: ([A-Za-z_$][\w$]*)\s*[,}]/.exec(argsText);
+    assert.ok(named, `makePicker's may is not a named closure: ${argsText}`);
+    assert.match(code, new RegExp(`\\bconst ${named[1]} = gate\\.cycle\\(`), `${named[1]} is not assigned from gate.cycle(`);
+    closures.add(named[1]);
+    assert.ok(/\bconst picker = $/.test(code.slice(0, m.index)), 'a picker is held as `picker`');
+  }
+  const picks = [...code.matchAll(/\.pick\b/g)];
+  assert.ok(picks.length >= 1);
+  for (const m of picks) assert.strictEqual(code.slice(m.index - 'picker'.length, m.index), 'picker', 'every .pick is picker.pick');
+  const loopObj = /\bloop: \{/.exec(code);
+  assert.ok(loopObj, 'runLoop hands engineMain a loop object');
+  const loopMay = /\bmay: ([A-Za-z_$][\w$]*)\s*[,}]/.exec(balanced(code, loopObj.index + 'loop: '.length));
+  assert.ok(loopMay && closures.has(loopMay[1]), 'the loop object carries the same gate closure as the picker');
+
+  const engine = scan(path.join(LIB, '..', 'engine.js'));
+  const head = 'const nextItem = () => {';
+  const at = engine.indexOf(head);
+  assert.ok(at >= 0, 'workLoop has nextItem');
+  const body = balanced(engine, at + head.length - 1);
+  const returns = [...body.matchAll(/return \{ repo: m\[1\]/g)];
+  assert.strictEqual(returns.length, 2, 'two checkpoint branches return a held item');
+  let from = 0;
+  for (const r of returns) {
+    assert.ok(body.slice(from, r.index).includes('loop.may('), `a held item is returned without the gate: ${body.slice(r.index, r.index + 60)}`);
+    from = r.index + 1;
+  }
+});
+
+test('a wait write that fails caches no verdict: the error propagates and the next ask reads again', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const lines = [];
+  const { dir, gate } = gateOf(t, c, lines);
+  const state = { userDown: 0, perm: { 'acme/a': 'write', 'acme/b': 'admin' } };
+  const g = gateGithub(state);
+  const may = gate.cycle(g);
+  // waiting.json is a directory: every wait read and write throws (files.readText refuses what is not a regular file)
+  const blocker = path.join(dir, 'waiting.json');
+  fs.mkdirSync(blocker);
+  assert.throws(() => may('acme/b'), { code: 'ENGINE_FILE_NOT_FILE' });
+  assert.throws(() => may('acme/a'), { code: 'ENGINE_FILE_NOT_FILE' });
+  assert.deepStrictEqual(lines, [], 'no wait was said');
+  fs.rmdirSync(blocker);
+  // mutation: cache the verdict before the wait writes -> b answers false and a true without a second read, and no admin wait
+  assert.strictEqual(may('acme/b'), false);
+  assert.strictEqual(may('acme/a'), true);
+  const reads = g.calls.filter((x) => x.endsWith('/permission'));
+  assert.deepStrictEqual(reads, [`repos/acme/b/${PERM_PATH}`, `repos/acme/a/${PERM_PATH}`, `repos/acme/b/${PERM_PATH}`, `repos/acme/a/${PERM_PATH}`]);
+  assert.deepStrictEqual(Object.keys(eventsModule.readWaiting(dir)), [`${loop.ADMIN_SCOPE_PREFIX}acme/b`]);
+  assert.deepStrictEqual(lines, [`waiting (setup): ${loop.adminWaitText('acme/b')}`]);
+});
+
+// ---- a loop wait ends with its cause; an unreadable streak counts consecutive passes only (#6455 fix wave) ----
+
+const ADMIN_SCOPE = `${loop.ADMIN_SCOPE_PREFIX}${W.SLUG}`;
+const statusText = async (w) => { const c = W.cliDeps(w); await engineCli.run(['status'], c.deps); return textOf(c.out); };
+
+test('a restart under write with the admin wait open and no candidate there ends the wait in the first cycle, and engine status no longer prints it', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin';
+  const c1 = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c1.deps), 130, textOf(c1.out));
+  assert.ok(ADMIN_SCOPE in eventsModule.readWaiting(w.dir));
+  assert.ok((await statusText(w)).includes(`setup: ${loop.adminWaitText(W.SLUG)}`), 'engine status prints the open wait');
+  w.issues.get(7).state = 'CLOSED'; // no candidate in the repository any more
+  w.permissions['engine-bot'] = 'write';
+  const before = permReads(w);
+  let openAtFirstSleep = null;
+  // mutation: drop the sweep of open loop waits in runLoop -> the wait stays open
+  const c2 = loopCli(w, { onSleep: (_c, n) => { if (n === 1) openAtFirstSleep = ADMIN_SCOPE in eventsModule.readWaiting(w.dir); return 'stop'; } });
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  assert.strictEqual(openAtFirstSleep, false, 'the wait ended within the first cycle');
+  assert.strictEqual(permReads(w) - before, 1, 'one read');
+  assert.ok(!(await statusText(w)).includes('the loop takes nothing'), 'engine status no longer prints it');
+});
+
+test('a restart under admin with the admin wait open and no candidate there writes no second event and keeps the wait', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin';
+  const c1 = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c1.deps), 130, textOf(c1.out));
+  w.issues.get(7).state = 'CLOSED';
+  const before = permReads(w);
+  const c2 = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  assert.strictEqual(setupWaits(w).length, 1, 'no second event');
+  assert.ok(ADMIN_SCOPE in eventsModule.readWaiting(w.dir), 'the wait stays');
+  assert.ok(!c2.out.some((l) => l.startsWith('waiting (setup)')), textOf(c2.out));
+  assert.strictEqual(permReads(w) - before, 1, 'read once for the run, the refusal kept');
+});
+
+test('a repository removed from repositories.json ends its open loop waits; added back, it is checked again as when first met', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin';
+  const reposFile = path.join(w.dir, 'repositories.json');
+  // a repository removed earlier, its waits still open: they end, with no permission read for it
+  const gone = 'acme/gone';
+  for (const prefix of [loop.ADMIN_SCOPE_PREFIX, loop.UNREADABLE_SCOPE_PREFIX]) {
+    eventsModule.startWait({ dir: w.dir, scope: `${prefix}${gone}`, event: { kind: 'waiting', repo: gone, item: null, reason: 'setup', text: 'seeded' }, now: () => new Date(w.now), account: 'primary' });
+  }
+  const at = {};
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      at[n] = Object.keys(eventsModule.readWaiting(w.dir)).sort();
+      if (n === 1) fs.writeFileSync(reposFile, '[]'); // the repository taken off
+      if (n === 2) fs.writeFileSync(reposFile, JSON.stringify([W.SLUG])); // and put back
+      return n > 2 ? 'stop' : null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  // mutation: drop the end of a removed repository's wait -> acme/gone's waits stay
+  assert.deepStrictEqual(at[1], [ADMIN_SCOPE], 'the removed repository\'s waits ended; the refusal wrote its wait');
+  assert.deepStrictEqual(at[2], [], 'taken off: its wait ended');
+  // mutation: drop the gate's forget -> the cached refusal answers, no read, no wait
+  assert.deepStrictEqual(at[3], [ADMIN_SCOPE], 'put back: checked again, its wait written again');
+  assert.strictEqual(permReads(w, gone), 0);
+  assert.strictEqual(permReads(w, W.SLUG), 2, 'read again once put back');
+  assert.strictEqual(setupWaits(w).filter((e) => e.repo === W.SLUG).length, 2);
+});
+
+// a held item with a question, its answer posted, and the engine's own login given `perm`
+const heldWorld = async (t, perm) => {
+  const w = loopWorld(t, { granted: false });
+  w.queue.push(gap());
+  const first = W.cliDeps(w);
+  assert.strictEqual(await engineCli.run(['once', '#7'], first.deps), 0, textOf(first.out));
+  assert.ok(w.cp().held && w.cp().question, 'held with a question');
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body: '/answer stop' });
+  w.permissions['engine-bot'] = perm;
+  return w;
+};
+
+test('a held item in an admin repository taken off repositories.json writes its wait once: no read, no event, no line on later passes', async (t) => {
+  const w = await heldWorld(t, 'admin');
+  fs.writeFileSync(path.join(w.dir, 'repositories.json'), '[]');
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 3 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(c.state.slept.length >= 3, 'three or more passes');
+  // mutation: drop the gate's memory of a forgotten repository -> a read, an event and a line every pass
+  assert.strictEqual(setupWaits(w).length, 1, textOf(c.out));
+  assert.strictEqual(permReads(w, W.SLUG), 1);
+  assert.strictEqual(c.out.filter((l) => l.startsWith('waiting (setup)')).length, 1, textOf(c.out));
+  assert.ok(!(ADMIN_SCOPE in eventsModule.readWaiting(w.dir)), 'its cause is gone: engine status prints no wait');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'decided'), [], 'the held item is not resumed');
+});
+
+test('a held item whose keychain item is missing reaches the item runner\'s no-credential setup wait, not the could-not-be-read line', async (t) => {
+  const w = await heldWorld(t, 'write');
+  const exec = w.exec;
+  w.exec = (file, args, o) => (file === '/usr/bin/security' ? { code: 44, signal: null, stdout: '', stderr: '', error: null } : exec(file, args, o));
+  w.github = w.makeGithub();
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  await engineCli.run(['run'], c.deps);
+  // mutation: drop the NoCredentialError branch of loopMayTake -> unreadable, the item never reaches its runner
+  assert.ok(!c.out.includes(`${unreadableLine(W.SLUG)}\n`), textOf(c.out));
+  const waits = setupWaits(w).filter((e) => e.item === 7);
+  assert.strictEqual(waits.length, 1, textOf(c.out));
+  assert.ok(waits[0].text.includes('no GitHub credential'), waits[0].text);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'decided'), [], 'nothing was done');
+});
+
+test('a repository with no open wait and no candidate costs no permission read', async (t) => {
+  const w = loopWorld(t);
+  w.issues.get(7).state = 'CLOSED';
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(c.state.slept.length, 2, 'two cycles');
+  assert.strictEqual(permReads(w), 0);
+});
+
+test('a card switched off keeps its open loop wait and costs no read', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin';
+  const c1 = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c1.deps), 130, textOf(c1.out));
+  w.files.set(CARD_PATH, { text: CARD_OFF, sha7: '3fa9c02' });
+  w.permissions['engine-bot'] = 'write';
+  const before = permReads(w);
+  const c2 = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c2.deps), 130, textOf(c2.out));
+  // mutation: drop the notes check of the sweep -> the write answer ends the wait
+  assert.ok(ADMIN_SCOPE in eventsModule.readWaiting(w.dir), 'the wait stays');
+  assert.strictEqual(permReads(w) - before, 0);
+});
+
+test('an unreadable streak broken by a pass that did not ask starts again: the wait comes ten minutes after the new start', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const lines = [];
+  const { dir, gate } = gateOf(t, c, lines);
+  const g = gateGithub({ userDown: 0, perm: {} });
+  const scope = `${loop.UNREADABLE_SCOPE_PREFIX}acme/a`;
+  assert.strictEqual(gate.cycle(g)('acme/a'), false);
+  c.ms += 5 * MIN;
+  gate.cycle(g); // a pass that does not ask acme/a
+  c.ms += 10 * MIN;
+  // mutation: keep the first answer's time across the gap -> the wait is written here
+  assert.strictEqual(gate.cycle(g)('acme/a'), false);
+  assert.ok(!(scope in eventsModule.readWaiting(dir)), 'a new streak, no wait yet');
+  const start = new Date(c.ms).toISOString();
+  c.ms += 5 * MIN;
+  assert.strictEqual(gate.cycle(g)('acme/a'), false);
+  assert.ok(!(scope in eventsModule.readWaiting(dir)));
+  c.ms += 5 * MIN;
+  assert.strictEqual(gate.cycle(g)('acme/a'), false);
+  const waits = eventsModule.readWaiting(dir);
+  assert.strictEqual(waits[scope].event.text, loop.unreadableWaitText('acme/a', start), 'since the new streak\'s start');
+  assert.strictEqual(lines.filter((l) => l.startsWith('waiting (setup)')).length, 1);
+});
+
+test('forget drops a repository\'s cached verdict and unreadable state', (t) => {
+  const c = clock('2026-12-02T07:00:00Z');
+  const lines = [];
+  const { gate } = gateOf(t, c, lines);
+  const state = { userDown: 0, perm: { 'acme/a': 'admin' } };
+  const g = gateGithub(state);
+  assert.strictEqual(gate.cycle(g)('acme/a'), false);
+  gate.forget('acme/a');
+  state.perm['acme/a'] = 'write';
+  assert.strictEqual(gate.cycle(g)('acme/a'), false, 'off repositories.json: no read');
+  assert.strictEqual(g.calls.filter((x) => x.endsWith('/permission')).length, 1);
+  gate.listed(['acme/a']);
+  assert.strictEqual(gate.cycle(g)('acme/a'), true, 'listed again: read again');
+  assert.strictEqual(g.calls.filter((x) => x.endsWith('/permission')).length, 2);
+});
+
+test('loop: the old check is asked once per process after it ran', async (t) => {
+  const fake = {
+    engineMain: async () => ({ code: 0, goOn: true, signal: null, paused: false }), pauseLinesOf: () => [],
+    SIGNAL_CODES: { SIGINT: 130 }, STAY_UP: new Set(), retryPauseComment: () => [],
+  };
+  // four cycles each: ran, done and none-merged settle at once; a wait (not ended, in flight, allowance) never settles;
+  // a throw or a launch that did not end settles on its third time, each said with its attempt number
+  const cases = [
+    [{ ran: true, reason: 'ran' }, 1], [{ ran: false, reason: 'done' }, 1], [{ ran: false, reason: 'none-merged' }, 1],
+    [{ ran: false, reason: 'not-ended' }, 4], [{ ran: false, reason: 'in-flight' }, 4], [{ ran: false, reason: 'allowance' }, 4],
+    [{ ran: false, reason: 'launch' }, 3], [new Error('boom'), 3],
+  ];
+  for (const [answer, calls] of cases) {
+    const asked = [];
+    const c = loopCli(loopWorld(t), {
+      onSleep: (_c, n) => (n > 3 ? 'stop' : null),
+      runIfDue: async (a) => { asked.push(a); if (answer instanceof Error) throw answer; return answer; },
+    });
+    const name = JSON.stringify(answer.reason || answer.message);
+    assert.strictEqual(await loop.runLoop([], c.deps, fake), 130, textOf(c.out));
+    assert.strictEqual(c.state.slept.length, 4, textOf(c.out));
+    assert.strictEqual(asked.length, calls, `${name}: ${textOf(c.out)}`);
+    assert.ok(typeof asked[0].dir === 'string' && asked[0].github && typeof asked[0].now === 'function');
+    assert.ok(asked.every((a) => a.seen === asked[0].seen && typeof a.seen === 'object'), 'one cache for the process');
+    const failing = answer instanceof Error || answer.reason === 'launch';
+    const lines = c.out.filter((l) => l.startsWith('the old merge check'));
+    if (answer.reason === 'allowance') assert.deepStrictEqual(lines, ['the old merge check waits for the allowance: it runs when there is room\n'], `${name}: one line for the whole wait`);
+    else if (!failing) assert.deepStrictEqual(lines, [], `${name}: ${textOf(c.out)}`);
+    else {
+      const lead = answer instanceof Error ? 'the old merge check could not run (boom)' : 'the old merge check did not finish';
+      assert.deepStrictEqual(lines, [
+        `${lead}; it is asked again next cycle · attempt 1 of 3\n`,
+        `${lead}; it is asked again next cycle · attempt 2 of 3\n`,
+        `${lead}; this engine process does not ask it again · attempt 3 of 3\n`,
+      ], name);
+    }
+  }
+  // a wait for the allowance that ends (here, an item in flight in between) and comes back is a second wait, said again
+  const waits = [{ ran: false, reason: 'allowance' }, { ran: false, reason: 'allowance' }, { ran: false, reason: 'in-flight' }, { ran: false, reason: 'allowance' }];
+  const again = loopCli(loopWorld(t), { onSleep: (_c, n) => (n > 3 ? 'stop' : null), runIfDue: async () => waits.shift() });
+  assert.strictEqual(await loop.runLoop([], again.deps, fake), 130, textOf(again.out));
+  assert.strictEqual(again.out.filter((l) => l.startsWith('the old merge check waits for the allowance')).length, 2, textOf(again.out));
+  // a paused engine is not asked
+  const w = loopWorld(t);
+  pauseModule.createPause(w.dir, { by: 'maintainer', now: false, at: new Date(w.now).toISOString() });
+  const asked = [];
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null), runIfDue: async (a) => { asked.push(a); return { ran: false, reason: 'not-ended' }; } });
+  assert.strictEqual(await loop.runLoop([], c.deps, { ...fake, pauseLinesOf: () => [] }), 130, textOf(c.out));
+  assert.strictEqual(asked.length, 0);
+});

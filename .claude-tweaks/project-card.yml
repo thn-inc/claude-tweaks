@@ -2,7 +2,7 @@ card: 1
 engine: off                   # on: the loop takes items by itself. off: only items the maintainer names.
 merge-grants-from: 9999-12-31 # set to the day the loop is switched on; a grant to merge put on before this day is asked at Merge
 tests:
-  affected: npm test          # runs only the tests the change affects
+  affected: npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt # leaves out the suites that need loopback (#6453) or the real ps (#6489), which the test sandbox refuses
   full: ci                    # the whole proof runs once, in CI
 ci:
   workflow: test.yml
@@ -18,6 +18,8 @@ guarded:                      # a change here is held for the maintainer at Merg
   - plugin/bin/lib/engine/**
   - plugin/engine/**
   - docs/workers/**           # what a worker is told about this repository
+  - tests/loopback-suites.txt # decides what the engine's Test step leaves out
+  - tests/sandbox-refused-suites.txt # decides what the engine's Test step leaves out, for the suites that need the real ps
   - tests/bin-lib/engine/scored-stamp.test.js   # the stamp test: a scored file changed unscored
   - tools/engine-replay-score/stamp.js          # the stamp's logic: an edit here can disable the gate the stamp test enforces
 conventions:                  # handed to a worker when the files it will touch match

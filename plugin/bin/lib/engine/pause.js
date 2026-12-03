@@ -55,8 +55,30 @@ function clearPause(dir) {
 }
 
 // The checkpoints are checkpoint.readItems's (an item shaped "owner/repo#N"); a damaged one is the loop's to say.
-// Held checkpoints that carry an `answer` object: an answer recorded and not yet carried out.
-const answersWaiting = (dir) => checkpoint.readItems(dir).filter((cp) => cp.held && isObject(cp.answer)).map((cp) => cp.item);
+// The items with a pending question, held or waiting at Accept, whose issue holds an answer the next pass carries out
+// (answers.js answerWaits: carry's and the Accept waiting pass's own reading of the comments and verdict labels), read from
+// GitHub, since a paused engine or none at all records nothing (storyboard 2). `githubOf(repo)` is the GitHub of a
+// repository. -> { items: [item], unread: [{ item, detail }] }: an item whose read failed is not counted and is named in
+// `unread`; nothing throws. answers.js is required here, when first called: it loads the modules that load this one.
+function answersWaiting(dir, githubOf) {
+  const { answerWaits } = require('./answers');
+  const items = [];
+  const unread = [];
+  for (const cp of checkpoint.readItems(dir)) {
+    if (!cp.question) continue;
+    const it = checkpoint.itemOf(cp.item);
+    if (!it) continue;
+    try {
+      if (answerWaits(githubOf(it.repo), it.repo, it.number, cp)) items.push(cp.item);
+    } catch (err) {
+      unread.push({ item: cp.item, detail: files.collapse(files.oneLine(err && err.message), 200) });
+    }
+  }
+  return { items, unread };
+}
+
+// One line per item whose answers could not be read for the count (answersWaiting's `unread`).
+const unreadLines = (unread) => unread.map((u) => `answers on ${files.collapse(u.item.replace('#', ' #'), 100)} could not be read (${u.detail}); they are not counted`);
 
 function runningStep(dir, { bootId, alive }) {
   for (const cp of checkpoint.readItems(dir)) {
@@ -178,7 +200,7 @@ function resumeCommand(args, ctx) {
 
 module.exports = {
   PAUSE_FILE, PAUSE_POLL_MS, PAUSE_NOW_WAIT_MS, PAUSE_NOW_STEP_MS,
-  readPause, writePause, createPause, clearPause, answersWaiting, runningStep, pauseText, pauseLines, pauseCommand, resumeCommand, USAGE_PAUSE, USAGE_RESUME,
+  readPause, writePause, createPause, clearPause, answersWaiting, unreadLines, runningStep, pauseText, pauseLines, pauseCommand, resumeCommand, USAGE_PAUSE, USAGE_RESUME,
 };
 
 // self-pause.js's names, read through this module as before. Each is required when it is first read, not at load: self-pause.js

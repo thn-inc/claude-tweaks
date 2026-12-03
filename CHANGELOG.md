@@ -53,6 +53,47 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.183.0](https://github.com/thn-inc/claude-tweaks/compare/v6.182.0...v6.183.0) (2026-12-02)
+
+
+### Features
+
+* Ask for acceptance and carry out the three answers ([#6387](https://github.com/thn-inc/claude-tweaks/issues/6387)) ([b633987](https://github.com/thn-inc/claude-tweaks/commit/b63398793164323bae334c2631abaa6b448efec9))
+* Check each blocker's kind against the drafted parts… ([#6404](https://github.com/thn-inc/claude-tweaks/issues/6404)) ([5201e6f](https://github.com/thn-inc/claude-tweaks/commit/5201e6fba31518046bbd449beba25fa3e84c3923))
+* Launch a sandboxed worker and count its tokens ([#6383](https://github.com/thn-inc/claude-tweaks/issues/6383)) ([c02462c](https://github.com/thn-inc/claude-tweaks/commit/c02462ce13185d52302c284e2c3f0a44de3d96a4))
+* Merge on six facts and ask every hold on the issue ([#6386](https://github.com/thn-inc/claude-tweaks/issues/6386)) ([7a1005b](https://github.com/thn-inc/claude-tweaks/commit/7a1005b6e856a2c0f0cac94be20a8fe2668b3767))
+* Refuse to run the loop under a fixed token of a login… ([#6455](https://github.com/thn-inc/claude-tweaks/issues/6455)) ([27d8e3a](https://github.com/thn-inc/claude-tweaks/commit/27d8e3abc16128ed4ab72dcee77b4801126945ad))
+* Report the measure and its guards ([#6394](https://github.com/thn-inc/claude-tweaks/issues/6394)) ([c0beb5f](https://github.com/thn-inc/claude-tweaks/commit/c0beb5f3b79d57e9c13ef851dd8980bd31836f1b))
+* Review an item and keep its findings ([#6385](https://github.com/thn-inc/claude-tweaks/issues/6385)) ([3b75f2c](https://github.com/thn-inc/claude-tweaks/commit/3b75f2c051a727f237990ba21dc36d1c16cb6518))
+* Run one named item from Schedule through Test ([#6384](https://github.com/thn-inc/claude-tweaks/issues/6384)) ([484b916](https://github.com/thn-inc/claude-tweaks/commit/484b9165b7213a3c552fca037a0630d1169b7586))
+* Run the loop ([#6393](https://github.com/thn-inc/claude-tweaks/issues/6393)) ([3b66c09](https://github.com/thn-inc/claude-tweaks/commit/3b66c09f8ccb97fc97a12f82d4a21ead9a55879f))
+* Ship the shapes of the engine's hub credential with… ([#6456](https://github.com/thn-inc/claude-tweaks/issues/6456)) ([8f8433a](https://github.com/thn-inc/claude-tweaks/commit/8f8433af0f925b476a7fe4e45f00286b9e1672ce))
+* Show the engine's status and pause or stop it ([#6388](https://github.com/thn-inc/claude-tweaks/issues/6388)) ([e1d71ab](https://github.com/thn-inc/claude-tweaks/commit/e1d71ab7bb898f7b94ca968018270704a5aa86d8))
+* Write a blockers table at design step 8 and show the… ([#6403](https://github.com/thn-inc/claude-tweaks/issues/6403)) ([1588167](https://github.com/thn-inc/claude-tweaks/commit/15881672cfac6fb4666b759cfc531e9759f4ad6e))
+
+
+### Bug Fixes
+
+* The engine's sandboxed test command fails this… ([#6453](https://github.com/thn-inc/claude-tweaks/issues/6453)) ([70f5935](https://github.com/thn-inc/claude-tweaks/commit/70f5935b70975ea14e83cae2d66159e6a5c39240))
+
+### Highlights
+* Stopped the engine's loop from taking work in a repository where its fixed token belongs to a login with admin rights.
+* Added the end-of-period comparison with the old merge check, and, only when the maintainer answers keep, removal of the v6 driver in two releases.
+* Added `engine run`, the loop that takes small granted items by itself, one at a time per repository, and keeps itself replaceable by a new plugin version.
+* Added the engine's Accept step, which asks for acceptance on the merged issue and carries out accept, change and take-out answers.
+* Added the file shapes the engine, the Dispatch hub and cc-router's agent share for the engine's hub credential, each with an example and a validator: `github-identity.json`, `github-token.json` (the token file), `github-token-report.json` (the agent's report) and `repositories.json`.
+* Lets the engine's Test step pass on this repository: git under the test command no longer stops on the home directory's `.gitconfig`, and the suites that need loopback are left to PR CI.
+* Added the engine's Merge station, which merges only on six checkable facts and asks every hold as one question on the issue.
+* Added `engine status`, `engine check`, `engine pause` and `engine resume` so the maintainer can see what the engine holds and stop it.
+* Added the engine's Review step, which reads the diff with a fresh read-only worker, records its findings and routes each one by code.
+* Removed the unchecked option from the engine's one-item command, so a hand run now waits for the account's allowance file like the loop does.
+* Added `engine report`, which works out the engine's cost per merged item against the v6 baseline and prints the guards beside it.
+* Added `engine once`, which takes one named small item from Schedule through Build and Test using code and a fresh sandboxed worker per step.
+* Added this repository's engine project card, its worker convention documents and the v6 baseline, with the engine switched off.
+* Added a check that compares each blocker between an order's parts with the parts about to be filed, and asks once about any that look wrong before a record is created.
+* Added a sandboxed worker launcher for the engine, with a token tally kept as the worker runs and a proof that a worker and a test command cannot reach GitHub or a credential.
+* Added a blockers table to design sessions, so every blocker between an order's parts has a stated reason and the longest chain of serial builds is shown before the parts are approved.
+
 ## [6.182.0](https://github.com/thn-inc/claude-tweaks/compare/v6.181.0...v6.182.0) (2026-11-30)
 
 

@@ -12,6 +12,9 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `allowance.json` | In the engine's folder | cc-router's agent | the engine; a file with no `reserve` fails its validator, while the engine's reader treats an invalid or missing file as no file |
 | `weights.json` | In the engine's folder | the maintainer | `engine report`, the one place points are worked out from events; and `tools/engine-baseline.js` once at setup, which weighs the baseline with the same weights through `baseline.js`'s `pointsOf` (a test pins that no other module reads it, #6394) |
 | `baseline.json` | In the engine's folder | setup, once | `engine report` |
+| `period.json` | In the engine's folder; `engine period` answers and the keep phase | `engine period`, through `period.js` | `engine period`; `engine report`; the old merge check |
+| `merge-check-verdicts.json` | In the engine's folder; the one-time old merge check, appended | the old merge check, through `period.js`'s `appendVerdicts` | `engine report` |
+| `admission-comparison.json` | In the engine's folder; the two admissions compared before `keep` | `engine period keep`, through `period.js` | `engine period`; `engine report` |
 | `lock` | In the engine's folder | the engine process that holds it | every `engine` command |
 | `lock.take-{hash}` | Beside the lock, for the moment of a takeover; when a takeover failed it stays until a later takeover settles | the engine | the engine |
 | `machine-id` | In the engine's folder, private to the user; this machine's id, a random uuid made once by whichever command comes first and never replaced by the engine. Without it a claim this machine made before is another machine's, and is released by hand | the engine | the engine |
@@ -21,7 +24,11 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `named-items.json` | In the engine's folder; the saved list of named items with its position, entries `{repo, number, taken}`, and `host` when it is not github.com; an `unchecked` key written by an older `engine once` is ignored | `engine once` | the engine; `engine report`, read-only, for the host of each repository it reads (#6394) |
 | `pause.json` | In the engine's folder; present while the machine is paused: `{by: 'maintainer'\|'engine', now, at}`, and for the engine's own pause `reason` (`silence`\|`restart`), `cause` (the fault's text), `item`, `host` (the item's host, always written; the retry of the comment builds its client from it), `step`, `commented` and, for a silence, `outputs`. Survives a restart and a login. A file that does not parse reads as a pause | `engine pause`, and the engine for its own pause | every `engine` command; `engine resume` removes it |
 | `comment-posting` | In the engine's folder, for the moment an engine posts the self-pause comment: a create-only marker so two starts never both post it. Removed after the post; one a kill stranded is taken over once it is five minutes old | the engine | the engine |
-| `repositories.json` | In the engine's folder; `owner/name` entries | the engine | the loop part |
+| `liveness` | In the engine's folder; touched every 30 seconds by every engine process, the loop and `engine once` alike, from a worker thread. It is not an event | the engine | `engine status`; cc-router's agent, which treats it as stale after two minutes |
+| `repositories.json` | In the engine's folder; `owner/name` entries | the engine | the loop (`engine run`); `engine status`; the engine, to check that its pause comment names a repository it knows; cc-router's agent, which asks the hub for a token for each listed repository |
+| `github-identity.json` | In the engine's folder; the identity the maintainer chose, `{v, source, chosenAt}`. No file means the keychain | the engine | the engine; cc-router's agent |
+| `github-tokens/{host}/{owner}/{name}.json` | In the engine's folder, under the agent's own `github-tokens/` (0700); one token file per repository, the hub's answer as it came, readable by the user alone (0600) | cc-router's agent | the engine |
+| `github-tokens/report.json` | Beside the token files; the agent's report, rewritten every pass | cc-router's agent | the engine |
 | GitHub credential | The machine's keychain, service `claude-tweaks-engine-github` | setup | the engine; the setup part reads the service name from here |
 | `items/{repository name}-{issue number}/` | In the engine's folder, one per item; `{repository name}` is the bare repository name, without the owner | the engine | the engine |
 | `items/.gone-{hex}` | In the engine's folder, for a moment; an item's folder, renamed to be removed. One a kill stranded is removed when the next engine starts | the engine | nothing |
@@ -33,7 +40,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `admit.json` | In the item's folder; what admit read: title, body, key files, the convention documents, the card | the engine | the engine |
 | `material.json` | In the item's folder; the next worker step's material | the engine | the engine |
 | `work/` | In the item's folder; the working copy. A worker writes its card to `HANDOFF-CARD.txt` at the root of it (the engine copies it to `handoff-card.txt` and never stages it) | the engine, and a worker for the card | the engine |
-| `findings.json` | In the item's folder; the text is the reviewer's, written by the engine; also carries `pass`, the worker whose reply it holds | the engine | the engine |
+| `findings.json` | In the item's folder; the text is the reviewer's, written by the engine; also carries `pass`, the worker whose reply it holds | the engine | the engine (Review, and Merge's fact no serious finding open) |
 | `workers/` | In the item's folder; the workers' output | the engine | the engine |
 | `settings/` | In the engine's folder; the launcher's `worker-{engine pid}-{hex}.settings.json` while a worker runs (a hard kill leaves them; the resume removes those of a dead engine) | the launcher | the launcher |
 | `workers/{name}.tally.jsonl` | In the item's folder; one worker's running token tally, appended after every message | the engine | the engine, which reads a partial one after a restart |
@@ -73,6 +80,10 @@ Refused reasons: `body-too-long`, `screen-path`, `blocked`, `part-of-an-order`, 
 
 Waiting reasons: `tokens`, `no-allowance`, `questions`, `setup`
 
+Waiting causes: `credential`
+
+Waiting agent: `ok`, `hub-unreachable`, `no-hub-token`, `refused`, `no-entry`, `silent`
+
 Pause by: `maintainer`, `engine`
 
 Pause reasons: `silence`, `restart`
@@ -81,7 +92,7 @@ Held reasons: `guarded-file`, `no-merge-grant`, `screen-path`, `findings-over-li
 
 Sent-back reasons: `tests-failed`, `convention-not-read`, `finding`, `ci-red`, `conflict`, `change`
 
-A `refused` or `waiting` event's `reason` must be one of its list, `paused` and `resumed` carry `by` from Pause by, and a `paused` event's `reason`, when present, is one of Pause reasons. The reasons of `held` and `sent-back` events are closed by Held reasons and Sent-back reasons; a `held` event's `reason` is optional, for readers of older files that have none, and a `sent-back` event's `reason` is required as before.
+A `refused` or `waiting` event's `reason` must be one of its list, `paused` and `resumed` carry `by` from Pause by, and a `paused` event's `reason`, when present, is one of Pause reasons. The reasons of `held` and `sent-back` events are closed by Held reasons and Sent-back reasons; a `held` event's `reason` is optional, for readers of older files that have none, and a `sent-back` event's `reason` is required as before. A `waiting` event may carry `cause`, one of Waiting causes, and `agent`, one of Waiting agent; `agent` is allowed only beside `cause`, and a `waiting` event with neither validates as before.
 
 ## Required fields
 
@@ -99,6 +110,11 @@ A `refused` or `waiting` event's `reason` must be one of its list, `paused` and 
 | `model weights` | — | `input`, `output`, `cacheWrite`, `cacheRead` |
 | `allowance` | `v` | `v`, `account`, `weeklyLeft`, `fiveHourLeft`, `reserve`, `readAt` |
 | `allowance.reserve` | — | `weekly`, `fiveHour` |
+| `github identity` | `v` | `v`, `source`, `chosenAt` |
+| `github token file` | `v` | `v`, `host`, `repo`, `login`, `token`, `expiresAt`, `permissions` |
+| `github token report` | `v` | `v`, `writtenAt`, `machine`, `list`, `repos` |
+| `report entry` | — | `state`, `since`, `at` |
+| `refused report entry` | — | `error`, `status` |
 | `project card` | `card` | `card`, `engine`, `merge-grants-from`, `tests`, `ci`, `guarded`, `screens` |
 | `project card tests` | — | `affected`, `full` |
 | `project card ci` | — | `workflow`, `job`, `starts-on` |
@@ -108,7 +124,9 @@ A `refused` or `waiting` event's `reason` must be one of its list, `paused` and 
 
 The finished worker block's `rewritten` is in addition to the worker block's fields. The handoff card's labels each start a line, in this order, once.
 
-The checkpoint's `restarts` holds counts keyed `{station}.{step}`, per visit, and one additive key `silences`: consecutive silent ends, reset by any other end. The checkpoint also carries these additive keys, each optional for a reader: `base`, `visit`, `starts`, `startTree`, `startCard`, `ends`, `engine`, `bootId`, `committing`, `held`, `tested`, `reviewed`, `pending`, `ending`. `ending` is `null` or `{reason, commented, claimRunId?}`: an end without a merge has begun (its `stopped` event is written), and `commented` says its closing comment was posted; `claimRunId`, when present, is the run id of the claim the end began under, kept when the comment did not post so that the retry does not post it on an issue another claim has taken since; the next run finishes it (`end.js`). `startTree` and `startCard` are what the running or next step starts from: the tree of the working copy, and the card, `null` when there is none. They are written in the same checkpoint write: at a visit's start, at a try that continues an earlier one, and when a worker passed. A worker's pass is judged from its tree and its stream and recorded before anything is read from GitHub; the checks after Build start from that record, so a failed read or a kill among them costs no second worker. `engine` is `null` or `{pid, bootId}`; `bootId` is `null` when the machine's boot id could not be read, and a reader compares boots with `sameBoot` in `lock.js`, which treats `null` as unknown. The checkpoint's own `bootId` is the boot of the last `engine` entry and stays when `engine` is cleared: the boot of the processes the item's files record. While a worker step runs, `worker` is `{name, step, try, tally}` (`tally` is the path of its tally file inside the item's folder) and `engine` is set; while Test runs, only `engine` is. `last` is the last step that ended, and with `ends` (the visit's tries that ended badly, each `{outcome, reason, card}` and, where the next try needs it, `account`, `question` and `reading`) it says what comes next: `last.try` above the number of `ends` is a Build whose last try passed, and `build · implement` with try 0 is a visit that has not started a worker. `review · read` uses the same rule: `last.try` above the number of `ends` is a reviewer whose reply passed and waits to be routed. Test's pass empties `ends`, so Review's tries start from none.
+The checkpoint's `restarts` holds counts keyed `{station}.{step}`, per visit, and one additive key `silences`: consecutive silent ends, reset by any other end. The checkpoint also carries these additive keys, each optional for a reader: `base`, `visit`, `starts`, `startTree`, `startCard`, `ends`, `engine`, `bootId`, `committing`, `held`, `tested`, `reviewed`, `pending`, `ending`, `ciOnMain`, `question`, `lastAnswer`, `mergeCommit`, `allowed`, `asked`, `updating`, `asking`, `takeOut`, `verdict`, `guardedTouched`, `squashedByEngine`. `ending` is `null` or `{reason, commented, claimRunId?, eventDue?, superseded?}`: an end without a merge has begun (`grant-removed`, `stop` or `take-out`; its `stopped` event is written unless `eventDue` is `true`), and `commented` says its closing comment was posted; `eventDue` is set only by the move that records a `stop` (an answer or a hand action, with its `decided` event), and the end's first move writes the `stopped` event and drops it, so a kill between the two moves loses neither event; `claimRunId`, when present, is the run id of the claim the end began under, kept when the comment did not post so that the retry does not post it on an issue another claim has taken since; `superseded`, when present, is `true`: that retry found another claim standing and closed the pull request, so the comment is not posted (`commented` is written `true` with it) and no repeat of the end removes `ready` or releases a claim; an old checkpoint without it still loads; the next run finishes it (`end.js`). `ciOnMain` is the commit of the default branch CI ran against; `question` is the pending question's comment id, held reason, the answers it offers and, when written, `where` (the step the hold was raised at, which the `decided` and `stopped` events name) (`null` or absent: no pending question; after a `change` answer it stays set until the answer's `decided` event is written, so a repeat writes a lost one; the end's first move clears it); `lastAnswer` is the id of the last comment read as an answer; `mergeCommit` is the squash commit, written at `land`; `allowed` is `{reasons, hashes}`, the held reasons a `merge` answer settled with the hash of the guarded and screen parts of the diff the question was asked about (recorded on `held` as `hashes` when the facts step raised the hold; a `held` without them approves no part, so the facts step asks again), cleared by any trip back to Build; `asked` is the count of questions this item has posted; `updating` is `null` or the commit a `merge` answer is about to push when the default branch moved, written before the push, so a repeat takes on that commit as the branch's head and no other; `asking` is `null` or `{ask, reason}`, the question a hold is about to post, written before the post and cleared by the hold's move, so a repeat that finds it with no hold withdraws that question in one line. `takeOut` is `null` or `{step, branch, commit, answer, note?, pr?, mergeCommit?, probed?}`: Accept's take-out answer (comment id `answer`) is under way, `step` being the last of `pushing`, `opened`, `ci-green`, `merged`, `unready`, `reopened`, `red` done, each recorded before the next starts, so a repeat goes on from the recorded one; `probed` is the default branch's head sha a clean probe ran against (GitHub called the revert pull request unmergeable, yet a fresh revert on main applied), so a later pass whose `mergeable` is still false probes again only after main moves. `verdict` is `null`, `accept` or `changes-requested`, recorded by the Accept verdict's move before the item's folder is removed, so only the removal is left. `guardedTouched` is `null` or the pull request's files that matched the card's guarded list, read at `land` before the merge call (the card on main then still lacks the change) and recorded before it, so a kill between the merge and its move keeps the list; a `change` answer clears it; read by Accept's Guarded files line. `squashedByEngine` is `true` when `land` made the squash merge itself and `false` when the pull request was found merged already (by hand, or merged before a kill took land's move); a take-out reverts a one-parent merge commit of a pull request of more than one commit only when it is `true`, a checkpoint without the key falling back to GitHub's merger, and a `change` answer clears it. A `question` of kind `accept` offers `accept`, `change` and `take-out` (`change` and `accept` when asked once more). `reviewed` is `true` once Review routed a pass with no finding open; Merge starts from it, and any trip back to Build clears it. `startTree` and `startCard` are what the running or next step starts from: the tree of the working copy, and the card, `null` when there is none. They are written in the same checkpoint write: at a visit's start, at a try that continues an earlier one, and when a worker passed. A worker's pass is judged from its tree and its stream and recorded before anything is read from GitHub; the checks after Build start from that record, so a failed read or a kill among them costs no second worker. `engine` is `null` or `{pid, bootId}`; `bootId` is `null` when the machine's boot id could not be read, and a reader compares boots with `sameBoot` in `lock.js`, which treats `null` as unknown. The checkpoint's own `bootId` is the boot of the last `engine` entry and stays when `engine` is cleared: the boot of the processes the item's files record. While a worker step runs, `worker` is `{name, step, try, tally}` (`tally` is the path of its tally file inside the item's folder) and `engine` is set; while Test runs, only `engine` is. `last` is the last step that ended, and with `ends` (the visit's tries that ended badly, each `{outcome, reason, card}` and, where the next try needs it, `account`, `question` and `reading`) it says what comes next: `last.try` above the number of `ends` is a Build whose last try passed, and `build · implement` with try 0 is a visit that has not started a worker. `review · read` uses the same rule: `last.try` above the number of `ends` is a reviewer whose reply passed and waits to be routed. Test's pass empties `ends`, so Review's tries start from none.
+
+The number of open questions in a repository is recomputed from the checkpoints that are held, hold a pending `question`, or wait at Accept, and never stored, so it cannot drift from the questions themselves.
 
 Token kinds: `input`, `output`, `cacheWrite`, `cacheRead`
 
@@ -124,6 +142,18 @@ Card statuses: `done`, `partial`, `gap`
 
 A handoff card's STATUS line holds one of them.
 
+GitHub identity sources: `hub`
+
+Permission levels: `read`, `write`
+
+Engine permissions: `contents: write`, `issues: write`, `pull_requests: write`, `metadata: read`, `actions: read`, `checks: read`
+
+Report machine: `enrolled`, `no-hub-token`
+
+Report list: `ok`, `unreadable`
+
+Report states: `ok`, `hub-unreachable`, `no-hub-token`, `refused`
+
 Engine values: `on`, `off`
 
 The project card's `tests.affected` may hold only letters, digits and `._/:=-`, in words one space apart. It becomes an allow rule of a worker with Bash, so a launch of one is refused for any other value (a quote, `&&` or `*`, for example). The card's validator accepts such a value; the part that admits an item checks the rule.
@@ -131,6 +161,8 @@ The project card's `tests.affected` may hold only letters, digits and `._/:=-`, 
 The project card's merge-grants-from is a YYYY-MM-DD date. Its conventions list is optional; each entry is a convention.
 
 Weight models: `sonnet`, `opus`. Validator rule: at least one of sonnet, opus is required; each one present is checked for the four model-weight fields, and every other key passes unvalidated.
+
+A time (`chosenAt`, `expiresAt`, `writtenAt`, `since`, `at`) is a string in ISO 8601 with a time zone; anything else fails. A report entry needs `state`, `since` and `at`, whatever its state; `refused` needs `status` and `error` besides, and `githubStatus` (a number) may stand beside them. `error` is the hub's own code, any string. `repositories.json` is an array whose every entry is `owner/name`, each part made of letters, digits, `_`, `.` and `-` and neither part `.` or `..` (the same rule the engine uses for a repository it works in); the engine's own reader of it is not this strict. The token file's `permissions` may name any permission, each `read` or `write`: the engine refuses a file that carries one beyond Engine permissions (a name outside the set, a `write` where the set says `read`, or a level that is neither) and uses one that lacks one, a rule of the reader built from that set, not of the shape. The values of a `waiting` event's `agent` are the four report states as the report had them at the time of the wait, plus two the engine sets itself — `no-entry`: a report written in the last 3 minutes that does not name the repository; `silent`: a report that is older than that or missing. No error of the token file's validator holds a value from the file: an error names the field and what was expected. The token file's `repo` and each key of the report's `repos` follow the same `owner/name` rule as `repositories.json`, and a refused entry's `status` is a number, as `githubStatus` is.
 
 ## The launcher's words and files
 
@@ -173,8 +205,9 @@ A hard kill of the engine can leave `test-{tag}/`, `gone-{tag}/` and `test-{tag}
 - The reviewer's `readings` ride on the `finished` event of the Review step's read step, and are validated when present.
 - Text read from a file is split on `\r?\n`, so a Windows checkout with CRLF line endings reads the same as an LF one.
 - A release that changes an example says so in its release note. The other two repositories, `thn-inc/terminal-config` and `thn-inc/dispatch`, copy the examples from a named release.
+- `githubIdentity`, `githubToken`, `githubTokenReport` and `repositories` follow these rules: a reader accepts any integer `v` of at least 1, including one larger than it knows; a shape only gains fields, and every validator accepts unknown extra fields; a known field keeps its type and meaning, so a change of type or meaning is a new field, never the old name under a new `v`. Three of the four are written by the other two repositories and decided here; a shape one of them cannot meet is changed here first, in a release, and copied from it. The release that first carries these four examples is the named release: its release note lists them, and the hub and the agent write that release's tag and each file's git blob beside their copy, as they do for the event examples. Until it exists, the storyboard's examples are the copy.
 
-Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `weights` 1, `allowance` 1, `projectCard` 1.
+Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `weights` 1, `allowance` 1, `projectCard` 1, `githubIdentity` 1, `githubToken` 1, `githubTokenReport` 1, `repositories` 1.
 
 ## Where the shapes live
 
@@ -185,5 +218,6 @@ Example versions: `event` 2, `checkpoint` 1, `handoffCard` 1, `findings` 1, `wei
 - `tests/fixtures/engine/release-1/` — the first release's examples, frozen. A later release adds a `release-2/` beside it, and `tests/bin-lib/engine/release-compat.test.js` checks every release against the current validators.
 - `plugin/bin/lib/engine/shapes.js` — one validator per shape, the project-card reader and the fit check.
 - `plugin/bin/lib/engine/baseline.js` — `baseline.json`'s computation and its own validator, `validateBaseline`, outside `shapes.js`: `v` (1), `median`, `records` (each `record`, `pr`, `mergedAt`, `runId`, `sessionId`, `points`, `tokens`, `unweighted`), `date`, `rule`, `weights` (the weights file's measured date), `thin` (true exactly when fewer than ten records) and `skipped` (each `record`, `reason`). The maintainer writes it once with `tools/engine-baseline.js` (`docs/engine-setup.md`).
+- `plugin/bin/lib/engine/period.js` — `period.json`, `merge-check-verdicts.json` and `admission-comparison.json`, with their own validators (`validatePeriod`, `validateVerdicts`, `validateComparison`), outside `shapes.js`.
 - `plugin/bin/lib/engine/conventions.js` — the check on a convention's `read` document (`docs/workers/*.md`): its first line is `Source: {long document path} sha256 {hex}`, the hash of the long document's LF text, and the documents one item can be handed together stay within the process data's `convention` material limit.
 - `tests/bin-lib/engine/shapes.test.js` and `tests/bin-lib/engine/process-fit.test.js` — the examples pass, broken ones fail, extra fields are tolerated, and the fit rule holds.

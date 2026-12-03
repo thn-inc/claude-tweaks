@@ -196,19 +196,49 @@ test('an event that cannot be appended: pause fails closed with the file standin
   assert.ok(!fs.existsSync(pauseFile(w)), 'the file was removed before the event');
 });
 
-test('answersWaiting counts held checkpoints that carry an answer object', async (t) => {
-  const w = world(t);
-  await killMidBuild(w);
-  assert.deepStrictEqual(pause.answersWaiting(w.dir), []);
+// #7 held at Merge's facts step by the engine's own hold (no merge grant): its question offers merge. `boss` is an admin,
+// `visitor` may write; post(body, login, extra) adds a comment after the question, as GitHub lists it.
+async function heldAtFacts(t) {
+  const w = world(t, { granted: false });
+  Object.assign(w.permissions, { boss: 'admin', visitor: 'write' });
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// x\n'), card: cardText('done') });
+  await engine.run(['once', '#7'], cli(w).deps);
+  assert.strictEqual(w.cp().held.reason, 'no-merge-grant');
+  assert.ok(w.cp().question.offers.includes('merge'));
+  const post = (body, login = 'boss', extra = {}) => w.comments.push({ number: 7, id: ++w.commentIds, login, type: 'User', body, ...extra });
+  return { w, post };
+}
+
+test('answersWaiting reads the held item\'s issue by carry\'s rules: only an admin\'s unedited, usable /answer after the question counts', async (t) => {
+  const { w, post } = await heldAtFacts(t);
+  const count = () => pause.answersWaiting(w.dir, (repo) => { assert.strictEqual(repo, 'acme/widgets'); return w.github; });
+  assert.deepStrictEqual(count(), { items: [], unread: [] }, 'held, no answer');
+  post('/answer merge', 'visitor');
+  post('/answer merge', 'boss', { createdAt: '2026-12-17T09:00:00Z', updatedAt: '2026-12-17T09:05:00Z' });
+  post('/answer frobnicate');
+  post('looks good to me');
+  assert.deepStrictEqual(count(), { items: [], unread: [] }, 'not an admin, edited, unusable, no answer: none is carried out');
+  post('/answer merge');
+  assert.deepStrictEqual(count(), { items: ['acme/widgets#7'], unread: [] });
+  w.commentReadsDown = true;
+  assert.deepStrictEqual(count(), { items: [], unread: [{ item: 'acme/widgets#7', detail: 'comments of acme/widgets#7: exited with 1 gh: Server Error (HTTP 502)' }] }, 'a read that fails is not counted, and never throws');
+  w.commentReadsDown = false;
+  checkpointModule.writeCheckpoint(w.itemDir, { ...w.cp(), held: null }, () => new Date(w.now));
+  assert.deepStrictEqual(count(), { items: [], unread: [] }, 'an item that is not held has no answer waiting');
+});
+
+test('answersWaiting counts an admin\'s /answer accept on an Accept question', async (t) => {
+  const { w, post } = await heldAtFacts(t);
   const cp = w.cp();
-  const held = { reason: 'questions', text: 'a question' };
-  const now = () => new Date(w.now);
-  checkpointModule.writeCheckpoint(w.itemDir, { ...cp, held }, now);
-  assert.deepStrictEqual(pause.answersWaiting(w.dir), [], 'held, no answer');
-  checkpointModule.writeCheckpoint(w.itemDir, { ...cp, held, answer: {} }, now);
-  assert.deepStrictEqual(pause.answersWaiting(w.dir), ['acme/widgets#7']);
-  checkpointModule.writeCheckpoint(w.itemDir, { ...cp, held: null, answer: {} }, now);
-  assert.deepStrictEqual(pause.answersWaiting(w.dir), [], 'an answer on an item that is not held does not count');
+  const atAccept = { ...cp, held: null, last: { station: 'merge', step: 'clean-up', try: 1 }, question: { ...cp.question, offers: ['accept', 'change', 'take-out'] } };
+  checkpointModule.writeCheckpoint(w.itemDir, atAccept, () => new Date(w.now));
+  const count = () => pause.answersWaiting(w.dir, () => w.github);
+  assert.deepStrictEqual(count(), { items: [], unread: [] }, 'asked at Accept, no answer');
+  post('/answer accept', 'visitor');
+  post('/answer merge');
+  assert.deepStrictEqual(count(), { items: [], unread: [] }, 'not an admin, or not an offer of this question: not counted');
+  post('/answer accept');
+  assert.deepStrictEqual(count(), { items: ['acme/widgets#7'], unread: [] });
 });
 
 // ---- Task 2: a paused engine moves nothing ----
@@ -216,20 +246,22 @@ test('answersWaiting counts held checkpoints that carry an answer object', async
 const sigOf = (e) => `${e.kind}:${e.station || ''}.${e.step || ''}#${e.try || ''}`;
 const PAUSE_LINE = 'paused by you since 10:00';
 
-test('AC3.1: a paused engine carries out nothing: engine once while paused prints the pause line, exit 0, no gh call, no event, nothing saved', async (t) => {
-  const w0 = world(t);
-  await killMidBuild(w0); // a real checkpoint to hold
-  const w = world(t);
-  fs.mkdirSync(w.itemDir, { recursive: true });
-  checkpointModule.writeCheckpoint(w.itemDir, { ...w0.cp(), engine: null, held: { reason: 'questions', text: 'a question' }, answer: {} }, () => new Date(w.now));
+test('AC3.1: a paused engine carries out nothing: engine once while paused prints the pause line with the answer that waits, exit 0, no gh write, no event, nothing saved', async (t) => {
+  const { w, post } = await heldAtFacts(t);
   assert.strictEqual(await engine.run(['pause'], cli(w).deps), 0);
+  post('/answer merge');
+  const named = () => readText(path.join(w.dir, 'named-items.json'));
+  const cpText = () => readText(path.join(w.itemDir, 'checkpoint.json'));
+  const before = { events: w.events().length, writes: w.writes.length, git: w.calls.filter((c) => c.file === 'git').length, named: named(), cp: cpText(), comments: w.comments.length };
   const { deps, out } = cli(w);
   assert.strictEqual(await engine.run(['once', '#7'], deps), 0);
   assert.deepStrictEqual(out, [`${PAUSE_LINE} · 1 answer waits · \`engine resume\` to go on\n`]);
-  assert.deepStrictEqual(w.calls.filter((c) => c.file === 'gh'), []);
-  assert.deepStrictEqual(w.calls.filter((c) => c.file === 'git'), [], 'no git call either: not even the remote is read');
-  assert.deepStrictEqual(w.events().map((e) => e.kind), ['paused']);
-  assert.ok(!fs.existsSync(path.join(w.dir, 'named-items.json')));
+  assert.deepStrictEqual(w.writes.slice(before.writes), [], 'no gh write: the answer is read, not carried out');
+  assert.strictEqual(w.comments.length, before.comments, 'no reply');
+  assert.strictEqual(w.calls.filter((c) => c.file === 'git').length, before.git, 'no git call either: not even the remote is read');
+  assert.strictEqual(w.events().length, before.events, 'no event');
+  assert.strictEqual(named(), before.named);
+  assert.strictEqual(cpText(), before.cp, 'the checkpoint is as the hold left it');
   assert.ok(!fs.existsSync(path.join(w.dir, 'lock')));
 });
 

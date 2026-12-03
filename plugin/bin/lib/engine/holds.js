@@ -1,0 +1,118 @@
+'use strict';
+// The table of holds and the one question every hold asks on the issue (#6386, storyboard 11). A hold's rule text is
+// fixed here, keyed by its `held` reason, and never written by a model. The question is posted under the engine's own
+// identity and ends in a marker line, so a repeat after a crash finds the comment it already posted instead of posting
+// a second one.
+const { WORDS } = require('./answers');
+const pulls = require('./pulls');
+const { neutralize } = require('../driver/events');
+
+const ALL = ['merge', 'change', 'stop'];
+const UNMERGED = ['change', 'stop'];
+
+const HOLDS = Object.freeze(Object.fromEntries(Object.entries({
+  'guarded-file': ['a granted item changed a guarded file', 'merge, if the diff is what you asked for. Nobody has judged that for you.', ALL],
+  'no-merge-grant': ['the item is not granted to merge', 'none: CI is green and the pull request is open; merge it?', ALL],
+  'screen-path': ['the change touches a screen path', 'stop: there is no screen route yet.', UNMERGED],
+  'findings-over-limit': ['the open findings are over the limit a worker can be handed', 'stop, to split it.', UNMERGED],
+  'third-trip-back': ['a third trip back to Build would be needed', 'stop.', UNMERGED],
+  gap: ['the worker met a gap it cannot settle', "change, with the worker's own suggested reading as the note, named as the worker's.", UNMERGED],
+  ceiling: ['two tries ended at a ceiling or with a partial card', 'stop to split it, when the change itself is large; when one large file filled the context, change with a note naming the part to read.', UNMERGED],
+  'no-valid-card': ['two tries ended without a valid card', 'stop.', UNMERGED],
+  'diff-too-large': ['the diff is too large to review', 'stop, to split it.', UNMERGED],
+  'no-ci-run': ['no CI run started for the pull request', 'stop.', UNMERGED],
+}).map(([reason, [title, rule, offers]]) => [reason, Object.freeze({ title, rule, offers: Object.freeze([...offers]) })])));
+
+// The holds `merge` can answer, when they are raised at Merge's facts step (a pull request open, CI green).
+const AT_FACTS = ['guarded-file', 'no-merge-grant', 'screen-path'];
+
+function rowOf(reason) {
+  if (!Object.prototype.hasOwnProperty.call(HOLDS, reason)) throw new Error(`${reason} has no row in the table of holds`);
+  return HOLDS[reason];
+}
+
+function offersFor(reason, { atFacts = false } = {}) {
+  rowOf(reason);
+  return atFacts && AT_FACTS.includes(reason) ? [...ALL] : [...UNMERGED];
+}
+
+const USAGE_WIDTH = 24;
+const markerLine = (repoName, number, ask, reason) => `<!-- engine-question ${repoName}#${number} q${ask} ${reason} -->`;
+const withdrawnLine = (repoName, number, ask) => `<!-- engine-withdrawn ${repoName}#${number} q${ask} -->`;
+const WITHDRAWN = 'This question was withdrawn: the item went on without an answer.';
+const stationName = (station) => `${String(station).charAt(0).toUpperCase()}${String(station).slice(1)}`;
+
+// The question carries text a model wrote (the reviewer's reading, a worker's gap line); it is posted so that GitHub
+// notifies no one and the engine's comment names no account. quiet puts a zero-width space right after every @ that
+// is followed by a character other than a space (or a zero-width space already there): no @ then starts a mention,
+// whatever backticks, lines or other @s surround it. An @ inside an address (`a@b.example`) gets one too. It runs once,
+// over the whole composed question before its marker line; the engine's own texts (marker, rules, answer lines) hold no @.
+const quiet = (text) => String(text).replace(/@(?=[^\s\u200B])/g, '@\u200B');
+// What a model wrote, before it goes into the question: the driver's neutralize (not a list of our own), which removes
+// every reference GitHub would link or backlink (#N, GH-N, owner/repo#N, an owner/repo/issues/N path, an issue or pull
+// request URL, a closing keyword) and escapes a comment opener. It makes the text one line. quiet still runs over the whole.
+const modelText = (text) => neutralize(String(text));
+// modelText, or null when nothing of it is left to read (no letter or digit: a text that was only references, `#123?`):
+// a caller chooses its fallback from what neutralize left, not from the raw text.
+const modelWords = (text) => { const t = modelText(text); return /[\p{L}\p{N}]/u.test(t) ? t : null; };
+const NO_READING = 'it held only references to issues or pull requests, which are not shown';
+
+const readingLine = (reading) => {
+  const words = modelWords(reading);
+  return `The reviewer's reading, a model's and not a check: ${words === null ? `(${NO_READING})` : `"${words}"`}`;
+};
+
+function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, offers, pr = null }) {
+  const { title, rule } = rowOf(reason);
+  const withPr = Boolean(pr && pr.open);
+  const answerLines = Object.keys(WORDS).filter((w) => offers.includes(w)).map((w) => {
+    const does = withPr || !WORDS[w].withoutPr ? WORDS[w].withPr : WORDS[w].withoutPr;
+    return `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)} ${does}`;
+  });
+  const body = [
+    `Held at ${stationName(station)} · ${repoName} #${number} · ${title}`,
+    ...found.map((f) => `  ${f}`),
+    `Checked by code: ${checked}`,
+    ...(typeof reading === 'string' ? [readingLine(reading)] : []),
+    `The rule for this kind of hold: ${rule}`,
+    '',
+    'Answer as the first line of a comment on this issue:',
+    ...answerLines,
+    'Your answer is carried out when the engine next runs on the machine. It replies here when it has.',
+  ].join('\n');
+  return `${quiet(body)}\n${markerLine(repoName, number, ask, reason)}`;
+}
+
+// -> { ok: true, id, text, offers, ask } | { ok: false, detail } when the post fails (item-state's hold makes that a
+// fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
+function ask(s, cp, desc) {
+  const { reason, where, found, checked, reading = null, atFacts = false, pr = null } = desc;
+  const repoName = s.slug.split('/')[1];
+  const n = ((cp && cp.asked) || 0) + 1;
+  const offers = offersFor(reason, { atFacts });
+  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, offers, pr }));
+  const marker = markerLine(repoName, s.number, n, reason);
+  const me = pulls.viewerLogin(s.github);
+  const mine = pulls.comments(s.github, s.slug, s.number).find((c) => c.login === me && String(c.body).split(/\r?\n/).includes(marker));
+  if (mine) return { ok: true, id: mine.id, text, offers, ask: n };
+  const posted = pulls.postComment(s.github, s.slug, s.number, text);
+  if (!posted.ok) return { ok: false, detail: posted.detail };
+  if (!Number.isInteger(posted.id)) return { ok: false, detail: 'GitHub reported no comment id' };
+  return { ok: true, id: posted.id, text, offers, ask: n };
+}
+
+// The question `asking` ({ask, reason}) names, withdrawn in one marked line when the engine posted it and has not withdrawn
+// it yet. -> { ok: true, found, posted } | { ok: false, detail }. Throws the read's GithubError.
+function withdraw(s, asking) {
+  const repoName = s.slug.split('/')[1];
+  const me = pulls.viewerLogin(s.github);
+  const all = pulls.comments(s.github, s.slug, s.number);
+  const mine = (mark) => all.some((c) => c.login === me && String(c.body).split(/\r?\n/).includes(mark));
+  if (!mine(markerLine(repoName, s.number, asking.ask, asking.reason))) return { ok: true, found: false, posted: false };
+  const mark = withdrawnLine(repoName, s.number, asking.ask);
+  if (mine(mark)) return { ok: true, found: true, posted: false };
+  const posted = pulls.postComment(s.github, s.slug, s.number, `${s.scrub(WITHDRAWN)}\n${mark}`);
+  return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
+}
+
+module.exports = { HOLDS, WITHDRAWN, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw };

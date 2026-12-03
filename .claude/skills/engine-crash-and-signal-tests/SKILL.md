@@ -1,6 +1,6 @@
 ---
 name: engine-crash-and-signal-tests
-description: Use when adding or changing a move, a phase, a checkpoint or event write, or a stop check in the engine's step machine (`plugin/bin/lib/engine/`, `plugin/bin/engine.js`), or a test that claims a killed or signalled engine resumes correctly. Covers killing at every write and process start, the two ways to fake a kill in-process and what each hides, why an abort flag stays false through synchronous git phases, and sending a real signal to a real child with a handshake file. Keywords - engine, checkpoint, pending event, resume, SIGKILL, SIGINT, SIGHUP, crash window, kill between writes, signal.aborted, setImmediate, stopped, engine-world, engine-signal.
+description: Use when adding or changing a move, a phase, a checkpoint or event write, or a stop check in the engine's step machine (`plugin/bin/lib/engine/`, `plugin/bin/engine.js`), a timer that must keep firing while a phase blocks the main thread, or a test that claims a killed or signalled engine resumes correctly. Covers killing at every write and process start, the two ways to fake a kill in-process and what each hides, why an abort flag stays false and main-thread timers stop through synchronous git phases, and sending a real signal to a real child with a handshake file. Keywords - engine, checkpoint, pending event, resume, SIGKILL, SIGINT, SIGHUP, crash window, kill between writes, signal.aborted, setImmediate, stopped, engine-world, engine-signal, liveness, worker_threads, Atomics.wait.
 ---
 
 # Engine crash and signal tests
@@ -26,6 +26,26 @@ The whole enumeration is a scratch check for a review. Commit the points that we
 
 `checkpoint.move` writes the checkpoint with `pending`, appends the event by its key, then clears `pending`; `replayPending` completes it. A new move goes through `mv`, never a checkpoint write followed by its own event append. Every path that starts an engine replays the pending event of every item, the held and tested ones too (`e0b2307af0`).
 
+### A GitHub write before its move names itself first, or is read back
+
+A post, a push or a close on GitHub is not part of a move, so a kill between the write and the move that records it repeats the write or loses it. #6386's Merge station closes each such window one of two ways, and a new write picks one:
+
+- **Write the intent first.** `hold` in `item-state.js` puts `asking` before `holds.ask` posts the question; the next pass withdraws a posted question that has no hold (`withdrawAsking`). The merge answer's update in `answers.js` puts `updating` (through `beforePush`) before the push, so a branch head equal to it is the engine's own push and not a hand change. `end.js` sets `ending.commented` before the closing comment, so a repeat never posts it twice; a kill between them loses the comment instead, and a failed post writes it back false.
+- **Read the remote state back.** `holds.ask` and `fileFinding` look for their marker line among the engine's own comments or issues before they post, and a repeat of a Merge trip reads the pull request's state rather than closing or opening it again.
+
+When one create is followed by another side-effecting call, write the first one's pointer to disk before making the second call, even when a marker read-back guards the create. #6395's `keep` (`deleteDriver` in `plugin/bin/lib/engine/period.js`) files the phase-1 record, writes `phase1: { record, repo }` to `period.json`, and only then calls `proposeFileChange` to open the change. A kill or a failed change after the filing then leaves a pointer that a later `another` or `stop` (`replaceKeep`) closes by number. Without it, finding the record again depends on a repository search that can come back empty, and the filed record is orphaned. Pin: `tests/bin-lib/engine/period.test.js`.
+
+Each such call is a crash point in the enumeration above: stop after it and before its move, and assert one comment, one push and one closed or opened pull request. Pins: `tests/bin-lib/engine/merge.test.js` (the "kill between ... and its move" and "recorded as updating before the push" cases, and "a question posted by a hold whose move a kill took is withdrawn"), `tests/bin-lib/engine/end.test.js`.
+
+### A multi-step remote sequence records each step and reads the remote back at every step
+
+#6387's take-out (`plugin/bin/lib/engine/take-out.js`) is several GitHub and git effects in a row: push the revert branch, open its pull request, wait for its CI run, merge it, take `ready` off, open the issue again, reply. Each effect is recorded on the checkpoint as a named step (`takeOut.step`) before the next starts, so a restart goes on from the step it reached. Two rules beyond the single-move case above:
+
+- **Read the remote back at every step, not only the one that writes.** A human can act between any two passes: a revert pull request merged by hand while the take-out waits at `opened`, or after a red run's second question, must be noticed there (`pull().merged`), not only at the merge step. Each step's repeat reads its own remote state (`branchHead`, `findOpenPull`, `pull().merged`) before it writes.
+- **Branch on an exec result's `code` alone.** The engine's exec result sets `error` on every non-zero exit, so a test like `r.code === 1 && !r.error` (git's "nothing to revert") is never true. Check `r.code`.
+
+Add one kill test per step that asserts each effect happened exactly once. Pins: `tests/bin-lib/engine/accept.test.js` ("take-out resumes from each recorded step and repeats none", the "kill between the revert's ... call and its record" cases, "T8: a take-out killed ... ends once").
+
 ### A second worker step shares the start, the close and the restart
 
 #6385 added Review's `review·read` as a second worker step beside Build. It goes through the same two functions in `plugin/bin/lib/engine/run-item.js`: `startWorker` (the `started` move, which records the step in `worker.step`) and `afterWorker` (the closing move). `recoverRestart` takes the step to repeat from `cp.worker.step`, so a kill during the reviewer repeats Review, not Build. A new worker step uses both functions and adds its own crash points to the enumeration: a kill after its `started` move must restart that step.
@@ -45,9 +65,28 @@ Then set another pid (`secondEngine`) and run again in the same world. Keep one 
 
 Every engine phase but the worker, the test command and the minute's wait is synchronous. An `await` that resolves at once runs microtasks only, so no signal handler runs and `signal.aborted` stays false. Ask `await stopped(signal)` (`plugin/bin/lib/engine/item-state.js`), which takes two whole event loop turns (`setImmediate`) first: before each phase, before each launch, and before anything is called a fault of the setup. A terminal's Ctrl-C also reaches the `git` or `gh` child, and its death must not be read as a setup fault.
 
+### A timer that must fire inside a synchronous phase runs on a worker thread
+
+The same block stops every main-thread timer: no `setInterval` callback runs while `execFileSync` waits on `git` or `gh`, and one call can outlast the two-minute `LIVENESS_MS`. The liveness file (#6393) is therefore touched from a `worker_threads` Worker that `startLiveness` (`plugin/bin/lib/engine/liveness.js`) starts from a sibling file (`liveness-worker.js`) with its own clock. A timer that must keep firing through a phase takes the same shape:
+
+- two seams: `every(ms, fn) -> cancel` runs the repeat in-process and `Worker` replaces the class. `cliDeps` in `engine-world.js` passes a no-op `every`, so a test's engine starts no thread unless the test hands one;
+- a worker that emits `error` or `exit` is replaced by an unref'd main-thread interval, said once (`FALLBACK_LINE`); cancel stops whichever runs.
+
+A timer that only has to act between synchronous calls stays on the main thread: `engineMain`'s `pauseTimer` aborts the worker or the test command, which are awaited.
+
+Test it by blocking the thread with `Atomics.wait` and reading the file before the first `await`. Beside it, keep the case that runs the repeat on the main thread through `every` and asserts no touch during the block: it shows the block really stops timers (`tests/bin-lib/engine/loop.test.js`).
+
 ### A signal test sends a real signal, with a handshake
 
 Calling the handler, or aborting a controller, proves nothing about whether the engine lets the handler run. `engine-signal-child.js` runs the real command over `engine-world.js`, writes `ready`, then blocks its whole process until the parent has sent the signal and made a file. The parent asserts the exit code, that nothing more was launched, that no `waiting` event was written, and that the lock is gone. Cover the child that dies with the signal and the one that survives it. Never sleep for a guessed time: the handshake replaced one in `5ecc7c7f65`.
+
+### A loop-level gate that writes a wait caches its verdict after the write
+
+#6455's repository gate (`makeRepoGate` in `plugin/bin/lib/engine/loop.js`) sits outside the step machine but writes `waiting` events of its own, keyed by scope (`loop-admin:`, `loop-unreadable:`). A new gate of that kind keeps three rules:
+
+- **Cache after the write.** A verdict is cached only once its `startWait`/`endWait` calls return, so a failed write leaves nothing cached and the next ask reads again. Pin it by making `waiting.json` a directory, asserting the throw, removing the block, and asserting a second read and exactly one wait (`loop.test.js`, "a wait write that fails caches no verdict").
+- **Let `startWait`'s `written` decide the line.** The scope key makes a repeat after a restart write no second event, so print only when `written` is true.
+- **Answer from memory for what the gate has dropped.** `engine.js`'s `nextItem` asks the gate every pass for a held item, even in a repository taken off `repositories.json`. Reading again there rewrote the ended wait every pass (#6455 review, `b40e608c7d`). Keep a forgotten set that answers false until the list names the repository again.
 
 ## Anti-Patterns
 
@@ -57,9 +96,10 @@ Calling the handler, or aborting a controller, proves nothing about whether the 
 | Asserting only the second run's result | A duplicate event, a second worker or a lost token block still ends `tested` |
 | Reading GitHub between a worker's end and its closing event | A failed read throws the paid worker away (#6384, `b2e69871c6`; `headless-worker-launch`) |
 | Asserting a signal name on win32 | The engine's signals are POSIX ones; skip there, as the suite does |
+| Checking a worker-thread timer's effect after an `await` that follows the block | A main-thread timer fires in that turn too, so the test passes with no worker at all (#6393's planned test shape) |
 
 ## Reference
 
-- Code: `plugin/bin/lib/engine/checkpoint.js` (`move`, `replayPending`), `plugin/bin/lib/engine/item-state.js` (`mv`, `stopped`), `plugin/bin/lib/engine/step-start.js` (`establish`), `plugin/bin/lib/engine/resume.js`
-- Tests: `tests/bin-lib/engine/run-item.test.js`, `tests/bin-lib/engine/once.test.js`, `tests/bin-lib/engine/engine-signal.test.js`, `tests/bin-lib/engine/engine-world.js`
+- Code: `plugin/bin/lib/engine/checkpoint.js` (`move`, `replayPending`), `plugin/bin/lib/engine/item-state.js` (`mv`, `stopped`), `plugin/bin/lib/engine/step-start.js` (`establish`), `plugin/bin/lib/engine/resume.js`, `plugin/bin/lib/engine/liveness.js` (`startLiveness`), `plugin/bin/lib/engine/liveness-worker.js`
+- Tests: `tests/bin-lib/engine/run-item.test.js`, `tests/bin-lib/engine/once.test.js`, `tests/bin-lib/engine/engine-signal.test.js`, `tests/bin-lib/engine/engine-world.js`, `tests/bin-lib/engine/loop.test.js`
 - Related skills: `lock-race-test-seam` (a lock or a compare-and-swap), `headless-worker-launch` (what a worker may do and what its consumer owes), `driver-step-addition` (the v6 driver's own interrupt rules)

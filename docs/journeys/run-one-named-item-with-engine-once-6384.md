@@ -10,6 +10,7 @@ files:
   - plugin/bin/lib/engine/review.js
   - plugin/bin/lib/engine/findings.js
   - plugin/bin/lib/engine/worker-material.js
+  - plugin/bin/lib/engine/answers.js
   - plugin/engine/briefs/implement.md
   - plugin/engine/briefs/review.md
   - tests/bin-lib/engine/once.test.js
@@ -29,7 +30,7 @@ files:
 
 ### 1. Name the item and become the engine
 - **URL:** `node plugin/bin/engine.js once #N` and its first line
-- **Action:** type it in the checkout. With a fresh allowance file the first line is `no engine is running on this machine: this terminal is the engine until it exits`. With no allowance file the run prints that it waits, naming the file and the account, and stays up until a fresh file appears or Ctrl-C (exit 130).
+- **Action:** type it in the checkout. With a fresh allowance file the first line is `no engine is running on this machine: this terminal is the engine until it exits · not watched: no version exit`. With no allowance file the run prints that it waits, naming the file and the account, and stays up until a fresh file appears or Ctrl-C (exit 130).
 - **Should feel:** plain about who does what. The terminal either is the engine or hands the item to the one that is.
 - **Should understand:**
   - An engine that already runs takes the item: one line, `handed to the running engine (since {HH:MM}) · it is next in {owner/name} · ...`, and exit 0.
@@ -50,7 +51,7 @@ files:
 - **URL:** the lines `admitted · claimed · branch ...`, `build · implement    worker started ...`, `build · commit       pushed ...`, `test · affected      passed ...`
 - **Action:** watch or walk away. A failing test prints `→ back to build (trip N of 2)` and a fresh worker starts with the failing output.
 - **Should feel:** unhurried. Every line is a move that is already on disk. A line the run of an item prints starts with `#{N}` and two spaces, which the lines quoted in these steps leave out.
-- **Should understand:** a visit has two tries, an item has two trips back, and a third holds it (`third-trip-back`). A held item is never run again by this command: naming it prints `held ({reason}): ...` and exits 1.
+- **Should understand:** a visit has two tries, an item has two trips back, and a third holds it (`third-trip-back`). A held item with a question has its answers read on every start, named or not, and starts no worker until an answer moves it: with none, it prints `held ({reason}): ...` and exits 1.
 - **Red flags:**
   - A change under a card `screens` path that reached Test.
   - A local path, a token or a person's name in `events.jsonl`.
@@ -61,7 +62,7 @@ files:
 - **Should feel:** informed, not blocked. The readings say what to look at when the item is later asked about. They never hold the item.
 - **Should understand:**
   - A diff over 60,000 characters, open findings over 4,000 characters, or more than five new outside defects in one pass hold the item instead of being cut or filed.
-  - Two replies with no valid JSON hold it as `no-valid-card`.
+  - Two replies with no valid JSON hold it as `no-valid-card`. A reply counts as valid when it holds its object in a ```` ```json ```` or bare ```` ``` ```` fence (the last such fence when there are several), as the whole reply, or after a sentence of prose with the object starting its own line and running to the end of the reply. An unfenced reply with two objects, or with prose after the object, is still refused.
   - Before `review · read passed`, the reviewer's own line reads `review · read replied · {n} turns · {minutes}`: the reply was accepted and is being routed.
   - An item that passed Test under the previous release goes on into Review when it is named again. One that already passed Review prints `already passed Review; a later part goes on from here`.
 - **Red flags:**
@@ -83,3 +84,5 @@ files:
 - Updated during the build of #6392 (run `2026-12-01T054207-spec-6392`), which removed `--unchecked`: a hand run with no fresh allowance file now waits like the loop and names the file and the account.
 - Updated during the build of #6385 (run `2026-12-01T054203-spec-6385`), which added the Review step: the read-only reviewer, `findings.json` and the routing of each finding.
 - Updated during the build of #6388 (run `2026-12-01T054210-spec-6388`), which made a fault of the setup pause the engine: the next `engine once` meets the pause instead of trying the step again.
+- Updated during the build of #6386 (run `2026-12-01T054217-spec-6386`), which added the Merge station: a held item with a question has its answers read on every start of `engine once`, named or not.
+- Updated during the build of #6483 (run `2026-12-02T213235-record-6483`): a Review reply that opens with prose and then gives its JSON object unfenced is accepted.

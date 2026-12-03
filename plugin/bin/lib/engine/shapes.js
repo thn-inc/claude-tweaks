@@ -22,6 +22,18 @@ function checkVersion(value, key) {
   return isPosInt(value) ? [] : [`${key} must be an integer >= 1`];
 }
 
+// A time in a file is ISO 8601 with a zone (Z or an offset): Date.parse alone also reads local-time and free-form text.
+// Anchored, single pass.
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+// The same characters claim.js and workspace.js accept for an owner or a name, so a slug these shapes pass is one the engine can use.
+const SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+// Date.parse rolls an impossible day (02-30) into the next month, so the date part must also be a real day (isDay, below).
+const isIsoTime = (v) => typeof v === 'string' && ISO_TIME.test(v) && Number.isFinite(Date.parse(v)) && isDay(v.slice(0, 10));
+const isSlug = (v) => typeof v === 'string' && SLUG.test(v) && !v.split('/').some((p) => p === '.' || p === '..');
+const timeErrors = (obj, keys, prefix = '') => keys
+  .filter((key) => key in obj && !isIsoTime(obj[key]))
+  .map((key) => `${prefix}${key} must be an ISO 8601 time with a time zone`);
+
 // ---- process data ----
 
 const PROCESS_PATH = path.join(ENGINE_DIR, 'process.json');
@@ -177,6 +189,7 @@ const knownSteps = (proc) => new Set(stepsWhere(proc, () => true).keys());
 // the { station, step } an event and a checkpoint's `last` carry. The step machine spells no station itself.
 const STEPS = Object.freeze(Object.fromEntries(Object.entries({
   ADMIT: 'schedule.admit', CLAIM: 'schedule.claim', WORKSPACE: 'schedule.workspace', IMPLEMENT: 'build.implement', COMMIT: 'build.commit', AFFECTED: 'test.affected', READ: 'review.read',
+  OPEN: 'merge.open', CI: 'merge.ci', FACTS: 'merge.facts', LAND: 'merge.land', CLEAN_UP: 'merge.clean-up', ASK: 'accept.ask',
 }).map(([name, key]) => {
   const [station, step] = key.split('.');
   return [name, Object.freeze({ station, step })];
@@ -212,7 +225,7 @@ function checkFit(proc, { measuredBriefs = {} } = {}) {
 
 const EXAMPLES_DIR = path.join(ENGINE_DIR, 'examples');
 // The version each shape's examples carry (a validator accepts any integer >= 1).
-const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1 };
+const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1, githubIdentity: 1, githubToken: 1, githubTokenReport: 1, repositories: 1 };
 
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
@@ -239,6 +252,9 @@ const REFUSED_REASONS = Object.freeze([
   'not-ready', 'not-granted',
 ]);
 const WAITING_REASONS = Object.freeze(['tokens', 'no-allowance', 'questions', 'setup']);
+// A `waiting` event may name why (`cause`) and what the agent said (`agent`); both optional, `agent` only beside `cause`.
+const WAIT_CAUSES = Object.freeze(['credential']);
+const WAIT_AGENT = Object.freeze(['ok', 'hub-unreachable', 'no-hub-token', 'refused', 'no-entry', 'silent']);
 const PAUSE_BY = Object.freeze(['maintainer', 'engine']);
 const PAUSE_REASONS = Object.freeze(['silence', 'restart']);
 // A `held` event's `reason` is optional (older files have none); when it is a string it is one of these.
@@ -251,7 +267,7 @@ const EVENT_VOCABULARY = Object.freeze({
   refused: { reason: REFUSED_REASONS },
   held: { reason: HELD_REASONS },
   'sent-back': { reason: SENT_BACK_REASONS },
-  waiting: { reason: WAITING_REASONS },
+  waiting: { reason: WAITING_REASONS, cause: WAIT_CAUSES, agent: WAIT_AGENT },
   paused: { by: PAUSE_BY, reason: PAUSE_REASONS },
   resumed: { by: PAUSE_BY },
 });
@@ -273,7 +289,7 @@ const FIELD_TYPES = Object.freeze({
     step: ['string'], try: ['integer'], due: ['string'], outcome: ['string'], ms: ['integer'],
     to: ['string'], reason: ['string'], text: ['string'], decision: ['string'], by: ['string'],
     process: ['string'], route: ['string'], stations: ['array'], card: ['string'], models: ['object'],
-    mode: ['string'], worker: ['object'], readings: ['object'],
+    mode: ['string'], worker: ['object'], readings: ['object'], cause: ['string'], agent: ['string'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -293,6 +309,14 @@ const FIELD_TYPES = Object.freeze({
   allowance: Object.freeze({
     v: ['integer'], account: ['string'], weeklyLeft: ['number'], fiveHourLeft: ['number'],
     reserve: ['object'], readAt: ['string'],
+  }),
+  githubIdentity: Object.freeze({ v: ['integer'], source: ['string'], chosenAt: ['string'] }),
+  githubToken: Object.freeze({
+    v: ['integer'], host: ['string'], repo: ['string'], login: ['string'], token: ['string'],
+    expiresAt: ['string'], permissions: ['object'],
+  }),
+  githubTokenReport: Object.freeze({
+    v: ['integer'], writtenAt: ['string'], machine: ['string'], list: ['string'], repos: ['object'],
   }),
   projectCard: Object.freeze({
     card: ['integer'], engine: ['string'], 'merge-grants-from': ['string'], tests: ['object'], ci: ['object'],
@@ -404,6 +428,7 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
       errors.push(`${field} ${JSON.stringify(event[field])} is not one of ${list.join(', ')}`);
     }
   }
+  if (event.kind === 'waiting' && 'agent' in event && !('cause' in event)) errors.push('agent is allowed only beside cause');
   if (event.kind === 'finished' && typeof event.station === 'string' && typeof event.step === 'string') {
     // events.jsonl outlives process versions: a step this process data does not know passes on its common and
     // kind fields, and a worker block it carries is still validated. Only a known worker step must carry one.
@@ -570,6 +595,126 @@ function validateAllowance(obj) {
     for (const key of RESERVE_REQUIRED) {
       if (!(key in obj.reserve)) errors.push(`reserve.${key} is required`);
       else if (typeof obj.reserve[key] !== 'number') errors.push(`reserve.${key} must be a number`);
+    }
+  }
+  return result(errors);
+}
+
+// ---- the hub credential ----
+
+const GITHUB_IDENTITY_SOURCES = Object.freeze(['hub']);
+const GITHUB_IDENTITY_REQUIRED = Object.freeze(['v', 'source', 'chosenAt']);
+
+function validateGithubIdentity(obj) {
+  if (!isObject(obj)) return result(['github identity file must be an object']);
+  const errors = [];
+  for (const key of GITHUB_IDENTITY_REQUIRED) {
+    if (!(key in obj)) errors.push(`${key} is required`);
+  }
+  if ('v' in obj) errors.push(...checkVersion(obj.v, 'v'));
+  errors.push(...typeErrors('githubIdentity', obj));
+  if (typeof obj.source === 'string' && !GITHUB_IDENTITY_SOURCES.includes(obj.source)) {
+    errors.push(`source must be one of ${GITHUB_IDENTITY_SOURCES.join(', ')}`);
+  }
+  errors.push(...timeErrors(obj, ['chosenAt']));
+  return result(errors);
+}
+
+function validateRepositories(arr) {
+  if (!Array.isArray(arr)) return result(['repositories must be an array']);
+  return result(arr.flatMap((entry, i) => (isSlug(entry) ? [] : [`repositories[${i}] must be "owner/name"`])));
+}
+
+// The token file holds a credential, so its validator's errors name a field and what was expected, never a value.
+const TOKEN_FILE_REQUIRED = Object.freeze(['v', 'host', 'repo', 'login', 'token', 'expiresAt', 'permissions']);
+const PERMISSION_LEVELS = Object.freeze(['read', 'write']);
+// The six permissions the engine's GitHub calls need, and the level each needs; the hub asks for exactly these.
+// validateGithubToken checks only the shape, so it accepts any permission name: the token file's reader
+// refuses a file that permissionsBeyond finds anything in, and uses one that permissionsMissing finds a gap in.
+const ENGINE_PERMISSIONS = Object.freeze({
+  contents: 'write', issues: 'write', pull_requests: 'write', metadata: 'read', actions: 'read', checks: 'read',
+});
+
+function validateGithubToken(obj) {
+  if (!isObject(obj)) return result(['token file must be an object']);
+  const errors = [];
+  for (const key of TOKEN_FILE_REQUIRED) {
+    if (!(key in obj)) errors.push(`${key} is required`);
+  }
+  if ('v' in obj) errors.push(...checkVersion(obj.v, 'v'));
+  errors.push(...typeErrors('githubToken', obj));
+  for (const key of ['host', 'login', 'token']) {
+    if (obj[key] === '') errors.push(`${key} must be a non-empty string`);
+  }
+  if (typeof obj.repo === 'string' && !isSlug(obj.repo)) errors.push('repo must be "owner/name"');
+  errors.push(...timeErrors(obj, ['expiresAt']));
+  if (isObject(obj.permissions)) {
+    for (const name of Object.keys(obj.permissions)) {
+      if (!PERMISSION_LEVELS.includes(obj.permissions[name])) errors.push(`permissions.${name} must be read or write`);
+    }
+  }
+  return result(errors);
+}
+
+// Own keys only: a parsed `{"__proto__": ...}` has an own key of that name, and `toString` is never one of the six.
+// Beyond the set: a name outside it, a `write` where it says `read`, or a level that is neither `read` nor `write`.
+function permissionsBeyond(permissions) {
+  const given = isObject(permissions) ? permissions : {};
+  return Object.keys(given).filter((name) => !hasOwn(ENGINE_PERMISSIONS, name)
+    || !PERMISSION_LEVELS.includes(given[name])
+    || (given[name] === 'write' && ENGINE_PERMISSIONS[name] === 'read'));
+}
+
+function permissionsMissing(permissions) {
+  const given = isObject(permissions) ? permissions : {};
+  return Object.keys(ENGINE_PERMISSIONS).filter((name) => !hasOwn(given, name)
+    || (ENGINE_PERMISSIONS[name] === 'write' && given[name] !== 'write'));
+}
+
+// The agent's report of what the hub said about each repository's token; entries are keyed by "owner/name".
+const REPORT_MACHINE = Object.freeze(['enrolled', 'no-hub-token']);
+const REPORT_LIST = Object.freeze(['ok', 'unreadable']);
+const REPORT_STATES = Object.freeze(['ok', 'hub-unreachable', 'no-hub-token', 'refused']);
+const TOKEN_REPORT_REQUIRED = Object.freeze(['v', 'writtenAt', 'machine', 'list', 'repos']);
+const REPORT_ENTRY_REQUIRED = Object.freeze(['state', 'since', 'at']);
+// No array here opens with 'status': tests/git-status-optional-locks.test.js reads such an array as git argv.
+const REFUSED_ENTRY_REQUIRED = Object.freeze(['error', 'status']);
+
+function reportEntryErrors(entry, at) {
+  if (!isObject(entry)) return [`${at} must be an object`];
+  const errors = [];
+  const required = entry.state === 'refused' ? [...REPORT_ENTRY_REQUIRED, ...REFUSED_ENTRY_REQUIRED] : REPORT_ENTRY_REQUIRED;
+  for (const key of required) {
+    if (!(key in entry)) errors.push(`${at}.${key} is required`);
+  }
+  if ('state' in entry && !REPORT_STATES.includes(entry.state)) {
+    errors.push(`${at}.state must be one of ${REPORT_STATES.join(', ')}`);
+  }
+  errors.push(...timeErrors(entry, ['since', 'at'], `${at}.`));
+  for (const key of ['githubStatus', 'status']) {
+    if (key in entry && typeof entry[key] !== 'number') errors.push(`${at}.${key} must be a number`);
+  }
+  if ('error' in entry && typeof entry.error !== 'string') errors.push(`${at}.error must be a string`);
+  return errors;
+}
+
+function validateGithubTokenReport(obj) {
+  if (!isObject(obj)) return result(['report must be an object']);
+  const errors = [];
+  for (const key of TOKEN_REPORT_REQUIRED) {
+    if (!(key in obj)) errors.push(`${key} is required`);
+  }
+  if ('v' in obj) errors.push(...checkVersion(obj.v, 'v'));
+  errors.push(...typeErrors('githubTokenReport', obj));
+  errors.push(...timeErrors(obj, ['writtenAt']));
+  for (const [key, list] of [['machine', REPORT_MACHINE], ['list', REPORT_LIST]]) {
+    if (typeof obj[key] === 'string' && !list.includes(obj[key])) errors.push(`${key} must be one of ${list.join(', ')}`);
+  }
+  if (isObject(obj.repos)) {
+    for (const slug of Object.keys(obj.repos)) {
+      const at = `repos[${JSON.stringify(slug)}]`;
+      if (!isSlug(slug)) errors.push(`${at} must be keyed by "owner/name"`);
+      errors.push(...reportEntryErrors(obj.repos[slug], at));
     }
   }
   return result(errors);
@@ -749,16 +894,20 @@ function validateProjectCard(card) {
 }
 
 module.exports = {
-  result, checkVersion,
+  result, checkVersion, isIsoTime, isSlug, timeErrors,
   PROCESS_PATH, BRIEFS_DIR, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  REFUSED_REASONS, WAITING_REASONS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
+  REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, validateHandoffCard,
   FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
-  PROJECT_CARD_REQUIRED, PROJECT_CARD_SECTIONS, CONVENTION_REQUIRED, ENGINE_VALUES, parseProjectCard, validateProjectCard,
+  GITHUB_IDENTITY_SOURCES, GITHUB_IDENTITY_REQUIRED, validateGithubIdentity, validateRepositories,
+  TOKEN_FILE_REQUIRED, PERMISSION_LEVELS, ENGINE_PERMISSIONS, validateGithubToken, permissionsBeyond, permissionsMissing,
+  REPORT_MACHINE, REPORT_LIST, REPORT_STATES, TOKEN_REPORT_REQUIRED, REPORT_ENTRY_REQUIRED, REFUSED_ENTRY_REQUIRED,
+  validateGithubTokenReport,
+  PROJECT_CARD_REQUIRED, PROJECT_CARD_SECTIONS, CONVENTION_REQUIRED, ENGINE_VALUES, parseProjectCard, validateProjectCard, isDay,
 };

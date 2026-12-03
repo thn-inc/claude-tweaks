@@ -25,6 +25,8 @@ const GUARDED = [
   'plugin/bin/lib/engine/**',
   'plugin/engine/**',
   'docs/workers/**',
+  'tests/loopback-suites.txt',
+  'tests/sandbox-refused-suites.txt',
   'tests/bin-lib/engine/scored-stamp.test.js',
   'tools/engine-replay-score/stamp.js',
 ];
@@ -70,7 +72,7 @@ test('AC6.1: the card says engine: off', () => {
 });
 
 test("the card names this repository's test command and CI job", () => {
-  assert.deepEqual(card.tests, { affected: 'npm test', full: 'ci' });
+  assert.deepEqual(card.tests, { affected: 'npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt', full: 'ci' });
   assert.deepEqual(card.ci, { workflow: 'test.yml', job: 'test', 'starts-on': 'pull-request' });
   const wf = readText(WORKFLOW);
   const jobsAt = wf.indexOf('\njobs:');
@@ -83,7 +85,7 @@ test("the card names this repository's test command and CI job", () => {
   assert.deepEqual(card.screens, []);
 });
 
-test('the guarded list is the nine engine globs, the stamp test and the stamp module', () => {
+test('the guarded list is the nine engine globs, the two lists the Test step leaves suites out by, the stamp test and the stamp module', () => {
   assert.deepEqual(card.guarded, GUARDED);
 });
 

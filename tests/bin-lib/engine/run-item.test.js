@@ -11,6 +11,7 @@ const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const { runItem, sweepLeftovers, isRestart } = require(path.join(LIB, 'engine', 'run-item'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { HOLDS } = require(path.join(LIB, 'engine', 'holds'));
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
 const { world, runWith, cardText, goodIssue, SLUG, MACHINE, MACHINE_ID, SKILL_DOC } = require('./engine-world');
@@ -20,6 +21,22 @@ const edit = (text = 'x', card = cardText('done')) => ({ act: ({ workDir }) => f
 const sig = (e) => `${e.kind}:${e.station || ''}.${e.step || ''}${e.try !== undefined ? `#${e.try}` : ''}${e.reason ? `:${e.reason}` : ''}${e.outcome ? `=${e.outcome}` : ''}`;
 const seq = (w) => w.events().map(sig);
 const kinds = (w) => w.events().map((e) => e.kind);
+
+// A hold is one question: the held event carries it with the row's rule, it is posted once on the issue with its marker,
+// and the checkpoint names it, its held.text one line.
+function assertAsked(w, reason) {
+  const held = w.events().find((e) => e.kind === 'held');
+  assert.ok(held.text.includes(`The rule for this kind of hold: ${HOLDS[reason].rule}`), held.text);
+  const marker = `<!-- engine-question widgets#7 q1 ${reason} -->`;
+  const posted = w.comments.filter((c) => c.number === 7 && c.body.includes('<!-- engine-question'));
+  assert.strictEqual(posted.length, 1);
+  assert.ok(posted[0].body.endsWith(marker), posted[0].body);
+  assert.strictEqual(held.text, posted[0].body, 'the event carries the posted question');
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.question.kind, cp.question.id, cp.asked], [reason, posted[0].id, 1]);
+  assert.ok(!/\n/.test(cp.held.text), cp.held.text);
+  return held;
+}
 
 // Every worker block of every event, summed; and the tally files' own sum (the largest value per message id).
 const KINDS = ['input', 'output', 'cacheWrite', 'cacheRead'];
@@ -400,8 +417,9 @@ test('AC4.2: a third trip back holds the item; tries reset per visit; trips are 
   assert.ok(w.launches[2].input.includes('SKILL TEXT RULES'), 'the document is handed on the trip back');
   assert.deepStrictEqual(seq(w).filter((s) => /sent-back|held/.test(s)), ['sent-back:build.implement#2:convention-not-read', 'sent-back:test.affected#1:tests-failed', 'held:test.affected:third-trip-back']);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
-  const held = w.events().find((e) => e.kind === 'held');
-  assert.ok(held.text.includes('a third trip back'), held.text);
+  const held = assertAsked(w, 'third-trip-back');
+  assert.ok(held.text.startsWith('Held at Test · widgets #7 · a third trip back to Build would be needed\n'), held.text);
+  assert.ok(held.text.includes('Checked by code: the item has made 2 of its 2 trips back (tests-failed would be the next)'), held.text);
   const cp = w.cp();
   assert.strictEqual(cp.roundTrips, 2);
   assert.strictEqual(cp.held.reason, 'third-trip-back');
@@ -416,6 +434,26 @@ test('AC4.2: a third trip back holds the item; tries reset per visit; trips are 
   const again = await go(w);
   assert.strictEqual(again.end, 'held');
   assert.strictEqual(w.launches.length, 4);
+});
+
+test('a third trip back whose question cannot be posted or read waits and leaves no engine behind: the next run asks once, with no restart', async (t) => {
+  for (const [down, end] of [['commentsDown', ['waiting', 'setup']], ['commentReadsDown', ['faulted', 'github']]]) {
+    const w = world(t);
+    w.queue.push(edit('v1'), edit('v2'), edit('v3'));
+    for (let i = 0; i < 3; i++) w.testQueue.push({ result: { outcome: 'failed', output: `not ok ${i}\n` } });
+    w[down] = true;
+    const r = await go(w);
+    assert.deepStrictEqual([r.end, r.reason], end, down);
+    assert.strictEqual(w.cp().engine, null, 'the engine that ran Test is cleared');
+    assert.ok(!kinds(w).includes('held'));
+    assert.strictEqual(w.cp().question, undefined);
+    w[down] = false;
+    w.testQueue.push({ result: { outcome: 'failed', output: 'not ok again\n' } });
+    const again = await go(w);
+    assert.deepStrictEqual([again.end, again.reason], ['held', 'third-trip-back'], down);
+    assert.ok(!kinds(w).includes('interrupted'), seq(w).join('\n'));
+    assertAsked(w, 'third-trip-back');
+  }
 });
 
 test('a trip back keeps the edits and takes a new start tree and start card; the failing output is in material.json before the event', async (t) => {
@@ -614,6 +652,7 @@ test('two ends of the ceiling-or-partial family hold with reason ceiling', async
     assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling'], order.join());
     assert.strictEqual(w.launches.length, 2);
     assert.strictEqual(w.events().filter((e) => e.kind === 'held')[0].reason, 'ceiling');
+    assertAsked(w, 'ceiling');
     assert.strictEqual(w.testRuns.length, 0);
   }
 });
@@ -624,6 +663,7 @@ test('two ends with outcome died or card status none hold with reason no-valid-c
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'no-valid-card']);
   assert.deepStrictEqual(seq(w).slice(2, 7), ['started:build.implement#1', 'interrupted:build.implement#1:exit', 'started:build.implement#2', 'finished:build.implement#2=ended', 'held:build.implement:no-valid-card']);
+  assertAsked(w, 'no-valid-card');
   const died = w.events().find((e) => e.kind === 'interrupted');
   assert.strictEqual(died.worker.tokens.input, 222);
   assert.ok(!w.events().some((e) => e.kind === 'finished' && e.try === 1 && e.step === 'implement'));
@@ -652,11 +692,24 @@ test('a gap card holds at once with reason gap, naming its question', async (t) 
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'gap']);
   assert.strictEqual(w.launches.length, 1);
-  const held = w.events().find((e) => e.kind === 'held');
+  const held = assertAsked(w, 'gap');
   assert.ok(held.text.includes('Should it wrap?'), held.text);
-  assert.ok(!/\n/.test(held.text));
+  assert.ok(held.text.includes("  the worker's own suggested reading: yes, wrap\n"), held.text);
+  assert.ok(w.cp().held.text.includes('Should it wrap?'), 'the checkpoint\'s held.text is the found line, one line');
+  assert.ok(/wrap\?/.test(w.cp().held.question), 'the gap hold keeps the worker\'s question on held');
   assert.strictEqual(w.cp().held.reason, 'gap');
   assert.strictEqual(w.testRuns.length, 0);
+});
+
+test('a gap card\'s question and reading post with no reference that can link', async (t) => {
+  const w = world(t);
+  const linking = ['#123', 'acme/widgets#4', 'https://github.com/acme/widgets/issues/5'];
+  w.queue.push({ ...edit(), card: cardText('gap', { open: `Is ${linking[0]} the same as ${linking[1]}?`, reading: `see ${linking[2]}` }) });
+  assert.deepStrictEqual([(await go(w)).reason], ['gap']);
+  const posted = w.comments.find((c) => c.body.includes('<!-- engine-question')).body;
+  for (const ref of linking) assert.ok(!posted.includes(ref), `${ref} is left in: ${posted}`);
+  assert.ok(posted.includes('  the worker met a gap it cannot settle: Is'), posted);
+  assert.ok(posted.includes("  the worker's own suggested reading: see"), posted);
 });
 
 test('silence twice stops with the fault line; each silence uses a try and writes an interrupted event; after the line the step has both tries again', async (t) => {
@@ -828,7 +881,53 @@ test('a changed screens file holds the item with reason screen-path before Test 
   assert.strictEqual(w.testRuns.length, 0);
   assert.strictEqual(w.events().find((e) => e.kind === 'held').reason, 'screen-path');
   assert.ok(w.events().find((e) => e.kind === 'held').text.includes('src/a.js'));
+  const held = assertAsked(w, 'screen-path');
+  assert.ok(held.text.includes('  /answer change <note>    back to Build with your note') && !held.text.includes('/answer merge'), 'no merge before Merge, and the no-pull-request texts');
   assert.strictEqual(w.cp().pushed, false, 'nothing was pushed');
+});
+
+test('a gap card whose question and reading are only references posts the fallback, chosen after the references are gone', async (t) => {
+  const w = world(t);
+  w.queue.push({ ...edit(), card: cardText('gap', { open: '#123?', reading: 'acme/widgets#4' }) });
+  assert.strictEqual((await go(w)).reason, 'gap');
+  const posted = w.comments.find((c) => c.body.includes('<!-- engine-question')).body;
+  assert.ok(posted.includes('\n  the worker met a gap it cannot settle: see its card\n'), posted);
+  assert.ok(!posted.includes("\n  the worker's own suggested reading:"), 'a reading with nothing left is not shown');
+});
+
+test('a screen path held at Build posts its file name inside a code span: a #N in it links nothing', async (t) => {
+  const w = world(t);
+  w.issues.set(7, goodIssue({ body: 'B.\n\n### Key Files\n\n- `a.txt`\n' }));
+  w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('screens: []', 'screens:\n  - notes/**'), sha7: '3fa9c02' });
+  w.queue.push({ ...edit('screen'), act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, 'notes'), { recursive: true }); fs.writeFileSync(path.join(workDir, 'notes', '#12.md'), 'x\n'); } });
+  assert.strictEqual((await go(w)).reason, 'screen-path');
+  const posted = w.comments.find((c) => c.body.includes('<!-- engine-question')).body;
+  assert.ok(posted.includes('\n  the change touches `notes/#12.md` under a screen path of the project card\n'), posted);
+});
+
+test('a long screen-path list is cut at whole code spans within 300 characters, and says how many more it left out', async (t) => {
+  const w = world(t);
+  w.issues.set(7, goodIssue({ body: 'B.\n\n### Key Files\n\n- `a.txt`\n' }));
+  w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('screens: []', 'screens:\n  - notes/**'), sha7: '3fa9c02' });
+  // five names of 99 characters: each fits collapse's 100, and three of them joined pass 300
+  const names = [1, 2, 3, 4, 5].map((i) => `notes/${String(i).repeat(90)}.md`);
+  assert.ok(names.every((n) => n.length === 99));
+  w.queue.push({ ...edit('screens'), act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, 'notes'), { recursive: true }); for (const n of names) fs.writeFileSync(path.join(workDir, n), 'x\n'); } });
+  assert.strictEqual((await go(w)).reason, 'screen-path');
+  const posted = w.comments.find((c) => c.body.includes('<!-- engine-question')).body;
+  const line = posted.split('\n').find((l) => l.startsWith('  the change touches '));
+  const m = /^ {2}the change touches (.*?)(?: and (\d+) more)? under a screen path of the project card$/.exec(line);
+  assert.ok(m, line);
+  const [, list, more] = m;
+  assert.ok(list.length <= 300, `the shown part is ${list.length} characters`);
+  const spans = list.split(', ');
+  for (const span of spans) {
+    assert.match(span, /^`[^`]+`$/, `a whole, balanced code span: ${span}`);
+    assert.ok(names.includes(span.slice(1, -1)), `a whole name: ${span}`);
+  }
+  assert.strictEqual(new Set(spans).size, spans.length);
+  assert.ok(spans.length < names.length, 'the list was cut');
+  assert.strictEqual(Number(more), names.length - spans.length, line);
 });
 
 test('a stream with no result line from a worker that ended is not used: the step starts again as the next try', async (t) => {

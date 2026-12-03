@@ -30,6 +30,7 @@ const ENGINE_JS = path.join(BIN, 'engine.js');
 const engine = require(ENGINE_JS);
 const lock = require(path.join(LIB, 'engine', 'lock'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { collapse } = require(path.join(LIB, 'engine', 'files'));
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
 const { world, cliDeps: cli, cardText, goodIssue, SLUG } = require('./engine-world');
 
@@ -84,10 +85,12 @@ test('AC1.1: a named small item goes from admit to a passed Test, code moving it
   assert.ok(w.launches[1].input.includes('not ok 1 - the pinned test'), 'the failing output is the second worker\'s material');
   assert.ok(!w.launches[1].input.includes(readText(path.join(w.itemDir, 'workers', 'build-7-1.out.jsonl')).slice(0, 40)), 'no transcript of the first worker is handed on');
   const cp = w.cp();
-  assert.deepStrictEqual(cp.last, { station: 'review', step: 'read', try: 1 });
+  // since #6386 Review's pass goes on through Merge in the same run: merged, and waiting at Accept
+  assert.deepStrictEqual(cp.last, { station: 'merge', step: 'clean-up', try: 1 });
   assert.strictEqual(cp.reviewed, true);
   assert.strictEqual(cp.pushed, true);
-  assert.strictEqual(w.remoteBranch(cp.branch), cp.commit, 'the branch on the remote is the checkpoint\'s commit');
+  assert.strictEqual(w.pulls.get(cp.pr).merged, true);
+  assert.strictEqual(w.remoteBranch(cp.branch), null, 'the merged branch is deleted at clean-up');
   assert.strictEqual(w.events().find((e) => e.kind === 'planned').mode, 'named');
   assert.deepStrictEqual(JSON.parse(readText(path.join(w.dir, 'named-items.json'))).map((e) => [e.number, e.taken]), [[7, true]]);
   assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released at the end');
@@ -106,6 +109,8 @@ test('AC2.1: every move writes one event, and every line of events.jsonl validat
     'started:build.implement#1', 'finished:build.implement#1', 'finished:build.commit#1', 'sent-back:test.affected#1:tests-failed',
     'started:build.implement#1', 'finished:build.implement#1', 'finished:build.commit#1', 'finished:test.affected#1',
     'started:review.read#1', 'finished:review.read#1',
+    'finished:merge.open#1', 'finished:merge.ci#1', 'finished:merge.facts#1', 'finished:merge.land#1', 'finished:merge.clean-up#1',
+    'held:accept.ask:accept',
   ]);
   const kinds = new Set(w.events().map((e) => e.kind));
   for (const k of ['planned', 'started', 'finished', 'sent-back']) assert.ok(kinds.has(k), k);
@@ -123,8 +128,13 @@ test('AC3.1: killing the engine in the middle of Build and running again repeats
   const { deps, out } = cli(w);
   assert.strictEqual(await engine.run(['once'], deps), 0, text(out));
   assert.ok(w.kills.some(([pid, sig2]) => pid === 91001 && sig2 === 'SIGTERM'), 'the recorded worker was signalled');
-  assert.deepStrictEqual([w.cloneCount, w.claimWrites, w.reads.filter((r) => r === 'issue 7').length], [before.clones, before.claims, before.issueReads], 'nothing of admit, claim or the working copy ran again');
-  assert.deepStrictEqual(seq(w).slice(2), ['started:build.implement#1', 'interrupted:build.implement#1:engine-restart', 'started:build.implement#1', 'finished:build.implement#1', 'finished:build.commit#1', 'finished:test.affected#1', 'started:review.read#1', 'finished:review.read#1']);
+  // the one claim write after the kill is its release at Merge's clean-up; admit (one planned event) and the working copy ran once.
+  // Before the kill the issue was read once, by admit; after it, only by Merge: twice at each step before clean-up (open, ci,
+  // facts, land), the hand-action check and the grant check. Admit run again would read it once more.
+  assert.strictEqual(before.issueReads, 1, 'admit read the issue once');
+  const MERGE_ISSUE_READS = 4 * 2;
+  assert.deepStrictEqual([w.cloneCount, w.claimWrites, w.reads.filter((r) => r === 'issue 7').length], [before.clones, before.claims + 1, before.issueReads + MERGE_ISSUE_READS], 'nothing of admit, claim or the working copy ran again');
+  assert.deepStrictEqual(seq(w).slice(2), ['started:build.implement#1', 'interrupted:build.implement#1:engine-restart', 'started:build.implement#1', 'finished:build.implement#1', 'finished:build.commit#1', 'finished:test.affected#1', 'started:review.read#1', 'finished:review.read#1', 'finished:merge.open#1', 'finished:merge.ci#1', 'finished:merge.facts#1', 'finished:merge.land#1', 'finished:merge.clean-up#1', 'held:accept.ask:accept']);
   const dead = w.events().find((e) => e.kind === 'interrupted');
   assert.deepStrictEqual(dead.worker.tokens, { input: 777, output: 10, cacheWrite: 5, cacheRead: 1 });
   // counted once: what the events carry is what the tally files on disk hold, the dead worker's included
@@ -143,7 +153,8 @@ test('AC4.1: a restart in the middle of a step uses no try and counts no trip', 
   const cp = w.cp();
   assert.strictEqual(cp.roundTrips, 0);
   assert.deepStrictEqual(cp.ends, []);
-  assert.ok(!seq(w).some((s) => s.startsWith('sent-back') || s.startsWith('held')));
+  // the one held event is the Accept question (#6387), asked once the item is merged
+  assert.ok(!seq(w).some((s) => s.startsWith('sent-back') || (s.startsWith('held') && s !== 'held:accept.ask:accept')));
 });
 
 // ---- AC4.2 ----
@@ -215,7 +226,7 @@ test('AC5.2: an issue body over its limit is refused at admit with a stated reas
 // ---- AC6.1 ----
 
 test('AC6.1: the claim written for an engine item carries one year and v6\'s isStale does not treat it as stale after 72 hours', async (t) => {
-  const w = world(t);
+  const w = world(t, { granted: false }); // held at Merge's facts step, so the claim is not released by a clean-up
   w.queue.push(edit());
   assert.strictEqual(await engine.run(['once', '#7'], cli(w).deps), 0);
   const blob = JSON.parse(w.blobs.get('claims/issue-7.json').content);
@@ -253,9 +264,14 @@ test('AC7.1: a hand run with no allowance file waits, says why once, and starts 
   const c = cli(w, { sleep: async () => { c.state.handler('SIGINT'); } });
   assert.strictEqual(await engine.run(['once', '#7'], c.deps), 130, text(c.out));
   assert.strictEqual(c.out.length, 2, text(c.out));
-  assert.strictEqual(c.out[0], 'no engine is running on this machine: this terminal is the engine until it exits\n');
-  // the printed line names the real path of the allowance file
-  assert.strictEqual(c.out[1], `#7 waiting (no-allowance): starting no worker: there is no allowance file at ${path.join(w.dir, 'allowance.json')}; the engine cannot see how much room account primary has\n`);
+  assert.strictEqual(c.out[0], 'no engine is running on this machine: this terminal is the engine until it exits · not watched: no version exit\n');
+  // the printed line names the real path of the allowance file, cut as the product cuts it: the path at 200 characters
+  // (files.collapse), the text after "waiting (...): " and the whole line at 300 (item-state.js's waitFor and s.say carry
+  // the 300 as literals; for these two sites neither is exported). A short path shows in full, a long one at the cap; the 200
+  // cut is a literal, not the product's collapse, so a change to collapse's default cap shows as a failure.
+  const cut200 = (p) => (p.length > 200 ? `${p.slice(0, 197)}...` : p);
+  const waitingText = `starting no worker: there is no allowance file at ${cut200(path.join(w.dir, 'allowance.json'))}; the engine cannot see how much room account primary has`;
+  assert.strictEqual(c.out[1], `${collapse(`#7  waiting (no-allowance): ${collapse(waitingText, 300)}`, 300)}\n`);
   assert.ok(!c.out.some((l) => l.startsWith('refused')));
   assert.strictEqual(w.launches.length, 0);
   assert.strictEqual(w.testRuns.length, 0);

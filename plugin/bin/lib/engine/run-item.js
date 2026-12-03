@@ -1,5 +1,5 @@
 'use strict';
-// The engine's step machine (#6384, #6385): one item from admit to a passed Review, and the same path after a stop. The loop keeps
+// The engine's step machine (#6384, #6385): one item from admit through Review and Merge (#6386), and the same path after a stop. The loop keeps
 // nothing between steps that is not on disk: every pass reads the checkpoint, decides the next step from it, and writes the
 // move; resuming after a stop is the same path as going on. The step is read from `last` ({station, step, try}) and `ends`
 // (the visit's tries that ended badly):
@@ -15,6 +15,8 @@
 //   last review·read, try > ends.length       -> the last try replied: its reply is merged into findings.json once,
 //                                                outside defects are filed, open findings hold (over the limit) or
 //                                                trip back to Build, and none open is `reviewed`
+//   a routed review·read (`reviewed`), and every merge step -> Merge's next step (merge.js runMerge, checkpoint.phaseOf)
+//   `ending` set                              -> the end without a merge is repeated (end.js), before `held` is read
 // A trip back sets last to build·implement try 0 with `ends` empty and a new visit. `committing`, `worker` and `engine` on
 // the checkpoint say a commit, a worker step or Test was under way when the run stopped.
 //
@@ -55,10 +57,14 @@ const { isRestart, sweepLeftovers } = require('./resume');
 const { closeTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
-  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stepColumn, stopped, stopReason, interruptedEnd, mv, put, running,
-  endWaits, waitFor, waitSetup, allowanceGate, hold, faulted,
+  MACHINE, SetupFault, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
+  endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
+const { modelWords } = require('./holds');
+const { codeSpan } = require('./files'); // a file name in a question: GitHub links nothing in a code span
+const merge = require('./merge');
+const answers = require('./answers');
 
 const { collapse, faultText } = require('./files');
 const findings = require('./findings');
@@ -91,24 +97,31 @@ function materialOf(s, cp) {
 // A trip back to Build: the next step's material is on disk before the event that sends the item back, and the move takes
 // `startTree` (the tree that was judged or tested) and the card as the new start. `material()` is asked here, so whatever
 // fails between Test's end and its move is one fault: `engine` is cleared, and the step is repeated by the next run. A
-// third trip holds the item instead.
-function tripBack(s, cp, { reason, where, tryNo, startTree, material, added }) {
+// third trip holds the item instead. `patch` is more of the same move, applied after the trip's own keys (Merge clears its
+// pull request and `allowed`, a conflict names the new branch); `resetTrips` (a `change` answer only) skips the third-trip
+// check and starts the count again from zero. A trip back always leaves the item not tested. `startCard` is the card that
+// belongs to `startTree` when the caller keeps a recorded start (a `change` answer to a hold raised at Build keeps both as
+// recorded); absent, the card the last worker left, which belongs to a tree that was judged or tested.
+function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false }) {
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
-  if (cp.roundTrips >= s.proc.roundTrips) {
-    return hold(s, 'third-trip-back', `${s.where}: a third trip back to build would be needed (${reason}); it takes a decision from you`, { where });
+  if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
+    return hold(s, {
+      reason: 'third-trip-back', where, found: [`a third trip back to build would be needed (${reason}); it takes a decision from you`],
+      checked: `the item has made ${cp.roundTrips} of its ${s.proc.roundTrips} trips back (${reason} would be the next)`,
+    });
   }
   const visit = (cp.visit || 1) + 1;
-  const trips = cp.roundTrips + 1;
+  const trips = resetTrips ? 0 : cp.roundTrips + 1;
   let startCard;
   try {
     checkpoint.writeMaterial(s.itemDir, { ...material(), forVisit: visit, added });
-    startCard = checkpoint.readCard(s.itemDir);
+    startCard = keptCard === undefined ? checkpoint.readCard(s.itemDir) : keptCard;
   } catch (err) {
     put(s, { engine: null });
     throw new SetupFault(`the trip back to build could not be prepared: ${messageOf(err)}`, where);
   }
-  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
-  s.say(`${stepColumn(where)}${reason} → back to build (trip ${trips} of ${s.proc.roundTrips})`);
+  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
+  s.say(`${stepColumn(where)}${reason} → back to build${resetTrips ? ', the trip count starts again' : ` (trip ${trips} of ${s.proc.roundTrips})`}`);
   return null;
 }
 
@@ -138,11 +151,16 @@ function endUnheld(s, lacksGrant = null) {
 
 // An item with a checkpoint, before each of its steps (the engine's `beforeStep`, after its pause check) -> a result | null:
 // an end begun earlier is finished, and an item whose `auto:build` grant was removed is stopped (storyboard 13; end.js). A
-// failed label read throws GithubError: runItem's `failure` ends the run with nothing changed (fail closed).
+// failed label read throws GithubError: runItem's `failure` ends the run with nothing changed (fail closed). At Merge the
+// station reads the grant itself before each step up to land (merge.js runMerge), and after the merge a removed grant ends
+// nothing, so a Merge step is left to it. The exception is a HELD item at a Merge step before land: runMerge never runs for a
+// held item (its answers are carried instead), so the grant is read here, and a removal is a stop, never a hold.
+const BEFORE_LAND = ['open', 'ci', 'facts', 'land'];
 function grantStep(s, cp) {
-  const endItem = (reason) => endMod.endWithoutMerge({ github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now, host: s.machine, machine: s.machineId, reason, why: endMod.WHY[reason], print: s.say });
-  if (cp.ending) return endItem(cp.ending.reason);
-  if (!issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD)) return endItem('grant-removed');
+  if (cp.ending) return endMod.endFor(s, cp.ending.reason);
+  const mergePhase = merge.phaseOfMerge(cp);
+  if (mergePhase !== null && !(cp.held && !cp.mergeCommit && BEFORE_LAND.includes(mergePhase))) return null;
+  if (!issuesMod.issueLabels(s.github, s.slug, s.number).includes(LABELS.AUTO_BUILD)) return endMod.endFor(s, 'grant-removed');
   return null;
 }
 
@@ -225,6 +243,18 @@ async function accountFor(s, cp, where, { all = false } = {}) {
   return swept.hold ? waitSetup(s, swept.text, where) : null;
 }
 
+// What a gap hold found: the worker's question, and its own suggested reading named as the worker's. Both are the worker's
+// words, so they pass holds.modelWords: no reference in them links or backlinks on GitHub, and one with nothing left to read
+// once its references are gone takes the fallback (no reading line).
+function gapFound(end) {
+  const question = end.question ? modelWords(end.question) : null;
+  const reading = end.reading ? modelWords(end.reading) : null;
+  return [
+    collapse(`the worker met a gap it cannot settle: ${question === null ? 'see its card' : question}`, 400),
+    ...(reading === null ? [] : [collapse(`the worker's own suggested reading: ${reading}`, 400)]),
+  ];
+}
+
 // The start of a worker step, one path for Build and Review: its name, the started move (with `extra` in the same
 // checkpoint write), its line, and the launch context both launchers share, so a launch field reaches both.
 function startWorker(s, cp, where, { prefix, tryNo, step, extra = {} }) {
@@ -243,7 +273,6 @@ function startWorker(s, cp, where, { prefix, tryNo, step, extra = {} }) {
   return { name, startedAt, model, effort, ctx, admitted };
 }
 
-function gapText(s, end) { return `${s.where}: the worker met a gap it cannot settle: ${end.question || 'see its card'}${end.reading ? ` (its reading: ${end.reading})` : ''}`; }
 
 async function implementPhase(s, cp) {
   const { step } = s;
@@ -251,9 +280,14 @@ async function implementPhase(s, cp) {
   if (again !== undefined) return again;
   const verdict = tries.afterEnds({ ends: cp.ends, silences: cp.restarts.silences || 0, tries: step.tries });
   if (verdict.kind === 'fault') return silenceFault(s, cp, IMPLEMENT);
-  if (verdict.kind === 'gap') return hold(s, 'gap', gapText(s, verdict.end), { extra: { question: s.scrub(verdict.end.question || '') } });
+  if (verdict.kind === 'gap') {
+    return hold(s, { reason: 'gap', found: gapFound(verdict.end), checked: "the worker's card says STATUS: gap", extra: { question: s.scrub(verdict.end.question || '') } });
+  }
   if (verdict.kind === 'hold') {
-    return hold(s, verdict.reason, `${s.where}: build · implement used both tries, each ending ${verdict.reason === 'ceiling' ? 'at a ceiling or with a partial card' : 'with no valid card or a dead process'}`);
+    return hold(s, {
+      reason: verdict.reason, checked: 'both tries of build · implement ended',
+      found: [`build · implement used both tries, each ending ${verdict.reason === 'ceiling' ? 'at a ceiling or with a partial card' : 'with no valid card or a dead process'}`],
+    });
   }
   const tryNo = cp.ends.length + 1;
   const gate = allowanceGate(s);
@@ -438,7 +472,15 @@ async function checksPhase(s, cp) {
     return null;
   }
   if (chk.screens.length) {
-    return hold(s, 'screen-path', `${s.where}: the change touches ${chk.screens.map((p) => collapse(p, 100)).join(', ')} under a screen path of the project card`);
+    // whole names only, so no cut leaves a code span open (a name after an open fence would link again)
+    const names = chk.screens.map((p) => codeSpan(collapse(p, 100)));
+    const shown = [];
+    for (const n of names) { if (shown.length && [...shown, n].join(', ').length > 300) break; shown.push(n); }
+    const more = names.length - shown.length;
+    return hold(s, {
+      reason: 'screen-path', checked: "the paths of the change against the project card's screens on the default branch",
+      found: [`the change touches ${shown.join(', ')}${more ? ` and ${more} more` : ''} under a screen path of the project card`],
+    });
   }
   if (chk.missingConventions.length) return conventionTrip(s, cp, chk);
   return commit(s, cp, chk.tree);
@@ -460,12 +502,6 @@ function conventionTrip(s, cp, chk) {
 }
 
 const intentWriter = (s) => ({ tree, parent }) => put(s, { committing: { tree, parent } });
-
-// The commit's subject, at most 120 characters: the title is cut, never the issue number after it.
-function commitMessage(s) {
-  const suffix = `(#${s.number})`;
-  return `${collapse(checkpoint.readAdmit(s.itemDir).issue.title, 120 - suffix.length - 1)} ${suffix}`.trim();
-}
 
 function commit(s, cp, tree) {
   const message = commitMessage(s);
@@ -556,7 +592,10 @@ async function reviewPhase(s, cp) {
   if (verdict.kind === 'fault') return silenceFault(s, cp, READ);
   if (verdict.kind === 'hold' || verdict.kind === 'gap') {
     const reason = verdict.kind === 'gap' ? 'no-valid-card' : verdict.reason;
-    return hold(s, reason, `${s.where}: review · read used its ${step.tries} tries, each ending ${reason === 'ceiling' ? 'at a ceiling' : 'with no valid reply or a dead process'}`, { where: READ });
+    return hold(s, {
+      reason, where: READ, checked: `all ${step.tries} tries of review · read ended`,
+      found: [`review · read used its ${step.tries} tries, each ending ${reason === 'ceiling' ? 'at a ceiling' : 'with no valid reply or a dead process'}`],
+    });
   }
   const tryNo = ends.length + 1;
   const gate = allowanceGate(s, READ);
@@ -566,14 +605,15 @@ async function reviewPhase(s, cp) {
   const open = findings.openFindings(doc);
   let diff;
   // Two ways a diff is too large, one hold: git's output overflows the buffer it is read into, or the text it gave is over
-  // the material's limit. A diff is never cut (a reviewer shown part of a change finds less). The held text is the kind's
-  // name alone until the Merge part's holds.js, which writes the rule texts, is in the tree (the spec says so).
+  // the material's limit. A diff is never cut (a reviewer shown part of a change finds less). Each hold is one question on
+  // the issue with holds.js's rule text for its kind (#6386).
+  const tooLarge = (found) => hold(s, { reason: 'diff-too-large', where: READ, found: [found], checked: `the diff of ${String(cp.commit).slice(0, 7)} against the base, before the reviewer starts` });
   try { diff = workspace.diffText({ ...at(s), base: cp.base, commit: cp.commit }); } catch (err) {
-    if (err && err.code === 'too-large') return hold(s, 'diff-too-large', 'diff-too-large', { where: READ });
+    if (err && err.code === 'too-large') return tooLarge('the diff is larger than the output git may hand back');
     throw err;
   }
-  if (diff.length > step.material.diff) return hold(s, 'diff-too-large', 'diff-too-large', { where: READ });
-  if (findings.openSize(doc) > step.material.finding) return hold(s, 'findings-over-limit', 'findings-over-limit', { where: READ });
+  if (diff.length > step.material.diff) return tooLarge(`the diff is ${diff.length} characters; the limit a reviewer can be handed is ${step.material.diff}`);
+  if (findings.openSize(doc) > step.material.finding) return findingsOver(s, findings.openSize(doc), step.material.finding);
   const material = { diff };
   if (open.length) material.finding = findings.findingMaterial(doc);
   const earlier = ends[ends.length - 1];
@@ -590,6 +630,14 @@ async function reviewPhase(s, cp) {
   return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: READ, ends });
 }
 
+// The open findings over what a worker can be handed: one question (holds.js), at review · read.
+function findingsOver(s, size, limit) {
+  return hold(s, {
+    reason: 'findings-over-limit', where: READ, checked: "the open findings' size in findings.json against the limit a worker can be handed",
+    found: [`the open findings are ${size} characters; the limit a worker can be handed is ${limit}`],
+  });
+}
+
 // The item's findings.json, or null when there is none; one that is there but unreadable is a fault of the setup at review·read.
 function readDoc(s) {
   try { return findings.readFindings(s.itemDir); } catch (err) { throw new SetupFault(messageOf(err), READ); }
@@ -604,7 +652,8 @@ function lastReview(s, cp) {
 
 // The routing of a pass, from disk, so going on and resuming are one path. The reply is merged into findings.json once
 // (`pass.worker` names the reviewer it came from); outside defects are filed one by one, each state written at once, so a
-// stop between them files none twice; then the open findings send the item back to Build, or none ends it reviewed.
+// stop between them files none twice; then the open findings send the item back to Build, or none marks it `reviewed` and the
+// loop goes on into Merge.
 async function routePhase(s, cp) {
   let doc = readDoc(s);
   const last = lastReview(s, cp);
@@ -624,7 +673,10 @@ async function routePhase(s, cp) {
   }
   const due = findings.filingsDue(doc, place);
   if (due > findings.MAX_NEW_FILINGS) {
-    return hold(s, 'findings-over-limit', `${s.where}: the reviewer reported ${due} outside defects to file; the limit is ${findings.MAX_NEW_FILINGS} a pass, so none was filed`, { where: READ });
+    return hold(s, {
+      reason: 'findings-over-limit', where: READ, checked: 'the outside defects of this pass against the filing limit, before any was filed',
+      found: [`the reviewer reported ${due} outside defects to file; the limit is ${findings.MAX_NEW_FILINGS} a pass, so none was filed`],
+    });
   }
   for (const f of doc.findings) {
     if (f.state !== 'filing') continue;
@@ -641,13 +693,16 @@ async function routePhase(s, cp) {
   if (findings.openFindings(doc).length > 0) {
     // Review checked the open size before it launched, but this pass's new open findings are merged in since: the next
     // Build would be handed them all, so the limit is asked again here and never cut (AC5).
-    if (findings.openSize(doc) > readStep(s.proc).material.finding) return hold(s, 'findings-over-limit', 'findings-over-limit', { where: READ });
+    const size = findings.openSize(doc);
+    const limit = readStep(s.proc).material.finding;
+    if (size > limit) return findingsOver(s, size, limit);
     ensureCopy(s, cp);
     return tripBack(s, cp, { reason: 'finding', where: READ, tryNo: cp.last.try, startTree: workspace.headTree(at(s)), material: () => ({ ...materialOf(s, cp), finding: findings.findingMaterial(doc) }), added: [] });
   }
+  // routed with none open: Merge's `open` comes next (checkpoint.phaseOf), in this run
   put(s, { reviewed: true });
   s.say(`${stepColumn(READ)}passed`);
-  return { end: 'reviewed', reason: null };
+  return null;
 }
 
 // ---- resuming ----
@@ -686,21 +741,43 @@ async function drive(s) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     if (s.deps.between) s.deps.between();
     const cp = checkpoint.readCheckpoint(s.itemDir);
-    // an item that had ended before this run began (a phase that ends one returns its own result): said, and left as it is
-    if (cp.held) { s.say(`held (${cp.held.reason}): ${cp.held.text}`); return { end: 'held', reason: cp.held.reason, text: cp.held.text, taken: true, before: true }; }
-    if (cp.reviewed) { s.say('already passed Review; a later part goes on from here'); return { end: 'reviewed', reason: null, taken: true, before: true }; }
+    // the pause first, then the grant and an unfinished end (engine.js beforeStep -> grantStep), before anything is written
     const gate = s.deps.beforeStep ? await s.deps.beforeStep(s, cp) : null;
     if (gate) return { ...gate, taken: true };
+    // a question posted by a hold whose move a kill cut off, and no hold now: withdrawn in one line
+    if (cp.asking && !cp.held) { withdrawAsking(s, cp); continue; }
+    // an end without a merge that did not finish (a failed release keeps the folder and `ending`): it is repeated, not held;
+    // grantStep does it for a caller with a gate, so this is for one whose deps have no beforeStep
+    if (cp.ending) return { ...endMod.endFor(s, cp.ending.reason), taken: true };
+    // a held item: its answers and the hand actions on it are carried out (answers.js); none, and it is said and left as it is
+    if (cp.held) {
+      const carried = await answers.carry(s, cp, { tripBack, materialOf });
+      if (carried === null) continue;
+      if (['stopped', 'merged'].includes(carried.end)) endWaits(s, 'setup');
+      return { ...carried, taken: true };
+    }
+    // a change answer whose `decided` event a kill took after its trip back (a question kept on a visit's start): written now
+    if (cp.question && cp.last.station === IMPLEMENT.station && cp.last.step === IMPLEMENT.step && cp.last.try === 0) { answers.finishDecided(s, cp); continue; }
+    // an /answer posted after the question was answered draws one already-answered reply
+    if (cp.lastAnswer && !cp.question) answers.lateAnswers(s, cp);
+    const mergePhase = merge.phaseOfMerge(cp);
+    // an admin's merge or close by hand, before every merge step up to land
+    if (['open', 'ci', 'facts', 'land'].includes(mergePhase)) {
+      const hand = answers.handAction(s, cp);
+      if (hand.taken && hand.out === null) continue;
+      if (hand.taken) { endWaits(s, 'setup'); return { ...hand.out, taken: true }; }
+    }
     const phase = phaseOf(cp);
     let out = null;
-    if (phase === 'workspace') out = await workspacePhase(s, cp);
+    if (mergePhase) out = await merge.runMerge(s, cp, { phase: mergePhase, tripBack, materialOf });
+    else if (phase === 'workspace') out = await workspacePhase(s, cp);
     else if (phase === 'implement') out = await implementPhase(s, cp);
     else if (phase === 'checks') out = await checksPhase(s, cp);
     else if (phase === 'test') out = await testPhase(s, cp);
     else if (phase === 'review') out = await reviewPhase(s, cp);
     else if (phase === 'route') out = await routePhase(s, cp);
     else out = { end: 'faulted', reason: 'checkpoint', text: `${s.where}: its checkpoint's last step ${collapse(`${cp.last.station} · ${cp.last.step}`)} is not one this engine knows` };
-    if (!out || out.end === 'held' || out.end === 'reviewed') endWaits(s, 'setup'); // the item moved past the fault, or ended; a wait or a fault leaves the setup wait open
+    if (!out || ['held', 'merged', 'stopped'].includes(out.end)) endWaits(s, 'setup'); // the item moved past the fault, or ended; a wait or a fault leaves the setup wait open
     if (out) return { ...out, taken: true };
   }
 }
@@ -729,9 +806,9 @@ async function failure(s, err) {
 // ctx: { github, slug, number, dir, account, runId, now, mode, process, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main) }
 // deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, workerDeps, claimIssue, between, beforeStep, onTaken, ... }
 //    `beforeStep(s, cp)` is asked before every step of the loop: a result it returns ends the run with that result (end 'paused').
-// -> { end: 'reviewed' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused', reason, text, taken, stop?, before? };
+// -> { end: 'merged' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused' | 'stopped' | 'accepted', reason, text, taken, stop?, before? };
 //    `stop` is true when the fault is the setup's and ends the engine's run, not only the item's; `before` when the item was
-//    held or reviewed already.
+//    held already, or waiting at Accept for an answer.
 //    The types also include 'paused' (the pause file is there) and 'stopped' (its grant was removed: end.js).
 async function runItem({ ctx, deps, signal }) {
   let s;

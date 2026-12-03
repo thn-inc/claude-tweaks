@@ -18,9 +18,9 @@ const FACTORY_POLICY_REL_PATH = '.claude-tweaks/factory-policy.yml';
 const FACTORY_POLICY_FILE_ENV = 'CT_FACTORY_POLICY_FILE';
 // Keys a factory layer may never set: each is a per-run human decision, an executed
 // command, a repository-layout list whose factory floor is Phase 11's (`protected-paths`), or
-// a fact of one repository (`express-driver-runner`, #6119), so a user-wide file or variable
+// a fact of one repository (`express-driver-runner`, #6119; `engine-takes-small`, #6395), so a user-wide file or variable
 // must not stand in for it.
-const FACTORY_REFUSED_KEYS = ['merge-authorization', 'control-mode', 'deploy-command', 'release-hook', 'protected-paths', 'express-driver-runner'];
+const FACTORY_REFUSED_KEYS = ['merge-authorization', 'control-mode', 'deploy-command', 'release-hook', 'protected-paths', 'express-driver-runner', 'engine-takes-small'];
 
 const KEY_LINE = /^["']?([A-Za-z0-9_.-]+)["']?\s*:/;
 

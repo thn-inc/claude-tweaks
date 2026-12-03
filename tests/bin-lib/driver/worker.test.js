@@ -1295,7 +1295,7 @@ test('AC7.1 (#5942): live probe — a launch with --effort low records low, one 
 
 // AC10.1 (#6000): the lens-reviewer's pinned git environment, proved with plain git (no
 // worker). Each configured program touches its own marker. The base env is built from
-// nothing but PATH and HOME, so neither the host's config nor the test runner's
+// nothing but PATH, HOME and TMPDIR, so neither the host's config nor the test runner's
 // GIT_CONFIG_COUNT pairs reach git (git-ground-truth-test-env).
 //
 // core.pager has no negative here: a pager starts only with a TTY, and a spawned git has none.
@@ -1305,7 +1305,8 @@ function lensEnvFixture(t) {
   const root = fs.realpathSync(tmp(t));
   const home = path.join(root, 'home');
   fs.mkdirSync(home);
-  const base = { PATH: process.env.PATH, HOME: home };
+  // TMPDIR: git's external-diff temp file otherwise goes to /tmp, which the engine's test sandbox refuses (#6489).
+  const base = { PATH: process.env.PATH, HOME: home, TMPDIR: root };
   const hermetic = { ...base, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
   const markers = {};
   const scripts = {};
