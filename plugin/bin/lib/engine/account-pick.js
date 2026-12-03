@@ -1,0 +1,64 @@
+'use strict';
+// The engine's account pick (#6556): before each headless worker step the engine asks
+// `cc-router engine account --model <model>` which account the step runs under. Contract with terminal-config#544:
+//  - exit 0, one stdout line: {"account":"<name>","configDir":"<absolute path>"}
+//  - exit 3, one stdout line: {"none":"<reason>"} (no account has room; a wait, not a fault)
+//  - any other exit: a fault, the reason on stderr.
+// cc-router is run through the injected `exec` (engine-exec/exec.js) with the engine's env minus the ambient token
+// variables; this file starts no process itself. Branches on `code` alone: it is null when the process did not exit
+// (not found, timed out) and `error` then names why.
+const path = require('node:path');
+const { findOnPath } = require('../deps');
+const { cleanEnvOf } = require('./claim');
+const { collapse } = require('./files');
+
+const PICK_TIMEOUT_MS = 30000;
+const WHO = 'cc-router engine account';
+
+const fault = (text) => ({ fault: collapse(text, 200) });
+const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
+
+function ccRouterPath(env, platform = process.platform) {
+  return findOnPath('cc-router', { env, platform, cwd: null });
+}
+
+function parsePick({ code, stdout, stderr, error }) {
+  if (code === null || code === undefined) {
+    return error === 'ETIMEDOUT' ? fault(`${WHO} did not answer within ${PICK_TIMEOUT_MS / 1000} seconds`) : fault(`${WHO} could not start: ${error}`);
+  }
+  const lines = String(stdout || '').split(/\r?\n/).filter((l) => l.trim() !== '');
+  if (lines.length > 1) return fault(`${WHO} printed more than one line`);
+  const line = lines[0];
+  let parsed = null;
+  if (line !== undefined) {
+    try { parsed = JSON.parse(line); } catch { parsed = null; }
+  }
+  const obj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  if (code === 0) {
+    if (obj && nonEmpty(obj.account) && typeof obj.configDir === 'string' && path.isAbsolute(obj.configDir)) return { account: obj.account, configDir: obj.configDir };
+    return fault(`${WHO} printed no account: ${line === undefined ? 'nothing' : line}`);
+  }
+  if (code === 3) {
+    if (obj && nonEmpty(obj.none)) return { none: obj.none };
+    return fault(`${WHO} exited 3 without a reason`);
+  }
+  const first = String(stderr || '').split(/\r?\n/).find((l) => l.trim() !== '');
+  return fault(`${WHO} exited ${code}: ${first === undefined ? 'no message' : first}`);
+}
+
+function pickAccount({ file, env, model, exec: run }) {
+  return parsePick(run(file, ['engine', 'account', '--model', model], { env: cleanEnvOf(env), timeoutMs: PICK_TIMEOUT_MS }));
+}
+
+function makePicker({ env, exec, platform = process.platform }) {
+  if (!ccRouterPath(env, platform)) return null;
+  return {
+    pick(model) {
+      const file = ccRouterPath(env, platform);
+      if (!file) return { fault: "cc-router is no longer on the engine's PATH" };
+      return pickAccount({ file, env, model, exec });
+    },
+  };
+}
+
+module.exports = { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker };

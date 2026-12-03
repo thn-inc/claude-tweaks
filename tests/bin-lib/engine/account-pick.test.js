@@ -1,0 +1,94 @@
+'use strict';
+// The engine's account pick: runs `cc-router engine account` and parses its one line. No test here reaches the cc-router
+// on this machine's PATH; every PATH is built from temp directories.
+const { test, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker } = require('../../../plugin/bin/lib/engine/account-pick');
+const { run } = require('../../../plugin/bin/lib/engine-exec/exec');
+
+const made = [];
+const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'account-pick-')); made.push(d); return d; };
+after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
+const ABS = path.resolve(path.sep, 'x', '.claude-a2');
+
+test('parsePick reads an account line, with or without a trailing newline', () => {
+  const stdout = JSON.stringify({ account: 'a2', configDir: ABS });
+  assert.deepEqual(parsePick({ code: 0, stdout }), { account: 'a2', configDir: ABS });
+  assert.deepEqual(parsePick({ code: 0, stdout: `${stdout}\n` }), { account: 'a2', configDir: ABS });
+});
+
+test('parsePick reads a none line on exit 3', () => {
+  const stdout = '{"none":"every account is past its weekly threshold"}\n';
+  assert.deepEqual(parsePick({ code: 3, stdout }), { none: 'every account is past its weekly threshold' });
+});
+
+test('parsePick fault texts', () => {
+  assert.deepEqual(parsePick({ code: null, error: 'ETIMEDOUT', stdout: '' }), { fault: 'cc-router engine account did not answer within 30 seconds' });
+  assert.deepEqual(parsePick({ code: null, error: 'ENOENT', stdout: '' }), { fault: 'cc-router engine account could not start: ENOENT' });
+  assert.deepEqual(parsePick({ code: 0, stdout: 'a\nb\n' }), { fault: 'cc-router engine account printed more than one line' });
+  assert.deepEqual(parsePick({ code: 0, stdout: 'not json\n' }), { fault: 'cc-router engine account printed no account: not json' });
+  assert.deepEqual(parsePick({ code: 0, stdout: '' }), { fault: 'cc-router engine account printed no account: nothing' });
+  assert.deepEqual(parsePick({ code: 0, stdout: '{"account":"a","configDir":"rel/dir"}' }), { fault: 'cc-router engine account printed no account: {"account":"a","configDir":"rel/dir"}' });
+  assert.deepEqual(parsePick({ code: 0, stdout: '{"account":"","configDir":"/x"}' }).fault.startsWith('cc-router engine account printed no account:'), true);
+  assert.deepEqual(parsePick({ code: 3, stdout: '{"none":""}' }), { fault: 'cc-router engine account exited 3 without a reason' });
+  assert.deepEqual(parsePick({ code: 3, stdout: '' }), { fault: 'cc-router engine account exited 3 without a reason' });
+  assert.deepEqual(parsePick({ code: 1, stdout: '', stderr: 'boom\nmore\n' }), { fault: 'cc-router engine account exited 1: boom' });
+  assert.deepEqual(parsePick({ code: 2, stdout: '', stderr: '' }), { fault: 'cc-router engine account exited 2: no message' });
+});
+
+test('parsePick cuts a long fault to 200', () => {
+  const r = parsePick({ code: 0, stdout: 'x'.repeat(500) });
+  assert.ok(r.fault.length <= 200);
+});
+
+test('pickAccount calls exec once with the engine argv, timeout, and the env minus token variables', () => {
+  const calls = [];
+  const exec = (file, args, opts) => { calls.push({ file, args, opts }); return { code: 0, stdout: JSON.stringify({ account: 'a1', configDir: ABS }), stderr: '' }; };
+  const env = { HOME: '/h', CLAUDE_CONFIG_DIR: '/c', GH_TOKEN: 't1', GITHUB_TOKEN: 't2', PATH: '/p' };
+  const r = pickAccount({ file: '/bin/cc-router', env, model: 'sonnet', exec });
+  assert.deepEqual(r, { account: 'a1', configDir: ABS });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].file, '/bin/cc-router');
+  assert.deepEqual(calls[0].args, ['engine', 'account', '--model', 'sonnet']);
+  assert.equal(calls[0].opts.timeoutMs, 30000);
+  assert.equal(PICK_TIMEOUT_MS, 30000);
+  assert.deepEqual(calls[0].opts.env, { HOME: '/h', CLAUDE_CONFIG_DIR: '/c', PATH: '/p' });
+  assert.equal(env.GH_TOKEN, 't1');
+});
+
+const fakeBin = (dir, body) => {
+  const f = path.join(dir, 'cc-router');
+  fs.writeFileSync(f, body);
+  fs.chmodSync(f, 0o755);
+  return f;
+};
+
+test('makePicker is null when cc-router is not on the PATH', () => {
+  const dir = tmp();
+  assert.equal(ccRouterPath({ PATH: dir }, 'linux'), null);
+  assert.equal(makePicker({ env: { PATH: dir }, exec: () => { throw new Error('no'); }, platform: 'linux' }), null);
+});
+
+test('makePicker re-resolves the path each call', { skip: process.platform === 'win32' }, () => {
+  const dir = tmp();
+  const f = fakeBin(dir, '#!/bin/sh\n');
+  const exec = () => ({ code: 0, stdout: JSON.stringify({ account: 'a1', configDir: ABS }), stderr: '' });
+  const picker = makePicker({ env: { PATH: dir }, exec });
+  assert.ok(picker);
+  assert.deepEqual(picker.pick('opus'), { account: 'a1', configDir: ABS });
+  fs.rmSync(f);
+  assert.deepEqual(picker.pick('opus'), { fault: "cc-router is no longer on the engine's PATH" });
+});
+
+test('makePicker runs a real script through engine-exec', { skip: process.platform === 'win32' }, () => {
+  const dir = tmp();
+  const cfg = path.join(dir, 'cfg-a1');
+  fakeBin(dir, `#!${process.execPath}\nconsole.log(JSON.stringify({ account: 'a1', configDir: ${JSON.stringify(cfg)} }));\n`);
+  assert.deepEqual(makePicker({ env: { PATH: dir }, exec: run }).pick('haiku'), { account: 'a1', configDir: cfg });
+  const dir2 = tmp();
+  fakeBin(dir2, `#!${process.execPath}\nconsole.log('{"none":"no room"}');\nprocess.exitCode = 3;\n`);
+  assert.deepEqual(makePicker({ env: { PATH: dir2 }, exec: run }).pick('haiku'), { none: 'no room' });
+});
