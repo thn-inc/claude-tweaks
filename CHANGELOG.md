@@ -53,6 +53,13 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.185.0](https://github.com/thn-inc/claude-tweaks/compare/v6.184.0...v6.185.0) (2026-12-03)
+
+
+### Features
+
+* Draw the route from the process data, and fail when the… ([#6522](https://github.com/thn-inc/claude-tweaks/issues/6522)) ([1f8db6d](https://github.com/thn-inc/claude-tweaks/commit/1f8db6df1ca7289cb386895eb8d6debef4e4ed42))
+
 ## [6.184.0](https://github.com/thn-inc/claude-tweaks/compare/v6.183.0...v6.184.0) (2026-12-03)
 
 
