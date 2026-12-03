@@ -57,16 +57,17 @@ Waived AC6.1: proven by Task 4 Step 3 running `tools/engine-sandbox-proof.js` (i
 
 **Files:**
 - Create: `plugin/bin/lib/engine/account-pick.js`
+- Modify: `plugin/bin/lib/engine/claim.js` (export `cleanEnvOf`; nothing else)
 - Test: `tests/bin-lib/engine/account-pick.test.js`
 
 **Interfaces:**
 - Consumes: `findOnPath(name, { env, platform, cwd })` from `plugin/bin/lib/deps.js` (pass `cwd: null`).
 - Produces:
   - `PICK_TIMEOUT_MS = 30000`
-  - `PICK_ENV = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'TMPDIR', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME']` — the only variables cc-router is given (the engine's own environment carries tokens)
+  - cc-router is given the engine's `env` with `claim.js`'s `AMBIENT` token variables removed: export `cleanEnvOf` from `plugin/bin/lib/engine/claim.js` (today module-private) and use it (spec Plan Review Clarifications)
   - `ccRouterPath(env, platform = process.platform) -> string | null`
   - `parsePick({ code, stdout, stderr, error }) -> { account, configDir } | { none } | { fault }`, pure, over `engine-exec`'s result shape, branching on `code` alone
-  - `pickAccount({ file, env, model, exec }) -> same result`: one `exec(file, ['engine', 'account', '--model', model], { env: <env picked to PICK_ENV>, timeoutMs: PICK_TIMEOUT_MS })`
+  - `pickAccount({ file, env, model, exec }) -> same result`: one `exec(file, ['engine', 'account', '--model', model], { env: cleanEnvOf(env), timeoutMs: PICK_TIMEOUT_MS })`
   - `makePicker({ env, exec, platform = process.platform }) -> null | { pick(model) }`: `null` when `ccRouterPath` finds nothing at creation; otherwise `pick(model)` re-resolves the path every call (gone → `{ fault: "cc-router is no longer on the engine's PATH" }`) and calls `pickAccount`
   - No `require('child_process')` in this file (`spawn-scan.test.js`).
 
@@ -78,7 +79,7 @@ Fault texts (exact, each cut to 200 with `files.collapse`):
 - exit 3 without a non-empty string `none`: `cc-router engine account exited 3 without a reason`
 - any other exit: `cc-router engine account exited {status}: {first stderr line, or "no message"}`
 
-- [ ] **Step 1: Write the failing tests** — `parsePick` cases: `{"account":"a2","configDir":"/x/.claude-a2"}` with code 0 → `{ account: 'a2', configDir: '/x/.claude-a2' }`; `{"none":"every account is past its weekly threshold"}` with code 3 → `{ none: 'every account is past its weekly threshold' }`; each fault text above, one test each, asserting the exact string (`AC3.1`: code 1 with a stderr line, and code 0 with a non-JSON line); a trailing newline after the line is accepted. `pickAccount` with an injected `exec` asserts it was called with `['engine', 'account', '--model', 'sonnet']` (`AC5.1`), `timeoutMs: 30000`, and an `env` holding only `PICK_ENV` keys (a `GH_TOKEN` in the given env is not passed). `makePicker` with an `env` whose `PATH` is an empty temp dir returns `null`; with a dir holding an executable `cc-router` returns a picker, and after the file is removed `pick('opus')` returns the "no longer on the engine's PATH" fault. One POSIX-only test (skip on `win32`) runs a real fake script through `require('plugin/bin/lib/engine-exec/exec').run`: write `cc-router` into a temp dir with first line `#!${process.execPath}` that prints `{"account":"a1","configDir":"<tmp>/cfg-a1"}`, chmod 755, and assert `makePicker({ env: { PATH: dir }, exec: run }).pick('haiku')` returns it; a second script exiting 3 with `{"none":"no room"}` returns `{ none: 'no room' }`.
+- [ ] **Step 1: Write the failing tests** — `parsePick` cases: `{"account":"a2","configDir":"/x/.claude-a2"}` with code 0 → `{ account: 'a2', configDir: '/x/.claude-a2' }`; `{"none":"every account is past its weekly threshold"}` with code 3 → `{ none: 'every account is past its weekly threshold' }`; each fault text above, one test each, asserting the exact string (`AC3.1`: code 1 with a stderr line, and code 0 with a non-JSON line); a trailing newline after the line is accepted. `pickAccount` with an injected `exec` asserts it was called with `['engine', 'account', '--model', 'sonnet']` (`AC5.1`), `timeoutMs: 30000`, and the given env minus the token variables (a `GH_TOKEN` and a `GITHUB_TOKEN` in the given env are not passed; `HOME` and a `CLAUDE_CONFIG_DIR` are). `makePicker` with an `env` whose `PATH` is an empty temp dir returns `null`; with a dir holding an executable `cc-router` returns a picker, and after the file is removed `pick('opus')` returns the "no longer on the engine's PATH" fault. One POSIX-only test (skip on `win32`) runs a real fake script through `require('plugin/bin/lib/engine-exec/exec').run`: write `cc-router` into a temp dir with first line `#!${process.execPath}` that prints `{"account":"a1","configDir":"<tmp>/cfg-a1"}`, chmod 755, and assert `makePicker({ env: { PATH: dir }, exec: run }).pick('haiku')` returns it; a second script exiting 3 with `{"none":"no room"}` returns `{ none: 'no room' }`.
 - [ ] **Step 2: Run the tests**
 
 Run: `node --test tests/bin-lib/engine/account-pick.test.js`
@@ -132,10 +133,11 @@ Expected: FAIL (the launches carry no picked `CLAUDE_CONFIG_DIR`; `pickGate` is 
 ### Task 3: The engine's picker, the old merge check and status
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/engine.js` (`realDeps.makePicker`, one picker per `run`, passed to `runItem` deps, the loop and `status`)
-- Modify: `plugin/bin/lib/engine/loop.js` (pass `picker: deps.picker` to `runIfDue`, and to the `runItem` deps it builds, if it builds any)
+- Modify: `plugin/bin/lib/engine/loop.js` (pass `picker: deps.picker` to `runIfDue`, and to the `runItem` deps it builds, if it builds any; the `account` reason's line)
 - Modify: `plugin/bin/lib/engine/old-check.js` (`runIfDue` takes `picker = null`)
 - Modify: `plugin/bin/lib/engine/status.js` (`statusLines` takes `picked = false`)
 - Modify: `tests/bin-lib/engine/engine-pause-child.js` (add `makePicker: null` to the spread of `engine.realDeps`)
@@ -147,12 +149,12 @@ Expected: FAIL (the launches carry no picked `CLAUDE_CONFIG_DIR`; `pickGate` is 
 - Consumes: Task 1's `makePicker`; Task 2's `deps.picker` contract.
 - Produces:
   - `realDeps.makePicker = ({ env }) => accountPick.makePicker({ env, exec: execRun })`. At the top of `run(argv, deps)`: `picker = deps.picker !== undefined ? deps.picker : (deps.makePicker ? deps.makePicker({ env: deps.env }) : null)`, decided once per engine process and put on the deps every caller reads. A test's deps without `makePicker` and `picker` get `null`.
-  - `runIfDue({ ..., picker = null })`: with a picker, in place of the `allowanceWait` line, compute the old check's model (`splitModel(modelsFor(proc, {})[readStep(proc).step]).model`) and pick. `none`/`fault` → `out(\`the old merge check waits for an account: ${text}\`)` and `{ ran: false, reason: 'allowance' }`; a pick → launch opts get `account: pick.account` and `env: { ...env, CLAUDE_CONFIG_DIR: pick.configDir }`.
-  - `statusLines({ ..., picked = false })`: when `picked`, the header's `account {name}` segment reads `account picked per step · last step: {account}` (the `account` of the newest `started` event in `events.jsonl`, or `none yet`), and the `room above your reserve` segment is left out. When not `picked`, the header is unchanged. `engine.js`'s status verb passes `picked: picker !== null`.
+  - `runIfDue({ ..., picker = null })`: with a picker, in place of the `allowanceWait` line, compute the old check's model (`splitModel(modelsFor(proc, {})[readStep(proc).step]).model`) and pick. `none`/`fault` → `{ ran: false, reason: 'account', text }` with `text` = `no account has room: {none}` or the fault text (no line printed here); `loop.js` prints `the old merge check waits for an account: {text}` once per change of `text` (as it prints the allowance line once), and treats `account` like `allowance` (not a failed attempt); a pick → launch opts get `account: pick.account` and `env: { ...env, CLAUDE_CONFIG_DIR: pick.configDir }`.
+  - `statusLines({ ..., picked = false })`: when `picked`, the header's `account {name}` segment reads `account picked per step · last step: {account}` (the `account` of the newest `started` event in `events.jsonl`, or `none yet`), and the `room above your reserve` segment is left out; `readAllowance` is not called and no allowance waiting line is added to the floor (`status.js`'s `waitingText(allowance, account)` push). When not `picked`, the header and floor are unchanged. `picked` is the status process's own finding (cc-router on its own `PATH`); Task 4's docs say so. `engine.js`'s status verb passes `picked: picker !== null`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/bin-lib/engine/account-pick-engine.test.js`:
-  - old check: with `picker` answering `{ account: 'a3', configDir: <tmp>/cfg-a3 }` and an allowance file at its reserve, a due check launches with `opts.account === 'a3'` and `opts.env.CLAUDE_CONFIG_DIR === <tmp>/cfg-a3` (AC7.1, the old-check part); with `{ none: 'no room' }` it returns `{ ran: false, reason: 'allowance' }`, launches nothing and prints `the old merge check waits for an account: no account has room: no room`.
-  - status: `picked: true` with a `started` event of account `a2` → header contains `account picked per step · last step: a2` and not `room above your reserve`; with no `started` event → `last step: none yet`; `picked` absent → today's header.
+  - old check: with `picker` answering `{ account: 'a3', configDir: <tmp>/cfg-a3 }` and an allowance file at its reserve, a due check launches with `opts.account === 'a3'` and `opts.env.CLAUDE_CONFIG_DIR === <tmp>/cfg-a3` (AC7.1, the old-check part); with `{ none: 'no room' }` it returns `{ ran: false, reason: 'account', text: 'no account has room: no room' }` and launches nothing; a loop test shows the line `the old merge check waits for an account: no account has room: no room` printed once over two cycles and no failed-attempt count.
+  - status: `picked: true` with a `started` event of account `a2` → header contains `account picked per step · last step: a2` and not `room above your reserve`, and with `allowance.json` missing or at its reserve no allowance waiting line appears; with no `started` event → `last step: none yet`; `picked` absent → today's header.
   - engine run: a test driving `engine.run(['once', '#7'], cliDeps(w, { makePicker: () => fakePicker([...]) }))` shows the picker reaches the item (a launch with the picked folder).
 - [ ] **Step 2: Run the tests**
 
@@ -176,7 +178,7 @@ Expected: FAIL.
 Content to state, in the docs' own plain style, naming no person, account or machine (`engine-setup-doc.test.js` AC5.1 scans for them):
 - With `cc-router` on the engine's `PATH` when the engine starts: before each worker step (Build, Review, the old merge check) the engine runs `cc-router engine account --model <the step's model>` and starts the worker with `CLAUDE_CONFIG_DIR` set to the printed folder; the step's events, tally and status name that account; `allowance.json` is not read; exit 3 is a `tokens` wait with cc-router's reason; any other failure is a `setup` wait naming it; the engine never picks another account itself. `cc-router` installed or removed while the engine runs is noticed at the next engine start (removed mid-run: each step waits with "no longer on the engine's PATH").
 - Without `cc-router`: the account the engine was started under, and the `allowance.json` check, as before.
-- `engine status` says `account picked per step · last step: {account}` on the first path.
+- `engine status` says `account picked per step · last step: {account}` on the first path, judged by cc-router on the status command's own `PATH`.
 - `engine-files.md`: the `allowance.json` row adds "read only when the engine runs without cc-router"; the worker record sentence becomes `{name, step, try, tally}` plus `account` when the account was picked for the step.
 
 - [ ] **Step 1: Edit** both docs.
