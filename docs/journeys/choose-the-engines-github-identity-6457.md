@@ -51,6 +51,7 @@ files:
   - The machine has no hub token: `engine: this machine is not enrolled with the hub: run cc hub enrol. The identity was not changed.`
   - An engine is running: `engine: an engine is running on this machine (since {HH:MM}). Stop it first; the identity was not changed.`
   - The engine holds items (either direction): `engine: {N} items are held on this machine ({owner/name} #N, ...). Finish or stop them first, under the identity they were started with. ...` An item cannot be carried from one identity to another, because what the engine did on it under the first login would stop being its own act.
+  - The items folder in the engine's folder cannot be read (either direction): `engine: the items folder in the engine's folder cannot be read, so it is not known whether an item is held. The identity was not changed.`
   - Every refusal exits 1 and writes no file.
 - **Red flags:**
   - A refusal that changes the choice anyway.
@@ -93,11 +94,16 @@ files:
 - **Should understand:**
   - The loop leaves a repository with no token out of its passes and works the others; a token that arrives puts it back at the next pass.
   - `engine status` names that repository with its reason (`no token: {why}` and its `setup:` line) and makes no GitHub read for it.
+  - A repository whose token GitHub refuses when the loop reads its backlog (a 401, or a 403 for a call the token's permissions do not cover) is left out too. Its `waiting (setup): GitHub refused …` line is printed once, `engine status` shows it as a `setup:` line, and the repository stays out until the credential changes: under the hub until its token file holds another token, under the keychain until the engine is started again.
+  - When the reason a repository has no token changes, the old wait ends and the new `waiting (setup):` line is printed once.
   - `engine report` prints the credential-wait measure: `credential waits with the hub reachable: {n} (with the hub unreachable: {m}; items the loop took under the hub's identity: {k})`, or `credential waits: not measured, the loop took no item under the hub's identity` when no item was taken after the choice. Waits caused by the hub being unreachable are listed apart, so they are not read as a fault of the setup.
 - **Red flags:**
   - One repository's missing token stopping the loop everywhere.
   - A hub outage counted as a credential wait with the hub reachable.
   - The same wait line printed every 30 seconds.
+  - A repository whose token GitHub refused read again while its token file still holds that token.
+  - A local path in a wait's event in `events.jsonl`.
 
 ## Origin
 - Created during the build of #6457 (run `2026-12-02T142023-spec-6457`), which made the engine read its GitHub token from the Dispatch hub's per-repository token file, added `engine identity hub|keychain`, the `github:` and token `setup:` lines in `engine status`, the added-to-the-list line and 90-second wait in `engine check` and `engine once`, the loop leaving a tokenless repository out, and the credential-wait line in `engine report`.
+- Updated at wrap-up of #6457 (run `2026-12-02T142023-spec-6457`), after the review's fixes: step 3 adds the refusal when the items folder cannot be read, and step 6 says a repository whose token GitHub refused is left out with its own wait until the credential changes.
