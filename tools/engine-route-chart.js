@@ -7,7 +7,8 @@
 //   node tools/engine-route-chart.js [--out <file>]
 //
 // Read only on plugin/engine/process.json (loaded through shapes.js). Exit codes: 0 written; 1 the process data is
-// invalid or unreadable, or the file could not be written; 2 usage. Seam: run(argv).
+// invalid or unreadable, or the file could not be written; 2 usage. Seam: run(argv, { loadProcess, stderr }), so a
+// test can feed invalid or colliding process data without touching process.json.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -106,43 +107,43 @@ function renderRouteChart(proc) {
   ].join('\n');
 }
 
-function run(argv) {
+function run(argv, { loadProcess: load = loadProcess, stderr = process.stderr } = {}) {
   let out = DEFAULT_OUT;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--out' && argv[i + 1] !== undefined && !argv[i + 1].startsWith('--')) out = path.resolve(argv[++i]);
     else {
-      process.stderr.write(`${USAGE}\n`);
+      stderr.write(`${USAGE}\n`);
       return 2;
     }
   }
   let proc;
   try {
-    proc = loadProcess();
+    proc = load();
   } catch (err) {
-    process.stderr.write(`engine-route-chart: ${err.message}\n`);
+    stderr.write(`engine-route-chart: ${err.message}\n`);
     return 1;
   }
   const verdict = validateProcess(proc);
   if (!verdict.ok) {
-    for (const e of verdict.errors) process.stderr.write(`engine-route-chart: ${e}\n`);
+    for (const e of verdict.errors) stderr.write(`engine-route-chart: ${e}\n`);
     return 1;
   }
   let text;
   try {
     text = renderRouteChart(proc);
   } catch (err) {
-    process.stderr.write(`engine-route-chart: ${err.message}\n`);
+    stderr.write(`engine-route-chart: ${err.message}\n`);
     return 1;
   }
   try {
     fs.writeFileSync(out, text);
   } catch (err) {
-    process.stderr.write(`engine-route-chart: cannot write ${path.basename(out)}: ${err.message}\n`);
+    stderr.write(`engine-route-chart: cannot write ${path.basename(out)}: ${err.message}\n`);
     return 1;
   }
   return 0;
 }
 
-module.exports = { renderRouteChart, nodeId, run };
+module.exports = { renderRouteChart, nodeId, safe, run };
 
 if (require.main === module) process.exitCode = run(process.argv.slice(2));

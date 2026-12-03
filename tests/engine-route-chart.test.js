@@ -10,7 +10,7 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..');
 const { readText } = require(path.join(ROOT, 'tests', 'helpers', 'read-skill'));
 const { loadProcess, validateProcess } = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'shapes'));
-const { renderRouteChart, nodeId } = require(path.join(ROOT, 'tools', 'engine-route-chart'));
+const { renderRouteChart, nodeId, safe, run } = require(path.join(ROOT, 'tools', 'engine-route-chart'));
 
 const PROCESS_FILE = path.join(ROOT, 'plugin', 'engine', 'process.json');
 const CLI = path.join(ROOT, 'tools', 'engine-route-chart.js');
@@ -54,7 +54,7 @@ test('every back-to becomes a dashed back arrow to the named station', () => {
   const out = renderRouteChart(proc);
   const backs = steps(proc).filter((s) => s['back-to']);
   assert.ok(backs.length > 0);
-  for (const s of backs) assert.ok(out.includes(`${nodeId(s.station, s.step)} -. back .-> ${s['back-to']}\n`), `${s.station}.${s.step} sends back to ${s['back-to']}`);
+  for (const s of backs) assert.ok(out.includes(`${nodeId(s.station, s.step)} -. back .-> ${safe(s['back-to'])}\n`), `${s.station}.${s.step} sends back to ${s['back-to']}`);
   assert.strictEqual(out.split('\n').filter((l) => l.includes('-. back .->')).length, backs.length);
 });
 
@@ -84,6 +84,31 @@ test('the shipped process data is valid and a second route labels the station ar
   assert.ok(!/-- small -->/.test(renderRouteChart(proc)), 'one route: no label');
   proc.routes.other = ['schedule', 'build'];
   assert.ok(/-- small, other -->/.test(renderRouteChart(proc)), 'two routes: labelled');
+});
+
+test('invalid or colliding process data stops the CLI with exit 1, names the problem and writes nothing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'route-chart-'));
+  try {
+    const out = path.join(dir, 'chart.md');
+    const errors = [];
+    const stderr = { write: (text) => errors.push(text) };
+    // Invalid only where the chart does not look (roundTrips), so the renderer would draw it: only the validation gate can stop it.
+    const invalid = { ...loadProcess(), roundTrips: 0 };
+    assert.doesNotThrow(() => renderRouteChart(invalid));
+    assert.strictEqual(run(['--out', out], { loadProcess: () => invalid, stderr }), 1);
+    assert.match(errors.join(''), /^engine-route-chart: roundTrips must be a positive integer$/m);
+    assert.ok(!fs.existsSync(out), 'invalid data writes no chart');
+    const clash = JSON.parse(JSON.stringify(loadProcess()));
+    clash.stations['a-b'] = [{ step: 'x', by: 'code' }];
+    clash.stations.a_b = [{ step: 'y', by: 'code' }];
+    assert.strictEqual(validateProcess(clash).ok, true, 'the clash fixture passes validation, so only the renderer can stop it');
+    errors.length = 0;
+    assert.strictEqual(run(['--out', out], { loadProcess: () => clash, stderr }), 1);
+    assert.match(errors.join(''), /station a-b and station a_b both become the chart id a_b/);
+    assert.ok(!fs.existsSync(out), 'colliding data writes no chart');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the CLI with --out writes there and leaves process.json byte-identical', () => {
