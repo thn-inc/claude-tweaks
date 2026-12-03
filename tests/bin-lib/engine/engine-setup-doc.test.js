@@ -62,3 +62,32 @@ test('the setup steps cover the identity, the weights file, the baseline and swi
     assert.ok(text.includes(w), `missing ${w}`);
   }
 });
+
+// A section's body: from its heading to the next `## ` heading (or the end).
+function section(text, heading) {
+  const lines = text.split('\n');
+  const start = lines.indexOf(heading);
+  assert.ok(start >= 0, `missing heading ${heading}`);
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) if (lines[i].startsWith('## ')) { end = i; break; }
+  return lines.slice(start + 1, end).join('\n');
+}
+
+test('the setup steps have the sections the engine text points to, and the first day', () => {
+  const text = readText(DOC);
+  for (const h of ['## A machine with no hub', '## The Dispatch app', '## Enrolling a repository on the hub', '## A push GitHub refuses', '## Items that cannot be finished', '## Taking a machine off', '## The first day']) {
+    assert.ok(text.split('\n').includes(h), `missing heading ${h}`);
+  }
+});
+
+test('the first day has twelve numbered steps in storyboard order', () => {
+  const items = section(readText(DOC), '## The first day').split('\n').filter((l) => /^\d+\. /.test(l));
+  assert.strictEqual(items.length, 12, items.join('\n'));
+  items.forEach((l, i) => assert.ok(l.startsWith(`${i + 1}. `), l));
+  const need = { 5: 'sandbox proof', 7: 'engine identity hub', 10: 'tools/engine-identity-proof.js', 11: 'engine once', 12: 'engine: on' };
+  for (const [n, word] of Object.entries(need)) assert.ok(items[n - 1].includes(word), `step ${n} lacks ${word}`);
+});
+
+test('the identity section says nothing under the app\'s login is an answer or a grant', () => {
+  assert.ok(section(readText(DOC), "## The engine's GitHub identity").includes('never an answer or a grant'));
+});

@@ -1,14 +1,61 @@
 # Engine setup steps
 
-The steps the maintainer carries out by hand before the engine takes its first item (#6389). Nothing here is created by the plugin: the identity, its credential, the weights file and the baseline live on the maintainer's machine or in GitHub's settings, never in a repository. Names are placeholders in braces.
+The steps the maintainer carries out by hand before the engine takes its first item (#6389). Nothing here is created by the plugin: the identity, its credential, the weights file and the baseline live on the maintainer's machine or in GitHub's settings, never in a repository. Names are placeholders in braces. "The first day" at the end puts the steps in order.
 
 ## The engine's GitHub identity
 
-The engine acts on GitHub as its own identity, a bot account or an app, so every comment, push and merge it makes is attributable to it and not to the maintainer.
+The engine acts on GitHub as its own identity, so every comment, push and merge it makes is attributable to it and not to the maintainer. A machine has one identity, chosen once, and nothing but the maintainer changes the choice: not the agent, not a hub that is down, not a machine that is taken off the hub.
 
-1. Create the identity. Give it **write** access to `{owner}/{repo}` and nothing more: no **admin** rights on the repository, and no organisation scope (no organisation-level role, token scope or app installation beyond the one repository).
-2. Keep its credential in the machine's login keychain; the engine's start-up try needs it there. Never put it in a file inside a repository, in `.claude-tweaks/`, or in a shell profile that is committed anywhere.
-3. Verify the permission before the first item. The collaborator role GitHub shows for the identity must read `write`:
+There are two paths:
+
+- **The hub** (`engine identity hub`). The Dispatch hub's app is the identity, and cc-router's agent on the machine brings the engine a short-lived token for each repository. This is the path the first day follows.
+- **A fixed token in the keychain.** The path of the released engine, kept for a machine with no hub. It is described under "A machine with no hub".
+
+On a machine where nothing was chosen and no keychain item exists, `engine status` says so and names both ways. `engine identity hub` chooses the hub: it writes `github-identity.json` in the engine's folder, says which repositories are on the engine's list, and promises nothing about the hub, which it cannot see. `engine identity keychain` is the way back: it removes that file. The choice changes nothing, and says why, in five cases: the keychain holds a fixed token (a machine has one identity: remove that item first), the agent has not reported in the last 3 minutes (the command waits up to 90 seconds for a report first), the machine has no hub token (`cc hub enrol` comes first), an engine is running (stop it first), or the engine holds an item (finish or stop it first, under the identity it was started with; if that cannot be done, see "Items that cannot be finished"). A held item is never carried from one identity to another: what the engine did on it under the first login would stop being its own act.
+
+**What the agent brings.** Once a minute the agent looks at each repository on the engine's list (`repositories.json` in the engine's folder; `engine check` and `engine once` add the repository whose checkout they are typed in, and say so, and `engine status` adds none). It asks the hub for a token when the repository's token file is missing, does not parse, names another repository, is readable by anyone but the user, or has less than 30 minutes left. The hub answers from the machine's own hub token, checks that the repository is enrolled on the hub, and mints a token for that one repository with six permissions. It keeps no token and writes no secret to its log. An agent whose files are good asks about twice an hour for each repository.
+
+**What the token may do.** Six permissions, and nothing else:
+
+| Permission | What the engine does with it |
+|---|---|
+| `contents: write` | clone, push its branch, write the claim, squash merge |
+| `issues: write` | read the issue and its history, label, comment, ask a question |
+| `pull_requests: write` | open and close its pull request |
+| `metadata: read` | read the repository and its branch rules, and read a commenter's permission (whose word counts) |
+| `actions: read` | find the CI run its pull request started, and read a failing job's output |
+| `checks: read` | read the result of the job the card names |
+
+The token never carries `administration`, `workflows` or `actions_variables`. The engine refuses, on every read, a token file that names another repository, names no login, is readable by others, carries a permission beyond the six, or has less than 2 minutes left. A token that lacks one of the six is used, and `engine status` says which one the hub should add.
+
+**What `engine status` shows.** With the hub chosen and everything well, one line per repository:
+
+```
+engine {version} · running since 09:12 · account a1 · room 26% weekly, 38% five-hour
+github: dispatch-hub-5098[bot] · token from the hub · thn-inc/claude-tweaks good for 41 min
+```
+
+When a repository has no token it says why, in the engine's own words first and then what the agent last reported: the repository is not enrolled on the hub, it is not on the engine's list, or the agent has not reported since a given time or never. `engine status` never waits. `engine check`, `engine once` and the loop wait up to 90 seconds for a token when the agent's report gives no reason, which covers the first command in a repository and a machine that slept. A token file the engine refuses for a fault the agent also tests is replaced on the agent's next pass; one it refuses for its permissions is replaced at the next renewal, within 30 minutes, and removing the file by hand brings a new one within a minute. A fixed token in the keychain beside the hub choice is not used, and `engine status` says to remove it: it would become the machine's identity if the engine's folder were lost.
+
+**A fault of the token costs no worker run.** A token that is missing, has run out, or is refused (a 401, or the 403 GitHub gives an app's token that lacks the permission a call needs) is a setup wait: one `waiting` event, the item at its checkpoint, the step repeated when a token is there. It is never a try, and never an answer about the item. After a 401 the engine removes the token file it was refused with and the agent brings a new one within about a minute. After a 403 with all six permissions present, the call needs a permission outside the six: `engine status` says "a call the six permissions do not cover" and what GitHub says it needs. That is a defect of the engine, to report; the identity proof under "The first day" is there so it is found before the first item. A spent rate limit is none of this.
+
+**Whose word counts.** The engine's own login is the `login` of its token file. The test for "this actor is the engine" accepts every spelling GitHub gives the bot (`{app}[bot]`, `{app}`, `app/{app}`), and every such comparison in the engine goes through it.
+
+| Who did it | Counts as |
+|---|---|
+| the maintainer (an admin), with an `/answer` comment, a pull request merged or closed by hand, or a grant label | an answer, a grant |
+| the app's login: the engine itself, the hub (its report issue, its labels, an issue it closes when an inbox item is withdrawn), a run the hub started, or another machine's engine | nothing |
+| any other account without admin rights, with an `/answer` comment | refused in one reply |
+
+So whatever is done under the app's login, whoever did it, is never an answer or a grant. To answer or stop an item, the maintainer acts under their own login. The permission GitHub reports for the bot may be `admin`, and nothing rests on it: the test is the login. A pull request a hub job closes is no `stop`, and an issue the hub closes for a withdrawn inbox item is a close under the engine's own login, which the engine never reads as one.
+
+Before the card says `engine: on`, run `node plugin/bin/engine.js check` in the repository's checkout. Its identity block, printed before the backlog rows, shows the login and the token's source, what the token reaches, the engine's own permission as a commenter reads it, whether a rule stops a merge to main or a write to the claims branch, and whether a test command can read the token. Every line should end `ok`; the steps for each other answer are in `docs/journeys/check-who-the-engine-is-in-a-repository-6458.md`.
+
+## A machine with no hub
+
+This is the path of the released engine, kept for a machine with no hub. It is not the maintainer's machine. Whoever runs it keeps a fixed token in the login keychain under the item `claude-tweaks-engine-github` and chooses nothing; `engine status` then says `github: {login} · fixed token from the keychain`. The hub cannot be chosen while that item exists. Never put the token in a file inside a repository, in `.claude-tweaks/`, or in a shell profile that is committed anywhere.
+
+The account or app behind the token gets **write** access to `{owner}/{repo}` and nothing more: no **admin** rights on the repository, and no organisation scope (no organisation-level role, token scope or app installation beyond the one repository). The engine's commands take their token from this one place and remove every token variable of the surrounding shell before they call `gh` or `git`, so no command acts as the maintainer unless the maintainer stores their own token there. Verify the permission before the first item. The collaborator role GitHub shows for the identity must read `write`:
 
 ```
 gh api repos/{owner}/{repo}/collaborators/{identity}/permission --jq .role_name
@@ -20,7 +67,40 @@ When the identity is a GitHub App rather than an account, it is not a collaborat
 
 The loop does not run under a fixed token whose login has admin rights in the repository: it takes nothing there and `engine status` says why.
 
-Before the card says `engine: on`, run `node plugin/bin/engine.js check` in the repository's checkout. Its identity block, printed before the backlog rows, shows the login and the token's source, what the token reaches, the engine's own permission as a commenter reads it, whether a rule stops a merge to main or a write to the claims branch, and whether a test command can read the token. Every line should end `ok`; the steps for each other answer are in `docs/journeys/check-who-the-engine-is-in-a-repository-6458.md`.
+## The Dispatch app
+
+On the hub path the identity is the Dispatch hub's GitHub App (in the examples here `dispatch-hub-5098`, whose bot login is `dispatch-hub-5098[bot]`). Nothing new is created on GitHub for the engine: the app is installed on the organisation or account that owns the repositories, and the hub asks GitHub for an installation token narrowed to one repository and the six permissions of the table above. The app holds `administration` and `actions_variables` for the hub's own work, and has no `workflows` permission at all; the token the engine gets never carries any of them. If the engine says the app is not installed for an owner, install it on that organisation or account in GitHub's settings. Suspending the app's installation on GitHub cuts every token of the app at once, and stops the hub's own work there too.
+
+## Enrolling a repository on the hub
+
+A repository gets a token only when two things hold: it is enrolled on the hub under the app's installation, and it is on the engine's list on a machine where the hub was chosen. Enrol the repository on the hub (the hub's own enrol step, once per repository), then type `engine check` or `engine once` in its checkout: that puts it on the engine's list, and within a minute the agent brings its token. Any machine enrolled with the hub may ask for any repository enrolled there; the engine's list and the choice of identity decide what a machine asks for. A repository is taken off by removing its line from `repositories.json`, after which the agent stops renewing its token. If `engine status` says a repository is not enrolled on the hub, enrol it there, or remove its line.
+
+## A push GitHub refuses
+
+The app has no `workflows` permission, so GitHub refuses a push that changes a file under `.github/workflows/`. That is the same for any identity without that right, and it is wanted: a pushed workflow change runs with the repository's secrets before anyone has looked at it. Four facts follow.
+
+- The refusal is a setup wait at the step that pushes, and its line carries GitHub's own reason, which names the file and the missing right, and ends by pointing here. Its event has no `cause: credential`:
+
+```
+setup: push of item/6512-1 failed: refusing to allow a GitHub App to create or update workflow `.github/workflows/test.yml` without `workflows` permission. See docs/engine-setup.md, "A push GitHub refuses".
+```
+
+- The engine's identity is not given the right. Do not add `workflows` to the app to get past one item.
+- The item is ended by removing its grant. Waiting does not mend it.
+- Because the push was refused, the item's work is only in its folder on the machine, `items/{item}/work` in the engine's folder. Copy it from there first, then end the item. Until it is ended the item holds its repository's one place, so the next item there stays queued. Such an item costs one worker run before it is found.
+
+## Items that cannot be finished
+
+An item held by an engine that is gone (a machine taken off the hub, a machine that will not come back, an identity that cannot be put right) is let go by hand. Release its claim: remove `claims/issue-{n}.json` on the repository's `claims-registry` branch, or release it with the claim tools `_shared/issue-claims.md` describes. Then remove the item's folder, `items/{item}`, from the engine's folder. Copy anything wanted from `items/{item}/work` first. Do this only when the item cannot be finished or stopped under the identity it was started with: a claim made by this machine is its own, and one made by another machine is released by hand.
+
+## Taking a machine off
+
+1. Stop the machine's items first.
+2. Revoke the machine's hub token on the hub, or retire the machine. The hub answers 401 to the agent's next ask, so no new token is minted, and the agent's report says `refused`, `unauthorized`.
+3. The token the machine already has runs out within the hour. The hub does not revoke it at GitHub, because it kept no token to revoke.
+4. The engine on that machine then waits, with the line for `unauthorized`. It does not go to the keychain.
+5. Items the machine still holds are let go by hand, as for any machine that is gone: see "Items that cannot be finished".
+6. To cut every token of the app at once, suspend the app's installation on GitHub. That stops the hub's own work on GitHub too.
 
 ## The weights file
 
@@ -88,3 +168,73 @@ node tools/engine-sandbox-proof.js
 Then follow `docs/journeys/prove-the-engine-sandbox-again-6383.md`. Start the engine again when the proof passes. The loop tries the read only at its start, so it does not notice a fix until it is restarted.
 
 A machine with neither a hub identity nor a keychain item has no token to read. The loop makes no try there and runs as usual.
+
+## The first day
+
+The steps in order. Each can be checked before the next.
+
+1. The hub is released with the token call. Its part was accepted with a minted token that read a commenter's permission.
+2. cc-router is updated on the machine. Its agent writes `github-tokens/report.json` within a minute.
+3. The plugin is updated to the release that has `engine identity`.
+4. Each repository the engine is to work is enrolled on the hub.
+5. The sandbox proof is run on the machine (`node tools/engine-sandbox-proof.js`, above).
+6. No engine is running and no item is held.
+7. `engine identity hub`. It names the repositories on the list.
+8. `engine status` a minute later: one line per repository, each with a token or with what to do.
+9. `engine check` in each checkout.
+10. The identity proof, against the scratch repository (`node tools/engine-identity-proof.js`, below).
+11. One named item, `engine once #N`, through to its merge. This is the proof for a branch whose rules could not be read.
+12. `engine: on` on the card, and the loop is started.
+
+Steps 1 to 3 can happen in any order. A step left out shows as one line with its way out at step 7, 8 or 9, never as another identity.
+
+### The identity proof
+
+No call of the engine had run under an app's token until the proof tried it, so the table of six permissions is reasoning until the proof has run. `tools/engine-identity-proof.js` is maintainer-side, like the sandbox proof, and ships in no installed plugin. It makes every call the engine's GitHub client can make, once, through that client, with the token the hub minted, and checks that the engine takes its own acts for its own in each spelling GitHub gives. Run it at step 10, and again after a change to the client's call table, to a module that makes a call, or to the hub's six permissions.
+
+It writes to GitHub for real, so it starts only in a scratch repository. Make one and prepare it once:
+
+- Private, enrolled on the hub, and on the engine's list (type `engine check` in its checkout).
+- An empty file `.engine-scratch` at the root of the default branch. It is how the repository says it is a scratch one.
+- The project card absent, or saying `engine: off`. An engine that is on would take the proof's issue.
+- One workflow, `.github/workflows/engine-scratch.yml`, on the default branch, whose job is named `scratch` and fails when the pushed commit holds a file `engine-scratch-fail`. The proof pushes one branch with that file and one without, and reads the failing job's result and output. A minimal example:
+
+```yaml
+name: engine-scratch
+on: pull_request
+jobs:
+  scratch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: test ! -e engine-scratch-fail
+```
+
+Run it from a checkout on a machine where the hub is the chosen identity, with the scratch repository's name:
+
+```
+node tools/engine-identity-proof.js {owner}/{scratch-repo} [--person {login}]
+```
+
+`--person` names the account whose permission the proof reads beside the bot's, as a person's `/answer` is judged; it defaults to the repository's owner. The proof checks before it writes anything. If a check fails it prints one line, `identity proof: cannot start: {reason}`, writes nothing and exits 2. The reasons are: the hub is not the chosen identity; `github-identity.json` does not validate; the repository is not on `repositories.json`; the token file cannot be read; the default branch has no `.engine-scratch`; the project card does not say `engine: off`.
+
+It then prints the token's source and one line per group of calls, and ends:
+
+```
+github: dispatch-hub-5098[bot] · token from the hub · good for 57 min
+  read the card, an issue and its history  3/3 ok
+  …
+  every call of the client                 22/22 made
+  the engine knows its own acts            a comment, a close and a label it made, in every spelling GitHub gave
+identity proof: green
+```
+
+A call GitHub refuses is named, with what GitHub says it needs, and the proof goes on with the next group:
+
+```
+  read the result of a named job           FAILED: 403. GitHub says the call needs statuses: read, which is not one of the six.
+```
+
+A line `FAILED: 403. GitHub refused it and did not say which permission it needs.` is the same defect without GitHub's answer. A group that needs what an earlier failure did not make prints `skipped: it needs {what}`. A call of the client the proof did not make is a failure too (`the proof made no such call`). Exit codes: 0 when every group is `ok` and the last line is `identity proof: green`; 1 when a call failed, or a cleanup step did (`identity proof: {n} call(s) failed: …`, or on SIGINT or SIGTERM `identity proof: interrupted; cleaned up`, or `…; cleanup failed: {steps}`); 2 when it could not start. A refused call means the six are not enough for that call: report it as a defect of the engine, and do not take an item until a release mends it.
+
+What it leaves on the scratch repository. Whatever fails, it closes its pull requests, deletes its branches (`engine-identity-proof/{stamp}-red` and `-green`) and its label, releases its claim and closes its issues, so nothing stays open or live. The one lasting change is on the default branch: the squash merge of the green pull request adds one file, `engine-identity-proof/{stamp}.txt`, and the issue and pull requests it made stay there, closed. Expect them on the next run. Nothing it prints holds a token.
