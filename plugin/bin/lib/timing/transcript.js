@@ -327,7 +327,8 @@ function mergeUsage(prev, usage) {
 // leaves a stream open. Without it nothing changes.
 // `keepCwd` (boolean, default false; #6500): when true every row also carries
 // cwd — its line's cwd when a non-empty string, else null. Without it rows have
-// no cwd key. A message.id's lines share one cwd, so the row is simply its own line's.
+// no cwd key. Observed on real transcripts (2026-12-03): a message.id's lines share one cwd;
+// each row, including a later line of the same id, keeps its own line's.
 async function readUsage(filePath, { fsImpl = fs, worktree = null, signal = null, keepCwd = false } = {}) {
   if (signal && signal.aborted) throw abortError();
   statTranscriptOrThrow(fsImpl, filePath);

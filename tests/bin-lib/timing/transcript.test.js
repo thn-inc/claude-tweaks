@@ -1682,6 +1682,17 @@ test('readUsage with keepCwd gives each row its line\'s cwd', async () => {
   assert.equal(rows[1].outputTokens, 7);
 });
 
+test('readUsage with keepCwd gives null for an empty-string or non-string cwd', async () => {
+  const dir = scratchDir('ct-keepcwd-bad-');
+  const f = path.join(dir, 's.jsonl');
+  fs.writeFileSync(f, [
+    cwdLine('assistant', '2026-12-03T10:00:01.000Z', 'm1', '', 1),
+    cwdLine('assistant', '2026-12-03T10:00:02.000Z', 'm2', 42, 1),
+  ].join('\n') + '\n');
+  const rows = await readUsage(f, { keepCwd: true });
+  assert.deepEqual(rows.map((r) => r.cwd), [null, null]);
+});
+
 test('readUsage without keepCwd adds no cwd key', async () => {
   const rows = await readUsage(cwdTranscript());
   assert.equal(rows.length, 4);
