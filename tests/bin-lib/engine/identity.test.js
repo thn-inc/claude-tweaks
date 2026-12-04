@@ -94,7 +94,7 @@ test('AC3.1, AC3.2, AC3.3, AC3.4, AC3.5, AC3.6, AC3.7, AC3.8: each refusal of th
   }
 });
 
-test('AC2.1, AC2.2: on win32 a 0o644 token file is used, its mode bits say nothing; off win32 the same file is refused for its mode', () => {
+test('AC2.1, AC2.2: on win32 a 0o644 token file is used, its mode bits say nothing; off win32 the same file is refused for its mode; on win32 a malformed one is still refused as unparseable', () => {
   const dir = hubDir();
   writeToken(dir, undefined, { mode: 0o644 });
   const win = ask(dir, { platform: 'win32' });
