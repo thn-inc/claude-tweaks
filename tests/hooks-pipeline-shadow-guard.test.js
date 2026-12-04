@@ -450,6 +450,23 @@ test('#6577: past the cwd cap, a checkout reached through a symlink is anchored 
   assertAllowed(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p pipelines/2026-x`, viaLink), runDir: null, runState: null, cwd: viaLink }));
   assertDenied(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p .claude-tweaks/pipelines/2026-x`, viaLink), runDir: null, runState: null, cwd: viaLink }));
 });
+// A link into the checkout's own subtree has no textual ancestor that is the root, so no anchor can be
+// spelled for it: the whole path seeds the trail and the target is denied (a missed allow, fail closed).
+test('#6577: past the cwd cap, a link that changes depth finds no textual anchor and keeps the deny', {
+  skip: process.platform === 'win32' && 'win32: symlink creation needs a privilege',
+}, () => {
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-6577-')));
+  ENGINE_SCRATCH_6577.push(scratch);
+  const repo = path.join(scratch, '.claude-tweaks', 'engine', 'items', 'i', 'repo');
+  fs.mkdirSync(path.join(repo, 'a', 'b', 'sub'), { recursive: true });
+  fixtureGit(['-C', repo, 'init', '-q']);
+  fixtureGit(['-C', repo, 'commit', '--allow-empty', '-m', 'init', '-q']);
+  // A link to repo/a/b: `lnk/sub` is two components below the root, one below the link.
+  const link = path.join(scratch, '.claude-tweaks', 'lnk');
+  fs.symlinkSync(path.join(repo, 'a', 'b'), link);
+  const viaLink = path.join(link, 'sub');
+  assertDenied(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p pipelines/2026-x`, viaLink), runDir: null, runState: null, cwd: viaLink }));
+});
 test('#6577: past the cwd cap, a cwd outside any repo has no anchor and keeps the deny', () => {
   const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-6577-')));
   ENGINE_SCRATCH_6577.push(scratch);

@@ -788,14 +788,14 @@ function checkPipelineShadowGuard(ctx, deps = {}) {
         if (anchor === undefined) {
           const info = ctx.cwd ? wtDetect.repoInfo(ctx.cwd, {}, { env: ctx.env }) : null;
           anchor = info && !info.indeterminate && info.repoRoot ? info.repoRoot : null;
-          // Spell the root as the walk spells its cwds: climb from ctx.cwd as many components as its
-          // real path lies below the repo's root, so a symlinked or differently-cased cwd still lies
-          // under the anchor. Any failure keeps the root as repoInfo spelled it.
+          // Spell the root as the walk spells its cwds: the first textual ancestor-or-self of ctx.cwd
+          // whose real path is the root's, so a symlinked (even depth-changing) or differently-cased
+          // cwd still lies under the anchor. Any failure or no match keeps the root as repoInfo
+          // spelled it.
           try {
-            const real = anchor &&canonicalRealpath(ctx.cwd);
-            const below = real ? path.relative(anchor, real) : null;
-            if (below !== null && below !== '..' && !below.startsWith('..' + path.sep) && !path.isAbsolute(below)) {
-              anchor = path.resolve(ctx.cwd, ...(below ? below.split(path.sep).map(() => '..') : []));
+            const rootReal = anchor && canonicalRealpath(anchor);
+            for (let dir = rootReal && path.resolve(ctx.cwd); dir; dir = path.dirname(dir) === dir ? null : path.dirname(dir)) {
+              if (canonicalRealpath(dir) === rootReal) { anchor = dir; break; }
             }
           } catch { /* keep repoInfo's spelling */ }
         }
