@@ -171,6 +171,24 @@ test('ci red closes the pull request and sends the item back with the failing jo
   assert.strictEqual(merges(w).length, 0);
 });
 
+test('AC5.1: a red CI run\'s long log hands the next worker its failure blocks', async (t) => {
+  const w = await opened(t);
+  ciRun(w, { conclusion: 'failure' });
+  const stamp = (l) => `2026-12-03T10:56:40.8530039Z ${l}`;
+  const lines = ['not ok 1 - the pinned test', '  ---', "  location: '/home/runner/work/claude-tweaks/claude-tweaks/tests/x.test.js:12:1'", '  error: |-', '    expected 1 to equal 2', '  ...'];
+  for (let i = 0; i < 3000; i++) lines.push(`ok ${i + 2} - passing noise line number ${i}`);
+  lines.push('# fail 1');
+  const log = lines.map(stamp).join('\n');
+  assert.ok(log.length > 20000, 'the log is longer than commandOutput (20000 in process.json)');
+  w.logs.set(JOB, log);
+  w.queue.push(edit('src/a.js', 'mended'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'tested');
+  const input = w.launches[1].input;
+  assert.ok(input.includes('not ok 1 - the pinned test'), 'the not ok line reaches the worker');
+  assert.ok(input.includes("location: '/home/runner/work/claude-tweaks/claude-tweaks/tests/x.test.js:12:1'"), 'its location line reaches the worker');
+});
+
 for (const conclusion of ['cancelled', 'timed_out']) {
   test(`a cancelled or timed-out run is red (${conclusion})`, async (t) => {
     const w = await opened(t);

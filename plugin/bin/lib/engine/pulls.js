@@ -11,6 +11,7 @@
 //  - A slug is checked with claim.js's rule and every path segment taken from a name is encoded.
 const { GithubError, checkSlug, encodePath } = require('./claim');
 const { oneLine } = require('./files');
+const { leadWithFailures } = require('./failing-output');
 
 const PERMISSIONS = ['admin', 'maintain', 'write', 'triage', 'read', 'none'];
 
@@ -185,7 +186,7 @@ function jobsOf(github, slug, runId) {
     .map((j) => ({ id: j.id, name: j.name, status: j.status, conclusion: j.conclusion || null }));
 }
 
-// The last `max` characters of a job's log, terminal escapes stripped; a failed read is the empty string (the log is a
+// A job's log of at most `max` characters, terminal escapes stripped: the failure blocks lead when there are any, else the last `max` characters; a failed read is the empty string (the log is a
 // help, not a fact). gh refuses a log with escape sequences unless told otherwise; a gh too old to know the flag is asked again without it.
 function jobLog(github, slug, jobId, max) {
   checkSlug(slug);
@@ -195,6 +196,8 @@ function jobLog(github, slug, jobId, max) {
   if (failed(r) || typeof r.stdout !== 'string') return '';
   const text = r.stdout.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b/g, '');
   if (!(max > 0)) return '';
+  const led = leadWithFailures(text, max);
+  if (led !== null) return led;
   return text.length > max ? text.slice(-max) : text;
 }
 
