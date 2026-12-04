@@ -100,6 +100,16 @@ test('makePicker exposes the cc-router it resolved; accountsOf records the choic
   assert.equal(accountsOf({ pick() {}, ccRouter: '' }), null);
 });
 
+test('makePicker exposes an absolute cc-router even when a relative PATH entry found it', { skip: process.platform === 'win32' }, () => {
+  const dir = tmp();
+  const f = fakeBin(dir, '#!/bin/sh\n');
+  const rel = path.relative(process.cwd(), dir);
+  assert.ok(!path.isAbsolute(ccRouterPath({ PATH: rel })));
+  const picker = makePicker({ env: { PATH: rel }, exec: () => ({}) });
+  assert.ok(path.isAbsolute(picker.ccRouter));
+  assert.equal(picker.ccRouter, path.resolve(f));
+});
+
 test('makePicker re-resolves the path each call', { skip: process.platform === 'win32' }, () => {
   const dir = tmp();
   const f = fakeBin(dir, '#!/bin/sh\n');

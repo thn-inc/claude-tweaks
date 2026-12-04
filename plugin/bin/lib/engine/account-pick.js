@@ -60,7 +60,8 @@ function makePicker({ env, exec, platform = process.platform }) {
   const ccRouter = ccRouterPath(env, platform);
   if (!ccRouter) return null;
   return {
-    ccRouter,
+    // absolute even when a relative PATH entry found it, so the lock records one machine path (#6561)
+    ccRouter: path.resolve(ccRouter),
     pick(model) {
       // Looked up again on every pick on purpose: a cc-router removed since start gives its own fault below.
       const file = ccRouterPath(env, platform);
