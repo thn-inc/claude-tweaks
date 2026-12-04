@@ -1356,3 +1356,43 @@ test('AC3.1: a failed copy is a value, not a throw', (t) => {
   assert.ok(r.failed.length > 0);
   assert.strictEqual('copied' in r, false);
 });
+
+// ---- detachAt, setBaseRef, secondParent ----
+test('detachAt puts HEAD at the commit, detached, and the tree is the commit\'s', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const baseCommit = w.sh(r.workDir, 'rev-parse', 'HEAD');
+  const baseTree = ws.headTree(w.ctx(r.workDir));
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'changed\n');
+  w.sh(r.workDir, 'commit', '-am', 'branch work');
+  assert.notStrictEqual(ws.headTree(w.ctx(r.workDir)), baseTree);
+  ws.detachAt({ ...w.ctx(r.workDir), commit: baseCommit });
+  assert.strictEqual(ws.headTree(w.ctx(r.workDir)), baseTree);
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', 'HEAD'), baseCommit);
+  assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'a.txt'), 'utf8'), 'a\n');
+  const sym = run('git', ['symbolic-ref', '-q', 'HEAD'], { cwd: r.workDir, env: hermetic(w.home) });
+  assert.strictEqual(sym.code, 1);
+  assert.throws(() => ws.detachAt({ ...w.ctx(r.workDir), commit: 'not-a-commit' }), { code: 'bad-argument' });
+});
+
+test('setBaseRef moves refs/engine/base', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const first = w.sh(r.workDir, 'rev-parse', 'HEAD');
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', ws.BASE_REF), first);
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'changed\n');
+  w.sh(r.workDir, 'commit', '-am', 'branch work');
+  const second = w.sh(r.workDir, 'rev-parse', 'HEAD');
+  ws.setBaseRef({ ...w.ctx(r.workDir), base: second });
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', ws.BASE_REF), second);
+  assert.throws(() => ws.setBaseRef({ ...w.ctx(r.workDir), base: 'nope' }), { code: 'bad-argument' });
+});
+
+test('secondParent names a merge commit\'s second parent', (t) => {
+  const w = world(t);
+  const r = branched(w, 'a.txt', 'branch\n');
+  const moved = moveBase(w, 'b.txt', 'moved\n');
+  const res = up(w, r);
+  assert.strictEqual(res.state, 'merged');
+  assert.strictEqual(ws.secondParent({ ...w.ctx(r.workDir), commit: res.commit }), moved);
+});
