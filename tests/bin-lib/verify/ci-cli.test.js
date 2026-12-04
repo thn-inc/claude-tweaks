@@ -1079,8 +1079,10 @@ test('AC10.2: the same holds under localRuns "on-request" (#6607)', { skip: SKIP
 test('a not-needed verdict for a run with no html_url prints the line without a url (#6607)', { skip: SKIP }, async () => {
   const r = repoWith({ declExtra: SKIPPED });
   const { env } = fakeGhEnv('skipped', '', { FAKE_GH_NO_RUN_URL: '1' });
-  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(path.join(tmpDir(), 'm'))], { cwd: r.repo, env });
+  const marker = path.join(tmpDir(), 'm');
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.ok(!fs.existsSync(marker), 'the local suite must not run on a not-needed verdict');
   assert.match(res.stdout, /^CI: tests — not needed per test\.yml \/ test run 41 on HEAD \(skipped\)$/m);
 });
 
