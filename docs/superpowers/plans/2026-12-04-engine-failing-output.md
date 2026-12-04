@@ -4,7 +4,7 @@
 
 **Goal:** The output a failed Test (and a red CI run) hands the next Build worker leads with every failing test's block, deduplicated, then the totals lines, then as much of the tail as the limit leaves — instead of only the last 20,000 characters.
 
-**Architecture:** A new pure module, `plugin/bin/lib/engine/failing-output.js`, holds a streaming failure collector (bounded memory) and one composer. `worker.js` `runTestCommand` feeds the collector beside its existing tail keeper and composes only when the tail was cut; `pulls.js` `jobLog` composes over the whole CI log before its cut; `worker-material.js` composes when it cuts a `failing-output` longer than the step's limit. Output with no failure block is today's text, byte for byte.
+**Architecture:** A new pure module, `plugin/bin/lib/engine/failing-output.js`, holds a streaming failure collector (bounded memory) and one composer. `worker.js` `runTestCommand` feeds the collector beside its existing tail keeper and composes whenever a failure block was found, cut or not (Plan Review Clarification: Deliverable 1 has no exception for output that fits); `pulls.js` `jobLog` composes over the whole CI log before its cut; `worker-material.js` composes when it cuts a `failing-output` longer than the step's limit. Output with no failure block is today's text, byte for byte.
 
 **Tech Stack:** Node 18+ CommonJS, `node:test`, no dependencies.
 
@@ -28,8 +28,10 @@ Scope keywords: tailKeeper, jobLog, cutTail
 Every line is matched after stripping a leading GitHub Actions timestamp (`/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z /`); a kept block holds the stripped lines.
 
 - **node spec reporter.** Under `✖ failing tests:` node prints, per failure: `test at <file>:<line>:<col>`, then `✖ <name> (<n>ms)`, then the error lines indented deeper than the `✖` line (whitespace-only lines inside count when a deeper line follows), ending at the first non-empty line not indented deeper. Node 24 prints the inline `✖ <name> (<n>ms)` with no body; node 20 prints the inline `✖` line with its indented body. A block is a `✖` line that has a `test at` line just before it **or** at least one deeper body line; a bodiless `✖` line with no `test at` line (node 24's inline line, the `✖ failing tests:` heading) is not a block.
-- **TAP.** A block is a `not ok <n> - <name>` line (any indent) and the lines after it indented deeper (its YAML `---` … `...`). A block whose body holds `failureType: 'subtestsFailed'` (a parent of failed subtests) is dropped.
-- **Dedup key:** the block's lines without its `test at` line, with a trailing ` (<number>ms)` removed from the `✖` line. A repeat is skipped; a repeat that carries a `test at` line where the kept one has none replaces the kept one in place.
+- **TAP.** A block is a `not ok <n> - <name>` line (any indent) and the lines after it indented deeper (its YAML `---` … `...`), possibly none: a bodiless `not ok` line is a block. A block whose body holds `failureType: 'subtestsFailed'` (a parent of failed subtests) is dropped.
+- **Dedup key:** the block's lines without its `test at` line, with a trailing ` (<number>ms)` removed from the `✖` line. A repeat is skipped; a repeat that carries a `test at` line where the first copy has none upgrades the first copy: a kept block is replaced in place (and moved to `more` if the longer text no longer fits within `limit`); an overflowed one has its `(file not named)` entry in `moreFiles` replaced by the `test at` file. The collector remembers, per dedup hash, whether the first copy was kept or overflowed and whether it had a file.
+- **Its own lines.** The collector reads a composed text's own lines too, so composing twice loses nothing: `[N more failed, in: a, b]` adds N to `more` and its names to `moreFiles`; the `[failing tests: …]` and `[the last … characters of the output]` lines are skipped.
+- **Streams.** `feed(chunk, stream)` keeps one partial-line carry per stream name, so a stderr chunk that arrives in the middle of a stdout line never joins it.
 - **File of a block:** `test at <file>:<line>:<col>` or TAP `location: '<file>:<line>:<col>'`, with `:<line>:<col>` removed; neither present → `(file not named)`.
 - **Totals lines:** `ℹ tests N`, `ℹ pass N`, `ℹ fail N` (spec) and `# tests N`, `# pass N`, `# fail N` (TAP), in order, the last 30 kept.
 
@@ -38,7 +40,7 @@ Every line is matched after stripping a leading GitHub Actions timestamp (`/^\d{
 1. A line split across two chunks (and a chunk split inside a surrogate pair) — the collector must match the whole line, never half of it. Owned by Task 1.
 2. Two different failures that share a test name (two files each with `fails one`) — both survive dedup. Owned by Task 1.
 3. A single failure block longer than the limit — kept, cut to the room left, never dropped and never over the limit. Owned by Task 1.
-4. A run whose whole output fits within `commandOutput` — returned exactly as today (the failures are already in it), no header added. Owned by Task 2.
+4. A run whose whole output fits within `commandOutput` — with no failure block, returned exactly as today; with one, it still leads with it, and the whole output follows as the tail when there is room. Owned by Task 2.
 5. A failing-output already composed by `runTestCommand` and then cut again by a smaller material limit — the failures still lead. Owned by Task 3.
 
 ---
@@ -55,7 +57,7 @@ Every line is matched after stripping a leading GitHub Actions timestamp (`/^\d{
 
 **Interfaces:**
 - Produces:
-  - `createFailureCollector({ limit: number }) -> { feed(chunk: string): void, result(): Collected, heldSize(): number }` — `heldSize()` is the characters held (kept blocks, the open block, the partial line, totals, file names); it never exceeds `2 * limit + 8000`.
+  - `createFailureCollector({ limit: number }) -> { feed(chunk: string, stream?: string = 'out'): void, result(): Collected, heldSize(): number }` — `heldSize()` is the characters held (kept blocks, the open block, the partial line, totals, file names); it never exceeds `2 * limit + 8000`.
   - `Collected = { blocks: Array<{ text: string, file: string }>, more: number, moreFiles: string[], totals: string[] }` — `blocks` total at most `limit` characters; blocks found after that are counted in `more`, their files in `moreFiles` (unique, first 20, each at most 200 characters). The dedup set holds at most 10,000 sha1 hashes; past that, a block is counted without dedup.
   - `composeFailingOutput(collected: Collected, { tail: string, total: number, limit: number }) -> string | null` — `null` when `blocks` is empty and `more` is 0. Otherwise a string of at most `limit` characters, in this exact shape (lines joined by `\n`):
     ```
@@ -70,8 +72,10 @@ Every line is matched after stripping a leading GitHub Actions timestamp (`/^\d{
   - `leadWithFailures(text: string, limit: number) -> string | null` — collects over `text` and composes with `tail: text.slice(-limit)`, `total: text.length`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/bin-lib/engine/failing-output.test.js` (each test name cites its AC clause; fixtures are literal strings built in the file, shaped like the real output above):
-  - `AC1.1: node spec blocks are kept once each, with their test at line and assertion lines, plus the totals` — a node-20-shaped stream (inline `✖ fails one (0.5ms)` with a 3-line indented body, later `✖ failing tests:`, `test at tests/a.test.js:4:1`, the same `✖` line and body) and a second failure the same way → `result().blocks` has 2 entries, each text starts with `test at `, `files` are `tests/a.test.js` and `tests/b.test.js`; `totals` equals `['ℹ tests 10', 'ℹ pass 8', 'ℹ fail 2']`.
-  - `AC2.1: more blocks than fit keep the first whole and name how many more and their files` — 12 blocks of ~1,000 characters each across 3 files, `limit: 5000` → composed text ≤ 5000, holds the first blocks whole, and a line matching `/^\[(\d+) more failed, in: .*tests\/c\.test\.js/m` whose count plus the kept count is 12.
+  - `AC1.1: node spec blocks are kept once each, with their test at line and assertion lines, plus the totals` — a node-20-shaped stream (inline `✖ fails one (0.5ms)` with a 3-line indented body, later `✖ failing tests:`, `test at tests/a.test.js:4:1`, the same `✖` line and body) and a second failure the same way → `result().blocks` has 2 entries, each text starts with `test at `, `blocks.map((b) => b.file)` equals `['tests/a.test.js', 'tests/b.test.js']`; `totals` equals `['ℹ tests 10', 'ℹ pass 8', 'ℹ fail 2']`.
+  - `AC2.1: more blocks than fit keep the first whole and name how many more and their files` — node-20-shaped: 12 failures of ~1,000 characters each across 3 files, each printed inline first (no `test at`) and again under `✖ failing tests:` with `test at`, `limit: 5000` → composed text ≤ 5000, holds the first blocks whole, and a line matching `/^\[(\d+) more failed, in: .*tests\/c\.test\.js/m` whose count plus the kept count is 12, with no `(file not named)` in it.
+  - `a composed text collected again keeps its more-count and files` — `leadWithFailures(composed, 3000)` of the AC2.1 output → its `[N more failed, in: …]` line counts the same 12 failures in all and still names `tests/c.test.js`.
+  - `a stderr chunk inside a split stdout line does not corrupt it` — `feed('✖ fa', 'stdout')`, `feed('noise\n', 'stderr')`, `feed('ils one (1ms)\n  Error: x\n', 'stdout')` → one block whose first line is `✖ fails one (1ms)`.
   - `AC3.1: no failure block composes to null` — passing lines only, and a `✖ failing tests:` heading with nothing after it → `composeFailingOutput(...)` is `null`; `leadWithFailures('ok\n'.repeat(9000), 100)` is `null`.
   - `AC4.1: TAP not ok blocks are kept with their YAML, and a subtestsFailed parent is dropped` — the TAP shape above (nested `not ok 1 - inner fails`, parent `not ok 3 - group` with `failureType: 'subtestsFailed'`) → 2 blocks (`fails one`, `inner fails`), files from `location:`; totals `['# tests 5', '# pass 2', '# fail 3']`.
   - `AC5.1: GitHub Actions timestamps are stripped before matching` — every line prefixed `2026-12-03T10:56:40.8530039Z ` → same blocks as without the prefix, and no kept line starts with a digit-led timestamp.
@@ -110,7 +114,7 @@ git commit -m "Add the engine's failing-output collector and composer — failur
 **Role:** integration
 
 **Files:**
-- Modify: `plugin/bin/lib/engine/worker.js` — `tailKeeper` (`result()` also returns `total`), `runTestCommand` (feed a collector beside `keeper`; when `keeper.result().cut`, `output` is `composeFailingOutput(collector.result(), { tail: text, total, limit: commandOutput }) ?? text`), and the header comment at lines 48-49 ("`output` is … the end of it") rewritten to say a cut output leads with the failure blocks found in the whole output, then the totals, then the end of it, and is the end alone when none was found.
+- Modify: `plugin/bin/lib/engine/worker.js` — `tailKeeper` (`result()` also returns `total`), `runTestCommand` (feed a collector beside `keeper`, stdout chunks as `'stdout'` and stderr chunks as `'stderr'`; `output` is `composeFailingOutput(collector.result(), { tail: text, total, limit: commandOutput }) ?? text`, cut or not; `cut` keeps the keeper's value), and the header comment at lines 48-49 ("`output` is … the end of it") rewritten to say the output leads with the failure blocks found in the whole output, then the totals, then as much of its end as fits, and is today's text (all of it, or the end of it) when none was found.
 - Modify: `docs/plugin-structure.md:161` — test-step.js's "reads the failing output's tail" becomes "reads the failing output, which leads with the failing tests".
 - Test: `tests/bin-lib/engine/worker.test.js`
 - No change: `plugin/bin/lib/engine/test-step.js` and `run-item.js` pass `output` through as they do; `check.js`'s `Operation not permitted` probe reads `output` of a command that prints no failure block, so its text is unchanged.
@@ -123,11 +127,12 @@ git commit -m "Add the engine's failing-output collector and composer — failur
   - `AC1.1: a 4 MB run with two failures in its first megabyte hands both, once each, with their test at lines, assertions and totals, within commandOutput` — feed node-20-shaped output: two failures (inline with body, and again under `✖ failing tests:` with `test at`) inside the first 1 MB, then passing `✔` lines to 4 MB, then `ℹ tests 40500`, `ℹ pass 40498`, `ℹ fail 2`; exit 1 → `outcome: 'failed'`, `cut: true`, `output.length <= 20000`, each failure's `✖` line occurs exactly once, both `test at` lines and assertion lines are present, the three totals lines are present.
   - `AC3.1: a cut output with no failure block is today's tail byte for byte` — 4 MB of passing lines → `output` equals `'[cut: the last ' + n + ' of ' + total + ' characters]\n' + lastN`, computed independently in the test.
   - `AC4.1: a TAP run is handled the same way` — 4 MB TAP with two `not ok` blocks early → both blocks once, `# fail 2` present, ≤ 20000.
-  - `a run that fits within commandOutput is returned whole, failures and all, with no header` — 5,000 characters holding one failure → `output` equals the fed text, `cut: false`.
+  - `a run that fits within commandOutput still leads with its failure, the whole output following` — 5,000 characters holding one failure → `output` starts with `[failing tests: 1 failure block(s)`, ends with the whole fed text, `cut: false`; and a 5,000-character run with no failure equals the fed text.
+  - `a stderr chunk arriving inside a split stdout failure line does not lose the failure` — stdout `'✖ fa'`, stderr `'warn\n'`, stdout `'ils one (1ms)\n  Error: x\n'`, then 25,000 characters of passing lines → the failure block leads the output.
 - [ ] **Step 2: Run to verify they fail**
 
 Run: `node tools/run-tests.js tests/bin-lib/engine/worker.test.js`
-Expected: FAIL after Step 1 — the AC1.1 and AC4.1 tests (output lacks the early failures); AC3.1 and the fits-whole test pass already (characterization of today).
+Expected: FAIL after Step 1 — the AC1.1, AC4.1, fits-whole and stderr-interleave tests; AC3.1 and the no-failure half pass already (characterization of today).
 - [ ] **Step 3: Implement** the worker.js changes listed in Files.
 - [ ] **Step 4: Run to verify they pass** — same command; PASS, every existing worker.test.js test included.
 - [ ] **Step 5: Commit**
@@ -150,7 +155,7 @@ git commit -m "Lead runTestCommand's cut output with the failing tests — the t
 - Consumes: `leadWithFailures` from Task 1.
 - Produces: `materialSections`/`buildInput` signatures unchanged.
 
-- [ ] **Step 1: Write the failing test** `a failing-output over its limit keeps its failure blocks first` — material `'failing-output'` = one TAP `not ok` block, then 25,000 characters of `ok` lines, the step limit 20000 → the `### failing-output` section holds the `not ok` block and is at most 20000 characters; the existing test at line 137 (no failure block) keeps passing unchanged (AC3.1's characterization at this layer).
+- [ ] **Step 1: Write the failing test** `a failing-output over its limit keeps its failure blocks first` — material `'failing-output'` = one TAP `not ok` block, then 25,000 characters of `ok` lines, the step limit 20000 → the `### failing-output` section holds the `not ok` block and is at most 20000 characters; and `a re-cut composed failing-output keeps its more-count` — material that is already a composed text with a `[7 more failed, in: tests/c.test.js]` line, cut to a smaller limit → the section still has a `more failed` line counting at least 7 and naming `tests/c.test.js`. The existing test at line 137 (no failure block) keeps passing unchanged (AC3.1's characterization at this layer).
 - [ ] **Step 2: Run to verify it fails**
 
 Run: `node tools/run-tests.js tests/bin-lib/engine/build.test.js`
@@ -169,7 +174,7 @@ git commit -m "Keep the failure blocks when a failing-output is cut to the mater
 **Role:** integration
 
 **Files:**
-- Modify: `plugin/bin/lib/engine/pulls.js` — `jobLog`: when the stripped text is longer than `max`, return `leadWithFailures(text, max) ?? text.slice(-max)`; its comment ("The last `max` characters of a job's log") says the failure blocks lead when there are any.
+- Modify: `plugin/bin/lib/engine/pulls.js` — `jobLog`: return `leadWithFailures(text, max)` when it is not `null` (cut or not, as in Task 2), else today's `text.length > max ? text.slice(-max) : text`; its comment ("The last `max` characters of a job's log") says the failure blocks lead when there are any.
 - No change: `plugin/bin/lib/engine/merge.js` — `output.slice(-outputMax(s))` cuts nothing, since `jobLog` returns at most `outputMax(s)` characters and the fallback line is short. `jobLog` consumer, pick-one: it hands the one returned string on as `failing-output`.
 - No change: `tools/engine-identity-proof.js`, `tests/engine-identity-proof.test.js` — `jobLog` consumers that only prove the call is permitted; they read no log content, so the composition changes nothing they assert.
 - No change: `docs/superpowers/plans/2026-12-01-merge-station-6386.md`, `docs/superpowers/plans/2026-12-03-engine-identity-proof.md` — dated plans, historical records never rewritten.
@@ -180,7 +185,7 @@ git commit -m "Keep the failure blocks when a failing-output is cut to the mater
 - Produces: `jobLog(github, slug, jobId, max) -> string` unchanged in signature and failure behavior (`''`).
 
 - [ ] **Step 1: Write the failing tests**
-  - `pulls.test.js`: `AC5.1: jobLog leads with the failure blocks of a log longer than max` — a timestamp-prefixed TAP log of 100,000 characters with one `not ok` block in its first 10% and `max` 20000 → result ≤ 20000, holds the block (timestamps stripped) and `# fail 1`. The existing `jobLog keeps the last max characters…` test stays unchanged.
+  - `pulls.test.js`: `AC5.1: jobLog leads with the failure blocks of a log longer than max` — a timestamp-prefixed TAP log of 100,000 characters with one `not ok` block in its first 10% and `max` 20000 → result ≤ 20000, holds the block (timestamps stripped) and `# fail 1`. The existing `jobLog keeps the last max characters…` test stays unchanged (its logs hold no failure block). The existing merge test `ci red closes the pull request…` (a bodiless `not ok 1` log) keeps passing: its line still reaches the worker.
   - `merge.test.js`: `AC5.1: a red CI run's long log hands the next worker its failure blocks` — copy `ci red closes the pull request…` with `w.logs.set(JOB, …)` set to such a log longer than `commandOutput` → `w.launches[1].input` includes the `not ok` line and its `location:` line.
 - [ ] **Step 2: Run to verify they fail**
 
