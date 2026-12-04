@@ -889,8 +889,13 @@ test('ruling: an interrupted change refused on its re-run (auto:build taken off)
   const accept = answer(w, '/answer accept');
   assert.strictEqual((await runOut(w)).end, 'accepted');
   const by = (c) => replies(w).filter((x) => x.body.includes(`c${c.id} -->`)).map((x) => x.body.split('\n')[0]);
+  const refusalOf = (c) => replies(w).filter((x) => x.body.includes(`c${c.id}-refused -->`)).map((x) => x.body.split('\n')[0]);
   assert.deepStrictEqual(by(accept), ['Accepted. #7 is done.']);
   assert.deepStrictEqual(by(change), ['Carried out: /answer change.']);
+  // the re-run was refused, and its refusal is posted beside the carried reply rather than swallowed by its marker
+  assert.strictEqual(refusalOf(change).length, 1, JSON.stringify(replies(w).map((x) => x.body)));
+  assert.ok(refusalOf(change)[0].startsWith(NOT_CARRIED), refusalOf(change)[0]);
+  assert.deepStrictEqual(decideds(w).filter((e) => e.decision === 'change'), [], 'the change was never carried out');
 });
 
 test('the interrupted carry wins at Accept: a kill after the accepted reply, then a newer change: the accept is carried out again', async (t) => {

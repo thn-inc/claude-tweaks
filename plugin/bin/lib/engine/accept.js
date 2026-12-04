@@ -31,7 +31,7 @@ const findings = require('./findings');
 const holds = require('./holds');
 const workspace = require('./workspace');
 const claim = require('./claim');
-const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies } = require('./answers');
+const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey } = require('./answers');
 const { stopped, interruptedEnd, mv, put, endWaits, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -379,8 +379,9 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
     // past the newest comment of the read, for replied(): the other answers in it were replied to by it
     const id = batch[batch.length - 1].id;
     if (parsed.word === 'change') {
-      // a refusal leaves the question open: the newer answers are not replied to, and lastAnswer at this one reads them next
-      const refuse = (text) => { reply(`c${c.id}`, text); superseded(); };
+      // a refusal leaves the question open: the newer answers are not replied to, and lastAnswer at this one reads them
+      // next; an interrupted carry's refusal takes its own key, beside the carried reply already under `c{id}`
+      const refuse = (text) => { reply(refusalKey(c, again), text); superseded(); };
       // the checkpoint as it is on disk, not the copy this pass was handed by its caller: the change's run number, visit
       // count and any take-out record all come from it, and the trip back rewrites the item from it
       return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse });

@@ -1056,12 +1056,16 @@ test('ruling: an interrupted merge refused on its re-run leaves the newer answer
   foreignPush(w, w.cp().branch);
   trunkCommit(w);
   const stopId = comment(w, '/answer stop');
-  let r = await go(w);
-  if (r.end !== 'stopped') r = await go(w);
+  const repliesTo = (id) => w.comments.filter((c) => c.login === 'engine-bot' && (c.body.includes(`c${id} -->`) || c.body.includes(`c${id}-refused -->`))).map((c) => c.body.split('\n')[0]);
+  // the re-run is refused, its refusal posted beside the carried reply; the stop it left unreplied is read on the next pass
+  const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['stopped', 'stop'], JSON.stringify(r));
-  const onStop = w.comments.filter((c) => c.login === 'engine-bot' && c.body.includes(`c${stopId} -->`)).map((c) => c.body.split('\n')[0]);
-  assert.deepStrictEqual(onStop, ['Carried out: /answer stop.']);
-  assert.strictEqual(replyBody(w, mergeId).body.split('\n')[0], 'Carried out: /answer merge.');
+  assert.ok(w.lines.some((l) => /the merge answer is not carried out: the branch item\/7-1 moved on GitHub/.test(l)), w.lines.join('\n'));
+  const onMerge = repliesTo(mergeId);
+  assert.strictEqual(onMerge.length, 2, onMerge.join('\n'));
+  assert.strictEqual(onMerge[0], 'Carried out: /answer merge.');
+  assert.ok(onMerge[1].startsWith('This /answer could not be carried out: the branch moved on GitHub'), onMerge[1]);
+  assert.deepStrictEqual(repliesTo(stopId), ['Carried out: /answer stop.']);
   assert.deepStrictEqual([decisions(w), merges(w).length], [[['stop', 'maintainer']], 0]);
 });
 

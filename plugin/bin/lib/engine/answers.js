@@ -211,6 +211,10 @@ function interruptedCarry(s, all, mine, answers, extraCarried = []) {
   return null;
 }
 
+// -> the reply key of a refusal of `c`, `again` being the read's interrupted carry (or null): `c{id}`, or `c{id}-refused`
+// for an interrupted carry, whose `c{id}` already holds the carried reply that a kill cut off before its move.
+const refusalKey = (c, again) => (again && again.id === c.id ? `c${c.id}-refused` : `c${c.id}`);
+
 // -> the replies to the other answers of a read, `found` (oldest first) being its answers and `at` the one carried out:
 // `superseded` tells each older one a later answer replaced it, `already` tells each newer one (only after an interrupted
 // carry) that the question was answered.
@@ -396,8 +400,10 @@ async function carry(s, cp, { tripBack, materialOf }) {
   // past the newest comment of the read, for replied(): the other answers in it were replied to by it
   const id = batch[batch.length - 1].id;
   const fresh = checkpoint.readCheckpoint(s.itemDir);
-  // a refusal leaves the question open: the newer answers are not replied to, and lastAnswer at this one reads them next
-  const refuse = (text) => { reply(`c${c.id}`, text); superseded(); };
+  // a refusal leaves the question open: the newer answers are not replied to, and lastAnswer at this one reads them next.
+  // An interrupted carry's answer already holds its carried reply under `c{id}`, which would swallow the refusal, so the
+  // refusal of its re-run takes its own key and is posted beside it.
+  const refuse = (text) => { reply(refusalKey(c, again), text); superseded(); };
   const opts = { id, self: c.id, note: parsed.note, where, tripBack, materialOf, replied, refuse };
   if (parsed.word === 'stop') { replied(); s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }); }
   if (parsed.word === 'change') return carryChange(s, fresh, opts);
@@ -425,4 +431,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies };
+module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey };
