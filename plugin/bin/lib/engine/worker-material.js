@@ -4,8 +4,10 @@
 //
 // Material is an object by kind (the kinds of the step's `material` in the process data). A value is a string, or an
 // array of strings and `{ read, text }` documents. A cut kind is cut to its last `limit` characters after a first line
-// saying how much was cut; any other kind over its limit refuses the visit before a worker starts.
+// saying how much was cut (a `failing-output` that holds failure blocks is cut to those blocks first, then the tail);
+// any other kind over its limit refuses the visit before a worker starts.
 const files = require('./files');
+const { leadWithFailures } = require('./failing-output');
 
 // Kinds that are cut, not refused: the end of a failing output or of an earlier try is what matters. A kind is cut only
 // where the step has a limit for it.
@@ -32,10 +34,18 @@ function checkLimits(material, limits) {
   return { ok: over.length === 0, over };
 }
 
-// A cut kind as its last `limit` characters under a first line that says how many were cut.
+// A cut kind as its last `limit` characters under a first line that says how many were cut; a `failing-output` with a
+// failure block keeps its failure blocks first (failing-output.js), and with none is cut like any other kind.
 function cutTail(kind, value, limit) {
   const text = itemsOf(value).map(textOf).join('\n\n');
   if (text.length <= limit) return { text, size: text.length };
+  if (kind === 'failing-output') {
+    let led = null;
+    try {
+      led = leadWithFailures(text, limit);
+    } catch { /* the lead is a help: the tail cut below stands in */ }
+    if (led !== null) return { text: led, size: led.length };
+  }
   const tail = text.slice(-limit);
   return { text: `[${kind}: the first ${text.length - limit} characters are cut; the last ${limit} follow]\n${tail}`, size: tail.length };
 }
