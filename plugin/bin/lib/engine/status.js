@@ -27,6 +27,7 @@ const USAGE_STATUS = 'usage: engine status';
 const PLUGIN_JSON = path.join(__dirname, '..', '..', '..', '.claude-plugin', 'plugin.json');
 const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', implement: 'build · implement', checks: 'build · commit', test: 'test · affected', review: 'review · read', route: 'review · read', open: 'merge · open', ci: 'merge · ci', facts: 'merge · facts', land: 'merge · land', 'clean-up': 'merge · clean-up' });
 const NONE = '  (none)';
+const NOT_RECORDED = " (no running engine has recorded how it picks accounts; judged by this terminal's PATH)";
 const SECTIONS = Object.freeze({
   working: 'working',
   tokens: 'waiting for tokens',
@@ -168,9 +169,13 @@ function identityLines({ dir, now, repos, host, source, login, keychainHolds, te
 }
 
 // -> { lines, code }: code 1 when something could not be read. `identity`: identityLines' answer, when the caller has one.
-function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine, proc, identity: ident = null, picked = false }) {
+function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine, proc, identity: ident = null, picked: ownPicked = false }) {
   const account = events.accountName(env);
   const live = engineRunning({ dir, bootId, alive, now });
+  // a running engine's own record of how it picks accounts (#6561) beats this terminal's verdict (`ownPicked`); with none,
+  // the terminal's verdict stands and the header says so
+  const recorded = live.accounts;
+  const picked = recorded ? recorded.picked : ownPicked;
   // `picked`: the account is chosen per step (cc-router), so the allowance file is not read
   const allowance = picked ? null : readAllowance({ dir, now, account });
   const room = allowance && allowance.ok ? roomFor(allowance.file) : { ok: false };
@@ -178,17 +183,19 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   // the newest `started` event carries the account its step's worker ran under, for every item, including a step whose
   // checkpoint worker record is already cleared
   const lastStarted = log.filter((e) => e.kind === 'started').pop();
+  const accountSegment = picked
+    ? [`account picked per step · last step: ${lastStarted && typeof lastStarted.account === 'string' ? collapse(lastStarted.account, 60) : 'none yet'}`]
+    : [
+      `account ${collapse(account.name, 60)}`,
+      allowance.ok
+        ? `room above your reserve: ${points(allowance.file.weeklyLeft - allowance.file.reserve.weekly)} weekly points, ${points(allowance.file.fiveHourLeft - allowance.file.reserve.fiveHour)} five-hour points`
+        : 'room above your reserve: unknown',
+    ];
+  if (!recorded) accountSegment[accountSegment.length - 1] += NOT_RECORDED;
   const header = [
     `engine ${version()}`,
     live.running ? `running since ${hhmm(live.owner && live.owner.since)}${live.silentSince ? `, silent since ${hhmm(live.silentSince)}` : ''}` : 'not running',
-    ...(picked
-      ? [`account picked per step · last step: ${lastStarted && typeof lastStarted.account === 'string' ? collapse(lastStarted.account, 60) : 'none yet'}`]
-      : [
-        `account ${collapse(account.name, 60)}`,
-        allowance.ok
-          ? `room above your reserve: ${points(allowance.file.weeklyLeft - allowance.file.reserve.weekly)} weekly points, ${points(allowance.file.fiveHourLeft - allowance.file.reserve.fiveHour)} five-hour points`
-          : 'room above your reserve: unknown',
-      ]),
+    ...accountSegment,
   ].join(' · ');
 
   const repos = paths.readRepositories(dir);

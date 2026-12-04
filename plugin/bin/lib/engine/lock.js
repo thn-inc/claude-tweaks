@@ -1,6 +1,6 @@
 'use strict';
 // The engine's machine lock (#6384): exactly one engine process per machine. Contract:
-//  - `lock` holds {pid, bootId, since, nonce}. An absent lock is taken by writing a temporary file and hard-linking it
+//  - `lock` holds {pid, bootId, since, nonce}, and {accounts} after them when the engine recorded how it picks accounts. An absent lock is taken by writing a temporary file and hard-linking it
 //    to `lock` (EEXIST: lost), so no reader ever sees an empty lock.
 //  - A stale lock (its pid not alive, another boot id, or text that does not parse) is taken over by name: the
 //    contender creates `lock.take-{hash of the exact stale text}` exclusively. When that name exists and its owner is
@@ -106,6 +106,15 @@ function readMachineId(dir) {
 
 const ownerView = (o) => (o ? { pid: o.pid, bootId: o.bootId, since: o.since } : { pid: null, bootId: null, since: null });
 
+// The engine's recorded account choice (#6561): { picked: false } or { picked: true, ccRouter: non-empty string }, nothing
+// else. Anything else counts as unrecorded, for the writer (acquire) and the reader (engineRunning) alike.
+function validAccounts(v) {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
+  const keys = Object.keys(v);
+  if (v.picked === false) return keys.length === 1;
+  return v.picked === true && keys.length === 2 && typeof v.ccRouter === 'string' && v.ccRouter !== '';
+}
+
 function readLock(dir) {
   const file = lockFile(dir);
   const type = files.refuseLink(file);
@@ -124,7 +133,7 @@ function isStale(text, { bootId: boot, alive }) {
 }
 
 // -> { held: true, nonce } | { held: false, owner: { pid, bootId, since } }
-function acquire({ dir, pid, bootId: boot, alive, now }) {
+function acquire({ dir, pid, bootId: boot, alive, now, accounts }) {
   if (boot !== null && typeof boot !== 'string') {
     // JSON drops an undefined field, and parseOwner rejects a lock without one: every later contender would take it over.
     const err = new Error('acquire needs a string boot id, or null when none can be read');
@@ -133,7 +142,7 @@ function acquire({ dir, pid, bootId: boot, alive, now }) {
   }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const nonce = files.hex(8);
-  const mine = JSON.stringify({ pid, bootId: boot, since: files.isoOf(now), nonce });
+  const mine = JSON.stringify({ pid, bootId: boot, since: files.isoOf(now), nonce, ...(validAccounts(accounts) ? { accounts } : {}) });
   let lost = null;
   for (let attempt = 0; attempt < ACQUIRE_ATTEMPTS; attempt++) {
     files.refuseLink(lockFile(dir));
@@ -282,4 +291,4 @@ function takeRequests({ dir, save }) {
   return out;
 }
 
-module.exports = { engineDir, bootId, sameBoot, machineId, readMachineId, createExclusive, acquire, release, writeRequest, pendingRequests, takeRequests, parseOwner, TAKE_CHAIN_LIMIT };
+module.exports = { engineDir, bootId, sameBoot, machineId, readMachineId, createExclusive, acquire, validAccounts, release, writeRequest, pendingRequests, takeRequests, parseOwner, TAKE_CHAIN_LIMIT };
