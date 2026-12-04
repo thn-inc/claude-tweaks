@@ -94,6 +94,23 @@ test('AC3.1, AC3.2, AC3.3, AC3.4, AC3.5, AC3.6, AC3.7, AC3.8: each refusal of th
   }
 });
 
+test('AC2.1, AC2.2: on win32 a 0o644 token file is used, its mode bits say nothing; off win32 the same file is refused for its mode; on win32 a malformed one is still refused as unparseable', () => {
+  const dir = hubDir();
+  writeToken(dir, undefined, { mode: 0o644 });
+  const win = ask(dir, { platform: 'win32' });
+  assert.strictEqual(win.none, undefined, win.none && win.none.text);
+  assert.strictEqual(win.token, TOKEN);
+  assert.strictEqual(win.login, 'example-app[bot]');
+  for (const platform of ['darwin', 'linux']) {
+    const r = ask(dir, { platform });
+    assert.strictEqual(r.none.reason, 'mode', platform);
+    assert.strictEqual(r.none.text, `the GitHub token file for ${REPO} cannot be used: other users can read it. cc-router's agent replaces it on its next pass.`);
+  }
+  // the skip falls through to the other checks: a world-readable file that does not parse is still refused on win32
+  writeToken(dir, null, { mode: 0o644, text: '{' });
+  assert.strictEqual(ask(dir, { platform: 'win32' }).none.reason, 'unparseable');
+});
+
 test('beyond names several permissions with "are not among the six"', () => {
   const dir = hubDir();
   writeToken(dir, (o) => ({ ...o, permissions: { ...o.permissions, administration: 'write', members: 'read' } }));
