@@ -431,6 +431,33 @@ test('#6577: past the cwd cap, a checkout under an engine .claude-tweaks is not 
   assertDenied(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p .claude-tweaks/pipelines/2026-x`, repo), runDir: null, runState: null, cwd: repo }));
 });
 
+// #6577: the anchor is spelled as the session's cwd spells it, so a cwd reached through a symlink
+// (a link to the scratch parent) is anchored too; and with no repo at the cwd there is no anchor,
+// so the whole path seeds the trail and the checkout-relative target is still denied.
+test('#6577: past the cwd cap, a checkout reached through a symlink is anchored too', {
+  skip: process.platform === 'win32' && 'win32: symlink creation needs a privilege',
+}, () => {
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-6577-')));
+  ENGINE_SCRATCH_6577.push(scratch);
+  const repo = path.join(scratch, '.claude-tweaks', 'engine', 'items', 'i', 'repo');
+  fs.mkdirSync(repo, { recursive: true });
+  fixtureGit(['-C', repo, 'init', '-q']);
+  fixtureGit(['-C', repo, 'commit', '--allow-empty', '-m', 'init', '-q']);
+  // The link sits inside `.claude-tweaks`, so the spelled cwd still names it (a link above it would hide it).
+  const link = path.join(scratch, '.claude-tweaks', 'lnk');
+  fs.symlinkSync(path.join(scratch, '.claude-tweaks', 'engine', 'items'), link);
+  const viaLink = path.join(link, 'i', 'repo');
+  assertAllowed(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p pipelines/2026-x`, viaLink), runDir: null, runState: null, cwd: viaLink }));
+  assertDenied(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p .claude-tweaks/pipelines/2026-x`, viaLink), runDir: null, runState: null, cwd: viaLink }));
+});
+test('#6577: past the cwd cap, a cwd outside any repo has no anchor and keeps the deny', () => {
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-6577-')));
+  ENGINE_SCRATCH_6577.push(scratch);
+  const dir = path.join(scratch, '.claude-tweaks', 'engine', 'items', 'i', 'plain');
+  fs.mkdirSync(dir, { recursive: true });
+  assertDenied(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p pipelines/2026-x`, dir), runDir: null, runState: null, cwd: dir }));
+});
+
 // #4303: the guard skips git for a candidate whose real path names no `.claude-tweaks/pipelines`
 // segment, so the segment is read off the real path, through any link, never the text. With wt2/p a
 // link to wt2/.claude-tweaks/pipelines, `mkdir -p wt2/p/2026-x`: bash 3.2 and 5 create the run dir

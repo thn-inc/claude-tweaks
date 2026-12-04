@@ -3027,7 +3027,7 @@ function forEachShellSegment(command, cwd, handler, opts = {}) {
     const spelled = (x) => {
       if (typeof root === 'string' && root && pi.isAbsolute(root) && pi.isAbsolute(x)) {
         const below = pi.relative(root, x);
-        if (below === '' || (!below.startsWith('..') && !pi.isAbsolute(below))) return spellTrail(below, 0);
+        if (below === '' || (below !== '..' && !below.startsWith('..' + pi.sep) && !pi.isAbsolute(below))) return spellTrail(below, 0);
       }
       return spellTrail(x, 0);
     };

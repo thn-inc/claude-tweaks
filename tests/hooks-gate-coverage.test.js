@@ -3368,6 +3368,8 @@ test('#4303: an & inside a top-level backtick does not undo the outer cd', () =>
       assert.deepStrictEqual(lostRels(`${past}mkdir pipelines/2026-x`, path.join(repo, '.claude-tweaks'), engine), ['.claude-tweaks/pipelines/2026-x']);
       assert.deepStrictEqual(lostRels(`${past}mkdir pipelines/2026-x`, path.resolve('/h/.claude-tweaks'), engine), ['.claude-tweaks/pipelines/2026-x']);
       assert.deepStrictEqual(lostRels(`${past}mkdir pipelines/2026-x`, repo, { overflowCwd: '/main' }), ['.claude-tweaks/pipelines/2026-x']);
+      // A child directory named `..foo` is below the root, not outside it.
+      assert.deepStrictEqual(lostRels(`${past}mkdir pipelines/2026-x`, path.join(repo, '..foo'), engine), ['pipelines/2026-x']);
     });
     // #4303: a collapse that drops a cwd the walk could not read (`cd $(x)` leaves it unknown) drops it
     // as base d9aa6b82d's collapse did: the readings are base's own (from the overflow cwd and the

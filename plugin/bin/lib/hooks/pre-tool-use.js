@@ -788,6 +788,16 @@ function checkPipelineShadowGuard(ctx, deps = {}) {
         if (anchor === undefined) {
           const info = ctx.cwd ? wtDetect.repoInfo(ctx.cwd, {}, { env: ctx.env }) : null;
           anchor = info && !info.indeterminate && info.repoRoot ? info.repoRoot : null;
+          // Spell the root as the walk spells its cwds: climb from ctx.cwd as many components as its
+          // real path lies below the repo's root, so a symlinked or differently-cased cwd still lies
+          // under the anchor. Any failure keeps the root as repoInfo spelled it.
+          try {
+            const real = anchor &&canonicalRealpath(ctx.cwd);
+            const below = real ? path.relative(anchor, real) : null;
+            if (below !== null && below !== '..' && !below.startsWith('..' + path.sep) && !path.isAbsolute(below)) {
+              anchor = path.resolve(ctx.cwd, ...(below ? below.split(path.sep).map(() => '..') : []));
+            }
+          } catch { /* keep repoInfo's spelling */ }
         }
         return anchor;
       },
