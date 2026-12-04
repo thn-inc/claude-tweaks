@@ -357,6 +357,15 @@ test('queued: another item in the repository that is neither held nor tested nor
   assert.deepStrictEqual(eventLines(w), []);
 });
 
+test('AC9: an item waiting on a red base keeps the rest of its repository queued', () => {
+  const w = world();
+  seedItem(w, 61, { ends: [], last: { station: 'build', step: 'commit', try: 1 }, baseRed: { base: 'a'.repeat(40), command: 'npm test' } });
+  const r = run(w);
+  assert.deepStrictEqual([r.ok, r.queued], [false, true], JSON.stringify(r));
+  assert.match(r.text, /acme\/widgets#61 is being worked/);
+  assert.deepStrictEqual(eventLines(w), []);
+});
+
 test('allowance: no-allowance for a missing, stale or other-account file; tokens when short of the reserve; nothing overrides a missing file', () => {
   const file = (w, extra) => fs.writeFileSync(path.join(w.dir, 'allowance.json'), JSON.stringify({ v: 1, account: 'primary', weeklyLeft: 50, fiveHourLeft: 40, reserve: { weekly: 10, fiveHour: 10 }, readAt: new Date(NOW.getTime() - 60000).toISOString(), ...extra }));
   let w = world();
