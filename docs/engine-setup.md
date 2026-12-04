@@ -223,7 +223,7 @@ The engine looks for `cc-router` once, at its start. Installing it while the eng
 
 Without `cc-router`, workers run under the account the engine was started under, and the `allowance.json` check applies as before.
 
-`engine status` says `account picked per step · last step: {account}` on the first path, judged by `cc-router` on the status command's own `PATH`. The account is the one the newest `started` event in `events.jsonl` carries, or `none yet` when no step has started.
+`engine status` says `account picked per step · last step: {account}` when the running engine picks accounts per step. The engine records how it picks accounts in its lock file when it starts, and `engine status` and `engine check #N` follow that record, whatever their own `PATH` holds. When no engine is running, or the running one recorded nothing (an older engine), they judge by `cc-router` on their own `PATH`, and `engine status` adds `(no running engine has recorded how it picks accounts; judged by this terminal's PATH)`. The account is the one the newest `started` event in `events.jsonl` carries, or `none yet` when no step has started.
 
 ## The first day
 

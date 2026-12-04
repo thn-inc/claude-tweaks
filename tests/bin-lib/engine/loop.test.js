@@ -616,6 +616,19 @@ test('AC1.1: with engine: off the loop takes no new item and still carries out t
   assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released');
 });
 
+test('engine run writes the process\'s account-pick choice into the lock', async (t) => {
+  for (const [extra, want] of [
+    [{ makePicker: () => ({ pick: () => null, ccRouter: '/opt/bin/cc-router' }) }, { picked: true, ccRouter: '/opt/bin/cc-router' }],
+    [{}, { picked: false }],
+  ]) {
+    const w = loopWorld(t, { granted: false });
+    let seen = null;
+    const c = loopCli(w, { ...extra, onSleep: () => { seen = JSON.parse(fs.readFileSync(path.join(w.dir, 'lock'), 'utf8')).accounts; return 'stop'; } });
+    assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+    assert.deepStrictEqual(seen, want, 'the lock was never read while the engine held it');
+  }
+});
+
 test('AC2.1: with five questions open in a repository the loop admits nothing there and admits in another repository', async (t) => {
   const w = loopWorld(t, { granted: false }, [W.SLUG, OTHER]);
   const held = [7, 11, 12, 13, 14];

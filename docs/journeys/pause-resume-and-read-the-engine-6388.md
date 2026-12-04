@@ -7,6 +7,7 @@ files:
   - plugin/bin/lib/engine/check.js
   - plugin/bin/lib/engine/end.js
   - plugin/bin/lib/engine/liveness.js
+  - plugin/bin/lib/engine/lock.js
   - plugin/bin/lib/engine/run-item.js
   - tests/bin-lib/engine/pause.test.js
   - tests/bin-lib/engine/status.test.js
@@ -28,7 +29,7 @@ files:
 - **Should feel:** like reading a ward board. Each item sits under exactly one heading, and the floor says why nothing starts before the maintainer has to ask.
 - **Should understand:**
   - A repository with no token also gets its `setup: ...` line, and no GitHub read is made for it. With neither the hub chosen nor a keychain item, `status` prints the first screen (`engine: no GitHub identity on this machine ...`) and exits 1.
-  - When `cc-router` is on the status command's `PATH`, `account {name} · room above your reserve: ...` becomes `account picked per step · last step: {account}` (`none yet` before any step has started). There is then no allowance room segment and no allowance floor line (`run-the-engine-across-accounts-with-cc-router-6556.md`, step 5).
+  - `status` follows the choice the running engine recorded at start. When that engine picks accounts with `cc-router` (or, when no running engine has recorded a choice, when `cc-router` is on the status command's own `PATH`), `account {name} · room above your reserve: ...` becomes `account picked per step · last step: {account}` (`none yet` before any step has started). There is then no allowance room segment and no allowance floor line (`run-the-engine-across-accounts-with-cc-router-6556.md`, step 5). Whenever no running engine has recorded a choice, in either header form, the header's last segment adds `(no running engine has recorded how it picks accounts; judged by this terminal's PATH)`.
   - `status` never starts, stops, writes or creates anything. It works with no engine running and before the machine was ever set up.
   - A claim it cannot read is listed with the error and the command exits 1, so the list is never silently short.
   - The answers that wait (`· 1 answer waits` on the pause line, `1 answer waits on #N` beside `no engine is running on this machine`) are counted by reading each held item's issue on GitHub, so an admin's `/answer` posted while no engine runs is counted. An issue that cannot be read is named on a line of its own, `answers on {owner/name} #N could not be read ({error}); they are not counted`, and the command exits 1.
@@ -69,6 +70,7 @@ files:
 - **Should understand:**
   - The card, the convention documents and the policy are read from main on GitHub, so an edit in the checkout changes nothing until it is merged.
   - A refused or unmended issue exits 1. One that would be taken (now or later) exits 0.
+  - Whether `engine check #N` names an allowance wait (`it waits for room`) follows the running engine's recorded account-pick choice. Only when no engine is running, or the running one recorded nothing, does it judge from `cc-router` on its own `PATH`.
   - `engine check` (the repository form, not `#N`) prints the identity block before its rows: the `github:` line, then what the engine's login reaches and may write, and whether a test command could read its token (`check-who-the-engine-is-in-a-repository-6458.md`). A `FAILED:`, `could not be read:` or `could not be tried` line there exits 1 whatever the rows say.
 - **Red flags:**
   - `check` claiming, labelling or commenting on anything.
@@ -90,3 +92,4 @@ files:
 - Updated at wrap-up of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run` and the liveness file: step 1 shows `silent since`, and step 2 says the loop waits on a pause instead of exiting.
 - Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`), which added `engine check`'s identity block: step 4 says it comes before the rows and how its lines change the exit code.
 - Updated during the build of #6556 (run `2026-12-03T205320-spec-6556`): step 1 says the header names the last step's account when `cc-router` is on the `PATH`.
+- Updated during the build of #6561 (run `2026-12-04T170457-spec-6561`): step 1's account segment and step 4's allowance judgment follow the running engine's recorded account-pick choice, with the header's fallback note when none is recorded.

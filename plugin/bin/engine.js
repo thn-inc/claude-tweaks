@@ -167,7 +167,7 @@ async function once(args, deps) {
 
   const bootNow = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
   const boot = bootNow === undefined ? null : bootNow;
-  const take = () => lock.acquire({ dir, pid: deps.pid, bootId: boot, alive: deps.alive, now: deps.now });
+  const take = () => lock.acquire({ dir, pid: deps.pid, bootId: boot, alive: deps.alive, now: deps.now, accounts: accountPick.accountsOf(deps.picker) });
   let held;
   try {
     held = take();
@@ -540,7 +540,9 @@ async function checkVerb(args, deps) {
   }
   if (number !== null) {
     const proc = shapes.loadProcess();
-    const result = checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), proc, checkAllowance: !deps.picker });
+    // the running engine's recorded choice of how it picks accounts wins over this terminal's own picker (#6561)
+    const recorded = liveness.engineRunning({ dir, bootId: bootOrNull(deps), alive: deps.alive }).accounts;
+    const result = checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), proc, checkAllowance: !(recorded ? recorded.picked : Boolean(deps.picker)) });
     for (const line of result.lines) out(line);
     return result.code;
   }
