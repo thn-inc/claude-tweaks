@@ -27,10 +27,10 @@ files:
 
 ### 2. Read the CI verdict
 - **URL:** `verify.js` stdout and `{git-dir}/claude-tweaks-verify/report.json`
-- **Action:** The runner waits for the declared job on HEAD, polling, and writes the job's log into `tests.log`. A green job passes. A red job fails with the failing region taken from the CI log; under `--baseline`, only the failing files re-run locally at the fork point and in isolation.
-- **Should feel:** The same table and the same failing region as a local run, only faster.
-- **Should understand:** `types`/`lint` still run here. The CI pass is ubuntu on Node 20: it does not cover macOS, Node 22 or Windows (`windows-regression.yml` still checks Windows after merge).
-- **Red flags:** a red CI run reported as a pass with no `Baseline: adjudicated` line; a CI run on a different sha than HEAD being used.
+- **Action:** The runner waits for the declared job on HEAD, polling, and writes the job's log into `tests.log`. A green job passes. A red job fails with the failing region taken from the CI log; under `--baseline`, only the failing files re-run locally at the fork point and in isolation. In a project that declares the top-level `"ciSkipped": "not-needed"`, a declared job CI skipped by its own change detection is a verdict too: stdout prints `CI: {suite} — not needed per {workflow} / {job} run {id} on HEAD (skipped, {url})`, the table's Summary reads `not needed: CI skipped the job`, and the suite does not run here.
+- **Should feel:** The same table and the same failing region as a local run, only faster. A change CI ruled out of the suite costs this machine nothing.
+- **Should understand:** `types`/`lint` still run here. The CI pass is ubuntu on Node 20: it does not cover macOS, Node 22 or Windows (`windows-regression.yml` still checks Windows after merge). A skip is a verdict only in a pull request run that concluded `success`, on a PR that is not a draft, created at or after the PR was last marked ready; any other skip is not a verdict, and the fallback reason says which condition failed: `ci-job-skipped-on-draft`, `ci-job-skipped-before-ready` or plain `ci-job-skipped` (`plugin/skills/test/ci-source.md`'s A job CI skipped). A matrix job skipped by a job-level `if:` is listed under its template name (`Test (${{ matrix.package }})`) and still counts as the declared job.
+- **Red flags:** a red CI run reported as a pass with no `Baseline: adjudicated` line; a CI run on a different sha than HEAD being used; a `not needed per` line on a draft PR, or in a project whose declaration has no `ciSkipped` key; a skipped matrix job reported as `ci-job-not-found`.
 
 ### 3. The next gate trusts the stamp
 - **URL:** `verify.js --stamp-status`; `plugin/bin/lib/dispatch/artifact-verdict.js`'s `deriveTestVerdict({ stampPath })`
@@ -46,4 +46,5 @@ files:
 - Updated during `/claude-tweaks:build` of #5437: step 1 notes that a timed-out `gh` read is retried before the suite falls back to a local run.
 - Updated during `/claude-tweaks:build` of #5800: step 1 notes that an unpushed HEAD exits 3 under any declaration (push and re-run) and that every other local fallback is announced on stderr before the local run starts.
 - Updated during `/claude-tweaks:build` of #5234: a tree dirty only in inert paths (declared `generated`, or a first matching rule running no checks) still takes CI's verdict and announces it with `CI: tree dirty only in inert paths (…) — taking CI verdicts on HEAD`; the stamp still records the tree as dirty unless every dirty path is `generated`.
+- Updated during `/claude-tweaks:build` of #6607: step 2 covers a job CI skipped as not needed (the opt-in `ciSkipped` key and its `not needed per` line), the skip reasons that are not a verdict, and a skipped matrix job listed under its template name; step 1 names the draft skip's reason `ci-job-skipped-on-draft`.
 - Related: `docs/journeys/get-one-full-suite-run-on-a-docs-touching-build-3060.md` (Common Step 5's run-once rule), `docs/journeys/declare-a-verify-scope-1924.md` (the declaration).
