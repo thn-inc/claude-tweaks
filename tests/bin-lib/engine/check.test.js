@@ -15,6 +15,7 @@ const engine = require(path.join(BIN, 'engine.js'));
 const check = require(path.join(LIB, 'engine', 'check'));
 const issuesModule = require(path.join(LIB, 'engine', 'issues'));
 const claim = require(path.join(LIB, 'engine', 'claim'));
+const lock = require(path.join(LIB, 'engine', 'lock'));
 const paths = require(path.join(LIB, 'engine', 'paths'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
@@ -405,6 +406,48 @@ test('engine check #N: with a picker the allowance is not read: an allowance at 
     if (expected) assert.deepStrictEqual(r.lines, [expected], label);
     else assert.match(r.lines[0], /would be taken · it waits for room/, label);
     assert.strictEqual(r.code, 0);
+  }
+});
+
+// A running engine's lock with the account-pick record it wrote at start (#6561); its pid is alive in the world.
+const runningEngine = (w, accounts) => {
+  assert.ok(lock.acquire({ dir: w.dir, pid: 777, bootId: 'boot-A', alive: () => false, now: () => new Date(w.now), accounts }).held);
+  w.alivePids.add(777);
+};
+const PICKER = { pick: () => ({ account: 'a1', configDir: '/nowhere' }) }; // a fake: never the real cc-router
+
+test('AC5.1: engine check #N follows the running engine\'s recorded choice', async (t) => {
+  for (const [accounts, extra, expected] of [
+    [{ picked: true, ccRouter: '/opt/bin/cc-router' }, {}, `${SLUG} #7: would be taken`],
+    [{ picked: false }, { picker: PICKER }, /would be taken · it waits for room/],
+  ]) {
+    const { w, f } = fixture(t, { issues: [goodIssue()], bodyless: false });
+    w.allowance({ weeklyLeft: 5 });
+    runningEngine(w, accounts);
+    const r = await runCli(w, f, ['check', '#7'], extra);
+    if (typeof expected === 'string') assert.deepStrictEqual(r.lines, [expected]);
+    else assert.match(r.lines[0], expected);
+    assert.strictEqual(r.code, 0);
+  }
+});
+
+test('AC5.1: engine check #N with no engine running keeps its own picker\'s verdict', async (t) => {
+  for (const [extra, expected] of [[{ picker: PICKER }, `${SLUG} #7: would be taken`], [{}, null]]) {
+    const { w, f } = fixture(t, { issues: [goodIssue()], bodyless: false });
+    w.allowance({ weeklyLeft: 5 });
+    const r = await runCli(w, f, ['check', '#7'], extra);
+    if (expected) assert.deepStrictEqual(r.lines, [expected]);
+    else assert.match(r.lines[0], /would be taken · it waits for room/);
+  }
+});
+
+test('AC3.1: the recorded cc-router path reaches no engine check line', async (t) => {
+  const { w, f } = fixture(t, { issues: [goodIssue()], bodyless: false });
+  runningEngine(w, { picked: true, ccRouter: '/opt/bin/unique-cc-router-path' });
+  for (const args of [['check', '#7'], ['check']]) {
+    const r = await runCli(w, f, args);
+    assert.ok(r.lines.length > 0);
+    for (const line of r.lines) assert.ok(!line.includes('unique-cc-router-path'), line);
   }
 });
 
