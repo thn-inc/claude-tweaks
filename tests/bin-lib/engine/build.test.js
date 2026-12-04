@@ -22,7 +22,7 @@ const POSIX = { skip: process.platform === 'win32' && 'the launcher\'s sandbox p
 const PROC = loadProcess();
 const STEP = workerSteps(PROC).get('build.implement');
 const EXAMPLE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'checkpoint.json'), 'utf8'));
-const BRIEF = fs.readFileSync(path.join(BRIEFS_DIR, 'implement.md'), 'utf8');
+const BRIEF = readText(path.join(BRIEFS_DIR, 'implement.md'));
 const REPO_CARD = parseProjectCard(readText(path.join(__dirname, '..', '..', '..', '.claude-tweaks', 'project-card.yml')));
 const CARD_FILE = 'HANDOFF-CARD.txt';
 const SKILL_DOC = 'docs/workers/skill-text.md';
@@ -252,13 +252,24 @@ test('AC1.1: the rendered brief for this repository\'s card holds every Delivera
 });
 
 // The brief's Bash line and workerSettings' Bash rules are twins: full equality, both ways.
+// The line's list (between "Bash runs only " and ", each alone in its call") is closed: every item is
+// "the test command", "git <verb>", or another program, which lands in `other` and fails the pin unless
+// an allow rule names the same program. The brief has one phrase for both test-command rules.
 function bashShapeOfBrief(brief) {
   const line = brief.split('\n').find((l) => l.startsWith('- Bash runs only '));
   assert.ok(line, 'the brief has a line starting "- Bash runs only "');
-  const named = line.includes('the test command');
-  // other: [] — a non-git program named in the brief's Bash line with no allow rule is not detected (the pin
-  // catches an allow rule with no brief line, one direction only): parsing free prose for program names is unreliable.
-  return { testBare: named, testOperands: named, git: [...line.matchAll(/\bgit ([a-z][a-z-]*)/g)].map((m) => m[1]).sort(), other: [] };
+  const list = /^- Bash runs only (.+?), each alone in its call/.exec(line);
+  assert.ok(list, 'the brief\'s Bash line ends its list with ", each alone in its call"');
+  const shape = { testBare: false, testOperands: false, git: [], other: [] };
+  for (const item of list[1].split(/, | and /)) {
+    const verb = /^git ([a-z][a-z-]*)$/.exec(item);
+    if (item === 'the test command') shape.testBare = shape.testOperands = true;
+    else if (verb) shape.git.push(verb[1]);
+    else shape.other.push(item);
+  }
+  shape.git.sort();
+  shape.other.sort();
+  return shape;
 }
 function bashShapeOfAllow(allow, testCommand) {
   const shape = { testBare: false, testOperands: false, git: [], other: [] };
@@ -267,9 +278,10 @@ function bashShapeOfAllow(allow, testCommand) {
     if (rule === `Bash(${testCommand})`) shape.testBare = true;
     else if (rule === `Bash(${testCommand} *)`) shape.testOperands = true;
     else if (verb) shape.git.push(verb[1]);
-    else shape.other.push(rule);
+    else shape.other.push(/^Bash\((.*?)(?: \*)?\)$/.exec(rule)[1]);
   }
   shape.git.sort();
+  shape.other = [...new Set(shape.other)].sort();
   return shape;
 }
 function assertBriefMatchesAllow(brief, allow, testCommand) {
@@ -284,16 +296,21 @@ test('AC2.1: the brief\'s Bash line matches the Build worker\'s allow list for t
 test('AC2.1 go-red: a new allow rule with no brief line, or a brief line with no rule, fails the pin', () => {
   const cmd = REPO_CARD.tests.affected;
   const allow = engineAllow(cmd);
-  assert.throws(() => assertBriefMatchesAllow(BRIEF, [...allow, 'Bash(git blame *)'], cmd));
-  assert.throws(() => assertBriefMatchesAllow(BRIEF, [...allow, 'Bash(npm run lint *)'], cmd));
-  assert.throws(() => assertBriefMatchesAllow(BRIEF.replace('git show and ', ''), allow, cmd));
-  assert.throws(() => assertBriefMatchesAllow(BRIEF, allow.filter((r) => !r.startsWith(`Bash(${cmd}`)), cmd));
-  assert.throws(() => assertBriefMatchesAllow(BRIEF.replace(/^- Bash runs only .*\n/m, ''), allow, cmd));
-  assert.throws(() => assertBriefMatchesAllow(BRIEF, allow.filter((r) => r !== `Bash(${cmd} *)`), cmd));
-  assert.throws(() => assertBriefMatchesAllow(BRIEF, allow.filter((r) => r !== `Bash(${cmd})`), cmd));
+  const fails = (brief, rules) => assert.throws(() => assertBriefMatchesAllow(brief, rules, cmd), assert.AssertionError);
+  fails(BRIEF, [...allow, 'Bash(git blame *)']);
+  fails(BRIEF, [...allow, 'Bash(npm run lint *)']);
+  fails(BRIEF.replace('git show and ', ''), allow);
+  fails(BRIEF, allow.filter((r) => !r.startsWith(`Bash(${cmd}`)));
+  fails(BRIEF.replace(/^- Bash runs only .*\n/m, ''), allow);
+  fails(BRIEF, allow.filter((r) => r !== `Bash(${cmd} *)`));
+  fails(BRIEF, allow.filter((r) => r !== `Bash(${cmd})`));
   const noTest = BRIEF.replace('- Bash runs only the test command and ', '- Bash runs only ');
   assert.notStrictEqual(noTest, BRIEF);
-  assert.throws(() => assertBriefMatchesAllow(noTest, allow, cmd));
+  fails(noTest, allow);
+  const lint = BRIEF.replace('git show and ', 'git show, npm run lint and ');
+  assert.notStrictEqual(lint, BRIEF);
+  fails(lint, allow);
+  assertBriefMatchesAllow(lint, [...allow, 'Bash(npm run lint *)'], cmd);
 });
 
 // ---- the card ----
