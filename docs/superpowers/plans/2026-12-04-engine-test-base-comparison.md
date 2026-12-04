@@ -49,7 +49,7 @@ Waived plugin/bin/lib/engine/merge.js: read only. Task 5 calls `conflictTrip(s, 
 | AC7.1, AC7.2, AC7.3 | Task 5 `AC7: main not moved — tested again on the same commit; a second red waits with no base run` |
 | AC8.1 | Task 5 `AC8: an update that conflicts takes the conflict trip` |
 | AC9.1 | Task 6 `AC9: an item waiting on a red base keeps the rest of its repository queued` |
-| AC10.1, AC10.2, AC10.3 | Task 6 `a kill during the base run repeats Test on the item's commit`; Task 5 `a kill after the update push takes the pushed merge on` |
+| AC10.1, AC10.2, AC10.3 | Task 6 `AC10: a kill at each write and process start of the comparison resumes into a repeated Test with no trip`, `a kill during the base run repeats Test on the item's commit`; Task 5 `a kill between beforePush and the push merges again and pushes once`, `a base run killed while baseRed is set leaves no detached copy for the update`, `a kill after the update push takes the pushed merge on` |
 | AC11.1, AC11.2, AC11.3 | Task 1 `project card: tests.baseline is optional and must be a string`, `setup: a tests.baseline outside the allowed characters waits` |
 | AC12.1 | Task 6 `engine-files-doc.test.js` path list, and Task 1's doc paragraph |
 | AC12.2 | `/build` Common Step 5's verification (the full suite); not a task step |
@@ -132,7 +132,7 @@ git commit -m "Add the optional tests.baseline card key — the command the Test
   - `MAX_PER_REPO = 20`
 
   where `key` is `{repo, base, command, version}`.
-- Produces, from `files.js`: `engineVersion() -> string`, the `version` of `plugin/.claude-plugin/plugin.json` read relative to `files.js`, `'unknown'` when unreadable.
+- Produces, from `files.js`: `engineVersion() -> string`, the `version` of `plugin/.claude-plugin/plugin.json` read relative to `files.js`, `'unknown'` when unreadable. This deliberately departs from the spec's Technical Approach ("the installed version the engine already reads for its own update check"). The sandbox profile and test launch that make the environment are the running code's, and an engine that sees a newer installed version exits at its next version check (`loop.js`), so the running version is the one a verdict belongs to. `installedVersionOf` also needs the loop's `deps`, which `engine once` items lack. Logged for Common Step 4.5 as an update-the-spec deviation.
 - Produces, from `checkpoint.js`: `baseRed` accepted as `null` or `{base: string, command: string}`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -203,6 +203,8 @@ git commit -m "Add detachAt, setBaseRef and secondParent to the engine workspace
 
 ### Task 4: Compare with the base after a failed Test
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/base-test.js` (`compareWithBase`)
 - Modify: `plugin/bin/lib/engine/run-item.js` (`testPhase`; `tripBack`'s move also writes `baseRed: null` when `cp.baseRed` is set)
@@ -227,7 +229,7 @@ git commit -m "Add detachAt, setBaseRef and secondParent to the engine workspace
 - **`setup`:** `put(s, {engine: null})`, then `waitSetup(s, detail, AFFECTED)`.
 - **`interrupted`:** the same `interrupted` move today's item stop makes.
 
-With no `cp.base`, it is today's `tripBack`. A Test pass's move writes `baseRed: null` when it is set.
+With no `cp.base`, it is today's `tripBack`. A Test pass's move writes `baseRed: null` when it is set. A base run that throws (a `detachAt` or `ensureCopy` git failure; `runTest` itself turns a runner throw into a setup fault) propagates out of `testPhase` exactly as a throw from the item run does today. `failure()` turns a `WorkspaceError` into a setup wait at the checkpoint, `engine` stays for the restart path, and no trip is counted. The AC4 throw case asserts the setup wait and `roundTrips` 0 as well as the restored copy.
 
 - [ ] **Step 1: Write the failing tests** in `run-item.test.js`, with the world's queues:
   - `AC1: a red base counts no trip`.
@@ -260,6 +262,8 @@ git commit -m "Compare a failed Test with the item's base — a red base waits o
 
 ### Task 5: Bring the branch up to date before testing again while the base is red
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/run-item.js` (`testPhase` start; a helper `updateFromMain(s, cp)` beside it)
 - Test: `tests/bin-lib/engine/run-item.test.js`
@@ -270,8 +274,9 @@ git commit -m "Compare a failed Test with the item's base — a red base waits o
   - **First, a recorded `updating`:**
     - When `cp.updating` is a string, read `pulls.branchHead(s.github, s.slug, cp.branch)`.
     - If it equals `cp.updating`, take that commit on: `ensureCopy(s, {...cp, commit: it, pushed: true})`, then do the `merged` move below with it.
-    - If it equals `cp.commit`, clear `updating` and go on.
+    - If it equals `cp.commit`, clear `updating` and go on. The `ensureCopy` below drops a local merge the push never carried.
     - Otherwise answer `waitSetup(s, 'the branch {branch} moved on GitHub while the engine brought it up to date, and not by the engine', AFFECTED)`.
+  - **Always `ensureCopy(s, cp)` first**, as `answers.js`'s `carryMerge` does, so `work/` is on `cp.branch` at `cp.commit`. This covers a copy a killed base run left detached at the base, and an unpushed local merge a kill left at HEAD.
   - **Then `updateFromBase`** with `branch: cp.branch`, `baseRef: s.github.defaultBranch(s.slug)` and `beforePush: (c) => put(s, { updating: c })`:
     - **`current`:** `put(s, { updating: null })`, then null; Test runs on the same commit.
     - **`merged` and pushed:**
@@ -280,7 +285,7 @@ git commit -m "Compare a failed Test with the item's base — a red base waits o
       - Say `test · affected      main moved: {branch} brought up to date at {sha7}; tested again, no trip counted`.
       - Answer null; `testPhase` re-reads the checkpoint and tests the new commit in the same pass.
     - **`merged` not pushed:** `waitSetup(s, r.detail || 'the branch {branch} could not be pushed', AFFECTED, { suffix: PUSH_REFUSED_SUFFIX })`.
-    - **`conflict`:** `put(s, { baseRed: null })`, then `merge.conflictTrip(s, readCheckpoint, { files: r.files, where: AFFECTED, tripBack, materialOf })`.
+    - **`conflict`:** `put(s, { baseRed: null })`, then `merge.conflictTrip(s, checkpoint.readCheckpoint(s.itemDir), { files: r.files, where: AFFECTED, tripBack, materialOf })`.
 
 - [ ] **Step 1: Write the failing tests** in `run-item.test.js`. Move trunk the way `merge.test.js`'s `trunkCommit` does (copy the four-line helper into this file):
   - `AC6: after main moved, the branch is brought up to date and Test runs on the merge`.
@@ -291,6 +296,8 @@ git commit -m "Compare a failed Test with the item's base — a red base waits o
     - `git diff --name-only {cp.base} {cp.commit}` in the working copy lists only the item's `src/a.js`.
   - `AC7: main not moved — tested again on the same commit; a second red waits with no base run`. Expect `cp.commit` unchanged, `w.baseRuns.length === 1`, waiting, and no `sent-back`.
   - `AC8: an update that conflicts takes the conflict trip`: trunk edits `src/a.js` on the same line. Expect one `sent-back:test.affected#1:conflict`.
+  - `a kill between beforePush and the push merges again and pushes once`. Wrap `w.exec` so the first git `push` after the AC1 wait throws before running it. Expect `cp.updating` set and the remote head still `cp.commit`. The next run lands one merge commit on the remote; the push list holds exactly one item-branch push after the kill, and Test passes.
+  - `a base run killed while baseRed is set leaves no detached copy for the update`. After the AC1 wait, remove the `base-tests.json` entry, queue a failed item run and a hanging base run (`{hang: true}`), and run. A second engine then runs with main moved, and the update succeeds (no `the working copy is not on` fault).
   - `a kill after the update push takes the pushed merge on`. Wrap `w.exec` so the first git `push` after the AC1 wait throws `killed here` after it ran, as `merge.test.js` line 1004 does. Expect `cp.updating` to equal the remote head. The next run takes it on: no second merge, `cp.commit` is that head, and Test passes.
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -318,6 +325,15 @@ git commit -m "Bring an item up to date with main before testing it again while 
 - Test: `tests/bin-lib/engine/engine-files-doc.test.js`
 
 - [ ] **Step 1: Write the failing tests**
+  - `run-item.test.js`, `AC10: a kill at each write and process start of the comparison resumes into a repeated Test with no trip`. This is the `engine-crash-and-signal-tests` enumeration.
+    - Wrap the seams `exec`, `runTestCommand` and the `files.js` writes (`writeAtomic`, `writeJsonAtomic`) for the AC1 path, and run once to count the crash points between the item run's end and the wait.
+    - Then, for each point, kill there with a throwing seam. For an await, use the never-settling run.
+    - Start a second engine on the same folder with a passing item run queued, and assert:
+      - the run that follows repeats Test on `cp.commit` on the item branch;
+      - `roundTrips` is 0;
+      - there is no `sent-back`;
+      - at most one `waiting` event per started wait.
+    - Commit the enumerated points as one data-driven test.
   - `run-item.test.js`, `a kill during the base run repeats Test on the item's commit`.
     - The base queue gets `{hang: true}`, so the engine is killed while `work/` is detached at the base.
     - A second world run on the same folder (the file's existing kill-and-resume pattern) queues a passing item run. Its `act` records `git rev-parse HEAD` and `git symbolic-ref HEAD` of `opts.workingCopy`.
