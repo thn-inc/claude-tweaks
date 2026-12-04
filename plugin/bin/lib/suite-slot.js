@@ -12,6 +12,7 @@
 // (`{ pid, startedAt, cwd, slots? }`): sibling worktrees on an older run-tests.js share the same
 // directory and read these files. The wait log in `waits/` (`<YYYY-MM-DD>.jsonl`, one JSON line per
 // queued/acquired/released event) keeps its field names stable; new fields may be added.
+// `heldMs` is `null` (never NaN) when the lock's start time was unreadable.
 //
 // The lock functions read no `process`/`os` state except through their parameters, so tests drive
 // the lock with fake pids, clocks and sleeps. Three places do read the process: `isPidAlive` probes
@@ -372,9 +373,11 @@ function releaseSlot(lockPath, pid, { waitLog = null, now = Date.now } = {}) {
   } catch (_) {
     // missing, unparseable or already gone — nothing to release
   }
+  // No `queuedAt` means this process never acquired the lock: there is no run to attach a line to, so none is written.
   if (removed && waitLog && queuedAt !== undefined) {
     const atMs = now();
-    const heldMs = startedAt === null ? null : atMs - Date.parse(startedAt);
+    const startMs = startedAt === null ? NaN : Date.parse(startedAt);
+    const heldMs = Number.isNaN(startMs) ? null : atMs - startMs;
     appendWaitLine(waitLog, atMs, {
       v: 1, event: 'released', at: new Date(atMs).toISOString(), queuedAt,
       lane: waitLog.lane, index: slotIndexOf(lockPath), pid, heldMs,

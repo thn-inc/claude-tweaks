@@ -132,6 +132,7 @@ test('ensureOwnDir\'s refusal names the override variable when the caller has on
 
 // #5761: the quick lane. Holders are fake pid 424242 reported live; the acquirer is pid 111.
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { readText } = require('../../helpers/read-skill');
 const { spawn } = require('child_process');
 
 const noSleep = () => { throw new Error('sleep must not be called'); };
@@ -297,7 +298,8 @@ test('#5761 a waitLog acquire and release write queued, acquired, released with 
   const base = scratchDir('waitlog-fields-');
   const quick = mod.slotLane(base, 'quick').dir;
   const waits = path.join(base, 'waits');
-  const waitLog = { dir: waits, lane: 'quick', files: 3, pattern: true, tool: 'run-tests.js', warn: () => { throw new Error('unexpected warn'); } };
+  const warnings = [];
+  const waitLog = { dir: waits, lane: 'quick', files: 3, pattern: true, tool: 'run-tests.js', warn: (l) => warnings.push(l) };
   const lock = acquireIn(quick, 2, { cwd: '/work/a', now: fixedNow, waitLog });
   mod.releaseSlot(lock, 111, { waitLog, now: () => T0 + 5000 });
   const lines = readLog(waits).filter((l) => l.pid === 111);
@@ -317,6 +319,7 @@ test('#5761 a waitLog acquire and release write queued, acquired, released with 
   });
   assert.deepStrictEqual(fs.readdirSync(waits), ['2026-12-04.jsonl']);
   assert.ok(!fs.existsSync(lock), 'the lock is removed');
+  assert.deepStrictEqual(warnings, []);
 });
 
 test('#5761 a waitLog without files, pattern or tool logs null, false, null', () => {
@@ -393,30 +396,51 @@ test('#5761 a failing log write warns once per process and never fails the acqui
   fs.writeFileSync(waits, 'not a directory');
   const warnings = [];
   const waitLog = { dir: waits, lane: 'quick', warn: (l) => warnings.push(l) };
-  const lock = acquireIn(mod.slotLane(base, 'quick').dir, 2, { now: fixedNow, waitLog });
-  mod.releaseSlot(lock, 111, { waitLog, now: fixedNow });
+  // A fresh copy of the module: its warn-once flag is module-level, so the test must not depend on order.
+  const modPath = require.resolve('../../../plugin/bin/lib/suite-slot');
+  const cached = require.cache[modPath];
+  delete require.cache[modPath];
+  const fresh = require(modPath);
+  require.cache[modPath] = cached;
+  const lock = fresh.acquireSlot({
+    dir: mod.slotLane(base, 'quick').dir, slots: 2, pid: 111, cwd: '/here', isAlive: isLive, now: fixedNow, sleep: noSleep, log: () => {}, waitLog,
+  });
+  fresh.releaseSlot(lock, 111, { waitLog, now: fixedNow });
   assert.ok(!fs.existsSync(lock), 'the lock was still released');
   assert.strictEqual(warnings.length, 1, warnings.join('\n'));
   assert.match(warnings[0], /^suite-slot: wait log unavailable — .*; the run continues without it$/);
 });
 
 function headerOf() {
-  const text = fs.readFileSync(path.resolve(__dirname, '../../../plugin/bin/lib/suite-slot.js'), 'utf8');
+  const text = readText(path.resolve(__dirname, '../../../plugin/bin/lib/suite-slot.js'));
   return text.slice(0, text.indexOf('const fs = require'));
 }
 
 function assertHeaderPins(header) {
   assert.ok(header.includes('`quick/`'), 'the header lists `quick/` as a stable name');
   assert.ok(header.includes('`waits/`'), 'the header lists `waits/` as a stable name');
-  assert.match(header, /field names/, 'the header says the log field names are stable');
-  assert.match(header, /stable/);
+  assert.match(header, /keeps its field names stable/, 'the header says the log field names are stable');
+  assert.match(header, /`heldMs` is `null`/, 'the header says heldMs is null when the start is unknown');
 }
 
 test('#5761 AC19.4: the library header lists quick/ and waits/ as stable names and says log fields are stable', () => {
   const header = headerOf();
   assertHeaderPins(header);
-  assert.match(header, /keeps its field names stable/);
   assert.throws(() => assertHeaderPins(header.replaceAll('`waits/`', 'waits')), /`waits\/`/);
+  assert.throws(() => assertHeaderPins(header.replace('keeps its field names stable', 'keeps its names')), /field names are stable/);
+  assert.throws(() => assertHeaderPins(header.replace('`heldMs` is `null`', 'heldMs is')), /heldMs is null/);
+});
+
+test('#5761 heldMs is null, never NaN, when the lock has no readable start', () => {
+  const base = scratchDir('waitlog-heldms-');
+  const waits = path.join(base, 'waits');
+  const waitLog = { dir: waits, lane: 'quick', warn: () => {} };
+  const lock = acquireIn(mod.slotLane(base, 'quick').dir, 2, { now: fixedNow, waitLog });
+  fs.writeFileSync(lock, JSON.stringify({ pid: 111, startedAt: 'garbage', cwd: '/here' }));
+  mod.releaseSlot(lock, 111, { waitLog, now: fixedNow });
+  const released = readLog(waits).find((l) => l.event === 'released');
+  assert.ok(released, 'released line written');
+  assert.strictEqual(released.heldMs, null);
 });
 
 const WAIT_WAITER = `
