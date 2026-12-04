@@ -780,7 +780,29 @@ function checkPipelineShadowGuard(ctx, deps = {}) {
     if (target !== null) candidates.push(target);
   } else if (toolName === 'Bash' && toolInput && typeof toolInput.command === 'string') {
     const command = toolInput.command;
-    for (const t of [...fileWriteTargets(command, ctx.cwd), ...mkdirTargets(command, ctx.cwd)]) {
+    // #6577: the session checkout's root anchors a collapse's trail seed (git-command.js), read only
+    // when the walk collapses; an indeterminate or absent root gives no anchor.
+    let anchor;
+    const scanOpts = {
+      checkoutRoot: () => {
+        if (anchor === undefined) {
+          const info = ctx.cwd ? wtDetect.repoInfo(ctx.cwd, {}, { env: ctx.env }) : null;
+          anchor = info && !info.indeterminate && info.repoRoot ? info.repoRoot : null;
+          // Spell the root as the walk spells its cwds: the first textual ancestor-or-self of ctx.cwd
+          // whose real path is the root's, so a symlinked (even depth-changing) or differently-cased
+          // cwd still lies under the anchor. Any failure or no match keeps the root as repoInfo
+          // spelled it.
+          try {
+            const rootReal = anchor && canonicalRealpath(anchor, { fsImpl: deps.fsImpl });
+            for (let dir = rootReal && path.resolve(ctx.cwd); dir; dir = path.dirname(dir) === dir ? null : path.dirname(dir)) {
+              if (canonicalRealpath(dir, { fsImpl: deps.fsImpl }) === rootReal) { anchor = dir; break; }
+            }
+          } catch { /* keep repoInfo's spelling */ }
+        }
+        return anchor;
+      },
+    };
+    for (const t of [...fileWriteTargets(command, ctx.cwd, scanOpts), ...mkdirTargets(command, ctx.cwd, scanOpts)]) {
       candidates.push(t.file);
       if (['copy', 'move', 'install', 'link'].includes(t.action)) intoDirs.add(t.file);
       if (t.lost) lostRels.push(t.rel);
