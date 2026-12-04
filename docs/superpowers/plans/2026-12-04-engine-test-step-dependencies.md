@@ -57,6 +57,8 @@ Waived tests/bin-lib/engine/engine-setup-doc.test.js: read only unless a pin nee
 
 ### Task 1: The optional `tests.install` card key
 
+**Role:** integration
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/shapes.js:858-890` (`validateProjectCard`)
 - Modify: `plugin/bin/lib/engine/admit.js:264`
@@ -81,6 +83,9 @@ Waived tests/bin-lib/engine/engine-setup-doc.test.js: read only unless a pin nee
 
 ### Task 2: The registry proxy
 
+**Role:** integration
+**Review risk:** high
+
 **Files:**
 - Create: `plugin/bin/lib/engine/registry-proxy.js`
 - Test: `tests/bin-lib/engine/registry-proxy.test.js`
@@ -98,6 +103,9 @@ Waived tests/bin-lib/engine/engine-setup-doc.test.js: read only unless a pin nee
 - [ ] **Step 5: Commit** — `Add the engine's registry proxy — admits registry.npmjs.org:443 alone`.
 
 ### Task 3: The install profile, its environment and the engine-owned package folders
+
+**Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/sandbox.js` (header comment; new builders; `testEnv`)
@@ -125,6 +133,9 @@ Waived tests/bin-lib/engine/engine-setup-doc.test.js: read only unless a pin nee
 
 ### Task 4: `runInstallCommand`, and the test command's package-manager home
 
+**Role:** integration
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/worker.js:41-62` (header), `:783-875` (`runTestCommand`), `:893` (exports)
 - Test: `tests/bin-lib/engine/worker.test.js`
@@ -147,6 +158,9 @@ Waived tests/bin-lib/engine/engine-setup-doc.test.js: read only unless a pin nee
 
 ### Task 5: The Test step installs before it tests
 
+**Role:** integration
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/test-step.js` (header and `runTest`)
 - Modify: `plugin/bin/lib/engine/run-item.js:531-534`
@@ -155,19 +169,22 @@ Waived tests/bin-lib/engine/engine-setup-doc.test.js: read only unless a pin nee
 
 **Interfaces:**
 - Consumes: Task 4's `runInstallCommand` and `runTestCommand({ packages })`.
-- Produces: `runTest({ ctx, tree, command, signal, runTestCommand, runInstallCommand = require('./worker').runInstallCommand })`. When `ctx.projectCard.tests.install` is a non-empty string: after the restore at the committed tree, `await runInstallCommand({ command: install, workingCopy: workDir, outDir, commandOutput, silence, signal, engineDir: ctx.dir })`; then `restoreTree` again (ignored installs survive it); then the test command with `packages: true`. Install `interrupted` → the same interrupted result shape the test command's interruption returns, after a best-effort `putBack`. Install `failed` (any reason) or a throw, or a non-object answer → `fault('the install command failed ({how}): {last non-empty output line}' + putBack)` where `{how}` is `exit {code}`, `signal {signal}` or the runner's `detail` for `launch-error`. With no `tests.install`, `runInstallCommand` is never called and `runTestCommand` receives no `packages` key. `run-item.js` passes `runInstallCommand: s.deps.runInstallCommand`; `score-item.js` passes `runInstallCommand: deps.runInstallCommand` and defaults it to `worker.runInstallCommand` beside `runTestCommand`.
+- Produces: `runTest({ ctx, tree, command, signal, runTestCommand, runInstallCommand = require('./worker').runInstallCommand })`. When `ctx.projectCard.tests.install` is a non-empty string: after the restore at the committed tree, `await runInstallCommand({ command: install, workingCopy: workDir, outDir, commandOutput, silence, signal, engineDir: ctx.dir })`; then `restoreTree` again (ignored installs survive it); then the test command with `packages: true`. Install `interrupted` → the same interrupted result shape the test command's interruption returns, after a best-effort `putBack`. Install `failed` (any reason) or a throw, or a non-object answer → `fault('the install command failed ({how}): {last non-empty output line}' + putBack)` where `{how}` is `exit {code}`, `signal {signal}` or the runner's `detail` for `launch-error`. After the install and before the second restore, check HEAD and the index the way the test command's check does (`workspace.headAt(at) !== before || workspace.indexTree(at) !== tree`): a move returns `{ outcome: 'failed', …, treeMoved: true, setupFault: true, detail: 'HEAD or the index moved while the install command ran; the committed tree is not what would be tested' }` and the test command does not run. A throw from the second `restoreTree` returns `fault('the working copy could not be put back at the committed tree after the install: {err}')` and the test command does not run. With no `tests.install`, `runInstallCommand` is never called and `runTestCommand` receives no `packages` key. `run-item.js` passes `runInstallCommand: s.deps.runInstallCommand`; `score-item.js` passes `runInstallCommand: deps.runInstallCommand` and defaults it to `worker.runInstallCommand` beside `runTestCommand`.
 
 **Covers:** AC4.1, AC4.2, AC3.1 (no install without the key).
 
-- [ ] **Step 1: Write the failing tests** (reuse `world()` and `fakeRunner`; a card `{ tests: { affected: 'npm test', install: 'pnpm install --frozen-lockfile' } }`): `with tests.install the install runs first, then the test command with packages` (order of calls; install opts carry the card's command, workDir, engineDir); `a failed install is a setup fault with one line, and the test command does not run` (exit 1 with output ending `ERR_PNPM_X boom\n` → `setupFault: true`, detail contains `the install command failed (exit 1): ERR_PNPM_X boom`); `an install that cannot start is a setup fault`; `an interrupted install is interrupted, not a fault, and the test command does not run`; `an install that throws is a setup fault with the working copy put back`; `an install that edits a tracked file does not change what is tested` (the fake install rewrites `a.txt`; the fake test runner's `act` reads `a.txt` and records `a\n`); `without tests.install no install runs and the test command gets no packages key`.
+- [ ] **Step 1: Write the failing tests** (reuse `world()` and `fakeRunner`; a card `{ tests: { affected: 'npm test', install: 'pnpm install --frozen-lockfile' } }`): `with tests.install the install runs first, then the test command with packages` (order of calls; install opts carry the card's command, workDir, engineDir); `a failed install is a setup fault with one line, and the test command does not run` (exit 1 with output ending `ERR_PNPM_X boom\n` → `setupFault: true`, detail contains `the install command failed (exit 1): ERR_PNPM_X boom`); `an install that cannot start is a setup fault`; `an interrupted install is interrupted, not a fault, and the test command does not run`; `an install that throws is a setup fault with the working copy put back`; `an install that edits a tracked file does not change what is tested` (the fake install rewrites `a.txt`; the fake test runner's `act` reads `a.txt` and records `a\n`); `an install that moves HEAD or the index is treeMoved, and the test command does not run` (the fake install commits; then a second case stages a change); `an install that leaves a nested repository is a setup fault naming the put-back after the install` (the fake install makes `nested/.git`; detail contains `after the install`); `without tests.install no install runs and the test command gets no packages key`.
 - [ ] **Step 2: Run to verify they fail**
   Run: `node --test tests/bin-lib/engine/test-step.test.js`
   Expected: FAIL (the new cases).
 - [ ] **Step 3: Implement** per the interface; header comment: one paragraph on the install (where it runs, the second restore, why a failure is a setup fault).
 - [ ] **Step 4: Run to verify they pass**, plus `node --test tests/bin-lib/engine/run-item.test.js tests/engine-replay-score/score-item.test.js`.
 - [ ] **Step 5: Commit** — `Run the card's tests.install before the Test step's command — on the committed tree, failures are setup faults`.
+- [ ] **Step 6 (controller, at the pre-review catch-up): the #6572 merge-order duty.** #6572 (PR #6580, open at plan time) adds a base-tree run of the card's command to the Test step. Read `gh pr view 6580 --json state,mergedAt`. Merged → this branch merges second: after the catch-up merge, run `tests.install` (through the same `runInstallCommand` call) before #6572's base-tree command and pass that command `packages: true`, with a test in `test-step.test.js` or #6572's own test file asserting the order; commit. Still open → this branch may merge first: post one comment on #6572 naming the duty ("whichever merges second runs the card's `tests.install` before the base-tree run and passes it `packages: true`; #6478 added `runInstallCommand` and the `packages` option"), and log it. Either way, log the outcome to `decisions.md`.
 
 ### Task 6: The sandbox proof's install leg and a dependency-backed end-to-end run
+
+**Role:** integration
 
 **Files:**
 - Modify: `tools/engine-sandbox-proof.js`
@@ -189,6 +206,8 @@ Waived tests/bin-lib/engine/engine-setup-doc.test.js: read only unless a pin nee
 
 ### Task 7: The docs
 
+**Role:** integration
+
 **Files:**
 - Modify: `docs/engine-files.md` (prose under the card table, after the `tests.affected` rule paragraph near line 160; "The launcher's words and files" section; wherever the engine folder's contents are listed)
 - Modify: `docs/engine-setup.md` (new section)
@@ -207,6 +226,8 @@ Waived tests/bin-lib/engine/engine-setup-doc.test.js: read only unless a pin nee
 
 ### Task 8: Measure and record (controller, on this machine)
 
+**Role:** judgment
+
 **Files:**
 - Modify: `docs/engine-setup-measurements.md`
 
@@ -215,6 +236,7 @@ Not dispatched to an implementer: it needs this machine's sandbox, network and a
 **Covers:** AC1.1, AC1.2, AC2.1, AC2.2 (measured).
 
 - [ ] **Step 1:** `node tools/engine-sandbox-proof.js --out <scratch>/proof.json` — Expected: exit 0, every leg proven, the install leg included.
-- [ ] **Step 2:** In a scratch clone of thn-inc/dispatch, commit the passing probe (`hub/packages/core/src/probe6478.ts` with `addProbe`, `test/probe6478.test.ts` expecting 3) and, on top, the failing probe (expecting 4). Then, for each probe commit: `node tools/engine-sandbox-proof.js --real-only --repo <clone> --ref <commit> --install "pnpm -C hub install --frozen-lockfile" --affected "pnpm -C hub test:affected"` — Expected: the passing commit's real command `passed`, the failing commit's `failed`; install `passed` with `refused: 0` and every admitted host the registry.
+- [ ] **Step 2:** In a scratch clone of thn-inc/dispatch, leave `master` at its fetched commit and create a side branch `probe-6478`; on it commit the passing probe (`hub/packages/core/src/probe6478.ts` with `addProbe`, `test/probe6478.test.ts` expecting 3) and, on top, the failing probe (expecting 4). `--changed origin/master` in the proof's clone then sees both probe files changed against the untouched `master`. Then, for each probe commit: `node tools/engine-sandbox-proof.js --real-only --repo <clone> --ref <commit> --install "pnpm -C hub install --frozen-lockfile" --affected "pnpm -C hub test:affected"` — Expected: the passing commit's real command `passed`, the failing commit's `failed` with Vitest's assertion (`expected 3 to be 4`) in its output (not a `No changed files found` pass); install `passed` with `refused: 0` and every admitted host the registry.
+- [ ] **Step 2b: The store-tampering check (spec Gotchas).** After Step 2's installs have filled the engine-owned store, change the content of one stored package file in `<engine folder>/packages/store/` (the write a build script inside the install sandbox could make), then run Step 2's passing-commit command again on a fresh clone. Record whether pnpm detected it (the install refetches or fails its integrity check) or installed the altered file (the altered content present under the fresh clone's `node_modules`). Detected → record it and keep the shared engine store. Not detected → the spec's fallback applies: change Task 4's `runInstallCommand` to put the store in a per-run folder under the install's own temporary directory instead of `packageStore(engineDir)` (keeping `packageHome` shared), update Task 4's test and Task 7's doc text, commit, re-run Step 2, and record both runs.
 - [ ] **Step 3:** Record both in `docs/engine-setup-measurements.md` (a new section, `## A dependency-backed repository (#6478)`, plus the install leg's rows in the proof's tables, and the date/commit line at the top), with no local path. Run `node --test tests/bin-lib/engine/engine-setup-doc.test.js`.
 - [ ] **Step 4: Commit** — `Record the install sandbox proof and Dispatch's end-to-end run`.
