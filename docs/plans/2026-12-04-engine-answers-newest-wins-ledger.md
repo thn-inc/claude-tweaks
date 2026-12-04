@@ -1,0 +1,5 @@
+# Open Items — engine answers: an answer left on the issue is carried out hours later, ahead of a newer one (#6573)
+
+| # | Phase | Item | Status | Resolution |
+|---|-------|------|--------|------------|
+| 1 | ops | Pre-flight branch-divergence: origin/main was 3 commits ahead of local main at start; the worktree caught up at creation | fixed | worktree merged origin/main 864412cbb3 at creation (post-creation catch-up) |
