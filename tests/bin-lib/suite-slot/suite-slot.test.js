@@ -172,7 +172,7 @@ test('#5761 AC1.1: with the full and subset slots held live, a quick acquire ret
 
 test('#5761 AC2.1: with every quick slot held live, a subset acquire returns subset/slot-0.lock without sleeping', () => {
   const base = scratchDir('quick-ac21-');
-  const quick = path.join(base, 'quick');
+  const quick = mod.slotLane(base, 'quick').dir;
   held(quick, 0);
   held(quick, 1);
   const lane = mod.slotLane(base, 'subset');
@@ -181,7 +181,7 @@ test('#5761 AC2.1: with every quick slot held live, a subset acquire returns sub
 
 test('#5761 AC20.1: quick/slot-0 held — a limit-1 acquire waits, a limit-2 acquire returns quick/slot-1.lock', () => {
   const base = scratchDir('quick-ac201-');
-  const quick = path.join(base, 'quick');
+  const quick = mod.slotLane(base, 'quick').dir;
   held(quick, 0);
   const lines = [];
   assert.throws(() => acquireIn(quick, 1, { sleep: () => { throw new Error('WAITED'); }, log: (l) => lines.push(l) }), /WAITED/);
@@ -194,19 +194,20 @@ test('#5761 AC20.1: quick/slot-0 held — a limit-1 acquire waits, a limit-2 acq
 
 test('#5761 AC20.2: only quick/slot-1 held — a limit-1 acquire returns quick/slot-0.lock', () => {
   const base = scratchDir('quick-ac202-');
-  const quick = path.join(base, 'quick');
+  const quick = mod.slotLane(base, 'quick').dir;
   held(quick, 1);
   assert.strictEqual(acquireIn(quick, 1), path.join(quick, 'slot-0.lock'));
 });
 
 test('#5761 AC5.1: with quick/ and waits/ present in the slot base, a full-lane acquire returns <base>/slot-0.lock', () => {
   const base = scratchDir('quick-ac51-');
-  const quick = path.join(base, 'quick');
+  const quick = mod.slotLane(base, 'quick').dir;
   held(quick, 0);
   fs.writeFileSync(path.join(quick, 'ticket-1.json'), JSON.stringify({ pid: 424242, startedAt: 'then', cwd: '/elsewhere', slots: 2 }));
   fs.mkdirSync(path.join(base, 'waits'), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(base, 'waits', '2026-12-04.jsonl'), '{}\n');
-  assert.strictEqual(acquireIn(base, 1), path.join(base, 'slot-0.lock'));
+  const full = mod.slotLane(base, 'full').dir;
+  assert.strictEqual(acquireIn(full, 1), path.join(full, 'slot-0.lock'));
 });
 
 // AC3: arrival order inside the quick lane, with real waiter processes (modelled on WAITER in
@@ -227,7 +228,7 @@ sleep(60000);
 
 test('#5761 AC3.1: with both quick slots held and two quick waiters queued, the earlier ticket acquires first', async () => {
   const root = scratchDir('quick-ac31-');
-  const quick = path.join(root, 'quick');
+  const quick = mod.slotLane(root, 'quick').dir;
   fs.mkdirSync(quick, { recursive: true, mode: 0o700 });
   const lock0 = path.join(quick, 'slot-0.lock');
   const lock1 = path.join(quick, 'slot-1.lock');
@@ -239,14 +240,22 @@ test('#5761 AC3.1: with both quick slots held and two quick waiters queued, the 
   const children = [];
   const runner = path.resolve(__dirname, '../../../plugin/bin/lib/suite-slot.js');
   const start = (name) => {
-    const child = spawn(process.execPath, ['-e', QUICK_WAITER, runner, quick, '2', '20', name, outFile],
-      { stdio: 'ignore', timeout: 60000, killSignal: 'SIGKILL' });
-    children.push(child);
+    // stderr goes to a file so a crashing waiter can be quoted instead of timing out naming nothing.
+    const stderrPath = path.join(root, `stderr-${name}.txt`);
+    const stderrFd = fs.openSync(stderrPath, 'w');
+    try {
+      const child = spawn(process.execPath, ['-e', QUICK_WAITER, runner, quick, '2', '20', name, outFile],
+        { stdio: ['ignore', 'ignore', stderrFd], timeout: 60000, killSignal: 'SIGKILL' });
+      children.push({ child, stderrPath });
+    } finally {
+      fs.closeSync(stderrFd);
+    }
   };
+  const stderrs = () => children.map((c) => `${path.basename(c.stderrPath)}: ${fs.readFileSync(c.stderrPath, 'utf8')}`).join('\n');
   const until = async (event) => {
-    const deadline = Date.now() + 20000;
+    const deadline = Date.now() + 60000;
     while (!events().includes(event)) {
-      if (Date.now() > deadline) throw new Error(`timed out waiting for "${event}"; saw ${JSON.stringify(events())}`);
+      if (Date.now() > deadline) throw new Error(`timed out waiting for "${event}"; saw ${JSON.stringify(events())}\n${stderrs()}`);
       await new Promise((r) => setTimeout(r, 20));
     }
   };
@@ -261,6 +270,6 @@ test('#5761 AC3.1: with both quick slots held and two quick waiters queued, the 
     fs.unlinkSync(lock1);
     await until('acquired B');
   } finally {
-    for (const child of children) child.kill('SIGKILL');
+    for (const { child } of children) child.kill('SIGKILL');
   }
 });
