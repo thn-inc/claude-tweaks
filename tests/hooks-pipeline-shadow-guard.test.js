@@ -414,6 +414,23 @@ test('#4303: past the cwd cap, a lost target that names no pipelines segment is 
   assertAllowed(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p ../${name2}/build`, wt), runDir: null, runState: null, cwd: wt }));
 });
 
+// #6577: an engine run's checkout sits at `<scratch>/.claude-tweaks/engine/items/i/repo`. Past the cap
+// the lost trail counts only the part of the start below the checkout root, so `mkdir -p
+// pipelines/2026-x` (a checkout-relative run dir that names no shadow segment) is allowed, while the
+// checkout's own `.claude-tweaks/pipelines/2026-x` is still denied.
+const ENGINE_SCRATCH_6577 = [];
+after(() => { for (const dir of ENGINE_SCRATCH_6577) fs.rmSync(dir, { recursive: true, force: true }); });
+test('#6577: past the cwd cap, a checkout under an engine .claude-tweaks is not itself a shadow segment', () => {
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-6577-')));
+  ENGINE_SCRATCH_6577.push(scratch);
+  const repo = path.join(scratch, '.claude-tweaks', 'engine', 'items', 'i', 'repo');
+  fs.mkdirSync(repo, { recursive: true });
+  fixtureGit(['-C', repo, 'init', '-q']);
+  fixtureGit(['-C', repo, 'commit', '--allow-empty', '-m', 'init', '-q']);
+  assertAllowed(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p pipelines/2026-x`, repo), runDir: null, runState: null, cwd: repo }));
+  assertDenied(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p .claude-tweaks/pipelines/2026-x`, repo), runDir: null, runState: null, cwd: repo }));
+});
+
 // #4303: the guard skips git for a candidate whose real path names no `.claude-tweaks/pipelines`
 // segment, so the segment is read off the real path, through any link, never the text. With wt2/p a
 // link to wt2/.claude-tweaks/pipelines, `mkdir -p wt2/p/2026-x`: bash 3.2 and 5 create the run dir

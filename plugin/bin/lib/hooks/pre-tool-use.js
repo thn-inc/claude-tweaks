@@ -780,7 +780,19 @@ function checkPipelineShadowGuard(ctx, deps = {}) {
     if (target !== null) candidates.push(target);
   } else if (toolName === 'Bash' && toolInput && typeof toolInput.command === 'string') {
     const command = toolInput.command;
-    for (const t of [...fileWriteTargets(command, ctx.cwd), ...mkdirTargets(command, ctx.cwd)]) {
+    // #6577: the session checkout's root anchors a collapse's trail seed (git-command.js), read only
+    // when the walk collapses; an indeterminate or absent root gives no anchor.
+    let anchor;
+    const scanOpts = {
+      checkoutRoot: () => {
+        if (anchor === undefined) {
+          const info = ctx.cwd ? wtDetect.repoInfo(ctx.cwd, {}, { env: ctx.env }) : null;
+          anchor = info && !info.indeterminate && info.repoRoot ? info.repoRoot : null;
+        }
+        return anchor;
+      },
+    };
+    for (const t of [...fileWriteTargets(command, ctx.cwd, scanOpts), ...mkdirTargets(command, ctx.cwd, scanOpts)]) {
       candidates.push(t.file);
       if (['copy', 'move', 'install', 'link'].includes(t.action)) intoDirs.add(t.file);
       if (t.lost) lostRels.push(t.rel);

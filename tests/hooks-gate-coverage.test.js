@@ -3354,6 +3354,21 @@ test('#4303: an & inside a top-level backtick does not undo the outer cd', () =>
       assert.deepStrictEqual(lostRels(`${past}cd ../w/.Claude-Tweaks; cd x/../Pipelines; mkdir 2026-x`), ['.claude-tweaks/pipelines/2026-x']);
       assert.deepStrictEqual(lostRels(`${past}cd ../w/pipelines/.claude-tweaks; mkdir pipelines/2026-x`), ['.claude-tweaks/pipelines/2026-x']);
     });
+    // #6577: an engine run's checkout sits under a `.claude-tweaks` above its root, which the lost
+    // trail must not count. With `checkoutRoot` (a thunk, like overflowCwd) the seed spells only the
+    // part of a known cwd below the root; a cwd outside the root, or no root, spells its whole path.
+    test('#6577 cwd cap: a collapse seeds the lost trail from below the checkout root only', () => {
+      const repo = path.resolve('/h/.claude-tweaks/engine/items/i/repo');
+      const past = distinct((i) => `{ cd /a${i}; }; `, 16);
+      // One distinct rel: every lost target of the command (the overflow root's and the start's) agrees.
+      const lostRels = (cmd, cwd, o) => [...new Set(mkdirTargets(cmd, cwd, o).filter((t) => t.lost).map((t) => t.rel))];
+      const engine = { overflowCwd: '/main', checkoutRoot: () => repo };
+      assert.deepStrictEqual(lostRels(`${past}mkdir pipelines/2026-x`, repo, engine), ['pipelines/2026-x']);
+      assert.deepStrictEqual(lostRels(`${past}mkdir .claude-tweaks/pipelines/2026-x`, repo, engine), ['.claude-tweaks/pipelines/2026-x']);
+      assert.deepStrictEqual(lostRels(`${past}mkdir pipelines/2026-x`, path.join(repo, '.claude-tweaks'), engine), ['.claude-tweaks/pipelines/2026-x']);
+      assert.deepStrictEqual(lostRels(`${past}mkdir pipelines/2026-x`, path.resolve('/h/.claude-tweaks'), engine), ['.claude-tweaks/pipelines/2026-x']);
+      assert.deepStrictEqual(lostRels(`${past}mkdir pipelines/2026-x`, repo, { overflowCwd: '/main' }), ['.claude-tweaks/pipelines/2026-x']);
+    });
     // #4303: a collapse that drops a cwd the walk could not read (`cd $(x)` leaves it unknown) drops it
     // as base d9aa6b82d's collapse did: the readings are base's own (from the overflow cwd and the
     // start), and no target is marked `capped`. Accepted gap, user decision 2026-10-26 (base parity):
