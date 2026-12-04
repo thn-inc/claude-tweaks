@@ -103,6 +103,8 @@ git commit -m "Add holds.highestAsk — the highest question number the engine's
 
 ### Task 2: seed `asked` at admission
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/run-item.js` (`admitPath`; its `require('./holds')` line; add `const pulls = require('./pulls');`)
 - Test: `tests/bin-lib/engine/run-item.test.js`
@@ -138,6 +140,10 @@ test('AC4.1: an answer to the earlier admission\'s question is not carried out a
   w.comments.push(oldQuestion('ceiling', 1, 10), { number: 7, id: 12, login: 'boss', type: 'User', body: '/answer change read the top part' });
   w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
   await go(w);
+  // the first pass posted exactly one engine comment: the new question, numbered after the old q1
+  const added = w.comments.filter((c) => c.id !== 10 && c.id !== 12);
+  assert.strictEqual(added.length, 1, JSON.stringify(added.map((c) => c.body.split('\n').pop())));
+  assert.ok(added[0].body.endsWith('<!-- engine-question widgets#7 q2 ceiling -->'), added[0].body);
   const before = w.comments.length;
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
@@ -163,6 +169,7 @@ test('AC6.1: a comments read that fails at admission claims nothing and creates 
   assert.deepStrictEqual([r.end, r.reason], ['faulted', 'github']);
   assert.strictEqual(w.blobs.size, 0, 'no claim');
   assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), false);
+  assert.deepStrictEqual(w.events(), [], 'nothing written, no wait-ended event either');
 });
 ```
 
@@ -173,7 +180,7 @@ Check that `runWith(w, runItem, { deps })` merges `deps` over the world's own (t
 Run: `node --test --test-name-pattern="AC3.1: an issue admitted again|AC4.1: an answer to the earlier|AC5.1: a first admission|AC6.1: a comments read" tests/bin-lib/engine/run-item.test.js`
 Expected: FAIL after Step 1 — AC3.1 finds no posted question (the q1 ceiling lookup reuses comment 10); AC4.1 carries out the old change; AC5.1 reads `asked` undefined; AC6.1 claims the issue.
 
-- [ ] **Step 3: Implement the seeding in `admitPath`** (`run-item.js`): after `endWaits(s, 'repo', MACHINE, 'item');` and before `workspace.nextRun(...)`, compute `const asked = highestAsk(pulls.comments(s.github, s.slug, s.number), pulls.engineMatcher(s.github, s.slug), s.slug.split('/')[1], s.number);` and add `asked` to `first`. Import `highestAsk` on the existing `require('./holds')` line and add `const pulls = require('./pulls');`. A `GithubError` from the read propagates to `runItem`'s existing `faulted` handling (nothing claimed); add no try/catch.
+- [ ] **Step 3: Implement the seeding in `admitPath`** (`run-item.js`): right after the `if (a.waiting) { ... }` branch and **before** `endWaits(s, 'repo', MACHINE, 'item');` (which writes wait-ended events — a failed read must leave nothing written), compute `const asked = highestAsk(pulls.comments(s.github, s.slug, s.number), pulls.engineMatcher(s.github, s.slug), s.slug.split('/')[1], s.number);` and add `asked` to `first`. Import `highestAsk` on the existing `require('./holds')` line and add `const pulls = require('./pulls');`. A `GithubError` from the read propagates to `runItem`'s existing `faulted` handling (nothing claimed); add no try/catch.
 
 - [ ] **Step 4: Run the engine suites to verify they pass**
 
