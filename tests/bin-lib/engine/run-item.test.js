@@ -1616,3 +1616,110 @@ test('a same wait whose event a kill kept from the log is said when it is append
   assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 1, 'appended once');
   assert.ok(w.lines.some((l) => l.includes('waiting (setup): ')), w.lines.join(' | '));
 });
+
+// ---- the base comparison after a failed Test (#6572) ----
+
+const CARD_FILE = '.claude-tweaks/project-card.yml';
+const failedOut = (output) => ({ result: { outcome: 'failed', output } });
+const waitingEvents = (w) => w.events().filter((e) => e.kind === 'waiting');
+
+test('AC1: a red base counts no trip', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut('not ok 1 - x\n✖ y\n'));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(!kinds(w).includes('sent-back'), seq(w).join('\n'));
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.roundTrips, cp.visit, cp.last.station, cp.last.step], [0, 1, 'build', 'commit']);
+  assert.strictEqual(cp.baseRed.base, cp.base);
+  assert.strictEqual(cp.engine, null);
+  const waits = waitingEvents(w).filter((e) => e.station === 'test' && e.step === 'affected');
+  assert.strictEqual(waits.length, 1);
+  assert.ok(waits[0].text.includes(cp.base.slice(0, 7)) && waits[0].text.includes('not ok 1 - x; ✖ y'), waits[0].text);
+  assert.strictEqual(w.baseRuns.length, 1);
+});
+
+test('AC2: a green base trips back as today', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'), edit('v2'));
+  w.testQueue.push(failedOut('FAILING OUTPUT LINE\n'));
+  await go(w);
+  assert.strictEqual(w.baseRuns.length, 1);
+  assert.deepStrictEqual(seq(w).filter((e) => e.startsWith('sent-back')), ['sent-back:test.affected#1:tests-failed']);
+  assert.strictEqual(w.cp().roundTrips, 1);
+  assert.strictEqual(w.cp().baseRed, undefined);
+  assert.strictEqual(JSON.parse(readText(path.join(w.itemDir, 'material.json')))['failing-output'], 'FAILING OUTPUT LINE\n');
+});
+
+test('AC3: the base runs tests.baseline when the card has it, else tests.affected', async (t) => {
+  for (const baseline of [true, false]) {
+    const w = world(t);
+    if (baseline) {
+      const f = w.files.get(CARD_FILE);
+      f.text = f.text.replace(/^(\s*)affected: npm test.*$/m, '$1affected: npm test\n$1baseline: npm run base');
+      assert.ok(f.text.includes('baseline: npm run base'));
+    }
+    w.queue.push(edit('v1'), edit('v2'));
+    w.testQueue.push(failedOut('not ok 1\n'));
+    await go(w);
+    assert.strictEqual(w.baseRuns[0].command, baseline ? 'npm run base' : 'npm test');
+    assert.strictEqual(w.testRuns[0].command, 'npm test');
+  }
+});
+
+test('AC4: the working copy is back at the item\'s commit after a green, a red, a throwing and a setup-fault base run', async (t) => {
+  const cases = {
+    green: () => {},
+    red: (w) => w.baseQueue.push(failedOut('not ok 1\n')),
+    'setup fault': (w) => w.baseQueue.push({ result: { outcome: 'failed', reason: 'launch-error', detail: 'sandbox-exec exit 71' } }),
+    throwing: (w) => {
+      const real = w.exec;
+      w.exec = (file, args, o) => (file === 'git' && args.includes('--detach') ? { code: 128, signal: null, stdout: '', stderr: 'fatal: boom', error: 'exited with 128' } : real(file, args, o));
+    },
+  };
+  for (const [name, arrange] of Object.entries(cases)) {
+    const w = world(t);
+    w.queue.push(edit('v1'), edit('v2'));
+    w.testQueue.push(failedOut('not ok 1\n'));
+    arrange(w);
+    const r = await go(w);
+    const cp = w.cp();
+    assert.strictEqual(w.sh(w.workDir, 'rev-parse', 'HEAD'), cp.commit, name);
+    if (name !== 'green') assert.strictEqual(w.sh(w.workDir, 'symbolic-ref', 'HEAD'), `refs/heads/${cp.branch}`, name);
+    assert.strictEqual(w.sh(w.workDir, 'write-tree'), w.sh(w.workDir, 'rev-parse', `${cp.commit}^{tree}`), name);
+    if (name === 'throwing') {
+      assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+      assert.strictEqual(cp.roundTrips, 0);
+      assert.strictEqual(w.baseRuns.length, 0);
+    }
+    if (name === 'setup fault') assert.deepStrictEqual([r.end, r.reason, cp.roundTrips], ['waiting', 'setup', 0]);
+  }
+});
+
+test('AC5: a second failure on the same base starts no base run', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1\n'));
+  w.baseQueue.push(failedOut('not ok 1\n'));
+  await go(w);
+  w.testQueue.push(failedOut('not ok 1\n'));
+  const again = await go(w);
+  assert.strictEqual(w.baseRuns.length, 1);
+  assert.deepStrictEqual([again.end, again.reason], ['waiting', 'setup']);
+  assert.ok(!kinds(w).includes('sent-back'), seq(w).join('\n'));
+  assert.strictEqual(w.cp().roundTrips, 0);
+});
+
+test('a base run that is a setup fault waits on setup and counts no trip', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1\n'));
+  w.baseQueue.push({ result: { outcome: 'failed', reason: 'launch-error', detail: 'sandbox-exec exit 71' } });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(waitingEvents(w).some((e) => e.text.includes('sandbox-exec exit 71')), JSON.stringify(waitingEvents(w)));
+  assert.ok(!kinds(w).includes('sent-back'));
+  assert.deepStrictEqual([w.cp().roundTrips, w.cp().engine, w.cp().baseRed], [0, null, undefined]);
+});

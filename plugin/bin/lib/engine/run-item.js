@@ -53,6 +53,7 @@ const issuesMod = require('./issues');
 const { LABELS } = require('../issues/record-vocabulary');
 const build = require('./build');
 const { runTest } = require('./test-step');
+const baseTest = require('./base-test');
 const shapes = require('./shapes');
 const tries = require('./tries');
 const judgeTry = require('./judge-try');
@@ -69,7 +70,8 @@ const { codeSpan } = require('./files'); // a file name in a question: GitHub li
 const merge = require('./merge');
 const answers = require('./answers');
 
-const { collapse, faultText } = require('./files');
+const files = require('./files');
+const { collapse, faultText } = files;
 const findings = require('./findings');
 const { readStep, replyText, runReview } = require('./review');
 const { redactOrWithhold } = require('../walkthrough/redact');
@@ -123,7 +125,7 @@ function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard,
     put(s, { engine: null });
     throw new SetupFault(`the trip back to build could not be prepared: ${messageOf(err)}`, where);
   }
-  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
+  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...(cp.baseRed ? { baseRed: null } : {}), ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
   s.say(`${stepColumn(where)}${reason} → back to build${resetTrips ? ', the trip count starts again' : ` (trip ${trips} of ${s.proc.roundTrips})`}`);
   return null;
 }
@@ -528,8 +530,9 @@ async function testPhase(s, cp) {
   if (await stopped(s.signal)) return interruptedEnd(s);
   const began = s.now();
   put(s, { ...running(s), worker: null });
+  const testCtx = { ...at(s), dir: s.dir, itemDir: s.itemDir, outDir: s.outDir, proc: s.proc, projectCard: admitted.projectCard };
   const r = await runTest({
-    ctx: { ...at(s), dir: s.dir, itemDir: s.itemDir, outDir: s.outDir, proc: s.proc, projectCard: admitted.projectCard },
+    ctx: testCtx,
     tree, signal: s.signal, runTestCommand: s.deps.runTestCommand,
   });
   const base = { ...AFFECTED, try: 1 };
@@ -541,18 +544,29 @@ async function testPhase(s, cp) {
     if (r.treeMoved) return faulted(s, 'tree-moved', `${s.where}: HEAD or the index moved while the test command ran; the committed tree is not what was tested, and the item stays at its checkpoint`);
     return waitSetup(s, r.detail || 'the test command could not be run', AFFECTED);
   }
-  if (stop || r.outcome === 'interrupted') {
-    const reason = stop ? stopReason(s.signal) : r.reason;
+  const interruptedMove = (reason) => {
     const silent = reason === 'silence';
     const silences = (cp.restarts.silences || 0) + (silent ? 1 : 0);
     mv(s, { engine: null, restarts: silent ? { ...cp.restarts, silences } : cp.restarts }, { kind: 'interrupted', ...base, reason });
     if (!silent) { s.say(`test · affected      stopped (${reason})`); return { end: 'interrupted', reason }; }
     return silences >= 2 ? silenceFault(s, checkpoint.readCheckpoint(s.itemDir), AFFECTED) : null;
-  }
+  };
+  if (stop || r.outcome === 'interrupted') return interruptedMove(stop ? stopReason(s.signal) : r.reason);
   if (r.outcome === 'failed') {
-    return tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output }), added: [] });
+    const trip = () => tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output }), added: [] });
+    if (typeof cp.base !== 'string') return trip();
+    // the item's tests failed: the same command on the base says whether the failure is the item's or the setup's (#6572)
+    const command = baseTest.baselineCommand(admitted.projectCard);
+    const c = await baseTest.compareWithBase(s, cp, { tree, command, version: files.engineVersion(), testCtx, runTestCommand: s.deps.runTestCommand });
+    if (c.verdict === 'green') return trip();
+    if (c.verdict === 'interrupted') return interruptedMove(c.reason);
+    put(s, { engine: null, ...(c.verdict === 'red' ? { baseRed: { base: cp.base, command } } : {}) });
+    if (c.verdict === 'setup') return waitSetup(s, c.detail, AFFECTED);
+    const text = `the base ${cp.base.slice(0, 7)} fails ${command} on this machine too (${c.lines.join('; ') || 'no failing test line in its output'}), so the failure is the setup's, not the item's; no trip was counted`;
+    const suffix = ` · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again`;
+    return waitSetup(s, text, AFFECTED, { suffix });
   }
-  mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']) }, { kind: 'finished', ...base, outcome: 'passed', ms });
+  mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}) }, { kind: 'finished', ...base, outcome: 'passed', ms });
   s.say(`test · affected      passed · ${minutes(ms)}`);
   return null;
 }

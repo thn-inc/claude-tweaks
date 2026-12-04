@@ -139,15 +139,16 @@ function endWaits(s, ...names) {
 function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cause, agent, record, account } = {}) {
   if (!shapes.WAITING_REASONS.includes(reason)) throw new Error(`${reason} is not a waiting reason`);
   const mine = scope || (reason === 'no-allowance' ? MACHINE : reason === 'setup' ? 'setup' : 'item');
-  const room = 300 - suffix.length;
-  const one = collapse(s.scrub(text), room) + suffix;
+  const eventSuffix = s.scrub(suffix); // the suffix may name a path of this machine too (#6572)
+  const room = 300 - eventSuffix.length;
+  const one = collapse(s.scrub(text), room) + eventSuffix;
   const fields = mine === MACHINE ? { repo: null, item: null } : mine === 'repo' ? { repo: s.slug, item: null } : { repo: s.slug, item: s.number };
   const causeField = cause !== undefined ? { cause } : {};
   const agentField = agent !== undefined ? { agent } : {};
   const accountField = account ? { account } : {}; // a wait inside a picked step names the picked account (#6556)
   const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, ...causeField, ...agentField, ...accountField, text: one }, now: s.ctx.now, account: s.account, record });
   // `healed`: the same wait's event, which a kill kept from the log, was appended now; it is said as a new one is
-  if (wrote.written || wrote.healed || !s.deps.quietWaits) s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), room)}${suffix}`);
+  if (wrote.written || wrote.healed || !s.deps.quietWaits) s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), 300 - s.sayScrub(suffix).length)}${s.sayScrub(suffix)}`);
   return { end: 'waiting', reason, ...causeField, text: one, taken };
 }
 

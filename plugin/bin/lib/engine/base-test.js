@@ -3,6 +3,10 @@
 // and the per-engine-folder cache of base verdicts. Pure: no process is started here (only worker.js runs commands).
 const path = require('node:path');
 const files = require('./files');
+const workspace = require('./workspace');
+const { runTest } = require('./test-step');
+const { ensureCopy } = require('./step-start');
+const { at } = require('./item-state');
 
 const MAX_PER_REPO = 20;
 const CACHE = 'base-tests.json';
@@ -56,4 +60,28 @@ function record(dir, key, { outcome, lines }, nowMs) {
   files.writeJsonAtomic(cacheFile(dir), { v: 1, entries: entries.filter((e) => !drop.has(e)) });
 }
 
-module.exports = { baselineCommand, failingLines, cacheFile, lookup, record, outFile, MAX_PER_REPO };
+// Run `command` on the item's base in the item's own working copy, folder and sandbox, and answer what it says (#6572).
+// -> { verdict: 'red'|'green'|'setup'|'interrupted', lines, cached, detail, reason, ran }. A verdict already recorded for the
+// whole key starts nothing. A setup fault or an interrupted run is never recorded. Whatever happens, the working copy ends on
+// the item's branch, commit and `tree` again (ensureCopy, restoreTree), a throw included.
+async function compareWithBase(s, cp, { tree, command, version, testCtx, runTestCommand }) {
+  const key = { repo: s.slug, base: cp.base, command, version };
+  const hit = lookup(s.dir, key);
+  if (hit) return { verdict: hit.outcome === 'failed' ? 'red' : 'green', lines: hit.lines, cached: true, detail: null, reason: null, ran: false };
+  let r;
+  try {
+    workspace.detachAt({ ...at(s), commit: cp.base });
+    r = await runTest({ ctx: testCtx, tree: workspace.headTree(at(s)), command, signal: s.signal, runTestCommand });
+  } finally {
+    ensureCopy(s, cp);
+    workspace.restoreTree({ ...at(s), tree });
+  }
+  if (r.setupFault) return { verdict: 'setup', lines: [], cached: false, detail: r.detail || 'the test command could not be run on the base', reason: null, ran: true };
+  if (r.outcome === 'interrupted') return { verdict: 'interrupted', lines: [], cached: false, detail: null, reason: r.reason, ran: true };
+  const lines = failingLines(r.output);
+  files.writeAtomic(outFile(s.itemDir), r.output);
+  record(s.dir, key, { outcome: r.outcome, lines }, s.now());
+  return { verdict: r.outcome === 'failed' ? 'red' : 'green', lines, cached: false, detail: null, reason: null, ran: true };
+}
+
+module.exports = { compareWithBase, baselineCommand, failingLines, cacheFile, lookup, record, outFile, MAX_PER_REPO };
