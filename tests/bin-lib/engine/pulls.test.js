@@ -156,6 +156,15 @@ test('jobLog leads with a failure block even when the log fits max, and keeps a 
   assert.strictEqual(pulls.jobLog(fake(good(plain)), SLUG, 10, 10), plain.slice(-10));
 });
 
+test('jobLog falls back to the last max characters when the failure lead throws', () => {
+  const throwing = require(path.join(__dirname, '..', '..', 'helpers', 'load-with-stub')).loadWithStub(path.join(LIB, 'engine', 'pulls'), {
+    [path.join(LIB, 'engine', 'failing-output')]: { leadWithFailures: () => { throw new Error('collector broke'); } },
+  });
+  const log = stamped([...FAIL_BLOCK, '# fail 1']);
+  assert.strictEqual(throwing.jobLog(fake(good(log)), SLUG, 10, 40), log.slice(-40));
+  assert.strictEqual(throwing.jobLog(fake(good(log)), SLUG, 10, 100000), log);
+});
+
 test('jobLog retries without the escape flag only when gh does not know it', () => {
   const path = `repos/${SLUG}/actions/jobs/10/logs`;
   const old = fake((args) => (args[0] === '--allow-escape-sequences' ? { stdout: null, failure: 'exec', status: null, error: 'unknown flag: --allow-escape-sequences' } : good('plain log')));

@@ -784,6 +784,43 @@ function tailKeeper(limit) {
   };
 }
 
+// The failure collector as a help, not a fact: a throw from it or from the composer stops it, the output stays the keeper's
+// tail, and what happened is said (`fault`). A throw from a feed must not reach the supervisor, which would stop the child.
+function guardedCollector(limit) {
+  let live = true;
+  let collector = null;
+  const state = { fault: null };
+  const stop = (err) => {
+    live = false;
+    state.fault = describe(err);
+  };
+  try {
+    collector = createFailureCollector({ limit });
+  } catch (err) {
+    stop(err);
+  }
+  return {
+    state,
+    feed(chunk, stream) {
+      if (!live) return;
+      try {
+        collector.feed(chunk, stream);
+      } catch (err) {
+        stop(err);
+      }
+    },
+    compose(tail, total) {
+      if (!live) return null;
+      try {
+        return composeFailingOutput(collector.result(), { tail, total, limit });
+      } catch (err) {
+        stop(err);
+        return null;
+      }
+    },
+  };
+}
+
 async function runTestCommand(opts, deps) {
   const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env } = opts;
   const own = withDefaults(deps);
@@ -847,7 +884,7 @@ async function runTestCommand(opts, deps) {
     };
     const startUp = tailKeeper(STDERR_KEPT);
     const keeper = tailKeeper(commandOutput);
-    const collector = createFailureCollector({ limit: commandOutput });
+    const collector = guardedCollector(commandOutput);
     let run = await runLine(NOTHING, startUp);
     if (run.cause === null && run.code === 0) {
       const { notes } = run;
@@ -861,7 +898,10 @@ async function runTestCommand(opts, deps) {
       run = { ...run, cause: launchError(detail), code: null, exitSignal: null };
     }
     const { cut, text, total } = keeper.result();
-    const output = composeFailingOutput(collector.result(), { tail: text, total, limit: commandOutput }) ?? text;
+    // The keeper's `[cut: …]` header is never reached: the composed tail is always shorter than the kept text. `?? text` is
+    // the no-block path (AC3), the tail byte for byte; it is also what a collector that threw leaves.
+    const output = collector.compose(text, total) ?? text;
+    if (collector.state.fault) run.notes.push(`the failing tests were not collected: ${collector.state.fault}`);
     const { cause } = run;
     result = {
       outcome: cause ? (cause.outcome === 'died' ? 'failed' : cause.outcome) : run.code === 0 ? 'passed' : 'failed',

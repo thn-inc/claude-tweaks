@@ -1455,6 +1455,67 @@ test('AC4.1: a TAP run is handled the same way', POSIX, async () => {
   for (const line of ['# tests 40500', '# pass 40498', '# fail 2']) assert.ok(lines.includes(line), line);
 });
 
+// AC6 at the runner: 50 MB goes through in 1 MB chunks and the result stays within commandOutput with the early failure
+// kept. The runner's held size is not observable through the rig without a production seam; the collector's own bound is
+// pinned in failing-output.test.js.
+test('AC6.1: 50 MB through the runner keeps the early failure and a result within commandOutput', POSIX, async () => {
+  const r = await ranTest();
+  await r.said('stdout', [...specFailure('early one', 'a.test.js'), '✖ failing tests:', '', ...specFailureAgain('early one', 'a.test.js')].join('\n') + '\n');
+  const line = '✔ a passing test that fills the output (0.1ms)\n';
+  const chunk = line.repeat(Math.ceil((1024 * 1024) / line.length));
+  let sent = 0;
+  while (sent < 50 * 1024 * 1024) {
+    await r.said(sent % 2 ? 'stdout' : 'stderr', chunk);
+    sent += chunk.length;
+  }
+  await r.said('stdout', 'ℹ tests 1\nℹ pass 0\nℹ fail 1\n');
+  r.exit(1);
+  const got = await r.done;
+  assert.equal(got.outcome, 'failed');
+  assert.equal(got.cut, true);
+  assert.ok(got.output.length <= 20000, `${got.output.length}`);
+  assert.ok(got.output.startsWith('[failing tests: 1 failure block(s)'));
+  assert.equal(got.output.split('\n').filter((l) => l.startsWith('✖ early one')).length, 1);
+  assert.ok(got.output.includes('expected 1 to equal 2 in early one'));
+  assert.ok(got.output.split('\n').includes('ℹ fail 1'));
+});
+
+// A worker.js loaded with a failing-output whose collector throws, to prove a help that breaks costs nothing.
+const workerWithCollector = (collector) => require('../../helpers/load-with-stub').loadWithStub(path.join(LIB, 'engine', 'worker'), {
+  [path.join(LIB, 'engine', 'failing-output')]: { createFailureCollector: () => collector, composeFailingOutput: () => { collector.composed += 1; return 'COMPOSED'; } },
+});
+
+test('a collector that throws on a feed is stopped, the child keeps running, and the output is the keeper tail', POSIX, async () => {
+  const collector = { fed: 0, composed: 0, feed() { this.fed += 1; throw new Error('collector broke'); }, result: () => ({ blocks: [], more: 0, moreFiles: [], totals: [] }) };
+  const r = testRig();
+  r.done = workerWithCollector(collector).runTestCommand(r.base(), r.deps);
+  await settleIo();
+  await r.said('stdout', 'one\n');
+  await r.said('stdout', 'two\n');
+  await r.said('stderr', 'three\n');
+  r.exit(1);
+  const got = await r.done;
+  assert.equal(got.outcome, 'failed', 'the child was not stopped');
+  assert.equal(got.reason, null);
+  assert.equal(got.output, 'one\ntwo\nthree\n');
+  assert.equal(collector.fed, 1, 'a collector that threw is not fed again');
+  assert.equal(collector.composed, 0);
+  assert.ok(got.detail.includes('the failing tests were not collected: collector broke'), String(got.detail));
+});
+
+test('a collector whose result throws leaves the step result, with the keeper tail as the output', POSIX, async () => {
+  const collector = { composed: 0, feed() {}, result() { throw new Error('result broke'); } };
+  const r = testRig();
+  r.done = workerWithCollector(collector).runTestCommand(r.base(), r.deps);
+  await settleIo();
+  await r.said('stdout', 'one\ntwo\n');
+  r.exit(0);
+  const got = await r.done;
+  assert.equal(got.outcome, 'passed');
+  assert.equal(got.output, 'one\ntwo\n');
+  assert.ok(got.detail.includes('the failing tests were not collected: result broke'), String(got.detail));
+});
+
 test('a run that fits within commandOutput still leads with its failure, the whole output following', POSIX, async () => {
   const r = await ranTest();
   const text = specFailure('only one', 'd.test.js').join('\n') + '\n' + '✔ fine (0.1ms)\n'.repeat(250);

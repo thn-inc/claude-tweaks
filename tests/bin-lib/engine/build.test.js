@@ -179,8 +179,21 @@ test('a re-cut composed failing-output keeps its more-count', () => {
   const section = require('../../../plugin/bin/lib/engine/worker-material').materialSections({ limits: { 'failing-output': limit }, material: { 'failing-output': composed } }).sections[0];
   const more = section.match(/\[(\d+) more failed, in: ([^\]]*)\]/);
   assert.ok(more, `a more line in: ${section}`);
-  assert.ok(Number(more[1]) >= 7);
+  // The three composed blocks and the 7 already counted: each is either kept or counted in the more line, once.
+  const kept = Number(/\[failing tests: (\d+) failure block\(s\)/.exec(section)[1]);
+  assert.strictEqual(kept + Number(more[1]), 10);
   assert.ok(more[2].includes('tests/c.test.js'));
+});
+
+test('a failing-output over its limit is cut to its tail when the failure lead throws', () => {
+  const root = '../../../plugin/bin/lib/engine/';
+  const stubbed = require('../../helpers/load-with-stub').loadWithStub(require.resolve(root + 'worker-material'), {
+    [require.resolve(root + 'failing-output')]: { leadWithFailures: () => { throw new Error('collector broke'); } },
+  });
+  const limit = 500;
+  const text = `not ok 1 - first thing breaks\n  ---\n  error: 'boom'\n  ...\n${'ok 2 - fine\n'.repeat(200)}`;
+  const section = stubbed.materialSections({ limits: { 'failing-output': limit }, material: { 'failing-output': text } }).sections[0];
+  assert.ok(section.includes(`[failing-output: the first ${text.length - limit} characters are cut; the last ${limit} follow]\n${text.slice(-limit)}`));
 });
 
 // ---- the input ----

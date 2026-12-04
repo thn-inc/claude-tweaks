@@ -197,7 +197,10 @@ function jobLog(github, slug, jobId, max) {
   if (failed(r) || typeof r.stdout !== 'string') return '';
   const text = r.stdout.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b/g, '');
   if (!(max > 0)) return '';
-  const led = leadWithFailures(text, max);
+  let led = null;
+  try {
+    led = leadWithFailures(text, max);
+  } catch { /* the lead is a help: the tail cut below stands in */ }
   if (led !== null) return led;
   return text.length > max ? text.slice(-max) : text;
 }

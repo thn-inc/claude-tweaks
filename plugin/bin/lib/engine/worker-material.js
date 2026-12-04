@@ -40,7 +40,10 @@ function cutTail(kind, value, limit) {
   const text = itemsOf(value).map(textOf).join('\n\n');
   if (text.length <= limit) return { text, size: text.length };
   if (kind === 'failing-output') {
-    const led = leadWithFailures(text, limit);
+    let led = null;
+    try {
+      led = leadWithFailures(text, limit);
+    } catch { /* the lead is a help: the tail cut below stands in */ }
     if (led !== null) return { text: led, size: led.length };
   }
   const tail = text.slice(-limit);
