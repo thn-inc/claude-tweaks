@@ -207,7 +207,7 @@ test('#5761 AC5.1: with quick/ and waits/ present in the slot base, a full-lane 
   fs.mkdirSync(path.join(base, 'waits'), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(base, 'waits', '2026-12-04.jsonl'), '{}\n');
   const full = mod.slotLane(base, 'full').dir;
-  assert.strictEqual(acquireIn(full, 1), path.join(full, 'slot-0.lock'));
+  assert.strictEqual(acquireIn(full, 1), path.join(base, 'slot-0.lock'));
 });
 
 // AC3: arrival order inside the quick lane, with real waiter processes (modelled on WAITER in
@@ -272,4 +272,192 @@ test('#5761 AC3.1: with both quick slots held and two quick waiters queued, the 
   } finally {
     for (const { child } of children) child.kill('SIGKILL');
   }
+});
+
+// The wait log (#5761): one JSON line per queued/acquired/released event under <base>/waits.
+const T0 = Date.parse('2026-12-04T10:00:00.000Z');
+const fixedNow = () => T0;
+
+function readLog(dir) {
+  const lines = [];
+  if (!fs.existsSync(dir)) return lines;
+  for (const name of fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl')).sort()) {
+    if (!fs.statSync(path.join(dir, name)).isFile()) continue;
+    for (const line of fs.readFileSync(path.join(dir, name), 'utf8').split('\n').filter(Boolean)) lines.push(JSON.parse(line));
+  }
+  return lines;
+}
+
+function dayFile(dir, name, body = '{}\n') {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, name), body);
+}
+
+test('#5761 a waitLog acquire and release write queued, acquired, released with the spec fields', () => {
+  const base = scratchDir('waitlog-fields-');
+  const quick = mod.slotLane(base, 'quick').dir;
+  const waits = path.join(base, 'waits');
+  const waitLog = { dir: waits, lane: 'quick', files: 3, pattern: true, tool: 'run-tests.js', warn: () => { throw new Error('unexpected warn'); } };
+  const lock = acquireIn(quick, 2, { cwd: '/work/a', now: fixedNow, waitLog });
+  mod.releaseSlot(lock, 111, { waitLog, now: () => T0 + 5000 });
+  const lines = readLog(waits).filter((l) => l.pid === 111);
+  assert.deepStrictEqual(lines.map((l) => l.event), ['queued', 'acquired', 'released']);
+  const [queued, acquired, released] = lines;
+  assert.deepStrictEqual(queued, {
+    v: 1, event: 'queued', at: '2026-12-04T10:00:00.000Z', queuedAt: '2026-12-04T10:00:00.000Z',
+    lane: 'quick', limit: 2, files: 3, pattern: true, tool: 'run-tests.js', pid: 111, cwd: '/work/a',
+  });
+  assert.deepStrictEqual(acquired, {
+    v: 1, event: 'acquired', at: '2026-12-04T10:00:00.000Z', queuedAt: '2026-12-04T10:00:00.000Z',
+    waitedMs: 0, lane: 'quick', index: 0, pid: 111,
+  });
+  assert.deepStrictEqual(released, {
+    v: 1, event: 'released', at: '2026-12-04T10:00:05.000Z', queuedAt: '2026-12-04T10:00:00.000Z',
+    lane: 'quick', index: 0, pid: 111, heldMs: 5000,
+  });
+  assert.deepStrictEqual(fs.readdirSync(waits), ['2026-12-04.jsonl']);
+  assert.ok(!fs.existsSync(lock), 'the lock is removed');
+});
+
+test('#5761 a waitLog without files, pattern or tool logs null, false, null', () => {
+  const base = scratchDir('waitlog-defaults-');
+  const waitLog = { dir: path.join(base, 'waits'), lane: 'full' };
+  acquireIn(base, 1, { now: fixedNow, waitLog });
+  const [queued] = readLog(waitLog.dir);
+  assert.strictEqual(queued.files, null);
+  assert.strictEqual(queued.pattern, false);
+  assert.strictEqual(queued.tool, null);
+});
+
+test('#5761 without waitLog nothing is written and no waits/ is created', () => {
+  const base = scratchDir('waitlog-off-');
+  const quick = mod.slotLane(base, 'quick').dir;
+  const lock = acquireIn(quick, 2, { now: fixedNow });
+  mod.releaseSlot(lock, 111, { now: fixedNow });
+  assert.ok(!fs.existsSync(path.join(base, 'waits')));
+});
+
+test('#5761 AC16.1: creating a new day file removes only the 15-day-old dated file', () => {
+  const base = scratchDir('waitlog-retention-');
+  const waits = path.join(base, 'waits');
+  dayFile(waits, '2026-11-19.jsonl');
+  dayFile(waits, '2026-11-20.jsonl');
+  dayFile(waits, 'notes.txt');
+  fs.mkdirSync(path.join(waits, '2026-11-01.jsonl'));
+  const lock = acquireIn(mod.slotLane(base, 'quick').dir, 2, { now: fixedNow, waitLog: { dir: waits, lane: 'quick' } });
+  assert.ok(lock.endsWith('slot-0.lock'));
+  assert.deepStrictEqual(fs.readdirSync(waits).sort(), ['2026-11-01.jsonl', '2026-11-20.jsonl', '2026-12-04.jsonl', 'notes.txt']);
+});
+
+test('#5761 retention runs only when the writer creates the day file', () => {
+  const base = scratchDir('waitlog-noprune-');
+  const waits = path.join(base, 'waits');
+  dayFile(waits, '2026-11-19.jsonl');
+  dayFile(waits, '2026-12-04.jsonl', '');
+  const waitLog = { dir: waits, lane: 'quick' };
+  const lock = acquireIn(mod.slotLane(base, 'quick').dir, 2, { now: fixedNow, waitLog });
+  mod.releaseSlot(lock, 111, { waitLog, now: fixedNow });
+  assert.ok(fs.existsSync(path.join(waits, '2026-11-19.jsonl')));
+  assert.strictEqual(readLog(waits).filter((l) => l.pid === 111).length, 3);
+});
+
+test('#5761 concurrent creators: the writer that loses the exclusive create appends and skips retention', () => {
+  const base = scratchDir('waitlog-race-');
+  const waits = path.join(base, 'waits');
+  dayFile(waits, '2026-11-19.jsonl');
+  // A sibling creates today's file between this writer's decision to write and its exclusive create:
+  // the first 'ax' append finds the file already there and fails with EEXIST.
+  const realAppend = fs.appendFileSync;
+  let raced = false;
+  fs.appendFileSync = (file, data, opts) => {
+    if (!raced && opts && opts.flag === 'ax' && String(file).endsWith('2026-12-04.jsonl')) {
+      raced = true;
+      realAppend(file, '{"v":1,"event":"queued","pid":222}\n', { flag: 'ax' });
+    }
+    return realAppend(file, data, opts);
+  };
+  try {
+    acquireIn(mod.slotLane(base, 'quick').dir, 2, { now: fixedNow, waitLog: { dir: waits, lane: 'quick' } });
+  } finally {
+    fs.appendFileSync = realAppend;
+  }
+  assert.ok(raced, 'the race was injected');
+  assert.ok(fs.existsSync(path.join(waits, '2026-11-19.jsonl')), 'the losing writer must not prune');
+  const lines = readLog(waits);
+  assert.deepStrictEqual(lines.filter((l) => l.pid !== undefined).map((l) => l.pid).sort(), [111, 111, 222]);
+});
+
+test('#5761 a failing log write warns once per process and never fails the acquire', () => {
+  const base = scratchDir('waitlog-fail-');
+  const waits = path.join(base, 'waits-is-a-file');
+  fs.writeFileSync(waits, 'not a directory');
+  const warnings = [];
+  const waitLog = { dir: waits, lane: 'quick', warn: (l) => warnings.push(l) };
+  const lock = acquireIn(mod.slotLane(base, 'quick').dir, 2, { now: fixedNow, waitLog });
+  mod.releaseSlot(lock, 111, { waitLog, now: fixedNow });
+  assert.ok(!fs.existsSync(lock), 'the lock was still released');
+  assert.strictEqual(warnings.length, 1, warnings.join('\n'));
+  assert.match(warnings[0], /^suite-slot: wait log unavailable — .*; the run continues without it$/);
+});
+
+function headerOf() {
+  const text = fs.readFileSync(path.resolve(__dirname, '../../../plugin/bin/lib/suite-slot.js'), 'utf8');
+  return text.slice(0, text.indexOf('const fs = require'));
+}
+
+function assertHeaderPins(header) {
+  assert.ok(header.includes('`quick/`'), 'the header lists `quick/` as a stable name');
+  assert.ok(header.includes('`waits/`'), 'the header lists `waits/` as a stable name');
+  assert.match(header, /field names/, 'the header says the log field names are stable');
+  assert.match(header, /stable/);
+}
+
+test('#5761 AC19.4: the library header lists quick/ and waits/ as stable names and says log fields are stable', () => {
+  const header = headerOf();
+  assertHeaderPins(header);
+  assert.match(header, /keeps its field names stable/);
+  assert.throws(() => assertHeaderPins(header.replaceAll('`waits/`', 'waits')), /`waits\/`/);
+});
+
+const WAIT_WAITER = `
+const path = require('path');
+const [runner, dir, waits] = process.argv.slice(1);
+const { acquireSlot, isPidAlive } = require(runner);
+const cell = new Int32Array(new SharedArrayBuffer(4));
+acquireSlot({
+  dir, slots: 2, pid: process.pid, cwd: process.cwd(), isAlive: isPidAlive, now: Date.now,
+  sleep: (ms) => Atomics.wait(cell, 0, 0, ms), pollMs: 20, log: () => {},
+  waitLog: { dir: waits, lane: 'quick', tool: null },
+});
+`;
+
+test('#5761 AC14.1: a waiter killed with SIGKILL while queued leaves a queued line and no acquired line', async () => {
+  const base = scratchDir('waitlog-kill-');
+  const quick = mod.slotLane(base, 'quick').dir;
+  fs.mkdirSync(quick, { recursive: true, mode: 0o700 });
+  for (const i of [0, 1]) {
+    fs.writeFileSync(path.join(quick, `slot-${i}.lock`), JSON.stringify({ pid: process.pid, startedAt: 'now', cwd: process.cwd() }));
+  }
+  const waits = path.join(base, 'waits');
+  const runner = path.resolve(__dirname, '../../../plugin/bin/lib/suite-slot.js');
+  const stderrPath = path.join(base, 'stderr.txt');
+  const stderrFd = fs.openSync(stderrPath, 'w');
+  let child;
+  try {
+    child = spawn(process.execPath, ['-e', WAIT_WAITER, runner, quick, waits], { stdio: ['ignore', 'ignore', stderrFd], timeout: 60000, killSignal: 'SIGKILL' });
+  } finally {
+    fs.closeSync(stderrFd);
+  }
+  const exited = new Promise((resolve) => child.on('exit', resolve));
+  try {
+    const deadline = Date.now() + 60000;
+    while (!readLog(waits).some((l) => l.pid === child.pid && l.event === 'queued')) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for the queued line\n${fs.readFileSync(stderrPath, 'utf8')}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  } finally {
+    child.kill('SIGKILL');
+    await exited;
+  }
+  assert.deepStrictEqual(readLog(waits).filter((l) => l.pid === child.pid).map((l) => l.event), ['queued']);
 });

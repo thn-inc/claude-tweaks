@@ -8,12 +8,15 @@
 // Two callers share this one implementation, one lock directory and one ticket format:
 // tools/run-tests.js (the maintainer test runner) and bin/verify.js (the shipped verify gate). Do not
 // change the lock directory, the lock/ticket file names (`slot-<i>.lock`, `slot-<i>.reclaim`,
-// `ticket-<seq>.json`, `subset/`) or the ticket JSON shape (`{ pid, startedAt, cwd, slots? }`):
-// sibling worktrees on an older run-tests.js share the same directory and read these files.
+// `ticket-<seq>.json`, `subset/`, `quick/`, `waits/`) or the ticket JSON shape
+// (`{ pid, startedAt, cwd, slots? }`): sibling worktrees on an older run-tests.js share the same
+// directory and read these files. The wait log in `waits/` (`<YYYY-MM-DD>.jsonl`, one JSON line per
+// queued/acquired/released event) keeps its field names stable; new fields may be added.
 //
 // The lock functions read no `process`/`os` state except through their parameters, so tests drive
-// the lock with fake pids, clocks and sleeps. Two helpers do read the process: `isPidAlive` probes
-// with `process.kill`, and `ensureOwnDir` compares against `process.getuid()`.
+// the lock with fake pids, clocks and sleeps. Three places do read the process: `isPidAlive` probes
+// with `process.kill`, `ensureOwnDir` compares against `process.getuid()`, and `waitLog.warn`
+// defaults to writing `process.stderr`.
 
 const fs = require('fs');
 const path = require('path');
@@ -289,12 +292,29 @@ function namesPid(filePath, pid) {
 // `label` prefixes the wait line with the calling tool's name (each caller passes its own); `hint`
 // replaces its trailing "set <slotsVar> to raise the limit" advice when that variable is not the
 // caller's knob.
-function acquireSlot({ dir, slots, pid, cwd, isAlive: isPidLive, now, sleep, log, pollMs = 2000, staleUnparseableMs = 600000, staleReclaimMs = 30000, slotsVar = 'CT_TEST_SUITE_SLOTS', label = 'suite-slot', hint = null }) {
+function acquireSlot({ dir, slots, pid, cwd, isAlive: isPidLive, now, sleep, log, pollMs = 2000, staleUnparseableMs = 600000, staleReclaimMs = 30000, slotsVar = 'CT_TEST_SUITE_SLOTS', label = 'suite-slot', hint = null, waitLog = null }) {
   const isAlive = (holderPid) => holderPid !== pid && isPidLive(holderPid);
   ensureOwnDir(dir, SLOT_DIR_VAR);
   const advice = hint ?? `set ${slotsVar} to raise the limit`;
   const holderOpts = { isAlive, now, staleUnparseableMs, slots };
   let ticket = takeTicket(dir, { pid, cwd, now, slots });
+  // The wait log (#5761): `queued` goes out before the first slot try so an abandoned wait leaves it.
+  const queuedMs = now();
+  const queuedAt = new Date(queuedMs).toISOString();
+  if (waitLog) {
+    const { lane, files = null, pattern = false, tool = null } = waitLog;
+    appendWaitLine(waitLog, queuedMs, { v: 1, event: 'queued', at: queuedAt, queuedAt, lane, limit: slots, files, pattern, tool, pid, cwd });
+  }
+  const acquired = (lockPath) => {
+    if (!waitLog) return lockPath;
+    queuedAtByLock.set(lockPath, queuedAt);
+    const atMs = now();
+    appendWaitLine(waitLog, atMs, {
+      v: 1, event: 'acquired', at: new Date(atMs).toISOString(), queuedAt, waitedMs: atMs - queuedMs,
+      lane: waitLog.lane, index: slotIndexOf(lockPath), pid,
+    });
+    return lockPath;
+  };
   let logged = false;
   try {
     for (;;) {
@@ -305,10 +325,10 @@ function acquireSlot({ dir, slots, pid, cwd, isAlive: isPidLive, now, sleep, log
       let blocker = null;
       for (let i = floor; i < slots; i++) {
         const lockPath = path.join(dir, `slot-${i}.lock`);
-        if (createLock(lockPath, pid, cwd, now)) return lockPath;
+        if (createLock(lockPath, pid, cwd, now)) return acquired(lockPath);
         const holder = readHolder(lockPath, { isAlive, now, staleUnparseableMs });
         if (holder === null || holder.stale) {
-          if (reclaimSlot(lockPath, { pid, cwd, isAlive, now, staleUnparseableMs, staleReclaimMs })) return lockPath;
+          if (reclaimSlot(lockPath, { pid, cwd, isAlive, now, staleUnparseableMs, staleReclaimMs })) return acquired(lockPath);
           // Someone else is reclaiming this slot or won it: it is held now, so keep scanning.
           if (!blocker) blocker = { ...UNKNOWN_HOLDER, lockPath };
           continue;
@@ -337,11 +357,93 @@ function acquireSlot({ dir, slots, pid, cwd, isAlive: isPidLive, now, sleep, log
 // Frees `lockPath` only if it still names `pid`, so a run that lost its lock to a reclaim never
 // deletes the new owner's. Never throws: this runs on exit paths where a failure must not mask
 // the suite's own exit code.
-function releaseSlot(lockPath, pid) {
+// With `waitLog` (the one `acquireSlot` got) it also writes the `released` line when it removed the lock.
+function releaseSlot(lockPath, pid, { waitLog = null, now = Date.now } = {}) {
+  const queuedAt = queuedAtByLock.get(lockPath);
+  queuedAtByLock.delete(lockPath);
+  let startedAt = null;
+  let removed = false;
   try {
-    if (namesPid(lockPath, pid)) fs.unlinkSync(lockPath);
+    if (namesPid(lockPath, pid)) {
+      if (waitLog) startedAt = readStartedAt(lockPath);
+      fs.unlinkSync(lockPath);
+      removed = true;
+    }
   } catch (_) {
     // missing, unparseable or already gone — nothing to release
+  }
+  if (removed && waitLog && queuedAt !== undefined) {
+    const atMs = now();
+    const heldMs = startedAt === null ? null : atMs - Date.parse(startedAt);
+    appendWaitLine(waitLog, atMs, {
+      v: 1, event: 'released', at: new Date(atMs).toISOString(), queuedAt,
+      lane: waitLog.lane, index: slotIndexOf(lockPath), pid, heldMs,
+    });
+  }
+}
+
+// The lock's `startedAt`, read directly; null when the file vanished or holds no readable time.
+function readStartedAt(lockPath) {
+  try {
+    const held = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    return held && typeof held.startedAt === 'string' ? held.startedAt : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// How many days of day files the wait log keeps (#5761).
+const WAIT_LOG_RETENTION_DAYS = 14;
+const DAY_FILE = /^(\d{4})-(\d{2})-(\d{2})\.jsonl$/;
+const DAY_MS = 86400000;
+
+// `queuedAt` of each lock `acquireSlot` took with a wait log, so `releaseSlot` can carry it on `released`.
+const queuedAtByLock = new Map();
+let waitLogWarned = false;
+
+// Removes the dated day files more than WAIT_LOG_RETENTION_DAYS before `day` (YYYY-MM-DD); any other
+// name, and anything that fails to unlink (a directory named like a day file), is left alone.
+function pruneWaitLog(dir, day) {
+  const dayMs = Date.parse(day);
+  for (const name of fs.readdirSync(dir)) {
+    const match = DAY_FILE.exec(name);
+    if (!match) continue;
+    const fileMs = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    if ((dayMs - fileMs) / DAY_MS <= WAIT_LOG_RETENTION_DAYS) continue;
+    try {
+      fs.unlinkSync(path.join(dir, name));
+    } catch (_) {
+      // not ours to remove, or already gone
+    }
+  }
+}
+
+// Appends one line to `<dir>/<UTC day of atMs>.jsonl`. The exclusive create (`ax`) decides who made the
+// day file; only that writer prunes. Never throws: a failure warns once per process and the run goes on.
+function appendWaitLine(waitLog, atMs, entry) {
+  try {
+    ensureOwnDir(waitLog.dir);
+    const day = new Date(atMs).toISOString().slice(0, 10);
+    const file = path.join(waitLog.dir, `${day}.jsonl`);
+    const line = JSON.stringify(entry) + '\n';
+    let created = true;
+    try {
+      fs.appendFileSync(file, line, { flag: 'ax' });
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      created = false;
+      fs.appendFileSync(file, line, { flag: 'a' });
+    }
+    if (created) pruneWaitLog(waitLog.dir, day);
+  } catch (err) {
+    if (waitLogWarned) return;
+    waitLogWarned = true;
+    try {
+      const warn = waitLog.warn ?? ((l) => process.stderr.write(l + '\n'));
+      warn(`suite-slot: wait log unavailable — ${err && err.message}; the run continues without it`);
+    } catch (_) {
+      // the warning itself failed; the run still continues
+    }
   }
 }
 
@@ -360,5 +462,5 @@ function defaultSlotBase(env, tmpdir) {
 
 module.exports = {
   isPidAlive, ensureOwnDir, acquireSlot, releaseSlot, slotLane, resolveSlots, slotIndexOf, defaultSlotBase, SLOT_DIR_VAR,
-  QUICK_MAX_FILES, LANE_NAMES,
+  QUICK_MAX_FILES, LANE_NAMES, WAIT_LOG_RETENTION_DAYS,
 };
