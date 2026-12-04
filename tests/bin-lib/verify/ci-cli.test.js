@@ -39,11 +39,12 @@ if ((m = ep.match(/commits\\/([0-9a-f]{40})\\/pulls$/))) {
     out([]); process.exit(0);
   }
   if (mode === 'unpushed') { process.stderr.write('gh: No commit found for SHA: ' + m[1] + ' (HTTP 422)'); process.exit(1); }
-  out(mode === 'nopr' ? [] : [{ number: 7, state: 'open', head: { sha: m[1] } }]);
+  out(mode === 'nopr' ? [] : [{ number: 7, state: 'open', head: { sha: m[1] }, ...(mode === 'skipped' ? { draft: !!process.env.FAKE_GH_DRAFT } : {}) }]);
 }
+else if (mode === 'skipped' && /issues\\/7\\/timeline\\?per_page=100$/.test(ep)) process.stdout.write(process.env.FAKE_GH_READY || '');
 else if (/pulls\\/7$/.test(ep)) out({ number: 7, mergeable_state: 'clean' });
-else if ((m = ep.match(/runs\\?head_sha=([0-9a-f]{40})/))) out({ workflow_runs: [{ id: 41, head_sha: m[1], status: 'completed', html_url: process.env.FAKE_GH_NO_RUN_URL ? undefined : 'https://example.test/runs/41' }] });
-else if (/runs\\/41\\/jobs/.test(ep)) out({ jobs: (process.env.FAKE_GH_JOBS || 'test').split(',').map((name) => ({ id: name === 'test' ? 99 : 98, name, status: 'completed', conclusion: mode === 'red' && !(process.env.FAKE_GH_GREEN || '').split(',').includes(name) ? 'failure' : 'success', started_at: '2026-10-25T17:27:00Z', completed_at: '2026-10-25T17:30:30Z', html_url: 'https://example.test/job/' + (name === 'test' ? 99 : 98) })) });
+else if ((m = ep.match(/runs\\?head_sha=([0-9a-f]{40})/))) out({ workflow_runs: [{ id: 41, head_sha: m[1], status: 'completed', html_url: process.env.FAKE_GH_NO_RUN_URL ? undefined : 'https://example.test/runs/41', ...(mode === 'skipped' ? { conclusion: 'success', created_at: '2026-10-25T17:27:00Z' } : {}) }] });
+else if (/runs\\/41\\/jobs/.test(ep)) out({ jobs: (process.env.FAKE_GH_JOBS || 'test').split(',').map((name) => ({ id: name === 'test' ? 99 : 98, name, status: 'completed', conclusion: mode === 'skipped' ? 'skipped' : mode === 'red' &&!(process.env.FAKE_GH_GREEN || '').split(',').includes(name) ? 'failure' : 'success', started_at: '2026-10-25T17:27:00Z', completed_at: '2026-10-25T17:30:30Z', html_url: 'https://example.test/job/' + (name === 'test' ? 99 : 98) })) });
 else if (/jobs\\/(99|98)\\/logs$/.test(ep)) {
   const flagged = a.includes('--allow-escape-sequences');
   const logMode = process.env.FAKE_GH_LOG;
@@ -1036,4 +1037,86 @@ test('an impact declaration with only an inert dirty path takes the CI verdict (
   assert.ok(reportOf(r).scope.impact, 'the run went through impact selection');
   assert.match(res.stdout, INERT_LINE);
   assert.deepStrictEqual(reportOf(r).ci[0].dirtyExempt, ['notes.md']);
+});
+
+// #6607: ciSkipped "not-needed" — a skipped declared job is CI's verdict, so no suite runs here.
+const SKIPPED = { ciSkipped: 'not-needed' };
+const NOT_NEEDED_LINE = /^CI: tests — not needed per test\.yml \/ test run 41 on HEAD \(skipped, https:\/\/example\.test\/runs\/41\)$/m;
+const hasTimelineCall = (calls) => callLines(calls).some((l) => /timeline/.test(l));
+const hasLogCall = (calls) => callLines(calls).some((l) => /\/logs/.test(l));
+
+test('AC10.1: under ciSkipped a not-needed verdict runs no suite, prints the not-needed line, and stamps a CI-sourced pass (#6607)', { skip: SKIP }, async () => {
+  const r = repoWith({ declExtra: SKIPPED });
+  const { env, calls } = fakeGhEnv('skipped', '');
+  const marker = path.join(tmpDir(), 'm');
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.ok(!fs.existsSync(marker), 'the suite must not run here');
+  assert.match(res.stdout, NOT_NEEDED_LINE);
+  const entry = reportOf(r).ci[0];
+  assert.strictEqual(entry.used, true);
+  assert.strictEqual(entry.notNeeded, true);
+  assert.strictEqual(entry.conclusion, 'skipped');
+  assert.strictEqual(stampOf(r).source, 'ci');
+  assert.ok(!hasLogCall(calls), 'no job log is requested for a skipped job');
+});
+
+test('AC10.2: the same holds under localRuns "on-request" (#6607)', { skip: SKIP }, async () => {
+  const r = repoWith({ declExtra: { ...SKIPPED, ...KEY } });
+  const { env } = fakeGhEnv('skipped', '');
+  const marker = path.join(tmpDir(), 'm');
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.ok(!fs.existsSync(marker), 'the suite must not run here');
+  assert.match(res.stdout, NOT_NEEDED_LINE);
+});
+
+test('under the key a draft PR still runs the suite here and names ci-job-skipped-on-draft (#6607)', { skip: SKIP }, async () => {
+  const r = repoWith({ declExtra: SKIPPED });
+  const { env } = fakeGhEnv('skipped', '', { FAKE_GH_DRAFT: '1' });
+  const marker = path.join(tmpDir(), 'm');
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.ok(fs.existsSync(marker), 'the suite runs here');
+  assert.match(res.stdout, /^CI: tests — ran locally \(ci-job-skipped-on-draft\)$/m);
+  assert.ok(res.stderr.includes('CI could not answer suite "tests" (ci-job-skipped-on-draft) — running it on this machine'), res.stderr);
+});
+
+test('without the key a skipped job runs the suite here as ci-job-skipped and asks for no ready event (#6607)', { skip: SKIP }, async () => {
+  const r = repoWith();
+  const { env, calls } = fakeGhEnv('skipped', '');
+  const marker = path.join(tmpDir(), 'm');
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.ok(fs.existsSync(marker), 'the suite runs here');
+  assert.match(res.stdout, /^CI: tests — ran locally \(ci-job-skipped\)$/m);
+  assert.ok(!hasTimelineCall(calls), 'no ready-event request without the key');
+});
+
+test('the verify event carries notNeeded only on a not-needed verdict (#6607)', { skip: SKIP }, async () => {
+  const r = repoWith({ declExtra: SKIPPED });
+  const { env } = fakeGhEnv('skipped', '');
+  const runDir = ciRunDir(r);
+  const res = await runCli(['--run', runDir, ...SCOPE(r), '--cmd', localMarkerCmd(path.join(tmpDir(), 'm'))], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  const [ev] = eventsOf(runDir).filter((e) => e.type === 'verify');
+  assert.deepStrictEqual(ev.ci, [{ suite: 'tests', used: true, fallback: null, dirtyExempt: null, notNeeded: true }]);
+});
+
+test('a not-needed verdict after an earlier counted pass exits 0 and prints no counts caveat (#6607)', { skip: SKIP }, async () => {
+  const r = repoWith({ declExtra: SKIPPED });
+  const first = fakeGhEnv('green', ciLogOf(r, ['tests/ok.test.js']));
+  const res1 = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(path.join(tmpDir(), 'm1'))], { cwd: r.repo, env: first.env });
+  assert.strictEqual(res1.code, 0, res1.stdout + res1.stderr);
+  fs.writeFileSync(path.join(r.repo, 'extra.txt'), 'x\n');
+  r.git('add', 'extra.txt');
+  r.git('commit', '-q', '-m', 'one more');
+  const second = fakeGhEnv('skipped', '');
+  const marker = path.join(tmpDir(), 'm2');
+  const res2 = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env: second.env });
+  assert.strictEqual(res2.code, 0, res2.stdout + res2.stderr);
+  assert.ok(!fs.existsSync(marker));
+  assert.doesNotMatch(res2.stdout, /counts unparsed/);
+  assert.match(res2.stdout, /\| tests \| pass \| [^|]* \| not needed: CI skipped the job \|/);
+  assert.strictEqual(Object.hasOwn(reportOf(r).checks.tests, 'countsFamily'), false);
 });

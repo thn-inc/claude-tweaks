@@ -24,7 +24,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { GH_TIMEOUT_MS, GH_BATCH_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } =require('../shared-primitives');
+const { GH_TIMEOUT_MS, GH_BATCH_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('../shared-primitives');
 const { ghOptions } = require('../repo-resolve');
 
 // A job log is one download of up to a few MB — wider than the 5s single-call
