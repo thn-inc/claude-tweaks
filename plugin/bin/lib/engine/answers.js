@@ -43,7 +43,14 @@ const WORDS = freezeAll({
 const implement = loadProcess().stations.build.find((s) => s.step === 'implement');
 const NOTE_MAX = implement.material.note;
 
-const takesNote = (word) => WORDS[word].usage.includes('<note>');
+const collapseWs = (s) => s.replace(/\s+/g, ' ').trim();
+// Every description text a question prints beside an answer (each string field of a row but `usage`), whole and line by line,
+// derived from WORDS so a text added later is covered.
+const DESCRIPTIONS = new Set(Object.values(WORDS).flatMap((row) => Object.entries(row)
+  .filter(([field, text]) => field !== 'usage' && typeof text === 'string')
+  .flatMap(([, text]) => [text, ...text.split('\n')].map(collapseWs))));
+
+const takesNote =(word) => WORDS[word].usage.includes('<note>');
 const isWord = (word) => Object.prototype.hasOwnProperty.call(WORDS, word);
 
 function parseAnswer(body, offers) {
@@ -66,6 +73,10 @@ function parseAnswer(body, offers) {
   }
   const note = [afterWord, ...lines.slice(1)].join('\n').trim();
   if (note === '') return { kind: 'unusable', why: `${word} needs a note` };
+  // A line copied from the question carries the engine's own words, not the maintainer's: with the `<note>` placeholder
+  // taken off, a note that is only one of those description texts is no note.
+  const own = collapseWs(note).replace(/^<note>/, '').trim();
+  if (own === '' || DESCRIPTIONS.has(own)) return { kind: 'unusable', why: `${word} needs a note` };
   if (note.length > NOTE_MAX) {
     return { kind: 'unusable', why: `the note is ${note.length} characters; the limit is ${NOTE_MAX}`, length: note.length };
   }

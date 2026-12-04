@@ -54,7 +54,7 @@ files:
 - **Should feel:** like a short reply, not a procedure. One comment settles it, and the engine replies once saying what it did.
 - **Should understand:**
   - `merge` lands the item. If main moved since CI ran, the engine first closes the pull request, brings the branch up to date and runs CI once more on a new pull request, without asking the same question again.
-  - `change <note>` closes the pull request and sends the item back to Build with the note, its trip count back at zero.
+  - `change <note>` closes the pull request and sends the item back to Build with the note, its trip count back at zero. A note that is only the question's own description of the answer, or the `<note>` placeholder, is refused with `change needs a note`, and the question stays open.
   - `stop` ends the item without a merge and removes `ready`.
   - An `/answer` from an account without admin rights draws one refusal reply and changes nothing. A second answer to the same question draws `This question was already answered; this /answer was not carried out.`
 - **Red flags:**

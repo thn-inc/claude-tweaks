@@ -92,6 +92,42 @@ test('accept and take-out parse as answer words; accept takes no note, take-out 
   assert.strictEqual(takesLine(['change', 'accept']), 'This question takes: /answer change <note>, /answer accept.');
 });
 
+const COPIED = 'back to Build with your note, then Test, Review and Merge again';
+const NEEDS = (word) => ({ kind: 'unusable', why: `${word} needs a note` });
+
+test('a note that is the question\'s own description or the <note> placeholder is refused', () => {
+  assert.deepStrictEqual(parseAnswer(`/answer change ${COPIED}`, ALL), NEEDS('change'));
+  assert.deepStrictEqual(parseAnswer('/answer change <note>', ALL), NEEDS('change'));
+  assert.deepStrictEqual(parseAnswer(`/answer change <note>    ${COPIED}`, ALL), NEEDS('change'));
+});
+
+test('every description text of WORDS, whole or by line, is refused as a note', () => {
+  let checked = 0;
+  for (const row of Object.values(WORDS)) {
+    for (const [field, text] of Object.entries(row)) {
+      if (field === 'usage') continue;
+      for (const t of [text, ...text.split('\n')]) {
+        assert.deepStrictEqual(parseAnswer(`/answer change ${t}`, ALL), NEEDS('change'));
+        assert.deepStrictEqual(parseAnswer(`/answer take-out ${t}`, ['accept', 'change', 'take-out']), NEEDS('take-out'));
+        checked++;
+      }
+    }
+  }
+  assert.ok(checked >= 8, `checked ${checked} texts`);
+});
+
+test('a two-line accepting text copied with the question\'s indentation is refused', () => {
+  const indented = WORDS.change.accepting.split('\n').join(`\n${' '.repeat(26)}`);
+  assert.ok(indented.includes('\n   '));
+  assert.deepStrictEqual(parseAnswer(`/answer change ${indented}`, ALL), NEEDS('change'));
+});
+
+test('a real note is unchanged, including one that holds a description inside longer text', () => {
+  assert.deepStrictEqual(parseAnswer('/answer change fix it', ALL), { kind: 'answer', word: 'change', note: 'fix it' });
+  const long = `${COPIED}, and fix the header too`;
+  assert.deepStrictEqual(parseAnswer(`/answer change ${long}`, ALL), { kind: 'answer', word: 'change', note: long });
+});
+
 test('WORDS is deeply frozen, in the order merge, change, stop, accept, take-out', () => {
   assert.deepStrictEqual(Object.keys(WORDS), [...ALL, 'accept', 'take-out']);
   assert.ok(Object.isFrozen(WORDS));
@@ -247,6 +283,18 @@ test('an answer that cannot be used gets one reply listing what the question tak
   unchanged(w, question.id);
   await go(w);
   assert.strictEqual(replies(w).length, 3);
+});
+
+test('a change answer that is the question\'s own description draws one reply and carries nothing out', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  comment(w, `/answer change close the pull request; ${COPIED}`);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), ['That answer cannot be used: change needs a note. This question takes: /answer merge, /answer change <note>, /answer stop.']);
+  unchanged(w, question.id);
+  await go(w);
+  assert.strictEqual(replies(w).length, 1, 'a second pass adds no reply');
 });
 
 test('an /answer comment edited after it was posted is not carried out: one reply, and a new answer still counts', async (t) => {
