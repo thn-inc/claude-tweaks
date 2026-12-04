@@ -92,6 +92,48 @@ test('accept and take-out parse as answer words; accept takes no note, take-out 
   assert.strictEqual(takesLine(['change', 'accept']), 'This question takes: /answer change <note>, /answer accept.');
 });
 
+const COPIED = 'back to Build with your note, then Test, Review and Merge again';
+const NEEDS = (word) => ({ kind: 'unusable', why: `${word} needs a note` });
+const TAKE_OUT_OFFERS = ['accept', 'change', 'take-out'];
+
+test('a note that is the question\'s own description or the <note> placeholder is refused', () => {
+  assert.deepStrictEqual(parseAnswer(`/answer change ${COPIED}`, ALL), NEEDS('change'));
+  assert.deepStrictEqual(parseAnswer('/answer change <note>', ALL), NEEDS('change'));
+  assert.deepStrictEqual(parseAnswer(`/answer change <note>    ${COPIED}`, ALL), NEEDS('change'));
+  assert.deepStrictEqual(parseAnswer('/answer take-out <note>', TAKE_OUT_OFFERS), NEEDS('take-out'));
+  assert.deepStrictEqual(parseAnswer(`/answer change <note>\r\n${COPIED}\r\n`, ALL), NEEDS('change'), 'CRLF, the placeholder on its own line');
+  assert.deepStrictEqual(parseAnswer(`/answer change\n   ${COPIED}`, ALL), NEEDS('change'), 'the copy on the next line, indented');
+  assert.deepStrictEqual(parseAnswer('/answer change <note> fix it', ALL),
+    { kind: 'answer', word: 'change', note: '<note> fix it' }, 'a placeholder followed by the maintainer\'s own words is a note');
+});
+
+test('every description text of WORDS, whole or by line, as written or as the rendered page shows it, is refused as a note', () => {
+  let checked = 0;
+  for (const row of Object.values(WORDS)) {
+    for (const [field, text] of Object.entries(row)) {
+      if (field === 'usage') continue;
+      for (const t of [text, ...text.split('\n')].flatMap((s) => [s, s.replace(/`/g, '')])) { // markdown drops the backticks
+        assert.deepStrictEqual(parseAnswer(`/answer change ${t}`, ALL), NEEDS('change'));
+        assert.deepStrictEqual(parseAnswer(`/answer take-out ${t}`, TAKE_OUT_OFFERS), NEEDS('take-out'));
+        checked++;
+      }
+    }
+  }
+  assert.ok(checked >= 8, `checked ${checked} texts`);
+});
+
+test('a two-line accepting text copied with the question\'s indentation is refused', () => {
+  const indented = WORDS.change.accepting.split('\n').join(`\n${' '.repeat(26)}`);
+  assert.ok(indented.includes('\n   '));
+  assert.deepStrictEqual(parseAnswer(`/answer change ${indented}`, ALL), NEEDS('change'));
+});
+
+test('a real note is unchanged, including one that holds a description inside longer text', () => {
+  assert.deepStrictEqual(parseAnswer('/answer change fix it', ALL), { kind: 'answer', word: 'change', note: 'fix it' });
+  const long = `${COPIED}, and fix the header too`;
+  assert.deepStrictEqual(parseAnswer(`/answer change ${long}`, ALL), { kind: 'answer', word: 'change', note: long });
+});
+
 test('WORDS is deeply frozen, in the order merge, change, stop, accept, take-out', () => {
   assert.deepStrictEqual(Object.keys(WORDS), [...ALL, 'accept', 'take-out']);
   assert.ok(Object.isFrozen(WORDS));
@@ -145,6 +187,9 @@ const merges = (w) => w.writes.filter((x) => x.method === 'PUT' && /\/pulls\/\d+
 const ghCalls = (w, re) => w.calls.filter((c) => c.file === 'gh' && c.args.some((a) => re.test(a)));
 const REFUSED = 'Only an account with admin rights on this repository can answer; this /answer was not carried out.';
 const ALREADY = 'This question was already answered; this /answer was not carried out.';
+const SUPERSEDED = 'A later /answer to this question replaced this one; this /answer was not carried out.';
+// The first lines of the engine's replies to one comment, found by its marker.
+const repliesTo = (w, id) => w.comments.filter((c) => c.login === 'engine-bot' && c.body.includes(` c${id} -->`)).map((c) => c.body.split('\n')[0]);
 
 // Held at Merge's facts step for a guarded file: Build and Test ran, Review passed, the pull request is open, CI green.
 async function held(t, opts = {}) {
@@ -249,6 +294,20 @@ test('an answer that cannot be used gets one reply listing what the question tak
   assert.strictEqual(replies(w).length, 3);
 });
 
+test('a change answer that is the question\'s own description draws one reply and carries nothing out', async (t) => {
+  const w = await held(t);
+  const { question } = w.cp();
+  comment(w, `/answer change close the pull request; ${COPIED}`);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file']);
+  assert.deepStrictEqual(replies(w), ['That answer cannot be used: change needs a note. This question takes: /answer merge, /answer change <note>, /answer stop.']);
+  unchanged(w, question.id);
+  await go(w);
+  assert.strictEqual(replies(w).length, 1, 'a second pass adds no reply');
+  comment(w, '/answer stop');
+  assert.strictEqual((await go(w)).end, 'stopped', 'the hold stays open for a real answer');
+});
+
 test('an /answer comment edited after it was posted is not carried out: one reply, and a new answer still counts', async (t) => {
   const w = await held(t);
   const { question } = w.cp();
@@ -285,19 +344,95 @@ test('a change answer to a gap hold hands the next worker the start it was held 
   assert.ok(input.includes('take the first reading'));
 });
 
-test('first valid answer wins; a later one draws one already-answered reply', async (t) => {
+test('newest valid answer wins; an older one draws one superseded reply', async (t) => {
   const w = await held(t);
-  comment(w, '/answer merge');
-  comment(w, 'great');
   comment(w, '/answer stop');
+  comment(w, '/answer merge');
   const r = await go(w);
   assert.strictEqual(r.end, 'merged', JSON.stringify(r));
-  assert.deepStrictEqual(replies(w), ['Carried out: /answer merge.', ALREADY]);
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer merge.', SUPERSEDED]);
   // the step the hold was raised at, not the item's last step (merge · ci)
   assert.deepStrictEqual(kinds(w, 'decided').map((e) => [e.decision, e.by, e.station, e.step]), [['merge', 'maintainer', 'merge', 'facts']]);
   assert.strictEqual(kinds(w, 'stopped').length, 0);
   await go(w);
   assert.deepStrictEqual([replies(w).length, kinds(w, 'decided').length], [2, 1]);
+});
+
+test('AC2.1 AC2.2 AC2.3: a merge, a plain comment and a stop in one read: the stop wins', async (t) => {
+  const w = await held(t);
+  comment(w, '/answer merge');
+  comment(w, 'great');
+  comment(w, '/answer stop');
+  const r = await go(w);
+  assert.strictEqual(r.end, 'stopped', JSON.stringify(r));
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer stop.', SUPERSEDED], 'no reply to the plain comment');
+  assert.strictEqual(merges(w), 0);
+});
+
+test('AC3.1: an unusable later answer keeps its own reply, not already-answered', async (t) => {
+  const w = await held(t);
+  comment(w, '/answer stop');
+  comment(w, '/answer frobnicate');
+  const r = await go(w);
+  assert.strictEqual(r.end, 'stopped', JSON.stringify(r));
+  // the unusable reply is posted while the read is scanned, before the carried one
+  assert.deepStrictEqual(replies(w), [
+    'That answer cannot be used: the word after /answer is not an answer word. This question takes: /answer merge, /answer change <note>, /answer stop.',
+    'Carried out: /answer stop.',
+  ]);
+});
+
+test('AC4.1: an edited newer answer does not displace an older usable one', async (t) => {
+  const w = await held(t);
+  const change = comment(w, '/answer change fix it');
+  const stop = comment(w, '/answer stop');
+  w.comments.find((c) => c.id === stop).updatedAt = '2026-12-17T10:00:00Z';
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// fixed\n'), card: cardText('done') });
+  await go(w);
+  assert.deepStrictEqual(kinds(w, 'decided').map((e) => e.decision), ['change']);
+  assert.deepStrictEqual(repliesTo(w, change), ['Carried out: /answer change.']);
+  assert.deepStrictEqual(repliesTo(w, stop), ['An edited comment is not an answer; this /answer was not carried out. Post a new /answer comment. This question takes: /answer merge, /answer change <note>, /answer stop.']);
+  assert.ok(!replies(w).includes(SUPERSEDED), JSON.stringify(replies(w)));
+});
+
+test('AC5.1 AC5.2 AC5.3: a kill between the replies and the move of a two-answer read', async (t) => {
+  const w = await held(t);
+  const merge = comment(w, '/answer merge');
+  const stop = comment(w, '/answer stop');
+  let dead = false;
+  // the clock is read first by the move's event: a throw there is a kill after both replies, before anything is written
+  const now = () => {
+    if (!dead && replies(w).length === 2 && kinds(w, 'decided').length === 0) { dead = true; throw new Error('killed here'); }
+    return new Date(w.now);
+  };
+  await go(w, { ctx: { now } });
+  assert.ok(dead, 'killed after the replies');
+  assert.deepStrictEqual([kinds(w, 'decided').length, replies(w).length], [0, 2]);
+  const r = await go(w);
+  assert.strictEqual(r.end, 'stopped', JSON.stringify(r));
+  assert.deepStrictEqual([kinds(w, 'decided').length, replies(w).length, merges(w)], [1, 2, 0]);
+  assert.deepStrictEqual([repliesTo(w, merge), repliesTo(w, stop)], [[SUPERSEDED], ['Carried out: /answer stop.']]);
+});
+
+test('AC5.4: a kill after the carried reply, then a newer answer before the restart: the interrupted answer is carried out again', async (t) => {
+  const w = await held(t);
+  const stop = comment(w, '/answer stop');
+  let dead = false;
+  // a kill after the carried reply, before the move writes anything
+  const now = () => {
+    if (!dead && replies(w).length === 1 && kinds(w, 'decided').length === 0) { dead = true; throw new Error('killed here'); }
+    return new Date(w.now);
+  };
+  await go(w, { ctx: { now } });
+  assert.ok(dead, 'killed after the carried reply');
+  assert.deepStrictEqual([kinds(w, 'decided').length, repliesTo(w, stop)], [0, ['Carried out: /answer stop.']]);
+  const merge = comment(w, '/answer merge'); // posted before the restart
+  const r = await go(w);
+  assert.strictEqual(r.end, 'stopped', JSON.stringify(r));
+  assert.strictEqual(merges(w), 0);
+  assert.deepStrictEqual(kinds(w, 'decided').map((e) => e.decision), ['stop']);
+  assert.deepStrictEqual(repliesTo(w, merge), [ALREADY]);
+  assert.deepStrictEqual(repliesTo(w, stop), ['Carried out: /answer stop.']);
 });
 
 test('a restart after an answer was carried out does not carry it out twice', async (t) => {

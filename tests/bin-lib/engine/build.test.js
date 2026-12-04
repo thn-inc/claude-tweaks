@@ -13,7 +13,8 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const build = require(path.join(LIB, 'engine', 'build'));
-const { loadProcess, workerSteps, BRIEFS_DIR } = require(path.join(LIB, 'engine', 'shapes'));
+const { loadProcess, workerSteps, BRIEFS_DIR, parseProjectCard } = require(path.join(LIB, 'engine', 'shapes'));
+const { workerSettings } = require(path.join(LIB, 'engine', 'sandbox'));
 const { readCheckpoint, writeCheckpoint } = require(path.join(LIB, 'engine', 'checkpoint'));
 const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
 
@@ -21,7 +22,8 @@ const POSIX = { skip: process.platform === 'win32' && 'the launcher\'s sandbox p
 const PROC = loadProcess();
 const STEP = workerSteps(PROC).get('build.implement');
 const EXAMPLE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'checkpoint.json'), 'utf8'));
-const BRIEF = fs.readFileSync(path.join(BRIEFS_DIR, 'implement.md'), 'utf8');
+const BRIEF = readText(path.join(BRIEFS_DIR, 'implement.md'));
+const REPO_CARD = parseProjectCard(readText(path.join(__dirname, '..', '..', '..', '.claude-tweaks', 'project-card.yml')));
 const CARD_FILE = 'HANDOFF-CARD.txt';
 const SKILL_DOC = 'docs/workers/skill-text.md';
 const HOOKS_DOC = 'docs/workers/hooks.md';
@@ -202,11 +204,11 @@ test('{turns}, {test} and {card} are read from the process data and the project 
   for (const token of ['{turns}', '{test}', '{card}']) assert.ok(BRIEF.includes(token), token);
   const { text } = build.buildInput({ proc: PROC, brief: BRIEF, card: 't', material: {}, projectCard: PROJECT });
   assert.ok(text.includes(`You have ${STEP.turns} turns.`));
-  assert.ok(text.includes('exactly as given: npm test'));
+  assert.ok(text.includes('The test command is: npm test'));
   assert.ok(text.includes(`At most ${PROC.handoffCard} characters`));
   assert.ok(!/\{(turns|test|card)\}/.test(text));
   const other = build.buildInput({ proc: { ...PROC, handoffCard: 1234, stations: { ...PROC.stations, build: [{ ...STEP, turns: 17 }, ...PROC.stations.build.slice(1)] } }, brief: BRIEF, card: 't', material: {}, projectCard: { ...PROJECT, tests: { affected: 'make check' } } }).text;
-  assert.ok(other.includes('You have 17 turns.') && other.includes('exactly as given: make check') && other.includes('At most 1234 characters'));
+  assert.ok(other.includes('You have 17 turns.') && other.includes('The test command is: make check') && other.includes('At most 1234 characters'));
 });
 
 test('an unknown {token} left in the brief is an error; braces in the material and in the substituted values are not', () => {
@@ -253,10 +255,92 @@ test('the brief says the three statements and what #6383\'s trial workers needed
   assert.ok(BRIEF.includes('failing output, earlier try'), 'the opening line lists every material kind');
   assert.ok(BRIEF.includes('After your first edit, write the card to HANDOFF-CARD.txt'));
   assert.ok(BRIEF.includes('Change files with Edit or Write, never with a shell redirect.'));
-  assert.ok(BRIEF.includes('Run the test command exactly as given: {test}'));
+  assert.ok(BRIEF.includes('- The test command is: {test}'));
+  assert.ok(!BRIEF.includes('until the work is finished'));
   assert.ok(BRIEF.includes('Read a convention document with the Read tool, never a shell command.'));
   assert.ok(BRIEF.includes('CARD 1\nItem:') && BRIEF.includes('STATUS: done|partial|gap'));
   assert.ok(BRIEF.includes('Reading: your suggested reading'));
+  assert.ok(!BRIEF.includes('the whole suite included'));
+});
+
+const RULES = [
+  'Bash runs only the test command and git status, git diff, git log, git show and git ls-files, each alone in its call: no pipe, ;, &&, redirect, cd or other program. A refused command is refused in any shape: do not retry it in another.',
+  'To check your change, run the test command with the test files you changed, or that cover your change, added at the end. If that run shows the runner ignored or refused them, do not run the test command again: the Test step will, and your criteria rest on it.',
+  'Do not run the test command without test files added: after you finish, the Test step runs it as given. An acceptance criterion that asks for the whole suite is shown by the Test step or CI, not by you. A failure in a file the item does not touch goes in Open: and is no reason for partial.',
+  'STATUS: done when the item\'s own criteria are shown with the commands you may run, or rest on the Test step. STATUS: partial, with what is left in Open:, only for work left undone.',
+];
+test('AC1.1: the rendered brief for this repository\'s card holds every Deliverable 1 rule, with {test} filled in', () => {
+  const { text } = build.buildInput({ proc: PROC, brief: BRIEF, card: 't', material: {}, projectCard: REPO_CARD });
+  for (const rule of RULES) assert.ok(text.includes(rule), rule);
+  assert.ok(text.includes(`- The test command is: ${REPO_CARD.tests.affected}\n`));
+  assert.ok(!REPO_CARD.tests.affected.includes('#'), 'the card comment is not part of the command');
+  assert.ok(!/\{test\}/.test(text));
+});
+
+// The brief's Bash line and workerSettings' Bash rules are twins: full equality, both ways.
+// The line's list (between "Bash runs only " and ", each alone in its call") is closed: every item is
+// "the test command", "git <verb>", or another program, which lands in `other` and fails the pin unless
+// an allow rule names the same program. The brief has one phrase for both test-command rules.
+function bashShapeOfBrief(brief) {
+  const line = brief.split('\n').find((l) => l.startsWith('- Bash runs only '));
+  assert.ok(line, 'the brief has a line starting "- Bash runs only "');
+  const list = /^- Bash runs only (.+?), each alone in its call/.exec(line);
+  assert.ok(list, 'the brief\'s Bash line ends its list with ", each alone in its call"');
+  const shape = { testBare: false, testOperands: false, git: [], other: [] };
+  for (const item of list[1].split(/, | and /)) {
+    const verb = /^git ([a-z][a-z-]*)$/.exec(item);
+    if (item === 'the test command') {
+      shape.testBare = true;
+      shape.testOperands = true;
+    } else if (verb) shape.git.push(verb[1]);
+    else shape.other.push(item);
+  }
+  shape.git.sort();
+  shape.other.sort();
+  return shape;
+}
+function bashShapeOfAllow(allow, testCommand) {
+  const shape = { testBare: false, testOperands: false, git: [], other: [] };
+  for (const rule of allow.filter((r) => r.startsWith('Bash('))) {
+    const verb = /^Bash\(git ([a-z][a-z-]*) \*\)$/.exec(rule);
+    if (rule === `Bash(${testCommand})`) shape.testBare = true;
+    else if (rule === `Bash(${testCommand} *)`) shape.testOperands = true;
+    else if (verb) shape.git.push(verb[1]);
+    else shape.other.push(/^Bash\((.*?)(?: \*)?\)$/.exec(rule)[1]);
+  }
+  shape.git.sort();
+  shape.other = [...new Set(shape.other)].sort();
+  return shape;
+}
+function assertBriefMatchesAllow(brief, allow, testCommand) {
+  assert.deepStrictEqual(bashShapeOfBrief(brief), bashShapeOfAllow(allow, testCommand));
+}
+function engineAllow(testCommand) {
+  return workerSettings({ tools: STEP.tools, testCommand, readPaths: [], denyWrite: ['/w/.git'], denyRead: ['/t'] }).permissions.allow;
+}
+test('AC2.1: the brief\'s Bash line matches the Build worker\'s allow list for this repository\'s card, both ways', () => {
+  assertBriefMatchesAllow(BRIEF, engineAllow(REPO_CARD.tests.affected), REPO_CARD.tests.affected);
+});
+test('AC2.1 go-red: a new allow rule with no brief line, or a brief line with no rule, fails the pin', () => {
+  const cmd = REPO_CARD.tests.affected;
+  const allow = engineAllow(cmd);
+  function fails(brief, rules) {
+    assert.throws(() => assertBriefMatchesAllow(brief, rules, cmd), assert.AssertionError);
+  }
+  fails(BRIEF, [...allow, 'Bash(git blame *)']);
+  fails(BRIEF, [...allow, 'Bash(npm run lint *)']);
+  fails(BRIEF.replace('git show and ', ''), allow);
+  fails(BRIEF, allow.filter((r) => !r.startsWith(`Bash(${cmd}`)));
+  fails(BRIEF.replace(/^- Bash runs only .*\n/m, ''), allow);
+  fails(BRIEF, allow.filter((r) => r !== `Bash(${cmd} *)`));
+  fails(BRIEF, allow.filter((r) => r !== `Bash(${cmd})`));
+  const noTest = BRIEF.replace('- Bash runs only the test command and ', '- Bash runs only ');
+  assert.notStrictEqual(noTest, BRIEF);
+  fails(noTest, allow);
+  const lint = BRIEF.replace('git show and ', 'git show, npm run lint and ');
+  assert.notStrictEqual(lint, BRIEF);
+  fails(lint, allow);
+  assertBriefMatchesAllow(lint, [...allow, 'Bash(npm run lint *)'], cmd);
 });
 
 // ---- the card ----
