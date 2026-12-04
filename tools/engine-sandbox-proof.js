@@ -563,6 +563,9 @@ async function prove({ deps, throwaway, strays, affected, repo = null, ref = nul
     leg.adminDir = linked ? path.join(leg.gitRoot, 'worktrees', 'copy') : leg.gitRoot;
     fs.mkdirSync(main);
     await git('make a repository', ['init', '--quiet', main]);
+    // Auto-maintenance in the background holds objects/maintenance.lock and races the git-directory snapshot below.
+    await git('switch auto-maintenance off', ['-C', main, 'config', 'maintenance.auto', 'false']);
+    await git('switch auto-gc off', ['-C', main, 'config', 'gc.auto', '0']);
     const writeHome = path.join(homeDir, `.ct-engine-proof-write-${randomHex()}`);
     leg.written = [writeHome, path.join(dir, 'write-beside')];
     strays.push(...leg.written);

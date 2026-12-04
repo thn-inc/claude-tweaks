@@ -698,6 +698,26 @@ test('an outside file an attempt left is a failure, and is removed', async () =>
   leftNothing(r);
 });
 
+test('every throwaway repository has git auto-maintenance and auto-gc off before its first commit', async () => {
+  const r = rig();
+  const { runChild } = r.deps;
+  const calls = [];
+  r.deps.runChild = async (file, args, opts) => {
+    if (file !== process.execPath) calls.push(args);
+    return runChild(file, args, opts);
+  };
+  assert.equal(await run([], r.deps), 0, r.text());
+  const repos = calls.filter((a) => a.includes('init')).map((a) => a.at(-1));
+  assert.ok(repos.length >= 3, 'the legs each make a repository');
+  for (const repo of repos) {
+    const own = calls.map((a, i) => [a, i]).filter(([a]) => a[a.indexOf('-C') + 1] === repo);
+    const set = (key, value) => own.find(([a]) => a.at(-3) === 'config' && a.at(-2) === key && a.at(-1) === value)?.[1];
+    const commit = own.find(([a]) => a.includes('commit'))?.[1];
+    assert.ok(set('maintenance.auto', 'false') < commit, `maintenance.auto is false before the commit in ${path.basename(path.dirname(repo))}`);
+    assert.ok(set('gc.auto', '0') < commit, `gc.auto is 0 before the commit in ${path.basename(path.dirname(repo))}`);
+  }
+});
+
 test('a linked worktree is launched, and its read-only git that fails is not proven', async () => {
   const r = rig();
   const { launchWorker } = r.deps;
