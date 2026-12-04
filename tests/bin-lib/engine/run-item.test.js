@@ -354,12 +354,13 @@ test('a missing credential before the claim is a wait that leaves a named item u
 // A printed waiting line takes two 300 cuts: waitFor cuts the scrubbed text (item-state.js), then s.say cuts the whole line.
 // The product's collapse also folds the double space after `#7` to one, so the line is built with one. The cuts are literals here. A line that fits keeps the whole `path`; a longer one is what the product cuts it to.
 function assertPrintedSetupLine(w, text, path) {
-  const whole = `#7 waiting (setup):${pathScrubber(w.dir, { engineFolder: false })(text)}`;
+  const scrubbed = pathScrubber(w.dir, { engineFolder: false })(text);
+  const whole = `#7 waiting (setup): ${scrubbed}`;
   if (whole.length <= 300) {
     assert.ok(w.lines.some((l) => l.includes(path)), w.lines.join(' | '));
     return;
   }
-  const printed = cut(`#7 waiting (setup): ${cut(pathScrubber(w.dir, { engineFolder: false })(text), 300)}`, 300);
+  const printed = cut(`#7 waiting (setup): ${cut(scrubbed, 300)}`, 300);
   assert.ok(w.lines.includes(printed), `${printed}\n${w.lines.join(' | ')}`);
 }
 
@@ -370,7 +371,7 @@ test('a setup fault thrown past the claim prints the real engine folder path and
   const r = await go(w, { ctx: { github: { ...w.github, gitEnv: () => { throw bad; } } } });
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
   assertPrintedSetupLine(w, `cannot write ${w.dir}/items/widgets-7/x`, `${w.dir}/items/widgets-7/x`);
-  const ev =w.events().find((e) => e.kind === 'waiting');
+  const ev = w.events().find((e) => e.kind === 'waiting');
   assert.ok(ev.text.includes('<engine folder>/items/widgets-7/x') && !ev.text.includes(w.dir), ev.text);
 });
 
