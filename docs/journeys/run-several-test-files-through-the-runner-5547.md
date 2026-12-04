@@ -48,7 +48,7 @@ files:
 - **Action:** Run the replacement line as given.
 - **Should feel:** Like the command that was typed. Node's reporter output is on stdout and the exit code is the child's.
 - **Should understand:**
-  - The files run as an explicit subset: no impact selection, a run of at most 4 operands takes the quick slot lane and more the subset lane, `--test-concurrency` at the runner's default unless `--test-concurrency=<n>` or `CT_TEST_CONCURRENCY` says otherwise.
+  - The files run as an explicit subset: no impact selection, a run of at most 4 test files takes the quick slot lane and more the subset lane, `--test-concurrency` at the runner's default unless `--test-concurrency=<n>` or `CT_TEST_CONCURRENCY` says otherwise.
   - Arguments starting `--test-` or `--experimental-test-` reach `node --test` unchanged, in both `--flag=value` and `--flag value` forms.
   - The runner's own lines are on stderr, so TAP read from stdout is exactly what node wrote.
   - When a sibling session holds every slot of the run's lane, the run waits and says so: `run-tests.js: waiting for a test-suite slot — held by pid N (cwd …)`.
@@ -76,5 +76,5 @@ files:
 - Created during build of #5547. The trigger was one session's scratch mutation script spawning direct multi-file runs for two hours on a 12-core Mac at load 50–94: 224 of 235 fixture commits sampled started `git maintenance`, and their fixtures landed directly under the top of `TMPDIR`.
 - Steps 1–4 built in this session. The guard is a repo-local hook registered in `.claude/settings.json`; nothing under `plugin/` changed.
 - Step 1 updated during build of #5794: the hook command sources a sh prefilter, so a Bash call the guard can never deny no longer starts node. Every deny and allow in steps 1–4 is unchanged.
-- Updated during build of #5761: a run of at most 4 operands takes the quick slot lane, more the subset lane.
+- Updated during build of #5761: a run of at most 4 test files takes the quick slot lane, more the subset lane.
 - Related: `run-the-suite-alongside-sibling-sessions-3969.md` (the slot, temp root and git settings a runner-driven run gets), `verify-only-the-tests-a-change-can-affect-4024.md` (the `--files-from` subset route) and `prove-a-test-discriminates-in-a-scratch-checkout-4556.md` (single-file discrimination runs, which stay direct).
