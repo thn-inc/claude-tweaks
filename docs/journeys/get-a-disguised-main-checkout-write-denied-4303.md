@@ -68,7 +68,7 @@ files:
 - **Should understand:**
   - Past the cap the walk has lost the cwd bash is in, so every target from there carries `lost: true`. In a session whose own repo has worktree-always on, the gate denies a lost target outright. An indeterminate repo status still allows, with a warning.
   - The shadow guard also denies a lost mkdir on a `.claude-tweaks/pipelines` trail, including one entered before the loss.
-  - That trail counts only the part of a known cwd's path below the session's checkout root. A checkout that sits under a `.claude-tweaks` folder of its own (an engine worker's `~/.claude-tweaks/engine/items/<item>/…`) can still run a lost `mkdir -p pipelines/2026-x`, while a lost `.claude-tweaks/pipelines/2026-x` stays denied. A cwd outside any repo, or a symlinked spelling that no textual ancestor of the cwd resolves to the root, keeps the whole-path reading and its deny.
+  - That trail counts only the part of a known cwd's path below the session's checkout root. A checkout that sits below an outer `.claude-tweaks` folder (an engine worker's `~/.claude-tweaks/engine/items/<item>/…`) can still run a lost `mkdir -p pipelines/2026-x`, while a lost `.claude-tweaks/pipelines/2026-x` stays denied. A cwd outside any repo, or a symlinked spelling that no textual ancestor of the cwd resolves to the root, keeps the whole-path reading and its deny.
   - The teardown gate denies a relative `git worktree remove` from a lost cwd.
 - **Red flags:**
   - A long command takes many seconds in the hook.
