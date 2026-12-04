@@ -909,6 +909,28 @@ test('a change answer to a third-trip-back hold reaches Build with the trip coun
   assert.ok(w.launches[1].input.includes('split the change in two'));
 });
 
+const SUPERSEDED = 'A later /answer to this question replaced this one; this /answer was not carried out.';
+const replyBody = (w, id) => w.comments.find((c) => c.login === 'engine-bot' && c.body.includes(`c${id} -->`));
+
+test('AC1.1 AC1.2 AC1.3 AC1.4: a change then a stop on a third-trip-back hold: the stop is carried out, the change superseded', async (t) => {
+  const w = await opened(t);
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), roundTrips: 2 }));
+  ciRun(w, { conclusion: 'failure' });
+  const held = await go(w);
+  assert.deepStrictEqual([held.end, held.reason], ['held', 'third-trip-back']);
+  const changeId = comment(w, '/answer change fix it');
+  const stopId = comment(w, '/answer stop');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['stopped', 'stop'], JSON.stringify(r));
+  assert.deepStrictEqual(decisions(w), [['stop', 'maintainer']]);
+  assert.deepStrictEqual(kinds(w, 'sent-back'), [], 'no trip back to Build');
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer stop.', SUPERSEDED]);
+  assert.ok(replyBody(w, stopId).body.startsWith('Carried out: /answer stop.'), 'the carried reply is on the stop comment');
+  assert.ok(replyBody(w, changeId).body.startsWith(SUPERSEDED), 'the superseded reply is on the change comment');
+  await go(w);
+  assert.deepStrictEqual([replies(w).length, kinds(w, 'decided').length], [2, 1], 'a second pass adds no reply and no event');
+});
+
 test('a trip back after a merge answer clears allowed: the next facts step asks again', async (t) => {
   const w = await heldGuarded(t);
   trunkCommit(w);
@@ -987,7 +1009,7 @@ test('a push by anyone else onto the held branch is never merged: the merge answ
   assert.deepStrictEqual([replies(w), decisions(w), merges(w).length], [[NOT_CARRIED, 'Carried out: /answer stop.'], [['stop', 'maintainer']], 0]);
 });
 
-test('a merge answer that cannot be carried out leaves a later answer of the same read to be read', async (t) => {
+test('AC2.4: a merge then a stop in one read: the stop is carried out, the merge superseded, nothing merged', async (t) => {
   const w = await heldGuarded(t);
   foreignPush(w, w.cp().branch);
   trunkCommit(w);
@@ -995,10 +1017,29 @@ test('a merge answer that cannot be carried out leaves a later answer of the sam
   comment(w, '/answer stop');
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['stopped', 'stop'], JSON.stringify(r));
+  assert.deepStrictEqual(replies(w), ['Carried out: /answer stop.', SUPERSEDED]);
   assert.deepStrictEqual(decisions(w), [['stop', 'maintainer']]);
-  assert.strictEqual(replies(w).length, 2);
-  assert.strictEqual(replies(w)[1], 'Carried out: /answer stop.');
   assert.strictEqual(merges(w).length, 0);
+});
+
+test('AC6.1 AC6.2 AC6.3: a change then a refused merge: the merge gets its not-carried reply, the change is superseded, the hold stays open', async (t) => {
+  const w = await heldGuarded(t);
+  foreignPush(w, w.cp().branch);
+  trunkCommit(w);
+  const changeId = comment(w, '/answer change fix it');
+  const mergeId = comment(w, '/answer merge');
+  const pushes = w.pushes.length;
+  const NOT_CARRIED = 'This /answer could not be carried out: the branch moved on GitHub since the facts were checked, and not by the engine. The question is still open. This question takes: /answer merge, /answer change <note>, /answer stop.';
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'guarded-file'], JSON.stringify(r));
+  assert.strictEqual(replies(w).length, 2);
+  assert.ok(replyBody(w, mergeId).body.startsWith(NOT_CARRIED), 'the merge gets its not-carried reply');
+  assert.ok(replyBody(w, changeId).body.startsWith(SUPERSEDED), 'the change is superseded');
+  assert.deepStrictEqual(decisions(w), []);
+  assert.strictEqual(w.pulls.get(PR).state, 'open', 'nothing is closed');
+  assert.deepStrictEqual([w.pushes.length, w.cp().lastAnswer], [pushes, mergeId]);
+  await go(w);
+  assert.strictEqual(replies(w).length, 2, 'a second pass adds no reply');
 });
 
 test('a kill after the engine pushed its own update takes that update on: it was recorded as updating before the push', async (t) => {

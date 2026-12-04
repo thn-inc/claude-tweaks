@@ -88,6 +88,8 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
 //
 // A held item's question is read on every pass (`carry`): hand actions on the pull request and the issue first, then the
 // comments after max(lastAnswer, question.id). The engine's own comments are never read, nor its own close or merge.
+// The whole read is scanned before anything is carried out: of its answers, the newest is carried out (a person's most
+// recent word on the question), and each older one is replied to as superseded.
 //
 // Reply once. Every reply ends in a marker naming what it answers (a comment id, a hand action); a reply whose marker the
 // engine's own comments already hold is not posted again. The "Carried out" reply is posted once the answer's work can no
@@ -127,6 +129,7 @@ const REPLY = Object.freeze({
   notCarried: (why, takes) => `This /answer could not be carried out: ${why}. The question is still open. ${takes}`,
   edited: (takes) => `An edited comment is not an answer; this /answer was not carried out. Post a new /answer comment. ${takes}`,
   already: 'This question was already answered; this /answer was not carried out.',
+  superseded: 'A later /answer to this question replaced this one; this /answer was not carried out.',
   handMerged: 'The pull request was merged by hand: taken as /answer merge.',
   handClosed: 'The pull request was closed without merging: taken as /answer stop.',
   issueClosed: 'The issue was closed: taken as /answer stop. It is left closed.',
@@ -265,8 +268,9 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
   const remote = pulls.branchHead(s.github, s.slug, cp.branch);
   const ours = remote !== cp.commit && typeof cp.updating === 'string' && remote === cp.updating;
   if (remote !== cp.commit && !ours) {
-    // never carried out, whatever later pass reads it: the answer is used up with one reply saying why, and the hold stays
-    // open, so a later stop or change is read (lastAnswer moves past this comment only, not past later ones of the read)
+    // never carried out, whatever later pass reads it: the answer is used up with one reply saying why, the older answers
+    // of the read are replied to as superseded, and the hold stays open for another answer (lastAnswer moves past this
+    // comment, the newest answer of the read)
     const why = 'the branch moved on GitHub since the facts were checked, and not by the engine';
     refuse(REPLY.notCarried(why, takesLine(cp.question.offers)));
     state.put(s, { lastAnswer: self });
@@ -336,36 +340,33 @@ async function carry(s, cp, { tripBack, materialOf }) {
   const batch = answerBatch(all, cp, mine);
   const reply = replier(s, all, mine, where);
   const { offers } = cp.question;
-  let seen = null;
-  for (let i = 0; i < batch.length; i++) {
-    const c = batch[i];
+  const found = []; // the read's answers, oldest first: the newest is carried out
+  for (const c of batch) {
     const parsed = readComment(s.github, s.slug, c, offers);
-    if (parsed.kind !== 'none') {
-      if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
-      else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
-      else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
-      else {
-        if (await state.stopped(s.signal)) return state.interruptedEnd(s);
-        // the reply, and one to each later answer of the same read (the first one won): posted by the word's own path
-        // once its work can no longer fault, before its move
-        const replied = () => {
-          reply(`c${c.id}`, REPLY.carried(parsed.word));
-          for (const later of batch.slice(i + 1)) if (parseAnswer(later.body, offers).kind !== 'none') reply(`c${later.id}`, REPLY.already);
-        };
-        // past the newest comment of the read: the later answers in it were replied to as "already answered" by replied()
-        const id = batch[batch.length - 1].id;
-        const fresh = checkpoint.readCheckpoint(s.itemDir);
-        const refuse = (text) => reply(`c${c.id}`, text);
-        const opts = { id, self: c.id, note: parsed.note, where, tripBack, materialOf, replied, refuse };
-        if (parsed.word === 'stop') { replied(); s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }); }
-        if (parsed.word === 'change') return carryChange(s, fresh, opts);
-        return carryMerge(s, fresh, opts);
-      }
-    }
-    seen = c.id;
+    if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
+    else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
+    else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
+    else if (parsed.kind === 'answer') found.push({ c, parsed });
   }
-  if (seen !== null) state.put(s, { lastAnswer: seen });
-  return heldOut();
+  if (found.length === 0) {
+    if (batch.length > 0) state.put(s, { lastAnswer: batch[batch.length - 1].id });
+    return heldOut();
+  }
+  if (await state.stopped(s.signal)) return state.interruptedEnd(s);
+  const { c, parsed } = found[found.length - 1];
+  const older = found.slice(0, -1);
+  const superseded = () => { for (const o of older) reply(`c${o.c.id}`, REPLY.superseded); };
+  // the reply, and one to each older answer of the same read (the newest one won): posted by the word's own path
+  // once its work can no longer fault, before its move
+  const replied = () => { reply(`c${c.id}`, REPLY.carried(parsed.word)); superseded(); };
+  // past the newest comment of the read: the older answers in it were replied to as superseded by replied() or refuse()
+  const id = batch[batch.length - 1].id;
+  const fresh = checkpoint.readCheckpoint(s.itemDir);
+  const refuse = (text) => { reply(`c${c.id}`, text); superseded(); };
+  const opts = { id, self: c.id, note: parsed.note, where, tripBack, materialOf, replied, refuse };
+  if (parsed.word === 'stop') { replied(); s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }); }
+  if (parsed.word === 'change') return carryChange(s, fresh, opts);
+  return carryMerge(s, fresh, opts);
 }
 
 // After a question was answered and none is pending: each later `/answer` (any author but the engine) gets one
