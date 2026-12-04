@@ -263,8 +263,10 @@ function bashShapeOfBrief(brief) {
   const shape = { testBare: false, testOperands: false, git: [], other: [] };
   for (const item of list[1].split(/, | and /)) {
     const verb = /^git ([a-z][a-z-]*)$/.exec(item);
-    if (item === 'the test command') shape.testBare = shape.testOperands = true;
-    else if (verb) shape.git.push(verb[1]);
+    if (item === 'the test command') {
+      shape.testBare = true;
+      shape.testOperands = true;
+    } else if (verb) shape.git.push(verb[1]);
     else shape.other.push(item);
   }
   shape.git.sort();
@@ -296,7 +298,9 @@ test('AC2.1: the brief\'s Bash line matches the Build worker\'s allow list for t
 test('AC2.1 go-red: a new allow rule with no brief line, or a brief line with no rule, fails the pin', () => {
   const cmd = REPO_CARD.tests.affected;
   const allow = engineAllow(cmd);
-  const fails = (brief, rules) => assert.throws(() => assertBriefMatchesAllow(brief, rules, cmd), assert.AssertionError);
+  function fails(brief, rules) {
+    assert.throws(() => assertBriefMatchesAllow(brief, rules, cmd), assert.AssertionError);
+  }
   fails(BRIEF, [...allow, 'Bash(git blame *)']);
   fails(BRIEF, [...allow, 'Bash(npm run lint *)']);
   fails(BRIEF.replace('git show and ', ''), allow);
