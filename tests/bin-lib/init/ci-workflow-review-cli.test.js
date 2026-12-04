@@ -476,7 +476,7 @@ test('a .github or .claude-tweaks that resolves to the checkout root itself is i
     // have a `.claude-tweaks` ancestor (the engine's), which must stay put.
     const realpath = (p) => {
       const s = String(p);
-      if (s.endsWith(suffix)) return rootReal;
+      if (s === rootReal + suffix || s === root + suffix) return rootReal;
       for (const base of [rootReal, root]) {
         const prefix = base + suffix + path.sep;
         if (s.startsWith(prefix)) return fs.realpathSync.native(base + path.sep + s.slice(prefix.length));
