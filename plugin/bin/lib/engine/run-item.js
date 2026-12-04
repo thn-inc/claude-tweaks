@@ -531,6 +531,7 @@ async function testPhase(s, cp) {
   const r = await runTest({
     ctx: { ...at(s), dir: s.dir, itemDir: s.itemDir, outDir: s.outDir, proc: s.proc, projectCard: admitted.projectCard },
     tree, signal: s.signal, runTestCommand: s.deps.runTestCommand,
+    runInstallCommand: s.deps.runInstallCommand,
   });
   const base = { ...AFFECTED, try: 1 };
   const ms = Math.max(0, s.now() - began);

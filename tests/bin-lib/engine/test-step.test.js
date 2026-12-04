@@ -312,3 +312,141 @@ test('the detail of the runner is collapsed to one line', async () => {
   const r = await go(w, fakeRunner(w, { result: { outcome: 'failed', reason: 'launch-error', detail: 'a\nb\x1b[31m' } }));
   assert.ok(!/[\x00-\x1f\x7f-\x9f]/.test(r.detail));
 });
+
+// ---- the install (#6478): the card's tests.install runs on the committed tree before the test command ----
+
+const INSTALL = 'pnpm install --frozen-lockfile';
+const CARD = { tests: { affected: 'npm test', install: INSTALL } };
+const goInstall = (w, runner, installer, extra = {}) => runTest({
+  ctx: w.ctx({ projectCard: CARD, dir: path.join(w.root, 'engine'), ...extra.ctx }), tree: w.tree, signal: extra.signal,
+  runTestCommand: runner, runInstallCommand: installer,
+});
+
+test('with tests.install the install runs first, then the test command with packages', async () => {
+  const w = world();
+  const order = [];
+  const installer = fakeRunner(w, { act: () => order.push('install') });
+  const runner = fakeRunner(w, { act: () => order.push('test') });
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.outcome, 'passed');
+  assert.deepStrictEqual(order, ['install', 'test']);
+  const o = installer.calls[0];
+  assert.strictEqual(o.command, INSTALL);
+  assert.strictEqual(o.workingCopy, w.workDir);
+  assert.strictEqual(o.outDir, w.itemDir);
+  assert.strictEqual(o.engineDir, path.join(w.root, 'engine'));
+  assert.strictEqual(o.commandOutput, PROC.worker.commandOutput);
+  assert.strictEqual(o.silence, PROC.worker.silence);
+  assert.strictEqual(runner.calls[0].command, 'npm test');
+  assert.strictEqual(runner.calls[0].packages, true);
+});
+
+test('a failed install is a setup fault with one line, and the test command does not run', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: 1, output: 'progress\nERR_PNPM_X boom\n' } });
+  const runner = fakeRunner(w);
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /the install command failed \(exit 1\): ERR_PNPM_X boom/);
+  assert.ok(!r.detail.includes('\n'));
+  assert.strictEqual(runner.calls.length, 0);
+  assert.strictEqual(status(w), '');
+});
+
+test('an install killed by a signal names the signal', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: null, signal: 'SIGKILL', output: 'x\n' } });
+  const r = await goInstall(w, fakeRunner(w), installer);
+  assert.match(r.detail, /the install command failed \(signal SIGKILL\): x/);
+});
+
+test('an install that cannot start is a setup fault', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { result: { outcome: 'failed', reason: 'launch-error', code: null, detail: 'sandbox-exec exit 71', output: '' } });
+  const runner = fakeRunner(w);
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /the install command failed \(sandbox-exec exit 71\)/);
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test('an interrupted install is interrupted, not a fault, and the test command does not run', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { result: { outcome: 'interrupted', reason: 'pause' }, act: (x) => fs.writeFileSync(path.join(x.workDir, 'half.txt'), 'x') });
+  const runner = fakeRunner(w);
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.outcome, 'interrupted');
+  assert.strictEqual(r.reason, 'pause');
+  assert.strictEqual(r.setupFault, false);
+  assert.strictEqual(r.treeMoved, false);
+  assert.strictEqual(runner.calls.length, 0);
+  assert.strictEqual(status(w), '');
+});
+
+test('an install that throws is a setup fault with the working copy put back', async () => {
+  const w = world();
+  const installer = async () => { fs.writeFileSync(path.join(w.workDir, 'half.txt'), 'x'); throw new Error('profile refused'); };
+  const runner = fakeRunner(w);
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /the install command failed/);
+  assert.match(r.detail, /profile refused/);
+  assert.strictEqual(runner.calls.length, 0);
+  assert.strictEqual(status(w), '');
+});
+
+test('an install that answers with no usable outcome is a setup fault', async () => {
+  const w = world();
+  const runner = fakeRunner(w);
+  const r = await goInstall(w, runner, async () => null);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /the install command failed/);
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test('an install that edits a tracked file does not change what is tested', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { act: (x) => fs.writeFileSync(path.join(x.workDir, 'a.txt'), 'rewritten by the install\n') });
+  let seen;
+  const runner = fakeRunner(w, { act: (x) => { seen = fs.readFileSync(path.join(x.workDir, 'a.txt'), 'utf8'); } });
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.outcome, 'passed');
+  assert.strictEqual(seen, 'a\n');
+});
+
+test('an install that moves HEAD or the index is treeMoved, and the test command does not run', async () => {
+  const w = world();
+  const runner = fakeRunner(w);
+  const head = await goInstall(w, runner, fakeRunner(w, { act: (x) => x.sh('commit', '--allow-empty', '-m', 'sneaked') }));
+  assert.strictEqual(head.treeMoved, true);
+  assert.strictEqual(head.setupFault, true);
+  assert.strictEqual(head.outcome, 'failed');
+  assert.strictEqual(head.detail, 'HEAD or the index moved while the install command ran; the committed tree is not what would be tested');
+  assert.strictEqual(runner.calls.length, 0);
+  const w2 = world();
+  const runner2 = fakeRunner(w2);
+  const index = await goInstall(w2, runner2, fakeRunner(w2, { act: (x) => { fs.writeFileSync(path.join(x.workDir, 'b.txt'), 'b\n'); x.sh('add', 'b.txt'); } }));
+  assert.strictEqual(index.treeMoved, true);
+  assert.strictEqual(index.setupFault, true);
+  assert.strictEqual(runner2.calls.length, 0);
+});
+
+test('an install that leaves a nested repository is a setup fault naming the put-back after the install', async () => {
+  const w = world();
+  const installer = fakeRunner(w, { act: (x) => fs.mkdirSync(path.join(x.workDir, 'nested', '.git'), { recursive: true }) });
+  const runner = fakeRunner(w);
+  const r = await goInstall(w, runner, installer);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /after the install/);
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test('without tests.install no install runs and the test command gets no packages key', async () => {
+  const w = world();
+  const installer = fakeRunner(w);
+  const runner = fakeRunner(w);
+  const r = await runTest({ ctx: w.ctx(), tree: w.tree, runTestCommand: runner, runInstallCommand: installer });
+  assert.strictEqual(r.outcome, 'passed');
+  assert.strictEqual(installer.calls.length, 0);
+  assert.strictEqual('packages' in runner.calls[0], false);
+});
