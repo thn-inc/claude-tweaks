@@ -84,7 +84,7 @@ See `git-seam.md` in this skill's directory before writing a `git` call on the s
 
 ## Batching and failure posture
 
-See `batching-failure-posture.md` in this skill's directory before writing a module that makes more than one call or turns a failed call into a verdict: alias-query chunking and the pure query builders, cursor-pagination direction, the two partial-result postures, bulk reads that never authorize a destructive act alone, per-write `{ok, failed}` batching, full error-status enumeration, rate-limit recognition and pacing (classified per `plugin/skills/_shared/github-rate-limit.md`'s taxonomy before any retry), dedup-safe retries of non-idempotent writes, listing caps and paged totals, and the corroborating-read and classifier failure rules.
+See `batching-failure-posture.md` in this skill's directory before writing a module that makes more than one call or turns a failed call into a verdict: alias-query chunking and the pure query builders, cursor-pagination direction, the two partial-result postures, bulk reads that never authorize a destructive act alone, per-write `{ok, failed}` batching, full error-status enumeration, rate-limit recognition and pacing (classified per `plugin/skills/_shared/github-rate-limit.md`'s taxonomy before any retry), dedup-safe retries of non-idempotent writes, listing caps and paged totals, a listing keyed broader than its subject (workflow runs by `head_sha`), and the corroborating-read and classifier failure rules.
 
 ## Async fan-out
 
