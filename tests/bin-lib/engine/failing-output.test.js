@@ -340,3 +340,26 @@ test('a spec parent whose only body line is N subtest(s) failed is dropped', () 
   const r = collect(text);
   assert.deepStrictEqual(r.blocks.map((b) => b.text.split('\n')[1]), ['✖ mixed (1ms)', '✖ fails one (0.75ms)']);
 });
+
+test('a node spec todo or skipped test that fails is not a failure block, its body lines go with it', () => {
+  const body = (n) => [`  AssertionError [ERR_ASSERTION]: ${n} expected values to be strictly equal:`, '  ', '  1 !== 2', `      at TestContext.<anonymous> (/work/tests/a.test.js:8:34)`];
+  // node 20: the todo test prints its directive inline and again under the failing tests heading, with its body both times.
+  const text = ['✔ passes one (0.3ms)', '✖ todo fails (2.649083ms) # TODO', ...body('todo'), '✖ skipped fails (1.1ms) # SKIP because', ...body('skipped'), '✖ really fails (0.5ms)', ...body('real'), 'ℹ tests 4', 'ℹ pass 1', 'ℹ fail 3', 'ℹ todo 1', '', '✖ failing tests:', '',
+    'test at tests/a.test.js:8:1', '✖ todo fails (2.649083ms) # TODO', ...body('todo'), '', 'test at tests/a.test.js:12:1', '✖ skipped fails (1.1ms) # SKIP because', ...body('skipped'), '', 'test at tests/a.test.js:16:1', '✖ really fails (0.75ms)', ...body('real'), ''].join('\n');
+  const r = collect(text);
+  assert.strictEqual(r.blocks.length, 1);
+  assert.strictEqual(r.blocks[0].text.split('\n')[1], '✖ really fails (0.75ms)');
+  assert.ok(!r.blocks[0].text.includes('todo') && !r.blocks[0].text.includes('skipped'));
+  assert.strictEqual(composeFailingOutput(r, { total: text.length, limit: 20000 }).includes('todo fails'), false);
+});
+
+test('a linter summary with a ✖ line is no failure block', () => {
+  const lint = ['/work/a.js', '  1:1  error  x  no-undef', '', '✖ 2 problems (2 errors, 0 warnings)', '  1 error and 0 warnings potentially fixable with the `--fix` option.', ''].join('\n');
+  assert.strictEqual(leadWithFailures(lint, 20000), null);
+});
+
+test('a leading byte order mark before a timestamp is stripped', () => {
+  const r = collect(`\uFEFF2026-12-03T10:56:40.8530039Z ${inline('fails one', 'tests/a.test.js')}`);
+  assert.strictEqual(r.blocks.length, 1);
+  assert.strictEqual(r.blocks[0].text.split('\n')[0], '✖ fails one (0.5ms)');
+});

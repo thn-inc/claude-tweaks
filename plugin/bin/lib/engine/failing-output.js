@@ -4,8 +4,9 @@
 //
 // Every line is matched after a leading GitHub Actions timestamp is stripped; a kept block holds the stripped lines, cut
 // back by the indent of its first line. Two formats are read:
-// - node's spec reporter: a `✖ <name>` line and the lines after it indented deeper (whitespace-only lines inside count
-//   when a deeper line follows). It is a block when a `test at <file>:<line>:<col>` line is just before it or it has at
+// - node's spec reporter: a `✖ <name> (<n>ms)` line (any other `✖` line, such as a linter's summary, is no head) and the
+//   lines after it indented deeper (whitespace-only lines inside count when a deeper line follows). A head carrying a
+//   `# TODO` or `# SKIP` directive is not a failure: it and its deeper lines are dropped. It is a block when a `test at <file>:<line>:<col>` line is just before it or it has at
 //   least one deeper line; so node 24's bare inline `✖` line and the `✖ failing tests:` heading are not blocks. A block
 //   whose only deeper line is `N subtest(s) failed` (quoted or not; a parent of failed subtests) is dropped.
 // - TAP: a `not ok <n>` line (any indent) and the lines after it indented deeper (its YAML), possibly none. A block whose
@@ -20,7 +21,8 @@
 // replaced in place (or moved to `more` when the longer text no longer fits), an overflowed one has its
 // `(file not named)` name replaced. At most 10,000 hashes are held; past that a block is counted without dedup.
 //
-// The collector also reads a composed text's own lines, so composing twice loses nothing: `[N more failed, in: a, b]` adds
+// The collector also reads a composed text's own lines, so composing twice loses nothing (worker-material.js's `cutTail`
+// re-composes a `failing-output` that `runTestCommand` already composed): `[N more failed, in: a, b]` adds
 // N to `more` and its names (a name holding ", " or starting with `"` is written as a JSON string); the
 // `[failing tests: …]` line is skipped, and so is `[the last T of M …]` with the T characters of tail after it (failures
 // already counted above it) — only after a `[failing tests: …]` line in the same input, only when T <= M, and at most
@@ -43,7 +45,7 @@
 // the room left, its last line `[this block is cut]`. No block and no `more` composes to null.
 const crypto = require('node:crypto');
 
-const STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z /;
+const STAMP = /^\uFEFF?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z /;
 const SPEC_HEAD = /^\s*✖ /;
 const TAP_HEAD = /^\s*not ok \d+(?:\s|$)/;
 const TAP_DIRECTIVE = /\s#\s*(TODO|SKIP)\b/i;
@@ -76,6 +78,14 @@ function headOf(text, n) {
   if (n <= 0) return '';
   if (text.length <= n) return text;
   return isHigh(text.charCodeAt(n - 1)) ? text.slice(0, n - 1) : text.slice(0, n);
+}
+// A node test line is `✖ <name> (<n>ms)`, a `# TODO`/`# SKIP` directive after it: 'head', 'directive', or null for any
+// other `✖` line (the `✖ failing tests:` heading, a linter's summary).
+function specHeadKind(line) {
+  if (!SPEC_HEAD.test(line)) return null;
+  const directive = TAP_DIRECTIVE.exec(line);
+  if (!MS.test((directive ? line.slice(0, directive.index) : line).trimEnd())) return null;
+  return directive ? 'directive' : 'head';
 }
 const nameOf = (file) => (file.length > MAX_NAME ? file.slice(-MAX_NAME) : file);
 // A block's text without its closing cut line.
@@ -111,6 +121,8 @@ function createFailureCollector({ limit } = {}) {
   const s = {
     blocks: [], // { text, file, key, size }
     kept: 0, // the sum of the kept blocks' sizes
+    unnamedMax: 0, // the largest kept block with no file (valid unless unnamedDirty)
+    unnamedDirty: false, // such a block was removed: the max is recomputed on next use
     more: 0,
     moreFiles: [],
     unnamedMore: 0, // overflowed blocks with no file, behind the one `(file not named)` name
@@ -127,6 +139,21 @@ function createFailureCollector({ limit } = {}) {
 
   const openSize = (st) => (st.open ? st.open.text.length + st.open.pending.length + (st.open.file ? st.open.file.length : 0) : 0);
 
+  // The largest kept block with no file, which an open block could replace; kept up to date where blocks come and go.
+  function noteAdded(st, b) {
+    if (b.file === NO_FILE && b.size > st.unnamedMax) st.unnamedMax = b.size;
+  }
+  function noteRemoved(st, b) {
+    if (b.file === NO_FILE && b.size >= st.unnamedMax) st.unnamedDirty = true;
+  }
+  function unnamedMax(st) {
+    if (st.unnamedDirty) {
+      st.unnamedMax = 0;
+      for (const b of st.blocks) noteAdded(st, b);
+      st.unnamedDirty = false;
+    }
+    return st.unnamedMax;
+  }
   function addName(st, name) {
     if (!st.moreFiles.includes(name) && st.moreFiles.length < MAX_NAMES) st.moreFiles.push(name);
   }
@@ -154,8 +181,6 @@ function createFailureCollector({ limit } = {}) {
     const head = line.slice(indent);
     const hash = crypto.createHash('sha1');
     hash.update(head.trimEnd().replace(MS, '') + '\n');
-    let replaceable = 0;
-    for (const b of st.blocks) if (b.file === NO_FILE && b.size > replaceable) replaceable = b.size;
     const o = {
       kind,
       indent,
@@ -169,7 +194,7 @@ function createFailureCollector({ limit } = {}) {
       subtestsOnly: false, // a spec block whose one deeper line so far is `N subtest(s) failed`
       dropped: false,
       cut: false,
-      room: limit - st.kept + replaceable,
+      room: limit - st.kept + unnamedMax(st),
     };
     st.open = o;
     appendText(st, o, testAt ? `${testAt.line}\n${head}` : head);
@@ -226,12 +251,15 @@ function createFailureCollector({ limit } = {}) {
       }
       const i = st.blocks.findIndex((b) => b.key === key);
       const old = st.blocks[i];
+      noteRemoved(st, old);
       if (!o.cut && st.kept - old.size + fresh.size <= limit) {
         st.blocks[i] = fresh;
         st.kept += fresh.size - old.size;
+        noteAdded(st, fresh);
       } else if (st.blocks.length === 1) {
         st.blocks[0] = cutToLimit(fresh, o.cut);
         st.kept = st.blocks[0].size;
+        noteAdded(st, st.blocks[0]);
       } else {
         st.blocks.splice(i, 1);
         st.kept -= old.size;
@@ -244,10 +272,12 @@ function createFailureCollector({ limit } = {}) {
     if (!o.cut && st.kept + fresh.size <= limit) {
       st.blocks.push(fresh);
       st.kept += fresh.size;
+      noteAdded(st, fresh);
       kept = true;
     } else if (st.blocks.length === 0) {
       st.blocks.push(cutToLimit(fresh, o.cut));
       st.kept = st.blocks[0].size;
+      noteAdded(st, st.blocks[0]);
       kept = true;
     } else overflow(st, file);
     if (st.seen.size < MAX_SEEN) st.seen.set(key, { kept, hasFile });
@@ -322,8 +352,12 @@ function createFailureCollector({ limit } = {}) {
         return;
       }
     }
-    if (first === '✖' && SPEC_HEAD.test(line)) openBlock(st, line, 'spec', testAt);
-    else if (first === 'n' && TAP_HEAD.test(line) && !TAP_DIRECTIVE.test(line)) openBlock(st, line, 'tap', null);
+    const spec = first === '✖' ? specHeadKind(line) : null;
+    if (spec) {
+      openBlock(st, line, 'spec', testAt);
+      // A todo or skipped test is not a failure: its block takes its body lines and is dropped with them.
+      if (spec === 'directive') st.open.dropped = true;
+    } else if (first === 'n' && TAP_HEAD.test(line) && !TAP_DIRECTIVE.test(line)) openBlock(st, line, 'tap', null);
   }
 
   function feed(chunk, stream = 'out') {
