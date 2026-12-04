@@ -32,6 +32,7 @@ const lock = require(path.join(LIB, 'engine', 'lock'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const { collapse } = require(path.join(LIB, 'engine', 'files'));
 const { pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
+const { cut } = require('./cut-text');
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
 const { world, cliDeps: cli, cardText, goodIssue, SLUG } = require('./engine-world');
 
@@ -271,7 +272,7 @@ test('AC7.1: a hand run with no allowance file waits, says why once, and starts 
   // (files.collapse), the text after "waiting (...): " and the whole line at 300 (item-state.js's waitFor and s.say carry
   // the 300 as literals; for these two sites neither is exported). A short path shows in full, a long one at the cap; the 200
   // cut is a literal, not the product's collapse, so a change to collapse's default cap shows as a failure.
-  const cut200 = (p) => (p.length > 200 ? `${p.slice(0, 197)}...` : p);
+  const cut200 = (p) => cut(p, 200);
   const waitingText = `starting no worker: there is no allowance file at ${cut200(path.join(w.dir, 'allowance.json'))}; the engine cannot see how much room account primary has`;
   // the line's scrubber runs over the text before the 300 cut (waitFor), so a piece of the home the 200 cut left shows as "..."
   const scrubbed = pathScrubber(w.dir, { engineFolder: false })(waitingText);

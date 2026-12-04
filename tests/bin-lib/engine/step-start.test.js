@@ -705,7 +705,10 @@ test('the text of a waiting and of a held event holds no path of this machine', 
   w.queue.push({ ...edit(), card: cardText('gap', { open: `Is ${w.dir}/x right?` }) });
   await go(w);
   const held = w.events().find((e) => e.kind === 'held');
-  assert.ok(held.text.includes('<engine folder>/x') && !held.text.includes(w.dir), held.text);
+  // run-item.js's gapFound cuts the line at 400 before the scrubber: a path that line cuts mid-way is dropped whole, leaving "...".
+  const found = `the worker met a gap it cannot settle: Is ${w.dir}/x right?`;
+  if (found.length <= 400) assert.ok(held.text.includes('<engine folder>/x') && !held.text.includes(w.dir), held.text);
+  else assert.ok(held.text.includes('the worker met a gap it cannot settle: Is ...') && !held.text.includes(w.dir), held.text);
   assert.ok(!w.cp().held.question.includes(w.dir));
 });
 

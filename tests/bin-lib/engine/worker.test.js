@@ -1046,11 +1046,11 @@ test('a test command whose program or interpreter sits in the working copy opens
     assert.deepStrictEqual(JSON.parse((await spawnOf(r)).settings).sandbox.filesystem.allowRead, [], label);
   }
   // The same seams do open a program's root outside, its interpreter's included.
-  // The shebang is read through 256 bytes: a longer one is cut and names no interpreter.
+  // The shebang is read through 256 bytes: a line longer than 256 bytes is cut and names no interpreter.
   const r = rig({ deps: { toolchain: undefined } });
   const interpreter = program(path.join(r.dir, 'lang', 'bin', 'lang'));
   r.opts.testCommand = program(path.join(r.dir, 'tools', 'bin', 'run'), `#!${interpreter}\n`);
-  const roots = Buffer.byteLength(`#!${interpreter}\n`) <= 256 ? [path.join(r.dir, 'tools'), path.join(r.dir, 'lang')] : [path.join(r.dir, 'tools')];
+  const roots = Buffer.byteLength(`#!${interpreter}`) <= 256 ? [path.join(r.dir, 'tools'), path.join(r.dir, 'lang')] : [path.join(r.dir, 'tools')];
   assert.deepStrictEqual(JSON.parse((await spawnOf(r)).settings).sandbox.filesystem.allowRead, roots);
 });
 

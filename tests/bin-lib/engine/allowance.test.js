@@ -97,7 +97,8 @@ const waits = (w) => w.events().filter((e) => e.kind === 'waiting');
 // a literal here, not the product's collapse, so a change to collapse's default cap shows as a failure.
 const { collapse } = require(path.join(LIB, 'engine', 'files'));
 const { pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
-const cut200 = (p) => (p.length > 200 ? `${p.slice(0, 197)}...` : p);
+const { cut } = require('./cut-text');
+const cut200 = (p) => cut(p, 200);
 const NO_FILE_LEAD = 'starting no worker: there is no allowance file at ';
 const NO_FILE_TAIL = '; the engine cannot see how much room account primary has';
 // The path as the waiting text shows it, with `root` named `name`: cut first (collapse), then the scrubber names the root; a root

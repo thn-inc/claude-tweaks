@@ -352,12 +352,12 @@ test('a missing credential before the claim is a wait that leaves a named item u
 });
 
 // A printed waiting line takes two 300 cuts: waitFor cuts the scrubbed text (item-state.js), then s.say cuts the whole line.
-// The product's collapse also folds the double space after `#7` to one, so the line is built with one. The cuts are literals here. A line that fits keeps the whole `path`; a longer one is what the product cuts it to.
-function assertPrintedSetupLine(w, text, path) {
+// The product's collapse also folds the double space after `#7` to one, so the line is built with one. The cuts are literals here. A line that fits keeps the whole `shown` path; a longer one is what the product cuts it to.
+function assertPrintedSetupLine(w, text, shown) {
   const scrubbed = pathScrubber(w.dir, { engineFolder: false })(text);
   const whole = `#7 waiting (setup): ${scrubbed}`;
   if (whole.length <= 300) {
-    assert.ok(w.lines.some((l) => l.includes(path)), w.lines.join(' | '));
+    assert.ok(w.lines.some((l) => l.includes('waiting (setup): ') && l.includes(shown)), w.lines.join(' | '));
     return;
   }
   const printed = cut(`#7 waiting (setup): ${cut(scrubbed, 300)}`, 300);
