@@ -3026,8 +3026,9 @@ function forEachShellSegment(command, cwd, handler, opts = {}) {
     const root = typeof opts.checkoutRoot === 'function' ? opts.checkoutRoot() : opts.checkoutRoot;
     const spelled = (x) => {
       if (typeof root === 'string' && root && pi.isAbsolute(root) && pi.isAbsolute(x)) {
-        const below = pi.relative(root, x);
-        if (below === '' || (below !== '..' && !below.startsWith('..' + pi.sep) && !pi.isAbsolute(below))) return spellTrail(below, 0);
+        // Required here, not at the top: the Bash prefilter loads this module and must stay light.
+        const { isPathContained } = require('../shared-primitives');
+        if (isPathContained(x, root, { orEqual: true, pathImpl: pi })) return spellTrail(pi.relative(root, x), 0);
       }
       return spellTrail(x, 0);
     };
