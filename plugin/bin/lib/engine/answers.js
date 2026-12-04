@@ -191,18 +191,20 @@ function replier(s, all, mine, where) {
   };
 }
 
-// -> the newest of `answers` (comments of one read, oldest first) that already holds an engine reply other than superseded
-// or already answered: an answer whose carrying-out a kill cut off between its reply and its move (or one an earlier
-// release carried out). It is carried out again, whatever was posted since; null when there is none.
-function interruptedCarry(s, all, mine, answers) {
+// -> the newest of `answers` (comments of one read, oldest first) that already holds a carried reply (`REPLY.carried` of any
+// answer word, plus the texts of `extraCarried`, which Accept gives its accepted reply): an answer whose carrying-out a kill
+// cut off between its reply and its move (or one an earlier release carried out). It is carried out again, whatever was
+// posted since; null when there is none. A refusal, a superseded or already-answered reply, or an unusable, edited or
+// not-admin reply never marks one: the question was never answered.
+function interruptedCarry(s, all, mine, answers, extraCarried = []) {
   const repoName = s.slug.split('/')[1];
-  const notCarried = new Set([REPLY.superseded, REPLY.already].map((t) => s.scrub(t)));
+  const carried = new Set([...Object.keys(WORDS).map((w) => REPLY.carried(w)), ...extraCarried].map((t) => s.scrub(t)));
   const holds = (c) => {
     const mark = replyMarker(repoName, s.number, `c${c.id}`);
     return all.some((e) => {
       if (!mine(e.login)) return false;
       const lines = String(e.body).split(/\r?\n/);
-      return lines.includes(mark) && !notCarried.has(lines.filter((l) => l !== mark).join('\n'));
+      return lines.includes(mark) && carried.has(lines.filter((l) => l !== mark).join('\n'));
     });
   };
   for (let i = answers.length - 1; i >= 0; i--) if (holds(answers[i])) return answers[i];

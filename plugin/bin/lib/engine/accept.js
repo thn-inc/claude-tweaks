@@ -362,7 +362,7 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
   if (found.length > 0) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     // the newest answer, unless a kill cut off one already being carried out: that one keeps its reply and is carried out again
-    const again = interruptedCarry(s, all, mine, found.map((f) => f.c));
+    const again = interruptedCarry(s, all, mine, found.map((f) => f.c), [REPLY_ACCEPT.accepted(s.number)]);
     const at = again ? found.findIndex((f) => f.c === again) : found.length - 1;
     const { c, parsed } = found[at];
     // its one reply is the end's closing comment; older answers were replaced by it, newer ones came after it was answered

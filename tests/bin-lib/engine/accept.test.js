@@ -277,7 +277,7 @@ test('AC2.1: accept sets accept:approved, replies one line and writes decided ac
 const SUPERSEDED = 'A later /answer to this question replaced this one; this /answer was not carried out.';
 const ALREADY = 'This question was already answered; this /answer was not carried out.';
 
-test('the newest answer of a read wins at Accept: a take-out then an accept accepts, the take-out superseded', async (t) => {
+test('AC3.1: the newest answer of a read wins at Accept: a take-out then an accept accepts, the take-out superseded', async (t) => {
   const { w } = await asked(t);
   const first = answer(w, '/answer take-out not this');
   const second = answer(w, '/answer accept');
@@ -1539,7 +1539,7 @@ test('AC7.1 AC7.2: an accept then a change of one read: the change is carried ou
   assert.ok(!w.issues.get(7).labels.includes(LABELS.ACCEPT_APPROVED), 'accept:approved is not put on');
 });
 
-test('a change refused at Accept (no auto:build grant) still tells the older accept it was replaced', async (t) => {
+test('AC3.1: a change refused at Accept (no auto:build grant) still tells the older accept it was replaced', async (t) => {
   const { w } = await askedChange(t);
   w.issues.get(7).labels = w.issues.get(7).labels.filter((l) => l !== LABELS.AUTO_BUILD);
   const first = answer(w, '/answer accept');
@@ -1581,7 +1581,7 @@ function killedAfter(w, when) {
 const isLabelWrite = (method, label) => (x) => x.method === method && (method === 'POST' ? x.fields['labels[]'] === label : x.path.endsWith(`/labels/${encodeURIComponent(label)}`));
 const isReplyPost = (text) => (x) => x.method === 'POST' && /\/issues\/7\/comments$/.test(x.path) && String(x.fields.body || '').startsWith(text);
 
-test('an accept then a take-out whose revert is clean: the accept is superseded once the revert is cut', async (t) => {
+test('AC3.1: an accept then a take-out whose revert is clean: the accept is superseded once the revert is cut', async (t) => {
   const { w } = await askedTakeOut(t);
   const accepted = answer(w, '/answer accept');
   const takeOut = answer(w, '/answer take-out it broke the empty list');
@@ -1592,6 +1592,24 @@ test('an accept then a take-out whose revert is clean: the accept is superseded 
   assert.strictEqual((await runOut(w, { deps: { beforeStep: gate('opened') } })).end, 'stopped-here');
   assert.strictEqual(onAccept().length, 1, 'still one reply on the accept');
   assert.strictEqual(w.cp().lastAnswer, takeOut.id);
+});
+
+test('AC5.5: a kill after a refused change\'s reply, then a newer accept: the refusal is not an interrupted carry', async (t) => {
+  const { w } = await askedChange(t);
+  w.issues.get(7).labels = w.issues.get(7).labels.filter((l) => l !== LABELS.AUTO_BUILD);
+  const before = w.cp();
+  const change = answer(w, '/answer change handle it');
+  assert.strictEqual((await runOn(w)).end, 'held');
+  assert.strictEqual(replies(w).length, 1);
+  // a kill between the refusal's reply and the move that records it: the checkpoint is as it was before the pass
+  writeCp(w, { lastAnswer: before.lastAnswer ?? null });
+  const accept = answer(w, '/answer accept');
+  assert.strictEqual((await run(w)).end, 'accepted');
+  const by = (c) => replies(w).filter((x) => x.body.includes(`c${c.id} -->`));
+  assert.ok(by(change)[0].body.startsWith(NOT_CARRIED), by(change)[0].body);
+  assert.strictEqual(by(accept).length, 1);
+  assert.ok(by(accept)[0].body.startsWith('Accepted. #7 is done.'), by(accept)[0].body);
+  assert.ok(!replies(w).some((x) => x.body.startsWith(ALREADY)), 'no already-answered reply');
 });
 
 test('the interrupted carry wins at Accept: a kill after the accepted reply, then a newer change: the accept is carried out again', async (t) => {

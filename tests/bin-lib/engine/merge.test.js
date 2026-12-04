@@ -1022,6 +1022,26 @@ test('AC2.4: a merge then a stop in one read: the stop is carried out, the merge
   assert.strictEqual(merges(w).length, 0);
 });
 
+test('AC5.5: a kill after a refused merge\'s reply, then a newer answer: the refusal is not an interrupted carry', async (t) => {
+  const w = await heldGuarded(t);
+  foreignPush(w, w.cp().branch);
+  trunkCommit(w);
+  const before = w.cp();
+  const mergeId = comment(w, '/answer merge');
+  const r1 = await go(w);
+  assert.deepStrictEqual([r1.end, r1.reason], ['held', 'guarded-file'], JSON.stringify(r1));
+  assert.strictEqual(replies(w).length, 1);
+  // a kill between the refusal's reply and the move that records it: the checkpoint is as it was before the pass
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify(before));
+  const stopId = comment(w, '/answer stop');
+  const r2 = await go(w);
+  assert.deepStrictEqual([r2.end, r2.reason], ['stopped', 'stop'], JSON.stringify(r2));
+  assert.strictEqual(replyBody(w, stopId).body.split('\n')[0], 'Carried out: /answer stop.');
+  assert.strictEqual(replyBody(w, mergeId).body.split('\n')[0].startsWith('This /answer could not be carried out:'), true);
+  assert.ok(!replies(w).includes('This question was already answered; this /answer was not carried out.'), replies(w).join('\n'));
+  assert.deepStrictEqual(decisions(w), [['stop', 'maintainer']]);
+});
+
 test('AC6.1 AC6.2 AC6.3: a change then a refused merge: the merge gets its not-carried reply, the change is superseded, the hold stays open', async (t) => {
   const w = await heldGuarded(t);
   foreignPush(w, w.cp().branch);
