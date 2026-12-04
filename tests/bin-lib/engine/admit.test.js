@@ -405,6 +405,15 @@ test('setup: a missing card, a card that does not parse or validate, and a tests
   assert.strictEqual(run(cardWith(CARD.replace('engine: on', 'engine: off')), { named: false }).ok, true);
 });
 
+test('setup: a tests.baseline outside the allowed characters waits', () => {
+  const cardWith = (text) => { const w = world(); w.files.set('.claude-tweaks/project-card.yml', { text, sha7: '3fa9c02' }); return w; };
+  const w = cardWith(CARD.replace('full: ci', 'baseline: "npm test && ls"\n  full: ci'));
+  const r = run(w);
+  assert.deepStrictEqual([r.ok, r.waiting], [false, 'setup']);
+  assert.ok(r.text.includes('tests.baseline may hold only'), r.text);
+  assert.strictEqual(run(cardWith(CARD.replace('full: ci', 'baseline: npm test -- --full\n  full: ci'))).ok, true);
+});
+
 test('the card id is the 7-character blob id of the card read now, unchanged when only an unrelated file changes', () => {
   const w = world();
   w.files.set('.claude-tweaks/project-card.yml', { text: CARD, sha7: 'abcdef0' });

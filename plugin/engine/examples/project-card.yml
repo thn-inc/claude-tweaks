@@ -3,7 +3,8 @@ engine: on                    # on: the loop takes items by itself. off: only it
 merge-grants-from: 2026-12-15 # a grant to merge put on before this day is asked at Merge (section 8)
 tests:
   affected: npm test          # runs only the tests the change affects
-  full: ci                    # the whole proof runs once, in CI
+  # baseline: npm test -- --full   # optional: what the Test step runs on the base when the item's tests fail
+  full: ci                   # the whole proof runs once, in CI
 ci:
   workflow: test.yml
   job: test

@@ -159,6 +159,8 @@ Engine values: `on`, `off`
 
 The project card's `tests.affected` may hold only letters, digits and `._/:=-`, in words one space apart. It becomes an allow rule of a worker with Bash, so a launch of one is refused for any other value (a quote, `&&` or `*`, for example). The card's validator accepts such a value; the part that admits an item checks the rule.
 
+The project card's `tests.baseline` is optional and follows the same rule. It is the command the Test step runs on the item's base when `tests.affected` fails on the item (else `tests.affected` runs there); when `tests.affected` selects tests by the change, set it to a command that runs the suite whole.
+
 The project card's merge-grants-from is a YYYY-MM-DD date. Its conventions list is optional; each entry is a convention.
 
 Weight models: `sonnet`, `opus`. Validator rule: at least one of sonnet, opus is required; each one present is checked for the four model-weight fields, and every other key passes unvalidated.
