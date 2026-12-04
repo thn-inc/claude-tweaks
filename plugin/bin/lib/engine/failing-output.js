@@ -78,6 +78,8 @@ function headOf(text, n) {
   return isHigh(text.charCodeAt(n - 1)) ? text.slice(0, n - 1) : text.slice(0, n);
 }
 const nameOf = (file) => (file.length > MAX_NAME ? file.slice(-MAX_NAME) : file);
+// A block's text without its closing cut line.
+const withoutCutMark = (text) => (text.endsWith(`\n${CUT_MARK}`) ? text.slice(0, -CUT_MARK.length - 1) : text);
 
 // A more line's names: joined by ", ", a name holding ", " or starting with `"` written as a JSON string.
 const writeName = (name) => (name.includes(', ') || name.startsWith('"') ? JSON.stringify(name) : name);
@@ -254,8 +256,7 @@ function createFailureCollector({ limit } = {}) {
   // A block kept although it was cut (`wasCut`) or is over the limit: its head within the limit, then a cut line.
   function cutToLimit(b, wasCut) {
     if (!wasCut && b.size <= limit) return b;
-    const whole = b.text.endsWith(`\n${CUT_MARK}`) ? b.text.slice(0, -CUT_MARK.length - 1) : b.text;
-    const text = `${headOf(whole, limit - b.file.length - CUT_MARK.length - 1)}\n${CUT_MARK}`;
+    const text = `${headOf(withoutCutMark(b.text), limit - b.file.length - CUT_MARK.length - 1)}\n${CUT_MARK}`;
     return { ...b, text, size: text.length + b.file.length };
   }
 
@@ -413,8 +414,7 @@ function composeFailingOutput(collected, { tail = '', total, limit }) {
       room -= cost;
     }
     if (kept.length === 0 && blocks.length > 0 && room - 1 > CUT_MARK.length + 1) {
-      const text = blocks[0].text.endsWith(`\n${CUT_MARK}`) ? blocks[0].text.slice(0, -CUT_MARK.length - 1) : blocks[0].text;
-      kept.push(`${headOf(text, room - 1 - CUT_MARK.length - 1)}\n${CUT_MARK}`);
+      kept.push(`${headOf(withoutCutMark(blocks[0].text), room - 1 - CUT_MARK.length - 1)}\n${CUT_MARK}`);
       i = 1;
     }
     return { kept, over: blocks.slice(i) };
