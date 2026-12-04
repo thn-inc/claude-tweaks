@@ -1176,6 +1176,7 @@ test('a successful remote git call through a real client reports its call and ok
 
 // ---- keepBuildStreams (#6544): an item's Build streams are copied out before its folder is removed ----
 const checkpointLib = require(path.join(LIB, 'engine', 'checkpoint'));
+const { cut } = require('./cut-text');
 const CP_EXAMPLE = JSON.parse(fs.readFileSync(path.join(EXAMPLES, 'checkpoint.json'), 'utf8'));
 
 function streamWorld(t, { branch = 'item/7-1', checkpoint = true } = {}) {
@@ -1280,7 +1281,11 @@ test('AC3.2: an unreadable checkpoint is a failed value, not a throw', (t) => {
   assert.doesNotThrow(() => { r = ws.keepBuildStreams(w.args); });
   assert.strictEqual(typeof r.failed, 'string');
   assert.ok(r.failed.length > 0);
-  assert.ok(r.failed.includes(w.itemDir) && r.failed.includes('checkpoint.json'), r.failed);
+  let message;
+  try { checkpointLib.readCheckpoint(w.itemDir); } catch (err) { message = err.message; }
+  const whole = `${w.itemDir}: ${message}`;
+  if (whole.length <= 200) assert.ok(r.failed.includes(w.itemDir) && r.failed.includes('checkpoint.json'), r.failed);
+  else assert.strictEqual(r.failed, cut(whole, 200));
   noKept(w.dir);
 });
 
@@ -1296,7 +1301,9 @@ test('AC3.3: a read error names the stream', (t) => {
   let r;
   assert.doesNotThrow(() => { r = ws.keepBuildStreams(w.args); });
   assert.strictEqual(typeof r.failed, 'string');
-  assert.ok(r.failed.includes(src) && r.failed.includes('EIO'), r.failed);
+  const whole = `${src}: EIO: i/o error, read`;
+  if (whole.length <= 200) assert.ok(r.failed.includes(src) && r.failed.includes('EIO'), r.failed);
+  else assert.strictEqual(r.failed, cut(whole, 200));
 });
 
 test('AC5.1: a second keepBuildStreams call overwrites with the same bytes', (t) => {
