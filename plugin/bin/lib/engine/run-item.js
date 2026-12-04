@@ -560,10 +560,19 @@ async function testPhase(s, cp) {
     const c = await baseTest.compareWithBase(s, cp, { tree, command, version: files.engineVersion(), testCtx, runTestCommand: s.deps.runTestCommand });
     if (c.verdict === 'green') return trip();
     if (c.verdict === 'interrupted') return interruptedMove(c.reason);
-    put(s, { engine: null, ...(c.verdict === 'red' ? { baseRed: { base: cp.base, command } } : {}) });
-    if (c.verdict === 'setup') return waitSetup(s, c.detail, AFFECTED);
+    if (c.verdict === 'setup') {
+      // the moves the item run's own setup fault makes: a stop is the stop, a moved tree is the tree-moved fault
+      if (await stopped(s.signal)) return interruptedMove(stopReason(s.signal));
+      put(s, { engine: null });
+      if (c.treeMoved) return faulted(s, 'tree-moved', `${s.where}: HEAD or the index moved while the test command ran on the base; the item stays at its checkpoint`);
+      return waitSetup(s, c.detail, AFFECTED);
+    }
+    put(s, { engine: null, baseRed: { base: cp.base, command } });
     const text = `the base ${cp.base.slice(0, 7)} fails ${command} on this machine too (${c.lines.join('; ') || 'no failing test line in its output'}), so the failure is the setup's, not the item's; no trip was counted`;
-    const suffix = ` · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again`;
+    // the output file is this item's and written only by a run; a verdict read from the cache (shared by every item of the engine folder) has none here
+    const suffix = c.ran
+      ? ` · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again`
+      : ` · this verdict came from ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again`;
     return waitSetup(s, text, AFFECTED, { suffix });
   }
   mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}) }, { kind: 'finished', ...base, outcome: 'passed', ms });

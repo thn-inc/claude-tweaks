@@ -61,22 +61,28 @@ function record(dir, key, { outcome, lines }, nowMs) {
 }
 
 // Run `command` on the item's base in the item's own working copy, folder and sandbox, and answer what it says (#6572).
-// -> { verdict: 'red'|'green'|'setup'|'interrupted', lines, cached, detail, reason, ran }. A verdict already recorded for the
+// -> { verdict: 'red'|'green'|'setup'|'interrupted', lines, cached, detail, reason, ran } (a setup verdict adds `treeMoved`). A verdict already recorded for the
 // whole key starts nothing. A setup fault or an interrupted run is never recorded. Whatever happens, the working copy ends on
 // the item's branch, commit and `tree` again (ensureCopy, restoreTree), a throw included.
 async function compareWithBase(s, cp, { tree, command, version, testCtx, runTestCommand }) {
   const key = { repo: s.slug, base: cp.base, command, version };
   const hit = lookup(s.dir, key);
   if (hit) return { verdict: hit.outcome === 'failed' ? 'red' : 'green', lines: hit.lines, cached: true, detail: null, reason: null, ran: false };
+  const putBack = () => {
+    ensureCopy(s, cp, { routine: true });
+    workspace.restoreTree({ ...at(s), tree });
+  };
   let r;
   try {
     workspace.detachAt({ ...at(s), commit: cp.base });
     r = await runTest({ ctx: testCtx, tree: workspace.headTree(at(s)), command, signal: s.signal, runTestCommand });
-  } finally {
-    ensureCopy(s, cp);
-    workspace.restoreTree({ ...at(s), tree });
+  } catch (err) {
+    // the error that stopped the base run is the one that matters: a failed restore is said, never allowed to replace it
+    try { putBack(); } catch (again) { s.say(`the working copy could not be put back after the base run failed: ${s.sayScrub(files.faultText(again))}`); }
+    throw err;
   }
-  if (r.setupFault) return { verdict: 'setup', lines: [], cached: false, detail: r.detail || 'the test command could not be run on the base', reason: null, ran: true };
+  putBack();
+  if (r.setupFault) return { verdict: 'setup', lines: [], cached: false, detail: r.detail || 'the test command could not be run on the base', reason: null, ran: true, treeMoved: r.treeMoved === true };
   if (r.outcome === 'interrupted') return { verdict: 'interrupted', lines: [], cached: false, detail: null, reason: r.reason, ran: true };
   const lines = failingLines(r.output);
   files.writeAtomic(outFile(s.itemDir), r.output);
