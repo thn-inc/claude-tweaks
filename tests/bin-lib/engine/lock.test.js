@@ -518,7 +518,7 @@ test('acquire without accounts writes today\'s exact lock text', () => {
 });
 
 test('acquire drops a malformed accounts rather than writing it', () => {
-  const bad = [{ picked: 'yes' }, { picked: true }, { picked: true, ccRouter: '' }, { picked: true, ccRouter: 5 }, { picked: false, ccRouter: '/x' }, { picked: 'yes', ccRouter: '/x' }, { picked: true, ccRouter: '/x', note: 1 }, { picked: false, note: 1 }, [], Object.assign([], { picked: false }), null];
+  const bad = [{ picked: 'yes' }, { picked: true }, { picked: true, ccRouter: '' }, { picked: true, ccRouter: 5 }, { picked: false, ccRouter: '/x' }, { picked: 'yes', ccRouter: '/x' }, { picked: true, ccRouter: '/x', note: 1 }, { picked: false, note: 1 }, [], Object.assign([], { picked: false }), null, { picked: 0 }, { x: 1 }];
   for (const accounts of bad) {
     const dir = tmp();
     take(dir, 100, { accounts });

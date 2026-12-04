@@ -76,9 +76,10 @@ files:
 - **Should understand:**
   - The header reads `account picked per step · last step: {account}` (or `none yet`), where the engine's own account used to be.
   - There is no allowance room segment and no allowance floor line, because `allowance.json` is not the account in use.
-  - The status command decides this from `cc-router` on its own `PATH`.
+  - While an engine runs, the status command follows the choice that engine recorded at start, whatever its own `PATH` holds. When no running engine has recorded one, it uses cc-router on its own `PATH`, and the header adds `(no running engine has recorded how it picks accounts; judged by this terminal's PATH)`.
 - **Red flags:**
   - A `room above your reserve` segment on the cc-router path.
+  - `account picked per step` shown while the loop was started without `cc-router`. That is a defect.
   - The engine's own account named as the last step's.
 
 ### 6. Let the old merge check wait for an account

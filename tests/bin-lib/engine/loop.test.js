@@ -625,7 +625,7 @@ test('engine run writes the process\'s account-pick choice into the lock', async
     let seen = null;
     const c = loopCli(w, { ...extra, onSleep: () => { seen = JSON.parse(fs.readFileSync(path.join(w.dir, 'lock'), 'utf8')).accounts; return 'stop'; } });
     assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
-    assert.deepStrictEqual(seen, want);
+    assert.deepStrictEqual(seen, want, 'the lock was never read while the engine held it');
   }
 });
 

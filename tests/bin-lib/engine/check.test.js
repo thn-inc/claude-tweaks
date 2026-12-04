@@ -409,7 +409,7 @@ test('engine check #N: with a picker the allowance is not read: an allowance at 
   }
 });
 
-// A running engine's lock with the account-pick record it wrote at start (#6561); its pid is alive in the world.
+// A running engine's lock with the account-pick record it wrote at start (#6561); its pid is alive in the world unless `{ alive: false }`.
 const runningEngine = (w, accounts, { alive = true } = {}) => {
   assert.ok(lock.acquire({ dir: w.dir, pid: 777, bootId: 'boot-A', alive: () => false, now: () => new Date(w.now), accounts }).held);
   if (alive) w.alivePids.add(777);
