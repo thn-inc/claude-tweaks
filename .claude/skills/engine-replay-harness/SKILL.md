@@ -33,6 +33,10 @@ When you change one of those engine functions:
 
 The harness decides nothing; it reports. A Build whose workers ended with no change is an empty Build: its line has no files, Build's tokens, `findings: null` and `held`. A Build the engine would hold (a gap card; on the last try a ceiling, a partial card or no valid card; a trip back past the process's `roundTrips`) is scored on the tree it left, with `held` naming why. Not-run is only for what the harness could not run: a setup fault, a stopped or dead last worker, a stream that is not whole, a failed git call. A run with any not-run item writes no stamp, so calling a measurement not-run blocks the stamp for a result the harness did get (#6390 first did this, and reversed it in the same run).
 
+A scoring line does not say how many Build tries ran: a line without `held` reads the same whether Build passed on its first try or its second. To show a "first try" criterion, run `scoreItem` from a small driver that wraps `build.runBuild` on the module export before the run (`score-item.js` calls it through the module, so the wrap sees every try) and logs each try's outcome and card status beside the line (#6583's AC3, `ac3-replay-4271.txt` in its run directory). If such criteria keep coming, add the try count to the line instead.
+
+Judge a re-score on the measure the change targets, by its totals. Between single runs of the same item, review findings and files beside the merged diff swing by one either way, so a rule that fails the stamp when any item is worse on any measure flags noise: #6583's brief change cut held Builds from 17 to 11 with no item going the wrong way, while that rule flagged 9 of 17 items, almost all ±1. Name the targeted measure before scoring, report the swings beside it, and do not gate on them.
+
 ### Rules kept in other skills
 
 - What a replayed worker can read (no ref, remote or object after the base): `headless-worker-launch`.
