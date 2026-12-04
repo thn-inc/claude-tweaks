@@ -31,6 +31,7 @@ const engine = require(ENGINE_JS);
 const lock = require(path.join(LIB, 'engine', 'lock'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const { collapse } = require(path.join(LIB, 'engine', 'files'));
+const { pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
 const { world, cliDeps: cli, cardText, goodIssue, SLUG } = require('./engine-world');
 
@@ -272,7 +273,9 @@ test('AC7.1: a hand run with no allowance file waits, says why once, and starts 
   // cut is a literal, not the product's collapse, so a change to collapse's default cap shows as a failure.
   const cut200 = (p) => (p.length > 200 ? `${p.slice(0, 197)}...` : p);
   const waitingText = `starting no worker: there is no allowance file at ${cut200(path.join(w.dir, 'allowance.json'))}; the engine cannot see how much room account primary has`;
-  assert.strictEqual(c.out[2], `${collapse(`#7  waiting (no-allowance): ${collapse(waitingText, 300)}`, 300)}\n`);
+  // the line's scrubber runs over the text before the 300 cut (waitFor), so a piece of the home the 200 cut left shows as "..."
+  const scrubbed = pathScrubber(w.dir, { engineFolder: false })(waitingText);
+  assert.strictEqual(c.out[2], `${collapse(`#7  waiting (no-allowance): ${collapse(scrubbed, 300)}`, 300)}\n`);
   assert.ok(!c.out.some((l) => l.startsWith('refused')));
   assert.strictEqual(w.launches.length, 0);
   assert.strictEqual(w.testRuns.length, 0);

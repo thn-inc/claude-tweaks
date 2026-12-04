@@ -12,7 +12,8 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const { runItem, sweepLeftovers, isRestart } = require(path.join(LIB, 'engine', 'run-item'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const { HOLDS } = require(path.join(LIB, 'engine', 'holds'));
-const { PUSH_REFUSED_SUFFIX } = require(path.join(LIB, 'engine', 'item-state'));
+const { PUSH_REFUSED_SUFFIX, pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
+const { cut } = require('./cut-text');
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
 const { world, runWith, cardText, goodIssue, SLUG, HOST, MACHINE, MACHINE_ID, SKILL_DOC, HUB_TOKEN } = require('./engine-world');
@@ -350,14 +351,26 @@ test('a missing credential before the claim is a wait that leaves a named item u
   assert.deepStrictEqual([after.end, after.reason, after.taken], ['waiting', 'setup', true]);
 });
 
+// A printed waiting line takes two 300 cuts: waitFor cuts the scrubbed text (item-state.js), then s.say cuts the whole line.
+// The product's collapse also folds the double space after `#7` to one, so the line is built with one. The cuts are literals here. A line that fits keeps the whole `path`; a longer one is what the product cuts it to.
+function assertPrintedSetupLine(w, text, path) {
+  const whole = `#7 waiting (setup):${pathScrubber(w.dir, { engineFolder: false })(text)}`;
+  if (whole.length <= 300) {
+    assert.ok(w.lines.some((l) => l.includes(path)), w.lines.join(' | '));
+    return;
+  }
+  const printed = cut(`#7 waiting (setup): ${cut(pathScrubber(w.dir, { engineFolder: false })(text), 300)}`, 300);
+  assert.ok(w.lines.includes(printed), `${printed}\n${w.lines.join(' | ')}`);
+}
+
 test('a setup fault thrown past the claim prints the real engine folder path and keeps the event text scrubbed', async (t) => {
   const w = world(t);
   w.queue.push(edit());
   const bad = Object.assign(new Error(`cannot write ${w.dir}/items/widgets-7/x`), { name: 'WorkspaceError' });
   const r = await go(w, { ctx: { github: { ...w.github, gitEnv: () => { throw bad; } } } });
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
-  assert.ok(w.lines.some((l) => l.includes(`${w.dir}/items/widgets-7/x`)), w.lines.join(' | '));
-  const ev = w.events().find((e) => e.kind === 'waiting');
+  assertPrintedSetupLine(w, `cannot write ${w.dir}/items/widgets-7/x`, `${w.dir}/items/widgets-7/x`);
+  const ev =w.events().find((e) => e.kind === 'waiting');
   assert.ok(ev.text.includes('<engine folder>/items/widgets-7/x') && !ev.text.includes(w.dir), ev.text);
 });
 
@@ -1582,8 +1595,8 @@ test('a held credential wait prints the line\'s form of its text: the engine fol
   w.lines.length = 0;
   const held = await go(w, { ctx: { github } });
   assert.strictEqual(held.cause, 'credential', JSON.stringify(held));
-  const line = w.lines.find((l) => l.includes('waiting (setup): '));
-  assert.ok(line && line.includes(file) && !line.includes('<engine folder>'), w.lines.join(' | '));
+  assertPrintedSetupLine(w, `GitHub refused the token in ${file}`, file);
+  assert.ok(!w.lines.some((l) => l.includes('<engine folder>')), w.lines.join(' | '));
 });
 
 test('a same wait whose event a kill kept from the log is said when it is appended, also with quietWaits', async (t) => {
