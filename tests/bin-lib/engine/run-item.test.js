@@ -1889,8 +1889,10 @@ const itemPushes = (w, branch) => w.pushes.filter((p) => p.args.some((a) => type
 test('AC6: after main moved, the branch is brought up to date and Test runs on the merge', async (t) => {
   const w = await redBaseWait(t);
   const before = w.cp();
+  assert.ok(events.readWaiting(w.dir)[SETUP_SCOPE], 'the red-base setup wait is open');
   const trunk = trunkCommit(w, 't.txt', 'from main\n');
   const r = await goTest(w);
+  assert.strictEqual(events.readWaiting(w.dir)[SETUP_SCOPE], undefined, 'the red-base setup wait has ended');
   assert.deepStrictEqual([r.end, r.reason], ['tested', null], JSON.stringify(r));
   const cp = w.cp();
   assert.strictEqual(w.remoteBranch(cp.branch), cp.commit);
@@ -1973,6 +1975,24 @@ test('a kill between beforePush and the push merges again and pushes once', asyn
   assert.strictEqual(w.sh(w.workDir, 'rev-parse', `${cp.commit}^2`), trunk);
   assert.strictEqual(w.sh(w.workDir, 'rev-list', '--merges', '--count', `${old}..${cp.commit}`), '1');
   assert.deepStrictEqual([cp.updating, cp.baseRed, cp.base], [null, null, trunk]);
+});
+
+test('a conflict after a kill between beforePush and the push carries no recorded updating into the new build', async (t) => {
+  const w = await redBaseWait(t);
+  trunkCommit(w);
+  let dead = false;
+  const exec = (file, args, o) => {
+    if (!dead && file === 'git' && args.includes('push')) { dead = true; throw new Error('killed here'); }
+    return w.exec(file, args, o);
+  };
+  await goTest(w, { deps: { exec } });
+  assert.ok(dead && typeof w.cp().updating === 'string', 'killed with the merge recorded and unpushed');
+  trunkCommit(w, 'src/a.js', 'the same place, another way\n');
+  secondEngine(w);
+  await goTest(w);
+  assert.deepStrictEqual(seq(w).filter((e) => e.startsWith('sent-back')), ['sent-back:test.affected#1:conflict'], seq(w).join('\n'));
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.updating, cp.baseRed], [null, null]);
 });
 
 test('a base run killed while baseRed is set leaves no detached copy for the update', async (t) => {
