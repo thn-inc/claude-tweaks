@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, askPicker, accountsOf } =require('../../../plugin/bin/lib/engine/account-pick');
+const { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, askPicker, accountsOf } = require('../../../plugin/bin/lib/engine/account-pick');
 const { run } = require('../../../plugin/bin/lib/engine-exec/exec');
 
 const made = [];

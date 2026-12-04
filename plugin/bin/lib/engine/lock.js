@@ -110,8 +110,9 @@ const ownerView = (o) => (o ? { pid: o.pid, bootId: o.bootId, since: o.since } :
 // else. Anything else counts as unrecorded, for the writer (acquire) and the reader (engineRunning) alike.
 function validAccounts(v) {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
-  if (v.picked === false) return !('ccRouter' in v);
-  return v.picked === true && typeof v.ccRouter === 'string' && v.ccRouter !== '';
+  const keys = Object.keys(v);
+  if (v.picked === false) return keys.length === 1;
+  return v.picked === true && keys.length === 2 && typeof v.ccRouter === 'string' && v.ccRouter !== '';
 }
 
 function readLock(dir) {

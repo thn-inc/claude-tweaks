@@ -518,12 +518,16 @@ test('acquire without accounts writes today\'s exact lock text', () => {
 });
 
 test('acquire drops a malformed accounts rather than writing it', () => {
-  const bad = [{ picked: 'yes' }, { picked: true }, { picked: true, ccRouter: '' }, { picked: true, ccRouter: 5 }, { picked: false, ccRouter: '/x' }, [], Object.assign([], { picked: false }), null];
+  const bad = [{ picked: 'yes' }, { picked: true }, { picked: true, ccRouter: '' }, { picked: true, ccRouter: 5 }, { picked: false, ccRouter: '/x' }, { picked: 'yes', ccRouter: '/x' }, { picked: true, ccRouter: '/x', note: 1 }, { picked: false, note: 1 }, [], Object.assign([], { picked: false }), null];
   for (const accounts of bad) {
     const dir = tmp();
     take(dir, 100, { accounts });
     assert.deepStrictEqual(Object.keys(readLockJson(dir)), ['pid', 'bootId', 'since', 'nonce'], JSON.stringify(accounts));
   }
+});
+
+test('validAccounts rejects a function even when it carries picked (JSON would drop it, so acquire cannot show it)', () => {
+  assert.strictEqual(lock.validAccounts(Object.assign(() => {}, { picked: false })), false);
 });
 
 test('AC3.2: the owner acquire reports on held: false carries no accounts', () => {
