@@ -59,23 +59,23 @@ Governing project skills, quoted:
 - Produces: `matchesJobTemplate(templateName: string, declared: string): boolean`, exported from `ci-source.js`.
 - Produces: `fetchCiVerdict({ …, ciSkipped = null })` — a new optional argument, `'not-needed'` or `null`.
 - Produces on the returned `ci` object: `notNeeded: true` only on a not-needed verdict (the key is absent otherwise); `conclusion: 'skipped'`; `fallback` one of the reasons above.
-- Produces on a not-needed verdict: `{ used: true, ci, result: { name: suite, command: 'ci: {workflow} / {job} — run {id} (skipped: not needed)', exitCode: 0, durationMs: 0, logPath } }`. The log file `{logDir}/{suite}.log` is one line naming the run URL (the run id when there is no URL), the listed job name and that CI skipped it as not needed; no job-log request is made.
+- Produces on a not-needed verdict: `{ used: true, ci, result: { name: suite, command: 'ci: {workflow} / {job} — run {id} (skipped: not needed)', exitCode: 0, durationMs: 0, logPath, notNeeded: true } }`. The log file `{logDir}/{suite}.log` is one line naming the run URL (the run id when there is no URL), the listed job name and that CI skipped it as not needed; no job-log request is made.
 
 Decisions the code must follow:
 
-1. `matchesJobTemplate`: split `templateName` into literal parts around each `${{ … }}` expression by scanning with `indexOf('${{')` / `indexOf('}}')` (an opening with no close is literal text). No expression found → `false`. Otherwise `declared` must start with the first part and end with the last part without the two overlapping, each expression must stand for at least one character, and the middle parts must be found left to right with `indexOf` from one past the previous match. Build no `RegExp` from either name. Return `false` when either name is longer than 1,000 characters.
+1. `matchesJobTemplate`: split `templateName` into literal parts around each `${{ … }}` expression by scanning with `indexOf('${{')` / `indexOf('}}')` (an opening with no close is literal text). No expression found → `false`. Otherwise `declared` must start with the first part and end with the last part without the two overlapping, each expression must stand for at least one character, and the middle parts must be found left to right, each search starting one past the previous match. Build no `RegExp` from either name. There is no length cap: the whole match is worst-case linear in the two names' lengths, so the middle-part search is a linear-time substring search written in this module (Knuth–Morris–Pratt or equivalent), never `String.prototype.indexOf`, whose worst case is not linear (a part `'b' + 'a'.repeat(k)` searched in `'a'.repeat(n)`).
 2. Job lookup in the poll loop: exact name first, as today. Only when the run is `completed` and no job has the exact name, take the first job with `status: 'completed'`, `conclusion: 'skipped'` and `matchesJobTemplate(job.name, source.job)`. Neither found in a completed run → `ci-job-not-found`, as today.
-3. A verdict is possible only when `ciSkipped === 'not-needed'` and the PR is not a draft (`pr.draft !== true`, read from the `commits/{sha}/pulls` entry already fetched). A skipped job in a run that is not yet `completed` keeps the loop polling only when a verdict is possible; otherwise it ends the wait at once, as today.
+3. A verdict is possible only when `ciSkipped === 'not-needed'` and the PR is provably not a draft: `pr.draft === false`, read from the `commits/{sha}/pulls` entry already fetched. A missing or non-boolean `draft` proves nothing and never allows a verdict. A skipped job in a run that is not yet `completed` keeps the loop polling only when a verdict is possible; otherwise it ends the wait at once, as today.
 4. After the loop, for `job.conclusion === 'skipped'`, in this order:
-   - PR is a draft → `ci-job-skipped-on-draft`.
-   - `ciSkipped !== 'not-needed'`, or `run.status !== 'completed'`, or `run.conclusion !== 'success'` → `ci-job-skipped`.
-   - Read the ready events (Global Constraints argv, through the `gh` wrapper). A thrown read (other than `gh-unavailable`, which keeps its own reason), or any output line that `Date.parse` cannot read → `ci-job-skipped-before-ready`. No lines → the PR was never a draft; the run counts. Otherwise the bound is the latest event; `Date.parse(run.created_at)` unreadable or earlier than the bound → `ci-job-skipped-before-ready`.
+   - `pr.draft === true` → `ci-job-skipped-on-draft`.
+   - `pr.draft !== false` (missing or not a boolean), or `ciSkipped !== 'not-needed'`, or `run.status !== 'completed'`, or `run.conclusion !== 'success'` → `ci-job-skipped`.
+   - Read the ready events (Global Constraints argv, through the `gh` wrapper). Any thrown read (`gh-unavailable` included), or any output line that `Date.parse` cannot read → `ci-job-skipped-before-ready`. No lines → the PR was never a draft; the run counts. Otherwise the bound is the latest event; `Date.parse(run.created_at)` unreadable or earlier than the bound → `ci-job-skipped-before-ready`.
    - Else the not-needed verdict.
 5. Every other conclusion keeps today's handling (`ci-run-cancelled`, `ci-job-{conclusion}`, success, failure).
 
 Probe record (2026-12-04, real `gh`): the ready-event argv against `thn-inc/dispatch` PR 3048 printed `2026-12-04T20:11:43Z` (its inert-skip run 47416083031 has `created_at` `2026-12-04T20:11:46Z`, conclusion `success`; its draft-time run 47416023669 has `created_at` `2026-12-04T20:11:25Z`, conclusion `cancelled`); against `thn-inc/claude-tweaks` PR 6608, a draft never marked ready, it printed nothing and exited 0. `repos/thn-inc/dispatch/commits/529ec779c932/pulls` returned `draft: false` on the PR entry. Run 47416083031's job list: `changes` success, `static` skipped, `Test (${{ matrix.package }})` skipped twice, `Test (${{ matrix.package }}, shard ${{ matrix.shard }}/${{ matrix.total }})` skipped.
 
-- [ ] **Step 1: Write the failing tests** in `tests/bin-lib/verify/ci-source.test.js`, using the file's `fakeGh`, `clock`, `call`, `PULLS`, `PR`. Add fixtures: a pulls route with `draft: true`; a runs route whose run carries `conclusion` and `created_at`; a jobs route listing `{ name: 'changes', conclusion: 'success' }` and `{ id: 77, name: 'Test (${{ matrix.package }})', status: 'completed', conclusion: 'skipped' }`; a timeline route (`/\/issues\/7\/timeline\?per_page=100$/`) returning a string of lines. `TEMPLATE_SOURCE = { workflow: 'test.yml', job: 'Test (packages/core)', waitSeconds: 60, pollSeconds: 20 }`.
+- [ ] **Step 1: Write the failing tests** in `tests/bin-lib/verify/ci-source.test.js`, using the file's `fakeGh`, `clock`, `call`, `PULLS`, `PR`. Add fixtures: pulls routes with `draft: true` and with `draft: false` (every verdict-path test uses the `draft: false` one; the file's existing `PULLS` has no `draft` field and stays as it is); a runs route whose run carries `conclusion` and `created_at`; a jobs route listing `{ name: 'changes', conclusion: 'success' }` and `{ id: 77, name: 'Test (${{ matrix.package }})', status: 'completed', conclusion: 'skipped' }`; a timeline route (`/\/issues\/7\/timeline\?per_page=100$/`) returning a string of lines. `TEMPLATE_SOURCE = { workflow: 'test.yml', job: 'Test (packages/core)', waitSeconds: 60, pollSeconds: 20 }`.
 
   - `'AC1.1: a skipped matrix job under its template name is ci-job-skipped, not ci-job-not-found'` — success run, template job skipped, no `ciSkipped`, PR not draft → `v.ci.fallback === 'ci-job-skipped'`, `v.ci.jobId === 77`.
   - `'AC2.1: the same run on a draft PR is ci-job-skipped-on-draft'` and `'AC2.2: an exact-name skipped job on a draft PR is ci-job-skipped-on-draft'`.
@@ -88,9 +88,11 @@ Probe record (2026-12-04, real `gh`): the ready-event argv against `thn-inc/disp
   - `'AC6.1: a skipped job in a run that did not conclude success is ci-job-skipped'` — run `conclusion: 'failure'`, key set, PR not draft; assert no timeline call.
   - `'AC7.1: under the key a draft PR is ci-job-skipped-on-draft with no ready-event request'` — pulls `draft: true`, timeline route present and returning a ready event; assert the reason and that no call matches `/timeline/`.
   - `'AC8.1: without the key no ready-event request is made and a skip is never a verdict'` — verdict-eligible fixtures, `ciSkipped` omitted → `ci-job-skipped`, no `/timeline/` call.
+  - `'a PR entry with no draft field never gets the verdict'` — key set, successful run, skipped job, the file's existing `PULLS` (no `draft`) → `ci-job-skipped`, no `/timeline/` call; the same with `draft: null`.
+  - `'a gh that disappears before the ready-event read is ci-job-skipped-before-ready'` — the timeline route throws an error with `code: 'ENOENT'`.
   - `'a skipped job in a run still in progress waits for the run only when a verdict is possible'` — exact-name skipped job; the runs route returns `status: 'in_progress'` first and `completed`/`success` on the second hit. With the key and a ready PR: verdict after two run reads. Without the key: `ci-job-skipped` after one run read.
   - `'two jobs sharing one template name give the same outcome as one'`, `'the latest of several ready events is the bound'` (two lines; a run between them → before-ready).
-  - `'AC11.1: matchesJobTemplate matches literal parts in order and builds no pattern from the names'` — `matchesJobTemplate('Test (${{ matrix.package }})', 'Test (packages/core)') === true`; `('Test (${{ a }}, shard ${{ b }}/${{ c }})', 'Test (apps/web, shard 1/3)') === true`; `('Test (a+b) [${{ x }}]', 'Test (a+b) [1]') === true` and `('Test (a+b) [${{ x }}]', 'Test (aab) [1]') === false`; `('Test (${{ x }})', 'Test ()') === false`; `('Test (${{ x', 'Test (${{ x') === false` (no expression); `('static', 'static') === false`; a 1,001-character name → `false`.
+  - `'AC11.1: matchesJobTemplate matches literal parts in order and builds no pattern from the names'` — `matchesJobTemplate('Test (${{ matrix.package }})', 'Test (packages/core)') === true`; `('Test (${{ a }}, shard ${{ b }}/${{ c }})', 'Test (apps/web, shard 1/3)') === true`; `('Test (a+b) [${{ x }}]', 'Test (a+b) [1]') === true` and `('Test (a+b) [${{ x }}]', 'Test (aab) [1]') === false`; `('Test (${{ x }})', 'Test ()') === false`; `('Test (${{ x', 'Test (${{ x') === false` (no expression); `('static', 'static') === false`; a long pair matches correctly (`'Test (${{ x }})'` against `'Test (' + 'p'.repeat(5000) + ')'` is `true`; with the closing `)` removed from the declared name it is `false`); `('a${{x}}ba${{y}}c', 'aXbaYc') === true` and `('a${{x}}ba${{y}}c', 'aXbYc') === false` (the middle part must be found whole).
   - Extend the existing REST-only test's fixture set with one verdict run so its loop also covers the timeline call.
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -100,7 +102,7 @@ Expected: FAIL — `matchesJobTemplate is not a function`, and `'ci-job-not-foun
 
 - [ ] **Step 3: Implement** in `plugin/bin/lib/verify/ci-source.js` per the five decisions above. Update the header comment's "nothing here ever reports a pass it did not read from a completed, successful CI job at exactly HEAD" sentence to name the second exception (the declared not-needed verdict). Export `matchesJobTemplate`.
 
-- [ ] **Step 4: Write `perf/ci-job-template-linearity.test.js`**, modelled on `perf/ci-log-controls-linearity.test.js` (same header comment form, `performance.now()` timing): because the matcher caps names at 1,000 characters, time 20,000 calls on the worst shapes at the cap (`'a${{x}}'.repeat(100)` against `'ab'.repeat(500)`; `'${{x}}'.repeat(150)` against `'a'.repeat(1000)`) and assert the batch finishes under 1,000 ms and returns the same boolean on every call.
+- [ ] **Step 4: Write `perf/ci-job-template-linearity.test.js`**, modelled on `perf/ci-log-controls-linearity.test.js` (same header comment form, `performance.now()` timing): time the shapes a non-linear search is slow on, at growing sizes, and assert each call returns the expected boolean in under 1,000 ms: the template `'P${{x}}b' + 'a'.repeat(k) + '${{y}}S'` against `'P' + 'a'.repeat(2 * k) + 'S'` for `k` of 100,000, 200,000 and 400,000 (expected `false`; a quadratic search needs tens of billions of comparisons at the largest size); `'a${{x}}'.repeat(50000) + 'z'` against `'a'.repeat(200000) + 'z'` (expected `true`); and `'${{x}}'.repeat(100000)` against `'a'.repeat(100000)` (expected `true`).
 
 - [ ] **Step 5: Run the tests to verify they pass**
 
@@ -119,6 +121,7 @@ git commit -m "Read a skipped CI job as skipped, and as CI's verdict under ciSki
 ### Task 2: The declaration key and verify.js's report of the verdict
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/verify/declaration.js`
@@ -127,7 +130,8 @@ git commit -m "Read a skipped CI job as skipped, and as CI's verdict under ciSki
 - Test: `tests/bin-lib/verify/ci-cli.test.js`
 
 **Interfaces:**
-- Consumes: Task 1's `fetchCiVerdict({ …, ciSkipped })` and `ci.notNeeded`.
+- Consumes: Task 1's `fetchCiVerdict({ …, ciSkipped })`, `ci.notNeeded` and `result.notNeeded`.
+- Produces: a not-needed check's table row has the Summary `not needed: CI skipped the job` and carries no `countsFamily`, so no `counts unparsed` caveat is printed for a suite that deliberately did not run (`enrich` in `verify.js` reads `result.notNeeded`, never the log text).
 - Produces: `decl.ciSkipped` — `'not-needed'` or `null`, always present on a parsed declaration.
 - Produces: the stdout line in Global Constraints; `notNeeded: true` on the verify event's `ci` entry only when it applies (`ciEventEntries`).
 
@@ -150,21 +154,21 @@ Expected: FAIL — `undefined !== 'not-needed'` in the AC9.1 test.
 Run: `node --test tests/bin-lib/verify/declaration.test.js`
 Expected: PASS, 0 failures.
 
-- [ ] **Step 5: Write the failing CLI tests** in `tests/bin-lib/verify/ci-cli.test.js`. Extend the file's `FAKE_GH` script: under `FAKE_GH_MODE=skipped` the jobs route returns each `FAKE_GH_JOBS` name with `conclusion: 'skipped'`, the run carries `conclusion: 'success'` and `created_at: '2026-10-25T17:27:00Z'`, and the route `issues/7/timeline?per_page=100` prints `process.env.FAKE_GH_READY || ''`; `FAKE_GH_DRAFT=1` adds `draft: true` to the pulls entry. Existing modes keep their output byte for byte.
+- [ ] **Step 5: Write the failing CLI tests** in `tests/bin-lib/verify/ci-cli.test.js`. Extend the file's `FAKE_GH` script: under `FAKE_GH_MODE=skipped` the jobs route returns each `FAKE_GH_JOBS` name with `conclusion: 'skipped'`, the run carries `conclusion: 'success'` and `created_at: '2026-10-25T17:27:00Z'`, and the route `issues/7/timeline?per_page=100` prints `process.env.FAKE_GH_READY || ''`; in that mode the pulls entry carries `draft: false`, or `draft: true` under `FAKE_GH_DRAFT=1`. Existing modes keep their output byte for byte.
 
   - `'AC10.1: under ciSkipped a not-needed verdict runs no suite, prints the not-needed line, and stamps a CI-sourced pass'` — `repoWith({ declExtra: { ciSkipped: 'not-needed' } })`, mode `skipped`, `--cmd` with `localMarkerCmd(marker)`: exit 0; the marker file does not exist; stdout matches `/^CI: tests — not needed per test\.yml \/ test run 41 on HEAD \(skipped, https:\/\/example\.test\/runs\/41\)$/m`; `reportOf(r).ci[0]` has `used: true`, `notNeeded: true`, `conclusion: 'skipped'`; `stampOf(r).source === 'ci'`; the calls file holds no `/logs` line.
   - `'AC10.2: the same holds under localRuns "on-request"'` — `declExtra: { ciSkipped: 'not-needed', localRuns: 'on-request' }`: exit 0 (not 3), marker absent, the same stdout line.
   - `'under the key a draft PR still runs the suite here and names ci-job-skipped-on-draft'` — `FAKE_GH_DRAFT=1`: exit 0, the marker exists, stdout has `CI: tests — ran locally (ci-job-skipped-on-draft)`, stderr has `CI could not answer suite "tests" (ci-job-skipped-on-draft) — running it on this machine`.
   - `'without the key a skipped job runs the suite here as ci-job-skipped and asks for no ready event'` — no `ciSkipped`: marker exists, `ran locally (ci-job-skipped)`, the calls file holds no `timeline` line.
   - `'the verify event carries notNeeded only on a not-needed verdict'` — with a run dir (`ciRunDir`, `--run`): the event's `ci` deep-equals `[{ suite: 'tests', used: true, fallback: null, dirtyExempt: null, notNeeded: true }]`.
-  - `'a not-needed verdict after an earlier counted pass exits 0'` — run once in mode `green` with a real CI log (`ciLogOf(r, ['tests/ok.test.js'])`), commit one more file on the branch, run again in mode `skipped` with the key: exit 0.
+  - `'a not-needed verdict after an earlier counted pass exits 0 and prints no counts caveat'` — run once in mode `green` with a real CI log (`ciLogOf(r, ['tests/ok.test.js'])`), commit one more file on the branch, run again in mode `skipped` with the key: exit 0; stdout has no line matching `/counts unparsed/`; the table row for `tests` matches `/\| tests \| pass \| [^|]* \| not needed: CI skipped the job \|/`; `reportOf(r).checks.tests` has no `countsFamily` key.
 
 - [ ] **Step 6: Run them to verify they fail**
 
 Run: `node --test tests/bin-lib/verify/ci-cli.test.js`
 Expected: FAIL — the AC10.1 test's marker file exists (the suite ran locally) and stdout lacks the `not needed per` line.
 
-- [ ] **Step 7: Implement in `plugin/bin/verify.js`**: pass `ciSkipped: decl.ciSkipped` in the `fetchCiVerdict` call; in the stdout loop over `ciAttempts`, print the Global Constraints line for an attempt with `notNeeded`; in `ciEventEntries`, add `notNeeded: true` only when the attempt carries it. Extend the comment block above the CI loop with one sentence for #6607.
+- [ ] **Step 7: Implement in `plugin/bin/verify.js`**: pass `ciSkipped: decl.ciSkipped` in the `fetchCiVerdict` call; in the stdout loop over `ciAttempts`, print the Global Constraints line for an attempt with `notNeeded`; in `ciEventEntries`, add `notNeeded: true` only when the attempt carries it; in `enrich`, give a `result.notNeeded` check the Summary above and no `countsFamily`. Extend the comment block above the CI loop with one sentence for #6607.
 
 - [ ] **Step 8: Run the CLI tests to verify they pass**
 
