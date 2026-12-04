@@ -38,9 +38,9 @@ Waived AC10.1: a `### Key Files` bullet, not a criterion — read only.
 
 ## Review Focus
 
-- A runner that ignores appended file operands: the worker must stop re-running, not run the whole suite repeatedly — pinned by AC1's rule sentence check (Task 1).
+- A runner that ignores or refuses appended file operands: the worker must stop re-running and may still end done, its criteria resting on the Test step — pinned by AC1's rule sentence check (Task 1).
 - The card's `tests.affected` carries a trailing `# comment`: the rendered `{test}` must be the parsed command without it — Task 1 renders with the real card through `parseProjectCard`.
-- A tool added to the implement step's `tools` or a rule added to `GIT_RULES` later: the AC2 pin must go red — Task 2's go-red controls.
+- A Bash rule added to `workerSettings` (a new `GIT_RULES` entry, or any other `Bash(` rule) later: the AC2 pin must go red (a new non-Bash tool is the existing "every tool the brief names" test's, one direction) — Task 2's go-red controls.
 - A brief edit that drops a git verb from the Bash line: AC2 pin goes red — Task 2 control (c).
 - The brief growing past its pin: `process-fit.test.js` (Task 1 Step 4 runs it).
 
@@ -48,7 +48,7 @@ Waived AC10.1: a `### Key Files` bullet, not a criterion — read only.
 
 ### Task 1: The brief's Rules and card STATUS lines
 
-**Role:** transcription
+**Role:** integration
 
 **Files:**
 - Modify: `plugin/engine/briefs/implement.md` (Rules list; the card's STATUS: partial line)
@@ -60,14 +60,14 @@ Waived AC10.1: a `### Key Files` bullet, not a criterion — read only.
 
 - [ ] **Step 1: Write the failing tests**
 
-In `build.test.js` add, next to the existing brief tests, a module constant `REPO_CARD = parseProjectCard(readText(path.join(__dirname, '..', '..', '..', '.claude-tweaks', 'project-card.yml')))` and:
+In `build.test.js` extend line 16's `shapes` destructure to `{ loadProcess, workerSteps, BRIEFS_DIR, parseProjectCard }`, then add, next to the existing brief tests, a module constant `REPO_CARD = parseProjectCard(readText(path.join(__dirname, '..', '..', '..', '.claude-tweaks', 'project-card.yml')))` and:
 
 ```js
 const RULES = [
   'Bash runs only the test command and git status, git diff, git log, git show and git ls-files, each alone in its call: no pipe, ;, &&, redirect, cd or other program. A refused command is refused in any shape: do not retry it in another.',
-  'To check your change, run the test command with the test files you changed, or that cover your change, added at the end. If that run shows the runner ignored them, do not run the test command again: the Test step will.',
+  'To check your change, run the test command with the test files you changed, or that cover your change, added at the end. If that run shows the runner ignored or refused them, do not run the test command again: the Test step will, and your criteria rest on it.',
   'Do not run the test command without test files added: after you finish, the Test step runs it as given, the whole suite included. An acceptance criterion that asks for the whole suite is shown there, not by you. A failure in a file the item does not touch goes in Open: and is no reason for partial.',
-  'STATUS: done when the item\'s own criteria are shown with the commands you may run. STATUS: partial, with what is left in Open:, only for work left undone.',
+  'STATUS: done when the item\'s own criteria are shown with the commands you may run, or rest on the Test step. STATUS: partial, with what is left in Open:, only for work left undone.',
 ];
 test('AC1.1: the rendered brief for this repository\'s card holds every Deliverable 1 rule, with {test} filled in', () => {
   const { text } = build.buildInput({ proc: PROC, brief: BRIEF, card: 't', material: {}, projectCard: REPO_CARD });
@@ -96,13 +96,13 @@ Rules
 - Change files with Edit or Write, never with a shell redirect.
 - Bash runs only the test command and git status, git diff, git log, git show and git ls-files, each alone in its call: no pipe, ;, &&, redirect, cd or other program. A refused command is refused in any shape: do not retry it in another.
 - The test command is: {test}
-- To check your change, run the test command with the test files you changed, or that cover your change, added at the end. If that run shows the runner ignored them, do not run the test command again: the Test step will.
+- To check your change, run the test command with the test files you changed, or that cover your change, added at the end. If that run shows the runner ignored or refused them, do not run the test command again: the Test step will, and your criteria rest on it.
 - Do not run the test command without test files added: after you finish, the Test step runs it as given, the whole suite included. An acceptance criterion that asks for the whole suite is shown there, not by you. A failure in a file the item does not touch goes in Open: and is no reason for partial.
 - Read a convention document with the Read tool, never a shell command. Before you edit under a mapped path, read its document.
 - Do not commit, push or run a git command that writes.
 ```
 
-and in "The card": `- STATUS: done when the item's own criteria are shown with the commands you may run. STATUS: partial, with what is left in Open:, only for work left undone.` in place of the `STATUS: partial … until the work is finished; then STATUS: done.` line. Everything else unchanged.
+and in "The card": `- STATUS: done when the item's own criteria are shown with the commands you may run, or rest on the Test step. STATUS: partial, with what is left in Open:, only for work left undone.` in place of the `STATUS: partial … until the work is finished; then STATUS: done.` line. Everything else unchanged.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -129,6 +129,8 @@ git commit -m "Tell the engine Build worker what Bash runs and that the Test ste
 - Produces: `assertBriefMatchesAllow(brief: string, allow: string[], testCommand: string): void` (test-file local).
 
 - [ ] **Step 1: Write the pin and its go-red controls**
+
+Add `const { workerSettings } = require(path.join(LIB, 'engine', 'sandbox'));` beside the other engine requires.
 
 `bashShapeOfBrief(brief)` → `{ test: boolean, git: string[] /*sorted verbs*/, other: [] }` from the one line starting `- Bash runs only `: `test` is whether it names `the test command`; `git` is every `git ([a-z][a-z-]*)` match on that line. `bashShapeOfAllow(allow, testCommand)` → same shape from the `Bash(…)` entries: `Bash(<testCommand>)` and `Bash(<testCommand> *)` set `test`; `/^Bash\(git ([a-z][a-z-]*) \*\)$/` adds a verb; any other `Bash(` entry goes in `other` verbatim. `assertBriefMatchesAllow` asserts `deepStrictEqual` of the two shapes, and that the line exists.
 
