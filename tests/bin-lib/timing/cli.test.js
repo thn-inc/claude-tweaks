@@ -22,6 +22,13 @@ async function run(args, { env = cliEnv(), cwd, allowRealRunner } = {}) {
   const r = await runCli(CLI, args, { env, cwd, allowRealRunner });
   return { status: r.code, stdout: r.stdout, stderr: r.stderr };
 }
+// The engine's Test step gives every writable folder a .claude-tweaks ancestor (#6570), so a real run dir
+// cannot lack one. Map the one run dir to a path without one for the call; every other path is untouched.
+async function withNoAncestor(dir, fn) {
+  const saved = fs.realpathSync.native;
+  fs.realpathSync.native = (p, ...rest) => (p === dir ? path.join(path.parse(dir).root, 'ct-no-ancestor', path.basename(dir)) : saved(p, ...rest));
+  try { return await fn(); } finally { fs.realpathSync.native = saved; }
+}
 function tmpRun(copyFixture) {
   const dir = scratchDir('ct-timing-');
   if (copyFixture) for (const f of ['events.jsonl', 'manifest.yml']) fs.copyFileSync(path.join(FIX, f), path.join(dir, f));
@@ -840,7 +847,7 @@ test('#4029: a staging failure (run dir not anchored under a checkout) is report
 
 test('#4029: a run dir with no .claude-tweaks ancestor records budget.skipped and prints the reason to stderr', async () => {
   const dir = tcRun();
-  const r = await run(['--run', dir, '--transcript', TC_SESSION, '--check-budgets', '--markdown']);
+  const r = await withNoAncestor(dir, () => run(['--run', dir, '--transcript', TC_SESSION, '--check-budgets', '--markdown']));
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(readTiming(dir).budget, { skipped: 'no .claude-tweaks ancestor' });
   assert.match(r.stderr, /budget: skipped — no \.claude-tweaks ancestor/);

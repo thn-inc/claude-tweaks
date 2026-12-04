@@ -10,6 +10,13 @@ const { extractFingerprint } = require('../../../plugin/bin/lib/issues/record-fi
 
 const CEILINGS = { roundTrips: 5, procedureKb: 560, verifyMinutes: 21 };
 const TOTALS = { toolRoundTrips: 10, procedureBytes: 100, verifyMinutes: 2 };
+// The engine's Test step gives every writable folder a .claude-tweaks ancestor (#6570), so a real run dir
+// cannot lack one. Map the one run dir to a path without one for the call; every other path is untouched.
+function withNoAncestor(dir, fn) {
+  const saved = fs.realpathSync.native;
+  fs.realpathSync.native = (p, ...rest) => (p === dir ? path.join(path.parse(dir).root, 'ct-no-ancestor', path.basename(dir)) : saved(p, ...rest));
+  try { return fn(); } finally { fs.realpathSync.native = saved; }
+}
 const byMetric = (checks) => Object.fromEntries(checks.map((c) => [c.metric, c]));
 
 test('#4029: evaluateBudgets classifies ok/breach/unmeasured/disabled', () => {
@@ -84,7 +91,10 @@ test('#4029: repoRootOf takes the parent of the last .claude-tweaks segment, for
   fs.mkdirSync(archived, { recursive: true });
   assert.equal(repoRootOf(live), root);
   assert.equal(repoRootOf(archived), root);
-  const bare = scratchDir('ct-budget-bare-');
+  // A missing path at the filesystem root: realpath fails, so repoRootOf falls back to path.resolve.
+  // Not under the temporary folder: under the engine every temporary folder has a .claude-tweaks ancestor (#6570).
+  const bare = path.join(path.parse(os.tmpdir()).root, `ct-budget-bare-${process.pid}-${Date.now()}`);
+  assert.equal(fs.existsSync(bare), false);
   assert.equal(repoRootOf(bare), null);
 });
 
@@ -172,7 +182,7 @@ test('#4029 I2(c): unmeasured metrics write one degraded SKIP line naming them; 
 
 test('#4029 I2(b): no .claude-tweaks ancestor keeps budget.skipped plus the stderr line and writes no decisions.md', () => {
   const dir = scratchDir('ct-budget-noanc-');
-  const r = checkBudgets({ runDir: dir, totals: TOTALS, deps: { gh: () => { throw new Error('unexpected gh call'); } } });
+  const r = withNoAncestor(dir, () => checkBudgets({ runDir: dir, totals: TOTALS, deps: { gh: () => { throw new Error('unexpected gh call'); } } }));
   assert.deepEqual(r.budget, { skipped: 'no .claude-tweaks ancestor' });
   assert.deepEqual(r.stderr, ['budget: skipped — no .claude-tweaks ancestor']);
   assert.equal(fs.existsSync(path.join(dir, 'decisions.md')), false);
