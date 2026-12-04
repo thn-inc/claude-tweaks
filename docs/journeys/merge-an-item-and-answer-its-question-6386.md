@@ -60,6 +60,7 @@ files:
 - **Red flags:**
   - An answer from a non-admin carried out.
   - Two `Carried out` replies, or one carried out twice after a restart.
+  - An older `/answer` carried out ahead of a newer one that waited in the same read.
   - A reply that names an account or mentions anyone.
 
 ### 4. Act by hand instead
@@ -92,3 +93,4 @@ files:
 ## Origin
 - Created during the build of #6386 (run `2026-12-01T054217-spec-6386`). That build added the Merge station (open, ci, facts, land, clean-up), the questions held items post on the issue, the `/answer` words, hand actions, "main moved" and the one end without a merge.
 - Updated at wrap-up of #6544 (run `2026-12-03T165114-spec-6544`), which keeps an ended item's Build streams: step 5 says an end without a merge copies them to `kept-streams/` before the item's folder is removed.
+- Updated during the build of #6573 (run `2026-12-04T155231-spec-6573`): when several answers wait in one read the newest is carried out and each older one is told a later answer replaced it, except that an answer whose `Carried out` reply a kill cut off before its move is carried out again (step 4 Should understand and red flags).
