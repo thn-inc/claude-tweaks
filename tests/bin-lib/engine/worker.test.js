@@ -9,9 +9,10 @@ const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, checkLaunch, killTree, killRecorded } = require(path.join(LIB, 'engine', 'worker'));
+const { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, runInstallCommand, checkLaunch, killTree, killRecorded } = require(path.join(LIB, 'engine', 'worker'));
+const { packageStore, packageHome } = require(path.join(LIB, 'engine', 'paths'));
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
-const { SANDBOX_EXEC, seatbeltProfile, testEnv, workerArgs, workerEnv, workerSettings } = require(path.join(LIB, 'engine', 'sandbox'));
+const { SANDBOX_EXEC, seatbeltProfile, installProfile, installEnv, testEnv, workerArgs, workerEnv, workerSettings } = require(path.join(LIB, 'engine', 'sandbox'));
 const { installStub } = require(path.join(__dirname, '..', '..', 'helpers', 'path-stub'));
 
 // The sandbox's path rules are POSIX, so on a win32 host every path of a launch is refused.
@@ -1641,6 +1642,150 @@ test('a test command is refused as a launch is, with nothing started and nothing
   const aborted = testRig();
   aborted.abort('pause');
   await assertRefused(aborted, /stopped before it started/, 'aborted', (_o, deps) => runTestCommand(aborted.base(), deps));
+});
+
+// ---- the install command (runInstallCommand) and the test command's package-manager home ----
+
+const HOSTS = [{ target: 'registry.npmjs.org:443', how: 'CONNECT', admitted: true }];
+// A test rig whose proxy is a fake that counts its starts and closes. `r.proxy.closes` is how often it was closed.
+function installRig(over = {}) {
+  const r = testRig(over);
+  r.proxy = { starts: 0, closes: 0 };
+  r.deps.startProxy = async () => {
+    r.proxy.starts++;
+    return { port: 4567, url: 'http://127.0.0.1:4567', seen: () => HOSTS, close: async () => { r.proxy.closes++; } };
+  };
+  r.deps.uid = 501;
+  r.runInstall = (extra = {}) => { r.done = runInstallCommand({ ...r.base(), ...extra }, r.deps); return r; };
+  r.folders = () => {
+    const { engineDir } = checkLaunch(r.base(), r.deps);
+    return { store: packageStore(engineDir), home: packageHome(engineDir) };
+  };
+  return r;
+}
+
+test('an install command runs sandbox-exec with installProfile and installEnv, and returns the proxy hosts', POSIX, async () => {
+  const dir = tempDir();
+  const modes = {};
+  const r = installRig({ dir, onSpawn: () => { const { store, home } = r.folders(); modes.store = fs.statSync(store).mode & 0o777; modes.home = fs.statSync(home).mode & 0o777; } });
+  r.runInstall();
+  await settleIo();
+  assert.equal(r.spawns.length, 1);
+  const [{ file, args, opts }] = r.spawns;
+  const tmpDir = opts.env.TMPDIR;
+  const checked = checkLaunch(r.base(), r.deps);
+  const { store, home } = r.folders();
+  assert.equal(file, SANDBOX_EXEC);
+  assert.deepStrictEqual(args, ['-p', installProfile({
+    workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths: [], tokensDirs: checked.tokensDirs,
+    writePaths: [store, home, '/private/tmp/pnpm-store-operation-locks-501', '/private/tmp/pnpm-dir-locks-501', '/private/tmp/pnpm-modules-swaps-501'],
+    proxyPort: 4567,
+  }), '/bin/sh', '-c', COMMAND]);
+  assert.deepStrictEqual(opts.env, installEnv(r.opts.env, { tmpDir, packageHome: home, packageStore: store, proxyUrl: 'http://127.0.0.1:4567' }));
+  assert.deepStrictEqual(modes, { store: 0o700, home: 0o700 });
+  // The run before the command is under the same profile.
+  assert.equal(r.probes[0].args[1], args[1]);
+  r.exit(0);
+  assert.deepStrictEqual(await r.done, { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null, hosts: HOSTS });
+  assert.equal(r.proxy.closes, 1);
+});
+
+test('the proxy is closed after a pass, a failure, a stop and a spawn that throws', POSIX, async () => {
+  const passed = installRig().runInstall();
+  await settleIo();
+  passed.exit(0);
+  assert.equal((await passed.done).outcome, 'passed');
+  assert.equal(passed.proxy.closes, 1);
+  const failed = installRig().runInstall();
+  await settleIo();
+  failed.exit(1);
+  assert.equal((await failed.done).outcome, 'failed');
+  assert.equal(failed.proxy.closes, 1);
+  const stopped = installRig().runInstall();
+  await settleIo();
+  stopped.abort('pause');
+  await settleIo();
+  assert.equal((await stopped.done).outcome, 'interrupted');
+  assert.equal(stopped.proxy.closes, 1);
+  const thrown = installRig({ spawn: () => { throw new Error('bad option'); } }).runInstall();
+  assert.equal((await thrown.done).outcome, 'failed');
+  assert.equal(thrown.proxy.closes, 1);
+});
+
+test('the proxy is closed when the profile cannot be built, and the failure is thrown', POSIX, async () => {
+  const r = installRig();
+  // A uid pnpmTmpFolders refuses, then a proxy port installProfile refuses once the proxy is already up.
+  r.deps.uid = -1;
+  await assert.rejects(runInstallCommand(r.base(), r.deps), /uid must be a non-negative integer/);
+  assert.equal(r.proxy.starts, r.proxy.closes);
+  const bad = installRig({ options: {} });
+  bad.deps.startProxy = async () => {
+    bad.proxy.starts++;
+    return { port: 0, url: 'http://127.0.0.1:0', seen: () => [], close: async () => { bad.proxy.closes++; } };
+  };
+  await assert.rejects(runInstallCommand(bad.base(), bad.deps), /proxyPort must be an integer/);
+  assert.deepStrictEqual(bad.proxy, { starts: 1, closes: 1 });
+  noTemporaryDirectory(bad);
+});
+
+test('a refused install never starts the proxy or makes the package folders', POSIX, async () => {
+  const refuse = async (label, over, extra) => {
+    const r = installRig(over);
+    await assert.rejects(runInstallCommand({ ...r.base(), ...extra }, r.deps), undefined, label);
+    assert.equal(r.proxy.starts, 0, `${label}: no listener`);
+    assert.equal(fs.existsSync(path.join(r.dir, 'engine', 'packages')), false, `${label}: no package folders`);
+    assert.equal(fs.existsSync(r.outDir), false, `${label}: nothing written`);
+  };
+  await refuse('a bad working copy', {}, { workingCopy: 'relative' });
+  await refuse('an unprobed platform', {}, { platform: 'linux' });
+  await refuse('a command with a newline', {}, { command: 'a\nb' });
+  await refuse('a read path that re-opens a closed directory', {}, { readPaths: ['/Volumes'] });
+  await refuse('an output limit too small', {}, { commandOutput: 5 });
+  const aborted = installRig();
+  aborted.abort('pause');
+  await assert.rejects(runInstallCommand(aborted.base(), aborted.deps), /stopped before it started/);
+  assert.equal(aborted.proxy.starts, 0);
+});
+
+test("an install command's leftovers carry the test- prefix", POSIX, async () => {
+  const dir = tempDir();
+  const r = installRig({ dir });
+  r.runInstall();
+  await settleIo();
+  const names = fs.readdirSync(r.outDir);
+  assert.ok(names.length > 0 && names.every((n) => n.startsWith('test-')), names.join(','));
+  assert.ok(names.some((n) => n.endsWith('.pid.json')));
+  r.exit(0);
+  await r.done;
+  noTemporaryDirectory(r);
+});
+
+test('runTestCommand with packages reads the package-manager home and sets PNPM_HOME', POSIX, async () => {
+  const r = testRig();
+  r.run({ packages: true });
+  await settleIo();
+  const [{ args, opts }] = r.spawns;
+  const checked = checkLaunch(r.base(), r.deps);
+  const home = packageHome(checked.engineDir);
+  const tmpDir = opts.env.TMPDIR;
+  assert.deepStrictEqual(args, ['-p', seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths: [home], tokensDirs: checked.tokensDirs }), '/bin/sh', '-c', COMMAND]);
+  assert.deepStrictEqual(opts.env, testEnv(r.opts.env, { tmpDir, packageHome: home }));
+  assert.equal(opts.env.PNPM_HOME, home);
+  r.exit(0);
+  await r.done;
+});
+
+test('runTestCommand with packages false spawns the profile and environment of a test command without it', POSIX, async () => {
+  const r = testRig();
+  r.run({ packages: false });
+  await settleIo();
+  const [{ args, opts }] = r.spawns;
+  const checked = checkLaunch(r.base(), r.deps);
+  assert.deepStrictEqual(args, ['-p', seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir: opts.env.TMPDIR, home: checked.homes, readPaths: [], tokensDirs: checked.tokensDirs }), '/bin/sh', '-c', COMMAND]);
+  assert.deepStrictEqual(opts.env, testEnv(r.opts.env, { tmpDir: opts.env.TMPDIR }));
+  assert.ok(!('PNPM_HOME' in opts.env));
+  r.exit(0);
+  await r.done;
 });
 
 // ---- live: the real sandbox (macOS only) ----

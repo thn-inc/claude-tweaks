@@ -50,6 +50,13 @@
 // What the engine has to say (the launch error, a signal that could not be sent, a pipe that did not close, a file or
 // directory that was not removed) is `detail`, null when there is nothing; it may carry text the child caused: untrusted.
 //
+// The install command (`runInstallCommand`) is a test command with three differences: its profile also lets it write the
+// engine's package store and package manager home and pnpm's per-user folders in /tmp, and reach the loopback port of a
+// registry proxy this module starts before the run and closes after it on every path; its environment names those folders
+// and the proxy; and its result also holds `hosts`, what the proxy was asked for. Everything else is shared: the refusals
+// (the proxy is started and the package folders made only after all of them), the supervision, the process record and the
+// take-away. Its temporary directory and process record keep the `test-` names, so one sweep finds both kinds.
+//
 // The temporary directory is taken away before it is removed. A command that exits by itself can leave a descendant
 // that still writes there, and removing by path while it swaps a subdirectory for a link would delete what the link
 // leads to, with the engine's authority (measured: 2881 of 3000 outside files lost on Node 20.12, 2998 on 22.23). So the
@@ -69,9 +76,10 @@ const path = require('node:path');
 const { isAncestorOrSelf, resolveTarget, lstatType, canonicalRealpath } = require('../path-guard');
 const { createTally } = require('./tally');
 const { engineDir: defaultEngineDir } = require('./lock');
-const { tokensDir: tokensFolder } = require('./paths');
+const { tokensDir: tokensFolder, packageStore, packageHome } = require('./paths');
+const { startRegistryProxy } = require('./registry-proxy');
 const {
-  PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, testEnv, seatbeltProfile, assertNotHome, assertPath,
+  PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, testEnv, seatbeltProfile, installProfile, installEnv, pnpmTmpFolders, assertNotHome, assertPath,
   assertCommand, toolchainRoots,
 } = require('./sandbox');
 
@@ -136,6 +144,8 @@ const withDefaults = (deps) => ({
   kill: (pid, signal) => process.kill(pid, signal),
   listProcesses,
   sandboxExecPresent: () => isExecutable(SANDBOX_EXEC),
+  startProxy: () => startRegistryProxy(),
+  uid: process.getuid ? process.getuid() : undefined,
   ...deps,
 });
 
@@ -781,10 +791,12 @@ function tailKeeper(limit) {
   };
 }
 
-async function runTestCommand(opts, deps) {
-  const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env } = opts;
-  const own = withDefaults(deps);
-  const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, engineDir: opts.engineDir, signal, platform, env }, own);
+// The launch both kinds of command share: the refusals, then the run of `exit 0` and the command under one profile. The
+// caller gives `profileFor(tmpDir, readPaths, opened)` and `envFor(tmpDir, opened)`. With a `session` ({ open, close })
+// the profile is first made with no `opened`, to find its refusals before anything is written, and again once `open` has
+// returned, which is after every refusal; `close` runs on every path after that, a throw included.
+async function runSandboxed(args, own) {
+  const { checked, command, commandOutput, silence, signal, workingCopy, env, profileFor, envFor, session = null } = args;
   assertCommand(command);
   assertCount(commandOutput, 'commandOutput');
   // The header line of a cut must fit.
@@ -792,7 +804,7 @@ async function runTestCommand(opts, deps) {
   if (silence !== undefined) assertCount(silence, 'silence', Math.floor(MAX_TIMER_MS / 1000));
   const programs = programsFor({ workingCopy, env }, checked);
   const roots = toolchainReads(command, { checked, programs, toolchain: own.toolchain });
-  const readPaths = [...new Set([...checked.readPaths, ...roots])];
+  const readPaths = [...new Set([...checked.readPaths, ...roots, ...(args.extraReadPaths ?? [])])];
 
   // Every refusal that depends on the directory's name comes before anything is written. The names are fresh and
   // random; the sibling it is taken away to must lie outside every path the profile makes writable.
@@ -800,7 +812,7 @@ async function runTestCommand(opts, deps) {
   const tmpDir = path.join(checked.outDir, `test-${tag}`);
   const taken = path.join(checked.outDir, `gone-${tag}`);
   const pidFile = path.join(checked.outDir, `test-${tag}.pid.json`);
-  const profile = seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths, tokensDirs: checked.tokensDirs });
+  let profile = profileFor(tmpDir, readPaths, null);
   if ([checked.workingCopy, tmpDir].some((writable) => isAncestorOrSelf(writable, taken))) {
     throw new Error('the temporary directory cannot be taken away to a place the command cannot write');
   }
@@ -809,13 +821,19 @@ async function runTestCommand(opts, deps) {
   fs.mkdirSync(tmpDir, { mode: 0o700 });
   let result = null;
   let failure = null;
+  let opened = null;
+  const closeNotes = [];
   try {
+    if (session) {
+      opened = await session.open();
+      profile = profileFor(tmpDir, readPaths, opened);
+    }
     // Runs one line under the profile, its process recorded while it is supervised.
     const runLine = async (line, keeper) => {
       const made = [];
       const run = await supervise({
         file: SANDBOX_EXEC, args: ['-p', profile, '/bin/sh', '-c', line],
-        options: { cwd: checked.workingCopy, env: testEnv(env, { tmpDir }) }, input: '',
+        options: { cwd: checked.workingCopy, env: envFor(tmpDir, opened) }, input: '',
         silenceMs: silence === undefined ? null : silence * 1000, signal,
         onStart: (record) => recorded('the process record', () => {
           const fd = createExclusive(pidFile, 'wx', made);
@@ -864,6 +882,14 @@ async function runTestCommand(opts, deps) {
     };
   } catch (err) {
     failure = err;
+  } finally {
+    if (session) {
+      try {
+        await session.close();
+      } catch (err) {
+        closeNotes.push(`the registry proxy could not be closed: ${describe(err)}`);
+      }
+    }
   }
   const removal = takeAway(tmpDir, taken);
   if (failure) {
@@ -871,7 +897,55 @@ async function runTestCommand(opts, deps) {
     throw failure;
   }
   const { notes, ...rest } = result;
-  return { ...rest, detail: [...notes, ...removal].join('; ') || null };
+  return { ...rest, detail: [...notes, ...closeNotes, ...removal].join('; ') || null };
+}
+
+// A test command; `packages: true` makes the engine-owned package manager home readable and names it in PNPM_HOME.
+async function runTestCommand(opts, deps) {
+  const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env } = opts;
+  const own = withDefaults(deps);
+  const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, engineDir: opts.engineDir, signal, platform, env }, own);
+  const packageDir = opts.packages === true ? packageHome(checked.engineDir) : undefined;
+  return runSandboxed({
+    checked, command, commandOutput, silence, signal, workingCopy, env, extraReadPaths: packageDir === undefined ? [] : [packageDir],
+    profileFor: (tmpDir, readPaths) => seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths, tokensDirs: checked.tokensDirs }),
+    envFor: (tmpDir) => testEnv(env, { tmpDir, packageHome: packageDir }),
+  }, own);
+}
+
+// The install command: a test command that may also write the engine-owned package folders and pnpm's folders in /tmp, and
+// reach the registry proxy's loopback port, which it starts around the run. `hosts` is what the proxy saw.
+async function runInstallCommand(opts, deps) {
+  const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env } = opts;
+  const own = withDefaults(deps);
+  const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, engineDir: opts.engineDir, signal, platform, env }, own);
+  const store = packageStore(checked.engineDir);
+  const home = packageHome(checked.engineDir);
+  const writePaths = [store, home, ...pnpmTmpFolders(own.uid)];
+  let proxy = null;
+  let hosts = [];
+  const session = {
+    async open() {
+      for (const dir of [store, home]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      proxy = await own.startProxy();
+      return { port: proxy.port, url: proxy.url };
+    },
+    async close() {
+      if (!proxy) return;
+      hosts = proxy.seen();
+      await proxy.close();
+    },
+  };
+  const result = await runSandboxed({
+    checked, command, commandOutput, silence, signal, workingCopy, env, session,
+    // Before the proxy exists the profile is made with a stand-in port, to find its refusals.
+    profileFor: (tmpDir, readPaths, opened) => installProfile({
+      workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths, tokensDirs: checked.tokensDirs, writePaths,
+      proxyPort: opened ? opened.port : 1,
+    }),
+    envFor: (tmpDir, opened) => installEnv(env, { tmpDir, packageHome: home, packageStore: store, proxyUrl: opened.url }),
+  }, own);
+  return { ...result, hosts };
 }
 
 // Renames the directory to `taken`, then removes that. Returns what is worth saying. A rename that failed leaves the
@@ -890,4 +964,4 @@ function takeAway(dir, taken) {
   }
 }
 
-module.exports = { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, checkLaunch, killTree, killRecorded, listProcesses };
+module.exports = { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, runInstallCommand, checkLaunch, killTree, killRecorded, listProcesses };
