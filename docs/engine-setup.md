@@ -179,7 +179,37 @@ node tools/engine-sandbox-proof.js
 
 Then follow `docs/journeys/prove-the-engine-sandbox-again-6383.md`. Start the engine again when the proof passes. The loop tries the read only at its start, so it does not notice a fix until it is restarted.
 
+The proof has an install leg, which runs an install through the same path the Test step uses. These flags aim it at a repository:
+
+- `--repo {clone source}`: clone this repository instead of the checkout. It needs `--affected`.
+- `--ref {commit}`: the commit to clone; default the source's HEAD.
+- `--install {command}`: the install command to run before `--affected`, as a card's `tests.install` would.
+- `--real-only`: skip the attempt legs and run only the real launches.
+
 A machine with neither a hub identity nor a keychain item has no token to read. The loop makes no try there and runs as usual.
+
+## A repository's dependencies
+
+A test command runs in a sandbox with no network, so a repository whose tests need installed packages must say how to install them. Set `tests.install` in `.claude-tweaks/project-card.yml` to a frozen-lockfile install:
+
+```
+tests:
+  install: pnpm install --frozen-lockfile
+```
+
+For a workspace in a subdirectory, use `pnpm -C {dir} install --frozen-lockfile`. The value takes the character rule of `tests.affected` (`docs/engine-files.md`).
+
+The Test step runs the install on the committed tree, before the test command. It then restores the tree again, so a tracked file the install edited does not reach the test, and runs the test command with the engine's package manager home readable and `PNPM_HOME` set. An install that fails, cannot start, or moves HEAD or the index is a setup wait with one line, never a test failure.
+
+What the repository owes:
+
+- **Pin the package manager** with `packageManager` in `package.json`. The install fetches the pinned version through the registry into the engine's own package manager home (`<engine folder>/packages/home/`), beside the package store (`<engine folder>/packages/store/`). Neither is the user's own.
+- **Keep every package on the npm registry.** The install runs behind a proxy on 127.0.0.1 that admits `registry.npmjs.org:443` and nothing else; any other host, and plain HTTP, is refused with a 403. A package that downloads a binary from another host in its build script fails the install.
+- **Expect build scripts to run.** They run inside the install sandbox: the test profile, plus writes to the engine's package store and home and to pnpm's three `/private/tmp/pnpm-*-{uid}` folders, and outbound to the proxy's port alone.
+
+Two residuals follow from that sandbox, and the proof does not remove them. A build script can write the shared package store, so a later item's install could pick up an altered package; the sandbox proof checks whether pnpm's store integrity check catches that. The three `/private/tmp` folders are fixed whatever `TMPDIR` is and are shared with every pnpm the user runs, so a build script can hold or disturb their locks: it can stall the user's own pnpm, and it reads nothing there. The registry serves whatever a lockfile names, so a lockfile is trusted as the repository's own.
+
+Only pnpm was measured, on 2026-12-04 on darwin arm64, with pnpm 9.15.0 switching to the pinned 12.21.0 and Node 26. npm and yarn get the same sandbox and proxy, and are unmeasured. Run the install leg of the sandbox proof above against a repository before relying on one.
 
 ## The account each worker runs under
 

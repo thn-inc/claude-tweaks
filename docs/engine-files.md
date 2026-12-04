@@ -43,6 +43,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `work/` | In the item's folder; the working copy. A worker writes its card to `HANDOFF-CARD.txt` at the root of it (the engine copies it to `handoff-card.txt` and never stages it) | the engine, and a worker for the card | the engine |
 | `findings.json` | In the item's folder; the text is the reviewer's, written by the engine; also carries `pass`, the worker whose reply it holds | the engine | the engine (Review, and Merge's fact no serious finding open) |
 | `workers/` | In the item's folder; the workers' output | the engine | the engine |
+| `packages/store/`, `packages/home/` | In the engine's folder, both created at mode 0700; the package store and the package manager's home that a card's `tests.install` fills. Items and repositories share them, and nothing removes them | the install command, inside the install sandbox | the install command; the test command, which reads the home and never writes either |
 | `settings/` | In the engine's folder; the launcher's `worker-{engine pid}-{hex}.settings.json` while a worker runs (a hard kill leaves them; the resume removes those of a dead engine) | the launcher | the launcher |
 | `workers/{name}.tally.jsonl` | In the item's folder; one worker's running token tally, appended after every message | the engine | the engine, which reads a partial one after a restart |
 | `workers/{name}.out.jsonl` | In the item's folder; every line one worker printed, without the `stream_event` lines | the engine; the text is the worker's | the engine |
@@ -159,6 +160,8 @@ Engine values: `on`, `off`
 
 The project card's `tests.affected` may hold only letters, digits and `._/:=-`, in words one space apart. It becomes an allow rule of a worker with Bash, so a launch of one is refused for any other value (a quote, `&&` or `*`, for example). The card's validator accepts such a value; the part that admits an item checks the rule.
 
+The project card's `tests.install` is optional, a string, and takes the same character rule (a refused value is the setup wait "tests.install may hold only letters, digits and ._/:=-, in words one space apart"). When it is set, the Test step runs it before `tests.affected`, on the committed tree, in the install sandbox. How a repository sets it up is in `docs/engine-setup.md`, under "A repository's dependencies".
+
 The project card's merge-grants-from is a YYYY-MM-DD date. Its conventions list is optional; each entry is a convention.
 
 Weight models: `sonnet`, `opus`. Validator rule: at least one of sonnet, opus is required; each one present is checked for the four model-weight fields, and every other key passes unvalidated.
@@ -167,7 +170,7 @@ A time (`chosenAt`, `expiresAt`, `writtenAt`, `since`, `at`) is a string in ISO 
 
 ## The launcher's words and files
 
-What `launchWorker` and `runTestCommand` in `plugin/bin/lib/engine/worker.js` return and write. These words are the launcher's own; no validator in `shapes.js` checks them.
+What `launchWorker`, `runTestCommand` and `runInstallCommand` in `plugin/bin/lib/engine/worker.js` return and write. These words are the launcher's own; no validator in `shapes.js` checks them. `runInstallCommand` returns what `runTestCommand` does, plus `hosts`: what the install's proxy was asked for, one `{target, how, admitted}` entry per request. The install command's outcome uses the test command's table below; the Test step turns a failed, unstartable or tree-moving install into one setup wait, never a test failure, and an interrupted one stays interrupted.
 
 | Outcome of a worker | Reasons |
 |---|---|
