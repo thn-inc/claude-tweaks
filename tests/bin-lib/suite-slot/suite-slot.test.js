@@ -411,6 +411,38 @@ test('#5761 a failing log write warns once per process and never fails the acqui
   assert.match(warnings[0], /^suite-slot: wait log unavailable — .*; the run continues without it$/);
 });
 
+test('#5761 a prune failure after a successful append neither warns nor spends the warn-once flag', () => {
+  const base = scratchDir('waitlog-prunefail-');
+  const waits = path.join(base, 'waits');
+  const warnings = [];
+  const waitLog = { dir: waits, lane: 'quick', warn: (l) => warnings.push(l) };
+  const modPath = require.resolve('../../../plugin/bin/lib/suite-slot');
+  const cached = require.cache[modPath];
+  delete require.cache[modPath];
+  const fresh = require(modPath);
+  require.cache[modPath] = cached;
+  const realReaddir = fs.readdirSync;
+  fs.readdirSync = (dir, ...rest) => {
+    if (String(dir) === waits) throw new Error('prune boom');
+    return realReaddir(dir, ...rest);
+  };
+  let lock;
+  try {
+    lock = fresh.acquireSlot({
+      dir: mod.slotLane(base, 'quick').dir, slots: 2, pid: 111, cwd: '/here', isAlive: isLive, now: fixedNow, sleep: noSleep, log: () => {}, waitLog,
+    });
+  } finally {
+    fs.readdirSync = realReaddir;
+  }
+  assert.ok(readLog(waits).some((l) => l.pid === 111 && l.event === 'queued'), 'the queued line was written');
+  assert.deepStrictEqual(warnings, []);
+  // The flag is unspent: a real write failure afterwards still warns.
+  fs.rmSync(waits, { recursive: true });
+  fs.writeFileSync(waits, 'not a directory');
+  fresh.releaseSlot(lock, 111, { waitLog, now: fixedNow });
+  assert.strictEqual(warnings.length, 1, warnings.join('\n'));
+});
+
 function headerOf() {
   const text = readText(path.resolve(__dirname, '../../../plugin/bin/lib/suite-slot.js'));
   return text.slice(0, text.indexOf('const fs = require'));

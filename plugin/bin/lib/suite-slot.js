@@ -437,7 +437,13 @@ function appendWaitLine(waitLog, atMs, entry) {
       created = false;
       fs.appendFileSync(file, line, { flag: 'a' });
     }
-    if (created) pruneWaitLog(waitLog.dir, day);
+    if (created) {
+      try {
+        pruneWaitLog(waitLog.dir, day);
+      } catch (_) {
+        // the line is written; a failed prune is retried by the next day's writer
+      }
+    }
   } catch (err) {
     if (waitLogWarned) return;
     waitLogWarned = true;

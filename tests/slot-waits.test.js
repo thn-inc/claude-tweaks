@@ -10,7 +10,7 @@ const { scratchDir } = require('./helpers/tmp-dir');
 const { run, readLog } = require('../tools/slot-waits');
 
 const LIMITS = [
-  'Runs from checkouts or plugin builds without the wait log are missing, so the before figure is a lower bound.',
+  'Runs from checkouts or plugin builds without the wait log are missing, and runs still holding a slot (no `released` line) are left out of the replay and counted in left out, so the before figure is a lower bound.',
   'The replay keeps each run\'s logged arrival time and hold time; it estimates the old rule on the same workload and is not a rerun.',
 ];
 
