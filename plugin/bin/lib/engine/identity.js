@@ -113,7 +113,7 @@ function onListOf(dir, slug) {
   try { return paths.readRepositories(dir).includes(slug); } catch { return true; }
 }
 
-function tokenFor(dir, { host, slug, now } = {}) {
+function tokenFor(dir, { host, slug, now, platform = process.platform } = {}) {
   const at = files.msOf(now);
   const id = read(dir);
   const none = (reason, text, st, extra = {}) => {
@@ -132,7 +132,8 @@ function tokenFor(dir, { host, slug, now } = {}) {
     return none('general', cannot(`.${AGENT_REPLACES}`), st);
   }
   if (!stat.isFile()) return none('general', cannot(`.${AGENT_REPLACES}`), st);
-  if (stat.mode & 0o077) return none('mode', cannot(`: other users can read it.${AGENT_REPLACES}`), st);
+  // On win32 Node synthesizes mode bits from the read-only attribute, so they say nothing about other users.
+  if (platform !== 'win32' && stat.mode & 0o077) return none('mode', cannot(`: other users can read it.${AGENT_REPLACES}`), st);
   let text;
   try { text = files.readText(file); } catch { return none('general', cannot(`.${AGENT_REPLACES}`), st); }
   if (text === null) return none('missing', withAgentTail(`no GitHub token for ${slug}`, st, slug, { onList: onListOf(dir, slug) }), st);

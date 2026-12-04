@@ -3018,7 +3018,21 @@ function forEachShellSegment(command, cwd, handler, opts = {}) {
     // set may be where the shell is, so its path seeds the trail too: one inside a
     // `.claude-tweaks/pipelines` directory starts each lost cwd with the whole segment spelled, and
     // one under a `.claude-tweaks` alone with its first part (spellTrail, as a relative cd spells it).
-    const seed = set.reduce((most, x) => (typeof x === 'string' ? Math.max(most, spellTrail(x, 0)) : most), 0);
+    // #6577: with the caller's `opts.checkoutRoot` (a path, or a function returning one, called only
+    // here), a known cwd at or under that root spells only the part below it, so a `.claude-tweaks`
+    // above the checkout (an engine run's `<home>/.claude-tweaks/engine/…/repo`) is not counted; a
+    // cwd outside the root, or no root, spells its whole path as before.
+    const pi = opts.pathImpl || path;
+    const root = typeof opts.checkoutRoot === 'function' ? opts.checkoutRoot() : opts.checkoutRoot;
+    const spelled = (x) => {
+      if (typeof root === 'string' && root && pi.isAbsolute(root) && pi.isAbsolute(x)) {
+        // Required here, not at the top: the Bash prefilter loads this module and must stay light.
+        const { isPathContained } = require('../shared-primitives');
+        if (isPathContained(x, root, { orEqual: true, pathImpl: pi })) return spellTrail(pi.relative(root, x), 0);
+      }
+      return spellTrail(x, 0);
+    };
+    const seed = set.reduce((most, x) => (typeof x === 'string' ? Math.max(most, spelled(x)) : most), 0);
     return collapsed.map((c) => c.withTrail(set.reduce((most, x) => (x instanceof LostCwd && x.family === c ? Math.max(most, x.trail) : most), seed)));
   };
   walkShellChunk(String(command || '').replace(/\0/g, ''), [start], new Map(), handler, 0, true, overflow, !!opts[BASE_VIEW], opts.pathImpl || path);

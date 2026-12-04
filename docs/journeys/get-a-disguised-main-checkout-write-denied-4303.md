@@ -68,10 +68,12 @@ files:
 - **Should understand:**
   - Past the cap the walk has lost the cwd bash is in, so every target from there carries `lost: true`. In a session whose own repo has worktree-always on, the gate denies a lost target outright. An indeterminate repo status still allows, with a warning.
   - The shadow guard also denies a lost mkdir on a `.claude-tweaks/pipelines` trail, including one entered before the loss.
+  - That trail counts only the part of a known cwd's path below the session's checkout root. A checkout that sits below an outer `.claude-tweaks` folder (an engine worker's `~/.claude-tweaks/engine/items/<item>/…`) can still run a lost `mkdir -p pipelines/2026-x`, while a lost `.claude-tweaks/pipelines/2026-x` stays denied. A cwd outside any repo, or a symlinked spelling that no textual ancestor of the cwd resolves to the root, keeps the whole-path reading and its deny.
   - The teardown gate denies a relative `git worktree remove` from a lost cwd.
 - **Red flags:**
   - A long command takes many seconds in the hook.
   - A lost write inside this worktree's main checkout runs.
+  - An engine worker's lost `pipelines/…` write, naming no `.claude-tweaks`, is refused by the shadow guard.
 
 ### 3. Run the same chain where the policy is off: another project
 - **URL:** The same long-chain command, run in a project whose `worktree-always` is off or absent
@@ -105,6 +107,7 @@ files:
 - Updated during the build of #4449: a cp or mv backup-suffix value after the operands (`-S`, `--suffix`) no longer hides the real destination.
 - Updated during the build of #4486: a `case` whose cd arm may not match no longer hides a write made from where the case began.
 - Updated during the build of #4448: a write, `git` call or `mkdir` behind an assignment word, `env`, `sudo`, `time`, `command` or another stripped prefix no longer leaks a main-checkout write; a quoted-name assignment no longer hides a write in the main checkout, and a cd that bash 3.2 and 5 split on (`time time cd` included) is checked under both cwds.
+- Updated during the build of #6577: the lost-cwd trail seed counts only the segments below the session's checkout root, so an engine folder's own `.claude-tweaks` ancestor no longer makes the shadow guard deny a lost `pipelines/…` write.
 - Related journeys:
   - `write-a-glued-redirect-from-the-main-checkout-4015.md`, the redirect scan the same walk feeds.
   - `run-a-heredoc-node-script-from-the-main-checkout-3989.md`, the heredoc carve-out.

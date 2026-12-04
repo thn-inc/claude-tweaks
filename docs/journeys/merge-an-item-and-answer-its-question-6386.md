@@ -54,7 +54,7 @@ files:
 - **Should feel:** like a short reply, not a procedure. One comment settles it, and the engine replies once saying what it did.
 - **Should understand:**
   - `merge` lands the item. If main moved since CI ran, the engine first closes the pull request, brings the branch up to date and runs CI once more on a new pull request, without asking the same question again.
-  - `change <note>` closes the pull request and sends the item back to Build with the note, its trip count back at zero.
+  - `change <note>` closes the pull request and sends the item back to Build with the note, its trip count back at zero. A note that is only the question's own description of the answer, or the `<note>` placeholder, is refused with `change needs a note`, and the question stays open.
   - `stop` ends the item without a merge and removes `ready`.
   - An `/answer` from an account without admin rights draws one refusal reply and changes nothing. A second answer to the same question draws `This question was already answered; this /answer was not carried out.`
 - **Red flags:**
@@ -95,4 +95,5 @@ files:
 ## Origin
 - Created during the build of #6386 (run `2026-12-01T054217-spec-6386`). That build added the Merge station (open, ci, facts, land, clean-up), the questions held items post on the issue, the `/answer` words, hand actions, "main moved" and the one end without a merge.
 - Updated at wrap-up of #6544 (run `2026-12-03T165114-spec-6544`), which keeps an ended item's Build streams: step 5 says an end without a merge copies them to `kept-streams/` before the item's folder is removed.
+- Updated during the build of #6575 (run `2026-12-04T170442-spec-6575`): the `change <note>` bullet says a note that is only the question's own description of the answer, or the `<note>` placeholder, is refused with `change needs a note`.
 - Updated during the build of #6574 (run `2026-12-04T170547-spec-6574`), which seeds the question count at admission from the issue's engine markers: step 5 says an item admitted again asks new questions and never reads an earlier admission's answers for them.
