@@ -82,6 +82,18 @@
 //   visible with no sandbox and under this profile without its `(deny process-info*)`, refused with it and under the
 //   CLI's own sandbox, which carries the same denial. The kern.procargs denial alone did not stop it. The order
 //   matters: the denial comes before the allowance for the same sandbox.
+// - Dependencies (#6478). Measured 2026-12-04 on darwin arm64 with pnpm 9.15.0 switching to the pinned 12.21.0 and
+//   Node 26. Two candidates. B: open a package store the card names, read-only, to the test sandbox. Refused: pnpm >= 12
+//   writes its store's `index.db` and an operation lock (`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`) and three per-user
+//   folders in /tmp, and a writable shared store would let a test command alter packages that every project on the
+//   machine installs. A: an engine install step outside the test sandbox. Chosen. installProfile is the test profile
+//   plus what that step needs: the engine-owned store and package manager home (<engine folder>/packages/), pnpm's three
+//   `/tmp/pnpm-*-<uid>` folders, and loopback to the registry proxy's port. The host list lives in the proxy, because
+//   Seatbelt filters only by address. Precedence, measured: an unfiltered allow appended after a filtered deny does not
+//   override it, so every added rule is a filtered `subpath` rule, and the token folder's denial is repeated as the
+//   last line so no write allowance re-opens it. Residuals: pnpm's lock folders are shared with the user's own pnpm, so
+//   a build script can hold one and deny that pnpm service; a build script can write the engine-owned store; the
+//   registry serves whatever a lockfile names.
 // - The explicit denials of the CLI's profile (its 2.1.325 source) were compared one by one. Here too: `process-info*`,
 //   kern.procargs, the closed reads, the protected names at any depth, and the rename rules. Not
 //   applicable: the denials on the CLI's proxy ports (no network rule here), its credential denials nested in a read
@@ -259,8 +271,24 @@ function workerEnv(parentEnv, { commandOutput }) {
   return { ...pick(parentEnv, WORKER_ENV), BASH_MAX_OUTPUT_LENGTH: String(commandOutput) };
 }
 
-function testEnv(parentEnv, { tmpDir }) {
-  return { ...pick(parentEnv, TEST_ENV), HOME: path.join(tmpDir, 'home'), TMPDIR: tmpDir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+function testEnv(parentEnv, { tmpDir, packageHome }) {
+  const env = { ...pick(parentEnv, TEST_ENV), HOME: path.join(tmpDir, 'home'), TMPDIR: tmpDir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  return packageHome === undefined ? env : { ...env, PNPM_HOME: packageHome };
+}
+
+// The install step's environment: the test environment, the engine-owned package manager home and store, and the proxy.
+function installEnv(parentEnv, { tmpDir, packageHome, packageStore, proxyUrl }) {
+  return {
+    ...testEnv(parentEnv, { tmpDir }), PNPM_HOME: packageHome, pnpm_config_store_dir: packageStore,
+    HTTPS_PROXY: proxyUrl, https_proxy: proxyUrl, HTTP_PROXY: proxyUrl, http_proxy: proxyUrl,
+  };
+}
+
+// pnpm's per-user folders in /tmp: inside a closed root, and none of them holds one.
+const PNPM_TMP_FOLDERS = Object.freeze(['pnpm-store-operation-locks', 'pnpm-dir-locks', 'pnpm-modules-swaps']);
+function pnpmTmpFolders(uid) {
+  if (!Number.isInteger(uid) || uid < 0) throw new TypeError('uid must be a non-negative integer, got ' + String(uid));
+  return PNPM_TMP_FOLDERS.map((name) => `/private/tmp/${name}-${uid}`);
 }
 
 const filters = (kind, paths) => paths.map((p) => `(${kind} ${JSON.stringify(p)})`).join(' ');
@@ -318,6 +346,31 @@ function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [], tokensDirs
     `(deny file-write* (regex ${anyDepth(workingCopy, PROTECTED_NAMES, '(/.*)?')}))`,
     `(deny file-write-unlink file-write-create (regex ${anyDepth(workingCopy, PROTECTED_PARENTS, '')}))`,
     `(deny file-write-unlink file-write-create ${filters('literal', [...new Set([workingCopy, tmpDir].flatMap((p) => [p, ...ancestorsOf(p)]))])})`,
+  ].join('\n');
+}
+
+// The Seatbelt profile of the install step (#6478): the test profile, then write access to the engine-owned package
+// folders and pnpm's /tmp folders, then loopback to the registry proxy's port, then the token folder's denial again, last,
+// so no write allowance re-opens it. Every rule is a filtered one: an unfiltered allow after a filtered deny does not
+// override it (measured). The host list lives in the proxy, because Seatbelt filters only by address.
+function installProfile({ workingCopy, tmpDir, home, readPaths = [], tokensDirs, writePaths, proxyPort }) {
+  const base = seatbeltProfile({ workingCopy, tmpDir, home, readPaths, tokensDirs });
+  const homes = Array.isArray(home) ? home : [home];
+  assertPaths(writePaths, 'writePaths');
+  if (writePaths.length === 0) throw new TypeError('writePaths must name at least one folder');
+  assertNotHome(writePaths, { homes, realpath: (p) => p });
+  for (const p of writePaths) {
+    if (reopens(p, CLOSED_ROOTS)) throw new TypeError('the write path ' + JSON.stringify(p) + ' would re-open a closed directory');
+    if (holds(p, workingCopy) || holds(workingCopy, p)) throw new TypeError('the write path ' + JSON.stringify(p) + ' holds or lies in the working copy');
+    const token = tokensDirs.find((t) => holds(p, t));
+    if (token !== undefined) throw new TypeError('the write path ' + JSON.stringify(p) + ' holds the token folder ' + JSON.stringify(token));
+  }
+  if (!Number.isInteger(proxyPort) || proxyPort < 1 || proxyPort > 65535) throw new TypeError('proxyPort must be an integer in 1..65535, got ' + String(proxyPort));
+  return [
+    base,
+    `(allow file-read* file-write* ${filters('subpath', writePaths)})`,
+    `(allow network-outbound (remote ip "localhost:${proxyPort}"))`,
+    `(deny file-read* file-write* ${filters('subpath', tokensDirs)})`,
   ].join('\n');
 }
 
@@ -389,4 +442,5 @@ function toolchainRoots(command, { lookup, realpath, firstLine, isExecutable, ho
 module.exports = {
   PROBED_PLATFORMS, SANDBOX_EXEC, TEST_ENV, pick, workerSettings, workerArgs, workerEnv, testEnv,
   seatbeltProfile, assertPath, assertNotHome, assertCommand, toolchainRoots,
+  PNPM_TMP_FOLDERS, pnpmTmpFolders, installProfile, installEnv,
 };

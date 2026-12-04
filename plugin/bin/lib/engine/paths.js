@@ -111,6 +111,9 @@ function markTaken(dir, { repo, number }) {
 // (github-tokens/<host>/<owner>/<name>.json) with its report beside them.
 const identityFile = (dir) => path.join(dir, 'github-identity.json');
 const tokensDir = (dir) => path.join(dir, 'github-tokens');
+// The package store and the package manager's home the install step writes (#6478); engine-owned, never a project's.
+const packageStore = (dir) => path.join(dir, 'packages', 'store');
+const packageHome = (dir) => path.join(dir, 'packages', 'home');
 const reportFile = (dir) => path.join(tokensDir(dir), 'report.json');
 
 function tokenFile(dir, host, slug) {
@@ -123,7 +126,7 @@ function tokenFile(dir, host, slug) {
 }
 
 module.exports = {
-  identityFile, tokensDir, tokenFile, reportFile,
+  identityFile, tokensDir, tokenFile, reportFile, packageStore, packageHome,
   matchesAny, matching, conventionsFor, readRepositories, addRepository,
   readNamed, saveNamed, addNamed, namedFromRequest, takeNext, markTaken,
 };

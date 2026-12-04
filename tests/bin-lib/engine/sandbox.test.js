@@ -7,7 +7,9 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
   PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, testEnv,
   seatbeltProfile, assertNotHome, assertCommand, toolchainRoots, TEST_ENV,
+  PNPM_TMP_FOLDERS, pnpmTmpFolders, installProfile, installEnv,
 } = require(path.join(LIB, 'engine', 'sandbox'));
+const { packageStore, packageHome } = require(path.join(LIB, 'engine', 'paths'));
 
 const BUILD = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'];
 const REVIEW = ['Read', 'Grep', 'Glob'];
@@ -402,4 +404,73 @@ test('workerSettings emits denyRead and refuses a read path that holds a denied 
   for (const denyRead of [undefined, null, '/a', ['rel'], ['/a/../b'], ['/a/*/tokens'], ['/a?'], ['/a[b]'], ['/a{b}']]) {
     assert.throws(() => workerSettings({ tools: BUILD, denyWrite: GIT_PATHS, denyRead }), TypeError, JSON.stringify(denyRead));
   }
+});
+
+// The install step (#6478).
+const STORE = `${ENGINE}/packages/store`;
+const PKG_HOME = `${ENGINE}/packages/home`;
+const installOf = (over = {}) => installProfile({
+  workingCopy: '/home/ann/work/copy', tmpDir: '/home/ann/state/tmp', home: HOME, readPaths: ['/opt/tool'], tokensDirs: [TOKENS],
+  writePaths: [STORE], proxyPort: 4567, ...over,
+});
+
+test('installProfile: the test profile, then the write paths, then loopback to the proxy port, then the token denial last', () => {
+  const text = installOf();
+  const prefix = profileOf();
+  assert.ok(text.startsWith(prefix + '\n'));
+  assert.deepStrictEqual(text.slice(prefix.length + 1).split('\n'), [
+    `(allow file-read* file-write* (subpath "${STORE}"))`,
+    '(allow network-outbound (remote ip "localhost:4567"))',
+    `(deny file-read* file-write* (subpath "${TOKENS}"))`,
+  ]);
+  assert.ok(!prefix.includes('network'), 'a card with no install keeps a profile with no network rule');
+});
+
+test('installProfile accepts pnpm\'s three /tmp folders and several write paths', () => {
+  const folders = pnpmTmpFolders(501);
+  const text = installOf({ writePaths: [STORE, PKG_HOME, ...folders] });
+  for (const p of [STORE, PKG_HOME, ...folders]) assert.ok(text.includes(`(subpath "${p}")`), p);
+});
+
+test('installProfile refuses a write path that is home, holds home, holds a closed root, holds the working copy or a token folder, and an empty list or a bad port', () => {
+  const bad = ['/home/ann', '/home', '/', '/private', '/home/ann/work', '/home/ann/work/copy', '/home/ann/work/copy/sub', ENGINE, 'rel', '/a/../b'];
+  for (const p of bad) assert.throws(() => installOf({ writePaths: [p] }), TypeError, p);
+  assert.throws(() => installOf({ writePaths: [TOKENS] }), TypeError);
+  assert.throws(() => installOf({ writePaths: [] }), TypeError);
+  assert.throws(() => installOf({ writePaths: undefined }), TypeError);
+  for (const proxyPort of [0, 65536, -1, 1.5, '4567', undefined, NaN]) assert.throws(() => installOf({ proxyPort }), TypeError, String(proxyPort));
+});
+
+test('pnpmTmpFolders names the three folders under /private/tmp with the uid', () => {
+  assert.deepStrictEqual(PNPM_TMP_FOLDERS, ['pnpm-store-operation-locks', 'pnpm-dir-locks', 'pnpm-modules-swaps']);
+  assert.ok(Object.isFrozen(PNPM_TMP_FOLDERS));
+  assert.deepStrictEqual(pnpmTmpFolders(501), [
+    '/private/tmp/pnpm-store-operation-locks-501', '/private/tmp/pnpm-dir-locks-501', '/private/tmp/pnpm-modules-swaps-501',
+  ]);
+  for (const uid of [-1, 1.5, '501', undefined, NaN]) assert.throws(() => pnpmTmpFolders(uid), TypeError, String(uid));
+});
+
+test('installEnv adds PNPM_HOME, pnpm_config_store_dir and the four proxy variables to testEnv', () => {
+  const parent = { PATH: '/bin', HOME, USER: 'ann', LANG: 'C', GH_TOKEN: 'x' };
+  const url = 'http://127.0.0.1:4567';
+  assert.deepStrictEqual(installEnv(parent, { tmpDir: '/srv/run/tmp', packageHome: PKG_HOME, packageStore: STORE, proxyUrl: url }), {
+    ...testEnv(parent, { tmpDir: '/srv/run/tmp' }), PNPM_HOME: PKG_HOME, pnpm_config_store_dir: STORE,
+    HTTPS_PROXY: url, https_proxy: url, HTTP_PROXY: url, http_proxy: url,
+  });
+});
+
+test('testEnv without packageHome is unchanged, and with it adds PNPM_HOME alone', () => {
+  const parent = { PATH: '/bin', HOME, USER: 'ann', LANG: 'C', GH_TOKEN: 'x' };
+  const today = {
+    PATH: '/bin', HOME: path.join('/srv/run/tmp', 'home'), USER: 'ann', LANG: 'C', TMPDIR: '/srv/run/tmp',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  };
+  assert.deepStrictEqual(testEnv(parent, { tmpDir: '/srv/run/tmp' }), today);
+  assert.deepStrictEqual(testEnv(parent, { tmpDir: '/srv/run/tmp', packageHome: undefined }), today);
+  assert.deepStrictEqual(testEnv(parent, { tmpDir: '/srv/run/tmp', packageHome: PKG_HOME }), { ...today, PNPM_HOME: PKG_HOME });
+});
+
+test('packageStore and packageHome lie under the engine folder\'s packages/', () => {
+  assert.equal(packageStore(ENGINE), path.join(ENGINE, 'packages', 'store'));
+  assert.equal(packageHome(ENGINE), path.join(ENGINE, 'packages', 'home'));
 });
