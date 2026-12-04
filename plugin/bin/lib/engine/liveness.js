@@ -71,7 +71,7 @@ function startLiveness({ dir, now, every, ms = TOUCH_MS, Worker, out }) {
   }
 }
 
-// -> { running, owner: { pid, bootId, since } | null, silentSince: string | null }. silentSince, with `now` given: the liveness
+// -> { running, owner: { pid, bootId, since } | null, silentSince: string | null, accounts: the lock's recorded account choice | null }. silentSince, with `now` given: the liveness
 // file's mtime as ISO when no engine runs and the file exists, or an engine runs and the file is older than LIVENESS_MS.
 function engineRunning({ dir, bootId, alive, now }) {
   const text = files.readText(path.join(dir, 'lock'));
@@ -82,10 +82,10 @@ function engineRunning({ dir, bootId, alive, now }) {
     if (touched === null) return null;
     return running && now().getTime() - touched.getTime() <= LIVENESS_MS ? null : touched.toISOString();
   };
-  if (!o) return { running: false, owner: null, silentSince: silence(false) };
+  if (!o) return { running: false, owner: null, silentSince: silence(false), accounts: null };
   const owner = { pid: o.pid, bootId: o.bootId, since: o.since };
   const running = Boolean(alive(o.pid)) && lock.sameBoot(o.bootId, bootId);
-  return { running, owner, silentSince: silence(running) };
+  return { running, owner, silentSince: silence(running), accounts: lock.validAccounts(o.accounts) ? o.accounts : null };
 }
 
 module.exports = { LIVENESS_MS, LIVENESS_FILE, TOUCH_MS, ALLOWANCE_MAX_AGE_MS, FALLBACK_LINE, touch, lastTouch, startLiveness, engineRunning };

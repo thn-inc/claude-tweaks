@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const lock = require(path.join(LIB, 'engine', 'lock'));
+const liveness = require(path.join(LIB, 'engine', 'liveness'));
 
 const dirs = [];
 test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
@@ -494,4 +495,60 @@ test('a wrong-shaped request is reported bad and removed, never saved, and does 
   assert.deepStrictEqual(saved.map((r) => r.numbers), [[9]]);
   assert.strictEqual(got.bad.length, bads.length);
   assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'requests')), []);
+});
+
+const readLockJson = (dir) => JSON.parse(fs.readFileSync(lockPath(dir), 'utf8'));
+const PICKED = { picked: true, ccRouter: '/opt/bin/cc-router' };
+
+test('AC6.1: a lock carrying accounts round-trips through acquire, parseOwner, takeover and release', () => {
+  const dir = tmp();
+  const r = take(dir, 100, { accounts: PICKED });
+  assert.deepStrictEqual(readLockJson(dir).accounts, PICKED);
+  assert.notStrictEqual(lock.parseOwner(fs.readFileSync(lockPath(dir), 'utf8')), null);
+  assert.strictEqual(lock.release({ dir, pid: 100, bootId: BOOT, nonce: r.nonce }), true);
+  plant(dir, { pid: 999, bootId: BOOT, accounts: PICKED });
+  assert.strictEqual(take(dir, 200, { accounts: { picked: false } }).held, true);
+  assert.deepStrictEqual(readLockJson(dir).accounts, { picked: false });
+});
+
+test('acquire without accounts writes today\'s exact lock text', () => {
+  const dir = tmp();
+  take(dir, 100);
+  assert.deepStrictEqual(Object.keys(readLockJson(dir)), ['pid', 'bootId', 'since', 'nonce']);
+});
+
+test('acquire drops a malformed accounts rather than writing it', () => {
+  const bad = [{ picked: 'yes' }, { picked: true }, { picked: true, ccRouter: '' }, { picked: true, ccRouter: 5 }, { picked: false, ccRouter: '/x' }, [], Object.assign([], { picked: false }), null];
+  for (const accounts of bad) {
+    const dir = tmp();
+    take(dir, 100, { accounts });
+    assert.deepStrictEqual(Object.keys(readLockJson(dir)), ['pid', 'bootId', 'since', 'nonce'], JSON.stringify(accounts));
+  }
+});
+
+test('AC3.2: the owner acquire reports on held: false carries no accounts', () => {
+  const dir = tmp();
+  take(dir, 100, { accounts: PICKED });
+  const r = take(dir, 200);
+  assert.deepStrictEqual(r.owner, { pid: 100, bootId: BOOT, since: '2026-12-01T10:00:00.000Z' });
+});
+
+test('AC3.2: engineRunning returns the recorded accounts beside an owner without them', () => {
+  const dir = tmp();
+  take(dir, 100, { accounts: PICKED });
+  const r = liveness.engineRunning({ dir, bootId: BOOT, alive });
+  assert.strictEqual(r.running, true);
+  assert.deepStrictEqual(r.accounts, PICKED);
+  assert.deepStrictEqual(Object.keys(r.owner).sort(), ['bootId', 'pid', 'since']);
+});
+
+test('engineRunning reads no accounts from an older lock or a malformed one', () => {
+  const dir = tmp();
+  fs.writeFileSync(lockPath(dir), JSON.stringify({ pid: 100, bootId: BOOT }));
+  assert.strictEqual(liveness.engineRunning({ dir, bootId: BOOT, alive }).accounts, null);
+  fs.writeFileSync(lockPath(dir), JSON.stringify({ pid: 100, bootId: BOOT, accounts: { picked: true } }));
+  const r = liveness.engineRunning({ dir, bootId: BOOT, alive });
+  assert.strictEqual(r.accounts, null);
+  assert.strictEqual(r.running, true);
+  assert.strictEqual(liveness.engineRunning({ dir: tmp(), bootId: BOOT, alive }).accounts, null);
 });
