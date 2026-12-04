@@ -1022,7 +1022,7 @@ test('AC2.4: a merge then a stop in one read: the stop is carried out, the merge
   assert.strictEqual(merges(w).length, 0);
 });
 
-test('AC5.5: a kill after a refused merge\'s reply, then a newer answer: the refusal is not an interrupted carry', async (t) => {
+test('ruling: a kill after a refused merge\'s reply, then a newer answer: the refusal is not an interrupted carry', async (t) => {
   const w = await heldGuarded(t);
   foreignPush(w, w.cp().branch);
   trunkCommit(w);
@@ -1040,6 +1040,29 @@ test('AC5.5: a kill after a refused merge\'s reply, then a newer answer: the ref
   assert.strictEqual(replyBody(w, mergeId).body.split('\n')[0].startsWith('This /answer could not be carried out:'), true);
   assert.ok(!replies(w).includes('This question was already answered; this /answer was not carried out.'), replies(w).join('\n'));
   assert.deepStrictEqual(decisions(w), [['stop', 'maintainer']]);
+});
+
+test('ruling: an interrupted merge refused on its re-run leaves the newer answer unreplied, and it is carried out next', async (t) => {
+  const w = await heldGuarded(t);
+  trunkCommit(w);
+  const mergeId = comment(w, '/answer merge');
+  // a kill after the merge's carried reply, before the move that records it
+  let dead = false;
+  const now = () => { if (!dead && replies(w).length === 1 && decisions(w).length === 0) { dead = true; throw new Error('killed here'); } return new Date(w.now); };
+  await go(w, { ctx: { now } });
+  assert.ok(dead, 'killed after the carried reply');
+  assert.deepStrictEqual([replies(w), decisions(w)], [['Carried out: /answer merge.'], []]);
+  // the re-run is refused: a foreign push lands on the branch, and main moves again
+  foreignPush(w, w.cp().branch);
+  trunkCommit(w);
+  const stopId = comment(w, '/answer stop');
+  let r = await go(w);
+  if (r.end !== 'stopped') r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['stopped', 'stop'], JSON.stringify(r));
+  const onStop = w.comments.filter((c) => c.login === 'engine-bot' && c.body.includes(`c${stopId} -->`)).map((c) => c.body.split('\n')[0]);
+  assert.deepStrictEqual(onStop, ['Carried out: /answer stop.']);
+  assert.strictEqual(replyBody(w, mergeId).body.split('\n')[0], 'Carried out: /answer merge.');
+  assert.deepStrictEqual([decisions(w), merges(w).length], [[['stop', 'maintainer']], 0]);
 });
 
 test('AC6.1 AC6.2 AC6.3: a change then a refused merge: the merge gets its not-carried reply, the change is superseded, the hold stays open', async (t) => {

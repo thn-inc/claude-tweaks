@@ -338,7 +338,8 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
 
 // A pass over an item whose question is asked. In order: the comments after the last one read (as answers.carry reads a
 // held item's: a reply to each /answer that cannot be carried out, the newest usable answer of the read carried out, each
-// older one told a later answer replaced it, and any answer after one a kill cut off told it was answered), then v6's
+// older one told a later answer replaced it, and any answer after one a kill cut off told it was answered, or read on the
+// next pass when that one's re-run is refused), then v6's
 // verdict labels, and only then `accept:pending` put back when it was taken off by hand:
 // an admin who swapped it for a verdict label is read first, so the put-back never sets it beside a verdict. Nothing else
 // is written; no clock is read and nothing accepts by silence.
@@ -365,20 +366,23 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
     const again = interruptedCarry(s, all, mine, found.map((f) => f.c), [REPLY_ACCEPT.accepted(s.number)]);
     const at = again ? found.findIndex((f) => f.c === again) : found.length - 1;
     const { c, parsed } = found[at];
-    // its one reply is the end's closing comment; older answers were replaced by it, newer ones came after it was answered
-    const others = () => {
-      for (const o of found.slice(0, at)) reply(`c${o.c.id}`, REPLY.superseded);
-      for (const n of found.slice(at + 1)) reply(`c${n.c.id}`, REPLY.already);
-    };
-    if (parsed.word === 'take-out') return cutRevert(s, cp, { answer: c.id, note: parsed.note, others });
+    // its one reply is the end's closing comment; older answers were replaced by it, newer ones (only after an interrupted
+    // carry) came after it was answered
+    const superseded = () => { for (const o of found.slice(0, at)) reply(`c${o.c.id}`, REPLY.superseded); };
+    const already = () => { for (const n of found.slice(at + 1)) reply(`c${n.c.id}`, REPLY.already); };
+    // a take-out answers the question on both of its paths: the revert cut, or the question asked once more, whose id is
+    // past every answer of this read, so none of them is read again
+    if (parsed.word === 'take-out') return cutRevert(s, cp, { answer: c.id, note: parsed.note, others: () => { superseded(); already(); } });
     const replied = () => {
       reply(`c${c.id}`, parsed.word === 'accept' ? REPLY_ACCEPT.accepted(s.number) : REPLY.carried(parsed.word));
-      others();
+      superseded();
+      already();
     };
-    // past the newest comment of the read: the other answers in it were replied to by replied() or refuse()
+    // past the newest comment of the read, for replied(): the other answers in it were replied to by it
     const id = batch[batch.length - 1].id;
     if (parsed.word === 'change') {
-      const refuse = (text) => { reply(`c${c.id}`, text); others(); };
+      // a refusal leaves the question open: the newer answers are not replied to, and lastAnswer at this one reads them next
+      const refuse = (text) => { reply(`c${c.id}`, text); superseded(); };
       // the checkpoint as it is on disk, not the copy this pass was handed by its caller: the change's run number, visit
       // count and any take-out record all come from it, and the trip back rewrites the item from it
       return carryChange(s, checkpoint.readCheckpoint(s.itemDir), { id, self: c.id, note: parsed.note, tripBack, materialOf, replied, refuse });

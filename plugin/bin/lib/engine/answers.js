@@ -91,7 +91,7 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
 // The whole read is scanned before anything is carried out: of its answers, the newest is carried out (a person's most
 // recent word on the question), and each older one is replied to as superseded. The one exception is an answer a kill
 // cut off after its reply (interruptedCarry): it is carried out again, and the answers posted after it are told the
-// question was already answered.
+// question was already answered; when that re-run is refused instead, the question stays open and they are read next.
 //
 // Reply once. Every reply ends in a marker naming what it answers (a comment id, a hand action); a reply whose marker the
 // engine's own comments already hold is not posted again. The "Carried out" reply is posted once the answer's work can no
@@ -292,7 +292,7 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
   if (remote !== cp.commit && !ours) {
     // never carried out, whatever later pass reads it: the answer is used up with one reply saying why, the older answers
     // of the read are replied to as superseded, and the hold stays open for another answer (lastAnswer moves past this
-    // comment, the newest answer of the read)
+    // comment; an answer of the read newer than it, after an interrupted carry, is read on the next pass)
     const why = 'the branch moved on GitHub since the facts were checked, and not by the engine';
     refuse(REPLY.notCarried(why, takesLine(cp.question.offers)));
     state.put(s, { lastAnswer: self });
@@ -379,18 +379,17 @@ async function carry(s, cp, { tripBack, materialOf }) {
   const again = interruptedCarry(s, all, mine, found.map((f) => f.c));
   const at = again ? found.findIndex((f) => f.c === again) : found.length - 1;
   const { c, parsed } = found[at];
-  // older answers were replaced by it; newer ones came after it was answered
-  const others = () => {
-    for (const o of found.slice(0, at)) reply(`c${o.c.id}`, REPLY.superseded);
-    for (const n of found.slice(at + 1)) reply(`c${n.c.id}`, REPLY.already);
-  };
+  // older answers were replaced by it; newer ones (only after an interrupted carry) came after it was answered
+  const superseded = () => { for (const o of found.slice(0, at)) reply(`c${o.c.id}`, REPLY.superseded); };
+  const already = () => { for (const n of found.slice(at + 1)) reply(`c${n.c.id}`, REPLY.already); };
   // the reply, and one to each other answer of the same read: posted by the word's own path once its work can no longer
   // fault, before its move
-  const replied = () => { reply(`c${c.id}`, REPLY.carried(parsed.word)); others(); };
-  // past the newest comment of the read: the other answers in it were replied to by replied() or refuse()
+  const replied = () => { reply(`c${c.id}`, REPLY.carried(parsed.word)); superseded(); already(); };
+  // past the newest comment of the read, for replied(): the other answers in it were replied to by it
   const id = batch[batch.length - 1].id;
   const fresh = checkpoint.readCheckpoint(s.itemDir);
-  const refuse = (text) => { reply(`c${c.id}`, text); others(); };
+  // a refusal leaves the question open: the newer answers are not replied to, and lastAnswer at this one reads them next
+  const refuse = (text) => { reply(`c${c.id}`, text); superseded(); };
   const opts = { id, self: c.id, note: parsed.note, where, tripBack, materialOf, replied, refuse };
   if (parsed.word === 'stop') { replied(); s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }); }
   if (parsed.word === 'change') return carryChange(s, fresh, opts);

@@ -288,7 +288,7 @@ test('a change answer to a gap hold hands the next worker the start it was held 
   assert.ok(input.includes('take the first reading'));
 });
 
-test('AC2.1 AC2.2: newest valid answer wins; an older one draws one superseded reply', async (t) => {
+test('newest valid answer wins; an older one draws one superseded reply', async (t) => {
   const w = await held(t);
   comment(w, '/answer stop');
   comment(w, '/answer merge');
