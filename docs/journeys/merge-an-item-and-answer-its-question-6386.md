@@ -8,6 +8,7 @@ files:
   - plugin/bin/lib/engine/end.js
   - plugin/bin/lib/engine/workspace.js
   - plugin/bin/lib/engine/pulls.js
+  - plugin/bin/lib/engine/failing-output.js
   - plugin/bin/lib/engine/run-item.js
   - tests/bin-lib/engine/merge.test.js
   - tests/bin-lib/engine/answers.test.js
@@ -28,7 +29,7 @@ files:
 - **Action:** watch or walk away. The engine opens one ready (never draft) pull request from `item/{N}-{run}`, titled from the issue, with `Closes #N.` in its body. It waits for the card's workflow run on that commit and checks again once a minute while it stays up.
 - **Should feel:** hands-off. One pull request, one CI run per pass, and nothing pushed to the branch while the pull request is open.
 - **Should understand:**
-  - A red, cancelled or timed-out run closes the pull request and sends the item back to Build with the failing job's output: `ci-red → back to build`.
+  - A red, cancelled or timed-out run closes the pull request and sends the item back to Build with the failing job's output, which leads with the failure blocks found anywhere in the job's log, then its totals, then the log's end: `ci-red → back to build`.
   - No run ten minutes after the pull request opened holds the item (`no-ci-run`).
   - A workflow that starts on a push instead of a pull request is a fault of the setup, named once.
 - **Red flags:**
@@ -101,3 +102,4 @@ files:
 - Updated during the build of #6573 (run `2026-12-04T155231-spec-6573`): when several answers wait in one read the newest is carried out and each older one is told a later answer replaced it, except that an answer whose `Carried out` reply a kill cut off before its move is carried out again (step 3 Should understand and red flags).
 - Updated at wrap-up of #6573 (run `2026-12-04T155231-spec-6573`): step 3 says a refused re-run of such an answer is posted as a second reply on it.
 - Updated during the build of #6574 (run `2026-12-04T170547-spec-6574`), which seeds the question count at admission from the issue's engine markers: step 5 says an item admitted again asks new questions and never reads an earlier admission's answers for them.
+- Updated during the build of #6582 (run `2026-12-04T170409-spec-6582`): step 1 says a red run's failing job output handed back to Build leads with the failure blocks found anywhere in its log.

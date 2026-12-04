@@ -116,6 +116,55 @@ test('jobLog keeps the last max characters and a failed read is empty', () => {
   assert.strictEqual(pulls.jobLog(fake({ stdout: null, failure: 'exec', status: null, error: 'boom' }), SLUG, 10, 4), '');
 });
 
+// A GitHub Actions log: every line carries a timestamp; the one TAP failure block sits early, passing noise follows.
+const stamped = (lines) => lines.map((l, i) => `2026-12-03T10:56:${String(40 + (i % 20)).padStart(2, '0')}.8530039Z ${l}`).join('\n');
+const FAIL_BLOCK = [
+  'not ok 1 - the pinned test',
+  '  ---',
+  "  location: '/home/runner/work/claude-tweaks/claude-tweaks/tests/x.test.js:12:1'",
+  '  error: |-',
+  '    expected 1 to equal 2',
+  '  ...',
+];
+const longRedLog = () => {
+  const lines = [...FAIL_BLOCK];
+  for (let i = 0; lines.join('\n').length < 100000; i++) lines.push(`ok ${i + 2} - passing noise line number ${i}`);
+  lines.push('# fail 1');
+  return stamped(lines);
+};
+
+test('AC5.1: jobLog leads with the failure blocks of a log longer than max', () => {
+  const log = longRedLog();
+  assert.ok(log.length > 100000);
+  const out = pulls.jobLog(fake(good(log)), SLUG, 10, 20000);
+  assert.ok(out.length <= 20000, `got ${out.length}`);
+  assert.ok(out.indexOf('\nnot ok 1 - the pinned test\n  ---') > 0, 'the failure block, its timestamp stripped, follows the mark line');
+  assert.ok(out.indexOf('not ok 1 - the pinned test') < out.indexOf('passing noise'), 'the failure block leads the passing noise');
+  assert.ok(out.includes("location: '/home/runner/work/claude-tweaks/claude-tweaks/tests/x.test.js:12:1'"));
+  assert.ok(out.includes('expected 1 to equal 2'));
+  assert.ok(out.includes('# fail 1'));
+  assert.ok(!/2026-12-03T/.test(out.slice(0, out.indexOf('# fail 1'))), 'the leading part carries no timestamp');
+});
+
+test('jobLog leads with a failure block even when the log fits max, and keeps a block-free log as it was', () => {
+  const short = stamped([...FAIL_BLOCK, '# fail 1']);
+  const out = pulls.jobLog(fake(good(short)), SLUG, 10, 20000);
+  assert.ok(out.indexOf('not ok 1 - the pinned test') < out.indexOf('# fail 1'));
+  assert.ok(out.startsWith('[failing tests:'), 'a log that fits is led too');
+  const plain = stamped(['ok 1 - fine', 'ok 2 - fine', '# pass 2']);
+  assert.strictEqual(pulls.jobLog(fake(good(plain)), SLUG, 10, 20000), plain);
+  assert.strictEqual(pulls.jobLog(fake(good(plain)), SLUG, 10, 10), plain.slice(-10));
+});
+
+test('jobLog falls back to the last max characters when the failure lead throws', () => {
+  const throwing = require(path.join(__dirname, '..', '..', 'helpers', 'load-with-stub')).loadWithStub(path.join(LIB, 'engine', 'pulls'), {
+    [path.join(LIB, 'engine', 'failing-output')]: { leadWithFailures: () => { throw new Error('collector broke'); } },
+  });
+  const log = stamped([...FAIL_BLOCK, '# fail 1']);
+  assert.strictEqual(throwing.jobLog(fake(good(log)), SLUG, 10, 40), log.slice(-40));
+  assert.strictEqual(throwing.jobLog(fake(good(log)), SLUG, 10, 100000), log);
+});
+
 test('jobLog retries without the escape flag only when gh does not know it', () => {
   const path = `repos/${SLUG}/actions/jobs/10/logs`;
   const old = fake((args) => (args[0] === '--allow-escape-sequences' ? { stdout: null, failure: 'exec', status: null, error: 'unknown flag: --allow-escape-sequences' } : good('plain log')));
