@@ -271,8 +271,22 @@ test('a refusal whose error message holds the home directory prints ~ in its pla
   assert.equal(r.code, 2);
   assert.equal(r.out.length, 1);
   assert.ok(!r.all.includes(home), `the home directory is in the output: ${r.all}`);
-  assert.ok(r.out[0].includes(`cannot read ~${path.sep}engine${path.sep}scratch.txt`), r.out[0]);
-  assert.ok(proof.fatalLine(new Error(`failed at ${home}`)).endsWith('failed at ~'));
+  // the refusal's reason wraps the message and is cut at 240 characters before it is scrubbed
+  const whole = `${proof.SCRATCH_MARKER} cannot be read on the default branch (cannot read ${path.join(home, 'engine', 'scratch.txt')})`;
+  if (whole.length <= 240) {
+    assert.ok(r.out[0].includes(`cannot read ~${path.sep}engine${path.sep}scratch.txt`), r.out[0]);
+  } else {
+    // a long home folder: the cut path loses every piece of home
+    assert.ok(r.out[0].endsWith('...'), r.out[0]);
+    assert.ok(r.out[0].includes('cannot read '), r.out[0]);
+    assert.ok(!r.out[0].includes(home.slice(0, 3)), r.out[0]);
+  }
+  const fatal = proof.fatalLine(new Error(`failed at ${home}`));
+  if (`failed at ${home}`.length <= 240) assert.ok(fatal.endsWith('failed at ~'));
+  else {
+    assert.ok(fatal.endsWith('...'), fatal);
+    assert.ok(!fatal.includes(home.slice(0, 3)), fatal);
+  }
 });
 
 test('the first signal sets the flag, the second exits 130 at once and says cleanup was skipped', () => {

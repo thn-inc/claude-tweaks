@@ -11,6 +11,8 @@ const merge = require(path.join(LIB, 'engine', 'merge'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { readWaiting } = require(path.join(LIB, 'engine', 'events'));
+const { pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
+const { cut } = require('./cut-text');
 const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
 const { PUSH_REFUSED_SUFFIX } = require(path.join(LIB, 'engine', 'item-state'));
 const os = require('node:os');
@@ -542,9 +544,21 @@ test('the pull request\'s title and body and the squash title are scrubbed of th
   ciRun(w);
   assert.strictEqual((await go(w)).end, 'merged');
   const f = opens(w)[0].fields;
-  assert.strictEqual(f.title, 'Fix ~/notes (#7)');
+  const commitTitle = merges(w)[0].fields.commit_title;
   assert.ok(!f.body.includes(home));
-  assert.strictEqual(merges(w)[0].fields.commit_title, 'Fix ~/notes (#7)');
+  const whole = `Fix ${home}/notes`;
+  if (whole.length <= 115) {
+    assert.strictEqual(f.title, 'Fix ~/notes (#7)');
+    assert.strictEqual(commitTitle, 'Fix ~/notes (#7)');
+  } else {
+    // a long home folder: the title is cut at 115 characters before it is scrubbed, so the cut path is what the scrubber sees
+    const expected = `${pathScrubber(null, { engineFolder: false })(cut(whole, 115))} (#7)`;
+    for (const title of [f.title, commitTitle]) {
+      assert.ok(!title.includes(home), title);
+      assert.ok(title.endsWith(' (#7)'), title);
+      assert.strictEqual(title, expected);
+    }
+  }
 });
 
 test('an end whose closing comment failed is repeated from ending, posts it once and ends the waits', async (t) => {
