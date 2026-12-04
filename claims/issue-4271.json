@@ -1,7 +1,6 @@
 {
-  "runId": "2026-12-04T162316-engine-4271",
-  "claimedAt": "2026-12-04T16:23:19.963Z",
-  "ttlHours": 8760,
-  "host": "Thomass-MacBook-Pro-3376.local",
-  "machine": "00ddebc5-27b9-45e0-8549-e5bf32c73643"
+  "released": true,
+  "runId": "2026-12-04T164631-engine-4271",
+  "reason": "merged",
+  "releasedAt": "2026-12-04T16:46:45.402Z"
 }
