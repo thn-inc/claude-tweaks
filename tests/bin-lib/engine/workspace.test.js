@@ -1370,6 +1370,7 @@ test('detachAt puts HEAD at the commit, detached, and the tree is the commit\'s'
   assert.strictEqual(ws.headTree(w.ctx(r.workDir)), baseTree);
   assert.strictEqual(w.sh(r.workDir, 'rev-parse', 'HEAD'), baseCommit);
   assert.strictEqual(fs.readFileSync(path.join(r.workDir, 'a.txt'), 'utf8'), 'a\n');
+  assert.strictEqual(w.sh(r.workDir, 'status', '--porcelain'), '');
   const sym = run('git', ['symbolic-ref', '-q', 'HEAD'], { cwd: r.workDir, env: hermetic(w.home) });
   assert.strictEqual(sym.code, 1);
   assert.throws(() => ws.detachAt({ ...w.ctx(r.workDir), commit: 'not-a-commit' }), { code: 'bad-argument' });
