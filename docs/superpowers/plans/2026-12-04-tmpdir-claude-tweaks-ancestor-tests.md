@@ -4,7 +4,7 @@
 
 **Goal:** Make the four tests that assume a fresh temporary folder has no `.claude-tweaks` ancestor pass whether or not it has one, while still exercising the no-ancestor case.
 
-**Architecture:** The engine's Test step runs `tests.affected` under a Seatbelt profile whose only writable places (working copy, private TMPDIR, HOME) all sit under `~/.claude-tweaks/engine/items/<item>/`, so no real directory without a `.claude-tweaks` ancestor exists there. The no-ancestor case is therefore reached through a path the test controls: a nonexistent path at the filesystem root for the pure path function, and an injected `realpath` for the two callers that need a real run directory. The `ci-workflow-review` test's injected `realpath` stub has a defect of its own (it rewrites the first `/.claude-tweaks/` in a path, which is the engine's, not the fixture's) and is fixed in the test.
+**Architecture:** The engine's Test step runs `tests.affected` under a Seatbelt profile whose only writable places (working copy, private TMPDIR, HOME) all sit under `~/.claude-tweaks/engine/items/<item>/`, so no real directory without a `.claude-tweaks` ancestor exists there. The no-ancestor case is therefore reached through a path the test controls: a nonexistent path at the filesystem root for the pure path function, and — for the two in-process tests that need a real run directory — a test-only stub of `fs.realpathSync.native` that maps that run directory alone to a path with no `.claude-tweaks` segment, restored in `finally` (decided by the user at plan review; no `plugin/` change). The `ci-workflow-review` test's injected `realpath` stub has a defect of its own (it rewrites the first `/.claude-tweaks/` in a path, which is the engine's, not the fixture's) and is fixed in the test.
 
 **Tech Stack:** Node 18+, `node --test`, `tools/run-tests.js`.
 
@@ -15,12 +15,12 @@ Scope keywords: repoRootOf, checkBudgets, no .claude-tweaks ancestor, CT_SUFFIX
 ## Global Constraints
 
 - Each of the four tests still checks what it checks today; the no-ancestor case is still exercised — never skipped when an ancestor exists.
-- The code under test does not change unless the builder finds the test exposed a real defect in it, which the PR then names. The one product change here is an optional, test-only `realpath` injection seam (Task 2) with no behavior change when it is not passed; the PR names it as such. No code under test changes in Task 1.
-- Product code reads `realpath` through `canonicalRealpath(p, { realpath })` (`plugin/bin/lib/path-guard/index.js:50`), which already accepts the option; do not add a second resolver.
+- The code under test does not change unless the builder finds the test exposed a real defect in it, which the PR then names. This plan changes no file under `plugin/` (decided by the user at plan review).
+- `repoRootOf` reads the real path through `canonicalRealpath(runDir)` (`plugin/bin/lib/path-guard/index.js:50`), which calls `fs.realpathSync.native` at call time (`defaultRealpath`, `:45`) — that is the one function the Task 2 stub replaces.
 
 ## Review Focus
 
-1. `realpath` absent (every production call) — `repoRootOf` and `checkBudgets` behave byte-for-byte as before; the existing live/archived `repoRootOf` assertions and every other `--check-budgets` test still pass unchanged.
+1. A stub left installed after its test (an assertion throwing mid-test) — the restore sits in `finally`, so every later test in the file sees the real `fs.realpathSync.native`; every other `--check-budgets` test and the live/archived `repoRootOf` assertions still pass unchanged.
 2. The fixture root reached through `os.tmpdir()`'s unresolved form (macOS `/var` → `/private/var`) — the Task 1 stub must strip the fixture's own segment whether the path it is handed starts with the root or the root's realpath.
 3. A run dir whose real path has a `.claude-tweaks` segment *below* the engine's (the existing `budgetTree` fixtures) — `lastIndexOf` still picks the fixture's; no change expected, covered by the existing tests.
 4. Windows — `path.parse(os.tmpdir()).root` is `C:\`; the nonexistent root path must be built with `path.join`, never a literal `/`.
@@ -77,14 +77,13 @@ git commit -m "Anchor the ci-workflow-review realpath stub on the fixture root �
 **Role:** integration
 
 **Files:**
-- Modify: `plugin/bin/lib/timing/budget.js:131-140` (`repoRootOf`), `:252-258` (`checkBudgets`)
-- Modify: `plugin/bin/phase-timing.js:312` (the `checkBudgets` call's `deps`)
-- Test: `tests/bin-lib/timing/budget.test.js:79-89` and `:173-179`
-- Test: `tests/bin-lib/timing/cli.test.js:841-848`
+- Test: `tests/bin-lib/timing/budget.test.js:79-89` (`repoRootOf` test) and `:173-179` (I2(b) test)
+- Test: `tests/bin-lib/timing/cli.test.js:841-848` (CLI no-ancestor test)
+- No file under `plugin/` changes.
 
 **Interfaces:**
-- Consumes: `canonicalRealpath(p, { fsImpl, realpath })` from `plugin/bin/lib/path-guard` (exists).
-- Produces: `repoRootOf(runDir: string, { realpath }?: { realpath?: (p: string) => string }) -> string | null`; `checkBudgets({ runDir, totals, unattributed, deps })` reads optional `deps.realpath` and passes it to `repoRootOf`; `phase-timing.js` `run(argv, deps)` forwards `deps.realpath` (undefined in `realDeps`). Consumers of the changed signatures (grep, `plugin/` and `tools/`): `phase-timing.js:312` is the only `checkBudgets` caller; `repoRootOf` from this module has no caller outside `budget.js` (`hooks.js:977`'s `repoRootOf` is `run-integrity.js`'s, unrelated).
+- Consumes: nothing from Task 1.
+- Produces: nothing other tasks use. Each of the two test files gains its own file-level helper `withNoAncestor(dir, fn)` (no shared helper module): it saves `fs.realpathSync.native`, installs `(p, ...rest) => (p === dir ? path.join(path.parse(dir).root, 'ct-no-ancestor', path.basename(dir)) : saved(p, ...rest))`, runs `await fn()` (or `fn()`), and restores `saved` in `finally`; it returns `fn`'s result. `repoRootOf` calls `canonicalRealpath(runDir)` → `fs.realpathSync.native` at call time, so the stub reaches it; the probe below confirmed it for the CLI path.
 
 - [ ] **Step 1: Confirm the three failing tests (already red under the engine shape)**
 
@@ -93,29 +92,28 @@ Expected: FAIL — `ℹ fail 3`: `#4029: repoRootOf takes the parent of the last
 
 - [ ] **Step 2: Rewrite the three tests**
 
-- `repoRootOf` test: keep the live/archived assertions; replace `bare` with a path that does not exist and has no `.claude-tweaks` segment: `path.join(path.parse(os.tmpdir()).root, \`ct-budget-bare-${process.pid}-${Date.now()}\`)`, and add `assert.equal(fs.existsSync(bare), false)` before `assert.equal(repoRootOf(bare), null)` (the fallback to `path.resolve` is what decides; a comment says why the path is not under the temporary folder).
-- I2(b) test: keep `dir = scratchDir('ct-budget-noanc-')` (a real directory, so "writes no decisions.md" still means something) and pass `deps: { realpath: noAncestor(dir), gh: () => { throw … } }`, where `noAncestor(dir)` is a file-level helper returning `(p) => (p === dir ? path.join(path.parse(dir).root, 'ct-no-ancestor', path.basename(dir)) : fs.realpathSync.native(p))`; assertions unchanged.
-- CLI test: keep `dir = tcRun()` and pass the same mapping through `runCli`'s `deps` (extend the file's `run(args, opts)` helper with an optional `deps` it forwards to `runCli`); assertions unchanged. Define its own `noAncestor` the same way in `cli.test.js`.
+- `repoRootOf` test: keep the live/archived assertions; replace `bare` with a path that does not exist and has no `.claude-tweaks` segment: `path.join(path.parse(os.tmpdir()).root, \`ct-budget-bare-${process.pid}-${Date.now()}\`)`, and add `assert.equal(fs.existsSync(bare), false)` before `assert.equal(repoRootOf(bare), null)` (realpath fails on a missing path, so `repoRootOf` falls back to `path.resolve`; a comment says why the path is not under the temporary folder: under the engine every temporary folder has a `.claude-tweaks` ancestor).
+- I2(b) test: keep `dir = scratchDir('ct-budget-noanc-')` (a real directory, so "writes no decisions.md" still means something) and call `checkBudgets` inside `withNoAncestor(dir, …)`; arguments and assertions unchanged.
+- CLI test: keep `dir = tcRun()` and `await` the `run([...])` call inside `withNoAncestor(dir, …)`; assertions unchanged.
+- A comment on each helper says why it exists (the engine's Test step gives every writable folder a `.claude-tweaks` ancestor, #6570) and that it maps the one run dir only.
 
-- [ ] **Step 3: Run the tests to verify they still fail (seam not yet threaded)**
+Probe (plan time, scratch, not committed): `phase-timing.js` `run(['--run', dir, '--check-budgets', '--markdown'], deps)` in-process with this stub, `TMPDIR=/tmp/ct-6570-red/.claude-tweaks/tmp` → exit 0, `timing.json` `budget: {"skipped":"no .claude-tweaks ancestor"}`, stderr `budget: skipped — no .claude-tweaks ancestor`.
 
-Run: the Step 1 command.
-Expected: FAIL — the I2(b) and CLI tests still fail (no `realpath` reaches `repoRootOf`); the `repoRootOf` test passes.
-
-- [ ] **Step 4: Thread the seam**
-
-`repoRootOf(runDir, { realpath } = {})` calls `canonicalRealpath(runDir, { realpath })`; `checkBudgets` calls `repoRootOf(runDir, { realpath: deps.realpath })`; `phase-timing.js:312` adds `realpath: deps.realpath` to the `deps` object it builds. Update `repoRootOf`'s header comment to name the optional `realpath` (a test seam; production never passes it).
-
-- [ ] **Step 5: Verify green in both shapes**
+- [ ] **Step 3: Verify green in both shapes**
 
 Run: the Step 1 command (engine shape), then `node tools/run-tests.js tests/bin-lib/timing/budget.test.js tests/bin-lib/timing/cli.test.js` (default TMPDIR).
 Expected: both PASS, `ℹ fail 0`.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 4: Confirm no product file changed**
+
+Run: `git diff --name-only HEAD -- plugin/`
+Expected: no output.
+
+- [ ] **Step 5: Commit**
 
 ```bash
-git add plugin/bin/lib/timing/budget.js plugin/bin/phase-timing.js tests/bin-lib/timing/budget.test.js tests/bin-lib/timing/cli.test.js
-git commit -m "Reach the timing no-ancestor case through a path the test controls — an injected realpath for a real run dir (#6570)"
+git add tests/bin-lib/timing/budget.test.js tests/bin-lib/timing/cli.test.js
+git commit -m "Reach the timing no-ancestor case through a path the test controls — a missing root path and a realpath stub for the run dir alone (#6570)"
 ```
 
 ## Acceptance evidence (orchestrator, after Task 2 — not an implementer task)
@@ -125,14 +123,14 @@ git commit -m "Reach the timing no-ancestor case through a path the test control
 | AC1.1 | the scratch AC1 harness: clone this branch into `<engine-shaped folder ≥120 chars with a .claude-tweaks segment>/items/claude-tweaks-6570/work`, run the card's `tests.affected` verbatim through `plugin/bin/lib/engine/worker.js` `runTestCommand` with `outDir` the item folder (as `test-step.js` does), outcome `passed`; also the same command with `--full` appended, outcome `passed` |
 | AC1.2 | the PR quotes both runs' `ℹ tests/pass/fail` totals |
 | AC2.1 | Task 1 Step 3 and Task 2 Step 5 default-TMPDIR runs |
-| AC3.1 | per test: revert that test's hunk (`git show HEAD:<file>` into an archive extract, never the worktree), run the red command, the named test fails again; quoted in the PR |
+| AC3.1 | per test, in the AC1 shape: the harness clones HEAD into the engine-shaped folder, replaces that one test's body in the clone (never the worktree) with its pre-change version from the base commit `864412cbb3` (`git show 864412cbb3:<file>`, the other tests' fixed bodies kept), and runs `node tools/run-tests.js <file>` through `runTestCommand`; the named test fails again and the file's other tests pass; quoted in the PR |
 | AC4.1 | Common Step 5's verification (`npm test`) |
 
 Waived AC5.1: not a criterion — the spec's `### Key Files` list sits under its Acceptance Criteria heading and parses as items; this file is Task 2's.
 Waived AC6.1: not a criterion — Key Files entry (see AC5.1); this file is Task 2's.
 Waived AC7.1: not a criterion — Key Files entry (see AC5.1); this file is Task 1's.
 
-Check B classification (scope keywords): `plugin/bin/hooks.js`, `plugin/bin/lib/hooks/run-integrity.js`, `tests/run-integrity.test.js` and `plugin/bin/lib/flow/consolidated-pass.js` match `repoRootOf` through `run-integrity.js`'s own, unrelated `repoRootOf(runDir)` (`path.resolve(runDir, '..', '..', '..')`) — not a consumer of `budget.js`'s; `CHANGELOG.md` and this run's ledger only mention the keywords. None is in scope.
+Check B classification (scope keywords): `plugin/bin/hooks.js`, `plugin/bin/lib/hooks/run-integrity.js`, `tests/run-integrity.test.js` and `plugin/bin/lib/flow/consolidated-pass.js` match `repoRootOf` through `run-integrity.js`'s own, unrelated `repoRootOf(runDir)` (`path.resolve(runDir, '..', '..', '..')`); `CHANGELOG.md` and this run's ledger only mention the keywords. `plugin/bin/lib/timing/budget.js` and `plugin/bin/phase-timing.js` are the code under test, left unchanged by the user's plan-review decision. None is in scope — this plan changes no product file.
 
 Full outputs go to `$PIPELINE_RUN_DIR/evidence/{ac1-affected,ac1-full,ac3-revert}.txt` (absolute path, `mkdir -p` first), each summarized by one `log-decision.js --status AUTO --step "AC evidence"` entry.
 
