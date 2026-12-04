@@ -60,6 +60,7 @@ files:
 - **Should understand:**
   - The engine claims the item first, then opens the issue again, so no other lane can take it in between; then it starts a fresh branch `item/{N}-{run+1}` from main and builds with the note. Test, Review, Merge and Accept follow again, with the trip count back at zero.
   - A note over 2,000 characters gets one reply asking for a shorter one, and nothing else happens.
+  - A note that is only the question's own description of an answer (copied from the question, backticks or not), or the `<note>` placeholder, is refused with `change needs a note` (`take-out needs a note` for a take-out), and the question stays open (#6575).
   - If the item's `auto:build` grant was removed, or another run holds the issue, or the issue cannot be opened again, the engine replies once that the answer was not carried out and the question stays.
 - **Red flags:**
   - The issue reopened before the claim was written.
@@ -95,4 +96,5 @@ files:
 ## Origin
 - Created during the build of #6387 (run `2026-12-01T160402-record-6387`). That build added the Accept station: the acceptance question on the closed issue, the `accept`, `change` and `take-out` answers, v6's verdict labels, the second question for a take-out that cannot land, and the pending list in `engine status`.
 - Updated during the build of #6544 (run `2026-12-03T165114-spec-6544`), which keeps the item's Build streams in `kept-streams/` when Accept or a take-out ends it (steps 2 and 4).
+- Updated at wrap-up of #6575 (run `2026-12-04T170442-spec-6575`): step 3 says a note that is only the question's own description, or the `<note>` placeholder, is refused.
 - Updated during the build of #6573 (run `2026-12-04T155231-spec-6573`): the newest of several waiting answers is carried out and each older one is told a later answer replaced it (step 1).
