@@ -64,7 +64,8 @@ const {
   scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
-const { modelWords } = require('./holds');
+const { modelWords, highestAsk } = require('./holds');
+const pulls = require('./pulls');
 const { codeSpan } = require('./files'); // a file name in a question: GitHub links nothing in a code span
 const merge = require('./merge');
 const answers = require('./answers');
@@ -186,6 +187,8 @@ async function admitPath(s) {
     const scope = a.waiting === 'no-allowance' ? MACHINE : a.waiting === 'tokens' ? 'item' : 'repo';
     return waitFor(s, a.waiting, a.text, { scope, taken: false, ...(a.waiting === 'tokens' ? { where: IMPLEMENT } : {}) });
   }
+  // The question count continues from this issue's earlier admissions: read before anything is written, so a failed read leaves nothing behind.
+  const asked = highestAsk(pulls.comments(s.github, s.slug, s.number), pulls.engineMatcher(s.github, s.slug), s.slug.split('/')[1], s.number);
   endWaits(s, 'repo', MACHINE, 'item');
   const { plan } = a;
   const run = workspace.nextRun(s.github.listBranches(s.slug, `item/${s.number}-`), s.number);
@@ -203,7 +206,7 @@ async function admitPath(s) {
   const first = {
     v: 1, item: s.where, process: plan.process, route: plan.route, card: plan.card, branch, models: plan.models, commit: '', pushed: false,
     last: { ...CLAIM, try: 1 }, roundTrips: 0, restarts: {}, worker: null, pr: null, at: new Date(s.now()).toISOString(),
-    starts: 0, ends: [], engine: null,
+    starts: 0, ends: [], engine: null, asked,
   };
   checkpoint.move({ dir: s.dir, itemDir: s.itemDir, checkpoint: first, event: admitMod.plannedEvent({ plan, slug: s.slug, number: s.number }), now: ctx.now, account: s.account });
   if (s.deps.onTaken) s.deps.onTaken();
