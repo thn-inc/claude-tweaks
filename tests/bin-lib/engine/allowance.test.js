@@ -98,16 +98,15 @@ const waits = (w) => w.events().filter((e) => e.kind === 'waiting');
 const { collapse } = require(path.join(LIB, 'engine', 'files'));
 const { pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
 const { cut } = require('./cut-text');
-const cut200 = (p) => cut(p, 200);
 const NO_FILE_LEAD = 'starting no worker: there is no allowance file at ';
 const NO_FILE_TAIL = '; the engine cannot see how much room account primary has';
 // The path as the waiting text shows it, with `root` named `name`: cut first (collapse), then the scrubber names the root; a root
 // cut by the "..." is dropped whole, so only the "..." is left.
 function shownPath(file, root, name) {
-  const cut = cut200(file);
-  if (!root) return cut;
-  if (cut.startsWith(root)) return name + cut.slice(root.length);
-  return cut === file ? cut : '...';
+  const shown = cut(file, 200);
+  if (!root) return shown;
+  if (shown.startsWith(root)) return name + shown.slice(root.length);
+  return shown === file ? shown : '...';
 }
 // The line the terminal gets for a waiting text: `waiting (reason): text`, each cut at 300, behind the item number.
 // The text first goes through the product's line scrubber (the home shortens to ~; a piece of the home that the 200 cut left
@@ -274,12 +273,12 @@ test('waitingText for no file names the allowance file and the account', () => {
   const dir = setup();
   const file = path.join(dir, 'allowance.json');
   assert.strictEqual(read(dir).path, file);
-  assert.strictEqual(al.waitingText(read(dir), ACCOUNT), `starting no worker: there is no allowance file at ${cut200(file)}; the engine cannot see how much room account primary has`);
+  assert.strictEqual(al.waitingText(read(dir), ACCOUNT), `starting no worker: there is no allowance file at ${cut(file, 200)}; the engine cannot see how much room account primary has`);
   const f = good(); delete f.reserve;
   const nr = setup(f);
-  assert.strictEqual(al.waitingText(read(nr), ACCOUNT), `starting no worker: the allowance file at ${cut200(path.join(nr, 'allowance.json'))} has no reserve; the engine cannot see how much room account primary has`);
+  assert.strictEqual(al.waitingText(read(nr), ACCOUNT), `starting no worker: the allowance file at ${cut(path.join(nr, 'allowance.json'), 200)} has no reserve; the engine cannot see how much room account primary has`);
   const bad = setup(undefined, '{ no');
-  assert.strictEqual(al.waitingText(read(bad), ACCOUNT), `starting no worker: the allowance file at ${cut200(path.join(bad, 'allowance.json'))} cannot be read (allowance.json does not parse); the engine cannot see how much room account primary has`);
+  assert.strictEqual(al.waitingText(read(bad), ACCOUNT), `starting no worker: the allowance file at ${cut(path.join(bad, 'allowance.json'), 200)} cannot be read (allowance.json does not parse); the engine cannot see how much room account primary has`);
   // storyboard 2's stale line is unchanged
   assert.strictEqual(al.waitingText(read(setup(good({ readAt: minutesBefore(14) }))), ACCOUNT), 'starting no worker: the allowance file is 14 minutes old');
 });
