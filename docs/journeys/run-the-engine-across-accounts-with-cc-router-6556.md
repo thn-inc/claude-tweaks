@@ -9,6 +9,8 @@ files:
   - plugin/bin/lib/engine/old-check.js
   - plugin/bin/lib/engine/loop.js
   - plugin/bin/lib/engine/status.js
+  - plugin/bin/lib/engine/lock.js
+  - plugin/bin/lib/engine/liveness.js
   - tests/bin-lib/engine/account-pick-run.test.js
   - tests/bin-lib/engine/account-pick-engine.test.js
 ---
@@ -30,6 +32,7 @@ files:
   - The engine looks for `cc-router` once, when it starts. Installing it while the engine runs takes effect at the next start.
   - Without `cc-router` on that `PATH`, nothing changes. Every step runs under the account the engine was started under, and the engine reads `allowance.json` before each step as before.
   - On the cc-router path, neither admission, the steps nor `engine check #N` read `allowance.json`.
+  - The engine records this choice in its lock file when it starts. `engine check #N` follows the running engine's record, whatever the terminal's own `PATH` holds, and uses its own `PATH` only when no running engine has recorded one.
 - **Red flags:**
   - A `waiting (tokens)` line naming `allowance.json` on a machine with cc-router on the engine's `PATH`.
   - A prompt or a TTY opened by the pick.
@@ -76,9 +79,10 @@ files:
 - **Should understand:**
   - The header reads `account picked per step · last step: {account}` (or `none yet`), where the engine's own account used to be.
   - There is no allowance room segment and no allowance floor line, because `allowance.json` is not the account in use.
-  - The status command decides this from `cc-router` on its own `PATH`.
+  - While an engine runs, the status command follows the choice that engine recorded at start, whatever its own `PATH` holds. When no running engine has recorded one, it uses cc-router on its own `PATH`, and the header adds `(no running engine has recorded how it picks accounts; judged by this terminal's PATH)`.
 - **Red flags:**
   - A `room above your reserve` segment on the cc-router path.
+  - `account picked per step` shown while the loop was started without `cc-router`. That is a defect.
   - The engine's own account named as the last step's.
 
 ### 6. Let the old merge check wait for an account
@@ -95,3 +99,4 @@ files:
 
 ## Origin
 - Created during the build of #6556 (run `2026-12-03T205320-spec-6556`), which starts each engine worker step under the account `cc-router engine account` picks, built against the command's stated output in thn-inc/terminal-config#544 with a fake `cc-router`.
+- Updated during the build of #6561 (run `2026-12-04T170457-spec-6561`): the engine records its account-pick choice in its lock file, and `engine status` and `engine check #N` follow it. Status falls back to its own `PATH`, with a header note, when no running engine has recorded one.

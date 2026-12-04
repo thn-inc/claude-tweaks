@@ -70,7 +70,7 @@ function parts(result) {
 
 // A live engine and a fresh allowance file with room: the rest of the floor is quiet.
 function quiet(w) {
-  assert.ok(lock.acquire({ dir: w.dir, pid: 777, bootId: 'boot-A', alive: () => false, now: now(w) }).held);
+  assert.ok(lock.acquire({ dir: w.dir, pid: 777, bootId: 'boot-A', alive: () => false, now: now(w), accounts: { picked: false } }).held);
   w.alivePids.add(777);
   w.allowance();
 }
@@ -581,7 +581,7 @@ test('a fresh machine: no engine folder prints the header and every section empt
   const c = cli(w, { env: { PATH: process.env.PATH, HOME: w.home, CLAUDE_TWEAKS_ENGINE_DIR: missing } });
   assert.strictEqual(await engine.run(['status'], c.deps), 0);
   assert.deepStrictEqual(c.out.join('').split('\n'), [
-    `engine ${VERSION} · not running · account primary · room above your reserve: unknown`,
+    `engine ${VERSION} · not running · account primary · room above your reserve: unknown (no running engine has recorded how it picks accounts; judged by this terminal's PATH)`,
     'github: engine-bot · fixed token from the keychain',
     `starting no worker: there is no allowance file at ${cut(path.join(fs.realpathSync(w.root), 'no-engine-here', 'allowance.json'), 200)}; the engine cannot see how much room account primary has`,
     'no engine is running on this machine',

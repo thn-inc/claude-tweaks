@@ -51,8 +51,9 @@ files:
 - **URL:** the lines `admitted · claimed · branch ...`, `build · implement    worker started ...`, `build · commit       pushed ...`, `test · affected      passed ...`
 - **Action:** watch or walk away. A failing test prints `→ back to build (trip N of 2)` and a fresh worker starts with the failing output.
 - **Should feel:** unhurried. Every line is a move that is already on disk. A line the run of an item prints starts with `#{N}` and two spaces, which the lines quoted in these steps leave out.
-- **Should understand:** a visit has two tries, an item has two trips back, and a third holds it (`third-trip-back`). A held item with a question has its answers read on every start, named or not, and starts no worker until an answer moves it: with none, it prints `held ({reason}): ...` and exits 1.
+- **Should understand:** a visit has two tries, an item has two trips back, and a third holds it (`third-trip-back`). A held item with a question has its answers read on every start, named or not, and starts no worker until an answer moves it: with none, it prints `held ({reason}): ...` and exits 1. The Build worker's brief tells it that Bash runs only the card's test command and `git status`, `git diff`, `git log`, `git show` and `git ls-files`, each alone in its call; that it checks its change by adding its own test files to the test command; and that the Test step runs the command as given after it, so a criterion that asks for the whole suite is shown by the Test step or CI. Its card says `done` once the item's own criteria are shown, and `partial` only for work left undone.
 - **Red flags:**
+  - A Build that ends `partial` (`ceiling` or `card partial`) on a finished change, or a card that names a refused piped or chained command: the brief's Bash rules and the worker's allow list have drifted.
   - A change under a card `screens` path that reached Test.
   - A local path, a token or a person's name in `events.jsonl`.
 
@@ -87,3 +88,4 @@ files:
 - Updated during the build of #6386 (run `2026-12-01T054217-spec-6386`), which added the Merge station: a held item with a question has its answers read on every start of `engine once`, named or not.
 - Updated during the build of #6483 (run `2026-12-02T213235-record-6483`): a Review reply that opens with prose and then gives its JSON object unfenced is accepted.
 - Updated during the build of #6556 (run `2026-12-03T205320-spec-6556`): step 1 says there is no allowance gate when `cc-router` is on the engine's `PATH`, and each step's account is picked.
+- Updated during the build of #6583 (run `2026-12-04T170235-spec-6583`): step 3 says what the Build worker's brief tells it about Bash, adding its test files to the test command, the Test step and `done` versus `partial`.

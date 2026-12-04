@@ -96,10 +96,11 @@ function mergesOnMain(s, cp, baseRef) {
 // The take-out's second question: found posted by its marker, else posted; then one move. The old question is replaced and
 // the answer that started the take-out is used up (`lastAnswer`). A kill between the post and the move finds the post by its
 // marker and posts no second. A failed post is a fault of the setup before any move. takeOut: null (an unclean revert: the
-// copy is removed, nothing is on GitHub but the question) | the red record (the revert pull request stays open). `later`, when
-// given, replies to the later answers of the read the take-out answer came in (each is told the question was answered), once
-// the question is posted and before the move: the new question's id is past them, so no pass reads them again.
-function askAgain(s, cp, why, { answer, takeOut, later }) {
+// copy is removed, nothing is on GitHub but the question) | the red record (the revert pull request stays open). `others`, when
+// given, replies to the other answers of the read the take-out answer came in (an older one is told a later answer replaced
+// it, a newer one that the question was answered), once the question is posted and before the move: the new question's id is
+// past them, so no pass reads them again.
+function askAgain(s, cp, why, { answer, takeOut, others }) {
   const n = (cp.asked || 0) + 1;
   const repoName = s.slug.split('/')[1];
   if (takeOut === null) workspace.removeCopy(s.itemDir);
@@ -115,7 +116,7 @@ function askAgain(s, cp, why, { answer, takeOut, later }) {
     if (!Number.isInteger(posted.id)) throw new SetupFault('the second question could not be posted: GitHub reported no comment id', ASK);
     id = posted.id;
   }
-  if (typeof later === 'function') later();
+  if (typeof others === 'function') others();
   mv(s, { question: { id, kind: 'accept', offers: [...AGAIN_OFFERS], where: { station: ASK.station, step: ASK.step } }, asked: n, lastAnswer: answer, takeOut },
     { kind: 'held', ...ASK, reason: 'accept', text: cutAtLine(asked, HELD_EVENT_MAX) });
   sayColumns(s, `${'accept'.padEnd(21)}asked once more on https://${s.github.host}/${s.slug}/issues/${s.number}`);
@@ -156,17 +157,20 @@ const takeOutTitle = (s) => s.scrub(`Revert: ${commitMessage(s)}`);
 const sayTakeOut = (s, text) => sayColumns(s, `${'accept'.padEnd(21)}take-out: ${text}`);
 
 // The answer (and a `pushing` whose branch is not on GitHub: a kill before the push). -> null | a result.
-async function cutRevert(s, cp, { answer, note, later }) {
+async function cutRevert(s, cp, { answer, note, others }) {
   const run = workspace.runOf(cp.branch);
   if (!Number.isInteger(run)) throw new SetupFault(`the item's branch names no run: ${files.collapse(String(cp.branch), 100)}`, ASK);
   const baseRef = s.github.defaultBranch(s.slug);
   const cut = workspace.revertOnto({ exec: s.exec, github: s.github, slug: s.slug, itemDir: s.itemDir, number: s.number, run, baseRef, mergeCommit: cp.mergeCommit, single: singleMerge(s, cp) });
   // never a partial revert called a take-out: a merge that is not one commit the engine can revert is asked about once more
-  if (cut.state === 'not-single') return askAgain(s, cp, { kind: 'hand' }, { answer, takeOut: null, later });
-  if (cut.state === 'conflict') return askAgain(s, cp, { kind: 'unclean', merges: mergesSince(cut.since) }, { answer, takeOut: null, later });
+  if (cut.state === 'not-single') return askAgain(s, cp, { kind: 'hand' }, { answer, takeOut: null, others });
+  if (cut.state === 'conflict') return askAgain(s, cp, { kind: 'unclean', merges: mergesSince(cut.since) }, { answer, takeOut: null, others });
   // main lacks the change already (GitHub's Revert button, a later merge): nothing to push, never a git fault every pass
-  if (cut.state === 'empty') return askAgain(s, cp, { kind: 'empty' }, { answer, takeOut: null, later });
+  if (cut.state === 'empty') return askAgain(s, cp, { kind: 'empty' }, { answer, takeOut: null, others });
   if (await stopped(s.signal)) return interruptedEnd(s);
+  // the other answers of the read are replied to here, before `openRevert`'s later move puts `lastAnswer` at the take-out
+  // answer and no pass reads them again (the reply is marker-deduplicated: a repeat after a kill posts nothing twice)
+  if (typeof others === 'function') others();
   put(s, { takeOut: { step: 'pushing', branch: cut.branch, commit: cut.commit, answer, ...(typeof note === 'string' ? { note } : {}) } });
   const pushed = workspace.pushRevert({ exec: s.exec, github: s.github, workDir: cut.workDir, branch: cut.branch });
   if (!pushed.pushed) throw new SetupFault(`the revert could not be pushed: ${pushed.detail}`, ASK, { suffix: PUSH_REFUSED_SUFFIX });

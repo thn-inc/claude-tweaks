@@ -43,6 +43,14 @@ const WORDS = freezeAll({
 const implement = loadProcess().stations.build.find((s) => s.step === 'implement');
 const NOTE_MAX = implement.material.note;
 
+const collapseWs = (s) => s.replace(/\s+/g, ' ').trim();
+// Every description text a question prints beside an answer (each string field of a row but `usage`), whole and line by line,
+// derived from WORDS so a text added later is covered. Each is held as written and as the rendered issue page shows it: the
+// question is plain markdown, so a text copied from the page has lost its backticks (`ready` reads as ready).
+const DESCRIPTIONS = new Set(Object.values(WORDS).flatMap((row) => Object.entries(row)
+  .filter(([field, text]) => field !== 'usage' && typeof text === 'string')
+  .flatMap(([, text]) => [text, ...text.split('\n')].flatMap((t) => [t, t.replace(/`/g, '')]).map(collapseWs))));
+
 const takesNote = (word) => WORDS[word].usage.includes('<note>');
 const isWord = (word) => Object.prototype.hasOwnProperty.call(WORDS, word);
 
@@ -66,6 +74,10 @@ function parseAnswer(body, offers) {
   }
   const note = [afterWord, ...lines.slice(1)].join('\n').trim();
   if (note === '') return { kind: 'unusable', why: `${word} needs a note` };
+  // A line copied from the question carries the engine's own words, not the maintainer's: with the `<note>` placeholder
+  // taken off, a note that is only one of those description texts is no note.
+  const own = collapseWs(note).replace(/^<note>/, '').trim();
+  if (own === '' || DESCRIPTIONS.has(own)) return { kind: 'unusable', why: `${word} needs a note` };
   if (note.length > NOTE_MAX) {
     return { kind: 'unusable', why: `the note is ${note.length} characters; the limit is ${NOTE_MAX}`, length: note.length };
   }
@@ -88,6 +100,10 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
 //
 // A held item's question is read on every pass (`carry`): hand actions on the pull request and the issue first, then the
 // comments after max(lastAnswer, question.id). The engine's own comments are never read, nor its own close or merge.
+// The whole read is scanned before anything is carried out: of its answers, the newest is carried out (a person's most
+// recent word on the question), and each older one is replied to as superseded. The one exception is an answer a kill
+// cut off after its reply (interruptedCarry): it is carried out again, and the answers posted after it are told the
+// question was already answered; when that re-run is refused instead, the question stays open and they are read next.
 //
 // Reply once. Every reply ends in a marker naming what it answers (a comment id, a hand action); a reply whose marker the
 // engine's own comments already hold is not posted again. The "Carried out" reply is posted once the answer's work can no
@@ -127,6 +143,7 @@ const REPLY = Object.freeze({
   notCarried: (why, takes) => `This /answer could not be carried out: ${why}. The question is still open. ${takes}`,
   edited: (takes) => `An edited comment is not an answer; this /answer was not carried out. Post a new /answer comment. ${takes}`,
   already: 'This question was already answered; this /answer was not carried out.',
+  superseded: 'A later /answer to this question replaced this one; this /answer was not carried out.',
   handMerged: 'The pull request was merged by hand: taken as /answer merge.',
   handClosed: 'The pull request was closed without merging: taken as /answer stop.',
   issueClosed: 'The issue was closed: taken as /answer stop. It is left closed.',
@@ -183,6 +200,40 @@ function replier(s, all, mine, where) {
     const posted = pulls.postComment(s.github, s.slug, s.number, `${s.scrub(text)}\n${mark}`);
     if (!posted.ok) throw new (lazy().state.SetupFault)(`the reply could not be posted: ${posted.detail}`, where);
     all.push({ id: posted.id, login: me, body: mark });
+  };
+}
+
+// -> the newest of `answers` (comments of one read, oldest first) that already holds a carried reply (`REPLY.carried` of any
+// answer word, plus the texts of `extraCarried`, which Accept gives its accepted reply): an answer whose carrying-out a kill
+// cut off between its reply and its move (or one an earlier release carried out). It is carried out again, whatever was
+// posted since; null when there is none. A refusal, a superseded or already-answered reply, or an unusable, edited or
+// not-admin reply never marks one: the question was never answered.
+function interruptedCarry(s, all, mine, answers, extraCarried = []) {
+  const repoName = s.slug.split('/')[1];
+  const carried = new Set([...Object.keys(WORDS).map((w) => REPLY.carried(w)), ...extraCarried].map((t) => s.scrub(t)));
+  const holds = (c) => {
+    const mark = replyMarker(repoName, s.number, `c${c.id}`);
+    return all.some((e) => {
+      if (!mine(e.login)) return false;
+      const lines = String(e.body).split(/\r?\n/);
+      return lines.includes(mark) && carried.has(lines.filter((l) => l !== mark).join('\n'));
+    });
+  };
+  for (let i = answers.length - 1; i >= 0; i--) if (holds(answers[i])) return answers[i];
+  return null;
+}
+
+// -> the reply key of a refusal of `c`, `again` being the read's interrupted carry (or null): `c{id}`, or `c{id}-refused`
+// for an interrupted carry, whose `c{id}` already holds the carried reply that a kill cut off before its move.
+const refusalKey = (c, again) => (again && again.id === c.id ? `c${c.id}-refused` : `c${c.id}`);
+
+// -> the replies to the other answers of a read, `found` (oldest first) being its answers and `at` the one carried out:
+// `superseded` tells each older one a later answer replaced it, `already` tells each newer one (only after an interrupted
+// carry) that the question was answered.
+function otherReplies(reply, found, at) {
+  return {
+    superseded: () => { for (const o of found.slice(0, at)) reply(`c${o.c.id}`, REPLY.superseded); },
+    already: () => { for (const n of found.slice(at + 1)) reply(`c${n.c.id}`, REPLY.already); },
   };
 }
 
@@ -265,8 +316,9 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
   const remote = pulls.branchHead(s.github, s.slug, cp.branch);
   const ours = remote !== cp.commit && typeof cp.updating === 'string' && remote === cp.updating;
   if (remote !== cp.commit && !ours) {
-    // never carried out, whatever later pass reads it: the answer is used up with one reply saying why, and the hold stays
-    // open, so a later stop or change is read (lastAnswer moves past this comment only, not past later ones of the read)
+    // never carried out, whatever later pass reads it: the answer is used up with one reply saying why, the older answers
+    // of the read are replied to as superseded, and the hold stays open for another answer (lastAnswer moves past this
+    // comment; an answer of the read newer than it, after an interrupted carry, is read on the next pass)
     const why = 'the branch moved on GitHub since the facts were checked, and not by the engine';
     refuse(REPLY.notCarried(why, takesLine(cp.question.offers)));
     state.put(s, { lastAnswer: self });
@@ -336,36 +388,38 @@ async function carry(s, cp, { tripBack, materialOf }) {
   const batch = answerBatch(all, cp, mine);
   const reply = replier(s, all, mine, where);
   const { offers } = cp.question;
-  let seen = null;
-  for (let i = 0; i < batch.length; i++) {
-    const c = batch[i];
+  const found = []; // the read's answers, oldest first: the newest is carried out
+  for (const c of batch) {
     const parsed = readComment(s.github, s.slug, c, offers);
-    if (parsed.kind !== 'none') {
-      if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
-      else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
-      else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
-      else {
-        if (await state.stopped(s.signal)) return state.interruptedEnd(s);
-        // the reply, and one to each later answer of the same read (the first one won): posted by the word's own path
-        // once its work can no longer fault, before its move
-        const replied = () => {
-          reply(`c${c.id}`, REPLY.carried(parsed.word));
-          for (const later of batch.slice(i + 1)) if (parseAnswer(later.body, offers).kind !== 'none') reply(`c${later.id}`, REPLY.already);
-        };
-        // past the newest comment of the read: the later answers in it were replied to as "already answered" by replied()
-        const id = batch[batch.length - 1].id;
-        const fresh = checkpoint.readCheckpoint(s.itemDir);
-        const refuse = (text) => reply(`c${c.id}`, text);
-        const opts = { id, self: c.id, note: parsed.note, where, tripBack, materialOf, replied, refuse };
-        if (parsed.word === 'stop') { replied(); s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }); }
-        if (parsed.word === 'change') return carryChange(s, fresh, opts);
-        return carryMerge(s, fresh, opts);
-      }
-    }
-    seen = c.id;
+    if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
+    else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
+    else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
+    else if (parsed.kind === 'answer') found.push({ c, parsed });
   }
-  if (seen !== null) state.put(s, { lastAnswer: seen });
-  return heldOut();
+  if (found.length === 0) {
+    if (batch.length > 0) state.put(s, { lastAnswer: batch[batch.length - 1].id });
+    return heldOut();
+  }
+  if (await state.stopped(s.signal)) return state.interruptedEnd(s);
+  // the newest answer, unless a kill cut off one already being carried out: that one keeps its reply and is carried out again
+  const again = interruptedCarry(s, all, mine, found.map((f) => f.c));
+  const at = again ? found.findIndex((f) => f.c === again) : found.length - 1;
+  const { c, parsed } = found[at];
+  const { superseded, already } = otherReplies(reply, found, at);
+  // the reply, and one to each other answer of the same read: posted by the word's own path once its work can no longer
+  // fault, before its move
+  const replied = () => { reply(`c${c.id}`, REPLY.carried(parsed.word)); superseded(); already(); };
+  // past the newest comment of the read, for replied(): the other answers in it were replied to by it
+  const id = batch[batch.length - 1].id;
+  const fresh = checkpoint.readCheckpoint(s.itemDir);
+  // a refusal leaves the question open: the newer answers are not replied to, and lastAnswer at this one reads them next.
+  // An interrupted carry's answer already holds its carried reply under `c{id}`, which would swallow the refusal, so the
+  // refusal of its re-run takes its own key and is posted beside it.
+  const refuse = (text) => { reply(refusalKey(c, again), text); superseded(); };
+  const opts = { id, self: c.id, note: parsed.note, where, tripBack, materialOf, replied, refuse };
+  if (parsed.word === 'stop') { replied(); s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }); }
+  if (parsed.word === 'change') return carryChange(s, fresh, opts);
+  return carryMerge(s, fresh, opts);
 }
 
 // After a question was answered and none is pending: each later `/answer` (any author but the engine) gets one
@@ -389,4 +443,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, engineOf, replier, decidedEvent };
+module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies, refusalKey };
