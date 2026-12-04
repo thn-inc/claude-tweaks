@@ -30,6 +30,10 @@ A suite, or a test with subtests, shows `✖` whenever a child fails. Count that
 - **Spec.** The parent has its own entry in the `✖ failing tests:` section. Failing leaves take their own listings first. A name still listed after that vouches for the parents carrying that name. With none left, every such parent's failure is inherited. With exactly one per parent, each parent's failure is its own. Any other number is ambiguous, and the tree is no evidence.
 - **TAP.** Read only the point's own top-level `failureType` key inside its YAML block. `failureType: 'subtestsFailed'` means the failure is inherited. `failingTestsByFile` still lists such a parent beside its failing children; a caller that counts or names tests passes `ownOnly: true` (#3723, `baselineAdjudicated.attributedTests`), or an inherited parent inflates the count and gets quoted as a test of its own.
 
+### A failing `# TODO` or `# SKIP` point is not a failure
+
+Node 20 and 22's spec reporter print a failing `todo` test as `✖ name (12.3ms) # TODO …`, followed by its error body, the same shape as a real failure. A skipped one prints `# SKIP` the same way. Node counts them under `ℹ todo` and `ℹ skipped`, never `ℹ fail`. A spec line whose name ends with the ` (Nms)` duration and then ` # TODO` or ` # SKIP` is a directive point. Its body lines belong to it, and it is never a failure block. #6582's engine failing-output collector (`plugin/bin/lib/engine/failing-output.js`, `specHeadKind`) read one as a failure until review caught it: the build's fixtures came from the local Node 24 only, and CI runs Node 20. Take spec fixtures from every Node version CI runs.
+
 ### A TAP point's YAML block is data
 
 The lines between a point's `---` and `...`, indented two spaces deeper than the point, belong to that point. An assertion's expected or actual text can contain `not ok …` or `failureType:` lines. Skip the block when reading test points, and read only the one top-level key you need from it.

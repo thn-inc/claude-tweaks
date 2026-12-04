@@ -2,11 +2,11 @@
 
 | # | Phase | Item | Status | Resolution |
 |---|-------|------|--------|------------|
-| 1 | build | SDD ruling — Re-collected composed text skips its own tail: ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | open | — |
-| 2 | build | SDD ruling — Node-20 spec parent kept (superseded by the next ruling): ratify or reverse at the Review Console (staged/sdd-ruling-2.md) | open | — |
-| 3 | build | SDD ruling — Spec parent with only "N subtest(s) failed" dropped: ratify or reverse at the Review Console (staged/sdd-ruling-3.md) | open | — |
-| 4 | build | SDD ruling — Cut-mark loss on re-compose fixed in round 2: ratify or reverse at the Review Console (staged/sdd-ruling-4.md) | open | — |
-| 5 | build | SDD ruling — AC1 "once each" judged on AC1's own fixture: ratify or reverse at the Review Console (staged/sdd-ruling-5.md) | open | — |
+| 1 | build | SDD ruling — Re-collected composed text skips its own tail: ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | accepted | ratified at Review Console — it keeps the plan's own 'composing twice loses nothing' invariant without double-counting, and a test pins it |
+| 2 | build | SDD ruling — Node-20 spec parent kept (superseded by the next ruling): ratify or reverse at the Review Console (staged/sdd-ruling-2.md) | accepted | ratified at Review Console — superseded by ruling 3 (the subtest-only parent is dropped); kept as the audit of the earlier call |
+| 3 | build | SDD ruling — Spec parent with only "N subtest(s) failed" dropped: ratify or reverse at the Review Console (staged/sdd-ruling-3.md) | accepted | ratified at Review Console — the spec's Deliverable 1 asks for failure blocks with their assertions, and such a parent carries none |
+| 4 | build | SDD ruling — Cut-mark loss on re-compose fixed in round 2: ratify or reverse at the Review Console (staged/sdd-ruling-4.md) | accepted | ratified at Review Console — Task 3's material cut re-composes a composed failing-output, so the fix is load-bearing and sits in this task's module |
+| 5 | build | SDD ruling — AC1 "once each" judged on AC1's own fixture: ratify or reverse at the Review Console (staged/sdd-ruling-5.md) | accepted | ratified at Review Console — AC1's fixture holds both printings of each failure in the first megabyte, and Task 2's AC1.1 test asserts once-each over the whole output |
 | 6 | build | SDD ruling (procedural) carried as audit, not staged: Fix-wave residuals got one targeted fix dispatch | observation | — |
 | 7 | build | Outside this diff: tests/statusline.test.js "originUrlFromConfig: an [includeIf] after the local origin (git answers the included url) defers to git" fails on this machine at base 574219b too (tests 211 / pass 210 / fail 1) — pre-existing, likely host git config; route to the digest at wrap-up | observation | — |
 | 8 | review/architecture | Review 3e (low) plugin/bin/lib/engine/worker.js:863 — the keeper's `[cut: …]`-headed text passed as the tail would put two overlapping cut headers in the composed material | accepted | Don't fix — false positive: when the output was cut the composed tail is always shorter than the kept text, so the keeper header is never reached (tiebreak 0905dcf1f51a read the same lines); the missing explanation is fixed by the 3g comment at worker.js:864 |
