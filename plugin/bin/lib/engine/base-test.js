@@ -24,7 +24,8 @@ function failingLines(output, max = 3) {
   const out = [];
   for (const raw of String(output).split('\n')) {
     const line = raw.trim();
-    if (FAILING.test(line)) out.push(files.collapse(line, 160));
+    // the spec reporter's summary header `✖ failing tests:` is not a failing test
+    if (FAILING.test(line) && !line.endsWith(':')) out.push(files.collapse(line, 160));
     if (out.length >= max) break;
   }
   return out;

@@ -26,6 +26,9 @@ test('failingLines picks not ok and ✖ lines, trimmed, at most max', () => {
   assert.deepStrictEqual(bt.failingLines('not okay x\n✖x\nnot ok-1\n  not ok 7\n'), ['not ok 7']);
   assert.deepStrictEqual(bt.failingLines('not ok 1\nnot ok 2\n', 1), ['not ok 1']);
   assert.strictEqual(bt.failingLines(`not ok ${'x'.repeat(400)}`)[0].length, 160);
+  // the spec reporter's summary header is not a failing test (a trailing space or indent does not hide it)
+  assert.deepStrictEqual(bt.failingLines('✖ failing tests:\n\n  ✖ a test (2ms)\n'), ['✖ a test (2ms)']);
+  assert.deepStrictEqual(bt.failingLines('  ✖ failing tests: \n'), []);
 });
 
 test('record and lookup round trip by the whole key; any part changed misses', () => {

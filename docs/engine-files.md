@@ -12,7 +12,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `allowance.json` | In the engine's folder | cc-router's agent | the engine, only when it runs without cc-router; a file with no `reserve` fails its validator, while the engine's reader treats an invalid or missing file as no file |
 | `weights.json` | In the engine's folder | the maintainer | `engine report`, the one place points are worked out from events; and `tools/engine-baseline.js` once at setup, which weighs the baseline with the same weights through `baseline.js`'s `pointsOf` (a test pins that no other module reads it, #6394) |
 | `baseline.json` | In the engine's folder | setup, once | `engine report` |
-| `base-tests.json` | In the engine's folder; the Test step's base verdicts, `{v, entries}`: each entry is one run of the base commit's test command, keyed by repository, base commit, command and engine version, so a later failure on the same base starts no run | the engine | the engine |
+| `base-tests.json` | In the engine's folder; the Test step's base verdicts, `{v, entries}`: each entry, `{repo, base, command, version, outcome, lines, at}`, is one run of the base commit's test command (at most 20 entries per repository, the oldest dropped), keyed by repository, base commit, command and engine version, so a later failure on the same base starts no run | the engine | the engine |
 | `period.json` | In the engine's folder; `engine period` answers and the keep phase | `engine period`, through `period.js` | `engine period`; `engine report`; the old merge check |
 | `merge-check-verdicts.json` | In the engine's folder; the one-time old merge check, appended | the old merge check, through `period.js`'s `appendVerdicts` | `engine report` |
 | `admission-comparison.json` | In the engine's folder; the two admissions compared before `keep` | `engine period keep`, through `period.js` | `engine period`; `engine report` |
@@ -41,7 +41,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `handoff-card.txt` | In the item's folder | the engine | the engine |
 | `admit.json` | In the item's folder; what admit read: title, body, key files, the convention documents, the card | the engine | the engine |
 | `material.json` | In the item's folder; the next worker step's material | the engine | the engine |
-| `items/{item}/base-test.out` | In the item's folder; the output of the last base run, the test command run on the item's base commit after Test failed | the engine | a person |
+| `base-test.out` | In the item's folder; the output of the last base run, the test command run on the item's base commit after Test failed | the engine | a person |
 | `work/` | In the item's folder; the working copy. A worker writes its card to `HANDOFF-CARD.txt` at the root of it (the engine copies it to `handoff-card.txt` and never stages it) | the engine, and a worker for the card | the engine |
 | `findings.json` | In the item's folder; the text is the reviewer's, written by the engine; also carries `pass`, the worker whose reply it holds | the engine | the engine (Review, and Merge's fact no serious finding open) |
 | `workers/` | In the item's folder; the workers' output | the engine | the engine |

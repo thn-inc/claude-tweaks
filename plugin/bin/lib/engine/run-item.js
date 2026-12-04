@@ -66,13 +66,12 @@ const {
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
 const { modelWords, highestAsk } = require('./holds');
+const pulls = require('./pulls');
 const { codeSpan } = require('./files'); // a file name in a question: GitHub links nothing in a code span
 const merge = require('./merge');
-const pulls = require('./pulls');
 const answers = require('./answers');
 
-const files = require('./files');
-const { collapse, faultText } = files;
+const { collapse, faultText, engineVersion } = require('./files');
 const findings = require('./findings');
 const { readStep, replyText, runReview } = require('./review');
 const { redactOrWithhold } = require('../walkthrough/redact');
@@ -554,7 +553,7 @@ async function updateFromMain(s, cp) {
   const r = workspace.updateFromBase({ ...at(s), branch: cp.branch, baseRef: s.github.defaultBranch(s.slug), beforePush: (c) => put(s, { updating: c }) });
   if (r.state === 'current') { put(s, { updating: null }); return null; }
   if (r.state === 'conflict') {
-    put(s, { baseRed: null });
+    put(s, { baseRed: null }); // conflictTrip's third-trip hold leaves baseRed set (hold clears nothing); tripBack alone clears it
     return { end: merge.conflictTrip(s, checkpoint.readCheckpoint(s.itemDir), { files: r.files, where: AFFECTED, tripBack, materialOf }) };
   }
   if (r.pushed !== true) return { end: waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, AFFECTED, { suffix: PUSH_REFUSED_SUFFIX }) };
@@ -567,6 +566,8 @@ async function testPhase(s, cp) {
   const held = await accountFor(s, cp, AFFECTED);
   if (held) return held;
   if (cp.baseRed) {
+    // a pause or a restart asked while the item waited on a red base: no fetch, merge or push
+    if (await stopped(s.signal)) return interruptedEnd(s);
     const up = await updateFromMain(s, cp);
     if (up) return up.end;
     cp = checkpoint.readCheckpoint(s.itemDir);
@@ -603,7 +604,7 @@ async function testPhase(s, cp) {
     if (typeof cp.base !== 'string') return trip();
     // the item's tests failed: the same command on the base says whether the failure is the item's or the setup's (#6572)
     const command = baseTest.baselineCommand(admitted.projectCard);
-    const c = await baseTest.compareWithBase(s, cp, { tree, command, version: files.engineVersion(), testCtx, runTestCommand: s.deps.runTestCommand });
+    const c = await baseTest.compareWithBase(s, cp, { tree, command, version: engineVersion(), testCtx, runTestCommand: s.deps.runTestCommand });
     if (c.verdict === 'green') return trip();
     if (c.verdict === 'interrupted') return interruptedMove(c.reason);
     if (c.verdict === 'setup') {
@@ -614,11 +615,13 @@ async function testPhase(s, cp) {
       return waitSetup(s, c.detail, AFFECTED);
     }
     put(s, { engine: null, baseRed: { base: cp.base, command } });
-    const text = `the base ${cp.base.slice(0, 7)} fails ${command} on this machine too (${c.lines.join('; ') || 'no failing test line in its output'}), so the failure is the setup's, not the item's; no trip was counted`;
+    // the verdict leads and the failing lines follow it in the suffix, which the event never cuts; the command is in baseRed and on the card
+    const text = `the base ${cp.base.slice(0, 7)} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted`;
+    const failing = ` · failing: ${c.lines.join('; ') || 'no failing test line in its output'}`;
     // the output file is this item's and written only by a run; a verdict read from the cache (shared by every item of the engine folder) has none here
     const suffix = c.ran
-      ? ` · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again`
-      : ` · this verdict came from ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again`;
+      ? `${failing} · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again`
+      : `${failing} · this verdict came from ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again`;
     return waitSetup(s, text, AFFECTED, { suffix });
   }
   mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}) }, { kind: 'finished', ...base, outcome: 'passed', ms });

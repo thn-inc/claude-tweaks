@@ -1717,6 +1717,32 @@ test('AC1: a red base counts no trip', async (t) => {
   assert.ok(!w.lines.some((l) => l.includes('the working copy was')), w.lines.join(' | '));
 });
 
+test('the red-base wait with this repo\'s real baseline command keeps the setup-not-item clause and all three failing lines in the event', async (t) => {
+  const w = world(t);
+  const realCommand = 'npm test -- --full --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt';
+  assert.ok(readText(path.join(__dirname, '..', '..', '..', '.claude-tweaks', 'project-card.yml')).includes(`baseline: ${realCommand}`), 'the literal is the repo card\'s own');
+  const f = w.files.get(CARD_FILE);
+  f.text = f.text.replace(/^(\s*)affected: npm test.*$/m, `$1affected: npm test\n$1baseline: ${realCommand}`);
+  const lines = [
+    'not ok 3 - a base run fails the same way here as it did on the item, in a long named test of its own',
+    '✖ the second failing test has a long name too, so a long command never leaves it room (12ms)',
+    'not ok 9 - a third failing line, as long as the others, of the same suite',
+  ];
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut(`ok 2\n${lines.join('\n')}\nnot ok 10 - a fourth\n`));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  const wait = waitingEvents(w).find((e) => e.station === 'test' && e.step === 'affected');
+  assert.ok(wait.text.includes(w.cp().base.slice(0, 7)), wait.text);
+  assert.ok(wait.text.includes("so the failure is the setup's, not the item's; no trip was counted"), wait.text);
+  for (const line of lines) assert.ok(wait.text.includes(line), `${line}\n${wait.text}`);
+  assert.ok(!wait.text.includes('a fourth') && wait.text.includes('base-test.out'), wait.text);
+  assert.strictEqual(w.cp().baseRed.command, realCommand);
+  const printed = w.lines.find((l) => l.includes('waiting (setup)'));
+  assert.ok(printed.includes("so the failure is the setup's, not the item's") && printed.includes(lines[0]), printed);
+});
+
 test('AC2: a green base trips back as today', async (t) => {
   const w = world(t);
   w.queue.push(edit('v1'), edit('v2'));
@@ -1913,8 +1939,8 @@ test('a wait whose suffix names two long engine folder paths keeps the sentence 
     fs.mkdirSync(dir, { recursive: true });
     const lines = [];
     const s = makeState({ ctx: { ...wide.ctx(), dir }, deps: { print: (l) => lines.push(l) }, signal: undefined });
-    const text = "the base abc1234 fails npm test on this machine too (not ok 1 - first; ✖ second), so the failure is the setup's, not the item's; no trip was counted";
-    const suffix = ` · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(dir)}; remove that entry to test the base again`;
+    const text = "the base abc1234 fails on this machine too, so the failure is the setup's, not the item's; no trip was counted";
+    const suffix = ` · failing: not ok 1 - first; ✖ second · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(dir)}; remove that entry to test the base again`;
     const r = waitFor(s, 'setup', text, { where: { station: 'test', step: 'affected' }, suffix });
     assert.ok(r.text.includes('abc1234') && r.text.includes('not ok 1 - first'), `${folder}: ${r.text}`);
     assert.ok(!r.text.includes(dir) && r.text.includes(path.join('<engine folder>', 'base-tests.json')), `${folder}: ${r.text}`);
@@ -2010,6 +2036,34 @@ test('AC8: an update that conflicts takes the conflict trip', async (t) => {
   assert.strictEqual(cp.baseRed, null);
   assert.strictEqual(cp.roundTrips, 1);
   assert.deepStrictEqual([cp.last.station, cp.last.step], ['build', 'implement']);
+});
+
+test('a stop requested while the item waits on a red base starts no fetch, merge or push, and ends interrupted', async (t) => {
+  const w = await redBaseWait(t);
+  trunkCommit(w, 't.txt', 'from main\n');
+  const before = w.cp();
+  const pushesBefore = w.pushes.length;
+  const gitCalls = [];
+  const real = w.exec;
+  w.exec = (file, args, o) => { if (file === 'git') gitCalls.push(args); return real(file, args, o); };
+  const ctl = new AbortController();
+  const r = await go(w, { signal: ctl.signal, deps: { beforeStep: (s, cp) => { if (checkpoint.phaseOf(cp) === 'test') ctl.abort('pause'); return null; } } });
+  assert.deepStrictEqual([r.end, r.reason], ['interrupted', 'pause'], JSON.stringify(r));
+  assert.strictEqual(w.pushes.length, pushesBefore);
+  assert.ok(!gitCalls.some((a) => a.includes('fetch') || a.includes('merge')), JSON.stringify(gitCalls));
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.commit, cp.base, cp.updating], [before.commit, before.base, before.updating]);
+  assert.ok(cp.baseRed);
+});
+
+test('a conflict after a red base on the last trip holds, and the hold leaves no baseRed behind', async (t) => {
+  const w = await redBaseWait(t);
+  const cpNow = w.cp();
+  checkpoint.writeCheckpoint(w.itemDir, checkpoint.bump(cpNow, { roundTrips: 2 }), w.ctx().now);
+  trunkCommit(w, 'src/a.js', 'the same place, another way\n');
+  const r = await goTest(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back'], JSON.stringify(r));
+  assert.strictEqual(w.cp().baseRed, null);
 });
 
 test('a kill between beforePush and the push merges again and pushes once', async (t) => {
