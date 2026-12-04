@@ -11,6 +11,7 @@ const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const { runItem, sweepLeftovers } = require(path.join(LIB, 'engine', 'run-item'));
 const { cut } = require('./cut-text');
+const { pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
 const { world, runWith, cardText, goodIssue, SLUG, SKILL_DOC, START } = require('./engine-world');
 
 const BASE_TEXT = 'module.exports = 1;\n';
@@ -705,10 +706,10 @@ test('the text of a waiting and of a held event holds no path of this machine', 
   w.queue.push({ ...edit(), card: cardText('gap', { open: `Is ${w.dir}/x right?` }) });
   await go(w);
   const held = w.events().find((e) => e.kind === 'held');
-  // run-item.js's gapFound cuts the line at 400 before the scrubber: a path that line cuts mid-way is dropped whole, leaving "...".
+  // run-item.js's gapFound cuts the line at 400 (a literal here) and the event scrubber runs over the cut text: a path the cut
+  // leaves whole becomes <engine folder>/x, one it cuts mid-way is dropped whole.
   const found = `the worker met a gap it cannot settle: Is ${w.dir}/x right?`;
-  if (found.length <= 400) assert.ok(held.text.includes('<engine folder>/x') && !held.text.includes(w.dir), held.text);
-  else assert.ok(held.text.includes('the worker met a gap it cannot settle: Is ...') && !held.text.includes(w.dir), held.text);
+  assert.ok(held.text.includes(pathScrubber(w.dir)(cut(found, 400))) && !held.text.includes(w.dir), held.text);
   assert.ok(!w.cp().held.question.includes(w.dir));
 });
 
