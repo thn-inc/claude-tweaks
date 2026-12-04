@@ -50,7 +50,7 @@ const DESCRIPTIONS = new Set(Object.values(WORDS).flatMap((row) => Object.entrie
   .filter(([field, text]) => field !== 'usage' && typeof text === 'string')
   .flatMap(([, text]) => [text, ...text.split('\n')].map(collapseWs))));
 
-const takesNote =(word) => WORDS[word].usage.includes('<note>');
+const takesNote = (word) => WORDS[word].usage.includes('<note>');
 const isWord = (word) => Object.prototype.hasOwnProperty.call(WORDS, word);
 
 function parseAnswer(body, offers) {
