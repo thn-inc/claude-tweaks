@@ -44,7 +44,7 @@ if ((m = ep.match(/commits\\/([0-9a-f]{40})\\/pulls$/))) {
 else if (mode === 'skipped' && /issues\\/7\\/timeline\\?per_page=100$/.test(ep)) process.stdout.write(process.env.FAKE_GH_READY || '');
 else if (/pulls\\/7$/.test(ep)) out({ number: 7, mergeable_state: 'clean' });
 else if ((m = ep.match(/runs\\?head_sha=([0-9a-f]{40})/))) out({ workflow_runs: [{ id: 41, head_sha: m[1], status: 'completed', html_url: process.env.FAKE_GH_NO_RUN_URL ? undefined : 'https://example.test/runs/41', ...(mode === 'skipped' ? { conclusion: 'success', created_at: '2026-10-25T17:27:00Z' } : {}) }] });
-else if (/runs\\/41\\/jobs/.test(ep)) out({ jobs: (process.env.FAKE_GH_JOBS || 'test').split(',').map((name) => ({ id: name === 'test' ? 99 : 98, name, status: 'completed', conclusion: mode === 'skipped' ? 'skipped' : mode === 'red' &&!(process.env.FAKE_GH_GREEN || '').split(',').includes(name) ? 'failure' : 'success', started_at: '2026-10-25T17:27:00Z', completed_at: '2026-10-25T17:30:30Z', html_url: 'https://example.test/job/' + (name === 'test' ? 99 : 98) })) });
+else if (/runs\\/41\\/jobs/.test(ep)) out({ jobs: (process.env.FAKE_GH_JOBS || 'test').split(',').map((name) => ({ id: name === 'test' ? 99 : 98, name, status: 'completed', conclusion: mode === 'skipped' ? 'skipped' : mode === 'red' && !(process.env.FAKE_GH_GREEN || '').split(',').includes(name) ? 'failure' : 'success', started_at: '2026-10-25T17:27:00Z', completed_at: '2026-10-25T17:30:30Z', html_url: 'https://example.test/job/' + (name === 'test' ? 99 : 98) })) });
 else if (/jobs\\/(99|98)\\/logs$/.test(ep)) {
   const flagged = a.includes('--allow-escape-sequences');
   const logMode = process.env.FAKE_GH_LOG;
@@ -1069,6 +1069,19 @@ test('AC10.2: the same holds under localRuns "on-request" (#6607)', { skip: SKIP
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
   assert.ok(!fs.existsSync(marker), 'the suite must not run here');
   assert.match(res.stdout, NOT_NEEDED_LINE);
+  const entry = reportOf(r).ci[0];
+  assert.strictEqual(entry.used, true);
+  assert.strictEqual(entry.notNeeded, true);
+  assert.strictEqual(entry.conclusion, 'skipped');
+  assert.strictEqual(stampOf(r).source, 'ci');
+});
+
+test('a not-needed verdict for a run with no html_url prints the line without a url (#6607)', { skip: SKIP }, async () => {
+  const r = repoWith({ declExtra: SKIPPED });
+  const { env } = fakeGhEnv('skipped', '', { FAKE_GH_NO_RUN_URL: '1' });
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(path.join(tmpDir(), 'm'))], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /^CI: tests — not needed per test\.yml \/ test run 41 on HEAD \(skipped\)$/m);
 });
 
 test('under the key a draft PR still runs the suite here and names ci-job-skipped-on-draft (#6607)', { skip: SKIP }, async () => {
@@ -1118,5 +1131,5 @@ test('a not-needed verdict after an earlier counted pass exits 0 and prints no c
   assert.ok(!fs.existsSync(marker));
   assert.doesNotMatch(res2.stdout, /counts unparsed/);
   assert.match(res2.stdout, /\| tests \| pass \| [^|]* \| not needed: CI skipped the job \|/);
-  assert.strictEqual(Object.hasOwn(reportOf(r).checks.tests, 'countsFamily'), false);
+  assert.strictEqual(Object.hasOwn(reportOf(r).checks.tests, 'countsUnparsed'), false);
 });
