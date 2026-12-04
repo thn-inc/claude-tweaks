@@ -10,6 +10,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const { PUSH_REFUSED_SUFFIX } = require(path.join(LIB, 'engine', 'item-state'));
 const accept = require(path.join(LIB, 'engine', 'accept'));
+const { MAX_AGE_MS } = require(path.join(LIB, 'engine', 'allowance'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { PR, helds, decideds, replies, SUPERSEDED, isClaimWrite, isReopen, isRevertDelete, runOn, runOut, isMergeCall, TAKEN_OUT, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt, writeCp, run, answer, asked } = require('./accept-fixture');
 
@@ -269,7 +270,6 @@ test('AC4.1: a take-out note of 2,001 characters gets one reply and nothing else
 
 // ---- a take-out that cannot land ----
 
-const { MAX_AGE_MS } = require(path.join(LIB, 'engine', 'allowance'));
 const AGAIN_LINES = [
   '  /answer change <note>       have a build undo it, with your note',
   '  /answer accept              leave it in',
