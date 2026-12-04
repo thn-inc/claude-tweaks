@@ -128,6 +128,7 @@ function templateParts(templateName) {
 }
 
 // First index m in [from, to - pat.length] where `pat` occurs in `text`, else -1.
+// `to` is exclusive: the whole match must end before index `to`.
 function kmpFind(text, from, to, pat) {
   if (pat.length === 0) return from <= to ? from : -1;
   const fail = new Array(pat.length).fill(0);
@@ -152,7 +153,10 @@ function matchesJobTemplate(templateName, declared) {
   const last = parts[parts.length - 1];
   if (!declared.startsWith(first) || !declared.endsWith(last)) return false;
   // `next` is the earliest index the next literal part may start at: every
-  // expression before it consumes at least one character.
+  // expression before it consumes at least one character. `end` (exclusive,
+  // for kmpFind) stops one character short of where `last` starts, so the
+  // expression before `last` keeps at least one character too; the closing
+  // check makes the same reservation when no middle part moved `next`.
   let next = first.length + 1;
   const end = declared.length - last.length - 1;
   for (let i = 1; i < parts.length - 1; i++) {
@@ -161,6 +165,19 @@ function matchesJobTemplate(templateName, declared) {
     next = m + parts[i].length + 1;
   }
   return declared.length - last.length >= next;
+}
+
+// The ready-event bound of a not-needed verdict (#6607 Deliverable 4).
+// `timeline` is the timeline read's --jq output, one ready_for_review
+// created_at per line. No such event means the PR was never a draft, so any
+// run counts. Otherwise the run must be created at or after the latest event;
+// an unparseable stamp on either side is never a verdict.
+function createdAfterLastReady(timeline, runCreatedAt) {
+  const stamps = String(timeline).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => Date.parse(l));
+  if (stamps.length === 0) return true;
+  if (stamps.some(Number.isNaN)) return false;
+  const created = Date.parse(runCreatedAt);
+  return !Number.isNaN(created) && created >= Math.max(...stamps);
 }
 
 async function fetchCiVerdict({
@@ -270,19 +287,13 @@ async function fetchCiVerdict({
       if (!verdictPossible(run) || run.status !== 'completed' || run.conclusion !== 'success') return fallback('ci-job-skipped');
       // The skip counts only if the run was created after the PR last became
       // ready: a draft-time run skips jobs for the draft, not for being unneeded.
-      let readyAt = null;
+      let timeline;
       try {
-        const out = await gh(['api', `repos/{owner}/{repo}/issues/${Number(pr.number)}/timeline?per_page=100`, '--paginate', '--jq', '.[] | select(.event == "ready_for_review") | .created_at'], GH_BATCH_TIMEOUT_MS);
-        const stamps = String(out).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => Date.parse(l));
-        readyAt = stamps.length === 0 ? -Infinity : Math.max(...stamps);
+        timeline = await gh(['api', `repos/{owner}/{repo}/issues/${Number(pr.number)}/timeline?per_page=100`, '--paginate', '--jq', '.[] | select(.event == "ready_for_review") | .created_at'], GH_BATCH_TIMEOUT_MS);
       } catch {
         return fallback('ci-job-skipped-before-ready');
       }
-      if (Number.isNaN(readyAt)) return fallback('ci-job-skipped-before-ready');
-      if (readyAt !== -Infinity) {
-        const created = Date.parse(run.created_at);
-        if (Number.isNaN(created) || created < readyAt) return fallback('ci-job-skipped-before-ready');
-      }
+      if (!createdAfterLastReady(timeline, run.created_at)) return fallback('ci-job-skipped-before-ready');
       fs.writeFileSync(logPath, `CI run ${run.html_url || run.id} skipped job "${job.name}" as not needed.\n`);
       ci.used = true;
       ci.notNeeded = true;
