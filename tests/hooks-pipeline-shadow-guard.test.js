@@ -420,13 +420,17 @@ test('#4303: past the cwd cap, a lost target that names no pipelines segment is 
 // checkout's own `.claude-tweaks/pipelines/2026-x` is still denied.
 const ENGINE_SCRATCH_6577 = [];
 after(() => { for (const dir of ENGINE_SCRATCH_6577) fs.rmSync(dir, { recursive: true, force: true }); });
-test('#6577: past the cwd cap, a checkout under an engine .claude-tweaks is not itself a shadow segment', () => {
+function engineCheckout6577(subdirs = []) {
   const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-6577-')));
   ENGINE_SCRATCH_6577.push(scratch);
   const repo = path.join(scratch, '.claude-tweaks', 'engine', 'items', 'i', 'repo');
-  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(path.join(repo, ...subdirs), { recursive: true });
   fixtureGit(['-C', repo, 'init', '-q']);
   fixtureGit(['-C', repo, 'commit', '--allow-empty', '-m', 'init', '-q']);
+  return { scratch, repo };
+}
+test('#6577: past the cwd cap, a checkout under an engine .claude-tweaks is not itself a shadow segment', () => {
+  const { repo } = engineCheckout6577();
   assertAllowed(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p pipelines/2026-x`, repo), runDir: null, runState: null, cwd: repo }));
   assertDenied(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p .claude-tweaks/pipelines/2026-x`, repo), runDir: null, runState: null, cwd: repo }));
 });
@@ -437,12 +441,7 @@ test('#6577: past the cwd cap, a checkout under an engine .claude-tweaks is not 
 test('#6577: past the cwd cap, a checkout reached through a symlink is anchored too', {
   skip: process.platform === 'win32' && 'win32: symlink creation needs a privilege',
 }, () => {
-  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-6577-')));
-  ENGINE_SCRATCH_6577.push(scratch);
-  const repo = path.join(scratch, '.claude-tweaks', 'engine', 'items', 'i', 'repo');
-  fs.mkdirSync(repo, { recursive: true });
-  fixtureGit(['-C', repo, 'init', '-q']);
-  fixtureGit(['-C', repo, 'commit', '--allow-empty', '-m', 'init', '-q']);
+  const { scratch } = engineCheckout6577();
   // The link sits inside `.claude-tweaks`, so the spelled cwd still names it (a link above it would hide it).
   const link = path.join(scratch, '.claude-tweaks', 'lnk');
   fs.symlinkSync(path.join(scratch, '.claude-tweaks', 'engine', 'items'), link);
@@ -455,12 +454,7 @@ test('#6577: past the cwd cap, a checkout reached through a symlink is anchored 
 test('#6577: past the cwd cap, a link that changes depth finds no textual anchor and keeps the deny', {
   skip: process.platform === 'win32' && 'win32: symlink creation needs a privilege',
 }, () => {
-  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-6577-')));
-  ENGINE_SCRATCH_6577.push(scratch);
-  const repo = path.join(scratch, '.claude-tweaks', 'engine', 'items', 'i', 'repo');
-  fs.mkdirSync(path.join(repo, 'a', 'b', 'sub'), { recursive: true });
-  fixtureGit(['-C', repo, 'init', '-q']);
-  fixtureGit(['-C', repo, 'commit', '--allow-empty', '-m', 'init', '-q']);
+  const { scratch, repo } = engineCheckout6577(['a', 'b', 'sub']);
   // A link to repo/a/b: `lnk/sub` is two components below the root, one below the link.
   const link = path.join(scratch, '.claude-tweaks', 'lnk');
   fs.symlinkSync(path.join(repo, 'a', 'b'), link);
