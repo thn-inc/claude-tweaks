@@ -262,6 +262,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   const verdict = validateProjectCard(card);
   if (!verdict.ok) return setup(`the project card is not valid (${verdict.errors.map(oneLine).join('; ')})`);
   if (!AFFECTED.test(card.tests.affected)) return setup('tests.affected may hold only letters, digits and ._/:=-, in words one space apart');
+  if ('install' in card.tests && !AFFECTED.test(card.tests.install)) return setup('tests.install may hold only letters, digits and ._/:=-, in words one space apart');
 
   // The policy is read from main in the same moment as the card. `policy` handed in is the test seam; production passes none.
   let models;
