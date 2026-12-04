@@ -265,7 +265,7 @@
   },
   "skill:headless-worker-launch": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796382146270
+    "lastAuditedMs": 1796415718939
   },
   "skill:dispatch-queue-exclusion-addition": {
     "lastAuditedSha": null,
@@ -317,22 +317,42 @@
   },
   "skill:versioned-contract-release-fixture": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796161571346
+    "lastAuditedMs": 1796415717463
   },
   "skill:engine-crash-and-signal-tests": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796414794491
+    "lastAuditedMs": 1796415716063
   },
   "skill:engine-output-path-scrubbing": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796410513635
+    "lastAuditedMs": 1796415714465
   },
   "skill:engine-replay-harness": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796410514880
+    "lastAuditedMs": 1796415720198
   },
   "skill:engine-github-call-naming": {
     "lastAuditedSha": null,
     "lastAuditedMs": 1796414797446
+  },
+  "skill:.claude:regex-scan-linearity": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1796423661097
+  },
+  "skill:.claude:node-test-output-evidence": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1796423665319
+  },
+  "skill:.claude:headless-worker-launch": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1796423667038
+  },
+  "skill:.claude:parse-signal-discipline": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1796423668802
+  },
+  "skill:.claude:engine-crash-and-signal-tests": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1796423670549
   }
 }
