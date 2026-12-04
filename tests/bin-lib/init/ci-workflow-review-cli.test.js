@@ -471,10 +471,17 @@ test('a .github or .claude-tweaks that resolves to the checkout root itself is i
     const root = parentIsRootFixture(parent);
     const rootReal = fs.realpathSync.native(root);
     // The parent resolves to the root; a path under it resolves as if the
-    // parent segment were not there (what `parent -> .` does on disk).
+    // parent segment were not there (what `parent -> .` does on disk). The
+    // strip is anchored on the fixture root: the temporary folder may itself
+    // have a `.claude-tweaks` ancestor (the engine's), which must stay put.
     const realpath = (p) => {
       const s = String(p);
-      return s.endsWith(suffix) ? rootReal : fs.realpathSync.native(s.replace(suffix + path.sep, path.sep));
+      if (s === rootReal + suffix || s === root + suffix) return rootReal;
+      for (const base of [rootReal, root]) {
+        const prefix = base + suffix + path.sep;
+        if (s.startsWith(prefix)) return fs.realpathSync.native(base + path.sep + s.slice(prefix.length));
+      }
+      return fs.realpathSync.native(s);
     };
     assertParentIsRootReviewed(runInProcess(root, ['--drift', '--json'], { realpath }), parent);
   }
