@@ -6,10 +6,12 @@
 // back by the indent of its first line. Two formats are read:
 // - node's spec reporter: a `✖ <name>` line and the lines after it indented deeper (whitespace-only lines inside count
 //   when a deeper line follows). It is a block when a `test at <file>:<line>:<col>` line is just before it or it has at
-//   least one deeper line; so node 24's bare inline `✖` line and the `✖ failing tests:` heading are not blocks.
+//   least one deeper line; so node 24's bare inline `✖` line and the `✖ failing tests:` heading are not blocks. A block
+//   whose only deeper line is `N subtest(s) failed` (quoted or not; a parent of failed subtests) is dropped.
 // - TAP: a `not ok <n>` line (any indent) and the lines after it indented deeper (its YAML), possibly none. A block whose
 //   YAML holds `failureType: 'subtestsFailed'` (a parent of failed subtests) is dropped.
 // A block's file is its `test at` file or its TAP `location:` file without `:<line>:<col>`, else `(file not named)`.
+// A block the collector cuts to fit ends in a `[this block is cut]` line of its own.
 //
 // Dedup key: the sha1 of a block's lines without its `test at` line, a trailing ` (<number>ms)` removed from its first
 // line. A repeat is skipped, except that a repeat with a `test at` line upgrades a first copy without one: a kept copy is
@@ -17,12 +19,15 @@
 // `(file not named)` name replaced. At most 10,000 hashes are held; past that a block is counted without dedup.
 //
 // The collector also reads a composed text's own lines, so composing twice loses nothing: `[N more failed, in: a, b]` adds
-// N to `more` and its names; the `[failing tests: …]` line is skipped, and so is `[the last T of …]` with the T
-// characters of tail after it (failures already counted above it).
+// N to `more` and its names (a name holding ", " or starting with `"` is written as a JSON string); the
+// `[failing tests: …]` line is skipped, and so is `[the last T of M …]` with the T characters of tail after it (failures
+// already counted above it) — only after a `[failing tests: …]` line in the same input, only when T <= M, and at most
+// 4 * limit characters. A `(file not named)` name read back stays named: the blocks behind it were never seen here.
 //
 // Bounds: kept blocks total at most `limit` characters (text and file); a block found after that is counted in `more`
 // and its file named in `moreFiles` (unique, the first 20, each at most 200 characters). Each stream keeps its own
-// partial last line between feeds. `heldSize()` — kept blocks, the open block, partial lines, totals and names — never
+// partial last line between feeds; a partial line past its room keeps its head and drops the rest of that line up to its
+// newline. `heldSize()` — kept blocks, the open block, partial lines, totals and names — never
 // exceeds 2 * limit + 8000: the open block and the partial lines are cut to the room left.
 //
 // Composed (lines joined by "\n", at most `limit` characters):
@@ -45,7 +50,8 @@ const SUBTESTS_FAILED = /^\s*failureType: 'subtestsFailed'\s*$/;
 const TOTALS = /^(?:ℹ|#) (?:tests|pass|fail) \d{1,15}$/;
 const MORE_LINE = /^\[(\d{1,15}) more failed, in: (.*)\]$/;
 const HEADER_LINE = /^\[failing tests: \d+ failure block\(s\) from the whole output, each once\]$/;
-const TAIL_LINE = /^\[the last (\d{1,15}) of \d{1,15} characters of the output\]$/;
+const TAIL_LINE = /^\[the last (\d{1,15}) of (\d{1,15}) characters of the output\]$/;
+const SUBTESTS_LINE = /^'?\d+ subtests? failed'?$/;
 const MS = / \(\d+(?:\.\d+)?ms\)$/;
 
 const NO_FILE = '(file not named)';
@@ -70,6 +76,30 @@ function headOf(text, n) {
 }
 const nameOf = (file) => (file.length > MAX_NAME ? file.slice(-MAX_NAME) : file);
 
+// A more line's names: joined by ", ", a name holding ", " or starting with `"` written as a JSON string.
+const writeName = (name) => (name.includes(', ') || name.startsWith('"') ? JSON.stringify(name) : name);
+function readNames(list) {
+  const names = [];
+  let i = 0;
+  while (i < list.length) {
+    if (list[i] === '"') {
+      const m = /^"(?:[^"\\]|\\.)*"/.exec(list.slice(i));
+      if (m) {
+        try {
+          names.push(JSON.parse(m[0]));
+          i += m[0].length + 2; // the name and the ", " after it
+          continue;
+        } catch { /* not a JSON string: read it plainly */ }
+      }
+    }
+    const end = list.indexOf(', ', i);
+    const name = end === -1 ? list.slice(i) : list.slice(i, end);
+    if (name !== '') names.push(name);
+    i = end === -1 ? list.length : end + 2;
+  }
+  return names;
+}
+
 function createFailureCollector({ limit } = {}) {
   if (!Number.isInteger(limit) || limit <= 0) throw new TypeError('createFailureCollector needs a positive integer limit');
   const big = 2 * limit + 8000 - SMALL_PARTS;
@@ -79,12 +109,14 @@ function createFailureCollector({ limit } = {}) {
     more: 0,
     moreFiles: [],
     unnamedMore: 0, // overflowed blocks with no file, behind the one `(file not named)` name
+    unnamedRead: false, // a `(file not named)` name read from a composed more line: it stays
     totals: [],
     seen: new Map(), // key -> { kept, hasFile }
     open: null,
     testAt: null, // { line, file }: the line just before, when it was a `test at` line
+    sawHeader: false, // a composed `[failing tests: …]` line was read: a tail line after it may skip its tail
     skip: 0, // characters of a composed text's tail still to skip
-    carries: new Map(), // stream -> partial last line
+    carries: new Map(), // stream -> { text, cut }: the partial last line, and whether its rest is being dropped
     carried: 0, // the carries' total length
   };
 
@@ -129,6 +161,7 @@ function createFailureCollector({ limit } = {}) {
       pendingHash: null,
       hash,
       body: 0,
+      subtestsOnly: false, // a spec block whose one deeper line so far is `N subtest(s) failed`
       dropped: false,
       cut: false,
       room: limit - st.kept + replaceable,
@@ -154,6 +187,7 @@ function createFailureCollector({ limit } = {}) {
       o.pending = '';
       appendText(st, o, pending);
     }
+    o.subtestsOnly = o.kind === 'spec' && o.body === 0 && SUBTESTS_LINE.test(line.trim());
     o.body += 1;
     o.hash.update(ded + '\n');
     if (o.kind === 'tap') {
@@ -169,7 +203,7 @@ function createFailureCollector({ limit } = {}) {
   function closeOpen(st) {
     const o = st.open;
     st.open = null;
-    if (!o || o.dropped) return;
+    if (!o || o.dropped || o.subtestsOnly) return;
     if (o.kind === 'spec' && !o.testAt && o.body === 0) return;
     const key = o.hash.digest('hex');
     const hasFile = o.file !== null;
@@ -181,7 +215,7 @@ function createFailureCollector({ limit } = {}) {
       entry.hasFile = true;
       if (!entry.kept) {
         st.unnamedMore = Math.max(0, st.unnamedMore - 1);
-        if (st.unnamedMore === 0) st.moreFiles = st.moreFiles.filter((n) => n !== NO_FILE);
+        if (st.unnamedMore === 0 && !st.unnamedRead) st.moreFiles = st.moreFiles.filter((n) => n !== NO_FILE);
         addName(st, file);
         return;
       }
@@ -191,7 +225,7 @@ function createFailureCollector({ limit } = {}) {
         st.blocks[i] = fresh;
         st.kept += fresh.size - old.size;
       } else if (st.blocks.length === 1) {
-        st.blocks[0] = cutToLimit(fresh);
+        st.blocks[0] = cutToLimit(fresh, o.cut);
         st.kept = st.blocks[0].size;
       } else {
         st.blocks.splice(i, 1);
@@ -207,16 +241,17 @@ function createFailureCollector({ limit } = {}) {
       st.kept += fresh.size;
       kept = true;
     } else if (st.blocks.length === 0) {
-      st.blocks.push(cutToLimit(fresh));
+      st.blocks.push(cutToLimit(fresh, o.cut));
       st.kept = st.blocks[0].size;
       kept = true;
     } else overflow(st, file);
     if (st.seen.size < MAX_SEEN) st.seen.set(key, { kept, hasFile });
   }
 
-  function cutToLimit(b) {
-    if (b.size <= limit) return b;
-    const text = headOf(b.text, limit - b.file.length);
+  // A block kept although it was cut (`wasCut`) or is over the limit: its head within the limit, then a cut line.
+  function cutToLimit(b, wasCut) {
+    if (!wasCut && b.size <= limit) return b;
+    const text = `${headOf(b.text, limit - b.file.length - CUT_MARK.length - 1)}\n${CUT_MARK}`;
     return { ...b, text, size: text.length + b.file.length };
   }
 
@@ -244,12 +279,22 @@ function createFailureCollector({ limit } = {}) {
       const more = MORE_LINE.exec(end);
       if (more) {
         st.more += Number(more[1]);
-        for (const n of more[2].split(', ')) if (n !== '') addName(st, nameOf(n));
+        for (const n of readNames(more[2])) {
+          if (n === NO_FILE) st.unnamedRead = true;
+          addName(st, nameOf(n));
+        }
+        return;
+      }
+      if (HEADER_LINE.test(end)) {
+        st.sawHeader = true;
         return;
       }
       const tail = TAIL_LINE.exec(end);
-      if (tail) st.skip = Number(tail[1]);
-      if (tail || HEADER_LINE.test(end)) return;
+      if (tail) {
+        const t = Number(tail[1]);
+        if (st.sawHeader && t <= Number(tail[2])) st.skip = Math.min(t, 4 * limit);
+        return;
+      }
     }
     if (first === 'ℹ' || first === '#') {
       const end = line.trimEnd();
@@ -273,21 +318,27 @@ function createFailureCollector({ limit } = {}) {
   function feed(chunk, stream = 'out') {
     const text = String(chunk);
     if (text === '') return;
-    let carry = s.carries.get(stream) || '';
+    const held = s.carries.get(stream);
+    let carry = held ? held.text : '';
+    let cut = held ? held.cut : false;
     s.carried -= carry.length;
     s.carries.delete(stream);
     let start = 0;
     let nl;
     while ((nl = text.indexOf('\n', start)) !== -1) {
-      onLine(s, carry + text.slice(start, nl));
+      onLine(s, cut ? carry : carry + text.slice(start, nl));
       carry = '';
+      cut = false;
       start = nl + 1;
     }
-    carry += text.slice(start);
+    if (!cut) carry += text.slice(start);
     const room = Math.max(0, Math.min(limit, big - s.kept - openSize(s) - s.carried));
-    if (carry.length > room) carry = headOf(carry, room);
-    if (carry !== '') {
-      s.carries.set(stream, carry);
+    if (carry.length > room) {
+      carry = headOf(carry, room);
+      cut = true;
+    }
+    if (carry !== '' || cut) {
+      s.carries.set(stream, { text: carry, cut });
       s.carried += carry.length;
     }
   }
@@ -305,7 +356,7 @@ function createFailureCollector({ limit } = {}) {
       carries: new Map(),
       carried: 0,
     };
-    for (const carry of s.carries.values()) onLine(t, carry);
+    for (const carry of s.carries.values()) if (carry.text !== '') onLine(t, carry.text);
     closeOpen(t);
     return {
       blocks: t.blocks.map(({ text, file }) => ({ text, file })),
@@ -327,7 +378,7 @@ function createFailureCollector({ limit } = {}) {
 }
 
 const headerLine = (kept) => `[failing tests: ${kept} failure block(s) from the whole output, each once]`;
-const moreLineOf = (count, names) => `[${count} more failed, in: ${names.join(', ')}]`;
+const moreLineOf = (count, names) => `[${count} more failed, in: ${names.map(writeName).join(', ')}]`;
 const tailLine = (t, total) => `[the last ${t} of ${total} characters of the output]`;
 
 function composeFailingOutput(collected, { tail = '', total, limit }) {
@@ -352,7 +403,8 @@ function composeFailingOutput(collected, { tail = '', total, limit }) {
       room -= cost;
     }
     if (kept.length === 0 && blocks.length > 0 && room - 1 > CUT_MARK.length + 1) {
-      kept.push(`${headOf(blocks[0].text, room - 1 - CUT_MARK.length - 1)}\n${CUT_MARK}`);
+      const text = blocks[0].text.endsWith(`\n${CUT_MARK}`) ? blocks[0].text.slice(0, -CUT_MARK.length - 1) : blocks[0].text;
+      kept.push(`${headOf(text, room - 1 - CUT_MARK.length - 1)}\n${CUT_MARK}`);
       i = 1;
     }
     return { kept, over: blocks.slice(i) };

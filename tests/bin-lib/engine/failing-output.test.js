@@ -244,3 +244,65 @@ test('the tail is omitted when fewer than 200 characters are left', () => {
   assert.ok(kept.length <= 1000);
   assert.match(kept, /\n\[the last (\d+) of 5000 characters of the output\]\ny+$/);
 });
+
+test('a block the collector cut is marked cut even when a long file name makes it fit the composed room', () => {
+  const file = `/home/runner/work/claude-tweaks/claude-tweaks/tests/${'deeply-nested-fixtures/'.repeat(5)}raw-markdown-read.test.js`;
+  assert.ok(file.length >= 180, String(file.length));
+  const text = ['not ok 1 - huge', '  ---', `  location: '${file}:4:1'`, '  error: |-',
+    ...Array.from({ length: 400 }, (_, k) => `    e${k} ${'e'.repeat(100)}`), '  ...', '1..1', '# tests 1', '# pass 0', '# fail 1', ''].join('\n');
+  assert.ok(text.length > 40000);
+  const r = collect(text, 20000);
+  assert.strictEqual(r.blocks.length, 1);
+  assert.ok(r.blocks[0].text.endsWith('\n[this block is cut]'), r.blocks[0].text.slice(-80));
+  assert.ok(r.blocks[0].text.length + r.blocks[0].file.length <= 20000);
+  const out = leadWithFailures(text, 20000);
+  assert.ok(out.length <= 20000, String(out.length));
+  assert.strictEqual(out.split('[this block is cut]').length, 2, 'one cut mark');
+});
+
+test('a tail line skips its tail only after a composed header, at most its own total and 4 * limit', () => {
+  const after = 'not ok 1 - after\n';
+  assert.strictEqual(collect(`[the last 999999999 of 1 characters of the output]\n${after}`, 1000).blocks.length, 1);
+  assert.strictEqual(collect(`[the last 20 of 30 characters of the output]\n${after}`, 1000).blocks.length, 1, 'no header: no skip');
+  const header = '[failing tests: 0 failure block(s) from the whole output, each once]\n';
+  assert.strictEqual(collect(`${header}[the last 999999999 of 1 characters of the output]\n${after}`, 1000).blocks.length, 1, 'T > M: no skip');
+  const filler = `${'x'.repeat(99)}\n`.repeat(41); // 4,100 characters: past 4 * limit
+  const r = collect(`${header}[the last 999999999 of 999999999 characters of the output]\n${filler}${after}`, 1000);
+  assert.strictEqual(r.blocks.length, 1, 'the skip stops at 4 * limit');
+});
+
+test('more-line names holding ", " read back whole, and a (file not named) read back stays named', () => {
+  const names = ['tests/a, b.test.js', '"quoted".test.js', 'tests/c.test.js'];
+  const composed = composeFailingOutput({ blocks: [], more: 3, moreFiles: names, totals: [] }, { tail: '', total: 0, limit: 2000 });
+  const r = collect(composed, 2000);
+  assert.strictEqual(r.more, 3);
+  assert.deepStrictEqual(r.moreFiles, names);
+
+  const bigA = summary('fails one', 'tests/a.test.js', Array.from({ length: 5 }, (_, k) => `    a${k} ${'a'.repeat(60)}`));
+  const text = '[2 more failed, in: (file not named)]\n'
+    + bigA + '\n' + inline('fails two', 'tests/b.test.js') + '\n' + summary('fails two', 'tests/b.test.js') + '\n';
+  const u = collect(text, 600);
+  assert.strictEqual(u.blocks.length, 1);
+  assert.strictEqual(u.more, 3);
+  assert.deepStrictEqual(u.moreFiles, ['(file not named)', 'tests/b.test.js']);
+});
+
+test('a partial line past its room keeps its head and drops the rest of that line', () => {
+  const c = createFailureCollector({ limit: 1000 });
+  c.feed(`test at ${'p'.repeat(1500)}`);
+  c.feed(`${'q'.repeat(10)}/x.test.js:4:1\n✖ fails one (1ms)\n  Error: x\n`);
+  const r = c.result();
+  assert.strictEqual(r.blocks.length, 1);
+  assert.strictEqual(r.blocks[0].file, '(file not named)', 'the head and the line end were not joined into a test at line');
+  assert.ok(!r.blocks[0].text.includes('q'));
+});
+
+test('a spec parent whose only body line is N subtest(s) failed is dropped', () => {
+  const text = '✖ failing tests:\n\n'
+    + "test at tests/a.test.js:5:1\n✖ group (1ms)\n  '1 subtest failed'\n\n"
+    + 'test at tests/a.test.js:9:1\n✖ suite (1ms)\n  2 subtests failed\n\n'
+    + "test at tests/a.test.js:12:1\n✖ mixed (1ms)\n  '1 subtest failed'\n  Error: real\n\n"
+    + summary('fails one', 'tests/a.test.js') + '\n';
+  const r = collect(text);
+  assert.deepStrictEqual(r.blocks.map((b) => b.text.split('\n')[1]), ['✖ mixed (1ms)', '✖ fails one (0.75ms)']);
+});
