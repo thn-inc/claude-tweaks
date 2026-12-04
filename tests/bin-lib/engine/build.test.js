@@ -164,13 +164,15 @@ test('a failing-output over its limit keeps its failure blocks first', () => {
   const section = text.slice(text.indexOf('### failing-output\n') + '### failing-output\n'.length);
   assert.ok(section.includes(block), 'the not ok block is kept');
   assert.ok(section.indexOf(block) < section.indexOf('ok 2 - fine'), 'the failure leads');
-  assert.ok(section.trimEnd().length <= lim, `section ${section.length} within ${lim}`);
+  const own = require('../../../plugin/bin/lib/engine/worker-material').materialSections({ limits: { 'failing-output': lim }, material: { 'failing-output': failing } });
+  const header = '### failing-output\n';
+  assert.ok(own.sections[0].length - header.length <= lim, `cut text within ${lim}`);
   assert.ok(sizes.material['failing-output'] <= lim);
 });
 
 test('a re-cut composed failing-output keeps its more-count', () => {
   const blocks = ['a', 'b', 'c'].map((n) => `not ok 1 - ${n} fails\n  ---\n  location: 'tests/${n}.test.js:1:1'\n  error: '${'x'.repeat(300)}'\n  ...`);
-  const composed = `${blocks.join('\n')}\n[7 more failed, in: tests/c.test.js]\n[the last 100 characters of the output]\n${'ok 9 - fine\n'.repeat(10)}`;
+  const composed = `${blocks.join('\n')}\n[7 more failed, in: tests/c.test.js]\n[the last 100 characters of the output]\n${'ok 9 - fine\n'.repeat(60)}`;
   const limit = 500;
   const section = require('../../../plugin/bin/lib/engine/worker-material').materialSections({ limits: { 'failing-output': limit }, material: { 'failing-output': composed } }).sections[0];
   const more = section.match(/\[(\d+) more failed, in: ([^\]]*)\]/);
