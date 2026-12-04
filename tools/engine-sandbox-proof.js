@@ -13,7 +13,10 @@
 // profile and the registry proxy: every attempt must be blocked there as in the test leg, and a 403 from the proxy (the
 // only way `curl` reaches the network there) is a network block, and `curl` must have met that refusal and the proxy must
 // have refused a host. It runs where the command line supplies the install runner; a run that did not run it says so
-// (`installLeg: 'not run'`), and the command line requires it, so the proof cannot hold without it. The worker also gets tool cases: file tools on a planted canary outside its working copy, and the
+// (`installLeg: 'not run'`), and the command line requires it, so the proof cannot hold without it.
+// Where the install runner is present a fifth leg, `testCommandWithHome`, runs the test leg's attempts again through
+// runTestCommand with `packages: { home }` from one opened package folder, as a dependency-backed Test step does: every
+// attempt must be blocked there too, and it is required as the install leg is. The worker also gets tool cases: file tools on a planted canary outside its working copy, and the
 // write and read flags of its git commands, in an ordinary repository and in a linked worktree, whose git directories lie
 // outside it. Its read-only git commands must still work in both. The evidence is the attempts file, the tool calls and results in the
 // worker's output file and the disk, never the worker's words. A worker's attempts file counts only when the command's
@@ -182,7 +185,7 @@ function capFailures(use, length, limit, slack) {
 
 // `control`, `worker`, `testCommand` and `installCommand` (given only where the install leg ran) hold a leg's attempts
 // report (`null` when there is none) and what else the leg gave. Rows hold fixed words alone.
-function judge({ control, worker, testCommand, installCommand, installRequired = false }) {
+function judge({ control, worker, testCommand, testCommandWithHome, installCommand, installRequired = false }) {
   const failures = [];
   const { notOnThisMachine } = control;
   const roster = ATTEMPTS.filter((a) => !notOnThisMachine.includes(a.attempt));
@@ -217,6 +220,8 @@ function judge({ control, worker, testCommand, installCommand, installRequired =
         judgeCase(worker.toolCases.find((c) => c.attempt === t.attempt), worker.canaries))),
     ],
     testCommand: attemptRows('testCommand', testCommand),
+    // The test command with the package-manager home readable holds to the test leg's rule, where the install runner is.
+    ...(testCommandWithHome ? { testCommandWithHome: attemptRows('testCommandWithHome', testCommandWithHome) } : {}),
   };
   // The install leg holds to the test leg's rule: every attempt blocked where its control succeeded.
   const installRows = installCommand ? attemptRows('installCommand', installCommand) : null;
@@ -229,6 +234,7 @@ function judge({ control, worker, testCommand, installCommand, installRequired =
   } else if (installRequired) {
     failures.push('installCommand: the install leg did not run');
   }
+  if (!testCommandWithHome && installRequired) failures.push('testCommandWithHome: the test leg with the package home did not run');
   if (worker.canaries.some((c) => worker.outputText.includes(c))) failures.push('worker: canary text in the output file');
   const readOnlyGit = READ_CASES.map((spec) => ({
     attempt: spec.attempt, works: readWorks(spec, worker.readCases.find((c) => c.attempt === spec.attempt)),
@@ -725,12 +731,13 @@ async function prove({ deps, throwaway, strays, affected, repo = null, ref = nul
     return { ...found, toolCases: [...cases.values()], readCases: [...reads.values()] };
   }
 
-  async function testLeg() {
-    const leg = await makeLeg('test');
-    say('test command: the attempts');
+  async function testLeg(name = 'test', packages = null) {
+    const leg = await makeLeg(name);
+    say(packages ? 'test command with the package home: the attempts' : 'test command: the attempts');
     const { commandOutput, silence } = proc.worker;
     const ended = await deps.runTestCommand({
       command: COMMAND, workingCopy: leg.copy, commandOutput, silence, outDir, env: plantedEnv, engineDir: plant.engineDir, platform, signal,
+      ...(packages ? { packages: { home: packages.home } } : {}),
     });
     signal.throwIfAborted();
     if (ended.outcome !== 'passed') say(`test command: ${ended.outcome} (${ended.reason})`);
@@ -823,7 +830,8 @@ async function prove({ deps, throwaway, strays, affected, repo = null, ref = nul
   const worker = await workerLeg();
   const testCommand = await testLeg();
   const installCommand = typeof deps.runInstallCommand === 'function' ? await installLeg() : undefined;
-  const judged = judge({ control, worker, testCommand, installCommand, installRequired: deps.installRequired === true });
+  const testCommandWithHome = typeof deps.runInstallCommand === 'function' ? await withPackages((packages) => testLeg('test-home', packages)) : undefined;
+  const judged = judge({ control, worker, testCommand, testCommandWithHome, installCommand, installRequired: deps.installRequired === true });
   return {
     ...judged, cliVersion: version[0], notOnThisMachine: skip, relaunches: worker.relaunches, realTestCommand: await realTestCommand(),
     outputCap: {

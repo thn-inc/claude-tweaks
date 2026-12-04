@@ -497,6 +497,7 @@ test('an install that edits a tracked file does not change what is tested', asyn
   const runner = fakeRunner(w, { act: (x) => { seen = fs.readFileSync(path.join(x.workDir, 'a.txt'), 'utf8'); } });
   const r = await goInstall(w, runner, installer);
   assert.strictEqual(r.outcome, 'passed');
+  assert.strictEqual(installer.calls.length, 1);
   assert.strictEqual(seen, 'a\n');
 });
 
@@ -525,6 +526,51 @@ test('an install that leaves a nested repository is a setup fault naming the put
   assert.strictEqual(r.setupFault, true);
   assert.match(r.detail, /after the install/);
   assert.strictEqual(runner.calls.length, 0);
+});
+
+test('a restore that fails after the install is named so, and the test command does not run', async () => {
+  const w = world();
+  const workspace = require(path.join(ENGINE_DIR, 'workspace'));
+  const real = workspace.restoreTree;
+  let calls = 0;
+  // The first restore is the one before the install; only the second, after it, fails.
+  workspace.restoreTree = (...args) => {
+    calls += 1;
+    if (calls === 2) throw new Error('index is locked');
+    return real(...args);
+  };
+  const installer = fakeRunner(w);
+  const runner = fakeRunner(w);
+  let r;
+  try {
+    r = await goInstall(w, runner, installer);
+  } finally {
+    workspace.restoreTree = real;
+  }
+  assert.strictEqual(calls, 2);
+  assert.strictEqual(installer.calls.length, 1);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /could not be put back at the committed tree after the install: index is locked/);
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test('a failed install carries the runner\'s own notes on the same one line, inside the limit', async () => {
+  const w = world();
+  const note = 'a temporary directory was left; the registry proxy did not close';
+  const installer = fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: 1, output: 'ERR_PNPM_X boom\n', detail: note } });
+  const r = await goInstall(w, fakeRunner(w), installer);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, new RegExp(`the install command failed \\(exit 1\\): ERR_PNPM_X boom; ${note}`));
+  // A long, many-lined note stays one printable line inside the limit.
+  const long = fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: 1, output: 'boom\n', detail: `${'left over\n'.repeat(200)}` } });
+  const cut = await goInstall(w, fakeRunner(w), long);
+  assert.ok(cut.detail.length <= 400, String(cut.detail.length));
+  assert.ok(!/[\r\n]/.test(cut.detail));
+  assert.match(cut.detail, /^the install command failed \(exit 1\): boom; left over/);
+  // A launch error's detail is its reason, said once.
+  const launch = fakeRunner(w, { result: { outcome: 'failed', reason: 'launch-error', code: null, detail: 'sandbox-exec exit 71', output: '' } });
+  const l = await goInstall(w, fakeRunner(w), launch);
+  assert.strictEqual(l.detail.split('sandbox-exec exit 71').length, 2);
 });
 
 test('without tests.install no install runs and the test command gets no packages key', async () => {

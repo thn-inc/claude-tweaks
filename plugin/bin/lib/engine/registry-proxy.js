@@ -43,12 +43,13 @@ async function startRegistryProxy({ allowed = REGISTRY_TARGETS, connect = net.co
     track(upstream);
     let opened = false;
     upstream.on('error', () => {
-      if (!opened) clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       upstream.destroy();
-      clientSocket.destroy();
+      // Before the tunnel opens the client is told, and end() closes it once that is written: destroying it here could cut the 502 off.
+      if (!opened) clientSocket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      else clientSocket.destroy();
     });
     clientSocket.on('close', () => upstream.destroy());
-    upstream.on('close', () => clientSocket.destroy());
+    upstream.on('close', () => { if (opened) clientSocket.destroy(); });
     upstream.once('connect', () => {
       opened = true;
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -60,8 +61,14 @@ async function startRegistryProxy({ allowed = REGISTRY_TARGETS, connect = net.co
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
   });
+  // A later error of the listening server (an accept that fails, EMFILE for one) must not become an uncaught exception that
+  // takes the engine down; the connection that met it is lost and the install it served fails on its own terms.
+  server.on('error', () => {});
   const { port } = server.address();
 
   let closing = null;

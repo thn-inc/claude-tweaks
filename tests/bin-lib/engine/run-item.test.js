@@ -950,6 +950,27 @@ test('a moved tree is printed from the step\'s own detail: the install says inst
   assert.match(line2[0], /HEAD or the index moved while the test command ran; the committed tree is not what was tested, and the item stays at its checkpoint/);
 });
 
+test('a failed install is a setup wait naming the install, not a failed test or a trip back', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'project-card.yml')).replace('  # install: pnpm install --frozen-lockfile', '  install: pnpm install --frozen-lockfile'), sha7: '3fa9c02' });
+  const installRuns = [];
+  const runInstallCommand = async (o) => {
+    installRuns.push(o);
+    return { outcome: 'failed', reason: 'exit', code: 1, signal: null, output: 'progress\nERR_PNPM_NO_LOCKFILE no lockfile\n', cut: false, detail: null };
+  };
+  const r = await go(w, { deps: { runInstallCommand } });
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.strictEqual(installRuns.length, 1);
+  assert.strictEqual(w.testRuns.length, 0, 'the test command never ran');
+  assert.strictEqual(w.cp().roundTrips, 0);
+  assert.ok(!kinds(w).includes('sent-back'));
+  const wait = w.events().find((e) => e.kind === 'waiting' && e.reason === 'setup');
+  assert.match(wait.text, /the install command failed \(exit 1\): ERR_PNPM_NO_LOCKFILE no lockfile/);
+  assert.ok(!/tests? failed/i.test(wait.text), wait.text);
+  assert.ok(w.lines.some((l) => l.includes('waiting (setup): ') && /the install command failed/.test(l)), w.lines.join(' | '));
+});
+
 test('an interrupted Test writes an interrupted event and repeats the step with no trip', async (t) => {
   const w = world(t);
   w.queue.push(edit());

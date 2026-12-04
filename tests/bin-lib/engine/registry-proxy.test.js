@@ -105,6 +105,49 @@ test('an upstream connect error answers 502', async () => {
   }, { failConnect: true });
 });
 
+test('an upstream connect error answers a whole 502 and then closes the client', async () => {
+  // The proxy's side of the client connection is taken as it is made, to see whether the proxy destroyed it itself.
+  const make = http.createServer;
+  let mine = null;
+  http.createServer = (...args) => {
+    const server = make(...args);
+    server.on('connect', (req, socket) => { mine = socket; });
+    return server;
+  };
+  await withProxy(async (proxy) => {
+    http.createServer = make;
+    const { status, rest, socket } = await sendConnect(proxy.port, 'registry.npmjs.org:443');
+    assert.equal(status, 502);
+    assert.equal(rest, '', 'the head is the whole answer');
+    assert.equal(mine.destroyed, false, 'the proxy ends the client connection and leaves its closing to end()');
+    await closed(socket);
+    await closed(mine);
+    assert.deepEqual(proxy.seen(), [{ target: 'registry.npmjs.org:443', how: 'CONNECT', admitted: true }]);
+  }, { failConnect: true });
+});
+
+test('an error of the listening server after it started does not escape', async () => {
+  // The server is not exposed: take it as it is made.
+  const make = http.createServer;
+  let server = null;
+  http.createServer = (...args) => { server = make(...args); return server; };
+  let proxy;
+  try {
+    proxy = await startRegistryProxy({ connect: () => { throw new Error('unused'); } });
+  } finally {
+    http.createServer = make;
+  }
+  try {
+    assert.doesNotThrow(() => server.emit('error', Object.assign(new Error('too many open files'), { code: 'EMFILE' })));
+    // It still serves.
+    const { status, socket } = await sendConnect(proxy.port, 'github.com:443');
+    assert.equal(status, 403);
+    socket.destroy();
+  } finally {
+    await proxy.close();
+  }
+});
+
 test('seen() returns a copy', async () => {
   await withProxy(async (proxy) => {
     proxy.seen().push({ target: 'x' });

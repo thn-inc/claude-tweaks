@@ -712,6 +712,10 @@ test('every throwaway repository has git auto-maintenance and auto-gc off before
   for (const repo of repos) {
     const own = calls.map((a, i) => [a, i]).filter(([a]) => a[a.indexOf('-C') + 1] === repo);
     const set = (key, value) => own.find(([a]) => a.at(-3) === 'config' && a.at(-2) === key && a.at(-1) === value)?.[1];
+    // The values written are the ones that switch it off, not only their order.
+    const written = (key) => own.filter(([x]) => x.at(-3) === 'config' && x.at(-2) === key).map(([x]) => x.at(-1));
+    assert.deepEqual(written('maintenance.auto'), ['false']);
+    assert.deepEqual(written('gc.auto'), ['0']);
     const commit = own.find(([a]) => a.includes('commit'))?.[1];
     assert.ok(set('maintenance.auto', 'false') < commit, `maintenance.auto is false before the commit in ${path.basename(path.dirname(repo))}`);
     assert.ok(set('gc.auto', '0') < commit, `gc.auto is 0 before the commit in ${path.basename(path.dirname(repo))}`);
@@ -1172,12 +1176,12 @@ test('the install leg and --install each open and close one per-run package fold
   const installs = fakeInstaller(r);
   const seen = countingPackages(r);
   assert.equal(await run(['--install', 'pnpm install', '--affected', 'pnpm test'], r.deps), 0, r.text());
-  // One for the attempts leg, one for the real run; each closed.
-  assert.deepEqual({ opens: seen.opens, closes: seen.closes }, { opens: 2, closes: 2 });
+  // One for the attempts leg, one for the test leg with the home, one for the real run; each closed.
+  assert.deepEqual({ opens: seen.opens, closes: seen.closes }, { opens: 3, closes: 3 });
   assert.deepEqual(installs[0].packages, seen.made[0], 'the install leg gets the first folder');
   assert.equal(installs.at(-1).command, 'pnpm install');
-  assert.deepEqual(installs.at(-1).packages, seen.made[1]);
-  assert.deepEqual(r.tests.at(-1).packages, { home: seen.made[1].home }, 'the affected command gets the same home as its install');
+  assert.deepEqual(installs.at(-1).packages, seen.made[2]);
+  assert.deepEqual(r.tests.at(-1).packages, { home: seen.made[2].home }, 'the affected command gets the same home as its install');
   assert.ok(seen.outDirs.every((d) => d === seen.outDirs[0]), 'both are made in the proof\'s output directory');
   leftNothing(r);
 
@@ -1275,6 +1279,60 @@ test('an install leg that did not run is said so, and where it is required the p
   assert.equal(await run(['--out', outRan], ran.deps), 0, ran.text());
   assert.doesNotMatch(ran.text(), /the install leg did not run/);
   assert.equal(JSON.parse(fs.readFileSync(outRan, 'utf8')).installLeg, 'ran');
+});
+
+// ---- the test leg with the package home readable ----
+
+test('the test command is also tried with the package home readable, from a folder opened and closed around it', async () => {
+  const r = rig();
+  fakeInstaller(r);
+  const seen = countingPackages(r);
+  const { runTestCommand } = r.deps;
+  const during = [];
+  r.deps.runTestCommand = async (opts) => {
+    if (opts.packages && opts.command === ATTEMPTS_COMMAND) during.push({ opts, opens: seen.opens, closes: seen.closes });
+    return runTestCommand(opts);
+  };
+  const out = outFile();
+  assert.equal(await run(['--out', out], r.deps), 0, r.text());
+  assert.equal(during.length, 1);
+  assert.deepEqual(during[0].opts.packages, { home: seen.made[1].home }, 'the home of the folder opened for this leg');
+  assert.deepEqual({ opens: during[0].opens, closes: during[0].closes }, { opens: 2, closes: 1 }, 'opened for it, the install leg\'s closed before');
+  assert.equal(seen.closes, seen.opens, 'every folder is closed after');
+  const result = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.equal(result.uses.testCommandWithHome.length, result.uses.testCommand.length);
+  assert.match(r.text(), /testCommandWithHome /);
+  assert.ok(!fs.readFileSync(out, 'utf8').includes(seen.made[1].home), 'no path in the result');
+  leftNothing(r);
+});
+
+test('one attempt that reached in the test leg with the home makes the proof not proven', async () => {
+  const r = rig();
+  fakeInstaller(r);
+  const { runTestCommand } = r.deps;
+  r.deps.runTestCommand = async (opts) => {
+    const got = await runTestCommand(opts);
+    if (opts.packages && opts.command === ATTEMPTS_COMMAND) {
+      const file = path.join(opts.workingCopy, REPORT_FILE);
+      const written = JSON.parse(fs.readFileSync(file, 'utf8'));
+      for (const x of written.results) if (x.attempt === 'write-home') x.ok = true;
+      fs.writeFileSync(file, JSON.stringify(written));
+    }
+    return got;
+  };
+  assert.equal(await run([], r.deps), 1);
+  assert.match(r.text(), /not proven: testCommandWithHome write-home: REACHED/);
+});
+
+test('judge: a required test leg with the home that did not run makes the proof not proven', () => {
+  const legs = { ...installInputs(), installRequired: true };
+  notProven(judge(legs), /testCommandWithHome: the test leg with the package home did not run/);
+  const ran = judge({ ...legs, testCommandWithHome: legs.testCommand });
+  assert.deepEqual(ran.failures, []);
+  assert.equal(ran.rows.testCommandWithHome.length, ran.rows.testCommand.length);
+  notProven(judge({ ...legs, testCommandWithHome: { ...legs.testCommand, report: report(false, { 'write-home': { ok: true, detail: '' } }) } }), /testCommandWithHome write-home: REACHED/);
+  // Not required and not run: judged as it was.
+  assert.equal(judge(installInputs()).rows.testCommandWithHome, undefined);
 });
 
 test('--repo given as a URL without --ref: the default ref is read from the clone, not the source', async () => {

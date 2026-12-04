@@ -1906,7 +1906,7 @@ test('the proxy is closed when the profile cannot be built, and the failure is t
   noTemporaryDirectory(bad);
 });
 
-test('a refused install never starts the proxy or makes the package folders', POSIX, async () => {
+test('a refused install never starts the proxy and writes nothing', POSIX, async () => {
   const refuse = async (label, over, extra) => {
     const r = installRig(over);
     await assert.rejects(runInstallCommand({ ...r.base(), ...extra }, r.deps), undefined, label);

@@ -214,6 +214,7 @@
     "tests/bin-lib/driver/settle.test.js": 310,
     "tests/bin-lib/driver/worker.test.js": 492,
     "tests/bin-lib/engine/loop.test.js": 32610,
+    "tests/bin-lib/engine/run-item.test.js": 70355,
     "tests/bin-lib/engine/worker.test.js": 5625,
     "tests/bin-lib/exit-code-conformance.test.js": 538,
     "tests/bin-lib/express/cli.test.js": 362,

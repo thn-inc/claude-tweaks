@@ -100,12 +100,14 @@
 //   pinned pnpm's own files under the package manager home (`.tools/pnpm/12.21.0/`) was not detected: pnpm does not
 //   verify its own copy, and every later install and test command runs it. So both are made per Test step and taken
 //   away after the test command, and the shared-store residual is closed. The cost: every dependency-backed Test
-//   step installs cold. For Dispatch the spec measured 16 s for a cold store plus 10 s for pnpm to fetch its pinned
-//   version.
+//   step installs cold. Measured on Dispatch: 24 to 25 seconds per dependency-backed Test step, against 6 to 18
+//   seconds with a shared store.
 //   Residuals. The three /tmp lock folders are fixed whatever TMPDIR is set to, which is why they are opened rather
-//   than moved under the temporary directory. They are shared with every pnpm the user runs, so an install's build
-//   script can hold or disturb those locks: a denial of service against the user's own pnpm, not a read. The registry
-//   serves whatever a lockfile names.
+//   than moved under the temporary directory. The install sandbox may create, remove and replace entries in them, links
+//   included, and every pnpm the user runs, unsandboxed, uses those same folders. What that does to the user's own pnpm
+//   beyond holding its locks (a denial of service) was not probed. On 2026-12-04 the folders held only empty `.lock`
+//   files (`pnpm-store-operation-locks-<uid>`), and `pnpm-dir-locks-<uid>` and `pnpm-modules-swaps-<uid>` were empty
+//   between operations. The registry serves whatever a lockfile names.
 // - The explicit denials of the CLI's profile (its 2.1.325 source) were compared one by one. Here too: `process-info*`,
 //   kern.procargs, the closed reads, the protected names at any depth, and the rename rules. Not
 //   applicable: the denials on the CLI's proxy ports (the test profile has no network rule; the install profile's only

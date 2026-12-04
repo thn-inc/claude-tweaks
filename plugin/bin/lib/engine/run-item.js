@@ -534,7 +534,7 @@ async function testPhase(s, cp) {
   const r = await runTest({
     ctx: { ...at(s), dir: s.dir, itemDir: s.itemDir, outDir: s.outDir, proc: s.proc, projectCard: admitted.projectCard },
     tree, signal: s.signal, runTestCommand: s.deps.runTestCommand,
-    runInstallCommand: s.deps.runInstallCommand,
+    runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages,
   });
   const base = { ...AFFECTED, try: 1 };
   const ms = Math.max(0, s.now() - began);
@@ -823,7 +823,7 @@ function credentialHold(s) {
 }
 
 // ctx: { github, slug, number, dir, account, runId, now, mode, process, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main) }
-// deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, workerDeps, claimIssue, between, beforeStep, onTaken, ... }
+// deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, runInstallCommand, openPackages, workerDeps, claimIssue, between, beforeStep, onTaken, ... }
 //    `beforeStep(s, cp)` is asked before every step of the loop: a result it returns ends the run with that result (end 'paused').
 // -> { end: 'merged' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused' | 'stopped' | 'accepted', reason, text, taken, stop?, before? };
 //    `stop` is true when the fault is the setup's and ends the engine's run, not only the item's; `before` when the item was

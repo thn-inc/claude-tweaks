@@ -83,7 +83,10 @@ async function installFirst({ ctx, at, tree, before, install, signal, runInstall
   if (result.outcome === 'failed') {
     const how = result.reason === 'launch-error' ? (result.detail || 'launch-error') : result.signal ? `signal ${result.signal}` : `exit ${result.code}`;
     const lines = (typeof result.output === 'string' ? result.output : '').split('\n').map((l) => l.trim()).filter(Boolean);
-    return fault(`the install command failed (${how})${lines.length ? `: ${lines[lines.length - 1]}` : ''}${putBack(at, tree)}`);
+    // The runner's own notes (a temporary directory or process record left, a proxy that would not close) ride along, as the
+    // test command's do; a launch error's detail is already the reason.
+    const notes = result.reason !== 'launch-error' && typeof result.detail === 'string' && result.detail ? `; ${result.detail}` : '';
+    return fault(`the install command failed (${how})${lines.length ? `: ${lines[lines.length - 1]}` : ''}${notes}${putBack(at, tree)}`);
   }
   try {
     if (workspace.headAt(at) !== before || workspace.indexTree(at) !== tree) {
