@@ -94,12 +94,13 @@ test('accept and take-out parse as answer words; accept takes no note, take-out 
 
 const COPIED = 'back to Build with your note, then Test, Review and Merge again';
 const NEEDS = (word) => ({ kind: 'unusable', why: `${word} needs a note` });
+const TAKE_OUT_OFFERS = ['accept', 'change', 'take-out'];
 
 test('a note that is the question\'s own description or the <note> placeholder is refused', () => {
   assert.deepStrictEqual(parseAnswer(`/answer change ${COPIED}`, ALL), NEEDS('change'));
   assert.deepStrictEqual(parseAnswer('/answer change <note>', ALL), NEEDS('change'));
   assert.deepStrictEqual(parseAnswer(`/answer change <note>    ${COPIED}`, ALL), NEEDS('change'));
-  assert.deepStrictEqual(parseAnswer('/answer take-out <note>', ['accept', 'change', 'take-out']), NEEDS('take-out'));
+  assert.deepStrictEqual(parseAnswer('/answer take-out <note>', TAKE_OUT_OFFERS), NEEDS('take-out'));
   assert.deepStrictEqual(parseAnswer(`/answer change <note>\r\n${COPIED}\r\n`, ALL), NEEDS('change'), 'CRLF, the placeholder on its own line');
   assert.deepStrictEqual(parseAnswer(`/answer change\n   ${COPIED}`, ALL), NEEDS('change'), 'the copy on the next line, indented');
   assert.deepStrictEqual(parseAnswer('/answer change <note> fix it', ALL),
@@ -113,7 +114,7 @@ test('every description text of WORDS, whole or by line, as written or as the re
       if (field === 'usage') continue;
       for (const t of [text, ...text.split('\n')].flatMap((s) => [s, s.replace(/`/g, '')])) { // markdown drops the backticks
         assert.deepStrictEqual(parseAnswer(`/answer change ${t}`, ALL), NEEDS('change'));
-        assert.deepStrictEqual(parseAnswer(`/answer take-out ${t}`, ['accept', 'change', 'take-out']), NEEDS('take-out'));
+        assert.deepStrictEqual(parseAnswer(`/answer take-out ${t}`, TAKE_OUT_OFFERS), NEEDS('take-out'));
         checked++;
       }
     }
