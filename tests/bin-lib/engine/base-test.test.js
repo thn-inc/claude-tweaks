@@ -87,7 +87,7 @@ test('lookup returns null for a matching entry of the wrong shape', () => {
   }
 });
 
-test('cacheFile and outFile name base-tests.json under the engine folder and base-tests.out under the item', () => {
+test('cacheFile and outFile name base-tests.json under the engine folder and base-test.out under the item', () => {
   assert.strictEqual(path.basename(bt.cacheFile('/e')), 'base-tests.json');
   assert.strictEqual(path.basename(bt.outFile('/e/items/x-1')), 'base-test.out');
 });
