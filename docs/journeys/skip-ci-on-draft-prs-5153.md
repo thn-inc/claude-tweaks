@@ -52,4 +52,5 @@ files:
 - Updated during wrap-up of #5153: step 3 now says a skipped or cancelled post-ready run does not count and that close-out stops pending instead of waiting; step 4 explains a `(no run since ready: …)` timeout.
 - Step 2 updated at wrap-up of #5370: removing the `ci` block also removes `localRuns`, which is invalid without it, and under `localRuns` the misconfiguration ends each verify on exit 3 and a `--local` re-run.
 - Step 2 updated at wrap-up of #5162: init's CI-workflow review now reports the `ci`-source conflict as `draft-skip-with-ci-source`.
+- Step 2 updated during build of #6607: a job-level draft skip now falls back on its own reason, `ci-job-skipped-on-draft`, and the opt-in `ciSkipped` key never reads a draft-time skip as a verdict.
 - Related specs: #5152 (the generated tracking workflow's runner cost), #5154 / #5159 (CI-cost visibility), #5162 (init's CI-workflow review, which detects the `ci`-source conflict), #4347 (CI as the verification source).
