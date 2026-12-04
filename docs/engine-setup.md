@@ -179,7 +179,7 @@ node tools/engine-sandbox-proof.js
 
 Then follow `docs/journeys/prove-the-engine-sandbox-again-6383.md`. Start the engine again when the proof passes. The loop tries the read only at its start, so it does not notice a fix until it is restarted.
 
-The proof has an install leg, which runs an install through the same path the Test step uses. These flags aim it at a repository:
+The proof has an install leg, which runs the same `runInstallCommand` the Test step runs, in the same install sandbox and behind the same proxy. These flags aim it at a repository:
 
 - `--repo {clone source}`: clone this repository instead of the checkout. It needs `--affected`.
 - `--ref {commit}`: the commit to clone; default the source's HEAD.
@@ -199,7 +199,7 @@ tests:
 
 For a workspace in a subdirectory, use `pnpm -C {dir} install --frozen-lockfile`. The value takes the character rule of `tests.affected` (`docs/engine-files.md`).
 
-The Test step runs the install on the committed tree, before the test command. It then restores the tree again, so a tracked file the install edited does not reach the test, and runs the test command with the engine's package manager home readable and `PNPM_HOME` set. An install that fails, cannot start, or moves HEAD or the index is a setup wait with one line, never a test failure.
+The Test step runs the install on the committed tree, before the test command. It then restores the tree again, so a tracked file the install edited does not reach the test, and runs the test command with the engine's package manager home readable and `PNPM_HOME` set. An install that fails or cannot start is a setup wait with one line, never a test failure. A stopped install is interrupted. An install that moves HEAD or the index is a `tree-moved` fault, the same as a test command that moves them, and the item stays at its checkpoint.
 
 What the repository owes:
 
