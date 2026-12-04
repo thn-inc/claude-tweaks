@@ -925,10 +925,16 @@ function openPackages(outDir) {
       if (closed) return null;
       closed = true;
       try {
-        const notes = takeAway(dir, path.join(outDir, `gone-${tag}`));
-        return notes.length > 0 ? notes.join('; ') : null;
+        const gone = path.join(outDir, `gone-${tag}`);
+        try {
+          fs.renameSync(dir, gone);
+        } catch (err) {
+          return `the package folder ${dir} could not be taken away and was left: ${describe(err)}`;
+        }
+        fs.rmSync(gone, { recursive: true, force: true });
+        return null;
       } catch (err) {
-        return `the package folder ${dir} could not be removed: ${describe(err)}`;
+        return `the package folder could not be removed: ${describe(err)}`;
       }
     },
   };
@@ -939,6 +945,14 @@ const absolutePath = (value, what) => {
   return value;
 };
 
+// A package folder by its real form, as checkLaunch does the engine folder: Seatbelt matches the real spelling only, so a
+// rule written through a link protects, and allows, nothing. A folder that does not exist is refused.
+function realPackagePath(value, what) {
+  const real = canonicalRealpath(absolutePath(value, what));
+  if (real === null) throw new TypeError(`${what} cannot be resolved: it must be an existing folder`);
+  return real;
+}
+
 // A test command; `packages: { home }` makes the Test step's package manager home readable and names it in PNPM_HOME.
 // `packages: true` (the old shared engine folder) is refused; `false` and `undefined` mean none.
 async function runTestCommand(opts, deps) {
@@ -946,7 +960,7 @@ async function runTestCommand(opts, deps) {
   let packageDir;
   if (packages !== undefined && packages !== null && packages !== false) {
     if (typeof packages !== 'object' || Array.isArray(packages)) throw new TypeError('packages must be an object with a home, got ' + JSON.stringify(packages));
-    packageDir = absolutePath(packages.home, 'packages.home');
+    packageDir = realPackagePath(packages.home, 'packages.home');
   }
   const own = withDefaults(deps);
   const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, engineDir: opts.engineDir, signal, platform, env }, own);
@@ -962,8 +976,8 @@ async function runTestCommand(opts, deps) {
 async function runInstallCommand(opts, deps) {
   const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env, packages } = opts;
   if (packages === null || typeof packages !== 'object') throw new TypeError('packages must be an object with a store and a home');
-  const store = absolutePath(packages.store, 'packages.store');
-  const home = absolutePath(packages.home, 'packages.home');
+  const store = realPackagePath(packages.store, 'packages.store');
+  const home = realPackagePath(packages.home, 'packages.home');
   const own = withDefaults(deps);
   const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, engineDir: opts.engineDir, signal, platform, env }, own);
   const writePaths = [store, home, ...pnpmTmpFolders(own.uid)];

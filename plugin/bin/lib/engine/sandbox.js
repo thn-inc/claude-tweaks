@@ -290,7 +290,7 @@ function testEnv(parentEnv, { tmpDir, packageHome }) {
   return packageHome === undefined ? env : { ...env, PNPM_HOME: packageHome };
 }
 
-// The install step's environment: the test environment, the engine-owned package manager home and store, and the proxy.
+// The install step's environment: the test environment, the Test step's per-run package store and home, and the proxy.
 function installEnv(parentEnv, { tmpDir, packageHome, packageStore, proxyUrl }) {
   return {
     ...testEnv(parentEnv, { tmpDir }), PNPM_HOME: packageHome, pnpm_config_store_dir: packageStore,
@@ -363,8 +363,8 @@ function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [], tokensDirs
   ].join('\n');
 }
 
-// The Seatbelt profile of the install step (#6478): the test profile, then write access to the engine-owned package
-// folders and pnpm's /tmp folders, then loopback to the registry proxy's port, then the token folder's denial again, last,
+// The Seatbelt profile of the install step (#6478): the test profile, then write access to the Test step's per-run package
+// store and home and pnpm's /tmp folders, then loopback to the registry proxy's port, then the token folder's denial again, last,
 // so no write allowance re-opens it. Every rule is a filtered one: an unfiltered allow after a filtered deny does not
 // override it (measured). The host list lives in the proxy, because Seatbelt filters only by address.
 function installProfile({ workingCopy, tmpDir, home, readPaths = [], tokensDirs, writePaths, proxyPort }) {

@@ -1656,8 +1656,9 @@ function installRig(over = {}) {
   };
   r.deps.uid = 501;
   r.runInstall = (extra = {}) => { r.done = runInstallCommand({ ...r.base(), ...extra }, r.deps); return r; };
-  // The install's package folders are the caller's: beside the output directory, as the Test step's are, and never made here.
+  // The install's package folders are the caller's, and must exist: made here beside the output directory, as the Test step's are.
   r.folders = () => ({ store: path.join(r.dir, 'per-run', 'store'), home: path.join(r.dir, 'per-run', 'home') });
+  for (const folder of Object.values(r.folders())) fs.mkdirSync(folder, { recursive: true });
   const base = r.base;
   r.base = () => ({ ...base(), packages: r.folders() });
   return r;
@@ -1680,7 +1681,6 @@ test('an install command runs sandbox-exec with installProfile and installEnv, a
     proxyPort: 4567,
   }), '/bin/sh', '-c', COMMAND]);
   assert.deepStrictEqual(opts.env, installEnv(r.opts.env, { tmpDir, packageHome: home, packageStore: store, proxyUrl: 'http://127.0.0.1:4567' }));
-  assert.equal(fs.existsSync(path.dirname(store)), false, 'the runner makes no package folder');
   // The run before the command is under the same profile.
   assert.equal(r.probes[0].args[1], args[1]);
   r.exit(0);
@@ -1816,14 +1816,76 @@ test('a refusal only installProfile raises comes before the proxy', POSIX, async
   const r = installRig();
   // The package folders lie in the working copy: the paths are absolute, so only installProfile refuses them.
   const packages = { store: path.join(r.workingCopy, 'store'), home: path.join(r.workingCopy, 'home') };
+  for (const folder of Object.values(packages)) fs.mkdirSync(folder);
   await assert.rejects(runInstallCommand({ ...r.base(), packages }, r.deps), /holds or lies in the working copy/);
   assert.equal(r.proxy.starts, 0);
   assert.equal(fs.existsSync(r.outDir), false);
 });
 
+// A folder reached through a link: `alias` names `real` by another spelling, as an engine folder behind a link does.
+function aliasedFolder(dir) {
+  const real = path.join(dir, 'real-packages');
+  fs.mkdirSync(path.join(real, 'store'), { recursive: true });
+  fs.mkdirSync(path.join(real, 'home'), { recursive: true });
+  const alias = path.join(dir, 'alias-packages');
+  fs.symlinkSync(real, alias);
+  return { real, alias };
+}
+
+test('runInstallCommand names the real spelling of package folders given through a link', POSIX, async () => {
+  const r = installRig();
+  const { real, alias } = aliasedFolder(r.dir);
+  r.runInstall({ packages: { store: path.join(alias, 'store'), home: path.join(alias, 'home') } });
+  await settleIo();
+  const [{ args, opts }] = r.spawns;
+  const checked = checkLaunch(r.base(), r.deps);
+  const tmpDir = opts.env.TMPDIR;
+  const store = path.join(real, 'store');
+  const home = path.join(real, 'home');
+  const writePaths = [store, home, '/private/tmp/pnpm-store-operation-locks-501', '/private/tmp/pnpm-dir-locks-501', '/private/tmp/pnpm-modules-swaps-501'];
+  assert.deepStrictEqual(args[1], installProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths: [], tokensDirs: checked.tokensDirs, writePaths, proxyPort: 4567 }));
+  assert.ok(!args[1].includes(alias), 'the profile never holds the link spelling');
+  assert.deepStrictEqual(opts.env, installEnv(r.opts.env, { tmpDir, packageHome: home, packageStore: store, proxyUrl: 'http://127.0.0.1:4567' }));
+  r.exit(0);
+  await r.done;
+});
+
+test('runTestCommand names the real spelling of a package home given through a link', POSIX, async () => {
+  const r = testRig();
+  const { real, alias } = aliasedFolder(r.dir);
+  r.run({ packages: { home: path.join(alias, 'home') } });
+  await settleIo();
+  const [{ args, opts }] = r.spawns;
+  const checked = checkLaunch(r.base(), r.deps);
+  assert.deepStrictEqual(args[1], seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir: opts.env.TMPDIR, home: checked.homes, readPaths: [path.join(real, 'home')], tokensDirs: checked.tokensDirs }));
+  assert.equal(opts.env.PNPM_HOME, path.join(real, 'home'));
+  assert.ok(!args[1].includes(alias));
+  r.exit(0);
+  await r.done;
+});
+
+test('the tmpDir-holder refusal still fires when the write path is spelled through a link', POSIX, async () => {
+  const r = installRig();
+  const link = path.join(r.dir, 'out-link');
+  fs.mkdirSync(r.outDir, { recursive: true });
+  fs.symlinkSync(r.outDir, link);
+  // `link` holds every temporary directory made in `outDir`, by another spelling than the one the run uses for them.
+  await assert.rejects(runInstallCommand({ ...r.base(), packages: { store: link, home: r.folders().home } }, r.deps), /temporary directory|holds/);
+  assert.equal(r.proxy.starts, 0);
+});
+
+test('a package folder that does not exist is refused by both runners, as checkLaunch refuses a missing path', POSIX, async () => {
+  const r = installRig();
+  const missing = path.join(r.dir, 'missing');
+  await assert.rejects(runInstallCommand({ ...r.base(), packages: { store: missing, home: r.folders().home } }, r.deps), /cannot be resolved/);
+  assert.equal(r.proxy.starts, 0);
+  await assert.rejects(runTestCommand({ ...testRig().base(), packages: { home: missing } }, r.deps), /cannot be resolved/);
+});
+
 test('a write path that holds the install\'s own temporary directory is refused by installProfile', POSIX, async () => {
   const r = installRig();
   // `outDir` holds every temporary directory the run makes there, so a package folder at it holds that directory.
+  fs.mkdirSync(r.outDir, { recursive: true });
   await assert.rejects(runInstallCommand({ ...r.base(), packages: { store: r.outDir, home: path.join(r.dir, 'per-run', 'home') } }, r.deps), /temporary directory|holds/);
   assert.equal(r.proxy.starts, 0);
 });
@@ -1849,7 +1911,6 @@ test('a refused install never starts the proxy or makes the package folders', PO
     const r = installRig(over);
     await assert.rejects(runInstallCommand({ ...r.base(), ...extra }, r.deps), undefined, label);
     assert.equal(r.proxy.starts, 0, `${label}: no listener`);
-    assert.equal(fs.existsSync(path.dirname(r.folders().store)), false, `${label}: no package folders`);
     assert.equal(fs.existsSync(r.outDir), false, `${label}: nothing written`);
   };
   await refuse('a bad working copy', {}, { workingCopy: 'relative' });
@@ -1879,6 +1940,7 @@ test("an install command's leftovers carry the test- prefix", POSIX, async () =>
 test('runTestCommand with packages {home} reads that home and sets PNPM_HOME', POSIX, async () => {
   const r = testRig();
   const home = path.join(r.dir, 'per-run', 'home');
+  fs.mkdirSync(home, { recursive: true });
   r.run({ packages: { home } });
   await settleIo();
   const [{ args, opts }] = r.spawns;
