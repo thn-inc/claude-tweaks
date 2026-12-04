@@ -201,7 +201,11 @@ test('AC12.3: no document says a job-level draft skip falls back on plain ci-job
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) { if (!SKIP_DIRS.has(full)) walk(full); } else if (/\.(?:md|js)$/.test(entry.name)) documents.push(full);
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(full)) walk(full);
+      } else if (/\.(?:md|js)$/.test(entry.name)) {
+        documents.push(full);
+      }
     }
   };
   for (const top of ['plugin', 'docs', 'tests']) walk(path.join(ROOT, top));
