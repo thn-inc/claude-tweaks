@@ -66,7 +66,6 @@ const {
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
 const { modelWords, highestAsk } = require('./holds');
-const pulls = require('./pulls');
 const { codeSpan } = require('./files'); // a file name in a question: GitHub links nothing in a code span
 const merge = require('./merge');
 const pulls = require('./pulls');
