@@ -43,7 +43,7 @@ if ((m = ep.match(/commits\\/([0-9a-f]{40})\\/pulls$/))) {
 }
 else if (mode === 'skipped' && /issues\\/7\\/timeline\\?per_page=100$/.test(ep)) process.stdout.write(process.env.FAKE_GH_READY || '');
 else if (/pulls\\/7$/.test(ep)) out({ number: 7, mergeable_state: 'clean' });
-else if ((m = ep.match(/runs\\?head_sha=([0-9a-f]{40})/))) out({ workflow_runs: [{ id: 41, head_sha: m[1], status: 'completed', html_url: process.env.FAKE_GH_NO_RUN_URL ? undefined : 'https://example.test/runs/41', ...(mode === 'skipped' ? { conclusion: 'success', created_at: '2026-10-25T17:27:00Z' } : {}) }] });
+else if ((m = ep.match(/runs\\?head_sha=([0-9a-f]{40})/))) out({ workflow_runs: [{ id: 41, head_sha: m[1], status: 'completed', html_url: process.env.FAKE_GH_NO_RUN_URL ? undefined : 'https://example.test/runs/41', ...(mode === 'skipped' ? { conclusion: 'success', event: 'pull_request', created_at: '2026-10-25T17:27:00Z' } : {}) }] });
 else if (/runs\\/41\\/jobs/.test(ep)) out({ jobs: (process.env.FAKE_GH_JOBS || 'test').split(',').map((name) => ({ id: name === 'test' ? 99 : 98, name, status: 'completed', conclusion: mode === 'skipped' ? 'skipped' : mode === 'red' && !(process.env.FAKE_GH_GREEN || '').split(',').includes(name) ? 'failure' : 'success', started_at: '2026-10-25T17:27:00Z', completed_at: '2026-10-25T17:30:30Z', html_url: 'https://example.test/job/' + (name === 'test' ? 99 : 98) })) });
 else if (/jobs\\/(99|98)\\/logs$/.test(ep)) {
   const flagged = a.includes('--allow-escape-sequences');

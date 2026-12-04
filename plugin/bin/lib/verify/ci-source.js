@@ -17,8 +17,8 @@
 // `localRuns: "on-request"`, a red job whose log cannot be fetched is CI's
 // verdict (`used: true`, exit 1, `ci.logUnavailable`), not a fallback (#5369).
 // The second: under the declaration's top-level `ciSkipped: "not-needed"`, a
-// job CI skipped in a successful run on a PR that was never a draft at that
-// run's creation is CI's verdict (`used: true`, exit 0, `ci.notNeeded`) (#6607).
+// job CI skipped in a successful run on a non-draft PR, in a pull request run
+// created at or after its last ready-for-review event, is CI's verdict (`used: true`, exit 0, `ci.notNeeded`) (#6607).
 'use strict';
 
 const fs = require('fs');
@@ -146,7 +146,7 @@ function kmpFind(text, from, to, pat) {
 function matchesJobTemplate(templateName, declared) {
   if (typeof templateName !== 'string' || typeof declared !== 'string') return false;
   const parts = templateParts(templateName);
-  if (parts.length < 2) return false;
+  if (parts.length < 2 || parts.every((p) => p === '')) return false;
   const first = parts[0];
   const last = parts[parts.length - 1];
   if (!declared.startsWith(first) || !declared.endsWith(last)) return false;
@@ -229,7 +229,9 @@ async function fetchCiVerdict({
     let job = null;
     let run = null;
     // A draft proves nothing: only an explicit `draft: false` allows a verdict.
-    const verdictPossible = ciSkipped === 'not-needed' && pr.draft === false;
+    // The skip is a fact about the PR only in a run a pull request triggered.
+    const verdictPossible = (r) => ciSkipped === 'not-needed' && pr.draft === false
+      && (r.event === 'pull_request' || r.event === 'pull_request_target');
     for (;;) {
       const runs = await ghJson(['api', `repos/{owner}/{repo}/actions/workflows/${workflowSeg}/runs?head_sha=${headSha}&per_page=20`]);
       const list = runs && Array.isArray(runs.workflow_runs)
@@ -249,7 +251,7 @@ async function fetchCiVerdict({
         if (job && job.status === 'completed') {
           // A skip in a run still in progress is final only when no verdict can
           // follow; otherwise wait for the run to conclude.
-          if (job.conclusion !== 'skipped' || run.status === 'completed' || !verdictPossible) break;
+          if (job.conclusion !== 'skipped' || run.status === 'completed' || !verdictPossible(run)) break;
         } else if (!job && run.status === 'completed') return fallback('ci-job-not-found');
       }
       if (now() >= deadline) return fallback(run ? 'ci-run-incomplete-within-wait' : 'no-ci-run-within-wait');
@@ -261,7 +263,7 @@ async function fetchCiVerdict({
     const logPath = path.join(logDir, `${suite}.log`);
     if (job.conclusion === 'skipped') {
       if (pr.draft === true) return fallback('ci-job-skipped-on-draft');
-      if (!verdictPossible || run.status !== 'completed' || run.conclusion !== 'success') return fallback('ci-job-skipped');
+      if (!verdictPossible(run) || run.status !== 'completed' || run.conclusion !== 'success') return fallback('ci-job-skipped');
       // The skip counts only if the run was created after the PR last became
       // ready: a draft-time run skips jobs for the draft, not for being unneeded.
       let readyAt = null;

@@ -33,7 +33,7 @@ test('matchesJobTemplate: a middle part that nearly matches everywhere stays lin
 test('matchesJobTemplate: many repeated literal parts and many adjacent expressions stay linear', () => {
   const shapes = {
     'repeated literal parts': { template: `${'a${{x}}'.repeat(50000)}z`, declared: `${'a'.repeat(200000)}z` },
-    'adjacent expressions': { template: '${{x}}'.repeat(100000), declared: 'a'.repeat(100000) },
+    'adjacent expressions': { template: `${'${{x}}'.repeat(100000)}z`, declared: `${'a'.repeat(100000)}z` },
   };
   for (const [name, { template, declared }] of Object.entries(shapes)) {
     const { value, elapsed } = timed(template, declared);

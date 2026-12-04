@@ -57,13 +57,13 @@ A project whose CI skips a declared job when a change does not need the suite (a
 
 The key declares that when this project's CI skips the declared job in a successful run, CI decided the suite was not needed for that change. Do not set it when a job-level `if:` skips for any other reason, such as a label or an actor: the skip would then pass a suite nobody ran. A skipped job is a verdict only when all three hold:
 
-1. The run completed with conclusion `success`.
+1. The run was triggered by a pull request event (`pull_request` or `pull_request_target`) and completed with conclusion `success`.
 2. The PR is not a draft.
 3. The run was created at or after the PR's last ready-for-review event (any run counts when the PR was never a draft).
 
 The suite then does not run here and counts as a CI-sourced pass. No job log is downloaded, and the suite's log file names the run. Under `localRuns: "on-request"` it is a verdict, not an exit 3. When any condition fails, the suite falls back with the reason in the table below. On a draft PR a skip is never a verdict, with or without the key.
 
-A matrix job that a job-level `if:` skipped is listed by GitHub under its unexpanded name, for example `Test (${{ matrix.package }})`. The reader matches such a skipped job to the declared `job` through the template's literal parts, so `Test (packages/core)` finds it. A declared name that fits no listed job is still `ci-job-not-found`.
+A matrix job that a job-level `if:` skipped is listed by GitHub under its unexpanded name, for example `Test (${{ matrix.package }})`. The reader matches such a skipped job to the declared `job` through the template's literal parts, so `Test (packages/core)` finds it. A skipped job whose listed name is an expression alone, with no literal text, is never matched. A declared name that fits no listed job is still `ci-job-not-found`.
 
 ## Fallback reasons
 
@@ -80,7 +80,7 @@ Without `localRuns`, every other reason except `head-not-pushed` runs the suite 
 | `ci-job-not-found` | The completed run has no job named `job`, and no skipped job whose template name the declared name fits. |
 | `ci-job-skipped-on-draft` | The declared job was skipped and the PR is a draft. |
 | `ci-job-skipped-before-ready` | Under `ciSkipped`, the run was created before the PR was last marked ready, or the ready event could not be read. |
-| `ci-job-skipped` | The declared job was skipped and the skip is not a verdict: `ciSkipped` is absent, the run did not conclude `success`, or the PR's draft state could not be read. |
+| `ci-job-skipped` | The declared job was skipped and the skip is not a verdict: `ciSkipped` is absent, the run was not triggered by a pull request event, the run did not conclude `success`, or the PR's draft state could not be read. |
 | `ci-run-cancelled` | The job was cancelled, for example by a newer push. |
 | `ci-job-{conclusion}` | The job ended `timed_out`, or anything else that is neither success nor failure. A skipped job has its own rows above. |
 | `ci-log-unavailable` | A red job's log could not be downloaded, so nothing names its failures (without `localRuns`). |
