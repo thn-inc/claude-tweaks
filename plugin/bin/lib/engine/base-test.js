@@ -1,0 +1,57 @@
+'use strict';
+// The helpers behind the Test step's base comparison (#6572): which command measures the base, which lines name a failure,
+// and the per-engine-folder cache of base verdicts. Pure: no process is started here (only worker.js runs commands).
+const path = require('node:path');
+const files = require('./files');
+
+const MAX_PER_REPO = 20;
+const CACHE = 'base-tests.json';
+const OUT = 'base-tests.out';
+const FAILING = /^(not ok\b|✖)/;
+
+// The command run on the base: the card's tests.baseline, else its tests.affected.
+const baselineCommand = (card) => {
+  const tests = (card && card.tests) || {};
+  return typeof tests.baseline === 'string' && tests.baseline ? tests.baseline : tests.affected;
+};
+
+// The first `max` failure lines of a test run's output, each trimmed and collapsed to one short line.
+function failingLines(output, max = 3) {
+  const out = [];
+  for (const raw of String(output).split('\n')) {
+    const line = raw.trim();
+    if (FAILING.test(line)) out.push(files.collapse(line, 160));
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+const cacheFile = (dir) => path.join(dir, CACHE);
+const outFile = (itemDir) => path.join(itemDir, OUT);
+
+function readCache(dir) {
+  try {
+    const parsed = JSON.parse(files.readText(cacheFile(dir)));
+    if (parsed && parsed.v === 1 && Array.isArray(parsed.entries)) return parsed;
+  } catch { /* missing or unparseable: start again */ }
+  return { v: 1, entries: [] };
+}
+
+const same = (e, key) => e.repo === key.repo && e.base === key.base && e.command === key.command && e.version === key.version;
+
+// The recorded verdict for the whole key {repo, base, command, version}, or null.
+function lookup(dir, key) {
+  const hit = readCache(dir).entries.find((e) => e && same(e, key));
+  return hit ? { outcome: hit.outcome, lines: hit.lines } : null;
+}
+
+// Record a verdict; the same key is replaced, and only the last MAX_PER_REPO entries of key.repo are kept.
+function record(dir, key, { outcome, lines }, nowMs) {
+  const entries = readCache(dir).entries.filter((e) => e && !same(e, key));
+  entries.push({ repo: key.repo, base: key.base, command: key.command, version: key.version, outcome, lines, at: files.isoOf(nowMs) });
+  const ofRepo = entries.filter((e) => e.repo === key.repo);
+  const drop = new Set(ofRepo.slice(0, Math.max(0, ofRepo.length - MAX_PER_REPO)));
+  files.writeJsonAtomic(cacheFile(dir), { v: 1, entries: entries.filter((e) => !drop.has(e)) });
+}
+
+module.exports = { baselineCommand, failingLines, cacheFile, lookup, record, outFile, MAX_PER_REPO };

@@ -24,7 +24,6 @@ const { pendingAccepts, ageText } = require('./accept');
 
 const { itemOf, phaseOf } = checkpoint;
 const USAGE_STATUS = 'usage: engine status';
-const PLUGIN_JSON = path.join(__dirname, '..', '..', '..', '.claude-plugin', 'plugin.json');
 const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', implement: 'build · implement', checks: 'build · commit', test: 'test · affected', review: 'review · read', route: 'review · read', open: 'merge · open', ci: 'merge · ci', facts: 'merge · facts', land: 'merge · land', 'clean-up': 'merge · clean-up' });
 const NONE = '  (none)';
 const SECTIONS = Object.freeze({
@@ -40,7 +39,7 @@ const row = (...cells) => `  ${cells.join('   ')}`;
 const label = (it) => `${it.repo} #${it.number}`;
 
 function version() {
-  try { return JSON.parse(files.readText(PLUGIN_JSON)).version; } catch { return 'unknown'; }
+  return files.engineVersion();
 }
 
 // One line per item folder whose checkpoint cannot be read, as `engine once` says it (engine.js nextItem); the read is
