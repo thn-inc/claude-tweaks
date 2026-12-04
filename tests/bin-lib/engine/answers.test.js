@@ -99,14 +99,19 @@ test('a note that is the question\'s own description or the <note> placeholder i
   assert.deepStrictEqual(parseAnswer(`/answer change ${COPIED}`, ALL), NEEDS('change'));
   assert.deepStrictEqual(parseAnswer('/answer change <note>', ALL), NEEDS('change'));
   assert.deepStrictEqual(parseAnswer(`/answer change <note>    ${COPIED}`, ALL), NEEDS('change'));
+  assert.deepStrictEqual(parseAnswer('/answer take-out <note>', ['accept', 'change', 'take-out']), NEEDS('take-out'));
+  assert.deepStrictEqual(parseAnswer(`/answer change <note>\r\n${COPIED}\r\n`, ALL), NEEDS('change'), 'CRLF, the placeholder on its own line');
+  assert.deepStrictEqual(parseAnswer(`/answer change\n   ${COPIED}`, ALL), NEEDS('change'), 'the copy on the next line, indented');
+  assert.deepStrictEqual(parseAnswer('/answer change <note> fix it', ALL),
+    { kind: 'answer', word: 'change', note: '<note> fix it' }, 'a placeholder followed by the maintainer\'s own words is a note');
 });
 
-test('every description text of WORDS, whole or by line, is refused as a note', () => {
+test('every description text of WORDS, whole or by line, as written or as the rendered page shows it, is refused as a note', () => {
   let checked = 0;
   for (const row of Object.values(WORDS)) {
     for (const [field, text] of Object.entries(row)) {
       if (field === 'usage') continue;
-      for (const t of [text, ...text.split('\n')]) {
+      for (const t of [text, ...text.split('\n')].flatMap((s) => [s, s.replace(/`/g, '')])) { // markdown drops the backticks
         assert.deepStrictEqual(parseAnswer(`/answer change ${t}`, ALL), NEEDS('change'));
         assert.deepStrictEqual(parseAnswer(`/answer take-out ${t}`, ['accept', 'change', 'take-out']), NEEDS('take-out'));
         checked++;
@@ -295,6 +300,8 @@ test('a change answer that is the question\'s own description draws one reply an
   unchanged(w, question.id);
   await go(w);
   assert.strictEqual(replies(w).length, 1, 'a second pass adds no reply');
+  comment(w, '/answer stop');
+  assert.strictEqual((await go(w)).end, 'stopped', 'the hold stays open for a real answer');
 });
 
 test('an /answer comment edited after it was posted is not carried out: one reply, and a new answer still counts', async (t) => {

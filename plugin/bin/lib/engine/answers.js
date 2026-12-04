@@ -45,10 +45,11 @@ const NOTE_MAX = implement.material.note;
 
 const collapseWs = (s) => s.replace(/\s+/g, ' ').trim();
 // Every description text a question prints beside an answer (each string field of a row but `usage`), whole and line by line,
-// derived from WORDS so a text added later is covered.
+// derived from WORDS so a text added later is covered. Each is held as written and as the rendered issue page shows it: the
+// question is plain markdown, so a text copied from the page has lost its backticks (`ready` reads as ready).
 const DESCRIPTIONS = new Set(Object.values(WORDS).flatMap((row) => Object.entries(row)
   .filter(([field, text]) => field !== 'usage' && typeof text === 'string')
-  .flatMap(([, text]) => [text, ...text.split('\n')].map(collapseWs))));
+  .flatMap(([, text]) => [text, ...text.split('\n')].flatMap((t) => [t, t.replace(/`/g, '')]).map(collapseWs))));
 
 const takesNote = (word) => WORDS[word].usage.includes('<note>');
 const isWord = (word) => Object.prototype.hasOwnProperty.call(WORDS, word);
