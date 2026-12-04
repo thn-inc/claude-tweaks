@@ -605,3 +605,28 @@ test('AC4.1: a stack-check fixture copy carries maintenance.auto=false and gc.au
   assert.strictEqual(fx.git('config', '--local', 'gc.auto').stdout.trim(), '0');
   assert.strictEqual(fx.git('config', '--local', 'user.email').stdout.trim(), 'stack-check@example.invalid');
 });
+
+test('#4271 AC3: gitEnv builds on git-exec.js repoPinnedEnv, so a name that list drops is dropped too', () => {
+  const gitExecPath = require.resolve('../../../plugin/bin/lib/hooks/git-exec');
+  const stackPath = require.resolve('../../../plugin/bin/lib/staged-patch/stack-check');
+  const savedGitExec = require.cache[gitExecPath];
+  const savedStack = require.cache[stackPath];
+  try {
+    const sentinel = 'GIT_4271_SENTINEL';
+    require.cache[gitExecPath] = {
+      id: gitExecPath, filename: gitExecPath, loaded: true,
+      exports: { repoPinnedEnv: (env) => { const out = { ...env }; delete out[sentinel]; return out; } },
+    };
+    delete require.cache[stackPath];
+    const fresh = require(stackPath);
+    const input = { PATH: '/bin', [sentinel]: 'x' };
+    const env = fresh.gitEnv({ platform: 'linux', devNull: '/dev/null', env: input });
+    assert.equal(sentinel in env, false);
+    assert.equal(env.PATH, '/bin');
+    assert.equal(env.GIT_CONFIG_NOSYSTEM, '1');
+    assert.equal(sentinel in input, true, 'the caller env is not mutated');
+  } finally {
+    if (savedGitExec) require.cache[gitExecPath] = savedGitExec; else delete require.cache[gitExecPath];
+    if (savedStack) require.cache[stackPath] = savedStack; else delete require.cache[stackPath];
+  }
+});
