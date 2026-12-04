@@ -13,7 +13,8 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const build = require(path.join(LIB, 'engine', 'build'));
-const { loadProcess, workerSteps, BRIEFS_DIR, parseProjectCard } =require(path.join(LIB, 'engine', 'shapes'));
+const { loadProcess, workerSteps, BRIEFS_DIR, parseProjectCard } = require(path.join(LIB, 'engine', 'shapes'));
+const { workerSettings } = require(path.join(LIB, 'engine', 'sandbox'));
 const { readCheckpoint, writeCheckpoint } = require(path.join(LIB, 'engine', 'checkpoint'));
 const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
 
@@ -247,6 +248,42 @@ test('AC1.1: the rendered brief for this repository\'s card holds every Delivera
   assert.ok(text.includes(`- The test command is: ${REPO_CARD.tests.affected}\n`));
   assert.ok(!REPO_CARD.tests.affected.includes('#'), 'the card comment is not part of the command');
   assert.ok(!/\{test\}/.test(text));
+});
+
+// The brief's Bash line and workerSettings' Bash rules are twins: full equality, both ways.
+function bashShapeOfBrief(brief) {
+  const line = brief.split('\n').find((l) => l.startsWith('- Bash runs only '));
+  assert.ok(line, 'the brief has a line starting "- Bash runs only "');
+  return { test: line.includes('the test command'), git: [...line.matchAll(/git ([a-z][a-z-]*)/g)].map((m) => m[1]).sort(), other: [] };
+}
+function bashShapeOfAllow(allow, testCommand) {
+  const shape = { test: false, git: [], other: [] };
+  for (const rule of allow.filter((r) => r.startsWith('Bash('))) {
+    const verb = /^Bash\(git ([a-z][a-z-]*) \*\)$/.exec(rule);
+    if (rule === `Bash(${testCommand})` || rule === `Bash(${testCommand} *)`) shape.test = true;
+    else if (verb) shape.git.push(verb[1]);
+    else shape.other.push(rule);
+  }
+  shape.git.sort();
+  return shape;
+}
+function assertBriefMatchesAllow(brief, allow, testCommand) {
+  assert.deepStrictEqual(bashShapeOfBrief(brief), bashShapeOfAllow(allow, testCommand));
+}
+function engineAllow(testCommand) {
+  return workerSettings({ tools: STEP.tools, testCommand, readPaths: [], denyWrite: ['/w/.git'], denyRead: ['/t'] }).permissions.allow;
+}
+test('AC2.1: the brief\'s Bash line matches the Build worker\'s allow list for this repository\'s card, both ways', () => {
+  assertBriefMatchesAllow(BRIEF, engineAllow(REPO_CARD.tests.affected), REPO_CARD.tests.affected);
+});
+test('AC2.1 go-red: a new allow rule with no brief line, or a brief line with no rule, fails the pin', () => {
+  const cmd = REPO_CARD.tests.affected;
+  const allow = engineAllow(cmd);
+  assert.throws(() => assertBriefMatchesAllow(BRIEF, [...allow, 'Bash(git blame *)'], cmd));
+  assert.throws(() => assertBriefMatchesAllow(BRIEF, [...allow, 'Bash(npm run lint *)'], cmd));
+  assert.throws(() => assertBriefMatchesAllow(BRIEF.replace('git show and ', ''), allow, cmd));
+  assert.throws(() => assertBriefMatchesAllow(BRIEF, allow.filter((r) => !r.startsWith(`Bash(${cmd}`)), cmd));
+  assert.throws(() => assertBriefMatchesAllow(BRIEF.replace(/^- Bash runs only .*\n/m, ''), allow, cmd));
 });
 
 // ---- the card ----
