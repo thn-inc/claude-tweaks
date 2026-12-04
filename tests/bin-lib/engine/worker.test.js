@@ -1690,7 +1690,22 @@ test('an install command runs sandbox-exec with installProfile and installEnv, a
   assert.equal(r.proxy.closes, 1);
 });
 
-test('the proxy is closed after a pass, a failure, a stop and a spawn that throws', POSIX, async () => {
+// Makes the run throw after the proxy is up: the environment is read when the first line is started, which is inside the
+// run, and its own-property lookup throws once `armed.on` is set (the fake proxy sets it when it starts).
+function throwAfterOpen(r, message) {
+  const armed = { on: false };
+  const env = new Proxy(r.opts.env, {
+    getOwnPropertyDescriptor(target, key) {
+      if (armed.on) throw new Error(message);
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+  });
+  const start = r.deps.startProxy;
+  r.deps.startProxy = async (...a) => { const proxy = await start(...a); armed.on = true; return proxy; };
+  return { ...r.base(), env };
+}
+
+test('the proxy is closed after a pass, a failure, a stop and a launch error that is returned as failed', POSIX, async () => {
   const passed = installRig().runInstall();
   await settleIo();
   passed.exit(0);
@@ -1707,17 +1722,69 @@ test('the proxy is closed after a pass, a failure, a stop and a spawn that throw
   await settleIo();
   assert.equal((await stopped.done).outcome, 'interrupted');
   assert.equal(stopped.proxy.closes, 1);
-  const thrown = installRig({ spawn: () => { throw new Error('bad option'); } }).runInstall();
-  assert.equal((await thrown.done).outcome, 'failed');
-  assert.equal(thrown.proxy.closes, 1);
+  // A launch error is a result, not a throw: the run completes normally and the proxy is closed.
+  const launchError = installRig({ spawn: () => { throw new Error('bad option'); } }).runInstall();
+  assert.equal((await launchError.done).outcome, 'failed');
+  assert.equal(launchError.proxy.closes, 1);
+});
+
+test('the proxy is closed when something inside the run throws, and the error propagates', POSIX, async () => {
+  const r = installRig();
+  const opts = throwAfterOpen(r, 'env boom');
+  await assert.rejects(runInstallCommand(opts, r.deps), /env boom/);
+  assert.deepStrictEqual(r.proxy, { starts: 1, closes: 1 });
+  noTemporaryDirectory(r);
+});
+
+test('a failed close is named in the thrown message beside the failure', POSIX, async () => {
+  const r = installRig();
+  r.deps.startProxy = async () => ({ port: 4567, url: 'http://127.0.0.1:4567', seen: () => [], close: async () => { throw new Error('close boom'); } });
+  const opts = throwAfterOpen(r, 'env boom');
+  await assert.rejects(runInstallCommand(opts, r.deps), (err) => /env boom/.test(err.message) && /the registry proxy could not be closed: close boom/.test(err.message));
+});
+
+test('a proxy whose seen throws is still closed, and the run keeps its outcome', POSIX, async () => {
+  const r = installRig();
+  r.deps.startProxy = async () => ({ port: 4567, url: 'http://127.0.0.1:4567', seen: () => { throw new Error('seen boom'); }, close: async () => { r.proxy.closes++; } });
+  r.runInstall();
+  await settleIo();
+  r.exit(0);
+  const got = await r.done;
+  assert.equal(got.outcome, 'passed');
+  assert.match(got.detail, /seen boom/);
+  assert.equal(r.proxy.closes, 1);
+});
+
+test('an existing package folder is tightened to 0700', POSIX, async () => {
+  const r = installRig();
+  const { store, home } = r.folders();
+  for (const dir of [store, home]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.chmodSync(dir, 0o755);
+  }
+  r.runInstall();
+  await settleIo();
+  assert.deepStrictEqual([store, home].map((d) => fs.statSync(d).mode & 0o777), [0o700, 0o700]);
+  r.exit(0);
+  await r.done;
+});
+
+test('a refusal only installProfile raises comes before the proxy and the package folders', POSIX, async () => {
+  const r = installRig();
+  // The package folders would lie in the working copy: checkLaunch accepts the engine folder, installProfile does not.
+  const engineDir = path.join(r.workingCopy, 'engine');
+  await assert.rejects(runInstallCommand({ ...r.base(), engineDir }, r.deps), /holds or lies in the working copy/);
+  assert.equal(r.proxy.starts, 0);
+  assert.equal(fs.existsSync(path.join(engineDir, 'packages')), false);
+  assert.equal(fs.existsSync(r.outDir), false);
 });
 
 test('the proxy is closed when the profile cannot be built, and the failure is thrown', POSIX, async () => {
   const r = installRig();
-  // A uid pnpmTmpFolders refuses, then a proxy port installProfile refuses once the proxy is already up.
+  // A uid pnpmTmpFolders refuses: that comes before the proxy is started. Then a proxy port installProfile refuses once the proxy is already up.
   r.deps.uid = -1;
   await assert.rejects(runInstallCommand(r.base(), r.deps), /uid must be a non-negative integer/);
-  assert.equal(r.proxy.starts, r.proxy.closes);
+  assert.equal(r.proxy.starts, 0);
   const bad = installRig({ options: {} });
   bad.deps.startProxy = async () => {
     bad.proxy.starts++;

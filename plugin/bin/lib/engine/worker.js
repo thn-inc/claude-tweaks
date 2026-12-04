@@ -893,7 +893,8 @@ async function runSandboxed(args, own) {
   }
   const removal = takeAway(tmpDir, taken);
   if (failure) {
-    if (removal.length > 0) failure.message += ` (${removal.join('; ')})`;
+    const said = [...closeNotes, ...removal];
+    if (said.length > 0) failure.message += ` (${said.join('; ')})`;
     throw failure;
   }
   const { notes, ...rest } = result;
@@ -926,14 +927,21 @@ async function runInstallCommand(opts, deps) {
   let hosts = [];
   const session = {
     async open() {
-      for (const dir of [store, home]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      // A recursive mkdir leaves an existing folder's mode alone, so each one is set.
+      for (const dir of [store, home]) {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        fs.chmodSync(dir, 0o700);
+      }
       proxy = await own.startProxy();
       return { port: proxy.port, url: proxy.url };
     },
     async close() {
       if (!proxy) return;
-      hosts = proxy.seen();
-      await proxy.close();
+      try {
+        hosts = proxy.seen();
+      } finally {
+        await proxy.close();
+      }
     },
   };
   const result = await runSandboxed({
