@@ -436,6 +436,10 @@ test('installProfile refuses a write path that is home, holds home, holds a clos
   const bad = ['/home/ann', '/home', '/', '/private', '/home/ann/work', '/home/ann/work/copy', '/home/ann/work/copy/sub', ENGINE, 'rel', '/a/../b'];
   for (const p of bad) assert.throws(() => installOf({ writePaths: [p] }), TypeError, p);
   assert.throws(() => installOf({ writePaths: [TOKENS] }), TypeError);
+  // Only the home check refuses this one: a second home outside every closed root, named as the write path.
+  assert.throws(() => installOf({ home: [HOME, '/opt/h'], writePaths: ['/opt/h'] }), /home directory or holds one/);
+  // Only the temporary-directory check refuses this one: the parent of the temporary directory, outside home and the working copy.
+  assert.throws(() => installOf({ tmpDir: '/opt/state/tmp', writePaths: ['/opt/state'] }), /holds the temporary directory/);
   assert.throws(() => installOf({ writePaths: [] }), TypeError);
   assert.throws(() => installOf({ writePaths: undefined }), TypeError);
   for (const proxyPort of [0, 65536, -1, 1.5, '4567', undefined, NaN]) assert.throws(() => installOf({ proxyPort }), TypeError, String(proxyPort));

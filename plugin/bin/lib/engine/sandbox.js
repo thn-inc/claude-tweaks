@@ -91,12 +91,16 @@
 //   `/tmp/pnpm-*-<uid>` folders, and loopback to the registry proxy's port. The host list lives in the proxy, because
 //   Seatbelt filters only by address. Precedence, measured: an unfiltered allow appended after a filtered deny does not
 //   override it, so every added rule is a filtered `subpath` rule, and the token folder's denial is repeated as the
-//   last line so no write allowance re-opens it. Residuals: pnpm's lock folders are shared with the user's own pnpm, so
-//   a build script can hold one and deny that pnpm service; a build script can write the engine-owned store; the
-//   registry serves whatever a lockfile names.
+//   last line so no write allowance re-opens it. Residuals. The three /tmp lock folders are fixed whatever TMPDIR is
+//   set to, which is why they are opened rather than moved under the temporary directory. They are shared with every
+//   pnpm the user runs, so an install's build script can hold or disturb those locks: a denial of service against the
+//   user's own pnpm, not a read. A build script can write the engine-owned store, so a later item's install could pick
+//   up an altered package; the proof checks whether pnpm's store integrity check catches this, and falls back to a
+//   store per run if it does not. The registry serves whatever a lockfile names.
 // - The explicit denials of the CLI's profile (its 2.1.325 source) were compared one by one. Here too: `process-info*`,
 //   kern.procargs, the closed reads, the protected names at any depth, and the rename rules. Not
-//   applicable: the denials on the CLI's proxy ports (no network rule here), its credential denials nested in a read
+//   applicable: the denials on the CLI's proxy ports (the test profile has no network rule; the install profile's only
+//   network rule is outbound to the proxy port on localhost, and under `(deny default)` bind stays denied), its credential denials nested in a read
 //   path (no such list here), and those keeping a closed directory inside a writable one in place (refused here).
 
 const path = require('node:path');
@@ -362,6 +366,7 @@ function installProfile({ workingCopy, tmpDir, home, readPaths = [], tokensDirs,
   for (const p of writePaths) {
     if (reopens(p, CLOSED_ROOTS)) throw new TypeError('the write path ' + JSON.stringify(p) + ' would re-open a closed directory');
     if (holds(p, workingCopy) || holds(workingCopy, p)) throw new TypeError('the write path ' + JSON.stringify(p) + ' holds or lies in the working copy');
+    if (holds(p, tmpDir)) throw new TypeError('the write path ' + JSON.stringify(p) + ' holds the temporary directory');
     const token = tokensDirs.find((t) => holds(p, t));
     if (token !== undefined) throw new TypeError('the write path ' + JSON.stringify(p) + ' holds the token folder ' + JSON.stringify(token));
   }
