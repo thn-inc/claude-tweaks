@@ -1393,6 +1393,159 @@ test('the output is the last commandOutput characters, in arrival order, with a 
   assert.equal((await interleaved.done).output, 'one\ntwo\nthree\n');
 });
 
+// The node 20 shape of one failure: inline with its body, and again under `✖ failing tests:` with its `test at` line.
+const specFailure = (name, file) => [
+  `✖ ${name} (3.2ms)`, `  AssertionError [ERR_ASSERTION]: expected 1 to equal 2 in ${name}`, `    at ${file}:10:5`, '',
+];
+const specFailureAgain = (name, file) => [`test at ${file}:9:1`, `✖ ${name} (3.2ms)`, `  AssertionError [ERR_ASSERTION]: expected 1 to equal 2 in ${name}`, `    at ${file}:10:5`, ''];
+
+test('AC1.1: a 4 MB run with two failures in its first megabyte hands both, once each, with their test at lines, assertions and totals, within commandOutput', POSIX, async () => {
+  const r = await ranTest();
+  const pass = '✔ a passing test that fills the output (0.1ms)\n'.repeat(1000);
+  // Both printings of each failure, and the summary section, come first; only passing lines and the totals follow.
+  await r.said('stdout', [...specFailure('first one', 'a.test.js'), ...specFailure('second one', 'b.test.js'), '✖ failing tests:', '',
+    ...specFailureAgain('first one', 'a.test.js'), ...specFailureAgain('second one', 'b.test.js')].join('\n') + '\n');
+  for (let sent = 0; sent < 4 * 1024 * 1024; sent += pass.length) await r.said('stdout', pass);
+  await r.said('stdout', 'ℹ tests 40500\nℹ pass 40498\nℹ fail 2\n');
+  r.exit(1);
+  const got = await r.done;
+  assert.equal(got.outcome, 'failed');
+  assert.equal(got.cut, true);
+  assert.ok(got.output.length <= 20000, `${got.output.length}`);
+  const lines = got.output.split('\n');
+  for (const name of ['first one', 'second one']) {
+    assert.equal(lines.filter((l) => l.startsWith(`✖ ${name}`)).length, 1, name);
+    assert.ok(got.output.includes(`expected 1 to equal 2 in ${name}`), name);
+  }
+  assert.ok(lines.includes('test at a.test.js:9:1') && lines.includes('test at b.test.js:9:1'));
+  for (const line of ['ℹ tests 40500', 'ℹ pass 40498', 'ℹ fail 2']) assert.ok(lines.includes(line), line);
+});
+
+test('AC3.1: a cut output with no failure block is the tail byte for byte', POSIX, async () => {
+  const r = await ranTest();
+  const line = '✔ a passing test that fills the output (0.1ms)\n';
+  let all = '';
+  for (let i = 0; i < 90000; i++) all += line;
+  for (let at = 0; at < all.length; at += 100000) await r.said('stdout', all.slice(at, at + 100000));
+  r.exit(0);
+  const got = await r.done;
+  const header = (n) => `[cut: the last ${n} of ${all.length} characters]\n`;
+  let kept = 20000 - header(20000).length;
+  while (header(kept).length + kept > 20000) kept--;
+  assert.equal(got.cut, true);
+  assert.equal(got.output, header(kept) + all.slice(-kept));
+});
+
+test('AC4.1: a TAP run is handled the same way', POSIX, async () => {
+  const r = await ranTest();
+  const notOk = (n, name) => [`not ok ${n} - ${name}`, '  ---', '  duration_ms: 1.5', "  location: 'c.test.js:3:1'", `  error: boom in ${name}`, '  ...'].join('\n') + '\n';
+  const pass = 'ok 1000 - a passing test that fills the output\n'.repeat(1000);
+  await r.said('stdout', 'TAP version 13\n' + notOk(1, 'tap one') + notOk(2, 'tap two'));
+  for (let sent = 0; sent < 4 * 1024 * 1024; sent += pass.length) await r.said('stdout', pass);
+  await r.said('stdout', '# tests 40500\n# pass 40498\n# fail 2\n');
+  r.exit(1);
+  const got = await r.done;
+  assert.equal(got.cut, true);
+  assert.ok(got.output.length <= 20000, `${got.output.length}`);
+  const lines = got.output.split('\n');
+  for (const name of ['tap one', 'tap two']) {
+    assert.equal(lines.filter((l) => l.startsWith('not ok') && l.endsWith(name)).length, 1, name);
+    assert.ok(got.output.includes(`error: boom in ${name}`), name);
+  }
+  for (const line of ['# tests 40500', '# pass 40498', '# fail 2']) assert.ok(lines.includes(line), line);
+});
+
+// AC6 at the runner: 50 MB goes through in 1 MB chunks and the result stays within commandOutput with the early failure
+// kept. The runner's held size is not observable through the rig without a production seam; the collector's own bound is
+// pinned in failing-output.test.js.
+test('AC6.1: 50 MB through the runner keeps the early failure and a result within commandOutput', POSIX, async () => {
+  const r = await ranTest();
+  await r.said('stdout', [...specFailure('early one', 'a.test.js'), '✖ failing tests:', '', ...specFailureAgain('early one', 'a.test.js')].join('\n') + '\n');
+  const line = '✔ a passing test that fills the output (0.1ms)\n';
+  const chunk = line.repeat(Math.ceil((1024 * 1024) / line.length));
+  let sent = 0;
+  while (sent < 50 * 1024 * 1024) {
+    await r.said(sent % 2 ? 'stdout' : 'stderr', chunk);
+    sent += chunk.length;
+  }
+  await r.said('stdout', 'ℹ tests 1\nℹ pass 0\nℹ fail 1\n');
+  r.exit(1);
+  const got = await r.done;
+  assert.equal(got.outcome, 'failed');
+  assert.equal(got.cut, true);
+  assert.ok(got.output.length <= 20000, `${got.output.length}`);
+  assert.ok(got.output.startsWith('[failing tests: 1 failure block(s)'));
+  assert.equal(got.output.split('\n').filter((l) => l.startsWith('✖ early one')).length, 1);
+  assert.ok(got.output.includes('expected 1 to equal 2 in early one'));
+  assert.ok(got.output.split('\n').includes('ℹ fail 1'));
+});
+
+// A worker.js loaded with a failing-output whose collector throws, to prove a help that breaks costs nothing.
+const workerWithCollector = (collector) => require('../../helpers/load-with-stub').loadWithStub(path.join(LIB, 'engine', 'worker'), {
+  [path.join(LIB, 'engine', 'failing-output')]: { createFailureCollector: () => collector, composeFailingOutput: () => { collector.composed += 1; return 'COMPOSED'; } },
+});
+
+test('a collector that throws on a feed is stopped, the child keeps running, and the output is the keeper tail', POSIX, async () => {
+  const collector = { fed: 0, composed: 0, feed() { this.fed += 1; throw new Error('collector broke'); }, result: () => ({ blocks: [], more: 0, moreFiles: [], totals: [] }) };
+  const r = testRig();
+  r.done = workerWithCollector(collector).runTestCommand(r.base(), r.deps);
+  await settleIo();
+  await r.said('stdout', 'one\n');
+  await r.said('stdout', 'two\n');
+  await r.said('stderr', 'three\n');
+  r.exit(1);
+  const got = await r.done;
+  assert.equal(got.outcome, 'failed', 'the child was not stopped');
+  assert.equal(got.reason, null);
+  assert.equal(got.output, 'one\ntwo\nthree\n');
+  assert.equal(collector.fed, 1, 'a collector that threw is not fed again');
+  assert.equal(collector.composed, 0);
+  assert.ok(got.detail.includes('the failing tests were not collected: collector broke'), String(got.detail));
+});
+
+test('a collector whose result throws leaves the step result, with the keeper tail as the output', POSIX, async () => {
+  const collector = { composed: 0, feed() {}, result() { throw new Error('result broke'); } };
+  const r = testRig();
+  r.done = workerWithCollector(collector).runTestCommand(r.base(), r.deps);
+  await settleIo();
+  await r.said('stdout', 'one\ntwo\n');
+  r.exit(0);
+  const got = await r.done;
+  assert.equal(got.outcome, 'passed');
+  assert.equal(got.output, 'one\ntwo\n');
+  assert.ok(got.detail.includes('the failing tests were not collected: result broke'), String(got.detail));
+});
+
+test('a run that fits within commandOutput still leads with its failure, the whole output following', POSIX, async () => {
+  const r = await ranTest();
+  const text = specFailure('only one', 'd.test.js').join('\n') + '\n' + '✔ fine (0.1ms)\n'.repeat(250);
+  const fed = text.slice(0, 5000);
+  await r.said('stdout', fed);
+  r.exit(1);
+  const got = await r.done;
+  assert.equal(got.cut, false);
+  assert.ok(got.output.startsWith('[failing tests: 1 failure block(s)'), got.output.slice(0, 80));
+  assert.ok(got.output.endsWith(fed));
+
+  const plain = await ranTest();
+  await plain.said('stdout', '✔ fine (0.1ms)\n'.repeat(333));
+  plain.exit(1);
+  assert.equal((await plain.done).output, '✔ fine (0.1ms)\n'.repeat(333));
+});
+
+test('a stderr chunk arriving inside a split stdout failure line does not lose the failure', POSIX, async () => {
+  const r = await ranTest();
+  await r.said('stdout', '✖ fa');
+  await r.said('stderr', 'warn\n');
+  await r.said('stdout', 'ils one (1ms)\n  Error: x\n');
+  await r.said('stdout', '✔ fine (0.1ms)\n'.repeat(1700));
+  r.exit(1);
+  const got = await r.done;
+  assert.equal(got.cut, true);
+  assert.ok(got.output.startsWith('[failing tests: 1 failure block(s)'));
+  assert.ok(got.output.includes('✖ fails one (1ms)\n  Error: x'));
+});
+
 test('a cut never starts in the middle of a surrogate pair, and the header counts what was kept', POSIX, async () => {
   // A header line of 38 characters leaves 62: half a pair, which is dropped, thirty pairs and the last letter.
   const r = await ranTest({}, { commandOutput: 100 });
