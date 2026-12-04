@@ -530,14 +530,14 @@ Control run first (per the Absence-grep control check; the pattern matches today
 
 - [ ] **Step 2: Run it to see it fail**
 
-Run: `! git grep -n -F -e "the subset slot lane" -e "take the subset lane when they run their own command" -e "The subset takes the subset slot lane" -- docs`
+Run: `! git grep -n -F -e "the subset slot lane" -e "take the subset lane when they run their own command" -e "The subset takes the subset slot lane" -- docs ':!docs/superpowers/plans' ':!docs/plans/*-ledger.md'` (exclusions added per #4579: the plan quotes the pattern)
 Expected: FAIL — exit 1, the three old-wording matches printed
 
 - [ ] **Step 3: Edit the seven docs as listed under Files**
 
 - [ ] **Step 4: Verify**
 
-Run: `! git grep -n -F -e "the subset slot lane" -e "take the subset lane when they run their own command" -e "The subset takes the subset slot lane" -- docs` → no output, exit 0.
+Run: `! git grep -n -F -e "the subset slot lane" -e "take the subset lane when they run their own command" -e "The subset takes the subset slot lane" -- docs ':!docs/superpowers/plans' ':!docs/plans/*-ledger.md'` → no output, exit 0.
 Run: `node tools/run-tests.js tests/direct-test-run-guard.test.js tests/pipelines-push-first-local-runs-conformance.test.js`
 Expected: PASS
 Run: `npm test` (the impact-selected set for the whole branch, per `bin-source-scan-conformance`; never `--full` here — CI runs the whole suite on the PR)
