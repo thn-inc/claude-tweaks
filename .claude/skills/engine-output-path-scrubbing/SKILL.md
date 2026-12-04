@@ -72,6 +72,10 @@ Pins: the `AC3.1` cases in `tests/engine-replay-score/score-item.test.js`.
 
 A tool that calls the engine's GitHub client directly, without running a step, owes the same edge. The client scrubs tokens from what it returns (`github.scrub`), not paths, and an error's message can name the engine's folder, which lies under home. `tools/engine-identity-proof.js` (#6459) prints every line through `say`, which runs `github.scrub` and then `scrubHome` (`pathScrubber(null, { engineFolder: false })`), and its `fatalLine` and cannot-start line scrub home too; review added the home scrub after the first version printed the raw message. Pin: `tests/engine-identity-proof.test.js`, "a refusal whose error message holds the home directory prints ~ in its place".
 
+### State that stays on the machine keeps its path; its readers keep the path out of text
+
+Not every path the engine holds becomes text. Since #6561 the lock (`acquire` in `plugin/bin/lib/engine/lock.js`) records the absolute path of the cc-router the running engine resolved, as `accounts: { picked: true, ccRouter }`, and nothing scrubs it: the lock never leaves the machine and is never printed, so a scrubbed path there would only lose the path it records. The duty moves to the readers. `engineRunning` in `plugin/bin/lib/engine/liveness.js` hands `accounts` on, and `statusLines` in `status.js` and `checkVerb` in `engine.js` read only its `picked`; neither prints `ccRouter` or writes it into an event. A new field in the engine's on-disk state that holds a path of this machine keeps the same split, and a new reader that turns such a field into a printed line or an event text passes it through `s.sayScrub` or `s.scrub` like any other path. Pins: `tests/bin-lib/engine/account-pick-engine.test.js`, "AC3.1: the recorded cc-router path reaches no status line"; `tests/bin-lib/engine/check.test.js`, "AC3.1: the recorded cc-router path reaches no engine check line" (each plants a unique path and asserts no output line holds it).
+
 ## Anti-Patterns
 
 | Pattern | Why It Fails in This Project |
