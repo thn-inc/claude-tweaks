@@ -3370,6 +3370,12 @@ test('#4303: an & inside a top-level backtick does not undo the outer cd', () =>
       assert.deepStrictEqual(lostRels(`${past}mkdir pipelines/2026-x`, repo, { overflowCwd: '/main' }), ['.claude-tweaks/pipelines/2026-x']);
       // A child directory named `..foo` is below the root, not outside it.
       assert.deepStrictEqual(lostRels(`${past}mkdir pipelines/2026-x`, path.join(repo, '..foo'), engine), ['pipelines/2026-x']);
+      // The checkout's own `.claude-tweaks/pipelines` still seeds both segments under the anchor.
+      assert.deepStrictEqual(lostRels(`${past}mkdir 2026-x`, path.join(repo, '.claude-tweaks', 'pipelines'), engine), ['.claude-tweaks/pipelines/2026-x']);
+      // fileWriteTargets (a redirect) reads the same anchored seed.
+      const lostWriteRels = (cmd, cwd, o) => [...new Set(fileWriteTargets(cmd, cwd, o).filter((t) => t.lost).map((t) => t.rel))];
+      assert.deepStrictEqual(lostWriteRels(`${past}echo x > pipelines/2026-x/f`, repo, engine), ['pipelines/2026-x/f']);
+      assert.deepStrictEqual(lostWriteRels(`${past}echo x > pipelines/2026-x/f`, repo, { overflowCwd: '/main' }), ['.claude-tweaks/pipelines/2026-x/f']);
     });
     // #4303: a collapse that drops a cwd the walk could not read (`cd $(x)` leaves it unknown) drops it
     // as base d9aa6b82d's collapse did: the readings are base's own (from the overflow cwd and the

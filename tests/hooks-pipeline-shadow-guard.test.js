@@ -433,6 +433,9 @@ test('#6577: past the cwd cap, a checkout under an engine .claude-tweaks is not 
   const { repo } = engineCheckout6577();
   assertAllowed(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p pipelines/2026-x`, repo), runDir: null, runState: null, cwd: repo }));
   assertDenied(pre.run({ env: process.env, input: bashInput(`${groups(20)}mkdir -p .claude-tweaks/pipelines/2026-x`, repo), runDir: null, runState: null, cwd: repo }));
+  // A redirect reaches the same anchored seed through fileWriteTargets.
+  assertAllowed(pre.run({ env: process.env, input: bashInput(`${groups(20)}echo x > pipelines/2026-x/f`, repo), runDir: null, runState: null, cwd: repo }));
+  assertDenied(pre.run({ env: process.env, input: bashInput(`${groups(20)}echo x > .claude-tweaks/pipelines/2026-x/f`, repo), runDir: null, runState: null, cwd: repo }));
 });
 
 // #6577: the anchor is spelled as the session's cwd spells it, so a cwd reached through a symlink
@@ -455,7 +458,7 @@ test('#6577: past the cwd cap, a link that changes depth finds no textual anchor
   skip: process.platform === 'win32' && 'win32: symlink creation needs a privilege',
 }, () => {
   const { scratch, repo } = engineCheckout6577(['a', 'b', 'sub']);
-  // A link to repo/a/b: `lnk/sub` is two components below the root, one below the link.
+  // A link to repo/a/b: `lnk/sub` is three components below the root, one below the link.
   const link = path.join(scratch, '.claude-tweaks', 'lnk');
   fs.symlinkSync(path.join(repo, 'a', 'b'), link);
   const viaLink = path.join(link, 'sub');
