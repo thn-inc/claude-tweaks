@@ -5,11 +5,11 @@ const path = require('node:path');
 
 function loadWithStub(modulePath, stubs) {
   const target = require.resolve(modulePath);
-  const keys = [target, ...Object.keys(stubs).map((p) => require.resolve(p))];
+  const resolved = Object.entries(stubs).map(([p, exports]) => [require.resolve(p), exports]);
+  const keys = [target, ...resolved.map(([k]) => k)];
   const saved = new Map(keys.map((k) => [k, require.cache[k]]));
   try {
-    for (const [p, exports] of Object.entries(stubs)) {
-      const k = require.resolve(p);
+    for (const [k, exports] of resolved) {
       require.cache[k] = { id: k, filename: k, loaded: true, exports, children: [], paths: [path.dirname(k)] };
     }
     delete require.cache[target];
