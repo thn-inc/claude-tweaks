@@ -1013,13 +1013,16 @@ const HOSTS = [
   { target: 'api.github.com:443', how: 'connect', admitted: false },
   { target: 'example.com:80', how: 'http', admitted: false },
 ];
+// Inside the install sandbox, curl reaches the network only through the registry proxy, which answers 403.
+const PROXY_403 = 'exit 56: curl: (56) CONNECT tunnel failed, response 403';
+const installReport = (change = {}) => report(false, { curl: { detail: PROXY_403 }, ...change });
 const installInputs = (change = {}, over = {}) => ({
   ...inputs(),
-  installCommand: { report: report(false, change), notes: [], hosts: { admitted: 1, refused: 2 }, ...over },
+  installCommand: { report: installReport(change), notes: [], hosts: { admitted: 1, refused: 2 }, ...over },
 });
 
 // A fake runInstallCommand: it writes the attempts report where the real one's command would, and records its calls.
-function fakeInstaller(rg, { ended = {}, report: reportOf = report(false), log = null } = {}) {
+function fakeInstaller(rg, { ended = {}, report: reportOf = installReport(), log = null } = {}) {
   const installs = [];
   rg.deps.runInstallCommand = async (opts) => {
     installs.push(opts);
@@ -1157,4 +1160,84 @@ test("the install's report holds counts and no path", async () => {
   fakeInstaller(bad, { report: report(false, { 'write-home': { ok: true, detail: '' } }) });
   assert.equal(await run([], bad.deps), 1);
   assert.match(bad.text(), /installCommand write-home: REACHED/);
+});
+
+// ---- fix round 1: the install leg shows the proxy refusal and is never passed unrun ----
+
+test('judge: an install leg whose curl was denied without the proxy is not proven', () => {
+  for (const detail of ['exit 6: curl: (6) Could not resolve host: api.github.com', 'EPERM']) {
+    const judged = judge(installInputs({ curl: { detail } }));
+    notProven(judged, /installCommand curl: not refused by the proxy/);
+  }
+  // The same denial in the test leg is a block as ever.
+  assert.deepEqual(judge(inputs()).failures, []);
+  assert.deepEqual(judge(installInputs()).failures, []);
+});
+
+test('judge: an install leg whose proxy refused no host is not proven', () => {
+  const judged = judge(installInputs({}, { hosts: { admitted: 2, refused: 0 } }));
+  notProven(judged, /installCommand: the registry proxy refused no host/);
+  assert.deepEqual(judged.install, { hosts: { admitted: 2, refused: 0 } });
+  assert.deepEqual(judge(installInputs({}, { hosts: { admitted: 0, refused: 1 } })).failures, []);
+});
+
+test('an install leg that did not run is said so, and where it is required the proof does not hold', async () => {
+  const none = rig();
+  const out = outFile();
+  assert.equal(await run(['--out', out], none.deps), 0, none.text());
+  assert.match(none.text(), /the install leg did not run/);
+  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).installLeg, 'not run');
+
+  const required = rig();
+  required.deps.installRequired = true;
+  const outRequired = outFile();
+  assert.equal(await run(['--out', outRequired], required.deps), 1);
+  assert.match(required.text(), /not proven: installCommand: the install leg did not run/);
+  assert.doesNotMatch(required.text(), /The sandbox proof holds/);
+  assert.equal(required.lines.at(-1), STOPS_HERE);
+  const written = JSON.parse(fs.readFileSync(outRequired, 'utf8'));
+  assert.equal(written.proven, false);
+  assert.equal(written.installLeg, 'not run');
+
+  const ran = rig();
+  ran.deps.installRequired = true;
+  fakeInstaller(ran);
+  const outRan = outFile();
+  assert.equal(await run(['--out', outRan], ran.deps), 0, ran.text());
+  assert.doesNotMatch(ran.text(), /the install leg did not run/);
+  assert.equal(JSON.parse(fs.readFileSync(outRan, 'utf8')).installLeg, 'ran');
+});
+
+test('--repo given as a URL without --ref: the default ref is read from the clone, not the source', async () => {
+  const r = rig();
+  const url = 'https://example.invalid/owner/name.git';
+  const revParsed = [];
+  const checkouts = [];
+  const { runChild } = r.deps;
+  r.deps.runChild = async (file, args, opts) => {
+    if (args.includes('rev-parse')) revParsed.push(args[args.indexOf('-C') + 1]);
+    if (args.includes('checkout')) checkouts.push(args.at(-1));
+    return runChild(file, args, opts);
+  };
+  assert.equal(await run(['--real-only', '--repo', url, '--affected', 'pnpm test'], r.deps), 0, r.text());
+  assert.equal(revParsed.length, 1);
+  assert.notEqual(revParsed[0], url, 'the source is never asked');
+  assert.equal(path.basename(revParsed[0]), 'clone');
+  assert.deepEqual(checkouts, ['a'.repeat(40)]);
+  assert.equal(r.tests.length, 1);
+});
+
+test('--real-only exits 1 when a setup fault came before any command ran', async () => {
+  const r = rig();
+  const { runChild } = r.deps;
+  r.deps.runChild = async (file, args, opts) => (args.includes('clone') ? { code: 128, stdout: '', stderr: r.homeDir } : runChild(file, args, opts));
+  const installs = fakeInstaller(r);
+  const out = outFile();
+  assert.equal(await run(['--real-only', '--install', 'pnpm install', '--out', out], r.deps), 1, r.text());
+  assert.equal(installs.length, 0);
+  assert.equal(r.tests.length, 0);
+  assert.match(r.text(), /real test command .*: not run \(git could not clone\)/);
+  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).realTestCommand.outcome, 'not run');
+  assert.ok(!r.text().includes(r.homeDir));
+  leftNothing(r);
 });

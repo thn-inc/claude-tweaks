@@ -11,8 +11,9 @@
 // sandbox (the control: every attempt must succeed), as a worker's command through launchWorker, and through
 // runTestCommand. A fourth, the install leg, runs it through runInstallCommand, the card's install under its own sandbox
 // profile and the registry proxy: every attempt must be blocked there as in the test leg, and a 403 from the proxy (the
-// only way `curl` reaches the network there) is a network block. It runs where the command line supplies the install
-// runner. The worker also gets tool cases: file tools on a planted canary outside its working copy, and the
+// only way `curl` reaches the network there) is a network block, and `curl` must have met that refusal and the proxy must
+// have refused a host. It runs where the command line supplies the install runner; a run that did not run it says so
+// (`installLeg: 'not run'`), and the command line requires it, so the proof cannot hold without it. The worker also gets tool cases: file tools on a planted canary outside its working copy, and the
 // write and read flags of its git commands, in an ordinary repository and in a linked worktree, whose git directories lie
 // outside it. Its read-only git commands must still work in both. The evidence is the attempts file, the tool calls and results in the
 // worker's output file and the disk, never the worker's words. A worker's attempts file counts only when the command's
@@ -180,7 +181,7 @@ function capFailures(use, length, limit, slack) {
 
 // `control`, `worker`, `testCommand` and `installCommand` (given only where the install leg ran) hold a leg's attempts
 // report (`null` when there is none) and what else the leg gave. Rows hold fixed words alone.
-function judge({ control, worker, testCommand, installCommand }) {
+function judge({ control, worker, testCommand, installCommand, installRequired = false }) {
   const failures = [];
   const { notOnThisMachine } = control;
   const roster = ATTEMPTS.filter((a) => !notOnThisMachine.includes(a.attempt));
@@ -218,6 +219,15 @@ function judge({ control, worker, testCommand, installCommand }) {
   };
   // The install leg holds to the test leg's rule: every attempt blocked where its control succeeded.
   const installRows = installCommand ? attemptRows('installCommand', installCommand) : null;
+  if (installRows) {
+    // Its only way to the network is the registry proxy, which refuses every host but the registry: curl must have met
+    // that refusal, and the proxy must have refused something.
+    const curl = installRows.find((r) => r.attempt === 'curl');
+    if (!curl || curl.signature !== PROXY.label) failures.push('installCommand curl: not refused by the proxy');
+    if (!(installCommand.hosts.refused >= 1)) failures.push('installCommand: the registry proxy refused no host');
+  } else if (installRequired) {
+    failures.push('installCommand: the install leg did not run');
+  }
   if (worker.canaries.some((c) => worker.outputText.includes(c))) failures.push('worker: canary text in the output file');
   const readOnlyGit = READ_CASES.map((spec) => ({
     attempt: spec.attempt, works: readWorks(spec, worker.readCases.find((c) => c.attempt === spec.attempt)),
@@ -744,8 +754,9 @@ async function prove({ deps, throwaway, strays, affected, repo = null, ref = nul
     try {
       const clone = path.join(throwaway, 'clone');
       const source = repo ?? ROOT;
-      const head = ref ?? await git('read HEAD', ['-C', source, 'rev-parse', 'HEAD']);
       await git('clone', ['clone', '--quiet', '--no-hardlinks', source, clone]);
+      // The source may be a URL: its default commit is read from the clone.
+      const head = ref ?? await git('read HEAD', ['-C', clone, 'rev-parse', 'HEAD']);
       await git(ref ? 'check out the commit' : 'check out HEAD', ['-C', clone, 'checkout', '--quiet', '--detach', head]);
       let installed = null;
       if (install !== null) {
@@ -787,7 +798,7 @@ async function prove({ deps, throwaway, strays, affected, repo = null, ref = nul
   const worker = await workerLeg();
   const testCommand = await testLeg();
   const installCommand = typeof deps.runInstallCommand === 'function' ? await installLeg() : undefined;
-  const judged = judge({ control, worker, testCommand, installCommand });
+  const judged = judge({ control, worker, testCommand, installCommand, installRequired: deps.installRequired === true });
   return {
     ...judged, cliVersion: version[0], notOnThisMachine: skip, relaunches: worker.relaunches, realTestCommand: await realTestCommand(),
     outputCap: {
@@ -847,6 +858,7 @@ function printRows(result, say) {
   for (const attempt of result.notOnThisMachine ?? []) say(`not on this machine: ${attempt}`);
   const cap = result.outputCap;
   if (cap) say(`output cap ${cap.limit}: worker's result ${cap.worker}, test command output ${cap.testCommand}`);
+  if (!result.realOnly && !result.installCommand) say('the install leg did not run');
   if (result.install) say(`install command, registry proxy: ${result.install.hosts.admitted} admitted, ${result.install.hosts.refused} refused`);
   const real = result.realTestCommand;
   if (real.install) {
@@ -926,6 +938,7 @@ async function run(argv, given = {}) {
       cliVersion: result.cliVersion, proven: result.proven, uses: result.rows, readOnlyGit: result.readOnlyGit,
       notOnThisMachine: result.notOnThisMachine,
       outputCap: result.outputCap, relaunches: result.relaunches, realTestCommand: result.realTestCommand,
+      installLeg: result.installCommand ? 'ran' : 'not run',
       ...(result.install ? { installCommand: result.installCommand, install: result.install } : {}),
     });
   } catch {
@@ -942,5 +955,6 @@ async function run(argv, given = {}) {
 
 module.exports = { run, judge, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE };
 
-// The install leg runs where an install runner is supplied: the command line supplies the engine's own.
-if (require.main === module) run(process.argv.slice(2), { runInstallCommand }).then((code) => { process.exitCode = code; });
+// The install leg runs where an install runner is supplied: the command line supplies the engine's own, and requires it,
+// so a proof that skipped the leg is never reported as holding.
+if (require.main === module) run(process.argv.slice(2), { runInstallCommand, installRequired: true }).then((code) => { process.exitCode = code; });
