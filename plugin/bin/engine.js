@@ -541,8 +541,7 @@ async function checkVerb(args, deps) {
   if (number !== null) {
     const proc = shapes.loadProcess();
     // the running engine's recorded choice of how it picks accounts wins over this terminal's own picker (#6561)
-    const live = liveness.engineRunning({ dir, bootId: bootOrNull(deps), alive: deps.alive });
-    const recorded = live.running ? live.accounts : null;
+    const recorded = liveness.engineRunning({ dir, bootId: bootOrNull(deps), alive: deps.alive }).accounts;
     const result = checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), proc, checkAllowance: !(recorded ? recorded.picked : Boolean(deps.picker)) });
     for (const line of result.lines) out(line);
     return result.code;

@@ -174,7 +174,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const live = engineRunning({ dir, bootId, alive, now });
   // a running engine's own record of how it picks accounts (#6561) beats this terminal's verdict (`ownPicked`); with none,
   // the terminal's verdict stands and the header says so
-  const recorded = live.running ? live.accounts : null;
+  const recorded = live.accounts;
   const picked = recorded ? recorded.picked : ownPicked;
   // `picked`: the account is chosen per step (cc-router), so the allowance file is not read
   const allowance = picked ? null : readAllowance({ dir, now, account });

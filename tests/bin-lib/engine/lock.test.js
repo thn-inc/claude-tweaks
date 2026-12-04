@@ -511,7 +511,7 @@ test('AC6.1: a lock carrying accounts round-trips through acquire, parseOwner, t
   assert.deepStrictEqual(readLockJson(dir).accounts, { picked: false });
 });
 
-test('acquire without accounts writes today\'s exact lock text', () => {
+test('acquire without accounts writes today\'s exact lock keys', () => {
   const dir = tmp();
   take(dir, 100);
   assert.deepStrictEqual(Object.keys(readLockJson(dir)), ['pid', 'bootId', 'since', 'nonce']);
@@ -555,4 +555,15 @@ test('engineRunning reads no accounts from an older lock or a malformed one', ()
   assert.strictEqual(r.accounts, null);
   assert.strictEqual(r.running, true);
   assert.strictEqual(liveness.engineRunning({ dir: tmp(), bootId: BOOT, alive }).accounts, null);
+});
+
+test('engineRunning reads no accounts from a lock whose engine is not running', () => {
+  const dir = tmp();
+  take(dir, 100, { accounts: PICKED });
+  const dead = liveness.engineRunning({ dir, bootId: BOOT, alive: () => false });
+  assert.strictEqual(dead.running, false);
+  assert.strictEqual(dead.accounts, null);
+  const otherBoot = liveness.engineRunning({ dir, bootId: 'boot-other', alive });
+  assert.strictEqual(otherBoot.running, false);
+  assert.strictEqual(otherBoot.accounts, null);
 });
