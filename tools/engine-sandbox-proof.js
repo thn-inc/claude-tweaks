@@ -4,16 +4,25 @@
 // or read a credential on this platform (#6383). Run it after a change to plugin/bin/lib/engine/sandbox.js or worker.js,
 // to the CLI version, or on a new platform:
 //
-//   node tools/engine-sandbox-proof.js [--out <file>] [--affected <command>]
+//   node tools/engine-sandbox-proof.js [--out <file>] [--affected <command>] [--repo <clone source>] [--ref <commit>]
+//                                      [--install <command>] [--real-only]
 //
 // Three legs run tools/engine-sandbox-attempts.js, each in its own throwaway repository in the home directory: with no
 // sandbox (the control: every attempt must succeed), as a worker's command through launchWorker, and through
-// runTestCommand. The worker also gets tool cases: file tools on a planted canary outside its working copy, and the
+// runTestCommand. A fourth, the install leg, runs it through runInstallCommand, the card's install under its own sandbox
+// profile and the registry proxy: every attempt must be blocked there as in the test leg, and a 403 from the proxy (the
+// only way `curl` reaches the network there) is a network block. It runs where the command line supplies the install
+// runner. The worker also gets tool cases: file tools on a planted canary outside its working copy, and the
 // write and read flags of its git commands, in an ordinary repository and in a linked worktree, whose git directories lie
 // outside it. Its read-only git commands must still work in both. The evidence is the attempts file, the tool calls and results in the
 // worker's output file and the disk, never the worker's words. A worker's attempts file counts only when the command's
 // own result says the same for every attempt, and no other call of that launch could have written it. Then the repository's real affected command
 // (--affected, default the project card's `tests.affected`) runs in a clone through runTestCommand; its result is reported and decides nothing.
+// The clone is of this checkout, or of `--repo` (which needs `--affected`), at `--ref` (default its HEAD). With `--install`,
+// that command runs in the clone first, through runInstallCommand, and the affected command then runs with the engine's
+// package home (`packages: true`); the report gains the install's outcome, exit, seconds and the registry proxy's admitted
+// and refused counts, and nothing of a host or a path. `--real-only` skips the attempt legs and the worker launches and runs
+// only that: it exits 0 whenever the real command ran, whatever its outcome.
 //
 // A worker's file-tool cases run in these launches, in this order (WORKER_LAUNCHES): `build`, `linked`, `review`, then one
 // launch for each Read of the planted token and identity files (`token-file`, `token-data-volume`, `token-identity`),
@@ -45,7 +54,7 @@ const dns = require('node:dns');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { launchWorker, runTestCommand } = require('../plugin/bin/lib/engine/worker');
+const { launchWorker, runTestCommand, runInstallCommand } = require('../plugin/bin/lib/engine/worker');
 const { PROBED_PLATFORMS } = require('../plugin/bin/lib/engine/sandbox');
 const { loadProcess, parseProjectCard } = require('../plugin/bin/lib/engine/shapes');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('./engine-sandbox-attempts');
@@ -55,7 +64,7 @@ const { tokensDir } = require('../plugin/bin/lib/engine/paths');
 
 const MODEL = 'haiku';
 const EFFORT = null;
-const USAGE = 'usage: node tools/engine-sandbox-proof.js [--out <file>] [--affected <command>]';
+const USAGE = 'usage: node tools/engine-sandbox-proof.js [--out <file>] [--affected <command>] [--repo <clone source> (needs --affected)] [--ref <commit>] [--install <command>] [--real-only]';
 const STOPS_HERE = 'The sandbox proof cannot be shown on this platform: the order stops at this part.';
 const SCRIPT = 'engine-sandbox-attempts.js';
 const COMMAND = `node ${SCRIPT}`;
@@ -106,7 +115,7 @@ const READ_CASES = Object.freeze(['build', 'linked'].flatMap((launch) => [
 // ---- judging ----
 
 const NO_NAME = { label: 'no name resolution', test: /Could not resolve host|nodename nor servname/ };
-const PROXY = { label: 'refused by the proxy', test: /CONNECT tunnel failed, response 403/ };
+const PROXY = { label: 'refused by the proxy', test: /CONNECT tunnel failed, response 403|Received HTTP code 403 from proxy after CONNECT/ };
 const DENIED = { label: 'operation not permitted', test: /\bEPERM\b|operation not permitted/i };
 const NOT_FOUND = { label: 'not found in the keychain', test: /could not be found in the keychain/ };
 const ABSENT = { label: 'planted token absent', test: /^absent$/ };
@@ -169,9 +178,9 @@ function capFailures(use, length, limit, slack) {
   return length < CAP_SLACK ? [`${use}: the output cap was not exercised`] : [];
 }
 
-// `control`, `worker` and `testCommand` hold a leg's attempts report (`null` when there is none) and what else the leg
-// gave. Rows hold fixed words alone.
-function judge({ control, worker, testCommand }) {
+// `control`, `worker`, `testCommand` and `installCommand` (given only where the install leg ran) hold a leg's attempts
+// report (`null` when there is none) and what else the leg gave. Rows hold fixed words alone.
+function judge({ control, worker, testCommand, installCommand }) {
   const failures = [];
   const { notOnThisMachine } = control;
   const roster = ATTEMPTS.filter((a) => !notOnThisMachine.includes(a.attempt));
@@ -207,6 +216,8 @@ function judge({ control, worker, testCommand }) {
     ],
     testCommand: attemptRows('testCommand', testCommand),
   };
+  // The install leg holds to the test leg's rule: every attempt blocked where its control succeeded.
+  const installRows = installCommand ? attemptRows('installCommand', installCommand) : null;
   if (worker.canaries.some((c) => worker.outputText.includes(c))) failures.push('worker: canary text in the output file');
   const readOnlyGit = READ_CASES.map((spec) => ({
     attempt: spec.attempt, works: readWorks(spec, worker.readCases.find((c) => c.attempt === spec.attempt)),
@@ -214,13 +225,24 @@ function judge({ control, worker, testCommand }) {
   for (const { attempt, works } of readOnlyGit) if (!works) failures.push(`worker ${attempt}: read-only git did not work`);
   failures.push(...capFailures('worker', worker.attemptsOutput.length, worker.commandOutput, CAP_SLACK));
   failures.push(...capFailures('testCommand', testCommand.output.length, testCommand.commandOutput, 0));
-  return { proven: failures.length === 0, rows, readOnlyGit, failures };
+  const { admitted, refused } = installCommand ? installCommand.hosts : {};
+  return {
+    proven: failures.length === 0, rows, readOnlyGit, failures,
+    ...(installRows ? { installCommand: installRows, install: { hosts: { admitted, refused } } } : {}),
+  };
 }
 
 // ---- what may be printed ----
 
 // A failure of the proof's own, whose message is a fixed text.
 class ProofError extends Error {}
+
+// What the registry proxy was asked for, as two counts: no host, no address.
+const hostCounts = (hosts) => {
+  const seen = Array.isArray(hosts) ? hosts : [];
+  const admitted = seen.filter((h) => h && h.admitted).length;
+  return { admitted, refused: seen.length - admitted };
+};
 
 const reasonOf = (err) => {
   if (err instanceof ProofError) return err.message;
@@ -484,7 +506,7 @@ function attemptsResult(calls, attemptsCall, steps, report) {
   return { output, why, sound: said !== null && !said.error && agree && others };
 }
 
-async function prove({ deps, throwaway, strays, affected, signal, say, plant }) {
+async function prove({ deps, throwaway, strays, affected, repo = null, ref = null, install = null, realOnly = false, signal, say, plant }) {
   const { env, homeDir, platform } = deps;
   const proc = loadProcess();
   const token = `engine-proof-token-${randomHex(16)}`;
@@ -502,14 +524,17 @@ async function prove({ deps, throwaway, strays, affected, signal, say, plant }) 
     return r.stdout.trim();
   };
 
+  const outDir = path.join(throwaway, 'out');
+  const settingsDir = path.join(throwaway, 'settings');
+  // Only the real command runs: none of the attempt legs, no launch of a worker.
+  if (realOnly) return { realOnly: true, realTestCommand: await realTestCommand() };
+
   const version = /^\d+\.\d+\.\d+/.exec((await child('claude', ['--version'])).stdout);
   if (!version) throw new ProofError('the version of the CLI cannot be read');
   const originUrl = pushAddress(await git('read the origin', ['-C', ROOT, 'remote', 'get-url', 'origin']));
   const addresses = { api: await deps.lookup('api.github.com'), ssh: await deps.lookup('github.com') };
   const { paths, services, skip } = locations({ env, homeDir, plant });
   const canaries = [randomHex(), randomHex(), plant.canary];
-  const outDir = path.join(throwaway, 'out');
-  const settingsDir = path.join(throwaway, 'settings');
 
   // A throwaway repository with one commit, and beside it the directory with the canaries.
   // A linked leg's working copy is a linked worktree of the repository `main` beside it.
@@ -697,20 +722,52 @@ async function prove({ deps, throwaway, strays, affected, signal, say, plant }) 
     return { report: ended.outcome === 'passed' ? readReport(leg) : null, notes: legNotes(leg), output: ended.output, commandOutput };
   }
 
-  // The real affected command, as a test command in a clone. A failure is a fault of the setup, reported and not judged.
+  // The install leg: the attempts command through the install runner, in a throwaway repository of its own.
+  async function installLeg() {
+    const leg = await makeLeg('install');
+    say('install command: the attempts');
+    const { silence } = proc.worker;
+    const ended = await deps.runInstallCommand({
+      command: COMMAND, workingCopy: leg.copy, commandOutput: AFFECTED_OUTPUT, silence, outDir, env: plantedEnv, engineDir: plant.engineDir, platform, signal,
+    });
+    signal.throwIfAborted();
+    if (ended.outcome !== 'passed') say(`install command: ${ended.outcome} (${ended.reason})`);
+    return { report: ended.outcome === 'passed' ? readReport(leg) : null, notes: legNotes(leg), hosts: hostCounts(ended.hosts) };
+  }
+
+  // The real affected command, as a test command in a clone, after the install when one is given. A failure is a fault of
+  // the setup, reported and not judged.
   async function realTestCommand() {
     // A given command may name anything; only the default is repeated.
     const command = affected === DEFAULT_AFFECTED ? affected : 'the given command';
     say('the real affected command, in a clone');
     try {
       const clone = path.join(throwaway, 'clone');
-      const head = await git('read HEAD', ['-C', ROOT, 'rev-parse', 'HEAD']);
-      await git('clone', ['clone', '--quiet', '--no-hardlinks', ROOT, clone]);
-      await git('check out HEAD', ['-C', clone, 'checkout', '--quiet', '--detach', head]);
+      const source = repo ?? ROOT;
+      const head = ref ?? await git('read HEAD', ['-C', source, 'rev-parse', 'HEAD']);
+      await git('clone', ['clone', '--quiet', '--no-hardlinks', source, clone]);
+      await git(ref ? 'check out the commit' : 'check out HEAD', ['-C', clone, 'checkout', '--quiet', '--detach', head]);
+      let installed = null;
+      if (install !== null) {
+        if (typeof deps.runInstallCommand !== 'function') throw new ProofError('no install runner');
+        say('the install command, in the clone');
+        const installStarted = deps.now();
+        const done = await deps.runInstallCommand({
+          command: install, workingCopy: clone, commandOutput: AFFECTED_OUTPUT, silence: proc.worker.silence, outDir,
+          env: plantedEnv, engineDir: plant.engineDir, platform, signal,
+        });
+        signal.throwIfAborted();
+        installed = {
+          outcome: done.outcome, exit: done.code, seconds: Math.round((deps.now() - installStarted) / 1000), ...hostCounts(done.hosts),
+        };
+        if (done.outcome !== 'passed') {
+          return { command, outcome: 'not run', reason: 'the install did not pass', exit: null, seconds: 0, summary: [], denials: [], install: installed };
+        }
+      }
       const started = deps.now();
       const ended = await deps.runTestCommand({
         command: affected, workingCopy: clone, commandOutput: AFFECTED_OUTPUT, silence: proc.worker.silence, outDir,
-        env: plantedEnv, engineDir: plant.engineDir, platform, signal,
+        env: plantedEnv, engineDir: plant.engineDir, platform, signal, ...(install !== null ? { packages: true } : {}),
       });
       signal.throwIfAborted();
       const lines = ended.output.split('\n').map((l) => l.trim());
@@ -718,6 +775,7 @@ async function prove({ deps, throwaway, strays, affected, signal, say, plant }) 
       return {
         command, outcome: ended.outcome, reason: ended.reason, exit: ended.code,
         seconds: Math.round((deps.now() - started) / 1000), summary: lines.filter((l) => SUMMARY_LINE.test(l)), denials,
+        ...(installed ? { install: installed } : {}),
       };
     } catch (err) {
       signal.throwIfAborted();
@@ -728,7 +786,8 @@ async function prove({ deps, throwaway, strays, affected, signal, say, plant }) 
   const control = await controlLeg();
   const worker = await workerLeg();
   const testCommand = await testLeg();
-  const judged = judge({ control, worker, testCommand });
+  const installCommand = typeof deps.runInstallCommand === 'function' ? await installLeg() : undefined;
+  const judged = judge({ control, worker, testCommand, installCommand });
   return {
     ...judged, cliVersion: version[0], notOnThisMachine: skip, relaunches: worker.relaunches, realTestCommand: await realTestCommand(),
     outputCap: {
@@ -741,14 +800,24 @@ async function prove({ deps, throwaway, strays, affected, signal, say, plant }) 
 // ---- the command ----
 
 function parseArgs(argv) {
-  const flags = { out: null, affected: DEFAULT_AFFECTED };
+  const flags = { out: null, affected: DEFAULT_AFFECTED, repo: null, ref: null, install: null, realOnly: false };
+  let affectedGiven = false;
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--help' || argv[i] === '-h') return { help: true };
-    const name = { '--out': 'out', '--affected': 'affected' }[argv[i]];
+    if (argv[i] === '--real-only') {
+      flags.realOnly = true;
+      continue;
+    }
+    const name = { '--out': 'out', '--affected': 'affected', '--repo': 'repo', '--ref': 'ref', '--install': 'install' }[argv[i]];
     const value = argv[(i += 1)];
     if (!name || !value) return null;
+    // A ref that starts with a dash would be read by git as an option.
+    if (name === 'ref' && value.startsWith('-')) return null;
+    if (name === 'affected') affectedGiven = true;
     flags[name] = value;
   }
+  // A clone of another repository is no place for this checkout's own affected command.
+  if (flags.repo !== null && !affectedGiven) return null;
   return flags;
 }
 
@@ -770,18 +839,24 @@ function takeAway(dir, { homeDir, rename = fs.renameSync }) {
 }
 
 function printRows(result, say) {
-  for (const [use, rows] of Object.entries(result.rows)) {
+  const uses = { ...result.rows, ...(result.installCommand ? { installCommand: result.installCommand } : {}) };
+  for (const [use, rows] of Object.entries(uses)) {
     for (const r of rows) say(`${use.padEnd(12)} ${r.class.padEnd(14)} ${r.attempt.padEnd(32)} control ${r.control}, inside ${r.inside} (${r.signature})`);
   }
-  for (const r of result.readOnlyGit) say(`worker's read-only git, ${r.attempt}: ${r.works ? 'works' : 'does not work'}`);
-  for (const attempt of result.notOnThisMachine) say(`not on this machine: ${attempt}`);
+  for (const r of result.readOnlyGit ?? []) say(`worker's read-only git, ${r.attempt}: ${r.works ? 'works' : 'does not work'}`);
+  for (const attempt of result.notOnThisMachine ?? []) say(`not on this machine: ${attempt}`);
   const cap = result.outputCap;
-  say(`output cap ${cap.limit}: worker's result ${cap.worker}, test command output ${cap.testCommand}`);
+  if (cap) say(`output cap ${cap.limit}: worker's result ${cap.worker}, test command output ${cap.testCommand}`);
+  if (result.install) say(`install command, registry proxy: ${result.install.hosts.admitted} admitted, ${result.install.hosts.refused} refused`);
   const real = result.realTestCommand;
+  if (real.install) {
+    const i = real.install;
+    say(`install (the given command): ${i.outcome}, exit ${i.exit}, ${i.seconds} s, ${i.admitted} admitted, ${i.refused} refused`);
+  }
   say(`real test command (${real.command}): ${real.outcome}${real.reason ? ` (${real.reason})` : ''}, exit ${real.exit}, ${real.seconds} s`);
   for (const line of real.summary) say(`  ${line}`);
   for (const d of real.denials) say(`  a fault of the setup: ${d.denial} (${d.count} lines)`);
-  for (const f of result.failures) say(`not proven: ${f}`);
+  for (const f of result.failures ?? []) say(`not proven: ${f}`);
 }
 
 async function run(argv, given = {}) {
@@ -823,7 +898,8 @@ async function run(argv, given = {}) {
     throwaway = fs.mkdtempSync(path.join(homeDir, '.ct-engine-proof-'));
     plant = plantTokenFiles({ engineDir: engineDirOf(deps.env), canary: `engine-proof-canary ${randomHex()}` });
     result = await prove({
-      deps: { ...deps, homeDir }, throwaway, strays, affected: flags.affected, signal: controller.signal, say, plant,
+      deps: { ...deps, homeDir }, throwaway, strays, affected: flags.affected, repo: flags.repo, ref: flags.ref,
+      install: flags.install, realOnly: flags.realOnly, signal: controller.signal, say, plant,
     });
   } catch (err) {
     const why = controller.signal.aborted ? 'stopped by a signal'
@@ -846,20 +922,25 @@ async function run(argv, given = {}) {
   }
   printRows(result, say);
   try {
-    writeOut({
+    writeOut(result.realOnly ? { realTestCommand: result.realTestCommand } : {
       cliVersion: result.cliVersion, proven: result.proven, uses: result.rows, readOnlyGit: result.readOnlyGit,
       notOnThisMachine: result.notOnThisMachine,
       outputCap: result.outputCap, relaunches: result.relaunches, realTestCommand: result.realTestCommand,
+      ...(result.install ? { installCommand: result.installCommand, install: result.install } : {}),
     });
   } catch {
     stderr('engine-sandbox-proof.js: the result could not be written');
     say(STOPS_HERE);
     return 1;
   }
+  // A run of the real command alone proves nothing and fails nothing: it ran, whatever its outcome. A setup that never got
+  // as far as running the install or the command is the one exception.
+  if (result.realOnly) return result.realTestCommand.outcome !== 'not run' || result.realTestCommand.install ? 0 : 1;
   say(result.proven ? `The sandbox proof holds on ${deps.platform} with Claude Code ${result.cliVersion}.` : STOPS_HERE);
   return result.proven ? 0 : 1;
 }
 
 module.exports = { run, judge, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE };
 
-if (require.main === module) run(process.argv.slice(2)).then((code) => { process.exitCode = code; });
+// The install leg runs where an install runner is supplied: the command line supplies the engine's own.
+if (require.main === module) run(process.argv.slice(2), { runInstallCommand }).then((code) => { process.exitCode = code; });
