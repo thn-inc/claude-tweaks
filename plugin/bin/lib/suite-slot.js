@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // Matches a positive integer with no sign, fraction, or leading zero — the shape
-// `CT_TEST_SUITE_SLOTS` and `CT_TEST_SUBSET_SLOTS` accept.
+// `CT_TEST_SUITE_SLOTS`, `CT_TEST_SUBSET_SLOTS` and `CT_TEST_QUICK_SLOTS` accept.
 const POSITIVE_INT = /^[1-9]\d*$/;
 
 // The variable that moves the lock directory (defaultSlotBase), named in ensureOwnDir's refusal.
@@ -30,21 +30,36 @@ const SLOT_DIR_VAR = 'CT_TEST_SUITE_SLOT_DIR';
 // says so once through `log`, so a typo is visible instead of silently changing the cap. `key`
 // names the variable read — `CT_TEST_SUBSET_SLOTS` for the subset lane, same rules. `label` prefixes
 // the message with the calling tool's name; each caller passes its own.
-function resolveSlots(env, log, key = 'CT_TEST_SUITE_SLOTS', label = 'suite-slot') {
+// `fallback` is the count an unset or invalid value yields (the lane's default: 1, or 2 for quick).
+function resolveSlots(env, log, key = 'CT_TEST_SUITE_SLOTS', label = 'suite-slot', fallback = 1) {
   const raw = env[key];
-  if (raw === undefined) return 1;
+  if (raw === undefined) return fallback;
   if (typeof raw === 'string' && POSITIVE_INT.test(raw)) return Number(raw);
-  log(`${label}: ignoring invalid ${key}=${JSON.stringify(raw)} (want a positive integer) — using 1 slot.`);
-  return 1;
+  log(`${label}: ignoring invalid ${key}=${JSON.stringify(raw)} (want a positive integer) — using ${fallback} slot${fallback === 1 ? '' : 's'}.`);
+  return fallback;
 }
 
-// The slot lane a run waits in: a `--files-from` subset (`roots === null`) uses its own
-// `subset/` directory and `CT_TEST_SUBSET_SLOTS`; every other run the full-suite lane.
-// Pure: `baseDir` and `subset` are parameters.
-function slotLane(baseDir, subset) {
-  return subset
-    ? { dir: path.join(baseDir, 'subset'), slotsVar: 'CT_TEST_SUBSET_SLOTS' }
-    : { dir: baseDir, slotsVar: 'CT_TEST_SUITE_SLOTS' };
+// The most files a run may name and still use the quick lane (#5761).
+const QUICK_MAX_FILES = 4;
+
+// The slot lanes: `sub` is the directory under the slot base (null = the base itself), `slotsVar` the
+// knob that sets the lane's width, `defaultSlots` its width when the knob is unset or invalid.
+const LANES = Object.freeze({
+  full: Object.freeze({ sub: null, slotsVar: 'CT_TEST_SUITE_SLOTS', defaultSlots: 1 }),
+  subset: Object.freeze({ sub: 'subset', slotsVar: 'CT_TEST_SUBSET_SLOTS', defaultSlots: 1 }),
+  quick: Object.freeze({ sub: 'quick', slotsVar: 'CT_TEST_QUICK_SLOTS', defaultSlots: 2 }),
+});
+const LANE_NAMES = Object.freeze(Object.keys(LANES));
+
+// The slot lane a run waits in: `full` is the base directory, `subset` (a `--files-from` run) its
+// `subset/` directory, `quick` (a few named files) its `quick/` directory (#5761). Pure: `baseDir`
+// and `lane` are parameters; any other `lane` (a boolean included) throws.
+function slotLane(baseDir, lane) {
+  if (typeof lane !== 'string' || !Object.hasOwn(LANES, lane)) {
+    throw new TypeError(`slotLane: unknown lane ${JSON.stringify(lane)} (want one of ${LANE_NAMES.join(', ')})`);
+  }
+  const { sub, slotsVar, defaultSlots } = LANES[lane];
+  return { dir: sub === null ? baseDir : path.join(baseDir, sub), slotsVar, defaultSlots };
 }
 
 // Whether `pid` names a live process: signal 0 probes without delivering anything. ESRCH means
@@ -345,4 +360,5 @@ function defaultSlotBase(env, tmpdir) {
 
 module.exports = {
   isPidAlive, ensureOwnDir, acquireSlot, releaseSlot, slotLane, resolveSlots, slotIndexOf, defaultSlotBase, SLOT_DIR_VAR,
+  QUICK_MAX_FILES, LANE_NAMES,
 };

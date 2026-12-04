@@ -79,7 +79,7 @@ function holdSlot({
   try {
     ensureOwnDir(base, SLOT_DIR_VAR);
     lockPath = acquireSlot({
-      dir: slotLane(base, lane === 'subset').dir, slots, pid, cwd, isAlive, now, sleep, log,
+      dir: slotLane(base, lane).dir, slots, pid, cwd, isAlive, now, sleep, log,
       label: `verify.js [${lane} lane]`, hint: slotHint(source),
     });
   } catch (err) {

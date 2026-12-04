@@ -129,3 +129,138 @@ test('ensureOwnDir\'s refusal names the override variable when the caller has on
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// #5761: the quick lane. Holders are fake pid 424242 reported live; the acquirer is pid 111.
+const { scratchDir } = require('../../helpers/tmp-dir');
+const { spawn } = require('child_process');
+
+const noSleep = () => { throw new Error('sleep must not be called'); };
+const isLive = (p) => p === 424242;
+
+function held(dir, i) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, `slot-${i}.lock`), JSON.stringify({ pid: 424242, startedAt: 'then', cwd: '/elsewhere' }));
+}
+
+function acquireIn(dir, slots, extra = {}) {
+  return acquireSlot({
+    dir, slots, pid: 111, cwd: '/here', isAlive: isLive, now: Date.now, sleep: noSleep, log: () => {}, ...extra,
+  });
+}
+
+test('#5761 slotLane: quick lane, its knob and default; unknown lanes throw', () => {
+  assert.deepStrictEqual(mod.slotLane('/s', 'quick'), { dir: path.join('/s', 'quick'), slotsVar: 'CT_TEST_QUICK_SLOTS', defaultSlots: 2 });
+  assert.strictEqual(mod.QUICK_MAX_FILES, 4);
+  assert.deepStrictEqual(mod.LANE_NAMES, ['full', 'subset', 'quick']);
+  for (const bad of [true, false, 'fast', undefined]) assert.throws(() => mod.slotLane('/s', bad), TypeError);
+});
+
+test('#5761 resolveSlots: unset returns the fallback; invalid names the fallback actually used', () => {
+  assert.strictEqual(mod.resolveSlots({}, () => {}, 'CT_TEST_QUICK_SLOTS', 'x', 2), 2);
+  const lines = [];
+  assert.strictEqual(mod.resolveSlots({ CT_TEST_QUICK_SLOTS: 'x' }, (l) => lines.push(l), 'CT_TEST_QUICK_SLOTS', 'run-tests.js', 2), 2);
+  assert.deepStrictEqual(lines, ['run-tests.js: ignoring invalid CT_TEST_QUICK_SLOTS="x" (want a positive integer) — using 2 slots.']);
+});
+
+test('#5761 AC1.1: with the full and subset slots held live, a quick acquire returns quick/slot-0.lock without sleeping', () => {
+  const base = scratchDir('quick-ac11-');
+  held(base, 0);
+  held(path.join(base, 'subset'), 0);
+  const lane = mod.slotLane(base, 'quick');
+  assert.strictEqual(acquireIn(lane.dir, lane.defaultSlots), path.join(base, 'quick', 'slot-0.lock'));
+});
+
+test('#5761 AC2.1: with every quick slot held live, a subset acquire returns subset/slot-0.lock without sleeping', () => {
+  const base = scratchDir('quick-ac21-');
+  const quick = path.join(base, 'quick');
+  held(quick, 0);
+  held(quick, 1);
+  const lane = mod.slotLane(base, 'subset');
+  assert.strictEqual(acquireIn(lane.dir, lane.defaultSlots), path.join(base, 'subset', 'slot-0.lock'));
+});
+
+test('#5761 AC20.1: quick/slot-0 held — a limit-1 acquire waits, a limit-2 acquire returns quick/slot-1.lock', () => {
+  const base = scratchDir('quick-ac201-');
+  const quick = path.join(base, 'quick');
+  held(quick, 0);
+  const lines = [];
+  assert.throws(() => acquireIn(quick, 1, { sleep: () => { throw new Error('WAITED'); }, log: (l) => lines.push(l) }), /WAITED/);
+  assert.ok(lines.length === 1 && lines[0].includes(path.join(quick, 'slot-0.lock')), lines.join('\n'));
+  for (const name of fs.readdirSync(quick).filter((n) => n.startsWith('ticket-'))) {
+    assert.ok(!fs.readFileSync(path.join(quick, name), 'utf8').includes('"pid":111'), `${name} still names 111`);
+  }
+  assert.strictEqual(acquireIn(quick, 2), path.join(quick, 'slot-1.lock'));
+});
+
+test('#5761 AC20.2: only quick/slot-1 held — a limit-1 acquire returns quick/slot-0.lock', () => {
+  const base = scratchDir('quick-ac202-');
+  const quick = path.join(base, 'quick');
+  held(quick, 1);
+  assert.strictEqual(acquireIn(quick, 1), path.join(quick, 'slot-0.lock'));
+});
+
+test('#5761 AC5.1: with quick/ and waits/ present in the slot base, a full-lane acquire returns <base>/slot-0.lock', () => {
+  const base = scratchDir('quick-ac51-');
+  const quick = path.join(base, 'quick');
+  held(quick, 0);
+  fs.writeFileSync(path.join(quick, 'ticket-1.json'), JSON.stringify({ pid: 424242, startedAt: 'then', cwd: '/elsewhere', slots: 2 }));
+  fs.mkdirSync(path.join(base, 'waits'), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(base, 'waits', '2026-12-04.jsonl'), '{}\n');
+  assert.strictEqual(acquireIn(base, 1), path.join(base, 'slot-0.lock'));
+});
+
+// AC3: arrival order inside the quick lane, with real waiter processes (modelled on WAITER in
+// tests/run-tests-isolation.test.js).
+const QUICK_WAITER = `
+const fs = require('fs');
+const [runner, dir, slots, pollMs, name, outFile] = process.argv.slice(1);
+const { acquireSlot, isPidAlive } = require(runner);
+const cell = new Int32Array(new SharedArrayBuffer(4));
+const sleep = (ms) => Atomics.wait(cell, 0, 0, ms);
+acquireSlot({
+  dir, slots: Number(slots), pid: process.pid, cwd: process.cwd(), isAlive: isPidAlive, now: Date.now,
+  sleep, pollMs: Number(pollMs), log: () => fs.appendFileSync(outFile, 'waiting ' + name + '\\n'),
+});
+fs.appendFileSync(outFile, 'acquired ' + name + '\\n');
+sleep(60000);
+`;
+
+test('#5761 AC3.1: with both quick slots held and two quick waiters queued, the earlier ticket acquires first', async () => {
+  const root = scratchDir('quick-ac31-');
+  const quick = path.join(root, 'quick');
+  fs.mkdirSync(quick, { recursive: true, mode: 0o700 });
+  const lock0 = path.join(quick, 'slot-0.lock');
+  const lock1 = path.join(quick, 'slot-1.lock');
+  for (const lock of [lock0, lock1]) {
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, startedAt: 'now', cwd: process.cwd() }));
+  }
+  const outFile = path.join(root, 'out.txt');
+  const events = () => (fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8').split('\n').filter(Boolean) : []);
+  const children = [];
+  const runner = path.resolve(__dirname, '../../../plugin/bin/lib/suite-slot.js');
+  const start = (name) => {
+    const child = spawn(process.execPath, ['-e', QUICK_WAITER, runner, quick, '2', '20', name, outFile],
+      { stdio: 'ignore', timeout: 60000, killSignal: 'SIGKILL' });
+    children.push(child);
+  };
+  const until = async (event) => {
+    const deadline = Date.now() + 20000;
+    while (!events().includes(event)) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for "${event}"; saw ${JSON.stringify(events())}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+  try {
+    start('A');
+    await until('waiting A');
+    start('B');
+    await until('waiting B');
+    fs.unlinkSync(lock0);
+    await until('acquired A');
+    assert.ok(!events().includes('acquired B'), 'B must not acquire before A');
+    fs.unlinkSync(lock1);
+    await until('acquired B');
+  } finally {
+    for (const child of children) child.kill('SIGKILL');
+  }
+});

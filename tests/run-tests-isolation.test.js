@@ -74,8 +74,8 @@ test('resolveSlots reads the named variable — CT_TEST_SUBSET_SLOTS for the sub
 });
 
 test('slotLane puts a --files-from subset in its own subset/ lane and every other run in the base lane', () => {
-  assert.deepStrictEqual(slotLane('/slots', true), { dir: path.join('/slots', 'subset'), slotsVar: 'CT_TEST_SUBSET_SLOTS' });
-  assert.deepStrictEqual(slotLane('/slots', false), { dir: '/slots', slotsVar: 'CT_TEST_SUITE_SLOTS' });
+  assert.deepStrictEqual(slotLane('/slots', 'subset'), { dir: path.join('/slots', 'subset'), slotsVar: 'CT_TEST_SUBSET_SLOTS', defaultSlots: 1 });
+  assert.deepStrictEqual(slotLane('/slots', 'full'), { dir: '/slots', slotsVar: 'CT_TEST_SUITE_SLOTS', defaultSlots: 1 });
 });
 
 test('listTestFiles accepts an absolute root', () => {
@@ -610,7 +610,7 @@ test('#4333 a ticket that cannot be parsed and is older than staleUnparseableMs 
 
 test('#4333 a ticket in the base lane does not block the subset lane, and the subset directory is not a ticket', () => {
   withTempDir((dir) => {
-    const { dir: sub } = slotLane(dir, true);
+    const { dir: sub } = slotLane(dir, 'subset');
     fs.mkdirSync(sub);
     const ticket = writeTicket(dir, 1, 222);
     const isAlive = (pid) => pid === 222;

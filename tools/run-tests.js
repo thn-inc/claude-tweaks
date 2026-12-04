@@ -1052,7 +1052,7 @@ if (require.main === module) {
     // The subset leaf sits under the fixed-name slot base, so the base is ownership-checked too.
     const slotBase = defaultSlotBase(process.env, os.tmpdir());
     ensureOwnDir(slotBase, SLOT_DIR_VAR);
-    const lane = slotLane(slotBase, roots === null);
+    const lane = slotLane(slotBase, roots === null ? 'subset' : 'full');
     lockPath = acquireSlot({
       dir: lane.dir,
       slotsVar: lane.slotsVar,
