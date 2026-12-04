@@ -364,6 +364,34 @@ test('#3997: gitEnv drops GIT_COMMON_DIR and GIT_DIFF_OPTS, which re-point the r
   assert.strictEqual(env.PATH, '/bin');
 });
 
+test('#4271: gitEnv builds on repoPinnedEnv: a stubbed list that also drops a sentinel is honoured', () => {
+  const gitExecPath = require.resolve('../../../plugin/bin/lib/hooks/git-exec');
+  const stackPath = require.resolve('../../../plugin/bin/lib/staged-patch/stack-check');
+  const savedGitExec = require.cache[gitExecPath];
+  const savedStack = require.cache[stackPath];
+  try {
+    const real = require(gitExecPath);
+    require.cache[gitExecPath] = {
+      id: gitExecPath, filename: gitExecPath, loaded: true,
+      exports: {
+        ...real,
+        repoPinnedEnv: (env) => { const out = real.repoPinnedEnv(env); delete out.GIT_SENTINEL_4271; return out; },
+      },
+    };
+    delete require.cache[stackPath];
+    const fresh = require(stackPath);
+    const input = { PATH: '/bin', GIT_SENTINEL_4271: 'x', GIT_DIR: '/x' };
+    const env = fresh.gitEnv({ platform: 'linux', devNull: '/dev/null', env: input });
+    assert.ok(!('GIT_SENTINEL_4271' in env));
+    assert.ok(!('GIT_DIR' in env));
+    assert.strictEqual(env.PATH, '/bin');
+    assert.strictEqual(input.GIT_SENTINEL_4271, 'x');
+  } finally {
+    if (savedGitExec) require.cache[gitExecPath] = savedGitExec; else delete require.cache[gitExecPath];
+    if (savedStack) require.cache[stackPath] = savedStack; else delete require.cache[stackPath];
+  }
+});
+
 test('#3997: gitEnv drops env-carried config (GIT_CONFIG_PARAMETERS/COUNT/KEY_n/VALUE_n), keeps PATH and author identity, never mutates the input env', () => {
   const input = {
     PATH: '/bin',
