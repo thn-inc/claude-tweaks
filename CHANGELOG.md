@@ -60,6 +60,9 @@ Three conventions follow from how this repo works, and all are visible below:
 
 * Start each engine worker step under the account a cc… ([#6556](https://github.com/thn-inc/claude-tweaks/issues/6556)) ([b0decb3](https://github.com/thn-inc/claude-tweaks/commit/b0decb3670b2d1e9a66fcce6706fea590f2f2574))
 
+### Highlights
+* Start each engine worker step under the account cc-router would pick for a launch, so the engine no longer waits for one account's reset while another account has room.
+
 ## [6.185.0](https://github.com/thn-inc/claude-tweaks/compare/v6.184.0...v6.185.0) (2026-12-03)
 
 
