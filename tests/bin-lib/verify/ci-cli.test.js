@@ -70,9 +70,11 @@ function fakeGhEnv(mode, logFile, extra = {}) {
   return { env, calls };
 }
 
-function runCli(args, { cwd, env }) {
+function runCli(args, { cwd, env, timeout, killSignal }) {
   return new Promise((resolve) => {
-    execFile(process.execPath, [CLI, ...args], { maxBuffer: 10 * 1024 * 1024, cwd, env },
+    execFile(process.execPath, [CLI, ...args], {
+      maxBuffer: 10 * 1024 * 1024, cwd, env, ...(timeout ? { timeout } : {}), ...(killSignal ? { killSignal } : {}),
+    },
       (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
   });
 }
@@ -324,7 +326,9 @@ async function retryRun(n) {
   });
   const { env } = fakeGhEnv('red', ciLogOf(r, [...names, 'tests/ok.test.js']));
   const dir = path.join(tmpDir(), 'slots');
-  const res = await runCli(['--scope', '.claude-tweaks/verify-scope.json', '--integration-branch', r.branch, '--cmd', localMarkerCmd(path.join(tmpDir(), 'm'))], { cwd: r.repo, env: withSlots(env, dir) });
+  const res = await runCli(['--scope', '.claude-tweaks/verify-scope.json', '--integration-branch', r.branch, '--cmd', localMarkerCmd(path.join(tmpDir(), 'm'))], {
+    cwd: r.repo, env: withSlots(env, dir), timeout: 60000, killSignal: 'SIGKILL',
+  });
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
   const report = reportOf(r);
   assert.deepStrictEqual(report.checks.tests.flakyRetried, names);
@@ -375,7 +379,9 @@ test('#5761 AC11.3: a listed suite beside a types check reports subset', { skip:
   const r = repoWith({ declExtra: listedDecl(m) });
   const { env } = fakeGhEnv('green', ciLogOf(r, ['tests/ok.test.js']));
   const dir = path.join(tmpDir(), 'slots');
-  const res = await runCli(LISTED_ARGS(r, ['--cmd', `types=${markerCommand(path.join(tmpDir(), 't'))}`]), { cwd: r.repo, env: withSlots(env, dir) });
+  const res = await runCli(LISTED_ARGS(r, ['--cmd', `types=${markerCommand(path.join(tmpDir(), 't'))}`]), {
+    cwd: r.repo, env: withSlots(env, dir), timeout: 60000, killSignal: 'SIGKILL',
+  });
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
   assert.ok(fs.existsSync(m), 'journeys ran');
   assert.strictEqual(reportOf(r).slot.lane, 'subset');

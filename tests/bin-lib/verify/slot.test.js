@@ -243,11 +243,16 @@ function waitLines(dir) {
 
 test('#5761 holdSlot: a quick hold locks under quick/ and logs queued/acquired/released with tool verify.js', () => {
   const dir = tmpSlotDir();
-  const { h } = hold(dir, { lane: 'quick', files: 4 });
+  // A fixed clock that advances 1000 ms per read: the lock's startedAt and the released line's time
+  // both come from it, so heldMs is exact only when release hands releaseSlot the same clock.
+  let clock = Date.parse('2026-12-04T12:00:00.000Z');
+  const now = () => { clock += 1000; return clock; };
+  const { h } = hold(dir, { lane: 'quick', files: 4, now });
   assert.strictEqual(h.lane, 'quick');
   assert.ok(fs.existsSync(path.join(dir, 'quick', 'slot-0.lock')));
   assert.strictEqual(fs.existsSync(lockFile(dir)), false, 'never the full lane');
   assert.strictEqual(fs.existsSync(path.join(dir, 'subset')), false, 'never the subset lane');
+  const lockStartedMs = Date.parse(JSON.parse(fs.readFileSync(path.join(dir, 'quick', 'slot-0.lock'), 'utf8')).startedAt);
   h.release();
   assert.strictEqual(fs.existsSync(path.join(dir, 'quick', 'slot-0.lock')), false);
   const lines = waitLines(dir);
@@ -262,6 +267,10 @@ test('#5761 holdSlot: a quick hold locks under quick/ and logs queued/acquired/r
     assert.strictEqual(l.index, 0);
     assert.strictEqual(l.queuedAt, queued.queuedAt);
   }
+  // The released line is stamped by the injected clock, not the wall clock.
+  assert.ok(Date.parse(released.at) <= clock, `released.at ${released.at} is past the injected clock`);
+  assert.strictEqual(released.heldMs, Date.parse(released.at) - lockStartedMs);
+  assert.ok(released.heldMs >= 1000 && released.heldMs < 60000, `heldMs ${released.heldMs} on the injected clock`);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

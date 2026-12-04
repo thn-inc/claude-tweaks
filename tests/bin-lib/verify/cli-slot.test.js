@@ -50,7 +50,7 @@ test('AC1.1: two concurrent full runs in different worktrees serialize on one lo
 test('#5761 AC11.2: a types-only run reports subset', async () => {
   const r = tmpGitRepo();
   const dir = tmpDir();
-  const run = await runCli(['--cmd', `types=${nodeCmd('0')}`], { cwd: r.repo, env: slotEnv(dir), timeout: 60000 });
+  const run = await runCli(['--cmd', `types=${nodeCmd('0')}`], { cwd: r.repo, env: slotEnv(dir), timeout: 60000, killSignal: 'SIGKILL' });
   assert.strictEqual(run.code, 0, run.stdout + run.stderr);
   assert.strictEqual(reportAt(r).slot.lane, 'subset');
   assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['subset', 'waits']);
@@ -62,7 +62,7 @@ test('#5761 AC11.6: a full-suite command still reports full with quick/ and wait
   fs.mkdirSync(path.join(dir, 'quick'));
   fs.writeFileSync(path.join(dir, 'quick', 'slot-0.lock'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), cwd: '/holder' }));
   fs.mkdirSync(path.join(dir, 'waits'));
-  const run = await runCli(['--cmd', 'tests=node -e 0'], { cwd: r.repo, env: slotEnv(dir), timeout: 60000 });
+  const run = await runCli(['--cmd', 'tests=node -e 0'], { cwd: r.repo, env: slotEnv(dir), timeout: 60000, killSignal: 'SIGKILL' });
   assert.strictEqual(run.code, 0, run.stdout + run.stderr);
   assert.deepStrictEqual(withoutWait(reportAt(r).slot), { lane: 'full', index: 0, slots: 1, source: 'default' });
   assert.doesNotMatch(run.stderr, /waiting for a test-suite slot/);
