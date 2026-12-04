@@ -260,6 +260,21 @@ test('a block the collector cut is marked cut even when a long file name makes i
   assert.strictEqual(out.split('[this block is cut]').length, 2, 'one cut mark');
 });
 
+test('a cut block composed and collected again keeps its cut mark, once', () => {
+  const long = Array.from({ length: 300 }, (_, k) => `    line ${k} ${'y'.repeat(90)}`);
+  const text = '✖ failing tests:\n\n' + summary('fails big', 'tests/a.test.js', long) + '\n';
+  const marks = (s) => s.split('[this block is cut]').length - 1;
+  const first = leadWithFailures(text, 20000);
+  assert.strictEqual(marks(first), 1);
+  for (const limit of [20000, 8000]) {
+    const again = leadWithFailures(first, limit);
+    assert.ok(again.length <= limit, String(again.length));
+    assert.strictEqual(headerCount(again), 1, `limit ${limit}`);
+    assert.strictEqual(marks(again), 1, `limit ${limit}: one cut mark`);
+    assert.ok(again.includes('test at tests/a.test.js:4:1\n✖ fails big (0.75ms)'));
+  }
+});
+
 test('a tail line skips its tail only after a composed header, at most its own total and 4 * limit', () => {
   const after = 'not ok 1 - after\n';
   assert.strictEqual(collect(`[the last 999999999 of 1 characters of the output]\n${after}`, 1000).blocks.length, 1);

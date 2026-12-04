@@ -11,7 +11,8 @@
 // - TAP: a `not ok <n>` line (any indent) and the lines after it indented deeper (its YAML), possibly none. A block whose
 //   YAML holds `failureType: 'subtestsFailed'` (a parent of failed subtests) is dropped.
 // A block's file is its `test at` file or its TAP `location:` file without `:<line>:<col>`, else `(file not named)`.
-// A block the collector cuts to fit ends in a `[this block is cut]` line of its own.
+// A block the collector cuts to fit ends in a `[this block is cut]` line of its own; read back right after a block (a
+// composed text collected again), that line stays the block's last line.
 //
 // Dedup key: the sha1 of a block's lines without its `test at` line, a trailing ` (<number>ms)` removed from its first
 // line. A repeat is skipped, except that a repeat with a `test at` line upgrades a first copy without one: a kept copy is
@@ -251,7 +252,8 @@ function createFailureCollector({ limit } = {}) {
   // A block kept although it was cut (`wasCut`) or is over the limit: its head within the limit, then a cut line.
   function cutToLimit(b, wasCut) {
     if (!wasCut && b.size <= limit) return b;
-    const text = `${headOf(b.text, limit - b.file.length - CUT_MARK.length - 1)}\n${CUT_MARK}`;
+    const whole = b.text.endsWith(`\n${CUT_MARK}`) ? b.text.slice(0, -CUT_MARK.length - 1) : b.text;
+    const text = `${headOf(whole, limit - b.file.length - CUT_MARK.length - 1)}\n${CUT_MARK}`;
     return { ...b, text, size: text.length + b.file.length };
   }
 
@@ -265,6 +267,12 @@ function createFailureCollector({ limit } = {}) {
     if (o) {
       if (line.trim() === '' || indentOf(line) > o.indent) {
         bodyLine(st, o, line);
+        return;
+      }
+      if (line.trim() === CUT_MARK) {
+        // A composed text's cut block read back: it stays marked cut.
+        appendText(st, o, `\n${CUT_MARK}`);
+        closeOpen(st);
         return;
       }
       closeOpen(st);
