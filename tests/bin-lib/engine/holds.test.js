@@ -293,3 +293,34 @@ test('a model\'s text posted in a question notifies no one: every @ is quieted, 
   assert.deepStrictEqual(live(body), [], body);
   assert.ok(body.includes(`ask @${Z}someone first?`) && body.includes(`as @${Z}org/team said`) && body.includes(`ping @${Z}alice@${Z}mastodon.social`), body);
 });
+
+const mineLogin = (login) => login === 'engine-bot';
+const cmt = (body, login = 'engine-bot') => ({ login, body });
+const qn = (reason, ask) => questionText({ ...input(reason), ask }); // ends in the real marker line
+
+test('AC1.1, AC1.2: highestAsk takes the highest number across question, accept and withdrawn markers', () => {
+  const { highestAsk } = require(path.join(LIB, 'engine', 'holds'));
+  const { markerLine: acceptLine } = require(path.join(LIB, 'engine', 'take-out'));
+  const three = [cmt(qn('ceiling', 1)), cmt(qn('third-trip-back', 2)), cmt(`Did this land?\n${acceptLine('widgets', 7, 3)}`)];
+  assert.strictEqual(highestAsk(three, mineLogin, 'widgets', 7), 3);
+  assert.strictEqual(highestAsk([...three, cmt('This question was withdrawn.\n<!-- engine-withdrawn widgets#7 q4 -->')], mineLogin, 'widgets', 7), 4);
+  assert.strictEqual(highestAsk([], mineLogin, 'widgets', 7), 0);
+});
+
+test('AC2.1: highestAsk ignores another issue, another repository and a comment not by the engine', () => {
+  const { highestAsk } = require(path.join(LIB, 'engine', 'holds'));
+  const base = [cmt(qn('gap', 2))];
+  assert.strictEqual(highestAsk([...base, cmt('<!-- engine-question widgets#8 q9 gap -->')], mineLogin, 'widgets', 7), 2);
+  assert.strictEqual(highestAsk([...base, cmt('<!-- engine-question widgets#70 q9 gap -->')], mineLogin, 'widgets', 7), 2);
+  assert.strictEqual(highestAsk([...base, cmt('<!-- engine-question other#7 q9 gap -->')], mineLogin, 'widgets', 7), 2);
+  assert.strictEqual(highestAsk([...base, cmt('<!-- engine-question widgets#7 q9 gap -->', 'someone')], mineLogin, 'widgets', 7), 2);
+  assert.strictEqual(highestAsk([cmt('<!-- engine-question widgets#7 q9 gap -->', 'someone')], mineLogin, 'widgets', 7), 0);
+});
+
+test('highestAsk: a marker counts only as a whole line, and the repository name is matched literally', () => {
+  const { highestAsk } = require(path.join(LIB, 'engine', 'holds'));
+  assert.strictEqual(highestAsk([cmt('see <!-- engine-question widgets#7 q9 gap --> above')], mineLogin, 'widgets', 7), 0);
+  assert.strictEqual(highestAsk([cmt('<!-- engine-question myXrepo#7 q9 gap -->')], mineLogin, 'my.repo', 7), 0);
+  assert.strictEqual(highestAsk([cmt('<!-- engine-question my.repo#7 q5 gap -->')], mineLogin, 'my.repo', 7), 5);
+  assert.strictEqual(highestAsk([cmt('a\r\n<!-- engine-accept widgets#7 q6 -->')], mineLogin, 'widgets', 7), 6);
+});

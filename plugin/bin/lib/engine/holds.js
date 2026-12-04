@@ -39,6 +39,24 @@ function offersFor(reason, { atFacts = false } = {}) {
 const USAGE_WIDTH = 24;
 const markerLine = (repoName, number, ask, reason) => `<!-- engine-question ${repoName}#${number} q${ask} ${reason} -->`;
 const withdrawnLine = (repoName, number, ask) => `<!-- engine-withdrawn ${repoName}#${number} q${ask} -->`;
+
+// Question numbers continue across admissions of one issue: `asked` is seeded at admission from the issue's
+// comments (run-item.js admitPath), because a checkpoint does not outlive its admission and a repeated number
+// would find an earlier admission's question comment and post nothing. This reads the highest number the
+// engine's own question, accept and withdrawn markers already hold; `isMine` is the engine matcher.
+function highestAsk(comments, isMine, repoName, number) {
+  const escaped = String(repoName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^<!-- engine-(?:question|accept|withdrawn) ${escaped}#${number} q(\\d+)(?: [^\\n]*)? -->$`);
+  let highest = 0;
+  for (const c of comments) {
+    if (!isMine(c.login)) continue;
+    for (const line of String(c.body).split(/\r?\n/)) {
+      const m = re.exec(line);
+      if (m) highest = Math.max(highest, Number(m[1]));
+    }
+  }
+  return highest;
+}
 const WITHDRAWN = 'This question was withdrawn: the item went on without an answer.';
 const stationName = (station) => `${String(station).charAt(0).toUpperCase()}${String(station).slice(1)}`;
 
@@ -115,4 +133,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw };
+module.exports = { HOLDS, WITHDRAWN, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk };
