@@ -175,6 +175,25 @@ test('AC4.1: TAP not ok blocks are kept with their YAML, and a subtestsFailed pa
   assert.deepStrictEqual(r.totals, ['# tests 5', '# pass 2', '# fail 3']);
 });
 
+test('AC4.2: a TAP not ok with a # TODO or # SKIP directive is not a failure block', () => {
+  const body = ['  ---', '  duration_ms: 0.1', "  failureType: 'testCodeFailure'", '  ...'];
+  const text = [
+    'TAP version 13',
+    'not ok 1 - real failure',
+    ...body,
+    'not ok 2 - a todo that fails # TODO',
+    ...body,
+    'not ok 3 - skipped one # SKIP because',
+    ...body,
+    '1..3',
+    '# tests 3',
+    '# fail 3',
+  ].join('\n') + '\n';
+  const r = collect(text);
+  assert.strictEqual(r.blocks.length, 1);
+  assert.strictEqual(r.blocks[0].text.split('\n')[0], 'not ok 1 - real failure');
+});
+
 test('AC5.1: GitHub Actions timestamps are stripped before matching', () => {
   const spec = node20([['fails one', 'tests/a.test.js'], ['fails two', 'tests/b.test.js']]);
   for (const text of [spec, TAP]) {

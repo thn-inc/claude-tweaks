@@ -9,7 +9,8 @@
 //   least one deeper line; so node 24's bare inline `✖` line and the `✖ failing tests:` heading are not blocks. A block
 //   whose only deeper line is `N subtest(s) failed` (quoted or not; a parent of failed subtests) is dropped.
 // - TAP: a `not ok <n>` line (any indent) and the lines after it indented deeper (its YAML), possibly none. A block whose
-//   YAML holds `failureType: 'subtestsFailed'` (a parent of failed subtests) is dropped.
+//   YAML holds `failureType: 'subtestsFailed'` (a parent of failed subtests) is dropped. A `not ok` line carrying a
+//   `# TODO` or `# SKIP` directive is not a failure and opens no block.
 // A block's file is its `test at` file or its TAP `location:` file without `:<line>:<col>`, else `(file not named)`.
 // A block the collector cuts to fit ends in a `[this block is cut]` line of its own; read back right after a block (a
 // composed text collected again), that line stays the block's last line.
@@ -45,7 +46,8 @@ const crypto = require('node:crypto');
 const STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z /;
 const SPEC_HEAD = /^\s*✖ /;
 const TAP_HEAD = /^\s*not ok \d+(?:\s|$)/;
-const TEST_AT = /^\s*test at (.+):\d+:\d+\s*$/;
+const TAP_DIRECTIVE = /\s#\s*(TODO|SKIP)\b/i;
+const TEST_AT =/^\s*test at (.+):\d+:\d+\s*$/;
 const LOCATION = /^\s*location: '(.+):\d+:\d+'\s*$/;
 const SUBTESTS_FAILED = /^\s*failureType: 'subtestsFailed'\s*$/;
 const TOTALS = /^(?:ℹ|#) (?:tests|pass|fail) \d{1,15}$/;
@@ -320,7 +322,7 @@ function createFailureCollector({ limit } = {}) {
       }
     }
     if (first === '✖' && SPEC_HEAD.test(line)) openBlock(st, line, 'spec', testAt);
-    else if (first === 'n' && TAP_HEAD.test(line)) openBlock(st, line, 'tap', null);
+    else if (first === 'n' && TAP_HEAD.test(line) && !TAP_DIRECTIVE.test(line)) openBlock(st, line, 'tap', null);
   }
 
   function feed(chunk, stream = 'out') {

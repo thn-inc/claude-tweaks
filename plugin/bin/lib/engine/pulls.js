@@ -186,8 +186,8 @@ function jobsOf(github, slug, runId) {
     .map((j) => ({ id: j.id, name: j.name, status: j.status, conclusion: j.conclusion || null }));
 }
 
-// A job's log of at most `max` characters, terminal escapes stripped: the failure blocks lead when there are any, else the last `max` characters; a failed read is the empty string (the log is a
-// help, not a fact). gh refuses a log with escape sequences unless told otherwise; a gh too old to know the flag is asked again without it.
+// A job's log of at most `max` characters, terminal escapes stripped: the failure blocks lead when there are any, else the
+// last `max` characters; a failed read is the empty string (the log is a help, not a fact). gh refuses a log with escape sequences unless told otherwise; a gh too old to know the flag is asked again without it.
 function jobLog(github, slug, jobId, max) {
   checkSlug(slug);
   const p = `repos/${slug}/actions/jobs/${num(jobId)}/logs`;
