@@ -57,8 +57,11 @@ function pickAccount({ file, env, model, exec: run }) {
 }
 
 function makePicker({ env, exec, platform = process.platform }) {
-  if (!ccRouterPath(env, platform)) return null;
+  const ccRouter = ccRouterPath(env, platform);
+  if (!ccRouter) return null;
   return {
+    // absolute even when a relative PATH entry found it, so the lock records one machine path (#6561)
+    ccRouter: path.resolve(ccRouter),
     pick(model) {
       // Looked up again on every pick on purpose: a cc-router removed since start gives its own fault below.
       const file = ccRouterPath(env, platform);
@@ -66,6 +69,14 @@ function makePicker({ env, exec, platform = process.platform }) {
       return pickAccount({ file, env, model, exec });
     },
   };
+}
+
+// What the engine records in its lock about how it picks accounts: no picker is { picked: false }; a picker that names the
+// cc-router it resolved is { picked: true, ccRouter }; any other picker (an injected one) records nothing (null).
+function accountsOf(picker) {
+  if (picker === null || picker === undefined) return { picked: false };
+  if (nonEmpty(picker.ccRouter)) return { picked: true, ccRouter: picker.ccRouter };
+  return null;
 }
 
 // The one guard every caller of a picker asks through: it awaits `picker.pick(model)` and always answers one of
@@ -80,4 +91,4 @@ async function askPicker(picker, model) {
   return got;
 }
 
-module.exports = { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, askPicker };
+module.exports = { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, accountsOf, askPicker };

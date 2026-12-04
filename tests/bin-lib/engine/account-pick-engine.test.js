@@ -199,6 +199,73 @@ test('engine status: a picker in the deps says account picked per step; none doe
   }
 });
 
+// ---- status follows the running engine's recorded choice (#6561) ----
+
+const NOTE = " (no running engine has recorded how it picks accounts; judged by this terminal's PATH)";
+function plant(w, accounts, { alive = true, pid = 777 } = {}) {
+  assert.ok(lock.acquire({ dir: w.dir, pid, bootId: 'boot-A', alive: () => false, now: () => new Date(w.now), ...(accounts === undefined ? {} : { accounts }) }).held);
+  if (alive) w.alivePids.add(pid);
+}
+
+test('AC1.1: a loop started without cc-router: status with a picker of its own does not say picked per step', (t) => {
+  const w = world(t, { allowance: false });
+  plant(w, { picked: false });
+  const r = ask(w, { picked: true });
+  const header = r.lines[0];
+  assert.ok(!header.includes('account picked per step'), header);
+  assert.ok(header.includes('account primary'), header);
+  assert.ok(header.includes('room above your reserve:'), header);
+  assert.ok(!header.includes(NOTE), header);
+  // the symptom the spec names: the floor's allowance wait about the missing allowance file
+  assert.ok(r.lines.some((l) => l.includes('there is no allowance file')), r.lines.join('\n'));
+});
+
+test('AC2.1: a loop started with cc-router: status says picked per step whatever its own PATH', async (t) => {
+  const w = world(t); // allowance.json is present, so a read of it would show
+  plant(w, { picked: true, ccRouter: '/opt/bin/cc-router' });
+  const reads = [];
+  const real = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (...a) => { reads.push(String(a[0])); return real.apply(fs, a); });
+  for (const picked of [false, true]) {
+    const r = ask(w, { picked });
+    assert.ok(r.lines[0].includes('account picked per step'), r.lines[0]);
+    assert.ok(!r.lines.some((l) => /allowance|room/.test(l)), r.lines.join('\n'));
+  }
+  const { deps, out } = cli(w);
+  await engine.run(['status'], deps);
+  assert.ok(out.join('').includes('account picked per step'), out.join(''));
+  fs.readFileSync.mock.restore();
+  assert.ok(reads.length > 0, 'the mock saw reads');
+  assert.deepStrictEqual(reads.filter((p) => p.endsWith('allowance.json')), [], 'status did not read allowance.json');
+});
+
+test('AC3.1: the recorded cc-router path reaches no status line', async (t) => {
+  const w = world(t, { allowance: false });
+  plant(w, { picked: true, ccRouter: '/opt/bin/unique-cc-router-path' });
+  for (const picked of [false, true]) assert.ok(!ask(w, { picked }).lines.join('\n').includes('unique-cc-router-path'));
+  const { deps, out } = cli(w);
+  await engine.run(['status'], deps);
+  assert.ok(!out.join('').includes('unique-cc-router-path'), out.join(''));
+});
+
+test('AC4.1: no running engine: status keeps its own PATH\'s verdict and says it was not recorded', (t) => {
+  const worlds = [
+    (w) => {}, // no lock
+    (w) => plant(w, { picked: true, ccRouter: '/opt/bin/cc-router' }, { alive: false }), // a dead pid's record
+    (w) => plant(w, undefined), // running, no accounts
+  ];
+  for (const set of worlds) {
+    const w = world(t, { allowance: false });
+    set(w);
+    const own = ask(w, { picked: false }).lines[0];
+    assert.ok(own.includes('account primary'), own);
+    assert.ok(own.endsWith(NOTE), own);
+    const picked = ask(w, { picked: true }).lines[0];
+    assert.ok(picked.includes('account picked per step'), picked);
+    assert.ok(picked.endsWith(NOTE), picked);
+  }
+});
+
 // ---- the engine's one picker per process ----
 
 test('engine run: a makePicker in the deps gives the item the picked account and folder; none gives it no picker', async (t) => {
@@ -220,6 +287,20 @@ test('engine run: a makePicker in the deps gives the item the picked account and
   // AC4: with no picker the launch hands no env of its own, so launchWorker starts the worker on the engine process's env
   // (realDeps.env is process.env) and its own CLAUDE_CONFIG_DIR, unchanged
   assert.strictEqual(w2.launches[0].opts.env, undefined);
+});
+
+test('engine once writes the process\'s account-pick choice into the lock', async (t) => {
+  for (const [extra, want] of [
+    [{ makePicker: () => ({ ...fakePicker([{ account: 'a1', configDir: '/x/cfg-a1' }]), ccRouter: '/opt/bin/cc-router' }) }, { picked: true, ccRouter: '/opt/bin/cc-router' }],
+    [{}, { picked: false }],
+  ]) {
+    const w = world(t);
+    let seen = null;
+    w.queue.push({ ...edit(), act: (o) => { seen = JSON.parse(fs.readFileSync(path.join(w.dir, 'lock'), 'utf8')).accounts; edit().act(o); } });
+    const { deps, out } = cli(w, extra);
+    assert.strictEqual(await engine.run(['once', '#7'], deps), 0, out.join(''));
+    assert.deepStrictEqual(seen, want, 'the lock was never read while the engine held it');
+  }
 });
 
 test('engine realDeps: makePicker is wired, and reads cc-router off the env it is given', () => {
