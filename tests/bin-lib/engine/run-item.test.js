@@ -196,12 +196,17 @@ test('AC5.1: a first admission writes asked 0 and its first hold is q1', async (
 
 test('AC6.1: a comments read that fails at admission claims nothing and creates no checkpoint', async (t) => {
   const w = world(t);
+  // an open repo wait, which admission ends once its read has succeeded: the read comes first, so a failed read leaves it open
+  const scope = `repo:${SLUG}`;
+  events.startWait({ dir: w.dir, scope, event: { kind: 'waiting', repo: SLUG, item: null, reason: 'setup', text: 'a repo wait' }, now: new Date(w.now), account: 'primary' });
+  const before = w.events().length;
   w.commentReadsDown = true;
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['faulted', 'github']);
   assert.strictEqual(w.blobs.size, 0, 'no claim');
   assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), false);
-  assert.deepStrictEqual(w.events(), [], 'nothing written, no wait-ended event either');
+  assert.deepStrictEqual(Object.keys(events.readWaiting(w.dir)), [scope], 'the repo wait is still open: the read comes before endWaits');
+  assert.strictEqual(w.events().length, before, 'nothing written by the failed admission');
 });
 
 test('a claim lost to another run is a refused event with reason claimed and no planned event; a transport failure is one line and no state', async (t) => {
@@ -511,8 +516,9 @@ test('a third trip back whose question cannot be posted or read waits and leaves
     const w = world(t);
     w.queue.push(edit('v1'), edit('v2'), edit('v3'));
     for (let i = 0; i < 3; i++) w.testQueue.push({ result: { outcome: 'failed', output: `not ok ${i}\n` } });
-    // down from the moment the item is admitted: admission itself reads the issue's comments (AC6.1) and would fault on a read that is down before it
-    const r = await go(w, { deps: { onTaken: () => { w[down] = true; } } });
+    // commentReadsDown is set from the moment the item is admitted: admission itself reads the issue's comments (AC6.1) and would fault on a read that is down before it; commentsDown only fails posts, so it is down before admission
+    if (down === 'commentsDown') w[down] = true;
+    const r = await go(w, down === 'commentReadsDown' ? { deps: { onTaken: () => { w[down] = true; } } } : undefined);
     assert.deepStrictEqual([r.end, r.reason], end, down);
     assert.strictEqual(w.cp().engine, null, 'the engine that ran Test is cleared');
     assert.ok(!kinds(w).includes('held'));

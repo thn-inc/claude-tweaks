@@ -322,5 +322,5 @@ test('highestAsk: a marker counts only as a whole line, and the repository name 
   assert.strictEqual(highestAsk([cmt('see <!-- engine-question widgets#7 q9 gap --> above')], mineLogin, 'widgets', 7), 0);
   assert.strictEqual(highestAsk([cmt('<!-- engine-question myXrepo#7 q9 gap -->')], mineLogin, 'my.repo', 7), 0);
   assert.strictEqual(highestAsk([cmt('<!-- engine-question my.repo#7 q5 gap -->')], mineLogin, 'my.repo', 7), 5);
-  assert.strictEqual(highestAsk([cmt('a\r\n<!-- engine-accept widgets#7 q6 -->')], mineLogin, 'widgets', 7), 6);
+  assert.strictEqual(highestAsk([cmt('<!-- engine-accept widgets#7 q6 -->\r\nmore')], mineLogin, 'widgets', 7), 6);
 });
