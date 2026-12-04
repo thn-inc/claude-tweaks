@@ -82,7 +82,7 @@ Without `localRuns`, every other reason except `head-not-pushed` runs the suite 
 | `ci-job-skipped-before-ready` | Under `ciSkipped`, the run was created before the PR was last marked ready, or the ready event could not be read. |
 | `ci-job-skipped` | The declared job was skipped and the skip is not a verdict: `ciSkipped` is absent, the run did not conclude `success`, or the PR's draft state could not be read. |
 | `ci-run-cancelled` | The job was cancelled, for example by a newer push. |
-| `ci-job-{conclusion}` | The job ended `timed_out`, or anything else that is neither success nor failure. `skipped` there means a skip that is not a verdict, as in the rows above. |
+| `ci-job-{conclusion}` | The job ended `timed_out`, or anything else that is neither success nor failure. A skipped job has its own rows above. |
 | `ci-log-unavailable` | A red job's log could not be downloaded, so nothing names its failures (without `localRuns`). |
 | `gh-unavailable` / `gh-error: …` | `gh` is not installed, or a read failed. A timed-out read is retried up to 3 attempts first (1 s, then 2 s backoff); the reason then reads `gh-error after {k} attempts: …`. |
 | `local-requested` | `--local` was passed, so CI was not consulted. |
@@ -90,7 +90,7 @@ Without `localRuns`, every other reason except `head-not-pushed` runs the suite 
 
 When the exemption applies, stdout prints `CI: tree dirty only in inert paths ({paths}) — taking CI verdicts on HEAD` once, before the first CI fetch (never under `--local`). Each `ci` entry in `report.json` and the verify event carries `dirtyExempt`: the inert paths on entries CI was consulted for under the exemption, else `null`. The pass stamp's dirty rule is unchanged: only declared `generated` paths are exempted there (`stamp-composition.md`), so a tree dirty in a bookkeeping-only path still stamps `dirty: true`.
 
-stdout prints one line per CI-declared suite before the table: `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url})`, or `CI: {suite} — ran locally ({reason})`, or, for a skip taken as a verdict under `ciSkipped`, `CI: {suite} — not needed per {workflow} / {job} run {id} on HEAD (skipped, {url})`. The report table's Summary for that suite reads `not needed: CI skipped the job`, and `report.json`'s `ci` entry carries `notNeeded: true`. Under `localRuns`, a red job with no downloadable log prints `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url}; its log could not be downloaded — pass --local to reproduce the failure here)`.
+stdout prints one line per CI-declared suite before the table: `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url})`, or `CI: {suite} — ran locally ({reason})`, or, for a skip taken as a verdict under `ciSkipped`, `CI: {suite} — not needed per {workflow} / {job} run {id} on HEAD (skipped, {url})`. A run with no URL prints `(skipped)` alone. The report table's Summary for that suite reads `not needed: CI skipped the job`, and `report.json`'s `ci` entry carries `notNeeded: true`. Under `localRuns`, a red job with no downloadable log prints `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url}; its log could not be downloaded — pass --local to reproduce the failure here)`.
 
 ## CI that skips draft PRs
 
