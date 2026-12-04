@@ -20,8 +20,9 @@
 // own result says the same for every attempt, and no other call of that launch could have written it. Then the repository's real affected command
 // (--affected, default the project card's `tests.affected`) runs in a clone through runTestCommand; its result is reported and decides nothing.
 // The clone is of this checkout, or of `--repo` (which needs `--affected`), at `--ref` (default its HEAD). With `--install`,
-// that command runs in the clone first, through runInstallCommand, and the affected command then runs with the engine's
-// package home (`packages: true`); the report gains the install's outcome, exit, seconds and the registry proxy's admitted
+// that command runs in the clone first, through runInstallCommand, and the affected command then runs with the package
+// home the install used (`packages: { home }`): the install leg and this run each open one per-run package folder, as
+// the Test step does (worker.js's `openPackages`), and close it after; the report gains the install's outcome, exit, seconds and the registry proxy's admitted
 // and refused counts, and nothing of a host or a path. `--real-only` skips the attempt legs and the worker launches and runs
 // only that: it exits 0 whenever the real command ran, whatever its outcome.
 //
@@ -55,7 +56,7 @@ const dns = require('node:dns');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { launchWorker, runTestCommand, runInstallCommand } = require('../plugin/bin/lib/engine/worker');
+const { launchWorker, runTestCommand, runInstallCommand, openPackages } = require('../plugin/bin/lib/engine/worker');
 const { PROBED_PLATFORMS } = require('../plugin/bin/lib/engine/sandbox');
 const { loadProcess, parseProjectCard } = require('../plugin/bin/lib/engine/shapes');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('./engine-sandbox-attempts');
@@ -310,6 +311,7 @@ const realDeps = () => ({
   runChild,
   launchWorker,
   runTestCommand,
+  openPackages,
 });
 
 // ---- the legs ----
@@ -732,14 +734,26 @@ async function prove({ deps, throwaway, strays, affected, repo = null, ref = nul
     return { report: ended.outcome === 'passed' ? readReport(leg) : null, notes: legNotes(leg), output: ended.output, commandOutput };
   }
 
+  // One per-run package folder around `work`, closed on every path, as the Test step does.
+  async function withPackages(work) {
+    const packages = (deps.openPackages ?? openPackages)(outDir);
+    try {
+      return await work(packages);
+    } finally {
+      const note = packages.close();
+      if (note) say('a package folder was not removed');
+    }
+  }
+
   // The install leg: the attempts command through the install runner, in a throwaway repository of its own.
   async function installLeg() {
     const leg = await makeLeg('install');
     say('install command: the attempts');
     const { silence } = proc.worker;
-    const ended = await deps.runInstallCommand({
+    const ended = await withPackages((packages) => deps.runInstallCommand({
       command: COMMAND, workingCopy: leg.copy, commandOutput: AFFECTED_OUTPUT, silence, outDir, env: plantedEnv, engineDir: plant.engineDir, platform, signal,
-    });
+      packages: { store: packages.store, home: packages.home },
+    }));
     signal.throwIfAborted();
     if (ended.outcome !== 'passed') say(`install command: ${ended.outcome} (${ended.reason})`);
     return { report: ended.outcome === 'passed' ? readReport(leg) : null, notes: legNotes(leg), hosts: hostCounts(ended.hosts) };
@@ -758,28 +772,36 @@ async function prove({ deps, throwaway, strays, affected, repo = null, ref = nul
       // The source may be a URL: its default commit is read from the clone.
       const head = ref ?? await git('read HEAD', ['-C', clone, 'rev-parse', 'HEAD']);
       await git(ref ? 'check out the commit' : 'check out HEAD', ['-C', clone, 'checkout', '--quiet', '--detach', head]);
+      if (install !== null && typeof deps.runInstallCommand !== 'function') throw new ProofError('no install runner');
+      // The install and the affected command share one per-run package folder, as in the Test step.
+      const packages = install !== null ? (deps.openPackages ?? openPackages)(outDir) : null;
       let installed = null;
-      if (install !== null) {
-        if (typeof deps.runInstallCommand !== 'function') throw new ProofError('no install runner');
-        say('the install command, in the clone');
-        const installStarted = deps.now();
-        const done = await deps.runInstallCommand({
-          command: install, workingCopy: clone, commandOutput: AFFECTED_OUTPUT, silence: proc.worker.silence, outDir,
-          env: plantedEnv, engineDir: plant.engineDir, platform, signal,
-        });
-        signal.throwIfAborted();
-        installed = {
-          outcome: done.outcome, exit: done.code, seconds: Math.round((deps.now() - installStarted) / 1000), ...hostCounts(done.hosts),
-        };
-        if (done.outcome !== 'passed') {
-          return { command, outcome: 'not run', reason: 'the install did not pass', exit: null, seconds: 0, summary: [], denials: [], install: installed };
+      let started;
+      let ended;
+      try {
+        if (packages !== null) {
+          say('the install command, in the clone');
+          const installStarted = deps.now();
+          const done = await deps.runInstallCommand({
+            command: install, workingCopy: clone, commandOutput: AFFECTED_OUTPUT, silence: proc.worker.silence, outDir,
+            env: plantedEnv, engineDir: plant.engineDir, platform, signal, packages: { store: packages.store, home: packages.home },
+          });
+          signal.throwIfAborted();
+          installed = {
+            outcome: done.outcome, exit: done.code, seconds: Math.round((deps.now() - installStarted) / 1000), ...hostCounts(done.hosts),
+          };
+          if (done.outcome !== 'passed') {
+            return { command, outcome: 'not run', reason: 'the install did not pass', exit: null, seconds: 0, summary: [], denials: [], install: installed };
+          }
         }
+        started = deps.now();
+        ended = await deps.runTestCommand({
+          command: affected, workingCopy: clone, commandOutput: AFFECTED_OUTPUT, silence: proc.worker.silence, outDir,
+          env: plantedEnv, engineDir: plant.engineDir, platform, signal, ...(packages !== null ? { packages: { home: packages.home } } : {}),
+        });
+      } finally {
+        if (packages !== null && packages.close()) say('a package folder was not removed');
       }
-      const started = deps.now();
-      const ended = await deps.runTestCommand({
-        command: affected, workingCopy: clone, commandOutput: AFFECTED_OUTPUT, silence: proc.worker.silence, outDir,
-        env: plantedEnv, engineDir: plant.engineDir, platform, signal, ...(install !== null ? { packages: true } : {}),
-      });
       signal.throwIfAborted();
       const lines = ended.output.split('\n').map((l) => l.trim());
       const denials = ended.outcome === 'passed' ? [] : denialCounts(lines);

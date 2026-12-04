@@ -51,11 +51,12 @@
 // directory that was not removed) is `detail`, null when there is nothing; it may carry text the child caused: untrusted.
 //
 // The install command (`runInstallCommand`) is a test command with three differences: its profile also lets it write the
-// engine's package store and package manager home and pnpm's per-user folders in /tmp, and reach the loopback port of a
-// registry proxy this module starts before the run and closes after it on every path; its environment names those folders
-// and the proxy; and its result also holds `hosts`, what the proxy was asked for. Everything else is shared: the refusals
-// (the proxy is started and the package folders made only after all of them), the supervision, the process record and the
-// take-away. Its temporary directory and process record keep the `test-` names, so one sweep finds both kinds.
+// package store and package manager home that the caller gives (`packages: { store, home }`, from `openPackages`: one pair
+// per Test step, never shared) and pnpm's per-user folders in /tmp, and reach the loopback port of a registry proxy this
+// module starts before the run and closes after it on every path; its environment names those folders and the proxy; and
+// its result also holds `hosts`, what the proxy was asked for. Everything else is shared: the refusals (the proxy is
+// started only after all of them), the supervision, the process record and the take-away. Its temporary directory and
+// process record keep the `test-` names, so one sweep finds both kinds; so does `openPackages`' folder.
 //
 // The temporary directory is taken away before it is removed. A command that exits by itself can leave a descendant
 // that still writes there, and removing by path while it swaps a subdirectory for a link would delete what the link
@@ -76,7 +77,7 @@ const path = require('node:path');
 const { isAncestorOrSelf, resolveTarget, lstatType, canonicalRealpath } = require('../path-guard');
 const { createTally } = require('./tally');
 const { engineDir: defaultEngineDir } = require('./lock');
-const { tokensDir: tokensFolder, packageStore, packageHome } = require('./paths');
+const { tokensDir: tokensFolder } = require('./paths');
 const { startRegistryProxy } = require('./registry-proxy');
 const {
   PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, testEnv, seatbeltProfile, installProfile, installEnv, pnpmTmpFolders, assertNotHome, assertPath,
@@ -901,12 +902,54 @@ async function runSandboxed(args, own) {
   return { ...rest, detail: [...notes, ...closeNotes, ...removal].join('; ') || null };
 }
 
-// A test command; `packages: true` makes the engine-owned package manager home readable and names it in PNPM_HOME.
+// The per-run package folders of one Test step (#6478): `<outDir>/test-packages-<hex>/{store,home}`, mode 0700, for the
+// install command to write and the test command to read. Not shared, so a build script cannot alter what a later item
+// installs or runs (measured 2026-12-04, sandbox.js's "Dependencies" bullet). The `test-` prefix is what lets the sweep of
+// `workers/test-*/` after a crash remove it. `close()` takes it away as the temporary directory is, by a rename and then
+// a removal, and returns null or one line saying why it could not; it never throws.
+function openPackages(outDir) {
+  const tag = crypto.randomBytes(8).toString('hex');
+  const dir = path.join(outDir, `test-packages-${tag}`);
+  const store = path.join(dir, 'store');
+  const home = path.join(dir, 'home');
+  // A recursive mkdir leaves an existing folder's mode alone, so each one is set.
+  for (const folder of [store, home]) {
+    fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    fs.chmodSync(folder, 0o700);
+  }
+  fs.chmodSync(dir, 0o700);
+  let closed = false;
+  return {
+    dir, store, home,
+    close() {
+      if (closed) return null;
+      closed = true;
+      try {
+        const notes = takeAway(dir, path.join(outDir, `gone-${tag}`));
+        return notes.length > 0 ? notes.join('; ') : null;
+      } catch (err) {
+        return `the package folder ${dir} could not be removed: ${describe(err)}`;
+      }
+    },
+  };
+}
+
+const absolutePath = (value, what) => {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) throw new TypeError(`${what} must be an absolute path, got ${typeof value === 'string' ? JSON.stringify(value) : typeof value}`);
+  return value;
+};
+
+// A test command; `packages: { home }` makes the Test step's package manager home readable and names it in PNPM_HOME.
+// `packages: true` (the old shared engine folder) is refused; `false` and `undefined` mean none.
 async function runTestCommand(opts, deps) {
-  const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env } = opts;
+  const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env, packages } = opts;
+  let packageDir;
+  if (packages !== undefined && packages !== null && packages !== false) {
+    if (typeof packages !== 'object' || Array.isArray(packages)) throw new TypeError('packages must be an object with a home, got ' + JSON.stringify(packages));
+    packageDir = absolutePath(packages.home, 'packages.home');
+  }
   const own = withDefaults(deps);
   const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, engineDir: opts.engineDir, signal, platform, env }, own);
-  const packageDir = opts.packages === true ? packageHome(checked.engineDir) : undefined;
   return runSandboxed({
     checked, command, commandOutput, silence, signal, workingCopy, env, extraReadPaths: packageDir === undefined ? [] : [packageDir],
     profileFor: (tmpDir, readPaths) => seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths, tokensDirs: checked.tokensDirs }),
@@ -914,24 +957,20 @@ async function runTestCommand(opts, deps) {
   }, own);
 }
 
-// The install command: a test command that may also write the engine-owned package folders and pnpm's folders in /tmp, and
+// The install command: a test command that may also write the given package folders and pnpm's folders in /tmp, and
 // reach the registry proxy's loopback port, which it starts around the run. `hosts` is what the proxy saw.
 async function runInstallCommand(opts, deps) {
-  const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env } = opts;
+  const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env, packages } = opts;
+  if (packages === null || typeof packages !== 'object') throw new TypeError('packages must be an object with a store and a home');
+  const store = absolutePath(packages.store, 'packages.store');
+  const home = absolutePath(packages.home, 'packages.home');
   const own = withDefaults(deps);
   const checked = checkLaunch({ workingCopy, readPaths: opts.readPaths, outDir: opts.outDir, engineDir: opts.engineDir, signal, platform, env }, own);
-  const store = packageStore(checked.engineDir);
-  const home = packageHome(checked.engineDir);
   const writePaths = [store, home, ...pnpmTmpFolders(own.uid)];
   let proxy = null;
   let hosts = [];
   const session = {
     async open() {
-      // A recursive mkdir leaves an existing folder's mode alone, so each one is set.
-      for (const dir of [store, home]) {
-        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-        fs.chmodSync(dir, 0o700);
-      }
       proxy = await own.startProxy();
       return { port: proxy.port, url: proxy.url };
     },
@@ -972,4 +1011,4 @@ function takeAway(dir, taken) {
   }
 }
 
-module.exports = { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, runInstallCommand, checkLaunch, killTree, killRecorded, listProcesses };
+module.exports = { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, runInstallCommand, openPackages, checkLaunch, killTree, killRecorded, listProcesses };

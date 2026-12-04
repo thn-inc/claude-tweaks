@@ -1104,7 +1104,7 @@ test('--real-only runs only the real command, with the install first when --inst
   assert.equal(installs[0].command, 'pnpm install');
   assert.equal(r.tests.length, 1);
   assert.equal(r.tests[0].command, 'pnpm test');
-  assert.equal(r.tests[0].packages, true);
+  assert.deepEqual(r.tests[0].packages, { home: installs[0].packages.home }, 'the test gets the home the install used');
   assert.equal(installs[0].workingCopy, r.tests[0].workingCopy, 'the install runs in the clone the test runs in');
   assert.equal(r.launches.length, 0, 'no worker is launched');
   const result = JSON.parse(fs.readFileSync(out, 'utf8'));
@@ -1118,7 +1118,7 @@ test('--real-only runs only the real command, with the install first when --inst
   assert.equal(await run(['--real-only'], plain.deps), 0, plain.text());
   assert.equal(none.length, 0);
   assert.equal(plain.tests.length, 1);
-  assert.notEqual(plain.tests[0].packages, true);
+  assert.equal('packages' in plain.tests[0], false);
   assert.equal(plain.launches.length, 0);
 
   // Whatever the outcome, the run exits 0; a failed install means the test is not run.
@@ -1132,6 +1132,55 @@ test('--real-only runs only the real command, with the install first when --inst
   const failing = rig({ affected: { outcome: 'failed', code: 7 } });
   fakeInstaller(failing);
   assert.equal(await run(['--real-only', '--install', 'pnpm install'], failing.deps), 0);
+});
+
+// A stand-in openPackages that counts opens and closes and records the folders it made.
+function countingPackages(rg, { note = null } = {}) {
+  const seen = { opens: 0, closes: 0, outDirs: [], made: [] };
+  rg.deps.openPackages = (outDir) => {
+    seen.opens += 1;
+    seen.outDirs.push(outDir);
+    const dir = path.join(outDir, `test-packages-${seen.opens}`);
+    seen.made.push({ store: path.join(dir, 'store'), home: path.join(dir, 'home') });
+    return { dir, ...seen.made.at(-1), close() { seen.closes += 1; return note; } };
+  };
+  return seen;
+}
+
+test('the install leg and --install each open and close one per-run package folder and pass it on', async () => {
+  const r = rig();
+  const installs = fakeInstaller(r);
+  const seen = countingPackages(r);
+  assert.equal(await run(['--install', 'pnpm install', '--affected', 'pnpm test'], r.deps), 0, r.text());
+  // One for the attempts leg, one for the real run; each closed.
+  assert.deepEqual({ opens: seen.opens, closes: seen.closes }, { opens: 2, closes: 2 });
+  assert.deepEqual(installs[0].packages, seen.made[0], 'the install leg gets the first folder');
+  assert.equal(installs.at(-1).command, 'pnpm install');
+  assert.deepEqual(installs.at(-1).packages, seen.made[1]);
+  assert.deepEqual(r.tests.at(-1).packages, { home: seen.made[1].home }, 'the affected command gets the same home as its install');
+  assert.ok(seen.outDirs.every((d) => d === seen.outDirs[0]), 'both are made in the proof\'s output directory');
+  leftNothing(r);
+
+  // The folder is closed when the install does not pass, and when the install throws.
+  for (const ended of [{ outcome: 'failed', code: 1 }]) {
+    const bad = rig();
+    fakeInstaller(bad, { ended });
+    const s = countingPackages(bad);
+    assert.equal(await run(['--real-only', '--install', 'pnpm install'], bad.deps), 0, bad.text());
+    assert.deepEqual({ opens: s.opens, closes: s.closes }, { opens: 1, closes: 1 });
+  }
+  const throwing = rig();
+  fakeInstaller(throwing);
+  const t = countingPackages(throwing);
+  throwing.deps.runInstallCommand = async () => { throw new Error('refused'); };
+  await run(['--real-only', '--install', 'pnpm install'], throwing.deps);
+  assert.equal(t.opens, t.closes);
+
+  // No --install: no folder.
+  const plain = rig();
+  const none = countingPackages(plain);
+  assert.equal(await run(['--real-only'], plain.deps), 0, plain.text());
+  assert.equal(none.opens, 0);
 });
 
 test("the install's report holds counts and no path", async () => {

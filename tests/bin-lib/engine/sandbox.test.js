@@ -9,7 +9,7 @@ const {
   seatbeltProfile, assertNotHome, assertCommand, toolchainRoots, TEST_ENV,
   PNPM_TMP_FOLDERS, pnpmTmpFolders, installProfile, installEnv,
 } = require(path.join(LIB, 'engine', 'sandbox'));
-const { packageStore, packageHome } = require(path.join(LIB, 'engine', 'paths'));
+const paths = require(path.join(LIB, 'engine', 'paths'));
 
 const BUILD = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'];
 const REVIEW = ['Read', 'Grep', 'Glob'];
@@ -407,8 +407,8 @@ test('workerSettings emits denyRead and refuses a read path that holds a denied 
 });
 
 // The install step (#6478).
-const STORE = `${ENGINE}/packages/store`;
-const PKG_HOME = `${ENGINE}/packages/home`;
+const STORE = '/home/ann/state/test-packages-0123456789abcdef/store';
+const PKG_HOME = '/home/ann/state/test-packages-0123456789abcdef/home';
 const installOf = (over = {}) => installProfile({
   workingCopy: '/home/ann/work/copy', tmpDir: '/home/ann/state/tmp', home: HOME, readPaths: ['/opt/tool'], tokensDirs: [TOKENS],
   writePaths: [STORE], proxyPort: 4567, ...over,
@@ -474,7 +474,14 @@ test('testEnv without packageHome is unchanged, and with it adds PNPM_HOME alone
   assert.deepStrictEqual(testEnv(parent, { tmpDir: '/srv/run/tmp', packageHome: PKG_HOME }), { ...today, PNPM_HOME: PKG_HOME });
 });
 
-test('packageStore and packageHome lie under the engine folder\'s packages/', () => {
-  assert.equal(packageStore(ENGINE), path.join(ENGINE, 'packages', 'store'));
-  assert.equal(packageHome(ENGINE), path.join(ENGINE, 'packages', 'home'));
+test('paths no longer exports packageStore or packageHome: the package folders are per Test step', () => {
+  assert.equal('packageStore' in paths, false);
+  assert.equal('packageHome' in paths, false);
+});
+
+test('installProfile accepts a per-run package folder beside the install\'s own temporary directory', () => {
+  // STORE and PKG_HOME lie in a `test-packages-<hex>` folder in the directory that holds tmpDir, as the Test step makes them.
+  assert.doesNotThrow(() => installOf({ writePaths: [STORE, PKG_HOME, ...pnpmTmpFolders(501)] }));
+  // The folder that holds both the per-run folder and the temporary directory is refused: it holds the temporary directory.
+  assert.throws(() => installOf({ writePaths: ['/home/ann/state'] }), TypeError);
 });

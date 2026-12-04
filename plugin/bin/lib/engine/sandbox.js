@@ -87,21 +87,31 @@
 //   writes its store's `index.db` and an operation lock (`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`) and three per-user
 //   folders in /tmp, and a writable shared store would let a test command alter packages that every project on the
 //   machine installs. A: an engine install step outside the test sandbox. Chosen. installProfile is the test profile
-//   plus what that step needs: the engine-owned store and package manager home (<engine folder>/packages/), pnpm's three
-//   `/tmp/pnpm-*-<uid>` folders, and loopback to the registry proxy's port. The host list lives in the proxy, because
-//   Seatbelt filters only by address. Precedence, measured: an unfiltered allow appended after a filtered deny does not
-//   override it, so every added rule is a filtered `subpath` rule, and the token folder's denial is repeated as the
-//   last line so no write allowance re-opens it. Residuals. The three /tmp lock folders are fixed whatever TMPDIR is
-//   set to, which is why they are opened rather than moved under the temporary directory. They are shared with every
-//   pnpm the user runs, so an install's build script can hold or disturb those locks: a denial of service against the
-//   user's own pnpm, not a read. A build script can write the engine-owned store, so a later item's install could pick
-//   up an altered package; the proof checks whether pnpm's store integrity check catches this, and falls back to a
-//   store per run if it does not. The registry serves whatever a lockfile names.
+//   plus what that step needs: a package store and package manager home that are per Test step
+//   (`<outDir>/test-packages-<hex>/{store,home}`, worker.js's `openPackages`), pnpm's three `/tmp/pnpm-*-<uid>`
+//   folders, and loopback to the registry proxy's port. The host list lives in the proxy, because Seatbelt filters only
+//   by address. Precedence, measured: an unfiltered allow appended after a filtered deny does not override it, so every
+//   added rule is a filtered `subpath` rule, and the token folder's denial is repeated as the last line so no write
+//   allowance re-opens it.
+//   Why per step, not one store and home in the engine folder. Measured 2026-12-04 with pnpm 12.21.0: a build script in
+//   the install sandbox can change what a later item installs or runs. (A) Altering a content-addressed file under the
+//   store's `v11/files/` was detected: pnpm refetched it. (B) Altering the same package's copy under the store's
+//   `v11/dir-clone-cache/` was not detected: a fresh clone's `node_modules` got the altered file. (C) Altering the
+//   pinned pnpm's own files under the package manager home (`.tools/pnpm/12.21.0/`) was not detected: pnpm does not
+//   verify its own copy, and every later install and test command runs it. So both are made per Test step and taken
+//   away after the test command, and the shared-store residual is closed. The cost: every dependency-backed Test
+//   step installs cold. For Dispatch the spec measured 16 s for a cold store plus 10 s for pnpm to fetch its pinned
+//   version.
+//   Residuals. The three /tmp lock folders are fixed whatever TMPDIR is set to, which is why they are opened rather
+//   than moved under the temporary directory. They are shared with every pnpm the user runs, so an install's build
+//   script can hold or disturb those locks: a denial of service against the user's own pnpm, not a read. The registry
+//   serves whatever a lockfile names.
 // - The explicit denials of the CLI's profile (its 2.1.325 source) were compared one by one. Here too: `process-info*`,
 //   kern.procargs, the closed reads, the protected names at any depth, and the rename rules. Not
 //   applicable: the denials on the CLI's proxy ports (the test profile has no network rule; the install profile's only
-//   network rule is outbound to the proxy port on localhost, and under `(deny default)` bind stays denied), its credential denials nested in a read
-//   path (no such list here), and those keeping a closed directory inside a writable one in place (refused here).
+//   network rule is outbound to the proxy port on localhost, and under `(deny default)` bind stays denied), its
+//   credential denials nested in a read path (no such list here), and those keeping a closed directory inside a
+//   writable one in place (refused here).
 
 const path = require('node:path');
 const { isAncestorOrSelf } = require('../path-guard');

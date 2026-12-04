@@ -9,8 +9,7 @@ const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, runInstallCommand, checkLaunch, killTree, killRecorded } = require(path.join(LIB, 'engine', 'worker'));
-const { packageStore, packageHome } = require(path.join(LIB, 'engine', 'paths'));
+const { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, runInstallCommand, openPackages, checkLaunch, killTree, killRecorded } = require(path.join(LIB, 'engine', 'worker'));
 const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { SANDBOX_EXEC, seatbeltProfile, installProfile, installEnv, testEnv, workerArgs, workerEnv, workerSettings } = require(path.join(LIB, 'engine', 'sandbox'));
 const { installStub } = require(path.join(__dirname, '..', '..', 'helpers', 'path-stub'));
@@ -1657,17 +1656,16 @@ function installRig(over = {}) {
   };
   r.deps.uid = 501;
   r.runInstall = (extra = {}) => { r.done = runInstallCommand({ ...r.base(), ...extra }, r.deps); return r; };
-  r.folders = () => {
-    const { engineDir } = checkLaunch(r.base(), r.deps);
-    return { store: packageStore(engineDir), home: packageHome(engineDir) };
-  };
+  // The install's package folders are the caller's: beside the output directory, as the Test step's are, and never made here.
+  r.folders = () => ({ store: path.join(r.dir, 'per-run', 'store'), home: path.join(r.dir, 'per-run', 'home') });
+  const base = r.base;
+  r.base = () => ({ ...base(), packages: r.folders() });
   return r;
 }
 
 test('an install command runs sandbox-exec with installProfile and installEnv, and returns the proxy hosts', POSIX, async () => {
   const dir = tempDir();
-  const modes = {};
-  const r = installRig({ dir, onSpawn: () => { const { store, home } = r.folders(); modes.store = fs.statSync(store).mode & 0o777; modes.home = fs.statSync(home).mode & 0o777; } });
+  const r = installRig({ dir });
   r.runInstall();
   await settleIo();
   assert.equal(r.spawns.length, 1);
@@ -1682,7 +1680,7 @@ test('an install command runs sandbox-exec with installProfile and installEnv, a
     proxyPort: 4567,
   }), '/bin/sh', '-c', COMMAND]);
   assert.deepStrictEqual(opts.env, installEnv(r.opts.env, { tmpDir, packageHome: home, packageStore: store, proxyUrl: 'http://127.0.0.1:4567' }));
-  assert.deepStrictEqual(modes, { store: 0o700, home: 0o700 });
+  assert.equal(fs.existsSync(path.dirname(store)), false, 'the runner makes no package folder');
   // The run before the command is under the same profile.
   assert.equal(r.probes[0].args[1], args[1]);
   r.exit(0);
@@ -1755,28 +1753,79 @@ test('a proxy whose seen throws is still closed, and the run keeps its outcome',
   assert.equal(r.proxy.closes, 1);
 });
 
-test('an existing package folder is tightened to 0700', POSIX, async () => {
-  const r = installRig();
-  const { store, home } = r.folders();
-  for (const dir of [store, home]) {
-    fs.mkdirSync(dir, { recursive: true });
-    fs.chmodSync(dir, 0o755);
-  }
-  r.runInstall();
-  await settleIo();
-  assert.deepStrictEqual([store, home].map((d) => fs.statSync(d).mode & 0o777), [0o700, 0o700]);
-  r.exit(0);
-  await r.done;
+test('openPackages makes test-packages-<hex>/{store,home} at 0700 and close removes it', POSIX, () => {
+  const outDir = path.join(tempDir(), 'workers');
+  const pk = openPackages(outDir);
+  assert.match(path.basename(pk.dir), /^test-packages-[0-9a-f]{16}$/);
+  assert.equal(path.dirname(pk.dir), outDir);
+  assert.equal(pk.store, path.join(pk.dir, 'store'));
+  assert.equal(pk.home, path.join(pk.dir, 'home'));
+  for (const d of [pk.dir, pk.store, pk.home]) assert.equal(fs.statSync(d).mode & 0o777, 0o700, d);
+  assert.notEqual(openPackages(outDir).dir, pk.dir, 'a fresh name each time');
+  fs.writeFileSync(path.join(pk.store, 'a'), 'x');
+  assert.equal(pk.close(), null);
+  assert.equal(fs.existsSync(pk.dir), false);
+  assert.deepStrictEqual(fs.readdirSync(outDir).filter((n) => n.startsWith('gone-')), [], 'nothing left aside');
+  assert.equal(pk.close(), null, 'closing twice is no fault');
 });
 
-test('a refusal only installProfile raises comes before the proxy and the package folders', POSIX, async () => {
+test('openPackages close says why when the folder cannot be taken away, and never throws', POSIX, () => {
+  const outDir = path.join(tempDir(), 'workers');
+  const pk = openPackages(outDir);
+  fs.rmSync(pk.dir, { recursive: true });
+  // The folder is already gone: the rename fails, and that is a note, not a throw.
+  const note = pk.close();
+  assert.equal(typeof note, 'string');
+  assert.ok(!note.includes('\n'));
+});
+
+test('runInstallCommand refuses missing or relative packages before starting the proxy', POSIX, async () => {
+  const good = { store: '/srv/x/store', home: '/srv/x/home' };
+  for (const [label, packages] of [
+    ['absent', undefined], ['null', null], ['true', true], ['no home', { store: good.store }], ['no store', { home: good.home }],
+    ['relative store', { ...good, store: 'store' }], ['relative home', { ...good, home: './home' }], ['empty', { store: '', home: '' }],
+  ]) {
+    const r = installRig();
+    await assert.rejects(runInstallCommand({ ...r.base(), packages }, r.deps), TypeError, label);
+    assert.equal(r.proxy.starts, 0, `${label}: no listener`);
+    assert.equal(fs.existsSync(r.outDir), false, `${label}: nothing written`);
+  }
+});
+
+test('runInstallCommand writes only to the given store and home and pnpm\'s /tmp folders', POSIX, async () => {
+  const dir = tempDir();
+  const r = installRig({ dir });
+  const outDir = path.join(dir, 'out');
+  const pk = openPackages(outDir);
+  r.runInstall({ packages: { store: pk.store, home: pk.home } });
+  await settleIo();
+  const [{ args, opts }] = r.spawns;
+  const checked = checkLaunch(r.base(), r.deps);
+  const tmpDir = opts.env.TMPDIR;
+  const writePaths = [pk.store, pk.home, '/private/tmp/pnpm-store-operation-locks-501', '/private/tmp/pnpm-dir-locks-501', '/private/tmp/pnpm-modules-swaps-501'];
+  assert.deepStrictEqual(args[1], installProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths: [], tokensDirs: checked.tokensDirs, writePaths, proxyPort: 4567 }));
+  assert.deepStrictEqual(opts.env, installEnv(r.opts.env, { tmpDir, packageHome: pk.home, packageStore: pk.store, proxyUrl: 'http://127.0.0.1:4567' }));
+  // The per-run folder lies beside the install's own temporary directory, which the profile accepts.
+  assert.equal(path.dirname(tmpDir), path.dirname(pk.dir));
+  r.exit(0);
+  assert.equal((await r.done).outcome, 'passed');
+  assert.equal(pk.close(), null);
+});
+
+test('a refusal only installProfile raises comes before the proxy', POSIX, async () => {
   const r = installRig();
-  // The package folders would lie in the working copy: checkLaunch accepts the engine folder, installProfile does not.
-  const engineDir = path.join(r.workingCopy, 'engine');
-  await assert.rejects(runInstallCommand({ ...r.base(), engineDir }, r.deps), /holds or lies in the working copy/);
+  // The package folders lie in the working copy: the paths are absolute, so only installProfile refuses them.
+  const packages = { store: path.join(r.workingCopy, 'store'), home: path.join(r.workingCopy, 'home') };
+  await assert.rejects(runInstallCommand({ ...r.base(), packages }, r.deps), /holds or lies in the working copy/);
   assert.equal(r.proxy.starts, 0);
-  assert.equal(fs.existsSync(path.join(engineDir, 'packages')), false);
   assert.equal(fs.existsSync(r.outDir), false);
+});
+
+test('a write path that holds the install\'s own temporary directory is refused by installProfile', POSIX, async () => {
+  const r = installRig();
+  // `outDir` holds every temporary directory the run makes there, so a package folder at it holds that directory.
+  await assert.rejects(runInstallCommand({ ...r.base(), packages: { store: r.outDir, home: path.join(r.dir, 'per-run', 'home') } }, r.deps), /temporary directory|holds/);
+  assert.equal(r.proxy.starts, 0);
 });
 
 test('the proxy is closed when the profile cannot be built, and the failure is thrown', POSIX, async () => {
@@ -1800,7 +1849,7 @@ test('a refused install never starts the proxy or makes the package folders', PO
     const r = installRig(over);
     await assert.rejects(runInstallCommand({ ...r.base(), ...extra }, r.deps), undefined, label);
     assert.equal(r.proxy.starts, 0, `${label}: no listener`);
-    assert.equal(fs.existsSync(path.join(r.dir, 'engine', 'packages')), false, `${label}: no package folders`);
+    assert.equal(fs.existsSync(path.dirname(r.folders().store)), false, `${label}: no package folders`);
     assert.equal(fs.existsSync(r.outDir), false, `${label}: nothing written`);
   };
   await refuse('a bad working copy', {}, { workingCopy: 'relative' });
@@ -1827,19 +1876,31 @@ test("an install command's leftovers carry the test- prefix", POSIX, async () =>
   noTemporaryDirectory(r);
 });
 
-test('runTestCommand with packages reads the package-manager home and sets PNPM_HOME', POSIX, async () => {
+test('runTestCommand with packages {home} reads that home and sets PNPM_HOME', POSIX, async () => {
   const r = testRig();
-  r.run({ packages: true });
+  const home = path.join(r.dir, 'per-run', 'home');
+  r.run({ packages: { home } });
   await settleIo();
   const [{ args, opts }] = r.spawns;
   const checked = checkLaunch(r.base(), r.deps);
-  const home = packageHome(checked.engineDir);
   const tmpDir = opts.env.TMPDIR;
   assert.deepStrictEqual(args, ['-p', seatbeltProfile({ workingCopy: checked.workingCopy, tmpDir, home: checked.homes, readPaths: [home], tokensDirs: checked.tokensDirs }), '/bin/sh', '-c', COMMAND]);
   assert.deepStrictEqual(opts.env, testEnv(r.opts.env, { tmpDir, packageHome: home }));
   assert.equal(opts.env.PNPM_HOME, home);
   r.exit(0);
   await r.done;
+});
+
+test('runTestCommand refuses packages: true and any packages that is not an object with an absolute home', POSIX, async () => {
+  for (const [label, packages] of [['true', true], ['a string', 'home'], ['an array', []], ['no home', {}], ['a relative home', { home: 'home' }], ['a number', 1]]) {
+    const r = testRig();
+    // Raced with a settle, so a run that was wrongly accepted fails the test instead of waiting for its fake child.
+    const answer = await Promise.race([r.run({ packages }).done.then(() => 'resolved', (err) => err), settleIo().then(() => 'still running')]);
+    if (!(answer instanceof TypeError)) r.abort('pause');
+    assert.ok(answer instanceof TypeError, `${label}: refused with a TypeError, got ${answer}`);
+    assert.equal(r.spawns.length + r.probes.length, 0, `${label}: nothing started`);
+    assert.equal(fs.existsSync(r.outDir), false, `${label}: nothing written`);
+  }
 });
 
 test('runTestCommand with packages false spawns the profile and environment of a test command without it', POSIX, async () => {

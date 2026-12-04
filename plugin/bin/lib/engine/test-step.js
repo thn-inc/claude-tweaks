@@ -23,10 +23,16 @@
 //
 // The install. When the card names `tests.install`, that command runs first, through worker.js's `runInstallCommand`, in
 // the same working copy and after the restore at the committed tree; the working copy is put at the tree again after it
-// (ignored installs such as node_modules survive that), and the test command then runs with `packages: true`. An install
-// that fails, cannot start or throws is a setup fault, not a test failure: the tests were never run, so the result is no
-// verdict on them. An interrupted install is an interruption, and one that moves HEAD or the index is `treeMoved`; in
-// every such case the test command does not run.
+// (ignored installs such as node_modules survive that), and the test command then runs with the package manager home the
+// install used. An install that fails, cannot start or throws is a setup fault, not a test failure: the tests were never
+// run, so the result is no verdict on them. An interrupted install is an interruption, and one that moves HEAD or the
+// index is `treeMoved`; in every such case the test command does not run.
+//
+// The package folders. The install's package store and package manager home are per Test step, not shared: worker.js's
+// `openPackages(outDir)` makes `<outDir>/test-packages-<hex>/{store,home}` after the first restore, and `close()` runs in a
+// `finally` on every path. A build script inside the install could otherwise alter a store or a package manager that a
+// later item runs (sandbox.js, "Dependencies"). A note from `close()` joins the result's detail, and is dropped when the
+// result has none: the sweep of `workers/test-*/` removes the folder later. Every dependency-backed Test step installs cold.
 //
 // -> { outcome: 'passed' | 'failed' | 'interrupted', reason, output, cut, treeMoved, setupFault, detail }. `outcome`,
 //    `reason`, `output`, `cut` are the runner's own words; `detail` is one printable line (the runner's, or this module's)
@@ -56,12 +62,13 @@ function fault(detail, extra = {}) {
 
 // The card's install, on the committed tree, before the test command. -> null (go on to the test command) or the result
 // that ends the step. The restore after it is the one the test command gets anyway; it keeps ignored installs.
-async function installFirst({ ctx, at, tree, before, install, signal, runInstallCommand }) {
+async function installFirst({ ctx, at, tree, before, install, signal, runInstallCommand, packages }) {
   let result;
   try {
     result = await runInstallCommand({
       command: install, workingCopy: ctx.workDir, outDir: ctx.outDir || ctx.itemDir,
       commandOutput: ctx.proc.worker.commandOutput, silence: ctx.proc.worker.silence, signal, engineDir: ctx.dir,
+      packages: { store: packages.store, home: packages.home },
     });
   } catch (err) {
     return fault(`the install command failed (${describe(err)})${putBack(at, tree)}`);
@@ -89,7 +96,10 @@ async function installFirst({ ctx, at, tree, before, install, signal, runInstall
   return null;
 }
 
-async function runTest({ ctx, tree, command, signal, runTestCommand = require('./worker').runTestCommand, runInstallCommand = require('./worker').runInstallCommand }) {
+async function runTest({
+  ctx, tree, command, signal, runTestCommand = require('./worker').runTestCommand, runInstallCommand = require('./worker').runInstallCommand,
+  openPackages = require('./worker').openPackages,
+}) {
   if (signal && signal.aborted) {
     return { outcome: 'interrupted', reason: signal.reason === 'pause' ? 'pause' : 'engine-restart', output: '', cut: false, treeMoved: false, setupFault: false, detail: null };
   }
@@ -108,10 +118,36 @@ async function runTest({ ctx, tree, command, signal, runTestCommand = require('.
     return fault(`the working copy could not be put at the committed tree: ${describe(err)}`);
   }
   const install = ctx.projectCard && ctx.projectCard.tests && ctx.projectCard.tests.install;
-  if (typeof install === 'string' && install !== '') {
-    const stopped = await installFirst({ ctx, at, tree, before, install, signal, runInstallCommand });
+  const args = { ctx, at, tree, before, line, install, signal, runTestCommand, runInstallCommand };
+  if (typeof install !== 'string' || install === '') return installedAndTested(args, null);
+  let packages;
+  try {
+    packages = openPackages(ctx.outDir || ctx.itemDir);
+  } catch (err) {
+    return fault(`the package folders for the install could not be made: ${describe(err)}`);
+  }
+  let out;
+  let note = null;
+  try {
+    out = await installedAndTested(args, packages);
+  } finally {
+    // close() never throws; a throw from a stand-in must not hide the step's own result or error.
+    try {
+      note = packages.close();
+    } catch (err) {
+      note = `the package folders could not be removed: ${describe(err)}`;
+    }
+  }
+  return note && out.detail ? { ...out, detail: collapse(`${out.detail}; ${note}`, DETAIL_MAX) } : out;
+}
+
+// From the install (when `packages` is given) to the end of the step: the install, the test command and the restores.
+async function installedAndTested({ ctx, at, tree, before, line, install, signal, runTestCommand, runInstallCommand }, packages) {
+  if (packages !== null) {
+    const stopped = await installFirst({ ctx, at, tree, before, install, signal, runInstallCommand, packages });
     if (stopped) return stopped;
   }
+  const { workDir } = ctx;
   let result;
   try {
     result = await runTestCommand({
@@ -119,7 +155,7 @@ async function runTest({ ctx, tree, command, signal, runTestCommand = require('.
       commandOutput: ctx.proc.worker.commandOutput, silence: ctx.proc.worker.silence, signal,
       // the folder the engine resolved, so the token-folder denial is for it and not for a default
       engineDir: ctx.dir,
-      ...(typeof install === 'string' && install !== '' ? { packages: true } : {}),
+      ...(packages !== null ? { packages: { home: packages.home } } : {}),
     });
   } catch (err) {
     return fault(`the test command could not be started: ${describe(err)}${putBack(at, tree)}`);
