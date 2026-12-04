@@ -23,6 +23,7 @@ test('baselineCommand prefers tests.baseline and falls back to tests.affected', 
 test('failingLines picks not ok and ✖ lines, trimmed, at most max', () => {
   assert.deepStrictEqual(bt.failingLines('ok 1\nnot ok 2 - x\n  ✖ y (3ms)\nnot ok 4\nnot ok 5\n'), ['not ok 2 - x', '✖ y (3ms)', 'not ok 4']);
   assert.deepStrictEqual(bt.failingLines(''), []);
+  assert.deepStrictEqual(bt.failingLines('not okay x\n✖x\nnot ok-1\n  not ok 7\n'), ['not ok 7']);
   assert.deepStrictEqual(bt.failingLines('not ok 1\nnot ok 2\n', 1), ['not ok 1']);
   assert.strictEqual(bt.failingLines(`not ok ${'x'.repeat(400)}`)[0].length, 160);
 });
@@ -69,7 +70,24 @@ test('engineVersion is the version in plugin/.claude-plugin/plugin.json', () => 
   assert.strictEqual(require(path.join(LIB, 'files')).engineVersion(), want);
 });
 
+test('engineVersion is unknown unless the file holds a non-empty string version', () => {
+  const { engineVersion } = require(path.join(LIB, 'files'));
+  const dir = tmp();
+  const at = (name, text) => { const f = path.join(dir, name); fs.writeFileSync(f, text); return f; };
+  assert.strictEqual(engineVersion(at('ok.json', '{"version":"1.2.3"}')), '1.2.3');
+  for (const text of ['{}', '{"version":""}', '{"version":5}', '{"version":null}', '{']) assert.strictEqual(engineVersion(at('bad.json', text)), 'unknown', text);
+  assert.strictEqual(engineVersion(path.join(dir, 'missing.json')), 'unknown');
+});
+
+test('lookup returns null for a matching entry of the wrong shape', () => {
+  const dir = tmp();
+  for (const bad of [{ outcome: 'weird', lines: [] }, { outcome: 'failed', lines: 'x' }, { outcome: 'failed', lines: [1] }, { outcome: 'failed' }]) {
+    fs.writeFileSync(bt.cacheFile(dir), JSON.stringify({ v: 1, entries: [{ ...KEY, ...bad, at: 'x' }] }));
+    assert.strictEqual(bt.lookup(dir, KEY), null, JSON.stringify(bad));
+  }
+});
+
 test('cacheFile and outFile name base-tests.json under the engine folder and base-tests.out under the item', () => {
   assert.strictEqual(path.basename(bt.cacheFile('/e')), 'base-tests.json');
-  assert.strictEqual(path.basename(bt.outFile('/e/items/x-1')), 'base-tests.out');
+  assert.strictEqual(path.basename(bt.outFile('/e/items/x-1')), 'base-test.out');
 });

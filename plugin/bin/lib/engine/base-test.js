@@ -6,8 +6,8 @@ const files = require('./files');
 
 const MAX_PER_REPO = 20;
 const CACHE = 'base-tests.json';
-const OUT = 'base-tests.out';
-const FAILING = /^(not ok\b|✖)/;
+const OUT = 'base-test.out';
+const FAILING = /^(not ok |✖ )/;
 
 // The command run on the base: the card's tests.baseline, else its tests.affected.
 const baselineCommand = (card) => {
@@ -42,7 +42,9 @@ const same = (e, key) => e.repo === key.repo && e.base === key.base && e.command
 // The recorded verdict for the whole key {repo, base, command, version}, or null.
 function lookup(dir, key) {
   const hit = readCache(dir).entries.find((e) => e && same(e, key));
-  return hit ? { outcome: hit.outcome, lines: hit.lines } : null;
+  if (!hit || (hit.outcome !== 'passed' && hit.outcome !== 'failed')) return null;
+  if (!Array.isArray(hit.lines) || !hit.lines.every((l) => typeof l === 'string')) return null;
+  return { outcome: hit.outcome, lines: hit.lines };
 }
 
 // Record a verdict; the same key is replaced, and only the last MAX_PER_REPO entries of key.repo are kept.

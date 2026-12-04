@@ -174,8 +174,11 @@ function sweepEngine(dir, opts) {
 // The version of the plugin this code runs from (not the installed one: the sandbox and test launch that make a test
 // environment are the running code's); 'unknown' when unreadable.
 const PLUGIN_JSON = path.join(__dirname, '..', '..', '..', '.claude-plugin', 'plugin.json');
-function engineVersion() {
-  try { return JSON.parse(readText(PLUGIN_JSON)).version; } catch { return 'unknown'; }
+function engineVersion(file = PLUGIN_JSON) {
+  try {
+    const v = JSON.parse(readText(file)).version;
+    return typeof v === 'string' && v ? v : 'unknown';
+  } catch { return 'unknown'; }
 }
 
 module.exports = { engineVersion, msOf, isoOf, hhmm, hex, printable, collapse, oneLine, codeSpan, faultText, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine, removeTree };
