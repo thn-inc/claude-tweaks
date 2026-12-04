@@ -133,4 +133,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk };
+module.exports = { HOLDS, WITHDRAWN, offersFor, questionText, quiet, modelText, modelWords, ask, withdraw, highestAsk, withdrawnLine };
