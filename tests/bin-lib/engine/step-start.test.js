@@ -10,6 +10,8 @@ const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const { runItem, sweepLeftovers } = require(path.join(LIB, 'engine', 'run-item'));
+const { cut } = require('./cut-text');
+const { pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
 const { world, runWith, cardText, goodIssue, SLUG, SKILL_DOC, START } = require('./engine-world');
 
 const BASE_TEXT = 'module.exports = 1;\n';
@@ -699,11 +701,15 @@ test('the text of a waiting and of a held event holds no path of this machine', 
   w.queue.push({ outcome: 'died', reason: 'launch-error', card: null, detail: `spawn ${home}/.local/bin/claude ENOENT; the process record ${w.itemDir}/workers/test-a.pid.json was left; ${home}-other stays` });
   await go(w);
   const { text } = w.events().find((e) => e.kind === 'waiting');
-  assert.strictEqual(text, `spawn ~/.local/bin/claude ENOENT; the process record <engine folder>/items/widgets-7/workers/test-a.pid.json was left; ${home}-other stays`);
+  const whole = `spawn ~/.local/bin/claude ENOENT; the process record <engine folder>/items/widgets-7/workers/test-a.pid.json was left; ${home}-other stays`;
+  assert.strictEqual(text, cut(whole, 300));
   w.queue.push({ ...edit(), card: cardText('gap', { open: `Is ${w.dir}/x right?` }) });
   await go(w);
   const held = w.events().find((e) => e.kind === 'held');
-  assert.ok(held.text.includes('<engine folder>/x') && !held.text.includes(w.dir), held.text);
+  // run-item.js's gapFound cuts the line at 400 (a literal here) and the event scrubber runs over the cut text: a path the cut
+  // leaves whole becomes <engine folder>/x, one it cuts mid-way is dropped whole.
+  const found = `the worker met a gap it cannot settle: Is ${w.dir}/x right?`;
+  assert.ok(held.text.includes(pathScrubber(w.dir)(cut(found, 400))) && !held.text.includes(w.dir), held.text);
   assert.ok(!w.cp().held.question.includes(w.dir));
 });
 

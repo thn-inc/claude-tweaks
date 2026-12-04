@@ -7,6 +7,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
+const { cut } = require('./cut-text');
 const ROOT = path.join(__dirname, '..', '..', '..');
 const BIN = path.join(ROOT, 'plugin', 'bin');
 const LIB = path.join(BIN, 'lib');
@@ -582,7 +583,7 @@ test('a fresh machine: no engine folder prints the header and every section empt
   assert.deepStrictEqual(c.out.join('').split('\n'), [
     `engine ${VERSION} · not running · account primary · room above your reserve: unknown`,
     'github: engine-bot · fixed token from the keychain',
-    `starting no worker: there is no allowance file at ${path.join(fs.realpathSync(w.root), 'no-engine-here', 'allowance.json')}; the engine cannot see how much room account primary has`,
+    `starting no worker: there is no allowance file at ${cut(path.join(fs.realpathSync(w.root), 'no-engine-here', 'allowance.json'), 200)}; the engine cannot see how much room account primary has`,
     'no engine is running on this machine',
     '',
     'working', '  (none)', '', 'waiting for tokens', '  (none)', '', 'waiting for you · answer in a comment on the issue, as its first line', '  (none)', '',

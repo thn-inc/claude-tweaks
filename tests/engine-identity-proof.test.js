@@ -14,6 +14,8 @@ const claimModule = require('../plugin/bin/lib/engine/claim');
 const pullsModule = require('../plugin/bin/lib/engine/pulls');
 const paths = require('../plugin/bin/lib/engine/paths');
 const proof = require('../tools/engine-identity-proof');
+const { pathScrubber } = require('../plugin/bin/lib/engine/item-state');
+const { cut } = require('./bin-lib/engine/cut-text');
 
 const MARKER = '.engine-scratch';
 const CARD = '.claude-tweaks/project-card.yml';
@@ -271,8 +273,17 @@ test('a refusal whose error message holds the home directory prints ~ in its pla
   assert.equal(r.code, 2);
   assert.equal(r.out.length, 1);
   assert.ok(!r.all.includes(home), `the home directory is in the output: ${r.all}`);
-  assert.ok(r.out[0].includes(`cannot read ~${path.sep}engine${path.sep}scratch.txt`), r.out[0]);
-  assert.ok(proof.fatalLine(new Error(`failed at ${home}`)).endsWith('failed at ~'));
+  // the refusal's reason wraps the message and is cut at 240 characters before it is scrubbed
+  const whole = `${proof.SCRATCH_MARKER} cannot be read on the default branch (cannot read ${path.join(home, 'engine', 'scratch.txt')})`;
+  if (whole.length <= 240) {
+    assert.ok(r.out[0].includes(`cannot read ~${path.sep}engine${path.sep}scratch.txt`), r.out[0]);
+  } else {
+    // a long home folder: the 240 cut, then the home scrub the tool applies to the printed line
+    assert.strictEqual(r.out[0], pathScrubber(null, { engineFolder: false })(`identity proof: cannot start: ${cut(whole, 240)}`));
+  }
+  const fatal = proof.fatalLine(new Error(`failed at ${home}`));
+  if (`failed at ${home}`.length <= 240) assert.ok(fatal.endsWith('failed at ~'));
+  else assert.strictEqual(fatal, `identity proof: failed: ${pathScrubber(null, { engineFolder: false })(cut(`failed at ${home}`, 240))}`);
 });
 
 test('the first signal sets the flag, the second exits 130 at once and says cleanup was skipped', () => {
