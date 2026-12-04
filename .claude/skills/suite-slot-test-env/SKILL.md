@@ -11,11 +11,13 @@ description: Use when writing or reviewing a test that spawns `plugin/bin/verify
 
 Build the child env with `slotEnv(dir, extra)` from `tests/helpers/suite-slot-env.js`. It:
 
-- deletes `CT_TEST_SUITE_SLOT_HELD`; `CT_TEST_WORKERS` (set when the suite itself runs under a slot-holding `verify.js`, and a value already set wins over the cap `holdSlot` computes); the slot-count knobs `CT_TEST_SUITE_SLOTS` and `CT_TEST_SUBSET_SLOTS` that `tools/run-tests.js` reads; and `NODE_TEST_CONTEXT`, which makes a nested `node --test` run its files as a worker;
+- deletes `CT_TEST_SUITE_SLOT_HELD`; `CT_TEST_WORKERS` (set when the suite itself runs under a slot-holding `verify.js`, and a value already set wins over the cap `holdSlot` computes); the slot-count knobs `CT_TEST_SUITE_SLOTS`, `CT_TEST_SUBSET_SLOTS` and `CT_TEST_QUICK_SLOTS` that `tools/run-tests.js` reads; and `NODE_TEST_CONTEXT`, which makes a nested `node --test` run its files as a worker;
 - points `CT_TEST_SUITE_SLOT_DIR` at the test's own temp `dir`, never the shared `<tmpdir>/ct-test-suite-slots`;
 - applies `extra` last, so a test of the nested-run path passes `slotEnv(dir, { CT_TEST_SUITE_SLOT_HELD: '1' })` and still gets a private lock dir.
 
 The `#5119` tests in `tests/bin-lib/verify/cli-slot.test.js`, `cli-slot-queue.test.js` and `cli-slot-signals.test.js` are the worked example; `ci-cli.test.js` and `impact-cli.test.js` use the same helper. An in-process `holdSlot` test passes an explicit `env` object, never `process.env` (`hold` in `tests/bin-lib/verify/slot.test.js`). `withSandbox` in `tests/run-tests-isolation.test.js` predates the helper and strips the same keys inline for `tools/run-tests.js` children.
+
+A `tools/run-tests.js` child that names at most 4 test files (file operands, `--files-from`, impact selection) takes the quick lane (`<dir>/quick`); a larger subset takes the subset lane (`<dir>/subset`), and a whole-suite run the full lane (`<dir>`). A test that lists the slot dir sees `quick/`, `subset/` and `waits/` (the wait log, `waits/<YYYY-MM-DD>.jsonl`) beside the lock files, so an assertion that the dir is empty or holds only `slot-*.lock` files must allow for them.
 
 ## Every other spawn helper defaults to HELD=1
 

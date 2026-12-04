@@ -74,7 +74,7 @@ test('AC2.1: a lock naming a dead pid is reclaimed by the next verify.js run (#5
   const dir = tmpDir();
   const dead = spawnSync(process.execPath, ['-e', '0']).pid;
   fs.writeFileSync(path.join(dir, 'slot-0.lock'), JSON.stringify({ pid: dead, startedAt: new Date().toISOString(), cwd: '/gone' }));
-  const run = await runCli(['--cmd', 'tests=node -e 0'], { cwd: r.repo, env: slotEnv(dir), timeout: 60000 });
+  const run = await runCli(['--cmd', 'tests=node -e 0'], { cwd: r.repo, env: slotEnv(dir), timeout: 60000, killSignal: 'SIGKILL' });
   assert.strictEqual(run.code, 0, run.stdout + run.stderr);
   assert.strictEqual(reportAt(r).slot.index, 0);
   assert.strictEqual(fs.existsSync(path.join(dir, 'slot-0.lock')), false);

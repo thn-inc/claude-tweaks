@@ -431,7 +431,7 @@ test('#5761 AC19.4: the library header lists quick/ and waits/ as stable names a
   assert.throws(() => assertHeaderPins(header.replace('`heldMs` is `null`', 'heldMs is')), /heldMs is null/);
 });
 
-test('#5761 heldMs is null, never NaN, when the lock has no readable start', () => {
+test('#5761 heldMs is written as null when the lock has no readable start', () => {
   const base = scratchDir('waitlog-heldms-');
   const waits = path.join(base, 'waits');
   const waitLog = { dir: waits, lane: 'quick', warn: () => {} };
@@ -484,4 +484,42 @@ test('#5761 AC14.1: a waiter killed with SIGKILL while queued leaves a queued li
     await exited;
   }
   assert.deepStrictEqual(readLog(waits).filter((l) => l.pid === child.pid).map((l) => l.event), ['queued']);
+});
+
+const { missingFactsOf, assertEachPatternGoesRed, sectionOf } = require('../../helpers/conformance-asserts');
+const { slotEnv } = require('../../helpers/suite-slot-env');
+const REPO_ROOT = path.resolve(__dirname, '../../..');
+const SUITE_SLOTS = path.join(REPO_ROOT, 'plugin/skills/test/suite-slots.md');
+
+test('#5761 AC19.1: suite-slots.md has a quick lanes row, a three-lane slot count, and lane as an open set', () => {
+  const text = readText(SUITE_SLOTS);
+  const proves = (scope, patterns) => {
+    const missing = missingFactsOf(patterns);
+    assert.deepEqual(missing(scope), []);
+    assertEachPatternGoesRed(scope, patterns, missing);
+  };
+  proves(sectionOf(text, '## Lanes'), [
+    [/^\| quick \|/m, 'a quick row in the lanes table'],
+    [/`subsetLaneSuites`[^\n]*quick lane[^\n]*no file limit/, 'a listed suite takes the quick lane with no file limit'],
+    [/at most 4 test files/, 'the quick lane takes at most 4 test files'],
+  ]);
+  proves(sectionOf(text, '## How many slots'), [
+    [/applied to all three lanes/, 'the slot count applies to all three lanes'],
+    [/`CT_TEST_QUICK_SLOTS`/, 'verify.js ignores CT_TEST_QUICK_SLOTS'],
+  ]);
+  proves(text, [
+    [/`lane` is an open set: a reader must accept a lane name it does not know/, 'lane is an open set'],
+  ]);
+});
+
+test('#5761 AC19.2: plugin-structure.md has a slot-waits.js entry in tools/', () => {
+  const text = readText(path.join(REPO_ROOT, 'docs/plugin-structure.md'));
+  const patterns = [[/slot-waits\.js \(#5761 — /, 'a slot-waits.js entry']];
+  const missing = missingFactsOf(patterns);
+  assert.deepEqual(missing(text), []);
+  assertEachPatternGoesRed(text, patterns, missing);
+});
+
+test('#5761 AC19.3: slotEnv removes CT_TEST_QUICK_SLOTS', () => {
+  assert.ok(!('CT_TEST_QUICK_SLOTS' in slotEnv('/d', {}, { CT_TEST_QUICK_SLOTS: '3' })));
 });
