@@ -89,7 +89,9 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
 // A held item's question is read on every pass (`carry`): hand actions on the pull request and the issue first, then the
 // comments after max(lastAnswer, question.id). The engine's own comments are never read, nor its own close or merge.
 // The whole read is scanned before anything is carried out: of its answers, the newest is carried out (a person's most
-// recent word on the question), and each older one is replied to as superseded.
+// recent word on the question), and each older one is replied to as superseded. The one exception is an answer a kill
+// cut off after its reply (interruptedCarry): it is carried out again, and the answers posted after it are told the
+// question was already answered.
 //
 // Reply once. Every reply ends in a marker naming what it answers (a comment id, a hand action); a reply whose marker the
 // engine's own comments already hold is not posted again. The "Carried out" reply is posted once the answer's work can no
@@ -187,6 +189,24 @@ function replier(s, all, mine, where) {
     if (!posted.ok) throw new (lazy().state.SetupFault)(`the reply could not be posted: ${posted.detail}`, where);
     all.push({ id: posted.id, login: me, body: mark });
   };
+}
+
+// -> the newest of `answers` (comments of one read, oldest first) that already holds an engine reply other than superseded
+// or already answered: an answer whose carrying-out a kill cut off between its reply and its move (or one an earlier
+// release carried out). It is carried out again, whatever was posted since; null when there is none.
+function interruptedCarry(s, all, mine, answers) {
+  const repoName = s.slug.split('/')[1];
+  const notCarried = new Set([REPLY.superseded, REPLY.already].map((t) => s.scrub(t)));
+  const holds = (c) => {
+    const mark = replyMarker(repoName, s.number, `c${c.id}`);
+    return all.some((e) => {
+      if (!mine(e.login)) return false;
+      const lines = String(e.body).split(/\r?\n/);
+      return lines.includes(mark) && !notCarried.has(lines.filter((l) => l !== mark).join('\n'));
+    });
+  };
+  for (let i = answers.length - 1; i >= 0; i--) if (holds(answers[i])) return answers[i];
+  return null;
 }
 
 // The end of a stop, an answer or a hand action: one move with `decided` and `ending`, then the end every item without a
@@ -353,16 +373,22 @@ async function carry(s, cp, { tripBack, materialOf }) {
     return heldOut();
   }
   if (await state.stopped(s.signal)) return state.interruptedEnd(s);
-  const { c, parsed } = found[found.length - 1];
-  const older = found.slice(0, -1);
-  const superseded = () => { for (const o of older) reply(`c${o.c.id}`, REPLY.superseded); };
-  // the reply, and one to each older answer of the same read (the newest one won): posted by the word's own path
-  // once its work can no longer fault, before its move
-  const replied = () => { reply(`c${c.id}`, REPLY.carried(parsed.word)); superseded(); };
-  // past the newest comment of the read: the older answers in it were replied to as superseded by replied() or refuse()
+  // the newest answer, unless a kill cut off one already being carried out: that one keeps its reply and is carried out again
+  const again = interruptedCarry(s, all, mine, found.map((f) => f.c));
+  const at = again ? found.findIndex((f) => f.c === again) : found.length - 1;
+  const { c, parsed } = found[at];
+  // older answers were replaced by it; newer ones came after it was answered
+  const others = () => {
+    for (const o of found.slice(0, at)) reply(`c${o.c.id}`, REPLY.superseded);
+    for (const n of found.slice(at + 1)) reply(`c${n.c.id}`, REPLY.already);
+  };
+  // the reply, and one to each other answer of the same read: posted by the word's own path once its work can no longer
+  // fault, before its move
+  const replied = () => { reply(`c${c.id}`, REPLY.carried(parsed.word)); others(); };
+  // past the newest comment of the read: the other answers in it were replied to by replied() or refuse()
   const id = batch[batch.length - 1].id;
   const fresh = checkpoint.readCheckpoint(s.itemDir);
-  const refuse = (text) => { reply(`c${c.id}`, text); superseded(); };
+  const refuse = (text) => { reply(`c${c.id}`, text); others(); };
   const opts = { id, self: c.id, note: parsed.note, where, tripBack, materialOf, replied, refuse };
   if (parsed.word === 'stop') { replied(); s.say('answer carried out: stop'); return stopItem(s, where, { lastAnswer: id }); }
   if (parsed.word === 'change') return carryChange(s, fresh, opts);
@@ -390,4 +416,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, engineOf, replier, decidedEvent };
+module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry };
