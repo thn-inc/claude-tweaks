@@ -227,6 +227,7 @@ git commit -m "Add the suite-slot wait log — queued, acquired and released lin
 ### Task 3: Runner classification, `CT_TEST_QUICK_SLOTS` and wait-log wiring
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/run-tests.js` (header lines 19-32 and 83-91; acquire block lines 1048-1068; `cleanup` lines 1097-1100; exports near line 824)
@@ -502,7 +503,7 @@ git commit -m "Document the quick lane and the wait log in suite-slots.md and pl
 
 ### Task 7: Journeys, getting-started and the behavior-change prose sweep
 
-**Role:** transcription
+**Role:** integration
 
 **Files:**
 - Modify: `docs/journeys/run-several-test-files-through-the-runner-5547.md` (line 51: a run of at most 4 operands takes the quick lane, more takes the subset lane)
