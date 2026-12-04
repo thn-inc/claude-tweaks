@@ -167,7 +167,7 @@ async function once(args, deps) {
 
   const bootNow = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
   const boot = bootNow === undefined ? null : bootNow;
-  const take = () => lock.acquire({ dir, pid: deps.pid, bootId: boot, alive: deps.alive, now: deps.now });
+  const take = () => lock.acquire({ dir, pid: deps.pid, bootId: boot, alive: deps.alive, now: deps.now, accounts: accountPick.accountsOf(deps.picker) });
   let held;
   try {
     held = take();

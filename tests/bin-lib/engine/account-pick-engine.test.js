@@ -222,6 +222,20 @@ test('engine run: a makePicker in the deps gives the item the picked account and
   assert.strictEqual(w2.launches[0].opts.env, undefined);
 });
 
+test('engine once writes the process\'s account-pick choice into the lock', async (t) => {
+  for (const [extra, want] of [
+    [{ makePicker: () => ({ ...fakePicker([{ account: 'a1', configDir: '/x/cfg-a1' }]), ccRouter: '/opt/bin/cc-router' }) }, { picked: true, ccRouter: '/opt/bin/cc-router' }],
+    [{}, { picked: false }],
+  ]) {
+    const w = world(t);
+    let seen = null;
+    w.queue.push({ ...edit(), act: (o) => { seen = JSON.parse(fs.readFileSync(path.join(w.dir, 'lock'), 'utf8')).accounts; edit().act(o); } });
+    const { deps, out } = cli(w, extra);
+    assert.strictEqual(await engine.run(['once', '#7'], deps), 0, out.join(''));
+    assert.deepStrictEqual(seen, want);
+  }
+});
+
 test('engine realDeps: makePicker is wired, and reads cc-router off the env it is given', () => {
   assert.strictEqual(typeof engine.realDeps.makePicker, 'function');
   assert.strictEqual(engine.realDeps.makePicker({ env: { PATH: path.join(os.tmpdir(), 'no-such-dir-for-cc-router') } }), null);
