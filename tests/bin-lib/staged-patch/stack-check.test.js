@@ -387,6 +387,38 @@ test('#3997: gitEnv drops env-carried config (GIT_CONFIG_PARAMETERS/COUNT/KEY_n/
   assert.deepStrictEqual(input, before);
 });
 
+test('#4271: gitEnv builds on repoPinnedEnv — a stubbed list that also drops a sentinel drops it from gitEnv', () => {
+  const gitExecPath = require.resolve('../../../plugin/bin/lib/hooks/git-exec');
+  const stackPath = require.resolve('../../../plugin/bin/lib/staged-patch/stack-check');
+  const savedGit = require.cache[gitExecPath];
+  const savedStack = require.cache[stackPath];
+  try {
+    const real = require(gitExecPath);
+    require.cache[gitExecPath] = {
+      id: gitExecPath, filename: gitExecPath, loaded: true, children: [], paths: [],
+      exports: {
+        ...real,
+        repoPinnedEnv: (env = process.env) => {
+          const out = real.repoPinnedEnv(env);
+          delete out.GIT_SENTINEL_4271;
+          return out;
+        },
+      },
+    };
+    delete require.cache[stackPath];
+    const fresh = require(stackPath);
+    const input = { PATH: '/bin', GIT_SENTINEL_4271: 'x', GIT_DIR: '/x/.git' };
+    const env = fresh.gitEnv({ platform: 'linux', devNull: '/dev/null', env: input });
+    assert.ok(!('GIT_SENTINEL_4271' in env));
+    assert.ok(!('GIT_DIR' in env));
+    assert.strictEqual(env.GIT_CONFIG_NOSYSTEM, '1');
+    assert.strictEqual(input.GIT_SENTINEL_4271, 'x');
+  } finally {
+    if (savedGit) require.cache[gitExecPath] = savedGit; else delete require.cache[gitExecPath];
+    if (savedStack) require.cache[stackPath] = savedStack; else delete require.cache[stackPath];
+  }
+});
+
 // A real git capture: a fixture committed with `files`, `mutate(fx)` run on it, then `git <gitArgs>`.
 function captureFrom(t, files, mutate, gitArgs = ['diff']) {
   const fx = repoWith(t, files);

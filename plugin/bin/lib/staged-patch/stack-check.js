@@ -15,6 +15,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { repoPinnedEnv } = require('../hooks/git-exec');
 
 // Dotfiles are dropped first, as `readSnapshot` does before it sorts staged/ entries.
 function stagedApplyOrder(names) {
@@ -25,11 +26,10 @@ function stagedApplyOrder(names) {
 // GIT_CONFIG_GLOBAL needs git >= 2.32. On older git the user's global config is still read, and
 // only the explicit `--src-prefix=a/ --dst-prefix=b/`, `--no-color` and `--no-ext-diff` pins hold.
 function gitEnv({ platform = process.platform, devNull = os.devNull, env = process.env } = {}) {
-  const out = { ...env, GIT_CONFIG_GLOBAL: platform === 'win32' ? '/dev/null' : devNull, GIT_CONFIG_NOSYSTEM: '1' };
-  delete out.GIT_DIR;
-  delete out.GIT_WORK_TREE;
-  delete out.GIT_INDEX_FILE;
-  delete out.GIT_COMMON_DIR;
+  // repoPinnedEnv is the one list of repo-locating variables (hooks/git-exec.js); it returns a copy.
+  const out = repoPinnedEnv(env);
+  out.GIT_CONFIG_GLOBAL = platform === 'win32' ? '/dev/null' : devNull;
+  out.GIT_CONFIG_NOSYSTEM = '1';
   // GIT_DIFF_OPTS sets the context length of every diff git emits, including the re-derived patch.
   delete out.GIT_DIFF_OPTS;
   // Config carried in the environment (`git -c` exports GIT_CONFIG_PARAMETERS; GIT_CONFIG_COUNT and
