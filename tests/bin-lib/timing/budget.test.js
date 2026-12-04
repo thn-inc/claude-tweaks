@@ -14,8 +14,16 @@ const TOTALS = { toolRoundTrips: 10, procedureBytes: 100, verifyMinutes: 2 };
 // cannot lack one. Map the one run dir to a path without one for the call; every other path is untouched.
 function withNoAncestor(dir, fn) {
   const saved = fs.realpathSync.native;
-  fs.realpathSync.native = (p, ...rest) => (p === dir ? path.join(path.parse(dir).root, 'ct-no-ancestor', path.basename(dir)) : saved(p, ...rest));
-  try { return fn(); } finally { fs.realpathSync.native = saved; }
+  let hit = false;
+  fs.realpathSync.native = (p, ...rest) => {
+    if (p === dir) { hit = true; return path.join(path.parse(dir).root, 'ct-no-ancestor', path.basename(dir)); }
+    return saved(p, ...rest);
+  };
+  try {
+    const out = fn();
+    assert.ok(hit, 'the realpath stub never saw the run dir, so the no-ancestor path was not reached through it');
+    return out;
+  } finally { fs.realpathSync.native = saved; }
 }
 const byMetric = (checks) => Object.fromEntries(checks.map((c) => [c.metric, c]));
 
