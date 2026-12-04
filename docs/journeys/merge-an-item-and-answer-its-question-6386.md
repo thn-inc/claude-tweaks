@@ -82,7 +82,10 @@ files:
   - Before the item's folder is removed at an end without a merge, its Build workers' streams (`workers/build-*.out.jsonl` and their `.tally.jsonl`) are copied to `kept-streams/{repository name}-{issue number}-{run}/` in the engine's folder, as at Accept (#6544). A copy that fails prints one terminal line, `the Build streams could not be kept (…); the item's folder is removed all the same`, writes no event, and the end goes on.
   - A pull request that fails to close, or a `ready` that fails to come off after `stop`, keeps the claim and the item's folder. The line says so (`…; the next run closes it again`), and the next run repeats the end from there.
   - An end repeated after its closing comment failed to post, which finds the issue claimed again by another run since, posts no comment and leaves `ready` and the new claim alone: `the closing comment is not posted: the issue has been claimed again since`.
+  - An item admitted again after an end numbers its questions after the earlier admission's (`q3` after an earlier `q1` and `q2`), so every hold of the new admission posts its own question on the issue, and only answers posted after that question count for it (#6574). An `/answer` left under an earlier admission's question is never carried out for the new one.
 - **Red flags:**
+  - A hold of an item admitted again that posts no question, or whose marker line repeats a number an earlier admission's question already carries.
+  - An answer to an earlier admission's question carried out at a new hold.
   - A second closing comment.
   - This end's claim still on the issue after the end.
   - `ready` removed, or a claim released, on an issue another run has claimed since.
@@ -92,3 +95,4 @@ files:
 ## Origin
 - Created during the build of #6386 (run `2026-12-01T054217-spec-6386`). That build added the Merge station (open, ci, facts, land, clean-up), the questions held items post on the issue, the `/answer` words, hand actions, "main moved" and the one end without a merge.
 - Updated at wrap-up of #6544 (run `2026-12-03T165114-spec-6544`), which keeps an ended item's Build streams: step 5 says an end without a merge copies them to `kept-streams/` before the item's folder is removed.
+- Updated during the build of #6574 (run `2026-12-04T170547-spec-6574`), which seeds the question count at admission from the issue's engine markers: step 5 says an item admitted again asks new questions and never reads an earlier admission's answers for them.
