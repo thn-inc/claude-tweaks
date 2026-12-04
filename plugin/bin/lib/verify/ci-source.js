@@ -18,7 +18,8 @@
 // verdict (`used: true`, exit 1, `ci.logUnavailable`), not a fallback (#5369).
 // The second: under the declaration's top-level `ciSkipped: "not-needed"`, a
 // job CI skipped in a successful run on a non-draft PR, in a pull request run
-// created at or after its last ready-for-review event, is CI's verdict (`used: true`, exit 0, `ci.notNeeded`) (#6607).
+// created at or after its last ready-for-review event, is CI's verdict
+// (`used: true`, exit 0, `ci.notNeeded`) (#6607).
 'use strict';
 
 const fs = require('fs');
@@ -263,6 +264,9 @@ async function fetchCiVerdict({
     const logPath = path.join(logDir, `${suite}.log`);
     if (job.conclusion === 'skipped') {
       if (pr.draft === true) return fallback('ci-job-skipped-on-draft');
+      // `run.status !== 'completed'` is unreachable today (the polling loop only
+      // leaves a verdict-capable skip once the run completed); kept fail-closed so
+      // a later loop change cannot turn an unfinished run's skip into a verdict.
       if (!verdictPossible(run) || run.status !== 'completed' || run.conclusion !== 'success') return fallback('ci-job-skipped');
       // The skip counts only if the run was created after the PR last became
       // ready: a draft-time run skips jobs for the draft, not for being unneeded.
