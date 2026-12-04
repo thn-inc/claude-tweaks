@@ -20,7 +20,8 @@
 // file that vanishes between listing and read (ENOENT) is skipped silently; names that are not
 // `YYYY-MM-DD.jsonl` are ignored. A line that is not JSON, lacks `event`/`pid`/`queuedAt`, has an
 // unparseable `queuedAt`, or is an `acquired` line without a numeric `waitedMs` is skipped and counted in
-// `skippedLines`. Fields the tool does not know are ignored.
+// `skippedLines`. Fields the tool does not know are ignored. When one run has two lines for the same
+// event, the first one read is kept and the later ones are dropped without being counted anywhere.
 //
 // Counting. A lane's `runs` are its runs with an `acquired` line; median, p90, max and total are over
 // their `waitedMs`. A `queued` run with no `acquired` line is `abandoned` when its pid is not alive and
@@ -136,9 +137,10 @@ function laneOf(r) {
 
 // The report object for `runs` (readLog's), per the header's counting and replay rules.
 function summarize(runs, { slots = null, isAlive = isPidAlive, since, skippedLines = 0 }) {
-  const replaySlots = slots ?? Math.max(1, ...runs
-    .filter((r) => r.queued && r.queued.lane === 'subset' && POSITIVE_INT.test(String(r.queued.limit)))
-    .map((r) => r.queued.limit));
+  const replaySlots = slots ?? runs.reduce(
+    (max, r) => (r.queued && r.queued.lane === 'subset' && POSITIVE_INT.test(String(r.queued.limit)) ? Math.max(max, r.queued.limit) : max),
+    1,
+  );
   const lanes = {};
   const waitsByLane = {};
   for (const lane of KNOWN_LANES) waitsByLane[lane] = [];
