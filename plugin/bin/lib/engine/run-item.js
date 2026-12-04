@@ -539,7 +539,7 @@ async function testPhase(s, cp) {
   const stop = r.setupFault && await stopped(s.signal);
   if (r.setupFault && !stop) {
     put(s, { engine: null });
-    if (r.treeMoved) return faulted(s, 'tree-moved', `${s.where}: HEAD or the index moved while the test command ran; the committed tree is not what was tested, and the item stays at its checkpoint`);
+    if (r.treeMoved) return faulted(s, 'tree-moved', `${s.where}: ${r.detail || 'HEAD or the index moved while the test command ran; the committed tree is not what was tested'}, and the item stays at its checkpoint`);
     return waitSetup(s, r.detail || 'the test command could not be run', AFFECTED);
   }
   if (stop || r.outcome === 'interrupted') {
