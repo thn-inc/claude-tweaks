@@ -793,9 +793,9 @@ function checkPipelineShadowGuard(ctx, deps = {}) {
           // cwd still lies under the anchor. Any failure or no match keeps the root as repoInfo
           // spelled it.
           try {
-            const rootReal = anchor && canonicalRealpath(anchor);
+            const rootReal = anchor && canonicalRealpath(anchor, { fsImpl: deps.fsImpl });
             for (let dir = rootReal && path.resolve(ctx.cwd); dir; dir = path.dirname(dir) === dir ? null : path.dirname(dir)) {
-              if (canonicalRealpath(dir) === rootReal) { anchor = dir; break; }
+              if (canonicalRealpath(dir, { fsImpl: deps.fsImpl }) === rootReal) { anchor = dir; break; }
             }
           } catch { /* keep repoInfo's spelling */ }
         }
