@@ -1402,22 +1402,23 @@ const specFailureAgain = (name, file) => [`test at ${file}:9:1`, `✖ ${name} (3
 test('AC1.1: a 4 MB run with two failures in its first megabyte hands both, once each, with their test at lines, assertions and totals, within commandOutput', POSIX, async () => {
   const r = await ranTest();
   const pass = '✔ a passing test that fills the output (0.1ms)\n'.repeat(1000);
-  await r.said('stdout', [...specFailure('first one', 'a.test.js'), ...specFailure('second one', 'b.test.js')].join('\n') + '\n');
+  // Both printings of each failure, and the summary section, come first; only passing lines and the totals follow.
+  await r.said('stdout', [...specFailure('first one', 'a.test.js'), ...specFailure('second one', 'b.test.js'), '✖ failing tests:', '',
+    ...specFailureAgain('first one', 'a.test.js'), ...specFailureAgain('second one', 'b.test.js')].join('\n') + '\n');
   for (let sent = 0; sent < 4 * 1024 * 1024; sent += pass.length) await r.said('stdout', pass);
-  await r.said('stdout', ['✖ failing tests:', '', ...specFailureAgain('first one', 'a.test.js'), ...specFailureAgain('second one', 'b.test.js'),
-    'ℹ tests 40500', 'ℹ pass 40498', 'ℹ fail 2', ''].join('\n'));
+  await r.said('stdout', 'ℹ tests 40500\nℹ pass 40498\nℹ fail 2\n');
   r.exit(1);
   const got = await r.done;
   assert.equal(got.outcome, 'failed');
   assert.equal(got.cut, true);
   assert.ok(got.output.length <= 20000, `${got.output.length}`);
-  const lead = got.output.split('\n[the last ')[0]; // before the tail, which may repeat the end's failures
+  const lines = got.output.split('\n');
   for (const name of ['first one', 'second one']) {
-    assert.equal(lead.split('\n').filter((l) => l.startsWith(`✖ ${name}`)).length, 1, name);
+    assert.equal(lines.filter((l) => l.startsWith(`✖ ${name}`)).length, 1, name);
     assert.ok(got.output.includes(`expected 1 to equal 2 in ${name}`), name);
   }
-  assert.ok(got.output.includes('test at a.test.js:9:1') && got.output.includes('test at b.test.js:9:1'));
-  for (const line of ['ℹ tests 40500', 'ℹ pass 40498', 'ℹ fail 2']) assert.ok(got.output.split('\n').includes(line), line);
+  assert.ok(lines.includes('test at a.test.js:9:1') && lines.includes('test at b.test.js:9:1'));
+  for (const line of ['ℹ tests 40500', 'ℹ pass 40498', 'ℹ fail 2']) assert.ok(lines.includes(line), line);
 });
 
 test('AC3.1: a cut output with no failure block is the tail byte for byte', POSIX, async () => {
@@ -1437,7 +1438,7 @@ test('AC3.1: a cut output with no failure block is the tail byte for byte', POSI
 
 test('AC4.1: a TAP run is handled the same way', POSIX, async () => {
   const r = await ranTest();
-  const notOk = (n, name) => [`not ok ${n} - ${name}`, '  ---', '  duration_ms: 1.5', "  location: 'c.test.js:3:1'", '  error: boom', '  ...'].join('\n') + '\n';
+  const notOk = (n, name) => [`not ok ${n} - ${name}`, '  ---', '  duration_ms: 1.5', "  location: 'c.test.js:3:1'", `  error: boom in ${name}`, '  ...'].join('\n') + '\n';
   const pass = 'ok 1000 - a passing test that fills the output\n'.repeat(1000);
   await r.said('stdout', 'TAP version 13\n' + notOk(1, 'tap one') + notOk(2, 'tap two'));
   for (let sent = 0; sent < 4 * 1024 * 1024; sent += pass.length) await r.said('stdout', pass);
@@ -1445,9 +1446,13 @@ test('AC4.1: a TAP run is handled the same way', POSIX, async () => {
   r.exit(1);
   const got = await r.done;
   assert.equal(got.cut, true);
-  assert.ok(got.output.length <= 20000);
-  for (const name of ['tap one', 'tap two']) assert.equal(got.output.split('\n').filter((l) => l.startsWith(`not ok`) && l.endsWith(name)).length, 1, name);
-  assert.ok(got.output.split('\n').includes('# fail 2'));
+  assert.ok(got.output.length <= 20000, `${got.output.length}`);
+  const lines = got.output.split('\n');
+  for (const name of ['tap one', 'tap two']) {
+    assert.equal(lines.filter((l) => l.startsWith('not ok') && l.endsWith(name)).length, 1, name);
+    assert.ok(got.output.includes(`error: boom in ${name}`), name);
+  }
+  for (const line of ['# tests 40500', '# pass 40498', '# fail 2']) assert.ok(lines.includes(line), line);
 });
 
 test('a run that fits within commandOutput still leads with its failure, the whole output following', POSIX, async () => {
