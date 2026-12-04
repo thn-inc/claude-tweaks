@@ -4,7 +4,7 @@ merge-grants-from: 9999-12-31 # set to the day the loop is switched on; a grant 
 tests:
   affected: npm test -- --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt # leaves out the suites that need loopback (#6453) or the real ps (#6489), which the test sandbox refuses
   baseline: npm test -- --full --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt # what the Test step runs on the base when the item's tests fail
-  full: ci                   # the whole proof runs once, in CI
+  full: ci                    # the whole proof runs once, in CI
 ci:
   workflow: test.yml
   job: test
