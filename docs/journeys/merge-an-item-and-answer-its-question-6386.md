@@ -56,10 +56,12 @@ files:
   - `merge` lands the item. If main moved since CI ran, the engine first closes the pull request, brings the branch up to date and runs CI once more on a new pull request, without asking the same question again.
   - `change <note>` closes the pull request and sends the item back to Build with the note, its trip count back at zero. A note that is only the question's own description of the answer, or the `<note>` placeholder, is refused with `change needs a note`, and the question stays open.
   - `stop` ends the item without a merge and removes `ready`.
-  - An `/answer` from an account without admin rights draws one refusal reply and changes nothing. A second answer to the same question draws `This question was already answered; this /answer was not carried out.`
+  - An `/answer` from an account without admin rights draws one refusal reply and changes nothing. Two answers waiting in one read carry out the newer and tell the older `A later /answer to this question replaced this one; this /answer was not carried out.` An answer after the question was answered draws `This question was already answered; this /answer was not carried out.` The one exception to newest-wins: an answer whose `Carried out` reply was posted before the engine was killed is carried out again on the next run, and a newer answer posted in between is told it was already answered. If that re-run is refused, the refusal is posted as a second reply on the same answer.
 - **Red flags:**
   - An answer from a non-admin carried out.
   - Two `Carried out` replies, or one carried out twice after a restart.
+  - An older `/answer` carried out ahead of a newer one that waited in the same read.
+  - An answer whose re-run after a restart was refused, with `Carried out` still its last reply.
   - A reply that names an account or mentions anyone.
 
 ### 4. Act by hand instead
@@ -93,3 +95,5 @@ files:
 - Created during the build of #6386 (run `2026-12-01T054217-spec-6386`). That build added the Merge station (open, ci, facts, land, clean-up), the questions held items post on the issue, the `/answer` words, hand actions, "main moved" and the one end without a merge.
 - Updated at wrap-up of #6544 (run `2026-12-03T165114-spec-6544`), which keeps an ended item's Build streams: step 5 says an end without a merge copies them to `kept-streams/` before the item's folder is removed.
 - Updated during the build of #6575 (run `2026-12-04T170442-spec-6575`): the `change <note>` bullet says a note that is only the question's own description of the answer, or the `<note>` placeholder, is refused with `change needs a note`.
+- Updated during the build of #6573 (run `2026-12-04T155231-spec-6573`): when several answers wait in one read the newest is carried out and each older one is told a later answer replaced it, except that an answer whose `Carried out` reply a kill cut off before its move is carried out again (step 3 Should understand and red flags).
+- Updated at wrap-up of #6573 (run `2026-12-04T155231-spec-6573`): step 3 says a refused re-run of such an answer is posted as a second reply on it.
