@@ -393,6 +393,21 @@ test('engine check #N: an allowance without room waits for room, exit 0', async 
   assert.strictEqual(r.code, 0);
 });
 
+test('engine check #N: with a picker the allowance is not read: an allowance at its reserve still would be taken (#6556)', async (t) => {
+  const picker = { pick: () => ({ account: 'a1', configDir: '/nowhere' }) }; // a fake: never the real cc-router
+  for (const [label, extra, expected] of [
+    ['with a picker', { picker }, `${SLUG} #7: would be taken`],
+    ['without one', {}, null],
+  ]) {
+    const { w, f } = fixture(t, { issues: [goodIssue()], bodyless: false });
+    w.allowance({ weeklyLeft: 5 });
+    const r = await runCli(w, f, ['check', '#7'], extra);
+    if (expected) assert.deepStrictEqual(r.lines, [expected], label);
+    else assert.match(r.lines[0], /would be taken · it waits for room/, label);
+    assert.strictEqual(r.code, 0);
+  }
+});
+
 test('engine check #N: questions that wait wait for an answer, exit 0', async (t) => {
   const limit = shapes.loadProcess().waitingForYou;
   const r = await waits(t, (w) => { for (let n = 101; n < 101 + limit; n++) sibling(w, n, { held: { reason: 'gap', text: 'Which API?' } }); });

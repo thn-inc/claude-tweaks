@@ -173,9 +173,9 @@ function checkRepository({ github, slug, dir }) {
 }
 
 // -> { lines, code }: admit's verdict for one item, nothing claimed, no event written.
-function checkItem({ github, slug, number, dir, now, account, machine, machineId, proc }) {
+function checkItem({ github, slug, number, dir, now, account, machine, machineId, proc, checkAllowance = true }) {
   const where = `${slug} #${number}`;
-  const r = admit({ github, slug, number, host: machine, machine: machineId, dir, process: proc, account, now, named: true });
+  const r = admit({ github, slug, number, host: machine, machine: machineId, dir, process: proc, account, now, named: true, checkAllowance });
   if (r.ok) {
     const guarded = r.plan.keyFiles.some((f) => matchesAny(f, r.plan.projectCard.guarded));
     return { lines: [`${where}: would be taken${guarded ? ' · its key files include a guarded file, so you will be asked at Merge' : ''}`], code: 0 };

@@ -77,6 +77,7 @@ A tool that calls the engine's GitHub client directly, without running a step, o
 | Printing an error message raw in a terminal-only line, because no event carries it | The home directory reaches the terminal unshortened; every printed path goes through `sayScrub` (#6544 review) |
 | Printing `s.sayScrub` text into an event field | The engine folder's real location (and anything outside home, unscrubbed) leaves the machine; events promise `<engine folder>` (`item-state.js` header) |
 | Reading a task brief's "scrubbed like every engine line" as overriding an acceptance criterion that names a path | It decided #6392's Task 3 the wrong way; the criterion wins, and the event and line are scrubbed differently |
+| Quoting a child's stdout line in a fault text when that line can hold a path (a config folder, a working copy) | `pathScrubber` knows only the engine folder and home, so any other path in the line reaches a `waiting` event. Name what was wrong instead; stderr's first line may still go through `s.scrub` (#6556 review, `account-pick.js`'s `parsePick`) |
 
 ## Reference
 

@@ -28,7 +28,8 @@
 //     and the named items not yet taken keep their place for the next `engine once`.
 //   - The allowance gate. With no fresh allowance file (missing, unreadable, with no reserve, older than ten minutes, or
 //     naming another account) a named item waits like any other (`no-allowance`): the process stays up, reads the file again
-//     once a minute, and the item goes on by itself (storyboard 12).
+//     once a minute, and the item goes on by itself (storyboard 12). With cc-router on the engine's PATH at start, each worker
+//     step's account is picked per step instead and allowance.json is not read (docs/engine-setup.md, "The account each worker runs under").
 //   - Ctrl-C, a termination signal and a hangup (the terminal closed) abort the running worker (its tokens are counted),
 //     release the lock and exit 130 / 143 / 129; a hard kill leaves the lock, which the next engine takes over. An output
 //     nobody reads any more does not end the engine.
@@ -39,6 +40,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { run: execRun } = require('./lib/engine-exec/exec');
+const accountPick = require('./lib/engine/account-pick');
 const lock = require('./lib/engine/lock');
 const files = require('./lib/engine/files');
 const { collapse, faultText } = files;
@@ -115,6 +117,8 @@ const realDeps = {
   cwd: () => process.cwd(),
   env: process.env,
   exec: execRun,
+  // the engine's one picker over `cc-router engine account` (#6556), or null when cc-router is not on the PATH it is given
+  makePicker: ({ env }) => accountPick.makePicker({ env, exec: execRun }),
   createGithub: ({ host, slug = null, dir = null }) => claim.createGithub({ host, slug, dir }),
   pid: process.pid,
   bootId: () => lock.bootId({ exec: (cmd, args) => { const r = execRun(cmd, args, { env: childEnv(process.env) }); if (r.code !== 0) throw new Error('no boot id'); return r.stdout; } }),
@@ -370,7 +374,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       },
       deps: {
         exec: deps.exec, print: out, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, settingsDir: path.join(dir, 'settings'),
-        launchWorker: deps.launchWorker, runTestCommand: deps.runTestCommand, workerDeps: deps.workerDeps, claimIssue: deps.claimIssue, between: takeIn,
+        launchWorker: deps.launchWorker, runTestCommand: deps.runTestCommand, workerDeps: deps.workerDeps, claimIssue: deps.claimIssue, between: takeIn, picker: deps.picker || null,
         quietWaits: quiet, onTaken: () => paths.markTaken(dir, { repo: item.repo, number: item.number }),
         beforeStep: (s, cp) => beforeStep(dir, s, cp, loop && loop.halt),
       },
@@ -499,7 +503,7 @@ async function statusVerb(args, deps) {
     dir, now: deps.now, repos: paths.readRepositories(dir), host: HUB, source, login: () => github.login(),
     keychainHolds: () => claim.keychainHolds({ exec: deps.exec, env: childEnv(deps.env) }), text: claim.KEYCHAIN_TEXT,
   });
-  const result = statusModule.statusLines({ dir, github, now: deps.now, env: deps.env, bootId: bootOrNull(deps), alive: deps.alive, machine: deps.machine || os.hostname(), proc: shapes.loadProcess(), identity: idLines });
+  const result = statusModule.statusLines({ dir, github, now: deps.now, env: deps.env, bootId: bootOrNull(deps), alive: deps.alive, machine: deps.machine || os.hostname(), proc: shapes.loadProcess(), identity: idLines, picked: deps.picker !== null && deps.picker !== undefined });
   for (const line of result.lines) out(line);
   return result.code;
 }
@@ -536,7 +540,7 @@ async function checkVerb(args, deps) {
   }
   if (number !== null) {
     const proc = shapes.loadProcess();
-    const result = checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), proc });
+    const result = checkModule.checkItem({ github, slug, number, dir, now: deps.now, account: events.accountName(env), machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), proc, checkAllowance: !deps.picker });
     for (const line of result.lines) out(line);
     return result.code;
   }
@@ -601,7 +605,9 @@ async function run(argv, deps = realDeps) {
   const verb = argv[0];
   const entry = typeof verb === 'string' && Object.hasOwn(VERBS, verb) ? VERBS[verb] : null;
   if (!entry) { for (const line of usageLinesOf()) deps.stdout(`${line}\n`); return 2; }
-  try { return await entry.run(argv.slice(1), deps); } catch (err) {
+  // one picker per engine process, decided here: a test's deps without `makePicker` or `picker` get none
+  const picker = deps.picker !== undefined ? deps.picker : (deps.makePicker ? deps.makePicker({ env: deps.env }) : null);
+  try { return await entry.run(argv.slice(1), { ...deps, picker }); } catch (err) {
     deps.stdout(`${collapse(faultText(err), 300)}\n`);
     return 1;
   }

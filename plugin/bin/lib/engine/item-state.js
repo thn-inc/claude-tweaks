@@ -18,6 +18,7 @@ const shapes = require('./shapes');
 const holds = require('./holds');
 const pulls = require('./pulls');
 const { allowanceWait } = require('./allowance');
+const { askPicker } = require('./account-pick');
 const { msOf, collapse, printable } = require('./files');
 const { canonicalRealpath } = require('../path-guard');
 
@@ -134,8 +135,8 @@ function endWaits(s, ...names) {
 // to act on (the allowance file's, a setup fault's). Callers pass `text` unscrubbed for that reason.
 // `suffix` ends the text after the cut (a push's own reason may be long): the words that say where the way out is written.
 // `cause` and `agent` go on the event when given (a credential wait: which credential, and cc-router's agent's word);
-// `record` goes beside the event in waiting.json (events.startWait).
-function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cause, agent, record } = {}) {
+// `record` goes beside the event in waiting.json (events.startWait). `account`, the picked one, replaces the engine's on the event.
+function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cause, agent, record, account } = {}) {
   if (!shapes.WAITING_REASONS.includes(reason)) throw new Error(`${reason} is not a waiting reason`);
   const mine = scope || (reason === 'no-allowance' ? MACHINE : reason === 'setup' ? 'setup' : 'item');
   const room = 300 - suffix.length;
@@ -143,7 +144,8 @@ function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cau
   const fields = mine === MACHINE ? { repo: null, item: null } : mine === 'repo' ? { repo: s.slug, item: null } : { repo: s.slug, item: s.number };
   const causeField = cause !== undefined ? { cause } : {};
   const agentField = agent !== undefined ? { agent } : {};
-  const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, ...causeField, ...agentField, text: one }, now: s.ctx.now, account: s.account, record });
+  const accountField = account ? { account } : {}; // a wait inside a picked step names the picked account (#6556)
+  const wrote = events.startWait({ dir: s.dir, scope: scopeOf(s, mine), event: { kind: 'waiting', ...fields, ...(where || {}), reason, ...causeField, ...agentField, ...accountField, text: one }, now: s.ctx.now, account: s.account, record });
   // `healed`: the same wait's event, which a kill kept from the log, was appended now; it is said as a new one is
   if (wrote.written || wrote.healed || !s.deps.quietWaits) s.say(`waiting (${reason}): ${collapse(s.sayScrub(text), room)}${suffix}`);
   return { end: 'waiting', reason, ...causeField, text: one, taken };
@@ -162,6 +164,29 @@ function allowanceGate(s, where = IMPLEMENT) {
   if (wait.reason === 'tokens') { endWaits(s, MACHINE); return waitFor(s, 'tokens', wait.text, { scope: 'item', where }); }
   endWaits(s, 'item');
   return waitFor(s, 'no-allowance', wait.text, { scope: MACHINE });
+}
+
+// The account a worker step runs on (#6556), asked where the allowance gate is: with no picker (no cc-router) it is that
+// gate and the engine's own account. A picked account is `{ account, configDir }` for the launch only; `configDir` is
+// never written anywhere. `none` (no account has room) is the item's tokens wait at the step; any other failure is a
+// setup wait naming it, its text unscrubbed (waitFor scrubs); a picker that throws or answers none of the three is one
+// too, never an escape to the run's failure path. `model` is the one the step launches with.
+// -> { gate: a result | null, pick: { account, configDir } | null }
+async function pickGate(s, where, model) {
+  const { picker } = s.deps;
+  if (!picker) return { gate: allowanceGate(s, where), pick: null };
+  const got = await askPicker(picker, model);
+  if (got.account !== undefined) {
+    endWaits(s, MACHINE, 'item');
+    return { gate: null, pick: { account: got.account, configDir: got.configDir } };
+  }
+  // as allowanceGate does, each wait ends the one it supersedes first, so the item never has a tokens and a setup wait open
+  if (got.none !== undefined) {
+    endWaits(s, MACHINE, 'setup');
+    return { gate: waitFor(s, 'tokens', `no account has room: ${got.none}`, { scope: 'item', where }), pick: null };
+  }
+  endWaits(s, MACHINE, 'item');
+  return { gate: await waitSetup(s, `the account for this step could not be picked: ${got.fault}`, where), pick: null };
 }
 
 // ---- holds and faults ----
@@ -246,6 +271,6 @@ function faulted(s, reason, text, { stop = false } = {}) {
 
 module.exports = {
   MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
-  scopeOf, endWaits, waitFor, waitSetup, allowanceGate, hold, withdrawAsking, closePullIfOpen, faulted, cutAtLine, HELD_EVENT_MAX, printLine,
+  scopeOf, endWaits, waitFor, waitSetup, allowanceGate, pickGate, hold, withdrawAsking, closePullIfOpen, faulted, cutAtLine, HELD_EVENT_MAX, printLine,
   pathScrubber,
 };
