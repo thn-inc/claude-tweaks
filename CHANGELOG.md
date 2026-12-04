@@ -53,6 +53,13 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.186.0](https://github.com/thn-inc/claude-tweaks/compare/v6.185.0...v6.186.0) (2026-12-04)
+
+
+### Features
+
+* Start each engine worker step under the account a cc… ([#6556](https://github.com/thn-inc/claude-tweaks/issues/6556)) ([b0decb3](https://github.com/thn-inc/claude-tweaks/commit/b0decb3670b2d1e9a66fcce6706fea590f2f2574))
+
 ## [6.185.0](https://github.com/thn-inc/claude-tweaks/compare/v6.184.0...v6.185.0) (2026-12-03)
 
 
