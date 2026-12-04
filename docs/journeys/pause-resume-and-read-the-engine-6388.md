@@ -7,6 +7,7 @@ files:
   - plugin/bin/lib/engine/check.js
   - plugin/bin/lib/engine/end.js
   - plugin/bin/lib/engine/liveness.js
+  - plugin/bin/lib/engine/lock.js
   - plugin/bin/lib/engine/run-item.js
   - tests/bin-lib/engine/pause.test.js
   - tests/bin-lib/engine/status.test.js
@@ -69,6 +70,7 @@ files:
 - **Should understand:**
   - The card, the convention documents and the policy are read from main on GitHub, so an edit in the checkout changes nothing until it is merged.
   - A refused or unmended issue exits 1. One that would be taken (now or later) exits 0.
+  - Whether `engine check #N` names an allowance wait (`it waits for room`) follows the running engine's recorded account-pick choice. Only when no engine is running, or the running one recorded nothing, does it judge from `cc-router` on its own `PATH`.
   - `engine check` (the repository form, not `#N`) prints the identity block before its rows: the `github:` line, then what the engine's login reaches and may write, and whether a test command could read its token (`check-who-the-engine-is-in-a-repository-6458.md`). A `FAILED:`, `could not be read:` or `could not be tried` line there exits 1 whatever the rows say.
 - **Red flags:**
   - `check` claiming, labelling or commenting on anything.
@@ -90,3 +92,4 @@ files:
 - Updated at wrap-up of #6393 (run `2026-12-01T160412-record-6393`), which added `engine run` and the liveness file: step 1 shows `silent since`, and step 2 says the loop waits on a pause instead of exiting.
 - Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`), which added `engine check`'s identity block: step 4 says it comes before the rows and how its lines change the exit code.
 - Updated during the build of #6556 (run `2026-12-03T205320-spec-6556`): step 1 says the header names the last step's account when `cc-router` is on the `PATH`.
+- Updated during the build of #6561 (run `2026-12-04T170457-spec-6561`): step 1's account segment and step 4's allowance judgment follow the running engine's recorded account-pick choice, with the header's fallback note when none is recorded.
