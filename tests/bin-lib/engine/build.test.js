@@ -13,7 +13,7 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const build = require(path.join(LIB, 'engine', 'build'));
-const { loadProcess, workerSteps, BRIEFS_DIR } = require(path.join(LIB, 'engine', 'shapes'));
+const { loadProcess, workerSteps, BRIEFS_DIR, parseProjectCard } =require(path.join(LIB, 'engine', 'shapes'));
 const { readCheckpoint, writeCheckpoint } = require(path.join(LIB, 'engine', 'checkpoint'));
 const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
 
@@ -22,6 +22,7 @@ const PROC = loadProcess();
 const STEP = workerSteps(PROC).get('build.implement');
 const EXAMPLE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'checkpoint.json'), 'utf8'));
 const BRIEF = fs.readFileSync(path.join(BRIEFS_DIR, 'implement.md'), 'utf8');
+const REPO_CARD = parseProjectCard(readText(path.join(__dirname, '..', '..', '..', '.claude-tweaks', 'project-card.yml')));
 const CARD_FILE = 'HANDOFF-CARD.txt';
 const SKILL_DOC = 'docs/workers/skill-text.md';
 const HOOKS_DOC = 'docs/workers/hooks.md';
@@ -176,11 +177,11 @@ test('{turns}, {test} and {card} are read from the process data and the project 
   for (const token of ['{turns}', '{test}', '{card}']) assert.ok(BRIEF.includes(token), token);
   const { text } = build.buildInput({ proc: PROC, brief: BRIEF, card: 't', material: {}, projectCard: PROJECT });
   assert.ok(text.includes(`You have ${STEP.turns} turns.`));
-  assert.ok(text.includes('exactly as given: npm test'));
+  assert.ok(text.includes('The test command is: npm test'));
   assert.ok(text.includes(`At most ${PROC.handoffCard} characters`));
   assert.ok(!/\{(turns|test|card)\}/.test(text));
   const other = build.buildInput({ proc: { ...PROC, handoffCard: 1234, stations: { ...PROC.stations, build: [{ ...STEP, turns: 17 }, ...PROC.stations.build.slice(1)] } }, brief: BRIEF, card: 't', material: {}, projectCard: { ...PROJECT, tests: { affected: 'make check' } } }).text;
-  assert.ok(other.includes('You have 17 turns.') && other.includes('exactly as given: make check') && other.includes('At most 1234 characters'));
+  assert.ok(other.includes('You have 17 turns.') && other.includes('The test command is: make check') && other.includes('At most 1234 characters'));
 });
 
 test('an unknown {token} left in the brief is an error; braces in the material and in the substituted values are not', () => {
@@ -227,10 +228,25 @@ test('the brief says the three statements and what #6383\'s trial workers needed
   assert.ok(BRIEF.includes('failing output, earlier try'), 'the opening line lists every material kind');
   assert.ok(BRIEF.includes('After your first edit, write the card to HANDOFF-CARD.txt'));
   assert.ok(BRIEF.includes('Change files with Edit or Write, never with a shell redirect.'));
-  assert.ok(BRIEF.includes('Run the test command exactly as given: {test}'));
+  assert.ok(BRIEF.includes('- The test command is: {test}'));
+  assert.ok(!BRIEF.includes('until the work is finished'));
   assert.ok(BRIEF.includes('Read a convention document with the Read tool, never a shell command.'));
   assert.ok(BRIEF.includes('CARD 1\nItem:') && BRIEF.includes('STATUS: done|partial|gap'));
   assert.ok(BRIEF.includes('Reading: your suggested reading'));
+});
+
+const RULES = [
+  'Bash runs only the test command and git status, git diff, git log, git show and git ls-files, each alone in its call: no pipe, ;, &&, redirect, cd or other program. A refused command is refused in any shape: do not retry it in another.',
+  'To check your change, run the test command with the test files you changed, or that cover your change, added at the end. If that run shows the runner ignored or refused them, do not run the test command again: the Test step will, and your criteria rest on it.',
+  'Do not run the test command without test files added: after you finish, the Test step runs it as given, the whole suite included. An acceptance criterion that asks for the whole suite is shown there, not by you. A failure in a file the item does not touch goes in Open: and is no reason for partial.',
+  'STATUS: done when the item\'s own criteria are shown with the commands you may run, or rest on the Test step. STATUS: partial, with what is left in Open:, only for work left undone.',
+];
+test('AC1.1: the rendered brief for this repository\'s card holds every Deliverable 1 rule, with {test} filled in', () => {
+  const { text } = build.buildInput({ proc: PROC, brief: BRIEF, card: 't', material: {}, projectCard: REPO_CARD });
+  for (const rule of RULES) assert.ok(text.includes(rule), rule);
+  assert.ok(text.includes(`- The test command is: ${REPO_CARD.tests.affected}\n`));
+  assert.ok(!REPO_CARD.tests.affected.includes('#'), 'the card comment is not part of the command');
+  assert.ok(!/\{test\}/.test(text));
 });
 
 // ---- the card ----
