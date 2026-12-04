@@ -1,6 +1,6 @@
 // CI job-template match linearity budget (#6607) — deliberately NOT part of `npm test`.
 //
-// Run with: node --test perf/ci-job-template-linearity.test.js
+// Run with: npm run test:perf
 //
 // matchesJobTemplate() compares a job name CI listed (a template such as `Test (${{ matrix.package }})`)
 // with the name a suite declares. Both names are text a workflow author wrote, and the match has no
