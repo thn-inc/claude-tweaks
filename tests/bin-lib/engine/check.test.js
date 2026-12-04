@@ -410,9 +410,9 @@ test('engine check #N: with a picker the allowance is not read: an allowance at 
 });
 
 // A running engine's lock with the account-pick record it wrote at start (#6561); its pid is alive in the world.
-const runningEngine = (w, accounts) => {
+const runningEngine = (w, accounts, { alive = true } = {}) => {
   assert.ok(lock.acquire({ dir: w.dir, pid: 777, bootId: 'boot-A', alive: () => false, now: () => new Date(w.now), accounts }).held);
-  w.alivePids.add(777);
+  if (alive) w.alivePids.add(777);
 };
 const PICKER = { pick: () => ({ account: 'a1', configDir: '/nowhere' }) }; // a fake: never the real cc-router
 
@@ -438,7 +438,15 @@ test('AC5.1: engine check #N with no engine running keeps its own picker\'s verd
     const r = await runCli(w, f, ['check', '#7'], extra);
     if (expected) assert.deepStrictEqual(r.lines, [expected]);
     else assert.match(r.lines[0], /would be taken · it waits for room/);
+    assert.strictEqual(r.code, 0);
   }
+  // a crashed engine's leftover record (its pid is not alive) is not a running engine's choice: the allowance is still read
+  const { w, f } = fixture(t, { issues: [goodIssue()], bodyless: false });
+  w.allowance({ weeklyLeft: 5 });
+  runningEngine(w, { picked: true, ccRouter: '/opt/bin/cc-router' }, { alive: false });
+  const r = await runCli(w, f, ['check', '#7']);
+  assert.match(r.lines[0], /would be taken · it waits for room/);
+  assert.strictEqual(r.code, 0);
 });
 
 test('AC3.1: the recorded cc-router path reaches no engine check line', async (t) => {
