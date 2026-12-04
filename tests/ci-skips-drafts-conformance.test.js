@@ -194,13 +194,19 @@ test('AC12.2: ci-skips-drafts.md names ci-job-skipped-on-draft as the reason a j
 test('AC12.3: no document says a job-level draft skip falls back on plain ci-job-skipped', () => {
   const PLAIN = /falls back (?:on|with) `ci-job-skipped`/;
   const assertNoPlainReason = (name, text) => assert.doesNotMatch(text, PLAIN, `${name} says a draft skip falls back on plain ci-job-skipped (#6607)`);
-  const documents = [
-    CI_SOURCE,
-    CONVENTION,
-    path.join(ROOT, 'docs', 'journeys', 'skip-ci-on-draft-prs-5153.md'),
-    path.join(ROOT, 'docs', 'journeys', 'take-the-full-suite-verdict-from-ci-4347.md'),
-  ];
-  for (const file of documents) assertNoPlainReason(path.basename(file), readText(file));
+  // Every .md and .js file under plugin/, docs/ and tests/, except run bookkeeping: plans and
+  // ledgers quote the retired wording on purpose and are deleted at close-out.
+  const SKIP_DIRS = new Set([path.join(ROOT, 'docs', 'plans'), path.join(ROOT, 'docs', 'superpowers'), path.join(ROOT, 'node_modules')]);
+  const documents = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) { if (!SKIP_DIRS.has(full)) walk(full); } else if (/\.(?:md|js)$/.test(entry.name)) documents.push(full);
+    }
+  };
+  for (const top of ['plugin', 'docs', 'tests']) walk(path.join(ROOT, top));
+  for (const file of [CI_SOURCE, CONVENTION]) assert.ok(documents.includes(file), `the sweep must read ${path.basename(file)}`);
+  for (const file of documents) assertNoPlainReason(path.relative(ROOT, file), fs.readFileSync(file, 'utf8'));
 
   // Control: the same assertion must throw on the old wording (built in two pieces so the repo-wide
   // absence grep for that wording does not find this line).
