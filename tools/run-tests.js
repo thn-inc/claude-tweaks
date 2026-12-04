@@ -91,7 +91,8 @@
 // win32-fallback runs; subset (`<slot dir>/subset`, CT_TEST_SUBSET_SLOTS, default 1) for a subset of 5 or more
 // files; quick (`<slot dir>/quick`, CT_TEST_QUICK_SLOTS, default 2) for a subset (file operands,
 // `--files-from`, impact selection) of at most QUICK_MAX_FILES files, a name pattern not changing the class.
-// Every acquire and release appends a line to `<slot dir>/waits/`.
+// A run that takes a slot appends `queued` and `acquired` lines to `<slot dir>/waits/` and a `released` line when
+// it lets go; a nested run (CT_TEST_SUITE_SLOT_HELD=1) takes no slot and writes none.
 
 const fs = require('fs');
 const os = require('os');

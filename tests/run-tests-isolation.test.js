@@ -2117,6 +2117,8 @@ test('#5761 AC6.1: with the subset slot held live, 4 operands, a --files-from li
       assert.strictEqual(result.status, 1, `${form.name}: ${result.stdout}${result.stderr}`);
       assert.match(result.stdout, TESTS_RAN(4), form.name);
       assert.doesNotMatch(result.stderr, /waiting for a test-suite slot/, form.name);
+      // A broken stub would widen the bare run to the whole suite on the free full lane: pin the lane.
+      assert.strictEqual(waitLines(sb, result.pid).find((l) => l.event === 'queued').lane, 'quick', form.name);
     }
   });
 });
@@ -2214,6 +2216,14 @@ test('#5761 AC13.1 AC13.2: one runner run leaves exactly queued, acquired, relea
       assert.strictEqual(line.lane, 'quick');
       assert.strictEqual(line.queuedAt, lines[0].queuedAt);
     }
+    for (const line of lines) {
+      assert.ok(Number.isFinite(Date.parse(line.at)), `at: ${line.at}`);
+      assert.ok(Number.isFinite(Date.parse(line.queuedAt)), `queuedAt: ${line.queuedAt}`);
+    }
+    assert.strictEqual(lines[0].limit, 2);
+    assert.strictEqual(fs.realpathSync(lines[0].cwd), fs.realpathSync(layout.root));
+    assert.ok(Number.isInteger(lines[1].waitedMs) && lines[1].waitedMs >= 0, `waitedMs: ${lines[1].waitedMs}`);
+    assert.ok(Number.isInteger(lines[2].heldMs) && lines[2].heldMs >= 0, `heldMs: ${lines[2].heldMs}`);
     assert.strictEqual(lines[0].files, 3);
     assert.strictEqual(lines[0].tool, 'run-tests.js');
     assert.strictEqual(lines[0].pattern, false);
