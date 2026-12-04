@@ -24,7 +24,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { GH_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('../shared-primitives');
+const { GH_TIMEOUT_MS, GH_BATCH_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } =require('../shared-primitives');
 const { ghOptions } = require('../repo-resolve');
 
 // A job log is one download of up to a few MB — wider than the 5s single-call
@@ -266,7 +266,7 @@ async function fetchCiVerdict({
       // ready: a draft-time run skips jobs for the draft, not for being unneeded.
       let readyAt = null;
       try {
-        const out = await gh(['api', `repos/{owner}/{repo}/issues/${Number(pr.number)}/timeline?per_page=100`, '--paginate', '--jq', '.[] | select(.event == "ready_for_review") | .created_at']);
+        const out = await gh(['api', `repos/{owner}/{repo}/issues/${Number(pr.number)}/timeline?per_page=100`, '--paginate', '--jq', '.[] | select(.event == "ready_for_review") | .created_at'], GH_BATCH_TIMEOUT_MS);
         const stamps = String(out).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => Date.parse(l));
         readyAt = stamps.length === 0 ? -Infinity : Math.max(...stamps);
       } catch {

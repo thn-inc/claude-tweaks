@@ -7,6 +7,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const os = require('os');
 const path = require('path');
 
+const { GH_BATCH_TIMEOUT_MS } = require('../../../plugin/bin/lib/shared-primitives');
 const { fetchCiVerdict, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS } = require('../../../plugin/bin/lib/verify/ci-source');
 
 const SHA = 'a'.repeat(40);
@@ -269,8 +270,11 @@ test('AC3.2: a template-named job that is not skipped is never matched', async (
 
 test('AC4.1: under ciSkipped a skipped job in a successful run on a never-draft PR is the verdict', async () => {
   for (const jobsRoute of [SKIP_JOBS, EXACT_SKIP_JOBS]) {
-    const { runner, calls } = fakeGh([PULLS_READY, PR, runsRoute(), jobsRoute, TIMELINE('')]);
+    const { runner, calls, timeouts } = fakeGh([PULLS_READY, PR, runsRoute(), jobsRoute, TIMELINE('')]);
     const { v, logDir } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+    const timelineCalls = calls.filter((c) => /timeline/.test(c));
+    assert.deepStrictEqual(timelineCalls, ['api repos/{owner}/{repo}/issues/7/timeline?per_page=100 --paginate --jq .[] | select(.event == "ready_for_review") | .created_at']);
+    assert.strictEqual(timeouts[calls.indexOf(timelineCalls[0])], GH_BATCH_TIMEOUT_MS);
     assert.strictEqual(v.used, true);
     assert.strictEqual(v.result.exitCode, 0);
     assert.strictEqual(v.result.durationMs, 0);
