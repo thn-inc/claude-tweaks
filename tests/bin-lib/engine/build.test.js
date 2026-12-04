@@ -234,12 +234,13 @@ test('the brief says the three statements and what #6383\'s trial workers needed
   assert.ok(BRIEF.includes('Read a convention document with the Read tool, never a shell command.'));
   assert.ok(BRIEF.includes('CARD 1\nItem:') && BRIEF.includes('STATUS: done|partial|gap'));
   assert.ok(BRIEF.includes('Reading: your suggested reading'));
+  assert.ok(!BRIEF.includes('the whole suite included'));
 });
 
 const RULES = [
   'Bash runs only the test command and git status, git diff, git log, git show and git ls-files, each alone in its call: no pipe, ;, &&, redirect, cd or other program. A refused command is refused in any shape: do not retry it in another.',
   'To check your change, run the test command with the test files you changed, or that cover your change, added at the end. If that run shows the runner ignored or refused them, do not run the test command again: the Test step will, and your criteria rest on it.',
-  'Do not run the test command without test files added: after you finish, the Test step runs it as given, the whole suite included. An acceptance criterion that asks for the whole suite is shown there, not by you. A failure in a file the item does not touch goes in Open: and is no reason for partial.',
+  'Do not run the test command without test files added: after you finish, the Test step runs it as given. An acceptance criterion that asks for the whole suite is shown by the Test step or CI, not by you. A failure in a file the item does not touch goes in Open: and is no reason for partial.',
   'STATUS: done when the item\'s own criteria are shown with the commands you may run, or rest on the Test step. STATUS: partial, with what is left in Open:, only for work left undone.',
 ];
 test('AC1.1: the rendered brief for this repository\'s card holds every Deliverable 1 rule, with {test} filled in', () => {
@@ -254,13 +255,17 @@ test('AC1.1: the rendered brief for this repository\'s card holds every Delivera
 function bashShapeOfBrief(brief) {
   const line = brief.split('\n').find((l) => l.startsWith('- Bash runs only '));
   assert.ok(line, 'the brief has a line starting "- Bash runs only "');
-  return { test: line.includes('the test command'), git: [...line.matchAll(/git ([a-z][a-z-]*)/g)].map((m) => m[1]).sort(), other: [] };
+  const named = line.includes('the test command');
+  // other: [] — a non-git program named in the brief's Bash line with no allow rule is not detected (the pin
+  // catches an allow rule with no brief line, one direction only): parsing free prose for program names is unreliable.
+  return { testBare: named, testOperands: named, git: [...line.matchAll(/\bgit ([a-z][a-z-]*)/g)].map((m) => m[1]).sort(), other: [] };
 }
 function bashShapeOfAllow(allow, testCommand) {
-  const shape = { test: false, git: [], other: [] };
+  const shape = { testBare: false, testOperands: false, git: [], other: [] };
   for (const rule of allow.filter((r) => r.startsWith('Bash('))) {
     const verb = /^Bash\(git ([a-z][a-z-]*) \*\)$/.exec(rule);
-    if (rule === `Bash(${testCommand})` || rule === `Bash(${testCommand} *)`) shape.test = true;
+    if (rule === `Bash(${testCommand})`) shape.testBare = true;
+    else if (rule === `Bash(${testCommand} *)`) shape.testOperands = true;
     else if (verb) shape.git.push(verb[1]);
     else shape.other.push(rule);
   }
@@ -284,6 +289,11 @@ test('AC2.1 go-red: a new allow rule with no brief line, or a brief line with no
   assert.throws(() => assertBriefMatchesAllow(BRIEF.replace('git show and ', ''), allow, cmd));
   assert.throws(() => assertBriefMatchesAllow(BRIEF, allow.filter((r) => !r.startsWith(`Bash(${cmd}`)), cmd));
   assert.throws(() => assertBriefMatchesAllow(BRIEF.replace(/^- Bash runs only .*\n/m, ''), allow, cmd));
+  assert.throws(() => assertBriefMatchesAllow(BRIEF, allow.filter((r) => r !== `Bash(${cmd} *)`), cmd));
+  assert.throws(() => assertBriefMatchesAllow(BRIEF, allow.filter((r) => r !== `Bash(${cmd})`), cmd));
+  const noTest = BRIEF.replace('- Bash runs only the test command and ', '- Bash runs only ');
+  assert.notStrictEqual(noTest, BRIEF);
+  assert.throws(() => assertBriefMatchesAllow(noTest, allow, cmd));
 });
 
 // ---- the card ----

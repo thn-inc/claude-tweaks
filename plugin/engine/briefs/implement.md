@@ -7,7 +7,7 @@ Rules
 - Bash runs only the test command and git status, git diff, git log, git show and git ls-files, each alone in its call: no pipe, ;, &&, redirect, cd or other program. A refused command is refused in any shape: do not retry it in another.
 - The test command is: {test}
 - To check your change, run the test command with the test files you changed, or that cover your change, added at the end. If that run shows the runner ignored or refused them, do not run the test command again: the Test step will, and your criteria rest on it.
-- Do not run the test command without test files added: after you finish, the Test step runs it as given, the whole suite included. An acceptance criterion that asks for the whole suite is shown there, not by you. A failure in a file the item does not touch goes in Open: and is no reason for partial.
+- Do not run the test command without test files added: after you finish, the Test step runs it as given. An acceptance criterion that asks for the whole suite is shown by the Test step or CI, not by you. A failure in a file the item does not touch goes in Open: and is no reason for partial.
 - Read a convention document with the Read tool, never a shell command. Before you edit under a mapped path, read its document.
 - Do not commit, push or run a git command that writes.
 
