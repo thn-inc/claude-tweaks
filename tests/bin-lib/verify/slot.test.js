@@ -227,3 +227,79 @@ test('holdSlot: index is the slot taken (#5119)', () => {
   h.release();
   assert.ok(fs.existsSync(lockFile(dir, 0)), 'the live holder\'s lock is untouched');
 });
+
+test('#5761 chooseLane: quick when every local check is quick and no full suite runs', () => {
+  assert.strictEqual(chooseLane({ localCheckCount: 1, fullSuiteRuns: false, quick: true }), 'quick');
+  assert.strictEqual(chooseLane({ localCheckCount: 2, fullSuiteRuns: true, quick: true }), 'full');
+  assert.strictEqual(chooseLane({ localCheckCount: 0, fullSuiteRuns: false, quick: true }), null);
+  assert.strictEqual(chooseLane({ localCheckCount: 1, fullSuiteRuns: false }), 'subset', 'quick defaults to false');
+});
+
+// Every wait-log line under `<dir>/waits`, parsed, in file order.
+function waitLines(dir) {
+  const waits = path.join(dir, 'waits');
+  return fs.readdirSync(waits).sort().flatMap((name) => fs.readFileSync(path.join(waits, name), 'utf8').trim().split('\n').map((l) => JSON.parse(l)));
+}
+
+test('#5761 holdSlot: a quick hold locks under quick/ and logs queued/acquired/released with tool verify.js', () => {
+  const dir = tmpSlotDir();
+  const { h } = hold(dir, { lane: 'quick', files: 4 });
+  assert.strictEqual(h.lane, 'quick');
+  assert.ok(fs.existsSync(path.join(dir, 'quick', 'slot-0.lock')));
+  assert.strictEqual(fs.existsSync(lockFile(dir)), false, 'never the full lane');
+  assert.strictEqual(fs.existsSync(path.join(dir, 'subset')), false, 'never the subset lane');
+  h.release();
+  assert.strictEqual(fs.existsSync(path.join(dir, 'quick', 'slot-0.lock')), false);
+  const lines = waitLines(dir);
+  assert.deepStrictEqual(lines.map((l) => l.event), ['queued', 'acquired', 'released']);
+  const [queued, acquired, released] = lines;
+  assert.deepStrictEqual(
+    { lane: queued.lane, files: queued.files, pattern: queued.pattern, tool: queued.tool, limit: queued.limit, pid: queued.pid },
+    { lane: 'quick', files: 4, pattern: false, tool: 'verify.js', limit: 1, pid: process.pid },
+  );
+  for (const l of [acquired, released]) {
+    assert.strictEqual(l.lane, 'quick');
+    assert.strictEqual(l.index, 0);
+    assert.strictEqual(l.queuedAt, queued.queuedAt);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('#5761 holdSlot: files defaults to null on the queued line', () => {
+  const dir = tmpSlotDir();
+  const { h } = hold(dir, { lane: 'subset' });
+  h.release();
+  const [queued] = waitLines(dir);
+  assert.strictEqual(queued.event, 'queued');
+  assert.strictEqual(queued.lane, 'subset');
+  assert.strictEqual(queued.files, null);
+  assert.strictEqual(queued.tool, 'verify.js');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('#5761 holdSlot: a nested hold (CT_TEST_SUITE_SLOT_HELD=1) writes no wait line and creates no waits/', () => {
+  const dir = tmpSlotDir();
+  const { h } = hold(dir, { lane: 'quick', files: 1, env: { CT_TEST_SUITE_SLOT_DIR: dir, CT_TEST_SUITE_SLOT_HELD: '1' } });
+  assert.strictEqual(h, null);
+  assert.strictEqual(fs.existsSync(path.join(dir, 'waits')), false);
+  assert.strictEqual(hold(dir, { lane: null }).h, null);
+  assert.strictEqual(fs.existsSync(path.join(dir, 'waits')), false, 'no lane: no log either');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('#5761 AC12.1: a quick-lane wait prints "verify.js [quick lane]: waiting for a test-suite slot"', () => {
+  const dir = tmpSlotDir();
+  const holder = 424242;
+  const quickLock = path.join(dir, 'quick', 'slot-0.lock');
+  fs.mkdirSync(path.dirname(quickLock), { recursive: true });
+  fs.writeFileSync(quickLock, JSON.stringify({ pid: holder, cwd: '/holder', startedAt: new Date().toISOString() }));
+  const lines = [];
+  const { h } = hold(dir, {
+    lane: 'quick', isAlive: (p) => p === holder, log: (l) => lines.push(l), sleep: () => fs.unlinkSync(quickLock),
+  });
+  assert.strictEqual(lines.length, 1, JSON.stringify(lines));
+  assert.ok(lines[0].startsWith('verify.js [quick lane]: waiting for a test-suite slot'), lines[0]);
+  assert.ok(lines[0].includes(quickLock), lines[0]);
+  h.release();
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -292,7 +292,7 @@ test('a red CI suite with no local retry takes no slot (#5119)', { skip: SKIP },
   assert.strictEqual(fs.existsSync(dir), false, 'no slot was tried for');
 });
 
-test('a red CI suite\'s local flaky retry runs under a held subset-lane slot (#5119)', { skip: SKIP }, async () => {
+test('a red CI suite\'s local flaky retry of 1 file runs under a held quick-lane slot (#5119, #5761)', { skip: SKIP }, async () => {
   const out = path.join(tmpDir(), 'held.txt');
   const r = repoWith({
     declExtra: {
@@ -307,12 +307,44 @@ test('a red CI suite\'s local flaky retry runs under a held subset-lane slot (#5
   const report = reportOf(r);
   assert.deepStrictEqual(report.checks.tests.flakyRetried, ['tests/env.test.js']);
   const { waitedMs, ...retrySlot } = report.checks.tests.retrySlot;
-  assert.deepStrictEqual(retrySlot, { lane: 'subset', index: 0, slots: 1, source: 'default' }, 'the retry hold is recorded on the retried check');
+  assert.deepStrictEqual(retrySlot, { lane: 'quick', index: 0, slots: 1, source: 'default' }, 'the retry hold is recorded on the retried check');
   assert.ok(Number.isInteger(waitedMs), String(waitedMs));
   assert.ok(!('slot' in report), 'report.slot stays the checks hold\'s alone — no local check ran here');
   assert.strictEqual(fs.readFileSync(out, 'utf8'), '1', 'the retry ran with the slot held');
-  assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'subset')), [], 'the subset-lane slot was taken and freed');
-  assert.deepStrictEqual(fs.readdirSync(dir), ['subset'], 'never the full lane');
+  assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'quick')), [], 'the quick-lane slot was taken and freed');
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['quick', 'waits'], 'never the full or subset lane');
+});
+
+// #5761: a CI-answered suite whose CI log fails `n` listed flaky files; the retry passes each.
+async function retryRun(n) {
+  const names = Array.from({ length: n }, (_, i) => `tests/flaky${i}.test.js`);
+  const r = repoWith({
+    extraFiles: Object.fromEntries(names.map((f) => [f, "require('node:test')('flaky', () => { throw new Error('flaky'); });\n"])),
+    declExtra: { flaky: { files: ['tests/flaky*.test.js'] }, retry: { tests: 'node -e 0 {file}' } },
+  });
+  const { env } = fakeGhEnv('red', ciLogOf(r, [...names, 'tests/ok.test.js']));
+  const dir = path.join(tmpDir(), 'slots');
+  const res = await runCli(['--scope', '.claude-tweaks/verify-scope.json', '--integration-branch', r.branch, '--cmd', localMarkerCmd(path.join(tmpDir(), 'm'))], { cwd: r.repo, env: withSlots(env, dir) });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  const report = reportOf(r);
+  assert.deepStrictEqual(report.checks.tests.flakyRetried, names);
+  const queued = fs.readdirSync(path.join(dir, 'waits')).flatMap((name) => fs.readFileSync(path.join(dir, 'waits', name), 'utf8').trim().split('\n').map((l) => JSON.parse(l)))
+    .filter((l) => l.event === 'queued');
+  return { report, dir, queued };
+}
+
+test('#5761 AC10.4: a CI-answered suite\'s retry of 4 files reports retrySlot.lane quick', { skip: SKIP }, async () => {
+  const { report, dir, queued } = await retryRun(4);
+  assert.strictEqual(report.checks.tests.retrySlot.lane, 'quick');
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['quick', 'waits']);
+  assert.deepStrictEqual(queued.map((l) => [l.lane, l.files, l.tool]), [['quick', 4, 'verify.js']]);
+});
+
+test('#5761 AC11.5: a retry of 5 files reports retrySlot.lane subset', { skip: SKIP }, async () => {
+  const { report, dir, queued } = await retryRun(5);
+  assert.strictEqual(report.checks.tests.retrySlot.lane, 'subset');
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['subset', 'waits']);
+  assert.deepStrictEqual(queued.map((l) => [l.lane, l.files, l.tool]), [['subset', 5, 'verify.js']]);
 });
 
 // #5368: a declared suite listed in subsetLaneSuites runs its own command on the subset lane.
@@ -326,7 +358,7 @@ function listedDecl(m, extra = {}, listed = ['journeys']) {
 }
 const LISTED_ARGS = (r, more = []) => ['--scope', '.claude-tweaks/verify-scope.json', '--integration-branch', r.branch, ...more];
 
-test('AC1.1: a CI-answered run whose only local suite is listed takes the subset lane (#5368)', { skip: SKIP }, async () => {
+test('AC1.1: a CI-answered run whose only local suite is listed takes the quick lane (#5368, #5761)', { skip: SKIP }, async () => {
   const m = path.join(tmpDir(), 'm');
   const r = repoWith({ declExtra: listedDecl(m) });
   const { env } = fakeGhEnv('green', ciLogOf(r, ['tests/ok.test.js']));
@@ -334,8 +366,20 @@ test('AC1.1: a CI-answered run whose only local suite is listed takes the subset
   const res = await runCli(LISTED_ARGS(r), { cwd: r.repo, env: withSlots(env, dir) });
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
   assert.ok(fs.existsSync(m), 'journeys ran');
+  assert.strictEqual(reportOf(r).slot.lane, 'quick');
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['quick', 'waits']);
+});
+
+test('#5761 AC11.3: a listed suite beside a types check reports subset', { skip: SKIP }, async () => {
+  const m = path.join(tmpDir(), 'm');
+  const r = repoWith({ declExtra: listedDecl(m) });
+  const { env } = fakeGhEnv('green', ciLogOf(r, ['tests/ok.test.js']));
+  const dir = path.join(tmpDir(), 'slots');
+  const res = await runCli(LISTED_ARGS(r, ['--cmd', `types=${markerCommand(path.join(tmpDir(), 't'))}`]), { cwd: r.repo, env: withSlots(env, dir) });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.ok(fs.existsSync(m), 'journeys ran');
   assert.strictEqual(reportOf(r).slot.lane, 'subset');
-  assert.deepStrictEqual(fs.readdirSync(dir), ['subset']);
+  assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['subset', 'waits']);
 });
 
 test('AC3.1: the same run without subsetLaneSuites takes the full lane (#5368)', { skip: SKIP }, async () => {
@@ -422,7 +466,7 @@ test('a SIGTERM during a CI-failed suite\'s local retry kills the retry and its 
   assert.strictEqual(code, 143);
   assert.ok(goneRetry, `the retry (pid ${retryPid}) was killed, not orphaned`);
   assert.ok(goneGrand, `the retry's grandchild (pid ${grandPid}) was killed with its group, not orphaned`);
-  assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'subset')), [], 'the subset-lane slot is freed');
+  assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'quick')), [], 'the quick-lane slot is freed');
 });
 
 // #5369: scoped runs under localRuns "on-request" — a CI-declared suite never runs on this machine without --local.
