@@ -92,3 +92,4 @@ files:
 ## Origin
 - Created during the build of #6386 (run `2026-12-01T054217-spec-6386`). That build added the Merge station (open, ci, facts, land, clean-up), the questions held items post on the issue, the `/answer` words, hand actions, "main moved" and the one end without a merge.
 - Updated at wrap-up of #6544 (run `2026-12-03T165114-spec-6544`), which keeps an ended item's Build streams: step 5 says an end without a merge copies them to `kept-streams/` before the item's folder is removed.
+- Updated during the build of #6575 (run `2026-12-04T170442-spec-6575`): the `change <note>` bullet says a note that is only the question's own description of the answer, or the `<note>` placeholder, is refused with `change needs a note`.
