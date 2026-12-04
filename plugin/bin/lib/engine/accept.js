@@ -31,7 +31,7 @@ const findings = require('./findings');
 const holds = require('./holds');
 const workspace = require('./workspace');
 const claim = require('./claim');
-const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry } = require('./answers');
+const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies } = require('./answers');
 const { stopped, interruptedEnd, mv, put, endWaits, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -366,10 +366,8 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
     const again = interruptedCarry(s, all, mine, found.map((f) => f.c), [REPLY_ACCEPT.accepted(s.number)]);
     const at = again ? found.findIndex((f) => f.c === again) : found.length - 1;
     const { c, parsed } = found[at];
-    // its one reply is the end's closing comment; older answers were replaced by it, newer ones (only after an interrupted
-    // carry) came after it was answered
-    const superseded = () => { for (const o of found.slice(0, at)) reply(`c${o.c.id}`, REPLY.superseded); };
-    const already = () => { for (const n of found.slice(at + 1)) reply(`c${n.c.id}`, REPLY.already); };
+    // its one reply is the end's closing comment
+    const { superseded, already } = otherReplies(reply, found, at);
     // a take-out answers the question on both of its paths: the revert cut, or the question asked once more, whose id is
     // past every answer of this read, so none of them is read again
     if (parsed.word === 'take-out') return cutRevert(s, cp, { answer: c.id, note: parsed.note, others: () => { superseded(); already(); } });

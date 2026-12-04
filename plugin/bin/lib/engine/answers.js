@@ -211,6 +211,16 @@ function interruptedCarry(s, all, mine, answers, extraCarried = []) {
   return null;
 }
 
+// -> the replies to the other answers of a read, `found` (oldest first) being its answers and `at` the one carried out:
+// `superseded` tells each older one a later answer replaced it, `already` tells each newer one (only after an interrupted
+// carry) that the question was answered.
+function otherReplies(reply, found, at) {
+  return {
+    superseded: () => { for (const o of found.slice(0, at)) reply(`c${o.c.id}`, REPLY.superseded); },
+    already: () => { for (const n of found.slice(at + 1)) reply(`c${n.c.id}`, REPLY.already); },
+  };
+}
+
 // The end of a stop, an answer or a hand action: one move with `decided` and `ending`, then the end every item without a
 // merge has (end.js: its `stopped` event, the closing comment, the pull request closed, `ready` removed, the branch kept).
 // The first move records `ending.eventDue` and the end's own move, which writes `stopped`, drops it: a repeat of the ending
@@ -379,9 +389,7 @@ async function carry(s, cp, { tripBack, materialOf }) {
   const again = interruptedCarry(s, all, mine, found.map((f) => f.c));
   const at = again ? found.findIndex((f) => f.c === again) : found.length - 1;
   const { c, parsed } = found[at];
-  // older answers were replaced by it; newer ones (only after an interrupted carry) came after it was answered
-  const superseded = () => { for (const o of found.slice(0, at)) reply(`c${o.c.id}`, REPLY.superseded); };
-  const already = () => { for (const n of found.slice(at + 1)) reply(`c${n.c.id}`, REPLY.already); };
+  const { superseded, already } = otherReplies(reply, found, at);
   // the reply, and one to each other answer of the same read: posted by the word's own path once its work can no longer
   // fault, before its move
   const replied = () => { reply(`c${c.id}`, REPLY.carried(parsed.word)); superseded(); already(); };
@@ -417,4 +425,4 @@ function lateAnswers(s, cp) {
   if (seen !== null) state.put(s, { lastAnswer: seen });
 }
 
-module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry };
+module.exports = { WORDS, NOTE_MAX, REPLY, parseAnswer, takesLine, whoseWord, answerWaits, carry, handAction, lateAnswers, finishDecided, readComment, answerBatch, engineOf, replier, decidedEvent, interruptedCarry, otherReplies };
