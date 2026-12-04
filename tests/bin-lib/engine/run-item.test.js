@@ -149,6 +149,66 @@ test('admit order: the claim comes before the checkpoint, the checkpoint before 
   assert.strictEqual(admit.issue.title, 'Do a thing');
 });
 
+const holdsMod = require(path.join(LIB, 'engine', 'holds'));
+const oldQuestion = (reason, ask, id) => ({ number: 7, id, login: 'engine-bot', type: 'Bot', body: holdsMod.questionText({ reason, station: 'build', repoName: 'widgets', number: 7, ask, found: ['earlier'], checked: 'earlier', offers: holdsMod.offersFor(reason), pr: null }) });
+const engineQuestions = (w) => w.comments.filter((c) => c.number === 7 && c.body.includes('<!-- engine-question'));
+
+test('AC3.1: an issue admitted again numbers its question after the earlier admission\'s and posts it', async (t) => {
+  const w = world(t);
+  w.comments.push(oldQuestion('ceiling', 1, 10), oldQuestion('third-trip-back', 2, 11));
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  const posted = engineQuestions(w).filter((c) => c.id !== 10 && c.id !== 11);
+  assert.strictEqual(posted.length, 1);
+  assert.ok(posted[0].body.endsWith('<!-- engine-question widgets#7 q3 ceiling -->'), posted[0].body);
+  assert.deepStrictEqual([w.cp().question.id, w.cp().asked], [posted[0].id, 3]);
+  assert.notStrictEqual(w.cp().question.id, 10);
+});
+
+test('AC4.1: an answer to the earlier admission\'s question is not carried out at the new hold', async (t) => {
+  const w = world(t);
+  w.permissions.boss = 'admin';
+  w.comments.push(oldQuestion('ceiling', 1, 10), { number: 7, id: 12, login: 'boss', type: 'User', body: '/answer change read the top part' });
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  await go(w);
+  // the first pass posted exactly one engine question or reply: the new question, numbered after the old q1 (the claim comment is not one)
+  const added = w.comments.filter((c) => c.id !== 10 && c.id !== 12 && (c.body.includes('<!-- engine-question') || c.body.includes('<!-- engine-reply')));
+  assert.strictEqual(added.length, 1, JSON.stringify(added.map((c) => c.body.split('\n').pop())));
+  assert.ok(added[0].body.endsWith('<!-- engine-question widgets#7 q2 ceiling -->'), added[0].body);
+  const before = w.comments.length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  assert.ok(!w.events().some((e) => e.kind === 'decided'));
+  assert.strictEqual(w.comments.length, before, 'no reply to the old answer');
+  assert.strictEqual(w.launches.length, 2, 'no trip back to Build');
+});
+
+test('AC5.1: a first admission writes asked 0 and its first hold is q1', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  let firstAsked;
+  // onTaken runs right after admitPath's first checkpoint.move
+  await go(w, { deps: { onTaken: () => { firstAsked = JSON.parse(readText(path.join(w.itemDir, 'checkpoint.json'))).asked; } } });
+  assert.strictEqual(firstAsked, 0);
+  assertAsked(w, 'ceiling'); // posts q1, cp.asked 1
+});
+
+test('AC6.1: a comments read that fails at admission claims nothing and creates no checkpoint', async (t) => {
+  const w = world(t);
+  // an open repo wait, which admission ends once its read has succeeded: the read comes first, so a failed read leaves it open
+  const scope = `repo:${SLUG}`;
+  events.startWait({ dir: w.dir, scope, event: { kind: 'waiting', repo: SLUG, item: null, reason: 'setup', text: 'a repo wait' }, now: new Date(w.now), account: 'primary' });
+  const before = w.events().length;
+  w.commentReadsDown = true;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'github']);
+  assert.strictEqual(w.blobs.size, 0, 'no claim');
+  assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'checkpoint.json')), false);
+  assert.deepStrictEqual(Object.keys(events.readWaiting(w.dir)), [scope], 'the repo wait is still open: the read comes before endWaits');
+  assert.strictEqual(w.events().length, before, 'nothing written by the failed admission');
+});
+
 test('a claim lost to another run is a refused event with reason claimed and no planned event; a transport failure is one line and no state', async (t) => {
   const w = world(t);
   const lost = await go(w, { deps: { claimIssue: () => ({ ok: false, reason: 'claimed', detail: 'another claim landed first' }) } });
@@ -456,8 +516,9 @@ test('a third trip back whose question cannot be posted or read waits and leaves
     const w = world(t);
     w.queue.push(edit('v1'), edit('v2'), edit('v3'));
     for (let i = 0; i < 3; i++) w.testQueue.push({ result: { outcome: 'failed', output: `not ok ${i}\n` } });
-    w[down] = true;
-    const r = await go(w);
+    // commentReadsDown is set from the moment the item is admitted: admission itself reads the issue's comments (AC6.1) and would fault on a read that is down before it; commentsDown only fails posts, so it is down before admission
+    if (down === 'commentsDown') w[down] = true;
+    const r = await go(w, down === 'commentReadsDown' ? { deps: { onTaken: () => { w[down] = true; } } } : undefined);
     assert.deepStrictEqual([r.end, r.reason], end, down);
     assert.strictEqual(w.cp().engine, null, 'the engine that ran Test is cleared');
     assert.ok(!kinds(w).includes('held'));
