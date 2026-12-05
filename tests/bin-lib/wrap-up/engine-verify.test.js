@@ -301,7 +301,7 @@ test('runVerify returns one row per registered check, each with a valid result',
 // isolate exactly the one check under test, per AC1/AC2's literal wording.
 test('AC1: fixture run-dir with one unexecuted approved action exits 3 naming that check; fixing it exits 0', () => {
   const runId = 'test-ac1-fixture-900';
-  const originalPath = path.join(process.cwd(), '.claude-tweaks', 'pipelines', runId);
+  const originalPath = path.join(makeCleanRepoRoot(), '.claude-tweaks', 'pipelines', runId);
   // Simulate: everything else clean (run-dir-archival deferred to the parent
   // console, so that check doesn't also fail here), but the worktree row was
   // never removed.
@@ -473,7 +473,7 @@ test('#3373 AC1: leave-open run exits 0 when every other check passes', () => {
 
 test('AC2: gh absent renders acceptance-labeling unknown, exit code reflects only checks that ran', () => {
   const runId = 'test-ac2-fixture-900';
-  const originalPath = path.join(process.cwd(), '.claude-tweaks', 'pipelines', runId);
+  const originalPath = path.join(makeCleanRepoRoot(), '.claude-tweaks', 'pipelines', runId);
   fs.mkdirSync(originalPath, { recursive: true });
   writeSpecFile(originalPath, '900', 900);
   writeExpectations(originalPath, { version: 1, memory: [], upstream: [], deferred: ['run-dir-archival'] });
@@ -714,12 +714,13 @@ test('design-caches check does not fail on a TRACKED file matching a cache suffi
 });
 
 test('run-dir-archived check fails when original path still exists', () => {
-  const pipelinesDir = path.join(process.cwd(), '.claude-tweaks', 'pipelines');
+  const repoRoot = makeCleanRepoRoot();
+  const pipelinesDir = path.join(repoRoot, '.claude-tweaks', 'pipelines');
   const runId = 'test-verify-archived-fail-900';
   const originalPath = path.join(pipelinesDir, runId);
   fs.mkdirSync(originalPath, { recursive: true });
   try {
-    const result = runVerify({ runDir: originalPath, base: 'main', deps: { git: () => '', gh: () => '' } });
+    const result = runVerify({ runDir: originalPath, base: 'main', repoRoot, deps: { git: () => '', gh: () => '' } });
     const row = result.rows.find((r) => r.check === 'run-dir-archived');
     assert.strictEqual(row.result, 'fail');
   } finally {
@@ -729,12 +730,13 @@ test('run-dir-archived check fails when original path still exists', () => {
 
 test('run-dir-archived check passes when original gone and archive exists with no work/ dir', () => {
   const runId = 'test-verify-archived-pass-900';
-  const archivePath = path.join(process.cwd(), '.claude-tweaks', 'pipelines', 'archive', runId);
+  const repoRoot = makeCleanRepoRoot();
+  const archivePath = path.join(repoRoot, '.claude-tweaks', 'pipelines', 'archive', runId);
   fs.mkdirSync(archivePath, { recursive: true });
   try {
     const result = runVerify({
-      runDir: path.join(process.cwd(), '.claude-tweaks', 'pipelines', runId),
-      base: 'main', deps: { git: () => '', gh: () => '' },
+      runDir: path.join(repoRoot, '.claude-tweaks', 'pipelines', runId),
+      base: 'main', repoRoot, deps: { git: () => '', gh: () => '' },
     });
     const row = result.rows.find((r) => r.check === 'run-dir-archived');
     assert.strictEqual(row.result, 'pass');
@@ -3675,14 +3677,15 @@ test('worktree-removed check skips when deferred set includes worktree', () => {
 
 test('design-caches check skips when deferred set includes design-caches', () => {
   const runDir = makeTmpDir('verify-deferred-designcaches-');
-  const cacheDir = path.join(process.cwd(), 'docs', 'plans');
+  const cwd = makeCleanRepoRoot();
+  const cacheDir = path.join(cwd, 'docs', 'plans');
   fs.mkdirSync(cacheDir, { recursive: true });
   const slug = path.basename(runDir);
   const strayCache = path.join(cacheDir, `${slug}-audit.json`);
   fs.writeFileSync(strayCache, '{}');
   writeExpectations(runDir, { version: 1, memory: [], upstream: [], deferred: ['design-caches'] });
   try {
-    const result = runVerify({ runDir, base: 'main', deps: { git: () => '', gh: () => '' } });
+    const result = runVerify({ runDir, base: 'main', cwd, deps: { git: () => '', gh: () => '' } });
     const row = result.rows.find((r) => r.check === 'design-caches');
     assert.strictEqual(row.result, 'skip');
     assert.match(row.detail, /deferred to parent console/);
