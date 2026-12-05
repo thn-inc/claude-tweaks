@@ -25,6 +25,7 @@
     { "match": "tools/run-tests.js", "suites": "*", "static": true },
     { "match": "tools/test-impact/**", "suites": "*", "static": true },
     { "match": "plugin/**", "impact": true, "suites": "*", "static": true },
+    { "match": "tests/**/*.macos.test.js", "suites": ["macos"], "static": true },
     { "match": "tests/**", "impact": true, "suites": "*", "static": true },
     { "match": "tools/**", "impact": true, "suites": "*", "static": true },
     { "match": ".claude/**", "impact": true, "suites": "*", "static": true },

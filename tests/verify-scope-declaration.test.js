@@ -58,6 +58,10 @@ test('this repo declares its own verify scope and it passes readDeclaration (#19
       assert.deepStrictEqual(rule.suites, ['journeys'], 'docs/journeys/** maps to the journeys suite only');
       continue;
     }
+    if (rule.match === 'tests/**/*.macos.test.js') {
+      assert.deepStrictEqual(rule.suites, ['macos'], 'a macOS-only test file maps to the macos suite only (#6643)');
+      continue;
+    }
     if (rule.impact === true) continue;
     assert.ok(rule.suites === '*' || (Array.isArray(rule.suites) && rule.suites.length === 0), `rule ${rule.match} must be "*" or []`);
   }
@@ -67,6 +71,7 @@ test('this repo declares its own verify scope and it passes readDeclaration (#19
   const EVERY_SUITE = ['tools/run-tests.js', 'tools/test-impact/**'];
   for (const rule of r.decl.rules) {
     if (!/^(plugin|tests|tools)\//.test(rule.match)) continue;
+    if (rule.match === 'tests/**/*.macos.test.js') continue; // #6643: its own macos rule, pinned above
     if (EVERY_SUITE.includes(rule.match)) assert.strictEqual(rule.suites, '*', `${rule.match} must map to every suite`);
     else assert.strictEqual(rule.impact, true, `${rule.match} must be an impact rule`);
   }
@@ -332,6 +337,14 @@ test('a journey-only delta runs only the journeys suite; a mixed delta stays ful
   assert.strictEqual(pluginAndJourney.mode, 'scoped');
   assert.deepStrictEqual(pluginAndJourney.suites, ['journeys', 'tests']);
   assert.strictEqual(sel(['docs/journeys/a.md', 'tools/run-tests.js']).mode, 'full');
+  // #6643: a changed macOS-only test file selects the macos suite (and only it); a journey-only delta does not.
+  for (const f of ['tests/lib.macos.test.js', 'tests/bin-lib/engine/worker.macos.test.js']) {
+    const r = sel([f]);
+    assert.strictEqual(r.mode, 'scoped', f);
+    assert.deepStrictEqual(r.suites, ['macos'], f);
+    assert.deepStrictEqual(r.unmatched, [], f);
+  }
+  assert.ok(!journeyOnly.suites.includes('macos'));
   const files = decl.checks.tests.journeys.split(/\s+/).filter((t) => t.startsWith('tests/'));
   assert.ok(files.length > 0, 'journeys suite names no test files');
   for (const f of files) assert.ok(fs.existsSync(path.join(REPO_ROOT, f)), `journeys suite names a missing file: ${f}`);
