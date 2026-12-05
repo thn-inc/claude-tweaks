@@ -143,6 +143,11 @@ test('the runner maps a spawn error to status 1 with its message, in both modes'
   });
 });
 
+test('the runner carries a spawn error code as errorCode', () => {
+  const spawn = () => ({ error: Object.assign(new Error('spawn docker ENOENT'), { code: 'ENOENT' }), status: null });
+  assert.deepStrictEqual(makeDocker(spawn)(['info']), { status: 1, stdout: '', stderr: 'spawn docker ENOENT', errorCode: 'ENOENT' });
+});
+
 test('the runner maps a null status (killed child) to 1', () => {
   assert.strictEqual(makeDocker(() => ({ status: null, stdout: '', stderr: '' }))(['info']).status, 1);
 });

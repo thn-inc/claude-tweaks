@@ -366,13 +366,14 @@ function collector() {
 
 // Records every docker call into `events` ("docker:<args>"); `inspectOk` makes `image inspect` succeed,
 // `images` is the listing `docker images` prints, `buildStatus` the build's status.
-function fakeDocker(events, { inspectOk = false, images = '', buildStatus = 0 } = {}) {
+function fakeDocker(events, { inspectOk = false, images = '', buildStatus = 0, onBuild = null, imagesResult = null } = {}) {
   const calls = [];
   const docker = (args, opts) => {
     calls.push({ args, opts });
     events.push(`docker:${args.join(' ')}`);
-    if (args[0] === 'images') return { status: 0, stdout: images, stderr: '' };
+    if (args[0] === 'images') return imagesResult || { status: 0, stdout: images, stderr: '' };
     if (args[0] === 'image') return { status: inspectOk ? 0 : 1, stdout: '', stderr: inspectOk ? '' : 'No such image' };
+    if (args[0] === 'build' && onBuild) onBuild();
     if (args[0] === 'build') return { status: buildStatus, stdout: '', stderr: buildStatus ? 'boom' : '' };
     return { status: 0, stdout: '', stderr: '' };
   };
@@ -425,16 +426,15 @@ async function runWith(argv, { co = makeCheckout(), over = {}, docker: dockerOpt
   const docker = fakeDocker(events, dockerOpts);
   const spawnRun = fakeSpawnRun(events, spawnOpts);
   const slot = recordingSlot(events);
-  const stdout = collector();
   const stderr = collector();
   let t = 0;
   const deps = {
     docker, git: co.git, cwd: co.root, env: { CT_TEST_SUITE_SLOT_DIR: scratchDir('ct run slots '), ...env }, platform: 'linux',
-    pid: PID, now: () => (t += 2500), isAlive: (p) => p === LIVE_PID || p === PID, stdout, stderr, spawnRun, slot,
+    pid: PID, now: () => (t += 2500), isAlive: (p) => p === LIVE_PID || p === PID, stderr, spawnRun, slot,
     proc: new EventEmitter(), ...over,
   };
   const code = await run(argv, deps);
-  return { code, events, docker, spawnRun, slot, stdout, stderr, co, deps, lines: stderr.text().split('\n').filter(Boolean) };
+  return { code, events, docker, spawnRun, slot, stderr, co, deps, lines: stderr.text().split('\n').filter(Boolean) };
 }
 
 const tagFor = (co) => `ct-tests-run:${co.hash}-${PID}`;
@@ -445,17 +445,6 @@ test("AC3.1: run prints the two image lines in order on standard error and exits
   assert.strictEqual(r.code, 3);
   assert.strictEqual(r.lines[0], `image      built from this worktree's tools/test-container/ (${r.co.hash}), 2.5s`);
   assert.strictEqual(r.lines[r.lines.length - 1], `image      ${r.co.hash} removed`);
-});
-
-test('run writes nothing of its own to standard output', async () => {
-  const built = await runWith(['run', 'tests/a.test.js'], { spawn: { chunks: ['out\n'] } });
-  assert.strictEqual(built.stdout.text(), '');
-  const loaded = await runWith(['run', 'tests/a.test.js'], { docker: { inspectOk: true } });
-  assert.strictEqual(loaded.stdout.text(), '');
-  const usage = await runWith(['run']);
-  assert.strictEqual(usage.stdout.text(), '');
-  const outside = await runWith(['run', 'tests/a.test.js'], { over: { git: (args) => (args.includes('--git-common-dir') ? path.join(makeCheckout().main, '.git') : makeCheckout().root) } });
-  assert.strictEqual(outside.stdout.text(), '');
 });
 
 test('AC3.2: run removes its image after the container exits, also when the container fails', async () => {
@@ -522,7 +511,6 @@ test('usage errors exit 2 and build nothing', async () => {
     const r = await runWith(argv);
     assert.strictEqual(r.code, 2, JSON.stringify(argv));
     assert.ok(r.lines.length >= 1, `no usage message for ${JSON.stringify(argv)}`);
-    assert.strictEqual(r.stdout.text(), '');
     assert.deepStrictEqual(r.docker.calls, [], JSON.stringify(argv));
     assert.deepStrictEqual(r.spawnRun.spawns, []);
   }
@@ -616,7 +604,7 @@ test('on darwin the real slot is held while the container runs and gone afterwar
   const stderr = collector();
   const code = await run(['run', 'tests/a.test.js'], {
     docker: fakeDocker(events), git: co.git, cwd: co.root, env: { CT_TEST_SUITE_SLOT_DIR: slotDir }, platform: 'darwin', pid: process.pid,
-    now: Date.now, isAlive: () => true, stdout: collector(), stderr, proc: new EventEmitter(),
+    now: Date.now, isAlive: () => true, stderr, proc: new EventEmitter(),
     spawnRun: fakeSpawnRun(events, { before: () => { during = locks(); } }),
   });
   assert.strictEqual(code, 0);
@@ -699,6 +687,50 @@ test('SIGINT exits 130', async () => {
   assert.deepStrictEqual(r.spawnRun.spawns[0].child.kills, ['SIGINT']);
 });
 
+test('a SIGTERM during the build starts no container, removes the image, releases the slot and exits 143', async () => {
+  const proc = new EventEmitter();
+  const r = await runWith(['run', 'tests/a.test.js'], { over: { proc, platform: 'darwin' }, docker: { onBuild: () => proc.emit('SIGTERM') } });
+  assert.strictEqual(r.code, 143);
+  assert.deepStrictEqual(r.spawnRun.spawns, []);
+  assert.deepStrictEqual(dockerCalls(r, 'rmi').map((c) => c.args), [['rmi', tagFor(r.co)]]);
+  assert.strictEqual(r.lines[r.lines.length - 1], `image      ${r.co.hash} removed`);
+  assert.strictEqual(r.events[r.events.length - 1], 'release');
+  assert.strictEqual(proc.listenerCount('SIGTERM'), 0);
+  assert.strictEqual(proc.listenerCount('SIGINT'), 0);
+});
+
+test('a SIGINT during the build exits 130 without starting a container', async () => {
+  const proc = new EventEmitter();
+  const r = await runWith(['run', 'tests/a.test.js'], { over: { proc }, docker: { onBuild: () => proc.emit('SIGINT') } });
+  assert.strictEqual(r.code, 130);
+  assert.deepStrictEqual(r.spawnRun.spawns, []);
+  assert.deepStrictEqual(dockerCalls(r, 'rmi').map((c) => c.args), [['rmi', tagFor(r.co)]]);
+});
+
+test('the signal handlers are removed on every return path', async () => {
+  const proc = new EventEmitter();
+  await runWith(['run', 'tests/a.test.js'], { over: { proc } });
+  await runWith(['run', 'tests/a.test.js'], { over: { proc }, docker: { buildStatus: 1 } });
+  await runWith(['run', 'tests/a.test.js'], { over: { proc }, docker: { inspectOk: true } });
+  assert.strictEqual(proc.listenerCount('SIGTERM') + proc.listenerCount('SIGINT'), 0);
+});
+
+test('a comma or double quote in the main checkout path CSV-quotes the mount fields; any other path is left as is', () => {
+  const mount = (main) => { const a = dockerRunArgs({ main, root: main, tag: 't', env: {}, operands: [] }); return a[a.indexOf('--mount') + 1]; };
+  assert.strictEqual(mount('/a b/c'), 'type=bind,src=/a b/c,dst=/a b/c,readonly');
+  assert.strictEqual(mount('/a,b'), 'type=bind,"src=/a,b","dst=/a,b",readonly');
+  assert.strictEqual(mount('/a"b'), 'type=bind,"src=/a""b","dst=/a""b",readonly');
+});
+
+test('with Docker not installed run says so once, builds nothing and exits 1', async () => {
+  const r = await runWith(['run', 'tests/a.test.js'], { over: { platform: 'darwin' }, docker: { imagesResult: { status: 1, stdout: '', stderr: 'spawn docker ENOENT', errorCode: 'ENOENT' } } });
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(r.lines, ['test-container.js: docker is not installed or not on PATH — nothing run']);
+  assert.deepStrictEqual(dockerCalls(r, 'build'), []);
+  assert.deepStrictEqual(r.spawnRun.spawns, []);
+  assert.strictEqual(r.events[r.events.length - 1], 'release');
+});
+
 // The real-process pair: the real CLI over a fake `docker` executable.
 
 const FAKE_DOCKER_SKIP = STUB_SKIP && `${STUB_SKIP_REASON} (and stdin pipes and SIGKILL are POSIX behavior)`;
@@ -734,11 +766,16 @@ test('a run started with standard input from /dev/null completes with exit 0 and
   const { child, files } = startRun(fake, { FAKE_DOCKER_RUN_MS: '1500' }, ['ignore', 'pipe', 'pipe']);
   let stderr = '';
   child.stderr.on('data', (d) => { stderr += d; });
-  child.stdout.resume();
+  let stdout = '';
+  child.stdout.on('data', (d) => { stdout += d; });
   const code = await new Promise((resolve) => child.on('close', resolve));
   fake.remove();
   assert.strictEqual(code, 0, stderr);
   assert.strictEqual(fs.readFileSync(files.result, 'utf8'), 'timeout');
+  // The fake build writes `fake-build-stdout` to its stdout and the fake container writes nothing, so a run that
+  // printed anything itself, or captured the build instead of streaming it to stderr, shows here.
+  assert.strictEqual(stdout, '');
+  assert.match(stderr, /fake-build-stdout/);
   assert.match(stderr, /image {6}built from this worktree's tools\/test-container\//);
   assert.match(stderr, /image {6}[0-9a-f]{64} removed/);
 });

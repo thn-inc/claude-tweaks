@@ -43,12 +43,19 @@ function parseArgs(argv) {
 }
 
 // The `docker run` argv. Elements, never a joined string, so a space in a path survives.
+// Docker parses --mount as CSV: a field holding a comma or a double quote is quoted, with the quote doubled.
+function mountSpec(main) {
+  if (!/[",]/.test(main)) return `type=bind,src=${main},dst=${main},readonly`;
+  const field = (s) => `"${s.replace(/"/g, '""')}"`;
+  return `type=bind,${field(`src=${main}`)},${field(`dst=${main}`)},readonly`;
+}
+
 function dockerRunArgs({ main, root, tag, env, operands }) {
   const envArgs = [];
   for (const name of PASS_ENV) if (env[name] !== undefined) envArgs.push('-e', name);
   return [
     'run', '--rm', '-i', '--init',
-    '--mount', `type=bind,src=${main},dst=${main},readonly`,
+    '--mount', mountSpec(main),
     '-w', root, '-e', 'CT_TEST_IN_CONTAINER=1', ...envArgs,
     tag, 'node', path.join(root, 'tools', 'test-container', 'entry.js'), ...operands,
   ];
@@ -87,27 +94,21 @@ function lineForwarder(stderr) {
 
 // Starts the Docker client with a standard-input pipe of its own that is held open, never written to and
 // never ended: it closes only when this process dies, which the client forwards to the entry as
-// end-of-input. Resolves to the client's exit code, or 128+n for a signal run forwarded.
-function runClient(d, args) {
+// end-of-input. `stop` is run()'s one record of a stop signal: a signal that arrives while the client runs is
+// forwarded to it. Resolves to the client's exit code, or 130/143 when a stop signal arrived.
+function runClient(d, args, stop) {
   return new Promise((resolve) => {
     const forwarder = lineForwarder(d.stderr);
-    let forwarded = null;
-    let child = null;
     let settled = false;
-    const signals = Object.keys(SIGNAL_EXIT);
-    const handlers = new Map(signals.map((sig) => [sig, () => {
-      forwarded = sig;
-      if (child) child.kill(sig);
-    }]));
-    for (const [sig, fn] of handlers) d.proc.on(sig, fn);
     const settle = (code) => {
       if (settled) return;
       settled = true;
-      for (const [sig, fn] of handlers) d.proc.off(sig, fn);
+      stop.child = null;
       forwarder.flush();
-      resolve(forwarded ? SIGNAL_EXIT[forwarded] : code);
+      resolve(stop.signal ? SIGNAL_EXIT[stop.signal] : code);
     };
-    child = d.spawnRun('docker', args, { stdio: ['pipe', 'inherit', 'pipe'], env: d.env, windowsHide: true });
+    const child = d.spawnRun('docker', args, { stdio: ['pipe', 'inherit', 'pipe'], env: d.env, windowsHide: true });
+    stop.child = child;
     if (child.stdin) child.stdin.on('error', () => {});
     child.stderr.on('data', (chunk) => forwarder.push(chunk));
     child.on('error', (err) => {
@@ -155,6 +156,8 @@ async function run(argv, deps = {}) {
   let tag = null;
   let hash = null;
   let built = false;
+  const stop = { signal: null, child: null };
+  let handlers = null;
   try {
     if (d.platform === 'darwin' && d.env.CT_TEST_SUITE_SLOT_HELD !== '1') {
       // The lane a host run of the same operands would take: file operands name a subset, flags a full run.
@@ -179,8 +182,22 @@ async function run(argv, deps = {}) {
       });
     }
 
+    // From here a stop signal is recorded (and forwarded to the container client once it runs) instead of
+    // killing this process mid-cleanup. Node cannot run a handler during the synchronous build, so the flag
+    // is read after a turn of the event loop. While waiting for a slot nothing is held yet, so the default
+    // action is right there.
+    handlers = Object.keys(SIGNAL_EXIT).map((sig) => [sig, () => {
+      stop.signal = sig;
+      if (stop.child) stop.child.kill(sig);
+    }]);
+    for (const [sig, fn] of handlers) d.proc.on(sig, fn);
+
     // Images an earlier run left (it was killed before its own cleanup): tagged with a pid no longer alive.
     const listing = d.docker(['images', '--format', '{{.Repository}}:{{.Tag}}', RUN_REPO]);
+    if (listing.errorCode === 'ENOENT') {
+      say(`${LABEL}: docker is not installed or not on PATH — nothing run`);
+      return 1;
+    }
     if (listing.status !== 0) {
       say(`${LABEL}: could not list earlier images (${oneLine(listing.stderr)}) — stale ones stay`);
     } else {
@@ -204,6 +221,11 @@ async function run(argv, deps = {}) {
         build(imageDir, tag, { docker: d.docker });
       } catch (err) {
         say(`${LABEL}: ${err.message.trimEnd()}`);
+        // A build cut off by a stop signal may still have tagged the image: the finally tries to remove it.
+        if (stop.signal) {
+          built = true;
+          return SIGNAL_EXIT[stop.signal];
+        }
         tag = null;
         return 1;
       }
@@ -211,13 +233,16 @@ async function run(argv, deps = {}) {
       say(`image      built from this worktree's tools/test-container/ (${hash}), ${((d.now() - t0) / 1000).toFixed(1)}s`);
     }
 
-    return await runClient(d, dockerRunArgs({ main, root, tag, env: d.env, operands: parsed.operands }));
+    await new Promise((resolve) => setImmediate(resolve));
+    if (stop.signal) return SIGNAL_EXIT[stop.signal];
+    return await runClient(d, dockerRunArgs({ main, root, tag, env: d.env, operands: parsed.operands }), stop);
   } finally {
     if (built) {
       const rm = d.docker(['rmi', tag]);
       say(rm.status === 0 ? `image      ${hash} removed` : `image      ${hash} could not be removed: ${oneLine(rm.stderr)}`);
     }
     if (lockPath) d.slot.releaseSlot(lockPath, d.pid, { waitLog });
+    if (handlers) for (const [sig, fn] of handlers) d.proc.off(sig, fn);
   }
 }
 

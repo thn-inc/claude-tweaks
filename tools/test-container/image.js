@@ -70,7 +70,10 @@ function makeDocker(spawn = spawnSync) {
           encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 2], ...spawnOpts,
         })
       : spawn('docker', args, { encoding: 'utf8', windowsHide: true, maxBuffer: CAPTURE_MAX_BUFFER, ...spawnOpts });
-    if (r.error) return { status: 1, stdout: '', stderr: String(r.error.message) };
+    if (r.error) {
+      const failed = { status: 1, stdout: '', stderr: String(r.error.message) };
+      return r.error.code ? { ...failed, errorCode: r.error.code } : failed;
+    }
     const status = r.status === null || r.status === undefined ? 1 : r.status;
     if (streamToStderr) return { status, stdout: '', stderr: r.stdout || '' };
     return { status, stdout: r.stdout || '', stderr: r.stderr || '' };
