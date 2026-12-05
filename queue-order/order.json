@@ -1,11 +1,86 @@
 {
-  "computedAt": "2026-11-30T18:20:48.467Z",
+  "computedAt": "2026-12-05T09:43:22.777Z",
   "runId": null,
   "freshnessSignal": {
     "issues": [
       {
-        "number": 6404,
-        "updatedAt": "2026-11-30T06:20:25Z",
+        "number": 6641,
+        "updatedAt": "2026-12-05T09:40:15Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6640,
+        "updatedAt": "2026-12-05T09:40:08Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6639,
+        "updatedAt": "2026-12-05T09:40:00Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6638,
+        "updatedAt": "2026-12-05T09:39:52Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6637,
+        "updatedAt": "2026-12-05T09:39:45Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6636,
+        "updatedAt": "2026-12-05T09:39:38Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6635,
+        "updatedAt": "2026-12-05T09:39:31Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6634,
+        "updatedAt": "2026-12-05T09:39:24Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6633,
+        "updatedAt": "2026-12-05T09:39:16Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6632,
+        "updatedAt": "2026-12-05T09:39:09Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6631,
+        "updatedAt": "2026-12-05T09:39:02Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6630,
+        "updatedAt": "2026-12-05T09:38:54Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6629,
+        "updatedAt": "2026-12-05T09:38:46Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6628,
+        "updatedAt": "2026-12-05T09:38:38Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6627,
+        "updatedAt": "2026-12-05T09:38:31Z",
+        "state": "OPEN"
+      },
+      {
+        "number": 6626,
+        "updatedAt": "2026-12-05T09:38:24Z",
         "state": "OPEN"
       },
       {
@@ -395,7 +470,7 @@
       },
       {
         "number": 4353,
-        "updatedAt": "2026-11-30T13:38:13Z",
+        "updatedAt": "2026-11-30T20:19:36Z",
         "state": "OPEN"
       },
       {
@@ -436,11 +511,6 @@
       {
         "number": 4283,
         "updatedAt": "2026-11-03T08:34:14Z",
-        "state": "OPEN"
-      },
-      {
-        "number": 4271,
-        "updatedAt": "2026-10-30T13:46:47Z",
         "state": "OPEN"
       },
       {
@@ -550,7 +620,7 @@
       },
       {
         "number": 2724,
-        "updatedAt": "2026-11-30T06:22:05Z",
+        "updatedAt": "2026-12-04T17:05:30Z",
         "state": "OPEN"
       }
     ]
@@ -558,20 +628,14 @@
   "groups": [
     [
       {
-        "body": "Surface: backend\nRisk-flags: none\n\n## Overview\n\nBefore `/claude-tweaks:specify` creates the first record of an approved order, compare every row of the order's blockers table with the parts as they are about to be filed: their drafted bodies, their key files and their risk. A row that looks wrong, and every pair built side by side that involves a high-risk part, goes to the maintainer in one batched question. Nothing is changed by the check itself.\n\nWhy: a blocker's kind is judged at step 8, when a part is a name, a size and a repository. The facts that prove or disprove it (which files each part touches, what it calls) exist only once filing has drafted the bodies. A wrong `interface` or a wrongly loosened `overlap` means two builds that collide; a wrong `code` means a serial build nobody needed. The moment before the first record is created is the only one at which a blocker can still go back for a new approval without leaving filed records behind.\n\n**Complexity:** Medium\n**Estimated tasks:** 5\n\n## Non-Goals\n\n- No change to the blockers table, the parts check or step 8: the first part of this order (\"Write a blockers table at design step 8 and show the order's longest chain\") owns them.\n- No blocker is added, removed or re-kinded by this check. A change always goes through a new approval, as today.\n- No check on an order whose folder has no blockers table, and none on a decomposition from a plain design doc.\n- No comparison of bodies with the storyboard: that is #6399.\n\n## Prerequisites\n\nBlocked by the part \"Write a blockers table at design step 8 and show the order's longest chain\" (#6403): this part reads the blockers table through the parser and the `check-approval` rows that part adds (kind: code). The parser lives in `plugin/bin/lib/design-session/parts.js`, and a parsed row is `{part, other, kind, blocks, why, needs}` with `part` the later row of the parts table and `other` the earlier (that part's Data / API Surface states it).\n\nBuilt beside #6399 (\"Check each filed part against the design session's storyboard\"): both add to the filing of approved parts (`plugin/skills/design/step-10-file.md`'s `## Filing` lines and `plugin/bin/design-session.js`'s verbs), and both only add. Neither waits for the other. Whichever is built second adds its line beside the other's and puts its question in the same batched question.\n\n## Current State\n\n- `plugin/skills/specify/decomposition-mode.md`, Step 1 `### Approved parts list (checked first)`: on an approved design folder, \"no gate changes an approved part\". A step whose outcome would add or remove a blocker stops before that part's record is created and asks `Keep the part as approved (Recommended)` / `Change it — the design goes back for a new approval`; with no human reachable the question is staged.\n- The same file, `### Implicit Dependency Detection`: `groupByFileOverlap` (`plugin/bin/lib/issues/grouping.js`) runs over every new unit's key files and every open record's. On an approved list a flagged link that the part's own blockers do not carry is asked about, one part at a time.\n- `plugin/skills/specify/record-creation-subissues.md`: each unit's `risk` is judged in the per-unit create loop, and the risk-flags pre-pass already drafts every unit's body before the first create.\n- `plugin/skills/design/step-10-file.md` writes `## Filing` with `Status:` and one `Parent:` line per repository.\n- After the first part of this order: `## Parts` may hold a blockers table (`Part | Other part | Kind | Blocks | Why | Needs`), and `check-approval`'s `filing.file` entries carry each part's rows.\n- Nothing compares a blocker with the parts' key files today, and a pair approved as built side by side would be asked about again by the overlap detection.\n\n## Deliverables\n\n- [ ] A pure function (suggested `plugin/bin/lib/design-session/blocker-check.js`) that takes the blockers rows and, per part, its key files (path and whether the part creates or changes the file), its body text and its risk, and returns the flags, each naming its row, its kind of flag and its evidence:\n  - `collide`: a `Blocks: no` row whose two parts share a key file that the row's `Needs` does not name, or where one part changes a file the other creates;\n  - `maybe-code`: an `interface` row with `Blocks: yes` whose later part changes a file the earlier part creates;\n  - `maybe-loose`: a `code` row whose later part's key files and body name no file the earlier part creates or changes;\n  - `no-overlap`: an `overlap` row whose two parts share no key file;\n  - `high-risk-beside`: a `Blocks: no` row in which either part is `risk:high`, always listed, whatever else the row shows.\n- [ ] A `design-session.js` verb (suggested `check-blockers --folder {folder} --units {file}`) that reads the folder's blockers table and a JSON file of the drafted units and prints the flags. It exits 0 when it ran, flags or none, 1 when the folder has no blockers table (with that reason), and 2 on a usage error.\n- [ ] `decomposition-mode.md`: on an approved parts list whose folder has a blockers table, every unit's body, key files and risk are drafted before the first record is created, the verb runs once, and its flags go to the maintainer in one batched `AskUserQuestion` before any record is written. Keeping the approved blockers is the recommended answer. Choosing a change takes the existing no-gate stop: decomposition stops and names `/claude-tweaks:design {argument}`. With no human reachable the question is staged and the parts concerned are created without `ready`, as the existing rule says. The parts concerned are both parts of every row flagged `collide`, `maybe-code`, `maybe-loose` or `no-overlap`, and both parts of every `high-risk-beside` row: a high-risk part built side by side is held without `ready` until the maintainer has answered. Every other part is created as usual. The answer is one keep-or-change for the whole batch. A change writes the `## Filing` line below with `changed`, creates no record, and stops as above; the check runs again on the re-approved order.\n- [ ] The same file's overlap detection, on an approved list with a blockers table: a pair that a row already carries (a `yes` row, or a `no` row with its `Needs`) is not asked about again. A pair no row carries joins the same batched question.\n- [ ] `step-10-file.md`: `## Filing` gains one line recording the check (rows checked, rows flagged, and the answer: kept, changed or staged), added beside the existing lines.\n- [ ] A folder with no blockers table skips the check with one line saying so, and decomposition runs as it does today.\n\n## Acceptance Criteria\n\n1. Each of the five flags has a test with a fixture that raises it and a fixture that does not (ten tests).\n2. A `Blocks: no` row whose `Needs` names the one file the two parts share raises no `collide` flag; the same row with that file missing from `Needs` raises it.\n3. A `Blocks: no` row with a `risk:high` part on either side is listed as `high-risk-beside` even when no other flag applies.\n4. `check-blockers` on a folder with no blockers table exits 1 with a reason saying the folder has none, and writes nothing.\n5. `check-blockers` writes nothing to `design.md` and makes no network call (a test runs it with a file system stub that fails on any write).\n6. `decomposition-mode.md` says the check runs after every unit's body, key files and risk are drafted and before the first record is created, that its flags are asked in one batched question, and that a pair the blockers table carries is not asked about again by the overlap detection, and that with no human reachable both parts of every flagged row, a `high-risk-beside` row included, are created without `ready`. A prose test pins a phrase of each.\n7. `step-10-file.md` names the new `## Filing` line, and `design-session.js status` still reads a `## Filing` section that carries it (a test with a fixture folder).\n8. On an approved list with a blockers table, a pair carried by a row is not asked about by the overlap detection and a pair no row carries still is (a fixture with one of each).\n9. `npm test -- --full` passes.\n\n## Release Note\n\nAdded a check that compares each blocker between an order's parts with the parts about to be filed, and asks once about any that look wrong before a record is created.\n\n## Technical Approach\n\nThe comparison is code, because it is exact work over file lists. What to do about a flag is the maintainer's: the check only lists, and the existing rule for approved parts decides what an answer does. The check sits before the first create because filing never files a part twice, so a blocker changed after that point would never reach the filed records.\n\n### Data / API Surface\n\n- Units file: `[{name, risk, body, keyFiles: [{path, change}]}]`, `change` being `new` or `modify`, the two words a `### Key Files` bullet already uses.\n- Flag: `{part, other, kind, blocks, flag, evidence}`.\n\n### Key Files\n\n- `plugin/bin/lib/design-session/blocker-check.js` — new: the comparison\n- `plugin/bin/design-session.js` — modify: the `check-blockers` verb\n- `plugin/skills/specify/decomposition-mode.md` — modify: when the check runs, the batched question, what the overlap detection skips\n- `plugin/skills/design/step-10-file.md` — modify: the `## Filing` line\n- `tests/bin-lib/design-session/blocker-check.test.js` — new\n- `tests/bin-lib/design-session/cli.test.js` — modify: the verb\n\n## Gotchas\n\n- The check never changes a blocker and never clears `ready` by itself: both follow from the answer, through the rule `decomposition-mode.md` already has for approved parts.\n- A `### Key Files` bullet's first backticked span is the path; `extractKeyFilesSection` in `plugin/bin/lib/issues/grouping.js` already reads it. Reuse it, and read `new` or `modify` from the text after the dash; a bullet that says neither counts as `modify`.\n- Directory entries (a path ending in `/`) are ignored for overlap, as `groupByFileOverlap` ignores them.\n- \"Names in `Needs`\" is a plain text test: the shared file's path, or its base name, appears in the row's `Needs` cell. A check that flags too often is acceptable, since a flag only asks.\n- Risk is judged per unit inside the create loop today; on this path it must be judged for every unit before the first create, without changing what is judged.\n- One batched question: follow `docs/skill-authoring.md`'s rules for a multi-item decision (a batch table, then one question).\n- Read `docs/skill-authoring.md` before editing the two skill files, and check `decomposition-mode.md`'s size against the read-limit rail before adding to it; the first part of this order adds to the same file, in another section.\n- Verified at specify: `status.js` maps step 10 to the `## Filing` section and reads its `Status:` line with a line-by-line, whitespace-tolerant regex (`notes.js`'s `STATUS_RE`), so a further line in that section is ignored by the previous release too; AC 7 pins it with a fixture.\n- Risk is judged per unit from the unit's own Deliverables and Acceptance Criteria (`record-creation-subissues.md`'s Scoring), with no input carried from an earlier create, so judging every unit before the first create changes nothing that is judged.\n- Flag edge cases: one row may raise several flags, each listed. A part with no key files raises no file-based flag (there is nothing to compare) and is named in the output so the question can say so. \"Names a file\" in `maybe-loose` is the same plain text test as `Needs` (the path or its base name appears in the body or key files); a missed collision is the error this check exists to prevent, so a loose match that over-flags is the accepted direction.\n- Pair matching is by the unordered pair of part names; a row naming a part with no drafted unit (filed by another repository's run) is skipped and named in the output. A `--units` file that is not valid JSON or lacks a field exits 2 with the field named.\n- Batch table shape: this part defines it; #6399, when built second, adds its rows to the same table and question.\n- This repository is public: no fixture or test names a local path, an account or a person.\n\n## Decision Rationale\n\nSee the first part of this order for why the blockers are recorded in a table. The maintainer decided on 2026-11-29 that the cut is made at step 8 and checked at filing: step 8 alone judges the kinds before any part has a body, and filing alone would change blockers that were already approved.\n\n\n<!-- work-fingerprint: cut-parts-for-shortest-build-chain-design:check-each-blocker-s-kind-against-the-drafted-parts-before-an-order-is-filed -->\nwork-fingerprint: cut-parts-for-shortest-build-chain-design:check-each-blocker-s-kind-against-the-drafted-parts-before-an-order-is-filed",
-        "createdAt": "2026-11-29T22:40:42Z",
+        "body": "Surface: backend\nRisk-flags: public-contract\nPlan: refs/claude-tweaks/plans/6627 35077a08b3b19cfa022948b915073b53eeb8e3af spec-sha256:7d1ab70656ab4b83dde22cf9ce5a9e8487855b46ecee3c768dd768d5279c6a5a\n\n## Overview\n\nMeasures the CPU each verify check uses and writes it down: a `cost` per check in the verify report, a cost column in the printed table, and a cost log beside the repository's git data that every later part of this order appends to and reads. Today the report has a duration and a slot wait per run and nothing about CPU, so a check that keeps eight cores busy for a minute reads the same as one that waits on a network call.\n\nThis part extends #5888's first deliverable (measuring the local test cost of a run) with CPU. It builds the measurement module and the cost log's writer and reader; process starts are a later part. The rules are in the order's design, `docs/superpowers/specs/2026-12-05-local-machine-cost-in-every-repository/design.md`, under \"What is measured\", \"The cost log\" and \"The report, the totals and the budget\".\n\n**Complexity:** Medium\n**Estimated tasks:** 6\n\n## Non-Goals\n\n- Counting process starts (`processStarts`, `perFile`) — the part \"Process-start counter\". This part writes `processStarts: null`.\n- The `timing.json` totals and the closing lines (the part \"Run totals and not-routed lines\").\n- Measuring typed test runs outside the gate (the part \"Test path and ct-test-run\").\n- #5888's deliverables 2 and 3 (substituting CI verdicts for local runs), which other records carry.\n\n## Prerequisites\n\n| Spec | Title | Status |\n|------|-------|--------|\n| — | none | — |\n\nBuilt side by side with \"Test-runs declaration\" (no blocker either way). The report's `testRuns: { declared, uncoveredChecks }` needs only whether the `testRuns` key is present and each command's `run` words. If this part is built first it reads those from the declaration file's raw `testRuns` value; the part built second makes the report read them through `plugin/bin/lib/test-runs/declared.js`.\n\nRelated: #5888 (this part delivers the CPU half of its measurement).\n\n## Current State\n\n- Spawn: `plugin/bin/lib/verify/run.js` starts each check with `spawnImpl(command, { shell: true, env, windowsHide: true, stdio })` and resolves `{ name, command, exitCode, durationMs, logPath }` on close. `runChecks` takes `spawnImpl` and `now` as parameters.\n- Report: `plugin/bin/lib/verify/report.js` — `entryFor` copies `durationMs` per check (a skipped check returns only `{ command, skipped }`), `composeReport` builds the object and omits optional blocks that are null, `writeReportAtomic` writes it.\n- CLI: `plugin/bin/verify.js` calls `composeReport`, writes `report.json`, and prints the table `| Check | Status | Duration | Summary |`. It writes a verify event carrying `durationMs` and `slotWaitedMs`.\n- Git common dir: `plugin/bin/lib/verify/git-reads.js` returns `commonDir` resolved against the working directory, or null outside a repository.\n- Tests: `tests/bin-lib/verify/report.test.js` pins each check entry with `deepStrictEqual`; `tests/bin-lib/verify/run.test.js` drives `runOne` with a fake spawn.\n\n## Deliverables\n\n- [ ] A measurement module, `plugin/bin/lib/test-cost/measure.js`: starts a command under a POSIX shell, reads that shell's `times` when the command ends, and returns the user and system CPU of every descendant the command waited for, in milliseconds. With no POSIX shell it returns `{ unavailable: \"no POSIX shell\" }`. The command's output and exit code pass through unchanged.\n- [ ] A cost-log module, `plugin/bin/lib/test-cost/log.js`: appends one line per call to `<git-common-dir>/claude-tweaks-test-costs/<UTC day>.jsonl` (each line under 4 KB, with `v`, `at`, `tool`, `event`, `worktree`), reads the lines of a date range, and, when it starts a day's file, deletes day files and notice files older than 30 days.\n- [ ] `verify.js` measures every check it runs locally and writes one `event: \"run\"` line per check with `tool: \"verify\"`, the check's name, `command` (cut at 300 characters), `wallMs`, `cpuUserMs`, `cpuSystemMs`, `processStarts: null` and `exitCode`.\n- [ ] `report.json` carries `cost` per check (`{ cpuUserMs, cpuSystemMs }`, the `unavailable` object, or `null` for a check whose verdict came from CI) and a top-level `testRuns: { declared, uncoveredChecks }`, where `uncoveredChecks` names the checks under `checks.tests` whose command starts with no declared `run`.\n- [ ] The printed table gains one cost column (core-seconds, one decimal; `—` where there is none).\n- [ ] The report's new fields and the cost log are documented where the verify report's fields are documented today.\n\n## Acceptance Criteria\n\n1. Running a check that burns CPU in a child process (a busy loop in a spawned `node`) reports `cost.cpuUserMs` greater than zero and within the check's wall time multiplied by the machine's core count; the check's exit code and log output are the same as without measurement.\n2. A check whose verdict came from CI has `cost: null` in `report.json`, and a skipped check's entry is unchanged.\n3. With no POSIX shell available (the measurement module's shell lookup injected to find none), the check still runs and passes or fails as before, and its `cost` is `{ \"unavailable\": \"no POSIX shell\" }`.\n4. Each locally run check appends exactly one line to the day's cost-log file; the line parses as JSON, is under 4 KB with a 10,000-character command, and carries the fields listed above.\n5. Starting a new day's file deletes a day file dated 31 days earlier and keeps one dated 29 days earlier.\n6. Outside a git repository (no common dir), the check runs, the report carries `cost`, and no log line is written and nothing throws.\n7. `report.json.testRuns.declared` is `true`, `false` or `null` for a declared, declined or absent `testRuns` key, and `uncoveredChecks` lists a `checks.tests` check whose command no declared `run` starts.\n8. The printed table shows the cost column for a run with two checks, one measured and one CI-answered.\n9. A check ended by its timeout has `cost: { \"unavailable\": \"killed\" }` in `report.json`, its cost-log line carries `cpuUserMs: null` and `cpuSystemMs: null`, and its verdict and exit code are the same as without measurement.\n\n## Release Note\n\nAdded the CPU each verify check used to the verify report, and a local log of test-run cost that later reports read.\n\n## Technical Approach\n\n`times` in a POSIX shell prints the accumulated user and system time of the shell's children, which includes every descendant a child waited for. Wrap the check's command so the shell runs it, keeps its exit status, prints `times` to a side file or a private descriptor, and exits with the kept status. The check is already spawned with `shell: true`; the measurement must not change which shell interprets the check's own command line.\n\nThe log is append-only with one `appendFileSync` per line, so concurrent writers interleave whole lines. `worktree` is the real path of the checkout the command ran in.\n\nThe figure is a lower bound: it counts the descendants the command waited for. A process the command left in the background, detached or orphaned is not counted. A check ended by its timeout or by a signal, where the measuring shell is killed before it can report, has `cost: { \"unavailable\": \"killed\" }`; no partial figure is reported, and the check's verdict is what it is today.\n\n### Data / API Surface\n\nCost-log line (this part's writer; later parts add events):\n\n```json\n{ \"v\": 1, \"at\": \"2026-12-05T21:24:03.000Z\", \"tool\": \"verify\", \"event\": \"run\", \"worktree\": \"/abs/checkout\",\n  \"check\": \"tests\", \"command\": \"node tools/run-tests.js --full\", \"wallMs\": 61234,\n  \"cpuUserMs\": 220100, \"cpuSystemMs\": 180300, \"processStarts\": null, \"exitCode\": 0 }\n```\n\n`report.json` additions: `checks.<name>.cost` and `testRuns: { declared, uncoveredChecks }`.\n\n### Key Files\n\n- `plugin/bin/lib/test-cost/measure.js` — new: the POSIX `times` measurement\n- `plugin/bin/lib/test-cost/log.js` — new: the cost log's writer, reader and retention\n- `plugin/bin/lib/verify/run.js` — modify: run each check through the measurement\n- `plugin/bin/lib/verify/report.js` — modify: `cost` per check and the `testRuns` object\n- `plugin/bin/verify.js` — modify: the cost column and the cost-log write\n- `tests/bin-lib/test-cost/measure.test.js` — new\n- `tests/bin-lib/test-cost/log.test.js` — new\n- `tests/bin-lib/verify/report.test.js` — modify: the pinned entry shapes\n- `tests/bin-lib/verify/run.test.js` — modify\n\n### Package Dependencies\n\n- None.\n\n## Gotchas\n\n- `tests/bin-lib/verify/report.test.js` pins each check entry field for field; `cost: null` for a CI-answered check must be explicit, not absent.\n- A check's retry runs and CI entries also pass through `entryFor`; decide and test what `cost` a retried check carries (the sum of its local runs).\n- The detached process-group spawn (`detached: true` on a timeout or tracked run, non-Windows only) must keep working: the measured shell is the group leader's child, and a timeout kill must still end the whole group.\n- On Windows the cost is the `unavailable` object unless a POSIX shell is found; the project skill `windows-checkout-test-parity` covers taking `platform` as a parameter.\n- ASSUMPTION — verify at build: the verify report's fields are documented in `plugin/skills/test/verification.md` — via `grep -rn slotWaitedMs plugin/skills docs`.\n- Risk proof required: this record carries kept risk flags, so one plan step must contain, per slug, a line `Proof(<slug>): <text>` with a specific proof of at least 20 characters. Lines: `Proof(public-contract): …`.\n\n\n<!-- work-fingerprint: local-machine-cost-in-every-repository:check-cost-in-the-verify-report -->\nwork-fingerprint: local-machine-cost-in-every-repository:check-cost-in-the-verify-report\n- Red-team (Skeptical Reviewer, medium) — settle at planning: The report's own `cost` semantics for retries are left undecided, and the record is inconsistent about it. The gotcha says \"decide and test\", but the parenthetical already fixes the answer as the sum of local runs. The cost log writes one line per check while… Suggested: Decide it in the record. Say whether the log gets one line per attempt or one per check with summed cost. Add an AC for a retry.\n- Red-team (Skeptical Reviewer, medium) — settle at planning: Concurrency and retention assumptions are unstated. \"Interleave whole lines\" holds for `appendFileSync` only on POSIX local filesystems, and only for writes below `PIPE_BUF`-like atomic sizes. Retention runs when a day's file is started. That is a race betwee… Suggested: State the atomicity assumption and the 4 KB cap rationale. Make deletion tolerate ENOENT. Say what happens when the \"UTC day\" boundary falls mid-run.\n- Red-team (Skeptical Reviewer, medium) — settle at planning: `uncoveredChecks` and `declared` depend on a declaration schema owned by a sibling part that isn't built yet. The fallback reads \"raw `testRuns` value\" with no stated shape. \"Starts with no declared `run`\" is not defined for commands like `cd x && node ...`,… Suggested: Define the prefix-match rule, including leading env assignments and `cd`. Pin the raw shape the fallback accepts.\n- Red-team (Skeptical Reviewer, low) — settle at planning: The doc location assumption is marked \"verify at build\", but the AC and Deliverables treat it as settled. If the grep finds fields documented in several places, the \"documented where today\" deliverable is ambiguous. Suggested: Name every doc file that gets edited, or make the grep result a build step with a stated fallback.\n- Red-team (Maintainer, medium) — settle at planning: The cost log is a cross-part public contract (Risk-flags: public-contract, \"every later part appends to and reads\") but its compatibility rules are unstated. The `v` field has no stated meaning. Nothing says whether a reader may ignore unknown fields or event… Suggested: State the reader tolerance rules (skip unparseable lines, ignore unknown `event` values and fields, bump `v` only on breaking changes). Say which part owns the notice files and where they live. Say w…\n- Red-team (Maintainer, medium) — settle at planning: The `uncoveredChecks` semantics depend on a \"command starts with a declared `run`\" test whose matching rule is undefined, and the record says the value is read two ways depending on build order. The raw reader and `declared.js` could diverge, and there is no… Suggested: Define \"starts with\" (token-wise prefix, after trimming) in this record, or point to the shared function it must call. State which part owns migrating the raw reader, and add a test that the two path…\n- Red-team (Maintainer, medium) — settle at planning: A load-bearing assumption is flagged \"verify at build\": the doc location for the report's fields (`plugin/skills/test/verification.md`). The test pins `report.test.js` assert entry shapes field for field, but nothing says whether the `cost` and `testRuns` add… Suggested: State that the new fields are additive and that readers of `report.json` ignore unknown keys. Resolve the doc location now, or give the fallback.\n- Red-team (Maintainer, low) — settle at planning: The Windows behavior is only half-defined: \"unavailable unless a POSIX shell is found\" does not say where the shell is looked up (Git Bash? WSL?) or what `shell: true` interprets on Windows, which is cmd.exe. A check written for cmd would be run under a diffe… Suggested: State that on Windows the check is never rewrapped, and that cost is `unavailable` even when Git Bash is present, or define the lookup and the dialect risk.\n- Red-team (Implementer, medium) — settle at planning: `uncoveredChecks` and `testRuns.declared` are underdefined. Suggested: Define the matching rule and name the declaration file. Define \"declined\" and give the shape for malformed input. State the `uncoveredChecks` value when `declared` is false or null.\n- Red-team (Implementer, medium) — settle at planning: The log's retention and edge behavior is ambiguous. Suggested: Define \"notice files\" and give their location and name pattern. State whether age comes from the filename or from mtime, and which side of day 30 deletes. Add a truncation fallback for oversized line…\n- Red-team (Implementer, medium) — settle at planning: The AC1 upper bound is weak, and nothing says how `cpuUserMs` and `cpuSystemMs` relate to a timeout kill. Suggested: State the `cost` value for a timed-out or killed check, and what `exitCode` goes in the log line for it. Tighten the AC1 assertion if possible.\n- Red-team (Implementer, low) — settle at planning: An unresolved assumption is left for build time, and it affects the docs deliverable. Suggested: Resolve the location now, or say to update every file that documents `slotWaitedMs`.\n\n## Planning Decisions\n\n- Settled at planning: the cost of a local flaky retry on a check whose verdict came from CI — chose `report.json` keeps `cost: null` for that check and the summed cost of its local retries is appended to the cost log as one `run` line, so the log holds all local cost; not a CI-answered check that writes no log line when a local retry ran\n- Clarified at planning: on Windows the check's command is never wrapped, also when a POSIX shell is found, so its cost is unavailable there — \"the measurement must not change which shell interprets the check's own command line.\"\n",
+        "createdAt": "2026-12-05T08:23:20Z",
         "labels": [
           {
             "id": "LA_kwDORUwzVM8AAAACruyqXw",
             "name": "ready",
             "description": "Stage: spec-shaped and agent-sized — in the authorization gate's worklist",
             "color": "2EA44F"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyq1w",
-            "name": "risk:low",
-            "description": "Scoring: low blast radius — safe for autonomous build",
-            "color": "0E8A16"
           },
           {
             "id": "LA_kwDORUwzVM8AAAACruzLxQ",
@@ -592,10 +656,16 @@
             "color": "F9D0C4"
           },
           {
-            "id": "LA_kwDORUwzVM8AAAACsXHcMQ",
-            "name": "priority:medium",
-            "description": "Priority: dispatch picks after priority:high",
-            "color": "0052CC"
+            "id": "LA_kwDORUwzVM8AAAACrzEquA",
+            "name": "auto:merge",
+            "description": "Grant: a clean autonomous run may merge unreviewed (stacks on auto:build; alone inert)",
+            "color": "BFDADC"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACsXMS4Q",
+            "name": "risk:medium",
+            "description": "Scoring: moderate blast radius — review before merge recommended",
+            "color": "FBCA04"
           },
           {
             "id": "LA_kwDORUwzVM8AAAACszEEfQ",
@@ -604,23 +674,101 @@
             "color": "FEF2C0"
           }
         ],
-        "number": 6404,
+        "number": 6627,
         "state": "OPEN",
-        "title": "Check each blocker's kind against the drafted parts before an order is filed",
-        "updatedAt": "2026-11-30T06:20:25Z",
+        "title": "Check cost in the verify report",
+        "updatedAt": "2026-12-05T09:38:31Z",
         "facets": {
           "origin": null,
-          "risk": "low",
+          "risk": "medium",
           "size": "medium",
           "ceremony": "standard",
           "solutionUnjustified": false,
           "breaking": false,
           "needsDefinition": false,
-          "priority": "medium",
+          "priority": null,
           "stage": "ready",
           "grants": {
             "build": true,
-            "merge": false
+            "merge": true
+          },
+          "bot": {
+            "inProgress": false,
+            "blocked": false,
+            "parked": false
+          },
+          "acceptance": null,
+          "isParentIssue": false,
+          "notPlanned": false,
+          "shapedHeadless": false
+        }
+      }
+    ],
+    [
+      {
+        "body": "Surface: backend\nRisk-flags: public-contract\nPlan: refs/claude-tweaks/plans/6626 ec9d4111aba4e61066c53073e4988fd757e8e0c5 spec-sha256:aad02aa7c700c022e0fd67244485a8b7086d3c6ccdc74a141fd130d5ecfb76bc\n\n## Overview\n\nAdds the `testRuns` key to `.claude-tweaks/verify-scope.json`: its shape, its validator, and the one reader every later part of this order uses. A repository uses the key to say which commands start its tests, which files are test files, and which environment variables bound a runner's workers. Nothing reads the key for behavior yet; this part only makes it valid, parsed and readable.\n\nThe key is what lets one path serve every repository: the plugin never guesses how a repository runs its tests, it reads what the repository declared. The full rules are in the order's design, `docs/superpowers/specs/2026-12-05-local-machine-cost-in-every-repository/design.md`, under \"The declaration\".\n\n**Complexity:** Medium\n**Estimated tasks:** 5\n\n## Non-Goals\n\n- `/claude-tweaks:init` proposing the key or the permission rule (the part \"Init proposes test runs\").\n- Routing, classifying or measuring anything from the key (the parts \"Test path and ct-test-run\" and \"Hook routing for typed test runs\").\n- Adding the key to any repository's own declaration (the three \"declares its test runs\" parts).\n\n## Prerequisites\n\n| Spec | Title | Status |\n|------|-------|--------|\n| — | none | — |\n\nBuilt side by side with \"Check cost in the verify report\" (no blocker either way). That part's report object `testRuns: { declared, uncoveredChecks }` needs only whether the key is present and each command's `run` words. Whichever of the two parts is built second makes the report read them through this part's reader.\n\n## Current State\n\n- Parser: `plugin/bin/lib/verify/declaration.js` — `readDeclaration(filePath, fsImpl, { selfPath })` returns `{ ok, decl }`, `{ ok: true, decl: null, missing: true }` for a missing file, or `{ ok: false, errors }` with every error. Only the top level being a plain object is checked; no code rejects an unknown top-level key, so a build older than `testRuns` ignores it. Each block (`impact`, `ci`, `concurrency`) checks its own keys strictly.\n- The parsed `decl` lists its keys near the end of `readDeclaration` (`impact`, `ci`, `localRuns`, `subsetLaneSuites`, `concurrency`). Declared suite names are collected while `checks` is validated, and `subsetLaneSuites` already validates names against them.\n- Tests: `tests/bin-lib/verify/declaration.test.js` — `readDeclaration('/d.json', fakeFs({...}))` with exact error-string assertions. `tests/verify-scope-declaration.test.js` runs the previous release's `declaration.js` against this repository's committed file.\n- The project skill `.claude/skills/verify-scope-rule-kind/SKILL.md` lists every site a new top-level key must land in.\n\n## Deliverables\n\n- [ ] `readDeclaration` accepts `testRuns` at the top level as either `false` or an object, and the parsed `decl` always carries `testRuns` (`null` when the key is absent, `false` when declined, the validated object otherwise).\n- [ ] The object's keys are validated strictly: `commands` (required, a non-empty list of `{ run, via?, picksFiles?, from?, suite? }`), `files` (required, a list of globs relative to the checkout root), `workerEnv` (optional list of environment variable names), `ignore` (optional list of leading words). `run` is a non-empty string; `via` is a string that may hold `{workers}`; `picksFiles` is a boolean; `from` is a relative folder with no `..` segment; `suite` names a suite declared under `checks`. An unknown key inside `testRuns` or inside a command is an error.\n- [ ] A reader module, `plugin/bin/lib/test-runs/declared.js`, exports one function that takes a checkout root and returns one of: no verify declaration, `testRuns` absent, declined, invalid (with the errors), or declared (with `commands`, `files`, `workerEnv`, `ignore`). It also exports the matcher: given a command's words, the declared command whose `run` words are the longest leading match, or none.\n- [ ] A reference sub-file for the key, `plugin/skills/test/test-runs.md`, stating each key's meaning as \"The declaration\" in the design states it, and the permission rule `Bash(ct-test-run:*)`.\n- [ ] Every other site the project skill `verify-scope-rule-kind` names for a new top-level key.\n\n## Acceptance Criteria\n\n1. A declaration with a valid `testRuns` object parses with `ok: true`, and `decl.testRuns` holds the four lists with defaults (`workerEnv` and `ignore` are `[]` when absent).\n2. `testRuns: false` parses with `decl.testRuns === false`; a declaration with no `testRuns` key parses with `decl.testRuns === null`.\n3. Each invalid shape is reported with its own error, all in one result: `testRuns` that is neither `false` nor an object; missing or empty `commands`; a command with no `run`; a `suite` that names no declared suite; a `from` holding `..`; an unknown key inside `testRuns`; an unknown key inside a command.\n4. The matcher returns the entry with the longest `run` for a call that two entries match (`npm test -- --full` over `npm test`), matches whole words only (`npm testx` matches nothing), and returns none for an undeclared command.\n5. The reader returns \"no verify declaration\" for a checkout with no `.claude-tweaks/verify-scope.json`, and \"invalid\" with the parser's errors for a declaration that fails validation; it never throws.\n6. Every previous-release reader of the committed file behaves the same with the key as without it: the previous release's `declaration.js` parses a declaration that carries `testRuns` with `ok: true`, and its scope selection returns the same suites for the same changed paths with and without the key (the previous-release test pattern in `tests/verify-scope-declaration.test.js`).\n\n## Release Note\n\nAdded a `testRuns` key to the verify declaration, where a repository names the commands and files that make up its test runs.\n\n## Technical Approach\n\nValidate `testRuns` after `checks`, since `suite` resolves against the declared suite names. Keep the reader a thin layer over `readDeclaration` and the declaration's path resolver (`resolveScopePath`), so there is one parse of the file and one place that knows the key's shape. The matcher compares shell words, not substrings; callers pass words they already split.\n\n### Data / API Surface\n\n```json\n\"testRuns\": {\n  \"commands\": [\n    { \"run\": \"npm test\", \"picksFiles\": true },\n    { \"run\": \"npm test -- --full\", \"suite\": \"tests\" },\n    { \"run\": \"node --test\", \"via\": \"node tools/run-tests.js\" },\n    { \"run\": \"go test\", \"from\": \"tui\", \"via\": \"go test -p {workers}\" }\n  ],\n  \"files\": [\"tests/**/*.test.js\"],\n  \"workerEnv\": [\"VITEST_MAX_WORKERS\"],\n  \"ignore\": [\"zsh tests/\"]\n}\n```\n\n- `run`: the exact leading words that start a test run; the longest matching `run` wins.\n- `suite`: the suite under `checks` that the command runs whole when typed with no test file. A command whose `run` is a suite's check command needs no `suite`.\n- `via`: the command started in place of the `run` words, `{workers}` replaced by the worker bound.\n- `picksFiles: true`: the command chooses its own test files when typed with none.\n- `from`: the folder, relative to the checkout root, that the command's file arguments are read from.\n- `testRuns: false`: the repository declined; nothing is routed, noticed or reported as not routed there.\n\n### Key Files\n\n- `plugin/bin/lib/verify/declaration.js` — modify: the `testRuns` validator and the `decl.testRuns` field\n- `plugin/bin/lib/test-runs/declared.js` — new: the one reader and the matcher\n- `plugin/skills/test/test-runs.md` — new: the key's reference\n- `tests/bin-lib/verify/declaration.test.js` — modify: the validator's cases\n- `tests/bin-lib/test-runs/declared.test.js` — new: the reader and the matcher\n\n### Package Dependencies\n\n- None.\n\n## Gotchas\n\n- `testRuns` goes at the top level only. A new key inside an existing block (`ci`, `impact`, `concurrency`) breaks the previous release's reader, which checks each block's keys strictly.\n- `false` is the one non-object value to accept; the existing validators treat every non-object block as an error.\n- \"A build older than the key ignores it\" has to hold for every reader, not only the parser. List the previous release's readers of the committed file with `git grep -l -E \"verify-scope|readDeclaration\" -- plugin/bin tools` at that release's tag; any reader that rejects or mishandles an unknown top-level key joins criterion 6.\n- Every reader of `readDeclaration` gets the new field: list them with `git grep -l readDeclaration -- plugin/bin tools` and check none spreads or pins the parsed object's exact keys.\n- The new module directory and sub-file are listed where the repository lists such files (`docs/plugin-structure.md`); follow the project skill `verify-scope-rule-kind` for the full list of sites.\n- Risk proof required: this record carries kept risk flags, so one plan step must contain, per slug, a line `Proof(<slug>): <text>` with a specific proof of at least 20 characters. Lines: `Proof(public-contract): …`.\n- Red-team (Skeptical Reviewer, medium) — settle at planning: `suite` semantics and the \"no `suite` needed\" rule are ambiguous and mutually unchecked. Nothing says what happens when a command has both `suite` and a `run` equal to another suite's check command. Nothing says whether `suite` is required when the `run` matc… Suggested: Define the resolution order and add a validator or AC for a `suite` that conflicts with the implicit match.\n- Red-team (Skeptical Reviewer, medium) — settle at planning: The matcher assumes callers pass pre-split shell words and that `run` splits on whitespace. Quoting, `--` and env prefixes (`FOO=1 npm test`) are unspecified. The prefix-match with `--` (`npm test -- --full`) implies argument-order semantics that are not defi… Suggested: State the tokenization contract for `run` and `ignore` (whitespace split, no env prefixes) and add tests for edge cases.\n- Red-team (Skeptical Reviewer, medium) — settle at planning: `files` globs and `from` are validated only loosely. Absolute paths, `..` in `files` globs, and Windows separators are not rejected. `from` is checked only for `..`, so an absolute path or a symlink escape is accepted. The design says the files are \"relative… Suggested: Apply the same relative and no-`..` check to `files` globs and to `from` (absolute path rejected).\n- Red-team (Skeptical Reviewer, low) — settle at planning: Defaults and `via` are underspecified. The `{workers}` placeholder is allowed in `via` but not validated for a `via` that lacks it. A `workerEnv` is declared, but the link between the `{workers}` bound and `workerEnv` is not stated. Suggested: State whether `via` without `{workers}` is valid, and how it relates to `workerEnv`.\n- Red-team (Implementer, medium) — settle at planning: `suite` and `picksFiles` carry rules that may or may not be validated. Suggested: State which of these combinations are errors and which are allowed, and whether duplicate `run` entries are rejected.\n- Red-team (Implementer, medium) — settle at planning: The word-splitting contract between `run` and the matcher's input is unspecified. Suggested: Specify that `run` is split on runs of whitespace with no shell quoting, and that an empty words list returns none.\n- Red-team (Implementer, low) — settle at planning: The reader's I/O contract isn't specified: how it resolves the declaration path and whether tests can inject an fs. Suggested: Give the signature `(root, { fs })`. State the mapping for read errors, a missing root and a missing file.\n- Red-team (Maintainer, medium) — settle at planning: The reader's result shape is not pinned. The five outcomes are listed in prose, but the discriminant field names and the shape are unstated. \"Never throws\" is asserted without saying whether an unreadable file or a bad `selfPath` maps to \"invalid\" or to \"no v… Suggested: Define the exact result tags and fields. Say what an I/O error other than ENOENT maps to.\n- Red-team (Maintainer, medium) — settle at planning: Expand-contract compatibility is asserted for only one direction. The previous release ignores `testRuns` today, but the record gives no removal condition or guard for a future tightening. It does not say that `testRuns` must stay top-level-only for the older… Suggested: Add a note that the shape of `testRuns` is frozen for the previous-release window, or that extension goes by adding optional keys only. Name the removal condition.\n- Red-team (Maintainer, medium) — settle at planning: The `files` globs and the `from` base are loosely defined. \"Globs relative to the checkout root\" does not say which glob dialect, whether negation is allowed, or how `files` relates to `from`. An absolute `from` or a `from` outside the checkout is not clearly… Suggested: Name the glob dialect and the `from` normalisation. Say whether `from` existence is checked at parse time or by consumers.\n- Red-team (Maintainer, low) — settle at planning: The \"check none spreads or pins the parsed object's exact keys\" instruction is a manual audit with no outcome recorded. A future change cannot tell which consumers are known to be safe. Suggested: Add a test that pins the `decl` key set, or list the audited readers.\n\n## Decision Rationale\n\nThe order chose one path for every test run, driven by what each repository declares, over a plugin that guesses runners. Three ways to reach the path were weighed: a user-level entry with a settings rule, the build's own command on the session's PATH with a settings rule (chosen), and the hook granting the routed call itself. The chosen way keeps the plugin at user level, needs one narrow permission rule per repository, and fails open: a session whose build lacks the command leaves calls as typed. The full comparison is in the design's \"Approaches\" section.\n\n\n<!-- work-fingerprint: local-machine-cost-in-every-repository:test-runs-declaration -->\nwork-fingerprint: local-machine-cost-in-every-repository:test-runs-declaration\n\n## Planning Decisions\n\nNo planning questions arose.\n",
+        "createdAt": "2026-12-05T08:23:12Z",
+        "labels": [
+          {
+            "id": "LA_kwDORUwzVM8AAAACruyqXw",
+            "name": "ready",
+            "description": "Stage: spec-shaped and agent-sized — in the authorization gate's worklist",
+            "color": "2EA44F"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACruzLxQ",
+            "name": "size:medium",
+            "description": "Scoring: moderate change, may span several files",
+            "color": "8B5CF6"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACry2oaA",
+            "name": "type:feature",
+            "description": "Type: new capability or enhancement",
+            "color": "FEF2C0"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACrzEqFA",
+            "name": "auto:build",
+            "description": "Grant: agents may build this record autonomously (human-granted; machinery only removes)",
+            "color": "F9D0C4"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACrzEquA",
+            "name": "auto:merge",
+            "description": "Grant: a clean autonomous run may merge unreviewed (stacks on auto:build; alone inert)",
+            "color": "BFDADC"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACsXMS4Q",
+            "name": "risk:medium",
+            "description": "Scoring: moderate blast radius — review before merge recommended",
+            "color": "FBCA04"
+          },
+          {
+            "id": "LA_kwDORUwzVM8AAAACszEEfQ",
+            "name": "ceremony:standard",
+            "description": "Ceremony: default depth — full review & wrap-up ceremony applies",
+            "color": "FEF2C0"
+          }
+        ],
+        "number": 6626,
+        "state": "OPEN",
+        "title": "Test-runs declaration",
+        "updatedAt": "2026-12-05T09:38:24Z",
+        "facets": {
+          "origin": null,
+          "risk": "medium",
+          "size": "medium",
+          "ceremony": "standard",
+          "solutionUnjustified": false,
+          "breaking": false,
+          "needsDefinition": false,
+          "priority": null,
+          "stage": "ready",
+          "grants": {
+            "build": true,
+            "merge": true
           },
           "bot": {
             "inProgress": false,
@@ -5353,7 +5501,7 @@
         "number": 4353,
         "state": "OPEN",
         "title": "Worktree Bash guard again refuses spec-status --status complete (regression of #1651, 6.153.0)",
-        "updatedAt": "2026-11-30T13:38:13Z",
+        "updatedAt": "2026-11-30T20:19:36Z",
         "facets": {
           "origin": null,
           "risk": "medium",
@@ -6978,7 +7126,7 @@
     ],
     [
       {
-        "body": "Surface: infra\n\n**Related:** #4191, #4438, #2767, #3721, #3975, #3977, #3982, #4209, #4312, #4330, #4355\n\n## Current State\n\nReconcile's `archive-merged` check reports run directories stuck at `structurally-stuck` past the escalation threshold, and `escalate-residue.js` keeps this record's stuck-paths list in sync with them. As of 2026-10-28 two directories are listed, both with `lastError: \"stuck at console-never-rendered-pr-closed\"` and `count: 24` in `.claude-tweaks/reconcile-cache.json`'s `residueFailures`:\n\n<!-- stuck-paths -->\n- `C:\\development\\claude-tweaks\\.claude-tweaks\\pipelines\\2026-09-05T082834-record-605`\n- `/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-11-16T153402-record-5231`\n<!-- /stuck-paths -->\n\n- `2026-09-11T165407-record-1982`: `run-state.json` status `active`, `pr` #2242 (CLOSED, never merged), empty `staged/`. Record #1982 is closed (completed).\n- `2026-09-01T123248-record-1664`: `run-state.json` status `active`, `pr` #1762 (CLOSED, never merged), empty `staged/`. Record #1664 is closed (not planned).\n\n`console-never-rendered-pr-closed` (`plugin/bin/lib/reconcile/archive-merged.js:2559`) fires when a run's PR is CLOSED unmerged: nothing will ever drive the run to wrap-up, so no console will render. The auto-filed body this record was born with (`plugin/bin/lib/reconcile/escalate-residue.js:121`) names that reason in its list but, unlike `console-never-rendered-staged-pending`, `merged-partial`, `tiebreak-*`, `cant-tell-unfiled` and `pr-not-found`, gives it no remedy paragraph — and the same is true of `no-worktree`, `no-branch` and `no-pr`. A reader of this record is told the dirs are stuck but not what clears them.\n\n## Deliverables\n\n1. Close and archive both listed run directories: `node \"${CLAUDE_PLUGIN_ROOT}/bin/hooks.js\" close-run --run \"{dir}\"`, then `node \"${CLAUDE_PLUGIN_ROOT}/bin/hooks.js\" archive-run --run \"{dir}\"`, reading each command's stdout for its success line. Both runs' PRs are closed and both origin records are closed, so there is no pipeline left to resume.\n2. Add a remedy paragraph for `console-never-rendered-pr-closed` to the structurally-stuck body template in `plugin/bin/lib/reconcile/escalate-residue.js`, in the same style as the existing per-reason paragraphs: the run's PR was closed without merging, so close the run (`close-run`) and archive it, or retry the record with `/claude-tweaks:flow #{n}` if the work is still wanted. Add one-line remedies for `no-worktree`, `no-branch` and `no-pr` alongside it.\n3. Extend the body-template test in `tests/bin-lib/reconcile/escalate-residue.test.js` (its reason loop at line 287 already enumerates six reasons) so every reason in the \"skip reasons that feed this record\" sentence has a remedy paragraph.\n\n## Acceptance Criteria\n\n- After the next `hooks.js reconcile --checks archive` pass, neither listed directory appears under `structurally-stuck` in `.claude-tweaks/reconcile-cache.json`, and both exist under `.claude-tweaks/pipelines/archive/`.\n- `escalate-residue.js`'s rendered structurally-stuck body contains a remedy paragraph naming `console-never-rendered-pr-closed`, `no-worktree`, `no-branch` and `no-pr`.\n- A test in `tests/bin-lib/reconcile/escalate-residue.test.js` fails if a reason named in the body's reason list has no matching remedy paragraph, and passes with deliverable 2 in place (verified by reverting deliverable 2).\n- When the stuck-paths list empties, reconcile closes this record itself (`escalate-residue.js`'s empty-list close path); this record is not closed by hand.\n\n## Release Note\n\nReconcile's stuck-run record now says how to clear a run whose pull request was closed without merging.\n\n## Technical Approach\n\nDeliverable 1 is operational and runs from the main checkout (run directories are gitignored, so it needs no worktree). Deliverable 2 edits only the prose array that builds the structurally-stuck body; `withStuckPaths` already replaces only the stuck-paths block on update (the #2724 comment at `escalate-residue.js:92`), so the new paragraph does not disturb existing records' shaped text. Deliverable 3 parses the reason list out of the rendered body and asserts each reason appears in a remedy paragraph.\n\n### Key Files\n\n- `plugin/bin/lib/reconcile/escalate-residue.js` — add remedy paragraphs to the structurally-stuck body template\n- `plugin/bin/lib/reconcile/archive-merged.js` — reference only: where `console-never-rendered-pr-closed` is assigned\n- `tests/bin-lib/reconcile/escalate-residue.test.js` — every listed reason has a remedy paragraph\n\n## Gotchas\n\n- Reconcile rewrites only the first `<!-- stuck-paths -->` block in this body. The live list is the one under Current State; the copy inside Original request below is the historical snapshot and goes stale.\n- Keep the `reconcile-residue-9326b55a` fingerprint marker in the body: `escalate-residue.js` finds this record by it.\n- The run directories live under the main checkout's `.claude-tweaks/pipelines/`; resolve paths through `hooks.js resolve-run-dir --root-only`, never relative to a worktree.\n\n## Original request\n\nreconcile: structurally-stuck run directories\n\nReconcile has one or more run directories stuck at `structurally-stuck` past the escalation threshold. The skip reasons that feed this record are `no-worktree`, `no-branch`, `no-pr`, `console-never-rendered-pr-closed`, `console-never-rendered-staged-pending`, `pr-not-found`, `merged-partial`, `tiebreak-coverage-missing`, `tiebreak-artifact-invalid`, and `cant-tell-unfiled`.\n\nFor a `console-never-rendered-staged-pending` directory, a merged run's `staged/` holds pending (or unreadable) items and no console was ever rendered — apply or delete the files under `staged/` (and any `spec-*/staged/`), or write a resolved `console.json`; the next reconcile then archives the dir and drops it from this record.\n\nFor a `merged-partial` directory, the records the run's merged PR was meant to close (the closing-keyword links on that PR) are still open: ship them in a later PR, or close/release them if they were abandoned; the next reconcile then archives the dir and drops it from this record.\n\nFor a `tiebreak-coverage-missing` or `tiebreak-artifact-invalid` directory, the run's review-findings.json lists a finding with no tiebreak verdict line in decisions.md, or is malformed: re-run the review step's findings writer and tiebreak for that run, or delete review-findings.json if the run predates the tiebreak; the next reconcile then archives the dir and drops it from this record.\n\nFor a `cant-tell-unfiled` directory, the run merged through an auto-merge path (the wrap-up short-circuit or the dispatch bundle Auto-merge gate) with no Review Console and holds a can't-tell finding no record was filed for: file it through `wrap-up/review-console.md`'s Can't-tell filings step (`console-filings.js --run {run-dir}`; a `spec-N/`-prefixed id is filed and logged with `--run {run-dir}/spec-N`, its own `decisions.md`), logging `{item} filed as #{n} (work-fingerprint {fp})` for each, or write a resolved `console.json`; the next reconcile then archives the dir and drops it from this record.\n\nEach directory's exact reason is the `lastError` (`stuck at <reason>`) on its `structurally-stuck` entry under `residueFailures` in the main checkout's `.claude-tweaks/reconcile-cache.json`.\n\nFor a `pr-not-found` directory, the `pr.number` stamped in its `run-state.json` names a PR that GitHub confirms does not exist — correct or clear that stamp.\n\n<!-- stuck-paths -->\n- `/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-09-11T165407-record-1982`\n- `/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-09-01T123248-record-1664`\n<!-- /stuck-paths -->\n\nFiled automatically by `bin/lib/reconcile` — see #644/#1811.\n\n<!-- fingerprint: reconcile-residue-9326b55a -->\n",
+        "body": "Surface: infra\n\n**Related:** #4191, #4438, #2767, #3721, #3975, #3977, #3982, #4209, #4312, #4330, #4355\n\n## Current State\n\nReconcile's `archive-merged` check reports run directories stuck at `structurally-stuck` past the escalation threshold, and `escalate-residue.js` keeps this record's stuck-paths list in sync with them. As of 2026-10-28 two directories are listed, both with `lastError: \"stuck at console-never-rendered-pr-closed\"` and `count: 24` in `.claude-tweaks/reconcile-cache.json`'s `residueFailures`:\n\n<!-- stuck-paths -->\n- `C:\\development\\claude-tweaks\\.claude-tweaks\\pipelines\\2026-09-05T082834-record-605`\n- `/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-11-16T153402-record-5231`\n- `/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-11-24T062000-record-6003-worker-probe`\n- `/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-11-26T165125-record-5053`\n- `/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-11-27T155227-record-6350`\n<!-- /stuck-paths -->\n\n- `2026-09-11T165407-record-1982`: `run-state.json` status `active`, `pr` #2242 (CLOSED, never merged), empty `staged/`. Record #1982 is closed (completed).\n- `2026-09-01T123248-record-1664`: `run-state.json` status `active`, `pr` #1762 (CLOSED, never merged), empty `staged/`. Record #1664 is closed (not planned).\n\n`console-never-rendered-pr-closed` (`plugin/bin/lib/reconcile/archive-merged.js:2559`) fires when a run's PR is CLOSED unmerged: nothing will ever drive the run to wrap-up, so no console will render. The auto-filed body this record was born with (`plugin/bin/lib/reconcile/escalate-residue.js:121`) names that reason in its list but, unlike `console-never-rendered-staged-pending`, `merged-partial`, `tiebreak-*`, `cant-tell-unfiled` and `pr-not-found`, gives it no remedy paragraph — and the same is true of `no-worktree`, `no-branch` and `no-pr`. A reader of this record is told the dirs are stuck but not what clears them.\n\n## Deliverables\n\n1. Close and archive both listed run directories: `node \"${CLAUDE_PLUGIN_ROOT}/bin/hooks.js\" close-run --run \"{dir}\"`, then `node \"${CLAUDE_PLUGIN_ROOT}/bin/hooks.js\" archive-run --run \"{dir}\"`, reading each command's stdout for its success line. Both runs' PRs are closed and both origin records are closed, so there is no pipeline left to resume.\n2. Add a remedy paragraph for `console-never-rendered-pr-closed` to the structurally-stuck body template in `plugin/bin/lib/reconcile/escalate-residue.js`, in the same style as the existing per-reason paragraphs: the run's PR was closed without merging, so close the run (`close-run`) and archive it, or retry the record with `/claude-tweaks:flow #{n}` if the work is still wanted. Add one-line remedies for `no-worktree`, `no-branch` and `no-pr` alongside it.\n3. Extend the body-template test in `tests/bin-lib/reconcile/escalate-residue.test.js` (its reason loop at line 287 already enumerates six reasons) so every reason in the \"skip reasons that feed this record\" sentence has a remedy paragraph.\n\n## Acceptance Criteria\n\n- After the next `hooks.js reconcile --checks archive` pass, neither listed directory appears under `structurally-stuck` in `.claude-tweaks/reconcile-cache.json`, and both exist under `.claude-tweaks/pipelines/archive/`.\n- `escalate-residue.js`'s rendered structurally-stuck body contains a remedy paragraph naming `console-never-rendered-pr-closed`, `no-worktree`, `no-branch` and `no-pr`.\n- A test in `tests/bin-lib/reconcile/escalate-residue.test.js` fails if a reason named in the body's reason list has no matching remedy paragraph, and passes with deliverable 2 in place (verified by reverting deliverable 2).\n- When the stuck-paths list empties, reconcile closes this record itself (`escalate-residue.js`'s empty-list close path); this record is not closed by hand.\n\n## Release Note\n\nReconcile's stuck-run record now says how to clear a run whose pull request was closed without merging.\n\n## Technical Approach\n\nDeliverable 1 is operational and runs from the main checkout (run directories are gitignored, so it needs no worktree). Deliverable 2 edits only the prose array that builds the structurally-stuck body; `withStuckPaths` already replaces only the stuck-paths block on update (the #2724 comment at `escalate-residue.js:92`), so the new paragraph does not disturb existing records' shaped text. Deliverable 3 parses the reason list out of the rendered body and asserts each reason appears in a remedy paragraph.\n\n### Key Files\n\n- `plugin/bin/lib/reconcile/escalate-residue.js` — add remedy paragraphs to the structurally-stuck body template\n- `plugin/bin/lib/reconcile/archive-merged.js` — reference only: where `console-never-rendered-pr-closed` is assigned\n- `tests/bin-lib/reconcile/escalate-residue.test.js` — every listed reason has a remedy paragraph\n\n## Gotchas\n\n- Reconcile rewrites only the first `<!-- stuck-paths -->` block in this body. The live list is the one under Current State; the copy inside Original request below is the historical snapshot and goes stale.\n- Keep the `reconcile-residue-9326b55a` fingerprint marker in the body: `escalate-residue.js` finds this record by it.\n- The run directories live under the main checkout's `.claude-tweaks/pipelines/`; resolve paths through `hooks.js resolve-run-dir --root-only`, never relative to a worktree.\n\n## Original request\n\nreconcile: structurally-stuck run directories\n\nReconcile has one or more run directories stuck at `structurally-stuck` past the escalation threshold. The skip reasons that feed this record are `no-worktree`, `no-branch`, `no-pr`, `console-never-rendered-pr-closed`, `console-never-rendered-staged-pending`, `pr-not-found`, `merged-partial`, `tiebreak-coverage-missing`, `tiebreak-artifact-invalid`, and `cant-tell-unfiled`.\n\nFor a `console-never-rendered-staged-pending` directory, a merged run's `staged/` holds pending (or unreadable) items and no console was ever rendered — apply or delete the files under `staged/` (and any `spec-*/staged/`), or write a resolved `console.json`; the next reconcile then archives the dir and drops it from this record.\n\nFor a `merged-partial` directory, the records the run's merged PR was meant to close (the closing-keyword links on that PR) are still open: ship them in a later PR, or close/release them if they were abandoned; the next reconcile then archives the dir and drops it from this record.\n\nFor a `tiebreak-coverage-missing` or `tiebreak-artifact-invalid` directory, the run's review-findings.json lists a finding with no tiebreak verdict line in decisions.md, or is malformed: re-run the review step's findings writer and tiebreak for that run, or delete review-findings.json if the run predates the tiebreak; the next reconcile then archives the dir and drops it from this record.\n\nFor a `cant-tell-unfiled` directory, the run merged through an auto-merge path (the wrap-up short-circuit or the dispatch bundle Auto-merge gate) with no Review Console and holds a can't-tell finding no record was filed for: file it through `wrap-up/review-console.md`'s Can't-tell filings step (`console-filings.js --run {run-dir}`; a `spec-N/`-prefixed id is filed and logged with `--run {run-dir}/spec-N`, its own `decisions.md`), logging `{item} filed as #{n} (work-fingerprint {fp})` for each, or write a resolved `console.json`; the next reconcile then archives the dir and drops it from this record.\n\nEach directory's exact reason is the `lastError` (`stuck at <reason>`) on its `structurally-stuck` entry under `residueFailures` in the main checkout's `.claude-tweaks/reconcile-cache.json`.\n\nFor a `pr-not-found` directory, the `pr.number` stamped in its `run-state.json` names a PR that GitHub confirms does not exist — correct or clear that stamp.\n\n<!-- stuck-paths -->\n- `/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-09-11T165407-record-1982`\n- `/Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude-tweaks/pipelines/2026-09-01T123248-record-1664`\n<!-- /stuck-paths -->\n\nFiled automatically by `bin/lib/reconcile` — see #644/#1811.\n\n<!-- fingerprint: reconcile-residue-9326b55a -->\n",
         "createdAt": "2026-09-21T03:33:57Z",
         "labels": [
           {
@@ -7051,7 +7199,7 @@
         "number": 2724,
         "state": "OPEN",
         "title": "reconcile: structurally-stuck run directories",
-        "updatedAt": "2026-11-30T06:22:05Z",
+        "updatedAt": "2026-12-04T17:05:30Z",
         "facets": {
           "origin": null,
           "risk": "low",
@@ -7990,88 +8138,6 @@
         }
       },
       {
-        "body": "Surface: backend\n\nOrigin: ledger resolve gate (wrap-up of #4178)\n\nDefer-reason: needs-human-decision\n\n**Related:** #4178, #4493\n\n## Current State\n\n`plugin/bin/lib/staged-patch/stack-check.js`'s `gitEnv` deletes `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_COMMON_DIR` by hand (lines 29-32). `plugin/bin/lib/hooks/git-exec.js`'s `repoPinnedEnv()` (added in #4178) drops the same four (line 200). The only link between the two is a comment in `git-exec.js`, which says the list \"deliberately matches\" and that widening it toward git's fuller `git rev-parse --local-env-vars` list \"is a separate decision\". `stack-check.js` has no matching note.\n\n`gitEnv` also switches git's config off and scrubs `GIT_DIFF_OPTS`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`, so it cannot be replaced by `repoPinnedEnv()`. It can only start from it.\n\n**Decision (human-approved 2026-10-30):** `gitEnv` builds on `repoPinnedEnv`, giving one list of repo-locating variables.\n\n- Nothing requires `stack-check.js` to be standalone. Its header promises \"pure checking\", meaning it never writes to the worktree. It does not promise few dependencies.\n- The list is likely to change, and with two copies linked by a one-sided comment, a widening could reach only one of them.\n- The cost is that `stack-check.js` also loads `shared-primitives` and `reconcile/timing` through `git-exec.js`. `git-exec.js` imports nothing from `staged-patch`, so this adds no direct cycle. The load time was not measured, but `stack-check.js` serves a CLI that spawns git repeatedly.\n\nWidening the list itself is out of scope and stays a separate decision.\n\n## Deliverables\n\n1. `stack-check.js`'s `gitEnv` starts from `repoPinnedEnv(env)` instead of `{ ...env }`, sets `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM` on that copy, and drops its four `delete` lines. Its other scrubbing is unchanged.\n2. `git-exec.js`'s comment above `repoPinnedEnv` says `gitEnv` builds on this function, so widening the list here widens both. It keeps the note that widening is a separate decision.\n3. A test in `tests/bin-lib/staged-patch/stack-check.test.js` proves `gitEnv` uses `repoPinnedEnv` rather than merely dropping the same four names.\n\n## Acceptance Criteria\n\n1. `gitEnv({ env })` still drops all four repo-locating variables, and the existing `stack-check.test.js` cases pass unchanged.\n2. `gitEnv` still scrubs `GIT_DIFF_OPTS`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`, and still sets `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM`.\n3. With `repoPinnedEnv` stubbed to drop an extra sentinel variable, `gitEnv` also drops that variable. Stub by replacing `git-exec.js`'s entry in `require.cache` and requiring a fresh `stack-check.js`, restoring both afterwards.\n4. Reverting `gitEnv` to its hand-written `delete` lines makes the AC3 test fail. Show this.\n5. `plugin/bin/check-staged-stack.js` still loads and runs: its existing tests pass.\n6. `npm test` passes.\n\n## Release Note\n\nNo user-visible change.\n\n## Technical Approach\n\n`const { repoPinnedEnv } = require('../hooks/git-exec');` at the top of `stack-check.js`, then a one-line change to `gitEnv`'s first statement plus the removal of the four `delete` lines. `gitEnv` keeps its `{ platform, devNull, env }` signature, and its `env` default still flows through.\n\n### Key Files\n\n- `plugin/bin/lib/staged-patch/stack-check.js` — `gitEnv`\n- `plugin/bin/lib/hooks/git-exec.js` — the comment above `repoPinnedEnv`\n- `tests/bin-lib/staged-patch/stack-check.test.js` — the sentinel test\n\n## Gotchas\n\n- `repoPinnedEnv` returns a copy, so `gitEnv` still never mutates the caller's `env`. Keep that property.\n- Destructuring `repoPinnedEnv` at require time is why the stub in AC3 needs a fresh require of `stack-check.js`.\n\n## Original request\n\nOrigin: ledger resolve gate (wrap-up of #4178)\n\nDefer-reason: needs-human-decision\n\n## Current State\n\n`plugin/bin/lib/staged-patch/stack-check.js`'s `gitEnv` deletes `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_COMMON_DIR` by hand, and `plugin/bin/lib/hooks/git-exec.js`'s `repoPinnedEnv()` (added in #4178) drops the same four. The two lists match on purpose, and `git-exec.js` says so in a comment.\n\n`gitEnv` additionally switches git's config off and scrubs `GIT_DIFF_OPTS`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`, so it cannot simply be replaced by `repoPinnedEnv()`; it could only start from it. `stack-check.js` currently requires only `fs`, `os`, `path` and `child_process`; `git-exec.js` pulls in `shared-primitives` and `reconcile/timing`.\n\n## Deliverables\n\n- [ ] Decide whether `stack-check.js` should build `gitEnv` on `repoPinnedEnv(env)` (one list of the four repo-locating variables, one new dependency edge for a currently standalone module) or stay self-contained (two lists to keep in step).\n\n- [ ] If it builds on `repoPinnedEnv`: change `gitEnv`, keep `tests/bin-lib/staged-patch/stack-check.test.js` green, and update the `git-exec.js` comment that says the lists match on purpose.\n\n- [ ] If it stays self-contained: record the reason beside `gitEnv` so the next reader does not reopen the question.\n\n## Open Question\n\nWhich of the two: a shared helper with a new dependency edge into a standalone module, or two small lists kept in step? The overlap is four variable names, so the cost either way is low.\n\n## Release Note\n\nNo user-visible change.\n\n## Technical Approach\n\n### Key Files\n\n- `plugin/bin/lib/staged-patch/stack-check.js` — modify or annotate\n- `plugin/bin/lib/hooks/git-exec.js` — read\n\n_Filed by `ledger resolve gate` via specShapedBody._\n",
-        "createdAt": "2026-10-25T13:21:35Z",
-        "labels": [
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyqXw",
-            "name": "ready",
-            "description": "Stage: spec-shaped and agent-sized — in the authorization gate's worklist",
-            "color": "2EA44F"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyq1w",
-            "name": "risk:low",
-            "description": "Scoring: low blast radius — safe for autonomous build",
-            "color": "0E8A16"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACruyrJA",
-            "name": "size:low",
-            "description": "Scoring: small, agent-sized change",
-            "color": "D4C5F9"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACry2pJg",
-            "name": "type:task",
-            "description": "Type: maintenance, refactor, docs, or chore work",
-            "color": "ededed"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACrzEqFA",
-            "name": "auto:build",
-            "description": "Grant: agents may build this record autonomously (human-granted; machinery only removes)",
-            "color": "F9D0C4"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACrzEquA",
-            "name": "auto:merge",
-            "description": "Grant: a clean autonomous run may merge unreviewed (stacks on auto:build; alone inert)",
-            "color": "BFDADC"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACsXHcvg",
-            "name": "priority:low",
-            "description": "Priority: dispatch picks last among prioritized records",
-            "color": "5319E7"
-          },
-          {
-            "id": "LA_kwDORUwzVM8AAAACszED4w",
-            "name": "ceremony:fast-lane",
-            "description": "Ceremony: small/clean record — proportionately fewer review & wrap-up steps",
-            "color": "FEF2C0"
-          }
-        ],
-        "number": 4271,
-        "state": "OPEN",
-        "title": "stack-check.js gitEnv and git-exec.js repoPinnedEnv list the same four repo-locating variables twice",
-        "updatedAt": "2026-10-30T13:46:47Z",
-        "facets": {
-          "origin": null,
-          "risk": "low",
-          "size": "low",
-          "ceremony": "fast-lane",
-          "solutionUnjustified": false,
-          "breaking": false,
-          "needsDefinition": false,
-          "priority": "low",
-          "stage": "ready",
-          "grants": {
-            "build": true,
-            "merge": true
-          },
-          "bot": {
-            "inProgress": false,
-            "blocked": false,
-            "parked": false
-          },
-          "acceptance": null,
-          "isParentIssue": false,
-          "notPlanned": false,
-          "shapedHeadless": false
-        }
-      },
-      {
         "body": "## Current State\n\nDigest #1426 holds 4 below-materiality-floor findings in `tools`, accumulated by review/reflect/wrap-up runs and never promoted.\n\n## Deliverables\n\n- [tools] run-tests.js win32 glob branch is pinned by argv shape only, not by file-set parity with listTestFiles (a parity test needs fs.globSync, Node >= 22; ubuntu CI runs Node 20) — tools/run-tests.js:75, tests/package-json-test-script.test.js — Defer-reason: blocked-dependency — 2026-10-17T110950-record-3316\n- [tools] windows-regression file-issue.js re-declares TAP regexes that already differ in whitespace handling from extract.js while claiming byte-for-byte parity — tools/windows-regression/file-issue.js:204 — Defer-reason: pre-existing-outside-diff — 2026-10-24T152958-release-standalone (release v6.153.0 gate, staged/review-14.md)\n- [tools] test-impact fetch reports already current for a cached map at the CI sha without checking its exitCode, so a failing-suite cache pins full runs until main moves — tools/test-impact.js:235 — Defer-reason: pre-existing-outside-diff — 2026-10-24T152958-release-standalone (release v6.153.0 gate, staged/review-20.md)\n- [tools] tools/test-impact.js exports a run({ argv, deps }) seam instead of the run(argv, deps) CLI shape — tools/test-impact.js:279 — Defer-reason: pre-existing-outside-diff — 2026-10-24T152958-release-standalone (release v6.153.0 gate, staged/review-26.md)\n\n## Acceptance Criteria\n\n- Each Deliverables entry is fixed, or explicitly dropped with a one-line reason in this record.\n- Each promoted entry line in #1426 carries `→ #{this record}`.\n\n## Release Note\n\nInternal maintenance — settles below-floor digest findings in `tools`; no user-facing change.\n",
         "createdAt": "2026-10-26T11:41:26Z",
         "labels": [
@@ -8164,9 +8230,7 @@
           "notPlanned": false,
           "shapedHeadless": true
         }
-      }
-    ],
-    [
+      },
       {
         "body": "## Current State\n\nDigest #1426 holds 4 below-materiality-floor findings in `tiebreak`, accumulated by review/reflect/wrap-up runs and never promoted.\n\n## Deliverables\n\n- [tiebreak] SEVERITIES duplicates coordination.js SEVERITY_RANK (unexported); a severity added there never reaches the tiebreak reply parser (review-7) — plugin/bin/lib/tiebreak.js:53 — Defer-reason: pre-existing-outside-diff — 2026-10-21T194624-release-standalone\n- [tiebreak] checkTiebreakCoverage maps every decisions.md read error (EACCES/EISDIR/EIO) to \"no lines\", so archival refuses as tiebreak-coverage-missing and tells the user to re-run a tiebreak that cannot fix an unreadable file; split ENOENT like readFindingsArtifact (review-8) — plugin/bin/lib/tiebreak.js:399 — Defer-reason: pre-existing-outside-diff — 2026-10-21T194624-release-standalone\n- [tiebreak] checkTiebreakCoverage builds verdictLineRe per finding per decisions.md line and runs eagerly for every run dir each reconcile pass; hoist the regex, evaluate lazily (review-9) — plugin/bin/lib/tiebreak.js:402 — Defer-reason: pre-existing-outside-diff — 2026-10-21T194624-release-standalone\n- [tiebreak] confirmed verdict takes lower(reporterSev, tiebreakSev) while drop and cannot-tell take the higher; rationale only in #3945, needs a why-comment (review-10) — plugin/bin/lib/tiebreak.js:303 — Defer-reason: pre-existing-outside-diff — 2026-10-21T194624-release-standalone\n\n## Acceptance Criteria\n\n- Each Deliverables entry is fixed, or explicitly dropped with a one-line reason in this record.\n- Each promoted entry line in #1426 carries `→ #{this record}`.\n\n## Release Note\n\nInternal maintenance — settles below-floor digest findings in `tiebreak`; no user-facing change.\n",
         "createdAt": "2026-10-26T11:41:29Z",
@@ -8260,7 +8324,9 @@
           "notPlanned": false,
           "shapedHeadless": true
         }
-      },
+      }
+    ],
+    [
       {
         "body": "## Current State\n\nDigest #1426 holds 3 below-materiality-floor findings in `engine-verify.js`, accumulated by review/reflect/wrap-up runs and never promoted.\n\n## Deliverables\n\n- [engine-verify.js] (low: no test pairs a gated/resolved parent disposition label with open siblings) across the pair. Covered by ledger item 9's follow-up record, which owns the gated/resolved behavior and its tests. — engine-verify.js:875 — Defer-reason: tiebreak-cant-tell — 2026-10-17T202735-record-3222\n- [engine-verify.js] (low: resolveRiskFloor re-implements the policy.yml read that policy-schema resolvePolicyConfig / pack.js already share), :706 (low: git remote failure reported as gh api sub_issues failed), :18 (low: — engine-verify.js:731 — Defer-reason: tiebreak-cant-tell — 2026-10-17T202735-record-3222\n- [engine-verify.js] (low: enumerateSubIssues owner/repo-unresolved and JSON.parse-catch branches untested) and — engine-verify.js:703 — Defer-reason: tiebreak-cant-tell — 2026-10-17T202735-record-3222\n\n## Acceptance Criteria\n\n- Each Deliverables entry is fixed, or explicitly dropped with a one-line reason in this record.\n- Each promoted entry line in #1426 carries `→ #{this record}`.\n\n## Release Note\n\nInternal maintenance — settles below-floor digest findings in `engine-verify.js`; no user-facing change.\n",
         "createdAt": "2026-10-26T11:41:40Z",
@@ -8453,6 +8519,105 @@
   ],
   "excluded": [
     {
+      "number": 6641,
+      "blockedBy": [
+        "Release-two settings in dispatch (left for thn-inc/dispatch)"
+      ]
+    },
+    {
+      "number": 6635,
+      "blockedBy": [
+        "dispatch declares its test runs (left for thn-inc/dispatch)"
+      ]
+    },
+    {
+      "number": 6640,
+      "blockedBy": [
+        6634
+      ]
+    },
+    {
+      "number": 6639,
+      "blockedBy": [
+        6638,
+        6637,
+        6636
+      ]
+    },
+    {
+      "number": 6638,
+      "blockedBy": [
+        6635,
+        6633,
+        6631
+      ]
+    },
+    {
+      "number": 6637,
+      "blockedBy": [
+        6635,
+        6631
+      ]
+    },
+    {
+      "number": 6636,
+      "blockedBy": [
+        6635,
+        6632,
+        6630,
+        6629
+      ]
+    },
+    {
+      "number": 6634,
+      "blockedBy": [
+        6630,
+        6629
+      ]
+    },
+    {
+      "number": 6633,
+      "blockedBy": [
+        6631,
+        6627
+      ]
+    },
+    {
+      "number": 6632,
+      "blockedBy": [
+        6452,
+        6626
+      ]
+    },
+    {
+      "number": 6631,
+      "blockedBy": [
+        6627
+      ]
+    },
+    {
+      "number": 6630,
+      "blockedBy": [
+        6629,
+        6627,
+        6626
+      ]
+    },
+    {
+      "number": 6629,
+      "blockedBy": [
+        5761,
+        6627,
+        6626
+      ]
+    },
+    {
+      "number": 6628,
+      "blockedBy": [
+        6627
+      ]
+    },
+    {
       "number": 4627,
       "blockedBy": [
         4622
@@ -8557,17 +8722,16 @@
     {
       "records": [
         4130,
-        4271,
-        4411
+        4411,
+        4412
       ]
     },
     {
       "records": [
-        4412,
         4415,
         4416
       ]
     }
   ],
-  "fingerprint": "cc8e24ec7a773454"
+  "fingerprint": "aac9fc9a563f8635"
 }
