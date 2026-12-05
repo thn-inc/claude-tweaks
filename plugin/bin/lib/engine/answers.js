@@ -298,7 +298,7 @@ function askedHashes(held) {
   return Object.fromEntries(['guarded-file', 'screen-path'].filter((k) => typeof h[k] === 'string').map((k) => [k, h[k]]));
 }
 
-// In order: the branch's head checked, then the pull request closed, the push, the reply and the move.
+// In order: the branch's head checked, then the pull request closed, the push and `refs/engine/base`, the reply and the move.
 async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replied, refuse }) {
   const { checkpoint, shapes, merge, state, start } = lazy();
   const reasons = [...new Set([...(Array.isArray(cp.held.reasons) ? cp.held.reasons : []), cp.held.reason])].filter((r) => shapes.HELD_REASONS.includes(r));
