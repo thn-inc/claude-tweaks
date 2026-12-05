@@ -154,6 +154,9 @@ test('makePicker runs a real script through engine-exec', { skip: process.platfo
   const dir2 = tmp();
   fakeBin(dir2, `#!${process.execPath}\nconsole.log('{"none":"no room"}');\nprocess.exitCode = 3;\n`);
   assert.deepEqual(makePicker({ env: { PATH: dir2 }, exec: run }).pick('haiku'), { none: 'no room' });
+  const dir3 = tmp();
+  fakeBin(dir3, `#!${process.execPath}\nconsole.log('{"account":"primary-account","configDir":null}');\n`);
+  assert.deepEqual(makePicker({ env: { PATH: dir3 }, exec: run }).pick('haiku'), { account: 'primary-account', configDir: null });
 });
 
 test('askPicker: a sync or async answer passes through, and the model is handed on', async () => {

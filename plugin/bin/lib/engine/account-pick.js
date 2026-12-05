@@ -99,8 +99,10 @@ async function askPicker(picker, model) {
 }
 
 // The env a worker launches with for a pick: a copy of `env` with CLAUDE_CONFIG_DIR set to the pick's folder, or removed
-// for the primary account (configDir null). Never touches its input. Any other configDir is a TypeError that does not
-// quote the value, which could be a path.
+// for the primary account (configDir null). Removed, never set to the default ~/.claude: on macOS Claude Code keys its
+// keychain login on the literal CLAUDE_CONFIG_DIR string, so a set value reads a different (on the primary, blank) entry
+// than the unset default, and the worker fails to log in (#6672, terminal-config#563). Never touches its input. Any other
+// configDir is a TypeError that does not quote the value, which could be a path.
 function launchEnvFor(env, pick) {
   const out = { ...(env || {}) };
   if (typeof pick.configDir === 'string') out.CLAUDE_CONFIG_DIR = pick.configDir;
