@@ -1275,6 +1275,29 @@ test('an auth error after a turn ran keeps no authFailed', POSIX, async () => {
   assert.equal('authFailed' in done, false);
 });
 
+test('an auth error after a main turn that never got its delta keeps no authFailed', POSIX, async () => {
+  const r = await launched();
+  await r.say(assistant('m1', usage(10, 5, 100, 0)), AUTH_LINE, AUTH_RESULT);
+  r.exit(1);
+  assert.equal('authFailed' in await r.done, false);
+});
+
+test('an auth error line with no text says authentication_failed, and a long one is cut to 200 characters', POSIX, async () => {
+  const bare = await launched();
+  await bare.say({ ...AUTH_LINE, message: { ...AUTH_LINE.message, content: [{ type: 'text', text: '  ' }] } }, AUTH_RESULT);
+  bare.exit(1);
+  assert.equal((await bare.done).authFailed, 'authentication_failed');
+  const none = await launched();
+  await none.say({ ...AUTH_LINE, message: { ...AUTH_LINE.message, content: [] } }, AUTH_RESULT);
+  none.exit(1);
+  assert.equal((await none.done).authFailed, 'authentication_failed');
+  const long = await launched();
+  await long.say({ ...AUTH_LINE, message: { ...AUTH_LINE.message, content: [{ type: 'text', text: 'x'.repeat(500) }] } }, AUTH_RESULT);
+  long.exit(1);
+  const cut = (await long.done).authFailed;
+  assert.ok(cut.length <= 200 && cut.startsWith('xxx'), `cut to 200: ${cut.length}`);
+});
+
 test('an auth-failed stream ended by a signal keeps no authFailed', POSIX, async () => {
   const r = await launched();
   await r.say(AUTH_LINE, AUTH_RESULT);

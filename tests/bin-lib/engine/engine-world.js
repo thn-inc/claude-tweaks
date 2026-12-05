@@ -491,7 +491,7 @@ function world(t, opts = {}) {
   if (opts.allowance !== false) w.allowance();
 
   // The fake worker: really writes a tally (createTally), records a process, edits the working copy, writes the stream.
-  // `behavior`: { act({ workDir, opts }), card, reads: [paths], tokens, outcome, reason, pid, started, hang, survives, noResult }
+  // `behavior`: { act({ workDir, opts }), card, reads: [paths], tokens, outcome, reason, authFailed, pid, started, hang, survives, noResult }
   // A name starting `review-` is the reviewer (#6385): its behavior comes from `w.reviewQueue`, it is recorded in
   // `w.reviewLaunches` (not `w.launches` nor `w.launchCount`), and its pid counts from 95000. By default its result line is
   // a valid reply with no findings and both readings no; `reply: string|null` replaces that result text.

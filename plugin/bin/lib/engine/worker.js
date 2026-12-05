@@ -13,7 +13,7 @@
 // `ended` says nothing about the work. The first cause wins: a later one changes nothing, the child's own exit
 // included. A refused launch throws, with no file written. Once the spawn was tried the promise resolves and the tally
 // is closed exactly once; when the closing line itself cannot be written, `detail` says so and the next engine closes
-// the tally. `detail` may carry text the child printed: untrusted.
+// the tally. `detail` and `authFailed` may carry text the child printed: untrusted.
 //
 // Stopping. SIGTERM to the child; after KILL_GRACE_MS, or as soon as the child has exited, SIGKILL to the child and
 // its descendants. They are listed before the first signal, because a dead parent's children cannot be found any
@@ -633,7 +633,6 @@ function streamReader({ step, tally, outputFd }) {
   let stop = () => {};
   let result = null;
   let authLine = null;
-  let turns = 0;
   const write = (what, fn) => {
     try {
       return fn();
@@ -647,11 +646,10 @@ function streamReader({ step, tally, outputFd }) {
     if (line.trim() === '') return;
     const obj = parseObject(line);
     const turn = obj && write('tally', () => tally.observe(obj));
-    if (turn) turns = turn.turns;
     if (authLine === null && obj && obj.type === 'assistant' && obj.error === 'authentication_failed') {
       const content = obj.message && Array.isArray(obj.message.content) ? obj.message.content : [];
       const text = content.find((c) => c && c.type === 'text' && typeof c.text === 'string');
-      authLine = text ? text.text : 'authentication_failed';
+      authLine = text && text.text.trim() !== '' ? text.text : 'authentication_failed';
     }
     if (turn && turn.stopReason === 'tool_use') {
       let ceiling = null;
@@ -672,7 +670,8 @@ function streamReader({ step, tally, outputFd }) {
     end() {
       stop = () => {};
       lines.flush();
-      return { result, authLine, turns, faults: faults.map((f) => `the ${f.what} could not be written: ${describe(f.err)}`) };
+      // The tally's own count of main-thread turns: a turn that never got its closing delta still counts.
+      return { result, authLine, turns: tally.block().turns, faults: faults.map((f) => `the ${f.what} could not be written: ${describe(f.err)}`) };
     },
   };
 }
