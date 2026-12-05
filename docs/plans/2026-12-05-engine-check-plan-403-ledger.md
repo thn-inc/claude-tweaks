@@ -3,7 +3,7 @@
 | # | Phase | Item | Status | Resolution |
 |---|-------|------|--------|------------|
 | 1 | flow | Step 2.5 pre-flight: origin/main was 15 commits ahead of the main checkout's HEAD at run start | observation | Post-creation catch-up fast-forwarded the worktree to origin/main 0630711273 |
-| 2 | build | SDD ruling — plan refusal read from the raw gh response (planRefusal flag in pulls.js refused()), not the collapsed message: ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | open | — |
+| 2 | build | SDD ruling — plan refusal read from the raw gh response (planRefusal flag in pulls.js refused()), not the collapsed message: ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | accepted | ratified at Review Console — the real exec prefixes `exited with 1 ` so the collapsed message keeps only `…public to ena...` and no message regex can match in production |
 | 3 | review | Convention (low): planRefusal set as an undeclared GithubError property in pulls.js refused() — pulls.js:47 | fixed | Fixed in ce20b8fce — pulls.js header now names the planRefusal flag and its one reader |
 | 4 | review | Test quality (low): no near-miss 403 fixture for the plan-refusal match — pulls.js:44 | fixed | Fixed in ce20b8fce — pulls.test.js pins a 403 sharing only the start of the plan sentence; a loosened regex goes red |
 | 5 | review | Ownability (low): answeredPlan on the stand-in ruleset read had no stated reason — engine-identity-proof.js:388 | fixed | Fixed in ce20b8fce — comment now says the stand-in read gets the plan 403 too |
