@@ -26,6 +26,7 @@ const { runChecks, runOne, stopTrees } = require('./lib/verify/run');
 const {
   resolveSuiteSlots, chooseLane, holdSlot, SlotUnavailableError,
 } = require('./lib/verify/slot');
+const { isQuickFileCount } = require('./lib/suite-slot');
 const {
   adjudicate, realGit, findStaleBaselineWorktrees, backOffRan, RUNNER_ERROR_RE,
 } = require('./lib/verify/baseline');
@@ -979,9 +980,10 @@ async function main() {
   // timing derivation counts this run's work, not its wait (report.durationMs
   // stays wall-clock).
   let slotWaitedMs = 0;
-  const holdFor = (lane) => {
+  // `files` is the hold's test-file count for the wait log, null when unknown (#5761).
+  const holdFor = (lane, files = null) => {
     const hold = holdSlot({
-      lane, slots, source: slotSource, beforeRelease: killTracked,
+      lane, slots, source: slotSource, files, beforeRelease: killTracked,
     });
     if (hold) slotWaitedMs += hold.waitedMs;
     return hold;
@@ -1022,8 +1024,11 @@ async function main() {
     if (!plan.retry) return { ...result, retryDecision: decision };
     // #5119: inside runChecks the checks' slot is already held (ctx.track set
     // while it is); a CI-answered suite's retry runs outside it, so it takes a
-    // subset-lane slot of its own — only once a retry will actually spawn.
-    const retryHold = ctx.ownSlot ? holdFor('subset') : null;
+    // slot of its own — only once a retry will actually spawn: the quick lane
+    // for at most QUICK_MAX_FILES files (#5761), the subset lane otherwise.
+    const retryHold = ctx.ownSlot
+      ? holdFor(isQuickFileCount(plan.files.length) ? 'quick' : 'subset', plan.files.length)
+      : null;
     try {
       const retried = await runRetries({
         check: result, plan, maxRetries: decl.flaky.maxRetries,
@@ -1157,15 +1162,22 @@ async function main() {
   // #5368: a declared suite listed in subsetLaneSuites runs its own small
   // command, so it queues as subset too — unless a --cmd of that name replaced
   // the declared command.
+  // #5761: a run whose every local check is such a listed suite or the impact
+  // subset of at most QUICK_MAX_FILES files takes the quick lane; the wait log
+  // gets the subset's file count only when it is the hold's one local check.
   const subsetLaneNames = new Set(decl ? decl.subsetLaneSuites : []);
   const cmdNames = new Set(parsed.cmds.map((c) => c.name));
+  const isListed = (c) => subsetLaneNames.has(c.name) && !cmdNames.has(c.name);
+  const isImpact = (c) => Boolean(impactSubset) && c.command === impactSubset.command;
   let checksHold = null;
   let ranChecks = [];
   if (!(sel && sel.mode === 'none') && (localCmds.length || !ciResults.length)) {
     const fullSuiteRuns = localCmds.some((c) => c.name !== 'types' && c.name !== 'lint'
-      && !(impactSubset && c.command === impactSubset.command) && c.command !== toolScopedCommand
-      && !(subsetLaneNames.has(c.name) && !cmdNames.has(c.name)));
-    checksHold = holdFor(chooseLane({ localCheckCount: localCmds.length, fullSuiteRuns }));
+      && !isImpact(c) && c.command !== toolScopedCommand && !isListed(c));
+    const quick = localCmds.length > 0
+      && localCmds.every((c) => isListed(c) || (isImpact(c) && isQuickFileCount(impactSubset.files.length)));
+    const files = localCmds.length === 1 && isImpact(localCmds[0]) ? impactSubset.files.length : null;
+    checksHold = holdFor(chooseLane({ localCheckCount: localCmds.length, fullSuiteRuns, quick }), files);
     try {
       ranChecks = await runChecks({
         // #3511: any --baseline run needs every suite's evidence — a fail-fast
