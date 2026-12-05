@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const path = require('path');
 
 const {
-  gitInfo, gitDir, composeReport, writeReportAtomic, dirtyFilePaths,
+  gitInfo, gitDir, composeReport, writeReportAtomic, dirtyFilePaths, testRunsFor,
 } = require(path.join(
   __dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'verify', 'report.js'));
 
@@ -293,9 +293,6 @@ test('composeReport omits preExistingAdjudicated when none is passed and carries
   assert.deepStrictEqual(report.preExistingAdjudicated, adjudicated);
   assert.strictEqual(report.pass, false);
 });
-
-const { testRunsFor } = require(path.join(
-  __dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'verify', 'report.js'));
 
 const GIT = { sha: 'abc', dirty: false };
 const entryOf = (check) => composeReport({ checks: [check], startedAt: 't', durationMs: 1, git: GIT }).checks[check.name];
