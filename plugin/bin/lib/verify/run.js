@@ -145,7 +145,8 @@ function runOne({
   // kill below still ends every descendant. The sidecar is a file the shell
   // writes by name, not a descriptor, so `stdio` is untouched. A null
   // `measure` spawns the original command and adds no `cost` key.
-  const timesFile = path.join(logDir, `${name}.times`);
+  // Absolute: the child shell runs in `cwd`, so a relative logDir would resolve there.
+  const timesFile = path.resolve(logDir, `${name}.times`);
   const prepared = measure
     ? prepare(command, { timesFile, platform: measure.platform || platform, findShell: measure.findShell })
     : null;

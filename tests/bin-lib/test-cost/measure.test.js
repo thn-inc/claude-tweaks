@@ -10,6 +10,10 @@ const { RERAISE_STATUSES, findPosixShell, prepare, parseTimes, collect, sumCosts
 const GOOD = '0m0.002s 0m0.003s\n1m2.345s 0m0.012s\n';
 const SHELL = () => '/bin/sh';
 
+test('parseTimes accepts a comma decimal separator (bash 4+ in a da_DK locale)', () => {
+  assert.deepEqual(parseTimes('0m0,006s 0m0,004s\n1m2,345s 0m0,012s\n'), { cpuUserMs: 62345, cpuSystemMs: 12 });
+});
+
 test('parseTimes reads the children line', () => {
   assert.deepEqual(parseTimes(GOOD), { cpuUserMs: 62345, cpuSystemMs: 12 });
 });
@@ -47,7 +51,7 @@ test('prepare: exact wrapper string, closing paren on its own line, twelve-statu
   const p = prepare('echo hi # c', { timesFile: '/tmp/t.times', platform: 'linux', findShell: SHELL });
   assert.equal(
     p.command,
-    "( echo hi # c\n); __ct_s=$?; times > '/tmp/t.times'; " +
+    "( echo hi # c\n); __ct_s=$?; command times 2>/dev/null > '/tmp/t.times'; " +
       'case $__ct_s in 129|130|131|132|133|134|136|137|139|141|142|143) kill -$((__ct_s-128)) $$;; esac; ' +
       'exit $__ct_s',
   );
@@ -57,7 +61,7 @@ test('prepare: exact wrapper string, closing paren on its own line, twelve-statu
 
 test('prepare: a single quote in timesFile is escaped', () => {
   const p = prepare('true', { timesFile: "/tmp/it's/t", platform: 'linux', findShell: SHELL });
-  assert.ok(p.command.includes("times > '/tmp/it'\\''s/t'; "));
+  assert.ok(p.command.includes("times 2>/dev/null > '/tmp/it'\\''s/t'; "));
 });
 
 test('collect: timed out -> killed', () => {

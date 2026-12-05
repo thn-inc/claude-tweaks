@@ -17,7 +17,11 @@
 // the same status, so the wrapper re-raises only an allowlist of terminating
 // signals numbered the same on Linux and macOS, keeping `exitCode: null` for a
 // check whose own command died by a signal. Every other status exits
-// numerically and unchanged.
+// numerically and unchanged. `times` is a POSIX special builtin, so it runs as
+// `command times 2>/dev/null > file`: a failed redirection must not exit the
+// shell and change the check's verdict. Known side effect: QUIT, ILL, TRAP,
+// ABRT, FPE and SEGV dump core by default, so with core dumps enabled a check
+// whose child died that way also leaves a core of /bin/sh.
 
 const { lstatType } = require('../path-guard');
 
@@ -42,13 +46,14 @@ function prepare(command, { timesFile, platform = process.platform, findShell } 
   if (platform === 'win32' || !shell) return { unavailable: 'no POSIX shell' };
   const quoted = `'${String(timesFile).replace(/'/g, "'\\''")}'`;
   const wrapped =
-    `( ${command}\n); __ct_s=$?; times > ${quoted}; ` +
+    `( ${command}\n); __ct_s=$?; command times 2>/dev/null > ${quoted}; ` +
     `case $__ct_s in ${RERAISE_STATUSES.join('|')}) kill -$((__ct_s-128)) $$;; esac; ` +
     'exit $__ct_s';
   return { command: wrapped, timesFile };
 }
 
-const TIME_TOKEN = /^(\d+)m(\d+)(?:\.(\d+))?s$/;
+// bash 4+ prints `times` with the locale's decimal separator: `0m0,006s`.
+const TIME_TOKEN = /^(\d+)m(\d+)(?:[.,](\d+))?s$/;
 
 function tokenToMs(token) {
   const m = TIME_TOKEN.exec(token);

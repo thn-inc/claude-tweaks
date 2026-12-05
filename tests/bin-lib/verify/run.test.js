@@ -725,7 +725,7 @@ test('a measured run spawns the wrapped command, logs the original, reads the si
       readFile: (p) => { reads.push(p); return '0m0.100s 0m0.050s\n0m1.500s 0m0.250s\n'; },
     },
   });
-  assert.ok(spawned[0].includes(`times > '${timesFile}'`));
+  assert.ok(spawned[0].includes(`times 2>/dev/null > '${timesFile}'`));
   assert.ok(spawned[0].startsWith('( npm test\n)'));
   assert.deepStrictEqual(reads, [timesFile]);
   assert.strictEqual(result.command, 'npm test');
@@ -823,6 +823,33 @@ test('a check killed by a signal outside the timeout keeps exitCode null: the sa
   assert.strictEqual(measured.exitCode, null);
   assert.notStrictEqual(measured.timedOut, true);
   assert.strictEqual(typeof measured.cost.cpuUserMs, 'number');
+});
+
+test('an unwritable times path never changes the exit code and reads unreadable (#6627)', POSIX_ONLY, async () => {
+  for (const code of [0, 3]) {
+    const logDir = tmpLogDir();
+    // A directory where the times file belongs: the redirection cannot open it.
+    fs.mkdirSync(path.join(logDir, `unw${code}.times`));
+    const result = await runOne({
+      name: `unw${code}`, command: `exit ${code}`, logDir, spawnImpl: realSpawn, now: Date.now, timeout: 20000, measure: {},
+    });
+    assert.strictEqual(result.exitCode, code);
+    assert.deepStrictEqual(result.cost, { unavailable: 'unreadable' });
+  }
+});
+
+test('a relative logDir with a different cwd still writes the times file where the runner reads it (#6627)', POSIX_ONLY, async () => {
+  const base = tmpLogDir();
+  // Nested deeper than any `..` run in `rel`, so a wrongly cwd-resolved path
+  // cannot clamp at the filesystem root and land back on `base`.
+  const sub = path.join(base, ...Array(40).fill('d'));
+  fs.mkdirSync(sub, { recursive: true });
+  const rel = path.relative(process.cwd(), base);
+  const result = await runOne({
+    name: 'rel', command: 'exit 0', logDir: rel, cwd: sub, spawnImpl: realSpawn, now: Date.now, timeout: 20000, measure: {},
+  });
+  assert.strictEqual(result.exitCode, 0);
+  assert.strictEqual(typeof result.cost.cpuUserMs, 'number', JSON.stringify(result.cost));
 });
 
 test('a numeric exit outside the re-raise allowlist keeps its code measured and never stops the shell (#6627)', POSIX_ONLY, async () => {

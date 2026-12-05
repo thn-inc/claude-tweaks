@@ -11,8 +11,11 @@ What `verify.js` records about a check's CPU cost (#6627) — the report fields,
 | `{ "cpuUserMs": n, "cpuSystemMs": n }` | User and system CPU the check's command and its waited-for descendants spent |
 | `{ "unavailable": "no POSIX shell" }` | Windows: the check is never rewrapped, even with Git Bash present, because `shell: true` there is `cmd.exe` and a POSIX wrapper would change the dialect |
 | `{ "unavailable": "killed" }` | The check ended by its timeout, or its shell was killed before it wrote the times file. No partial figure |
-| `"unreadable"` and `"spawn failed"` as the `unavailable` value | A numeric exit with an empty or unreadable times file; the check never started |
-| `null` | A skipped check (unchanged), an unmeasured run, and `cost: null` for a CI-answered check, whose cost is not this machine's |
+| `{ "unavailable": "unreadable" }` | A numeric exit with an empty or unreadable times file |
+| `{ "unavailable": "spawn failed" }` | The check never started |
+| `null` | An unmeasured run, and `cost: null` for a CI-answered check, whose cost is not this machine's |
+
+For a skipped check the `cost` key is absent.
 
 The figure is a lower bound: it counts only descendants the command waited for, so a process the command left running is not in it. A check whose own command died by a signal keeps the figure the wrapper wrote first.
 
@@ -26,7 +29,7 @@ The stdout table gains a **CPU** column: user plus system as core-seconds to one
 
 On a POSIX shell the runner wraps the command so the shell prints its `times` to a file after the command ends, and the wrapper's own status handling re-raises a signal death on the shell, so a measured run keeps `exitCode: null` the way the unmeasured run does. A POSIX shell reports a signal death and a numeric `exit 128+n` as the same status, so the re-raise is limited to terminating signals numbered the same on Linux and macOS: statuses 129, 130, 131, 132, 133, 134, 136, 137, 139, 141, 142, 143. Every other status exits numerically and unchanged.
 
-Known divergence, fail closed: wherever the unmeasured shell would have ended with one of those twelve statuses as a number, the measured run reports `exitCode: null` (still a failure; never adjudicated). That is an explicit `exit` with one of them, and, where `/bin/sh` is bash (macOS, Fedora/RHEL), a compound command whose final child dies by one of those signals (`a && b`, `cd x; b`), because bash does not exec it. On dash, the ubuntu `/bin/sh`, both runs agree. Judge a check by its `exitCode`; the signal-death run's stderr also differs by a job line.
+Known divergence, fail closed: wherever the unmeasured shell would have ended with one of those twelve statuses as a number, the measured run reports `exitCode: null` (still a failure; never adjudicated). That is an explicit `exit` with one of them, and, where `/bin/sh` is bash (macOS, Fedora/RHEL), a compound command whose final child dies by one of those signals (`a && b`, `cd x; b`), because bash does not exec it. On dash, the ubuntu `/bin/sh`, both runs agree. A check whose child died by QUIT, ILL, TRAP, ABRT, FPE or SEGV, which dump core by default, also leaves a core of `/bin/sh` when core dumps are enabled, a side effect the unmeasured run lacks. Judge a check by its `exitCode`; the signal-death run's stderr also differs by a job line.
 
 ## The cost log
 
