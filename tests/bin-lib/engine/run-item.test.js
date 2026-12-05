@@ -915,7 +915,10 @@ test('AC3: once the worker authenticates, Build resumes at try 1 of 2 with no an
   assert.ok(!(SETUP_SCOPE in openWaits(w)));
 });
 
-test('AC4: a worker that dies by a signal is still a used try', async (t) => {
+// AC4 spans two layers: the launcher gives a worker ended by a signal no `authFailed`, even on an auth-failed stream (pinned in
+// worker.test.js, "an auth-failed stream ended by a signal keeps no authFailed"); this test pins the engine's half, that a died
+// end carrying no `authFailed` is a used try.
+test('AC4: a signal death, which the launcher marks with no authFailed, is still a used try', async (t) => {
   const w = world(t);
   w.queue.push({ outcome: 'died', reason: 'exit', card: null, detail: 'signal SIGKILL: no result' });
   await go(w);
