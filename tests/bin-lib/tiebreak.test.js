@@ -530,6 +530,13 @@ test('coverage returns exactly the uncovered ids (AC7.1)', (t) => {
   assert.deepEqual(checkTiebreakCoverage(dir).missing, built.map((f) => f.id));
 });
 
+test('an unreadable decisions.md is an invalid artifact, not "no lines" (#4412)', (t) => {
+  const dir = tmpDir(t);
+  writeFindings(dir, buildFindingsArtifact(RAW));
+  fs.mkdirSync(path.join(dir, 'decisions.md')); // EISDIR on read
+  assert.deepEqual(checkTiebreakCoverage(dir), { artifactPresent: true, artifactValid: false, missing: [] });
+});
+
 test('empty missing when every id has a line (AC7.1)', (t) => {
   const dir = tmpDir(t);
   writeFindings(dir, buildFindingsArtifact(RAW));
