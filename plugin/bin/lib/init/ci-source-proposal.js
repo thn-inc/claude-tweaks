@@ -19,7 +19,7 @@
 // Pure: no fs, no spawn, no run history.
 'use strict';
 
-const { resolveSource, draftGatingJobs } = require('./ci-source-jobs');
+const { resolveSource, draftGatingJobs, classifyDraftCondition } = require('./ci-source-jobs');
 
 // The reason and warning strings, one source for the CLI output and the prose test.
 const REASONS = {
@@ -31,6 +31,7 @@ const REASONS = {
   paths: 'the workflow has a paths filter, so some PRs get no run and each verify would wait out waitSeconds',
   noSynchronize: 'the workflow does not run on a push to the PR',
   draft: 'the job skips draft PRs',
+  ownDraft: "the job's own if: reads the PR's draft flag — not judged",
   draftBehind: (ids) => `job ${ids} reads the PR's draft flag and decides whether this job runs`,
 };
 const WARNINGS = {
@@ -84,26 +85,41 @@ function unreadableOf(rows, extraUnreadable) {
 }
 
 // The reason one single matching job cannot be proposed, or null.
+// One own `if:` as 'skip' | 'draft-only' | 'unparsed' (it reads the draft flag),
+// 'needs-output' (tests another job's outputs) or 'other'.
+const NEEDS_OUTPUT = /\bneeds\.[A-Za-z_][A-Za-z0-9_-]*\.outputs\./;
+function ifKind(text) {
+  const draft = classifyDraftCondition(text);
+  if (draft !== 'none') return draft;
+  return NEEDS_OUTPUT.test(text) ? 'needs-output' : 'other';
+}
+
+// A job a skipped run is expected of: it has an `if:` and every one tests a job output.
+const onlyNeedsOutput = (job) => job.ifs.length > 0 && job.ifs.every((t) => ifKind(t) === 'needs-output');
+
 function singleJobReason({ row, job }) {
   if (job.templated) return REASONS.templated(job.template);
   if (row.prFilters.includes('paths') || row.prFilters.includes('paths-ignore')) return REASONS.paths;
   if (!row.types.includes('synchronize')) return REASONS.noSynchronize;
-  if (job.gate === 'draft') return REASONS.draft;
+  const kinds = job.ifs.map(ifKind);
+  if (job.gate === 'draft' || kinds.includes('skip')) return REASONS.draft;
+  if (kinds.includes('draft-only') || kinds.includes('unparsed')) return REASONS.ownDraft;
   if (job.gate === 'needs-output' && job.draftBehind) return REASONS.draftBehind(draftGatingJobs(job).join(', '));
   return null;
 }
 
 function warningsOf({ row, job }) {
   const out = [];
-  if (job.gate === 'other') out.push(WARNINGS.otherIf(job.ifs.join('; ')));
+  for (const text of job.ifs) if (ifKind(text) === 'other') out.push(WARNINGS.otherIf(text));
   if (row.prFilters.includes('branches') || row.prFilters.includes('branches-ignore')) out.push(WARNINGS.branches);
   return out;
 }
 
 function suitesOf(tests, toolScoped) {
   if (toolScoped || tests === null || tests === undefined) return [];
+  // readDeclaration refuses a non-string suite command (declaration.js: ok:false), so every command is a string here.
   if (typeof tests === 'string') return [['tests', tests]];
-  return Object.entries(tests).filter(([, command]) => typeof command === 'string');
+  return Object.entries(tests);
 }
 
 function proposeCiSources({ tests, toolScoped, ci, localRuns, ciSkipped, rows, rootScripts, extraUnreadable }) {
@@ -128,9 +144,10 @@ function proposeCiSources({ tests, toolScoped, ci, localRuns, ciSkipped, rows, r
   }
   let skipped = [];
   if (ciSkipped === null || ciSkipped === undefined) {
-    skipped = proposed.filter((p, i) => proposedJobs[i].gate === 'needs-output').map((p) => p.suite);
+    skipped = proposed.filter((p, i) => onlyNeedsOutput(proposedJobs[i])).map((p) => p.suite);
     for (const suite of sourced) {
-      if (resolveSource(declared[suite], rows).jobs.some((j) => j.gate === 'needs-output')) skipped.push(suite);
+      const { jobs } = resolveSource(declared[suite], rows);
+      if (jobs.length > 0 && jobs.every(onlyNeedsOutput)) skipped.push(suite);
     }
   }
   const hasCi = Object.keys(declared).length > 0 || proposed.length > 0;

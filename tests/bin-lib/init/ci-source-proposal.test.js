@@ -142,3 +142,61 @@ test('a gate of other proposes with its warning; a remote uses: and an alias-ste
   const alias = rowsOf({ 'ci.yml': 'on: pull_request\njobs:\n  a:\n    runs-on: x\n    steps:\n      - *shared\n' });
   assert.deepEqual(P({ tests: 'npm run check', rows: alias }).unreadable, [{ workflow: '.github/workflows/ci.yml', reason: 'step alias in jobs: steps not fully read' }]);
 });
+
+const OWN_DRAFT = "the job's own if: reads the PR's draft flag — not judged";
+const JOB_IF = (cond) => `on: pull_request\njobs:\n  c:\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  t:\n    needs: c\n    if: ${cond}\n    runs-on: x\n    steps:\n      - run: npm run check\n`;
+const OUT = "needs.c.outputs.s == 'true'";
+for (const [label, cond, reason] of [
+  ['draft-only alone', 'github.event.pull_request.draft == true', OWN_DRAFT],
+  ['draft-only with a job output', `${OUT} && github.event.pull_request.draft == true`, OWN_DRAFT],
+  ['unparsed alone', "github.event.pull_request.draft == false || github.actor == 'x'", OWN_DRAFT],
+  ['unparsed with a job output', `${OUT} && (github.event.pull_request.draft == false || github.actor == 'x')`, OWN_DRAFT],
+  ['skip with a job output', `${OUT} && github.event.pull_request.draft == false`, 'the job skips draft PRs'],
+]) {
+  test(`an own if: reading the draft flag (${label}) is never proposed and never offers ciSkipped`, () => {
+    const r = P({ tests: 'vitest run', rows: rowsOf({ 'ci.yml': JOB_IF(cond) }), rootScripts: { check: 'vitest run' } });
+    assert.deepEqual(r.proposed, []);
+    assert.deepEqual(r.notProposed, [{ suite: 'tests', reason, candidates: ['t'] }]);
+    assert.deepEqual(r.ciSkipped, []);
+  });
+}
+
+test('a caller if: that is a draft skip over a callee gated on an output gives the draft-skip reason', () => {
+  const caller = CALLER.replace('    name: Validate\n', '    name: Validate\n    if: github.event.pull_request.draft == false\n');
+  const rows = rowsOf({ '_pr-validate.yml': CALLEE('    steps:\n      - run: npm test\n'), 'pr-validate.yml': caller });
+  const r = P({ tests: 'node --test tests/', rows, rootScripts: SCRIPTS });
+  assert.deepEqual(r.notProposed, [{ suite: 'tests', reason: 'the job skips draft PRs', candidates: ['Validate / Unit Tests'] }]);
+});
+
+test('a caller if: other than a job output over a callee gated on one warns with its text and is not offered ciSkipped', () => {
+  const caller = CALLER.replace('    name: Validate\n', "    name: Validate\n    if: github.actor != 'dependabot[bot]'\n");
+  const rows = rowsOf({ '_pr-validate.yml': CALLEE('    steps:\n      - run: npm test\n'), 'pr-validate.yml': caller });
+  const r = P({ tests: 'node --test tests/', rows, rootScripts: SCRIPTS });
+  assert.deepEqual(r.proposed.map((p) => p.warnings), [["job-level if: github.actor != 'dependabot[bot]' can skip the job; a skipped job leaves no verdict", 'runs only for PRs into the filtered branches']]);
+  assert.deepEqual(r.ciSkipped, []);
+});
+
+test('ciSkipped: a job with a single job-output if: is listed; an already-sourced job with an other if: beside it is not', () => {
+  const only = rowsOf({ 'ci.yml': JOB_IF(OUT) });
+  assert.deepEqual(P({ tests: 'vitest run', rows: only, rootScripts: { check: 'vitest run' } }).ciSkipped, ['tests']);
+  const mixed = rowsOf({ 'ci.yml': "on: pull_request\njobs:\n  c:\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  t:\n    name: Tests\n    needs: c\n    if: needs.c.outputs.s == 'true'\n    runs-on: x\n    steps:\n      - run: a\n", 'pr-validate.yml': CALLER.replace('    name: Validate\n', "    name: Validate\n    if: github.actor != 'z'\n"), '_pr-validate.yml': CALLEE('    steps:\n      - run: a\n') });
+  const ci = { tests: { workflow: 'pr-validate.yml', job: 'Validate / Unit Tests' } };
+  assert.deepEqual(P({ tests: 'x', ci, rows: mixed }).ciSkipped, []);
+  const okCi = { tests: { workflow: 'ci.yml', job: 'Tests' } };
+  assert.deepEqual(P({ tests: 'x', ci: okCi, rows: mixed }).ciSkipped, ['tests']);
+});
+
+test('ciSkipped: a source resolving to two jobs where one has an other if: is not listed', () => {
+  const text = "on: pull_request\njobs:\n  c:\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  a:\n    name: Same\n    needs: c\n    if: needs.c.outputs.s == 'true'\n    runs-on: x\n    steps:\n      - run: a\n  b:\n    name: Same\n    if: github.actor != 'x'\n    runs-on: x\n    steps:\n      - run: a\n";
+  const ci = { tests: { workflow: 'ci.yml', job: 'Same' } };
+  assert.deepEqual(P({ tests: 'x', ci, rows: rowsOf({ 'ci.yml': text }) }).ciSkipped, []);
+});
+
+test('extraUnreadable comes first and counts for rule 2; several unreadable files are joined with a comma; an unread PR row still counts in prWorkflows', () => {
+  const unread = listCiJobs([{ workflow: '.github/workflows/ci.yml', text: 'on: pull_request\njobs:\n  a:\n\truns-on: x\n' }]);
+  const r = P({ tests: 'npm run x', rows: unread, extraUnreadable: [{ workflow: '.github/workflows', reason: 'directory not listed' }] });
+  assert.deepEqual(r.unreadable.map((u) => u.workflow), ['.github/workflows', '.github/workflows/ci.yml']);
+  assert.deepEqual(r.notProposed, [{ suite: 'tests', reason: 'not judged: .github/workflows, .github/workflows/ci.yml was not read', candidates: [] }]);
+  assert.equal(r.prWorkflows, 1);
+  assert.equal(P({ tests: 'npm run x', extraUnreadable: [{ workflow: '.github/workflows', reason: 'r' }] }).notProposed[0].reason, 'not judged: .github/workflows was not read');
+});
