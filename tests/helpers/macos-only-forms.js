@@ -13,7 +13,7 @@
 // option built by a call. The real-tree scan also reads only files that mention `darwin`, so a form
 // whose file never mentions darwin (a constant imported from another file) is not scanned. Keep this file out of the scan's own reach: no form may sit in a string
 // in an ordinary test file, so a fixture is a `.txt` under tests/fixtures/macos-only-forms/.
-const { stripComments } = require('./strip-comments');
+const { stripComments } = require('../../plugin/bin/lib/strip-comments');
 
 // The platform not being darwin: `!== 'darwin'`, `!= 'darwin'`, either operand order, or a negated `=== 'darwin'`.
 const Q = '[\'"]darwin[\'"]';
