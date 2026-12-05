@@ -144,6 +144,7 @@ test('win32-whole-run-passes-explicit-list', () => {
 
 // --- real runs ---------------------------------------------------------------------------------------
 
+let fixtureRoot;
 let fixtureDir;
 let fixtureRel;
 let slotDir;
@@ -152,7 +153,8 @@ let childTmp;
 
 before(() => {
   childTmp = scratchDir('ct-exclude-childtmp-');
-  fixtureDir = scratchDir('.ct-exclude-fixture-', { parent: ROOT, realpath: true });
+  fixtureRoot = scratchDir('ct-exclude-root-', { realpath: true });
+  fixtureDir = scratchDir('.ct-exclude-fixture-', { parent: fixtureRoot, realpath: true });
   fixtureRel = path.basename(fixtureDir);
   for (const [file, name] of [['keep.test.js', 'fixture-kept-case'], ['drop.test.js', 'fixture-dropped-case'], ['drop2.test.js', 'fixture-dropped-two-case']]) {
     fs.writeFileSync(
@@ -165,7 +167,7 @@ before(() => {
 });
 
 after(() => {
-  for (const dir of [fixtureDir, slotDir, listDir, childTmp]) if (dir) removeScratchDir(dir);
+  for (const dir of [fixtureDir, fixtureRoot, slotDir, listDir, childTmp]) if (dir) removeScratchDir(dir);
 });
 
 const posix = (rel) => rel.split(path.sep).join('/');
@@ -182,9 +184,9 @@ function writeList(name, lines) {
 // private TMPDIR too: the runner leaves its `ct-test-runs` entry in the TMPDIR it ran under, and the parent's
 // would collect one per spawn (and trip the runner's own leftover-entries warning).
 function run(args) {
-  const env = slotEnv(slotDir, { TMPDIR: childTmp, TMP: childTmp, TEMP: childTmp });
+  const env = slotEnv(slotDir, { TMPDIR: childTmp, TMP: childTmp, TEMP: childTmp, CT_RUN_TESTS_REPO_ROOT: fixtureRoot });
   delete env.CI;
-  return spawnSync(process.execPath, [RUNNER, ...args], { cwd: ROOT, env, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL' });
+  return spawnSync(process.execPath, [RUNNER, ...args], { cwd: fixtureRoot, env, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL' });
 }
 
 const excludeLines = (stderr) => stderr.split('\n').filter((l) => /--exclude-from .* left out/.test(l));
@@ -329,7 +331,7 @@ test('--record-durations with --exclude-from exits 1: a durations file must cove
 });
 
 test('zero-files root: an excluding run over a directory with no test files exits 1 before the exclusion step', () => {
-  const emptyDir = scratchDir('.ct-exclude-empty-', { parent: ROOT, realpath: true });
+  const emptyDir = scratchDir('.ct-exclude-empty-', { parent: fixtureRoot, realpath: true });
   try {
     const list = writeList('zero.txt', [fixtureFile('drop.test.js')]);
     const r = run(['--exclude-from', list, path.basename(emptyDir)]);

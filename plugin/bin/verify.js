@@ -26,6 +26,7 @@ const { runChecks, runOne, stopTrees } = require('./lib/verify/run');
 const {
   resolveSuiteSlots, chooseLane, holdSlot, SlotUnavailableError,
 } = require('./lib/verify/slot');
+const { isQuickFileCount } = require('./lib/suite-slot');
 const {
   adjudicate, realGit, findStaleBaselineWorktrees, backOffRan, RUNNER_ERROR_RE,
 } = require('./lib/verify/baseline');
@@ -34,7 +35,7 @@ const {
 } = require('./lib/verify/extract');
 const { planRetry, runRetries, flakyCaveatLines } = require('./lib/verify/flaky');
 const { matchPreExisting, trackedFiles, newAndFixed } = require('./lib/verify/pre-existing');
-const { composeReport, writeReportAtomic, dirtyFilePaths } = require('./lib/verify/report');
+const { composeReport, writeReportAtomic, dirtyFilePaths, testRunsFor } = require('./lib/verify/report');
 const { createGitReads } = require('./lib/verify/git-reads');
 const {
   readStamp: readCountStamp, detectRegression, caveatLine,
@@ -52,11 +53,12 @@ const {
 const { selectScope, inertDirtyPaths } = require('./lib/verify/scope');
 const { checkoutImpactContext } = require('./lib/verify/impact');
 const { substituteFile, describePath } = require('./lib/verify/file-template');
-const { fetchCiVerdict, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED } = require('./lib/verify/ci-source');
+const { fetchCiVerdict, reuseCiVerdict, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED } = require('./lib/verify/ci-source');
 const { resolveTarget, writeStagedItem } = require('./lib/stage-item/write');
 const { appendEvent } = require('./lib/hooks/context');
 const { formatEntry, appendEntry, resolveTarget: resolveDecisionTarget } = require('./lib/log-decision/append');
 const { canonicalRealpath, lstatType, resolveWithin } = require('./lib/path-guard');
+const { appendRunLine, runEntryFor } = require('./lib/test-cost/log');
 
 // One invocation's answers to git's read-only questions (#5773). A read that must see a change this
 // process may have made (the suites ran, a retry or adjudication) calls reads.invalidate() first.
@@ -115,6 +117,42 @@ function enrich(result) {
     // this on countStampPath before it reaches composeReport).
     ...(result.name === 'tests' && counts === null ? { countsFamily: family } : {}),
   };
+}
+
+// #6627: the CPU column — core-seconds (user + system), one decimal. A dash where
+// there is no figure: skipped, unmeasured, `unavailable`, or answered by CI (report.json
+// keeps `cost: null` there, even when a local retry ran and logged its own cost).
+function cpuCell(check) {
+  const c = check.cost;
+  if (check.skipped || check.ci || !c || c.unavailable) return '—';
+  return ((c.cpuUserMs + c.cpuSystemMs) / 1000).toFixed(1);
+}
+
+// #6627: report.json's testRuns, from the declaration's raw `testRuns` and `checks.tests`.
+// An absent or unreadable file reads as undefined (declared: null); never throws.
+function declaredTestRuns(declFile) {
+  let raw;
+  if (declFile) {
+    try { raw = JSON.parse(fs.readFileSync(declFile, 'utf8')); } catch { raw = undefined; }
+  }
+  const obj = raw !== null && typeof raw === 'object' ? raw : {};
+  return testRunsFor(obj.testRuns, obj.checks && obj.checks.tests);
+}
+
+// #6627: one cost-log line per check that ran here — every non-CI check, plus a
+// CI-answered check whose local retry attempts ran (its line carries the attempts'
+// sum). Never changes the verdict, exit code or output: any failure is swallowed.
+function logCheckCosts(results, cwd) {
+  try {
+    const loc = reads.locations(cwd);
+    if (!loc.commonDir) return;
+    const top = loc.toplevel ? canonicalRealpath(loc.toplevel) : null;
+    if (!top) return;
+    for (const check of results) {
+      const entry = runEntryFor(check);
+      if (entry) appendRunLine(loc.commonDir, entry, { worktree: top });
+    }
+  } catch { /* the cost log never changes a run */ }
 }
 
 // #4024: the stdout line under `Scope:` for an impact declaration.
@@ -230,21 +268,21 @@ function impactEventFields(sel) {
 }
 
 // The stderr text of a run that ended with no verdict (exit 3): CI could not
-// answer a suite and --local was not passed — either the declaration keeps the
-// suite off this machine (localRuns "on-request", #5369), or HEAD is not on the
+// answer a check and --local was not passed — either the declaration keeps the
+// check off this machine (localRuns "on-request", #5369), or HEAD is not on the
 // remote, which stops the run under any declaration (#5800).
 function noVerdictLines(attempt, sha) {
   if (attempt.fallback === HEAD_NOT_PUSHED) {
     return [
-      `verify.js: no verdict yet for suite "${attempt.suite}" — CI could not answer (head-not-pushed): HEAD ${String(sha).slice(0, 9)} is not on the remote; no check ran and no pass stamp was written.`,
+      `verify.js: no verdict yet for check "${attempt.suite}" — CI could not answer (head-not-pushed): HEAD ${String(sha).slice(0, 9)} is not on the remote; no check ran and no pass stamp was written.`,
       '  Push the branch (commit first if the tree is dirty), then re-run this command,',
-      '  or re-run it with --local to run the suite on this machine.',
+      '  or re-run it with --local to run the check on this machine.',
     ];
   }
   return [
-    `verify.js: no verdict yet for suite "${attempt.suite}" — CI could not answer (${attempt.fallback}), and the declaration's localRuns "on-request" keeps it off this machine; no check ran and no pass stamp was written.`,
+    `verify.js: no verdict yet for check "${attempt.suite}" — CI could not answer (${attempt.fallback}), and the declaration's localRuns "on-request" keeps it off this machine; no check ran and no pass stamp was written.`,
     '  Either push the branch (commit first if the tree is dirty) so HEAD is the head of an open PR, then re-run this command,',
-    '  or re-run it with --local to run the suite on this machine.',
+    '  or re-run it with --local to run the check on this machine.',
   ];
 }
 
@@ -508,7 +546,7 @@ async function main() {
     if (defaultDecl && defaultDecl.localRuns === 'on-request') {
       const ciCmd = parsed.cmds.find((c) => Object.hasOwn(defaultDecl.ci, c.name));
       if (ciCmd) {
-        process.stderr.write(`verify.js: ${DECLARATION_PATH} sets localRuns "on-request", so the CI-declared suite "${ciCmd.name}" runs on this machine only when asked: pass --scope ${DECLARATION_PATH} to take it from CI, or --local to run it here.\n${USAGE}\n`);
+        process.stderr.write(`verify.js: ${DECLARATION_PATH} sets localRuns "on-request", so the CI-declared check "${ciCmd.name}" runs on this machine only when asked: pass --scope ${DECLARATION_PATH} to take it from CI, or --local to run it here.\n${USAGE}\n`);
         process.exitCode = 2;
         return;
       }
@@ -561,6 +599,8 @@ async function main() {
   let files = [];
   let cmds = parsed.cmds;
   let decl = null;
+  // #6627: the declaration file `decl` was read from, for the raw `testRuns` key.
+  let declFile = null;
   let priorStamp = null;
   let narrowing = null;
   // #5773: the raw working-tree status changedFiles read in this invocation, kept only when nothing can write the tree before its next reader.
@@ -619,6 +659,7 @@ async function main() {
       return;
     }
     decl = read.decl;
+    declFile = resolvedScopePath;
     if (!(decl && decl.ci)) flushStaleWarnings();
 
     // AC5 (review L13): the --cmd-name-vs-declaration check only needs decl,
@@ -676,7 +717,7 @@ async function main() {
     if (parsed.stampSuite && decl && decl.localRuns === 'on-request' && parsed.local !== true) {
       const ciCmd = parsed.cmds.find((c) => Object.hasOwn(decl.ci, c.name));
       if (ciCmd) {
-        scopeUsageExit(`verify.js: ${parsed.scope} sets localRuns "on-request", so the --stamp-suite chunk of the CI-declared suite "${ciCmd.name}" is a run on this machine: pass --local to run it here.`);
+        scopeUsageExit(`verify.js: ${parsed.scope} sets localRuns "on-request", so the --stamp-suite chunk of the CI-declared check "${ciCmd.name}" is a run on this machine: pass --local to run it here.`);
         return;
       }
     }
@@ -939,9 +980,10 @@ async function main() {
   // timing derivation counts this run's work, not its wait (report.durationMs
   // stays wall-clock).
   let slotWaitedMs = 0;
-  const holdFor = (lane) => {
+  // `files` is the hold's test-file count for the wait log, null when unknown (#5761).
+  const holdFor = (lane, files = null) => {
     const hold = holdSlot({
-      lane, slots, source: slotSource, beforeRelease: killTracked,
+      lane, slots, source: slotSource, files, beforeRelease: killTracked,
     });
     if (hold) slotWaitedMs += hold.waitedMs;
     return hold;
@@ -982,12 +1024,15 @@ async function main() {
     if (!plan.retry) return { ...result, retryDecision: decision };
     // #5119: inside runChecks the checks' slot is already held (ctx.track set
     // while it is); a CI-answered suite's retry runs outside it, so it takes a
-    // subset-lane slot of its own — only once a retry will actually spawn.
-    const retryHold = ctx.ownSlot ? holdFor('subset') : null;
+    // slot of its own — only once a retry will actually spawn: the quick lane
+    // for at most QUICK_MAX_FILES files (#5761), the subset lane otherwise.
+    const retryHold = ctx.ownSlot
+      ? holdFor(isQuickFileCount(plan.files.length) ? 'quick' : 'subset', plan.files.length)
+      : null;
     try {
       const retried = await runRetries({
         check: result, plan, maxRetries: decl.flaky.maxRetries,
-        logDir: ctx.logDir, runOne: (ctx.track || retryHold) ? trackedRunOne : runOne, spawnImpl: ctx.spawnImpl, now: ctx.now, cwd: ctx.cwd, env: envOf(result.name),
+        logDir: ctx.logDir, runOne: (ctx.track || retryHold) ? trackedRunOne : runOne, spawnImpl: ctx.spawnImpl, now: ctx.now, cwd: ctx.cwd, env: envOf(result.name), measure: {},
       });
       // The retry's own hold is recorded on the retried check, as `retrySlot` —
       // report.slot stays the checks' hold alone.
@@ -1023,6 +1068,7 @@ async function main() {
   if (decl && decl.ci && sel && !parsed.stampSuite && sel.mode !== 'none') {
     let stopped = false;
     let announced = false;
+    const sharedVerdicts = new Map();
     // Under an impact declaration scopeStatusRead is null, so this is a
     // fresh status read after impact.fetch (as for startDirtyPaths); it fails
     // closed.
@@ -1046,9 +1092,13 @@ async function main() {
         announced = true;
         process.stdout.write(`CI: tree dirty only in inert paths (${ciDirtyExempt.join(', ')}) — taking CI verdicts on HEAD\n`);
       }
-      const verdict = await fetchCiVerdict({
+      // One job may answer several checks: read it once, share the verdict.
+      const sharedKey = [source.workflow, source.job, source.waitSeconds, source.pollSeconds].join('\u0000');
+      const prev = sharedVerdicts.get(sharedKey);
+      const verdict = prev ? reuseCiVerdict(prev, suite, logDir) : await fetchCiVerdict({
         suite, source, headSha: startSha, logDir, localRoot: logCwd, cwd: parsed.cwd || process.cwd(), localRuns: decl.localRuns, ciSkipped: decl.ciSkipped,
       });
+      if (!prev) sharedVerdicts.set(sharedKey, verdict);
       verdict.ci.dirtyExempt = ciDirtyExempt;
       ciAttempts.push(verdict.ci);
       if (!verdict.used) { stopped = onRequest || verdict.ci.fallback === HEAD_NOT_PUSHED; continue; }
@@ -1093,7 +1143,7 @@ async function main() {
   // any check starts. Held to this point so an exit-3 run never prints one.
   if (!onRequest) {
     for (const a of ciAttempts.filter(isCiNoAnswer)) {
-      process.stderr.write(`verify.js: CI could not answer suite "${a.suite}" (${a.fallback}) — running it on this machine\n`);
+      process.stderr.write(`verify.js: CI could not answer check "${a.suite}" (${a.fallback}) — running it on this machine\n`);
     }
   }
   flushStaleWarnings();
@@ -1117,20 +1167,27 @@ async function main() {
   // #5368: a declared suite listed in subsetLaneSuites runs its own small
   // command, so it queues as subset too — unless a --cmd of that name replaced
   // the declared command.
+  // #5761: a run whose every local check is such a listed suite or the impact
+  // subset of at most QUICK_MAX_FILES files takes the quick lane; the wait log
+  // gets the subset's file count only when it is the hold's one local check.
   const subsetLaneNames = new Set(decl ? decl.subsetLaneSuites : []);
   const cmdNames = new Set(parsed.cmds.map((c) => c.name));
+  const isListed = (c) => subsetLaneNames.has(c.name) && !cmdNames.has(c.name);
+  const isImpact = (c) => Boolean(impactSubset) && c.command === impactSubset.command;
   let checksHold = null;
   let ranChecks = [];
   if (!(sel && sel.mode === 'none') && (localCmds.length || !ciResults.length)) {
     const fullSuiteRuns = localCmds.some((c) => c.name !== 'types' && c.name !== 'lint'
-      && !(impactSubset && c.command === impactSubset.command) && c.command !== toolScopedCommand
-      && !(subsetLaneNames.has(c.name) && !cmdNames.has(c.name)));
-    checksHold = holdFor(chooseLane({ localCheckCount: localCmds.length, fullSuiteRuns }));
+      && !isImpact(c) && c.command !== toolScopedCommand && !isListed(c));
+    const quick = localCmds.length > 0
+      && localCmds.every((c) => isListed(c) || (isImpact(c) && isQuickFileCount(impactSubset.files.length)));
+    const files = localCmds.length === 1 && isImpact(localCmds[0]) ? impactSubset.files.length : null;
+    checksHold = holdFor(chooseLane({ localCheckCount: localCmds.length, fullSuiteRuns, quick }), files);
     try {
       ranChecks = await runChecks({
         // #3511: any --baseline run needs every suite's evidence — a fail-fast
         // skip makes the adjudicator refuse (baseline.js), so suites keep running.
-        cmds: localCmds, logDir, retry: retryHook, cwd: parsed.cwd, continueSuitesAfterFailure: Boolean(parsed.baseline),
+        cmds: localCmds, logDir, retry: retryHook, cwd: parsed.cwd, continueSuitesAfterFailure: Boolean(parsed.baseline), measure: {},
         track: checksHold ? track : null,
       });
     } finally {
@@ -1428,7 +1485,7 @@ async function main() {
   const report = composeReport({
     checks: results, startedAt, durationMs: Date.now() - startMs, git, testCountRegression,
     scope: sel ? { mode: sel.mode, suites: scopeSuites, static: sel.static, base: resolvedBase, unmatched: sel.unmatched, changedFiles: files, matched: sel.matched, mergeNarrowing: narrowing ? { ref: narrowing.ref, excluded: narrowing.excluded.length, excludedFiles: narrowing.excluded } : null, ...(impactReport ? { impact: impactReport } : {}) } : null,
-    flakyEscalation, baselineAdjudicated, preExistingAdjudicated,
+    flakyEscalation, baselineAdjudicated, preExistingAdjudicated, testRuns: declaredTestRuns(declFile),
   });
   // The exit code and the pass stamp follow the adjudicated verdict; the
   // report's own `pass` stays the raw "every check exited 0". The verdict is
@@ -1442,6 +1499,7 @@ async function main() {
   // #5119: the slot the checks held — absent when they took none.
   if (checksHold) report.slot = slotReport(checksHold);
   writeReportAtomic(report, jsonPath);
+  logCheckCosts(results, parsed.cwd || process.cwd());
 
   // Verify event (#1928): the runner is the mechanical source for the
   // tasks→test phase boundary (bin/lib/timing/derive.js). Written only when
@@ -1681,9 +1739,10 @@ async function main() {
       : `CI: ${a.suite} — ran locally (${a.fallback})`);
   }
   if (ciAttempts.length) lines.push('');
-  lines.push('| Check | Status | Duration | Summary |', '|---|---|---|---|');
+  lines.push('| Check | Status | Duration | CPU | Summary |', '|---|---|---|---|---|');
   for (const check of results) {
     const duration = check.skipped ? '—' : `${(check.durationMs / 1000).toFixed(1)}s`;
+    const cpu = cpuCell(check);
     let summary = check.skipped ? '—' : (check.summary || '—');
     // #2026: a `no-parse` retryDecision means extractFailingFiles could not
     // name a file for this failure — the stdout summary surfaces that the
@@ -1700,7 +1759,7 @@ async function main() {
     const status = adjudicatedFiles
       ? `pass (baseline-adjudicated vs ${baselineAdjudicated.baseRef}: ${among(baselineAdjudicated.baselineFailing)} baseline, ${among(baselineAdjudicated.flakyPassed)} flaky)`
       : statusOf(check);
-    lines.push(`| ${check.name} | ${status} | ${duration} | ${summary} |`);
+    lines.push(`| ${check.name} | ${status} | ${duration} | ${cpu} | ${summary} |`);
   }
   for (const check of results) {
     if (!check.skipped && check.exitCode !== 0 && check.failingRegion) {

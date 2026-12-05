@@ -23,7 +23,7 @@ files:
 - **Should understand:**
   - The selection covers every change since the checkout's merge-base with `origin/main`: committed, staged, unstaged and untracked. `{base9}` is the first nine characters of that merge-base.
   - It uses the same selection code as `verify.js --scope`, so a plain run and a scoped verify pick the same files for the same changes (`verify-only-the-tests-a-change-can-affect-4024.md`).
-  - The subset takes the subset slot lane, so it does not queue behind a sibling's whole-suite run (`run-the-suite-alongside-sibling-sessions-3969.md`).
+  - An impact subset of at most 4 files takes the quick slot lane and a larger one the subset lane, so it does not queue behind a sibling's whole-suite run (`run-the-suite-alongside-sibling-sessions-3969.md`).
   - `tests/run-tests-default-run.test.js` pins this line, the nothing-selected line and the whole-suite line in steps 2 and 3.
   - The exit code is the selected files' result. A green subset says the tests that read your change pass. It does not say the whole suite passes.
 - **Red flags:**
@@ -94,4 +94,5 @@ files:
 
 ## Origin
 - Created during build of #5319. A plain `npm test` had always run every test file, so a skill-prose edit paid a whole-suite run and a wait for the suite slot, while `verify.js --scope` already knew which files could be affected. The build gave the plain run the same selection, with the whole suite one flag away and on every PR.
+- Updated during build of #5761: an impact subset of at most 4 files takes the quick slot lane, a larger one the subset lane.
 - Related: `verify-only-the-tests-a-change-can-affect-4024.md` (the selection this run reuses) and `run-the-suite-alongside-sibling-sessions-3969.md` (the slot lanes the subset and the whole suite take).
