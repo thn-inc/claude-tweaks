@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { prepare, collect } = require('../test-cost/measure');
 
 const STAGE1 = ['types', 'lint'];
 
@@ -118,7 +119,7 @@ function stopTrees(children, signal, {
 
 function runOne({
   name, command, logDir, spawnImpl, now, cwd, env: checkEnv = null, platform = process.platform,
-  timeout: timeoutMs = null, track = null,
+  timeout: timeoutMs = null, track = null, measure = null,
 }) {
   const logPath = path.join(logDir, `${name}.log`);
   const started = now();
@@ -136,8 +137,28 @@ function runOne({
   } catch (err) {
     return Promise.resolve({
       name, command, exitCode: null, spawnError: String((err && err.message) || err), durationMs: now() - started, logPath,
+      ...(measure ? { cost: { unavailable: 'spawn failed' } } : {}),
     });
   }
+  // #6627: the opt-in CPU measurement. The wrapper runs inside the same
+  // `shell: true` shell, which stays the group leader, so killTree's group
+  // kill below still ends every descendant. The sidecar is a file the shell
+  // writes by name, not a descriptor, so `stdio` is untouched. A null
+  // `measure` spawns the original command and adds no `cost` key.
+  // Absolute: the child shell runs in `cwd`, so a relative logDir would resolve there.
+  const timesFile = path.resolve(logDir, `${name}.times`);
+  const prepared = measure
+    ? prepare(command, { timesFile, platform: measure.platform || platform, findShell: measure.findShell })
+    : null;
+  const readTimes = (measure && measure.readFile) || ((p) => fs.readFileSync(p, 'utf8'));
+  const withCost = (result) => {
+    if (!prepared) return result;
+    const cost = collect(prepared, {
+      exitCode: result.exitCode, timedOut: result.timedOut, spawnError: result.spawnError, readFile: readTimes,
+    });
+    try { fs.rmSync(timesFile, { force: true }); } catch { /* best effort */ }
+    return { ...result, cost };
+  };
   // The stream owns the descriptor (closed on end). A real child, given the
   // descriptor, has no stdout/stderr stream; an injected spawnImpl's fake
   // child still writes through them, piped below.
@@ -152,7 +173,8 @@ function runOne({
       settled = true;
       if (timer) clearTimeout(timer);
       if (track && child) track.delete(child);
-      stream.end(() => resolve(result));
+      const final = withCost(result);
+      stream.end(() => resolve(final));
     };
     // A write-stream failure (missing logDir, disk full, ...), a spawn-time
     // throw, and a child 'error' event are the same failure class: record
@@ -198,7 +220,7 @@ function runOne({
     // whole tree; the set holds the child from spawn until it settles.
     if ((timeoutMs !== null || track) && platform !== 'win32') opts.detached = true;
     try {
-      child = spawnImpl(command, opts);
+      child = spawnImpl(prepared && prepared.command ? prepared.command : command, opts);
     } catch (err) {
       finishError(err);
       return;
@@ -218,9 +240,16 @@ function runOne({
     if (child.stdout) { child.stdout.on('error', finishError); child.stdout.pipe(stream, { end: false }); }
     if (child.stderr) { child.stderr.on('error', finishError); child.stderr.pipe(stream, { end: false }); }
     child.on('error', finishError);
-    child.on('close', (code) => finish({
-      name, command, exitCode: code, durationMs: now() - started, logPath,
-    }));
+    child.on('close', (code) => {
+      // A timeout settled the result already; the killed shell may still have
+      // written its sidecar in that instant, so remove it again now.
+      if (settled && prepared && prepared.timesFile) {
+        try { fs.rmSync(timesFile, { force: true }); } catch { /* best effort */ }
+      }
+      finish({
+        name, command, exitCode: code, durationMs: now() - started, logPath,
+      });
+    });
   });
 }
 
@@ -254,10 +283,10 @@ async function runOrSkip(c, ctx, skip) {
 // ctx handed to `retry`, so a retry's spawns join the same set.
 async function runChecks({
   cmds, logDir, spawnImpl = require('child_process').spawn, now = Date.now, retry = async (r) => r, cwd = null,
-  continueSuitesAfterFailure = false, track = null,
+  continueSuitesAfterFailure = false, track = null, measure = null,
 }) {
   const ctx = {
-    logDir, spawnImpl, now, retry, cwd, track,
+    logDir, spawnImpl, now, retry, cwd, track, measure,
   };
   const results = [];
   const stage1 = cmds.filter((c) => STAGE1.includes(c.name));

@@ -11,11 +11,15 @@ description: Use when writing or reviewing a test that spawns `plugin/bin/verify
 
 Build the child env with `slotEnv(dir, extra)` from `tests/helpers/suite-slot-env.js`. It:
 
-- deletes `CT_TEST_SUITE_SLOT_HELD`; `CT_TEST_WORKERS` (set when the suite itself runs under a slot-holding `verify.js`, and a value already set wins over the cap `holdSlot` computes); the slot-count knobs `CT_TEST_SUITE_SLOTS` and `CT_TEST_SUBSET_SLOTS` that `tools/run-tests.js` reads; and `NODE_TEST_CONTEXT`, which makes a nested `node --test` run its files as a worker;
+- deletes `CT_TEST_SUITE_SLOT_HELD`; `CT_TEST_WORKERS` (set when the suite itself runs under a slot-holding `verify.js`, and a value already set wins over the cap `holdSlot` computes); the slot-count knobs `CT_TEST_SUITE_SLOTS`, `CT_TEST_SUBSET_SLOTS` and `CT_TEST_QUICK_SLOTS` that `tools/run-tests.js` reads; and `NODE_TEST_CONTEXT`, which makes a nested `node --test` run its files as a worker;
 - points `CT_TEST_SUITE_SLOT_DIR` at the test's own temp `dir`, never the shared `<tmpdir>/ct-test-suite-slots`;
 - applies `extra` last, so a test of the nested-run path passes `slotEnv(dir, { CT_TEST_SUITE_SLOT_HELD: '1' })` and still gets a private lock dir.
 
 The `#5119` tests in `tests/bin-lib/verify/cli-slot.test.js`, `cli-slot-queue.test.js` and `cli-slot-signals.test.js` are the worked example; `ci-cli.test.js` and `impact-cli.test.js` use the same helper. An in-process `holdSlot` test passes an explicit `env` object, never `process.env` (`hold` in `tests/bin-lib/verify/slot.test.js`). `withSandbox` in `tests/run-tests-isolation.test.js` predates the helper and strips the same keys inline for `tools/run-tests.js` children.
+
+A `tools/run-tests.js` child that names at most 4 test files (file operands, `--files-from`, impact selection) takes the quick lane (`<dir>/quick`); a larger subset takes the subset lane (`<dir>/subset`), and a whole-suite run the full lane (`<dir>`). A test that lists the slot dir sees `quick/`, `subset/` and `waits/` (the wait log, `waits/<YYYY-MM-DD>.jsonl`) beside the lock files, so an assertion that the dir is empty or holds only `slot-*.lock` files must allow for them. To assert which lane a runner child took, read the `lane` field of its wait-log line, or name the lane's lock directory in an explicit `fs.existsSync` assertion; an empty-directory `readdirSync` check proves the lane only by throwing on a missing directory, which reviewers misread as asserting nothing.
+
+A `verify.js` child picks its lane from the checks it runs, not from a file count alone: `full` when any local check runs a full-suite command, `quick` when every local check is a declared suite listed in `subsetLaneSuites` (running its declared command) or the impact subset of at most 4 files, `subset` otherwise (`chooseLane` in `plugin/bin/lib/verify/slot.js`; a flaky retry of a CI-answered suite holds its own slot, quick for at most 4 files, recorded as the retried check's `retrySlot`). It holds the same slot count in every lane and ignores the `CT_TEST_*_SLOTS` knobs. Assert the lane through the report's `slot.lane` (`withoutWait` in `tests/bin-lib/verify/cli-helpers.js` drops `waitedMs` for a whole-object compare) or the `lane` field of its wait-log line, as `impact-cli.test.js` and `ci-cli.test.js` do.
 
 ## Every other spawn helper defaults to HELD=1
 
@@ -36,6 +40,10 @@ Since #5319 a bare `tools/run-tests.js` (no arguments) selects test files by imp
 ## A fixture tree for a `tools/run-tests.js` child lives under the temp dir
 
 `tools/run-tests.js` resolves its roots and the `node --test` cwd against a fixed repository root, so a fixture of test files placed outside the checkout used to be unreachable, and tests wrote it into the checkout instead, where an interrupted run leaves it behind. Since #6644 the child env takes `CT_RUN_TESTS_REPO_ROOT`, which replaces that root. Make the fixture root with `scratchDir(prefix, { realpath: true })`, put the fixture directories under it, pass `CT_RUN_TESTS_REPO_ROOT: fixtureRoot` in `slotEnv`'s `extra`, and spawn with `cwd: fixtureRoot` so relative operands resolve there too (`run` in `tests/run-tests-exclude.test.js`). The variable is a test seam only; nothing outside a test sets it.
+
+## A `tools/run-tests.js` child's macOS decision reads `CT_RUN_TESTS_PLATFORM`
+
+Since #6643 the runner leaves `*.macos.test.js` files out of every run but `--macos`, and decides what `--macos` (or a named macOS-only file) does by `CT_RUN_TESTS_PLATFORM`, else `process.platform` (`MACOS_PLATFORM` in `tools/run-tests.js`). A test proves the off-darwin path on any host by passing `CT_RUN_TESTS_PLATFORM: 'linux'` in `extra`. `slotEnv` does not strip it, so a value exported in the caller's shell flips every darwin-arm case: delete it from the env unless the test sets it, as `run` in `tests/run-tests-macos.test.js` does. A fixture tree for these tests is a `CT_RUN_TESTS_REPO_ROOT` tree (above) whose `tests/` holds both kinds of file, and a `marker` file a fixture writes when it runs proves a left-out file never started.
 
 ## Anti-patterns
 

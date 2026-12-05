@@ -19,6 +19,7 @@ const {
   isPidAlive, ensureOwnDir, acquireSlot, releaseSlot, createRunRoot, sweepStaleRoots, readFileList, slotLane,
   subsetFallbackReason, gitFixtureConfigEnv, appendGitConfigEnv, writeGitTemplateDir, GIT_TEMPLATE_CONFIG, NODE_TEST_VALUE_FLAGS, parseRunnerOperands, canonicalPath,
   runnerChildEnv, isTemplateSampleHook, leftoverEntries, summarizeLeftovers, leftoverWarning, RUN_ROOT_OWN_ENTRIES,
+  runLane, hasNamePattern,
 } = require(path.join(ROOT, 'tools', 'run-tests.js'));
 
 test('resolveConcurrency defaults to half the cores, at least 1', () => {
@@ -74,8 +75,8 @@ test('resolveSlots reads the named variable — CT_TEST_SUBSET_SLOTS for the sub
 });
 
 test('slotLane puts a --files-from subset in its own subset/ lane and every other run in the base lane', () => {
-  assert.deepStrictEqual(slotLane('/slots', true), { dir: path.join('/slots', 'subset'), slotsVar: 'CT_TEST_SUBSET_SLOTS' });
-  assert.deepStrictEqual(slotLane('/slots', false), { dir: '/slots', slotsVar: 'CT_TEST_SUITE_SLOTS' });
+  assert.deepStrictEqual(slotLane('/slots', 'subset'), { dir: path.join('/slots', 'subset'), slotsVar: 'CT_TEST_SUBSET_SLOTS', defaultSlots: 1 });
+  assert.deepStrictEqual(slotLane('/slots', 'full'), { dir: '/slots', slotsVar: 'CT_TEST_SUITE_SLOTS', defaultSlots: 1 });
 });
 
 test('listTestFiles accepts an absolute root', () => {
@@ -610,7 +611,7 @@ test('#4333 a ticket that cannot be parsed and is older than staleUnparseableMs 
 
 test('#4333 a ticket in the base lane does not block the subset lane, and the subset directory is not a ticket', () => {
   withTempDir((dir) => {
-    const { dir: sub } = slotLane(dir, true);
+    const { dir: sub } = slotLane(dir, 'subset');
     fs.mkdirSync(sub);
     const ticket = writeTicket(dir, 1, 222);
     const isAlive = (pid) => pid === 222;
@@ -737,6 +738,7 @@ async function withSandbox(fixture, testName, fn) {
     delete sb.env.CT_TEST_SUITE_SLOT_HELD;
     delete sb.env.CT_TEST_SUITE_SLOTS;
     delete sb.env.CT_TEST_SUBSET_SLOTS;
+    delete sb.env.CT_TEST_QUICK_SLOTS;
     delete sb.env.NODE_TEST_CONTEXT;
     return await fn(sb);
   } finally {
@@ -920,7 +922,8 @@ test('AC3.7: a bare run that cannot select runs the whole suite and prints why',
 });
 
 // A live full-suite holder (this process) owns the base lane's only slot: a --files-from subset must
-// run anyway from its own subset/ lane, leave the holder's lock untouched and free its own after.
+// run anyway from its own quick/ lane (one file), leave the holder's lock untouched and free its own after;
+// SLOT_LOCKS reads quick/ with readdirSync, so a run that never created that lane fails here.
 // Were it queued in the base lane it would wait until the spawnSync timeout and fail on status null.
 test('a --files-from subset does not wait behind a held full-suite slot', async () => {
   await withSandbox(...PROBE, (sb) => {
@@ -939,7 +942,7 @@ test('a --files-from subset does not wait behind a held full-suite slot', async 
     assert.strictEqual(result.status, 0, result.stdout + result.stderr);
     assert.doesNotMatch(result.stderr, /waiting for a test-suite slot/);
     assert.strictEqual(fs.readFileSync(path.join(sb.slotDir, 'slot-0.lock'), 'utf8'), lockText);
-    assert.deepStrictEqual(SLOT_LOCKS(path.join(sb.slotDir, 'subset')), []);
+    assert.deepStrictEqual(SLOT_LOCKS(path.join(sb.slotDir, 'quick')), []);
   });
 });
 
@@ -1236,6 +1239,7 @@ test('#4134 AC2.1: a win32 --files-from subset too long for the command line run
     // the full-suite lane is the slot dir itself, the subset lane its `subset/` child.
     assert.strictEqual(SLOT_LOCKS(sb.slotDir).length, 1, fs.readdirSync(sb.slotDir).join(', '));
     assert.ok(!fs.existsSync(path.join(sb.slotDir, 'subset')), 'a fallen-back run must not take the subset lane');
+    assert.ok(!fs.existsSync(path.join(sb.slotDir, 'quick')), 'a fallen-back run must not take the quick lane');
   });
 });
 
@@ -1537,7 +1541,7 @@ const runOperands = (sb, layout, args, { cwd = layout.root, env = sb.env, timeou
   spawnSync(process.execPath, [layout.runner, ...args], { cwd, env, encoding: 'utf8', timeout, killSignal: 'SIGKILL' });
 const TESTS_RAN = (n) => new RegExp(`^(?:# |ℹ )tests ${n}$`, 'm');
 
-test('AC1.1 AC1.2 AC1.3 AC3.1: file operands run exactly those files on the subset lane with the runner\'s environment', async () => {
+test('AC1.1 AC1.2 AC1.3 AC3.1: file operands run exactly those files on the quick lane with the runner\'s environment', async () => {
   await withSandbox(...PROBE, (sb) => {
     const layout = operandLayout(sb);
     // A live holder (this process) owns the base lane's only slot: a subset must not queue behind it.
@@ -1555,7 +1559,7 @@ test('AC1.1 AC1.2 AC1.3 AC3.1: file operands run exactly those files on the subs
     assert.ok(pairs.some(([key, value]) => key === 'maintenance.auto' && value === 'false'), JSON.stringify(recorded.git));
     assert.ok(pairs.some(([key, value]) => key === 'gc.auto' && value === '0'), JSON.stringify(recorded.git));
     assert.strictEqual(fs.readFileSync(path.join(sb.slotDir, 'slot-0.lock'), 'utf8'), lockText);
-    assert.deepStrictEqual(SLOT_LOCKS(path.join(sb.slotDir, 'subset')), []);
+    assert.deepStrictEqual(SLOT_LOCKS(path.join(sb.slotDir, 'quick')), []);
 
     fs.rmSync(sb.probeOut);
     const fromSub = runOperands(sb, layout, ['one.test.js', 'two.test.js'], { cwd: path.join(layout.root, 'tests'), timeout: 30000 });
@@ -2035,5 +2039,207 @@ test('run-tests.js prints no leftover warning for a suite that leaves nothing', 
     const result = runRunner(sb, { timeout: 120000 });
     assert.strictEqual(result.status, 0, result.stdout + result.stderr);
     assert.ok(!result.stderr.includes('top-level entries in its TMPDIR'), result.stderr);
+  });
+});
+
+// ---- #5761: the quick lane and the wait log, through a copied runner. ----
+test('#5761 runLane and hasNamePattern', () => {
+  assert.strictEqual(runLane({ roots: null, fileCount: 4 }), 'quick');
+  assert.strictEqual(runLane({ roots: null, fileCount: 5 }), 'subset');
+  assert.strictEqual(runLane({ roots: ['tests'], fileCount: 1 }), 'full');
+  assert.strictEqual(hasNamePattern(['--test-name-pattern=x']), true);
+  assert.strictEqual(hasNamePattern(['--test-reporter=tap']), false);
+});
+
+// A copied runner over `<sandbox>/repo/{tools,tests}` holding tests/f1.test.js..f<n>.test.js (the last one a
+// failing probe with `failLast`) and the stub verify modules that let a bare run's impact selection resolve.
+function quickLayout(sb, n, { failLast = false } = {}) {
+  const root = path.join(sb.suiteRoot, 'repo');
+  fs.mkdirSync(path.join(root, 'tools'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'tests'));
+  copyRunner(root);
+  const fixtures = path.join(ROOT, 'tests', 'fixtures', 'run-tests');
+  const files = [];
+  for (let i = 1; i <= n; i += 1) {
+    const fixture = failLast && i === n ? 'fail-probe.fixture.js' : 'tmpdir-probe.fixture.js';
+    fs.copyFileSync(path.join(fixtures, fixture), path.join(root, 'tests', `f${i}.test.js`));
+    files.push(`tests/f${i}.test.js`);
+  }
+  const verifyDir = path.join(root, 'plugin', 'bin', 'lib', 'verify');
+  fs.mkdirSync(verifyDir, { recursive: true });
+  for (const name of ['declaration', 'changed-files', 'impact', 'scope']) {
+    fs.copyFileSync(path.join(fixtures, 'stub-verify', `${name}.js`), path.join(verifyDir, `${name}.js`));
+  }
+  return { root, runner: path.join(root, 'tools', 'run-tests.js'), files };
+}
+// A live holder (this process) of `<slot dir>/<lane>/slot-<i>.lock`; lane 'full' is the slot dir itself.
+function holdLane(sb, lane, i) {
+  const dir = lane === 'full' ? sb.slotDir : path.join(sb.slotDir, lane);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `slot-${i}.lock`), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), cwd: ROOT }));
+}
+function waitLines(sb, pid) {
+  const dir = path.join(sb.slotDir, 'waits');
+  return fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl')).sort()
+    .flatMap((n) => fs.readFileSync(path.join(dir, n), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)))
+    .filter((l) => l.pid === pid);
+}
+// The three subset forms over the same files: operands, a --files-from list, a bare run selecting them.
+function subsetForms(sb, layout) {
+  const list = path.join(sb.suiteRoot, 'list.txt');
+  fs.writeFileSync(list, layout.files.join('\n') + '\n');
+  const bareEnv = { ...sb.env, CT_STUB_IMPACT_FILES: JSON.stringify(layout.files) };
+  delete bareEnv.CI;
+  return [
+    { name: 'operands', args: layout.files, env: sb.env },
+    { name: '--files-from', args: ['--files-from', list], env: sb.env },
+    { name: 'bare', args: [], env: bareEnv },
+  ];
+}
+// Spawns a run that must wait for a slot; resolves with its stderr once the wait line is out, then kills it.
+async function waitingStderr(layout, args, env) {
+  const child = spawn(process.execPath, [layout.runner, ...args], { cwd: layout.root, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  try {
+    let stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    await until(() => stderr.includes('waiting for a test-suite slot'), 60000, 'the slot-wait message');
+    return stderr;
+  } finally {
+    child.kill('SIGKILL');
+  }
+}
+
+test('#5761 AC6.1: with the subset slot held live, 4 operands, a --files-from list of 4 and a bare run selecting 4 start without waiting and exit with their tests\' code', async () => {
+  await withSandbox(...PROBE, (sb) => {
+    const layout = quickLayout(sb, 4, { failLast: true });
+    holdLane(sb, 'subset', 0);
+    for (const form of subsetForms(sb, layout)) {
+      const result = runOperands(sb, layout, form.args, { env: form.env, timeout: 30000 });
+      assert.strictEqual(result.status, 1, `${form.name}: ${result.stdout}${result.stderr}`);
+      assert.match(result.stdout, TESTS_RAN(4), form.name);
+      assert.doesNotMatch(result.stderr, /waiting for a test-suite slot/, form.name);
+      // A broken stub would widen the bare run to the whole suite on the free full lane: pin the lane.
+      assert.strictEqual(waitLines(sb, result.pid).find((l) => l.event === 'queued').lane, 'quick', form.name);
+    }
+  });
+});
+
+test('#5761 AC7.1: with the subset slot held live, the same three forms with 5 files wait naming the subset lock', async () => {
+  await withSandbox(...PROBE, async (sb) => {
+    const layout = quickLayout(sb, 5);
+    holdLane(sb, 'subset', 0);
+    for (const form of subsetForms(sb, layout)) {
+      const stderr = await waitingStderr(layout, form.args, form.env);
+      assert.ok(stderr.includes(path.join(sb.slotDir, 'subset', 'slot-0.lock')), `${form.name}: ${stderr}`);
+      assert.strictEqual(fs.existsSync(sb.probeOut), false, `${form.name}: the probe must not run`);
+    }
+  });
+});
+
+test('#5761 AC8.1 AC8.2: --test-name-pattern x with one operand starts at once; with 5 operands it waits', async () => {
+  await withSandbox(...PROBE, async (sb) => {
+    const one = quickLayout(sb, 1);
+    holdLane(sb, 'subset', 0);
+    const result = runOperands(sb, one, ['--test-name-pattern', 'x', ...one.files], { timeout: 30000 });
+    assert.doesNotMatch(result.stderr, /waiting for a test-suite slot/, result.stderr);
+    const queued = waitLines(sb, result.pid).find((l) => l.event === 'queued');
+    assert.strictEqual(queued.pattern, true);
+    assert.strictEqual(queued.lane, 'quick');
+  });
+  await withSandbox(...PROBE, async (sb) => {
+    const five = quickLayout(sb, 5);
+    holdLane(sb, 'subset', 0);
+    const stderr = await waitingStderr(five, ['--test-name-pattern', 'x', ...five.files], sb.env);
+    assert.ok(stderr.includes(path.join(sb.slotDir, 'subset', 'slot-0.lock')), stderr);
+  });
+});
+
+test('#5761 AC9.1: --full and a root-argument run take the full lane with 4 or fewer files', async () => {
+  await withSandbox(...PROBE, (sb) => {
+    const layout = quickLayout(sb, 2);
+    for (const args of [['--full'], ['tests']]) {
+      const result = runOperands(sb, layout, args, { timeout: 60000 });
+      assert.strictEqual(result.status, 0, `${args.join(' ')}: ${result.stdout}${result.stderr}`);
+      const queued = waitLines(sb, result.pid).find((l) => l.event === 'queued');
+      assert.strictEqual(queued.lane, 'full', args.join(' '));
+    }
+    assert.ok(!fs.existsSync(path.join(sb.slotDir, 'quick')));
+    assert.ok(!fs.existsSync(path.join(sb.slotDir, 'subset')));
+  });
+});
+
+test('#5761 AC4.1: CT_TEST_QUICK_SLOTS unset, quick/slot-0 held live — a one-file run starts without the wait line on quick/slot-1', async () => {
+  await withSandbox(...PROBE, (sb) => {
+    const layout = quickLayout(sb, 1);
+    holdLane(sb, 'quick', 0);
+    const result = runOperands(sb, layout, layout.files, { timeout: 30000 });
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stderr, /waiting for a test-suite slot/);
+    const acquired = waitLines(sb, result.pid).find((l) => l.event === 'acquired');
+    assert.strictEqual(acquired.lane, 'quick');
+    assert.strictEqual(acquired.index, 1);
+  });
+});
+
+test('#5761 AC4.2: both quick slots held live — the run prints the wait line naming a quick-lane lock', async () => {
+  await withSandbox(...PROBE, async (sb) => {
+    const layout = quickLayout(sb, 1);
+    holdLane(sb, 'quick', 0);
+    holdLane(sb, 'quick', 1);
+    const stderr = await waitingStderr(layout, layout.files, sb.env);
+    assert.ok(stderr.includes(path.join(sb.slotDir, 'quick', 'slot-')), stderr);
+    assert.ok(stderr.includes('set CT_TEST_QUICK_SLOTS to raise the limit'), stderr);
+  });
+});
+
+test('#5761 AC4.3: CT_TEST_QUICK_SLOTS=x prints one line naming the value and 2 slots, and uses 2', async () => {
+  await withSandbox(...PROBE, (sb) => {
+    const layout = quickLayout(sb, 1);
+    holdLane(sb, 'quick', 0);
+    const result = runOperands(sb, layout, layout.files, { env: { ...sb.env, CT_TEST_QUICK_SLOTS: 'x' }, timeout: 30000 });
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+    const lines = result.stderr.split('\n').filter((l) => l.includes('ignoring invalid CT_TEST_QUICK_SLOTS="x"'));
+    assert.strictEqual(lines.length, 1, result.stderr);
+    assert.ok(lines[0].includes('using 2 slots'), lines[0]);
+    assert.strictEqual(waitLines(sb, result.pid).find((l) => l.event === 'acquired').index, 1);
+  });
+});
+
+test('#5761 AC13.1 AC13.2: one runner run leaves exactly queued, acquired, released for its pid, sharing queuedAt, files = run file count', async () => {
+  await withSandbox(...PROBE, (sb) => {
+    const layout = quickLayout(sb, 3);
+    const result = runOperands(sb, layout, layout.files, { timeout: 30000 });
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+    const lines = waitLines(sb, result.pid);
+    assert.deepStrictEqual(lines.map((l) => l.event), ['queued', 'acquired', 'released']);
+    for (const line of lines) {
+      assert.strictEqual(line.v, 1);
+      assert.strictEqual(line.lane, 'quick');
+      assert.strictEqual(line.queuedAt, lines[0].queuedAt);
+    }
+    for (const line of lines) {
+      assert.ok(Number.isFinite(Date.parse(line.at)), `at: ${line.at}`);
+      assert.ok(Number.isFinite(Date.parse(line.queuedAt)), `queuedAt: ${line.queuedAt}`);
+    }
+    assert.strictEqual(lines[0].limit, 2);
+    assert.strictEqual(fs.realpathSync(lines[0].cwd), fs.realpathSync(layout.root));
+    assert.ok(Number.isInteger(lines[1].waitedMs) && lines[1].waitedMs >= 0, `waitedMs: ${lines[1].waitedMs}`);
+    assert.ok(Number.isInteger(lines[2].heldMs) && lines[2].heldMs >= 0, `heldMs: ${lines[2].heldMs}`);
+    assert.strictEqual(lines[0].files, 3);
+    assert.strictEqual(lines[0].tool, 'run-tests.js');
+    assert.strictEqual(lines[0].pattern, false);
+    assert.strictEqual(lines[1].index, 0);
+    assert.strictEqual(lines[2].index, 0);
+  });
+});
+
+test('#5761 AC15.1: with <slot base>/waits a regular file the run still locks and releases, and warns exactly once', async () => {
+  await withSandbox(...PROBE, (sb) => {
+    const layout = quickLayout(sb, 1);
+    fs.writeFileSync(path.join(sb.slotDir, 'waits'), '');
+    const result = runOperands(sb, layout, layout.files, { timeout: 30000 });
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+    assert.strictEqual(result.stderr.split('\n').filter((l) => l.startsWith('suite-slot: wait log unavailable')).length, 1, result.stderr);
+    assert.deepStrictEqual(SLOT_LOCKS(path.join(sb.slotDir, 'quick')), []);
   });
 });

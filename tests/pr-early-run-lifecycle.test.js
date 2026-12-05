@@ -341,7 +341,7 @@ test('#2997 follow-up: Step 3\'s "Composed shape" fence is byte-identical to com
     target: '{target}',
     nextStep: '{next-step}',
     fixesLines: ['Fixes #{n}'],
-    runDir: '{run-dir}',
+    runDir: '.claude-tweaks/pipelines/{run-id}',
   });
 
   assert.strictEqual(fence, composed.replace(/\n$/, ''), 'the prose fence and the composer\'s real output have drifted apart');

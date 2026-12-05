@@ -7,11 +7,11 @@ detail, and the Worktree-local `--run` fallback), which none of this file's call
 `pipeline-run-dir.md` remains the canonical owner of everything around this algorithm —
 `resolve-run-dir`'s flags, Anchoring, and the guard/fallback detail — cited from there, never
 restated independently. This file owns the Resolution order below and the Bash snippet that
-implements it; `pipeline-run-dir.md`'s own intro states this split.
+implements it.
 
 ## Resolution order
 
-1. **`PIPELINE_RUN_DIR` env var** — set explicitly by `/flow` when orchestrating. Use this when present (preferred path) **only after verifying it resolves under `$RUN_ROOT`** (`_shared/pipeline-run-dir.md`'s Anchoring section — `hooks.js resolve-run-dir --root-only`, the main checkout's realpath). An inherited value naming a directory that exists but resolves *inside* a linked worktree instead of the main checkout is stale/wrong the same way a missing directory is: treat it as unset and fall through to step 2, noting the discrepancy rather than silently adopting it. This is the adoption-time counterpart to the Anchoring section's creation-time rule — a caller can set the env var from inside a worktree just as easily as a creation site can build a path from cwd, and the failure mode (a worktree-trapped run directory a later `git worktree remove` silently destroys) is identical either way (`[IL-127]`).
+1. **`PIPELINE_RUN_DIR` env var** — set explicitly by `/flow` when orchestrating. Use this when present (preferred path) **only after verifying it resolves under `$RUN_ROOT`** (`_shared/pipeline-run-dir.md`'s Anchoring section — `hooks.js resolve-run-dir --root-only`, the main checkout's realpath). A value that exists but resolves *inside* a linked worktree is stale/wrong like a missing one: treat it as unset, fall through to step 2, and note the discrepancy (adoption-time counterpart to Anchoring's creation-time rule, `[IL-127]`). A relative `.claude-tweaks/…` value, the form a PR body's Resume line carries since #6421, is anchored at `$RUN_ROOT` before that check, never at the cwd.
 2. **Most-recent matching directory** — when the env var is unset, find the most recent directory under `.claude-tweaks/pipelines/` whose `spec-slug` segment matches the current spec or topic. `resolve-run-dir` additionally refuses an unadoptable match (`_shared/pipeline-run-dir.md`'s No-flags bullet); the Bash snippet below keeps only the name match, which is one more reason call sites run the command, not the snippet.
 3. **Record-mode materialization exception** — when neither step 1 nor step 2 resolves AND the invocation is `/claude-tweaks:build #{n}` running standalone (no `/flow` parent), create a standalone run dir at `$RUN_ROOT/.claude-tweaks/pipelines/{ISO-timestamp}-record-{n}-standalone/` via `skills/flow/materialize.md`'s own fallback, purely as artifact storage for the materialized file. `$RUN_ROOT` is the **main checkout** root resolved by `_shared/pipeline-run-dir.md`'s Anchoring section, not the current directory — a bare relative path builds the run dir inside whatever worktree happens to be cwd, which is exactly what anchoring exists to prevent. This is a mode-independent branch keyed on the invocation itself, distinct from step 4's auto-mode allowlist below: it fires regardless of mode — materialization needs somewhere to write the file whether or not `auto` is active — and `/build` is not itself on the step 4 allowlist.
 4. **Standalone auto fallback** — when steps 1-3 don't resolve AND the skill is running in `auto` mode AND the skill is on the standalone-auto allowlist (`/tidy`, `/init`, `/capture`, `/claude-tweaks:dispatch`, `/claude-tweaks:backlog`, `/claude-tweaks:specify`, `/claude-tweaks:sweep`), create a standalone run dir at `$RUN_ROOT/.claude-tweaks/pipelines/{ISO-timestamp}-{skill-name}-standalone/` (same `$RUN_ROOT` as step 3, as the Bash snippet below already builds it) with `decisions.md` and `staged/`. The audit log stays on; the skill auto-resolves per project policy in `.claude-tweaks/policy.yml`. The dir is presented in a Pending Review section at the end of the skill's report (no separate Review Console — this is the bookend-end for a standalone run). `/tidy`'s Drain action mints one in any mode.
@@ -44,7 +44,8 @@ documented in `_shared/pipeline-run-dir.md`'s "Resolving it" section).
 ```bash
 RUN_ROOT=$(node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" resolve-run-dir --root-only) || exit 1  # no root: stop and report, never guess
 RUN_ROOT=$(cd "$RUN_ROOT" && pwd -P)
-RUN_DIR="${PIPELINE_RUN_DIR:-}"
+RUN_DIR="${PIPELINE_RUN_DIR:-}"; PIN="$RUN_ROOT"
+case "$RUN_DIR" in .claude-tweaks/pipelines|.claude-tweaks/pipelines/*) RUN_DIR="$RUN_ROOT/$RUN_DIR"; PIN="$RUN_ROOT/.claude-tweaks/pipelines" ;; esac  # a Resume line's relative form (#6421): anchor at the main checkout, not the cwd, and keep it under pipelines/
 if [ -n "$RUN_DIR" ]; then
   # Adoption-time anchoring check (step 1): an inherited value must resolve under $RUN_ROOT,
   # not inside whatever worktree happens to be cwd — same failure shape as an unanchored
@@ -52,7 +53,7 @@ if [ -n "$RUN_DIR" ]; then
   # Both sides are physical (pwd -P) and shell-form paths, so a symlinked prefix still matches.
   REAL_RUN_DIR=$(cd "$RUN_DIR" 2>/dev/null && pwd -P)
   case "$REAL_RUN_DIR" in
-    "$RUN_ROOT"/*) : ;;      # anchored to the main checkout — keep it
+    "$PIN"/*) : ;;           # anchored to the main checkout — keep it
     *) RUN_DIR="" ;;         # missing, or resolves outside $RUN_ROOT (e.g. inside a worktree)
   esac
 fi

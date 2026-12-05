@@ -106,12 +106,53 @@ function entryFor(check) {
   if (check.ci) entry.ci = check.ci;
   // #5119: the suite slot a CI-answered suite's local retry held.
   if (check.retrySlot) entry.retrySlot = check.retrySlot;
+  // #6627: the check's CPU cost — explicit null (never absent) when unmeasured,
+  // and for a CI-answered check, whose cost is not this machine's.
+  entry.cost = check.ci || check.cost === undefined ? null : check.cost;
   return entry;
+}
+
+// #6627: a command's comparable tokens — whitespace-split, leading NAME=value
+// assignments and repeated `cd <dir> &&` triples dropped.
+function commandTokens(command) {
+  const tokens = String(command).trim().split(/\s+/).filter((t) => t !== '');
+  let i = 0;
+  for (;;) {
+    if (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) i += 1;
+    else if (tokens[i] === 'cd' && i + 2 < tokens.length && tokens[i + 2] === '&&') i += 3;
+    else break;
+  }
+  return tokens.slice(i);
+}
+
+// #6627: report.json's `testRuns: { declared, uncoveredChecks }` from the
+// declaration's raw `testRuns` value (absent -> null, false -> false, anything
+// else -> true) and `checks.tests` (a command string = the check `tests`, or a
+// name -> command map). uncoveredChecks names each check whose command no
+// declared `run` starts, token-wise; [] unless declared is true.
+function testRunsFor(rawTestRuns, checksTests) {
+  if (rawTestRuns === undefined) return { declared: null, uncoveredChecks: [] };
+  if (rawTestRuns === false) return { declared: false, uncoveredChecks: [] };
+  const commands = rawTestRuns !== null && typeof rawTestRuns === 'object' && Array.isArray(rawTestRuns.commands) ? rawTestRuns.commands : [];
+  const runs = commands
+    .filter((c) => c !== null && typeof c === 'object' && typeof c.run === 'string')
+    .map((c) => c.run.trim().split(/\s+/).filter((t) => t !== ''))
+    .filter((tokens) => tokens.length > 0);
+  let named = [];
+  if (typeof checksTests === 'string') named = [['tests', checksTests]];
+  else if (checksTests !== null && typeof checksTests === 'object' && !Array.isArray(checksTests)) named = Object.entries(checksTests);
+  const uncoveredChecks = named
+    .filter(([, command]) => {
+      const tokens = commandTokens(command);
+      return !runs.some((run) => run.length <= tokens.length && run.every((t, i) => tokens[i] === t));
+    })
+    .map(([name]) => name);
+  return { declared: true, uncoveredChecks };
 }
 
 function composeReport({
   checks, startedAt, durationMs, git, testCountRegression = null, scope = null, flakyEscalation = [],
-  baselineAdjudicated = null, preExistingAdjudicated = null,
+  baselineAdjudicated = null, preExistingAdjudicated = null, testRuns = { declared: null, uncoveredChecks: [] },
 }) {
   const byName = {};
   for (const check of checks) byName[check.name] = entryFor(check);
@@ -122,6 +163,7 @@ function composeReport({
     sha: git.sha, dirty: git.dirty,
     startedAt, durationMs, pass,
     checks: byName,
+    testRuns,
   };
   // Omitted when null (#881) — mirrors entryFor's own counts convention:
   // never guessed/partial, absence over a fabricated non-regression.
@@ -147,4 +189,4 @@ function writeReportAtomic(report, jsonPath, deps = {}) {
   writeFileAtomic(jsonPath, `${JSON.stringify(report, null, 2)}\n`, deps);
 }
 
-module.exports = { gitInfo, gitDir, composeReport, writeReportAtomic, dirtyFilePaths };
+module.exports = { gitInfo, gitDir, composeReport, writeReportAtomic, dirtyFilePaths, testRunsFor };
