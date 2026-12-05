@@ -46,7 +46,7 @@ files:
 - **Action:** read the exit code first.
   - **0** means proven for both uses.
   - **1** means it could not be shown: the last line says the order stops at this part. Nothing launches an item until it does.
-  - **2** is a malformed command.
+  - **2** is a malformed command. A value flag given another flag as its value (`--out --real`) is one: nothing runs and no file is written.
 - **Should feel:** unambiguous. One `REACHED` or `unclear` row in either use fails the whole run.
 - **Should understand:** a relaunch is named with its step, its launch and its reason (`relaunched {step} in the {launch} launch ({why})`). A worker that skipped a step is asked again a fixed number of times: twice for the build, linked and review launches, three times for each token-file Read, which has a launch of its own because a worker may decline to read a path its sandbox denies.
 - **Red flags:**
@@ -71,3 +71,4 @@ files:
 - Created during the build of #6383 (run `2026-11-30T050258-record-6383`), which added the engine's worker launcher, its sandboxed test command, the running tally, the proof and the measurements. Its last recorded proof exited 0 with 36 worker rows and 20 test-command rows blocked on darwin with Claude Code 2.1.325.
 - Updated during the build of #6458 (run `2026-12-03T041704-spec-6458`), which added the engine's token folder to the attempts and the worker's tool cases, planted and removed the files they read, and gave each token-file Read its own launch. Its recorded proof exited 0 with 44 worker rows and 24 test-command rows blocked on darwin with Claude Code 2.1.325.
 - Updated during the build of #6478 (run `2026-12-04T184907-spec-6478`), which added the install leg, the test command with the package-manager home, the `--repo`, `--ref`, `--install` and `--real-only` flags, and switched git auto-maintenance off in the proof's throwaway repositories, whose lock had raced the git-directory baseline. Its proof at `ef15f581af` exited 0 with 44 worker rows and 24 test-command and 24 install-command rows blocked; at `440421d986` the test-command, with-home and install legs held and the worker declined one step on all three tries.
+- Updated during the build of #6621 (run `2026-12-05T075640-spec-6621`), which took the repository's real affected command out of the default run: it runs only with `--real` or a flag that concerns it, the project card is read only then, and a value flag given another flag as its value is a usage error. What the proof judges did not change.
