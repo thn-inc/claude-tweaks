@@ -53,6 +53,19 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.190.0](https://github.com/thn-inc/claude-tweaks/compare/v6.189.0...v6.190.0) (2026-12-05)
+
+
+### Features
+
+* Cut the GitHub API calls each session makes: conditional… ([#6658](https://github.com/thn-inc/claude-tweaks/issues/6658)) ([3bc3a97](https://github.com/thn-inc/claude-tweaks/commit/3bc3a97fef40802317228245ab3bf4db9e1fb7e5))
+* Test path and ct-test-run ([#6629](https://github.com/thn-inc/claude-tweaks/issues/6629)) ([9a06209](https://github.com/thn-inc/claude-tweaks/commit/9a06209f6bb2ed8de7690f0eaf645fe1cbbd19b1))
+
+
+### Bug Fixes
+
+* init: step-09 publishes the local branch name without… ([#6697](https://github.com/thn-inc/claude-tweaks/issues/6697)) ([d8cd7b9](https://github.com/thn-inc/claude-tweaks/commit/d8cd7b9ca6de7e3edf8d18263f83f88b38aa6d8f))
+
 ## [6.189.0](https://github.com/thn-inc/claude-tweaks/compare/v6.188.0...v6.189.0) (2026-12-05)
 
 
