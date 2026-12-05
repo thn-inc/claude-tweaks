@@ -11,6 +11,7 @@ const { execFileSync } = require('child_process');
 const path = require('path');
 const { writeFileAtomic } = require('../atomic-write');
 const { parseStatusPorcelainZ } = require('../git-z');
+const { matchCommand } = require('../test-runs/declared');
 
 // #2987: the individual dirty paths behind gitInfo's boolean `dirty` —
 // `--untracked-files=all` so an untracked directory expands to its files
@@ -126,26 +127,23 @@ function commandTokens(command) {
 }
 
 // #6627: report.json's `testRuns: { declared, uncoveredChecks }` from the
-// declaration's raw `testRuns` value (absent -> null, false -> false, anything
-// else -> true) and `checks.tests` (a command string = the check `tests`, or a
-// name -> command map). uncoveredChecks names each check whose command no
-// declared `run` starts, token-wise; [] unless declared is true.
+// validated `decl.testRuns` (null/undefined = absent -> declared null, false =
+// declined -> declared false, an object -> declared true) and `checks.tests`
+// (a command string = the check `tests`, or a name -> command map).
+// uncoveredChecks names each check whose command `matchCommand` (#6626)
+// finds no declared `run` for; [] unless declared is true.
 function testRunsFor(rawTestRuns, checksTests) {
-  if (rawTestRuns === undefined) return { declared: null, uncoveredChecks: [] };
+  if (rawTestRuns === undefined || rawTestRuns === null) return { declared: null, uncoveredChecks: [] };
   if (rawTestRuns === false) return { declared: false, uncoveredChecks: [] };
-  const commands = rawTestRuns !== null && typeof rawTestRuns === 'object' && Array.isArray(rawTestRuns.commands) ? rawTestRuns.commands : [];
-  const runs = commands
-    .filter((c) => c !== null && typeof c === 'object' && typeof c.run === 'string')
-    .map((c) => c.run.trim().split(/\s+/).filter((t) => t !== ''))
-    .filter((tokens) => tokens.length > 0);
+  // #6626: coverage is the test-runs reader's own whole-word longest match; a malformed
+  // `commands` (this function is exported) reads as no runs.
+  const commands = typeof rawTestRuns === 'object' && Array.isArray(rawTestRuns.commands) ? rawTestRuns.commands : [];
+  const validCommands = commands.filter((c) => c !== null && typeof c === 'object' && typeof c.run === 'string');
   let named = [];
   if (typeof checksTests === 'string') named = [['tests', checksTests]];
   else if (checksTests !== null && typeof checksTests === 'object' && !Array.isArray(checksTests)) named = Object.entries(checksTests);
   const uncoveredChecks = named
-    .filter(([, command]) => {
-      const tokens = commandTokens(command);
-      return !runs.some((run) => run.length <= tokens.length && run.every((t, i) => tokens[i] === t));
-    })
+    .filter(([, command]) => matchCommand(validCommands, commandTokens(command)) === null)
     .map(([name]) => name);
   return { declared: true, uncoveredChecks };
 }
