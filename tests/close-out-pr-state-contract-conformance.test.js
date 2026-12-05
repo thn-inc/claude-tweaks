@@ -175,7 +175,7 @@ const UPDATE_PINS = [
   ['cd-back', 4, (s) => s.includes('then a standalone `cd {main-checkout}` whatever the result')],
   ['stamp-full', 4, (s) => s.includes('`node "${CLAUDE_PLUGIN_ROOT}/bin/verify.js" --stamp-status`')
     && s.includes('`verifiedHead` is true and the stamp\'s `sha` equals `git -C {wt} rev-parse HEAD` (on the ci path, the pushed head), and, on the no-ci-source path only, `scope` is `full`')],
-  ['verify-stops', 4, (s) => s.includes('Otherwise stop (`stopped: update failed — verification`), push nothing')],
+  ['verify-stops', 4, (s) => s.includes('Otherwise stop (`stopped: update failed — verification`), push nothing more,')],
   ['failed-verify-keeps-wt', 4, (s) => /keep `\{wt\}`[\s\S]{0,120}`\/claude-tweaks:dispatch close-out #\{record\}`/.test(s)],
   ['plain-push', 5, (s) => s.includes('`git -C {wt} push origin HEAD:{head}` — plain')
     && [...s.matchAll(/force[- ]push/gi)].every((m) => s.slice(Math.max(0, m.index - 30), m.index).includes('never'))],
@@ -247,11 +247,27 @@ function assertUpdateRouting(step2, update, closeOut) {
   // AC5.1 (close-out half) — the Anti-Patterns ban is rescoped to the headless sweep
   assert.ok(!closeOut.includes('Rebasing a `DIRTY` candidate to clear it automatically'), 'AC5.1: old anti-pattern row removed');
   assert.match(closeOut, /\| Rebasing or force-pushing[^\n]*item 11[^\n]*\|/, 'AC5.1: rescoped anti-pattern row names item 11');
-  assert.match(closeOut, /\| Rebasing or force-pushing[^\n]*without a passing full suite[^\n]*without a passing full-suite `verify\.js` stamp[^\n]*\|/, 'AC5.1: the row also bans an update without a passing full suite');
+  assert.match(closeOut, ANTI_PATTERN_VERDICT, 'AC5.1: the row also bans an update without a passing whole-suite verdict at the new HEAD (#6656)');
 }
+
+// #6656: the row's verdict is a verifiedHead stamp at the new HEAD — CI's with a ci source, the local full run otherwise.
+const ANTI_PATTERN_VERDICT = /\| Rebasing or force-pushing[^\n]*without a passing whole-suite verdict[^\n]*without a passing whole-suite verdict on the new HEAD — a `verifiedHead` `verify\.js` stamp at that sha, CI's verdict when the suite has a ci source, the local full run otherwise \|/;
 
 test('AC1.1/AC1.2/AC2.1/AC4.1/AC5.1: step 2 routes conflicting and behind PRs to the re-verified update path', () => {
   assertUpdateRouting(STEP_2, UPDATE, CLOSE_OUT);
+});
+
+test('go-red control: an anti-pattern row back on a full-suite stamp, or without the ci-source verdict, fails AC5.1 (#6656)', () => {
+  const live = 'without a passing whole-suite verdict on the new HEAD — a `verifiedHead` `verify.js` stamp at that sha, CI\'s verdict when the suite has a ci source, the local full run otherwise |';
+  assert.ok(CLOSE_OUT.includes(live), 'the anti-pattern row anchor is present');
+  for (const planted of [
+    'without a passing full-suite `verify.js` stamp on the new HEAD |',
+    'without a passing whole-suite verdict on the new HEAD — a `verifiedHead` `verify.js` stamp at that sha, the local full run |',
+  ]) {
+    const mutated = CLOSE_OUT.replace(live, planted);
+    assert.notEqual(mutated, CLOSE_OUT);
+    assert.throws(() => assertUpdateRouting(STEP_2, UPDATE, mutated), /AC5\.1: the row also bans/);
+  }
 });
 
 test('go-red control: dropping the DIRTY routing from step 2 fails the same assertions', () => {
@@ -333,7 +349,7 @@ const UPDATE_MUTATIONS = [
   ['lockfile', 'When the project has a lockfile, run its install command there (the mapping is `_shared/worktree-adopt-freshness.md` step 4) — after the merge, which may change it.\n', ''],
   ['cd-back', ',\n   then a standalone `cd {main-checkout}` whatever the result, before any later step.', '.'],
   ['stamp-full', ', and, on the no-ci-source path only, `scope` is `full`', ''],
-  ['verify-stops', 'Otherwise stop (`stopped: update failed — verification`), push nothing,', 'Otherwise continue and push,'],
+  ['verify-stops', 'Otherwise stop (`stopped: update failed — verification`), push nothing more,', 'Otherwise continue and push,'],
   ['failed-verify-keeps-wt', 'keep `{wt}`, and report it', 'and report `{wt}`'],
   ['plain-push', '`git -C {wt} push origin HEAD:{head}` — plain.', 'then force-push the branch.'],
   ['head-before-ci', 'Confirm `gh pr view {number} --json headRefOid` equals `{verified-sha}` — one re-read if it lags; a sha that still differs stops the candidate\n   (`stopped: update failed — head moved`), since one sha is never verified and another merged.\n   ', ''],

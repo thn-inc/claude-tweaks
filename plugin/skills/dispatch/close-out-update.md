@@ -128,7 +128,7 @@ A restore posts that saved `{prior-body-path}` file as the comment body, unchang
    Then `node "${CLAUDE_PLUGIN_ROOT}/bin/verify.js" --stamp-status`,
    then a standalone `cd {main-checkout}` whatever the result, before any later step.
    Continue only when `verifiedHead` is true and the stamp's `sha` equals `git -C {wt} rev-parse HEAD` (on the ci path, the pushed head), and, on the no-ci-source path only, `scope` is `full` — that sha is `{verified-sha}`.
-   Otherwise stop (`stopped: update failed — verification`), push nothing, keep `{wt}`, and report it with the paste-ready re-run
+   Otherwise stop (`stopped: update failed — verification`), push nothing more, keep `{wt}`, and report it with the paste-ready re-run
    `/claude-tweaks:dispatch close-out #{record}` (`{record}` = a `Fixes` record of the PR), which resumes here (step 2). On `BEHIND`, and on the ci path, the update is
    already on GitHub with its pending marker left, so that resume — never a later merge on CI alone — is what clears it.
 5. **Push.** On the ci path this already ran at step 4 — a no-op here (already pushed at step 4). Otherwise only when `{wt}` holds commits the PR lacks (`git -C {wt} merge-base --is-ancestor HEAD origin/{head}` exits non-zero — a `DIRTY` resolution or a resumed fix).

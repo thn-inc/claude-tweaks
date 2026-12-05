@@ -1224,4 +1224,8 @@ test('AC1.1: a pushed conflict-resolution merge head that is the PR head takes t
   assert.ok(!fs.existsSync(marker), 'no local suite may start when CI answered for the pushed resolution');
   const [ev] = eventsOf(runDir).filter((e) => e.type === 'verify');
   assert.strictEqual(ev.local, false);
+  // close-out-update.md step 4's gate: verifiedHead at the pushed merge head.
+  const status = JSON.parse((await runCli(['--stamp-status'], { cwd: r.repo, env })).stdout);
+  assert.strictEqual(status.verifiedHead, true);
+  assert.strictEqual(status.sha, headOf(r));
 });
