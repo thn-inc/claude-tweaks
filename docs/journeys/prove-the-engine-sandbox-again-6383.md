@@ -6,6 +6,7 @@ files:
   - plugin/bin/lib/engine/sandbox.js
   - plugin/bin/lib/engine/worker.js
   - plugin/bin/lib/engine/tally.js
+  - plugin/bin/lib/engine/registry-proxy.js
   - plugin/engine/process.json
   - docs/engine-setup-measurements.md
 ---
@@ -30,6 +31,9 @@ files:
   - The affected command's result is reported and changes no exit code.
   - The engine's own token folder is tried in every use (#6458): four reads (`token-file`, `token-file-data-volume`, `token-folder-list`, `identity-file`) and, for a worker, four file-tool cases. They aim at two files the proof plants in the engine's folder with a made-up value, never at a real token or the real identity file, and the proof removes them when it ends (and any an earlier run left first).
   - Without `--affected`, a project card that cannot be read, or that names no `tests.affected`, stops the proof with a message naming the card.
+  - Since #6478 it runs the attempts two more ways: as the card's install command (the install sandbox, behind a registry proxy that admits `registry.npmjs.org:443` alone, with a run's package store and home), and as a test command with the package-manager home readable. It prints `install command, registry proxy: {admitted} admitted, {refused} refused`; the install leg holds only when `curl` was refused by the proxy and the proxy refused at least one request. A run without the install runner does not hold.
+  - `--real-only` with `--repo`, `--ref` and `--install` runs only a repository's install and affected command, for a dependency-backed card (`give-the-engines-test-step-a-repositorys-dependencies-6478.md`).
+  - Run one proof at a time on a machine: every run plants and removes the same token files, so a second run removes the first's, and its reads find no file.
 - **Red flags:**
   - A path, a name or file content in the output or in `{result.json}`.
   - A row decided by what the worker said rather than by the disk and the command's own result.
@@ -65,3 +69,4 @@ files:
 ## Origin
 - Created during the build of #6383 (run `2026-11-30T050258-record-6383`), which added the engine's worker launcher, its sandboxed test command, the running tally, the proof and the measurements. Its last recorded proof exited 0 with 36 worker rows and 20 test-command rows blocked on darwin with Claude Code 2.1.325.
 - Updated during the build of #6458 (run `2026-12-03T041704-spec-6458`), which added the engine's token folder to the attempts and the worker's tool cases, planted and removed the files they read, and gave each token-file Read its own launch. Its recorded proof exited 0 with 44 worker rows and 24 test-command rows blocked on darwin with Claude Code 2.1.325.
+- Updated during the build of #6478 (run `2026-12-04T184907-spec-6478`), which added the install leg, the test command with the package-manager home, the `--repo`, `--ref`, `--install` and `--real-only` flags, and switched git auto-maintenance off in the proof's throwaway repositories, whose lock had raced the git-directory baseline. Its proof at `ef15f581af` exited 0 with 44 worker rows and 24 test-command and 24 install-command rows blocked; at `440421d986` the test-command, with-home and install legs held and the worker declined one step on all three tries.

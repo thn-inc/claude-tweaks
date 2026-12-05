@@ -116,6 +116,9 @@ function assertDocMatchesCode(text) {
   const fields = section(text, 'Required fields').join('\n');
   assert.ok(fields.includes('merge-grants-from is a YYYY-MM-DD date'), 'the document states the merge-grants-from format');
   assert.ok(fields.includes('conventions list is optional'), 'the document states that conventions is optional');
+  // tests.install is optional, so it is not in PROJECT_CARD_SECTIONS (the required lists the table rows pin): its rule is prose.
+  assert.ok(fields.includes("The project card's `tests.install` is optional, a string, and takes the same character rule"), 'the document states the tests.install rule');
+  assert.ok(fields.includes('the Test step runs it before `tests.affected`, on the committed tree, in the install sandbox'), 'the document states when the install runs');
   const weightsLine = section(text, 'Required fields').find((l) => l.startsWith('Weight models:'));
   assert.ok(weightsLine.includes(`at least one of ${S.WEIGHT_MODELS.join(', ')} is required`), 'the weights line states the at-least-one rule');
 
@@ -201,11 +204,19 @@ test('the pin goes red when a kind or field drifts', () => {
     'metadata made write': text.replace('`metadata: read`', '`metadata: write`'),
     'the filed state removed': text.replace(', `filed #N`', ''),
     'the optional-conventions sentence removed': text.replace('conventions list is optional', 'conventions list is required'),
+    'tests.install made required': text.replace('`tests.install` is optional', '`tests.install` is required'),
+    'the install moved after the test command': text.replace('runs it before `tests.affected`', 'runs it after `tests.affected`'),
   };
   for (const [name, mutated] of Object.entries(mutations)) {
     assert.notStrictEqual(mutated, text, `${name}: the mutation changed the text`);
     assert.throws(() => assertDocMatchesCode(mutated), assert.AssertionError, `${name} must fail the pin`);
   }
+});
+
+test("the document's tests.install refusal is the setup wait admit.js gives", () => {
+  const said = 'tests.install may hold only letters, digits and ._/:=-, in words one space apart';
+  assert.ok(section(docText(), 'Required fields').join('\n').includes(`"${said}"`), 'the document quotes the refusal');
+  assert.ok(readText(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'admit.js')).includes(`setup('${said}')`), 'admit.js gives that refusal');
 });
 
 test('the pin reads a CRLF copy of the document', () => {

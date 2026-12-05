@@ -130,6 +130,8 @@ const realDeps = {
   // left to the launcher's own defaults: the real worker, the real test runner and the real process seams
   launchWorker: undefined,
   runTestCommand: undefined,
+  runInstallCommand: undefined,
+  openPackages: undefined,
   workerDeps: undefined,
 };
 
@@ -374,7 +376,7 @@ async function workLoop({ deps, out, dir, slug, host, boot, machineId, account, 
       },
       deps: {
         exec: deps.exec, print: out, pid: deps.pid, bootId: boot === undefined ? null : boot, alive: deps.alive, settingsDir: path.join(dir, 'settings'),
-        launchWorker: deps.launchWorker, runTestCommand: deps.runTestCommand, workerDeps: deps.workerDeps, claimIssue: deps.claimIssue, between: takeIn, picker: deps.picker || null,
+        launchWorker: deps.launchWorker, runTestCommand: deps.runTestCommand, runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages, workerDeps: deps.workerDeps, claimIssue: deps.claimIssue, between: takeIn, picker: deps.picker || null,
         quietWaits: quiet, onTaken: () => paths.markTaken(dir, { repo: item.repo, number: item.number }),
         beforeStep: (s, cp) => beforeStep(dir, s, cp, loop && loop.halt),
       },

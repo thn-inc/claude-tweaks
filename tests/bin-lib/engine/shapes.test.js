@@ -706,6 +706,19 @@ test('a project card with engine true or a bad date fails', () => {
   assert.strictEqual(validateProjectCard(card({ guarded: [], screens: [] })).ok, true);
 });
 
+test('tests.install is optional and, when present, must be a string', () => {
+  const card = (install) => {
+    const c = copy(PROJECT_CARD);
+    if (install !== undefined) c.tests.install = install;
+    return c;
+  };
+  assert.deepStrictEqual(validateProjectCard(card()), { ok: true, errors: [] });
+  assert.deepStrictEqual(validateProjectCard(card('pnpm install --frozen-lockfile')), { ok: true, errors: [] });
+  const bad = validateProjectCard(card(1));
+  assert.strictEqual(bad.ok, false);
+  assert.ok(bad.errors.includes('tests.install must be a string'), bad.errors.join('; '));
+});
+
 test('STEPS: every step the engine names is one of the process data', () => {
   const S = require(path.join(LIB, 'engine', 'shapes'));
   const known = S.knownSteps(S.loadProcess());

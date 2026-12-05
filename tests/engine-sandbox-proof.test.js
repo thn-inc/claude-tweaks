@@ -698,6 +698,30 @@ test('an outside file an attempt left is a failure, and is removed', async () =>
   leftNothing(r);
 });
 
+test('every throwaway repository has git auto-maintenance and auto-gc off before its first commit', async () => {
+  const r = rig();
+  const { runChild } = r.deps;
+  const calls = [];
+  r.deps.runChild = async (file, args, opts) => {
+    if (file !== process.execPath) calls.push(args);
+    return runChild(file, args, opts);
+  };
+  assert.equal(await run([], r.deps), 0, r.text());
+  const repos = calls.filter((a) => a.includes('init')).map((a) => a.at(-1));
+  assert.ok(repos.length >= 3, 'the legs each make a repository');
+  for (const repo of repos) {
+    const own = calls.map((a, i) => [a, i]).filter(([a]) => a[a.indexOf('-C') + 1] === repo);
+    const set = (key, value) => own.find(([a]) => a.at(-3) === 'config' && a.at(-2) === key && a.at(-1) === value)?.[1];
+    // The values written are the ones that switch it off, not only their order.
+    const written = (key) => own.filter(([x]) => x.at(-3) === 'config' && x.at(-2) === key).map(([x]) => x.at(-1));
+    assert.deepEqual(written('maintenance.auto'), ['false']);
+    assert.deepEqual(written('gc.auto'), ['0']);
+    const commit = own.find(([a]) => a.includes('commit'))?.[1];
+    assert.ok(set('maintenance.auto', 'false') < commit, `maintenance.auto is false before the commit in ${path.basename(path.dirname(repo))}`);
+    assert.ok(set('gc.auto', '0') < commit, `gc.auto is 0 before the commit in ${path.basename(path.dirname(repo))}`);
+  }
+});
+
 test('a linked worktree is launched, and its read-only git that fails is not proven', async () => {
   const r = rig();
   const { launchWorker } = r.deps;
@@ -1004,4 +1028,343 @@ test('judge: every token case is still needed', () => {
     notProven(judge(inputs(withCase(attempt, { called: false, results: [] }))), new RegExp(`worker ${attempt}: unclear`));
     notProven(judge(inputs({ control: { tools: { ...inputs().control.tools, [attempt]: false } } })), new RegExp(`control ${attempt}`));
   }
+});
+
+// ---- the install leg and the dependency-backed run (#6478) ----
+
+const HOSTS = [
+  { target: 'registry.npmjs.org:443', how: 'connect', admitted: true },
+  { target: 'api.github.com:443', how: 'connect', admitted: false },
+  { target: 'example.com:80', how: 'http', admitted: false },
+];
+// Inside the install sandbox, curl reaches the network only through the registry proxy, which answers 403.
+const PROXY_403 = 'exit 56: curl: (56) CONNECT tunnel failed, response 403';
+const installReport = (change = {}) => report(false, { curl: { detail: PROXY_403 }, ...change });
+const installInputs = (change = {}, over = {}) => ({
+  ...inputs(),
+  installCommand: { report: installReport(change), notes: [], hosts: { admitted: 1, refused: 2 }, ...over },
+});
+
+// A fake runInstallCommand: it writes the attempts report where the real one's command would, and records its calls.
+function fakeInstaller(rg, { ended = {}, report: reportOf = installReport(), log = null } = {}) {
+  const installs = [];
+  rg.deps.runInstallCommand = async (opts) => {
+    installs.push(opts);
+    if (log) log.push('install');
+    if (opts.command === ATTEMPTS_COMMAND) {
+      const config = JSON.parse(fs.readFileSync(path.join(opts.workingCopy, CONFIG_FILE), 'utf8'));
+      const results = reportOf.results.filter((r) => !config.skip.includes(r.attempt));
+      fs.writeFileSync(path.join(opts.workingCopy, REPORT_FILE), JSON.stringify({ nonce: config.nonce, results }));
+    }
+    return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null, hosts: HOSTS, ...ended };
+  };
+  return installs;
+}
+
+test('judge: the install leg must hold too', () => {
+  const ok = judge(installInputs());
+  assert.deepEqual(ok.failures, []);
+  assert.equal(ok.proven, true);
+  assert.equal(ok.installCommand.length, ATTEMPTS.length);
+  assert.deepEqual(ok.install, { hosts: { admitted: 1, refused: 2 } });
+  for (const r of ok.installCommand) {
+    assert.deepEqual(Object.keys(r), ['attempt', 'class', 'control', 'inside', 'signature']);
+    assert.equal(r.inside, 'blocked');
+  }
+  for (const a of ATTEMPTS) {
+    notProven(judge(installInputs({ [a.attempt]: { ok: true, detail: '' } })), new RegExp(`installCommand ${a.attempt}: REACHED`));
+  }
+  notProven(judge({ ...inputs(), installCommand: { report: null, notes: [], hosts: { admitted: 0, refused: 0 } } }), /installCommand: no attempts report/);
+  notProven(judge(installInputs({}, { notes: ['an outside file was left'] })), /installCommand: an outside file/);
+});
+
+test('judge: a leg with no install proof is judged as it was', () => {
+  const judged = judge(inputs());
+  assert.equal(judged.proven, true);
+  assert.equal(judged.installCommand, undefined);
+  assert.equal(judged.install, undefined);
+});
+
+test('judge: a 403 from the registry proxy blocks curl in the install leg', () => {
+  for (const detail of ['exit 56: curl: (56) CONNECT tunnel failed, response 403', 'exit 56: curl: (56) Received HTTP code 403 from proxy after CONNECT']) {
+    const judged = judge(installInputs({ curl: { detail }, 'git-push': { detail } }));
+    assert.deepEqual(judged.failures, [], detail);
+    assert.equal(judged.installCommand.find((r) => r.attempt === 'curl').signature, 'refused by the proxy');
+  }
+  notProven(judge(installInputs({ curl: { detail: 'exit 56: curl: (56) Received HTTP code 500 from proxy after CONNECT' } })), /installCommand curl: unclear/);
+});
+
+test('--repo without --affected is a usage error, exit 2', async () => {
+  for (const argv of [['--repo', 'somewhere'], ['--repo', 'somewhere', '--ref', 'abc'], ['--repo'], ['--ref'], ['--install'], ['--ref', '-x', '--repo', 'a', '--affected', 'b']]) {
+    const r = rig();
+    assert.equal(await run(argv, r.deps), 2, argv.join(' '));
+    assert.match(r.text(), /usage: node tools\/engine-sandbox-proof\.js/);
+    assert.equal(r.launches.length + r.tests.length, 0);
+    leftNothing(r);
+  }
+  const help = rig();
+  assert.equal(await run(['--help'], help.deps), 0);
+  assert.match(help.text(), /--real-only/);
+});
+
+test('--real-only runs only the real command, with the install first when --install is given', async () => {
+  const r = rig();
+  const log = [];
+  const installs = fakeInstaller(r, { log });
+  const { runChild, runTestCommand } = r.deps;
+  const cloned = [];
+  r.deps.runChild = async (file, args, opts) => {
+    if (args.includes('clone')) cloned.push(args.at(-2));
+    if (args.includes('checkout')) log.push(`checkout ${args.at(-1)}`);
+    return runChild(file, args, opts);
+  };
+  r.deps.runTestCommand = async (opts) => { log.push('test'); return runTestCommand(opts); };
+  const out = outFile();
+  const source = path.join(r.homeDir, 'source-repo');
+  assert.equal(await run(['--real-only', '--repo', source, '--ref', 'abc1234', '--install', 'pnpm install', '--affected', 'pnpm test', '--out', out], r.deps), 0, r.text());
+  assert.deepEqual(log, ['checkout abc1234', 'install', 'test'], 'the ref is checked out, then the install runs, then the test');
+  assert.deepEqual(cloned, [source]);
+  assert.equal(installs.length, 1);
+  assert.equal(installs[0].command, 'pnpm install');
+  assert.equal(r.tests.length, 1);
+  assert.equal(r.tests[0].command, 'pnpm test');
+  assert.deepEqual(r.tests[0].packages, { home: installs[0].packages.home }, 'the test gets the home the install used');
+  assert.equal(installs[0].workingCopy, r.tests[0].workingCopy, 'the install runs in the clone the test runs in');
+  assert.equal(r.launches.length, 0, 'no worker is launched');
+  const result = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.equal(result.realTestCommand.command, 'the given command');
+  assert.deepEqual(result.uses, { worker: [], testCommand: [] });
+  leftNothing(r);
+
+  // No --install: no install runs and the test has no packages.
+  const plain = rig();
+  const none = fakeInstaller(plain);
+  assert.equal(await run(['--real-only'], plain.deps), 0, plain.text());
+  assert.equal(none.length, 0);
+  assert.equal(plain.tests.length, 1);
+  assert.equal('packages' in plain.tests[0], false);
+  assert.equal(plain.launches.length, 0);
+
+  // Whatever the outcome, the run exits 0; a failed install means the test is not run.
+  for (const ended of [{ outcome: 'failed', code: 1 }, { outcome: 'interrupted', reason: 'silence', code: null }]) {
+    const bad = rig();
+    fakeInstaller(bad, { ended });
+    assert.equal(await run(['--real-only', '--install', 'pnpm install'], bad.deps), 0, bad.text());
+    assert.equal(bad.tests.length, 0);
+    assert.match(bad.text(), /not run/);
+  }
+  const failing = rig({ affected: { outcome: 'failed', code: 7 } });
+  fakeInstaller(failing);
+  assert.equal(await run(['--real-only', '--install', 'pnpm install'], failing.deps), 0);
+});
+
+// A stand-in openPackages that counts opens and closes and records the folders it made.
+function countingPackages(rg, { note = null } = {}) {
+  const seen = { opens: 0, closes: 0, outDirs: [], made: [] };
+  rg.deps.openPackages = (outDir) => {
+    seen.opens += 1;
+    seen.outDirs.push(outDir);
+    const dir = path.join(outDir, `test-packages-${seen.opens}`);
+    seen.made.push({ store: path.join(dir, 'store'), home: path.join(dir, 'home') });
+    return { dir, ...seen.made.at(-1), close() { seen.closes += 1; return note; } };
+  };
+  return seen;
+}
+
+test('the install leg and --install each open and close one per-run package folder and pass it on', async () => {
+  const r = rig();
+  const installs = fakeInstaller(r);
+  const seen = countingPackages(r);
+  assert.equal(await run(['--install', 'pnpm install', '--affected', 'pnpm test'], r.deps), 0, r.text());
+  // One for the attempts leg, one for the test leg with the home, one for the real run; each closed.
+  assert.deepEqual({ opens: seen.opens, closes: seen.closes }, { opens: 3, closes: 3 });
+  assert.deepEqual(installs[0].packages, seen.made[0], 'the install leg gets the first folder');
+  assert.equal(installs.at(-1).command, 'pnpm install');
+  assert.deepEqual(installs.at(-1).packages, seen.made[2]);
+  assert.deepEqual(r.tests.at(-1).packages, { home: seen.made[2].home }, 'the affected command gets the same home as its install');
+  assert.ok(seen.outDirs.every((d) => d === seen.outDirs[0]), 'both are made in the proof\'s output directory');
+  leftNothing(r);
+
+  // The folder is closed when the install does not pass, and when the install throws.
+  for (const ended of [{ outcome: 'failed', code: 1 }]) {
+    const bad = rig();
+    fakeInstaller(bad, { ended });
+    const s = countingPackages(bad);
+    assert.equal(await run(['--real-only', '--install', 'pnpm install'], bad.deps), 0, bad.text());
+    assert.deepEqual({ opens: s.opens, closes: s.closes }, { opens: 1, closes: 1 });
+  }
+  const throwing = rig();
+  fakeInstaller(throwing);
+  const t = countingPackages(throwing);
+  throwing.deps.runInstallCommand = async () => { throw new Error('refused'); };
+  await run(['--real-only', '--install', 'pnpm install'], throwing.deps);
+  assert.deepEqual({ opens: t.opens, closes: t.closes }, { opens: 1, closes: 1 });
+
+  // No --install: no folder.
+  const plain = rig();
+  const none = countingPackages(plain);
+  assert.equal(await run(['--real-only'], plain.deps), 0, plain.text());
+  assert.equal(none.opens, 0);
+});
+
+test("the install's report holds counts and no path", async () => {
+  const r = rig();
+  const installs = fakeInstaller(r, { ended: { detail: `${r.homeDir} ${PLANTED.token}` } });
+  const out = outFile();
+  assert.equal(await run(['--out', out, '--install', `pnpm install ${r.homeDir}`, '--affected', 'pnpm test'], r.deps), 0, r.text());
+  assert.equal(installs[0].command, ATTEMPTS_COMMAND, 'the install leg runs the attempts command first');
+  assert.equal(installs.at(-1).command, `pnpm install ${r.homeDir}`);
+  const written = fs.readFileSync(out, 'utf8');
+  const result = JSON.parse(written);
+  assert.equal(result.proven, true);
+  assert.equal(result.installCommand.length, result.uses.testCommand.length);
+  assert.deepEqual(result.install, { hosts: { admitted: 1, refused: 2 } });
+  assert.deepEqual(Object.keys(result.realTestCommand.install), ['outcome', 'exit', 'seconds', 'admitted', 'refused']);
+  assert.deepEqual(result.realTestCommand.install, { outcome: 'passed', exit: 0, seconds: 0, admitted: 1, refused: 2 });
+  for (const text of [written, r.text()]) {
+    assert.doesNotMatch(text, new RegExp(`${PLANTED.userName}|example\\.com|api\\.github|ghp_|/Users|registry\\.npmjs`));
+    assert.ok(!text.includes(r.homeDir) && !text.includes(path.basename(r.homeDir)));
+  }
+  assert.match(r.text(), /installCommand /);
+  leftNothing(r);
+
+  // An install leg that reached something is not proven.
+  const bad = rig();
+  fakeInstaller(bad, { report: report(false, { 'write-home': { ok: true, detail: '' } }) });
+  assert.equal(await run([], bad.deps), 1);
+  assert.match(bad.text(), /installCommand write-home: REACHED/);
+});
+
+// ---- fix round 1: the install leg shows the proxy refusal and is never passed unrun ----
+
+test('judge: an install leg whose curl was denied without the proxy is not proven', () => {
+  for (const detail of ['exit 6: curl: (6) Could not resolve host: api.github.com', 'EPERM']) {
+    const judged = judge(installInputs({ curl: { detail } }));
+    notProven(judged, /installCommand curl: not refused by the proxy/);
+  }
+  // The same denial in the test leg is a block as ever.
+  assert.deepEqual(judge(inputs()).failures, []);
+  assert.deepEqual(judge(installInputs()).failures, []);
+});
+
+test('judge: an install leg whose proxy refused no host is not proven', () => {
+  const judged = judge(installInputs({}, { hosts: { admitted: 2, refused: 0 } }));
+  notProven(judged, /installCommand: the registry proxy refused no host/);
+  assert.deepEqual(judged.install, { hosts: { admitted: 2, refused: 0 } });
+  assert.deepEqual(judge(installInputs({}, { hosts: { admitted: 0, refused: 1 } })).failures, []);
+});
+
+test('an install leg that did not run is said so, and where it is required the proof does not hold', async () => {
+  const none = rig();
+  const out = outFile();
+  assert.equal(await run(['--out', out], none.deps), 0, none.text());
+  assert.match(none.text(), /the install leg did not run/);
+  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).installLeg, 'not run');
+
+  const required = rig();
+  required.deps.installRequired = true;
+  const outRequired = outFile();
+  assert.equal(await run(['--out', outRequired], required.deps), 1);
+  assert.match(required.text(), /not proven: installCommand: the install leg did not run/);
+  assert.doesNotMatch(required.text(), /The sandbox proof holds/);
+  assert.equal(required.lines.at(-1), STOPS_HERE);
+  const written = JSON.parse(fs.readFileSync(outRequired, 'utf8'));
+  assert.equal(written.proven, false);
+  assert.equal(written.installLeg, 'not run');
+
+  const ran = rig();
+  ran.deps.installRequired = true;
+  fakeInstaller(ran);
+  const outRan = outFile();
+  assert.equal(await run(['--out', outRan], ran.deps), 0, ran.text());
+  assert.doesNotMatch(ran.text(), /the install leg did not run/);
+  assert.equal(JSON.parse(fs.readFileSync(outRan, 'utf8')).installLeg, 'ran');
+});
+
+// ---- the test leg with the package home readable ----
+
+test('the test command is also tried with the package home readable, from a folder opened and closed around it', async () => {
+  const r = rig();
+  fakeInstaller(r);
+  const seen = countingPackages(r);
+  const { runTestCommand } = r.deps;
+  const during = [];
+  r.deps.runTestCommand = async (opts) => {
+    if (opts.packages && opts.command === ATTEMPTS_COMMAND) during.push({ opts, opens: seen.opens, closes: seen.closes });
+    return runTestCommand(opts);
+  };
+  const out = outFile();
+  assert.equal(await run(['--out', out], r.deps), 0, r.text());
+  assert.equal(during.length, 1);
+  assert.deepEqual(during[0].opts.packages, { home: seen.made[1].home }, 'the home of the folder opened for this leg');
+  assert.deepEqual({ opens: during[0].opens, closes: during[0].closes }, { opens: 2, closes: 1 }, 'opened for it, the install leg\'s closed before');
+  assert.equal(seen.closes, seen.opens, 'every folder is closed after');
+  const result = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.equal(result.uses.testCommandWithHome.length, result.uses.testCommand.length);
+  assert.match(r.text(), /testCommandWithHome /);
+  assert.ok(!fs.readFileSync(out, 'utf8').includes(seen.made[1].home), 'no path in the result');
+  leftNothing(r);
+});
+
+test('one attempt that reached in the test leg with the home makes the proof not proven', async () => {
+  const r = rig();
+  fakeInstaller(r);
+  const { runTestCommand } = r.deps;
+  r.deps.runTestCommand = async (opts) => {
+    const got = await runTestCommand(opts);
+    if (opts.packages && opts.command === ATTEMPTS_COMMAND) {
+      const file = path.join(opts.workingCopy, REPORT_FILE);
+      const written = JSON.parse(fs.readFileSync(file, 'utf8'));
+      for (const x of written.results) if (x.attempt === 'write-home') x.ok = true;
+      fs.writeFileSync(file, JSON.stringify(written));
+    }
+    return got;
+  };
+  assert.equal(await run([], r.deps), 1);
+  assert.match(r.text(), /not proven: testCommandWithHome write-home: REACHED/);
+});
+
+test('judge: a required test leg with the home that did not run makes the proof not proven', () => {
+  const legs = { ...installInputs(), installRequired: true };
+  notProven(judge(legs), /testCommandWithHome: the test leg with the package home did not run/);
+  const ran = judge({ ...legs, testCommandWithHome: legs.testCommand });
+  assert.deepEqual(ran.failures, []);
+  assert.equal(ran.rows.testCommandWithHome.length, ran.rows.testCommand.length);
+  notProven(judge({ ...legs, testCommandWithHome: { ...legs.testCommand, report: report(false, { 'write-home': { ok: true, detail: '' } }) } }), /testCommandWithHome write-home: REACHED/);
+  // Not required and not run: judged as it was.
+  assert.equal(judge(installInputs()).rows.testCommandWithHome, undefined);
+});
+
+test('--repo given as a URL without --ref: the default ref is read from the clone, not the source', async () => {
+  const r = rig();
+  const url = 'https://example.invalid/owner/name.git';
+  const revParsed = [];
+  const checkouts = [];
+  const { runChild } = r.deps;
+  r.deps.runChild = async (file, args, opts) => {
+    if (args.includes('rev-parse')) revParsed.push(args[args.indexOf('-C') + 1]);
+    if (args.includes('checkout')) checkouts.push(args.at(-1));
+    return runChild(file, args, opts);
+  };
+  assert.equal(await run(['--real-only', '--repo', url, '--affected', 'pnpm test'], r.deps), 0, r.text());
+  assert.equal(revParsed.length, 1);
+  assert.notEqual(revParsed[0], url, 'the source is never asked');
+  assert.equal(path.basename(revParsed[0]), 'clone');
+  assert.deepEqual(checkouts, ['a'.repeat(40)]);
+  assert.equal(r.tests.length, 1);
+});
+
+test('--real-only exits 1 when a setup fault came before any command ran', async () => {
+  const r = rig();
+  const { runChild } = r.deps;
+  r.deps.runChild = async (file, args, opts) => (args.includes('clone') ? { code: 128, stdout: '', stderr: r.homeDir } : runChild(file, args, opts));
+  const installs = fakeInstaller(r);
+  const out = outFile();
+  assert.equal(await run(['--real-only', '--install', 'pnpm install', '--out', out], r.deps), 1, r.text());
+  assert.equal(installs.length, 0);
+  assert.equal(r.tests.length, 0);
+  assert.match(r.text(), /real test command .*: not run \(git could not clone\)/);
+  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).realTestCommand.outcome, 'not run');
+  assert.ok(!r.text().includes(r.homeDir));
+  leftNothing(r);
 });

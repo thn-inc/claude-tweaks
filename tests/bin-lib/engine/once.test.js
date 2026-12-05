@@ -332,6 +332,34 @@ test('AC8.1: the engine\'s own process starts no process for the test command: r
   assert.deepStrictEqual([...new Set(w.calls.map((c) => c.file))].sort(), ['/usr/bin/security', 'gh', 'git'].filter((f) => w.calls.some((c) => c.file === f)).sort());
 });
 
+// ---- the install (#6478) ----
+
+test('a card with tests.install runs the engine\'s injected install and package folders before the test command', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(LIB, '..', '..', 'engine', 'examples', 'project-card.yml')).replace('  # install: pnpm install --frozen-lockfile', '  install: pnpm install --frozen-lockfile'), sha7: '3fa9c02' });
+  const installs = [];
+  const opened = [];
+  const runInstallCommand = async (o) => {
+    installs.push(o);
+    return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null };
+  };
+  const openPackages = (outDir) => {
+    const made = { store: path.join(outDir, 'faked-store'), home: path.join(outDir, 'faked-home'), closed: 0, close() { made.closed += 1; return null; } };
+    opened.push(made);
+    return made;
+  };
+  const { deps, out } = cli(w, { runInstallCommand, openPackages });
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0, text(out));
+  assert.strictEqual(installs.length, 1, 'the faked install is the one that ran');
+  assert.strictEqual(installs[0].command, 'pnpm install --frozen-lockfile');
+  assert.strictEqual(opened.length, 1);
+  assert.strictEqual(opened[0].closed, 1);
+  assert.deepStrictEqual(installs[0].packages, { store: opened[0].store, home: opened[0].home });
+  assert.strictEqual(w.testRuns.length, 1);
+  assert.deepStrictEqual(w.testRuns[0].packages, { home: opened[0].home }, 'the test command gets the home the install used');
+});
+
 // ---- AC9.1 ----
 
 test('AC9.1: when an engine already runs, engine once #N prints exactly one line and exits', async (t) => {
