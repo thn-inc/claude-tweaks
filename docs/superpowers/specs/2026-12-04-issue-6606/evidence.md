@@ -1,0 +1,45 @@
+# Evidence — Run this repository's test runs in a Linux container on the developer Mac
+Status: done
+
+- On the same commit and runner, `engine/claim.test.js` + `merge.test.js` (174 tests, concurrency 2) cost 59-67 core-seconds and 73-113 s on macOS against 14-16 core-seconds and 9-11 s in a `hub-worker:latest` container on its own filesystem — source: #6606
+- A random 40 of the 1,559 test files (767 tests, concurrency 4) cost 20.7 core-seconds and 27 s on macOS against 8-10 core-seconds and 4.8 s in the container, with Linux skipping 10 macOS-only tests — source: #6606
+- Per operation, macOS costs 4-9x the VM guest's CPU for starting a process, `git init`, and creating, renaming or removing a file, and a plain fork costs the same on both — source: #6606
+- CPU reported inside the VM understates the host cost by about 1.7x, so the record's figures are measured on the host — source: #6606
+- An incremental sync of a checkout's state into a persistent in-VM clone costs 0.28-0.48 s and 0.51-0.85 core-seconds for 0 to 50 changed files, when a snapshot commit made on the host is piped as a thin pack through one `docker exec` and checked out in the VM — source: #6606
+- Three other sync mechanisms were measured for the same change sets: `git push` over `docker exec` (0.50-0.72 s), a fetch through the read-only bind mount (0.54-0.80 s), and a tar of the files that differ from HEAD (0.22-0.41 s, uncommitted changes only) — source: #6606
+- All 80 measured syncs left the VM's working tree identical to the host's — source: #6606
+- The fixed cost of a sync is mostly the host's own scan of the 6,826 tracked files (about 0.4 core-seconds) plus one `docker exec` (about 0.26 core-seconds) — source: #6606
+- End to end, sync plus run in the container costs 0.84 core-seconds against 0.36 on macOS for 2 light test files, 2.18 against 2.02 for 10 files, 9.61 against 24.72 for 50 files, and 23.44 against 81.97 for the two heavy engine files — source: #6606
+- The one-time clone of the repository into the VM through the bind mount costs 17.8 core-seconds and 10.6 s — source: #6606
+- Docker Desktop has crashed on this Mac before, its VM is set to 8 of the 12 CPUs, and no other container runtime is installed — source: #6606
+- The measurement ran the container's tests as root on the container's overlay filesystem; a named volume and a non-root user were not measured — source: #6606
+- One whole-suite run in the `hub-worker:latest` container took 8.9 minutes at concurrency 4 and ended with 114 of 40,702 tests failing, 3 cancelled and 145 skipped — source: #6606
+- The failures read trace to the image, not to Linux: no init process to reap killed grandchildren, no `ps`, git 2.39.5, no `en_US.UTF-8` locale; running as root makes about 80 permission tests skip, and missing `jq` and `gawk` skip 15 more — source: #6606
+- Running the tests in the container from a read-only bind mount of the checkout costs about the same as from a clone inside the VM: 9.43 against 8.95 core-seconds for 50 files, 22.04 against 20.54 for the two heavy engine files — source: #6606
+- From the read-only mount the whole suite fails three more files than from the clone, each because its tests write into the checkout: `tests/run-tests-exclude.test.js`, `tests/bin-lib/wrap-up/engine-verify.test.js` and `tests/bin-lib/exit-code-conformance.test.js` — source: #6606
+- A fresh container per run (`docker run --rm --init`) costs 1.42 core-seconds of host CPU before any test runs, against 0.17 for `docker exec` into a running container — source: #6606
+- `verify.js` reads the first `ℹ fail` count and the `✖ failing tests:` section of a run's output, so a run that printed two test streams would be misread — source: plugin/bin/lib/verify/extract.js:144, plugin/bin/lib/verify/extract.js:69
+- With no sync, a very small run in the container costs about 0.15 core-seconds and 0.1-0.2 s more than on macOS: 0.37 against 0.25 core-seconds for one light test file, 0.52 against 0.36 for two, 0.89 against 0.74 for five — source: #6606
+- The verify scope declares named suites, each with its own command and its own verdict; `journeys` runs beside `tests` today — source: .claude-tweaks/verify-scope.json:4, .claude-tweaks/verify-scope.json:5
+- A bare local run already names suites it selected but does not run itself, and points at `verify.js` for them — source: tools/run-tests.js:684
+- #5888 works on the same local test load by letting a PR's CI verdict stand in for a local run, and is still waiting on its own measurement — source: #5888
+- Three open records concern the machine-wide suite slot that every local run queues on — source: #5761, #5509, #5169
+- `npm test` runs `node tools/run-tests.js` — source: package.json:7
+- `tools/run-tests.js` starts one `node --test` child with the checkout root as its working directory and a private TMPDIR under `<tmpdir>/ct-test-runs/` — source: tools/run-tests.js:1108, tools/run-tests.js:1044
+- Before it starts the child, `tools/run-tests.js` takes a cross-process slot from a directory under the real tmpdir, with a separate lane for a subset run — source: tools/run-tests.js:1053
+- A bare local run selects test files by impact, and `--full` runs the whole suite — source: tools/run-tests.js:34
+- Local concurrency defaults to half the cores, and `--test-concurrency` or `CT_TEST_CONCURRENCY` replaces it — source: tools/run-tests.js:83
+- On a developer machine the whole suite runs only on request; a pipeline verify takes its verdict from the PR's CI job and runs the impact subset locally only when CI cannot answer — source: docs/decisions/0032-whole-suite-runs-in-ci-local-runs-on-request.md:17
+- CI does not catch a failure that happens only on macOS; the release's whole-suite run on the developer machine is the remaining check for it — source: docs/decisions/0032-whole-suite-runs-in-ci-local-runs-on-request.md:20
+- This repository declares `localRuns: on-request`, and its impact subset runs through `node tools/run-tests.js --files-from {files}` — source: .claude-tweaks/verify-scope.json:14, .claude-tweaks/verify-scope.json:18
+- The verify retry of a failing file runs `node --test {file}` directly, outside `tools/run-tests.js` — source: .claude-tweaks/verify-scope.json:8
+- CI runs the suite on `ubuntu-latest` with Node 20 in 4 shards — source: .github/workflows/test.yml:26, .github/workflows/test.yml:52, .github/workflows/test.yml:32
+- Tests that need macOS skip themselves with `process.platform !== 'darwin'` — source: tests/lib.test.js:147, tests/bin-lib/engine/worker.test.js:1648
+- The engine's worker sandbox is proven on darwin only; Linux and Windows were not probed — source: plugin/bin/lib/engine/sandbox.js:9, plugin/bin/lib/engine/sandbox.js:95
+- The engine runs an item's test command under a macOS Seatbelt profile, and leaves the suites that need loopback to PR CI — source: 70f5935b70, 9a9c836caf
+- A macOS whole-suite check exists in CI: it runs `npm test -- --full` on GitHub's `macos-latest` runner against a commit on request and posts a commit status; it does not run on pushes to main — source: .github/workflows/macos-release-check.yml:47, .github/workflows/macos-release-check.yml:159
+- The release still runs a local whole suite today; #5838 and #5886 plan to qualify a release from CI verdicts, the macOS check among them — source: #5838, #5886
+- `test-impact-map.yml` runs the whole suite on x86 Ubuntu on every push to main — source: #5886
+- Routing `verify.js`'s retries through the test runner is an open record of its own; a base checkout older than #5547 has a runner that takes no file arguments — source: #5753
+- `verify.js` retries a failing file only when every failing file is on the scope's flaky list — source: plugin/bin/lib/verify/flaky.js:26
+- CI's test workflow installs no zsh, so zsh-only regression cases skip there — source: #4768
