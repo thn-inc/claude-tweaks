@@ -267,6 +267,8 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
    "
    ```
 
+   **Record-linked, granted rows — acceptance labeling first.** Before a granted record-linked row (a `claude-tweaks-run` marker PR, never the housekeeping or learned-skills flavor) is emitted as "arm now", apply `_shared/acceptance-labeling-landed.md` with its live-state tier even on `no run dir`, as `tidy/actions-github-issues.md`'s `## Arm ready PR` does. `landed` keeps the row above. Any not-landed or `unreadable` outcome replaces it with `[pr-unarmed] PR #{n}: {title} — green and granted, acceptance labeling not landed ({reason}) — recommend /claude-tweaks:dispatch close-out #{record}` ({record} = one of the PR's `Fixes` records; with no run dir, the alternative the arm action names). `tidy/step-6-auto.md` routes that row to Yours, never to **Arm ready PR**; the arm action's own guard stays as the execution-time backstop. Never put an unvalidated marker value into `{reason}`.
+
    Both outcomes share the `[pr-unarmed]` prefix — the row content distinguishes granted (recommends arming now) from ungranted (recommends granting first). Every row carries the repo's `allow_auto_merge` state (`ALLOW_AUTO_MERGE`) whenever it's `false` (why: `github-pr-scan-rationale.md`). **The list-time snapshot above is never trusted for the actual write**: grant labels, the `bot:blocked`/`bot:parked` exclusion (why: `github-pr-scan-rationale.md`), `housekeeping-auto-merge`, and gate status (CI/draft/threads) are all re-read immediately before `gh pr merge --auto` runs, whether armed interactively or via `/claude-tweaks:tidy`'s Step 6/7 batch approval.
 <!-- /when -->
 
