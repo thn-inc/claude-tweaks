@@ -10,6 +10,7 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const { spawn, spawnSync } = require('child_process');
 const { scratchDir } = require('./helpers/tmp-dir.js');
+const { chmodDenialSkip } = require('./helpers/root.js');
 
 // --- entry.js ---
 
@@ -256,8 +257,8 @@ test('a runner killed by a signal entry did not send still gets a trailing line 
   assert.strictEqual(r.code, 137);
 });
 
-const NO_LOCK = (process.platform === 'win32' && 'a read-only directory does not block removal the same way on Windows')
-  || (typeof process.getuid === 'function' && process.getuid() === 0 && 'running as uid 0, where the removal succeeds');
+// A read-only directory is how these tests make a removal fail: a real chmod denial simulation (skipped on win32 and under root).
+const NO_LOCK = chmodDenialSkip('running as uid 0, where the removal succeeds').skip;
 
 function unlock(dir) {
   try { fs.chmodSync(dir, 0o700); } catch (_) { /* already gone */ }

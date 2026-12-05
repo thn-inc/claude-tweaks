@@ -8,6 +8,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { scratchDir } = require('./helpers/tmp-dir');
+const { readText } = require('./helpers/read-skill');
 const { contentHash, build, ciTag, makeDocker } = require('../tools/test-container/image');
 
 const FILES = {
@@ -88,7 +89,7 @@ test('retargeting a symlink changes the hash', (t) => {
 test('chmod +x on a file changes the hash', { skip: process.platform === 'win32' && 'Windows has no executable bit to set' }, () => {
   const dir = makeTree();
   const before = contentHash(dir);
-  fs.chmodSync(path.join(dir, 'entry.js'), 0o755);
+  fs.chmodSync(path.join(dir, 'entry.js'), 0o755); // root-safe: sets the exec bit only; the test reads the hash, no denial
   assert.notStrictEqual(contentHash(dir), before);
 });
 
@@ -159,8 +160,8 @@ test('ciTag returns ct-tests-ci:{hash}', () => {
 // ---- Dockerfile pins (text only; no Docker needed) ----
 
 const REPO_ROOT = path.join(__dirname, '..');
-const DOCKERFILE = fs.readFileSync(path.join(REPO_ROOT, 'tools', 'test-container', 'Dockerfile'), 'utf8');
-const DOC = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'test-container.md'), 'utf8');
+const DOCKERFILE = readText(path.join(REPO_ROOT, 'tools', 'test-container', 'Dockerfile'));
+const DOC = readText(path.join(REPO_ROOT, 'docs', 'test-container.md'));
 
 function docValue(docText, key) {
   const m = docText.match(new RegExp(`^${key}: (\\S+)\\s*$`, 'm'));
