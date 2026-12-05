@@ -150,7 +150,8 @@ function run(argv, deps = realDeps) {
     let canonical;
     try {
       canonical = String(readRepoIdentity({
-        run: (args) => deps.runner(args, { timeout: ACTIVITY_GH_TIMEOUT_MS }), cwd: process.cwd(), repo: slug,
+        // maxAgeMs 0: the canonical name exists to survive a rename, so a cached pre-rename name would defeat it.
+        run: (args) => deps.runner(args, { timeout: ACTIVITY_GH_TIMEOUT_MS }), cwd: process.cwd(), repo: slug, maxAgeMs: 0,
       }).nameWithOwner || '').trim();
     } catch (err) {
       deps.stderr(`activity-gather.js: repository ${slug} not found or not accessible (gh repo view): ${errorText(err)}\n`);
