@@ -239,9 +239,16 @@ function runOne({
     if (child.stdout) { child.stdout.on('error', finishError); child.stdout.pipe(stream, { end: false }); }
     if (child.stderr) { child.stderr.on('error', finishError); child.stderr.pipe(stream, { end: false }); }
     child.on('error', finishError);
-    child.on('close', (code) => finish({
-      name, command, exitCode: code, durationMs: now() - started, logPath,
-    }));
+    child.on('close', (code) => {
+      // A timeout settled the result already; the killed shell may still have
+      // written its sidecar in that instant, so remove it again now.
+      if (settled && prepared && prepared.timesFile) {
+        try { fs.rmSync(timesFile, { force: true }); } catch { /* best effort */ }
+      }
+      finish({
+        name, command, exitCode: code, durationMs: now() - started, logPath,
+      });
+    });
   });
 }
 

@@ -836,9 +836,36 @@ test('a numeric exit outside the re-raise allowlist keeps its code measured and 
 });
 
 test('a timeout still ends the whole process group of a measured check (#6627)', POSIX_ONLY, async () => {
-  const result = await runReal('grp', 'sleep 30', {}, { timeout: 300 });
+  const dir = tmpLogDir();
+  const pidFile = path.join(dir, 'bg.pid');
+  let bgPid = null;
+  try {
+    // A background grandchild with a unique argument: only a group kill reaches it.
+    const result = await runReal('grp', `sleep 30.6627 & echo $! > '${pidFile}'; wait`, {}, { timeout: 1500 });
+    bgPid = Number(fs.readFileSync(pidFile, 'utf8'));
+    assert.ok(bgPid > 0, 'the background child must have started');
+    assert.strictEqual(result.timedOut, true);
+    assert.strictEqual(result.exitCode, null);
+    assert.deepStrictEqual(result.cost, { unavailable: 'killed' });
+    let alive = true;
+    for (let i = 0; i < 50 && alive; i++) {
+      try { process.kill(bgPid, 0); await new Promise((r) => setTimeout(r, 100)); } catch { alive = false; }
+    }
+    assert.strictEqual(alive, false, 'the timeout kill must end the background child too');
+  } finally {
+    if (bgPid) { try { process.kill(bgPid, 'SIGKILL'); } catch { /* already gone */ } }
+  }
+});
+
+test('a sidecar the killed shell writes after the timeout is removed when the child closes (#6627)', async () => {
+  const { spawnImpl, children } = makeFakeSpawn(anyCommand({ manual: true }));
+  const logDir = tmpLogDir();
+  const timesFile = path.join(logDir, 'late.times');
+  const result = await runOne({
+    name: 'late', command: 'hang', logDir, spawnImpl, now: Date.now, timeout: 5, measure: { platform: 'linux', findShell: SHELL },
+  });
   assert.strictEqual(result.timedOut, true);
-  assert.strictEqual(result.exitCode, null);
-  assert.deepStrictEqual(result.cost, { unavailable: 'killed' });
-  assert.ok(result.durationMs < 10000);
+  fs.writeFileSync(timesFile, '0m0s 0m0s\n0m1.000s 0m1.000s\n');
+  Object.values(children)[0].emit('close', null);
+  assert.ok(!fs.existsSync(timesFile));
 });
