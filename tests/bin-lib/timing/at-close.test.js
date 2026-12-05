@@ -226,8 +226,39 @@ test('a spec-N child gets no totals', async () => {
     assert.equal(r.status, 'not-top-level');
     assert.equal(fs.existsSync(path.join(child, 'timing.json')), false);
     fs.writeFileSync(path.join(child, 'timing.json'), '{"totals":{"tokens":{"input":1}}}');
-    await writeTimingAtClose(child, { tokens: false });
-    assert.equal(Object.hasOwn(readTiming(child).totals, 'testRuns'), false);
+    // The close returns before the kept fill, so call the fill itself: its own spec-N guard is what holds.
+    const childFile = path.join(child, 'timing.json');
+    const childBefore = '{"totals":{"tokens":{"input":1}}}';
+    fs.writeFileSync(childFile, childBefore);
+    assert.equal(atClose.fillKeptTestTotals(child), null);
+    assert.equal(fs.readFileSync(childFile, 'utf8'), childBefore);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a kept close that cannot take the timing lock logs one SKIP and leaves the file without the five keys', async () => {
+  const root = tmpRoot();
+  const { acquireLock, releaseLock } = require('../../../plugin/bin/lib/file-lock');
+  try {
+    const wt = path.join(root, 'wt-a');
+    const { runDir } = repoRun(root, wt);
+    const file = path.join(runDir, 'timing.json');
+    const before = '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0}}}\n';
+    fs.writeFileSync(file, before);
+    const held = acquireLock(path.join(runDir, '.timing.lock'), { waitMs: 0, env: {} });
+    assert.ok(held);
+    let r;
+    try {
+      r = await writeTimingAtClose(runDir, { env: { CLAUDE_CONFIG_DIR: path.join(root, 'cfg') }, boundMs: 100 });
+    } finally {
+      releaseLock(held);
+    }
+    assert.equal(r.status, 'kept');
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+    const skips = timingSkips(runDir);
+    assert.equal(skips.length, 1, JSON.stringify(skips));
+    assert.match(skips[0], /condition: kept test-cost totals not written \(timing\.json lock not acquired within \d+ ms\) → fallback: timing\.json kept without the five keys/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

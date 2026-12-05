@@ -156,21 +156,27 @@ function prepare(runDir) {
 
 // A kept close (the file already has token totals): fills the five test-cost keys when totals.testRuns is
 // absent, into the existing file's own parsed content, under the timing lock. Present keys are never
-// recomputed. Never throws; a spec-N child gets none.
-function fillKeptTestTotals(dir) {
+// recomputed. fresh: the close's own derivePhaseTiming(dir) result when it has one (shared with the manifest
+// fill), else derived here. The lock wait is bounded by deadlineAt like the step yield's. Never throws; a
+// spec-N child gets none. -> null (filled, nothing to fill, or a spec-N child) or the SKIP text of a fill
+// that did not happen, which the caller folds into the close's one SKIP line.
+function fillKeptTestTotals(dir, { deadlineAt = Date.now() + module.exports.PHASE_LOCK_WAIT_MS, fresh = null } = {}) {
+  const skipFor = (why) => `condition: kept test-cost totals not written (${why}) → fallback: timing.json kept without the five keys`;
   try {
-    if (isSpecChildDir(dir)) return;
-    const onMiss = () => null;
-    underTimingLock(dir, { deadlineAt: Date.now() + module.exports.PHASE_LOCK_WAIT_MS, capMs: module.exports.PHASE_LOCK_WAIT_MS, needRunState: false, onMiss }, () => {
+    if (isSpecChildDir(dir)) return null;
+    const needRunState = lstatType(path.join(dir, 'run-state.json')).type !== 'missing';
+    const r = underTimingLock(dir, { deadlineAt, capMs: module.exports.PHASE_LOCK_WAIT_MS, needRunState, onMiss: (waitMs) => ({ skip: skipFor(`timing.json lock not acquired within ${waitMs} ms`) }) }, (vacated) => {
       const existing = readExisting(dir);
-      if (!isObj(existing) || !isObj(existing.totals) || Object.hasOwn(existing.totals, 'testRuns')) return null;
-      const fresh = derivePhaseTiming(dir);
-      addTestTotals(existing, { ...fresh, runDir: dir });
-      writeTimingFile(dir, existing);
-      return null;
+      if (!isObj(existing) || !isObj(existing.totals) || Object.hasOwn(existing.totals, 'testRuns')) return { skip: null };
+      const base = fresh || derivePhaseTiming(dir);
+      if (!base.ok) return { skip: skipFor(`timing could not be derived: ${base.error}`) };
+      addTestTotals(existing, { ...base, runDir: dir });
+      if (vacated()) return vanished();
+      return writeUnlessGone(dir, () => writeTimingFile(dir, existing), (err) => ({ skip: skipFor(`timing.json write failed: ${errText(err)}`) })) || { skip: null };
     });
+    return r.vanished ? skipFor('run dir was archived during the close') : r.skip;
   } catch (err) {
-    warnManifestFailure(err);
+    return skipFor(errText(err));
   }
 }
 
@@ -331,9 +337,9 @@ async function deriveCloseCost(dir, base, own, { deadlineAt }) {
 
 // A close that found timing.json already carrying token totals (token path): the manifest's times are
 // filled fill-only-null; its cost group is re-derived only while the stored one is partial or null.
-async function fillKeptManifest(dir, { env, homeDir, deadlineAt }) {
+async function fillKeptManifest(dir, { env, homeDir, deadlineAt, base: given = null }) {
   try {
-    const base = derivePhaseTiming(dir);
+    const base = given || derivePhaseTiming(dir);
     if (!base.ok) return;
     const stored = readManifestOrNull(dir);
     const complete = isObj(stored) && stored.costPartial === false && typeof stored.costUsd === 'number';
@@ -448,9 +454,13 @@ function writePhaseTimingSync(runDir) {
   }
   if (result.status === 'written' && filled) fillManifestAtClose(dir, { base: filled });
   else if (result.status === 'kept') {
-    fillKeptTestTotals(dir);
-    // A kept close reads no transcript: its times are filled from a fresh derive (fill-only-null).
-    try { const fresh = derivePhaseTiming(dir); if (fresh.ok) fillManifestAtClose(dir, { base: fresh }); } catch (err) { warnManifestFailure(err); }
+    // A kept close reads no transcript: its times are filled from a fresh derive (fill-only-null), the
+    // same derive the test-cost fill uses.
+    let fresh = null;
+    try { fresh = derivePhaseTiming(dir); } catch (err) { warnManifestFailure(err); }
+    const keptSkip = fillKeptTestTotals(dir, { deadlineAt: Math.min(closeDeadlineAt, Date.now() + module.exports.PHASE_LOCK_WAIT_MS), fresh });
+    if (keptSkip) result = { ...result, skip: keptSkip };
+    try { if (fresh && fresh.ok) fillManifestAtClose(dir, { base: fresh }); } catch (err) { warnManifestFailure(err); }
   }
   finish(dir, result, { deadlineAt: closeDeadlineAt, boundMs });
   return { status: result.status, skip: result.skip };
@@ -507,7 +517,13 @@ async function writeTimingAtClose(runDir, { tokens = true, env = {}, homeDir = o
     }
   }
   if (result.status === 'written' && fill) fillManifestAtClose(dir, fill);
-  else if (result.status === 'kept') { fillKeptTestTotals(dir); await fillKeptManifest(dir, { env, homeDir, deadlineAt: closeDeadlineAt }); }
+  else if (result.status === 'kept') {
+    let fresh = null;
+    try { fresh = derivePhaseTiming(dir); } catch (err) { warnManifestFailure(err); }
+    const keptSkip = fillKeptTestTotals(dir, { deadlineAt: Math.min(closeDeadlineAt, Date.now() + module.exports.PHASE_LOCK_WAIT_MS), fresh });
+    if (keptSkip) result = { ...result, skip: keptSkip };
+    await fillKeptManifest(dir, { env, homeDir, deadlineAt: closeDeadlineAt, base: fresh });
+  }
   return finish(dir, result, { deadlineAt: closeDeadlineAt, boundMs: closeBoundMs });
 }
 
@@ -543,4 +559,4 @@ function spawnTokenPass(runDir, { env } = {}) {
   }
 }
 
-module.exports = { TIMING_BOUND_MS, KEPT_COST_BOUND_MS, PHASE_LOCK_WAIT_MS, ownTranscripts, deriveCloseCost, isSpecChildDir, writeTimingAtClose, writeTimingAtCloseSafe, writePhaseTimingSync, writeStepYieldSafe, logTimingSkip, spawnTokenPass };
+module.exports = { TIMING_BOUND_MS, KEPT_COST_BOUND_MS, PHASE_LOCK_WAIT_MS, ownTranscripts, deriveCloseCost, isSpecChildDir, writeTimingAtClose, writeTimingAtCloseSafe, writePhaseTimingSync, fillKeptTestTotals, writeStepYieldSafe, logTimingSkip, spawnTokenPass };
