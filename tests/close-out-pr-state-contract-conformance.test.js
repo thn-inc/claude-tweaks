@@ -174,7 +174,7 @@ const UPDATE_PINS = [
   ['lockfile', 4, (s) => /lockfile[\s\S]{0,120}`_shared\/worktree-adopt-freshness\.md` step 4/.test(s)],
   ['cd-back', 4, (s) => s.includes('then a standalone `cd {main-checkout}` whatever the result')],
   ['stamp-full', 4, (s) => s.includes('`node "${CLAUDE_PLUGIN_ROOT}/bin/verify.js" --stamp-status`')
-    && s.includes('`verifiedHead` is true, `scope` is `full`, and the stamp\'s `sha` equals `git -C {wt} rev-parse HEAD`')],
+    && s.includes('`verifiedHead` is true and the stamp\'s `sha` equals `git -C {wt} rev-parse HEAD` (on the ci path, the pushed head), and, on the no-ci-source path only, `scope` is `full`')],
   ['verify-stops', 4, (s) => s.includes('Otherwise stop (`stopped: update failed — verification`), push nothing')],
   ['failed-verify-keeps-wt', 4, (s) => /keep `\{wt\}`[\s\S]{0,120}`\/claude-tweaks:dispatch close-out #\{record\}`/.test(s)],
   ['plain-push', 5, (s) => s.includes('`git -C {wt} push origin HEAD:{head}` — plain')
@@ -332,7 +332,7 @@ const UPDATE_MUTATIONS = [
   ['cd-into-wt', 'so a standalone `cd {wt}` (never chained) comes first.', 'so run it there.'],
   ['lockfile', 'When the project has a lockfile, run its install command there (the mapping is `_shared/worktree-adopt-freshness.md` step 4) — after the merge, which may change it.\n', ''],
   ['cd-back', ',\n   then a standalone `cd {main-checkout}` whatever the result, before any later step.', '.'],
-  ['stamp-full', '`scope` is `full`, ', ''],
+  ['stamp-full', ', and, on the no-ci-source path only, `scope` is `full`', ''],
   ['verify-stops', 'Otherwise stop (`stopped: update failed — verification`), push nothing,', 'Otherwise continue and push,'],
   ['failed-verify-keeps-wt', 'keep `{wt}`, and report it', 'and report `{wt}`'],
   ['plain-push', '`git -C {wt} push origin HEAD:{head}` — plain.', 'then force-push the branch.'],

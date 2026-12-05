@@ -103,13 +103,13 @@ When it merges a run another session parked while run-liveness still reads that 
 - **Action:** if the PR went `DIRTY`, the agent makes the one update-from-base merge.
   - Where both sides' intent can be kept, it resolves the conflict.
   - An `IL-{N}` collision renumbers the branch's own entry and its citations.
-  - It then runs the full suite through `verify.js`, commits, pushes, and re-enters the merge-verification gate.
+  - With a `ci` source for the suite it commits and pushes the resolution, then runs the scoped `verify.js` invocation on that pushed head and takes the suite's verdict from CI. With no ci source it runs the full suite through `verify.js` first, then commits and pushes. Either way it then re-enters the merge-verification gate.
 - **Should feel:** like a careful colleague merged main in, not like a guess.
 - **Should understand:**
   - **One attempt only.** A second `DIRTY` after the push reports `pending-review` (`moving-target`).
-  - **When it stops.** A conflict needing a judgment between the two intents, or a red suite, runs `git merge --abort`, leaves the PR ready, and names the files.
+  - **When it stops.** A conflict needing a judgment between the two intents, or a red suite before any push, runs `git merge --abort`, leaves the PR ready, and names the files. A red CI verdict after the push reports `pending-review` (`red-suite`) naming the failing suites; nothing is reset or force-pushed.
   - **Other callers.** Headless callers still stop at the first conflict marker.
-  - **On this machine, on purpose.** The suite run passes `--cwd "{worktree-path}"` and `--local`: the resolved merge is not pushed yet, so the PR's CI job cannot answer for it, and under a declaration's `"localRuns": "on-request"` an unscoped run naming a CI-declared suite exits 2 without `--local` (#5370).
+  - **CI first, this machine only when CI cannot answer.** With a `ci` source the resolution is pushed before it is verified, and stays unverified until CI's verdict on that head is read; the merge question waits for it. A suite CI cannot answer (exit 3) is re-run once with `--local`, and the reason is logged. With no ci source the suite runs here with `--cwd "{worktree-path}"` and `--local` before the push, since under a declaration's `"localRuns": "on-request"` an unscoped run naming a CI-declared suite exits 2 without `--local` (#5370).
 - **Red flags:**
   - A resolution that drops one side's change.
   - A renumbered integration-branch incident entry.
@@ -145,4 +145,5 @@ When it merges a run another session parked while run-liveness still reads that 
 - Updated during build of #4797 (run `2026-11-04T064811-record-4797`). Step 3's **In flight.** case now names all three takeovers a re-run makes (a dead holder at once, a live holder idle past `CLAIM_MAX_IDLE_MS`, an ownerless claim past the 10-minute stale window) and states the GitHub changes this invocation's own pass made before another pass took its claim over.
 - Updated during build of #5293 (run `2026-11-13T003948-spec-5293`). Step 6 now covers a run parked by another session: `teardown-run --merged` tears it down from the later session when run-liveness reads the owner `dead`, unlocking its orphaned worktree lock first, and otherwise refuses with the verdict named. Observed on PRs #4948 and #4963, where both merges landed but each left its worktree, local branch, remote branch and run directory behind.
 - Updated at wrap-up of #5370: Step 5 notes that the Conflict path's suite run passes `--local`, since the resolved merge is unpushed and a declaration's `localRuns` refuses an unscoped run without it.
+- Updated during build of #6656: with a `ci` source, Step 5's Conflict path pushes the resolution and takes the suite's verdict from CI instead of running the whole suite on this machine; the local `--local` run is kept for a suite CI cannot answer and for a project with no ci source.
 - Updated during build of #5347 (run `2026-11-13T085544-spec-5347`). Step 2 now states the `config.yml` `spec:` binding check, which an express-lane run passes since its `configSet` records the run's record. Observed on #5338, whose express run had no `spec:` line and was bound by hand.

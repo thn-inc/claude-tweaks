@@ -1197,3 +1197,31 @@ test('a not-needed verdict after an earlier counted pass exits 0 and prints no c
   assert.match(res2.stdout, /\| tests \| pass \| [^|]* \| not needed: CI skipped the job \|/);
   assert.strictEqual(Object.hasOwn(reportOf(r).checks.tests, 'countsUnparsed'), false);
 });
+
+// #6656: merge mode's and close-out's Conflict paths push the resolution, then run the scoped
+// invocation — this pins that verify.js takes CI's verdict for a pushed two-parent merge head.
+test('AC1.1: a pushed conflict-resolution merge head that is the PR head takes the CI verdict and starts no local suite (#6656)', { skip: SKIP }, async () => {
+  const r = repoWith();
+  r.git('checkout', '-q', r.branch);
+  fs.writeFileSync(path.join(r.repo, 'notes.txt'), 'base\n');
+  r.git('add', 'notes.txt');
+  r.git('commit', '-q', '-m', 'base side');
+  r.git('checkout', '-q', 'feature');
+  fs.writeFileSync(path.join(r.repo, 'notes.txt'), 'feature\n');
+  r.git('add', 'notes.txt');
+  r.git('commit', '-q', '-m', 'feature side');
+  assert.throws(() => r.git('merge', '--no-edit', r.branch), 'the merge must conflict');
+  fs.writeFileSync(path.join(r.repo, 'notes.txt'), 'base\nfeature\n');
+  r.git('add', 'notes.txt');
+  r.git('commit', '-q', '--no-edit');
+  assert.strictEqual(r.git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ').length, 3, 'HEAD must be the two-parent resolution merge');
+  const { env } = fakeGhEnv('green', ciLogOf(r, ['tests/ok.test.js']));
+  const runDir = ciRunDir(r);
+  const marker = path.join(tmpDir(), 'suite-ran');
+  const res = await runCli(['--run', runDir, ...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.strictEqual(reportOf(r).ci[0].used, true);
+  assert.ok(!fs.existsSync(marker), 'no local suite may start when CI answered for the pushed resolution');
+  const [ev] = eventsOf(runDir).filter((e) => e.type === 'verify');
+  assert.strictEqual(ev.local, false);
+});
