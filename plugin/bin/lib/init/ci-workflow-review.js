@@ -15,8 +15,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const { readWorkflowShape } = require('../merge-verification');
-const { classifyDraftCondition, CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf } = require('./ci-source-jobs');
+const { readWorkflowShape, normalizeJobAnchors } = require('../merge-verification');
+const {
+  listCiJobs, resolveSource, draftGatingJobs, classifyDraftCondition, CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf,
+} = require('./ci-source-jobs');
 const { classifyExistingWorkflow } = require('../issue-branch-tracking');
 const { lstatType, resolveLeaf, canonicalRealpath } = require('../path-guard');
 const { isPathContained } = require('../shared-primitives');
@@ -34,6 +36,9 @@ const CHECKS = Object.freeze({
   'paths-filter-no-always-reporting-job': 'Path filters',
   'no-cancel-in-progress-concurrency': 'Concurrency',
   'push-all-step-gated': PUSH_GATING_POINTER,
+  'ci-source-job-not-in-workflow': 'Coexistence with the `ci` verification source',
+  'ci-source-job-skipped-on-job-output': 'Coexistence with the `ci` verification source',
+  'draft-skip-behind-job-output': 'Coexistence with the `ci` verification source',
 });
 
 // The plugin's own generated issue-tracking workflow (init Step 16): skipped
@@ -103,14 +108,20 @@ function checkConcurrency({ shape, row }) {
   return 'cancel-in-progress: false';
 }
 
-// Check 5: push on every branch, gated only at step level.
-function checkPushStepGated({ shape }) {
-  if (!shape.pushTrigger || shape.pushBranchesIgnore) return null;
-  if (shape.pushBranches !== 'absent' && shape.pushBranches !== 'all') return null;
+// Check 5 applies to push on every branch with no job-level `if:`.
+function pushAllApplies(shape) {
+  if (!shape.pushTrigger || shape.pushBranchesIgnore) return false;
   // GitHub's rule: a push trigger that defines only a tag filter (`tags` or
   // `tags-ignore`) never runs for branch pushes, so it is no push-all trigger.
-  if (shape.pushTags && shape.pushBranches === 'absent') return null;
-  if (shape.jobs.some((j) => j.if !== null)) return null;
+  if (shape.pushTags && shape.pushBranches === 'absent') return false;
+  if (shape.pushBranches !== 'absent' && shape.pushBranches !== 'all') return false;
+  return !shape.jobs.some((j) => j.if !== null);
+}
+
+// Check 5: push on every branch, gated only at step level. A row whose step
+// lists are not fully known (step alias) holds a check-5-only reason instead.
+function checkPushStepGated({ shape, row }) {
+  if (!pushAllApplies(shape) || row.stepAliasReasons.length > 0) return null;
   const n = shape.jobs.reduce((sum, j) => sum + j.stepIfCount, 0);
   return n > 0 ? `push on every branch; no job-level if:, ${n} step-level if:` : null;
 }
@@ -137,20 +148,63 @@ function isGeneratedTrackingWorkflow(entry) {
 // check 4 does not apply they are dropped, since nothing reads the value.
 const CANCEL_EXPRESSION = 'cancel-in-progress expression not evaluated';
 
+// Check-5-only reason: a step list the normaliser could not fully know hides
+// step-level `if:` lines, so the count is not trusted.
+const STEP_ALIAS_REASON = 'step alias in jobs: step-level if: not counted';
+
+const uniq = (list) => [...new Set(list)];
+
+// A declared `ci` source names this entry's workflow by file name, repo path or `name:`.
+const namesWorkflow = (source, entry, shape) => source.workflow === basenameOf(entry.workflow)
+  || source.workflow === entry.workflow || (shape.name !== null && source.workflow === shape.name);
+
+// The three checks about declared `ci` sources, over one listed row. One
+// finding per check; its detail joins the per-source texts with `; `, each
+// source named once however many listed jobs it resolves to.
+function ciSourceFindings({ sources, listRow, ciSkipped }) {
+  const out = { 'ci-source-job-not-in-workflow': [], 'ci-source-job-skipped-on-job-output': [], 'draft-skip-behind-job-output': [] };
+  for (const source of sources) {
+    const { jobs } = resolveSource(source, [listRow]);
+    if (jobs.length === 0) {
+      if (listRow.unopened.length === 0) {
+        out['ci-source-job-not-in-workflow'].push(`ci source ${source.suite} names job ${source.job}; no job of this workflow shows that name (jobs: ${listRow.listed.map((j) => j.name).join(', ')})`);
+      }
+      continue;
+    }
+    const gated = jobs.filter((j) => j.gate === 'needs-output');
+    if (gated.length === 0) continue;
+    const gatedBy = uniq(gated.flatMap((j) => j.gatedBy)).join(', ');
+    const head = `ci source ${source.suite} (job ${source.job}) runs only when job(s) ${gatedBy} allow it`;
+    if (ciSkipped === null || ciSkipped === undefined) {
+      out['ci-source-job-skipped-on-job-output'].push(`${head}; without ciSkipped a skipped job runs the suite on this machine`);
+    }
+    const behind = gated.filter((j) => j.draftBehind);
+    if (behind.length > 0) {
+      const ids = uniq(behind.flatMap((j) => draftGatingJobs(j))).join(', ');
+      out['draft-skip-behind-job-output'].push(`${head}; job ${ids} reads the PR's draft flag, and on a draft PR a skip is never a verdict`);
+    }
+  }
+  return out;
+}
+
 // `workflows`: `{workflow, text}` or `{workflow, unreadable: reason}` entries,
 // `workflow` the repo-display ID. `ciSources`: the declared `ci` sources, or
 // null when no verify-scope.json was read (check 2 skipped).
 // Every shape is read first: check 3 looks across the whole reviewed set.
 // A row's `reasons` suppress every check; `concurrencyReasons` only check 4.
-function reviewWorkflows({ workflows, ciSources }) {
+function reviewWorkflows({ workflows, ciSources, ciSkipped = null }) {
   const findings = [];
   const unparsed = [];
   const skipped = [];
   const rows = [];
   for (const entry of workflows) {
     if (isGeneratedTrackingWorkflow(entry)) { skipped.push(entry.workflow); continue; }
-    if (typeof entry.text !== 'string') { rows.push({ entry, shape: null, reasons: [entry.unreadable], concurrencyReasons: [] }); continue; }
-    const shape = readWorkflowShape(entry.text);
+    if (typeof entry.text !== 'string') { rows.push({ entry, shape: null, reasons: [entry.unreadable], concurrencyReasons: [], stepAliasReasons: [] }); continue; }
+    // Read the normalised text; a fatal normalisation reads the original, so the
+    // reader's own `anchor or alias in jobs:` reason stands.
+    const norm = normalizeJobAnchors(entry.text);
+    const shape = readWorkflowShape(norm.fatal ? entry.text : norm.text);
+    const partialStepJobs = norm.fatal ? [] : norm.partialStepJobs;
     const reasons = shape.unparsed.filter((r) => !CONCURRENCY_ONLY.has(r));
     if (shape.prTrigger && shape.jobs.some((j) => j.if !== null && classifyDraftCondition(j.if) === 'unparsed')) {
       reasons.push('draft condition not understood');
@@ -159,11 +213,20 @@ function reviewWorkflows({ workflows, ciSources }) {
       ...shape.unparsed.filter((r) => CONCURRENCY_ONLY.has(r)),
       ...(shape.concurrency === 'cancel-expression' ? [CANCEL_EXPRESSION] : []),
     ] : [];
-    rows.push({ entry, shape, reasons, concurrencyReasons });
+    const stepAliasReasons = partialStepJobs.length > 0 && pushAllApplies(shape) ? [STEP_ALIAS_REASON] : [];
+    rows.push({ entry, shape, reasons, concurrencyReasons, stepAliasReasons });
   }
+  // A source that declares no job names a workflow only; the three job checks skip it.
+  const sourcesFor = (row) => (ciSources || []).filter((s) => typeof s.job === 'string' && namesWorkflow(s, row.entry, row.shape));
+  const hasSources = rows.some((r) => r.shape !== null && r.reasons.length === 0 && r.shape.prTrigger && sourcesFor(r).length > 0);
+  const listRows = hasSources ? listCiJobs(workflows) : [];
   for (const row of rows) {
     const { entry, shape, reasons } = row;
-    const named = [...reasons, ...row.concurrencyReasons];
+    const sources = reasons.length === 0 && shape.prTrigger ? sourcesFor(row) : [];
+    const listRow = sources.length > 0 ? listRows.find((l) => l.workflow === entry.workflow) : undefined;
+    const listed = listRow !== undefined && listRow.state === 'read';
+    const notListed = listRow !== undefined && !listed ? [`jobs not listed: ${listRow.reason}`] : [];
+    const named = [...reasons, ...row.concurrencyReasons, ...(reasons.length === 0 ? [...row.stepAliasReasons, ...notListed] : [])];
     if (named.length > 0) unparsed.push({ workflow: entry.workflow, reason: named.join('; ') });
     if (reasons.length > 0) continue;
     const draftSkipIds = shape.prTrigger
@@ -173,6 +236,11 @@ function reviewWorkflows({ workflows, ciSources }) {
     for (const [check, fn] of WORKFLOW_CHECKS) {
       const detail = fn(ctx);
       if (detail !== null) findings.push({ workflow: entry.workflow, check, remedy: CHECKS[check], detail });
+    }
+    if (!listed) continue;
+    const texts = ciSourceFindings({ sources, listRow, ciSkipped });
+    for (const [check, parts] of Object.entries(texts)) {
+      if (parts.length > 0) findings.push({ workflow: entry.workflow, check, remedy: CHECKS[check], detail: parts.join('; ') });
     }
   }
   return { reviewed: rows.length, findings, unparsed, skipped };
@@ -269,7 +337,7 @@ function readCiSources(root, { fsImpl = fs, realpath } = {}) {
   const rootReal = canonicalRealpath(root, opts);
   if (rootReal === null) return { ok: false, errors: ['could not resolve --root'] };
   const leaf = resolveUnder(path.join(root, '.claude-tweaks', 'verify-scope.json'), path.join(root, '.claude-tweaks'), rootReal, fsImpl, opts);
-  if (isAbsent(leaf)) return { ok: true, ciSources: null };
+  if (isAbsent(leaf)) return { ok: true, ciSources: null, ciSkipped: null };
   if (leaf.state === 'outside') return { ok: false, errors: ['verify-scope.json: .claude-tweaks resolves outside the checkout — not read'] };
   if (leaf.state === 'dangling') {
     return { ok: false, errors: [`verify-scope.json: ${leaf.parent ? '.claude-tweaks is a dangling symlink' : 'dangling symlink'} — not read`] };
@@ -280,11 +348,12 @@ function readCiSources(root, { fsImpl = fs, realpath } = {}) {
   }
   const parsed = readDeclaration(leaf.path, fsImpl);
   if (!parsed.ok) return { ok: false, errors: parsed.errors };
-  if (parsed.missing) return { ok: true, ciSources: null };
-  if (parsed.decl.ci === null) return { ok: true, ciSources: [] };
-  return { ok: true, ciSources: Object.entries(parsed.decl.ci).map(([suite, s]) => ({ suite, workflow: s.workflow, job: s.job })) };
+  if (parsed.missing) return { ok: true, ciSources: null, ciSkipped: null };
+  const ciSkipped = parsed.decl.ciSkipped === 'not-needed' ? 'not-needed' : null;
+  if (parsed.decl.ci === null) return { ok: true, ciSources: [], ciSkipped };
+  return { ok: true, ciSources: Object.entries(parsed.decl.ci).map(([suite, s]) => ({ suite, workflow: s.workflow, job: s.job })), ciSkipped };
 }
 
 module.exports = {
-  CHECKS, GENERATED_TRACKING_WORKFLOW, classifyDraftCondition, reviewWorkflows, formatRemedy, readWorkflowSet, readCiSources, guardOpts,
+  CHECKS, GENERATED_TRACKING_WORKFLOW, STEP_ALIAS_REASON, classifyDraftCondition, reviewWorkflows, formatRemedy, readWorkflowSet, readCiSources, guardOpts,
 };

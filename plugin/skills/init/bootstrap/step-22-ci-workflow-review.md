@@ -25,5 +25,8 @@ Every branch is computable here from `$ARGUMENTS` and Phase 1's existence check 
 | `paths-filter-no-always-reporting-job` | `_shared/ci-skips-drafts.md` § Path filters |
 | `no-cancel-in-progress-concurrency` | `_shared/ci-skips-drafts.md` § Concurrency |
 | `push-all-step-gated` | see thn-inc/claude-tweaks#5152 |
+| `ci-source-job-not-in-workflow` | `_shared/ci-skips-drafts.md` § Coexistence with the `ci` verification source |
+| `ci-source-job-skipped-on-job-output` | `_shared/ci-skips-drafts.md` § Coexistence with the `ci` verification source |
+| `draft-skip-behind-job-output` | `_shared/ci-skips-drafts.md` § Coexistence with the `ci` verification source |
 
 **What this step never does.** It never writes, edits or regenerates a workflow or any other file, in any mode, `auto` included. It never reviews the plugin's generated `track-issue-fixes.yml` while it is the current or an earlier generated version (Step 16 classifies it); a hand-modified copy is reviewed like any project workflow. It never reads CI systems other than GitHub Actions, or run history.

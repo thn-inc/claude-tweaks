@@ -953,6 +953,47 @@ test('a newline or other control character in a declared ci job never forges a r
     assert.equal(res.status, 0, res.stderr);
     assertNoForgedLine(res.stdout);
     assert.ok(res.stdout.includes(`ci source tests (job t\\r\\n${FORGED}\\u2028\\u0007) names this workflow`), res.stdout);
-    assert.match(linesOf(res.stdout).at(-1), /^findings: 2$/);
+    // The same job also reaches ci-source-job-not-in-workflow (#6452): a third finding, escaped alike.
+    assert.ok(res.stdout.includes(`names job t\\r\\n${FORGED}\\u2028\\u0007; no job of this workflow shows that name`), res.stdout);
+    assert.match(linesOf(res.stdout).at(-1), /^findings: 3$/);
   }
+});
+
+// ci sources against the jobs a PR run shows (#6452)
+const DISPATCH_CI = [
+  'name: CI', 'on:', '  pull_request:', '  push:', '    branches: [main]',
+  'concurrency:', '  group: ci-${{ github.ref }}', '  cancel-in-progress: true',
+  'jobs:',
+  '  changes:', '    runs-on: ubuntu-latest', '    outputs:', '      suite: ${{ steps.d.outputs.suite }}',
+  '    steps:', '      - &step-checkout', '        uses: actions/checkout@v4',
+  '      - id: d', '        run: ./detect.sh', '        env:', '          DRAFT: ${{ github.event.pull_request.draft }}',
+  '  test:', '    name: Test (${{ matrix.package }})', '    needs: changes',
+  "    if: ${{ needs.changes.outputs.suite == 'true' }}",
+  '    runs-on: ubuntu-latest', '    strategy:', '      matrix:', '        package: [packages/core, apps/web]',
+  '    steps:', '      - *step-checkout', '      - run: pnpm test', '',
+].join('\n');
+const coreDecl = (extra) => JSON.stringify({
+  checks: { tests: 'npm test' },
+  rules: [{ match: '**', suites: ['tests'], static: false }],
+  ci: { tests: { workflow: 'ci.yml', job: 'Test (packages/core)' } },
+  ...extra,
+});
+
+test('--drift on the dispatch shape: one draft-skip-behind-job-output line with ciSkipped, two without', () => {
+  const root = tmpRoot();
+  write(root, '.github/workflows/ci.yml', DISPATCH_CI);
+  write(root, '.claude-tweaks/verify-scope.json', coreDecl({ ciSkipped: 'not-needed' }));
+  const withSkip = runInProcess(root, ['--drift'], {});
+  assert.equal(withSkip.status, 0, withSkip.stderr);
+  const lines = linesOf(withSkip.stdout);
+  assert.equal(lines.length, 2, withSkip.stdout);
+  assert.ok(lines[0].startsWith('ci-workflow-review: .github/workflows/ci.yml — draft-skip-behind-job-output: '), lines[0]);
+  assert.ok(lines[0].endsWith('(remedy: `_shared/ci-skips-drafts.md` § Coexistence with the `ci` verification source)'), lines[0]);
+  assert.equal(lines[1], 'findings: 1');
+  write(root, '.claude-tweaks/verify-scope.json', coreDecl({}));
+  const without = runInProcess(root, ['--drift'], {});
+  assert.equal(without.status, 0, without.stderr);
+  const l2 = linesOf(without.stdout);
+  assert.equal(l2.length, 3, without.stdout);
+  assert.equal(l2[2], 'findings: 2');
 });
