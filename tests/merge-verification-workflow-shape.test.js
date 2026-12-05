@@ -7,6 +7,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const mv = require('../plugin/bin/lib/merge-verification');
+const { readWorkflowShape, normalizeJobAnchors } = mv;
+const { readWorkflowFacts } = require('../plugin/bin/lib/ci-audit/workflow-facts');
 
 function bothEndings(text, fn) { fn(text); fn(text.replace(/\n/g, '\r\n')); }
 const MIN = 'on: push\njobs:\n  a:\n    runs-on: x\n';
@@ -30,11 +32,11 @@ fixtureTest('readWorkflowShape: every exported field is pinned by name — a ren
   const s = shape(MIN);
   assert.deepEqual(Object.keys(s).sort(), ['concurrency', 'draftReference', 'jobs', 'name', 'prFilters', 'prFiltersByTrigger',
     'prTrigger', 'pushBranches', 'pushBranchesIgnore', 'pushTags', 'pushTrigger', 'types', 'typesDeclared', 'unparsed']);
-  assert.deepEqual(Object.keys(s.jobs[0]).sort(), ['concurrency', 'id', 'if', 'stepIfCount']);
+  assert.deepEqual(Object.keys(s.jobs[0]).sort(), ['concurrency', 'draftReference', 'id', 'if', 'stepIfCount']);
   bothEndings(MIN, (t) => assert.deepEqual(shape(t), {
     name: null, prTrigger: false, types: [], typesDeclared: false, draftReference: false, prFilters: [], prFiltersByTrigger: {},
     pushTrigger: true, pushBranches: 'absent', pushBranchesIgnore: false, pushTags: false,
-    jobs: [{ id: 'a', if: null, stepIfCount: 0, concurrency: false }], concurrency: 'absent', unparsed: [],
+    jobs: [{ id: 'a', if: null, stepIfCount: 0, concurrency: false, draftReference: false }], concurrency: 'absent', unparsed: [],
   }));
 });
 
@@ -241,58 +243,58 @@ fixtureTest('push: absent, all, some, ignore and tags', (shape) => {
 
 fixtureTest('jobs: job-level if in inline, quoted, wrapped, block and folded forms', (shape) => {
   const cases = [
-    ['    if: github.event.pull_request.draft == false\n', 'github.event.pull_request.draft == false'],
-    ['    if: "github.event.pull_request.draft == false"\n', 'github.event.pull_request.draft == false'],
-    ["    if: 'github.event.pull_request.draft == false' # c\n", 'github.event.pull_request.draft == false'],
-    ['    if: ${{ !github.event.pull_request.draft }}\n', '${{ !github.event.pull_request.draft }}'],
-    ['    if: |\n      a &&\n      b\n', 'a && b'],
-    ['    if: >-\n      a\n      && b\n', 'a && b'],
-    ['    if: a\n      && b\n', 'a && b'],
-    ['    if:\n      a && b\n', 'a && b'],
+    ['    if: github.event.pull_request.draft == false\n', 'github.event.pull_request.draft == false', true],
+    ['    if: "github.event.pull_request.draft == false"\n', 'github.event.pull_request.draft == false', true],
+    ["    if: 'github.event.pull_request.draft == false' # c\n", 'github.event.pull_request.draft == false', true],
+    ['    if: ${{ !github.event.pull_request.draft }}\n', '${{ !github.event.pull_request.draft }}', true],
+    ['    if: |\n      a &&\n      b\n', 'a && b', false],
+    ['    if: >-\n      a\n      && b\n', 'a && b', false],
+    ['    if: a\n      && b\n', 'a && b', false],
+    ['    if:\n      a && b\n', 'a && b', false],
     // a plain value's comment is stripped on its first line and on a continuation line
-    ['    if: a == b # c\n', 'a == b'],
-    ['    if: a\n      && b # c\n', 'a && b'],
+    ['    if: a == b # c\n', 'a == b', false],
+    ['    if: a\n      && b # c\n', 'a && b', false],
     // a block scalar's deeper `#` line is text, never a comment
-    ['    if: |\n      a\n      # b\n', 'a # b'],
+    ['    if: |\n      a\n      # b\n', 'a # b', false],
     // the rest of YAML's double-quoted escape set decodes to the character it names
-    ["    if: \"contains(x, '\\n')\"\n", "contains(x, '\n')"],
-    ['    if: "a\\tb\\/c\\u00e9\\x41\\U0001F600\\ d\\_e\\0f\\\tg"\n', 'a\tb/c\u00e9A\u{1F600} d\u00a0e\0f\tg'],
-    ['    if: "\\a\\b\\v\\f\\r\\e\\N\\L\\P"\n', '\x07\b\v\f\r\x1b\u0085\u2028\u2029'],
+    ["    if: \"contains(x, '\\n')\"\n", "contains(x, '\n')", false],
+    ['    if: "a\\tb\\/c\\u00e9\\x41\\U0001F600\\ d\\_e\\0f\\\tg"\n', 'a\tb/c\u00e9A\u{1F600} d\u00a0e\0f\tg', false],
+    ['    if: "\\a\\b\\v\\f\\r\\e\\N\\L\\P"\n', '\x07\b\v\f\r\x1b\u0085\u2028\u2029', false],
     // a multi-line double-quoted scalar: an escaped line break joins with nothing, a plain line
     // break folds to one space, an empty line folds to a newline, and `#` inside it is text
-    ['    if: "a\\\n      b"\n', 'ab'],
-    ['    if: "a &&\n      b"\n', 'a && b'],
-    ['    if: "a\n\n      b"\n', 'a\nb'],
-    ['    if: "a &&\n      b # c"\n', 'a && b # c'],
-    ["    if: 'it''s &&\n      x'\n", "it's && x"],
-    ['    if:\n      "a == b"\n', 'a == b'],
+    ['    if: "a\\\n      b"\n', 'ab', false],
+    ['    if: "a &&\n      b"\n', 'a && b', false],
+    ['    if: "a\n\n      b"\n', 'a\nb', false],
+    ['    if: "a &&\n      b # c"\n', 'a && b # c', false],
+    ["    if: 'it''s &&\n      x'\n", "it's && x", false],
+    ['    if:\n      "a == b"\n', 'a == b', false],
     // a line break drops the line's trailing whitespace, on the first line and on a continuation
-    ['    if: "a   \n      b"\n', 'a b'],
-    ['    if: "a\n      b   \n      c"\n', 'a b c'],
+    ['    if: "a   \n      b"\n', 'a b', false],
+    ['    if: "a\n      b   \n      c"\n', 'a b c', false],
     // but an escaped space or tab before the break is text, never an escaped line break
-    ['    if: "a\\ \n      b"\n', 'a  b'],
-    ['    if: "a\\\t\n      b"\n', 'a\t b'],
-    ['    if: "a\\ \n\n      b"\n', 'a \nb'],
-    ['    if:\n      "a\\ \n      b"\n', 'a  b'],
-    ['    if: "a\n      b\\ \n      c"\n', 'a b  c'],
-    ['    if: "a\n      b\\\t\n      c"\n', 'a b\t c'],
+    ['    if: "a\\ \n      b"\n', 'a  b', false],
+    ['    if: "a\\\t\n      b"\n', 'a\t b', false],
+    ['    if: "a\\ \n\n      b"\n', 'a \nb', false],
+    ['    if:\n      "a\\ \n      b"\n', 'a  b', false],
+    ['    if: "a\n      b\\ \n      c"\n', 'a b  c', false],
+    ['    if: "a\n      b\\\t\n      c"\n', 'a b\t c', false],
     // two quoted scalars, or text after the closing quote, are plain text kept as written
-    ["    if: 'a' != 'b'\n", "'a' != 'b'"],
-    ['    if: "a" == "b"\n', '"a" == "b"'],
-    ['    if: "a"\n      && b\n', '"a" && b'],
+    ["    if: 'a' != 'b'\n", "'a' != 'b'", false],
+    ['    if: "a" == "b"\n', '"a" == "b"', false],
+    ['    if: "a"\n      && b\n', '"a" && b', false],
     // block and folded scalars carry no quoting: their text is never quote-stripped or unescaped
-    ["    if: >-\n      'x''' == y'\n", "'x''' == y'"],
-    ["    if: |\n      'a' != 'b'\n", "'a' != 'b'"],
+    ["    if: >-\n      'x''' == y'\n", "'x''' == y'", false],
+    ["    if: |\n      'a' != 'b'\n", "'a' != 'b'", false],
     // YAML quote escapes are undone: '' in single quotes, \" and \\ in double quotes
-    ["    if: 'github.actor != ''bot'''\n", "github.actor != 'bot'"],
-    ['    if: "a == \\"b\\" && c == \'\\\\\'"\n', 'a == "b" && c == \'\\\''],
+    ["    if: 'github.actor != ''bot'''\n", "github.actor != 'bot'", false],
+    ['    if: "a == \\"b\\" && c == \'\\\\\'"\n', 'a == "b" && c == \'\\\'', false],
   ];
-  for (const [body, want] of cases) {
+  for (const [body, want, draftReference] of cases) {
     bothEndings(`on: pull_request\njobs:\n  a:\n${body}    runs-on: x\n  b:\n    runs-on: y\n`, (t) => {
       const s = shape(t);
       assert.deepEqual(s.jobs, [
-        { id: 'a', if: want, stepIfCount: 0, concurrency: false },
-        { id: 'b', if: null, stepIfCount: 0, concurrency: false },
+        { id: 'a', if: want, stepIfCount: 0, concurrency: false, draftReference },
+        { id: 'b', if: null, stepIfCount: 0, concurrency: false, draftReference: false },
       ], JSON.stringify(t));
       assert.deepEqual(s.unparsed, [], JSON.stringify(t));
     });
@@ -329,32 +331,32 @@ fixtureTest('jobs: stepIfCount counts step keys only', (shape) => {
   ].join('\n');
   bothEndings(wf, (t) => {
     const s = shape(t);
-    assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 2, concurrency: false }]);
+    assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 2, concurrency: false, draftReference: false }]);
     assert.deepEqual(s.unparsed, []);
   });
   // an indentless step sequence and an item whose keys start on the next line
   bothEndings('on: push\njobs:\n  a:\n    steps:\n    - if: x\n      run: y\n    -\n      if: z\n    runs-on: x\n', (t) => {
-    assert.deepEqual(shape(t).jobs, [{ id: 'a', if: null, stepIfCount: 2, concurrency: false }]);
+    assert.deepEqual(shape(t).jobs, [{ id: 'a', if: null, stepIfCount: 2, concurrency: false, draftReference: false }]);
   });
   // the indentless sequence may follow the step's first key on its `- ` line, or a key on the
   // line after a bare `-`
   for (const steps of ['      - args:\n        - a\n        if: x\n', '      -\n        args:\n        - a\n        if: x\n']) {
     bothEndings(`on: push\njobs:\n  a:\n    steps:\n${steps}`, (t) => {
       const s = shape(t);
-      assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 1, concurrency: false }], JSON.stringify(t));
+      assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 1, concurrency: false, draftReference: false }], JSON.stringify(t));
       assert.deepEqual(s.unparsed, [], JSON.stringify(t));
     });
   }
   // an indentless sequence under a job key with no inline value (valid YAML) is that key's value
   bothEndings('on: push\njobs:\n  a:\n    needs:\n    - b\n    - c\n    if: x\n    runs-on: y\n', (t) => {
     const s = shape(t);
-    assert.deepEqual(s.jobs, [{ id: 'a', if: 'x', stepIfCount: 0, concurrency: false }]);
+    assert.deepEqual(s.jobs, [{ id: 'a', if: 'x', stepIfCount: 0, concurrency: false, draftReference: false }]);
     assert.deepEqual(s.unparsed, []);
   });
   // an indentless sequence value under a step key (valid YAML) is that key's value
   bothEndings('on: push\njobs:\n  a:\n    steps:\n      - name: n\n        args:\n        - a\n        if: x\n', (t) => {
     const s = shape(t);
-    assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 1, concurrency: false }]);
+    assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 1, concurrency: false, draftReference: false }]);
     assert.deepEqual(s.unparsed, []);
   });
   // a key whose value is only a comment is empty, so the sequence is still its value; and a
@@ -364,16 +366,16 @@ fixtureTest('jobs: stepIfCount counts step keys only', (shape) => {
     bothEndings(`on: push\njobs:\n  a:\n${body}`, (t) => {
       const s = shape(t);
       const steps = body.startsWith('    steps:');
-      assert.deepEqual(s.jobs, [{ id: 'a', if: steps ? null : 'x', stepIfCount: steps ? 1 : 0, concurrency: false }], JSON.stringify(t));
+      assert.deepEqual(s.jobs, [{ id: 'a', if: steps ? null : 'x', stepIfCount: steps ? 1 : 0, concurrency: false, draftReference: false }], JSON.stringify(t));
       assert.deepEqual(s.unparsed, [], JSON.stringify(t));
     });
   }
   bothEndings('on: push\njobs:\n  build-and-test:\n    uses: ./.github/workflows/r.yml\n', (t) => {
-    assert.deepEqual(shape(t).jobs, [{ id: 'build-and-test', if: null, stepIfCount: 0, concurrency: false }]);
+    assert.deepEqual(shape(t).jobs, [{ id: 'build-and-test', if: null, stepIfCount: 0, concurrency: false, draftReference: false }]);
   });
   bothEndings('on: push\njobs:\n  a:\n    concurrency: x\n    runs-on: x\n', (t) => {
     const s = shape(t);
-    assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 0, concurrency: true }]);
+    assert.deepEqual(s.jobs, [{ id: 'a', if: null, stepIfCount: 0, concurrency: true, draftReference: false }]);
     assert.equal(s.concurrency, 'absent');
   });
 });
@@ -651,4 +653,461 @@ test('never throws: a stray CR or U+2028 left in a line reads as unparsed, not a
     assert.doesNotThrow(() => { s = mv.readWorkflowShape(t); }, JSON.stringify(t));
     assert.ok(s.unparsed.length > 0, JSON.stringify(t));
   }
+});
+
+test('AC1.4: draftReference is true for the job whose step env reads the draft flag, false for its siblings', () => {
+  const lf = [
+    'on: pull_request', 'jobs:',
+    '  changes:', '    runs-on: x', '    steps:', '      - run: ./detect.sh', '        env:', '          DRAFT: ${{ github.event.pull_request.draft }}',
+    '  test:', '    needs: changes', "    if: needs.changes.outputs.suite == 'true'", '    runs-on: x', '    steps:', '      - run: npm test',
+    '  lint:', '    runs-on: x', '    steps:', '      # github.event.pull_request.draft', '      - run: npm run lint', '',
+  ].join('\n');
+  for (const text of [lf, lf.replace(/\n/g, '\r\n')]) {
+    const r = mv.readWorkflowShape(text);
+    assert.deepEqual(r.unparsed, [], JSON.stringify(text.slice(0, 20)));
+    assert.deepEqual(r.jobs.map((j) => [j.id, j.draftReference]), [['changes', true], ['test', false], ['lint', false]]);
+  }
+});
+
+test('readWorkflowShape({prTriggers: true}) lists the PR triggers, null when on: is not read; with no option the field is absent', () => {
+  const read = (on) => mv.readWorkflowShape(`${on}jobs:\n  a:\n    runs-on: x\n`, { prTriggers: true }).prTriggers;
+  assert.deepEqual(read('on: pull_request\n'), ['pull_request']);
+  assert.deepEqual(read('on: pull_request_target\n'), ['pull_request_target']);
+  assert.deepEqual(read('on: [pull_request_target, pull_request]\n'), ['pull_request', 'pull_request_target']);
+  assert.deepEqual(read('on:\n  pull_request_target:\n    branches: [main]\n  push:\n'), ['pull_request_target']);
+  assert.deepEqual(read('on: push\n'), []);
+  assert.equal(read('on: &t\n  pull_request:\n'), null);
+  assert.equal(mv.readWorkflowShape('', { prTriggers: true }).prTriggers, null);
+  assert.ok(!('prTriggers' in mv.readWorkflowShape('on: pull_request\njobs:\n  a:\n    runs-on: x\n')));
+});
+
+test('readWorkflowShape({runsOn: true}) gives each job its runs-on: plain scalar as written, else null; with no option the field is absent', () => {
+  const text = [
+    'on: pull_request', 'jobs:',
+    '  a:', '    runs-on: ubuntu-latest # hosted',
+    '  b:', '    runs-on: ${{ matrix.os }}',
+    '  c:', "    runs-on: 'ubuntu-latest'",
+    '  d:', '    runs-on: [self-hosted, linux]',
+    '  e:', '    runs-on:', '      - self-hosted',
+    '  f:', '    runs-on:', '      group: big',
+    '  g:', '    runs-on: ubuntu-latest', '      more',
+    '  h:', '    steps:', '      - run: a', '        runs-on: ubuntu-latest',
+    '  i:', '    runs-on: |', '      ubuntu-latest', '',
+  ].join('\n');
+  bothEndings(text, (t) => {
+    const shape = mv.readWorkflowShape(t, { runsOn: true });
+    assert.deepEqual(shape.unparsed, []);
+    assert.deepEqual(shape.jobs.map((j) => j.runsOn), ['ubuntu-latest', '${{ matrix.os }}', null, null, null, null, null, null, null]);
+    assert.ok(mv.readWorkflowShape(t).jobs.every((j) => !('runsOn' in j)));
+  });
+});
+
+// normalizeJobAnchors (#6452): the jobs: region with harmless anchors rewritten, fatal when an
+// anchor or alias could change what either reader reads.
+const { DISPATCH_SHAPE } = require('./helpers/dispatch-ci-shape.js');
+
+test('AC3.1: the dispatch shape is not fatal and returns the alias-step jobs', () => {
+  const n = normalizeJobAnchors(DISPATCH_SHAPE);
+  assert.equal(n.fatal, false);
+  assert.deepEqual(n.partialStepJobs, ['test', 'test-shard']);
+  assert.equal(n.text.split('\n').length, DISPATCH_SHAPE.split('\n').length);
+});
+
+test('AC3.2: both readers read the normalised text: ids, names, needs, if: as written, anchored steps listed', () => {
+  const { text } = normalizeJobAnchors(DISPATCH_SHAPE);
+  const shape = readWorkflowShape(text);
+  const facts = readWorkflowFacts(text);
+  assert.deepEqual(shape.unparsed, []);
+  assert.deepEqual(facts.unparsed, []);
+  assert.deepEqual(shape.jobs.map((j) => [j.id, j.if]), [
+    ['changes', null],
+    ['test', "${{ needs.changes.outputs.suite == 'true' }}"],
+    ['test-shard', "${{ needs.changes.outputs.suite == 'true' }}"],
+  ]);
+  assert.deepEqual(facts.jobs.map((j) => [j.id, j.name, j.needs]), [
+    ['changes', 'Detect changes', []],
+    ['test', 'Test (${{ matrix.package }})', ['changes']],
+    ['test-shard', 'Shard', ['changes']],
+  ]);
+  assert.deepEqual(facts.jobs[0].steps.map((s) => s.value), ['actions/checkout@v4', './detect.sh']);
+  assert.deepEqual(facts.jobs[1].steps.map((s) => s.value), ['./carry.sh', 'pnpm --filter ${{ matrix.package }} test']);
+  assert.deepEqual(facts.jobs[2].steps, []);
+});
+
+test('AC2.1: called as today, both readers still report anchor or alias in jobs:', () => {
+  assert.ok(readWorkflowShape(DISPATCH_SHAPE).unparsed.includes('anchor or alias in jobs:'));
+  assert.ok(readWorkflowFacts(DISPATCH_SHAPE).unparsed.includes('anchor or alias in jobs:'));
+});
+
+const job = (lines) => ['on: pull_request', 'jobs:', ...lines, ''].join('\n');
+const FATAL = {
+  'a: *j': job(['  base: &j', '    runs-on: x', '    steps:', '      - run: a', '  a: *j']),
+  '<<: at the job-id column': job(['  <<: *base', '  a:', '    runs-on: x', '    steps:', '      - run: a']),
+  "<<: at a job's key column": job(['  a:', '    <<: *base', '    runs-on: x', '    steps:', '      - run: a']),
+  'if: *c': job(['  a:', '    if: *c', '    runs-on: x', '    steps:', '      - run: a']),
+  'name: &n x': job(['  a:', '    name: &n x', '    runs-on: x', '    steps:', '      - run: a']),
+  'needs: *n': job(['  a:', '    needs: *n', '    runs-on: x', '    steps:', '      - run: a']),
+  'an alias inside a needs: block list': job(['  a:', '    needs:', '      - *n', '    runs-on: x', '    steps:', '      - run: a']),
+  'an alias inside strategy:': job(['  a:', '    strategy:', '      matrix: *m', '    runs-on: x', '    steps:', '      - run: a']),
+  'steps: *s': job(['  a:', '    runs-on: x', '    steps: *s']),
+  'an alias after a line the walk cannot place': job(['  a:', '    runs-on: x', '   odd: 1', '    env: *e']),
+  'a rewritten line still flagged (the post-check)': job(['  a:', '    runs-on: x', '    env: &e *f']),
+};
+for (const [label, text] of Object.entries(FATAL)) {
+  test(`AC4.1: the normaliser is fatal for ${label}`, () => {
+    assert.deepEqual(normalizeJobAnchors(text), { fatal: true, text: null, partialStepJobs: [] });
+  });
+}
+
+test('step-level anchors and merge keys mark the job partial and leave it readable', () => {
+  for (const line of ['        <<: *common', '        if: *cond', '        run: &r npm test', '        uses: *u', '        working-directory: *w']) {
+    const n = normalizeJobAnchors(job(['  a:', '    runs-on: x', '    steps:', '      - name: s', line]));
+    assert.equal(n.fatal, false, line);
+    assert.deepEqual(n.partialStepJobs, ['a'], line);
+    assert.deepEqual(readWorkflowShape(n.text).unparsed, [], line);
+  }
+});
+
+test('harmless anchors leave partialStepJobs empty: a step opened by an anchor, a with: alias, an unread job key', () => {
+  const n = normalizeJobAnchors(job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - &s run: npm test', '        with: *w', '      - uses: x/y@v1', '        with:', '          <<: *w']));
+  assert.equal(n.fatal, false);
+  assert.deepEqual(n.partialStepJobs, []);
+  assert.deepEqual(readWorkflowFacts(n.text).jobs[0].steps.map((s) => s.value), ['npm test', 'x/y@v1']);
+});
+
+test('a rewrite that would drop a draft-flag read is fatal; the same read without an alias, or an alias without it, is not', () => {
+  const draft = (w) => job(['  a:', '    runs-on: x', '    services: *s', '    steps:', '      - uses: x/y@v1', `        with: ${w}`]);
+  assert.deepEqual(normalizeJobAnchors(draft('[ *x, ${{ github.event.pull_request.draft }} ]')), { fatal: true, text: null, partialStepJobs: [] });
+  const kept = normalizeJobAnchors(draft('[ 1, ${{ github.event.pull_request.draft }} ]'));
+  assert.equal(kept.fatal, false);
+  assert.equal(readWorkflowShape(kept.text).jobs[0].draftReference, true);
+  const noDraft = normalizeJobAnchors(draft('[ *x, 1 ]'));
+  assert.equal(noDraft.fatal, false);
+  assert.deepEqual(noDraft.partialStepJobs, []);
+  assert.ok(noDraft.text.includes('        with: {}\n'));
+});
+
+test('a step name: alias reads as the placeholder name, the step stays listed and the job is not partial', () => {
+  const n = normalizeJobAnchors(job(['  a:', '    runs-on: x', '    steps:', '      - name: *n', '        run: npm test']));
+  assert.equal(n.fatal, false);
+  assert.deepEqual(n.partialStepJobs, []);
+  const facts = readWorkflowFacts(n.text);
+  assert.deepEqual(facts.unparsed, []);
+  assert.deepEqual(facts.jobs[0].steps.map((s) => [s.kind, s.value]), [['command', 'npm test']]);
+});
+
+// The draft-flag guarantee: in a file that reads the draft flag, a job another job reads as
+// needs.{id}.outputs (a gating job) that holds a literal `*` is fatal.
+const DRAFT_EXPR = '${{ github.event.pull_request.draft }}';
+const FATAL_RESULT = { fatal: true, text: null, partialStepJobs: [] };
+const consult = (id) => ['  t:', '    needs: [g]', `    if: \${{ needs.${id}.outputs.go == 'true' }}`, '    runs-on: x', '    steps:', '      - run: t'];
+const GATING = {
+  'an alias step in a gating job whose anchored step reads the draft flag': (d, id) => job([
+    '  a:', '    runs-on: x', '    steps:', '      - &s', `        run: echo ${d}`,
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    steps:', '      - *s', ...consult(id)]),
+  'a job-level alias in a gating job whose anchor reads the draft flag': (d, id) => job([
+    '  a:', '    runs-on: x', '    env: &e', `      D: ${d}`, '    steps:', '      - run: a',
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    env: *e', '    steps:', '      - run: g', ...consult(id)]),
+};
+for (const [label, make] of Object.entries(GATING)) {
+  test(`AC4.1: the normaliser is fatal for ${label}; not without the draft read, or with the anchoring job consulted`, () => {
+    bothEndings(make(DRAFT_EXPR, 'g'), (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
+    for (const text of [make('plain', 'g'), make(DRAFT_EXPR, 'a')]) {
+      bothEndings(text, (t) => {
+        const n = normalizeJobAnchors(t);
+        assert.equal(n.fatal, false);
+        assert.deepEqual(readWorkflowShape(n.text).unparsed, []);
+        assert.deepEqual(readWorkflowFacts(n.text).unparsed, []);
+      });
+    }
+  });
+}
+
+// The round-4 re-review's shapes, each importing into a gating job: the literal `*` decides.
+const REVIEW_SHAPES = {
+  'an anchor after a JSON-style key in a flow map': job([
+    '  a:', '    runs-on: x', `    env: {"D":&d '${DRAFT_EXPR}'}`, '    steps:', '      - run: a',
+    '  g:', '    runs-on: *d', '    outputs:', '      go: x', '    steps:', '      - run: g', ...consult('g')]),
+  'an anchor and alias whose name starts with -': job([
+    '  a:', '    runs-on: x', '    env: &-e', `      D: ${DRAFT_EXPR}`, '    steps:', '      - run: a',
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    env: *-e', '    steps:', '      - run: g',
+    '  x:', '    runs-on: x', '    services: &s', '      db:', '        image: x', '    steps:', '      - run: x',
+    '  y:', '    runs-on: x', '    services: *s', '    steps:', '      - run: y', ...consult('g')]),
+  'a multi-line flow collection in a step item, continued at the job-key column': job([
+    '  a:', '    runs-on: x', '    steps:', '      - run: a', '        env: &e {', `    D: '${DRAFT_EXPR}' }`,
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    steps:', '      - run: g', '        env: *e', ...consult('g')]),
+  'a document-root anchor': ['--- &root', 'on: pull_request', 'jobs:',
+    '  a:', '    runs-on: x', '    steps:', `      - run: echo ${DRAFT_EXPR}`,
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    env: *root', '    steps:', '      - run: g', ...consult('g'), ''].join('\n'),
+  "the cost: a quoted glob in a gating job's with: value": job([
+    '  a:', '    runs-on: x', '    steps:', `      - run: echo ${DRAFT_EXPR}`,
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    steps:', '      - uses: actions/upload-artifact@v4', '        with:', "          path: '*.md'",
+    '  x:', '    runs-on: x', '    services: *s', '    steps:', '      - run: x', ...consult('g')]),
+};
+for (const [label, text] of Object.entries(REVIEW_SHAPES)) {
+  test(`AC4.1: the normaliser is fatal for ${label}, consulted as needs.g.outputs`, () => {
+    bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
+  });
+}
+
+test('an alias-holding job no line consults as needs.{id}.outputs, in a file that reads the draft flag: not fatal', () => {
+  const text = job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - &s', '        run: a',
+    '  b:', '    runs-on: x', '    steps:', `      - run: echo ${DRAFT_EXPR}`,
+    '  c:', '    runs-on: x', '    env: *e', '    steps:', '      - *s']);
+  bothEndings(text, (t) => {
+    const n = normalizeJobAnchors(t);
+    assert.equal(n.fatal, false);
+    assert.equal(readWorkflowShape(n.text).jobs[1].draftReference, true);
+  });
+  // The dispatch shape: test and test-shard hold aliases, only changes is read as needs.changes.outputs.
+  bothEndings(DISPATCH_SHAPE, (t) => {
+    const n = normalizeJobAnchors(t);
+    assert.equal(n.fatal, false);
+    assert.deepEqual(readWorkflowShape(n.text).jobs[0].draftReference, true);
+  });
+});
+
+test('needs.{id}.result is no outputs read, and an id that prefixes another is not consulted: not fatal', () => {
+  const result = job(['  a:', '    runs-on: x', '    steps:', `      - run: echo ${DRAFT_EXPR}`,
+    '  g:', '    runs-on: x', '    services: *s', '    steps:', '      - run: g',
+    '  t:', '    needs: [g]', "    if: ${{ needs.g.result == 'success' }}", '    runs-on: x', '    steps:', '      - run: t']);
+  const prefix = job(['  a:', '    runs-on: x', '    steps:', `      - run: echo ${DRAFT_EXPR}`,
+    '  test:', '    runs-on: x', '    services: *s', '    steps:', '      - run: test',
+    '  test-shard:', '    runs-on: x', '    outputs:', '      go: x', '    steps:', '      - run: shard',
+    '  t:', '    needs: [test-shard]', "    if: ${{ needs.test-shard.outputs.go == 'true' }}", '    runs-on: x', '    steps:', '      - run: t']);
+  for (const text of [result, prefix]) bothEndings(text, (t) => assert.equal(normalizeJobAnchors(t).fatal, false));
+});
+
+test("a `*` only inside a gating job's run: | block is a shell glob: not fatal", () => {
+  const text = job(['  a:', '    runs-on: x', '    steps:', `      - run: echo ${DRAFT_EXPR}`,
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    steps:', '      - run: |', '          ls *.md',
+    '  x:', '    runs-on: x', '    services: *s', '    steps:', '      - run: x', ...consult('g')]);
+  bothEndings(text, (t) => assert.equal(normalizeJobAnchors(t).fatal, false));
+});
+
+test('an alias naming an anchor defined nowhere, with a draft read in a job holding no anchor: not fatal', () => {
+  const lines = (env) => job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - run: a', '  b:', '    runs-on: x', `    ${env}`,
+    '    steps:', `      - run: echo ${DRAFT_EXPR}`]);
+  const expected = lines('env: {}').replace('    env: &e\n', '    env:\n');
+  bothEndings(lines('env: *missing'), (t) => assert.deepEqual(normalizeJobAnchors(t), {
+    fatal: false, text: t.includes('\r\n') ? expected.replace(/\n/g, '\r\n') : expected, partialStepJobs: [],
+  }));
+});
+
+// Rule B: a jobs: line with a token the strict detector does not flag has no rewrite. These
+// shapes hold an anchor the strict detector does not see; each is fatal whatever it imports.
+const LOOSE_SHAPES = {
+  'a bare anchor line over a same-column sequence': ['    runs-on:', '      &r', `      - ${DRAFT_EXPR}`],
+  'a bare anchor line over a same-column mapping': ['    env:', '      &e', `      D: ${DRAFT_EXPR}`],
+  'a tag before the anchor': [`    runs-on: !!str &r ${DRAFT_EXPR}`],
+  'a tag before a mapping anchor': ['    env: !!map &e', `      D: ${DRAFT_EXPR}`],
+  'a verbatim tag before the anchor': [`    runs-on: !<tag:yaml.org,2002:str> &r ${DRAFT_EXPR}`],
+};
+for (const [label, anchorLines] of Object.entries(LOOSE_SHAPES)) {
+  test(`AC4.1: the normaliser is fatal for ${label}, aliased in another job`, () => {
+    const alias = anchorLines[0].includes('env:') ? '    env: *e' : '    runs-on: *r';
+    const text = job(['  a:', ...anchorLines, '    steps:', '      - run: a', '  b:', alias, '    steps:', '      - run: b']);
+    bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
+  });
+}
+
+test('a jobs: token form the strict detector does not flag is fatal, with no draft read in the file', () => {
+  const withAlias = (line) => job(['  a:', '    runs-on: x', '    services: *s', line, '    steps:', '      - run: a']);
+  const bare = job(['  a:', '    runs-on:', '      &r', '      - x', '    steps:', '      - run: a', '  b:', '    runs-on: *r']);
+  for (const text of [withAlias('    env: { D: 1, E: *x }'), withAlias('    env: {"E":*d}'), withAlias('    env: *-e'), bare]) {
+    bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT, JSON.stringify(t)));
+  }
+});
+
+test('`&&` in an if: or an expression is no token', () => {
+  const text = job(['  a:', '    if: a && b', '    runs-on: x', '    services: *s', '    steps:', '      - run: echo ${{ x && y }}']);
+  bothEndings(text, (t) => {
+    const n = normalizeJobAnchors(t);
+    assert.equal(n.fatal, false);
+    assert.deepEqual(readWorkflowShape(n.text).unparsed, []);
+  });
+});
+
+test('AC4.1: the normaliser is fatal for a needs.{id}.outputs read on a #-led line of a block if:', () => {
+  const text = job(['  a:', '    runs-on: x', '    env: &e', `      D: ${DRAFT_EXPR}`, '    steps:', '      - run: a',
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    env: *e', '    steps:', '      - run: g',
+    '  t:', '    needs: [g]', '    if: >-', "      #${{ needs.g.outputs.go == 'true' }}", '    runs-on: x', '    steps:', '      - run: t']);
+  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
+});
+
+// With nothing the strict detector flags in jobs:, a token at a node start is still a form the
+// normaliser does not understand: fatal. A token-like run inside a plain or quoted scalar is not.
+const g = (lines) => ['  g:', '    runs-on: x', '    outputs:', '      go: x', ...lines, '    steps:', '      - run: g', ...consult('g')];
+const NODE_START = {
+  'a flow-map anchor and a flow-map alias': job(['  a:', '    runs-on: x', `    env: {D: &d "${DRAFT_EXPR}"}`, '    steps:', '      - run: a', ...g(['    env: {E: *d}'])]),
+  'JSON-style flow-map keys': job(['  a:', '    runs-on: x', `    env: {"D":&d '${DRAFT_EXPR}'}`, '    steps:', '      - run: a', ...g(['    env: {"E":*d}'])]),
+  'a top-level anchor aliased in a flow map': ['on: pull_request', `x-d: &d "${DRAFT_EXPR}"`, 'jobs:', ...g(['    env: {E: *d}']), ''].join('\n'),
+  'an alias whose name starts with - as a whole value': job(['  a:', '    runs-on: x', '    env: *-e', '    steps:', '      - run: a']),
+  'a bare alias line under runs-on:': job(['  a:', '    runs-on:', '      *r', '    steps:', '      - run: a']),
+  'a bare anchor line under runs-on:': job(['  a:', '    runs-on:', '      &r', '      - x', '    steps:', '      - run: a']),
+  'a tag before an alias': job(['  a:', '    runs-on: !!str *x', '    steps:', '      - run: a']),
+  'a flow-map alias with no draft read': job(['  a:', '    runs-on: x', '    env: { D: 1, E: *x }', '    steps:', '      - run: a']),
+};
+for (const [label, text] of Object.entries(NODE_START)) {
+  test(`AC4.1: the normaliser is fatal for ${label}, with nothing the strict detector flags in jobs:`, () => {
+    assert.ok(!readWorkflowShape(text).unparsed.includes('anchor or alias in jobs:'));
+    bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
+  });
+}
+
+test('a token-like run inside a scalar is no node start: the text comes back unchanged', () => {
+  const texts = [
+    job(['  a:', '    runs-on: x', '    steps:', '      - run: cat *.log']),
+    job(['  a:', '    runs-on: x', '    steps:', '      - run: a && b']),
+    job(['  a:', '    if: x &y', '    runs-on: x', '    steps:', '      - run: a']),
+    job(['  a:', '    runs-on: x', '    steps:', '      - uses: x/y@v1', '        with:', "          path: '*.md'"]),
+    job(['  a:', '    runs-on: x', '    steps:', '      - uses: x/y@v1', '        with: { path: "*.md" }']),
+    job(['  a:', '    runs-on: x', '    strategy:', '      matrix: { os: [a, b] }', '    steps:', '      - run: a']),
+  ];
+  for (const text of texts) bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }, JSON.stringify(t)));
+});
+
+// Final fix wave (#6452), parked Task 2 (b): inside a flow collection only a token directly after
+// `[`, `{`, `,` or a key's `:` is a node start; a space-led token inside a plain scalar there is text.
+const FLOW_SCALAR = {
+  'a glob in a flow-map value': job(['  a:', '    runs-on: x', '    steps:', '      - uses: x/y@v1', '        with: { args: --check *.py }']),
+  'an & inside a flow sequence item': job(['  a:', '    runs-on: x', '    strategy:', '      matrix: { cmd: [make a &b] }', '    steps:', '      - run: a']),
+};
+for (const [label, text] of Object.entries(FLOW_SCALAR)) {
+  test(`${label} in an anchor-free workflow comes back unchanged and reads as on main`, () => {
+    bothEndings(text, (t) => {
+      assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }, JSON.stringify(t));
+      assert.deepEqual(readWorkflowShape(normalizeJobAnchors(t).text), readWorkflowShape(t));
+      assert.deepEqual(readWorkflowShape(t).unparsed, []);
+      assert.deepEqual(readWorkflowFacts(normalizeJobAnchors(t).text), readWorkflowFacts(t));
+      assert.deepEqual(readWorkflowFacts(t).unparsed, []);
+    });
+  });
+}
+
+// Final fix wave (#6452), parked Task 2 (a): a multi-line flow collection's continuation lines are
+// flow content to the node-start gate. C9: an alias after the line break of a flow map in a
+// consulted job; C3: an alias after a comma on a continuation line of a flow sequence there. The
+// anchor is top-level, so nothing in jobs: is flagged and only the gate can see the import.
+const FLOW_CONTINUATION = {
+  'an alias after the line break of a flow map: `env: {A: 1,` / `B: 2, F: *d}` in a consulted job': ['on: pull_request', `x-d: &d "${DRAFT_EXPR}"`, 'jobs:', ...g(['    env: {A: 1,', '      B: 2, F: *d}']), ''].join('\n'),
+  'an alias after a comma on a continuation line of a flow sequence: `env: {A: [1,` / `2, *d]}` in a consulted job': ['on: pull_request', `x-d: &d "${DRAFT_EXPR}"`, 'jobs:', ...g(['    env: {A: [1,', '      2, *d]}']), ''].join('\n'),
+};
+for (const [label, text] of Object.entries(FLOW_CONTINUATION)) {
+  test(`${label} is fatal, with nothing the strict detector flags in jobs:`, () => {
+    assert.ok(!readWorkflowShape(text).unparsed.includes('anchor or alias in jobs:'));
+    bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT, JSON.stringify(t)));
+  });
+}
+
+test('a plain scalar continued across lines inside a flow map is text, not a node start', () => {
+  const text = job(['  a:', '    runs-on: x', '    steps:', '      - uses: x/y@v1', '        with: { args: --check', '          *.py, b: 1 }']);
+  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }, JSON.stringify(t)));
+});
+
+// Targeted fix (#6452, N2): a `[` or `{` opens a tracked flow collection only at a node start, and
+// a line deeper than a line holding a non-empty plain scalar is that scalar's continuation (text).
+// A collection still open at a line no deeper than its opener, or at the region's end, is fatal;
+// after a collection closes, the rest of its line is judged as a node start again.
+const TOP_D = (lines) => ['on: pull_request', `x-d: &d "${DRAFT_EXPR}"`, 'jobs:', ...g(lines), ''].join('\n');
+const UNBALANCED_NOTE = ['    env:', '      NOTE: see the list', '        [unbalanced'];
+const FLOW_GATE_FATAL = {
+  'an alias on its own line under a bare `-`, after a plain scalar continued by an unbalanced `[`':
+    TOP_D([...UNBALANCED_NOTE, '    strategy:', '      matrix:', '        draft:', '          -', '            *d']),
+  '`- - *d` after a plain scalar continued by an unbalanced `[`':
+    TOP_D([...UNBALANCED_NOTE, '    strategy:', '      matrix:', '        draft:', '          - - *d']),
+  '`- - *d` after a plain scalar continued by an unbalanced `{`':
+    TOP_D(['    env:', '      NOTE: see the map', '        {unbalanced', '    strategy:', '      matrix:', '        draft:', '          - - *d']),
+  'a flow map as a block key followed by an alias, under a bare key': TOP_D(['    env:', '      {k: 1}: *d']),
+  'a flow map as a sibling block key followed by an alias': TOP_D(['    env:', '      A: 1', '      {k: 1}: *d']),
+  'a multi-line flow key closed, then an alias': TOP_D(['    env:', '      {k: 1,', '        j: 2}: *d']),
+  'rule 2: a collection still open at a line no deeper than its opener': job(['  a:', '    runs-on: x', '    env: [a,', '    steps:', '      - run: a']),
+  'rule 2: a collection still open at the next job': job(['  a:', '    runs-on: x', '    steps:', '      - run: a', '    env: {A: 1,', '  b:', '    runs-on: x']),
+  'rule 2: a collection still open at the end of jobs:': job(['  a:', '    runs-on: x', '    steps:', '      - run: a', '    env: {A: 1,', '      B: 2']),
+};
+for (const [label, text] of Object.entries(FLOW_GATE_FATAL)) {
+  test(`${label} is fatal, with nothing the strict detector flags in jobs:`, () => {
+    assert.ok(!readWorkflowShape(text).unparsed.includes('anchor or alias in jobs:'));
+    bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT, JSON.stringify(t)));
+  });
+}
+
+// Follow-up ruling: a line no deeper than the opener whose first character closes a bracket is flow
+// content (GitHub accepts `os: [` … `]` with the `]` at the key's indentation); any other is fatal.
+const DEDENT_CLOSE = {
+  'a flow sequence': ['    strategy:', '      matrix:', '        os: [', '          ubuntu-latest,', '          windows-latest', '        ]'],
+  'a flow map': ['    strategy:', '      matrix:', '        cfg: {', '          os: ubuntu-latest,', '          node: 20', '        }'],
+};
+for (const [label, lines] of Object.entries(DEDENT_CLOSE)) {
+  test(`an anchor-free gating job with ${label} closed at the key's own indentation comes back unchanged`, () => {
+    const text = job(g(lines));
+    bothEndings(text, (t) => {
+      assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }, JSON.stringify(t));
+      assert.deepEqual(readWorkflowShape(t).unparsed, []);
+      assert.deepEqual(readWorkflowFacts(t).unparsed, []);
+    });
+  });
+}
+const DEDENT_FATAL = {
+  'an alias after a comma inside a collection closed at the key\'s indentation':
+    TOP_D(['    strategy:', '      matrix:', '        os: [', '          ubuntu-latest, *d', '        ]']),
+  'a bare `-` / `*d` pair after a collection closed at the key\'s indentation':
+    TOP_D(['    strategy:', '      matrix:', '        os: [', '          ubuntu-latest', '        ]', '        draft:', '          -', '            *d']),
+  'a dedented line that does not start with a closing bracket while the collection is open':
+    job(['  a:', '    runs-on: x', '    strategy:', '      matrix:', '        os: [', '          a,', '        b]', '    steps:', '      - run: a']),
+};
+for (const [label, text] of Object.entries(DEDENT_FATAL)) {
+  test(`${label} is fatal`,() => {
+    assert.ok(!readWorkflowShape(text).unparsed.includes('anchor or alias in jobs:'));
+    bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT, JSON.stringify(t)));
+  });
+}
+
+test('an anchor-free plain scalar continued by lines that begin `[note` and `{x` comes back unchanged and reads as on main', () => {
+  const text = job(['  a:', '    runs-on: x', '    env:', '      NOTE: see the list', '        [note the bracket', '        {x', '    strategy:',
+    '      matrix:', '        os: [a, b]', '    steps:', '      - name: Build', '        run: echo the', '          [step note', '        shell: bash']);
+  bothEndings(text, (t) => {
+    assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }, JSON.stringify(t));
+    assert.deepEqual(readWorkflowShape(t).unparsed, []);
+    assert.deepEqual(readWorkflowFacts(t).unparsed, []);
+  });
+});
+
+test('a key after a `- key: value` line at the key\'s column is no continuation: its alias is a node start', () => {
+  const text = TOP_D(['    strategy:', '      matrix:', '        include:', '          - name: a', '            ? *d', '            : x']);
+  assert.ok(!readWorkflowShape(text).unparsed.includes('anchor or alias in jobs:'));
+  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
+});
+
+test('a file with aliases and no draft-flag read: the gating-job check reads nothing, no verdict change', () => {
+  // The expected value is what cbf93fc68c (span pass always on) gives for the same text.
+  const text = job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - &s', '        run: a',
+    '  b:', '    runs-on: x', '    env: *e', '    steps:', '      - *s']);
+  const expected = job(['  a:', '    runs-on: x', '    env:', '      A: 1', '    steps:', '      -', '        run: a',
+    '  b:', '    runs-on: x', '    env: {}', '    steps:', '      - name: aliased step']);
+  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), {
+    fatal: false, text: t.includes('\r\n') ? expected.replace(/\n/g, '\r\n') : expected, partialStepJobs: ['b'],
+  }));
+});
+
+test('a rewrite with no result is fatal: an alias item followed by more text under an unread key', () => {
+  const text = job(['  a:', '    runs-on: x', '    env:', '      - *x foo', '    steps:', '      - run: a']);
+  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: true, text: null, partialStepJobs: [] }));
+});
+
+test('a text with no anchor in jobs:, a tab in jobs:, block-scalar script text and CRLF line ends', () => {
+  const plain = job(['  a:', '    runs-on: x', '    steps:', '      - run: |', '          echo *.js &', '          wait']);
+  assert.deepEqual(normalizeJobAnchors(plain), { fatal: false, text: plain, partialStepJobs: [] });
+  const tab = job(['  a:', '\t  runs-on: x', '    services: *s']);
+  assert.deepEqual(normalizeJobAnchors(tab), { fatal: false, text: tab, partialStepJobs: [] });
+  const crlf = normalizeJobAnchors(DISPATCH_SHAPE.replace(/\n/g, '\r\n'));
+  assert.equal(crlf.fatal, false);
+  assert.deepEqual(crlf.partialStepJobs, ['test', 'test-shard']);
+  assert.deepEqual(normalizeJobAnchors(42), { fatal: true, text: null, partialStepJobs: [] });
+});
+
+test('an anchor in on: keeps its reason after normalising', () => {
+  const n = normalizeJobAnchors('on:\n  pull_request: &pr\n    types: [opened]\njobs:\n  a:\n    runs-on: x\n    services: *s\n    steps:\n      - run: a\n');
+  assert.equal(n.fatal, false);
+  assert.deepEqual(readWorkflowShape(n.text).unparsed.filter((r) => r.includes('anchor')), ['anchor or alias in on:']);
 });
