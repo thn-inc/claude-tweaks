@@ -52,9 +52,22 @@ With zero orgs, Option 1 (the personal account) is the only explicit option — 
 - Option 1 — `label`: `"Private (Recommended)"`, `description`: `"Only you (and anyone you invite) can see it."`
 - Option 2 — `label`: `"Public"`, `description`: `"Anyone can see it."`
 
+**5a. Align the branch name.** Compare the local branch with the owner's default branch before anything is created, so the new repo's default branch is the one the owner expects.
+
+- Current branch (`{current}`): `git symbolic-ref --short HEAD`; a non-zero exit (detached HEAD) skips this sub-step silently.
+- Owner default (`{default}`): for an org, `gh api orgs/{owner} --jq '.default_repository_branch // empty'`. A personal account, or an org call that fails or prints nothing, uses `main`, GitHub's default for new repositories. `{source}` is `{owner}'s default branch` when the org call returned a value, else `GitHub's default branch`.
+- When `{current}` equals `{default}`, ask nothing.
+- Before either name reaches a command, check its text: only letters, digits, `.`, `_`, `/` and `-`, and no leading `-`. A name that fails skips this sub-step with no question. An org admin sets `default_repository_branch`, so an unchecked value would run as shell syntax in the commands below.
+- Otherwise probe `git show-ref --verify --quiet refs/heads/{default}`; exit 0 means no question — print `A local branch '{default}' already exists, so '{current}' stays the branch to push.`
+- Otherwise call `AskUserQuestion`:
+  - `question`: `"This branch is '{current}', but {source} is '{default}'. Rename it before creating the repo?"`, `header`: `"Branch name"`, `multiSelect`: `false`
+  - Option 1 — `label`: `"Rename to '{default}' (Recommended)"`, `description`: `"Runs git branch -m {current} {default} just before the repo is created, so the new repo's default branch is '{default}'."`
+  - Option 2 — `label`: `"Keep '{current}'"`, `description`: `"The new repo's default branch will be '{current}'."`
+- The rename is held, not acted on: sub-step 7 runs it, so Cancel at sub-step 6 leaves the branch untouched. A create that fails after the rename (sub-step 7's return to sub-step 3 or 4) keeps it: the branch is already `{default}` on the second pass, so a later Cancel leaves it renamed. `{branch}` below is the name after a chosen rename, else `{current}`.
+
 **6. Final confirmation.** One explicit summary confirm before executing — covers the whole create+link+push action, not a re-ask of sub-steps 3-5:
 
-- `question`: `"Create github.com/{owner}/{name} ({visibility}) and set it as origin{push_clause}?"`, `header`: `"Confirm"`, `multiSelect`: `false` (`{push_clause}` = `", pushing the current branch"` when `git rev-parse HEAD` succeeds, else empty string — matching the same commit-existence check the Execute step below uses for `--push`)
+- `question`: `"Create github.com/{owner}/{name} ({visibility}) and set it as origin{push_clause}?"`, `header`: `"Confirm"`, `multiSelect`: `false` (`{push_clause}` = `", pushing branch '{branch}'"` when `git rev-parse HEAD` succeeds, else empty string; on a detached HEAD (5a skipped) `{branch}` is undefined, so a successful `git rev-parse HEAD` gives `", pushing the current commit"` instead — matching the same commit-existence check the Execute step below uses for `--push`)
 - Option 1 — `label`: `"Yes — create it (Recommended)"`, `description`: `"Runs gh repo create with --source=. --remote=origin."`
 - Option 2 — `label`: `"Cancel"`, `description`: `"Don't create anything."`
 
@@ -66,13 +79,27 @@ Two plain calls: a variable assigned after the `git` call and then referenced is
 git rev-parse HEAD
 ```
 
-Exit 0: run the create call as written. Any other exit: run it without `--push`.
+If sub-step 5a chose Rename, run the rename here, before the create call: when `git rev-parse HEAD` exited 0, rename the branch.
+
+```bash
+git branch -m {current} {default}
+```
+
+Any other exit (an unborn branch, where `git branch -m` is unreliable): point `HEAD` at the new name instead.
+
+```bash
+git symbolic-ref HEAD refs/heads/{default}
+```
+
+A failed rename reports its stderr, ends Step 9, and creates no repo.
+
+Then the create call. Exit 0 from `git rev-parse HEAD`: run it as written. Any other exit: run it without `--push`.
 
 ```bash
 gh repo create "{owner}/{name}" --{private|public} --source=. --remote=origin --push
 ```
 
-`--push` is included only when the current branch already has at least one commit — an empty repo has nothing to push yet. On a name collision, report it and return to sub-step 4 (pick a different name); on a permission error (the chosen owner rejects the create), report it and return to sub-step 3 (pick a different owner) — neither aborts the whole step.
+`--push` is included only when the current branch already has at least one commit — an empty repo has nothing to push yet. On a name collision, report it and return to sub-step 4 (pick a different name); on a permission error (the chosen owner rejects the create), report it and return to sub-step 3 (pick a different owner), which re-runs sub-step 5a for the new owner against the branch's current name — neither aborts the whole step.
 
 **8. Downstream effect.** Once the remote exists, Steps 10/14/16/17 see it via their own existing two-tier check (documented above) and take their already-documented enriched paths — no further action needed here.
 
@@ -87,3 +114,7 @@ gh repo create "{owner}/{name}" --{private|public} --source=. --remote=origin --
 | `gh auth login` doesn't complete | Abort gracefully, same fallback |
 | Repo name collision | Re-prompt for a different name (sub-step 4), not a hard failure |
 | Permission error on creation | Re-prompt for a different owner (sub-step 3), not a hard failure |
+| Detached HEAD at sub-step 5a | No branch question; sub-step 5a is skipped |
+| Owner default branch unreadable | Compare against `main`, GitHub's default for new repositories |
+| Branch name fails the character check | No branch question; sub-step 5a is skipped and nothing is renamed |
+| Branch rename fails | Report stderr; Step 9 ends and nothing is created |

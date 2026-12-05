@@ -23,6 +23,7 @@ const { resolveIntegrationModel } = require('./policy-schema');
 const { resolveIntegrationBranch, bareIntegrationName } = require('./hooks/worktree-reap');
 const { ghOptions, injectedGhDeps, pickInjected } = require('./repo-resolve');
 const sharedPrimitives = require('./shared-primitives');
+const { readRepoIdentity } = require('./gh-cache/repo-identity');
 
 const PR_TRIGGERS = new Set(['pull_request', 'pull_request_target']);
 
@@ -442,10 +443,18 @@ function readyRequirement(workflows) {
 // workflow's shape from here, so every YAML-shape read stays in this one file:
 // the filters under the PR triggers, push's branch filter, each job's id, its
 // job-level `if:` text, its step-level `if:` count and job-level concurrency,
-// and the workflow-level concurrency. Line-based like the readers above, no
+// whether any non-comment line of the job (its id line up to the next job's)
+// reads the draft flag (`draftReference`, DRAFT_REF as the whole-file reader
+// uses), and the workflow-level concurrency. Line-based like the readers above, no
 // YAML library. It never guesses: a shape it cannot follow adds a reason string
 // to `unparsed`, and the review reports that workflow as unparsed rather than
 // judging it. The readers above are called, never changed.
+//
+// normalizeJobAnchors (#6452) gives init's modules a text the two readers can
+// read when the jobs: region holds YAML anchors or aliases that cannot change
+// what they read: it rewrites those lines, marks the jobs whose step list is
+// not fully known (`partialStepJobs`), and is fatal for any anchor that could.
+// readWorkflowShape itself still reports `anchor or alias in jobs:`.
 
 const PR_FILTER_KEYS = Object.freeze(['branches', 'branches-ignore', 'paths', 'paths-ignore']);
 
@@ -676,6 +685,476 @@ function regionReasons(lines, start, end, region) {
   if (tab) out.push(`tab indentation in ${region}`);
   if (alias) out.push(`anchor or alias in ${region}`);
   return out;
+}
+
+// Job-level keys either reader reads: an anchor or alias on such a key's line,
+// or on any line deeper under it, could change what is read.
+const JOB_READ_KEYS = new Set(['if', 'name', 'needs', 'uses', 'strategy', 'steps', 'concurrency', 'defaults', 'timeout-minutes']);
+// Step keys either reader reads: an anchor or alias on one leaves the job's step list not fully known.
+const STEP_READ_KEYS = new Set(['if', 'run', 'uses', 'working-directory']);
+
+// The `&name` / `*name` token at the start of `v` (anchored at the value start,
+// as hasAnchorOrAlias tests it; the name runs to the next blank) as {kind, rest},
+// or null.
+function leadingAnchorToken(v) {
+  if (!/^[&*][A-Za-z0-9_]/.test(v)) return null;
+  let k = 1;
+  while (k < v.length && v[k] !== ' ' && v[k] !== '\t') k++;
+  return { kind: v[0], rest: v.slice(k).trimStart() };
+}
+
+// Whether one line (comment-stripped, quoted spans blanked; never called on
+// block-scalar content) carries an anchor token and an alias token anywhere: a
+// `&` or `*` at the start of the content or after whitespace, `[`, `{`, `,` or
+// `:`, followed by a name character (anything but whitespace and `& * [ ] { } ,`,
+// so `&-e` and `*.e` are tokens and `&&` is not). It follows libyaml's reading
+// of where a node can start and of the anchor alphabet; it is not a YAML
+// parser. Looser than hasAnchorOrAlias on purpose (a bare `&r` line, a tag
+// before the anchor, an explicit key's `: &r` value line, an alias after a
+// key's colon inside a flow map): over-detection only adds fatals. One linear
+// scan.
+function looseAnchorTokens(line) {
+  const s = blankQuotedSpans(stripCommentQuoteAware(line));
+  let anchor = false;
+  let alias = false;
+  for (let i = 0; i + 1 < s.length; i++) {
+    const ch = s[i];
+    if ((ch === '&' || ch === '*') && !/[\s&*[\]{},]/.test(s[i + 1]) && (i === 0 || ' \t[{,:'.includes(s[i - 1]))) {
+      if (ch === '&') anchor = true;
+      else alias = true;
+    }
+  }
+  return { anchor, alias };
+}
+// Whether a line carries either token (a line with no `&` or `*` skips the scan).
+const hasLooseToken = (line) => {
+  if (!line.includes('&') && !line.includes('*')) return false;
+  const t = looseAnchorTokens(line);
+  return t.anchor || t.alias;
+};
+
+const isTokenStart = (s, p) => (s[p] === '&' || s[p] === '*') && p + 1 < s.length && !/[\s&*[\]{},]/.test(s[p + 1]);
+
+// Flow content s[p..] (comment-stripped, quoted spans blanked) read on from
+// `flow` ({depth, expect}: the open `[`/`{` depth, and whether the next
+// non-blank character starts a node), which it updates in place so a flow
+// collection's continuation lines read on from where the last line stopped (a
+// line break is a blank). True when a looseAnchorTokens-shaped token sits at a
+// flow node start: directly after `[`, `{`, `,` or a key's `:` (one followed by
+// a blank, a flow indicator or the line's end, or right after a closing quote),
+// blanks and a tag (`!!str *x`) between allowed. A token after any other
+// character is inside a plain scalar (`--check *.py`, `make a &b`): text. The
+// scan stops where the outermost collection closes and returns the index after
+// that close; false when the line ends with the collection still open. One pass.
+function flowNodeStartToken(s, p, flow) {
+  for (let i = p; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === ' ' || ch === '\t') continue;
+    if (ch === '[' || ch === '{') { flow.depth++; flow.expect = true; continue; }
+    if (ch === ']' || ch === '}') {
+      flow.depth = Math.max(0, flow.depth - 1);
+      flow.expect = false;
+      if (flow.depth === 0) return i + 1;
+      continue;
+    }
+    if (ch === ',') { flow.expect = true; continue; }
+    if (ch === ':' && (i + 1 === s.length || ' \t,[]{}'.includes(s[i + 1]) || s[i - 1] === '"' || s[i - 1] === "'")) {
+      flow.expect = true;
+      continue;
+    }
+    if (!flow.expect) continue;
+    if (isTokenStart(s, i)) return true;
+    if (ch === '!') { while (i + 1 < s.length && !' \t,[]{}'.includes(s[i + 1])) i++; continue; }
+    if (ch === '?' && (i + 1 === s.length || s[i + 1] === ' ' || s[i + 1] === '\t')) continue;
+    flow.expect = false;
+  }
+  return false;
+}
+
+const isBlank = (c) => c === ' ' || c === '\t';
+// A character that cannot start a plain scalar (flow indicators, anchors, tags,
+// block-scalar and quote indicators, reserved characters, a comment).
+const NOT_PLAIN_START = '[]{},&*!|>\'"%@`#';
+
+// Block content s[p..] of a line (comment-stripped, quoted spans blanked; never
+// block-scalar content) read as a node start: `- `, `? ` and `: ` markers, a tag
+// (`!!str *x`), then the node — a looseAnchorTokens-shaped token is true; a
+// `[`/`{` opens a tracked flow collection (flowNodeStartToken), which either
+// stays open past the line (`flow.depth` > 0) or closes, after which the rest of
+// the line is a node start again (`{k: 1}: *d`); a scalar ends the read, after
+// at most one `key:` split (the first `:` followed by a blank or the line's end,
+// the next node after it). A token-like run inside a plain or quoted scalar
+// (`cat *.log`, `x &y`, `'*.md'`, `{ args: --check *.py }`) is no node start.
+// Returns true, or { plainCol }: when the line's last node is a non-empty plain
+// scalar and the line had no comment (`commented`), the column (`col0` is s[0]'s)
+// of the key or the last `- `/`? ` marker that holds it — a later line deeper
+// than that column continues the scalar — else null. Index-based and linear.
+function blockNodeStart(s, p, flow, col0, commented) {
+  let holder = null; // offset of the key or marker the next node belongs to
+  let closedAt = null; // offset of a flow collection that just closed (a `:` after it makes it a key)
+  let split = false;
+  for (;;) {
+    while (p < s.length && isBlank(s[p])) p++;
+    if (p >= s.length) return { plainCol: null };
+    const ch = s[p];
+    if ('-?:'.includes(ch) && (p + 1 === s.length || isBlank(s[p + 1]))) {
+      holder = ch === ':' && closedAt !== null ? closedAt : p;
+      closedAt = null;
+      p++;
+      continue;
+    }
+    closedAt = null;
+    let tagged = false;
+    if (ch === '!') {
+      while (p < s.length && !isBlank(s[p])) p++;
+      while (p < s.length && isBlank(s[p])) p++;
+      tagged = true;
+    }
+    if (isTokenStart(s, p)) return true;
+    if (s[p] === '[' || s[p] === '{') {
+      const at = p;
+      const r = flowNodeStartToken(s, p, flow);
+      if (r === true) return true;
+      if (r === false) return { plainCol: null };
+      p = r;
+      closedAt = at;
+      continue;
+    }
+    if (p >= s.length) return { plainCol: null };
+    if (!split) {
+      let k = p;
+      while (k < s.length && !(s[k] === ':' && (k + 1 === s.length || isBlank(s[k + 1])))) k++;
+      if (k < s.length) {
+        split = true;
+        holder = p;
+        p = k + 1;
+        continue;
+      }
+    }
+    const plain = !tagged && !commented && !NOT_PLAIN_START.includes(s[p]);
+    return { plainCol: plain ? col0 + (holder === null ? p : holder) : null };
+  }
+}
+
+// Whether the jobs: region (lines [start, end)) holds a line, outside
+// block-scalar content and whole-line comments, with a token at a node start
+// (blockNodeStart). Three rules hold the flow-collection state:
+//  1. a `[`/`{` opens a tracked collection only at a node start, never on a line
+//     deeper than the column a non-empty plain scalar's line gave (that scalar's
+//     continuation: text, never read; a whole-line comment ends it);
+//  2. a collection still open at a line no deeper than the line that opened it,
+//     or at the region's end, is something this gate cannot read: true, so the
+//     state never carries from one job into the next — except a line whose
+//     first character is `]` or `}`, which is flow content like any other (the
+//     spec wants it deeper; GitHub's parser takes `os: [` … `]` with the `]` at
+//     the key's indentation), and the line after it is judged by this rule again;
+//  3. inside an open collection each line is flow content (flowNodeStartToken);
+//     once it closes, the rest of that line is a node start again.
+// Block-scalar content (blockScalarColumn, set on every line read outside an
+// open collection) is never read. One linear pass.
+function jobsHoldNodeStartToken(lines, start, end) {
+  let scalarCol = null;
+  let plainCol = null;
+  let openIndent = 0;
+  const flow = { depth: 0, expect: false };
+  for (let i = start; i < end; i++) {
+    const l = lines[i];
+    if (l.trim() === '') continue;
+    const ind = leadSpaces(l);
+    let s;
+    let r;
+    if (flow.depth > 0) {
+      if (l.trim().startsWith('#')) continue;
+      const first = l.trim()[0];
+      if (ind <= openIndent && first !== ']' && first !== '}') return true;
+      s = blankQuotedSpans(stripCommentQuoteAware(l));
+      const closed = flowNodeStartToken(s, 0, flow);
+      if (closed === true) return true;
+      if (closed === false) continue;
+      r = blockNodeStart(s, closed, flow, ind, stripCommentQuoteAware(l) !== l.trim());
+    } else {
+      if (scalarCol !== null) {
+        if (ind > scalarCol) continue;
+        scalarCol = null;
+      }
+      if (l.trim().startsWith('#')) { plainCol = null; continue; }
+      if (plainCol !== null) {
+        if (ind > plainCol) continue;
+        plainCol = null;
+      }
+      const stripped = stripCommentQuoteAware(l);
+      s = blankQuotedSpans(stripped);
+      r = blockNodeStart(s, 0, flow, ind, stripped !== l.trim());
+    }
+    if (r === true) return true;
+    if (flow.depth > 0) {
+      openIndent = ind;
+      continue;
+    }
+    scalarCol = blockScalarColumn(l);
+    plainCol = scalarCol === null ? r.plainCol : null;
+  }
+  return flow.depth > 0;
+}
+
+// The `{id}` of each `needs.{id}.outputs` in a line: the id runs as far as job-id
+// characters go, so `needs.test-shard.outputs` names test-shard, never test.
+function needsOutputsIds(line, into) {
+  for (let at = line.indexOf('needs.'); at >= 0; at = line.indexOf('needs.', at + 1)) {
+    let k = at + 6;
+    while (k < line.length && /[A-Za-z0-9_-]/.test(line[k])) k++;
+    if (k > at + 6 && line.startsWith('.outputs', k)) into.add(line.slice(at + 6, k));
+  }
+}
+
+// Whether a job whose outputs some jobs: line reads as `needs.{id}.outputs`
+// holds a literal `*` (lines [start, end) are the jobs: region): the `*` on a
+// line that is neither block-scalar content nor a whole-line comment, with no
+// quote or comment handling and no token shape; the `needs.` text on any line of
+// the region but a whole-line comment, every block-scalar content line included
+// (a `#`-led one too). A job is its
+// id line up to the next line at the job-id column. One linear pass.
+function gatingJobHoldsStar(lines, start, end) {
+  const starJobs = new Set();
+  const consulted = new Set();
+  let jobIndent = null;
+  let jobId = null;
+  let scalarCol = null;
+  for (let i = start + 1; i < end; i++) {
+    const l = lines[i];
+    if (l.trim() === '') continue;
+    const inScalar = scalarCol !== null && leadSpaces(l) > scalarCol;
+    if (!inScalar) scalarCol = null;
+    if (!inScalar && l.trim().startsWith('#')) continue; // a `#`-led line inside a block scalar is content
+    if (!inScalar) {
+      const ind = leadSpaces(l);
+      if (jobIndent === null) jobIndent = ind;
+      if (ind <= jobIndent) {
+        const m = JOB_ID.exec(l.slice(ind));
+        jobId = m ? m[1] || m[2] || m[3] : null;
+      }
+      if (l.includes('*') && jobId !== null) starJobs.add(jobId);
+      scalarCol = blockScalarColumn(l);
+    }
+    if (l.includes('needs.')) needsOutputsIds(l, consulted);
+  }
+  for (const id of consulted) if (starJobs.has(id)) return true;
+  return false;
+}
+
+// A flagged jobs: line rewritten so it carries no anchor or alias: indentation
+// and any leading `- ` kept, the trailing comment dropped. Null when the line
+// has no rewrite (the caller treats it as fatal).
+//   `- *x` → `- {}`; `- &x` → `-`; `- &x rest` → `- rest` (then judged as rest);
+//   `<<: …` → `merged: {}`; `key: &x` → `key:`; `key: &x v` → `key: v`;
+//   `key: *x` and `key: [ … ]` / `key: { … }` → `key: {}` (or `key: ${placeholder}`).
+function rewriteAnchorLine(line, placeholder = '{}') {
+  const pad = ' '.repeat(leadSpaces(line));
+  let c = stripCommentQuoteAware(line.slice(pad.length));
+  let dash = '';
+  if (DASH.test(c)) { dash = '- '; c = c.slice(1).trimStart(); }
+  const tok = leadingAnchorToken(c);
+  if (tok && tok.kind === '*') return dash && tok.rest === '' ? `${pad}- {}` : null;
+  if (tok) {
+    if (!dash) return null;
+    if (tok.rest === '') return `${pad}-`;
+    c = tok.rest;
+    if (!hasAnchorOrAlias(`${dash}${c}`)) return `${pad}${dash}${c}`;
+  }
+  if (/^<<[ \t]*:/.test(c)) return `${pad}${dash}merged: {}`;
+  const kv = splitKey(c);
+  if (kv === null) return dash && (c[0] === '[' || c[0] === '{') ? `${pad}- {}` : null;
+  const head = c.slice(0, c.length - kv.rest.length);
+  const v = kv.rest.trimStart();
+  const vt = leadingAnchorToken(v);
+  let nv;
+  if (vt && vt.kind === '&') nv = vt.rest;
+  else if (vt || v[0] === '[' || v[0] === '{') nv = placeholder;
+  else return null;
+  return `${pad}${dash}${head}${nv === '' ? '' : ` ${nv}`}`;
+}
+
+// The workflow text with its jobs: region's harmless anchors and aliases
+// rewritten, so the two readers can read it (#6452): {fatal, text,
+// partialStepJobs}. Only init's modules call this; the readers called on the
+// raw text still report `anchor or alias in jobs:`. Lines outside jobs: are
+// untouched. A text whose jobs: region holds no anchor or alias, has no jobs:
+// key, or has a tab in its indentation comes back unchanged (the readers report
+// their own reasons); a region with nothing hasAnchorOrAlias flags but a token
+// at a node start, or a flow collection it cannot follow (jobsHoldNodeStartToken), is fatal instead. Positions are found by indentation as readJobs and
+// walkSteps find them. Fatal (text null): a flagged job-id line or job-id
+// column, a `<<:` at a job's key column, a flagged line of a JOB_READ_KEYS key
+// or any flagged line deeper under one, a flagged line the walk cannot place,
+// a line with no rewrite, a rewrite that drops the line's read of the draft
+// flag (DRAFT_REF, as readJobs' draftReference reads it), a jobs: line with a
+// token looseAnchorTokens finds but hasAnchorOrAlias does not flag (a form with
+// no rewrite), a gating job that may import a draft-flag read, or a rewritten
+// region regionReasons still flags.
+// The draft-flag guarantee: for a job whose outputs a jobs: line reads as
+// `needs.{id}.outputs` (a gating job), the normalised text never reports
+// draftReference false when the real YAML reads the draft flag in that job.
+// So it is fatal when the file reads the draft flag (DRAFT_REF on a non-comment
+// line, block-scalar content included) and a gating job holds a literal `*`
+// outside block-scalar content and whole-line comments (gatingJobHoldsStar).
+// Sound with no anchor found or bounded: an alias is the only way a job reads
+// something not written in its own lines, and an alias needs a `*` outside
+// block-scalar content; a job with none reads exactly its own lines, which is
+// what the readers scan. The cost: a gating job with any such `*` (an alias, or
+// a glob in a `with:` value or a trailing comment), in a file that reads the
+// draft flag anywhere, leaves the workflow unparsed, as before #6452. For any
+// other job that holds an alias, draftReference is a lower bound: the alias may
+// import a read the readers cannot see.
+// Partial (the job's id in partialStepJobs, file order, deduped): an alias step
+// item (rewritten `- name: aliased step`), a `<<:` at a step's key column, or a
+// flagged STEP_READ_KEYS line. Every other flagged line is harmless and
+// rewritten by rewriteAnchorLine; a step's `name:` whose value would become
+// `{}` becomes the placeholder `aliased` instead, so a step's display name read
+// through the normaliser may be that placeholder. One forward pass over jobs:,
+// plus one for the gating-job check when the file reads the draft flag; never
+// throws.
+function normalizeJobAnchors(text) {
+  const FATAL = { fatal: true, text: null, partialStepJobs: [] };
+  if (typeof text !== 'string') return FATAL;
+  try {
+    const bom = text.charCodeAt(0) === 0xfeff ? '\ufeff' : '';
+    const raw = text.slice(bom.length).split('\n');
+    // The lines split(/\r?\n/) gives; raw keeps each line's own `\r` for the join.
+    const lines = raw.map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
+    let start = -1;
+    let end = lines.length;
+    for (let i = 0; i < lines.length; i++) {
+      const c = lines[i][0];
+      if (c === undefined || c === ' ' || c === '\t' || c === '#' || lines[i].trim() === '') continue;
+      if (start >= 0) { end = i; break; }
+      if (/^(?:jobs|'jobs'|"jobs")[ \t]*:/.test(lines[i])) start = i;
+    }
+    const unchanged = { fatal: false, text, partialStepJobs: [] };
+    if (start < 0) return unchanged;
+    const reasons = regionReasons(lines, start, end, 'jobs:');
+    if (reasons.includes('tab indentation in jobs:')) return unchanged;
+    // Nothing the strict detector flags: unchanged, unless a token sits at a node start (a form
+    // with no rewrite, as on a flagged region's unflagged line).
+    if (!reasons.includes('anchor or alias in jobs:')) return jobsHoldNodeStartToken(lines, start, end) ? FATAL : unchanged;
+    if (hasAnchorOrAlias(lines[start]) || hasLooseToken(lines[start])) return FATAL;
+    // Whether a line reads the draft flag, judged as readJobs' draftReference judges it.
+    const readsDraft = (l) => !l.trim().startsWith('#') && DRAFT_REF.test(stripCommentQuoteAware(l));
+    // With no draft-flag read anywhere in the file, no alias can import one: skip the gating-job check.
+    if (lines.some((l) => DRAFT_REF.test(l) && readsDraft(l)) && gatingJobHoldsStar(lines, start, end)) return FATAL;
+
+    let jobIndent = null;
+    let jobId = null;
+    let keyIndent = null;
+    let key = null; // the job-level key the next deeper line sits under
+    let steps = null; // {stepIndent, keyCol} inside a block `steps:` list
+    let lost = false; // a line the walk could not place: every later flagged line is fatal
+    const lose = () => { lost = true; return 'fatal'; };
+
+    // A step key line's verdict (its content comment-stripped, at the step's key column).
+    const stepKey = (c) => {
+      if (/^<<[ \t]*:/.test(c)) return 'partial';
+      const kv = splitKey(c);
+      if (kv === null) return lose();
+      if (STEP_READ_KEYS.has(kv.key) && hasAnchorOrAlias(c)) return 'partial';
+      return kv.key === 'name' ? 'step-name' : 'harmless';
+    };
+    // A line inside a step list (walkSteps' walk), or null when it ends the list.
+    const stepLine = (line, ind, dash) => {
+      if (steps.stepIndent === null) {
+        if (ind < keyIndent || (ind === keyIndent && !dash)) return null;
+        if (!dash) return lose();
+        steps.stepIndent = ind;
+      }
+      if (ind < steps.stepIndent || (ind === steps.stepIndent && !dash)) return ind <= keyIndent ? null : lose();
+      if (ind === steps.stepIndent) {
+        let sp = ind + 1;
+        while (sp < line.length && (line[sp] === ' ' || line[sp] === '\t')) sp++;
+        const content = stripCommentQuoteAware(line.slice(sp));
+        steps.keyCol = null;
+        if (content === '') return 'harmless';
+        const tok = leadingAnchorToken(content);
+        if (tok && tok.kind === '*') return tok.rest === '' ? 'alias-step' : lose();
+        if (tok && tok.rest === '') return 'harmless';
+        steps.keyCol = tok ? ind + 2 : sp; // the key's column in the line as rewritten
+        return stepKey(tok ? tok.rest : content);
+      }
+      if (steps.keyCol === null) steps.keyCol = ind;
+      if (ind < steps.keyCol) return lose();
+      if (ind > steps.keyCol || dash) return 'harmless';
+      return stepKey(stripCommentQuoteAware(line.slice(ind)));
+    };
+    // A line's verdict, read only when the line is flagged: 'fatal', 'partial',
+    // 'alias-step', 'step-name' (harmless, placeholder name) or 'harmless'.
+    // Unflagged lines only move the position.
+    const judge = (line, ind, dash) => {
+      if (lost) return 'fatal';
+      if (jobIndent === null) jobIndent = ind;
+      if (steps !== null) {
+        const v = stepLine(line, ind, dash);
+        if (v !== null) return v;
+        steps = null;
+      }
+      if (ind < jobIndent) return lose();
+      if (ind === jobIndent) {
+        key = null;
+        keyIndent = null;
+        const m = JOB_ID.exec(line.slice(ind));
+        jobId = m ? m[1] || m[2] || m[3] : null;
+        if (!m || stripCommentQuoteAware(m[4]) !== '') return lose();
+        return 'fatal';
+      }
+      if (jobId === null) return lose();
+      if (keyIndent === null) keyIndent = ind;
+      if (ind < keyIndent) return lose();
+      if (ind > keyIndent || dash) {
+        if (key === null) return lose();
+        if (JOB_READ_KEYS.has(key)) return 'fatal';
+        return 'harmless';
+      }
+      const c = stripCommentQuoteAware(line.slice(ind));
+      const kv = splitKey(c);
+      if (kv === null) return lose();
+      key = kv.key;
+      if (key === '<<') return 'fatal';
+      if (key === 'steps' && kv.rest.trim() === '') steps = { stepIndent: null, keyCol: null };
+      if (JOB_READ_KEYS.has(key)) return 'fatal';
+      return 'harmless';
+    };
+
+    const out = lines.slice();
+    const rewritten = new Set();
+    const partial = new Set(); // insertion order is file order
+    let scalarCol = null;
+    for (let i = start + 1; i < end; i++) {
+      const line = lines[i];
+      if (line.trim() === '') continue;
+      if (scalarCol !== null) {
+        if (leadSpaces(line) > scalarCol) continue;
+        scalarCol = null;
+      }
+      if (isSkippable(line)) continue;
+      const ind = leadSpaces(line);
+      const verdict = judge(line, ind, DASH.test(line));
+      if (hasAnchorOrAlias(line)) {
+        if (verdict === 'fatal') return FATAL;
+        const next = verdict === 'alias-step' ? `${' '.repeat(ind)}- name: aliased step`
+          : rewriteAnchorLine(line, verdict === 'step-name' ? 'aliased' : '{}');
+        // The catch-all would give the same verdict (the next read of a null throws), so no test can go red on this branch alone.
+        if (next === null) return FATAL;
+        if (readsDraft(line) && !readsDraft(next)) return FATAL;
+        if (verdict === 'partial' || verdict === 'alias-step') partial.add(jobId);
+        out[i] = next;
+        rewritten.add(i);
+      } else if (hasLooseToken(line)) {
+        return FATAL; // a token form hasAnchorOrAlias misses: no rewrite, and the walk cannot judge it
+      }
+      scalarCol = blockScalarColumn(out[i]);
+    }
+    if (regionReasons(out, start, end, 'jobs:').includes('anchor or alias in jobs:')) return FATAL;
+    const joined = raw.map((r, i) => (rewritten.has(i) ? out[i] + (r.endsWith('\r') ? '\r' : '') : r)).join('\n');
+    return { fatal: false, text: bom + joined, partialStepJobs: [...partial] };
+  } catch {
+    return FATAL;
+  }
 }
 
 // A scalar's text from its inline value plus every deeper line before `end`, as
@@ -961,14 +1440,17 @@ function walkSteps(lines, i, end, keyIndent) {
 }
 
 // The jobs under `jobs:` (region lines (jobsIdx, end)), in one forward pass with
-// a persistent index: never a rescan from `jobs:` per job.
-function readJobs(lines, jobsIdx, end, unparsed) {
+// a persistent index: never a rescan from `jobs:` per job. `withRunsOn` adds each
+// job's `runsOn`: its `runs-on:` value when a plain scalar written on the key's
+// own line with no deeper line under it, as written (comment dropped), else null.
+function readJobs(lines, jobsIdx, end, unparsed, withRunsOn = false) {
   const NOT_READ = 'jobs: not read';
   // Any shape this walk cannot follow drops every job read so far.
   const notRead = () => { unparsed.push(NOT_READ); return []; };
   const inline = stripCommentQuoteAware(afterColon(lines[jobsIdx]));
   if (inline !== '') return notRead();
   const jobs = [];
+  const starts = []; // each job's id line index, for its draftReference span
   let jobIndent = null;
   let i = jobsIdx + 1;
   while (i < end) {
@@ -978,8 +1460,10 @@ function readJobs(lines, jobsIdx, end, unparsed) {
     if (jobIndent === null) jobIndent = ind;
     const m = ind === jobIndent ? JOB_ID.exec(line.slice(ind)) : null;
     if (!m || stripCommentQuoteAware(m[4]) !== '') return notRead();
-    const job = { id: m[1] || m[2] || m[3], if: null, stepIfCount: 0, concurrency: false };
+    const job = { id: m[1] || m[2] || m[3], if: null, stepIfCount: 0, concurrency: false, draftReference: false };
+    if (withRunsOn) job.runsOn = null;
     jobs.push(job);
+    starts.push(i);
     i++;
     let keyIndent = null;
     // The last job key read, as walkSteps' `open`: 'key' (empty value, nothing
@@ -1020,6 +1504,12 @@ function readJobs(lines, jobsIdx, end, unparsed) {
         else job.if = r.text;
       } else if (kv.key === 'concurrency') {
         job.concurrency = true;
+      } else if (kv.key === 'runs-on' && withRunsOn) {
+        let k = i;
+        while (k < end && isSkippable(lines[k])) k++;
+        const continued = k < end && leadSpaces(lines[k]) > keyIndent;
+        const plain = value !== '' && !NOT_PLAIN_START.includes(value[0]) && !('-?:'.includes(value[0]) && (value.length === 1 || isBlank(value[1])));
+        job.runsOn = plain && !continued ? value : null;
       } else if (kv.key === 'steps') {
         if (value === '') {
           const r = walkSteps(lines, i, end, keyIndent);
@@ -1034,6 +1524,12 @@ function readJobs(lines, jobsIdx, end, unparsed) {
     }
   }
   if (jobs.length === 0) unparsed.push(NOT_READ);
+  jobs.forEach((job, n) => {
+    const to = n + 1 < starts.length ? starts[n + 1] : end;
+    for (let k = starts[n]; k < to; k++) {
+      if (!lines[k].trim().startsWith('#') && DRAFT_REF.test(stripCommentQuoteAware(lines[k]))) { job.draftReference = true; break; }
+    }
+  });
   return jobs;
 }
 
@@ -1076,8 +1572,15 @@ function readConcurrency(lines, idx, end, unparsed) {
 }
 
 // Never throws. Reasons in `unparsed` arrive in detection order, deduped.
-function readWorkflowShape(text) {
-  const out = emptyWorkflowShape();
+// `opts.prTriggers` (#6452, opt-in so no existing caller sees a new field): also
+// return `prTriggers`, the PR trigger names the on: block lists, in the order
+// pull_request, pull_request_target — null when the on: block was not read.
+// `opts.runsOn` (#6452, opt-in the same way): each job also carries `runsOn`
+// (readJobs).
+function readWorkflowShape(text, opts = {}) {
+  const withTriggers = opts !== null && typeof opts === 'object' && opts.prTriggers === true;
+  const withRunsOn = opts !== null && typeof opts === 'object' && opts.runsOn === true;
+  const out = withTriggers ? { ...emptyWorkflowShape(), prTriggers: null } : emptyWorkflowShape();
   if (typeof text !== 'string' || !text) return { ...out, unparsed: ['no on: block'] };
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   const lines = text.split(/\r?\n/);
@@ -1137,6 +1640,7 @@ function readWorkflowShape(text) {
         if (own.length > 0) out.prFiltersByTrigger[t] = own;
       }
       out.prFilters = [...filters].sort();
+      if (withTriggers) out.prTriggers = ['pull_request', 'pull_request_target'].filter((t) => triggers.has(t));
       const push = triggers.get('push');
       if (push) {
         out.pushTrigger = true;
@@ -1168,7 +1672,7 @@ function readWorkflowShape(text) {
   if (!jobsR) {
     unparsed.push('no jobs: key');
   } else if (regionClear(jobsR, 'jobs:')) {
-    out.jobs = readJobs(lines, jobsR.start, jobsR.end, unparsed);
+    out.jobs = readJobs(lines, jobsR.start, jobsR.end, unparsed, withRunsOn);
   }
 
   if (concR && regionClear(concR, 'concurrency:')) {
@@ -1201,8 +1705,8 @@ function readDefaultBranch(repoRoot, env, homeDir, stderr) {
     // windowsHide restated in the call: the windows-hide scan reads a bare
     // opts, never one wrapped in ghOptions (#4505's GH_HOST seam). The gh call
     // takes the shared gh-timeout-ms ladder (#4856); the local git fallback keeps 5000.
-    const args = ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name'];
-    const name = execFileSync('gh', args, ghOptions(args, { ...opts, timeout: sharedPrimitives.GH_TIMEOUT_MS, windowsHide: true }, ghDeps)).trim();
+    const run = (args) => execFileSync('gh', args, ghOptions(args, { ...opts, timeout: sharedPrimitives.GH_TIMEOUT_MS, windowsHide: true }, ghDeps));
+    const name = readRepoIdentity({ run, cwd: repoRoot, env, homeDir }).defaultBranch;
     if (name) return name;
   } catch {}
   try {
@@ -1277,5 +1781,5 @@ module.exports = {
   workflowHasPullRequestTrigger, readWorkflowFiles, hasPullRequestCi,
   DEFAULT_PR_TYPES, readPullRequestWorkflow, readyRequirement,
   deriveMergeVerification, PR_TRIGGERS,
-  readWorkflowShape, DRAFT_REF, PR_FILTER_KEYS,
+  readWorkflowShape, DRAFT_REF, PR_FILTER_KEYS, normalizeJobAnchors,
 };

@@ -1,6 +1,7 @@
 ---
 files:
   - plugin/bin/lib/policy-schema.js
+  - plugin/bin/lib/gh-cache/repo-identity.js
   - plugin/bin/lib/shared-primitives.js
   - plugin/bin/lib/wrap-up/engine-verify.js
   - plugin/bin/residue.js
@@ -28,7 +29,7 @@ files:
 
 ### 1. Detection honours gh-timeout-ms — `plugin/bin/lib/policy-schema.js` `detectIntegrationModel`
 - **URL:** —
-- **Action:** `resolve-policy.js integration-model` runs `gh repo view` bounded by the repo's own timeout ladder. The order is an explicit `opts.timeoutMs`, then `CLAUDE_TWEAKS_GH_TIMEOUT_MS`, then `gh-timeout-ms` from `{repoRoot}/.claude-tweaks/policy.yml`, then 5000. An 8 s answer resolves `pr-first`.
+- **Action:** `resolve-policy.js integration-model` runs the cached repository-identity read (`plugin/bin/lib/gh-cache/repo-identity.js`). A cached identity younger than 24 h answers at once without spawning `gh`. On a miss it runs `gh repo view` bounded by the repo's own timeout ladder. The order is an explicit `opts.timeoutMs`, then `CLAUDE_TWEAKS_GH_TIMEOUT_MS`, then `gh-timeout-ms` from `{repoRoot}/.claude-tweaks/policy.yml`, then 5000. An 8 s answer resolves `pr-first` and is cached. An answer that is not JSON is a definitive `local-merge` (#6658).
 - **Should feel:** Nothing visible. The slow host just works once the timeout is set.
 - **Should understand:** The ladder is one implementation, `ghTimeoutMsAt(repoRoot)` in `plugin/bin/lib/shared-primitives.js`, shared with the process-wide `GH_TIMEOUT_MS` getter. An env value only counts when it is a positive integer inside the `gh-timeout-ms` key's 1000–60000 bounds, otherwise the ladder falls through to the policy rung. The ladder reads the repo being detected, not `process.cwd()`. From a linked worktree with no `policy.yml` of its own (a project that keeps `.claude-tweaks/` out of git), the `gh-timeout-ms` rung reads the main checkout's file, found through `plugin/bin/lib/policy-file.js`'s `locatePolicyFile` (#4492). The `git remote get-url origin` probe keeps its own short 5 s bound.
 - **Red flags:** `local-merge` comes back after about 5 s even though `gh-timeout-ms: 20000` is set.
@@ -37,7 +38,7 @@ files:
 - **URL:** —
 - **Action:** The first `gh` attempt times out (`ETIMEDOUT` or killed by a signal), so detection retries once with the same bound. If the retry fails too, the value stays `local-merge`. `policy-derived-defaults.js` carries the reason into the result, so the JSON entry gains `degraded: "timeout"` (or `"timeout-then-exit"`), and stderr gets one line per key: `resolve-policy: degraded — integration-model: forge detection timed out after 20000 ms (x2); resolved local-merge — pin integration-model in .claude-tweaks/policy.yml or raise gh-timeout-ms`. With `--values`, stdout still prints only `local-merge`.
 - **Should feel:** Honest. The answer is labelled a guess, and the fix is in the message.
-- **Should understand:** A definitive result is never retried or reported: `gh` absent (`ENOENT`) or an immediate non-zero exit is a real `local-merge` with no degrade line. A `merge-verification` request that runs its own detection reports the same texts, but a valid `integration-model` pin in the run's `--run` `config.yml` wins first, so a pinned run makes no `gh` call.
+- **Should understand:** A definitive result is never retried or reported: `gh` absent (`ENOENT`) or an immediate non-zero exit is a real `local-merge` with no degrade line. A `merge-verification` request that runs its own detection reports the same texts, but a valid `integration-model` pin in the run's `--run` `config.yml` wins first, so a pinned run makes no `gh` call. These definitive answers need a cache miss: while a cached identity younger than 24 h exists (step 1) no `gh` runs, so for up to a day after `gh` is logged out or removed detection still answers `pr-first`, and the later `gh pr create` fails loudly. That is an accepted trade-off (#6658).
 - **Red flags:** A degrade line for a missing `gh`. Two lines when a key is requested twice. A `degraded` field leaking into `--values` stdout.
 
 ### 3. The Manifesto refuses to pin a guess — `plugin/bin/lib/flow/manifesto-write.js`
@@ -82,4 +83,5 @@ files:
 - Steps 1 and 5 updated at the wrap-up of #4492 (policy locator): from a linked worktree without its own `policy.yml`, the `gh-timeout-ms` rung reads the main checkout's file, and step 5's red flag warns against a worktree-local copy; `files:` gains `plugin/bin/lib/policy-file.js`
 - Step 1 extended and step 6 added during build of #4856 (route every gh call's timeout through GH_TIMEOUT_MS): the ladder moved into `ghTimeoutMsAt`, and `engine-verify.js` and `residue.js` now honour it
 - Step 7 added during build of #5050 (decide the gh bound for the four generic exec seams): the four seams' fixed 30 s became a per-command bound (`gh` batched, `git` its own key, `node` fixed); `files:` gains the four seam files
-- Related: `open-a-run-pr-on-a-slow-gh-host-4554.md` (the same slow host's draft-PR path), `resolve-a-policy-key.md`
+- Step 1 updated during build of #6658 (cut the GitHub API calls each session makes): detection reads the 24 h machine-wide repository-identity cache, so a slow host pays the `gh repo view` once per day per clone, not once per read. `files:` gains `plugin/bin/lib/gh-cache/repo-identity.js`
+- Related: `open-a-run-pr-on-a-slow-gh-host-4554.md` (the same slow host's draft-PR path), `resolve-a-policy-key.md`, `run-many-sessions-under-one-github-rate-limit-6658.md`

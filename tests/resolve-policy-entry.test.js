@@ -22,7 +22,8 @@ const GH_ORIGIN = 'https://github.com/o/r.git';
 const GHE_ORIGIN = 'https://ghe.example.test/o/r.git';
 const GHE_HOST = 'ghe.example.test';
 
-const ENV = { ...process.env };
+// The probe reads the identity cache (#6658): off, so a CLI spawned here never touches the machine cache.
+const ENV = { ...process.env, CT_GH_CACHE_DIR: 'off' };
 delete ENV.GH_HOST;
 delete ENV.GH_REPO;
 
@@ -205,7 +206,7 @@ test('AC7.2: the core refuses a worktree-local runDir with run\'s message and re
 test('AC3.1: an in-process integration-model call runs a gh stub that is only on the injected PATH', { skip: STUB_SKIP }, () => {
   const { a, gitDir } = forgePair({ origin: GH_ORIGIN });
   const marker = path.join(tmp('marker'), 'ran');
-  const stubDir = ghStubDir(`echo ran > "${marker}"`);
+  const stubDir = ghStubDir(`echo ran > "${marker}"; echo '{}'`);
   const env = { ...ENV, GIT_DIR: gitDir, PATH: stubDir + path.delimiter + process.env.PATH };
   assert.deepStrictEqual(
     runCliSync(CLI, ['--values', 'integration-model'], { cwd: a, env, fresh: true }),
@@ -259,7 +260,7 @@ test('two fixture repos back to back in one process each get their own answer', 
   const one = repo('autonomy: trusted\n');
   git(one, ['remote', 'add', 'origin', GH_ORIGIN]);
   const two = repo('autonomy: unattended\n');
-  const stubDir = ghStubDir('exit 0');
+  const stubDir = ghStubDir("echo '{}'");
   const env = { ...ENV, PATH: stubDir + path.delimiter + process.env.PATH };
   const args = ['--values', 'autonomy', 'integration-model'];
   assert.equal(runCliSync(CLI, args, { cwd: one, env }).stdout, 'trusted\npr-first\n');
@@ -270,7 +271,7 @@ test('two fixture repos back to back in one process each get their own answer', 
 test('a GitHub Enterprise origin reads hosts.yml under the injected HOME, in-process', { skip: STUB_SKIP }, () => {
   const { a, gitDir } = forgePair({ origin: GHE_ORIGIN });
   const marker = path.join(tmp('marker'), 'host');
-  const stubDir = ghStubDir(`printf '%s' "$GH_HOST" > "${marker}"`);
+  const stubDir = ghStubDir(`printf '%s' "$GH_HOST" > "${marker}"; echo '{}'`);
   const home = tmp('home');
   fs.mkdirSync(path.join(home, '.config', 'gh'), { recursive: true });
   fs.writeFileSync(path.join(home, '.config', 'gh', 'hosts.yml'), `${GHE_HOST}:\n`);

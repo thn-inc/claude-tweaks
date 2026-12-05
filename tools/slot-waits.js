@@ -13,7 +13,7 @@
 //          `queued` line in the window, else 1.
 // --json   print the JSON object below instead of text.
 //
-// Reading. A run is the `queued`, `acquired` and `released` lines sharing a `pid` and a `queuedAt` (a pid
+// Reading. A run is the `queued`, `acquired`, `released` and `unslotted` lines sharing a `pid` and a `queuedAt` (a pid
 // alone is reused). Lines are grouped into runs across every day file read, then a run is kept only when
 // its `queuedAt` is at or after --since: a run queued before the window is dropped whole, even when its
 // later lines sit in a later day file. A day file named for a day before --since's UTC day is not read; a
@@ -24,7 +24,9 @@
 // event, the first one read is kept and the later ones are dropped without being counted anywhere.
 //
 // Counting. A lane's `runs` are its runs with an `acquired` line; median, p90, max and total are over
-// their `waitedMs`. A `queued` run with no `acquired` line is `abandoned` when its pid is not alive and
+// their `waitedMs`. A run with an `unslotted` line (a bounded wait gave up and the run started without a
+// slot, #6629) is counted in `unslotted`, never as waiting or abandoned, and has no wait figure. A
+// `queued` run with no `acquired` or `unslotted` line is `abandoned` when its pid is not alive and
 // `waiting` when it is. Percentiles are nearest-rank (`sorted[ceil(p × n) - 1]`, median p = 0.5); an
 // empty list gives zeros. `lanes` always holds `full`, `subset` and `quick`, plus any other lane seen.
 //
@@ -36,9 +38,10 @@
 // replay and counted in `quickReplay.leftOut`.
 //
 // Output (--json): { since, skippedLines, replaySlots, lanes: { <lane>: { runs, medianMs, p90Ms, maxMs,
-// totalMs, abandoned, waiting } }, quickReplay: { runs, after: { medianMs, p90Ms, maxMs, totalMs },
+// totalMs, abandoned, waiting, unslotted } }, quickReplay: { runs, after: { medianMs, p90Ms, maxMs, totalMs },
 // before: { medianMs, p90Ms, maxMs, totalMs, waitsMs }, leftOut, limits } }. Text: one line per lane, the
-// quick replay line, the two limit sentences, and the skipped-line count when non-zero.
+// quick replay line, the two limit sentences, and the skipped-line count when non-zero; a lane's line ends
+// with `, N unslotted` only when N is non-zero.
 //
 // Exit codes: 0 done; 1 `waits/` (or a day file in it) unreadable for a reason other than absence; 2 a
 // usage error (unknown flag or operand, a flag with no value, an unparseable --since, a --slots that is
@@ -56,7 +59,7 @@ const USAGE = 'usage: node tools/slot-waits.js [--dir <slot base>] [--since <ISO
 const DAY_MS = 86400000;
 const POSITIVE_INT = /^[1-9]\d*$/;
 const REPLAY_LANES = new Set(['subset', 'quick']);
-const EVENTS = new Set(['queued', 'acquired', 'released']);
+const EVENTS = new Set(['queued', 'acquired', 'released', 'unslotted']);
 const LIMITS = Object.freeze([
   'Runs from checkouts or plugin builds without the wait log are missing, and runs still holding a slot (no `released` line) are left out of the replay and counted in left out, so the before figure is a lower bound.',
   'The replay keeps each run\'s logged arrival time and hold time; it estimates the old rule on the same workload and is not a rerun.',
@@ -76,7 +79,7 @@ function parseLine(text) {
   return obj;
 }
 
-// Reads `waitsDir`'s day files into runs `{ pid, queuedAt, arrivalMs, queued, acquired, released }`
+// Reads `waitsDir`'s day files into runs `{ pid, queuedAt, arrivalMs, queued, acquired, released, unslotted }`
 // (each event's line, or null), keeping only runs queued at or after `since` (ms). Throws the readdir or
 // read error for anything but ENOENT.
 function readLog(waitsDir, { since, readdir = fs.readdirSync, readFile = fs.readFileSync }) {
@@ -109,7 +112,7 @@ function readLog(waitsDir, { since, readdir = fs.readdirSync, readFile = fs.read
       const key = `${entry.pid}\u0000${entry.queuedAt}`;
       let runEntry = byKey.get(key);
       if (!runEntry) {
-        runEntry = { pid: entry.pid, queuedAt: entry.queuedAt, arrivalMs: Date.parse(entry.queuedAt), queued: null, acquired: null, released: null };
+        runEntry = { pid: entry.pid, queuedAt: entry.queuedAt, arrivalMs: Date.parse(entry.queuedAt), queued: null, acquired: null, released: null, unslotted: null };
         byKey.set(key, runEntry);
       }
       if (EVENTS.has(entry.event) && runEntry[entry.event] === null) runEntry[entry.event] = entry;
@@ -128,7 +131,8 @@ function figures(values) {
 }
 
 function laneOf(r) {
-  const lane = (r.queued || r.acquired || r.released).lane;
+  const first = r.queued || r.acquired || r.released || r.unslotted;
+  const lane = first ? first.lane : null;
   return typeof lane === 'string' ? lane : 'unknown';
 }
 
@@ -143,7 +147,7 @@ function summarize(runs, { slots = null, isAlive = isPidAlive, since, skippedLin
   for (const lane of LANE_NAMES) waitsByLane[lane] = [];
   const counts = {};
   const bump = (lane, field) => {
-    counts[lane] = counts[lane] || { abandoned: 0, waiting: 0 };
+    counts[lane] = counts[lane] || { abandoned: 0, waiting: 0, unslotted: 0 };
     counts[lane][field] += 1;
   };
   const replayable = [];
@@ -157,13 +161,17 @@ function summarize(runs, { slots = null, isAlive = isPidAlive, since, skippedLin
         if (r.released && Number.isFinite(r.released.heldMs)) replayable.push({ lane, run: r });
         else leftOut += 1;
       }
+    } else if (r.unslotted) {
+      bump(lane, 'unslotted');
     } else if (r.queued) {
       bump(lane, isAlive(r.pid) ? 'waiting' : 'abandoned');
     }
   }
   for (const [lane, waits] of Object.entries(waitsByLane)) {
-    const c = counts[lane] || { abandoned: 0, waiting: 0 };
-    lanes[lane] = { runs: waits.length, ...figures(waits), abandoned: c.abandoned, waiting: c.waiting };
+    const c = counts[lane] || { abandoned: 0, waiting: 0, unslotted: 0 };
+    lanes[lane] = {
+      runs: waits.length, ...figures(waits), abandoned: c.abandoned, waiting: c.waiting, unslotted: c.unslotted,
+    };
   }
 
   replayable.sort((a, b) => a.run.arrivalMs - b.run.arrivalMs);
@@ -201,7 +209,7 @@ const secs = (ms) => `${(ms / 1000).toFixed(1)}s`;
 function renderText(report) {
   const out = [];
   for (const [lane, l] of Object.entries(report.lanes)) {
-    out.push(`${lane}: ${l.runs} runs, wait median ${secs(l.medianMs)}, p90 ${secs(l.p90Ms)}, max ${secs(l.maxMs)}, total ${secs(l.totalMs)}, ${l.abandoned} abandoned, ${l.waiting} waiting`);
+    out.push(`${lane}: ${l.runs} runs, wait median ${secs(l.medianMs)}, p90 ${secs(l.p90Ms)}, max ${secs(l.maxMs)}, total ${secs(l.totalMs)}, ${l.abandoned} abandoned, ${l.waiting} waiting${l.unslotted > 0 ? `, ${l.unslotted} unslotted` : ''}`);
   }
   const q = report.quickReplay;
   out.push(`quick replay (${report.replaySlots} slot(s)): ${q.runs} runs — after median ${secs(q.after.medianMs)}, p90 ${secs(q.after.p90Ms)}, max ${secs(q.after.maxMs)}; before median ${secs(q.before.medianMs)}, p90 ${secs(q.before.p90Ms)}, max ${secs(q.before.maxMs)}; total ${secs(q.after.totalMs)} → ${secs(q.before.totalMs)}; ${q.leftOut} left out`);

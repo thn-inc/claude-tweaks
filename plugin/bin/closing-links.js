@@ -57,7 +57,7 @@
 //
 // GitHub acts on closing keywords only for a merge into the repo's default
 // branch (#4549). The PR's baseRefName is compared with the default branch
-// (`gh repo view {host}/{owner}/{repo}`, the PR's own host). On a different
+// (the cached repository identity of `{host}/{owner}/{repo}`, the PR's own host). On a different
 // base nothing the merge carries can close, so there is no will-close polling
 // and no pendingClose, and the CLI closes each still-open `Fixes` record itself
 // (`issue close --reason completed`, logged AUTO): the envelope adds
@@ -109,6 +109,7 @@ const { firstLineRunId } = require('./lib/flow/pr-checklist');
 const { resolveTarget, appendEntry, formatEntry } = require('./lib/log-decision/append');
 const { readRunStateWithParent } = require('./lib/hooks/context');
 const { ghAvailable, ghOptions } = require('./lib/repo-resolve');
+const { readRepoIdentity } = require('./lib/gh-cache/repo-identity');
 const { GH_TIMEOUT_MS } = require('./lib/shared-primitives');
 
 const USAGE = 'usage: closing-links.js --run <run-dir> --mode <pre-merge|post-merge> [--settle-ms <n>] [--close-window-ms <n>] [--help]\n'
@@ -423,8 +424,8 @@ function closingLinks(opts, overrides = {}) {
   // 6b'. GitHub acts on closing keywords only for a merge into the repo's
   // default branch (#4549). Which branch this one landed on is read before the
   // reopen loop, because a merge elsewhere closes nothing: no will-close
-  // polling, no pendingClose. The default branch comes from `gh repo view` for
-  // the PR's own host (a GitHub Enterprise Cloud PR must not resolve against
+  // polling, no pendingClose. The default branch comes from the cached repository
+  // identity (`gh repo view`) of the PR's own host (a GitHub Enterprise Cloud PR must not resolve against
   // github.com). A base or default branch that cannot be read is unchecked,
   // never assumed non-default.
   const base = typeof pr.baseRefName === 'string' && pr.baseRefName.trim() ? pr.baseRefName.trim() : null;
@@ -435,7 +436,9 @@ function closingLinks(opts, overrides = {}) {
       // Not the integration-branch ladder (`_shared/integration-branch.md`): this
       // check needs GitHub's own default branch -- where closing keywords fire --
       // read on the PR's own host, not the project's integration branch.
-      defaultBranch = String(deps.gh(['repo', 'view', `${repo.host}/${repo.owner}/${repo.repo}`, '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name'])).trim() || null;
+      defaultBranch = readRepoIdentity({
+        run: (args) => deps.gh(args), cwd: deps.cwd(), repo: `${repo.host}/${repo.owner}/${repo.repo}`,
+      }).defaultBranch || null;
       if (!defaultBranch) uncheckedReason = 'the repository returned no default branch';
     } catch (e) {
       uncheckedReason = `the default branch could not be read: ${errText(e)}`;

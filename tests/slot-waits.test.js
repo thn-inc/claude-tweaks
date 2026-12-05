@@ -270,3 +270,34 @@ test('#5761 usage: --slots must be a positive integer; an unknown flag exits 2; 
     assert.match(r.stdout, /usage: node tools\/slot-waits\.js/);
   }
 });
+
+// #6629: a quick run whose bounded wait expired starts without a slot and logs `unslotted` under the
+// `queuedAt` its `queued` line carried. It is counted, not reported as waiting or abandoned.
+test('#6629 an unslotted line joins its run: counted as unslotted, neither waiting nor abandoned', () => {
+  const queuedAt = '2026-12-05T10:00:00.000Z';
+  const dir = base({
+    '2026-12-05.jsonl': [
+      { v: 1, event: 'queued', at: queuedAt, queuedAt, lane: 'quick', limit: 2, files: 1, pattern: false, tool: 'test-run', pid: 300, cwd: '/x' },
+      { v: 1, event: 'unslotted', at: '2026-12-05T10:00:20.000Z', queuedAt, waitedMs: 20000, lane: 'quick', limit: 2, maxWaitMs: 20000, files: 1, pattern: false, tool: 'test-run', pid: 300, cwd: '/x' },
+    ],
+  });
+  for (const alive of [false, true]) {
+    const out = json(['--dir', dir, '--since', '2026-12-01T00:00:00Z'], { isAlive: () => alive });
+    assert.equal(out.lanes.quick.runs, 0);
+    assert.equal(out.lanes.quick.unslotted, 1);
+    assert.equal(out.lanes.quick.abandoned, 0);
+    assert.equal(out.lanes.quick.waiting, 0);
+  }
+  assert.match(call(['--dir', dir, '--since', '2026-12-01T00:00:00Z']).stdout, /quick: 0 runs.*, 1 unslotted/);
+});
+
+test('#6629 an unslotted line with no queued line of its own does not crash the reader', () => {
+  const dir = base({
+    '2026-12-05.jsonl': [
+      { v: 1, event: 'unslotted', at: '2026-12-05T10:00:20.000Z', queuedAt: '2026-12-05T10:00:00.000Z', waitedMs: 20000, lane: 'quick', limit: 2, maxWaitMs: 20000, pid: 301, cwd: '/x' },
+    ],
+  });
+  const r = call(['--dir', dir, '--since', '2026-12-01T00:00:00Z', '--json']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).lanes.quick.unslotted, 1);
+});

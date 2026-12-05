@@ -136,7 +136,7 @@ Seeds a read-only `Read`/`Grep` allowlist for the project's `node_modules` (plus
 
 ### Step 9: Establish GitHub Remote (Optional)
 
-Interactive-only — never runs in `auto`/non-interactive mode. When no git remote is configured at all (any existing remote, GitHub or not, skips this step), offers to get the `gh` CLI installed and authenticated, then offers to create a GitHub repository and link it as `origin`. Establishes the remote that Steps 10/14/16/17/20 below each independently check for — declining falls through to existing behavior. Read `bootstrap/step-09-establish-github-remote.md` for the full procedure.
+Interactive-only — never runs in `auto`/non-interactive mode. When no git remote exists on any host, offers to install and authenticate the `gh` CLI, then to create a GitHub repository linked as `origin`, first offering to rename a local branch that differs from the owner's default. Establishes the remote Steps 10/14/16/17/20 each check for — declining falls through to existing behavior. Read `bootstrap/step-09-establish-github-remote.md` for the full procedure.
 
 ### Step 10: GitHub Issue Form Template (Optional)
 
@@ -188,7 +188,7 @@ Detects existing release automation (`fresh` / `already-bootstrapped` / `conflic
 
 ### Step 22: CI Workflow Review (Optional)
 
-A report-only review of the project's existing PR-triggered workflows — draft skips without `ready_for_review` or beside a declared `ci` source, `paths:` filters with no always-reporting workflow, missing `cancel-in-progress: true` concurrency, push triggers gated only at step level, and unparseable files — through `bin/ci-workflow-review.js`; never writes. Skips itself when this run will reach Update Mode's Phase 1u.5, whose CI Workflow Review row reports instead. Read `bootstrap/step-22-ci-workflow-review.md` for the full procedure.
+A report-only review of the existing PR-triggered workflows — draft skips without `ready_for_review` or beside a declared `ci` source, that source's job (`ci-source-job-not-in-workflow`, `ci-source-job-skipped-on-job-output`, `draft-skip-behind-job-output`), `paths:` filters with no always-reporting workflow, missing `cancel-in-progress: true`, step-gated push triggers, and unparseable files — through `bin/ci-workflow-review.js`; never writes. Skips itself when this run will reach Update Mode's Phase 1u.5, whose CI Workflow Review row reports instead. Read `bootstrap/step-22-ci-workflow-review.md` for the full procedure.
 
 ---
 

@@ -11,6 +11,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('../../helpers/tmp-dir');
+
+// claim-targets reads the repository identity through the gh cache: keep a direct `node --test` run off the machine cache.
+const priorGhCache = process.env.CT_GH_CACHE_DIR;
+process.env.CT_GH_CACHE_DIR = 'off';
+after(() => { if (priorGhCache === undefined) delete process.env.CT_GH_CACHE_DIR; else process.env.CT_GH_CACHE_DIR = priorGhCache; });
 const { chmodDenialSkip } = require('../../helpers/root');
 const { appendStationEvent, buildLine, stationEventPath } = require('../../../plugin/bin/lib/station-events/emit');
 const { BLOCKER_SNAPSHOT_STATION } = require('../../../plugin/bin/lib/station-events/stations');
@@ -88,7 +93,9 @@ function claimFakes(issues) {
     throw new Error(`unexpected ghApi ${args.join(' ')}`);
   };
   const gh = (args) => {
-    if (args[0] === 'repo' && args[1] === 'view') return `${CT_REPO}\n`;
+    if (args[0] === 'repo' && args[1] === 'view') {
+      return JSON.stringify({ nameWithOwner: CT_REPO, owner: { login: 'acme' }, name: 'w', url: `https://github.com/${CT_REPO}`, defaultBranchRef: { name: 'main' }, isPrivate: false });
+    }
     if (args[0] === 'label' && (args[1] === 'list' || args[1] === 'create')) return '';
     if (args[0] === 'issue' && (args[1] === 'edit' || args[1] === 'comment')) return '';
     throw new Error(`unexpected gh ${args.join(' ')}`);

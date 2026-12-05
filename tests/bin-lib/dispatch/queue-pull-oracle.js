@@ -680,6 +680,7 @@ function createSandbox(scenario, { transport = 'gh', origin = null, name = scena
         HOME: home, PWD: proj, OLDPWD: proj, TMPDIR: tmpdir, TZ: 'UTC', LANG: 'C',
         CLAUDE_PLUGIN_ROOT: path.join(REPO, 'plugin').split(path.sep).join('/'),
         CLAUDE_CODE_SESSION_ID: sessionId,
+        CT_GH_CACHE_DIR: 'off', // one plain identity read per run, never a cache hit between the two sides (#6658)
         ...gitIsolation,
         QP_SHIM_TABLE: tablePath, QP_LOG_DIR: logs,
         NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require ${JSON.stringify(CLOCK_STUB)}`].filter(Boolean).join(' '),

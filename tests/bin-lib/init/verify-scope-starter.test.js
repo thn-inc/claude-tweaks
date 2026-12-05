@@ -278,3 +278,14 @@ test('AC1 literal fixture: packages/shared without a test script — checks.test
   const sharedRule = decl.rules.find((r) => r.match === 'packages/shared/**');
   assert.strictEqual(sharedRule.suites, '*');
 });
+
+test('composeStarter applies ci, localRuns and ciSkipped after rules, and is unchanged without apply', () => {
+  const workspace = { tool: null, packages: [], rootScripts: { test: 'node --test' }, skipped: [] };
+  const base = composeStarter({ workspace });
+  assert.deepEqual(Object.keys(base), ['checks', 'rules']);
+  const applied = composeStarter({ workspace, apply: { ci: { tests: { workflow: 'ci.yml', job: 'verify' } }, localRuns: true, ciSkipped: true } });
+  assert.deepEqual(Object.keys(applied), ['checks', 'rules', 'ci', 'localRuns', 'ciSkipped']);
+  assert.deepEqual([applied.ci, applied.localRuns, applied.ciSkipped], [{ tests: { workflow: 'ci.yml', job: 'verify' } }, 'on-request', 'not-needed']);
+  assert.deepEqual({ checks: applied.checks, rules: applied.rules }, base);
+  assert.deepEqual(Object.keys(composeStarter({ workspace, apply: { ci: {}, localRuns: false, ciSkipped: false } })), ['checks', 'rules']);
+});

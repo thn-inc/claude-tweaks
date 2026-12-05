@@ -1,9 +1,10 @@
 'use strict';
 // #4347: fetchCiVerdict's CI-run read, through a fake gh runner — never the network.
-const { test } = require('node:test');
+const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { isolateGhCache } = require('../../helpers/gh-cache');
 const os = require('os');
 const path = require('path');
 
@@ -14,6 +15,11 @@ const { fetchCiVerdict, reuseCiVerdict, matchesJobTemplate, normalizeCiLog, LOG_
 
 const SHA = 'a'.repeat(40);
 const SOURCE = { workflow: 'test.yml', job: 'test', waitSeconds: 60, pollSeconds: 20 };
+
+// The default getter must never read the machine cache, whoever launches the file.
+let restoreGhCache = null;
+before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
+after(() => { if (restoreGhCache) restoreGhCache(); });
 
 function tmpDir() { return scratchDir('ct-ci-source-'); }
 
@@ -749,4 +755,80 @@ test('normalizeCiLog drops every terminal control from a CI log but SGR colour a
     'bell cr back 2J c1',
     'link unterminated ',
   ].join('\n'));
+});
+
+// #6658: unchanged polls are answered by a 304 and the conditional cache.
+const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+const okResp = (etag, body) => `HTTP/2.0 200 OK\r\nEtag: ${etag}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}`;
+const notModifiedErr = (etag) => Object.assign(new Error('exit 1'), {
+  stdout: `HTTP/2.0 304 Not Modified\r\nEtag: ${etag}\r\n\r\n`, stderr: 'gh: HTTP 304\n',
+});
+const RUN_IN_PROGRESS = { workflow_runs: [{ id: 41, head_sha: SHA, status: 'in_progress', html_url: 'https://example.test/runs/41' }] };
+
+function pollingRunner() {
+  const argvs = [];
+  let runsReads = 0;
+  let jobsReads = 0;
+  const runner = (args) => {
+    argvs.push(args);
+    const target = args[args.length - 1];
+    if (/\/commits\/a{40}\/pulls$/.test(target)) return okResp('W/"p"', PULLS[1]);
+    if (/\/pulls\/7$/.test(target)) return okResp('W/"pr"', PR[1]);
+    if (/\/workflows\/test\.yml\/runs\?/.test(target)) {
+      runsReads++;
+      if (runsReads === 1) return okResp('W/"r1"', RUN_IN_PROGRESS);
+      throw notModifiedErr('"r1"');
+    }
+    if (/\/actions\/runs\/41\/jobs/.test(target)) {
+      jobsReads++;
+      return okResp('W/"j' + jobsReads + '"', jobsReads === 1
+        ? { jobs: [{ id: 99, name: 'test', status: 'in_progress', conclusion: null }] }
+        : { jobs: [{ id: 99, name: 'test', status: 'completed', conclusion: 'success' }] });
+    }
+    if (/\/jobs\/99\/logs$/.test(target)) return '2026-10-25T17:30:00.0Z ok\n'; // the log read is not cached
+    throw new Error('unexpected ' + args.join(' '));
+  };
+  return { runner, argvs };
+}
+
+test('AC1.1: a repeated CI-source poll whose answer did not change is served by a 304 and the cache', async () => {
+  const { runner, argvs } = pollingRunner();
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: tmpDir() });
+  const sleeps = [];
+  const clk = clock();
+  const { v } = await call({ ghCache }, { runner, clk: { now: clk.now, sleep: async (ms) => { sleeps.push(ms); await clk.sleep(ms); } } });
+  assert.strictEqual(v.used, true, JSON.stringify(v.ci));
+  const runsReads = argvs.filter((a) => /\/workflows\/test\.yml\/runs\?/.test(a[a.length - 1]));
+  assert.strictEqual(runsReads.length, 2, 'the 304 is answered with one runner call, no retry');
+  assert.deepStrictEqual(runsReads[1].slice(0, 4), ['api', '-i', '-H', 'If-None-Match: W/"r1"']);
+  assert.deepStrictEqual(sleeps, [20000], 'only the poll sleep ran; the 304 was not retried');
+});
+
+test('AC1.1: with the cache off the recorded argv is the plain read, no -i', async () => {
+  const { runner, calls } = fakeGh([PULLS, PR, RUNS, jobs('success'), logRoute('')]);
+  const ghCache = conditionalGetter({ repo: 'o/r', env: { CT_GH_CACHE_DIR: 'off' } });
+  assert.strictEqual(ghCache.enabled, false);
+  await call({ ghCache }, { runner });
+  assert.deepStrictEqual(calls, [
+    `api repos/{owner}/{repo}/commits/${SHA}/pulls`,
+    'api repos/{owner}/{repo}/pulls/7',
+    `api repos/{owner}/{repo}/actions/workflows/test.yml/runs?head_sha=${SHA}&per_page=20`,
+    'api repos/{owner}/{repo}/actions/runs/41/jobs?per_page=100',
+    'api repos/{owner}/{repo}/actions/jobs/99/logs --allow-escape-sequences',
+  ]);
+});
+
+test('AC1.2: with the cache enabled a missing-commit 422 on the pulls read is head-not-pushed, never cached', async () => {
+  const dir = tmpDir();
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir });
+  const missing = Object.assign(new Error('gh: No commit found for SHA (HTTP 422)'), {
+    stderr: 'gh: No commit found for SHA: ' + SHA + ' (HTTP 422)', stdout: 'HTTP/2.0 422 Unprocessable Entity\r\n\r\n{}',
+  });
+  const calls = [];
+  const runner = (args) => { calls.push(args); throw missing; };
+  const { v } = await call({ ghCache }, { runner });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, 'head-not-pushed');
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(fs.readdirSync(dir).length, 0, 'a failure is never stored');
 });

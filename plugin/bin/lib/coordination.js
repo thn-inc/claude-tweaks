@@ -616,6 +616,7 @@ module.exports = {
   // Comparison / aggregation logic
   severityBucket,
   severityRank,
+  SEVERITY_RANK,
   parsePathLine,
   normalizeFinding,
   sameLocation,

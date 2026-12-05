@@ -5,7 +5,7 @@
 // fakes, assert after `run()` returns.
 'use strict';
 
-const { test, after } = require('node:test');
+const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -30,7 +30,15 @@ const claimStore = require('../../../plugin/bin/lib/issues/claim-store');
 const { composePrEarlyBody, composeExpressBody } = require('../../../plugin/bin/lib/flow/pr-body');
 
 const tmpRoots = [];
+// The slug read goes through the repository-identity cache (#6658): keep it off the machine cache.
+let priorGhCacheDir;
+before(() => {
+  priorGhCacheDir = process.env.CT_GH_CACHE_DIR;
+  process.env.CT_GH_CACHE_DIR = 'off';
+});
 after(() => {
+  if (priorGhCacheDir === undefined) delete process.env.CT_GH_CACHE_DIR;
+  else process.env.CT_GH_CACHE_DIR = priorGhCacheDir;
   for (const d of tmpRoots) fs.rmSync(d, { recursive: true, force: true });
 });
 
@@ -136,7 +144,7 @@ function makeGh({
     calls.push(args);
     if (args[0] === 'repo' && args[1] === 'view') {
       if (fail.repoView) throw new Error('repo view failed');
-      return `${repoSlug}\n`;
+      return repoSlug ? JSON.stringify({ nameWithOwner: repoSlug }) : '';
     }
     if (args[0] === 'label' && args[1] === 'list') return labelExists ? `${BOT_IN_PROGRESS}\n` : '';
     if (args[0] === 'label' && args[1] === 'create') return '';
@@ -1757,7 +1765,7 @@ function makeTimeoutThenSucceedGh({ timeoutCount, repoSlug = REPO } = {}) {
         err.code = 'ETIMEDOUT';
         throw err;
       }
-      return `${repoSlug}\n`;
+      return repoSlug ? JSON.stringify({ nameWithOwner: repoSlug }) : '';
     }
     throw new Error(`unexpected gh ${args.join(' ')}`);
   }

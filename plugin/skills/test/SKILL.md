@@ -1,7 +1,7 @@
 ---
 name: test
 description: Use when you need to run verification checks (types, lint, tests) or validate QA stories — the mechanical "does it work?" gate.
-argument-hint: "[types|lint|unit|integration|e2e|affected|qa|all|full|skip-qa|<path>] [tag=<tag>] [story=<name>] [retry=<path>] [journey=<name>] [dir=<path>] [priority=<level>] [max_parallel=N] [timeout=<ms>] [headless]"
+argument-hint: "[types|lint|unit|integration|e2e|affected|qa|all|full|skip-qa|<path>] [tag=<tag>] [story=<name>] [retry=<path>] [journey=<name>] [dir=<path>] [priority=<level>] [max_parallel=N] [timeout=<ms>] [headed]"
 ---
 
 # Test — Verification Gate
@@ -46,7 +46,7 @@ Lifecycle: `/claude-tweaks:stories` → **`/claude-tweaks:test`** → `/claude-t
 | `qa dir={path}` | QA — override the stories directory (default `stories/`) |
 | `qa priority={level}` | QA — only run stories at or above the priority threshold (`high` > `medium` > `low`; stories without `priority` are treated as `medium`) |
 | `qa max_parallel={N}` | QA — max concurrent agents per dependency tier (default `4`) |
-| `qa headless` | QA — run the browser invisibly (default is headed/visible) |
+| `qa headed` | QA — show the browser windows (default is headless) |
 | `qa timeout={ms}` | QA — override the per-agent timeout in milliseconds (default `300000`, i.e. 5 minutes); e.g. `qa timeout=600000` for a slow staging environment, or `qa timeout=60000` for fast-fail local iteration |
 | `all` | Standard suite (types + lint + tests, as with no argument) AND QA story validation |
 | `full` | The whole suite here: every suite's full command on this machine (`verify.js --local`, no `--scope`), never skipped by Skip-if-recent. Under the declaration's `localRuns` it is the only way to ask for the whole suite on this machine <!-- local-run: by-name --> |

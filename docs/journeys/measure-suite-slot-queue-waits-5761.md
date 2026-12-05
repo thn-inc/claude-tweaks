@@ -23,6 +23,7 @@ files:
   - It reads `<slot base>/waits/<YYYY-MM-DD>.jsonl`, the log every slot-taking `tools/run-tests.js` and `verify.js` run appends to (`queued`, `acquired`, `released` lines). The default window is the last 7 days; the log keeps 14.
   - One line per lane (`full`, `subset`, `quick`): runs that acquired a slot, then the wait median, 90th percentile (nearest rank), maximum and total.
   - `abandoned` counts runs that queued and never acquired whose pid is gone (killed while waiting); `waiting` counts the ones still alive.
+  - A quick run typed through `ct-test-run` that gave up waiting for a slot and started without one (#6629) logs an `unslotted` line instead of `acquired`; the lane line appends `, N unslotted` only when N is non-zero, and such a run counts as neither waiting nor abandoned.
   - The quick-replay line serves every logged subset and quick run through one arrival-order queue with the old subset lane's slot count (the highest subset `limit` seen, or 1) and reports what each quick run would have waited ("before") beside what it did wait ("after").
   - The two closing lines state the replay's limits: runs from checkouts or plugin builds without the wait log are missing and runs still holding a slot are left out, so "before" is a lower bound; and the replay keeps each run's logged arrival and hold time, so it is an estimate, not a rerun.
 - **Red flags:**
