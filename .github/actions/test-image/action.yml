@@ -1,0 +1,54 @@
+# The one definition of "compute the test image's hash, look it up in the Actions cache, and
+# build and save it on a miss". Two places use it, so the entry is the same one:
+#   - test.yml's build-image job, for a pull request (a cache entry is readable only from the
+#     ref that saved it, or from its base branch);
+#   - test-image.yml, which runs it on main so every pull request's lookup finds main's entry.
+# The caller checks out `tools` and `.github/actions` first (the hash reads tools/test-container/).
+name: Test image
+description: Hash tools/test-container/, and build and cache the image under test-image-{hash} on a cache miss.
+
+outputs:
+  hash:
+    description: Content hash of tools/test-container/, the cache key suffix.
+    value: ${{ steps.hash.outputs.hash }}
+
+runs:
+  using: composite
+  steps:
+    - name: Hash the image definition
+      id: hash
+      shell: bash
+      run: |
+        hash=$(node -e "console.log(require('./tools/test-container/image.js').contentHash('tools/test-container'))")
+        test -n "$hash" || { echo "::error::the image content hash came back empty"; exit 1; }
+        tag=$(node -e "console.log(require('./tools/test-container/image.js').ciTag(process.argv[1]))" "$hash")
+        test -n "$tag" || { echo "::error::the image tag came back empty"; exit 1; }
+        echo "hash=$hash" >> "$GITHUB_OUTPUT"
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+    # lookup-only: learns whether the entry exists and downloads nothing. The combined
+    # actions/cache@ is not used: with lookup-only its post-step saves nothing.
+    - name: Look the image up in the cache
+      id: cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ runner.temp }}/image.tar
+        key: test-image-${{ steps.hash.outputs.hash }}
+        lookup-only: true
+    - name: Build the image
+      if: steps.cache.outputs.cache-hit != 'true'
+      env:
+        TAG: ${{ steps.hash.outputs.tag }}
+      shell: bash
+      run: docker build -t "$TAG" tools/test-container
+    - name: Save the image to a file
+      if: steps.cache.outputs.cache-hit != 'true'
+      env:
+        TAG: ${{ steps.hash.outputs.tag }}
+      shell: bash
+      run: docker save -o "$RUNNER_TEMP/image.tar" "$TAG"
+    - name: Cache the image
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ runner.temp }}/image.tar
+        key: test-image-${{ steps.hash.outputs.hash }}

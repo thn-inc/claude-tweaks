@@ -13,8 +13,8 @@
 #
 # This is also main's only post-merge run of the full suite: test.yml runs on
 # pull requests only, and a red traced suite fails this run (the last step), so
-# a commit that breaks main shows red here. It installs zsh on the runner so the zsh cases
-# run rather than skip; test.yml gets zsh from the test image.
+# a commit that breaks main shows red here. It installs zsh on the runner so the zsh
+# cases run rather than skip; test.yml gets zsh from the test image.
 #
 # trace runs without --allow-dirty: a fresh checkout is clean, so a refusal
 # here means CI dirtied a tracked file, and that should fail visibly. trace

@@ -7,7 +7,9 @@
 # Each `shard` job runs one slice (`node tools/test-container.js run -- --shard <i>/<n>`,
 # partitioned by tools/test-durations.json in tools/run-tests.js) inside the image built from
 # tools/test-container/, on an ARM runner, and uploads its TAP output. The `build-image` job
-# builds that image once per run and caches it by the content hash of that directory. The `test` job
+# builds that image once per run and caches it by the content hash of that directory; a new
+# pull request finds main's entry there (saved by test-image.yml), since a cache entry is readable only
+# from the ref that saved it or its base branch. The `test` job
 # then prints all slices as one suite log with one summary (tools/merge-shard-logs.js) and is red
 # when any shard was. It keeps the job name `test` because .claude-tweaks/verify-scope.json's
 # `ci` source takes the suite's verdict from that one job's log (plugin/skills/test/ci-source.md).
@@ -23,41 +25,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Builds the test image once for all shards; a cache hit builds nothing. The build compiles git
-  # from source, hence the room on a cold cache.
+  # Builds the test image once for all shards; a cache hit builds nothing. The steps live in
+  # .github/actions/test-image, shared with test-image.yml (which saves main's entry). The build
+  # compiles git from source, hence the room on a cold cache.
   build-image:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     outputs:
-      hash: ${{ steps.hash.outputs.hash }}
+      hash: ${{ steps.image.outputs.hash }}
     steps:
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: tools
-      - name: Hash the image definition
-        id: hash
-        run: echo "hash=$(node -e "console.log(require('./tools/test-container/image.js').contentHash('tools/test-container'))")" >> "$GITHUB_OUTPUT"
-      # lookup-only: learns whether the entry exists and downloads nothing. The combined
-      # actions/cache@ is not used: with lookup-only its post-step saves nothing.
-      - name: Look the image up in the cache
-        id: cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/image.tar
-          key: test-image-${{ steps.hash.outputs.hash }}
-          lookup-only: true
-      - name: Build the image
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: docker build -t "$(node -e "console.log(require('./tools/test-container/image.js').ciTag(process.argv[1]))" "${{ steps.hash.outputs.hash }}")" tools/test-container
-      - name: Save the image to a file
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: docker save -o "$RUNNER_TEMP/image.tar" "$(node -e "console.log(require('./tools/test-container/image.js').ciTag(process.argv[1]))" "${{ steps.hash.outputs.hash }}")"
-      - name: Cache the image
-        if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ runner.temp }}/image.tar
-          key: test-image-${{ steps.hash.outputs.hash }}
+          sparse-checkout: |
+            tools
+            .github/actions
+      - name: Build and cache the image
+        id: image
+        uses: ./.github/actions/test-image
 
   shard:
     name: shard ${{ matrix.shard }}/${{ strategy.job-total }}
