@@ -238,7 +238,7 @@ const classifyIf = (text) => {
 
 // The job-level `if:` of `id` in `parsed`'s shape, or null.
 const ifOf = (parsed, id) => {
-  const j = parsed.shape.jobs.find((s) => s.id === id);
+  const j = shapeJob(parsed, id);
   return j && typeof j.if === 'string' ? j.if : null;
 };
 

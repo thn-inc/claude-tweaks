@@ -70,6 +70,7 @@ class UsageError extends Error {}
 
 const USAGE = 'usage: init-verify-scope.js --root <dir> [--write | --drift] [--apply <ci,localRuns,ciSkipped>] [--json]';
 const APPLY_KEYS = ['ci', 'localRuns', 'ciSkipped'];
+const CI_DEPENDENT_KEYS = ['localRuns', 'ciSkipped'];
 
 function parseApply(value) {
   if (value === undefined || value.startsWith('--')) throw new UsageError(`--apply requires a comma list of ${APPLY_KEYS.join(', ')}`);
@@ -216,7 +217,7 @@ function runDrift(root, targetPath, json, d) {
 
 // The keys of `named` that need a ci block the result does not have.
 function keysNeedingCi(named, hasCi) {
-  return hasCi ? [] : ['localRuns', 'ciSkipped'].filter((k) => named.has(k));
+  return hasCi ? [] : CI_DEPENDENT_KEYS.filter((k) => named.has(k));
 }
 
 function reportNeedsCi(keys, d) {
@@ -241,7 +242,7 @@ function applyToExisting(ctx, d) {
     if (nextCi !== undefined) next.ci = nextCi;
   }
   const absent = (k) => named.has(k) && raw[k] === undefined;
-  const needing = keysNeedingCi(new Set(['localRuns', 'ciSkipped'].filter(absent)), next.ci !== undefined);
+  const needing = keysNeedingCi(new Set(CI_DEPENDENT_KEYS.filter(absent)), next.ci !== undefined);
   if (needing.length) { reportNeedsCi(needing, d); return 1; }
   if (absent('localRuns')) { next.localRuns = 'on-request'; additions.push({ id: 'localRuns', line: 'added localRuns: "on-request"' }); }
   if (absent('ciSkipped')) { next.ciSkipped = 'not-needed'; additions.push({ id: 'ciSkipped', line: 'added ciSkipped: "not-needed"' }); }
@@ -378,7 +379,7 @@ function run(argv, deps = {}) {
       decl = composeStarter({
         workspace, apply: { ci: sources, localRuns: named.has('localRuns'), ciSkipped: named.has('ciSkipped') },
       });
-      applied = [...Object.keys(sources).map((s) => `ci.${s}`), ...['localRuns', 'ciSkipped'].filter((k) => named.has(k))];
+      applied = [...Object.keys(sources).map((s) => `ci.${s}`), ...CI_DEPENDENT_KEYS.filter((k) => named.has(k))];
     }
     const text = `${JSON.stringify(decl, null, 2)}\n`;
     const check = readDeclaration(targetPath, { readFileSync: () => text });
