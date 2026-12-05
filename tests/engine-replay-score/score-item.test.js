@@ -101,13 +101,13 @@ function fakeRunner(result = { outcome: 'passed', output: '' }) {
   return fn;
 }
 
-async function score({ fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD } = {}) {
+async function score({ fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD, deps = {} } = {}) {
   const dir = scratch || scratchDir('replay-score-scratch-');
   const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles };
   const r = await scoreItem({
     item, root: fx.root, scratch: dir, proc, card, models: MODELS,
     scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }),
-    deps: { launchWorker: launcher, runTestCommand: runner, now: NOW },
+    deps: { launchWorker: launcher, runTestCommand: runner, now: NOW, ...deps },
   });
   return { r, launcher, runner, scratch: dir, fx };
 }
@@ -137,6 +137,28 @@ test('the test command comes from the card at the base commit, else the current 
   assert.strictEqual(atBase.runner.calls[0].command, 'npm test');
   const none = await score({ fx: fixture({ card: null }) });
   assert.strictEqual(none.runner.calls[0].command, 'node --test current');
+});
+
+test("a card with tests.install: the replay's Test step runs the install and opens the package folders through the seams it was given, as the engine's does", async () => {
+  // The base commit's card gives only tests.affected (cardFor); the install comes from the card the harness is handed.
+  const card = { ...CARD, tests: { ...CARD.tests, install: 'npm ci' } };
+  const installer = fakeRunner();
+  const opened = [];
+  const openPackages = (outDir) => {
+    const dir = path.join(outDir, 'test-packages-fake');
+    opened.push({ outDir, closes: 0 });
+    return { dir, store: path.join(dir, 'store'), home: path.join(dir, 'home'), close() { opened[opened.length - 1].closes += 1; return null; } };
+  };
+  const { r, runner } = await score({ card, deps: { runInstallCommand: installer, openPackages } });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.testsFirstTime, true);
+  assert.strictEqual(installer.calls.length, 1);
+  assert.strictEqual(installer.calls[0].command, 'npm ci');
+  assert.deepStrictEqual(opened.map((o) => o.closes), [1]);
+  const home = path.join(opened[0].outDir, 'test-packages-fake', 'home');
+  assert.strictEqual(installer.calls[0].packages.home, home);
+  assert.strictEqual(runner.calls[0].packages.home, home);
+  assert.deepStrictEqual(fs.readdirSync(opened[0].outDir).filter((f) => f.startsWith('test-packages-')), [], 'no real package folder was made');
 });
 
 test("the workers' clone holds the base and its history only: no remote, no path to the checkout, no later commit", async () => {

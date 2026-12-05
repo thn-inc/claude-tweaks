@@ -81,9 +81,9 @@ function world(t, opts = {}) {
   sh(seed, 'push', 'origin', 'trunk');
 
   const w = {
-    root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], launches: [], testRuns: [],
+    root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], launches: [], testRuns: [], baseRuns: [],
     created: [], issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
-    reads: [], queue: [], testQueue: [], reviewQueue: [], reviewLaunches: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0,
+    reads: [], queue: [], testQueue: [], baseQueue: [], reviewQueue: [], reviewLaunches: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0,
     commentIds: 1000, commentsDown: false, commentReadsDown: false, commentNoId: false, userDown: false, pulls: new Map(), pullPatches: [], pullsDown: false,
     // Merge (#6386, Task 9): pull requests (w.pulls), workflow runs (w.runs: {id, event, status, conclusion, headSha, workflow?}),
     // their jobs (w.jobs: run id -> [{id, name, status, conclusion}]) and logs (w.logs: job id -> text), the issue's events
@@ -529,8 +529,12 @@ function world(t, opts = {}) {
     return { outcome, reason, detail: b.detail || null, block, tallyFile, outputFile };
   };
   w.testRunner = async (o) => {
-    const b = w.testQueue.shift() || {};
-    w.testRuns.push(o);
+    // A working copy whose HEAD is not a branch ref is detached at the base: a base run, with its own queue and record.
+    let head = 'ref:';
+    try { head = fs.readFileSync(path.join(o.workingCopy, '.git', 'HEAD'), 'utf8'); } catch { /* no readable HEAD: a branch run */ }
+    const isBase = !head.startsWith('ref:');
+    const b = (isBase ? w.baseQueue : w.testQueue).shift() || {};
+    (isBase ? w.baseRuns : w.testRuns).push(o);
     if (b.act) await b.act({ opts: o, w });
     if (b.hang) { b.onHang && b.onHang(); await new Promise(() => {}); }
     w.testDone = true;

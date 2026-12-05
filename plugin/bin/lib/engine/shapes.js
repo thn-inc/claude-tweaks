@@ -875,6 +875,8 @@ function validateProjectCard(card) {
       else if (typeof card[section][key] !== 'string') errors.push(`${section}.${key} must be a string`);
     }
   }
+  if (isObject(card.tests) && 'baseline' in card.tests && typeof card.tests.baseline !== 'string') errors.push('tests.baseline must be a string');
+  if (isObject(card.tests) && 'install' in card.tests && typeof card.tests.install !== 'string') errors.push('tests.install must be a string');
   for (const key of ['guarded', 'screens']) {
     if (key in card && !isStringArray(card[key])) errors.push(`${key} must be an array of strings`);
   }

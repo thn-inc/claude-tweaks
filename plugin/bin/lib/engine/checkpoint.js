@@ -74,6 +74,7 @@ const ADDITIVE = Object.freeze({
   guardedTouched: [orNull((v) => Array.isArray(v) && v.every(isStr)), 'null or an array of strings'],
   squashedByEngine: [orNull((v) => typeof v === 'boolean'), 'null or a boolean'],
   asking: [orNull((v) => isObject(v) && Number.isInteger(v.ask) && v.ask >= 1 && HELD_REASONS.includes(v.reason)), 'null or {ask, reason} with an integer ask of 1 or more and a held reason'],
+  baseRed: [orNull((v) => isObject(v) && isStr(v.base) && isStr(v.command)), 'null or {base, command} with a string base and command'],
 });
 
 function checkpointErrors(checkpoint) {

@@ -82,10 +82,44 @@
 //   visible with no sandbox and under this profile without its `(deny process-info*)`, refused with it and under the
 //   CLI's own sandbox, which carries the same denial. The kern.procargs denial alone did not stop it. The order
 //   matters: the denial comes before the allowance for the same sandbox.
+// - Dependencies (#6478). Measured 2026-12-04 on darwin arm64 with pnpm 9.15.0 switching to the pinned 12.21.0 and
+//   Node 26. Two candidates. B: open a package store the card names, read-only, to the test sandbox. Refused: pnpm >= 12
+//   writes its store's `index.db` and an operation lock (`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`) and three per-user
+//   folders in /tmp, and a writable shared store would let a test command alter packages that every project on the
+//   machine installs. A: an engine install step outside the test sandbox. Chosen. installProfile is the test profile
+//   plus what that step needs: a package store and package manager home that are per Test step
+//   (`<outDir>/test-packages-<hex>/{store,home}`, worker.js's `openPackages`), pnpm's three `/tmp/pnpm-*-<uid>`
+//   folders, and loopback to the registry proxy's port. The host list lives in the proxy, because Seatbelt filters only
+//   by address. Precedence, measured: an unfiltered allow appended after a filtered deny does not override it, so every
+//   added rule is a filtered `subpath` rule, and the token folder's denial is repeated as the last line so no write
+//   allowance re-opens it.
+//   Why per step, not one store and home in the engine folder. Measured 2026-12-04 with pnpm 12.21.0: a build script in
+//   the install sandbox can change what a later item installs or runs. (A) Altering a content-addressed file under the
+//   store's `v11/files/` was detected: pnpm refetched it. (B) Altering the same package's copy under the store's
+//   `v11/dir-clone-cache/` was not detected: a fresh clone's `node_modules` got the altered file. (C) Altering the
+//   pinned pnpm's own files under the package manager home (`.tools/pnpm/12.21.0/`) was not detected: pnpm does not
+//   verify its own copy, and every later install and test command runs it. So both are made per Test step and taken
+//   away after the test command, and the shared-store residual is closed. The cost: every dependency-backed Test
+//   step installs cold. Measured on Dispatch: 24 to 25 seconds per dependency-backed Test step, against 6 to 18
+//   seconds with a shared store.
+//   The store and home are writable to the install, and the test command later reads the home. Found at review,
+//   2026-12-04: a build script could remove the home and put a link in its place, and the test command, which
+//   resolved the home again after the install, would then read wherever the link pointed. So installProfile denies
+//   removing, renaming or creating the store, the home and the folders above them (`fixedPaths`), and the test command
+//   takes the home by the real path openPackages resolved before the install and refuses one that is no longer that
+//   folder (worker.js's `fixedPackagePath`).
+//   Residuals. The three /tmp lock folders are fixed whatever TMPDIR is set to, which is why they are opened rather
+//   than moved under the temporary directory. The install sandbox may create, remove and replace entries in them, links
+//   included, and every pnpm the user runs, unsandboxed, uses those same folders. What that does to the user's own pnpm
+//   beyond holding its locks (a denial of service) was not probed. On 2026-12-04 the folders held only empty `.lock`
+//   files (`pnpm-store-operation-locks-<uid>`), and `pnpm-dir-locks-<uid>` and `pnpm-modules-swaps-<uid>` were empty
+//   between operations. The registry serves whatever a lockfile names.
 // - The explicit denials of the CLI's profile (its 2.1.325 source) were compared one by one. Here too: `process-info*`,
 //   kern.procargs, the closed reads, the protected names at any depth, and the rename rules. Not
-//   applicable: the denials on the CLI's proxy ports (no network rule here), its credential denials nested in a read
-//   path (no such list here), and those keeping a closed directory inside a writable one in place (refused here).
+//   applicable: the denials on the CLI's proxy ports (the test profile has no network rule; the install profile's only
+//   network rule is outbound to the proxy port on localhost, and under `(deny default)` bind stays denied), its
+//   credential denials nested in a read path (no such list here), and those keeping a closed directory inside a
+//   writable one in place (refused here).
 
 const path = require('node:path');
 const { isAncestorOrSelf } = require('../path-guard');
@@ -259,8 +293,24 @@ function workerEnv(parentEnv, { commandOutput }) {
   return { ...pick(parentEnv, WORKER_ENV), BASH_MAX_OUTPUT_LENGTH: String(commandOutput) };
 }
 
-function testEnv(parentEnv, { tmpDir }) {
-  return { ...pick(parentEnv, TEST_ENV), HOME: path.join(tmpDir, 'home'), TMPDIR: tmpDir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+function testEnv(parentEnv, { tmpDir, packageHome }) {
+  const env = { ...pick(parentEnv, TEST_ENV), HOME: path.join(tmpDir, 'home'), TMPDIR: tmpDir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  return packageHome === undefined ? env : { ...env, PNPM_HOME: packageHome };
+}
+
+// The install step's environment: the test environment, the Test step's per-run package store and home, and the proxy.
+function installEnv(parentEnv, { tmpDir, packageHome, packageStore, proxyUrl }) {
+  return {
+    ...testEnv(parentEnv, { tmpDir }), PNPM_HOME: packageHome, pnpm_config_store_dir: packageStore,
+    HTTPS_PROXY: proxyUrl, https_proxy: proxyUrl, HTTP_PROXY: proxyUrl, http_proxy: proxyUrl,
+  };
+}
+
+// pnpm's per-user folders in /tmp: inside a closed root, and none of them holds one.
+const PNPM_TMP_FOLDERS = Object.freeze(['pnpm-store-operation-locks', 'pnpm-dir-locks', 'pnpm-modules-swaps']);
+function pnpmTmpFolders(uid) {
+  if (!Number.isInteger(uid) || uid < 0) throw new TypeError('uid must be a non-negative integer, got ' + String(uid));
+  return PNPM_TMP_FOLDERS.map((name) => `/private/tmp/${name}-${uid}`);
 }
 
 const filters = (kind, paths) => paths.map((p) => `(${kind} ${JSON.stringify(p)})`).join(' ');
@@ -318,6 +368,42 @@ function seatbeltProfile({ workingCopy, tmpDir, home, readPaths = [], tokensDirs
     `(deny file-write* (regex ${anyDepth(workingCopy, PROTECTED_NAMES, '(/.*)?')}))`,
     `(deny file-write-unlink file-write-create (regex ${anyDepth(workingCopy, PROTECTED_PARENTS, '')}))`,
     `(deny file-write-unlink file-write-create ${filters('literal', [...new Set([workingCopy, tmpDir].flatMap((p) => [p, ...ancestorsOf(p)]))])})`,
+  ].join('\n');
+}
+
+// The Seatbelt profile of the install step (#6478): the test profile, then write access to the Test step's per-run package
+// store and home and pnpm's /tmp folders, then a denial to remove, rename or create the `fixedPaths` themselves or a folder
+// above them, then loopback to the registry proxy's port, then the token folder's denial again, last, so no write allowance
+// re-opens it. Every rule is a filtered one: an unfiltered allow after a filtered deny does not override it (measured). The
+// host list lives in the proxy, because Seatbelt filters only by address.
+// `fixedPaths` are the write paths a later run reads by their path: the package store and home. Writing inside them is the
+// install's job, but a build script that swapped one for a link would have the test command's profile, which allows reading
+// the home by its real path, read wherever the link points; the base profile guards the working copy and tmpDir the same way.
+// pnpm's /tmp folders are not fixed: pnpm may have to create them.
+function installProfile({ workingCopy, tmpDir, home, readPaths = [], tokensDirs, writePaths, fixedPaths, proxyPort }) {
+  const base = seatbeltProfile({ workingCopy, tmpDir, home, readPaths, tokensDirs });
+  const homes = Array.isArray(home) ? home : [home];
+  assertPaths(writePaths, 'writePaths');
+  if (writePaths.length === 0) throw new TypeError('writePaths must name at least one folder');
+  assertNotHome(writePaths, { homes, realpath: (p) => p });
+  for (const p of writePaths) {
+    if (reopens(p, CLOSED_ROOTS)) throw new TypeError('the write path ' + JSON.stringify(p) + ' would re-open a closed directory');
+    if (holds(p, workingCopy) || holds(workingCopy, p)) throw new TypeError('the write path ' + JSON.stringify(p) + ' holds or lies in the working copy');
+    if (holds(p, tmpDir)) throw new TypeError('the write path ' + JSON.stringify(p) + ' holds the temporary directory');
+    const token = tokensDirs.find((t) => holds(p, t));
+    if (token !== undefined) throw new TypeError('the write path ' + JSON.stringify(p) + ' holds the token folder ' + JSON.stringify(token));
+  }
+  assertPaths(fixedPaths, 'fixedPaths');
+  if (fixedPaths.length === 0) throw new TypeError('fixedPaths must name at least one folder');
+  const loose = fixedPaths.find((p) => !writePaths.includes(p));
+  if (loose !== undefined) throw new TypeError('the fixed path ' + JSON.stringify(loose) + ' is not one of the write paths');
+  if (!Number.isInteger(proxyPort) || proxyPort < 1 || proxyPort > 65535) throw new TypeError('proxyPort must be an integer in 1..65535, got ' + String(proxyPort));
+  return [
+    base,
+    `(allow file-read* file-write* ${filters('subpath', writePaths)})`,
+    `(deny file-write-unlink file-write-create ${filters('literal', [...new Set(fixedPaths.flatMap((p) => [p, ...ancestorsOf(p)]))])})`,
+    `(allow network-outbound (remote ip "localhost:${proxyPort}"))`,
+    `(deny file-read* file-write* ${filters('subpath', tokensDirs)})`,
   ].join('\n');
 }
 
@@ -389,4 +475,5 @@ function toolchainRoots(command, { lookup, realpath, firstLine, isExecutable, ho
 module.exports = {
   PROBED_PLATFORMS, SANDBOX_EXEC, TEST_ENV, pick, workerSettings, workerArgs, workerEnv, testEnv,
   seatbeltProfile, assertPath, assertNotHome, assertCommand, toolchainRoots,
+  PNPM_TMP_FOLDERS, pnpmTmpFolders, installProfile, installEnv,
 };
