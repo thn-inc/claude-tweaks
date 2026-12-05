@@ -590,6 +590,48 @@ test('AC2.2, AC2.3: one CI job answers types and lint — report records used: t
   assert.strictEqual(callLines(calls).filter((l) => /actions\/jobs\/98\/logs/.test(l)).length, 1, 'the static job is read once');
 });
 
+const sharedStaticDecl = (typesMarker, lintMarker, extra = {}) => ({
+  checks: { tests: 'npm test', types: markerCommand(typesMarker), lint: markerCommand(lintMarker) },
+  ci: { types: ciOf('static'), lint: ciOf('static') },
+  ...extra,
+});
+
+test('a red CI job shared by types and lint fails both from the one read — neither runs or retries here (#6656)', { skip: SKIP }, async () => {
+  const typesMarker = path.join(tmpDir(), 'types-ran');
+  const lintMarker = path.join(tmpDir(), 'lint-ran');
+  const r = repoWith({ ci: false, declExtra: sharedStaticDecl(typesMarker, lintMarker) });
+  const { env, calls } = fakeGhEnv('red', ciLogOf(r, ['tests/env.test.js']), { FAKE_GH_JOBS: 'static', FAKE_GH_GREEN: '', FAKE_GH_LOG: 'plain' });
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(path.join(tmpDir(), 'tests-m'))], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 1, res.stdout + res.stderr);
+  for (const name of ['types', 'lint']) assert.strictEqual(reportOf(r).ci.find((c) => c.suite === name).used, true, name);
+  assert.ok(!fs.existsSync(typesMarker) && !fs.existsSync(lintMarker), 'neither check ran here');
+  assert.strictEqual(callLines(calls).filter((l) => /actions\/jobs\/98\/logs/.test(l)).length, 1, 'the static job is read once');
+});
+
+test('an unanswered CI job shared by types and lint: both fall back alike and run here; under on-request exit 3 and the second is not-consulted (#6656)', { skip: SKIP }, async () => {
+  const typesMarker = path.join(tmpDir(), 'types-ran');
+  const lintMarker = path.join(tmpDir(), 'lint-ran');
+  const r = repoWith({ ci: false, declExtra: sharedStaticDecl(typesMarker, lintMarker) });
+  const { env } = fakeGhEnv('nopr', '');
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(path.join(tmpDir(), 'tests-m'))], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  const [types, lint] = ['types', 'lint'].map((n) => reportOf(r).ci.find((c) => c.suite === n));
+  assert.strictEqual(types.used, false);
+  assert.ok(types.fallback && types.fallback === lint.fallback, `same reason: ${types.fallback} / ${lint.fallback}`);
+  assert.ok(fs.existsSync(typesMarker) && fs.existsSync(lintMarker), 'both ran here');
+
+  const typesM2 = path.join(tmpDir(), 'types-ran2');
+  const lintM2 = path.join(tmpDir(), 'lint-ran2');
+  const r2 = repoWith({ ci: false, declExtra: sharedStaticDecl(typesM2, lintM2, KEY) });
+  const runDir = ciRunDir(r2);
+  const res2 = await runCli(['--run', runDir, ...SCOPE(r2), '--cmd', localMarkerCmd(path.join(tmpDir(), 'tests-m2'))], { cwd: r2.repo, env: fakeGhEnv('nopr', '').env });
+  assert.strictEqual(res2.code, 3, res2.stdout + res2.stderr);
+  assert.match(res2.stderr.split('\n')[0], new RegExp(`no verdict yet for suite "types" — CI could not answer \\(${types.fallback}\\)`));
+  const [ev] = eventsOf(runDir).filter((e) => e.type === 'verify');
+  assert.deepStrictEqual(ev.ci.map((c) => [c.suite, c.fallback]), [['types', types.fallback], ['lint', 'not-consulted']]);
+  assert.ok(!fs.existsSync(typesM2) && !fs.existsSync(lintM2), 'neither ran here');
+});
+
 test('under the key a stale baseline worktree warning is printed after the no-verdict lines, never before (#5369)', { skip: SKIP }, async () => {
   const r = repoWith({ declExtra: KEY });
   const { env } = fakeGhEnv('unpushed', '');
