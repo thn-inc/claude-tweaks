@@ -65,6 +65,7 @@ const USAGE = 'usage: node tools/engine-identity-proof.js {owner/name} [--person
 const HUB_HOST = 'github.com';
 const STATE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ state } } }';
 const OWN_ACTS = 'the engine knows its own acts';
+const PLAN_NOTE = 'the plan allows no rulesets on this repository';
 const ownLine = (rest) => `  ${OWN_ACTS}            ${rest}`; // the storyboard's own line: its words start at a fixed column
 
 const enc = encodeURIComponent;
@@ -137,7 +138,8 @@ function newCtx(deps, github, slug, dir) {
   // One step of a group: counted, and a failure ends the group. `answered`: a 404 is GitHub's answer, not a refusal, and counts ok.
   // `answered404`: a 404 is likewise an answer, but proves nothing, so it is counted apart (never ok) and printed as such; a string
   // is the reason printed beside it.
-  c.step = async (call, fn, { answered = false, answered404 = null } = {}) => {
+  // `answeredPlan` (#6619): the plan's refusal of the rules reads on a private repository is counted apart the same way.
+  c.step = async (call, fn, { answered = false, answered404 = null, answeredPlan = null } = {}) => {
     const g = c.group;
     g.made++;
     try {
@@ -152,6 +154,16 @@ function newCtx(deps, github, slug, dir) {
         if (typeof answered404 === 'string') g.notes.push(answered404);
         return null;
       }
+      if (answeredPlan !== null) {
+        let allowed = false;
+        // a failed visibility read is the step's failure, reported under its own call name rather than the rules read's 403
+        try { allowed = pulls.planAllowsNoRules(c.github, c.slug, err); } catch (readErr) { err = readErr; call = 'read the repository'; }
+        if (allowed) {
+          g.nPlan++;
+          if (!g.notes.includes(answeredPlan)) g.notes.push(answeredPlan);
+          return null;
+        }
+      }
       g.failure = c.fail(call, err);
       throw new Stop();
     }
@@ -164,6 +176,14 @@ function newCtx(deps, github, slug, dir) {
 }
 
 const stepLine = (title, rest) => `  ${title.length >= PAD ? `${title}  ` : title.padEnd(PAD)}${rest}`;
+// The counts of a group that did not fail: `ok/made ok`, then the answers that proved nothing, then their notes.
+function groupCounts(g) {
+  let text = `${g.ok}/${g.made} ok`;
+  if (g.n404) text += `, ${g.n404} answered 404`;
+  if (g.nPlan) text += `, ${g.nPlan} answered 403`;
+  if ((g.n404 || g.nPlan) && g.notes.length) text += ` (${g.notes.join('; ')})`;
+  return text;
+}
 
 // A git call of the clone with no remote, and one that reaches it (its pick of the token, and the client told how it went).
 function localGit(c, workDir, args) {
@@ -363,10 +383,11 @@ const GROUPS = [
       const { github, slug } = c;
       const base = c.need('the default branch', c.v.base);
       await c.step('read a branch', () => pulls.branchProtected(github, slug, base));
-      const rules = await c.step('read the rules of a branch', () => pulls.branchRules(github, slug, base));
-      const set = rules.find((r) => r.rulesetId !== null);
-      // with no ruleset on the branch the call is still made, on a stand-in id; its 404 is an answer that proves nothing
-      await c.step('read a ruleset', () => pulls.rulesetBypass(github, slug, set ? set.rulesetId : 1), set ? {} : { answered404: 'no ruleset on the default branch' });
+      const rules = await c.step('read the rules of a branch', () => pulls.branchRules(github, slug, base), { answeredPlan: PLAN_NOTE });
+      const set = (rules || []).find((r) => r.rulesetId !== null);
+      // with no ruleset on the branch the call is still made, on a stand-in id; its 404 is an answer that proves nothing,
+      // and on a private repository whose plan has no rulesets the same read gets the plan's 403, counted apart as well
+      await c.step('read a ruleset', () => pulls.rulesetBypass(github, slug, set ? set.rulesetId : 1), set ? {} : { answered404: 'no ruleset on the default branch', answeredPlan: PLAN_NOTE });
     },
   },
   {
@@ -607,7 +628,7 @@ async function run(argv, given = {}) {
   c.root = ownRoot ? fs.mkdtempSync(path.join(os.tmpdir(), 'engine-identity-proof-')) : deps.workspaceRoot;
   try {
     for (const group of GROUPS) {
-      c.group = { made: 0, ok: 0, n404: 0, notes: [], failure: null };
+      c.group = { made: 0, ok: 0, n404: 0, nPlan: 0, notes: [], failure: null };
       let skipped = null;
       if (deps.signal.interrupted) { c.interrupted = true; break; }
       try { await group.run(c); } catch (err) {
@@ -616,7 +637,7 @@ async function run(argv, given = {}) {
         else if (!(err instanceof Stop)) c.group.failure = c.fail(group.title, err);
       }
       const g = c.group;
-      say(stepLine(group.title, g.failure ? `FAILED: ${g.failure.call}: ${g.failure.text}` : skipped ? `skipped: it needs ${skipped}` : `${g.ok}/${g.made} ok${g.n404 ? `, ${g.n404} answered 404${g.notes.length ? ` (${g.notes.join('; ')})` : ''}` : ''}`));
+      say(stepLine(group.title, g.failure ? `FAILED: ${g.failure.call}: ${g.failure.text}` : skipped ? `skipped: it needs ${skipped}` : groupCounts(g)));
     }
     if (!c.interrupted) await ownActs(c);
     if (!c.interrupted && c.failures.length === 0) {

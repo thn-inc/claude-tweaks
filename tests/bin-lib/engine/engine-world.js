@@ -29,6 +29,8 @@ const SKILL_DOC = 'docs/workers/skill-text.md';
 const PROJECT_CARD = readText(path.join(ENGINE, 'examples', 'project-card.yml'));
 const ok = (stdout = '') => ({ code: 0, signal: null, stdout, stderr: '', error: null });
 const bad = (stderr, code = 1) => ({ code, signal: null, stdout: '', stderr, error: `exited with ${code}` });
+// GitHub's refusal of the rules reads on a private repository whose owner's plan has no rulesets (#6619)
+const PLAN_BAD = 'gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)';
 
 const hermetic = (home) => ({ PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
 
@@ -174,7 +176,8 @@ function world(t, opts = {}) {
       }
       if (method !== 'GET') w.writes.push({ method, path: p, fields });
       let m = /^repos\/([^/]+\/[^/]+)$/.exec(p);
-      if (m) return ok('trunk\n');
+      if (m && w.privateFails === true && a.includes('.private')) return bad('gh: Server Error (HTTP 502)');
+      if (m) return ok(a.includes('.private') ? `${w.private === true}\n` : 'trunk\n');
       m = /^repos\/[^/]+\/[^/]+\/contents\/(claims\/issue-\d+\.json)(?:\?.*)?$/.exec(p);
       if (m) {
         const blob = w.blobs.get(m[1]);
@@ -359,6 +362,7 @@ function world(t, opts = {}) {
       // the remote is a 404) and a ruleset's bypass (w.bypass: ruleset id -> current_user_can_bypass)
       if (p.startsWith('installation/repositories')) return lineList((w.visible || [SLUG]).map((full_name) => ({ full_name })));
       m = /^repos\/[^/]+\/[^/]+\/rules\/branches\/([^?]+)(?:\?.*)?$/.exec(p);
+      if (m && w.planRules === true) return bad(PLAN_BAD);
       if (m) return lineList((w.branchRules || {})[decodeURIComponent(m[1])] || []);
       m = /^repos\/[^/]+\/[^/]+\/branches\/([^?]+)$/.exec(p);
       if (m) {
@@ -366,6 +370,7 @@ function world(t, opts = {}) {
         return remoteSha(branch) ? ok(JSON.stringify({ name: branch, protected: (w.protectedBranches || []).includes(branch) })) : bad('gh: Branch not found (HTTP 404)');
       }
       m = /^repos\/[^/]+\/[^/]+\/rulesets\/(\d+)$/.exec(p);
+      if (m && w.planRules === true) return bad(PLAN_BAD);
       if (m) { const v = (w.bypass || {})[m[1]]; return v === undefined ? bad('gh: Not Found (HTTP 404)') : ok(JSON.stringify({ id: Number(m[1]), current_user_can_bypass: v })); }
       // Issues filed by the engine (#6385): list, create, and the search that reaches past the list's newest 100.
       if (p.startsWith('search/issues')) {

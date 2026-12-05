@@ -42,8 +42,10 @@ files:
   - A rule that refuses the engine and whose ruleset does not let the engine's login bypass it gives `FAILED: {why}.` with `Add the Dispatch app to the rule's bypass list, or leave engine: off on the repository's card.`
   - A rule the check cannot judge, or a branch GitHub calls protected whose older-style protection needs administration to read, gives `not proven:` rather than `ok`.
   - On a keychain identity whose login has admin rights, `reads a commenter's permission` says so: the loop does not run under such a token.
+  - On a private repository whose owner's plan has no rulesets, GitHub refuses the rules read with a 403 naming the upgrade. Both lines then read `the plan allows no rulesets on this repository` and `ok`, since no rule there can refuse the engine; a protected branch still gives `not proven:`.
 - **Red flags:**
-  - `ok` on a branch whose rules the check could not read.
+  - `ok` on a branch whose rules the check could not read, except for the plan's own 403 on a private repository.
+  - The plan wording on a public repository, or on a 403 with any other message: those stay `could not be read: GitHub answered HTTP 403`.
   - A bypass the engine's login does not actually have counted as one.
 
 ### 3. Read the token line — `a test command cannot read the token`
@@ -81,3 +83,4 @@ files:
 
 ## Origin
 - Created during the build of #6458 (run `2026-12-03T041704-spec-6458`), which added the identity block to `engine check`, denied reads of the engine's token folder to a worker's commands and to a test command, and made the loop refuse a machine where a test command could read the token.
+- Updated during the build of #6619 (run `2026-12-05T053448-spec-6619`): a private repository whose plan has no rulesets passes both `may` lines instead of failing on the rules read GitHub refuses.
