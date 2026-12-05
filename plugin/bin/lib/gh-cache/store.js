@@ -2,9 +2,9 @@
 // gh read caching (#6658). One JSON file per entry under
 // `{cacheDir}/{kind}/{sha256(key)}.json`, written atomically through
 // json-store.writeJsonFile, owner-only (0700 directories, 0600 entries), so a
-// reader never sees a torn file; a missing,
-// unreadable or corrupt file reads as a miss (null). Each kind's directory is
-// pruned to MAX_ENTRIES[kind] after a write, oldest mtime first.
+// reader never sees a torn file; a missing, unreadable or corrupt file reads as
+// a miss (null). Each kind's directory is pruned to MAX_ENTRIES[kind] after a
+// write, oldest mtime first.
 //
 // The store location follows repo-info-cache.js's storePath/storeBypassed
 // precedent: CT_GH_CACHE_DIR set to an absolute path is the store; any other

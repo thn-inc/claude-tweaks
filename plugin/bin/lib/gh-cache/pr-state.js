@@ -43,11 +43,11 @@ function splitRepo(repo) {
   return { host, owner, name };
 }
 
-const repoBase = (repo) => {
+function repoBase(repo) {
   if (repo === undefined || repo === null) return 'repos/{owner}/{repo}';
   const { owner, name } = splitRepo(repo);
   return `repos/${owner}/${name}`;
-};
+}
 
 function requireSha(sha) {
   if (typeof sha !== 'string' || !SHA.test(sha)) throw new Error(`not a 40-hex commit sha: ${String(sha).slice(0, 80)}`);
@@ -61,6 +61,12 @@ function readObject(getter, run, apiPath) {
 
 const upper = (v) => String(v || '').toUpperCase();
 
+function mergeableStatus(mergeable) {
+  if (mergeable === true) return 'MERGEABLE';
+  if (mergeable === false) return 'CONFLICTING';
+  return 'UNKNOWN';
+}
+
 function readPullRest({ getter, run, pr, repo }) {
   if (!Number.isInteger(pr) || pr <= 0) throw new Error(`PR number must be a positive integer, got: ${String(pr).slice(0, 80)}`);
   const p = readObject(getter, run, `${repoBase(repo)}/pulls/${pr}`);
@@ -68,7 +74,7 @@ function readPullRest({ getter, run, pr, repo }) {
   return {
     state: p.merged === true ? 'MERGED' : upper(p.state),
     mergeStateStatus: upper(p.mergeable_state || 'unknown'),
-    mergeable: p.mergeable === true ? 'MERGEABLE' : p.mergeable === false ? 'CONFLICTING' : 'UNKNOWN',
+    mergeable: mergeableStatus(p.mergeable),
     headRefOid: (p.head && p.head.sha) ?? null,
     baseRefName: (p.base && p.base.ref) ?? null,
     createdAt: p.created_at ?? null,

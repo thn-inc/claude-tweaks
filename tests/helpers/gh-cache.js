@@ -10,24 +10,27 @@
 // the prior value is restored when the test ends. Child processes the test
 // spawns inherit it through process.env.
 function isolateGhCache(t) {
+  const restore = switchCacheOff();
+  t.after(restore);
+}
+
+// Sets CT_GH_CACHE_DIR=off and returns the function that restores the prior value.
+function switchCacheOff() {
   const prior = process.env.CT_GH_CACHE_DIR;
   process.env.CT_GH_CACHE_DIR = 'off';
-  t.after(() => {
+  return function restore() {
     if (prior === undefined) delete process.env.CT_GH_CACHE_DIR;
     else process.env.CT_GH_CACHE_DIR = prior;
-  });
+  };
 }
 
 // The same switch for a whole file: a before/after hook pair, for a suite whose tests nearly all
 // reach a migrated read (or whose helper builds the deps). Call once at the top level of the file.
 function isolateGhCacheForFile() {
   const { before, after } = require('node:test');
-  let prior;
-  before(() => { prior = process.env.CT_GH_CACHE_DIR; process.env.CT_GH_CACHE_DIR = 'off'; });
-  after(() => {
-    if (prior === undefined) delete process.env.CT_GH_CACHE_DIR;
-    else process.env.CT_GH_CACHE_DIR = prior;
-  });
+  let restore;
+  before(() => { restore = switchCacheOff(); });
+  after(() => restore());
 }
 
 module.exports = { isolateGhCache, isolateGhCacheForFile };

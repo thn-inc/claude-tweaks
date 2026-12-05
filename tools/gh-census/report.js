@@ -194,9 +194,10 @@ function parseArgs(argv) {
       const v = argv[i + 1];
       if (v === undefined || v.startsWith('--')) return { error: `${a} needs a value` };
       i += 1;
-      if (a === '--session') sawSession = true;
-      if (a === '--session') opts.sessions.push(...v.split(',').filter(Boolean));
-      else {
+      if (a === '--session') {
+        sawSession = true;
+        opts.sessions.push(...v.split(',').filter(Boolean));
+      } else {
         if (Number.isNaN(Date.parse(v))) return { error: `${a} is not a date: ${v}` };
         opts[a.slice(2)] = v;
       }

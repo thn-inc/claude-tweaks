@@ -95,7 +95,13 @@ function splitResponse(stdout) {
   const lf = text.indexOf('\n\n');
   let cut = -1;
   let sep = 0;
-  if (crlf !== -1 && (lf === -1 || crlf < lf)) { cut = crlf; sep = 4; } else if (lf !== -1) { cut = lf; sep = 2; }
+  if (crlf !== -1 && (lf === -1 || crlf < lf)) {
+    cut = crlf;
+    sep = 4;
+  } else if (lf !== -1) {
+    cut = lf;
+    sep = 2;
+  }
   const head = cut === -1 ? text : text.slice(0, cut);
   const body = cut === -1 ? '' : text.slice(cut + sep);
   const lines = head.split(/\r?\n/);
