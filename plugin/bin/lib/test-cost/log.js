@@ -19,6 +19,10 @@ function dayOf(isoString) {
   return String(isoString).slice(0, 10);
 }
 
+function nul(v) {
+  return v === undefined ? null : v;
+}
+
 function dayMs(day) {
   return Date.parse(`${day}T00:00:00.000Z`);
 }
@@ -60,18 +64,19 @@ function appendRunLine(commonDir, entry, opts) {
       tool: src.tool,
       event: src.event,
       worktree: o.worktree,
-      check: src.check,
+      check: nul(src.check),
       command,
-      wallMs: src.wallMs,
-      cpuUserMs: src.cpuUserMs,
-      cpuSystemMs: src.cpuSystemMs,
-      processStarts: src.processStarts === undefined ? null : src.processStarts,
-      exitCode: src.exitCode === undefined ? null : src.exitCode,
+      wallMs: nul(src.wallMs),
+      cpuUserMs: nul(src.cpuUserMs),
+      cpuSystemMs: nul(src.cpuSystemMs),
+      processStarts: nul(src.processStarts),
+      exitCode: nul(src.exitCode),
     }) + '\n';
-    const cut = typeof src.command === 'string' ? src.command.slice(0, COMMAND_CUT) : (src.command === undefined ? null : src.command);
+    const cut = typeof src.command === 'string' ? src.command.slice(0, COMMAND_CUT) : nul(src.command);
+    // "Under 4 KB": a line of MAX_LINE_BYTES or more (newline included) is too big.
     let line = build(cut);
-    if (Buffer.byteLength(line) > MAX_LINE_BYTES) line = build(null);
-    if (Buffer.byteLength(line) > MAX_LINE_BYTES) return { written: false, reason: 'oversize' };
+    if (Buffer.byteLength(line) >= MAX_LINE_BYTES) line = build(null);
+    if (Buffer.byteLength(line) >= MAX_LINE_BYTES) return { written: false, reason: 'oversize' };
 
     const dir = path.join(commonDir, LOG_DIR);
     const day = dayOf(at);
@@ -95,6 +100,11 @@ function appendRunLine(commonDir, entry, opts) {
 function readLines(commonDir, opts) {
   const o = opts || {};
   const impl = o.fsImpl || fs;
+  for (const k of ['from', 'to']) {
+    if (typeof o[k] !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(o[k])) {
+      throw new TypeError(`readLines: ${k} must be a YYYY-MM-DD string`);
+    }
+  }
   if (commonDir === null || commonDir === undefined) return [];
   const dir = path.join(commonDir, LOG_DIR);
   let names;

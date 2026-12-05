@@ -62,13 +62,62 @@ test('a 10,000-char command is cut to 300 chars and the line is under 4096 bytes
   assert.ok(Buffer.byteLength(text) < 4096);
 });
 
-test('an over-size line drops command to null before giving up', () => {
+// Bytes of the written line (with newline) for a given entry and worktree.
+function lineBytes(over, worktree) {
   const { dir, logDir } = tmpCommon();
-  const r = appendRunLine(dir, entry({ command: 'x'.repeat(300) }), { now: NOW, worktree: 'w'.repeat(3900) });
+  const r = appendRunLine(dir, entry(over), { now: NOW, worktree });
+  if (!r.written) return null;
+  return Buffer.byteLength(fs.readFileSync(path.join(logDir, '2026-12-05.jsonl'), 'utf8'));
+}
+
+test('an over-size line drops command to null before giving up', () => {
+  const nullBase = lineBytes({ command: null }, '');
+  const worktree = 'w'.repeat(MAX_LINE_BYTES - nullBase - 50);
+  // The full 300-char command would push this worktree over the cap...
+  assert.ok(nullBase + worktree.length + 300 >= MAX_LINE_BYTES);
+  const { dir, logDir } = tmpCommon();
+  const r = appendRunLine(dir, entry({ command: 'x'.repeat(300) }), { now: NOW, worktree });
   assert.deepEqual(r, { written: true });
   const text = fs.readFileSync(path.join(logDir, '2026-12-05.jsonl'), 'utf8');
   assert.equal(JSON.parse(text).command, null);
-  assert.ok(Buffer.byteLength(text) <= 4096);
+  assert.ok(Buffer.byteLength(text) < 4096);
+});
+
+test('a line of exactly 4096 bytes is rejected as oversize; 4095 is written', () => {
+  const base = lineBytes({ command: null }, '');
+  const exact = appendRunLine(tmpCommon().dir, entry({ command: null }), { now: NOW, worktree: 'w'.repeat(MAX_LINE_BYTES - base) });
+  assert.deepEqual(exact, { written: false, reason: 'oversize' });
+  assert.equal(lineBytes({ command: null }, 'w'.repeat(MAX_LINE_BYTES - base - 1)), 4095);
+});
+
+test('a line that would be exactly 4096 bytes with its command drops the command and is written', () => {
+  const full = lineBytes({ command: 'x'.repeat(300) }, '');
+  const { dir, logDir } = tmpCommon();
+  const r = appendRunLine(dir, entry({ command: 'x'.repeat(300) }), { now: NOW, worktree: 'w'.repeat(MAX_LINE_BYTES - full) });
+  assert.deepEqual(r, { written: true });
+  const text = fs.readFileSync(path.join(logDir, '2026-12-05.jsonl'), 'utf8');
+  assert.equal(JSON.parse(text).command, null);
+  assert.ok(Buffer.byteLength(text) < 4096);
+});
+
+test('an entry omitting check, wallMs, cpuUserMs and cpuSystemMs writes those keys as null', () => {
+  const { dir, logDir } = tmpCommon();
+  const e = entry();
+  delete e.check; delete e.wallMs; delete e.cpuUserMs; delete e.cpuSystemMs; delete e.command;
+  appendRunLine(dir, e, { now: NOW, worktree: '/w' });
+  const obj = JSON.parse(fs.readFileSync(path.join(logDir, '2026-12-05.jsonl'), 'utf8'));
+  for (const k of ['check', 'command', 'wallMs', 'cpuUserMs', 'cpuSystemMs', 'processStarts']) {
+    assert.ok(Object.prototype.hasOwnProperty.call(obj, k), k);
+    assert.equal(obj[k], null, k);
+  }
+});
+
+test('readLines throws a TypeError when from or to is not a YYYY-MM-DD string', () => {
+  const { dir } = tmpCommon();
+  assert.throws(() => readLines(dir, { to: '2026-12-31' }), TypeError);
+  assert.throws(() => readLines(dir, { from: '2026-01-01' }), TypeError);
+  assert.throws(() => readLines(dir, { from: '2026-1-1', to: '2026-12-31' }), TypeError);
+  assert.throws(() => readLines(dir, { from: '2026-01-01', to: 20261231 }), TypeError);
 });
 
 test('a worktree too long even with command null returns oversize and appends nothing', () => {
@@ -92,7 +141,7 @@ test('an unwritable common dir returns written:false without throwing', () => {
   assert.equal(typeof r.reason, 'string');
 });
 
-test('AC5.1: starting a new day file deletes day files 31 days old, keeps 29 and exactly 30', () => {
+test("AC5.1: starting a new day's file deletes a day file dated 31 days earlier and keeps one dated 29 days earlier", () => {
   const { dir, logDir } = tmpCommon();
   fs.mkdirSync(logDir, { recursive: true });
   for (const n of ['2026-11-04.jsonl', '2026-11-04.notice', '2026-11-05.jsonl', '2026-11-05.notice', '2026-11-06.jsonl', 'README']) {
