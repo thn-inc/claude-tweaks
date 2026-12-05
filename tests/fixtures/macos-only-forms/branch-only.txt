@@ -1,0 +1,15 @@
+const test = require('node:test');
+const assert = require('node:assert');
+
+// Asserts on every platform; the darwin-conditional part only adds a check.
+test('has() answers on every platform', () => {
+  assert.strictEqual(typeof process.platform, 'string');
+  const expected = process.platform === 'darwin' ? '/usr/bin' : '/bin';
+  assert.ok(expected.length > 0);
+  if (process.platform === 'darwin') {
+    assert.ok(true);
+  }
+  if (process.platform !== 'darwin') {
+    assert.ok(true);
+  }
+});

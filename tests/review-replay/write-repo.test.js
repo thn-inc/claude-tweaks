@@ -128,3 +128,17 @@ test('writeRepo copes with a base whose tree is empty after the pipelines exclus
   assert.equal(out('ls-tree', '-r', '--name-only', r.base), '');
   assert.equal(out('diff', '--name-only', `${r.base}...${r.head}`), 'src/a.js');
 });
+
+// bsdtar can exit 0 before reading the padding after the end-of-archive marker; Node 20 then reports EPIPE.
+test('untar takes tar\'s exit status over an EPIPE on its input, and still throws on a real failure', () => {
+  const { untar } = require('../../tools/review-replay');
+  const epipe = Object.assign(new Error('spawnSync tar EPIPE'), { code: 'EPIPE' });
+  const calls = [];
+  const spawn = (result) => (cmd, args, opts) => { calls.push({ cmd, args, cwd: opts.cwd, input: opts.input }); return result; };
+  assert.doesNotThrow(() => untar('/d', 'bytes', spawn({ error: epipe, status: 0, stderr: '' })));
+  assert.deepEqual(calls, [{ cmd: 'tar', args: ['-x', '-f', '-'], cwd: '/d', input: 'bytes' }]);
+  assert.throws(() => untar('/d', 'bytes', spawn({ error: epipe, status: 1, stderr: 'tar: bad header' })), /EPIPE/);
+  assert.throws(() => untar('/d', 'bytes', spawn({ error: Object.assign(new Error('spawnSync tar ENOENT'), { code: 'ENOENT' }), status: null })), /ENOENT/);
+  assert.throws(() => untar('/d', 'bytes', spawn({ status: 2, stderr: 'tar: bad header\n' })), /tar exited 2: tar: bad header/);
+  assert.doesNotThrow(() => untar('/d', 'bytes', spawn({ status: 0, stderr: '' })));
+});
