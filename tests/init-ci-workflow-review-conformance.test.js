@@ -327,26 +327,36 @@ function assertIncludesAll(text, needles) {
   for (const n of needles) assert.ok(text.includes(n), `missing: ${n}`);
 }
 
+const SKIP_LINE = 'SKIP {time} — Step 6.6: ciSkipped not written';
+
 function assertStep066(text) {
   assertIncludesAll(text, [
     'CI sources', '--write --apply ci', '--apply localRuns', '--apply ciSkipped', 'does nothing while the PR is a draft',
-    '"localRuns": "on-request"', 'SKIP', 're-runs with `--local`',
+    '"localRuns": "on-request"', SKIP_LINE, 're-runs with `--local`',
   ]);
 }
 
+// Each offer's whole command, so a row whose command lost its key (`--apply {key}`) or its CLI fails.
+const APPLY_CMD = 'node "${CLAUDE_PLUGIN_ROOT}/bin/init-verify-scope.js" --root . --apply ';
+const DRIFT_COMMANDS = [`${APPLY_CMD}ci`, '`--apply localRuns`', '`--apply ciSkipped`'];
+
 function assertDriftRow(text) {
-  assertIncludesAll(text, [...FOUR_LINES, 'do not count toward Phase 1u.6\'s Total drift count', 'ciWithoutLocalRuns', '--apply']);
+  assertIncludesAll(text, [...FOUR_LINES, 'do not count toward Phase 1u.6\'s Total drift count', 'ciWithoutLocalRuns', ...DRIFT_COMMANDS]);
 }
 
 test('AC17.1: step-06-6 names the CI sources block, the three separate decisions and the auto branch that never writes ciSkipped', () => { assertStep066(read(STEP_066)); });
 test('AC17.1: each step-06-6 fact can go red', () => {
-  for (const cut of ['CI sources', '--write --apply ci', '--apply localRuns', '--apply ciSkipped', 'does nothing while the PR is a draft']) {
+  for (const cut of ['CI sources', '--write --apply ci', '--apply localRuns', '--apply ciSkipped', 'does nothing while the PR is a draft', SKIP_LINE]) {
     assert.throws(() => assertStep066(read(STEP_066).split(cut).join('')), undefined, cut);
   }
 });
 test('AC17.2: update-mode.md carries the four Verify-Scope report lines verbatim and keeps them out of the drift total', () => { assertDriftRow(read(UPDATE_MODE)); });
 test('AC17.2: each Verify-Scope report line can go red', () => {
   for (const line of FOUR_LINES) assert.throws(() => assertDriftRow(read(UPDATE_MODE).split(line).join('')), undefined, line);
+});
+test('AC17.2: a Verify-Scope offer with no fully formed --apply command goes red', () => {
+  for (const cmd of DRIFT_COMMANDS) assert.throws(() => assertDriftRow(read(UPDATE_MODE).split(cmd).join('')), undefined, cmd);
+  assert.throws(() => assertDriftRow(read(UPDATE_MODE).split(`${APPLY_CMD}ci`).join(`${APPLY_CMD}{key}`)));
 });
 test('AC17.3: step-22, init/SKILL.md Step 22 and the CI Workflow Review row name the three new checks', () => {
   for (const file of [STEP_22, INIT_SKILL, UPDATE_MODE]) for (const check of NEW_CHECKS) assert.ok(read(file).includes(`\`${check}\``), `${file}: ${check}`);

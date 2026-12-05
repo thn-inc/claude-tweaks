@@ -52,7 +52,7 @@ Declaring both is a misconfiguration. With a job-level skip every verify on a dr
 
 Two further shapes a `ci` declaration can meet, both reported by the same review (#6452):
 
-- **The declared job runs only when another job's output allows it** (a change-detection job): a skip leaves no verdict and the suite runs on this machine, unless the project declares `"ciSkipped": "not-needed"` (`test/ci-source.md`'s A job CI skipped). That key must not be set when the job's `if:` can skip for another reason, and it never reads a draft-time skip as a verdict. Reported as `ci-source-job-skipped-on-job-output`.
+- **The declared job runs only when another job's output allows it** (a change-detection job): a skip leaves no verdict and the suite runs on this machine, unless the project declares `"ciSkipped": "not-needed"` (`test/ci-source.md`'s A job CI skipped). That key must not be set when the job's `if:`, or the `if:` of a job it waits on, can skip for another reason. It reads a skip as a verdict only in a successful pull-request run on a PR that is not a draft, created at or after the PR was last marked ready (that section's three conditions), so never a draft-time skip. Reported as `ci-source-job-skipped-on-job-output`.
 - **That gating job reads the PR's draft flag:** on a draft PR a skip is never a verdict, with or without `ciSkipped`, so under `pr-first`, where a run's PR stays a draft until merge, every verify during the pipeline runs the suite on this machine. Reported as `draft-skip-behind-job-output`; the remedy is to let the suite run on drafts.
 
 ## Concurrency

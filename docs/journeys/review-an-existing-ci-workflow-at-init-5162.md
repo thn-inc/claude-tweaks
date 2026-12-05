@@ -29,7 +29,7 @@ files:
 - **URL:** the printed table and its summary line
 - **Action:** Read each row: workflow file, check, detail, remedy section.
 - **Should feel:** Pointed — every row names one file, one trigger or job, and one section to read.
-- **Should understand:** The eight checks are a draft skip with no `ready_for_review` trigger, a draft skip in a workflow a declared `ci` source names (the detail names that source and its job), a `paths:` filter with no other workflow that reports on every PR head, a PR workflow re-run by pushes that lacks workflow-level `cancel-in-progress: true`, and a push-all workflow gated only by step-level `if:` (#5152's runner cost), and, for each declared `ci` source, a job the workflow does not contain, a job that runs only on another job's output (a skip leaves no verdict), and a gating job that reads the PR's draft flag (#6452). `findings: 0` alone is clean.
+- **Should understand:** The eight checks are a draft skip with no `ready_for_review` trigger, a draft skip in a workflow a declared `ci` source names (the detail names that source and its job), a `paths:` filter with no other workflow that reports on every PR head, a PR workflow re-run by pushes that lacks workflow-level `cancel-in-progress: true`, a push-all workflow gated only by step-level `if:` (#5152's runner cost); and, for each declared `ci` source, a job the workflow does not contain, a job that runs only on another job's output (a skip leaves no verdict), and a gating job that reads the PR's draft flag (#6452). `findings: 0` alone is clean.
 - **Red flags:** A finding with no remedy; a concurrency finding on a `types: [closed]` or `[labeled]` workflow no push ever re-runs.
 
 ### 3. Handle an unparsed workflow or a could-not-review line
