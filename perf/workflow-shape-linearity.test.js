@@ -14,6 +14,8 @@
 //     faster machine; 20,000 makes the quadratic walk about 16 times slower again.
 //   - normalizeJobAnchors over 20,000 jobs, each with a `services:` alias and one alias step (the
 //     normaliser's walk keeps one forward position too, and its partial-job list never rescans);
+//   - normalizeJobAnchors over 20,000 anchors, each span aliasing the anchor before it (the anchor
+//     spans are collected once and judged in one reverse walk, never a rescan per alias);
 //   - normalizeJobAnchors over a 200,000-character `run:` value of `&a ` runs inside a quoted string,
 //     with a `services:` alias elsewhere so the walk reads the long line (the anchor test is
 //     anchored at a value start, so it never restarts inside the run).
@@ -74,6 +76,14 @@ test('20,000 jobs with a services: alias are normalised in one forward pass', ()
   const { shape: n, ms } = timed(`on: push\njobs:\n${jobs}`, normalizeJobAnchors);
   assert.equal(n.fatal, false);
   assert.equal(n.partialStepJobs.length, 20000);
+  assert.ok(ms < 2000, `took ${ms.toFixed(0)}ms`);
+});
+
+test('20,000 anchors each aliasing the one before are judged in one pass', () => {
+  const jobs = Array.from({ length: 20000 }, (_, i) => `  j${i}:\n    runs-on: x\n    env: &e${i}\n      B: ${i === 0 ? 1 : `*e${i - 1}`}\n    steps:\n      - run: a\n`).join('');
+  const { shape: n, ms } = timed(`on: pull_request\njobs:\n${jobs}`, normalizeJobAnchors);
+  assert.equal(n.fatal, false);
+  assert.deepEqual(n.partialStepJobs, []);
   assert.ok(ms < 2000, `took ${ms.toFixed(0)}ms`);
 });
 

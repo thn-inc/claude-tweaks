@@ -788,6 +788,61 @@ test('a step name: alias reads as the placeholder name, the step stays listed an
   assert.deepEqual(facts.jobs[0].steps.map((s) => [s.kind, s.value]), [['command', 'npm test']]);
 });
 
+// An alias whose anchor's span (anywhere in the file, followed transitively) reads the draft flag
+// would read the flag in the aliasing job too; the readers never see it there, so it is fatal.
+const DRAFT_EXPR = '${{ github.event.pull_request.draft }}';
+const SPAN_CASES = {
+  'a job env: alias whose anchor reads the draft flag': (d) => job([
+    '  a:', '    runs-on: x', '    env: &e', `      D: ${d}`, '    steps:', '      - run: a',
+    '  b:', '    runs-on: x', '    env: *e', '    steps:', '      - run: b']),
+  'an alias step whose anchored step reads the draft flag': (d) => job([
+    '  a:', '    runs-on: x', '    steps:', '      - &s', `        run: echo ${d}`,
+    '  b:', '    runs-on: x', '    steps:', '      - *s']),
+};
+for (const [label, make] of Object.entries(SPAN_CASES)) {
+  test(`AC4.1: the normaliser is fatal for ${label}; without the draft read it is not`, () => {
+    bothEndings(make(DRAFT_EXPR), (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: true, text: null, partialStepJobs: [] }));
+    bothEndings(make('plain'), (t) => {
+      const n = normalizeJobAnchors(t);
+      assert.equal(n.fatal, false);
+      assert.deepEqual(readWorkflowShape(n.text).unparsed, []);
+      assert.deepEqual(readWorkflowFacts(n.text).unparsed, []);
+    });
+  });
+}
+
+test('AC4.1: the normaliser is fatal for a draft read reached through an alias inside the anchor span', () => {
+  // Both anchors sit outside jobs:, so the only alias in jobs: is *outer: only the transitive walk decides.
+  const text = ['on: pull_request', 'x-inner: &inner', `  D: ${DRAFT_EXPR}`, 'x-outer: &outer', '  svc:', '    env: *inner',
+    'jobs:', '  b:', '    runs-on: x', '    services: *outer', '    steps:', '      - run: b', ''].join('\n');
+  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: true, text: null, partialStepJobs: [] }));
+  // A draft read inside an anchor nested in the aliased anchor's span is in that span too.
+  const nested = ['on: pull_request', 'x-outer: &outer', '  inner: &inner', `    D: ${DRAFT_EXPR}`,
+    'jobs:', '  b:', '    runs-on: x', '    services: *outer', '    steps:', '      - run: b', ''].join('\n');
+  bothEndings(nested, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: true, text: null, partialStepJobs: [] }));
+});
+
+test('AC4.1: the normaliser is fatal for an alias of a top-level anchor that reads the draft flag', () => {
+  const text = ['on: pull_request', 'env: &e', `  D: ${DRAFT_EXPR}`, 'jobs:', '  a:', '    runs-on: x', '    env: *e', '    steps:', '      - run: a', ''].join('\n');
+  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: true, text: null, partialStepJobs: [] }));
+});
+
+test('an alias naming an anchor defined nowhere imports nothing: the verdict is the one before span checks', () => {
+  const lines = (env) => job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - run: a', '  b:', '    runs-on: x', `    ${env}`, '    steps:', '      - run: b']);
+  const expected = job(['  a:', '    runs-on: x', '    env:', '      A: 1', '    steps:', '      - run: a', '  b:', '    runs-on: x', '    env: {}', '    steps:', '      - run: b']);
+  bothEndings(lines('env: *missing'), (t) => assert.deepEqual(normalizeJobAnchors(t), {
+    fatal: false, text: t.includes('\r\n') ? expected.replace(/\n/g, '\r\n') : expected, partialStepJobs: [],
+  }));
+});
+
+test('AC4.1: the normaliser is fatal for an alias of an anchor name defined twice, or of a span with a tab', () => {
+  const twice = job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - run: a',
+    '  b:', '    runs-on: x', '    env: &e', '      B: 1', '    steps:', '      - run: b', '  c:', '    runs-on: x', '    env: *e', '    steps:', '      - run: c']);
+  bothEndings(twice, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: true, text: null, partialStepJobs: [] }));
+  const tab = ['on: pull_request', 'env: &e', '\t A: 1', 'jobs:', '  a:', '    runs-on: x', '    env: *e', '    steps:', '      - run: a', ''].join('\n');
+  bothEndings(tab, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: true, text: null, partialStepJobs: [] }));
+});
+
 test('a text with no anchor in jobs:, a tab in jobs:, block-scalar script text and CRLF line ends', () => {
   const plain = job(['  a:', '    runs-on: x', '    steps:', '      - run: |', '          echo *.js &', '          wait']);
   assert.deepEqual(normalizeJobAnchors(plain), { fatal: false, text: plain, partialStepJobs: [] });

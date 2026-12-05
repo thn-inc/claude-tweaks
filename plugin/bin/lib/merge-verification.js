@@ -702,6 +702,117 @@ function leadingAnchorToken(v) {
   return { kind: v[0], rest: v.slice(k).trimStart() };
 }
 
+// The anchors (`&`) and aliases (`*`) one line defines or uses at a node start
+// (after `- `, after a key's colon, or after `[`, `{`, `,` or `:` inside a flow
+// collection), in line order, as {kind, name, col}: `col` is the column the
+// anchored node's own lines sit deeper than (the item's dash, else the key).
+// Quoted spans and comments are never read. One linear scan.
+function anchorTokens(line) {
+  const ind = leadSpaces(line);
+  const s = blankQuotedSpans(stripCommentQuoteAware(line.slice(ind)));
+  const out = [];
+  let p = 0;
+  let col = ind;
+  let keyRead = false;
+  const nameChar = (ch) => ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+  const token = () => {
+    let k = p + 1;
+    while (k < s.length && !' \t,[]{}'.includes(s[k])) k++;
+    out.push({ kind: s[p], name: s.slice(p + 1, k), col });
+    p = k;
+  };
+  for (;;) {
+    while (p < s.length && (s[p] === ' ' || s[p] === '\t')) p++;
+    if (p >= s.length) return out;
+    if (!keyRead && s[p] === '-' && (p + 1 === s.length || s[p + 1] === ' ' || s[p + 1] === '\t')) { col = ind + p; p++; continue; }
+    if ((s[p] === '&' || s[p] === '*') && nameChar(s[p + 1])) { token(); continue; }
+    if (s[p] === '[' || s[p] === '{') break;
+    if (keyRead) return out;
+    const kv = splitKey(s.slice(p));
+    if (kv === null) return out;
+    col = ind + p;
+    keyRead = true;
+    p = s.length - kv.rest.length;
+  }
+  let last = ''; // the last non-blank character before p
+  for (; p < s.length; p++) {
+    const ch = s[p];
+    if (ch === ' ' || ch === '\t') continue;
+    if ((ch === '&' || ch === '*') && nameChar(s[p + 1]) && '[{,:'.includes(last)) {
+      token();
+      p--;
+      last = 'x';
+      continue;
+    }
+    last = ch;
+  }
+  return out;
+}
+
+// Whether an alias in the jobs: region (lines [start, end)) reaches an anchor
+// span that reads the draft flag: true when any such alias names an anchor
+// defined more than once, or whose span, or any span it aliases or
+// nests (transitively), holds a non-comment line matching DRAFT_REF (as
+// readJobs' draftReference reads it) or a tab in its indentation (unbounded).
+// A span is the anchor's line plus the following lines deeper than its column.
+// An alias naming an anchor defined nowhere imports nothing and is judged as
+// before. One forward pass with a stack of open spans, then one reverse walk.
+function aliasReachesDraft(lines, start, end) {
+  const spans = []; // {name, bad, parents: [span index], users: [span index]}
+  const byName = new Map(); // name -> span index, or -1 when defined twice
+  const aliasUses = []; // [name, span index or -1 (none open), inJobs]
+  const stack = [];
+  let scalarCol = null;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.trim() === '') continue;
+    const inScalar = scalarCol !== null && leadSpaces(l) > scalarCol;
+    if (!inScalar) scalarCol = null;
+    if (l.trim().startsWith('#')) continue;
+    if (!inScalar) {
+      const ind = leadSpaces(l);
+      // A tab in the indentation leaves the open spans' ends unknown: the innermost
+      // (and through `parents`, every enclosing one) is bad, before any pop.
+      if (stack.length > 0 && /^[ \t]*/.exec(l)[0].includes('\t')) spans[stack[stack.length - 1].idx].bad = true;
+      while (stack.length > 0 && stack[stack.length - 1].col >= ind) stack.pop();
+      // A line with no `&` or `*` holds no token: skip the quote-aware scan.
+      const tokens = l.includes('&') || l.includes('*') ? anchorTokens(l) : [];
+      for (const t of tokens) {
+        const top = stack.length > 0 ? stack[stack.length - 1].idx : -1;
+        if (t.kind === '&') {
+          const idx = spans.length;
+          spans.push({ bad: false, parents: top >= 0 ? [top] : [], users: [] });
+          byName.set(t.name, byName.has(t.name) ? -1 : idx);
+          stack.push({ idx, col: t.col });
+        } else {
+          aliasUses.push([t.name, top, i >= start && i < end]);
+        }
+      }
+      scalarCol = blockScalarColumn(l);
+    }
+    if (stack.length > 0 && DRAFT_REF.test(l) && DRAFT_REF.test(stripCommentQuoteAware(l))) spans[stack[stack.length - 1].idx].bad = true;
+  }
+  // A span that aliases a twice-defined anchor is bad; one that aliases a defined
+  // anchor uses its span. An anchor defined nowhere imports nothing (such a file
+  // is not valid YAML and never runs).
+  for (const [name, at] of aliasUses) {
+    if (at < 0 || !byName.has(name)) continue;
+    const target = byName.get(name);
+    if (target < 0) spans[at].bad = true;
+    else spans[target].users.push(at);
+  }
+  // Badness flows from a span to every span nesting it and every span aliasing it.
+  const queue = [];
+  spans.forEach((sp, idx) => { if (sp.bad) queue.push(idx); });
+  for (let q = 0; q < queue.length; q++) {
+    const sp = spans[queue[q]];
+    for (const next of [...sp.parents, ...sp.users]) {
+      if (!spans[next].bad) { spans[next].bad = true; queue.push(next); }
+    }
+  }
+  return aliasUses.some(([name, , inJobs]) => inJobs && byName.has(name) && (byName.get(name) < 0 || spans[byName.get(name)].bad));
+}
+
 // A flagged jobs: line rewritten so it carries no anchor or alias: indentation
 // and any leading `- ` kept, the trailing comment dropped. Null when the line
 // has no rewrite (the caller treats it as fatal).
@@ -774,6 +885,7 @@ function normalizeJobAnchors(text) {
     const reasons = regionReasons(lines, start, end, 'jobs:');
     if (reasons.includes('tab indentation in jobs:') || !reasons.includes('anchor or alias in jobs:')) return unchanged;
     if (hasAnchorOrAlias(lines[start])) return FATAL;
+    if (aliasReachesDraft(lines, start, end)) return FATAL;
 
     let jobIndent = null;
     let jobId = null;
