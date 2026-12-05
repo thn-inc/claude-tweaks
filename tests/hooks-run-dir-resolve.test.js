@@ -74,6 +74,31 @@ test('env var pointing into a linked worktree NESTED inside the main checkout (.
   assert.match(out.message, /shadow|linked worktree/i);
 });
 
+test('#6421: a .claude-tweaks/pipelines/../.. escape or the bare pipelines dir is not adopted — only the isUnderPipelines guard rejects them', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const run = mkRunDir(main, '2026-01-01T000000-spec-6424');
+  fs.mkdirSync(path.join(main, 'zz6424-escape'));
+  const escaped = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: '.claude-tweaks/pipelines/../../zz6424-escape' }, specSlug: 'spec-6424' });
+  assert.strictEqual(escaped.ok, true, escaped.message);
+  assert.strictEqual(escaped.path, run);
+  // The bare pipelines dir is not a run dir. Falling through reads the value against the process cwd
+  // (this repo, which has its own), so only what it must never become is pinned.
+  const bare = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: '.claude-tweaks/pipelines' }, specSlug: 'spec-6424' });
+  assert.notStrictEqual(bare.path, path.join(fs.realpathSync(main), '.claude-tweaks', 'pipelines'));
+});
+
+test('#6421: a .claude-tweaks/<other>/ spelling that normalizes into pipelines/ is not the anchored form — only the second-segment check rejects it', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  mkRunDir(main, '2026-01-01T000000-spec-6425');
+  const newer = mkRunDir(main, '2026-02-01T000000-spec-6425'); // Step 2's pick if the value is not adopted
+  fs.mkdirSync(path.join(main, '.claude-tweaks', 'zz6425'));
+  const out = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: '.claude-tweaks/zz6425/../pipelines/2026-01-01T000000-spec-6425' }, specSlug: 'spec-6425' });
+  assert.strictEqual(out.ok, true, out.message);
+  assert.strictEqual(out.path, newer);
+});
+
 test('env var anchored under the main checkout is accepted, even when invoked from a worktree', () => {
   const main = gitRepo();
   const wt = linkedWorktreeOf(main);
