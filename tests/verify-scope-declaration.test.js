@@ -388,7 +388,7 @@ test('a ledger-row delta resolves to none; a skill-prose delta is impact-selecte
 
 test('the common superseding paths are static impact rules (#4321)', () => {
   const { decl } = readDeclaration(DECL);
-  for (const m of ['.claude/**', '.github/workflows/**', 'perf/**', '.release-please-manifest.json']) {
+  for (const m of ['.claude/**', '.github/workflows/**', '.github/actions/**', 'perf/**', '.release-please-manifest.json']) {
     const rule = decl.rules.find((x) => x.match === m);
     assert.ok(rule && rule.impact === true, `${m} must be an impact rule`);
     assert.strictEqual(rule.static, true, `${m} keeps the static checks`);
@@ -419,7 +419,7 @@ test('AC3.1: a project-skill-only delta is impact-selected, not superseded (#432
 // runs the engine, so a shadowed or missing rule leaves the path unmatched and superseding.
 test('each common superseding path reaches the impact path, matched and not superseded (#4321)', () => {
   const { decl } = readDeclaration(DECL);
-  for (const p of ['.github/workflows/x.yml', 'perf/x.test.js', '.release-please-manifest.json']) {
+  for (const p of ['.github/workflows/x.yml', '.github/actions/test-image/action.yml', 'perf/x.test.js', '.release-please-manifest.json']) {
     const sel = selectTracedBy(decl, p);
     assert.strictEqual(sel.mode, 'scoped', p);
     assert.deepStrictEqual(sel.unmatched, [], p);
