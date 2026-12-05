@@ -198,6 +198,18 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
     else localRuns = raw.localRuns;
   }
 
+  // ciSkipped (#6607): "not-needed" reads a CI job the workflow skipped as the
+  // suite's verdict. Top-level, not a key inside a ci source: CI_KEYS rejects
+  // unknown keys there, and an installed older reader ignores a top-level key
+  // (same expand-contract note as localRuns); valid only beside a ci block.
+  // Always present on a parsed declaration: 'not-needed' or null.
+  let ciSkipped = null;
+  if (raw.ciSkipped !== undefined) {
+    if (raw.ciSkipped !== 'not-needed') errors.push(`ciSkipped: must be "not-needed" when present, got ${JSON.stringify(raw.ciSkipped)}`);
+    else if (raw.ci === undefined) errors.push('ciSkipped: needs a ci block — "not-needed" reads a CI job the workflow skipped as its verdict, and no suite declares a ci source');
+    else ciSkipped = raw.ciSkipped;
+  }
+
   // subsetLaneSuites (#5368): declared suites whose own command is small enough
   // to run in the subset lane. Top-level so a reader that predates the key
   // ignores it (no unknown-top-level-key check above, same note as ci and
@@ -367,7 +379,7 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
     ok: true,
     decl: {
       checks: { types: typeof checks.types === 'string' ? checks.types : null, lint: typeof checks.lint === 'string' ? checks.lint : null, tests },
-      suites, toolScoped, retry, rules, flaky, preExisting, generated, impact, ci, localRuns, subsetLaneSuites, concurrency,
+      suites, toolScoped, retry, rules, flaky, preExisting, generated, impact, ci, localRuns, ciSkipped, subsetLaneSuites, concurrency,
     },
   };
 }

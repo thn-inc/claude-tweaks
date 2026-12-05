@@ -7,7 +7,8 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const os = require('os');
 const path = require('path');
 
-const { fetchCiVerdict, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS } = require('../../../plugin/bin/lib/verify/ci-source');
+const { GH_BATCH_TIMEOUT_MS } = require('../../../plugin/bin/lib/shared-primitives');
+const { fetchCiVerdict, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS } = require('../../../plugin/bin/lib/verify/ci-source');
 
 const SHA = 'a'.repeat(40);
 const SOURCE = { workflow: 'test.yml', job: 'test', waitSeconds: 60, pollSeconds: 20 };
@@ -206,6 +207,246 @@ test('only REST endpoints with {owner}/{repo} placeholders are called (#4347)', 
   await call({}, { runner });
   assert.ok(calls.length >= 4);
   for (const c of calls) assert.match(c, /^api repos\/\{owner\}\/\{repo\}\//);
+  const verdict = fakeGh([PULLS_READY, PR, runsRoute(), SKIP_JOBS, TIMELINE('')]);
+  await call({ ciSkipped: 'not-needed' }, { runner: verdict.runner, source: TEMPLATE_SOURCE });
+  assert.ok(verdict.calls.some((c) => c.includes('/timeline')));
+  for (const c of verdict.calls) assert.match(c, /^api repos\/\{owner\}\/\{repo\}\//);
+});
+
+// #6607: a matrix job CI skipped is listed under its unexpanded template name.
+const TEMPLATE_SOURCE = { workflow: 'test.yml', job: 'Test (packages/core)', waitSeconds: 60, pollSeconds: 20 };
+const PULLS_DRAFT = [/\/commits\/a{40}\/pulls$/, [{ number: 7, state: 'open', draft: true, head: { sha: SHA } }]];
+const PULLS_READY = [/\/commits\/a{40}\/pulls$/, [{ number: 7, state: 'open', draft: false, head: { sha: SHA } }]];
+function runsRoute(over = {}) {
+  return [/\/actions\/workflows\/test\.yml\/runs\?head_sha=a{40}/, {
+    workflow_runs: [{ id: 41, head_sha: SHA, status: 'completed', conclusion: 'success', event: 'pull_request', created_at: '2026-12-04T20:11:46Z', html_url: 'https://example.test/runs/41', ...over }],
+  }];
+}
+function skipJobs(templateConclusion = 'skipped', name = 'Test (${{ matrix.package }})') {
+  return [/\/actions\/runs\/41\/jobs/, { jobs: [
+    { id: 5, name: 'changes', status: 'completed', conclusion: 'success' },
+    { id: 77, name, status: 'completed', conclusion: templateConclusion },
+  ] }];
+}
+const SKIP_JOBS = skipJobs();
+const EXACT_SKIP_JOBS = [/\/actions\/runs\/41\/jobs/, { jobs: [{ id: 77, name: 'Test (packages/core)', status: 'completed', conclusion: 'skipped' }] }];
+function TIMELINE(body) { return [/\/issues\/7\/timeline\?per_page=100$/, body]; }
+const noTimeline = (calls) => assert.ok(!calls.some((c) => /timeline/.test(c)), 'no ready-event request');
+const KEY = { ciSkipped: 'not-needed' };
+
+test('AC1.1: a skipped matrix job under its template name is ci-job-skipped, not ci-job-not-found', async () => {
+  const { runner } = fakeGh([PULLS_READY, PR, runsRoute(), SKIP_JOBS]);
+  const { v } = await call({}, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped');
+  assert.strictEqual(v.ci.jobId, 77);
+});
+
+test('AC2.1: the same run on a draft PR is ci-job-skipped-on-draft', async () => {
+  const { runner } = fakeGh([PULLS_DRAFT, PR, runsRoute(), SKIP_JOBS]);
+  const { v } = await call({}, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped-on-draft');
+});
+
+test('AC2.2: an exact-name skipped job on a draft PR is ci-job-skipped-on-draft', async () => {
+  const { runner } = fakeGh([PULLS_DRAFT, PR, runsRoute(), EXACT_SKIP_JOBS]);
+  const { v } = await call({}, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped-on-draft');
+});
+
+test('AC3.1: a declared name no listed job instantiates stays ci-job-not-found', async () => {
+  for (const job of ['Tset (packages/core)', 'Test (packages/core) extra']) {
+    const { runner } = fakeGh([PULLS_READY, PR, runsRoute(), SKIP_JOBS]);
+    const { v } = await call({}, { runner, source: { ...TEMPLATE_SOURCE, job } });
+    assert.strictEqual(v.ci.fallback, 'ci-job-not-found', job);
+  }
+});
+
+test('AC3.2: a template-named job that is not skipped is never matched', async () => {
+  const { runner } = fakeGh([PULLS_READY, PR, runsRoute(), skipJobs('success')]);
+  const { v } = await call({}, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(v.ci.fallback, 'ci-job-not-found');
+});
+
+test('AC4.1: under ciSkipped a skipped job in a successful run on a never-draft PR is the verdict', async () => {
+  for (const jobsRoute of [SKIP_JOBS, EXACT_SKIP_JOBS]) {
+    const { runner, calls, timeouts } = fakeGh([PULLS_READY, PR, runsRoute(), jobsRoute, TIMELINE('')]);
+    const { v, logDir } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+    const timelineCalls = calls.filter((c) => /timeline/.test(c));
+    assert.deepStrictEqual(timelineCalls, ['api repos/{owner}/{repo}/issues/7/timeline?per_page=100 --paginate --jq .[] | select(.event == "ready_for_review") | .created_at']);
+    assert.strictEqual(timeouts[calls.indexOf(timelineCalls[0])], GH_BATCH_TIMEOUT_MS);
+    assert.strictEqual(v.used, true);
+    assert.strictEqual(v.result.exitCode, 0);
+    assert.strictEqual(v.result.durationMs, 0);
+    assert.strictEqual(v.result.notNeeded, true);
+    assert.strictEqual(v.result.command, 'ci: test.yml / Test (packages/core) — run 41 (skipped: not needed)');
+    assert.strictEqual(v.ci.conclusion, 'skipped');
+    assert.strictEqual(v.ci.notNeeded, true);
+    assert.strictEqual(v.ci.fallback, null);
+    assert.ok(!calls.some((c) => /\/logs/.test(c)), 'no job-log request');
+    assert.match(fs.readFileSync(path.join(logDir, 'tests.log'), 'utf8'), /https:\/\/example\.test\/runs\/41/);
+  }
+});
+
+test('a verdict-less ci object never carries notNeeded', async () => {
+  const { runner } = fakeGh([PULLS_READY, PR, runsRoute(), SKIP_JOBS]);
+  const { v } = await call({}, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(Object.hasOwn(v.ci, 'notNeeded'), false);
+});
+
+test('AC5.1: a run created before the ready event is ci-job-skipped-before-ready', async () => {
+  const { runner } = fakeGh([PULLS_READY, PR, runsRoute({ created_at: '2026-12-04T20:11:25Z' }), SKIP_JOBS, TIMELINE('2026-12-04T20:11:43Z\n')]);
+  const { v } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped-before-ready');
+});
+
+test('AC5.2: a run created at or after the ready event is the verdict', async () => {
+  for (const created_at of ['2026-12-04T20:11:43Z', '2026-12-04T20:11:46Z']) {
+    const { runner } = fakeGh([PULLS_READY, PR, runsRoute({ created_at }), SKIP_JOBS, TIMELINE('2026-12-04T20:11:43Z\n')]);
+    const { v } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+    assert.strictEqual(v.used, true, created_at);
+    assert.strictEqual(v.ci.notNeeded, true);
+  }
+});
+
+test('AC5.3: a failed or unreadable ready-event read is ci-job-skipped-before-ready', async () => {
+  const cases = [
+    [TIMELINE(new Error('HTTP 502')), {}],
+    [TIMELINE('not-a-date\n'), {}],
+    [TIMELINE('2026-12-04T20:11:43Z\n'), { created_at: undefined }],
+  ];
+  for (const [timeline, over] of cases) {
+    const { runner } = fakeGh([PULLS_READY, PR, runsRoute(over), SKIP_JOBS, timeline]);
+    const { v } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+    assert.strictEqual(v.used, false);
+    assert.strictEqual(v.ci.fallback, 'ci-job-skipped-before-ready');
+  }
+});
+
+test('a gh that disappears before the ready-event read is ci-job-skipped-before-ready', async () => {
+  const { runner } = fakeGh([PULLS_READY, PR, runsRoute(), SKIP_JOBS, TIMELINE(Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }))]);
+  const { v } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped-before-ready');
+});
+
+test('AC6.1: a skipped job in a run that did not conclude success is ci-job-skipped', async () => {
+  const { runner, calls } = fakeGh([PULLS_READY, PR, runsRoute({ conclusion: 'failure' }), SKIP_JOBS, TIMELINE('')]);
+  const { v } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped');
+  noTimeline(calls);
+});
+
+test('AC7.1: under the key a draft PR is ci-job-skipped-on-draft with no ready-event request', async () => {
+  const { runner, calls } = fakeGh([PULLS_DRAFT, PR, runsRoute(), SKIP_JOBS, TIMELINE('2026-12-04T20:11:43Z\n')]);
+  const { v } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped-on-draft');
+  noTimeline(calls);
+});
+
+test('AC8.1: without the key no ready-event request is made and a skip is never a verdict', async () => {
+  const { runner, calls } = fakeGh([PULLS_READY, PR, runsRoute(), SKIP_JOBS, TIMELINE('')]);
+  const { v } = await call({}, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped');
+  noTimeline(calls);
+});
+
+test('a PR entry with no draft field never gets the verdict', async () => {
+  for (const pulls of [PULLS, [PULLS[0], [{ number: 7, state: 'open', draft: null, head: { sha: SHA } }]]]) {
+    const { runner, calls } = fakeGh([pulls, PR, runsRoute(), SKIP_JOBS, TIMELINE('')]);
+    const { v } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+    assert.strictEqual(v.ci.fallback, 'ci-job-skipped');
+    noTimeline(calls);
+  }
+});
+
+test('a skipped job in a run still in progress waits for the run only when a verdict is possible', async () => {
+  const mk = () => {
+    let hits = 0;
+    const runs = [runsRoute()[0], () => { hits += 1; return runsRoute(hits < 2 ? { status: 'in_progress', conclusion: null } : {})[1]; }];
+    return { runs, hits: () => hits };
+  };
+  const waited = mk();
+  const withKey = fakeGh([PULLS_READY, PR, waited.runs, EXACT_SKIP_JOBS, TIMELINE('')]);
+  const a = await call(KEY, { runner: withKey.runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(a.v.used, true);
+  assert.strictEqual(waited.hits(), 2);
+  const plain = mk();
+  const noKey = fakeGh([PULLS_READY, PR, plain.runs, EXACT_SKIP_JOBS, TIMELINE('')]);
+  const b = await call({}, { runner: noKey.runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(b.v.ci.fallback, 'ci-job-skipped');
+  assert.strictEqual(plain.hits(), 1);
+});
+
+test('a skip in a run that is not a pull request run is ci-job-skipped, with no ready-event request', async () => {
+  for (const over of [{ event: 'push' }, { event: undefined }]) {
+    const { runner, calls } = fakeGh([PULLS_READY, PR, runsRoute(over), EXACT_SKIP_JOBS, TIMELINE('')]);
+    const { v } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+    assert.strictEqual(v.used, false, JSON.stringify(over));
+    assert.strictEqual(v.ci.fallback, 'ci-job-skipped');
+    noTimeline(calls);
+  }
+});
+
+test('a pull_request_target run is a pull request run', async () => {
+  const { runner } = fakeGh([PULLS_READY, PR, runsRoute({ event: 'pull_request_target' }), EXACT_SKIP_JOBS, TIMELINE('')]);
+  const { v } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(v.used, true);
+  assert.strictEqual(v.ci.notNeeded, true);
+});
+
+test('a skipped job in an in-progress push run is final at once, not waited on', async () => {
+  let hits = 0;
+  const runs = [runsRoute()[0], () => { hits += 1; return runsRoute({ event: 'push', status: 'in_progress', conclusion: null })[1]; }];
+  const { runner, calls } = fakeGh([PULLS_READY, PR, runs, EXACT_SKIP_JOBS, TIMELINE('')]);
+  const { v } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped');
+  assert.strictEqual(hits, 1);
+  noTimeline(calls);
+});
+
+test('a skipped job named by an expression alone is never matched, so the declared job is ci-job-not-found', async () => {
+  const { runner } = fakeGh([PULLS_READY, PR, runsRoute(), skipJobs('skipped', '${{ matrix.target }}'), TIMELINE('')]);
+  const { v } = await call(KEY, { runner, source: { ...TEMPLATE_SOURCE, job: 'unit-tests' } });
+  assert.strictEqual(v.ci.fallback, 'ci-job-not-found');
+});
+
+test('two jobs sharing one template name give the same outcome as one', async () => {
+  const twice = [/\/actions\/runs\/41\/jobs/, { jobs: [
+    { id: 77, name: 'Test (${{ matrix.package }})', status: 'completed', conclusion: 'skipped' },
+    { id: 78, name: 'Test (${{ matrix.package }})', status: 'completed', conclusion: 'skipped' },
+  ] }];
+  const { runner } = fakeGh([PULLS_READY, PR, runsRoute(), twice, TIMELINE('')]);
+  const { v } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(v.used, true);
+  assert.strictEqual(v.ci.jobId, 77);
+});
+
+test('the latest of several ready events is the bound', async () => {
+  const { runner } = fakeGh([PULLS_READY, PR, runsRoute({ created_at: '2026-12-04T20:30:00Z' }), SKIP_JOBS, TIMELINE('2026-12-04T20:00:00Z\n2026-12-04T21:00:00Z\n')]);
+  const { v } = await call(KEY, { runner, source: TEMPLATE_SOURCE });
+  assert.strictEqual(v.ci.fallback, 'ci-job-skipped-before-ready');
+});
+
+test('AC11.1: matchesJobTemplate matches literal parts in order and builds no pattern from the names', () => {
+  assert.strictEqual(matchesJobTemplate('Test (${{ matrix.package }})', 'Test (packages/core)'), true);
+  assert.strictEqual(matchesJobTemplate('Test (${{ a }}, shard ${{ b }}/${{ c }})', 'Test (apps/web, shard 1/3)'), true);
+  assert.strictEqual(matchesJobTemplate('Test (a+b) [${{ x }}]', 'Test (a+b) [1]'), true);
+  assert.strictEqual(matchesJobTemplate('Test (a+b) [${{ x }}]', 'Test (aab) [1]'), false);
+  assert.strictEqual(matchesJobTemplate('Test (${{ x }})', 'Test ()'), false);
+  assert.strictEqual(matchesJobTemplate('Test (${{ x', 'Test (${{ x'), false);
+  assert.strictEqual(matchesJobTemplate('static', 'static'), false);
+  assert.strictEqual(matchesJobTemplate('Test (${{ x }})', `Test (${'p'.repeat(5000)})`), true);
+  assert.strictEqual(matchesJobTemplate('Test (${{ x }})', `Test (${'p'.repeat(5000)}`), false);
+  assert.strictEqual(matchesJobTemplate('a${{x}}ba${{y}}c', 'aXbaYc'), true);
+  assert.strictEqual(matchesJobTemplate('a${{x}}ba${{y}}c', 'aXbYc'), false);
+});
+
+test('matchesJobTemplate never matches a template with no literal text', () => {
+  assert.strictEqual(matchesJobTemplate('${{ matrix.target }}', 'unit-tests'), false);
+  assert.strictEqual(matchesJobTemplate('${{ a }}${{ b }}', 'unit-tests'), false);
+  assert.strictEqual(matchesJobTemplate(' ${{ a }}', ' x'), true);
 });
 
 test('AC9.1: the job-log download passes --allow-escape-sequences after the path, and the escape-refusing fake answers it (#5369)', async () => {

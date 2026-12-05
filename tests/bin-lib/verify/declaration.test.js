@@ -455,6 +455,34 @@ test('AC5.2: any localRuns value other than "on-request" fails validation, namin
   assert.deepStrictEqual(readJson({ ...EXAMPLE, localRuns: 'always' }).errors, ['localRuns: must be "on-request" when present, got "always"']);
 });
 
+test('AC9.1: ciSkipped "not-needed" beside a ci block parses (#6607)', () => {
+  const r = readJson({ ...EXAMPLE, ci: LOCAL_RUNS_CI, ciSkipped: 'not-needed' });
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.decl.ciSkipped, 'not-needed');
+});
+
+test('AC9.2: any other ciSkipped value, and the key with no ci block, fail naming the key (#6607)', () => {
+  for (const bad of ['needed', true, null, '']) {
+    const r = readJson({ ...EXAMPLE, ci: LOCAL_RUNS_CI, ciSkipped: bad });
+    assert.strictEqual(r.ok, false, JSON.stringify(bad));
+    assert.deepStrictEqual(r.errors, [`ciSkipped: must be "not-needed" when present, got ${JSON.stringify(bad)}`], JSON.stringify(bad));
+  }
+  const noCi = readJson({ ...EXAMPLE, ciSkipped: 'not-needed' });
+  assert.strictEqual(noCi.ok, false);
+  assert.deepStrictEqual(noCi.errors, ['ciSkipped: needs a ci block — "not-needed" reads a CI job the workflow skipped as its verdict, and no suite declares a ci source']);
+});
+
+test('AC9.3: an absent ciSkipped parses to null (#6607)', () => {
+  assert.strictEqual(readJson({ ...EXAMPLE, ci: LOCAL_RUNS_CI }).decl.ciSkipped, null);
+  assert.strictEqual(readJson(EXAMPLE).decl.ciSkipped, null);
+});
+
+test('AC9.4: an unknown key inside a ci source still fails (#6607)', () => {
+  const r = readJson({ ...EXAMPLE, ci: { tests: { workflow: 'test.yml', job: 'test', ciSkipped: 'not-needed' } } });
+  assert.strictEqual(r.ok, false);
+  assert.ok(r.errors.some((e) => e.startsWith('ci.tests: unknown key(s) "ciSkipped"')), r.errors.join('\n'));
+});
+
 test('AC6.1: a declaration without subsetLaneSuites parses with subsetLaneSuites [] (#5368)', () => {
   const r = readDeclaration('/d.json', fakeFs({ '/d.json': JSON.stringify(EXAMPLE) }));
   assert.strictEqual(r.ok, true);
