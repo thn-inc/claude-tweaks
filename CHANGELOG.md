@@ -65,6 +65,11 @@ Three conventions follow from how this repo works, and all are visible below:
 
 * engine: a merge answer brings the item up to date with… ([#6614](https://github.com/thn-inc/claude-tweaks/issues/6614)) ([c7bb080](https://github.com/thn-inc/claude-tweaks/commit/c7bb080ab553f3b968d42ee21db3fd1b1c3d347f))
 
+### Highlights
+* Short test runs now start without waiting behind long ones: runs of a few test files get their own lane in the machine-wide test queue.
+* Changed three internal test files to keep their scratch files out of the repository checkout; the installed plugin is unchanged.
+* After a merge answer brings an engine item up to date with main, the engine compares later Test failures with the main the item now contains.
+
 ## [6.187.0](https://github.com/thn-inc/claude-tweaks/compare/v6.186.0...v6.187.0) (2026-12-05)
 
 
