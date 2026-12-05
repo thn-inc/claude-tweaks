@@ -18,7 +18,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { readLines: defaultReadLines, dayOf, LOG_DIR, pruneOld } = require('./log');
+const { readLines: defaultReadLines, dayOf, LOG_DIR } = require('./log');
 const { commonDirFor } = require('./totals');
 const { readTestRuns: defaultReadTestRuns, splitWords } = require('../test-runs/declared');
 const { mainCheckoutRoot } = require('../hooks/worktree-detect');
@@ -47,13 +47,14 @@ function computeNotRouted(lines, nowMs, testRuns) {
     const words = splitWords(l.spelling);
     if (ignored.some((prefix) => startsWithWords(words, prefix))) continue;
     count += 1;
-    tally.set(l.spelling, (tally.get(l.spelling) || 0) + 1);
+    const cut = l.spelling.slice(0, SPELLING_CUT);
+    tally.set(cut, (tally.get(cut) || 0) + 1);
   }
   // Map iteration order is first-seen order and sort is stable, so ties keep first seen.
   const spellings = [...tally.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, MAX_SPELLINGS)
-    .map(([s]) => s.slice(0, SPELLING_CUT));
+    .map(([s]) => s);
   return { count, spellings };
 }
 
@@ -61,7 +62,7 @@ function parseAnswer(text) {
   try {
     const o = JSON.parse(text);
     const n = o && o.notRouted;
-    if (!o || o.v !== 1 || typeof o.at !== 'string' || !n || !Number.isInteger(n.count) || !Array.isArray(n.spellings)) return null;
+    if (!o || o.v !== 1 || typeof o.at !== 'string' || !n || !Number.isInteger(n.count) || n.count < 0 || !Array.isArray(n.spellings) || !n.spellings.every((x) => typeof x === 'string')) return null;
     return { v: 1, at: o.at, notRouted: { count: n.count, spellings: n.spellings } };
   } catch (_) {
     return null;
@@ -112,10 +113,7 @@ function ensureDayNotice(opts) {
         // best effort: a leftover temp is pruned by retention
       }
     }
-    if (linked) {
-      pruneOld(dir, day, impl);
-      return { created: true, answer };
-    }
+    if (linked) return { created: true, answer };
     // Lost the race: the winner's file is complete (linked whole), read it back.
     return { created: false, answer: parseAnswer(impl.readFileSync(file, 'utf8')) };
   } catch (_) {

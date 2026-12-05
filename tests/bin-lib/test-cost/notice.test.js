@@ -87,7 +87,7 @@ test('a zero-byte day file and a v:2 file give answer null and are not rewritten
   }
 });
 
-test('a creator that dies after the temp write leaves no notice file', () => {
+test('a creator whose link fails after the temp write leaves no notice file, only the temp, and a later call creates it', () => {
   const fx = repoFixture();
   unrouted(fx, 'npx vitest run', '2026-12-05T09:00:00.000Z');
   const dying = {
@@ -190,21 +190,74 @@ test('AC8.1/AC8.2: eight ensureDayNotice calls started together in separate proc
   const script = path.join(fx.base, 'child.js');
   fs.writeFileSync(script, [
     "'use strict';",
-    'const [, , noticePath, from, nowIso] = process.argv;',
+    'const fs = require("node:fs");',
+    'const path = require("node:path");',
+    'const [, , noticePath, from, nowIso, barrierDir, id] = process.argv;',
     'const { ensureDayNotice } = require(noticePath);',
+    'fs.writeFileSync(path.join(barrierDir, "ready-" + id), "");',
+    'const cell = new Int32Array(new SharedArrayBuffer(4));',
+    'const stop = Date.now() + 20000;',
+    'while (!fs.existsSync(path.join(barrierDir, "go")) && Date.now() < stop) Atomics.wait(cell, 0, 0, 1);',
     'const r = ensureDayNotice({ from, now: new Date(nowIso), readTestRuns: () => ({ status: "no-declaration" }) });',
     'process.stdout.write(JSON.stringify(r));',
   ].join('\n'));
   const noticePath = path.join(lib, 'test-cost', 'notice.js');
-  const run = () => new Promise((resolve, reject) => {
-    const child = fork(script, [noticePath, fx.repo, NOW.toISOString()], { silent: true, windowsHide: true });
+  const barrier = path.join(fx.base, 'barrier');
+  fs.mkdirSync(barrier);
+  const run = (_, i) => new Promise((resolve, reject) => {
+    const child = fork(script, [noticePath, fx.repo, NOW.toISOString(), barrier, String(i)], { silent: true, windowsHide: true });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
     child.on('error', reject);
     child.on('close', (code) => (code === 0 ? resolve(JSON.parse(out)) : reject(new Error(`child exit ${code}`))));
   });
-  const results = await Promise.all(Array.from({ length: 8 }, run));
+  const pending = Promise.all(Array.from({ length: 8 }, run));
+  // Release every child at once, only after all eight are loaded and waiting.
+  const deadline = Date.now() + 15000;
+  while (fs.readdirSync(barrier).filter((n) => n.startsWith('ready-')).length < 8 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  fs.writeFileSync(path.join(barrier, 'go'), '');
+  const results = await pending;
   assert.equal(fs.readdirSync(fx.logDir).filter((n) => n.startsWith('notice-')).length, 1, 'AC8.1');
   assert.equal(results.filter((r) => r.created === true).length, 1, 'AC8.2');
   for (const r of results) assert.equal(r.answer.notRouted.count, 1);
+});
+
+test('two spellings sharing their first 80 characters merge into one entry', () => {
+  const head = 'y'.repeat(80);
+  const r = computeNotRouted([
+    { event: 'unrouted', spelling: head + 'AAA', at: '2026-12-05T09:00:00.000Z' },
+    { event: 'unrouted', spelling: 'other', at: '2026-12-05T09:01:00.000Z' },
+    { event: 'unrouted', spelling: head + 'BBB', at: '2026-12-05T09:02:00.000Z' },
+  ], NOW.getTime(), null);
+  assert.deepEqual(r, { count: 3, spellings: [head, 'other'] });
+});
+
+test('a v:1 file with a non-string spelling or a negative or fractional count gives answer null and is not rewritten', () => {
+  const bad = [
+    { v: 1, at: 'x', notRouted: { count: 1, spellings: ['a', 2] } },
+    { v: 1, at: 'x', notRouted: { count: -1, spellings: [] } },
+    { v: 1, at: 'x', notRouted: { count: 1.5, spellings: [] } },
+  ];
+  for (const o of bad) {
+    const fx = repoFixture();
+    unrouted(fx, 'npx vitest run', '2026-12-05T09:00:00.000Z');
+    const content = JSON.stringify(o);
+    fs.writeFileSync(fx.noticeFile, content);
+    assert.deepEqual(ensureDayNotice({ from: fx.repo, now: NOW, readTestRuns: NO_DECL }), { created: false, answer: null });
+    assert.equal(fs.readFileSync(fx.noticeFile, 'utf8'), content);
+  }
+});
+
+test('end to end: a real verify-scope.json with testRuns false (no stub) gives count 0 from a path inside the checkout', () => {
+  const fx = repoFixture();
+  fs.mkdirSync(path.join(fx.repo, '.claude-tweaks'), { recursive: true });
+  fs.writeFileSync(path.join(fx.repo, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({ checks: { tests: { api: 'pnpm test' } }, rules: [{ match: 'a/**', suites: ['api'], static: true }], testRuns: false }));
+  const inside = path.join(fx.repo, 'sub');
+  fs.mkdirSync(inside);
+  unrouted(fx, 'npx vitest run', '2026-12-05T09:00:00.000Z');
+  const r = ensureDayNotice({ from: inside, now: NOW });
+  assert.equal(r.created, true);
+  assert.deepEqual(r.answer.notRouted, { count: 0, spellings: [] });
 });
