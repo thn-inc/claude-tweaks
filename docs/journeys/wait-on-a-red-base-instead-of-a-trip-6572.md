@@ -1,0 +1,75 @@
+---
+files:
+  - .claude-tweaks/project-card.yml
+  - plugin/bin/lib/engine/base-test.js
+  - plugin/bin/lib/engine/run-item.js
+  - plugin/bin/lib/engine/item-state.js
+  - docs/engine-files.md
+---
+
+# Wait on a Red Base Instead of a Trip
+
+**Persona:** a claude-tweaks maintainer whose factory engine builds items in this repository on their Mac, and who reads the engine's printed lines, `engine status` and the hub to see why an item is not moving.
+**Goal:** when an item's Test step fails for a reason main also has on this machine, the item waits on the setup and is never charged a trip back to Build for it; once main is mended, the item picks the fix up and goes on by itself.
+**Entry point:** `.claude-tweaks/project-card.yml`'s `tests.baseline` line, and the engine's `test · affected` line for an item whose tests fail.
+**Success state:** a failure main shows too ends as a setup wait at `test · affected` that names the base's short sha, says the failure is the setup's and not the item's, and quotes up to three failing lines, with `roundTrips` unchanged. A failure main does not show trips back to Build exactly as before. After main moves, the next pass prints `main moved: … brought up to date at …; tested again, no trip counted` and tests the merge.
+
+## Steps
+
+### 1. Set the base command on the project card
+- **URL:** `.claude-tweaks/project-card.yml`, the `tests:` block
+- **Action:** set `tests.baseline` to a command that runs the suite whole, such as this repository's `npm test -- --full --exclude-from tests/loopback-suites.txt --exclude-from tests/sandbox-refused-suites.txt`.
+- **Should feel:** like one line that tells the engine how to judge main, not a new setup step.
+- **Should understand:**
+  - `tests.baseline` is optional. Without it the base runs `tests.affected`. An impact-selecting `tests.affected` selects nothing on the base, so set `tests.baseline` when `tests.affected` picks tests by the change (`docs/engine-files.md`'s project-card paragraph).
+  - It follows `tests.affected`'s character rule. A value that breaks it is a setup wait at admit with the text `tests.baseline may hold only letters, digits and ._/:=-, in words one space apart`.
+- **Red flags:**
+  - An item admitted although its card's `tests.baseline` holds a character outside the rule.
+
+### 2. Read an item's failed Test whose base is red too
+- **URL:** the engine's printed line for the item, `engine status`, and the hub's waiting item
+- **Action:** let an item's Test fail on a cause this machine has on main too (for example a sandbox or path fault).
+- **Should feel:** like the engine saying "this is your machine, not the item", with the evidence on the line.
+- **Should understand:**
+  - The engine ran the base command on the item's base commit in the same working copy, then put the copy back on the item's branch, commit and tree.
+  - The printed line reads `#{n} waiting (setup): the base {sha7} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted · the base's output: {item folder}/base-test.out · its verdict is kept in {engine folder}/base-tests.json; remove that entry to test the base again · failing: {up to three not ok / ✖ lines}`. The paths come before the failing lines, so the 300-character cut on the printed line shortens failing lines, never the paths.
+  - The waiting event (what `engine status` and the hub show) carries the same text with the engine folder written `<engine folder>`, and keeps every failing line whole.
+  - The full base output is in the item's folder as `base-test.out`.
+- **Red flags:**
+  - A `sent-back` event with reason `tests-failed` for a failure the base shows too.
+  - A line whose failing lines push out the `base-test.out` or `base-tests.json` path.
+
+### 3. See a later failure on the same base answered from the cache
+- **URL:** the engine's printed line for a second failure on the same base
+- **Action:** let the item, or another item of the same repository on the same base, fail Test again before main moves.
+- **Should feel:** quick. No second base run.
+- **Should understand:**
+  - The verdict is looked up in `base-tests.json` by repository, base commit, command and engine version. The line then reads `… no trip was counted · this verdict came from {engine folder}/base-tests.json; remove that entry to test the base again · failing: …`, with no `base-test.out`, because the base did not run for this item.
+  - Removing that entry from `base-tests.json` makes the next failure run the base again.
+- **Red flags:**
+  - A cached verdict line that points at a `base-test.out` this item never wrote.
+
+### 4. Let main's fix reach the waiting item
+- **URL:** the engine's `test · affected` line on the next pass
+- **Action:** mend the cause on main (merge the fix), then let the engine run the item again.
+- **Should feel:** hands-off. The item catches up with main on its own.
+- **Should understand:**
+  - While the checkpoint holds `baseRed`, Test first merges the default branch into the item branch and pushes the merge. The line reads `test · affected      main moved: {branch} brought up to date at {sha7}; tested again, no trip counted`, and Test runs on the merge in the same pass.
+  - When main has not moved, Test runs again on the same commit; a second red base waits again, answered from the cache.
+  - A merge that conflicts takes the conflict trip back to Build, as every conflict does.
+  - A branch moved on GitHub by someone else during the update waits with `the branch {branch} moved on GitHub while the engine brought it up to date, and not by the engine`.
+- **Red flags:**
+  - Two merge commits on the item branch after one update (a kill between the push and its record should take the pushed merge on, not merge again).
+  - A working copy left detached at the base after a restart.
+
+### 5. See a failure main does not have trip back as before
+- **URL:** the item's events and `engine status`
+- **Action:** let an item's Test fail on a cause the item introduced.
+- **Should feel:** unchanged from before this feature.
+- **Should understand:** the base run passes, so the engine writes one `sent-back` event with reason `tests-failed`, counts the trip, and sends the item's own failing output to Build.
+- **Red flags:**
+  - A setup wait for a failure only the item has.
+
+## Origin
+- Created during the build of #6572 (run `2026-12-04T164418-spec-6572`). #4271 was held four times by Test failures that were the environment's (#6453, #6564, #6570); the engine charged each one to the item.
+- Related: `keep-loopback-suites-out-of-the-engines-test-step-6453.md` (the card's `tests.affected`, which `tests.baseline` mirrors), `run-one-named-item-with-engine-once-6384.md` (the `test · affected` line) and `pause-resume-and-read-the-engine-6388.md` (`engine status`).
