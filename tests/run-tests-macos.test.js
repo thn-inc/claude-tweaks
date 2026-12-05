@@ -40,6 +40,22 @@ test('--macos with --full, --shard or --record-durations throws its own usage er
   assert.throws(() => resolveRunMode({ ...base, rest: ['tests/a.test.js'] }), /--macos takes no other operands/);
 });
 
+test('--macos with several conflicting flags refuses in the order --full, --shard, --record-durations', () => {
+  const base = { rest: [], shard: null, recordDurations: null, full: false, macos: true, env: {} };
+  const flags = extractRunFlags(['--macos', '--full', '--shard', '1/2', '--record-durations', 'o.json']);
+  assert.throws(() => resolveRunMode({ ...flags, env: {} }), /--macos cannot be combined with --full/);
+  const noFull = extractRunFlags(['--macos', '--shard', '1/2', '--record-durations', 'o.json']);
+  assert.throws(() => resolveRunMode({ ...noFull, env: {} }), /--macos cannot be combined with --shard/);
+  const onlyRec = extractRunFlags(['--macos', '--record-durations', 'o.json']);
+  assert.throws(() => resolveRunMode({ ...onlyRec, env: {} }), /--macos cannot be combined with --record-durations/);
+  assert.strictEqual(resolveRunMode({ ...base }), 'macos');
+});
+
+test('--macos with --exclude-from is refused with the no-other-operands usage error', () => {
+  const flags = extractRunFlags(['--macos', '--exclude-from', 'list.txt']);
+  assert.throws(() => resolveRunMode({ ...flags, env: {} }), /--macos takes no other operands/);
+});
+
 test('AC3.1: planMacosRule mixed drops the macOS-only files and counts them', () => {
   for (const named of [true, false]) {
     const plan = planMacosRule({ files: [...ORD, ...MAC], platform: 'darwin', named });
@@ -109,7 +125,7 @@ test('AC1.1: planMacosRun on darwin with files returns run and those files', () 
   assert.deepStrictEqual(planMacosRun({ platform: 'darwin', files: MAC }), { action: 'run', files: MAC });
 });
 
-test('AC2.1: planMacosRun with platform linux returns nothing with no files, on every host', () => {
+test("AC2.1: planMacosRun with platform 'linux' returns nothing with no files, on every host", () => {
   for (const platform of ['linux', 'win32']) {
     assert.deepStrictEqual(planMacosRun({ platform, files: MAC }), { action: 'nothing', files: [] });
   }
@@ -117,4 +133,220 @@ test('AC2.1: planMacosRun with platform linux returns nothing with no files, on 
 
 test('planMacosRun on darwin with zero files returns refuse', () => {
   assert.strictEqual(planMacosRun({ platform: 'darwin', files: [] }).action, 'refuse');
+});
+
+// ---- Spawned runs over fixture trees (#6643): nothing is written inside the checkout. ----
+
+const { spawnSync } = require('node:child_process');
+const { slotEnv } = require('./helpers/suite-slot-env');
+const { removeScratchDir } = require('./helpers/tmp-dir');
+const { readDeclaration } = require('../plugin/bin/lib/verify/declaration.js');
+const { globToRegExp } = require('../plugin/bin/lib/issues/blast-radius.js');
+const { selectImpactTests } = require('../plugin/bin/lib/verify/impact.js');
+
+const RUNNER = path.join(__dirname, '..', 'tools', 'run-tests.js');
+const LEFT_2 = 'left out 2 macOS-only files — `npm run test:macos` runs the macos suite';
+const LEFT_1 = 'left out 1 macOS-only file — `npm run test:macos` runs the macos suite';
+const DARWIN = process.platform === 'darwin';
+
+let childTmp;
+let slotDir;
+const made = [];
+
+test.before(() => {
+  childTmp = scratchDir('ct-macos-childtmp-');
+  slotDir = scratchDir('ct-macos-slots-');
+});
+
+test.after(() => {
+  for (const dir of [...made, slotDir, childTmp]) if (dir) removeScratchDir(dir);
+});
+
+// Entries are { rel, name, fail, marker }: a test file under {root}/tests/ named `name`; `fail` makes its body
+// throw; `marker` makes it write {root}/marker/{marker} first, so a test can prove the file never ran.
+function makeRoot(entries) {
+  const root = scratchDir('ct-macos-root-', { realpath: true });
+  made.push(root);
+  for (const { rel, name, fail, marker } of entries) {
+    const file = path.join(root, 'tests', rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const body = [
+      marker ? `require('node:fs').mkdirSync(${JSON.stringify(path.join(root, 'marker'))}, { recursive: true });` : '',
+      marker ? `require('node:fs').writeFileSync(${JSON.stringify(path.join(root, 'marker', marker))}, 'ran');` : '',
+      fail ? "throw new Error('fixture failure');" : '',
+    ].join('\n');
+    fs.writeFileSync(file, `'use strict';\nrequire('node:test').test(${JSON.stringify(name)}, () => {\n${body}\n});\n`);
+  }
+  return root;
+}
+
+function run(root, args, extraEnv = {}) {
+  const env = slotEnv(slotDir, { TMPDIR: childTmp, TMP: childTmp, TEMP: childTmp, CT_RUN_TESTS_REPO_ROOT: root, ...extraEnv });
+  delete env.CI;
+  return spawnSync(process.execPath, [RUNNER, ...args], { cwd: root, env, encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL' });
+}
+
+const count = (text, needle) => text.split(needle).length - 1;
+const ran = (root, marker) => fs.existsSync(path.join(root, 'marker', marker));
+const noTestOutput = (r) => assert.ok(!/TAP version|# tests/.test(r.stdout), r.stdout);
+
+function writeList(lines) {
+  const dir = scratchDir('ct-macos-list-', { realpath: true });
+  made.push(dir);
+  const file = path.join(dir, 'list.txt');
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+  return file;
+}
+
+test("AC3.1: spawned: an ordinary file plus a macOS-only file runs only the ordinary file, prints the left-out line with \"1 macOS-only file\", and exits with the ordinary file's code", () => {
+  const root = makeRoot([{ rel: 'a.test.js', name: 'ord-case' }, { rel: 'b.macos.test.js', name: 'mac-case' }]);
+  const r = run(root, ['tests/a.test.js', 'tests/b.macos.test.js']);
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /ord-case/);
+  assert.doesNotMatch(r.stdout, /mac-case/);
+  assert.strictEqual(count(r.stderr, LEFT_1), 1, r.stderr);
+  const failing = makeRoot([{ rel: 'a.test.js', name: 'ord-case', fail: true }, { rel: 'b.macos.test.js', name: 'mac-case' }]);
+  const f = run(failing, ['tests/a.test.js', 'tests/b.macos.test.js']);
+  assert.strictEqual(f.status, 1, f.stderr + f.stdout);
+  assert.strictEqual(count(f.stderr, LEFT_1), 1, f.stderr);
+});
+
+test('AC5.1: spawned: a macOS-only file named alone runs it on darwin and prints nothing-to-run with exit 0 elsewhere', () => {
+  const root = makeRoot([{ rel: 'b.macos.test.js', name: 'mac-case' }]);
+  const r = run(root, ['tests/b.macos.test.js']);
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  if (DARWIN) {
+    assert.match(r.stdout, /mac-case/);
+    assert.ok(!r.stderr.includes(NOTHING_TO_RUN_LINE), r.stderr);
+  } else {
+    assert.ok(r.stderr.includes(NOTHING_TO_RUN_LINE), r.stderr);
+    assert.doesNotMatch(r.stdout, /mac-case/);
+    noTestOutput(r);
+  }
+});
+
+test('AC2.1: spawned: a macOS-only file named alone, with CT_RUN_TESTS_PLATFORM=linux, prints the nothing-to-run line, starts no child and exits 0, on every host', () => {
+  const root = makeRoot([{ rel: 'b.macos.test.js', name: 'mac-case', marker: 'mac' }]);
+  const r = run(root, ['tests/b.macos.test.js'], { CT_RUN_TESTS_PLATFORM: 'linux' });
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  assert.ok(!ran(root, 'mac'));
+  noTestOutput(r);
+  assert.ok(r.stderr.includes(NOTHING_TO_RUN_LINE), r.stderr);
+});
+
+test('spawned: a --files-from list holding only macOS-only files prints the left-out line, starts no child and exits 0, on every platform', () => {
+  const root = makeRoot([{ rel: 'b.macos.test.js', name: 'b-case', marker: 'b' }, { rel: 'c.macos.test.js', name: 'c-case', marker: 'c' }]);
+  const list = writeList(['tests/b.macos.test.js', 'tests/c.macos.test.js']);
+  for (const extra of [{}, { CT_RUN_TESTS_PLATFORM: 'darwin' }]) {
+    const r = run(root, ['--files-from', list], extra);
+    assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+    assert.strictEqual(count(r.stderr, LEFT_2), 1, r.stderr);
+    assert.ok(!ran(root, 'b') && !ran(root, 'c'));
+    noTestOutput(r);
+    assert.doesNotMatch(r.stderr, /found zero/);
+  }
+});
+
+test('spawned: a --files-from list of one ordinary and one macOS-only file runs the ordinary file and prints the left-out line with "1 macOS-only file"', () => {
+  const root = makeRoot([{ rel: 'a.test.js', name: 'ord-case' }, { rel: 'b.macos.test.js', name: 'mac-case' }]);
+  const list = writeList(['tests/a.test.js', 'tests/b.macos.test.js']);
+  const r = run(root, ['--files-from', list]);
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /ord-case/);
+  assert.doesNotMatch(r.stdout, /mac-case/);
+  assert.strictEqual(count(r.stderr, LEFT_1), 1, r.stderr);
+});
+
+test('AC4.1: spawned: --full over a fixture tree passes no *.macos.test.js file to node --test and prints the left-out line with the count', () => {
+  const root = makeRoot([
+    { rel: 'a.test.js', name: 'ord-one' }, { rel: 'sub/b.test.js', name: 'ord-two' },
+    { rel: 'c.macos.test.js', name: 'mac-one' }, { rel: 'sub/d.macos.test.js', name: 'mac-two' },
+  ]);
+  const r = run(root, ['--full']);
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /ord-one/);
+  assert.match(r.stdout, /ord-two/);
+  assert.doesNotMatch(r.stdout, /mac-one|mac-two/);
+  assert.strictEqual(count(r.stderr, LEFT_2), 1, r.stderr);
+});
+
+test('AC1.1 AC1.2: spawned: --macos runs exactly the *.macos.test.js files and exits with their code', () => {
+  const root = makeRoot([
+    { rel: 'a.test.js', name: 'ord-case' }, { rel: 'b.macos.test.js', name: 'mac-one' }, { rel: 'c.macos.test.js', name: 'mac-two', fail: true },
+  ]);
+  const r = run(root, ['--macos']);
+  if (DARWIN) {
+    assert.strictEqual(r.status, 1, r.stderr + r.stdout);
+    assert.match(r.stdout, /mac-one/);
+    assert.match(r.stdout, /mac-two/);
+    assert.doesNotMatch(r.stdout, /ord-case/);
+  } else {
+    assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+    assert.ok(r.stderr.includes(NOTHING_TO_RUN_LINE), r.stderr);
+    noTestOutput(r);
+  }
+});
+
+test('--macos on darwin over a fixture tree with no *.macos.test.js file refuses with exit 1 and "found zero *.macos.test.js files"', () => {
+  const root = makeRoot([{ rel: 'a.test.js', name: 'ord-case' }]);
+  const r = run(root, ['--macos']);
+  if (DARWIN) {
+    assert.strictEqual(r.status, 1, r.stderr + r.stdout);
+    assert.match(r.stderr, /found zero \*\.macos\.test\.js files/);
+  } else {
+    assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+    assert.ok(r.stderr.includes(NOTHING_TO_RUN_LINE), r.stderr);
+  }
+});
+
+test('AC2.1: spawned: --macos with CT_RUN_TESTS_PLATFORM=linux over a fixture tree holding macOS-only files starts no node --test child, prints the nothing-to-run line and exits 0, on every host', () => {
+  const root = makeRoot([{ rel: 'a.test.js', name: 'ord-case', marker: 'ord' }, { rel: 'b.macos.test.js', name: 'mac-case', marker: 'mac' }]);
+  const r = run(root, ['--macos'], { CT_RUN_TESTS_PLATFORM: 'linux' });
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  assert.ok(!ran(root, 'ord') && !ran(root, 'mac'));
+  noTestOutput(r);
+  assert.ok(r.stderr.includes(NOTHING_TO_RUN_LINE), r.stderr);
+});
+
+test('spawned: --macos with --exclude-from is refused with exit 1 and the no-other-operands usage error', () => {
+  const root = makeRoot([{ rel: 'a.test.js', name: 'ord-case' }, { rel: 'b.macos.test.js', name: 'mac-case', marker: 'mac' }]);
+  const list = writeList(['tests/a.test.js']);
+  const r = run(root, ['--macos', '--exclude-from', list]);
+  assert.strictEqual(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stderr, /--macos takes no other operands/);
+  assert.ok(!ran(root, 'mac'));
+});
+
+test('spawned: the macOS rule runs before --exclude-from, so the left-out count sees the whole set', () => {
+  const root = makeRoot([
+    { rel: 'a.test.js', name: 'ord-one' }, { rel: 'b.test.js', name: 'ord-two' },
+    { rel: 'c.macos.test.js', name: 'mac-one' }, { rel: 'd.macos.test.js', name: 'mac-two' },
+  ]);
+  const list = writeList(['tests/a.test.js', 'tests/c.macos.test.js']);
+  const r = run(root, ['--full', '--exclude-from', list]);
+  assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+  assert.strictEqual(count(r.stderr, LEFT_2), 1, r.stderr);
+  assert.match(r.stderr, /--exclude-from .* left out 1 of 2 test files/);
+  assert.match(r.stdout, /ord-two/);
+  assert.doesNotMatch(r.stdout, /ord-one|mac-one|mac-two/);
+});
+
+test('a macOS-only file named alone on win32-shaped input switches to an explicit list', () => {
+  const plan = planMacosRule({ files: ['tests/b.macos.test.js'], platform: 'darwin', named: true });
+  assert.strictEqual(plan.action, 'run');
+  const rootsAfter = plan.action === 'run' ? null : ['tests'];
+  const args = buildTestArgs(plan.files, rootsAfter, { platform: 'win32', nodeMajor: 22, concurrency: 2 });
+  assert.deepStrictEqual(args.slice(-1), ['tests/b.macos.test.js']);
+  assert.ok(!args.some((a) => a.includes('**')));
+});
+
+test('impact selection treats a never-traced *.macos.test.js as untraced and the declared impact globs match it', () => {
+  const read = readDeclaration(path.join(__dirname, '..', '.claude-tweaks', 'verify-scope.json'));
+  assert.strictEqual(read.ok, true);
+  const patterns = read.decl.impact.tests.map((g) => globToRegExp(g));
+  assert.ok(patterns.some((re) => re.test('tests/lib.macos.test.js')), 'a declared impact.tests glob matches a macOS-only file');
+  const map = { tests: { 'tests/a.test.js': { f: ['plugin/bin/x.js'] } } };
+  const isTestFile = (p) => patterns.some((re) => re.test(p));
+  const sel = selectImpactTests({ map, changed: [], headTests: ['tests/a.test.js', 'tests/b.macos.test.js'], isTestFile });
+  assert.deepStrictEqual(sel.untracedTests, ['tests/b.macos.test.js']);
 });

@@ -56,6 +56,15 @@
 // is read and checked before impact selection, so a broken list exits 1 on every path. `--record-durations`
 // cannot be combined with it: the durations file would lack the excluded suites, so the combination exits 1.
 //
+// A test file named `*.macos.test.js` (#6643) is macOS-only and a suite of its own: `--macos` runs exactly those
+// files (off macOS it prints one line and exits 0, starting no test process; `--macos` takes no other operand,
+// `--full`, `--shard`, `--record-durations` or `--exclude-from`). Every other run leaves them out and prints one
+// stderr line with the count: `--full`, root arguments, `--files-from`, a bare run's impact selection (which names
+// `macos` among the suites it did not run) and mixed file operands. The one exception is file operands that are
+// all macOS-only: on macOS they run, elsewhere the run prints the nothing-to-run line and exits 0. No platform
+// skips the rule: on Windows the root globs leave the files out. The platform for this decision is
+// CT_RUN_TESTS_PLATFORM, else process.platform (see MACOS_PLATFORM).
+//
 // `--shard <i>/<n>` runs only the i-th of n disjoint slices of the root set, so CI can spread the suite
 // across parallel jobs (`.github/workflows/test.yml`). Every shard computes the same partition from the
 // same checkout: files are weighted by `tools/test-durations.json` (an unmeasured file weighs the median
@@ -107,6 +116,8 @@ const LABEL = 'run-tests.js';
 // branches select the same files whatever directory the caller ran this from.
 // CT_RUN_TESTS_REPO_ROOT replaces it for a test that runs this script over a fixture tree outside the checkout.
 const REPO_ROOT = process.env.CT_RUN_TESTS_REPO_ROOT || path.join(__dirname, '..');
+// CT_RUN_TESTS_PLATFORM replaces the platform the macOS-suite decision reads, for a test that proves the non-darwin path on any host; nothing else reads it.
+const MACOS_PLATFORM = process.env.CT_RUN_TESTS_PLATFORM || process.platform;
 const DEFAULT_ROOTS = ['tests', path.join('tools', 'upstream-drift', 'tests')];
 
 // Reads `dir` directly and treats a missing directory as "no files here" — never
@@ -634,12 +645,12 @@ function extractRunFlags(argv) {
 // roots, CI set — any non-empty value, as resolveConcurrency reads it — or a held suite slot,
 // CT_TEST_SUITE_SLOT_HELD=1) or 'select' (consult the impact map). `--full` and `--files-from` together
 // are contradictory and throw. Pure: `env` is a parameter, never read from `process`.
-function resolveRunMode({ rest, shard, recordDurations, full, macos = false, env }) {
+function resolveRunMode({ rest, shard, recordDurations, full, macos = false, excludeFrom = null, env }) {
   if (macos) {
     if (full) throw new Error('--macos cannot be combined with --full');
     if (shard) throw new Error('--macos cannot be combined with --shard');
     if (recordDurations !== null) throw new Error('--macos cannot be combined with --record-durations');
-    if (rest.length > 0) throw new Error('--macos takes no other operands');
+    if (rest.length > 0 || excludeFrom !== null) throw new Error('--macos takes no other operands');
     return 'macos';
   }
   if (rest.includes('--files-from')) {
@@ -680,7 +691,8 @@ function selectChangedTests({ repoRoot, deps = {} }) {
     if (imp.superseded) return none(`superseded by a full-suite rule (${imp.supersedingPaths.slice(0, 3).join(', ')})`, base);
     if (imp.files === null) return none(imp.fallback || 'impact selection returned no file list', base);
     // Suites besides the impact suite that the changes select (this repo's `journeys`): not run here, so named.
-    const otherSuites = Array.isArray(sel.suites) ? sel.suites.filter((s) => s !== decl.impact.suite).sort(byPath) : [];
+    // `macos` is never named here: planDefaultRun names it exactly when the selection held a macOS-only file.
+    const otherSuites = Array.isArray(sel.suites) ? sel.suites.filter((s) => s !== decl.impact.suite && s !== 'macos').sort(byPath) : [];
     return { files: imp.files.filter((f) => d.exists(f)).sort(byPath), reason: null, base, total: d.countTests(), otherSuites };
   } catch (err) {
     // A ChangedFilesError (an unresolvable base or diff) already names its own problem: bare, from either call.
@@ -717,9 +729,13 @@ function realSelectionDeps(repoRoot) {
 // What to do with a selection and the one stderr line that says so: 'whole' (no narrowing — run
 // everything, naming why), 'none' (nothing selected — exit 0 before taking a slot) or 'subset'.
 // Pure: a function of the selection result alone.
-function planDefaultRun({ files, reason, base, total, otherSuites = [] }) {
+// A macOS-only file in the selection is never run here (#6643): it is dropped, and `macos` joins the suites named as not run.
+function planDefaultRun({ files: selected, reason, base, total, otherSuites = [] }) {
   const base9 = base === null ? '' : String(base).slice(0, 9);
-  const also = otherSuites.length ? ` — also selected: ${otherSuites.join(', ')} (not run here; \`node plugin/bin/verify.js --scope .claude-tweaks/verify-scope.json --integration-branch main\` runs them)` : '';
+  const held = selected !== null && selected.some(isMacosOnly);
+  const files = held ? selected.filter((f) => !isMacosOnly(f)) : selected;
+  const named = held ? [...otherSuites, 'macos'] : otherSuites;
+  const also = named.length ? ` — also selected: ${named.join(', ')} (not run here; \`node plugin/bin/verify.js --scope .claude-tweaks/verify-scope.json --integration-branch main\` runs them)` : '';
   if (files === null) {
     return { action: 'whole', files: null, line: `run-tests.js: running the whole suite — impact selection could not narrow it: ${oneLine(reason)}` };
   }
@@ -953,7 +969,27 @@ if (require.main === module) {
       exit: (code) => process.exit(code),
     });
   }
-  if (impactSubset !== null) {
+  if (mode === 'macos') {
+    // Decided before any glob, slot or listing off macOS: nothing is read and no test file runs there.
+    const listed = MACOS_PLATFORM === 'darwin'
+      ? listTestFiles(REPO_ROOT, DEFAULT_ROOTS).map((f) => path.relative(REPO_ROOT, f)).filter(isMacosOnly)
+      : [];
+    const plan = planMacosRun({ platform: MACOS_PLATFORM, files: listed });
+    if (plan.action === 'nothing') {
+      console.error(NOTHING_TO_RUN_LINE);
+      process.exit(0);
+    }
+    if (plan.action === 'refuse') {
+      console.error(
+        `run-tests.js: found zero *.macos.test.js files under ${DEFAULT_ROOTS.join(', ')} — refusing to run ` +
+          '`node --test` with no explicit files (it would silently discover its own defaults ' +
+          'and exit 0 having run nothing). Check that these directories exist and hold macOS-only tests.',
+      );
+      process.exit(1);
+    }
+    roots = null;
+    files = plan.files;
+  } else if (impactSubset !== null) {
     roots = null;
     files = impactSubset;
   } else if (parsed.filesFrom !== null) {
@@ -983,6 +1019,25 @@ if (require.main === module) {
   } else {
     roots = parsed.roots.length ? parsed.roots : DEFAULT_ROOTS;
     files = listTestFiles(REPO_ROOT, roots).map((f) => path.relative(REPO_ROOT, f));
+  }
+
+  // The macOS-only rule (#6643) runs on every platform, before the zero-files guard, the exclusion, the shard
+  // and the slot. `named` is true only for file operands typed on the command line.
+  let leftOutPrinted = false;
+  if (mode !== 'macos') {
+    const named = impactSubset === null && parsed.filesFrom === null && parsed.files.length > 0;
+    const rule = planMacosRule({ files, platform: MACOS_PLATFORM, named });
+    if (rule.action === 'nothing') {
+      console.error(NOTHING_TO_RUN_LINE);
+      process.exit(0);
+    }
+    if (rule.action === 'leave-out') {
+      console.error(leftOutLine(rule.left));
+      leftOutPrinted = true;
+      files = rule.files;
+      if (files.length === 0) process.exit(0);
+    }
+    if (rule.action === 'run') roots = null;
   }
 
   // `node --test` with zero file arguments falls back to its own default-pattern
@@ -1071,6 +1126,12 @@ if (require.main === module) {
       console.error(`run-tests.js: ${what}: ${reason} — running the full suite instead.`);
       roots = DEFAULT_ROOTS;
       files = listTestFiles(REPO_ROOT, roots).map((f) => path.relative(REPO_ROOT, f));
+      // The full set may hold macOS-only files the first verdict never saw: one left-out line per run.
+      const again = planMacosRule({ files, platform: MACOS_PLATFORM, named: false });
+      if (again.action === 'leave-out') {
+        if (!leftOutPrinted) console.error(leftOutLine(again.left));
+        files = again.files;
+      }
       testArgs = buildTestArgs(files, roots, argOptions);
     }
   } catch (err) {
