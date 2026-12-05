@@ -1,6 +1,6 @@
 ---
 name: engine-output-path-scrubbing
-description: Use when adding or changing engine text that can hold a path on this machine — a `waiting` or `held` event, a printed waiting, held or fault line, a `waitingText` case, a setup fault's message — in `plugin/bin/lib/engine/` or `plugin/bin/engine.js`, or a test that asserts such text. Covers the two audiences (events leave the machine, the terminal line is for the person at the keyboard), which scrubber each uses, why callers hand `waitFor` the unscrubbed text, and how to assert a scrubbed path portably. Keywords - engine, scrub, pathScrubber, sayScrub, <engine folder>, ~, waitFor, waitSetup, waitingText, hold, faulted, event text, terminal line, allowance path, redact, redactOrWithhold, issue body, readings.
+description: Use when adding or changing engine text that can hold a path on this machine — a `waiting` or `held` event, a printed waiting, held or fault line, a `waitingText` case, a setup fault's message — in `plugin/bin/lib/engine/` or `plugin/bin/engine.js`, or any other text the plugin publishes off the machine that can carry a run-dir path (a PR or issue body, such as the PR body's Resume line), or a test that asserts such text. Covers the two audiences (events leave the machine, the terminal line is for the person at the keyboard), which scrubber each uses, why callers hand `waitFor` the unscrubbed text, and how to assert a scrubbed path portably. Keywords - engine, scrub, pathScrubber, sayScrub, <engine folder>, ~, waitFor, waitSetup, waitingText, hold, faulted, event text, terminal line, allowance path, redact, redactOrWithhold, issue body, readings, PR body, Resume line, isRepoRelativeRunDir.
 ---
 
 # Engine output path scrubbing
@@ -8,6 +8,8 @@ description: Use when adding or changing engine text that can hold a path on thi
 ## Overview
 
 One engine text often has two renderings. The `waiting` or `held` event leaves the machine (other repositories and readers copy the events files), so it holds no path of this machine. The line printed to the terminal is for the person who has to fix something, so it keeps the path they must act on. #6392 decided this for the waiting line after the per-task review had first accepted the fully scrubbed form, which hid the allowance file the person was meant to write.
+
+The same two audiences apply outside the engine. #6421 settled it for the PR body's Resume line: the published line carries the repository-relative run dir (`.claude-tweaks/pipelines/<id>`, normalized by `composeResumeLine` in `plugin/bin/lib/flow/pr-body.js`), never an absolute path. Its readers, `pr-resume-line.js` and `stale-claim-pr.js --resume`, go through `resumeVerdict`, which recognizes that form only through `isRepoRelativeRunDir` (`plugin/bin/lib/run-dir-guard.js`), join it onto the main checkout, never the cwd (IL-127), and print the absolute path only to the terminal of the person resuming. A new PR- or issue-body composer that carries a path follows the same split.
 
 ## Key Patterns
 
