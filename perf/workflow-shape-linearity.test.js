@@ -15,15 +15,20 @@
 //   - normalizeJobAnchors over 40,000 jobs, each with a `services:` alias and one alias step (the
 //     normaliser's walk keeps one forward position too, and its partial-job list never rescans),
 //     on a 10,000 ms budget;
-//   - normalizeJobAnchors over 10,000 anchors, each span aliasing the anchor before it, with one
-//     draft read outside every span so the span pass runs (the spans are collected once and
-//     judged in one reverse walk, never a rescan per alias), on a 3,000 ms budget.
-//     The normaliser sizes and budgets were measured back to back against the reverted per-job
-//     and per-alias rescans: the linear run sits at least 4x under the budget, the rescan at
-//     least 2x over it (#6452 task 2 report, Fix round 3);
+//   - normalizeJobAnchors over 10,000 job-level anchors and aliases, with one draft read in a job
+//     holding no anchor so its alias/draft rule runs (each step item, job and the non-jobs part is
+//     judged once as the walk passes it, never a rescan per alias), on a 3,000 ms budget;
 //   - normalizeJobAnchors over a 200,000-character `run:` value of `&a ` runs inside a quoted string,
 //     with a `services:` alias elsewhere so the walk reads the long line (the anchor test is
 //     anchored at a value start, so it never restarts inside the run).
+//   The three normaliser cases were measured on 2026-12-05 (#6452), each a cold isolated run,
+//   back to back with the same run on a variant that rescans the file (load average 20-37):
+//     40,000 jobs: linear 407-1,174 ms (8.5-24.6x under budget); a rescan from jobs: on every
+//       flagged line 21,282 ms (2.1x over).
+//     10,000 anchors: linear 57-80 ms (37-52x under budget); a rescan of every line per alias
+//       27,836 ms (9.3x over).
+//     200,000 characters: linear 28-49 ms (41-71x under budget); no non-linear variant exists
+//       on its path (the line holds no token and the file no draft read).
 // Lives outside tests/ for the same reason the other perf/ files do: a wall-clock assertion
 // flakes under sibling-suite load.
 'use strict';
@@ -84,8 +89,8 @@ test('40,000 jobs with a services: alias are normalised in one forward pass', ()
   assert.ok(ms < 10000, `took ${ms.toFixed(0)}ms`);
 });
 
-test('10,000 anchors each aliasing the one before are judged in one pass', () => {
-  // The last job's draft read (in no anchor's span) keeps the span pass on; every alias is judged.
+test('10,000 anchors and aliases with one draft read in a job holding no anchor are judged in one pass', () => {
+  // The last job's draft read (in a job holding no anchor) keeps Rule C on; every unit is judged.
   const jobs = Array.from({ length: 10000 }, (_, i) => `  j${i}:\n    env: &e${i}\n      B: ${i === 0 ? 1 : `*e${i - 1}`}\n`).join('');
   const draft = '  z:\n    steps:\n      - run: echo ${{ github.event.pull_request.draft }}\n';
   const { shape: n, ms } = timed(`on: pull_request\njobs:\n${jobs}${draft}`, normalizeJobAnchors);
