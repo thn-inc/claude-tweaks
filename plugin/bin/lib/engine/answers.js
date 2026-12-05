@@ -119,7 +119,9 @@ function whoseWord(github, slug, who) { // who is null for a deleted account
 //           `question` (a pass that finds `question` with no hold and no ending writes that `decided`: finishDecided).
 //   merge   one move: `decided`, `allowed` (the held reasons, and the part hashes the question was asked about), and
 //           `last` merge · facts (main has not moved: the next pass lands) or a passed
-//           review · read with the branch brought up to date (main moved: the next pass opens a new pull request); a
+//           review · read with the branch brought up to date (main moved: the next pass opens a new pull request; the same
+//           move records `base`, the merge's second parent, which `refs/engine/base` already names: step-start's
+//           `bringUpToDate`, shared with the red-base Test, #6614); a
 //           conflict is the decided move, then Merge's conflict trip (facts finishes it after a kill: its pull request is
 //           closed). When main moved, the branch's head on GitHub must be the commit that was checked, or `updating`: the
 //           commit the engine recorded just before it pushed it (a kill after that push). Any other head is someone else's
@@ -298,7 +300,7 @@ function askedHashes(held) {
 
 // In order: the branch's head checked, then the pull request closed, the push, the reply and the move.
 async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replied, refuse }) {
-  const { checkpoint, shapes, merge, workspace, state, start } = lazy();
+  const { checkpoint, shapes, merge, state, start } = lazy();
   const reasons = [...new Set([...(Array.isArray(cp.held.reasons) ? cp.held.reasons : []), cp.held.reason])].filter((r) => shapes.HELD_REASONS.includes(r));
   const allowed = { reasons, hashes: askedHashes(cp.held) };
   const answered = { lastAnswer: id, held: null, question: null, allowed, updating: null };
@@ -313,9 +315,10 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
   // Main moved since CI ran: the pull request is closed before anything is pushed, the branch brought up to date, and the
   // next pass opens a new pull request, whose CI run is the one checked. The branch's head is checked first: the commit
   // that was checked, or the engine's own update a kill cut off after its push (`updating`); anything else is not merged.
-  const remote = pulls.branchHead(s.github, s.slug, cp.branch);
-  const ours = remote !== cp.commit && typeof cp.updating === 'string' && remote === cp.updating;
-  if (remote !== cp.commit && !ours) {
+  // The head check, the copy, the merge and the push are `start.bringUpToDate`'s, which the red-base Test shares (#6614); the
+  // pull request is closed through its `beforeMerge`, once the head is known to be the engine's.
+  const r = start.bringUpToDate(s, cp, { beforeMerge: () => state.closePullIfOpen(s, cp.pr, where) });
+  if (r.state === 'moved') {
     // never carried out, whatever later pass reads it: the answer is used up with one reply saying why, the older answers
     // of the read are replied to as superseded, and the hold stays open for another answer (lastAnswer moves past this
     // comment; an answer of the read newer than it, after an interrupted carry, is read on the next pass)
@@ -325,20 +328,15 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
     s.say(s.scrub(`the merge answer is not carried out: the branch ${cp.branch} moved on GitHub since the facts were checked, and not by the engine`));
     return null;
   }
-  state.closePullIfOpen(s, cp.pr, where);
-  start.ensureCopy(s, ours ? { ...cp, commit: remote, pushed: true } : cp);
-  const r = workspace.updateFromBase({
-    exec: s.exec, github: s.github, workDir: s.workDir, branch: cp.branch, baseRef, beforePush: (commit) => state.put(s, { updating: commit }),
-  });
   if (r.state === 'conflict') {
     replied();
     state.mv(s, answered, decidedEvent(where, 'merge'));
     s.say('answer carried out: merge; the default branch moved and the branch conflicts with it');
     return merge.conflictTrip(s, checkpoint.readCheckpoint(s.itemDir), { files: r.files, where, tripBack, materialOf });
   }
-  if (r.state === 'merged' && r.pushed !== true) return state.waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, where, { suffix: state.PUSH_REFUSED_SUFFIX });
+  if (r.state === 'push-refused') return state.waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, where, { suffix: state.PUSH_REFUSED_SUFFIX });
   replied();
-  state.mv(s, { ...answered, pr: null, ciOnMain: null, commit: r.commit, pushed: true, last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 } }, decidedEvent(where, 'merge'));
+  state.mv(s, { ...answered, pr: null, ciOnMain: null, commit: r.commit, ...(r.state === 'merged' ? { base: r.base } : {}), pushed: true, last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 } }, decidedEvent(where, 'merge'));
   s.say(s.scrub(`answer carried out: merge; the default branch moved, so ${cp.branch} is brought up to date at ${r.commit.slice(0, 7)} and CI runs once more`));
   return null;
 }
