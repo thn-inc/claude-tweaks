@@ -226,10 +226,17 @@ function declRepo(extra) {
 const ARGS = (r) => ['--scope', '.claude-tweaks/verify-scope.json', '--integration-branch', r.branch, '--no-stamp', '--cmd', 'tests=node -e 0', '--cmd', 'e2e=node -e 0'];
 
 test('report.testRuns is declared:true with the uncovered checks when the declaration carries a testRuns key', { skip: SKIP }, async () => {
-  const r = declRepo({ testRuns: { commands: [{ run: 'node --test' }] } });
+  const r = declRepo({ testRuns: { commands: [{ run: 'node --test' }], files: ['**/*.test.js'] } });
   const res = await runCli(ARGS(r), { cwd: r.repo, env: envFor() });
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
   assert.deepStrictEqual(reportAt(r).testRuns, { declared: true, uncoveredChecks: ['e2e'] });
+});
+
+test('an invalid testRuns makes a --scope run exit 2 naming the error', { skip: SKIP }, async () => {
+  const r = declRepo({ testRuns: 5 });
+  const res = await runCli(ARGS(r), { cwd: r.repo, env: envFor() });
+  assert.strictEqual(res.code, 2, res.stdout + res.stderr);
+  assert.ok(res.stderr.includes('testRuns: must be false or an object'), res.stderr);
 });
 
 test('report.testRuns is declared:null without the key and declared:false for false', { skip: SKIP }, async () => {

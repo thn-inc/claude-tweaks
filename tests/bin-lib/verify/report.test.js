@@ -354,6 +354,10 @@ test('a commands entry is read for its run only', () => {
   assert.deepStrictEqual(r, { declared: true, uncoveredChecks: [] });
 });
 
+test('testRunsFor treats null as absent', () => {
+  assert.deepStrictEqual(testRunsFor(null, 'node --test'), { declared: null, uncoveredChecks: [] });
+});
+
 test('testRunsFor tolerates absent or odd checks.tests', () => {
   for (const t of [undefined, null, 5, []]) assert.deepStrictEqual(testRunsFor({ commands: [] }, t), { declared: true, uncoveredChecks: [] });
 });
