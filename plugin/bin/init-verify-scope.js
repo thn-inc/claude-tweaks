@@ -11,9 +11,14 @@
 // prints the bookkeeping-only starter — deciding whether to *offer* it is
 // the sub-file's job, not this CLI's); 1 an --apply that cannot be applied
 // (no declaration, an invalid one, a key that needs a ci block, a candidate
-// readDeclaration refuses); 2 malformed invocation (unknown flag,
-// missing/malformed --root or --apply value, --root not a directory, --drift
-// combined with --write or --apply).
+// readDeclaration refuses), a --write or --apply the declaration path guard
+// refuses (.claude-tweaks resolving outside --root or a dangling symlink in
+// any writing mode; a verify-scope.json symlink under --apply, or one
+// resolving outside --root), and a --drift whose declaration is invalid;
+// 2 malformed invocation (unknown flag, missing/malformed --root or --apply
+// value, --root not a directory, --drift combined with --write or --apply).
+// A verify-scope.json symlink resolving inside --root under a plain --write is
+// reported as `exists: … (left unchanged)`, exit 0, nothing written.
 // After the proposal (or, under --drift, the drift report), one
 // `warning: skipped {glob|path} — {reason}` line prints to stderr per
 // detectWorkspace `skipped` entry — a glob or directory the starter could
@@ -110,6 +115,11 @@ function printSkippedWarnings(skipped, d) {
   }
 }
 
+// A readDeclaration error can carry a declaration value (a suite key, a rules[].suites entry): one error, one printed line.
+function printErrors(errors, d) {
+  for (const err of errors) d.stderr(`${oneLine(err)}\n`);
+}
+
 function printUnreadableWarnings(ci, d) {
   if (!ci) return;
   for (const u of ci.unreadable) d.stderr(`warning: skipped ${oneLine(u.workflow)} — ${oneLine(u.reason)}\n`);
@@ -173,7 +183,7 @@ function ciBlock(ci) {
 function runDrift(root, targetPath, json, d) {
   const parsed = readDeclaration(targetPath);
   if (!parsed.ok) {
-    for (const err of parsed.errors) d.stderr(`${err}\n`);
+    printErrors(parsed.errors, d);
     return 1;
   }
   if (parsed.missing) {
@@ -191,8 +201,8 @@ function runDrift(root, targetPath, json, d) {
       declared: true, missingSuites, extraSuites, skipped, ci, ciWithoutLocalRuns,
     })}\n`);
   } else {
-    const extra = extraSuites.length ? extraSuites.join(', ') : 'none';
-    const missing = missingSuites.length ? missingSuites.join(', ') : 'none';
+    const extra = extraSuites.length ? extraSuites.map(oneLine).join(', ') : 'none';
+    const missing = missingSuites.length ? missingSuites.map(oneLine).join(', ') : 'none';
     d.stdout(`drift: suites ${extra} not in workspace; packages ${missing} have no suite\n`);
   }
   printSkippedWarnings(skipped, d);
@@ -244,7 +254,7 @@ function applyToExisting(ctx, d) {
     const candidate = serialize(next);
     const check = readDeclaration(targetPath, { readFileSync: () => candidate });
     if (!check.ok) {
-      for (const err of check.errors) d.stderr(`${err}\n`);
+      printErrors(check.errors, d);
       return 1;
     }
     try {
@@ -301,9 +311,11 @@ function run(argv, deps = {}) {
   let decl = composeStarter({ workspace });
   const named = parsed.apply ? new Set(parsed.apply) : null;
 
-  // Every mode that writes (and --apply's read) goes through the declaration guard first.
+  // Every mode that writes (and --apply's read) goes through the declaration guard first. A plain --write
+  // never writes through a leaf symlink that resolves inside the root (it reports it as present), so only
+  // --apply refuses one.
   if (named || parsed.write) {
-    const guard = resolveDeclarationTarget(root);
+    const guard = resolveDeclarationTarget(root, { allowSymlinkLeaf: !named });
     if (!guard.ok) {
       d.stderr(`init-verify-scope.js: ${oneLine(guard.error)}\n`);
       return 1;
@@ -320,7 +332,7 @@ function run(argv, deps = {}) {
       return 1;
     }
     if (!existing.ok) {
-      for (const err of existing.errors) d.stderr(`${err}\n`);
+      printErrors(existing.errors, d);
       return 1;
     }
   }
@@ -358,7 +370,7 @@ function run(argv, deps = {}) {
     const text = `${JSON.stringify(decl, null, 2)}\n`;
     const check = readDeclaration(targetPath, { readFileSync: () => text });
     if (!check.ok) {
-      for (const err of check.errors) d.stderr(`${err}\n`);
+      printErrors(check.errors, d);
       return 1;
     }
     fs.mkdirSync(path.join(root, '.claude-tweaks'), { recursive: true });
@@ -382,7 +394,8 @@ function run(argv, deps = {}) {
     d.stdout(`${JSON.stringify(payload)}\n`);
   } else {
     d.stdout('Proposed .claude-tweaks/verify-scope.json:\n');
-    d.stdout(`${JSON.stringify(decl, null, 2)}\n`);
+    // JSON.stringify leaves U+0085, U+2028 and U+2029 raw, and the starter holds repository-derived strings (suite names, scripts).
+    d.stdout(`${JSON.stringify(decl, null, 2).replace(/[\u0085\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}\n`);
     if (existed) d.stdout(`exists: ${targetPath} (left unchanged)\n`);
     else if (written) d.stdout(`written: ${targetPath}\n`);
     else d.stdout('not written (pass --write)\n');

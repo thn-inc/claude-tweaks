@@ -361,9 +361,11 @@ function readCiSources(root, { fsImpl = fs, realpath } = {}) {
 
 // The declaration file `--write` / `--apply` of init-verify-scope.js may touch,
 // through the same leaf-and-parent calls readCiSources makes, plus a refusal of a
-// symlink at the leaf (a rename onto it would replace the link). `{ ok: true,
-// path, present }` or `{ ok: false, error }` naming the path.
-function resolveDeclarationTarget(root, { fsImpl = fs, realpath } = {}) {
+// symlink at the leaf (a rename onto it would replace the link) unless the
+// caller only reports the file as present and never writes through it
+// (`allowSymlinkLeaf`; a link resolving outside the checkout is still refused).
+// `{ ok: true, path, present }` or `{ ok: false, error }` naming the path.
+function resolveDeclarationTarget(root, { fsImpl = fs, realpath, allowSymlinkLeaf = false } = {}) {
   const target = path.join(root, '.claude-tweaks', 'verify-scope.json');
   const opts = guardOpts(fsImpl, realpath);
   const rootReal = canonicalRealpath(root, opts);
@@ -375,7 +377,7 @@ function resolveDeclarationTarget(root, { fsImpl = fs, realpath } = {}) {
   if (isUnreadable(leaf)) return refuse(`unreadable: ${leaf.code}`);
   if (isAbsent(leaf)) return { ok: true, path: target, present: false };
   if (!isPathContained(leaf.path, rootReal, { orEqual: true })) return refuse('resolves outside the checkout');
-  if (lstatType(target, { fsImpl }).type === 'symlink') return refuse('is a symlink');
+  if (!allowSymlinkLeaf && lstatType(target, { fsImpl }).type === 'symlink') return refuse('is a symlink');
   return { ok: true, path: target, present: true };
 }
 

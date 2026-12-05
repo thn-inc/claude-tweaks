@@ -527,3 +527,111 @@ test('the --apply commands step-06-6 and update-mode.md print are accepted by th
   }
   assert.ok(seen >= 3, 'the prose prints at least three --apply commands');
 });
+
+// --- fix round 2: declaration errors escaped, the no-ci refusal pinned, leaf symlink under plain --write, starter block ---
+
+const FORGED_LOCAL = 'added localRuns: "on-request"';
+const assertNoLine = (out, line) => assert.ok(!lineList(out).includes(line), out);
+
+test('a suite key or a rules[].suites entry with a newline never forges a line through a declaration error, under --apply and --drift', () => {
+  const cases = [
+    { decl: { checks: { tests: { [`a\n${FORGED_LOCAL}\n`]: 'node --test' } }, rules: [] }, forged: FORGED_LOCAL, escaped: `a\\n${FORGED_LOCAL}\\n` },
+    { decl: { checks: { tests: { a: 'node --test' } }, rules: [{ match: '**', suites: [`b\n${FORGED}`] }] }, forged: FORGED, escaped: `b\\n${FORGED}` },
+  ];
+  for (const { decl, forged, escaped } of cases) {
+    for (const mode of [['--apply', 'localRuns'], ['--drift']]) {
+      const root = project({ scripts: { test: 'node --test' }, workflows: {}, decl });
+      const file = path.join(root, '.claude-tweaks', 'verify-scope.json');
+      const before = fs.readFileSync(file);
+      const r = run(['--root', root, ...mode]);
+      const label = `${mode.join(' ')} ${escaped}`;
+      assert.equal(r.code, 1, label);
+      assertNoLine(r.stdout, forged);
+      assertNoLine(r.stderr, forged);
+      assert.ok(r.stderr.includes(escaped), `${label}: ${r.stderr}`);
+      assert.ok(before.equals(fs.readFileSync(file)), label);
+    }
+  }
+});
+
+test('a workflow file name with a newline never forges an `added ci.` line under --apply or --write --apply', { skip: !symlinkOk && 'a file name cannot carry a newline on win32' }, () => {
+  const name = `x\n${FORGED}\n.yml`;
+  const existing = project({ scripts: { test: 'node --test' }, workflows: { [name]: ALWAYS_WF }, decl: DECL });
+  const fresh = project({ scripts: { test: 'node --test' }, workflows: { [name]: ALWAYS_WF } });
+  for (const [root, args] of [[existing, ['--apply', 'ci']], [fresh, ['--write', '--apply', 'ci']]]) {
+    const r = run(['--root', root, ...args]);
+    assertNoLine(r.stdout, FORGED);
+    assertNoLine(r.stderr, FORGED);
+  }
+});
+
+test('--write --apply localRuns or ciSkipped with no ci block prints the refusal text exactly and creates no file', () => {
+  for (const [keys, lines] of [
+    ['localRuns', ['localRuns']], ['ciSkipped', ['ciSkipped']], ['localRuns,ciSkipped', ['localRuns', 'ciSkipped']],
+  ]) {
+    const root = project({ scripts: { test: 'node --test' }, workflows: {} });
+    const r = run(['--root', root, '--write', '--apply', keys]);
+    assert.equal(r.code, 1, keys);
+    assert.equal(r.stderr, lines.map((k) => `init-verify-scope.js: --apply ${k}: needs a ci block — nothing written\n`).join(''), keys);
+    assert.equal(r.stdout, '', keys);
+    assert.throws(() => fs.readFileSync(path.join(root, '.claude-tweaks', 'verify-scope.json')), /ENOENT/, keys);
+  }
+});
+
+function insideLink() {
+  const decl = { ...DECL, ci: { tests: { workflow: 'ci.yml', job: 'verify' } } };
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
+  const dir = path.join(root, '.claude-tweaks');
+  fs.mkdirSync(dir);
+  const real = path.join(dir, 'real.json');
+  fs.writeFileSync(real, `${JSON.stringify(decl, null, 2)}\n`);
+  const link = path.join(dir, 'verify-scope.json');
+  fs.symlinkSync(real, link);
+  return { root, real, link, before: fs.readFileSync(real) };
+}
+
+test('a verify-scope.json symlink resolving inside the root: plain --write reports it present and writes nothing; any --apply refuses it', { skip: !symlinkOk }, () => {
+  const w = insideLink();
+  const r = run(['--root', w.root, '--write']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /\nexists: .*verify-scope\.json \(left unchanged\)\n/);
+  assert.ok(fs.lstatSync(w.link).isSymbolicLink());
+  assert.ok(w.before.equals(fs.readFileSync(w.real)));
+  for (const args of [['--apply', 'localRuns'], ['--write', '--apply', 'localRuns']]) {
+    const a = insideLink();
+    const x = run(['--root', a.root, ...args]);
+    assert.equal(x.code, 1, args.join(' '));
+    assert.match(x.stderr, /verify-scope\.json: is a symlink — not touched/);
+    assert.ok(fs.lstatSync(a.link).isSymbolicLink());
+    assert.ok(a.before.equals(fs.readFileSync(a.real)));
+  }
+});
+
+test('plain --write still refuses a .claude-tweaks outside the root and a dangling verify-scope.json, writing nothing', { skip: !symlinkOk }, () => {
+  const { root, real, before } = outsideLink({ linkDir: true });
+  const a = run(['--root', root, '--write']);
+  assert.equal(a.code, 1);
+  assert.match(a.stderr, /verify-scope\.json: \.claude-tweaks resolves outside the checkout — not touched/);
+  assert.ok(before.equals(fs.readFileSync(real)));
+  const dangling = project({ scripts: { test: 'node --test' }, workflows: {} });
+  fs.mkdirSync(path.join(dangling, '.claude-tweaks'));
+  const link = path.join(dangling, '.claude-tweaks', 'verify-scope.json');
+  fs.symlinkSync(path.join(dangling, 'nowhere.json'), link);
+  const b = run(['--root', dangling, '--write']);
+  assert.equal(b.code, 1);
+  assert.match(b.stderr, /verify-scope\.json: dangling symlink — not touched/);
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  assert.ok(!fs.existsSync(path.join(dangling, 'nowhere.json')));
+});
+
+test('the printed starter block escapes U+2028, U+2029 and U+0085 from a repository-derived script, and stays valid JSON', () => {
+  const [LS, PS, NEL] = [0x2028, 0x2029, 0x85].map((c) => String.fromCharCode(c));
+  const script = `node${LS}--test${PS}--x${NEL}--y`;
+  const root = project({ scripts: { test: script }, workflows: {} });
+  const r = run(['--root', root]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(![LS, PS, NEL].some((c) => r.stdout.includes(c)), r.stdout);
+  assert.ok(r.stdout.includes('node\\u2028--test\\u2029--x\\u0085--y'), r.stdout);
+  const block = r.stdout.slice(r.stdout.indexOf('{'), r.stdout.lastIndexOf('}') + 1);
+  assert.equal(JSON.parse(block).checks.tests, script);
+});
