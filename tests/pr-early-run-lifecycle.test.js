@@ -62,7 +62,7 @@ test('run start checks for an existing PR by state before creating one, and dist
 });
 
 test('identity resolution is host-qualified, so every --repo in this file works on GitHub Enterprise (#2021)', () => {
-  assert.match(LIFECYCLE, /Resolve `\{host\}\/\{owner\}\/\{repo\}` once: `gh repo view --json nameWithOwner,url`/);
+  assert.match(LIFECYCLE, /Resolve `\{host\}\/\{owner\}\/\{repo\}` once from the cached repository identity \(`gh repo view --json …` via `bin\/lib\/gh-cache\/repo-identity\.js`, once per repository per 24 h\)/);
   assert.match(LIFECYCLE, /gh pr create --repo \{host\}\/\{owner\}\/\{repo\} --draft --base \{integration-branch\}/);
   assert.doesNotMatch(
     LIFECYCLE,
