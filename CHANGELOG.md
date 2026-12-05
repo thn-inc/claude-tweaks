@@ -77,6 +77,22 @@ Three conventions follow from how this repo works, and all are visible below:
 * Make engine status report the running loop's account-pick… ([#6561](https://github.com/thn-inc/claude-tweaks/issues/6561)) ([73d4171](https://github.com/thn-inc/claude-tweaks/commit/73d41713b3d9879c763e551299a38e63026adf8a))
 * The engine refuses every GitHub token file on Windows, so… ([#6560](https://github.com/thn-inc/claude-tweaks/issues/6560)) ([628d416](https://github.com/thn-inc/claude-tweaks/commit/628d416b01f2a75bccf2a5f9c8e3e73bb301eb25))
 
+### Highlights
+* `engine check` passes on a private repository whose owner's plan has no branch rules, instead of failing on a rules read GitHub refuses.
+* verify.js no longer runs a suite on your machine when the project's CI skipped it as not needed for the change, once the project sets `"ciSkipped": "not-needed"` in `.claude-tweaks/verify-scope.json`; a skipped CI job is now reported as skipped (and as skipped on a draft) instead of as a missing job.
+* Stop sending an engine item back to Build when main's own tests fail on the machine: the engine now tests the base the same way, waits for the setup to be fixed instead of counting a trip, and brings the item up to date with main before it tests it again.
+* The engine can now install a repository's dependencies, from the npm registry only, before its Test step, so a pnpm workspace tested with Vitest can switch the engine on.
+* The engine now hands a Build worker the failing tests from a failed test run, instead of only the last 20,000 characters of the run's output.
+* Fix `engine status` and `engine check` so they report how the running engine picks accounts instead of guessing from the terminal's own PATH.
+* Post a new question for every engine hold when an item is admitted again, instead of silently reusing an earlier admission's question and its old answers.
+* Told the engine's Build worker which commands it may run and that the Test step runs the tests after it, so a finished change no longer stops as partial
+* Carry out the newest /answer when several wait on an engine question, and tell each older one that a later answer replaced it.
+* Fixed the pipeline shadow guard denying a command inside an engine worker because the engine folder's own .claude-tweaks segment counted toward the lost-cwd trail.
+* Stop `engine status` on Windows from reporting every GitHub token file as readable by other users.
+* Refuse an `/answer change` or `/answer take-out` whose note is only the question's own description of that answer, or the `<note>` placeholder, so a line copied from the question is no longer handed to Build as an instruction.
+* Fixed four tests that failed when the temporary folder sat under a `.claude-tweaks` folder, which made the engine's Test step fail every item.
+* Fixed five engine tests that failed when the temporary folder's path was long, which made the engine's Test step fail every item on such a machine.
+
 ## [6.186.0](https://github.com/thn-inc/claude-tweaks/compare/v6.185.0...v6.186.0) (2026-12-04)
 
 
