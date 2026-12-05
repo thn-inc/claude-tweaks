@@ -13,8 +13,13 @@
 // `npm|pnpm|yarn run {s}` for a root script {s} that is that command. A step
 // under a step-level `if:`, a `working-directory:` or a job `defaults:` never
 // matches and only makes its job a candidate; so does a step that may not fail
-// its job (a step or job `continue-on-error:`, a `shell:` other than bash or sh),
-// a job whose step list is not fully known (stepsKnown false), and any job of a
+// its job (a step or job `continue-on-error:`, a `shell:` other than bash or sh,
+// or no `shell:` where the suite command is not the step's last command line and
+// the job's runs-on: is not a plain `ubuntu-`/`macos-` scalar — Windows' default
+// pwsh reports only the last command's exit code), a job whose step list is not
+// fully known (stepsKnown false), a job with an `if:` that reads
+// `needs.{id}.outputs` for an id outside that job's own `needs:` (an output that
+// is always empty), and any job of a
 // workflow whose only PR trigger is pull_request_target. ciSkipped is offered
 // only when every `if:` of the job tests only outputs of jobs in its `needs:`,
 // and each such gating job is one that skips only on its own gate (no `if:`, no
@@ -42,6 +47,7 @@ const REASONS = {
   mayNotFail: 'continue-on-error, or a shell other than bash or sh, may let a failing run pass — not judged',
   partialSteps: "the job's steps are not fully read (a step alias or merge key) — not judged",
   targetOnly: "the workflow's only PR trigger is pull_request_target, which runs the base branch's workflow — not judged",
+  outsideNeeds: "the job's if: reads an output of a job it does not wait on — not judged",
 };
 const WARNINGS = {
   otherIf: (text) => `job-level if: ${text} can skip the job; a skipped job leaves no verdict`,
@@ -50,8 +56,10 @@ const WARNINGS = {
 };
 
 const RUNNERS = ['npm', 'pnpm', 'yarn'];
-// The shells GitHub runs fail-fast (`bash --noprofile --norc -eo pipefail {0}`, `sh -e {0}`); null is no `shell:` key.
-const FAIL_FAST_SHELLS = new Set([null, 'bash', 'sh']);
+// The shells GitHub runs fail-fast (`bash --noprofile --norc -eo pipefail {0}`, `sh -e {0}`).
+const FAIL_FAST_SHELLS = new Set(['bash', 'sh']);
+// GitHub-hosted runner labels whose default shell (no `shell:` key) is `bash -e`; Windows' is pwsh.
+const BASH_DEFAULT_RUNNERS = ['ubuntu-', 'macos-'];
 
 // The step texts (trimmed) that run `command`.
 function runnersOf(command, rootScripts) {
@@ -68,17 +76,27 @@ function runnersOf(command, rootScripts) {
 
 const isRunStep = (step) => step.kind === 'command' && typeof step.value === 'string';
 
-// A step that fails its job when its command fails: no continue-on-error, and a fail-fast shell.
-const failsJob = (s) => s.continueOnError !== true && FAIL_FAST_SHELLS.has(s.shell === undefined ? null : s.shell);
+// A step that fails its job when its command fails: no continue-on-error, and
+// a fail-fast shell — `shell: bash` or `sh`, or no `shell:` key when every
+// default shell reports the suite's exit code (the suite command is the step's
+// last command line, lastLine) or the job's plain runs-on: is a bash-default runner.
+function failsJob(s, job, texts) {
+  if (s.continueOnError === true) return false;
+  if (s.shell !== null && s.shell !== undefined) return FAIL_FAST_SHELLS.has(s.shell);
+  if (typeof s.lastLine === 'string' && texts.has(s.lastLine.trim())) return true;
+  return typeof job.runsOn === 'string' && BASH_DEFAULT_RUNNERS.some((p) => job.runsOn.startsWith(p));
+}
 
 // Why a listed job whose steps run the command is only a candidate, or null
 // when it matches. The pre-#6452-fix-wave checks (defaults:, a step-level if:
 // or working-directory) come first, so their reason is unchanged.
-function nearReason(row, job, hit) {
+function nearReason(row, job, hit, texts) {
   if (job.defaults || !hit.some((s) => !s.conditional && !s.workdir)) return REASONS.near;
   if (!Array.isArray(row.prTriggers) || !row.prTriggers.includes('pull_request')) return REASONS.targetOnly;
   if (job.stepsKnown === false) return REASONS.partialSteps;
-  if (job.continueOnError || !hit.some((s) => !s.conditional && !s.workdir && failsJob(s))) return REASONS.mayNotFail;
+  if (job.continueOnError || !hit.some((s) => !s.conditional && !s.workdir && failsJob(s, job, texts))) return REASONS.mayNotFail;
+  // An output of a job outside the `if:`'s own job's needs: is always empty: the job may never run.
+  if ((job.ifGates || []).some((g) => g.inNeeds === false)) return REASONS.outsideNeeds;
   return null;
 }
 
@@ -92,7 +110,7 @@ function judgeJobs(rows, command, rootScripts) {
     for (const job of row.listed) {
       const hit = job.steps.filter((s) => isRunStep(s) && texts.has(s.value.trim()));
       if (hit.length === 0) continue;
-      const reason = nearReason(row, job, hit);
+      const reason = nearReason(row, job, hit, texts);
       if (reason === null) matches.push({ row, job });
       else near.push({ row, job, reason });
     }

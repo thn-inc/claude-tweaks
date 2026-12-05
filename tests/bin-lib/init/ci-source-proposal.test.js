@@ -247,6 +247,33 @@ test('C1: shell: bash and shell: sh are proposed; pwsh and an expression are not
   }
 });
 
+// Targeted fix (#6452, N1): a step with no shell: runs the runner's default shell (pwsh on Windows,
+// which reports only the last command's exit code). It is clean only when the suite command is the
+// step's last command line, or the job's runs-on: is a plain ubuntu-/macos- scalar (bash -e).
+const ON_RUNNER = (runsOn, run, stepKeys = '') => `on: pull_request\njobs:\n  t:\n    runs-on: ${runsOn}\n    steps:\n      - run: ${run}\n${stepKeys}`;
+const SUITE_THEN_NATIVE = '|\n          npm test\n          node -v';
+for (const [label, runsOn, run, stepKeys, proposed] of [
+  ['windows-latest, a multi-line run: with npm test then node -v', 'windows-latest', SUITE_THEN_NATIVE, '', false],
+  ['ubuntu-latest, the same run:', 'ubuntu-latest', SUITE_THEN_NATIVE, '', true],
+  ['macos-14, the same run:', 'macos-14', SUITE_THEN_NATIVE, '', true],
+  ['windows-latest, a single-line run: npm test', 'windows-latest', 'npm test', '', true],
+  ['windows-latest, a multi-line run: whose suite command is the last command line', 'windows-latest', '|\n          npm test\n\n          # coverage is uploaded elsewhere\n', '', true],
+  ['runs-on: [self-hosted, linux], the suite command first of two lines', '[self-hosted, linux]', SUITE_THEN_NATIVE, '', false],
+  ["runs-on: ${{ matrix.os }} with a non-templated job name, the suite command first of two lines", '${{ matrix.os }}', SUITE_THEN_NATIVE, '', false],
+  ["runs-on: 'ubuntu-latest' (quoted, not a plain scalar), the suite command first of two lines", "'ubuntu-latest'", SUITE_THEN_NATIVE, '', false],
+  ['windows-latest with shell: bash, the suite command first of two lines', 'windows-latest', SUITE_THEN_NATIVE, '        shell: bash\n', true],
+]) {
+  test(`N1: no shell: — ${label} is ${proposed ? 'proposed' : 'not proposed, its job a mayNotFail candidate'}`, () => {
+    const r = P({ tests: 'node --test', rows: rowsOf({ 'ci.yml': ON_RUNNER(runsOn, run, stepKeys) }), rootScripts: { test: 'node --test' } });
+    if (proposed) {
+      assert.deepEqual(r.proposed, [{ suite: 'tests', workflow: 'ci.yml', job: 't', warnings: [] }]);
+    } else {
+      assert.deepEqual(r.proposed, []);
+      assert.deepEqual(r.notProposed, [{ suite: 'tests', reason: MAY_NOT_FAIL, candidates: ['t'] }]);
+    }
+  });
+}
+
 test('C1: a clean step beside a continue-on-error copy of the same command is still proposed', () => {
   const text = 'on: pull_request\njobs:\n  t:\n    runs-on: x\n    steps:\n      - run: npm test\n        continue-on-error: true\n      - run: npm test\n';
   assert.deepEqual(P({ tests: 'node --test', rows: rowsOf({ 'ci.yml': text }), rootScripts: { test: 'node --test' } }).proposed.map((p) => p.job), ['t']);
@@ -294,10 +321,15 @@ test('I2: an already-sourced suite gated on a job with its own if: is not offere
   assert.deepEqual(P({ tests: 'x', ci: { tests: { workflow: 'ci.yml', job: 't' } }, rows: rowsOf({ 'ci.yml': GATED_BY('') }) }).ciSkipped, ['tests']);
 });
 
-test('ledger #157: an if: on the output of a job outside the job\'s own needs: is other — a warning, no ciSkipped (caller)', () => {
+// Targeted fix (#6452, T3): such an if: reads an output that is always empty, so the job may never
+// run and every verify against it would wait out waitSeconds — not proposed, a candidate.
+const OUTSIDE_NEEDS = "the job's if: reads an output of a job it does not wait on — not judged";
+
+test('ledger #157: an if: on the output of a job outside the job\'s own needs: is not proposed — a candidate, no ciSkipped (caller)', () => {
   const text = `on: pull_request\njobs:\n  c:\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  d:\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  t:\n    needs: c\n    if: needs.d.outputs.s == 'true'\n    runs-on: x\n    steps:\n      - run: npm run check\n`;
   const r = P({ tests: 'vitest run', rows: rowsOf({ 'ci.yml': text }), rootScripts: { check: 'vitest run' } });
-  assert.deepEqual(r.proposed.map((p) => p.warnings), [["job-level if: needs.d.outputs.s == 'true' can skip the job; a skipped job leaves no verdict"]]);
+  assert.deepEqual(r.proposed, []);
+  assert.deepEqual(r.notProposed, [{ suite: 'tests', reason: OUTSIDE_NEEDS, candidates: ['t'] }]);
   assert.deepEqual(r.ciSkipped, []);
 });
 
@@ -305,7 +337,8 @@ test('ledger #157: the same for a callee job\'s if: against the callee job\'s ow
   const callee = CALLEE('    steps:\n      - run: npm test\n').replace('    needs: detect-changes\n', '');
   const rows = rowsOf({ '_pr-validate.yml': callee, 'pr-validate.yml': CALLER });
   const r = P({ tests: 'node --test tests/', rows, rootScripts: SCRIPTS });
-  assert.deepEqual(r.proposed.map((p) => p.warnings), [["job-level if: needs.detect-changes.outputs.app_changed == 'true' can skip the job; a skipped job leaves no verdict", 'runs only for PRs into the filtered branches']]);
+  assert.deepEqual(r.proposed, []);
+  assert.deepEqual(r.notProposed, [{ suite: 'tests', reason: OUTSIDE_NEEDS, candidates: ['Validate / Unit Tests'] }]);
   assert.deepEqual(r.ciSkipped, []);
 });
 

@@ -5,7 +5,8 @@
 // their gates (draft skip, an `if:` on another job's outputs, other, none),
 // whether a gating job — or a job it needs, transitively — reads the draft flag,
 // per `if:` whether its gating ids are in the job's `needs:` and which of them
-// can skip for a reason of their own (`ifGates`), `continueOnError`, and per row
+// can skip for a reason of their own (`ifGates`), `continueOnError`, the
+// step-holding job's `runsOn` (readWorkflowFacts), and per row
 // the PR trigger names (`prTriggers`). resolveSource finds the listed jobs
 // a declared `ci` source names; draftGatingJobs names the jobs behind a job's
 // gate that read the draft flag. Pure: no fs, no spawn, and no YAML reading of
@@ -328,6 +329,7 @@ function listedJob(parts, names) {
     stepsKnown: !holder.parsed.partialStepJobs.includes(holder.fjob.id),
     defaults: holder.fjob.defaults === true || holder.parsed.facts.defaultsDeclared === true,
     continueOnError: parts.some(({ fjob }) => fjob.continueOnError === true),
+    runsOn: holder.fjob.runsOn,
   };
   DRAFT_GATING.set(job, uniq(draftGated));
   return job;

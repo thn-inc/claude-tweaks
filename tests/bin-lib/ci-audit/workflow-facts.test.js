@@ -44,18 +44,18 @@ const WORKFLOW = lines(
 
 const EXPECTED_JOBS = [
   {
-    id: 'build', name: 'build', needs: [], timeoutDeclared: false, matrix: false, uses: null, defaults: false, continueOnError: false,
+    id: 'build', name: 'build', needs: [], timeoutDeclared: false, matrix: false, uses: null, defaults: false, continueOnError: false, runsOn: 'x',
     steps: [
-      { name: 'Checkout', kind: 'action', named: true, value: 'some/checkout@v4', conditional: false, workdir: false, continueOnError: false, shell: null },
-      { name: 'Install', kind: 'command', named: true, value: 'npm ci', conditional: false, workdir: false, continueOnError: false, shell: null },
-      { name: 'Build', kind: 'command', named: true, value: 'npm run build', conditional: false, workdir: false, continueOnError: false, shell: null },
+      { name: 'Checkout', kind: 'action', named: true, value: 'some/checkout@v4', lastLine: 'some/checkout@v4', conditional: false, workdir: false, continueOnError: false, shell: null },
+      { name: 'Install', kind: 'command', named: true, value: 'npm ci', lastLine: 'npm ci', conditional: false, workdir: false, continueOnError: false, shell: null },
+      { name: 'Build', kind: 'command', named: true, value: 'npm run build', lastLine: 'echo done # not a comment', conditional: false, workdir: false, continueOnError: false, shell: null },
     ],
   },
   {
-    id: 'test', name: 'Unit tests', needs: ['build'], timeoutDeclared: true, matrix: true, uses: null, defaults: false, continueOnError: false,
+    id: 'test', name: 'Unit tests', needs: ['build'], timeoutDeclared: true, matrix: true, uses: null, defaults: false, continueOnError: false, runsOn: null,
     steps: [
-      { name: 'some/setup@v1', kind: 'action', named: false, value: 'some/setup@v1', conditional: false, workdir: false, continueOnError: false, shell: null },
-      { name: 'Run tests', kind: 'command', named: true, value: 'npm test', conditional: false, workdir: false, continueOnError: false, shell: null },
+      { name: 'some/setup@v1', kind: 'action', named: false, value: 'some/setup@v1', lastLine: 'some/setup@v1', conditional: false, workdir: false, continueOnError: false, shell: null },
+      { name: 'Run tests', kind: 'command', named: true, value: 'npm test', lastLine: 'npm test', conditional: false, workdir: false, continueOnError: false, shell: null },
     ],
   },
 ];
@@ -157,8 +157,8 @@ const stepsOf = (stepLines) => {
   return facts.jobs[0].steps;
 };
 
-const cmd = (name, value, named) => ({ name, kind: 'command', named, value, conditional: false, workdir: false, continueOnError: false, shell: null });
-const act = (name, value, named = false) => ({ name, kind: 'action', named, value, conditional: false, workdir: false, continueOnError: false, shell: null });
+const cmd = (name, value, named, lastLine = value) => ({ name, kind: 'command', named, value, lastLine, conditional: false, workdir: false, continueOnError: false, shell: null });
+const act = (name, value, named = false) => ({ name, kind: 'action', named, value, lastLine: value, conditional: false, workdir: false, continueOnError: false, shell: null });
 
 test('a step with a name and neither run nor uses is skipped', () => {
   assert.deepEqual(stepsOf(['      - name: Wait', '        if: always()', '      - name: Go', '        run: x']), [
@@ -177,10 +177,10 @@ test('an unnamed step carries a derived name: its one-line uses or run value', (
 test('an unnamed literal-block step is kept with no name and its first content line as value', () => {
   // The first content line is read even when it starts with `#`, which inside a block is content.
   assert.deepEqual(stepsOf(['      - run: |', '          npm ci', '          npm test', '      - name: Go', '        run: x']), [
-    cmd(null, 'npm ci', false), cmd('Go', 'x', true),
+    cmd(null, 'npm ci', false, 'npm test'), cmd('Go', 'x', true),
   ]);
   assert.deepEqual(stepsOf(['      - run: |-', '', '          # build', '          make', '      - uses: y']), [
-    cmd(null, '# build', false), act('y', 'y'),
+    cmd(null, '# build', false, 'make'), act('y', 'y'),
   ]);
   // The block ends at the next key: a later deeper line (under `with:`) is not its first line.
   assert.deepEqual(stepsOf(['      - shell: bash', '        run: |', '        env:', '          A: 1']), [{ ...cmd(null, null, false), shell: 'bash' }]);
@@ -327,6 +327,37 @@ test('continue-on-error on a step or a job, and a step shell:, are read as prese
   assert.deepEqual(r.unparsed, []);
   assert.deepEqual(r.jobs.map((j) => j.continueOnError), [true, false]);
   assert.deepEqual(r.jobs[0].steps.map((s) => [s.continueOnError, s.shell]), [[true, null], [false, 'bash {0}'], [false, 'sh'], [false, null]]);
+});
+
+test('runsOn is a plain scalar on the key\'s own line as written; a quoted, flow, block, map or continued value is null', () => {
+  const r = readWorkflowFacts([
+    'on: pull_request', 'jobs:',
+    '  a:', '    runs-on: ubuntu-latest # hosted',
+    '  b:', '    runs-on: ${{ matrix.os }}',
+    "  c:", "    runs-on: 'ubuntu-latest'",
+    '  d:', '    runs-on: [self-hosted, linux]',
+    '  e:', '    runs-on:', '      - self-hosted',
+    '  f:', '    runs-on:', '      group: big',
+    '  g:', '    runs-on: ubuntu-latest', '      more',
+    '  h:', '    steps:', '      - run: a', '        runs-on: ubuntu-latest', '',
+  ].join('\n'));
+  assert.deepEqual(r.unparsed, []);
+  assert.deepEqual(r.jobs.map((j) => j.runsOn), ['ubuntu-latest', '${{ matrix.os }}', null, null, null, null, null, null]);
+});
+
+test('a step lastLine is its value\'s last line: a one-line value, a literal block\'s last line that is not blank or #-led, else null', () => {
+  const r = readWorkflowFacts([
+    'on: pull_request', 'jobs:', '  t:', '    runs-on: x', '    steps:',
+    '      - run: npm test',
+    '      - run: |', '          npm test', '          node -v',
+    '      - run: |', '          npm test', '', '          # trailing comment', '',
+    '      - run: >', '          npm test', '          node -v',
+    '      - run: npm test', '          && node -v', '',
+  ].join('\n'));
+  assert.deepEqual(r.unparsed, []);
+  assert.deepEqual(r.jobs[0].steps.map((s) => [s.value, s.lastLine]), [
+    ['npm test', 'npm test'], ['npm test', 'node -v'], ['npm test', 'npm test'], [null, null], [null, null],
+  ]);
 });
 
 test('AC1.3: defaults and defaultsDeclared are true only when declared', () => {

@@ -4,8 +4,10 @@
 // the workflow declares a top-level `concurrency` (`concurrencyDeclared`) or `defaults`
 // (`defaultsDeclared`). Each job also carries `uses` (its job-level `uses:` value when one plain or
 // quoted line, '' when the key is present with no readable value, null when absent), `defaults`
-// (a job-level `defaults:` key) and `continueOnError` (a job-level `continue-on-error:` key,
-// whatever its value); each listed step carries `conditional` (an `if:` key), `workdir` (a
+// (a job-level `defaults:` key), `continueOnError` (a job-level `continue-on-error:` key,
+// whatever its value) and `runsOn` (its `runs-on:` value when a plain scalar on the key's own
+// line, as written; null for a quoted, flow, block, continued or absent value); each listed step
+// carries `lastLine` (below), `conditional` (an `if:` key), `workdir` (a
 // `working-directory:` key), `continueOnError` (a `continue-on-error:` key, whatever its value)
 // and `shell` (its `shell:` value as written — a plain or quoted scalar's text, else the raw
 // value — or null when absent). Pure: it takes the workflow file's TEXT, never
@@ -33,7 +35,9 @@
 //    continued plain value, or a double-quoted value with a backslash escape, which this reader
 //    does not decode: any name for it would be a guess). `value` is the `run`/`uses` value's
 //    first line: the one-line value itself, a literal block's (`|`) first content line, or null
-//    (a folded `>` block, a continued plain value, an escaped quoted value). An unknown name is
+//    (a folded `>` block, a continued plain value, an escaped quoted value). `lastLine` is the
+//    value's last line: the one-line value itself, a literal block's last content line that is
+//    neither blank nor `#`-led (trimmed), or null. An unknown name is
 //    never a reason in `unparsed`: the step and its kind are still known;
 //  - `concurrencyDeclared` is trustworthy only when `unparsed` holds no concurrency reason.
 //
@@ -253,6 +257,7 @@ function readSteps(lines, i, end, keyIndent, jobId) {
         kind: cur.run ? 'command' : 'action',
         named,
         value: val.oneLine ? val.text : val.first,
+        lastLine: val.oneLine ? val.text : (val.literal ? val.last : null),
         conditional: cur.conditional,
         workdir: cur.workdir,
         continueOnError: cur.continueOnError,
@@ -283,9 +288,11 @@ function readSteps(lines, i, end, keyIndent, jobId) {
       cur.shell = s && !s.empty ? s.text : value;
     } else if (kv.key === 'run' || kv.key === 'uses') {
       const s = value === '' ? null : readScalar(kv.rest);
-      cur[kv.key] = s && !s.empty ? { oneLine: true, text: s.text, first: null } : { oneLine: false, text: null, first: null };
+      const literal = value[0] === '|';
+      cur[kv.key] = s && !s.empty ? { oneLine: true, text: s.text, first: null, literal, last: null }
+        : { oneLine: false, text: null, first: null, literal, last: null };
       // A literal block (`|`, `|-`, `|2`, …): its first content line is the value's first line.
-      cur.pending = value[0] === '|' ? cur[kv.key] : null;
+      cur.pending = literal ? cur[kv.key] : null;
     }
   };
   for (; i < end; i++) {
@@ -330,7 +337,11 @@ function readSteps(lines, i, end, keyIndent, jobId) {
     if (ind > keyCol) { // a deeper line: the last key's value continues
       if (last === null) fail(reason);
       if (last.key === 'name') fail(reason);
-      if ((last.key === 'run' || last.key === 'uses') && cur[last.key]) cur[last.key].oneLine = false;
+      if ((last.key === 'run' || last.key === 'uses') && cur[last.key]) {
+        cur[last.key].oneLine = false;
+        // A literal block's content line (blank and `#`-led lines were skipped above): the last one read so far.
+        if (cur[last.key].literal) cur[last.key].last = line.trim();
+      }
       last.deeper = true;
       continue;
     }
@@ -370,7 +381,7 @@ function readJobs(lines, start, end) {
     const own = plainValue(kv.rest);
     if (own.startsWith('{')) fail(`job ${id} flow-style map not read`);
     if (own !== '') fail(`job ${id} not read`);
-    const job = { id, name: id, needs: [], timeoutDeclared: false, matrix: false, steps: [], uses: null, defaults: false, continueOnError: false };
+    const job = { id, name: id, needs: [], timeoutDeclared: false, matrix: false, steps: [], uses: null, defaults: false, continueOnError: false, runsOn: null };
     jobs.push(job);
     i++;
     let keyIndent = null;
@@ -420,6 +431,11 @@ function readJobs(lines, start, end) {
         job.defaults = true;
       } else if (jkv.key === 'continue-on-error') {
         job.continueOnError = true;
+      } else if (jkv.key === 'runs-on') {
+        // A plain scalar on the key's own line, as written; a quoted, flow, block or continued value is null.
+        const s = readScalar(jkv.rest);
+        const q = value[0];
+        job.runsOn = s && !s.empty && q !== "'" && q !== '"' && !deeperFollows(lines, i, end, keyIndent) ? s.text : null;
       } else if (jkv.key === 'strategy') {
         const r = readStrategy(lines, i, end, keyIndent, jkv.rest, id);
         job.matrix = r.matrix;
