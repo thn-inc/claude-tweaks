@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
-const { judge, run, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE, REAL_NOT_RUN, CARD_UNREADABLE } = require('../tools/engine-sandbox-proof');
+const { judge, run, cardAffected, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE, REAL_NOT_RUN, CARD_UNREADABLE } = require('../tools/engine-sandbox-proof');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('../tools/engine-sandbox-attempts');
 const { parseProjectCard, loadProcess } = require('../plugin/bin/lib/engine/shapes');
 const { tokensDir, identityFile } = require('../plugin/bin/lib/engine/paths');
@@ -1538,6 +1538,17 @@ test('the project card is read only when the real command needs it, and a card t
   assert.equal(calls, 1);
   assert.equal(good.tests.at(-1).command, 'card command');
   assert.ok(good.text().includes('real test command (card command): passed'));
+});
+
+test('a card whose tests.affected is empty cannot be read, and a card that names one gives that command', () => {
+  const cardText = readText(path.join(__dirname, '..', '.claude-tweaks', 'project-card.yml'));
+  const dir = scratchDir('engine-proof-card-');
+  const empty = path.join(dir, 'empty.yml');
+  fs.writeFileSync(empty, cardText.replace(/^ {2}affected: .*$/m, '  affected: ""'));
+  assert.throws(() => cardAffected(empty), /tests\.affected is not a command/);
+  const named = path.join(dir, 'named.yml');
+  fs.writeFileSync(named, cardText);
+  assert.equal(cardAffected(named), CARD_AFFECTED);
 });
 
 test('a value flag given another flag as its value is a usage error', async () => {

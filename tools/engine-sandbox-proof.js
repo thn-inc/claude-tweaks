@@ -92,13 +92,13 @@ const CARD_FILE = path.join(ROOT, '.claude-tweaks', 'project-card.yml');
 // The command the engine's Test step runs is the card's `tests.affected`; the default follows the card, so the real leg without
 // --affected measures what the engine runs. The card is read only when the real leg runs without --affected; a card that
 // cannot be read then stops the run before any leg, naming the card.
-function cardAffected() {
+function cardAffected(file = CARD_FILE) {
   try {
-    const affected = parseProjectCard(fs.readFileSync(CARD_FILE, 'utf8')).tests.affected;
+    const affected = parseProjectCard(fs.readFileSync(file, 'utf8')).tests.affected;
     if (typeof affected !== 'string' || !affected) throw new Error('tests.affected is not a command');
     return affected;
   } catch (err) {
-    throw new Error(`the default affected command is read from ${CARD_FILE} and it cannot be read (${err.message}); pass --affected <command>`);
+    throw new Error(`the default affected command is read from ${file} and it cannot be read (${err.message}); pass --affected <command>`);
   }
 }
 
@@ -858,8 +858,10 @@ function parseArgs(argv) {
   const flags = { out: null, affected: null, repo: null, ref: null, install: null, realOnly: false, real: false };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--help' || argv[i] === '-h') return { help: true };
+    // --real-only runs the real affected command and nothing else, so it asks for it like every flag but --out.
     if (argv[i] === '--real-only') {
       flags.realOnly = true;
+      flags.real = true;
       continue;
     }
     if (argv[i] === '--real') {
@@ -961,7 +963,7 @@ async function run(argv, given = {}) {
   try {
     if (!PROBED_PLATFORMS.includes(deps.platform)) throw Object.assign(new Error('platform'), { code: 'SANDBOX_UNAVAILABLE' });
     let affected = flags.affected;
-    if (affected === null && (flags.real || flags.realOnly)) {
+    if (affected === null && flags.real) {
       try {
         affected = deps.cardAffected();
       } catch {
@@ -1015,7 +1017,7 @@ async function run(argv, given = {}) {
   return result.proven ? 0 : 1;
 }
 
-module.exports = { run, judge, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE, REAL_NOT_RUN, CARD_UNREADABLE };
+module.exports = { run, judge, cardAffected, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE, REAL_NOT_RUN, CARD_UNREADABLE };
 
 // The install leg runs where an install runner is supplied: the command line supplies the engine's own, and requires it,
 // so a proof that skipped the leg is never reported as holding.
