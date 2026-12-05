@@ -33,7 +33,7 @@ Scope keywords: repo view, If-None-Match, run view
   - "**Inside `plugin/bin/lib/reconcile/`, a runner spawns through `timing.js`'s `execFileSyncTimed` / `execFileAsyncTimed`, never `child_process` directly.**"
 - gh-api-module-pattern `caching-and-locks.md`, quoted: "only the exact read shape is memoized … and every other call executes; a throw or an unparseable response is never cached, so the next call retries rather than replaying a failure". And: "**Starting to cache a verdict reopens the timeout check its producer chose for a retry.**" — this plan caches only a successful identity read, never `detectIntegrationModel`'s timeout or degrade verdict.
 - Source-scan suites walking `plugin/bin/`: `tests/windows-hide-spawn-conformance.test.js` (literal `windowsHide` in each spawn's own options), `tests/path-guard-conformance.test.js` (no bare `fs.existsSync`/`fs.realpathSync`; use `plugin/bin/lib/path-guard`'s helpers or `json-store.readJsonFile`'s fallback), `tests/gh-host-seam-conformance.test.js` (every `gh` spawn through `ghOptions`). The new module spawns nothing itself: it only calls the runner it is given.
-- Skill files edited here stay far under `RAIL_BYTES` (52,500 B): `_shared/express-lane.md` and `review/review-effort-derivation.md` each shrink or stay flat (measured in Task 8).
+- Skill files edited here stay far under `RAIL_BYTES` (52,500 B): `_shared/express-lane.md` and `review/review-effort-derivation.md` each shrink or stay flat (measured in Task 11).
 - Commit messages: `{Verb} {what} — refs #6658`, ending with the `Claude-Session:` trailer.
 
 ## Review Focus
@@ -42,13 +42,14 @@ Scope keywords: repo view, If-None-Match, run view
 2. A corrupt or half-written cache file (another process mid-rename, a truncated write) → read as a miss, a plain call, no throw. Test in Task 2.
 3. The census log carries a torn record (two processes' appends interleaved, or a record cut off at the window's end) → the report skips it and counts it as `torn`, never shifts every later field. Test in Task 1.
 4. `CT_GH_CACHE_DIR` relative, empty, or naming an unwritable dir → cache off (relative) or a silent best-effort write failure (unwritable); the read still returns the live answer. Test in Task 2.
-5. A repository renamed or made private while a 24 h identity entry is live → callers that only compare slugs keep working (GitHub redirects); `isPrivate` consumers (walkthrough exposure) read a stale `false` at most for the TTL. Accepted and documented in the module header; the visibility consumer is the one place a stale value widens exposure, so `readRepoIdentity` takes `maxAgeMs` and `walkthrough/exposure.js` passes `REPO_VISIBILITY_MAX_AGE_MS = 60 * 60 * 1000`. Test in Task 7.
+5. A repository renamed or made private while a 24 h identity entry is live → callers that only compare slugs keep working (GitHub redirects); the visibility consumer is the one place a stale value widens exposure, so `readRepoIdentity` takes `maxAgeMs` and `walkthrough/exposure.js` passes `REPO_VISIBILITY_MAX_AGE_MS = 60 * 60 * 1000` (decided by the user at plan review, Reading B — the spec's `## Plan Review Clarifications`): a repository made private reads as public to the exposure check for at most one hour. Test in Task 10.
 
 ---
 
 ### Task 1: The `gh` call census (shim + report)
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `tools/gh-census/gh-shim.sh` (already written in the worktree; this task adds its test)
@@ -77,7 +78,7 @@ Scope keywords: repo view, If-None-Match, run view
 - Test: `tests/bin-lib/gh-cache/conditional-get.test.js`, `tests/bin-lib/gh-cache/store.test.js`
 
 **Interfaces:**
-- Produces (`store.js`): `GH_CACHE_DIR_ENV = 'CT_GH_CACHE_DIR'`; `cacheDir({ env = process.env, homeDir = os.homedir } = {}) -> string|null` (absolute override → it; any other non-empty value → `null`; unset → `path.join(homeDir(), '.claude-tweaks', 'gh-cache')`); `readEntry(dir, kind, key) -> object|null`; `writeEntry(dir, kind, key, value) -> boolean` (atomic via `json-store.writeJsonFile`, never throws, prunes `kind`'s directory to `MAX_ENTRIES[kind]` oldest-mtime-first after the write; `MAX_ENTRIES = { conditional: 1000, identity: 200 }`); `repoKey({ cwd, repo, env }) -> string|null` — `repo` given (`owner/name` or `host/owner/name`) → `host/owner/name` lower-cased with host defaulting to `github.com`; else the cwd's origin through `repo-resolve.js`'s `originUrl` + `gateOriginRepo` (a refusal, a throw or no spec → `null`).
+- Produces (`store.js`): `GH_CACHE_DIR_ENV = 'CT_GH_CACHE_DIR'`; `cacheDir({ env = process.env, homeDir = os.homedir } = {}) -> string|null` (absolute override → it; any other non-empty value → `null`; unset → `path.join(homeDir(), '.claude-tweaks', 'gh-cache')`); `readEntry(dir, kind, key) -> object|null`; `writeEntry(dir, kind, key, value) -> boolean` (atomic via `json-store.writeJsonFile`, never throws, prunes `kind`'s directory to `MAX_ENTRIES[kind]` oldest-mtime-first after the write; `MAX_ENTRIES = { conditional: 1000, identity: 200 }`); `repoKey({ cwd, repo, env }) -> string|null` — `repo` given (`owner/name` or `host/owner/name`) → `host/owner/name` lower-cased with host defaulting to `github.com`; else the cwd's origin through `repo-resolve.js`'s `originUrl` + `gateOriginRepo` (a refusal, a throw or no spec → `null`). A cwd-keyed read under a non-empty `env.GH_REPO` returns `null`: gh addresses `GH_REPO`'s repository there, not the origin, so the read runs uncached (`GH_HOST` is already folded in by `gateOriginRepo`).
 - Produces (`conditional-get.js`): `isCacheablePath(apiPath) -> boolean`; `isNotModified(stdout) -> boolean`; `tolerateNotModified(run) -> run` (a thrown error whose `stdout` starts with a `304` status line is returned as that stdout; works for a run that returns a value or a promise); `splitResponse(stdout) -> { status: number, headers: Map<string,string>, body: string }`; `conditionalGetter({ cwd, env, repo, dir, source = null, now = Date.now }) -> { enabled: boolean, get(apiPath, run) -> string, getAsync(apiPath, run) -> Promise<string> }`. `get`/`getAsync` return the response body text. Disabled (no cache dir, no repo key, or a path `isCacheablePath` refuses) → exactly one `run(['api', apiPath])` and its stdout returned unchanged. Enabled → `source.get(url)` first when a source is given (`hit` → its body); then `run(['api', '-i', ...(etag ? ['-H', `If-None-Match: ${etag}`] : []), apiPath])` through `tolerateNotModified`; `304` → the body of the entry whose ETag was sent; `2xx` with an `Etag` → stored `{ etag, body, storedAt }` and returned; `2xx` without one → returned, nothing stored; any other status → thrown like a failed call.
 - The cache key is `repoKey + '::' + apiPath` with `{owner}`/`{repo}` expanded from the key.
 
@@ -91,7 +92,7 @@ Scope keywords: repo view, If-None-Match, run view
   - a `500` status in stdout is thrown and nothing is stored; a thrown non-304 error propagates unchanged (same object).
   - `getAsync` with a run returning promises behaves like `get` for the 200/304 pair.
   - `source`: `hit` → no `run` call; `miss`, `unavailable` and a throwing `get` → the conditional call runs.
-  - `store.test.js`: `cacheDir` for absolute, relative (`off`), empty and unset values; `writeEntry` into an unwritable dir returns `false` without throwing (Review Focus 4); pruning keeps the newest `MAX_ENTRIES` (test with a small injected max); `repoKey` for `o/r`, `GHE.example.com/O/R`, and a cwd with no origin (`null`).
+  - `store.test.js`: `cacheDir` for absolute, relative (`off`), empty and unset values; `writeEntry` into an unwritable dir returns `false` without throwing (Review Focus 4); pruning keeps the newest `MAX_ENTRIES` (test with a small injected max); `repoKey` for `o/r`, `GHE.example.com/O/R`, a cwd with no origin (`null`), and a cwd with an origin under `env: { GH_REPO: 'other/repo' }` (`null`); an explicit `repo` under `GH_REPO` still keys on `repo`.
 - [ ] **Step 2: Run** `node tools/run-tests.js tests/bin-lib/gh-cache` — Expected: FAIL (module not found).
 - [ ] **Step 3: Implement** both files. The module header of `conditional-get.js` documents the `source` seam (Global Constraints), the `304`-exits-1 fact, and that concurrent writers race last-writer-wins on one entry (both answers are valid; no lock).
 - [ ] **Step 4: Run** `node tools/run-tests.js tests/bin-lib/gh-cache tests/windows-hide-spawn-conformance.test.js tests/path-guard-conformance.test.js` — Expected: PASS.
@@ -135,7 +136,48 @@ Scope keywords: repo view, If-None-Match, run view
 - [ ] **Step 4: Run** the touched suites — Expected: PASS.
 - [ ] **Step 5: Commit** — `Route wait-for and pr-checks REST polls through the conditional cache — refs #6658`.
 
-### Task 5: The repository identity reader
+### Task 5: PR status and run-list polls read over REST, through the conditional cache
+
+**Role:** judgment
+**Review risk:** high
+
+**Files:**
+- Create: `plugin/bin/lib/gh-cache/pr-state.js`
+- Modify: `plugin/bin/pr-checks.js` (`classifyPr`'s `gh pr view` and `gh run list --commit` reads; `readBase`'s `gh run list --commit`)
+- Test: `tests/bin-lib/gh-cache/pr-state.test.js`, `tests/fixtures/gh-cache/pr-state-*.json` (captured from real answers), `tests/bin-lib/pr-checks/` (existing suites)
+
+**Interfaces:**
+- Consumes: `conditionalGetter` (Task 2).
+- Produces: `readPullRest({ getter, run, pr }) -> { state, mergeStateStatus, mergeable, headRefOid, baseRefName, createdAt, isDraft }` from `repos/{owner}/{repo}/pulls/{pr}`: `state` is `'MERGED'` when `merged` is true, else `state.toUpperCase()`; `mergeStateStatus` is `(mergeable_state || 'unknown').toUpperCase()`; `mergeable` is `'MERGEABLE'` for `true`, `'CONFLICTING'` for `false`, `'UNKNOWN'` for `null`; `headRefOid` `head.sha`, `baseRefName` `base.ref`, `createdAt` `created_at`, `isDraft` `draft === true`. `readRollupRest({ getter, run, sha }) -> Array<entry>|null` from `commits/{sha}/check-runs?per_page=100` and `commits/{sha}/status?per_page=100`, entries shaped as `gh pr view --json statusCheckRollup` returns them for the fields `plugin/bin/lib/pr-checks/classify.js` reads (`name`, `status`, `conclusion`, `detailsUrl`, `startedAt`, `completedAt`, `workflowName` on a CheckRun; `context`, `state`, `targetUrl`, `startedAt` on a StatusContext; `__typename` on both); a page whose `total_count` exceeds its length returns `null` (the caller treats it as a failed read, never a partial rollup). `readHeadRunsRest({ getter, run, sha }) -> Array<row>` from `actions/runs?head_sha={sha}&per_page=100`, rows shaped as `gh run list --json` `HEAD_RUN_FIELDS` returns them (`classify.js`'s constant).
+- `pr-checks.js` PR mode reads `readPullRest` + `readRollupRest` in place of `gh pr view`, and `readHeadRunsRest` in place of `gh run list --commit`; the input it hands `classify` is unchanged in shape. The REST field names, case and value vocabularies (`queued`/`QUEUED`, `""` versus `null` for a pending conclusion, `name` versus `display_title`, how `workflowName` is derived) are taken from the probe in Step 1, never from memory.
+
+- [ ] **Step 1: Real-input probe** — for one open PR with a finished CI run and one with a run in progress (`gh pr list --state open --limit 5`), capture `gh pr view N --json state,mergeStateStatus,mergeable,headRefOid,baseRefName,createdAt,isDraft,statusCheckRollup`, `gh run list --commit {head} --limit 100 --json databaseId,name,workflowName,status,conclusion,url,startedAt,event,createdAt`, and the REST `pulls/N`, `commits/{head}/check-runs?per_page=100`, `commits/{head}/status?per_page=100` and `actions/runs?head_sha={head}&per_page=100` answers, into `tests/fixtures/gh-cache/pr-state-*.json` (record numbers and URLs as captured; no tokens). Write the field mapping from what they show into the task report.
+- [ ] **Step 2: Write the failing tests** — `pr-state.test.js`: for each captured pair, the REST-derived pull fields, rollup and run rows deep-equal the `gh` answers on every field `classify.js` reads (rollup and rows compared as multisets keyed by name/context and databaseId); a truncated check-runs page returns `null`; with a temp cache a second read of an unchanged answer sends `If-None-Match` and a `304` returns the same result. `pr-checks` suites: PR mode with REST fakes yields the same verdicts the existing GraphQL-fake cases yield.
+- [ ] **Step 3: Run** the two suites — Expected: FAIL.
+- [ ] **Step 4: Implement** `pr-state.js` and the `pr-checks.js` reads.
+- [ ] **Step 5: Run** `npm test` — Expected: PASS for every selected file, plus `tests/windows-hide-spawn-conformance.test.js` and `tests/path-guard-conformance.test.js`.
+- [ ] **Step 6: Commit** — `Read PR status and head runs over REST through the conditional cache — refs #6658`.
+
+### Task 6: The driver's merge-watch poll reads over REST
+
+**Role:** integration
+**Review risk:** high
+
+**Files:**
+- Modify: `plugin/bin/lib/driver/merge.js` (`gateReads`, the read `pollUntilDecided` repeats every `MERGE_WATCH_POLL_MS`)
+- Test: `tests/bin-lib/driver/merge.test.js` (existing suite)
+
+**Interfaces:**
+- Consumes: `readPullRest`, `readRollupRest`, `readHeadRunsRest` (Task 5).
+- `gateReads` reads `state`, `mergeStateStatus`, `mergeable`, `headRefOid`, `createdAt` and the rollup through Task 5's readers (one getter per driver run, so the watch's polls share it) and the head runs through `readHeadRunsRest`. The other `gh pr view` reads in merge.js (`CONFIRM_FIELDS`, `REREAD_FIELDS`, `isDraft`) are one-shot and stay as they are. A `null` rollup takes the existing `checks-read-failed` path.
+
+- [ ] **Step 1: Write the failing test** — a merge watch over three polls where the PR and check answers do not change: polls two and three send `If-None-Match` on every REST read, the fake answers `304`, and the watch reaches the same decision as today's GraphQL-fake case.
+- [ ] **Step 2: Run** `node tools/run-tests.js tests/bin-lib/driver/merge.test.js` — Expected: FAIL.
+- [ ] **Step 3: Implement**, updating the suite's fakes keyed on the old `gh pr view --json ${GATE_FIELDS}` and `gh run list` argv.
+- [ ] **Step 4: Run** `npm test` — Expected: PASS for every selected file.
+- [ ] **Step 5: Commit** — `Read the driver's merge-watch poll over REST through the conditional cache — refs #6658`.
+
+### Task 7: The repository identity reader
 
 **Role:** judgment
 **Review risk:** high
@@ -155,7 +197,7 @@ Scope keywords: repo view, If-None-Match, run view
 - [ ] **Step 4: Run** the same command — Expected: PASS.
 - [ ] **Step 5: Commit** — `Add a cached repository identity reader — refs #6658`.
 
-### Task 6: The integration-model probe and the claim-store slug read
+### Task 8: The integration-model probe and the claim-store slug read
 
 **Role:** integration
 **Review risk:** high
@@ -165,7 +207,7 @@ Scope keywords: repo view, If-None-Match, run view
 - Test: `tests/policy-schema.test.js`, `tests/bin-lib/issues/claim-store.test.js`; fakes keyed on the old argv in `tests/helpers/fake-gh.js`, `tests/forge-probe-env.test.js`, `tests/hooks-event-env.test.js`, `tests/gh-host-seam-behavior.test.js`, `tests/bin-lib/claim-targets/claim-targets.test.js`, `tests/plan-review-answer.test.js`, `tests/bin-lib/dispatch/queue-pull-fixtures.js` (update only what goes red)
 
 **Interfaces:**
-- Consumes: `readRepoIdentity` (Task 5).
+- Consumes: `readRepoIdentity` (Task 7).
 - `detectIntegrationModel`'s `probe()` calls `readRepoIdentity({ run: (args) => execFileSync('gh', args, ghOptions(args, { cwd: repoRoot, stdio: ['ignore', 'pipe', 'ignore'], timeout: ghTimeoutMs, encoding: 'utf8', windowsHide: true, ...(env ? { env } : {}) }, ghDeps)), cwd: repoRoot, env })`. Its retry loop, timeout classification (`err.code === 'ETIMEDOUT' || err.signal` → `'timeout'`, `ENOENT` → `'absent'`, else `'exit'`) and degrade report stay as they are; an unparseable answer classifies as `'exit'` (it is a definitive non-answer, never a timeout). A cached identity answers `'ok'` with no spawn. Only success is ever cached (Global Constraints, the verdict-caching rule).
 - `claim-store.resolveRepoSlugOrThrow(runGh)` returns `readRepoIdentity({ run: runGh, cwd: process.cwd() }).nameWithOwner` (`null` when absent, as the empty answer does today). This one change carries `claim-targets.js`, `dispatch-resume.js` and `plan-review-answer.js`, which reach `gh repo view` only through it.
 
@@ -175,7 +217,7 @@ Scope keywords: repo view, If-None-Match, run view
 - [ ] **Step 4: Run** `npm test` — Expected: PASS for every selected file.
 - [ ] **Step 5: Commit** — `Read the integration-model probe and claim slug through the identity cache — refs #6658`.
 
-### Task 7: The CLI `gh repo view` sites
+### Task 9: The CLI `gh repo view` sites
 
 **Role:** integration
 
@@ -184,7 +226,7 @@ Scope keywords: repo view, If-None-Match, run view
 - Test: `tests/bin-lib/learned-skills/drain-cli.test.js`, `tests/bin-lib/activity/gather-cli.test.js`, `tests/bin-lib/flow/closing-links-cli.test.js`, `tests/pr-early-run-lifecycle.test.js` and each CLI's other suites that go red
 
 **Interfaces:**
-- Consumes: `readRepoIdentity`, `identityArgs` (Task 5). Each site passes its existing runner as `run` and its own cwd; an explicit repository argument at the old call becomes `repo`. Each site keeps its current handling of an empty or missing field.
+- Consumes: `readRepoIdentity`, `identityArgs` (Task 7). Each site passes its existing runner as `run` and its own cwd; an explicit repository argument at the old call becomes `repo`. Each site keeps its current handling of an empty or missing field.
 
 - [ ] **Step 1: Write the failing tests** — one case per CLI asserting the recorded argv is `identityArgs(…)` (with the explicit repository where the site passes one) and that the field it uses is read from the full identity JSON.
 - [ ] **Step 2: Run** the four suites — Expected: FAIL.
@@ -192,24 +234,25 @@ Scope keywords: repo view, If-None-Match, run view
 - [ ] **Step 4: Run** `npm test` — Expected: PASS for every selected file.
 - [ ] **Step 5: Commit** — `Read repo identity through the cache in four CLIs — refs #6658`.
 
-### Task 8: The library `gh repo view` sites, and the single-site pin
+### Task 10: The library `gh repo view` sites, and the single-site pin
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/merge-verification.js` (`defaultBranch`), `plugin/bin/lib/wrap-up/pack.js` (`defaultBranch`), `plugin/bin/lib/walkthrough/exposure.js` (`isPrivate`, `maxAgeMs: REPO_VISIBILITY_MAX_AGE_MS`), `plugin/bin/lib/release-preflight/pack.js` (async, `nameWithOwner`, `url`), `plugin/bin/lib/issues/author-association.js` (`owner`, `name`)
-- Test: `tests/bin-lib/gh-cache/repo-view-single-site.test.js` (create); `tests/merge-verification.test.js`, `tests/bin-lib/wrap-up/pack.test.js`, `tests/bin-lib/walkthrough/exposure.test.js`, `tests/bin-lib/release-preflight/pack.test.js`, `tests/bin-lib/issues/author-association.test.js` and the other suites that go red
+- Test: `tests/bin-lib/gh-cache/repo-view-single-site.test.js` (create); `tests/merge-verification.test.js`, `tests/bin-lib/wrap-up/pack.test.js`, `tests/bin-lib/walkthrough/exposure.test.js`, `tests/bin-lib/release-preflight/pack.test.js`, `tests/bin-lib/issues/author-association.test.js`, `tests/delete-ledger-verb.test.js`, `tests/bin-lib/wrap-up/ledger-write.test.js` and the other suites that go red
 
 **Interfaces:**
-- Consumes: `readRepoIdentity`, `readRepoIdentityAsync` (Task 5). `exposure.js` exports `REPO_VISIBILITY_MAX_AGE_MS = 60 * 60 * 1000`.
+- Consumes: `readRepoIdentity`, `readRepoIdentityAsync` (Task 7). `exposure.js` exports `REPO_VISIBILITY_MAX_AGE_MS = 60 * 60 * 1000`.
 
-- [ ] **Step 1: Write the failing tests** — `repo-view-single-site.test.js`: `AC2.1: gh repo view is sent from one site across all plugin CLIs` — walk `plugin/bin/**/*.js` and assert that a `'repo'` argv element followed by `'view'` (`/['"]repo['"]\s*,\s*['"]view['"]/`) occurs only in `plugin/bin/lib/gh-cache/repo-identity.js`; a go-red case runs the checker on an inline source string carrying `['repo', 'view']`. `exposure.test.js`: an identity entry older than `REPO_VISIBILITY_MAX_AGE_MS` is re-read (Review Focus 5). One argv case per migrated module, as in Task 7.
+- [ ] **Step 1: Write the failing tests** — `repo-view-single-site.test.js`: `AC2.1: gh repo view is sent from one site across all plugin CLIs` — walk `plugin/bin/**/*.js` and assert that a `'repo'` argv element followed by `'view'` (`/['"]repo['"]\s*,\s*['"]view['"]/`) occurs only in `plugin/bin/lib/gh-cache/repo-identity.js`; a go-red case runs the checker on an inline source string carrying `['repo', 'view']`. `exposure.test.js`: an identity entry older than `REPO_VISIBILITY_MAX_AGE_MS` is re-read (Review Focus 5). One argv case per migrated module, as in Task 9. The census caught `tests/delete-ledger-verb.test.js`, `tests/bin-lib/wrap-up/pack.test.js` and `tests/bin-lib/wrap-up/ledger-write.test.js` sending real `gh repo view --json defaultBranchRef` calls from temp fixture repos through `pack.js`'s default-branch fallback: those suites inject a fake `ghSync` that answers `identityArgs(null)` (or throws), so no test reaches live GitHub; assert the fake was called where the fallback is the case under test.
 - [ ] **Step 2: Run** the single-site test and the five suites — Expected: FAIL.
 - [ ] **Step 3: Migrate** the five sites. Then `grep -rn "repo view" plugin/bin` and migrate any remaining `gh repo view` call.
 - [ ] **Step 4: Run** `npm test` — Expected: PASS for every selected file, the single-site test included.
 - [ ] **Step 5: Commit** — `Read repo identity through the cache in the library sites — refs #6658`.
 
-### Task 9: In-run re-reads of the run's own record read the materialized spec
+### Task 11: In-run re-reads of the run's own record read the materialized spec
 
 **Role:** integration
 
@@ -235,8 +278,9 @@ Scope keywords: repo view, If-None-Match, run view
 
 Waived AC4.1: the before/after figure is a PR-body statement the orchestrator writes from Task 1's report, not a test.
 
-Waived plugin/bin/claim-targets.js: it reaches `gh repo view` only through `claim-store.resolveRepoSlugOrThrow`, changed in Task 6; its suite's fakes are updated there.
+Waived plugin/bin/claim-targets.js: it reaches `gh repo view` only through `claim-store.resolveRepoSlugOrThrow`, changed in Task 8; its suite's fakes are updated there.
 
-1. **Before:** `node tools/gh-census/report.js ~/.cache/claude-tweaks/gh-census/calls.nul` over the 60-minute fleet window (2026-12-05 11:18:49Z–12:18:49Z, installed plugin 6.187.0), per complete flow-run session and per call site.
+1. **Before:** `node tools/gh-census/report.js ~/.cache/claude-tweaks/gh-census/calls.nul` over the 60-minute fleet window (2026-12-05 11:18:49Z–12:18:49Z, installed plugins 6.186.0/6.187.0), per call site and per flow-run session, split by repository (claude-tweaks and dispatch flow sessions both ran in the window, so the dispatch figure is a before figure from real runs). The user chose this fleet window over launched before-runs (2026-12-05).
 2. **After:** one headless flow run of the built plugin (`--plugin-dir` this worktree's `plugin/`) on a small ready record, with `PATH` and `GH_CENSUS_DIR` pointing the shim at its own log; `report.js` over that log.
-3. The PR body names the top call sites and states REST requests and GraphQL points per flow run, before and after. Top sites outside this record's scope (the window's leader was `hooks.js reconcile-background`'s per-branch `gh pr list --head`) are routed as follow-up records with the census numbers as evidence.
+3. Like-for-like limits are stated in the PR, not hidden: the before figure is a per-session mean over real, mixed workloads; the after figure is one run; so the PR also gives a per-call-site table (calls per poll or per read, before and after, from the census and from the tests' recorded argv), which compares the same operations directly.
+4. The PR body names the top call sites and states REST requests and GraphQL points per flow run, before and after. Top sites outside this record's scope (the window's leader was `hooks.js reconcile-background`'s per-branch `gh pr list --head`) are routed as follow-up records with the census numbers as evidence.
