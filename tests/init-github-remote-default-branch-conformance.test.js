@@ -38,6 +38,8 @@ const SUB_5A_FACTS = [
   [/`git show-ref --verify --quiet refs\/heads\/\{default\}`[^\n]*A local branch '\{default\}' already exists, so '\{current\}' stays the branch to push\./, 'AC3.2: existing default branch prints notice'],
   [/The rename is held, not acted on: sub-step 7 runs it/, 'AC4.1: rename deferred to sub-step 7'],
   [/Cancel at sub-step 6 leaves the branch untouched/, 'AC4.2: Cancel changes nothing'],
+  [/only letters, digits, `\.`, `_`, `\/` and `-`, and no leading `-`\. A name that fails skips this sub-step with no question/, 'review 3b: branch names are checked before any command'],
+  [/A create that fails after the rename \(sub-step 7's return to sub-step 3 or 4\) keeps it/, 'review 3c: a failed create keeps the rename'],
 ];
 const SUB_6_FACTS = [
   [/", pushing branch '\{branch\}'"/, 'AC7.1: confirmation names the branch'],
@@ -53,6 +55,7 @@ const FAILURE_FACTS = [
   [/^\| Detached HEAD[^\n]*$/m, 'AC9.1: detached HEAD row'],
   [/^\| Owner default branch unreadable[^\n]*$/m, 'AC9.1: owner default unreadable row'],
   [/^\| Branch rename fails[^\n]*$/m, 'AC9.1: rename fails row'],
+  [/^\| Branch name fails the character check[^\n]*$/m, 'review 3b: character-check failure row'],
 ];
 const SUMMARY_FACTS = [
   [/first offering to rename a local branch that differs from the owner's default/, 'AC10.1: Step 9 summary mentions the branch-name offer'],

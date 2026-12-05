@@ -57,12 +57,13 @@ With zero orgs, Option 1 (the personal account) is the only explicit option — 
 - Current branch (`{current}`): `git symbolic-ref --short HEAD`; a non-zero exit (detached HEAD) skips this sub-step silently.
 - Owner default (`{default}`): for an org, `gh api orgs/{owner} --jq '.default_repository_branch // empty'`. A personal account, or an org call that fails or prints nothing, uses `main`, GitHub's default for new repositories. `{source}` is `{owner}'s default branch` when the org call returned a value, else `GitHub's default branch`.
 - When `{current}` equals `{default}`, ask nothing.
+- Before either name reaches a command, check its text: only letters, digits, `.`, `_`, `/` and `-`, and no leading `-`. A name that fails skips this sub-step with no question. An org admin sets `default_repository_branch`, so an unchecked value would run as shell syntax in the commands below.
 - Otherwise probe `git show-ref --verify --quiet refs/heads/{default}`; exit 0 means no question — print `A local branch '{default}' already exists, so '{current}' stays the branch to push.`
 - Otherwise call `AskUserQuestion`:
   - `question`: `"This branch is '{current}', but {source} is '{default}'. Rename it before creating the repo?"`, `header`: `"Branch name"`, `multiSelect`: `false`
   - Option 1 — `label`: `"Rename to '{default}' (Recommended)"`, `description`: `"Runs git branch -m {current} {default} just before the repo is created, so the new repo's default branch is '{default}'."`
   - Option 2 — `label`: `"Keep '{current}'"`, `description`: `"The new repo's default branch will be '{current}'."`
-- The rename is held, not acted on: sub-step 7 runs it, so Cancel at sub-step 6 leaves the branch untouched. `{branch}` below is the name after a chosen rename, else `{current}`.
+- The rename is held, not acted on: sub-step 7 runs it, so Cancel at sub-step 6 leaves the branch untouched. A create that fails after the rename (sub-step 7's return to sub-step 3 or 4) keeps it: the branch is already `{default}` on the second pass, so a later Cancel leaves it renamed. `{branch}` below is the name after a chosen rename, else `{current}`.
 
 **6. Final confirmation.** One explicit summary confirm before executing — covers the whole create+link+push action, not a re-ask of sub-steps 3-5:
 
@@ -115,4 +116,5 @@ gh repo create "{owner}/{name}" --{private|public} --source=. --remote=origin --
 | Permission error on creation | Re-prompt for a different owner (sub-step 3), not a hard failure |
 | Detached HEAD at sub-step 5a | No branch question; sub-step 5a is skipped |
 | Owner default branch unreadable | Compare against `main`, GitHub's default for new repositories |
+| Branch name fails the character check | No branch question; sub-step 5a is skipped and nothing is renamed |
 | Branch rename fails | Report stderr; Step 9 ends and nothing is created |
