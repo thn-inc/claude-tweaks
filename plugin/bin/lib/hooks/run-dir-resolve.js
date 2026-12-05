@@ -27,7 +27,7 @@ const fs = require('fs');
 const path = require('path');
 const wtDetect = require('./worktree-detect');
 const { escapeRegExp } = require('../shared-primitives');
-const { isUnderPipelines } = require('../run-dir-guard');
+const { isUnderPipelines, isRepoRelativeRunDir } = require('../run-dir-guard');
 
 function safeReal(p) {
   try { return fs.realpathSync(p); } catch { return null; }
@@ -241,18 +241,14 @@ function resolve(opts = {}) {
   if (envVal) {
     // #6421: a pr-first PR body's Resume line carries the run dir repository-relative
     // (`.claude-tweaks/pipelines/<run-id>`); anchor it at the main checkout, never the cwd.
-    // Only the `.claude-tweaks/pipelines/…` form whose joined real path stays under the main
-    // checkout's pipelines dir (no `..` escape, no bare `.claude-tweaks`) — any other value
+    // Only the isRepoRelativeRunDir form whose joined real path stays under the main
+    // checkout's pipelines dir (no `..` escape, not the bare pipelines dir) — any other value
     // behaves as before. A refused anchored form is a non-match, never re-read against the cwd.
     let real = null;
-    let anchoredForm = false;
-    if (!path.posix.isAbsolute(envVal) && !path.win32.isAbsolute(envVal)) {
-      const [first, second] = envVal.split(/[\\/]/);
-      if (first === '.claude-tweaks' && second === 'pipelines') {
-        anchoredForm = true;
-        const joined = safeReal(path.join(mainRoot, envVal));
-        if (joined && isUnderPipelines(joined, mainRoot)) real = joined;
-      }
+    const anchoredForm = isRepoRelativeRunDir(envVal);
+    if (anchoredForm) {
+      const joined = safeReal(path.join(mainRoot, envVal));
+      if (joined && isUnderPipelines(joined, mainRoot)) real = joined;
     }
     if (!real && !anchoredForm) real = safeReal(envVal);
     if (real) {

@@ -170,6 +170,21 @@ test('adoption anchoring (shared run-dir-resolution.md snippet): a relative .cla
   assert.strictEqual(resolved, '', `an escape out of pipelines/ must fall through, not be adopted — got: ${resolved}`);
 });
 
+// The bare pipelines dir is the anchored form (run-dir-guard.js's isRepoRelativeRunDir) but not a run dir;
+// read against a main-checkout cwd it would otherwise be adopted as one.
+test('adoption anchoring (shared run-dir-resolution.md snippet): the bare .claude-tweaks/pipelines value is not adopted from the main checkout', () => {
+  const main = gitRepo();
+  fs.mkdirSync(path.join(main, '.claude-tweaks', 'pipelines'), { recursive: true });
+
+  const resolved = runResolutionWith(extractSnippet(), {
+    cwd: main,
+    runDirEnv: '.claude-tweaks/pipelines',
+    specSlug: 'record-6421',
+  });
+
+  assert.strictEqual(resolved, '', `the pipelines dir itself must fall through, not be adopted — got: ${resolved}`);
+});
+
 // #2870: the reference snippet's Step-2 `find | sort | tail` ranked a legacy
 // dash-less name (20260911T…) above every canonical 2026-MM-DDT… run-id, so a
 // stale directory was adopted forever. bin/lib/hooks/run-dir-resolve.js's

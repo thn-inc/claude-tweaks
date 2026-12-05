@@ -13,6 +13,7 @@ const { escapeRegExp } = require('../shared-primitives');
 const { neutralizeClosingPhrases } = require('./closing-links');
 const { expressMarker } = require('../express/sampling');
 const { fencedLineMask } = require('../markdown-blocks');
+const { isRepoRelativeRunDir } = require('../run-dir-guard');
 
 // The five canonical phase rows every PR-early body starts with, unchecked
 // and in this order — never narrowed to a run's step list (#2877): a skipped
@@ -75,14 +76,14 @@ function composeResumeLine({ runDir, target, nextStep }) {
   return formatResumeLine({ runDir: repoRelativeRunDir(runDir), target, nextStep });
 }
 
-// composeResumeLine's parser twin, pinned by the round-trip test. Its untrusted
+// formatResumeLine's parser twin, pinned by the round-trip test. Its untrusted
 // input is a PR body whose Resume line /tidy renders as a paste command, so
 // only the exact emitted shape passes (#4596). The dir and target classes are
 // allowlists, not exclusions, because the line is rendered as a paste command:
 // bash `!` history expansion runs inside double quotes, and a control byte
 // reaches the terminal as an escape sequence.
 // Compatibility (#6421, Don'ts IL-85): the dir class still admits the absolute
-// form, so bodies composed before #6421 keep parsing. Removal condition — narrow
+// form, so bodies composed before #6421 keep parsing. Removal condition: narrow
 // the dir class to the relative form, in its own record, once two minor releases
 // have shipped since the release carrying #6421 (so no run started on a
 // pre-#6421 release in any project using the plugin can still be open and
@@ -124,8 +125,11 @@ function resumeVerdict(body, runId, { root } = {}) {
   const parsed = parseResumeLine(line, runId);
   if (!parsed) return { resolve: 'resume-line-shape' };
   // Only the form the composer writes is anchored; any other dir stays as the body says it.
-  if (!parsed.runDir.startsWith('.claude-tweaks/pipelines/') || typeof root !== 'string' || root === '') return { resume: line, ...parsed };
+  if (!isRepoRelativeRunDir(parsed.runDir) || typeof root !== 'string' || root === '') return { resume: line, ...parsed };
   const runDir = path.join(root, parsed.runDir);
+  // The returned runDir stays native (callers read the filesystem with it); the paste
+  // command gets `/` because RESUME_LINE_RE's dir class has no `\`, so a win32 join
+  // would fail the re-parse below and silently fall back to the relative line.
   const rebuilt = formatResumeLine({ runDir: runDir.replace(/\\/g, '/'), target: parsed.target, nextStep: parsed.steps });
   return { resume: parseResumeLine(rebuilt, runId) ? rebuilt : line, ...parsed, runDir };
 }

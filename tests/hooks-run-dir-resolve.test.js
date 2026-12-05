@@ -82,10 +82,21 @@ test('#6421: a .claude-tweaks/pipelines/../.. escape or the bare pipelines dir i
   const escaped = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: '.claude-tweaks/pipelines/../../zz6424-escape' }, specSlug: 'spec-6424' });
   assert.strictEqual(escaped.ok, true, escaped.message);
   assert.strictEqual(escaped.path, run);
-  // The bare pipelines dir is not a run dir. Falling through reads the value against the process cwd
-  // (this repo, which has its own), so only what it must never become is pinned.
+  // The bare pipelines dir is the anchored form but not a run dir: refused without a cwd read, so Step 2 picks.
   const bare = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: '.claude-tweaks/pipelines' }, specSlug: 'spec-6424' });
-  assert.notStrictEqual(bare.path, path.join(fs.realpathSync(main), '.claude-tweaks', 'pipelines'));
+  assert.strictEqual(bare.ok, true, bare.message);
+  assert.strictEqual(bare.path, run);
+});
+
+test('#6421: only the `/`-separated form is anchored — a backslash spelling is not adopted from the main checkout', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const id = '2026-01-01T000000-spec-6427';
+  mkRunDir(main, id);
+  const newer = mkRunDir(main, '2026-02-01T000000-spec-6427'); // Step 2's pick once the value is not adopted
+  const out = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: `.claude-tweaks\\pipelines\\${id}` }, specSlug: 'spec-6427' });
+  assert.strictEqual(out.ok, true, out.message);
+  assert.strictEqual(out.path, newer);
 });
 
 test('#6421: a .claude-tweaks/<other>/ spelling that normalizes into pipelines/ is not the anchored form — only the second-segment check rejects it', () => {

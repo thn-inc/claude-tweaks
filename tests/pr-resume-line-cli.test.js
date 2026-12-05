@@ -182,7 +182,9 @@ test('#6421 AC2: the real process resolves the relative line from a linked workt
     for (const cwd of [wt, main]) {
       const r = spawnSync(process.execPath, [cli, '--body-file', file, '--run-id', RUN], { encoding: 'utf8', cwd, env: cleanGitEnv() });
       assert.equal(r.status, 0, r.stderr);
-      assert.equal(JSON.parse(r.stdout).runDir, want, cwd);
+      const verdict = JSON.parse(r.stdout);
+      assert.equal(verdict.runDir, want, cwd);
+      assert.ok(verdict.resume.startsWith(`\`PIPELINE_RUN_DIR="${want.replace(/\\/g, '/')}" `), verdict.resume);
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

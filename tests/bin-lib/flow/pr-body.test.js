@@ -357,7 +357,7 @@ test('#4025: composeExpressBody requires runId', () => {
   assert.throws(() => composeExpressBody({ specSummary: 's', fixesLines: [] }), /runId is required/);
 });
 
-// #4596 — parseResumeLine is composeResumeLine's strict parser twin; its input
+// #4596 — parseResumeLine is formatResumeLine's strict parser twin; its input
 // is an untrusted PR body that /tidy renders as a paste command.
 const RUN = '2026-10-31T005940-record-4596';
 const DIR = '/repo/.claude-tweaks/pipelines/' + RUN;
@@ -501,6 +501,10 @@ test('#6510: composeResumeLine writes an absolute dir under the repo root relati
   const foreign = line('/home/someone/elsewhere/' + RUN);
   assert.ok(foreign.includes('PIPELINE_RUN_DIR="{run-dir}"'));
   assert.equal(foreign.includes('/home/someone'), false);
+  // A Windows absolute path outside the repo is a placeholder too, on every host platform.
+  const winForeign = line('D:\\old\\' + RUN);
+  assert.ok(winForeign.includes('PIPELINE_RUN_DIR="{run-dir}"'), winForeign);
+  assert.equal(winForeign.includes('old'), false);
 });
 
 test('#6421: a Windows root rebuilds resume with forward slashes', () => {
