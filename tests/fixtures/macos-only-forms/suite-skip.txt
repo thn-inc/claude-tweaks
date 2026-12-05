@@ -1,0 +1,8 @@
+const { suite, test } = require('node:test');
+const assert = require('node:assert');
+
+suite('needs the Seatbelt sandbox', { skip: process.platform !== 'darwin' }, () => {
+  test('inside', () => {
+    assert.ok(true);
+  });
+});

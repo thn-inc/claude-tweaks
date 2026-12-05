@@ -1,0 +1,8 @@
+const test = require('node:test');
+const assert = require('node:assert');
+
+const DARWIN = { env: { a: 1 }, skip: process.platform !== 'darwin' && 'macOS only' };
+
+test('needs the Seatbelt sandbox', DARWIN, () => {
+  assert.ok(true);
+});
