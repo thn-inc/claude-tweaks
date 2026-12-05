@@ -32,7 +32,11 @@
 // say; `--json` adds `ci` ({proposed, notProposed, localRuns, ciSkipped,
 // unreadable, prWorkflows}; null when the existing declaration is invalid).
 // The proposal is computed against the existing declaration, or the composed
-// starter when there is none.
+// starter when there is none. Plain proposal mode (no --write, --apply or
+// --drift) never reads a declaration that resolves outside --root (a
+// verify-scope.json symlink, or .claude-tweaks, resolving outside): it prints
+// `warning: ci proposal skipped — {why}` and no proposal, exit 0, as for an
+// invalid existing declaration.
 // `--apply <ci,localRuns,ciSkipped>` writes the named proposals: with --write
 // and no file, into the created starter; with no --write, into the existing
 // file — adding a source for each suite that has none and each named key that
@@ -59,6 +63,7 @@ const { readWorkflowSet, resolveDeclarationTarget } = require('./lib/init/ci-wor
 const { listCiJobs } = require('./lib/init/ci-source-jobs');
 const { proposeCiSources } = require('./lib/init/ci-source-proposal');
 const { writeFileAtomic } = require('./lib/atomic-write');
+const { lstatType } = require('./lib/path-guard');
 const { oneLine } = require('./lib/init/one-line');
 
 class UsageError extends Error {}
@@ -174,7 +179,7 @@ function ciBlock(ci) {
     const jobs = n.candidates && n.candidates.length ? ` (jobs: ${n.candidates.map(oneLine).join(', ')})` : '';
     lines.push(`  ${oneLine(n.suite)}: not proposed — ${oneLine(n.reason)}${jobs}`);
   }
-  if (ci.localRuns) lines.push('  localRuns: "localRuns": "on-request" is not declared — apply with --apply localRuns');
+  if (ci.localRuns) lines.push('  localRuns: "on-request" is not declared — apply with --apply localRuns');
   if (ci.ciSkipped.length > 0) lines.push(`  ciSkipped: CI can skip the job behind ${ci.ciSkipped.map(oneLine).join(', ')} — apply with --apply ciSkipped`);
   for (const u of ci.unreadable) lines.push(`  not read: ${oneLine(u.workflow)} — ${oneLine(u.reason)}`);
   return lines.length ? `CI sources:\n${lines.join('\n')}\n` : '';
@@ -314,17 +319,23 @@ function run(argv, deps = {}) {
   // Every mode that writes (and --apply's read) goes through the declaration guard first. A plain --write
   // never writes through a leaf symlink that resolves inside the root (it reports it as present), so only
   // --apply refuses one.
+  // Plain proposal mode never reads a declaration that resolves outside the root: no proposal, a
+  // warning naming why, and only whether the path is occupied (lstat, never a read) for the exists line.
+  let outside = null;
   if (named || parsed.write) {
     const guard = resolveDeclarationTarget(root, { allowSymlinkLeaf: !named });
     if (!guard.ok) {
       d.stderr(`init-verify-scope.js: ${oneLine(guard.error)}\n`);
       return 1;
     }
+  } else {
+    const guard = resolveDeclarationTarget(root, { allowSymlinkLeaf: true });
+    if (!guard.ok && guard.outside) outside = guard.error;
   }
 
-  const target = readTarget(targetPath);
+  const target = outside === null ? readTarget(targetPath) : { present: lstatType(targetPath).type !== 'missing', text: null, err: null };
   let existed = target.present;
-  const existing = target.present ? validateTarget(targetPath, target) : null;
+  const existing = target.present && outside === null ? validateTarget(targetPath, target) : null;
 
   if (named && !parsed.write) {
     if (!target.present) {
@@ -338,10 +349,12 @@ function run(argv, deps = {}) {
   }
 
   // The proposal is judged against the existing declaration, else the composed starter.
-  const basis = existing || readDeclaration(targetPath, { readFileSync: () => JSON.stringify(decl) });
-  const usable = basis.ok && !basis.missing;
+  const basis = outside !== null ? null : existing || readDeclaration(targetPath, { readFileSync: () => JSON.stringify(decl) });
+  const usable = basis !== null && basis.ok && !basis.missing;
   const ci = usable ? computeCi(basis.decl, workspace, root) : null;
-  if (!usable && !named) {
+  if (outside !== null) {
+    d.stderr(`warning: ci proposal skipped — ${oneLine(outside)}\n`);
+  } else if (!usable && !named) {
     d.stderr(`warning: ci proposal skipped — ${target.present ? 'existing' : 'starter'} declaration invalid\n`);
   }
 

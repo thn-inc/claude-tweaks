@@ -315,7 +315,7 @@ test('AC16.3: workflow files are read only through readWorkflowSet', () => {
 test('proposal mode prints the CI sources block, and nothing extra when there is nothing to say', () => {
   const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': GATED_WF } });
   const r = run(['--root', root]);
-  assert.match(r.stdout, /\nCI sources:\n  tests: ci\.yml \/ t\n  localRuns: "localRuns": "on-request" is not declared — apply with --apply localRuns\n  ciSkipped: CI can skip the job behind tests — apply with --apply ciSkipped\n$/);
+  assert.match(r.stdout, /\nCI sources:\n  tests: ci\.yml \/ t\n  localRuns: "on-request" is not declared — apply with --apply localRuns\n  ciSkipped: CI can skip the job behind tests — apply with --apply ciSkipped\n$/);
   const bare = project({ scripts: {}, workflows: {} });
   assert.doesNotMatch(run(['--root', bare]).stdout, /CI sources/);
   assert.deepEqual(JSON.parse(run(['--root', bare, '--json']).stdout).ci, { proposed: [], notProposed: [], localRuns: false, ciSkipped: [], unreadable: [], prWorkflows: 0 });
@@ -453,11 +453,11 @@ test('a CR or U+2028 in a job-level if: never reaches stdout unescaped', () => {
   assert.match(r.stdout, /\\r/);
 });
 
-function outsideLink({ linkDir }) {
+function outsideLink({ linkDir, decl = { ...DECL, ci: { tests: { workflow: 'ci.yml', job: 'verify' } } } }) {
   const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
   const outside = tmpRoot('ivs-outside-');
   const real = path.join(outside, 'verify-scope.json');
-  fs.writeFileSync(real, `${JSON.stringify({ ...DECL, ci: { tests: { workflow: 'ci.yml', job: 'verify' } } }, null, 2)}\n`);
+  fs.writeFileSync(real, `${JSON.stringify(decl, null, 2)}\n`);
   if (linkDir) fs.symlinkSync(outside, path.join(root, '.claude-tweaks'));
   else {
     fs.mkdirSync(path.join(root, '.claude-tweaks'));
@@ -636,3 +636,40 @@ test('the printed starter block escapes U+2028, U+2029 and U+0085 from a reposit
   const block = r.stdout.slice(r.stdout.indexOf('{'), r.stdout.lastIndexOf('}') + 1);
   assert.equal(JSON.parse(block).checks.tests, script);
 });
+
+// --- final fix wave: the wx create pinned in-process; plain proposal mode never reads an outside declaration ---
+
+test('plain --write: a declaration read that reports ENOENT while an in-root leaf symlink sits there still ends in exists:, exit 0, the target untouched (the wx create)', { skip: !symlinkOk }, () => {
+  const w = insideLink();
+  const realRead = fs.readFileSync;
+  fs.readFileSync = function readFileSync(p, ...rest) {
+    if (p === w.link) throw Object.assign(new Error(`ENOENT: no such file or directory, open '${p}'`), { code: 'ENOENT' });
+    return realRead.call(this, p, ...rest);
+  };
+  let r;
+  try { r = run(['--root', w.root, '--write']); } finally { fs.readFileSync = realRead; }
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /\nexists: .*verify-scope\.json \(left unchanged\)\n/);
+  assert.ok(fs.lstatSync(w.link).isSymbolicLink());
+  assert.ok(w.before.equals(fs.readFileSync(w.real)));
+});
+
+const SENTINEL = 'outsideSentinel7f3a';
+for (const linkDir of [true, false]) {
+  test(`plain proposal mode never reads a declaration ${linkDir ? 'under a .claude-tweaks' : 'through a verify-scope.json symlink'} resolving outside the root`, { skip: !symlinkOk }, () => {
+    const { root, real, before } = outsideLink({ linkDir, decl: { checks: { tests: { [SENTINEL]: 'node --test' } }, rules: [] } });
+    for (const args of [[], ['--json']]) {
+      const r = run(['--root', root, ...args]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.ok(!r.stdout.includes(SENTINEL) && !r.stderr.includes(SENTINEL), `${args}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /^warning: ci proposal skipped — .*verify-scope\.json: (\.claude-tweaks )?resolves outside the checkout — not touched\n/m);
+      if (args.length === 0) {
+        assert.match(r.stdout, /^Proposed \.claude-tweaks\/verify-scope\.json:\n/);
+        assert.match(r.stdout, /\nexists: .*verify-scope\.json \(left unchanged\)\n$/);
+      } else {
+        assert.equal(JSON.parse(r.stdout).ci, null);
+      }
+    }
+    assert.ok(before.equals(fs.readFileSync(real)));
+  });
+}

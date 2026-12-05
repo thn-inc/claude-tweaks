@@ -364,19 +364,21 @@ function readCiSources(root, { fsImpl = fs, realpath } = {}) {
 // symlink at the leaf (a rename onto it would replace the link) unless the
 // caller only reports the file as present and never writes through it
 // (`allowSymlinkLeaf`; a link resolving outside the checkout is still refused).
-// `{ ok: true, path, present }` or `{ ok: false, error }` naming the path.
+// `{ ok: true, path, present }` or `{ ok: false, error, outside }` naming the
+// path; `outside` is true when `.claude-tweaks` or the leaf resolves outside the
+// checkout (a read there would read a file outside it).
 function resolveDeclarationTarget(root, { fsImpl = fs, realpath, allowSymlinkLeaf = false } = {}) {
   const target = path.join(root, '.claude-tweaks', 'verify-scope.json');
   const opts = guardOpts(fsImpl, realpath);
   const rootReal = canonicalRealpath(root, opts);
-  if (rootReal === null) return { ok: false, error: 'could not resolve --root' };
+  if (rootReal === null) return { ok: false, error: 'could not resolve --root', outside: false };
   const leaf = resolveUnder(target, path.join(root, '.claude-tweaks'), rootReal, fsImpl, opts);
-  const refuse = (why) => ({ ok: false, error: `${target}: ${why} — not touched` });
-  if (leaf.state === 'outside') return refuse('.claude-tweaks resolves outside the checkout');
+  const refuse = (why, outside = false) => ({ ok: false, error: `${target}: ${why} — not touched`, outside });
+  if (leaf.state === 'outside') return refuse('.claude-tweaks resolves outside the checkout', true);
   if (leaf.state === 'dangling') return refuse(leaf.parent ? '.claude-tweaks is a dangling symlink' : 'dangling symlink');
   if (isUnreadable(leaf)) return refuse(`unreadable: ${leaf.code}`);
   if (isAbsent(leaf)) return { ok: true, path: target, present: false };
-  if (!isPathContained(leaf.path, rootReal, { orEqual: true })) return refuse('resolves outside the checkout');
+  if (!isPathContained(leaf.path, rootReal, { orEqual: true })) return refuse('resolves outside the checkout', true);
   if (!allowSymlinkLeaf && lstatType(target, { fsImpl }).type === 'symlink') return refuse('is a symlink');
   return { ok: true, path: target, present: true };
 }
