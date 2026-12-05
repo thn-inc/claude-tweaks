@@ -66,7 +66,8 @@ test('a CONNECT to registry.npmjs.org:443 is tunnelled and recorded admitted', a
     socket.write('ping');
     assert.equal(await echoed, 'ping');
     socket.destroy();
-    assert.equal(calls.length, 1);
+    // The tunnel is dialled to the admitted target's own port and host, as net.connect(port, host) takes them.
+    assert.deepEqual(calls, [[443, 'registry.npmjs.org']]);
     assert.deepEqual(proxy.seen(), [{ target: 'registry.npmjs.org:443', how: 'CONNECT', admitted: true }]);
   });
 });
@@ -114,16 +115,21 @@ test('an upstream connect error answers a whole 502 and then closes the client',
     server.on('connect', (req, socket) => { mine = socket; });
     return server;
   };
-  await withProxy(async (proxy) => {
+  try {
+    await withProxy(async (proxy) => {
+      http.createServer = make;
+      const { status, rest, socket } = await sendConnect(proxy.port, 'registry.npmjs.org:443');
+      assert.equal(status, 502);
+      assert.equal(rest, '', 'the head is the whole answer');
+      assert.equal(mine.destroyed, false, 'the proxy ends the client connection and leaves its closing to end()');
+      await closed(socket);
+      await closed(mine);
+      assert.deepEqual(proxy.seen(), [{ target: 'registry.npmjs.org:443', how: 'CONNECT', admitted: true }]);
+    }, { failConnect: true });
+  } finally {
+    // A throw before the callback (the proxy or the echo server not starting) must not leave the patch for later tests.
     http.createServer = make;
-    const { status, rest, socket } = await sendConnect(proxy.port, 'registry.npmjs.org:443');
-    assert.equal(status, 502);
-    assert.equal(rest, '', 'the head is the whole answer');
-    assert.equal(mine.destroyed, false, 'the proxy ends the client connection and leaves its closing to end()');
-    await closed(socket);
-    await closed(mine);
-    assert.deepEqual(proxy.seen(), [{ target: 'registry.npmjs.org:443', how: 'CONNECT', admitted: true }]);
-  }, { failConnect: true });
+  }
 });
 
 test('an error of the listening server after it started does not escape', async () => {
