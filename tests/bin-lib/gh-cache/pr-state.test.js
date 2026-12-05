@@ -141,6 +141,64 @@ test('a truncated check-runs or status page returns null, never a partial rollup
   }
 });
 
+// Paging (#6658 review): a head with more than 100 check runs or statuses reads every page, each through
+// the getter as its own path; any later page failing or coming back short, or more than 10 pages, is null.
+function pagedRollupRunner({ checkRuns = 0, statuses = 0, bend = (page, kind, body) => body } = {}) {
+  const sha = 'd'.repeat(40);
+  const calls = [];
+  const page = (kind, total, n) => {
+    const start = (n - 1) * 100;
+    const items = Array.from({ length: Math.max(0, Math.min(100, total - start)) }, (_, i) => (kind === 'check-runs'
+      ? { name: `job ${start + i}`, status: 'completed', conclusion: 'success', details_url: `https://ci.example/${start + i}`, started_at: '2026-12-05T10:00:00Z', completed_at: '2026-12-05T10:01:00Z' }
+      : { context: `ctx ${start + i}`, state: 'success', target_url: null, created_at: '2026-12-05T10:00:00Z' }));
+    return kind === 'check-runs' ? { total_count: total, check_runs: items } : { state: 'success', total_count: total, statuses: items };
+  };
+  const run = (args) => {
+    calls.push(args);
+    const m = /^repos\/\{owner\}\/\{repo\}\/commits\/d{40}\/(check-runs|status)\?per_page=100(?:&page=(\d+))?$/.exec(args[1]);
+    if (args.length !== 2 || !m) throw new Error('unexpected ' + args.join(' '));
+    const n = m[2] ? Number(m[2]) : 1;
+    return JSON.stringify(bend(n, m[1], page(m[1], m[1] === 'check-runs' ? checkRuns : statuses, n)));
+  };
+  return { sha, run, calls };
+}
+
+test('a two-page check-runs answer yields the full rollup, each page read through the getter as its own path', () => {
+  const p = pagedRollupRunner({ checkRuns: 150, statuses: 2 });
+  const rollup = readRollupRest({ getter: plainGetter(), run: p.run, sha: p.sha });
+  assert.equal(rollup.length, 152);
+  assert.deepEqual(rollup.filter((e) => e.__typename === 'CheckRun').map((e) => e.name), Array.from({ length: 150 }, (_, i) => `job ${i}`));
+  assert.deepEqual(p.calls.map((a) => a[1].replace(/^.*\/commits\/d{40}\//, '')), ['check-runs?per_page=100', 'check-runs?per_page=100&page=2', 'status?per_page=100']);
+});
+
+test('a two-page status answer yields every commit status', () => {
+  const p = pagedRollupRunner({ checkRuns: 1, statuses: 130 });
+  const rollup = readRollupRest({ getter: plainGetter(), run: p.run, sha: p.sha });
+  assert.equal(rollup.filter((e) => e.__typename === 'StatusContext').length, 130);
+});
+
+test('a later page that comes back short, fails or is malformed returns null, never a partial rollup', () => {
+  const cases = {
+    'short second page': (n, kind, body) => (n === 2 && kind === 'check-runs' ? { ...body, check_runs: body.check_runs.slice(0, 10) } : body),
+    'empty second page': (n, kind, body) => (n === 2 && kind === 'check-runs' ? { ...body, check_runs: [] } : body),
+    'failing second page': (n, kind, body) => { if (n === 2 && kind === 'check-runs') throw new Error('HTTP 502'); return body; },
+    'malformed second page': (n, kind, body) => (n === 2 && kind === 'check-runs' ? { message: 'oops' } : body),
+    'short second status page': (n, kind, body) => (n === 2 && kind === 'status' ? { ...body, statuses: body.statuses.slice(0, 5) } : body),
+  };
+  for (const [label, bend] of Object.entries(cases)) {
+    const p = pagedRollupRunner({ checkRuns: 150, statuses: 150, bend });
+    assert.equal(readRollupRest({ getter: plainGetter(), run: p.run, sha: p.sha }), null, label);
+  }
+});
+
+test('more than 10 pages (1,000 entries) returns null after reading 10 pages', () => {
+  const p = pagedRollupRunner({ checkRuns: 1001 });
+  assert.equal(readRollupRest({ getter: plainGetter(), run: p.run, sha: p.sha }), null);
+  assert.equal(p.calls.filter((a) => a[1].includes('/check-runs?')).length, 10);
+  const exact = pagedRollupRunner({ checkRuns: 1000 });
+  assert.equal(readRollupRest({ getter: plainGetter(), run: exact.run, sha: exact.sha }).length, 1000);
+});
+
 test('a malformed answer throws; a non-sha never reaches gh', () => {
   const sha = 'c'.repeat(40);
   const getter = plainGetter();

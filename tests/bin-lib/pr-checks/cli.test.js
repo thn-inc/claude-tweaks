@@ -148,6 +148,17 @@ test('parseArgs: --pr takes a positive integer; --pr with --run is an error', ()
   assert.ok(parseArgs(['--pr', '7', '--run', 'x']).error);
 });
 
+// #6658 review: the REST list pages (check-runs with their output text, untrimmed actions/runs) pass
+// execFileSync's 1 MiB default maxBuffer, and an overflow throws ENOBUFS (read-failed on every poll).
+// The real gh runner's own options literal carries the shared large bound, as ready-run.js's does.
+test('the real gh runner passes maxBuffer: LARGE_MAX_BUFFER_BYTES in its own options literal', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'pr-checks.js'), 'utf8');
+  const runner = src.split('\n').find((l) => /^\s*gh: \(args\) => execFileSync\('gh', /.test(l));
+  assert.ok(runner, 'realDeps.gh found');
+  assert.match(runner, /maxBuffer: LARGE_MAX_BUFFER_BYTES[,\s]/);
+  assert.match(src, /const \{[^}]*\bLARGE_MAX_BUFFER_BYTES\b[^}]*\} = require\('\.\/lib\/shared-primitives'\);/);
+});
+
 test('--help prints usage and exits 0 without touching gh', () => {
   const { main } = fixture({ pr: { number: 7 } });
   const h = makeDeps(main);
@@ -597,7 +608,7 @@ test('#6658: a truncated head check-runs or status page is read-failed, never a 
     assert.equal(run(['--run', runDir], h.deps), 0, kind);
     const j = h.json();
     assert.equal(j.state, 'read-failed', kind);
-    assert.match(j.reason, /^PR read failed: check rollup truncated/, kind);
+    assert.match(j.reason, /^PR read failed: check rollup incomplete/, kind);
     assert.equal(h.apiCalls.some((a) => RUNS_PATH.test(String(a[1]))), false, `${kind}: no head-runs read after a failed rollup read`);
   }
 });
@@ -747,8 +758,9 @@ test('a workflow failing at the base tip only as a run row is inherited; a super
 });
 
 // Characterization (#4026, pinned before the CLI logged its own decisions.md lines): every
-// state's full stdout line, byte for byte, in both modes. The --pr lines must never change —
-// _shared/github-pr-scan.md, dispatch/settle-parked.md and the wrap-up pack parse them.
+// state's full stdout line, byte for byte, in both modes. The --pr lines' keys and states must
+// not change without their consumers: _shared/github-pr-scan.md, dispatch/settle-parked.md and the
+// wrap-up pack parse them and route on `state`, never on the free-text `reason` (#6658 reworded it).
 const PASS = { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' };
 const RUNNING = { __typename: 'CheckRun', name: 'test', status: 'IN_PROGRESS', conclusion: '' };
 const viewGh = (view, runs = '[]') => (args) => {

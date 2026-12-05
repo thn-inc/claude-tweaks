@@ -73,17 +73,43 @@ function statusContextEntry(s) {
   };
 }
 
-// The check runs and commit statuses for `sha` as statusCheckRollup entries, or null when either page
-// holds fewer entries than its total_count: a partial rollup could miss a failing check, so the caller
-// treats null as a failed read.
+const PER_PAGE = 100;
+const MAX_PAGES = 10;
+
+// Every `key` item of a paged list read, or null when the list cannot be read whole. Page 1 is `path`
+// itself (so an unpaged read keeps its cache key); page N adds `&page=N`, each page its own read
+// through the getter and so its own cache key. A first page that cannot be read throws, as any read
+// does; after it, a page that fails, is malformed or comes back short before total_count is reached
+// returns null, and so does a list longer than MAX_PAGES pages (1,000 entries): never a partial list.
+function readAllPages(getter, run, path, key) {
+  const first = readObject(getter, run, path);
+  if (!Array.isArray(first[key])) throw new Error(`${path}: ${key} is not an array`);
+  const items = [...first[key]];
+  let page = first[key];
+  for (let n = 2; ; n++) {
+    if (!(first.total_count > items.length)) return items;
+    if (page.length < PER_PAGE || n > MAX_PAGES) return null;
+    try {
+      const body = readObject(getter, run, `${path}&page=${n}`);
+      if (!Array.isArray(body[key])) return null;
+      page = body[key];
+    } catch {
+      return null;
+    }
+    items.push(...page);
+  }
+}
+
+// The check runs and commit statuses for `sha` as statusCheckRollup entries, every page of each, or
+// null when either list cannot be read whole (readAllPages): a partial rollup could miss a failing
+// check, so the caller treats null as a failed read.
 function readRollupRest({ getter, run, sha }) {
   requireSha(sha);
-  const checks = readObject(getter, run, `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`);
-  const status = readObject(getter, run, `repos/{owner}/{repo}/commits/${sha}/status?per_page=100`);
-  if (!Array.isArray(checks.check_runs)) throw new Error('check-runs: check_runs is not an array');
-  if (!Array.isArray(status.statuses)) throw new Error('status: statuses is not an array');
-  if (checks.total_count > checks.check_runs.length || status.total_count > status.statuses.length) return null;
-  return [...checks.check_runs.map(checkRunEntry), ...status.statuses.map(statusContextEntry)];
+  const checkRuns = readAllPages(getter, run, `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=${PER_PAGE}`, 'check_runs');
+  if (checkRuns === null) return null;
+  const statuses = readAllPages(getter, run, `repos/{owner}/{repo}/commits/${sha}/status?per_page=${PER_PAGE}`, 'statuses');
+  if (statuses === null) return null;
+  return [...checkRuns.map(checkRunEntry), ...statuses.map(statusContextEntry)];
 }
 
 // The workflow runs for `sha` as `gh run list --commit {sha} --limit 100 --json HEAD_RUN_FIELDS` rows

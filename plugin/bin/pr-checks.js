@@ -70,7 +70,7 @@ const { readRunStateWithParent } = require('./lib/hooks/context');
 const { ghAvailable, ghOptions } = require('./lib/repo-resolve');
 const { hasPullRequestCi, readyRequirement } = require('./lib/merge-verification');
 const { readReadyRun, readyWaitSet, defaultDeps: readyRunDeps } = require('./lib/pr-checks/ready-run');
-const { GH_TIMEOUT_MS, GIT_TIMEOUT_MS } = require('./lib/shared-primitives');
+const { GH_TIMEOUT_MS, GIT_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('./lib/shared-primitives');
 const { conditionalGetter } = require('./lib/gh-cache/conditional-get');
 const { readPullRest, readRollupRest, readHeadRunsRest } = require('./lib/gh-cache/pr-state');
 
@@ -113,7 +113,8 @@ const realDeps = {
   ghAvailable: () => ghAvailable(),
   hasPullRequestCi: (root) => hasPullRequestCi(root),
   integrationBranch: (repoRoot) => bareIntegrationName(resolveIntegrationBranch(repoRoot)),
-  gh: (args) => execFileSync('gh', args, ghOptions(args, { ...QUIET, timeout: GH_TIMEOUT_MS, windowsHide: true })),
+  // The REST list pages (check-runs with their output text, actions/runs) can pass execFileSync's 1 MiB default.
+  gh: (args) => execFileSync('gh', args, ghOptions(args, { ...QUIET, timeout: GH_TIMEOUT_MS, maxBuffer: LARGE_MAX_BUFFER_BYTES, windowsHide: true })),
   git: (args) => execFileSync('git', args, { ...QUIET, timeout: GIT_TIMEOUT_MS, windowsHide: true }),
   readyRun: (a) => readReadyRun(readyRunDeps(a.root), a),
   readRunState: (runDir) => readRunStateWithParent(runDir, { requireRunIdParent: true }).state,
@@ -207,13 +208,13 @@ function report(deps, body, audit = null) {
 
 // The PR read: pulls/{n}, then the check rollup at its head (check-runs + commit
 // statuses), in gh pr view's shape. A missing or malformed head sha leaves the
-// rollup undefined, which classify reads as a malformed rollup; a truncated
-// rollup page throws, since a partial rollup could hide a failing check.
+// rollup undefined, which classify reads as a malformed rollup; a rollup that
+// cannot be read whole throws, since a partial rollup could hide a failing check.
 function readView(deps, n) {
   const pull = readPullRest({ getter: deps.ghCache, run: deps.gh, pr: n });
   if (typeof pull.headRefOid !== 'string' || !/^[0-9a-f]{40}$/.test(pull.headRefOid)) return { ...pull, statusCheckRollup: undefined };
   const statusCheckRollup = readRollupRest({ getter: deps.ghCache, run: deps.gh, sha: pull.headRefOid });
-  if (statusCheckRollup === null) throw new Error('check rollup truncated: more than 100 check runs or commit statuses');
+  if (statusCheckRollup === null) throw new Error('check rollup incomplete: a later page failed or came back short, or it holds more than 1000 check runs or commit statuses');
   return { ...pull, statusCheckRollup };
 }
 
