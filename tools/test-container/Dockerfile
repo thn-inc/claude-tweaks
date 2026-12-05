@@ -16,7 +16,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get -o Acquire::Check-Valid-Until=false update \
  && apt-get -o Acquire::Check-Valid-Until=false install -y --no-install-recommends \
-    procps jq gawk zsh locales ca-certificates curl libcurl4 \
+    procps gawk zsh locales ca-certificates curl libcurl4 \
  && sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen \
  && locale-gen \
  && rm -rf /var/lib/apt/lists/*
@@ -27,14 +27,15 @@ ARG GIT_VERSION=2.56.1
 ARG GIT_SHA256=f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
 
 # Build git from the pinned source tarball; the build-only packages go in the same layer.
+# prefix=/usr puts git in /usr/bin as on the Ubuntu runners: a test that hands its child an env with no PATH finds the program only in the libc default path (/bin:/usr/bin).
 RUN apt-get -o Acquire::Check-Valid-Until=false update \
  && apt-get -o Acquire::Check-Valid-Until=false install -y --no-install-recommends \
     build-essential libcurl4-openssl-dev libssl-dev zlib1g-dev gettext \
  && curl -fsSL -o /tmp/git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz" \
  && echo "${GIT_SHA256}  /tmp/git.tar.xz" | sha256sum -c - \
  && tar -xJf /tmp/git.tar.xz -C /tmp \
- && make -C "/tmp/git-${GIT_VERSION}" -j"$(nproc)" prefix=/usr/local NO_RUST=1 NO_TCLTK=1 NO_EXPAT=1 all \
- && make -C "/tmp/git-${GIT_VERSION}" prefix=/usr/local NO_RUST=1 NO_TCLTK=1 NO_EXPAT=1 strip install \
+ && make -C "/tmp/git-${GIT_VERSION}" -j"$(nproc)" prefix=/usr NO_RUST=1 NO_TCLTK=1 NO_EXPAT=1 all \
+ && make -C "/tmp/git-${GIT_VERSION}" prefix=/usr NO_RUST=1 NO_TCLTK=1 NO_EXPAT=1 strip install \
  && rm -rf /tmp/git.tar.xz "/tmp/git-${GIT_VERSION}" \
  && apt-get purge -y build-essential libcurl4-openssl-dev libssl-dev zlib1g-dev gettext \
  && apt-get autoremove -y --purge \
@@ -54,8 +55,24 @@ RUN arch="$(dpkg --print-architecture)" \
  && curl -fsSL -o /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz" \
  && echo "${gh_sha}  /tmp/gh.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/gh.tar.gz -C /tmp \
- && install -m 0755 "/tmp/gh_${GH_VERSION}_linux_${arch}/bin/gh" /usr/local/bin/gh \
+ && install -m 0755 "/tmp/gh_${GH_VERSION}_linux_${arch}/bin/gh" /usr/bin/gh \
  && rm -rf /tmp/gh.tar.gz "/tmp/gh_${GH_VERSION}_linux_${arch}"
+
+ARG JQ_VERSION=1.7.1
+ARG JQ_SHA256_ARM64=4dd2d8a0661df0b22f1bb9a1f9830f06b6f3b8f7d91211a1ef5d7c4f06a8b4a5
+ARG JQ_SHA256_AMD64=5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
+
+# Debian bookworm's jq is 1.6, which lacks --raw-output0 (jq 1.7); ubuntu-24.04 has 1.7.1. The release binary is statically linked.
+RUN arch="$(dpkg --print-architecture)" \
+ && case "${arch}" in \
+      arm64) jq_sha="${JQ_SHA256_ARM64}" ;; \
+      amd64) jq_sha="${JQ_SHA256_AMD64}" ;; \
+      *) echo "unsupported architecture: ${arch}" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL -o /tmp/jq "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-linux-${arch}" \
+ && echo "${jq_sha}  /tmp/jq" | sha256sum -c - \
+ && install -m 0755 /tmp/jq /usr/bin/jq \
+ && rm -f /tmp/jq
 
 # Defaults for local runs; CI's by-name values override these.
 ENV GIT_AUTHOR_NAME=ci GIT_AUTHOR_EMAIL=ci@invalid.example GIT_COMMITTER_NAME=ci GIT_COMMITTER_EMAIL=ci@invalid.example
