@@ -14,6 +14,7 @@ const { run, parseArgs, realDeps } = require('../plugin/bin/stale-claim-pr');
 const { classifyPriorRun } = require('../plugin/bin/dispatch-resume');
 const { parseRepo, gateOriginRepo } = require('../plugin/bin/lib/repo-resolve');
 const { composePrEarlyBody, composeResumeLine, formatResumeLine } = require('../plugin/bin/lib/flow/pr-body');
+const { gitRepo, linkedWorktreeOf } = require('./helpers/git-fixtures');
 
 const RUN = '2026-10-31T005940-record-4596';
 const DIR = `/repo/.claude-tweaks/pipelines/${RUN}`;
@@ -745,6 +746,26 @@ test('AC1.1: the real pipelinesRoot and exists resolve an archived run in a temp
   } finally {
     process.chdir(cwd);
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('#6421 AC2: --resume resolves the relative line against the main checkout from a linked worktree', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const cwd = process.cwd();
+  const files = { ...claimFile(), [LISTING]: JSON.stringify([ghEntry({ body: composed() })]) };
+  const want = formatResumeLine({
+    runDir: path.join(fs.realpathSync(main), '.claude-tweaks/pipelines', RUN), target: '#4596', nextStep: 'review',
+  });
+  try {
+    for (const dir of [wt, main]) {
+      process.chdir(dir);
+      const deps = fakeDeps(files, { checkoutRoot: realDeps.checkoutRoot });
+      assert.equal(run(['--claim-file', CLAIM, '--listing', LISTING, '--resume'], deps), 0, dir);
+      assert.equal(verdictOf(deps).resume, want, dir);
+    }
+  } finally {
+    process.chdir(cwd);
   }
 });
 
