@@ -178,16 +178,22 @@ test('a two-page status answer yields every commit status', () => {
 });
 
 test('a later page that comes back short, fails or is malformed returns null, never a partial rollup', () => {
+  // Reading stops at the bad page: the page paths requested end at page=2, with no page=3 (a null after
+  // reading on to MAX_PAGES would look the same from the return value alone).
+  const CR = 'check-runs?per_page=100';
+  const ST = 'status?per_page=100';
   const cases = {
-    'short second page': (n, kind, body) => (n === 2 && kind === 'check-runs' ? { ...body, check_runs: body.check_runs.slice(0, 10) } : body),
-    'empty second page': (n, kind, body) => (n === 2 && kind === 'check-runs' ? { ...body, check_runs: [] } : body),
-    'failing second page': (n, kind, body) => { if (n === 2 && kind === 'check-runs') throw new Error('HTTP 502'); return body; },
-    'malformed second page': (n, kind, body) => (n === 2 && kind === 'check-runs' ? { message: 'oops' } : body),
-    'short second status page': (n, kind, body) => (n === 2 && kind === 'status' ? { ...body, statuses: body.statuses.slice(0, 5) } : body),
+    'short second page': [(n, kind, body) => (n === 2 && kind === 'check-runs' ? { ...body, check_runs: body.check_runs.slice(0, 10) } : body), [CR, `${CR}&page=2`]],
+    'empty second page': [(n, kind, body) => (n === 2 && kind === 'check-runs' ? { ...body, check_runs: [] } : body), [CR, `${CR}&page=2`]],
+    'failing second page': [(n, kind, body) => { if (n === 2 && kind === 'check-runs') throw new Error('HTTP 502'); return body; }, [CR, `${CR}&page=2`]],
+    'malformed second page': [(n, kind, body) => (n === 2 && kind === 'check-runs' ? { message: 'oops' } : body), [CR, `${CR}&page=2`]],
+    'short second status page': [(n, kind, body) => (n === 2 && kind === 'status' ? { ...body, statuses: body.statuses.slice(0, 5) } : body), [CR, `${CR}&page=2`, `${CR}&page=3`, ST, `${ST}&page=2`]],
   };
-  for (const [label, bend] of Object.entries(cases)) {
-    const p = pagedRollupRunner({ checkRuns: 150, statuses: 150, bend });
+  for (const [label, [bend, paths]] of Object.entries(cases)) {
+    // 250 entries: three full-or-partial pages exist, so a reader that did not stop would ask for page=3.
+    const p = pagedRollupRunner({ checkRuns: 250, statuses: 250, bend });
     assert.equal(readRollupRest({ getter: plainGetter(), run: p.run, sha: p.sha }), null, label);
+    assert.deepEqual(p.calls.map((a) => a[1].replace(/^.*\/commits\/d{40}\//, '')), paths, label);
   }
 });
 
