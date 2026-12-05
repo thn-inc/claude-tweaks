@@ -470,6 +470,14 @@ test('#6619 on a private repository whose plan has no rulesets the rules reads a
   assert.ok(lineOf(r2, 'FAILED: read the rules of a branch'), r2.out.join('\n'));
 });
 
+test('#6619 a visibility read that fails inside the plan-403 check is the step\'s failure, not a green answer', async (t) => {
+  const w = setup(t); w.planRules = true; w.private = true; w.privateFails = true;
+  const r = await proofRun(w);
+  assert.equal(r.code, 1, r.out.join('\n'));
+  const line = lineOf(r, 'FAILED: read the rules of a branch');
+  assert.ok(line && line.includes('HTTP 502'), r.out.join('\n'));
+});
+
 test('the bot\'s own permission read answered 404 is shown as answered 404 and not counted ok', async (t) => {
   const none = setup(t);
   const r = await proofRun(none);

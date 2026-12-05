@@ -176,7 +176,8 @@ function world(t, opts = {}) {
       }
       if (method !== 'GET') w.writes.push({ method, path: p, fields });
       let m = /^repos\/([^/]+\/[^/]+)$/.exec(p);
-      if (m) return ok(a.includes('.private') ? `${w.private === true}\n` : 'trunk\n');
+      if (m && w.privateFails === true && a.includes('.private')) return bad('gh: Server Error (HTTP 502)');
+      if (m) return ok(a.includes('.private') ?`${w.private === true}\n` : 'trunk\n');
       m = /^repos\/[^/]+\/[^/]+\/contents\/(claims\/issue-\d+\.json)(?:\?.*)?$/.exec(p);
       if (m) {
         const blob = w.blobs.get(m[1]);
