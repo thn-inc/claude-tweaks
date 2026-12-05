@@ -53,6 +53,15 @@ test('#6656: no ci entry at all is a whole-suite run with cause no-ci-recorded',
   assert.deepStrictEqual(r.wholeSuiteByCause, { 'no-ci-recorded': 1 });
 });
 
+test('#6656: static runs are grouped by the first unanswered ci fallback on the event', () => {
+  const r = countLocalRuns([
+    ev({ suitesRun: ['types', 'lint', 'core'], ci: [{ suite: 'core', used: true, fallback: null }] }),
+    ev({ suitesRun: ['types', 'lint', 'core'], ci: [{ suite: 'core', used: false, fallback: 'ci-job-not-found' }] }),
+    ev({ suitesRun: ['types'] }),
+  ], {});
+  assert.deepStrictEqual(r.staticByFallback, { none: 3, 'ci-job-not-found': 2 });
+});
+
 test('#6656: a declared subset-lane suite is not a whole-suite run', () => {
   const e = ev({ suitesRun: ['tests', 'journeys'], ci: [{ suite: 'tests', used: true }] });
   assert.strictEqual(countLocalRuns([e], {}).localWholeSuite, 1);

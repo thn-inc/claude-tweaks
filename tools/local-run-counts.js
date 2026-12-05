@@ -82,7 +82,7 @@ function countLocalRuns(events, { since, laneSuites = [] } = {}) {
     runs: 0, verifyEvents: 0, localWholeSuite: 0, localStatic: 0,
     perRun: { localWholeSuite: 0, localStatic: 0 },
     perRunMedian: { localWholeSuite: 0, localStatic: 0 },
-    byFallback: {}, wholeSuiteByCause: {}, byRun: [],
+    byFallback: {}, wholeSuiteByCause: {}, staticByFallback: {}, byRun: [],
   };
   for (const ev of events) {
     if (!ev || ev.type !== 'verify') continue;
@@ -97,6 +97,13 @@ function countLocalRuns(events, { since, laneSuites = [] } = {}) {
     const r = byRun.get(run);
     r.localStatic += localStatic;
     out.localStatic += localStatic;
+    // Static runs grouped by the first unanswered ci[] fallback on the same event ("none" when CI
+    // answered every declared suite): a persisting fallback keeps static checks local even once
+    // types/lint are declared, so the projection must not zero those.
+    if (localStatic) {
+      const un = (Array.isArray(ev.ci) ? ev.ci : []).find((c) => c && c.used !== true && c.fallback);
+      inc(out.staticByFallback, un ? normalizeFallback(un.fallback) : 'none', localStatic);
+    }
     if (wholeSuites.length) {
       r.localWholeSuite += 1;
       out.localWholeSuite += 1;
