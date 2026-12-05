@@ -1,7 +1,6 @@
 {
+  "released": true,
   "runId": "2026-12-05T213540-spec-6697",
-  "sessionId": "4e601abd-fc31-4c5a-89ea-d380170dc447",
-  "claimedAt": "2026-12-05T21:36:04.016Z",
-  "ttlHours": 72,
-  "host": "Djoef-PC-WE8Swd"
+  "reason": "issue-closed: reconciled from #6697",
+  "releasedAt": "2026-12-05T22:27:53.610Z"
 }
