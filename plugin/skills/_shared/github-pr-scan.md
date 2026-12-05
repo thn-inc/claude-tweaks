@@ -208,7 +208,7 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
    "
    ```
 
-   Candidates also need a `green` or `no-ci` `pr-checks.js --pr` verdict; a partial run reads green in the rollup alone. The age/gate/marker filter above narrows to a small set before any further per-PR calls — unresolved threads (the same GraphQL query as `current-pr` item 2, run once per **candidate**, never against the full open-PR list) gate out any candidate that still has one, since a PR with an open thread is not ready regardless of CI or age. For each surviving candidate carrying the `claude-tweaks-run` marker (not the housekeeping one), fetch every linked record's labels — `closingIssuesReferences` names the numbers, not their labels. Re-resolve this fence's session-scoped paths (`_shared/session-tmp-root.md`; a fresh bash invocation does not inherit the prior fence's shell variable):
+   Candidates also need a `green` or `no-ci` `pr-checks.js --pr` verdict. The age/gate/marker filter above narrows to a small set before any further per-PR calls — unresolved threads (the same GraphQL query as `current-pr` item 2, run once per **candidate**, never against the full open-PR list) gate out any candidate that still has one. For each surviving candidate carrying the `claude-tweaks-run` marker (not the housekeeping one), fetch every linked record's labels — `closingIssuesReferences` names the numbers, not their labels. Re-resolve this fence's session-scoped paths (`_shared/session-tmp-root.md`; a fresh bash invocation does not inherit the prior fence's shell variable):
 
    ```bash
    PR_SCAN_UNARMED_CANDIDATES="$(node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" --value pr-scan-unarmed-candidates.json)"
@@ -223,7 +223,7 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
    done
    ```
 
-   Classify each surviving candidate — granted when every linked record carries `auto:build` and `auto:merge` **and none carries `bot:blocked` or `bot:parked`** (a housekeeping-marker PR is granted instead by `housekeeping-auto-merge` alone, no record grant needed). The `bot:blocked`/`bot:parked` exclusion keeps this sweep from un-parking a parked run (why: `github-pr-scan-rationale.md`). Re-resolve this fence's session-scoped paths:
+   Classify each surviving candidate — granted when every linked record carries `auto:build` and `auto:merge` **and none carries `bot:blocked` or `bot:parked`** (a housekeeping-marker PR is granted by `housekeeping-auto-merge` alone). The `bot:blocked`/`bot:parked` exclusion keeps this sweep from un-parking a parked run (why: `github-pr-scan-rationale.md`). Re-resolve this fence's session-scoped paths:
 
    ```bash
    PR_SCAN_UNARMED_CANDIDATES="$(node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" --value pr-scan-unarmed-candidates.json)"
@@ -267,9 +267,9 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
    "
    ```
 
-   **Record-linked, granted rows — acceptance labeling first.** Before a granted record-linked row (a `claude-tweaks-run` marker PR, never the housekeeping or learned-skills flavor) is emitted as "arm now", apply `_shared/acceptance-labeling-landed.md` with its live-state tier even on `no run dir`, as `tidy/actions-github-issues.md`'s `## Arm ready PR` does. `landed` keeps the row above. Any not-landed or `unreadable` outcome replaces it with `[pr-unarmed] PR #{n}: {title} — green and granted, acceptance labeling not landed ({reason}) — recommend /claude-tweaks:dispatch close-out #{record}` ({record} = one of the PR's `Fixes` records; with no run dir, the alternative the arm action names). `tidy/step-6-auto.md` routes that row to Yours, never to **Arm ready PR**; the arm action's own guard stays as the execution-time backstop. Never put an unvalidated marker value into `{reason}`.
+   **Record-linked granted rows.** For a `claude-tweaks-run` PR (not housekeeping/learned-skills) check `_shared/acceptance-labeling-landed.md` (live-state tier even on `no run dir`) first; not landed or `unreadable` → emit `[pr-unarmed] PR #{n}: {title} — acceptance labeling not landed ({reason}) — recommend /claude-tweaks:dispatch close-out #{record}` (no run dir: the arm action's alternative), routed to Yours by `tidy/step-6-auto.md`, not Arm ready PR. Never put an unvalidated marker value into `{reason}`.
 
-   Both outcomes share the `[pr-unarmed]` prefix — the row content distinguishes granted (recommends arming now) from ungranted (recommends granting first). Every row carries the repo's `allow_auto_merge` state (`ALLOW_AUTO_MERGE`) whenever it's `false` (why: `github-pr-scan-rationale.md`). **The list-time snapshot above is never trusted for the actual write**: grant labels, the `bot:blocked`/`bot:parked` exclusion (why: `github-pr-scan-rationale.md`), `housekeeping-auto-merge`, and gate status (CI/draft/threads) are all re-read immediately before `gh pr merge --auto` runs, whether armed interactively or via `/claude-tweaks:tidy`'s Step 6/7 batch approval.
+   Granted and ungranted rows share the `[pr-unarmed]` prefix; the content tells them apart. Every row carries the repo's `allow_auto_merge` state (`ALLOW_AUTO_MERGE`) whenever it's `false`. **The list-time snapshot above is never trusted for the actual write**: grant labels, the `bot:blocked`/`bot:parked` exclusion (why: `github-pr-scan-rationale.md`), `housekeeping-auto-merge`, and gate status (CI/draft/threads) are all re-read immediately before `gh pr merge --auto` runs.
 <!-- /when -->
 
 10. **Unsettled run** — a claimed or `bot:in-progress`-labeled issue whose pipeline shows no evidence of progress since it was claimed, past a threshold. Detected purely GitHub-side, in three fetches:
