@@ -480,6 +480,31 @@ test('an interrupted install is interrupted, not a fault, and the test command d
   assert.strictEqual(status(w), '');
 });
 
+test('an interrupted install whose put-back fails names the put-back in the detail and stays an interruption', async () => {
+  const w = world();
+  const workspace = require(path.join(ENGINE_DIR, 'workspace'));
+  const real = workspace.restoreTree;
+  let calls = 0;
+  // The first restore is the one before the install; the second, the put-back after the interruption, fails.
+  workspace.restoreTree = (...args) => {
+    calls += 1;
+    if (calls === 2) throw new Error('index is locked');
+    return real(...args);
+  };
+  const runner = fakeRunner(w);
+  let r;
+  try {
+    r = await goInstall(w, runner, fakeRunner(w, { result: { outcome: 'interrupted', reason: 'pause' } }));
+  } finally {
+    workspace.restoreTree = real;
+  }
+  assert.strictEqual(calls, 2);
+  assert.strictEqual(r.outcome, 'interrupted');
+  assert.strictEqual(r.setupFault, false);
+  assert.strictEqual(r.detail, 'the working copy could not be put back at the committed tree: index is locked');
+  assert.strictEqual(runner.calls.length, 0);
+});
+
 test('an install that throws is a setup fault with the working copy put back', async () => {
   const w = world();
   const installer = async () => { fs.writeFileSync(path.join(w.workDir, 'half.txt'), 'x'); throw new Error('profile refused'); };

@@ -78,8 +78,9 @@ async function installFirst({ ctx, at, tree, before, install, signal, runInstall
     return fault(`the install command failed (it answered with no usable outcome)${putBack(at, tree)}`);
   }
   if (result.outcome === 'interrupted') {
-    putBack(at, tree);
-    return { outcome: 'interrupted', reason: result.reason === undefined ? null : result.reason, output: '', cut: false, treeMoved: false, setupFault: false, detail: null };
+    // A put-back that fails is named, as every other one here is; the stop is still the stop, not a setup fault.
+    const left = putBack(at, tree);
+    return { outcome: 'interrupted', reason: result.reason === undefined ? null : result.reason, output: '', cut: false, treeMoved: false, setupFault: false, detail: left ? collapse(left.slice(2), DETAIL_MAX) : null };
   }
   if (result.outcome === 'failed') {
     let how = `exit ${result.code}`;
