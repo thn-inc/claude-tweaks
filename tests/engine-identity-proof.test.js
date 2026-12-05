@@ -474,7 +474,7 @@ test('#6619 a visibility read that fails inside the plan-403 check is the step\'
   const w = setup(t); w.planRules = true; w.private = true; w.privateFails = true;
   const r = await proofRun(w);
   assert.equal(r.code, 1, r.out.join('\n'));
-  const line = lineOf(r, 'FAILED: read the rules of a branch');
+  const line = lineOf(r, 'FAILED: read the repository');
   assert.ok(line && line.includes('HTTP 502'), r.out.join('\n'));
 });
 

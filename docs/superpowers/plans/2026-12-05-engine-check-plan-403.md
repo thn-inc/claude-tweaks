@@ -6,6 +6,8 @@
 
 **Architecture:** One predicate in `plugin/bin/lib/engine/pulls.js`, `planAllowsNoRules(github, slug, err)`, decides whether a caught error is that refusal: a `GithubError` with status 403 whose message carries GitHub's upgrade text, on a repository a visibility read reports private. `check.js`'s `mayLine` and the identity proof's `c.step` both ask it; every other error keeps its current path.
 
+**Superseded during the build:** the plan refusal is not detected by a regex over the `GithubError` message. `pulls.js`'s `refused()` flags it from gh's full error text (`planRefusal`), and `planAllowsNoRules` keys on that flag, because the message is collapsed to 80 characters and real exec prefixes it with `exited with 1 `.
+
 **Tech Stack:** Node 18+, `node --test`, the engine's `github.api(args, call)` client.
 
 **Spec:** `.claude-tweaks/pipelines/2026-12-05T053448-spec-6619/work/6619-spec.md`

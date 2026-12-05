@@ -156,7 +156,7 @@ function newCtx(deps, github, slug, dir) {
       }
       if (answeredPlan !== null) {
         let allowed = false;
-        try { allowed = pulls.planAllowsNoRules(c.github, c.slug, err); } catch (readErr) { err = readErr; }
+        try { allowed = pulls.planAllowsNoRules(c.github, c.slug, err); } catch (readErr) { err = readErr; call = 'read the repository'; }
         if (allowed) {
           g.nPlan++;
           if (!g.notes.includes(answeredPlan)) g.notes.push(answeredPlan);
