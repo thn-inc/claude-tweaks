@@ -122,7 +122,8 @@ const LABEL = 'run-tests.js';
 // The repo root every root path is relative to — both the explicit file list and the win32
 // root globs resolve against it (the spawned `node --test` runs with it as cwd), so the two
 // branches select the same files whatever directory the caller ran this from.
-const REPO_ROOT = path.join(__dirname, '..');
+// CT_RUN_TESTS_REPO_ROOT replaces it for a test that runs this script over a fixture tree outside the checkout.
+const REPO_ROOT = process.env.CT_RUN_TESTS_REPO_ROOT || path.join(__dirname, '..');
 const DEFAULT_ROOTS = ['tests', path.join('tools', 'upstream-drift', 'tests')];
 
 // Reads `dir` directly and treats a missing directory as "no files here" — never

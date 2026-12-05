@@ -37,6 +37,10 @@ A `verify.js --baseline` child that holds a slot checks the base out at `<os tmp
 
 Since #5319 a bare `tools/run-tests.js` (no arguments) selects test files by impact, except when `resolveRunMode` sees `CI` set to any non-empty value or `CT_TEST_SUITE_SLOT_HELD=1`; then it runs the whole set. A test child inherits HELD=1 from `npm test` and `CI` from a CI job, so it never reaches the selection path by default. A test of that path strips both: `withSandbox` (or `slotEnv`) for HELD, plus `delete env.CI` (neither helper removes it), as AC3.7 in `tests/run-tests-isolation.test.js` does. A caller that wants the whole set passes `--full` rather than relying on the inherited variable: `tools/test-impact.js trace` spawns `run-tests.js --full` (`tests/test-impact-cli.test.js`).
 
+## A fixture tree for a `tools/run-tests.js` child lives under the temp dir
+
+`tools/run-tests.js` resolves its roots and the `node --test` cwd against a fixed repository root, so a fixture of test files placed outside the checkout used to be unreachable, and tests wrote it into the checkout instead, where an interrupted run leaves it behind. Since #6644 the child env takes `CT_RUN_TESTS_REPO_ROOT`, which replaces that root. Make the fixture root with `scratchDir(prefix, { realpath: true })`, put the fixture directories under it, pass `CT_RUN_TESTS_REPO_ROOT: fixtureRoot` in `slotEnv`'s `extra`, and spawn with `cwd: fixtureRoot` so relative operands resolve there too (`run` in `tests/run-tests-exclude.test.js`). The variable is a test seam only; nothing outside a test sets it.
+
 ## Anti-patterns
 
 | Pattern | Why it fails |
