@@ -192,20 +192,23 @@ function listRow(parsed, byPath) {
     listed: [],
   };
   if (parsed.state !== 'read') return row;
+  const addUnopened = (file, reason) => {
+    if (!row.unopened.some((u) => u.file === file && u.reason === reason)) row.unopened.push({ file, reason });
+  };
   for (const fjob of parsed.facts.jobs) {
     const caller = { parsed, fjob };
     if (fjob.uses === null) {
       if (row.prTrigger === true) row.listed.push(listedJob([caller], [fjob.name]));
       continue;
     }
-    if (fjob.uses === '') { row.unopened.push({ file: '', reason: 'reusable workflow not read' }); continue; }
+    if (fjob.uses === '') { addUnopened('', 'reusable workflow not read'); continue; }
     const target = calleePath(fjob.uses);
-    if (target === null) { row.unopened.push({ file: fjob.uses, reason: 'remote reusable workflow not opened' }); continue; }
+    if (target === null) { addUnopened(fjob.uses, 'remote reusable workflow not opened'); continue; }
     const callee = target === '' ? undefined : byPath.get(target);
-    if (callee === undefined) { row.unopened.push({ file: fjob.uses, reason: 'reusable workflow file not found' }); continue; }
-    if (callee.state !== 'read') { row.unopened.push({ file: fjob.uses, reason: callee.reason }); continue; }
+    if (callee === undefined) { addUnopened(fjob.uses, 'reusable workflow file not found'); continue; }
+    if (callee.state !== 'read') { addUnopened(fjob.uses, callee.reason); continue; }
     for (const cjob of callee.facts.jobs) {
-      if (cjob.uses !== null) { row.unopened.push({ file: fjob.uses, reason: 'nested reusable workflow not opened' }); continue; }
+      if (cjob.uses !== null) { addUnopened(fjob.uses, 'nested reusable workflow not opened'); continue; }
       if (row.prTrigger === true) row.listed.push(listedJob([caller, { parsed: callee, fjob: cjob }], [fjob.name, cjob.name]));
     }
   }
@@ -219,8 +222,13 @@ function listCiJobs(workflows) {
   return parsed.map((p) => listRow(p, byPath));
 }
 
-// The gatedBy ids of `job` whose job reads the draft flag.
-const draftGatingJobs = (job) => [...(DRAFT_GATING.get(job) || [])];
+// The gatedBy ids of `job` whose job reads the draft flag. Throws for an object
+// listCiJobs did not return: a copy keeps draftBehind but loses the ids.
+function draftGatingJobs(job) {
+  const ids = DRAFT_GATING.get(job);
+  if (ids === undefined) throw new Error('draftGatingJobs needs a listed job returned by listCiJobs, not a copy of one');
+  return [...ids];
+}
 
 // The rows `source.workflow` names (file name, repo path or workflow name) and
 // their listed jobs `source.job` names, by exact name or by template.
@@ -231,4 +239,4 @@ function resolveSource(source, rows) {
   return { workflows, jobs };
 }
 
-module.exports = { listCiJobs, resolveSource, draftGatingJobs, classifyDraftCondition, CONCURRENCY_ONLY };
+module.exports = { listCiJobs, resolveSource, draftGatingJobs, classifyDraftCondition, CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf };

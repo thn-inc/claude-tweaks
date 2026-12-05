@@ -114,3 +114,66 @@ test('unread and non-PR workflows list nothing: an unreadable entry, a fatal ali
   assert.equal(rows[1].reason, 'anchor or alias in jobs:');
   assert.deepEqual(rows[3].unopened, [{ file: './.github/workflows/missing.yml', reason: 'reusable workflow file not found' }]);
 });
+
+const STEP = '    runs-on: x\n    steps:\n      - run: a\n';
+
+test('unopened: an unread callee gives its reason, an empty uses and a subdirectory path are named', () => {
+  const rows = listCiJobs(set({
+    'callee.yml': 'on: workflow_call\njobs:\n  a:\n\truns-on: x\n',
+    'ci.yml': "on: pull_request\njobs:\n  c1:\n    uses: ./.github/workflows/callee.yml\n  c3:\n    uses: ''\n  c4:\n    uses: ./.github/workflows/sub/z.yml\n",
+  }));
+  assert.deepEqual(rows.find((r) => r.basename === 'callee.yml').reason, 'tab indentation in jobs:');
+  assert.deepEqual(rows.find((r) => r.basename === 'ci.yml').unopened, [
+    { file: './.github/workflows/callee.yml', reason: 'tab indentation in jobs:' },
+    { file: '', reason: 'reusable workflow not read' },
+    { file: './.github/workflows/sub/z.yml', reason: 'reusable workflow file not found' },
+  ]);
+});
+
+test('unopened: a nested uses in a callee is named once and its other jobs are still listed', () => {
+  const rows = listCiJobs(set({
+    'nest.yml': `on: workflow_call\njobs:\n  n1:\n    uses: ./.github/workflows/x.yml\n  n2:\n    uses: org/r/.github/workflows/y.yml@v1\n  ok:\n${STEP}`,
+    'ci.yml': 'on: pull_request\njobs:\n  c2:\n    uses: ./.github/workflows/nest.yml\n',
+  }));
+  const ci = rows.find((r) => r.basename === 'ci.yml');
+  assert.deepEqual(ci.unopened, [{ file: './.github/workflows/nest.yml', reason: 'nested reusable workflow not opened' }]);
+  assert.deepEqual(ci.listed.map((j) => [j.name, j.calleeFile, j.calleeJobId, j.jobId]), [['c2 / ok', 'nest.yml', 'ok', 'c2']]);
+});
+
+test('unopened: the same remote uses from two jobs is named once', () => {
+  const [row] = listCiJobs(set({ 'ci.yml': 'on: pull_request\njobs:\n  a:\n    uses: org/r/.github/workflows/x.yml@v1\n  b:\n    uses: org/r/.github/workflows/x.yml@v1\n' }));
+  assert.deepEqual(row.unopened, [{ file: 'org/r/.github/workflows/x.yml@v1', reason: 'remote reusable workflow not opened' }]);
+});
+
+test('a concurrency-only reason keeps the row read and its jobs listed', () => {
+  const rows = listCiJobs(set({
+    'c.yml': `on: pull_request\nconcurrency:\n  group: x\n  cancel-in-progress: \${{ github.ref }}\njobs:\n  a:\n${STEP}`,
+    'd.yml': `on: pull_request\nconcurrency: &c\n  group: x\njobs:\n  a:\n${STEP}`,
+  }));
+  assert.deepEqual(rows.map((r) => [r.state, r.reason, r.listed.length]), [['read', '', 1], ['read', '', 1]]);
+});
+
+test('an unread PR trigger gives prTrigger null and no listed jobs', () => {
+  const [row] = listCiJobs(set({ 't.yml': `on:\n\tpull_request:\njobs:\n  a:\n${STEP}` }));
+  assert.deepEqual([row.state, row.reason, row.prTrigger, row.listed], ['unread', 'tab indentation in on:', null, []]);
+});
+
+test('draftBehind is resolved in the file the if: sits in, and a copy of a listed job is refused by draftGatingJobs', () => {
+  const rows = listCiJobs(set({
+    'cal.yml': "on: workflow_call\njobs:\n  g:\n    runs-on: x\n    outputs:\n      go: ${{ steps.s.outputs.go }}\n    steps:\n      - id: s\n        run: echo ${{ github.event.pull_request.draft }}\n  t:\n    needs: g\n    if: needs.g.outputs.go == 'true'\n    runs-on: x\n    steps:\n      - run: npm test\n",
+    'pr.yml': `on: pull_request\njobs:\n  g:\n${STEP}  v:\n    if: '!github.event.pull_request.draft'\n    uses: ./.github/workflows/cal.yml\n`,
+  }));
+  const listed = rows.find((r) => r.basename === 'pr.yml').listed.slice(1);
+  assert.deepEqual(listed.map((j) => [j.name, j.gate, j.gatedBy, j.draftBehind]), [
+    ['v / g', 'draft', [], false],
+    ['v / t', 'draft', ['g'], true],
+  ]);
+  assert.deepEqual(draftGatingJobs(listed[1]), ['g']);
+  assert.deepEqual(draftGatingJobs(listed[0]), []);
+  assert.throws(() => draftGatingJobs({ ...listed[1] }), /returned by listCiJobs/);
+});
+
+test('needs-output matches only the dotted, case-sensitive form', () => {
+  const [row] = listCiJobs(set({ 'y.yml': `on: pull_request\njobs:\n  c:\n${STEP}  t:\n    if: needs['c'].outputs.x == 'true'\n${STEP}  u:\n    if: Needs.c.outputs.x == 'true'\n${STEP}` }));
+  assert.deepEqual(row.listed.map((j) => [j.name, j.gate]), [['c', 'always'], ['t', 'other'], ['u', 'other']]);
+});

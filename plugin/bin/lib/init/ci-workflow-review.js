@@ -16,7 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const { readWorkflowShape } = require('../merge-verification');
-const { classifyDraftCondition, CONCURRENCY_ONLY } = require('./ci-source-jobs');
+const { classifyDraftCondition, CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf } = require('./ci-source-jobs');
 const { classifyExistingWorkflow } = require('../issue-branch-tracking');
 const { lstatType, resolveLeaf, canonicalRealpath } = require('../path-guard');
 const { isPathContained } = require('../shared-primitives');
@@ -40,8 +40,6 @@ const CHECKS = Object.freeze({
 // while it is the current or an earlier generated version, reviewed once edited.
 const GENERATED_TRACKING_WORKFLOW = 'track-issue-fixes.yml';
 
-const basenameOf = (workflow) => workflow.slice(workflow.lastIndexOf('/') + 1);
-
 // Check 1: drafts are skipped, and the PR going ready never re-runs the job.
 function checkNoReadyForReview({ shape, draftSkipIds }) {
   if (draftSkipIds.length === 0 || shape.types.includes('ready_for_review')) return null;
@@ -59,9 +57,6 @@ function checkCiSource({ entry, shape, draftSkipIds, ciSources }) {
   if (suites.length === 0) return null;
   return `ci source ${suites.join(', ')} names this workflow; job(s) ${draftSkipIds.join(', ')} skip drafts`;
 }
-
-// The reader reasons that leave a workflow's PR trigger unknown.
-const PR_TRIGGER_UNREAD = new Set(['pull_request trigger not read', 'on: block not read', 'tab indentation in on:', 'anchor or alias in on:']);
 
 // A reviewed, not-unparsed PR workflow with no filter, types that cover every PR
 // head (opened and synchronize; undeclared types read as the default set, which
@@ -135,13 +130,11 @@ function isGeneratedTrackingWorkflow(entry) {
   return rung === 'current' || rung === 'prior-generated';
 }
 
-// The unparsed reasons that leave only check 4 unknown: checks 1, 2, 3 and 5
-// never read concurrency, so they still run on that workflow. The reader's
-// workflow-level concurrency reasons, the concurrency: region's own tab and
-// anchor-or-alias reasons among them, plus the expression this module does not
-// evaluate. Every other region's tab and anchor reasons still suppress every
-// check. Where check 4 does not apply they are dropped, since nothing reads the
-// value.
+// The unparsed reasons that leave only check 4 unknown (checks 1, 2, 3 and 5 never
+// read concurrency, so they still run on that workflow) are CONCURRENCY_ONLY, in
+// ci-source-jobs.js; this file adds only the expression it does not evaluate.
+// Every other region's tab and anchor reasons still suppress every check. Where
+// check 4 does not apply they are dropped, since nothing reads the value.
 const CANCEL_EXPRESSION = 'cancel-in-progress expression not evaluated';
 
 // `workflows`: `{workflow, text}` or `{workflow, unreadable: reason}` entries,
