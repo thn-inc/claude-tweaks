@@ -34,6 +34,8 @@ Waived tests/bin-lib/engine/old-check.test.js: the old merge check's pick tests 
 
 ### Task 1: Accept the primary answer and build launch envs from a pick
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/account-pick.js` (header contract comment lines 2-6, `parsePick` exit-0 branch ~lines 38-42, `askPicker` comment, `module.exports`)
 - Test: `tests/bin-lib/engine/account-pick.test.js`
@@ -72,6 +74,8 @@ git commit -m "Accept cc-router's null configDir as the primary account — pars
 
 ### Task 2: Launch Build, Review and the old merge check through launchEnvFor; document the contract
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/run-item.js:285` (`startWorker`'s `launchEnv`), and the comment above `startWorker` (~line 278-279) to say a null `configDir` runs the worker with `CLAUDE_CONFIG_DIR` unset
 - Modify: `plugin/bin/lib/engine/old-check.js:219`
@@ -88,6 +92,7 @@ git commit -m "Accept cc-router's null configDir as the primary account — pars
   Proof(auth): the AC2.1 and AC3.1 tests launch from a null pick while the engine env carries a secondary account's CLAUDE_CONFIG_DIR and assert the launch env has no such key, so the worker reads the primary's live keychain login and never inherits the engine's account.
 
   - In `account-pick-run.test.js`: `test('AC2, AC4: a primary pick launches with no CLAUDE_CONFIG_DIR even when the engine runs under another account, and names the account', ...)`: `fakePicker([{ account: 'primary-account', configDir: null }, { account: 'primary-account', configDir: null }])`, `w.queue.push(edit())`, `go(w, { deps: { picker, env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: '/some/secondary' } } })`; assert `r.end === 'reviewed'`; `Object.hasOwn(w.launches[0].opts.env, 'CLAUDE_CONFIG_DIR') === false` and the same for `w.reviewLaunches[0].opts.env`; `w.launches[0].opts.env.PATH === process.env.PATH`; `w.launches[0].opts.account === 'primary-account'`; every `started` event of `stepEvents(w, 'build', 'implement')` has `account === 'primary-account'` and `!Object.hasOwn(e, 'configDir')`; `readText(path.join(w.dir, 'events.jsonl'))` does not include `configDir` nor `/some/secondary`.
+  - In the same file, AC4.1 worker record: `test('AC4: a primary pick's worker record names the account and holds no configDir', ...)` using the interrupted-worker pattern of the existing `a restart in Build` test (`w.queue.push({ ...edit('partial'), hang: true, onHang: () => resolve(), card: null })`, `go(w, { deps: { picker: fakePicker([{ account: 'primary-account', configDir: null }]), env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: '/some/secondary' } } })` never awaited): assert `w.cp().worker.account === 'primary-account'`, `!Object.hasOwn(w.cp().worker, 'configDir')`, and `!JSON.stringify(w.cp()).includes('/some/secondary')`.
   - In the same file: `test('AC2: a folder pick still launches with exactly that CLAUDE_CONFIG_DIR over the engine\'s own', ...)`: picker answers `account(w, 'a1')` twice, deps env carries `CLAUDE_CONFIG_DIR: '/some/secondary'`; assert both launches' `opts.env.CLAUDE_CONFIG_DIR === cfg(w, 'a1')`.
   - In `account-pick-engine.test.js`, beside `'old check: with a picker it launches on the picked account and folder...'`: `test('AC3: old check: a primary pick launches with no CLAUDE_CONFIG_DIR over the engine\'s own; a folder pick sets it', ...)`: `due(dir, { launch: l.launch, picker: fakePicker([{ account: 'primary-account', configDir: null }]), env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: '/some/secondary' } })` → `r.ran === true`, `l.launches[0].account === 'primary-account'`, `Object.hasOwn(l.launches[0].env, 'CLAUDE_CONFIG_DIR') === false`; then a fresh `dueDir()` with `{ account: 'a3', configDir: path.join(dir, 'cfg-a3') }` and the same secondary env → `l.launches[0].env.CLAUDE_CONFIG_DIR === path.join(dir, 'cfg-a3')`.
 
