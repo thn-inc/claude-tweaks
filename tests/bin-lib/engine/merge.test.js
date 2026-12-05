@@ -16,7 +16,7 @@ const { cut } = require('./cut-text');
 const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
 const { PUSH_REFUSED_SUFFIX } = require(path.join(LIB, 'engine', 'item-state'));
 const os = require('node:os');
-const { world, runWith, cliDeps, cardText, MACHINE_ID } = require('./engine-world');
+const { world, runWith, cliDeps, cardText, MACHINE_ID, SLUG } = require('./engine-world');
 const engine = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engine.js'));
 
 // Every world here caps its fake gh calls (engine-world's `ghCap`): a run that loops ends at the cap and fails here, cleanly,
@@ -776,6 +776,105 @@ test('AC2.2: a merge answer after main moved closes the pull request, brings the
   assert.deepStrictEqual(openPushes(w), []);
 });
 
+const baseTest = require(path.join(LIB, 'engine', 'base-test'));
+const { engineVersion } = require(path.join(LIB, 'engine', 'files'));
+// A recorded base verdict, as compareWithBase writes it: the key's command is the one the item's Test step runs on its base,
+// read from the project card the world committed (as the engine admitted it), not typed again here.
+function seedVerdict(w, base, outcome) {
+  const command = baseTest.baselineCommand(checkpoint.readAdmit(w.itemDir).projectCard);
+  assert.strictEqual(typeof command, 'string');
+  baseTest.record(w.dir, { repo: SLUG, base, command, version: engineVersion() }, { outcome, lines: outcome === 'failed' ? ['not ok 1 - x'] : [] }, Date.parse('2026-12-16T09:00:00Z'));
+}
+
+test('AC1.1: a merge answer whose update merged main moves base and refs/engine/base to the merge\'s second parent', async (t) => {
+  const w = await heldGuarded(t);
+  const trunk = trunkCommit(w);
+  comment(w, '/answer merge');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
+  const cp = w.cp();
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', `${cp.commit}^2`), trunk);
+  assert.deepStrictEqual([cp.base, w.sh(w.workDir, 'rev-parse', 'refs/engine/base')], [trunk, trunk]);
+});
+
+// AC2.1, two halves: after the merge answer and a ci-red trip back, the next failed Test reads the merged base's verdict. The old
+// base carries the opposite verdict, so a base left behind gives the other outcome.
+async function mergedThenRedCi(t, { oldVerdict, mergedVerdict }) {
+  const w = await heldGuarded(t);
+  const oldBase = w.cp().base;
+  const trunk = trunkCommit(w);
+  comment(w, '/answer merge');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
+  seedVerdict(w, oldBase, oldVerdict);
+  seedVerdict(w, trunk, mergedVerdict);
+  w.runs.push({ id: RUN + 1, event: 'pull_request', status: 'completed', conclusion: 'failure', headSha: w.cp().commit, workflow: 'test.yml' });
+  w.jobs.set(RUN + 1, [{ id: JOB + 1, name: 'test', status: 'completed', conclusion: 'failure' }]);
+  w.logs.set(JOB + 1, 'not ok 1 - the pinned test\n');
+  w.queue.push(edit('src/a.js', 'mended'));
+  w.testQueue.push({ result: { outcome: 'failed', output: 'not ok 1 - x\n' } });
+  return { w, trunk };
+}
+
+test('AC2.1: after a merge answer and a trip back, a failed Test against the merged base cached red waits', async (t) => {
+  const { w, trunk } = await mergedThenRedCi(t, { oldVerdict: 'passed', mergedVerdict: 'failed' });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  assert.deepStrictEqual([w.cp().baseRed && w.cp().baseRed.base, w.baseRuns.length], [trunk, 0]);
+  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => e.reason), ['ci-red']);
+});
+
+test('AC2.1: after a merge answer and a trip back, a failed Test against the merged base cached green trips back', async (t) => {
+  const { w } = await mergedThenRedCi(t, { oldVerdict: 'failed', mergedVerdict: 'passed' });
+  w.queue.push(edit('src/a.js', 'mended again'));
+  await go(w);
+  assert.strictEqual(w.baseRuns.length, 0);
+  assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => [e.station, e.reason]).slice(0, 2), [['merge', 'ci-red'], ['test', 'tests-failed']]);
+});
+
+test('AC3.1: a kill between beforePush and the push of a merge answer merges again, pushes once and moves the base', async (t) => {
+  const w = await heldGuarded(t);
+  const old = w.cp().commit;
+  const trunk = trunkCommit(w);
+  comment(w, '/answer merge');
+  let dead = false;
+  const exec = (file, args, o) => {
+    if (!dead && file === 'git' && args.includes('push')) { dead = true; throw new Error('killed before the push'); }
+    return w.exec(file, args, o);
+  };
+  const pushes = w.pushes.length;
+  await go(w, { deps: { exec } });
+  assert.ok(dead);
+  assert.deepStrictEqual([typeof w.cp().updating, w.cp().commit, w.remoteBranch(w.cp().branch)], ['string', old, old]);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.updating, cp.base, w.remoteBranch(cp.branch), w.sh(w.bare, 'rev-list', '--merges', '--count', `refs/heads/${cp.branch}`), w.pushes.length - pushes], [null, trunk, cp.commit, '1', 1]);
+  assert.deepStrictEqual([replies(w), decisions(w)], [['Carried out: /answer merge.'], [['merge', 'maintainer']]]);
+});
+
+test('AC3.1: a kill after the merge answer moved refs/engine/base and before its move: the re-run records base once, with one push, one reply and one decision', async (t) => {
+  const w = await heldGuarded(t);
+  const trunk = trunkCommit(w);
+  comment(w, '/answer merge');
+  let dead = false;
+  const exec = (file, args, o) => {
+    const r = w.exec(file, args, o);
+    if (!dead && file === 'git' && args.includes('update-ref') && args.includes('refs/engine/base')) { dead = true; throw new Error('killed after update-ref'); }
+    return r;
+  };
+  await go(w, { deps: { exec } });
+  assert.ok(dead, 'killed after the base ref moved');
+  assert.strictEqual(w.sh(w.workDir, 'rev-parse', 'refs/engine/base'), trunk);
+  assert.notStrictEqual(w.cp().base, trunk, 'the move that records base did not run');
+  const pushes = w.pushes.length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.base, cp.updating, w.sh(w.workDir, 'rev-parse', 'refs/engine/base'), w.pushes.length - pushes], [trunk, null, trunk, 0]);
+  assert.deepStrictEqual([replies(w), decisions(w)], [['Carried out: /answer merge.'], [['merge', 'maintainer']]]);
+});
+
 test('a merge answer that meets a conflict sends the item back to Build', async (t) => {
   const w = await heldGuarded(t);
   trunkCommit(w, GUARDED, 'name: other\n');
@@ -1110,7 +1209,7 @@ test('AC6.1 AC6.2 AC6.3: a change then a refused merge: the merge gets its not-c
 test('a kill after the engine pushed its own update takes that update on: it was recorded as updating before the push', async (t) => {
   const w = await heldGuarded(t);
   const old = w.cp().commit;
-  trunkCommit(w);
+  const trunkSha = trunkCommit(w);
   comment(w, '/answer merge');
   let dead = false;
   const exec = (file, args, o) => {
@@ -1128,6 +1227,7 @@ test('a kill after the engine pushed its own update takes that update on: it was
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
   const after = w.cp();
   assert.deepStrictEqual([after.commit, after.updating, after.pr, after.held], [pushed, null, PR + 1, null]);
+  assert.deepStrictEqual([after.base, w.sh(w.workDir, 'rev-parse', 'refs/engine/base')], [trunkSha, trunkSha]);
   assert.deepStrictEqual([replies(w), decisions(w), openPushes(w)], [['Carried out: /answer merge.'], [['merge', 'maintainer']], []]);
   w.runs.push({ id: RUN + 1, event: 'pull_request', status: 'completed', conclusion: 'success', headSha: pushed, workflow: 'test.yml' });
   w.jobs.set(RUN + 1, [{ id: JOB + 1, name: 'test', status: 'completed', conclusion: 'success' }]);

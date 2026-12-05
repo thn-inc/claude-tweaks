@@ -64,7 +64,7 @@ const {
   MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted,
 } = require('./item-state');
-const { buildAgain, newStart, takeStart, ensureCopy, establish } = require('./step-start');
+const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate } = require('./step-start');
 const { modelWords, highestAsk } = require('./holds');
 const pulls = require('./pulls');
 const { codeSpan } = require('./files'); // a file name in a question: GitHub links nothing in a code span
@@ -524,41 +524,28 @@ async function commitDone(s, cp, r, began) {
 // ---- Test ----
 
 // The item's branch, merged with the default branch and pushed, is the commit to test: the branch's base is that merge's second
-// parent, the one commit a fix on main reaches the item by (#6572). Recorded in one write; no event, the pass goes on testing.
-function takeUpdate(s, cp, commit) {
-  const base = workspace.secondParent({ ...at(s), commit });
-  workspace.setBaseRef({ ...at(s), base });
+// parent (`bringUpToDate` moved `refs/engine/base` to it), the one commit a fix on main reaches the item by (#6572). Recorded in
+// one write; no event, the pass goes on testing.
+function takeUpdate(s, cp, commit, base) {
   put(s, { commit, base, pushed: true, startTree: workspace.headTree(at(s)), baseRed: null, updating: null });
   s.say(`test · affected      main moved: ${cp.branch} brought up to date at ${commit.slice(0, 7)}; tested again, no trip counted`);
 }
 
 // After a red base the item waited on setup. The next pass brings the branch up to date with the default branch first, so a fix
-// that landed there reaches the item before it is tested again (#6572). -> null: go on testing (read the checkpoint again);
-// { end }: the pass ends with `end` as its answer (a wait, a fault or a conflict's trip back).
+// that landed there reaches the item before it is tested again (#6572), by the protocol the merge answer shares (#6614).
+// -> null: go on testing (read the checkpoint again); { end }: the pass ends with `end` as its answer (a wait, a fault or a
+// conflict's trip back).
 async function updateFromMain(s, cp) {
-  if (typeof cp.updating === 'string') {
-    // a kill after `beforePush` recorded the merge: the branch's head says whether its push went out
-    const head = pulls.branchHead(s.github, s.slug, cp.branch);
-    if (head === cp.updating) {
-      ensureCopy(s, { ...cp, commit: head, pushed: true });
-      takeUpdate(s, cp, head);
-      return null;
-    }
-    if (head !== cp.commit) return { end: waitSetup(s, `the branch ${cp.branch} moved on GitHub while the engine brought it up to date, and not by the engine`, AFFECTED, { replace: true }) };
-    put(s, { updating: null });
-    cp = { ...cp, updating: null };
-  }
-  // a base run a kill cut off leaves the copy detached at the base, and a kill after the merge an unpushed merge at HEAD
-  ensureCopy(s, cp);
-  const r = workspace.updateFromBase({ ...at(s), branch: cp.branch, baseRef: s.github.defaultBranch(s.slug), beforePush: (c) => put(s, { updating: c }) });
-  if (r.state === 'current') { put(s, { updating: null }); return null; }
+  const r = bringUpToDate(s, cp);
+  if (r.state === 'moved') return { end: waitSetup(s, `the branch ${cp.branch} moved on GitHub while the engine brought it up to date, and not by the engine`, AFFECTED, { replace: true }) };
+  if (r.state === 'current') return null;
   if (r.state === 'conflict') {
     put(s, { baseRed: null }); // conflictTrip's third-trip hold leaves baseRed set (hold clears nothing); tripBack alone clears it
     return { end: merge.conflictTrip(s, checkpoint.readCheckpoint(s.itemDir), { files: r.files, where: AFFECTED, tripBack, materialOf }) };
   }
   // `replace`: these waits and the red base's share the item's setup scope; each names its own state, never the open one's (#6572)
-  if (r.pushed !== true) return { end: waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, AFFECTED, { suffix: PUSH_REFUSED_SUFFIX, replace: true }) };
-  takeUpdate(s, cp, r.commit);
+  if (r.state === 'push-refused') return { end: waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, AFFECTED, { suffix: PUSH_REFUSED_SUFFIX, replace: true }) };
+  takeUpdate(s, cp, r.commit, r.base);
   return null;
 }
 
