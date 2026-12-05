@@ -143,22 +143,94 @@ test('isPrivate is true only for a literal true, false when present otherwise, n
   assert.equal(read({ isPrivate: undefined }), null);
 });
 
-test('an answer naming another repository than the key is returned but not stored', () => {
+// A real checkout whose origin is `origin`, and an env that keys on it (no GH_REPO, no GH_HOST).
+function gitCwd(origin = 'https://github.com/O/R.git') {
+  const cwd = scratchDir('ct-ghc-id-repo-');
+  execFileSync('git', ['init', '-q', cwd], { stdio: 'ignore' });
+  execFileSync('git', ['-C', cwd, 'remote', 'add', 'origin', origin], { stdio: 'ignore' });
+  return cwd;
+}
+function gitEnv() {
+  const env = { ...process.env };
+  delete env.GH_REPO;
+  delete env.GH_HOST;
+  return env;
+}
+
+test('a cwd read whose answer names another repository than the origin is returned but not stored', () => {
   // A cwd read resolves gh's base repository (set-default, an upstream remote), which can differ from
-  // the origin the key names; a GH_HOST can point an owner/name slug at another host.
-  for (const out of [answer('up/stream'), answer('o/r', { url: 'https://ghe.example.com/o/r' })]) {
-    const o = opts();
-    const { run, calls } = fakeRun(() => out);
-    assert.equal(readRepoIdentity({ ...o, run }).nameWithOwner, JSON.parse(out).nameWithOwner);
-    readRepoIdentity({ ...o, run });
-    assert.equal(calls.length, 2);
-    assert.deepEqual(entries(o.dir), []);
-  }
-  // Case alone is not a different repository.
+  // the origin the key names.
+  const cwd = gitCwd();
+  const env = gitEnv();
+  const dir = scratchDir('ct-ghc-id-');
+  const { run, calls } = fakeRun(() => answer('up/stream'));
+  assert.equal(readRepoIdentity({ run, cwd, env, dir }).nameWithOwner, 'up/stream');
+  readRepoIdentity({ run, cwd, env, dir });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(entries(dir), []);
+});
+
+test('an answer from another host than the key is returned but not stored', () => {
+  // A GH_HOST can point an owner/name slug at another host than the github.com the key names.
+  const o = opts();
+  const { run, calls } = fakeRun(() => answer('o/r', { url: 'https://ghe.example.com/o/r' }));
+  assert.equal(readRepoIdentity({ ...o, run }).url, 'https://ghe.example.com/o/r');
+  readRepoIdentity({ ...o, run });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(entries(o.dir), []);
+});
+
+test('AC2: an explicit read of a renamed repository\'s old slug is stored under that slug — the second read is a hit', () => {
+  const o = opts({ repo: 'o/old' });
+  const { run, calls } = fakeRun(() => answer('o/new'));
+  assert.equal(readRepoIdentity({ ...o, run }).nameWithOwner, 'o/new');
+  assert.equal(readRepoIdentity({ ...o, run }).nameWithOwner, 'o/new');
+  assert.equal(calls.length, 1);
+});
+
+test('case alone is not a different repository', () => {
   const o = opts({ repo: 'O/R' });
   const { run, calls } = fakeRun(() => answer('o/r'));
   readRepoIdentity({ ...o, run });
   readRepoIdentity({ ...o, run });
+  assert.equal(calls.length, 1);
+});
+
+test('a cwd read never hits an explicit-form entry: gh\'s base repository is answered live', () => {
+  const cwd = gitCwd();
+  const env = gitEnv();
+  const dir = scratchDir('ct-ghc-id-');
+  const explicit = fakeRun(() => answer('o/r'));
+  readRepoIdentity({ run: explicit.run, repo: 'o/r', env, dir });
+  const base = fakeRun(() => answer('up/stream'));
+  assert.equal(readRepoIdentity({ run: base.run, cwd, env, dir }).nameWithOwner, 'up/stream');
+  assert.equal(base.calls.length, 1);
+  // The explicit-form entry still answers an explicit read.
+  readRepoIdentity({ run: explicit.run, repo: 'o/r', env, dir });
+  assert.equal(explicit.calls.length, 1);
+});
+
+test('a cwd read whose answer is the origin stores a cwd-form entry that cwd and explicit reads hit', () => {
+  const cwd = gitCwd();
+  const env = gitEnv();
+  const dir = scratchDir('ct-ghc-id-');
+  const { run, calls } = fakeRun();
+  assert.deepEqual(readRepoIdentity({ run, cwd, env, dir }), IDENTITY);
+  assert.deepEqual(readRepoIdentity({ run, cwd, env, dir }), IDENTITY);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(readRepoIdentity({ run, repo: 'o/r', env, dir }), IDENTITY);
+  assert.equal(calls.length, 1);
+});
+
+test('an entry with no form (an older shape) is a miss for a cwd read and a hit for an explicit read', () => {
+  const cwd = gitCwd();
+  const env = gitEnv();
+  const dir = scratchDir('ct-ghc-id-');
+  writeEntry(dir, 'identity', 'github.com/o/r', { fetchedAt: Date.now(), identity: { ...IDENTITY, url: 'https://github.com/o/r' } });
+  const { run, calls } = fakeRun(() => answer('up/stream'));
+  assert.deepEqual(readRepoIdentity({ run, repo: 'o/r', env, dir }), IDENTITY);
+  assert.equal(calls.length, 0);
+  assert.equal(readRepoIdentity({ run, cwd, env, dir }).nameWithOwner, 'up/stream');
   assert.equal(calls.length, 1);
 });
 
@@ -200,12 +272,8 @@ test('a null repository key (GH_REPO set, no repo): one call per read, nothing s
 });
 
 test('a cwd read keys on the origin and shares the entry with an explicit repo read', () => {
-  const cwd = scratchDir('ct-ghc-id-repo-');
-  execFileSync('git', ['init', '-q', cwd], { stdio: 'ignore' });
-  execFileSync('git', ['-C', cwd, 'remote', 'add', 'origin', 'https://github.com/O/R.git'], { stdio: 'ignore' });
-  const env = { ...process.env };
-  delete env.GH_REPO;
-  delete env.GH_HOST;
+  const cwd = gitCwd();
+  const env = gitEnv();
   const dir = scratchDir('ct-ghc-id-');
   const { run, calls } = fakeRun();
   assert.deepEqual(readRepoIdentity({ run, cwd, env, dir }), IDENTITY);

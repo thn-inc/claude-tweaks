@@ -13,11 +13,17 @@
 // as public to the exposure check for at most an hour. `maxAgeMs: 0` always calls.
 //
 // Complete answers only: an answer is stored only when it carries a non-empty
-// `nameWithOwner` and names the keyed repository (the same owner/name, ignoring
-// case, and the same host as its `url`). A cwd read asks gh's own base repository
-// (`gh repo set-default`, an `upstream` remote), which can differ from the origin
-// the key names, and a GH_HOST can send an owner/name slug to another host; either
-// answer is returned but never stored under the wrong key. A partial answer is
+// `nameWithOwner` and its `url` names the key's host (a GH_HOST can send an
+// owner/name slug to another host). An explicit `repo` read is stored as is:
+// `gh repo view <slug>` answers that slug's repository, or the one a rename
+// redirects to. A cwd read asks gh's own base repository (`gh repo set-default`,
+// an `upstream` remote), which can differ from the origin the key names, so it is
+// stored only when its owner/name (ignoring case) is the key's.
+//
+// The cache never changes a cwd read's answer: each entry records the form that
+// stored it, and a cwd read hits only a `form: 'cwd'` entry (one that proved gh's
+// base repository is the origin); an explicit read hits either form. When the base
+// repository is not the origin, a cwd read is always live. A partial answer is
 // returned with nulls and not stored; a thrown `run` propagates unchanged and an
 // unparseable answer throws, both storing nothing, so the next read retries.
 //
@@ -73,11 +79,12 @@ function urlHost(url) {
   }
 }
 
-// True when `identity` is complete and names the repository `key` (host/owner/name) addresses.
-function namesKey(identity, key) {
+// True when `identity` is complete and may be stored under `key` (host/owner/name) for a read of
+// `form`: the url's host is the key's, and for a cwd read the owner/name is the key's too.
+function namesKey(identity, key, form) {
   if (!identity.nameWithOwner) return false;
   const [host, ...rest] = key.split('/');
-  if (identity.nameWithOwner.toLowerCase() !== rest.join('/')) return false;
+  if (form === 'cwd' && identity.nameWithOwner.toLowerCase() !== rest.join('/')) return false;
   return identity.url === null || urlHost(identity.url) === host;
 }
 
@@ -85,7 +92,7 @@ function prepare({ cwd, repo, env, dir }) {
   const e = env || process.env;
   const store = dir === undefined ? cacheDir({ env: e }) : dir;
   const key = store ? repoKey({ cwd, repo, env: e }) : null;
-  return { store, key: key || null, args: identityArgs(repo) };
+  return { store, key: key || null, form: repo ? 'explicit' : 'cwd', args: identityArgs(repo) };
 }
 
 // The cached identity when its entry is complete and younger than maxAgeMs; null otherwise.
@@ -99,6 +106,7 @@ function fresh(req, now, maxAgeMs) {
   }
   const id = entry && entry.identity;
   if (!id || typeof id !== 'object' || !Number.isFinite(entry.fetchedAt)) return null;
+  if (req.form === 'cwd' && entry.form !== 'cwd') return null;
   if (typeof id.nameWithOwner !== 'string' || !id.nameWithOwner) return null;
   const age = now() - entry.fetchedAt;
   if (!(age >= 0 && age < maxAgeMs)) return null;
@@ -107,9 +115,9 @@ function fresh(req, now, maxAgeMs) {
 
 function settle(req, stdout, now) {
   const identity = toIdentity(parseAnswer(stdout));
-  if (req.key && namesKey(identity, req.key)) {
+  if (req.key && namesKey(identity, req.key, req.form)) {
     try {
-      writeEntry(req.store, KIND, req.key, { fetchedAt: now(), identity });
+      writeEntry(req.store, KIND, req.key, { fetchedAt: now(), form: req.form, identity });
     } catch { /* best effort */ }
   }
   return identity;
