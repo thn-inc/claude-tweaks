@@ -79,7 +79,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const { readRun, selectRuns, matchVerdicts } = require('./review-replay/archive.js');
 const { extract } = require('./review-replay/extract.js');
 const { extractReviews } = require('./review-replay/reviews-extract.js');
@@ -107,6 +107,16 @@ const COMMAND_FLAGS = {
   'score-reviews': new Set(['--out', '--transcripts', '--reference']),
 };
 
+// Extracts a `git archive` tar into `cwd`. bsdtar (macOS) stops at the end-of-archive marker and can exit before it
+// has read the padding git adds after it; Node 20 reports that as EPIPE on a run that extracted everything, so tar's
+// own exit status decides. cwd, not -C: Git's GNU tar reads a drive-letter path ("D:\...") as host:path and fails to
+// open it on Windows.
+function untar(cwd, archive, spawn = spawnSync) {
+  const r = spawn('tar', ['-x', '-f', '-'], { cwd, input: archive, windowsHide: true });
+  if (r.error && !(r.error.code === 'EPIPE' && r.status === 0)) throw r.error;
+  if (r.status !== 0) throw new Error(`tar exited ${r.status === null ? `on ${r.signal}` : r.status}: ${String(r.stderr || '').trim()}`);
+}
+
 // A clean repository at `dest` holding `base` then `head` of `sourceCwd` as two commits ("base", "head") with a fixed
 // identity and date, so the same pair always yields the same replay shas. Returns { base, head }, the replay shas;
 // each `originRefs` name gets refs/remotes/origin/{name} at the replay base.
@@ -119,8 +129,7 @@ function makeWriteRepo(sourceCwd) {
     const git = (args) => String(execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: dest, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })).trim();
     const extractTree = (rev) => {
       const archive = execFileSync('git', ['archive', rev, '--', '.', `:(exclude)${RUN_RECORDS_DIR}`], { cwd: sourceCwd, maxBuffer: 1 << 30, windowsHide: true });
-      // cwd, not -C: Git's GNU tar reads a drive-letter path ("D:\...") as host:path and fails to open it on Windows.
-      execFileSync('tar', ['-x', '-f', '-'], { cwd: dest, input: archive, windowsHide: true });
+      untar(dest, archive);
     };
     fs.mkdirSync(dest, { recursive: true });
     git(['init', '-q', '-b', 'replay']);
@@ -149,8 +158,7 @@ function defaultDeps() {
     writeTree: (head, destDir) => {
       fs.mkdirSync(destDir, { recursive: true });
       const archive = execFileSync('git', ['archive', head, '--', '.', `:(exclude)${RUN_RECORDS_DIR}`], { cwd, maxBuffer: 1 << 30, windowsHide: true });
-      // cwd, not -C: Git's GNU tar reads a drive-letter path ("D:\...") as host:path and fails to open it on Windows.
-      execFileSync('tar', ['-x', '-f', '-'], { cwd: destDir, input: archive, windowsHide: true });
+      untar(destDir, archive);
     },
     writeRepo: makeWriteRepo(cwd),
     log: (s) => process.stdout.write(`${s}\n`),
@@ -238,7 +246,7 @@ async function run({ argv, deps } = {}) {
   }
 }
 
-module.exports = { run, parseArgs, defaultDeps, makeWriteRepo };
+module.exports = { run, parseArgs, defaultDeps, makeWriteRepo, untar };
 
 if (require.main === module) {
   run({ argv: process.argv.slice(2), deps: defaultDeps() }).then((code) => { process.exitCode = code; });
