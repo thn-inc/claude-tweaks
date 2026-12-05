@@ -359,6 +359,26 @@ function readCiSources(root, { fsImpl = fs, realpath } = {}) {
   return { ok: true, ciSources: Object.entries(parsed.decl.ci).map(([suite, s]) => ({ suite, workflow: s.workflow, job: s.job })), ciSkipped };
 }
 
+// The declaration file `--write` / `--apply` of init-verify-scope.js may touch,
+// through the same leaf-and-parent calls readCiSources makes, plus a refusal of a
+// symlink at the leaf (a rename onto it would replace the link). `{ ok: true,
+// path, present }` or `{ ok: false, error }` naming the path.
+function resolveDeclarationTarget(root, { fsImpl = fs, realpath } = {}) {
+  const target = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  const opts = guardOpts(fsImpl, realpath);
+  const rootReal = canonicalRealpath(root, opts);
+  if (rootReal === null) return { ok: false, error: 'could not resolve --root' };
+  const leaf = resolveUnder(target, path.join(root, '.claude-tweaks'), rootReal, fsImpl, opts);
+  const refuse = (why) => ({ ok: false, error: `${target}: ${why} — not touched` });
+  if (leaf.state === 'outside') return refuse('.claude-tweaks resolves outside the checkout');
+  if (leaf.state === 'dangling') return refuse(leaf.parent ? '.claude-tweaks is a dangling symlink' : 'dangling symlink');
+  if (isUnreadable(leaf)) return refuse(`unreadable: ${leaf.code}`);
+  if (isAbsent(leaf)) return { ok: true, path: target, present: false };
+  if (!isPathContained(leaf.path, rootReal, { orEqual: true })) return refuse('resolves outside the checkout');
+  if (lstatType(target, { fsImpl }).type === 'symlink') return refuse('is a symlink');
+  return { ok: true, path: target, present: true };
+}
+
 module.exports = {
-  CHECKS, GENERATED_TRACKING_WORKFLOW, STEP_ALIAS_REASON, classifyDraftCondition, reviewWorkflows, formatRemedy, readWorkflowSet, readCiSources, guardOpts,
+  resolveDeclarationTarget, CHECKS, GENERATED_TRACKING_WORKFLOW, STEP_ALIAS_REASON, classifyDraftCondition, reviewWorkflows, formatRemedy, readWorkflowSet, readCiSources, guardOpts,
 };

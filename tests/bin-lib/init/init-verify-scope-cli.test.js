@@ -425,3 +425,91 @@ test('an existing declaration that is invalid: proposal mode warns and gives ci 
   assert.match(a.stderr, /could not parse JSON/);
   assert.equal(fs.readFileSync(file, 'utf8'), '{bad');
 });
+
+// --- fix round 1: forged lines, declaration path guard, CRLF, nothing to add ---
+
+const FORGED = 'added ci.tests: z - y';
+const lineList = (s) => s.split(/\r\n|[\n\r\u2028\u2029\u0085]/);
+const assertNoForgedLine = (out) => assert.ok(!lineList(out).includes(FORGED), out);
+const symlinkOk = process.platform !== 'win32';
+
+test('a newline in a workflow file name never forges an output line on stdout or stderr', { skip: !symlinkOk && 'a file name cannot carry a newline on win32' }, () => {
+  const name = `x\n${FORGED}\n.yml`;
+  const root = project({ scripts: { test: 'node --test' }, workflows: { [name]: 'on: pull_request\njobs:\n  a:\n    if: *c\n    runs-on: x\n' } });
+  const r = run(['--root', root]);
+  assertNoForgedLine(r.stdout);
+  assertNoForgedLine(r.stderr);
+  assert.ok(r.stdout.includes(`x\\n${FORGED}\\n.yml`), r.stdout);
+  assert.ok(r.stderr.includes(`x\\n${FORGED}\\n.yml`), r.stderr);
+});
+
+test('a CR or U+2028 in a job-level if: never reaches stdout unescaped', () => {
+  const wf = 'on: pull_request\njobs:\n  verify:\n    if: "github.actor == \'a\\rb\\u2028c\'"\n    runs-on: x\n    steps:\n      - run: node --test\n';
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': wf } });
+  const r = run(['--root', root]);
+  assert.match(r.stdout, /warning: job-level if: .*can skip the job/, r.stdout);
+  assert.doesNotMatch(r.stdout, /[\r\u2028\u2029]/);
+  assert.match(r.stdout, /\\r/);
+});
+
+function outsideLink({ linkDir }) {
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
+  const outside = tmpRoot('ivs-outside-');
+  const real = path.join(outside, 'verify-scope.json');
+  fs.writeFileSync(real, `${JSON.stringify({ ...DECL, ci: { tests: { workflow: 'ci.yml', job: 'verify' } } }, null, 2)}\n`);
+  if (linkDir) fs.symlinkSync(outside, path.join(root, '.claude-tweaks'));
+  else {
+    fs.mkdirSync(path.join(root, '.claude-tweaks'));
+    fs.symlinkSync(real, path.join(root, '.claude-tweaks', 'verify-scope.json'));
+  }
+  return { root, real, before: fs.readFileSync(real) };
+}
+
+test('a .claude-tweaks symlinked outside the root is refused by --apply and --write --apply, the outside file untouched', { skip: !symlinkOk }, () => {
+  for (const args of [['--apply', 'localRuns'], ['--write', '--apply', 'ci,localRuns']]) {
+    const { root, real, before } = outsideLink({ linkDir: true });
+    const r = run(['--root', root, ...args]);
+    assert.equal(r.code, 1, args.join(' '));
+    assert.match(r.stderr, /verify-scope\.json: \.claude-tweaks resolves outside the checkout — not touched/);
+    assert.ok(before.equals(fs.readFileSync(real)));
+  }
+});
+
+test('a symlinked verify-scope.json is refused by --apply and --write --apply, the link and its target untouched', { skip: !symlinkOk }, () => {
+  for (const args of [['--apply', 'localRuns'], ['--write', '--apply', 'ci,localRuns']]) {
+    const { root, real, before } = outsideLink({ linkDir: false });
+    const r = run(['--root', root, ...args]);
+    assert.equal(r.code, 1, args.join(' '));
+    assert.match(r.stderr, /verify-scope\.json: .*(is a symlink|resolves outside the checkout) — not touched/);
+    assert.ok(fs.lstatSync(path.join(root, '.claude-tweaks', 'verify-scope.json')).isSymbolicLink());
+    assert.ok(before.equals(fs.readFileSync(real)));
+  }
+});
+
+test('--apply keeps a CRLF file CRLF and does not call it reformatted; mixed endings are written LF and reformatted', () => {
+  const decl = { ...DECL, ci: { tests: { workflow: 'ci.yml', job: 'verify' } } };
+  const crlf = JSON.stringify(decl, null, 2).replace(/\n/g, '\r\n');
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
+  const file = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${crlf}\r\n`);
+  const r = run(['--root', root, '--apply', 'localRuns']);
+  assert.doesNotMatch(r.stdout, /reformatted/);
+  const after = fs.readFileSync(file, 'utf8');
+  assert.equal(after, `${JSON.stringify({ ...decl, localRuns: 'on-request' }, null, 2).replace(/\n/g, '\r\n')}\r\n`);
+  assert.ok(!/(^|[^\r])\n/.test(after));
+  const mixed = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
+  const mfile = path.join(mixed, '.claude-tweaks', 'verify-scope.json');
+  fs.mkdirSync(path.dirname(mfile), { recursive: true });
+  fs.writeFileSync(mfile, `${crlf.replace('\r\n', '\n')}\n`);
+  const m = run(['--root', mixed, '--apply', 'localRuns']);
+  assert.match(m.stdout, /reformatted:/);
+  assert.ok(!fs.readFileSync(mfile, 'utf8').includes('\r'));
+});
+
+test('--write --apply with nothing proposed prints nothing to add', () => {
+  const root = project({ scripts: { test: 'node --test' }, workflows: {} });
+  const r = run(['--root', root, '--write', '--apply', 'ci']);
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /\nwritten: .*\nnothing to add\n$/);
+});

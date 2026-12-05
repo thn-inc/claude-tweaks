@@ -50,10 +50,11 @@ const {
   detectWorkspace, composeStarter, diffAgainstWorkspace,
 } = require('./lib/init/verify-scope-starter');
 const { readDeclaration } = require('./lib/verify/declaration');
-const { readWorkflowSet } = require('./lib/init/ci-workflow-review');
+const { readWorkflowSet, resolveDeclarationTarget } = require('./lib/init/ci-workflow-review');
 const { listCiJobs } = require('./lib/init/ci-source-jobs');
 const { proposeCiSources } = require('./lib/init/ci-source-proposal');
 const { writeFileAtomic } = require('./lib/atomic-write');
+const { oneLine } = require('./lib/init/one-line');
 
 class UsageError extends Error {}
 
@@ -105,13 +106,13 @@ function parseArgs(argv) {
 
 function printSkippedWarnings(skipped, d) {
   for (const s of skipped || []) {
-    d.stderr(`warning: skipped ${s.glob || s.path} — ${s.reason}\n`);
+    d.stderr(`warning: skipped ${oneLine(s.glob || s.path)} — ${oneLine(s.reason)}\n`);
   }
 }
 
 function printUnreadableWarnings(ci, d) {
   if (!ci) return;
-  for (const u of ci.unreadable) d.stderr(`warning: skipped ${u.workflow} — ${u.reason}\n`);
+  for (const u of ci.unreadable) d.stderr(`warning: skipped ${oneLine(u.workflow)} — ${oneLine(u.reason)}\n`);
 }
 
 // The workflows are read once per invocation, only through readWorkflowSet. An
@@ -156,16 +157,16 @@ function validateTarget(targetPath, target) {
 function ciBlock(ci) {
   const lines = [];
   for (const p of ci.proposed) {
-    lines.push(`  ${p.suite}: ${p.workflow} / ${p.job}`);
-    for (const w of p.warnings) lines.push(`    warning: ${w}`);
+    lines.push(`  ${oneLine(p.suite)}: ${oneLine(p.workflow)} / ${oneLine(p.job)}`);
+    for (const w of p.warnings) lines.push(`    warning: ${oneLine(w)}`);
   }
   for (const n of ci.notProposed) {
-    const jobs = n.candidates && n.candidates.length ? ` (jobs: ${n.candidates.join(', ')})` : '';
-    lines.push(`  ${n.suite}: not proposed — ${n.reason}${jobs}`);
+    const jobs = n.candidates && n.candidates.length ? ` (jobs: ${n.candidates.map(oneLine).join(', ')})` : '';
+    lines.push(`  ${oneLine(n.suite)}: not proposed — ${oneLine(n.reason)}${jobs}`);
   }
   if (ci.localRuns) lines.push('  localRuns: "localRuns": "on-request" is not declared — apply with --apply localRuns');
-  if (ci.ciSkipped.length > 0) lines.push(`  ciSkipped: CI can skip the job behind ${ci.ciSkipped.join(', ')} — apply with --apply ciSkipped`);
-  for (const u of ci.unreadable) lines.push(`  not read: ${u.workflow} — ${u.reason}`);
+  if (ci.ciSkipped.length > 0) lines.push(`  ciSkipped: CI can skip the job behind ${ci.ciSkipped.map(oneLine).join(', ')} — apply with --apply ciSkipped`);
+  for (const u of ci.unreadable) lines.push(`  not read: ${oneLine(u.workflow)} — ${oneLine(u.reason)}`);
   return lines.length ? `CI sources:\n${lines.join('\n')}\n` : '';
 }
 
@@ -220,7 +221,7 @@ function applyToExisting(ctx, d) {
     for (const p of ci.proposed) {
       if (nextCi && nextCi[p.suite]) continue;
       nextCi = { ...(nextCi || {}), [p.suite]: { workflow: p.workflow, job: p.job } };
-      additions.push({ id: `ci.${p.suite}`, line: `added ci.${p.suite}: ${p.workflow} / ${p.job}` });
+      additions.push({ id: `ci.${p.suite}`, line: `added ci.${oneLine(p.suite)}: ${oneLine(p.workflow)} / ${oneLine(p.job)}` });
     }
     if (nextCi !== undefined) next.ci = nextCi;
   }
@@ -232,10 +233,15 @@ function applyToExisting(ctx, d) {
 
   const indentMatch = /^([ \t]+)\S/m.exec(target.text);
   const indent = indentMatch ? indentMatch[1] : '  ';
-  const newline = target.text.endsWith('\n') ? '\n' : '';
-  const reformatted = additions.length > 0 && target.text !== `${JSON.stringify(raw, null, indent)}${newline}`;
+  // CRLF throughout keeps CRLF (body and trailing newline); mixed endings are written LF.
+  const crlf = target.text.includes('\r\n') && !/(^|[^\r])\n/.test(target.text);
+  const serialize = (value) => {
+    const body = JSON.stringify(value, null, indent);
+    return `${crlf ? body.replace(/\n/g, '\r\n') : body}${target.text.endsWith('\n') ? (crlf ? '\r\n' : '\n') : ''}`;
+  };
+  const reformatted = additions.length > 0 && target.text !== serialize(raw);
   if (additions.length > 0) {
-    const candidate = `${JSON.stringify(next, null, indent)}${newline}`;
+    const candidate = serialize(next);
     const check = readDeclaration(targetPath, { readFileSync: () => candidate });
     if (!check.ok) {
       for (const err of check.errors) d.stderr(`${err}\n`);
@@ -294,6 +300,15 @@ function run(argv, deps = {}) {
   const workspace = detectWorkspace({ root });
   let decl = composeStarter({ workspace });
   const named = parsed.apply ? new Set(parsed.apply) : null;
+
+  // Every mode that writes (and --apply's read) goes through the declaration guard first.
+  if (named || parsed.write) {
+    const guard = resolveDeclarationTarget(root);
+    if (!guard.ok) {
+      d.stderr(`init-verify-scope.js: ${oneLine(guard.error)}\n`);
+      return 1;
+    }
+  }
 
   const target = readTarget(targetPath);
   let existed = target.present;
@@ -373,11 +388,12 @@ function run(argv, deps = {}) {
     else d.stdout('not written (pass --write)\n');
     if (applied.length > 0) {
       for (const id of applied) {
-        const line = id.startsWith('ci.') ? `added ${id}: ${decl.ci[id.slice(3)].workflow} / ${decl.ci[id.slice(3)].job}`
+        const line = id.startsWith('ci.') ? `added ${oneLine(id)}: ${oneLine(decl.ci[id.slice(3)].workflow)} / ${oneLine(decl.ci[id.slice(3)].job)}`
           : `added ${id}: ${JSON.stringify(decl[id])}`;
         d.stdout(`${line}\n`);
       }
-    } else if (ci) d.stdout(ciBlock(ci));
+    } else if (named) d.stdout('nothing to add\n');
+    else if (ci) d.stdout(ciBlock(ci));
   }
   printSkippedWarnings(skipped, d);
   printUnreadableWarnings(ci, d);

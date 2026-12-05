@@ -24,6 +24,7 @@
 const fs = require('fs');
 const path = require('path');
 const { lstatType, resolveLeaf } = require('./lib/path-guard');
+const { oneLine } = require('./lib/init/one-line');
 const {
   reviewWorkflows, formatRemedy, readWorkflowSet, readCiSources, guardOpts,
 } = require('./lib/init/ci-workflow-review');
@@ -60,12 +61,6 @@ function parseArgs(argv) {
 // character (C0, DEL or C1, NEL included) or U+2028/U+2029 is printed as an
 // escape, so a value carrying a line break can never forge another report line
 // (a fake `findings: 0`). --json is already escaped by JSON.stringify.
-const oneLine = (s) => String(s).replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (c) => {
-  if (c === '\n') return '\\n';
-  if (c === '\r') return '\\r';
-  if (c === '\t') return '\\t';
-  return `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`;
-});
 const cell = (s) => oneLine(s).replace(/\|/g, '\\|');
 
 function summaryLine(findings, unparsed) {
