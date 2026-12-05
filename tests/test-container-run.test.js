@@ -727,7 +727,7 @@ test('a SIGINT during a build that then fails exits 130, starts no container, re
   assert.strictEqual(proc.listenerCount('SIGINT'), 0);
 });
 
-test('a failed removal of the image a cut-off build never made is reported, not thrown, and the exit is still the signal\'s', async () => {
+test('a removal of the image a cut-off build never made, failing with "No such image", prints nothing and the exit is still the signal\'s', async () => {
   const proc = new EventEmitter();
   const events = [];
   const inner = fakeDocker(events, { buildStatus: 1, onBuild: () => setImmediate(() => proc.emit('SIGTERM')) });
@@ -735,6 +735,24 @@ test('a failed removal of the image a cut-off build never made is reported, not 
   const r = await runWith(['run', 'tests/a.test.js'], { over: { proc, docker } });
   assert.strictEqual(r.code, 143);
   assert.deepStrictEqual(r.spawnRun.spawns, []);
+  assert.deepStrictEqual(r.lines.filter((l) => /removed|removal/.test(l)), [], r.lines.join('\n'));
+});
+
+test('a failed removal after a cut-off build for any other reason is still reported, and the exit is still the signal\'s', async () => {
+  const proc = new EventEmitter();
+  const events = [];
+  const inner = fakeDocker(events, { buildStatus: 1, onBuild: () => setImmediate(() => proc.emit('SIGTERM')) });
+  const docker = (args, opts) => (args[0] === 'rmi' ? { status: 1, stdout: '', stderr: 'Error: conflict: image is being used' } : inner(args, opts));
+  const r = await runWith(['run', 'tests/a.test.js'], { over: { proc, docker } });
+  assert.strictEqual(r.code, 143);
+  assert.ok(r.lines.includes(`image      ${r.co.hash} could not be removed: Error: conflict: image is being used`), r.lines.join('\n'));
+});
+
+test('a "No such image" removal failure on a run no signal stopped is still reported', async () => {
+  const events = [];
+  const inner = fakeDocker(events, {});
+  const docker = (args, opts) => (args[0] === 'rmi' ? { status: 1, stdout: '', stderr: 'Error: No such image' } : inner(args, opts));
+  const r = await runWith(['run', 'tests/a.test.js'], { over: { docker } });
   assert.ok(r.lines.includes(`image      ${r.co.hash} could not be removed: Error: No such image`), r.lines.join('\n'));
 });
 

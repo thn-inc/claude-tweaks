@@ -10,7 +10,9 @@
 #
 # No path filter on purpose: on a hit this job looks the entry up and ends, and after a cache
 # eviction the next push to main saves the image again. A build in progress is never cancelled,
-# because a cancelled build would save nothing.
+# because a cancelled build would save nothing. The concurrency group is keyed on the commit, not
+# the ref: with one group per ref, GitHub cancels a run that is still pending when a newer push to
+# main queues behind it, and a push that changed the image could lose its save.
 name: test-image
 
 on:
@@ -19,7 +21,7 @@ on:
   workflow_dispatch: {}
 
 concurrency:
-  group: test-image-${{ github.ref }}
+  group: test-image-${{ github.sha }}
   cancel-in-progress: false
 
 permissions:

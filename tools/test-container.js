@@ -176,6 +176,7 @@ async function run(argv, deps = {}) {
   let tag = null;
   let hash = null;
   let built = false;
+  let buildCut = false;
   const stop = { signal: null, child: null };
   let handlers = null;
   try {
@@ -226,11 +227,12 @@ async function run(argv, deps = {}) {
         say(`${LABEL}: ${err.message.trimEnd()}`);
         // The build call is synchronous, so a signal that arrived during it has not run its handler yet:
         // yield one loop turn before reading the flag. A build cut off by the signal may still have tagged
-        // the image, so the finally tries to remove it; a removal of an image that does not exist only
-        // prints the failed-removal line.
+        // the image, so the finally tries to remove it; a removal that fails because the image does not
+        // exist is the expected outcome there and prints nothing.
         await new Promise((resolve) => setImmediate(resolve));
         if (stop.signal) {
           built = true;
+          buildCut = true;
           return SIGNAL_EXIT[stop.signal];
         }
         tag = null;
@@ -246,7 +248,9 @@ async function run(argv, deps = {}) {
   } finally {
     if (built) {
       const rm = d.docker(['rmi', tag]);
-      say(rm.status === 0 ? `image      ${hash} removed` : `image      ${hash} could not be removed: ${oneLine(rm.stderr)}`);
+      // Silent only for a cut-off build whose image was never tagged: every other failed removal is printed.
+      const neverBuilt = rm.status !== 0 && stop.signal && buildCut && /No such image/i.test(rm.stderr || '');
+      if (!neverBuilt) say(rm.status === 0 ? `image      ${hash} removed` : `image      ${hash} could not be removed: ${oneLine(rm.stderr)}`);
     }
     if (lockPath) d.slot.releaseSlot(lockPath, d.pid, { waitLog });
     if (handlers) for (const [sig, fn] of handlers) d.proc.off(sig, fn);

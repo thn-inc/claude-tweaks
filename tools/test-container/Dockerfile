@@ -62,7 +62,7 @@ ARG JQ_VERSION=1.7.1
 ARG JQ_SHA256_ARM64=4dd2d8a0661df0b22f1bb9a1f9830f06b6f3b8f7d91211a1ef5d7c4f06a8b4a5
 ARG JQ_SHA256_AMD64=5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
 
-# Debian bookworm's jq is 1.6, which lacks --raw-output0 (jq 1.7); ubuntu-24.04 has 1.7.1. The release binary is statically linked.
+# Debian bookworm's jq is 1.6, which lacks --raw-output0 (added in jq 1.7); 1.7.1 is the version Ubuntu 24.04 packages. The release binary is statically linked.
 RUN arch="$(dpkg --print-architecture)" \
  && case "${arch}" in \
       arm64) jq_sha="${JQ_SHA256_ARM64}" ;; \
@@ -77,8 +77,10 @@ RUN arch="$(dpkg --print-architecture)" \
 # Defaults for local runs; CI's by-name values override these.
 ENV GIT_AUTHOR_NAME=ci GIT_AUTHOR_EMAIL=ci@invalid.example GIT_COMMITTER_NAME=ci GIT_COMMITTER_EMAIL=ci@invalid.example
 
-# The checkout path differs per machine and the Linux runner reports dubious ownership
-# for a mounted checkout (docs/test-container.md), so a fixed path cannot be named.
+# The checkout path differs per machine and git reports dubious ownership for a mounted
+# checkout owned by another uid (docs/test-container.md, check (b)), so a fixed path cannot
+# be named. On the CI runner the checkout's owner and this image's user share a uid, so CI
+# does not exercise this case.
 RUN git config --system --add safe.directory '*'
 
 RUN useradd --create-home --shell /bin/bash tester

@@ -8,10 +8,10 @@
 # partitioned by tools/test-durations.json in tools/run-tests.js) inside the image built from
 # tools/test-container/, on an ARM runner, and uploads its TAP output. The `build-image` job
 # builds that image once per run and caches it by the content hash of that directory; a new
-# pull request finds main's entry there (saved by test-image.yml), since a cache entry is readable only
-# from the ref that saved it or its base branch. The `test` job
-# then prints all slices as one suite log with one summary (tools/merge-shard-logs.js) and is red
-# when any shard was. It keeps the job name `test` because .claude-tweaks/verify-scope.json's
+# pull request finds main's entry there (saved by test-image.yml), since a cache entry is
+# readable only from the ref that saved it or its base branch. The `test` job then prints all
+# slices as one suite log with one summary (tools/merge-shard-logs.js) and is red when any
+# shard was. It keeps the job name `test` because .claude-tweaks/verify-scope.json's
 # `ci` source takes the suite's verdict from that one job's log (plugin/skills/test/ci-source.md).
 # The shard count appears twice, in the matrix and in `--expect`; they must match
 # (tests/verify-scope-declaration.test.js checks it).

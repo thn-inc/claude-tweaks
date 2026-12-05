@@ -201,6 +201,7 @@ const cacheFacts = ({ action, test, push }) => {
     'test-image.yml uses the shared action': /^ {8}uses: \.\/\.github\/actions\/test-image$/m.test(push),
     'test-image.yml checks out .github/actions': SPARSE.test(push),
     'test-image.yml never cancels a build in progress': /^concurrency:\n {2}group: [^\n]+\n {2}cancel-in-progress: false\n/m.test(push),
+    'test-image.yml keys its concurrency group on the commit, so a queued push is never cancelled': /^concurrency:\n {2}group: test-image-\$\{\{ github\.sha \}\}\n/m.test(push),
   };
 };
 const failingFacts = (files) => Object.entries(cacheFacts(files)).filter(([, ok]) => !ok).map(([k]) => k);
@@ -264,6 +265,7 @@ test('the image is hashed, looked up, built and saved by one shared action that 
     ['test-image.yml uses the shared action', psh((t) => t.replace('uses: ./.github/actions/test-image', 'uses: ./.github/actions/other'))],
     ['test-image.yml checks out .github/actions', psh((t) => t.replace('            .github/actions\n', ''))],
     ['test-image.yml never cancels a build in progress', psh((t) => t.replace('cancel-in-progress: false', 'cancel-in-progress: true'))],
+    ['test-image.yml keys its concurrency group on the commit, so a queued push is never cancelled', psh((t) => t.replace('group: test-image-${{ github.sha }}', 'group: test-image-${{ github.ref }}'))],
   ];
   // Every fact has a mutation, and each mutation changes the text and turns exactly its own fact red.
   assert.deepStrictEqual(mutations.map(([f]) => f).sort(), Object.keys(cacheFacts(files)).sort());
