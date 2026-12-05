@@ -30,7 +30,7 @@
 2. **Resuming a merge answer whose push went out (`head === updating`).** `carryMerge` used to run `updateFromBase` again, so main moving again during the kill gap meant a second merge. Now it takes the pushed merge on, as `run-item.js` does. The next Merge pass's `ciOnMain` check catches main moving again. The existing test "a kill after the engine pushed its own update takes that update on" has to keep passing, with a `base` assertion added (Task 2).
 3. **A kill between `beforePush` and the push on the merge-answer path.** `updating` is set and the remote is still `cp.commit`. The helper clears `updating`, merges again and pushes once. This window has no merge-path test today; Task 2 adds one.
 4. **A `current` update (the branch already holds main).** `base` is not moved and no `base` key is written. Both callers keep the behavior they have today.
-5. **A kill between `setBaseRef` and the caller's move.** The ref has moved but `cp.base` has not. On re-run, `updating` is still set and equals the head, so the helper sets the ref again and the move writes `base`. This is covered by the existing enumeration `AC10: a kill at each write and process start of the update ...` in `run-item-base-kills.test.js`, which now also crosses the helper's `update-ref`.
+5. **A kill between `setBaseRef` and the caller's move.** The ref has moved but `cp.base` has not. On re-run, `updating` is still set and equals the head, so the helper sets the ref again and the move writes `base`. On the red-base path this is covered by the existing enumeration `AC10: a kill at each write and process start of the update ...` in `run-item-base-kills.test.js`, which now also crosses the helper's `update-ref`. That enumeration drives only the Test path, so Task 2 adds a merge-path kill test at this point.
 
 ---
 
@@ -209,6 +209,34 @@ test('AC3.1: a kill between beforePush and the push of a merge answer merges aga
 });
 ```
 
+Also add the merge-path kill between the helper's `update-ref` and `carryMerge`'s move:
+
+```js
+test('AC3.1: a kill after the merge answer moved refs/engine/base and before its move: the re-run records base once, with one push, one reply and one decision', async (t) => {
+  const w = await heldGuarded(t);
+  const trunk = trunkCommit(w);
+  comment(w, '/answer merge');
+  let dead = false;
+  const exec = (file, args, o) => {
+    const r = w.exec(file, args, o);
+    if (!dead && file === 'git' && args.includes('update-ref') && args.includes('refs/engine/base')) { dead = true; throw new Error('killed after update-ref'); }
+    return r;
+  };
+  await go(w, { deps: { exec } });
+  assert.ok(dead, 'killed after the base ref moved');
+  assert.strictEqual(w.sh(w.workDir, 'rev-parse', 'refs/engine/base'), trunk);
+  assert.notStrictEqual(w.cp().base, trunk, 'the move that records base did not run');
+  const pushes = w.pushes.length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci'], JSON.stringify(r));
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.base, cp.updating, w.sh(w.workDir, 'rev-parse', 'refs/engine/base'), w.pushes.length - pushes], [trunk, null, trunk, 0]);
+  assert.deepStrictEqual([replies(w), decisions(w)], [['Carried out: /answer merge.'], [['merge', 'maintainer']]]);
+});
+```
+
+Check how `update-ref` reaches `w.exec` (the argv the workspace's git caller passes) before relying on the matcher. The kill must land after the ref write and before `carryMerge`'s move.
+
 Also extend the existing test "a kill after the engine pushed its own update takes that update on ..." with `assert.deepStrictEqual([after.base, w.sh(w.workDir, 'rev-parse', 'refs/engine/base')], [trunkSha, trunkSha])`, where `trunkSha` is the value `trunkCommit(w)` returns, kept in a `const`. That extension carries AC3.1's resumed half on the merge path. The run-item path's AC3.1 is the existing `run-item-base-kills.test.js` enumeration, which Task 1 already re-ran.
 
 Fill in `mergedThenRedCi`'s body as its comment says. Follow "ci red closes the pull request and sends the item back with the failing job output" for the failed CI run and its log. A `{ result: ... }` entry is how `testQueue` takes a failed Test (`failedOut` in `run-item-harness.js`).
@@ -217,6 +245,7 @@ Fill in `mergedThenRedCi`'s body as its comment says. Follow "ci red closes the 
 
 Run: `node --test --test-name-pattern="AC1.1|AC2.1|AC3.1" tests/bin-lib/engine/merge.test.js`
 Expected: FAIL after Step 1:
+- The update-ref kill test FAILS: no `update-ref` runs on the merge path today, so no kill lands.
 - AC1.1 FAILS: `cp.base` is still the old base.
 - Both AC2.1 tests FAIL with the opposite outcome, because the old base's verdict is read.
 - AC3.1 FAILS on `cp.base`.
