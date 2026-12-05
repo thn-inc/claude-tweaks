@@ -516,6 +516,19 @@ test('fetch replaces a cached dirty map at the chosen commit', async () => {
   });
 });
 
+test('fetch replaces a cached failing-suite map at the chosen commit', async () => {
+  await withTempDirAsync(async (dir) => {
+    const git = fakeGit({ root: dir, ancestors: [SHA_A] });
+    const gh = fakeGh({ runs: [{ databaseId: 6, headSha: SHA_A }], download: { 6: mapText(SHA_A) } });
+    const out = path.join(dir, 'map.json');
+    fs.writeFileSync(out, mapText(SHA_A, 1));
+    const { deps } = makeDeps({ git, gh, cwd: dir });
+    assert.strictEqual(await run({ argv: ['fetch', '--out', out], deps }), 0);
+    assert.strictEqual(gh.calls.filter((c) => c[1] === 'download').length, 1, 'a failing cached map is not current');
+    assert.strictEqual(fs.readFileSync(out, 'utf8'), mapText(SHA_A));
+  });
+});
+
 // A cached map at SHA_B that descends from the chosen CI commit SHA_A (HEAD is SHA_C).
 async function fetchWithCached({ cached, ancestors = [SHA_A, SHA_B], pairs = [`${SHA_A} ${SHA_B}`], wrapGit }) {
   return withTempDirAsync(async (dir) => {

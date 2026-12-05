@@ -288,7 +288,8 @@ function fetch(args, deps) {
   } catch (_) {
     // no cached map
   }
-  if (cached && cached.ok && cached.map.commit === sha && !cached.map.dirty) {
+  // A failing-suite map at the CI sha is not current: it falls through and the CI map replaces it.
+  if (cached && cached.ok && cached.map.commit === sha && cached.map.exitCode === 0 && !cached.map.dirty) {
     deps.log(`fetch: map at ${sha} already current → ${out}`);
     return 0;
   }
