@@ -118,7 +118,6 @@ function enrich(result) {
   };
 }
 
-// #4024: the stdout line under `Scope:` for an impact declaration.
 // #6627: the CPU column — core-seconds (user + system), one decimal. A dash where
 // there is no figure: skipped, unmeasured, `unavailable`, or answered by CI (report.json
 // keeps `cost: null` there, even when a local retry ran and logged its own cost).
@@ -155,6 +154,7 @@ function logCheckCosts(results, cwd) {
   } catch { /* the cost log never changes a run */ }
 }
 
+// #4024: the stdout line under `Scope:` for an impact declaration.
 function impactLine(imp, ctx) {
   if (imp.files === null) return `Impact: full ${imp.suite} — ${imp.superseded ? 'superseded by a full-suite rule' : imp.fallback}`;
   if (!ctx.loaded) return `Impact: ${imp.selected} of the ${imp.suite} test file(s) selected — no impact-rule path changed, map not read`;

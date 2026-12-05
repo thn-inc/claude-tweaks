@@ -143,7 +143,10 @@ function readLines(commonDir, opts) {
   const files = names
     .map((n) => ({ n, m: JSONL_RE.exec(n) }))
     .filter((x) => x.m && x.m[1] >= o.from && x.m[1] <= o.to)
-    .sort((a, b) => (a.m[1] < b.m[1] ? -1 : a.m[1] > b.m[1] ? 1 : 0));
+    .sort((a, b) => {
+      if (a.m[1] < b.m[1]) return -1;
+      return a.m[1] > b.m[1] ? 1 : 0;
+    });
   const out = [];
   for (const { n } of files) {
     let text;
