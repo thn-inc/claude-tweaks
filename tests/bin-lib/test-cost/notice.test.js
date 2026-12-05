@@ -196,9 +196,16 @@ test('AC8.1/AC8.2: eight ensureDayNotice calls started together in separate proc
     'const { ensureDayNotice } = require(noticePath);',
     'fs.writeFileSync(path.join(barrierDir, "ready-" + id), "");',
     'const cell = new Int32Array(new SharedArrayBuffer(4));',
-    'const stop = Date.now() + 20000;',
-    'while (!fs.existsSync(path.join(barrierDir, "go")) && Date.now() < stop) Atomics.wait(cell, 0, 0, 1);',
-    'const r = ensureDayNotice({ from, now: new Date(nowIso), readTestRuns: () => ({ status: "no-declaration" }) });',
+    'function waitFor(name) { const stop = Date.now() + 20000; while (!fs.existsSync(path.join(barrierDir, name)) && Date.now() < stop) Atomics.wait(cell, 0, 0, 1); }',
+    'waitFor("go");',
+    '// Second barrier: every child holds after seeing no notice file, so all eight go on to create it together.',
+    'const seam = { ...fs, readFileSync(p, ...rest) {',
+    '  try { return fs.readFileSync(p, ...rest); } catch (e) {',
+    '    if (e && e.code === "ENOENT" && path.basename(String(p)).startsWith("notice-")) { fs.writeFileSync(path.join(barrierDir, "seen-" + id), ""); waitFor("go2"); }',
+    '    throw e;',
+    '  }',
+    '} };',
+    'const r = ensureDayNotice({ from, now: new Date(nowIso), fsImpl: seam, readTestRuns: () => ({ status: "no-declaration" }) });',
     'process.stdout.write(JSON.stringify(r));',
   ].join('\n'));
   const noticePath = path.join(lib, 'test-cost', 'notice.js');
@@ -218,6 +225,11 @@ test('AC8.1/AC8.2: eight ensureDayNotice calls started together in separate proc
     await new Promise((r) => setTimeout(r, 5));
   }
   fs.writeFileSync(path.join(barrier, 'go'), '');
+  const deadline2 = Date.now() + 15000;
+  while (fs.readdirSync(barrier).filter((n) => n.startsWith('seen-')).length < 8 && Date.now() < deadline2) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  fs.writeFileSync(path.join(barrier, 'go2'), '');
   const results = await pending;
   assert.equal(fs.readdirSync(fx.logDir).filter((n) => n.startsWith('notice-')).length, 1, 'AC8.1');
   assert.equal(results.filter((r) => r.created === true).length, 1, 'AC8.2');
