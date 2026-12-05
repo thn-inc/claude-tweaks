@@ -458,6 +458,18 @@ test('a ruleset read uses a ruleset of the branch\'s rules; a 404 answer proves 
   assert.ok(lineOf(r3, 'FAILED: read a ruleset'), r3.out.join('\n'));
 });
 
+test('#6619 on a private repository whose plan has no rulesets the rules reads are answered 403, counted apart, and the proof is green; on a public one they fail', async (t) => {
+  const w = setup(t); w.planRules = true; w.private = true;
+  const r = await proofRun(w);
+  assert.equal(r.code, 0, r.out.join('\n'));
+  assert.ok(r.out.some((l) => l === '  ' + 'read the rules on the default branch'.padEnd(44) + '1/3 ok, 2 answered 403 (the plan allows no rulesets on this repository)'), r.out.join('\n'));
+  assert.equal(r.out[r.out.length - 1], 'identity proof: green');
+  const pub = setup(t); pub.planRules = true; pub.private = false;
+  const r2 = await proofRun(pub);
+  assert.equal(r2.code, 1);
+  assert.ok(lineOf(r2, 'FAILED: read the rules of a branch'), r2.out.join('\n'));
+});
+
 test('the bot\'s own permission read answered 404 is shown as answered 404 and not counted ok', async (t) => {
   const none = setup(t);
   const r = await proofRun(none);
