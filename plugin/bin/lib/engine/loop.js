@@ -16,8 +16,10 @@
 //    identity, a repository whose token GitHub refused on the backlog read, left out until the hub's token file holds another
 //    token (on the keychain, until the engine is started again).
 //  - listPass: one pass's list, the token gate first.
-//  - loginWaitOf (#6668): the open setup wait of a worker that could not log in, in a repository the loop may take this cycle;
-//    while one stands the picker admits nothing new, and the item it names is handed a turn again every cycle.
+//  - loginWaitOf (#6668): the open setup wait of a worker that could not log in, in a repository the loop may take this cycle,
+//    for an item whose folder holds a readable checkpoint; while one stands the picker admits nothing new, and the item it names
+//    is handed a turn again on the next cycle, then backing off (doubling, at most every thirty minutes) while the login still
+//    fails. A named hand-over (`engine once #N`, an answer) is not gated: it is an explicit human request.
 //  - runLoop: the verb. It holds the lock for its whole life and runs `engine once`'s turn (engine.js's engineMain, handed in:
 //    this module never requires engine.js) once a cycle, with a picker, a halt and no named items of its own. At its start it
 //    tries once whether a test command can read the engine's token (check.js's tokenReadDenied, #6458): unless that read is
@@ -25,6 +27,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const claim = require('./claim');
+const checkpoint = require('./checkpoint');
 const events = require('./events');
 const identity = require('./identity');
 const issues = require('./issues');
@@ -180,13 +183,20 @@ function listPass({ github, dir, grants, tokenGate }) {
   return { skip, list };
 }
 
+// Whether the engine folder's items/ holds a readable checkpoint for the item an event names; an unreadable one is absent.
+function holdsCheckpoint(dir, event) {
+  try { return checkpoint.readCheckpoint(checkpoint.itemDir(dir, event.repo.split('/')[1], event.item)) !== null; } catch { return false; }
+}
+
 // The open setup wait of a worker that could not log in (#6668): the first in waiting.json whose record carries a `login` (the
 // account) and whose event names a repository `may` lets the loop take, so a wait in a repository left out of this pass stops
 // nothing. It is read from the file at every ask, so a wait an earlier loop process wrote, or one a turn wrote a moment ago,
-// counts, and one that ended does not. -> { scope, repo, account, text } | null
+// counts, and one that ended does not. A wait whose item folder is gone or holds no readable checkpoint (removed by hand,
+// damaged) is an item no turn can be handed, so it would never end: it counts for nothing. -> { scope, repo, account, text } | null
 function loginWaitOf(dir, may = () => true) {
   for (const [scope, rec] of Object.entries(events.readWaiting(dir))) {
     if (!rec || typeof rec.login !== 'string' || !rec.event || typeof rec.event.repo !== 'string' || !may(rec.event.repo)) continue;
+    if (!holdsCheckpoint(dir, rec.event)) continue;
     return { scope, repo: rec.event.repo, account: rec.login, text: String(rec.event.text) };
   }
   return null;
@@ -214,15 +224,19 @@ const keyOf = (item) => `${item.repo}#${item.number}`;
 // row>) belong to the caller and outlive it. `stayUp`: the waits a turn stays up for (engine.js's STAY_UP). `ended` cools a
 // key this picker handed out after a refusal or a fault, and an item the item folders hand the turn (`named: false`, not
 // picked) after a wait the turn does not stay up for or a fault that did not stop the engine: either would come back every
-// cycle. A named item is never cooled. `may(repo)`: the gate of the run (makeRepoGate), asked last, so a repository is
-// asked only when it has an item to hand out; the default lets every repository through (runLoop always hands one in).
+// cycle. A named item is never cooled. `may(repo)`: the gate of the run (makeRepoGate), asked for a repository's item once
+// the picker reaches it (and by `admitting()` for a login wait); the default lets every repository through (runLoop always
+// hands one in).
 // `retryCredential` (the hub chosen, #6457): a turn that ended in a credential wait (`cause: 'credential'`) cools nothing and
 // counts no strike. The item runner holds such an item, reading no GitHub, until the token file holds another token
 // (run-item.js credentialHold), so the first pass after that tries it. On the keychain a credential wait is cooled as any other.
 // A result with a `login` (a setup wait on an account that could not log in, #6668) is treated the same on either identity: the
-// item is tried again every cycle, as the wait ends when a later pick authenticates. `admitting()` (loginWaitOf): false admits no
-// new item; it is asked at every pick.
-function makePicker({ items, cooldown, waited, strikes = new Map(), stayUp = new Set(), now, may = () => true, retryCredential = false, admitting = () => true }) {
+// item is no strike and uses nothing: it is tried again on the next cycle, as the wait ends when a later pick authenticates,
+// then backs off while the login still fails: cooldown = min(POLL_MS * 2 ** n, COOLDOWN_MS), n the key's login results in a row
+// before this one, counted in `loginRetries` (Map<key, n>, the caller's like `strikes`, which it never touches). Any other end
+// of the key's turn clears the count and the cooldown. A login result keeps its key quiet, picked or not. `admitting()`
+// (loginWaitOf): false admits no new item; it is asked at every pick.
+function makePicker({ items, cooldown, waited, strikes = new Map(), loginRetries = new Map(), stayUp = new Set(), now, may = () => true, retryCredential = false, admitting = () => true }) {
   const usedRepos = new Set();
   const picked = new Set();
   let progress = false;
@@ -250,17 +264,24 @@ function makePicker({ items, cooldown, waited, strikes = new Map(), stayUp = new
       const key = keyOf(item);
       // Its line was said once: a held item (picked or one the item folders hand the turn), or a picked or named item's wait,
       // stays quiet on later cycles, until it ends any other way.
-      if (result.end === 'held' || (result.end === 'waiting' && (picked.has(key) || item.named))) waited.add(key);
+      const login = result.login !== undefined;
+      if (login || result.end === 'held' || (result.end === 'waiting' && (picked.has(key) || item.named))) waited.add(key);
       else waited.delete(key);
-      const retried = (retryCredential && result.cause === 'credential') || result.login !== undefined;
+      if (!login) loginRetries.delete(key);
+      const retried = (retryCredential && result.cause === 'credential') || login;
       if (picked.has(key)) {
         if (!retried && (result.end === 'refused' || result.end === 'faulted')) cool(key);
-        else { strikes.delete(key); if (result.login !== undefined) cooldown.delete(key); } // admitted: a later refusal starts at thirty minutes again
+        else { strikes.delete(key); if (!login) cooldown.delete(key); } // admitted: a later refusal starts at thirty minutes again
         // progress: a picked item admitted and moved; a refusal, a fault or a wait is none, taken or not
         if (result.taken === true && !['refused', 'faulted', 'waiting'].includes(result.end)) progress = true;
       } else if (!item.named) {
         if (!retried && ((result.end === 'waiting' && !stayUp.has(result.reason)) || (result.end === 'faulted' && !result.stop))) cool(key);
-        else { strikes.delete(key); cooldown.delete(key); } // it moved, or ended: no cooldown left over
+        else { strikes.delete(key); if (!login) cooldown.delete(key); } // it moved, or ended: no cooldown left over
+      }
+      if (login) { // backs off: the next cycle, then 60 s, 2 min, ... at most thirty minutes; a named item is never cooled
+        const n = loginRetries.get(key) || 0;
+        loginRetries.set(key, n + 1);
+        if (!item.named) cooldown.set(key, now().getTime() + Math.min(POLL_MS * 2 ** n, COOLDOWN_MS));
       }
     },
     // a key the item folders would hand the turn, cooling down (engine.js's nextItem asks it of every item it holds)
@@ -335,6 +356,7 @@ async function runLoop(args, deps, engine) {
 
     const cooldown = new Map();
     const strikes = new Map();
+    const loginRetries = new Map(); // key -> login results in a row (#6668), never a strike
     const waited = new Set();
     const grants = new Map(); // `repo#N label` -> its grant time, read once while the label stays on (candidatesOf)
     const stayUp = new Set(engine.STAY_UP);
@@ -360,7 +382,7 @@ async function runLoop(args, deps, engine) {
     let loginSaid = null; // the text of the login wait last said: said again only when it changes
     const sayLogin = (may) => {
       const wait = loginWaitOf(dir, may);
-      if (wait !== null && wait.text !== loginSaid) out(`not admitting new items: a worker could not log in on account ${collapse(sayScrub(wait.account), 100)}; that item is tried again every cycle`);
+      if (wait !== null && wait.text !== loginSaid) out(`not admitting new items: a worker could not log in on account ${collapse(sayScrub(wait.account), 100)}; that item is tried again, at most every 30 minutes`);
       loginSaid = wait === null ? null : wait.text;
     };
     const OLD_CHECK_TRIES = 3;
@@ -449,7 +471,7 @@ async function runLoop(args, deps, engine) {
       for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
       if (list.repos) sweepLoopWaits({ dir, gate, may: gateMay, repos: list.repos, notes: list.notes });
 
-      const picker = makePicker({ items: list.items, cooldown, waited, strikes, stayUp, now: deps.now, may: mayTake, retryCredential: tokenKind === 'hub', admitting: () => loginWaitOf(dir, mayTake) === null });
+      const picker = makePicker({ items: list.items, cooldown, waited, strikes, loginRetries, stayUp, now: deps.now, may: mayTake, retryCredential: tokenKind === 'hub', admitting: () => loginWaitOf(dir, mayTake) === null });
       sayLogin(mayTake);
       const turn = await engine.engineMain({
         deps, out, dir, slug: null, host: HUB, numbers: [], boot, said: true,
