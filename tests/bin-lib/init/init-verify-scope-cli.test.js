@@ -151,7 +151,7 @@ test('AC6.1: no arguments on a real process exits 2 with the --root usage on std
   const res = spawnCli(CLI, []);
   assert.strictEqual(res.code, 2);
   assert.strictEqual(res.stdout, '');
-  assert.strictEqual(res.stderr, 'init-verify-scope.js: --root <dir> is required\nusage: init-verify-scope.js --root <dir> [--write | --drift] [--json]\n');
+  assert.strictEqual(res.stderr, 'init-verify-scope.js: --root <dir> is required\nusage: init-verify-scope.js --root <dir> [--write | --drift] [--apply <ci,localRuns,ciSkipped>] [--json]\n');
 });
 
 test('AC9.1: a relative --root resolves against the injected cwd', () => {
@@ -189,4 +189,239 @@ test('(j) --drift with an unparseable declaration prints its errors on stderr an
   assert.strictEqual(res.status, 1);
   assert.strictEqual(res.stdout, '');
   assert.match(res.stderr, /verify-scope\.json: could not parse JSON/);
+});
+
+// --- CI-source proposal and --apply (#6452) ---
+
+function run(args, opts = {}) {
+  const { code, stdout, stderr } = runCliSync(CLI, args, opts);
+  return { code, stdout, stderr };
+}
+
+// A scratch project: package.json with `scripts`, `.github/workflows/{name}` files, and a declaration when `decl` is given.
+function project({ scripts, workflows, decl }) {
+  const root = tmpRoot('ivs-ci-');
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'proj', scripts }));
+  for (const [name, text] of Object.entries(workflows)) {
+    fs.mkdirSync(path.join(root, '.github', 'workflows'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.github', 'workflows', name), text);
+  }
+  if (decl) {
+    fs.mkdirSync(path.join(root, '.claude-tweaks'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.claude-tweaks', 'verify-scope.json'), `${JSON.stringify(decl, null, 2)}\n`);
+  }
+  return root;
+}
+
+const ALWAYS_WF = 'on: pull_request\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --test\n';
+const DECL = { checks: { tests: 'node --test' }, rules: [] };
+const GATED_WF = [
+  'on: pull_request',
+  'jobs:',
+  '  changes:',
+  '    runs-on: ubuntu-latest',
+  '    outputs:',
+  '      s: ${{ steps.f.outputs.s }}',
+  '    steps:',
+  '      - id: f',
+  '        run: echo s=true',
+  '  t:',
+  '    needs: changes',
+  "    if: needs.changes.outputs.s == 'true'",
+  '    runs-on: ubuntu-latest',
+  '    steps:',
+  '      - run: node --test',
+  '',
+].join('\n');
+
+test('AC15.1: --write --apply ci,localRuns creates a readDeclaration-valid file holding the proposed ci and localRuns', () => {
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
+  const r = run(['--root', root, '--write', '--apply', 'ci,localRuns', '--json']);
+  assert.equal(r.code, 0);
+  const parsed = readDeclaration(path.join(root, '.claude-tweaks', 'verify-scope.json'));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.decl.localRuns, 'on-request');
+  assert.deepEqual([parsed.decl.ci.tests.workflow, parsed.decl.ci.tests.job], ['ci.yml', 'verify']);
+  assert.deepEqual(JSON.parse(r.stdout).applied, ['ci.tests', 'localRuns']);
+});
+
+test('AC15.2: --apply localRuns on a file with ci and no localRuns adds only that key', () => {
+  const decl = { ...DECL, ci: { tests: { workflow: 'ci.yml', job: 'verify', waitSeconds: 1200 } } };
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF }, decl });
+  const r = run(['--root', root, '--apply', 'localRuns']);
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, 'added localRuns: "on-request"\n');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, '.claude-tweaks', 'verify-scope.json'), 'utf8')), { ...decl, localRuns: 'on-request' });
+});
+
+test('AC15.3: --apply ci on a file with one of two proposed suites already sourced adds only the other', () => {
+  const wf = 'on: pull_request\njobs:\n  verify:\n    runs-on: x\n    steps:\n      - run: node a.js\n      - run: node b.js\n';
+  const decl = { checks: { tests: { a: 'node a.js', b: 'node b.js' } }, rules: [], ci: { a: { workflow: 'other.yml', job: 'mine' } } };
+  const root = project({ scripts: {}, workflows: { 'ci.yml': wf }, decl });
+  const r = run(['--root', root, '--apply', 'ci']);
+  assert.equal(r.stdout, 'added ci.b: ci.yml / verify\n');
+  const after = JSON.parse(fs.readFileSync(path.join(root, '.claude-tweaks', 'verify-scope.json'), 'utf8'));
+  assert.deepEqual(after.ci, { a: { workflow: 'other.yml', job: 'mine' }, b: { workflow: 'ci.yml', job: 'verify' } });
+});
+
+test('AC15.4: --apply ciSkipped on a file with no ci block exits 1 naming ciSkipped and leaves the file byte-identical', () => {
+  const root = project({ scripts: { test: 'node --test' }, workflows: {}, decl: DECL });
+  const file = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  const before = fs.readFileSync(file);
+  const r = run(['--root', root, '--apply', 'ciSkipped']);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /--apply ciSkipped: needs a ci block — nothing written/);
+  assert.ok(before.equals(fs.readFileSync(file)));
+});
+
+test('AC15.5: --apply with --drift exits 2', () => {
+  const root = project({ scripts: {}, workflows: {} });
+  for (const args of [['--drift', '--apply', 'ci'], ['--apply'], ['--apply', 'ci,,localRuns'], ['--apply', 'everything']]) {
+    assert.equal(run(['--root', root, ...args]).code, 2, args.join(' '));
+  }
+});
+
+test('AC15.6: a file written by --write and then extended by --apply differs only by the added members', () => {
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
+  const file = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  run(['--root', root, '--write']);
+  const first = fs.readFileSync(file, 'utf8');
+  const r = run(['--root', root, '--apply', 'ci,localRuns']);
+  assert.doesNotMatch(r.stdout, /reformatted/);
+  const second = fs.readFileSync(file, 'utf8');
+  const { ci, localRuns, ...rest } = JSON.parse(second);
+  assert.equal(`${JSON.stringify(rest, null, 2)}\n`, first);
+  assert.deepEqual([ci, localRuns], [{ tests: { workflow: 'ci.yml', job: 'verify' } }, 'on-request']);
+  assert.equal(run(['--root', root, '--apply', 'ci,localRuns']).stdout, 'nothing to add\n');
+});
+
+test('AC16.1, AC16.2: --drift --json names the sourced suites in ciWithoutLocalRuns, and gives [] with localRuns', () => {
+  const ci = { tests: { workflow: 'ci.yml', job: 'verify' } };
+  const without = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF }, decl: { ...DECL, ci } });
+  const a = JSON.parse(run(['--root', without, '--drift', '--json']).stdout);
+  assert.deepEqual(a.ciWithoutLocalRuns, ['tests']);
+  assert.deepEqual([a.ci.proposed, a.ci.localRuns], [[], true]);
+  const withKey = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF }, decl: { ...DECL, ci, localRuns: 'on-request' } });
+  assert.deepEqual(JSON.parse(run(['--root', withKey, '--drift', '--json']).stdout).ciWithoutLocalRuns, []);
+});
+
+test('AC16.3: workflow files are read only through readWorkflowSet', () => {
+  const src = fs.readFileSync(CLI, 'utf8');
+  assert.match(src, /readWorkflowSet\(/);
+  assert.doesNotMatch(src, /readdirSync|\.ya\?ml|\.yml|\.yaml/);
+});
+
+test('proposal mode prints the CI sources block, and nothing extra when there is nothing to say', () => {
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': GATED_WF } });
+  const r = run(['--root', root]);
+  assert.match(r.stdout, /\nCI sources:\n  tests: ci\.yml \/ t\n  localRuns: "localRuns": "on-request" is not declared — apply with --apply localRuns\n  ciSkipped: CI can skip the job behind tests — apply with --apply ciSkipped\n$/);
+  const bare = project({ scripts: {}, workflows: {} });
+  assert.doesNotMatch(run(['--root', bare]).stdout, /CI sources/);
+  assert.deepEqual(JSON.parse(run(['--root', bare, '--json']).stdout).ci, { proposed: [], notProposed: [], localRuns: false, ciSkipped: [], unreadable: [], prWorkflows: 0 });
+});
+
+test('an unparsed workflow is warned about on stderr and never reads as no job', () => {
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': 'on: pull_request\njobs:\n  a:\n    if: *c\n    runs-on: x\n' } });
+  const r = run(['--root', root, '--json']);
+  assert.match(r.stderr, /warning: skipped \.github\/workflows\/ci\.yml — anchor or alias in jobs:\n/);
+  assert.equal(JSON.parse(r.stdout).ci.notProposed[0].reason, 'not judged: .github/workflows/ci.yml was not read');
+});
+
+test('a .github/workflows that is a regular file is unreadable, not empty', () => {
+  const root = project({ scripts: { test: 'node --test' }, workflows: {} });
+  fs.mkdirSync(path.join(root, '.github'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.github', 'workflows'), 'not a directory');
+  const ci = JSON.parse(run(['--root', root, '--json']).stdout).ci;
+  assert.equal(ci.unreadable[0].workflow, '.github/workflows');
+  assert.equal(ci.notProposed[0].reason, 'not judged: .github/workflows was not read');
+});
+
+test('--apply keeps a hand-formatted file\'s values, uses its indentation and says it reformatted', () => {
+  const decl = { ...DECL, ci: { tests: { workflow: 'ci.yml', job: 'verify' } } };
+  for (const [label, text, indent, newline] of [
+    ['four spaces, no trailing newline', JSON.stringify(decl, null, 4), '    ', ''],
+    ['tabs', `${JSON.stringify(decl, null, '\t')}\n`, '\t', '\n'],
+    ['one line', `${JSON.stringify(decl)}\n`, '  ', '\n'],
+  ]) {
+    const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
+    const file = path.join(root, '.claude-tweaks', 'verify-scope.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    const r = run(['--root', root, '--apply', 'localRuns']);
+    assert.equal(r.code, 0, label);
+    assert.equal(fs.readFileSync(file, 'utf8'), `${JSON.stringify({ ...decl, localRuns: 'on-request' }, null, indent)}${newline}`, label);
+    assert.equal(/reformatted/.test(r.stdout), label === 'one line', label);
+  }
+});
+
+test('--apply on an invalid or absent declaration exits 1 and writes nothing; --write --apply leaves an existing file alone', () => {
+  const absent = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
+  const a = run(['--root', absent, '--apply', 'ci']);
+  assert.equal(a.code, 1);
+  assert.match(a.stderr, /no declaration at .* — pass --write to create it/);
+  const existing = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF }, decl: DECL });
+  const file = path.join(existing, '.claude-tweaks', 'verify-scope.json');
+  const before = fs.readFileSync(file);
+  const w = run(['--root', existing, '--write', '--apply', 'ci,localRuns']);
+  assert.equal(w.code, 0);
+  assert.match(w.stdout, /exists: .* \(left unchanged\)/);
+  assert.ok(before.equals(fs.readFileSync(file)));
+  const refused = project({ scripts: { test: 'node --test' }, workflows: {} });
+  assert.equal(run(['--root', refused, '--write', '--apply', 'localRuns']).code, 1);
+  assert.throws(() => fs.readFileSync(path.join(refused, '.claude-tweaks', 'verify-scope.json')), /ENOENT/);
+});
+
+test('a relative --root resolves against the injected cwd for --apply too', () => {
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF }, decl: { ...DECL, ci: { tests: { workflow: 'ci.yml', job: 'verify' } } } });
+  const r = run(['--root', path.basename(root), '--apply', 'localRuns'], { cwd: path.dirname(root) });
+  assert.equal(r.stdout, 'added localRuns: "on-request"\n');
+});
+
+test('smoke: a real process --write --apply ci,localRuns exits 0 and writes a parseable file', () => {
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
+  const res = spawnCli(CLI, ['--root', root, '--write', '--apply', 'ci,localRuns']);
+  assert.equal(res.code, 0, res.stderr);
+  const parsed = JSON.parse(fs.readFileSync(path.join(root, '.claude-tweaks', 'verify-scope.json'), 'utf8'));
+  assert.equal(parsed.localRuns, 'on-request');
+});
+
+test('--apply validates its candidate with readDeclaration before any write: a blank job name exits 1 and writes nothing', () => {
+  const blank = ALWAYS_WF.replace('  verify:\n', '  verify:\n    name: " "\n');
+  const existing = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': blank }, decl: DECL });
+  const file = path.join(existing, '.claude-tweaks', 'verify-scope.json');
+  const before = fs.readFileSync(file);
+  const a = run(['--root', existing, '--apply', 'ci']);
+  assert.equal(a.code, 1);
+  assert.match(a.stderr, /ci\.tests\.job: must be a non-empty string/);
+  assert.ok(before.equals(fs.readFileSync(file)));
+  const fresh = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': blank } });
+  const w = run(['--root', fresh, '--write', '--apply', 'ci']);
+  assert.equal(w.code, 1);
+  assert.match(w.stderr, /ci\.tests\.job: must be a non-empty string/);
+  assert.throws(() => fs.readFileSync(path.join(fresh, '.claude-tweaks', 'verify-scope.json')), /ENOENT/);
+});
+
+test('--apply never changes an existing value: a suite already sourced keeps its source, waitSeconds and key order', () => {
+  const decl = { checks: { tests: 'node --test' }, rules: [], ci: { tests: { workflow: 'mine.yml', job: 'other', waitSeconds: 60 } } };
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF }, decl });
+  const file = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  const before = fs.readFileSync(file);
+  const r = run(['--root', root, '--apply', 'ci']);
+  assert.equal(r.stdout, 'nothing to add\n');
+  assert.ok(before.equals(fs.readFileSync(file)));
+});
+
+test('an existing declaration that is invalid: proposal mode warns and gives ci null; --apply exits 1 with its errors', () => {
+  const root = project({ scripts: { test: 'node --test' }, workflows: { 'ci.yml': ALWAYS_WF } });
+  const file = path.join(root, '.claude-tweaks', 'verify-scope.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{bad');
+  const p = run(['--root', root, '--json']);
+  assert.equal(p.code, 0);
+  assert.match(p.stderr, /warning: ci proposal skipped — existing declaration invalid\n/);
+  assert.equal(JSON.parse(p.stdout).ci, null);
+  const a = run(['--root', root, '--apply', 'ci']);
+  assert.equal(a.code, 1);
+  assert.match(a.stderr, /could not parse JSON/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{bad');
 });

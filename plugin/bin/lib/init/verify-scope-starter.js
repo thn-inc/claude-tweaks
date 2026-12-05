@@ -246,7 +246,7 @@ function suiteCommand(tool, pkg) {
   return `pnpm --filter ${pkg.name} test`;
 }
 
-function composeStarter({ workspace, rootScripts = workspace.rootScripts || {}, bookkeeping = BOOKKEEPING_RULES }) {
+function composeStarter({ workspace, rootScripts = workspace.rootScripts || {}, bookkeeping = BOOKKEEPING_RULES, apply = null }) {
   const checks = {};
   const script = (k) => (typeof rootScripts[k] === 'string' && rootScripts[k].trim() !== '' ? rootScripts[k] : null);
   const typecheckScript = script('typecheck');
@@ -269,7 +269,15 @@ function composeStarter({ workspace, rootScripts = workspace.rootScripts || {}, 
     checks.tests = testScript;
   }
   for (const match of bookkeeping) rules.push({ match, suites: [], static: false });
-  return { checks, rules };
+  const starter = { checks, rules };
+  // apply (#6452): the CI-source members --apply names, appended after rules in
+  // the key order readDeclaration documents. Absent or empty adds nothing.
+  if (apply) {
+    if (apply.ci && Object.keys(apply.ci).length > 0) starter.ci = apply.ci;
+    if (apply.localRuns) starter.localRuns = 'on-request';
+    if (apply.ciSkipped) starter.ciSkipped = 'not-needed';
+  }
+  return starter;
 }
 
 // decl is readDeclaration's normalized shape (decl.suites). A string-form
