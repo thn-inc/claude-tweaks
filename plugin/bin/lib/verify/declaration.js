@@ -152,8 +152,9 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
     }
   }
 
-  // ci (#4347): a suite whose full run is taken from the PR's CI job on HEAD
-  // instead of a local run — {suite: {workflow, job, waitSeconds?, pollSeconds?}}.
+  // ci (#4347, #6656): a declared check (a suite, or types/lint) whose run is
+  // taken from the PR's CI job on HEAD instead of a local run —
+  // {check: {workflow, job, waitSeconds?, pollSeconds?}}.
   // A reader that predates the key ignores it (no unknown-top-level-key check
   // above), so the committed declaration stays readable by older builds.
   let ci = null;
@@ -165,8 +166,11 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
       const parsedCi = {};
       for (const [name, src] of Object.entries(raw.ci)) {
         const where = `ci.${name}`;
-        if (!declared.has(name)) errors.push(`${where}: unknown suite (declared: ${suites.join(', ') || 'none'})`);
-        else if (toolScoped) errors.push(`${where}: cannot take a CI source for a tool-scoped checks.tests command ({base}) — CI runs the whole suite, that tool selects its own tests`);
+        const staticDeclared = ['types', 'lint'].filter((k) => isPlainObject(checks) && typeof checks[k] === 'string');
+        if (!declared.has(name) && !staticDeclared.includes(name)) {
+          const known = [...suites, ...staticDeclared];
+          errors.push(`${where}: unknown check (declared: ${known.join(', ') || 'none'})`);
+        } else if (toolScoped && declared.has(name)) errors.push(`${where}: cannot take a CI source for a tool-scoped checks.tests command ({base}) — CI runs the whole suite, that tool selects its own tests`);
         if (!isPlainObject(src)) { errors.push(`${where}: must be an object of {${CI_KEYS.join(', ')}}`); continue; }
         const unknown = Object.keys(src).filter((k) => !CI_KEYS.includes(k));
         if (unknown.length) errors.push(`${where}: unknown key(s) ${unknown.map((k) => JSON.stringify(k)).join(', ')} (allowed: ${CI_KEYS.join(', ')})`);

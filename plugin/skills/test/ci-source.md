@@ -12,7 +12,7 @@ A declared suite's full run can come from the CI job that already runs it on eve
 
 | Field | Meaning |
 |-------|---------|
-| key | A declared suite name. A tool-scoped `checks.tests` (`{base}`) cannot take one. |
+| key | A declared check: a test suite, or `types`/`lint` when declared. A tool-scoped `checks.tests` (`{base}`) cannot take one; `types`/`lint` beside it can. |
 | `workflow` | The workflow file name under `.github/workflows/` (required). |
 | `job` | The job's name as GitHub shows it (the job key when the job has no `name:`) (required). |
 | `waitSeconds` | Positive integer, default 900: how long to wait for that job to finish on HEAD. |
@@ -33,7 +33,7 @@ The job's log is downloaded into the suite's own `{log-dir}/{suite}.log`. Every 
 - **Green job:** the suite passes without running here. The pass stamp carries `source: "ci"` and `ci: {suite: {runId, runUrl}}`. `--stamp-status` reads it like a local stamp (`verifiedHead`, `match`) and adds `source`/`ci`. `deriveTestVerdict({ stampPath })` accepts it too.
 - **Red job:** the suite fails with the CI log as its evidence. Under `--baseline`, adjudication re-runs only the failing files locally, at the fork point and in isolation at HEAD, and classifies them as it would a local failure. Without it, the failing region names the failing tests.
 
-`types`, `lint` and every suite without a `ci` source run locally as usual.
+A check with no `ci` source runs locally as usual. One job may answer several checks (`static` answering both `types` and `lint`); the runner reads it once.
 
 ## Local runs on request
 
@@ -45,7 +45,7 @@ A project that wants CI's verdict or none, never a quiet local full run, adds on
 
 Under it, a `--scope` run takes each selected CI-declared suite from CI. The first suite CI cannot answer exits 3 before any check, retry or slot hold: no `report.json` is written (a stale one is removed) and no pass stamp. stderr names the suite and the reason, then the two ways on: push and re-run, or pass `--local`. Each later selected CI-declared suite is recorded `not-consulted`. Exit 3 is never a test failure; it means no verdict yet. A red job whose log cannot be downloaded fails the suite and names the run URL, so nothing falls back to a local run. The log download passes `--allow-escape-sequences` so the job log arrives intact, retried once without it for a `gh` that rejects the flag. A suite CI answered that then fails still gets its local flaky retry, after the no-verdict decision.
 
-`--local` never consults CI and runs each selected suite here, the impact subset or, when selection falls back, the full command; the run records `local-requested`. It means the same with or without the key. With neither `--scope` nor `--local`, a run naming a CI-declared suite exits 2, because it would run that suite here unasked. A `--stamp-suite` chunk never consults CI either (`stamp-composition.md`): under the key a chunk naming a CI-declared suite is refused (exit 2) without `--local` and runs here with it. `types`, `lint` and every suite with no `ci` source need no flag.
+`--local` never consults CI and runs each selected suite here, the impact subset or, when selection falls back, the full command; the run records `local-requested`. It means the same with or without the key. With neither `--scope` nor `--local`, a run naming a CI-declared suite exits 2, because it would run that suite here unasked. A `--stamp-suite` chunk never consults CI either (`stamp-composition.md`): under the key a chunk naming a CI-declared suite is refused (exit 2) without `--local` and runs here with it. A check with no `ci` source needs no flag.
 
 ## A job CI skipped
 

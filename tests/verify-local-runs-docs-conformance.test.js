@@ -66,6 +66,7 @@ test('twin pins: the exported reason codes are the documented row keys, and exit
 const CHUNK_FACTS = [
   [/`localRuns: "on-request"`/, 'stamp-composition: names the declaration key'],
   [/needs `--local`/, 'stamp-composition: a chunk of a CI-declared suite needs --local'],
+  [/a chunk naming no CI-declared check is unaffected/, 'stamp-composition: a chunk naming no CI-declared check is unaffected (#6656)'],
 ];
 
 test('stamp-composition.md: the chunked verification paragraph states the --local requirement', () => {

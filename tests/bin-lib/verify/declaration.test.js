@@ -354,6 +354,30 @@ test('a ci block declares a CI source per suite, with wait/poll defaults (#4347)
   });
 });
 
+test('AC2.1: ci.types and ci.lint are valid beside checks.types/checks.lint (#6656)', () => {
+  const src = { workflow: 'ci.yml', job: 'static' };
+  const r = readJson({ checks: { types: 'tsc --noEmit', lint: 'pnpm --filter web lint', tests: 'npm test' }, rules: [], ci: { types: src, lint: src } });
+  assert.strictEqual(r.ok, true, JSON.stringify(r.errors));
+  assert.deepStrictEqual(r.decl.ci.types, { workflow: 'ci.yml', job: 'static', waitSeconds: 900, pollSeconds: 20 });
+  assert.deepStrictEqual(r.decl.ci.lint, { workflow: 'ci.yml', job: 'static', waitSeconds: 900, pollSeconds: 20 });
+});
+
+test('ci.types without checks.types is an unknown check (#6656)', () => {
+  const r = readJson({ checks: { tests: 'npm test' }, rules: [], ci: { types: { workflow: 'ci.yml', job: 'static' } } });
+  assert.strictEqual(r.ok, false);
+  assert.ok(r.errors.includes('ci.types: unknown check (declared: tests)'), r.errors.join('\n'));
+});
+
+test('a tool-scoped tests command still refuses ci.tests but accepts ci.types (#6656)', () => {
+  const src = { workflow: 'ci.yml', job: 'static' };
+  const ok = readJson({ checks: { types: 'tsc --noEmit', tests: 'jest --changedSince={base}' }, rules: [], ci: { types: src } });
+  assert.strictEqual(ok.ok, true, JSON.stringify(ok.errors));
+  const bad = readJson({ checks: { types: 'tsc --noEmit', tests: 'jest --changedSince={base}' }, rules: [], ci: { types: src, tests: src } });
+  assert.strictEqual(bad.ok, false);
+  assert.ok(bad.errors.some((e) => e.startsWith('ci.tests: cannot take a CI source for a tool-scoped')), bad.errors.join('\n'));
+  assert.ok(!bad.errors.some((e) => e.startsWith('ci.types')), bad.errors.join('\n'));
+});
+
 test('no ci block → decl.ci is null (#4347)', () => {
   assert.strictEqual(readJson(EXAMPLE).decl.ci, null);
 });
@@ -368,7 +392,7 @@ test('every invalid ci field is reported (#4347)', () => {
   });
   assert.strictEqual(r.ok, false);
   const text = r.errors.join('\n');
-  assert.match(text, /ci\.nope: unknown suite/);
+  assert.match(text, /ci\.nope: unknown check/);
   assert.match(text, /ci\.api\.workflow: must be a non-empty string/);
   assert.match(text, /ci\.api\.job: must be a non-empty string/);
   assert.match(text, /ci\.api\.waitSeconds: must be a positive integer/);
