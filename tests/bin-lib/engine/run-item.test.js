@@ -904,10 +904,13 @@ test('AC3: once the worker authenticates, Build resumes at try 1 of 2 with no an
   const w = world(t);
   w.queue.push(authDeath());
   await go(w);
+  assert.deepStrictEqual(w.cp().ends, [], 'the login failure used no try before the resume');
   w.queue.push(edit());
   const r = await go(w);
   assert.strictEqual(r.end, 'reviewed');
-  assert.strictEqual(w.events().filter((e) => e.kind === 'started' && e.station === 'build').pop().try, 1);
+  const buildStarts = w.events().filter((e) => e.kind === 'started' && e.station === 'build');
+  assert.deepStrictEqual(buildStarts.map((e) => e.try), [1, 1], 'the resumed worker is try 1 again');
+  assert.strictEqual(shapes.loadProcess().stations.build.find((st) => st.step === 'implement').tries, 2, 'of 2');
   assert.ok(!kinds(w).includes('held'));
   assert.ok(!(SETUP_SCOPE in openWaits(w)));
 });
@@ -916,8 +919,11 @@ test('AC4: a worker that dies by a signal is still a used try', async (t) => {
   const w = world(t);
   w.queue.push({ outcome: 'died', reason: 'exit', card: null, detail: 'signal SIGKILL: no result' });
   await go(w);
-  assert.ok(w.cp().ends.length >= 1, 'the dead worker is recorded as a used try');
-  assert.strictEqual(w.cp().ends[0].outcome, 'died');
+  // the dead worker is try 1 and is recorded as an end (a used try); the run goes on to try 2, whose worker the empty queue
+  // answers with an ended one. A login wait writes no end, so a first end here is the signal death alone.
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'started' && e.station === 'build').map((e) => e.try), [1, 2]);
+  assert.deepStrictEqual(w.cp().ends.map((e) => e.outcome), ['died', 'ended'], 'try 1 is a used try, died');
+  assert.strictEqual(w.cp().ends[0].reason, 'exit');
   assert.ok(!kinds(w).includes('waiting'));
 });
 

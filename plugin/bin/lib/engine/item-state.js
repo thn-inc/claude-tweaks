@@ -155,10 +155,9 @@ function waitFor(s, reason, text, { scope, where, taken = true, suffix = '', cau
   const agentField = agent !== undefined ? { agent } : {};
   const accountField = account ? { account } : {}; // a wait inside a picked step names the picked account (#6556)
   // an open login wait (#6668) is ended before any other wait of its scope is written, so its marker never stays on another fault
-  const openHere = events.readWaiting(s.dir)[scopeOf(s, mine)];
-  if (openHere && openHere.login !== undefined && (!record || record.login === undefined)) endWaits(s, mine);
+  let open = events.readWaiting(s.dir)[scopeOf(s, mine)]; // read once: `replace` looks at the same wait
+  if (open && open.login !== undefined && (!record || record.login === undefined)) { endWaits(s, mine); open = undefined; }
   if (replace) {
-    const open = events.readWaiting(s.dir)[scopeOf(s, mine)];
     const here = where || {};
     if (open && open.event && (open.event.text !== one || open.event.station !== here.station || open.event.step !== here.step)) endWaits(s, mine);
   }

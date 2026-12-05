@@ -1295,7 +1295,8 @@ test('an auth error line with no text says authentication_failed, and a long one
   await long.say({ ...AUTH_LINE, message: { ...AUTH_LINE.message, content: [{ type: 'text', text: 'x'.repeat(500) }] } }, AUTH_RESULT);
   long.exit(1);
   const cut = (await long.done).authFailed;
-  assert.ok(cut.length <= 200 && cut.startsWith('xxx'), `cut to 200: ${cut.length}`);
+  assert.strictEqual(cut.length, 200, `cut to exactly 200: ${cut.length}`);
+  assert.ok(cut.startsWith('xxx') && cut.endsWith('...'), cut.slice(-10));
 });
 
 test('an auth-failed stream ended by a signal keeps no authFailed', POSIX, async () => {
