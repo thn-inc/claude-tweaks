@@ -30,6 +30,7 @@ files:
   - Asking on a detached HEAD.
   - Asking when a local `main` already exists. That case should print `A local branch 'main' already exists, so 'master' stays the branch to push.` instead.
   - An org that hides the field produces the string `null` as the default.
+  - A branch name with characters other than letters, digits, `.`, `_`, `/` and `-`, or with a leading `-`, gets the question or reaches a `git` command. An org default set to shell syntax must skip the sub-step with no question.
 
 ### 3. Final confirmation names the branch — sub-step 6
 - **URL:** the `Confirm` question
