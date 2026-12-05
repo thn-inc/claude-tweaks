@@ -88,13 +88,21 @@ test('AC3.1: testProcessStarts sums the numeric lines and is null when every cou
   assert.equal(derive(g).testProcessStarts, null);
 });
 
-test('a counted line with a null cpu field contributes 0 seconds but still counts as a run', () => {
+test('a counted line with both cpu fields null contributes 0 seconds but still counts as a run', () => {
   const f = fixture();
   put(f.commonDir, '2026-12-05T10:01:00.000Z', f.wt, cost({ cpuUserMs: null, cpuSystemMs: null }));
   put(f.commonDir, '2026-12-05T10:02:00.000Z', f.wt, cost({ cpuUserMs: 2000, cpuSystemMs: 0 }));
   const t = derive(f);
   assert.equal(t.testRuns, 2);
   assert.equal(t.testCoreSeconds, 2);
+});
+
+test('a counted line with one numeric cpu field and one null contributes the numeric part', () => {
+  const f = fixture();
+  put(f.commonDir, '2026-12-05T10:01:00.000Z', f.wt, cost({ cpuUserMs: 800, cpuSystemMs: null }));
+  const t = derive(f);
+  assert.equal(t.testRuns, 1);
+  assert.equal(t.testCoreSeconds, 0.8);
 });
 
 test('AC4.1: unroutedTestCalls counts the window\'s unrouted lines for the worktree; testBuilds lists each distinct build once', () => {
@@ -185,6 +193,8 @@ test('AC5.1: no cost log, a run dir outside a repository, a null window and a th
   check({ runDir: bareRun, runState, events: [] });
   check({ runDir: path.join(f.repo, '.claude-tweaks', 'pipelines', 'no-timestamp'), runState: {}, events: [] });
   put(f.commonDir, '2026-12-05T10:01:00.000Z', f.wt, cost());
+  // A real worktree but nothing bounding the run: no run-id timestamp, no createdAt/updatedAt, no events.
+  check({ runDir: path.join(f.repo, '.claude-tweaks', 'pipelines', 'no-timestamp'), runState: { worktree: f.wt }, events: [] });
   check({ runDir: f.runDir, runState, events: [], readLines: () => { throw new Error('boom'); } });
   assert.deepEqual(deriveTestTotals({ lines: [], worktree: f.wt, window: null, suites: ['tests'] }), ZERO);
 });

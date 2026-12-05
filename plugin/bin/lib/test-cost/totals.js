@@ -89,7 +89,8 @@ function deriveTestTotals({ lines, worktree, window, suites }) {
       || (l.tool === 'verify' && typeof l.check === 'string' && suiteSet.has(l.check));
     if (!counted) continue;
     out.testRuns += 1;
-    if (isNum(l.cpuUserMs) && isNum(l.cpuSystemMs)) coreMs += l.cpuUserMs + l.cpuSystemMs;
+    if (isNum(l.cpuUserMs)) coreMs += l.cpuUserMs;
+    if (isNum(l.cpuSystemMs)) coreMs += l.cpuSystemMs;
     if (isNum(l.processStarts)) starts = (starts || 0) + l.processStarts;
     if (typeof l.build === 'string' && !builds.includes(l.build)) builds.push(l.build);
   }
@@ -115,7 +116,7 @@ function addTestTotals(timing, { runDir, runState, events, readLines } = {}) {
           from: dayOf(new Date(start).toISOString()),
           to: dayOf(new Date(end).toISOString()),
         });
-        const suites = testSuitesFor([priorWorktree(runState), mainCheckoutRoot(runDir)]);
+        const suites = testSuitesFor([worktree, mainCheckoutRoot(runDir)]);
         totals = deriveTestTotals({ lines, worktree, window: { start, end }, suites });
       }
     }
