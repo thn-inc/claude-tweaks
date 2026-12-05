@@ -210,8 +210,7 @@ async function fetchCiVerdict({
       }
     }
   };
-  // One cache per verdict, so every poll in it shares the stored ETags (#6658).
-  const cache = ghCache || conditionalGetter({ cwd: cwd || process.cwd() });
+  let cache = null;
   const ghJson = async (args) => {
     // A plain REST GET goes through the conditional cache; --paginate, --jq and
     // the log read keep the direct call. A 304 is gh's exit 1, not a timeout,
@@ -223,6 +222,9 @@ async function fetchCiVerdict({
   };
 
   if (typeof headSha !== 'string' || !SHA_RE.test(headSha)) return fallback('no-head-sha');
+  // One cache per verdict, so every poll in it shares the stored ETags (#6658);
+  // built after the early return so a verdict that ends at once resolves no remote.
+  cache = ghCache || conditionalGetter({ cwd: cwd || process.cwd() });
   try {
     // HEAD must be on GitHub and be the head of an open PR — CI's pull_request
     // runs exist only for a PR's head, and a run for any other sha would

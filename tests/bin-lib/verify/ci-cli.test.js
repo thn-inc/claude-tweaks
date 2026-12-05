@@ -5,7 +5,7 @@
 // spawnable by execFileSync on win32 (no .exe/.cmd), and ci-source.test.js
 // covers the same branches through the injected runner on every platform.
 // Tests that do not depend on the fake `gh` running are not skipped on win32.
-const { test } = require('node:test');
+const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
 const os = require('os');
@@ -14,6 +14,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const { execFile, execFileSync, spawn, spawnSync } = require('child_process');
 
 const { slotEnv } = require('../../helpers/suite-slot-env');
+const { isolateGhCache } = require('../../helpers/gh-cache');
 const { anchoredRunDir } = require('./cli-helpers');
 const { derivePhases } = require('../../../plugin/bin/lib/timing/derive');
 const { initRepo } = require('../../helpers/git-fixtures');
@@ -21,6 +22,11 @@ const { encodeImpactMap, DEFAULT_MAP_NAME } = require('../../../plugin/bin/lib/v
 
 const CLI = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'verify.js');
 const SKIP = process.platform === 'win32' ? 'a PATH shim named gh is not spawnable on win32' : false;
+
+// The spawned CLI inherits process.env: keep it off the machine gh cache however the file is launched.
+let restoreGhCache = null;
+before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
+after(() => { if (restoreGhCache) restoreGhCache(); });
 
 function tmpDir() { return fs.realpathSync(scratchDir('verify-ci-test-')); }
 

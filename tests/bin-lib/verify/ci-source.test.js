@@ -1,9 +1,10 @@
 'use strict';
 // #4347: fetchCiVerdict's CI-run read, through a fake gh runner — never the network.
-const { test } = require('node:test');
+const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const { scratchDir } = require('../../helpers/tmp-dir');
+const { isolateGhCache } = require('../../helpers/gh-cache');
 const os = require('os');
 const path = require('path');
 
@@ -12,6 +13,11 @@ const { fetchCiVerdict, matchesJobTemplate, normalizeCiLog, LOG_TIMEOUT_MS, GH_M
 
 const SHA = 'a'.repeat(40);
 const SOURCE = { workflow: 'test.yml', job: 'test', waitSeconds: 60, pollSeconds: 20 };
+
+// The default getter must never read the machine cache, whoever launches the file.
+let restoreGhCache = null;
+before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
+after(() => { if (restoreGhCache) restoreGhCache(); });
 
 function tmpDir() { return scratchDir('ct-ci-source-'); }
 
@@ -589,6 +595,26 @@ test('AC1.1: with the cache off the recorded argv is the plain read, no -i', asy
   const ghCache = conditionalGetter({ repo: 'o/r', env: { CT_GH_CACHE_DIR: 'off' } });
   assert.strictEqual(ghCache.enabled, false);
   await call({ ghCache }, { runner });
-  assert.ok(calls.length >= 4);
-  for (const c of calls) assert.ok(!/ -i /.test(c) && /^api repos\/\{owner\}\/\{repo\}\//.test(c), c);
+  assert.deepStrictEqual(calls, [
+    `api repos/{owner}/{repo}/commits/${SHA}/pulls`,
+    'api repos/{owner}/{repo}/pulls/7',
+    `api repos/{owner}/{repo}/actions/workflows/test.yml/runs?head_sha=${SHA}&per_page=20`,
+    'api repos/{owner}/{repo}/actions/runs/41/jobs?per_page=100',
+    'api repos/{owner}/{repo}/actions/jobs/99/logs --allow-escape-sequences',
+  ]);
+});
+
+test('AC1.2: with the cache enabled a missing-commit 422 on the pulls read is head-not-pushed, never cached', async () => {
+  const dir = tmpDir();
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir });
+  const missing = Object.assign(new Error('gh: No commit found for SHA (HTTP 422)'), {
+    stderr: 'gh: No commit found for SHA: ' + SHA + ' (HTTP 422)', stdout: 'HTTP/2.0 422 Unprocessable Entity\r\n\r\n{}',
+  });
+  const calls = [];
+  const runner = (args) => { calls.push(args); throw missing; };
+  const { v } = await call({ ghCache }, { runner });
+  assert.strictEqual(v.used, false);
+  assert.strictEqual(v.ci.fallback, 'head-not-pushed');
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(fs.readdirSync(dir).length, 0, 'a failure is never stored');
 });
