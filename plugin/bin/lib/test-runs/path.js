@@ -1,0 +1,323 @@
+'use strict';
+
+// The test path (#6629): what `ct-test-run -- <command>` does between reading the checkout's
+// `testRuns` declaration and writing the cost line. Order: declaration -> not-declared answer ->
+// HELD bypass -> classify (+ slow-file demotion, reason line) -> suite slot in the run's lane ->
+// worker bound -> start the command -> run line -> release.
+//
+// Exports shared with verify.js's gate (Task 6), all free of process-global state:
+//   gatherInputs({ root, git, fs, commonDir, nowMs, readLines }) -> { testRuns, testFiles, exists, costLines }
+//   planDeclared({ words, root, cwd, testRuns, testFiles, exists, costLines, nowMs }) -> plan | null
+//   commandLine(entry, rest, bound), quoteWord(word), childEnv(baseEnv, { entryName, bound, workerEnv })
+// plus runTestPath({ words, deps }) -> Promise<exit code>, which test-run.js drives.
+//
+// Output: the path prints nothing after the runner. Its own lines (reason, wait, unslotted) go to
+// stderr before the runner starts; a not-started answer goes to stdout and ends with the
+// `nothing ran (exit 2)` line. The cost line is written, never printed.
+//
+// Signals: while waiting for a slot the path registers no listener of its own, so a signal during
+// the synchronous wait ends the process by the default action (no child, no run line; the ticket
+// is reaped later by pid liveness, as suite-slot.js documents). Its own SIGINT/SIGTERM/SIGHUP
+// listeners are registered right after holdSlot returns (or times out), before the child starts,
+// so holdSlot's handler is never the last listener and never exits; they forward the signal to
+// the child and record 128 + n. A forwarded signal reaches the child's shell; whether the shell's
+// own children stop is up to the shell (known limit: a `sh -c` wrapper dies on TERM and may leave
+// its subshell running to completion).
+//
+// holdSlot gets a private copy of the caller's env, never process.env.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { readTestRuns, splitWords, matchCommand } = require('./declared');
+const { classify, laneOf, demoteSlow } = require('./classify');
+const { globToRegExp } = require('../issues/blast-radius');
+const { lstatType, canonicalRealpath } = require('../path-guard');
+const { prepare, collect } = require('../test-cost/measure');
+const { workerCap } = require('../verify/slot');
+
+const DAY_MS = 86400000;
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+const NOTHING_RAN = 'test-run: nothing ran (exit 2).\n';
+const SAFE_WORD = /^[A-Za-z0-9_/.=:,+@%^-]+$/;
+
+function quoteWord(word) {
+  const w = String(word);
+  return SAFE_WORD.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`;
+}
+
+function dayOf(ms) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function toPosix(p) {
+  return String(p).replace(/\\/g, '/');
+}
+
+// The declaration, the root-relative test file list, the path-guard `exists`, and the two-day cost-log window.
+// `git(args)` runs git and returns stdout (throws on failure). `testFiles` is [] unless a declaration is in force.
+function gatherInputs({ root, git, fs: fsImpl = fs, commonDir, nowMs, readLines }) {
+  const testRuns = readTestRuns(root, { fs: fsImpl });
+  let testFiles = [];
+  if (testRuns.status === 'declared') {
+    let out = '';
+    try {
+      out = String(git(['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z']));
+    } catch (_err) {
+      out = '';
+    }
+    const globs = (testRuns.files || []).map((g) => globToRegExp(g));
+    testFiles = [...new Set(out.split('\0').filter(Boolean).map(toPosix))].filter((f) => globs.some((re) => re.test(f)));
+  }
+  const exists = (rel) => {
+    const t = lstatType(path.join(root, rel)).type;
+    if (t === 'file') return 'file';
+    return t === 'directory' ? 'dir' : null;
+  };
+  let costLines = null;
+  try {
+    costLines = readLines(commonDir, { from: dayOf(nowMs - 2 * DAY_MS), to: dayOf(nowMs) });
+  } catch (_err) {
+    costLines = null;
+  }
+  return { testRuns, testFiles, exists, costLines };
+}
+
+// The declared command the words match, classified: { entry, rest, scope, files, reason, lane }, or null.
+function planDeclared({ words, root, cwd, testRuns, testFiles, exists, costLines, nowMs }) {
+  if (!testRuns || testRuns.status !== 'declared') return null;
+  const entry = matchCommand(testRuns.commands, words);
+  if (!entry) return null;
+  const rest = words.slice(splitWords(entry.run).length);
+  let cwdRel = toPosix(path.relative(root, cwd));
+  if (cwdRel === '..' || cwdRel.startsWith('../') || path.isAbsolute(cwdRel)) cwdRel = '';
+  let result = classify({ words: rest, entry, testFiles, exists, cwdRel, root });
+  result = demoteSlow({ result, lines: costLines, nowMs });
+  return {
+    entry, rest, scope: result.scope, files: result.files, reason: result.reason, lane: laneOf(result.scope),
+  };
+}
+
+// With `via`: its text with {workers} filled, then the typed arguments after the declared `run`. Without: every typed word.
+function commandLine(entry, rest, bound) {
+  const tail = rest.map(quoteWord);
+  if (typeof entry.via === 'string' && entry.via !== '') {
+    return [entry.via.replaceAll('{workers}', String(bound)), ...tail].join(' ');
+  }
+  return [...splitWords(entry.run).map(quoteWord), ...tail].join(' ');
+}
+
+// A new env: the base plus HELD, the entry name, CT_TEST_WORKERS and every workerEnv name, each only when the base lacks it.
+function childEnv(baseEnv, { entryName, bound, workerEnv }) {
+  const env = { ...baseEnv };
+  const setDefault = (key, value) => {
+    if (env[key] === undefined) env[key] = value;
+  };
+  setDefault('CT_TEST_SUITE_SLOT_HELD', '1');
+  setDefault('CT_TEST_RUN_ENTRY', entryName);
+  setDefault('CT_TEST_WORKERS', String(bound));
+  for (const name of workerEnv || []) setDefault(name, String(bound));
+  return env;
+}
+
+function tryGit(git, args) {
+  try {
+    const out = String(git(args)).trim();
+    return out === '' ? null : out;
+  } catch (_err) {
+    return null;
+  }
+}
+
+// Starts `command` with inherited stdio and returns { code, spawnError, forwarded }; listeners are
+// registered before the start and always removed. Forwards SIGINT/SIGTERM/SIGHUP to the child.
+function runChild({ command, cwd, env, spawn, proc, onSpawnError }) {
+  return new Promise((resolve) => {
+    let forwarded = null;
+    let child = null;
+    const listeners = SIGNALS.map((sig) => {
+      const fn = () => {
+        forwarded = sig;
+        try { if (child) child.kill(sig); } catch (_err) { /* the child is already gone */ }
+      };
+      proc.on(sig, fn);
+      return [sig, fn];
+    });
+    const finish = (value) => {
+      for (const [sig, fn] of listeners) proc.removeListener(sig, fn);
+      resolve({ ...value, forwarded });
+    };
+    try {
+      child = spawn(command, { shell: true, stdio: 'inherit', cwd, env, windowsHide: true });
+    } catch (err) {
+      onSpawnError(err);
+      finish({ code: 127, spawnError: true });
+      return;
+    }
+    let done = false;
+    child.on('error', (err) => {
+      if (done) return;
+      done = true;
+      onSpawnError(err);
+      finish({ code: 127, spawnError: true });
+    });
+    child.on('exit', (code, signal) => {
+      if (done) return;
+      done = true;
+      let exitCode = code;
+      if (code === null || code === undefined) exitCode = 128 + (os.constants.signals[signal] || 0);
+      finish({ code: exitCode, spawnError: false, signal });
+    });
+  });
+}
+
+function notDeclaredLines(root, testRuns, words) {
+  if (testRuns && testRuns.status === 'invalid') {
+    const first = (testRuns.errors && testRuns.errors[0]) || 'unreadable';
+    return `test-run: testRuns in ${root}'s verify-scope.json is invalid — ${first}.\n${NOTHING_RAN}`;
+  }
+  const typed = words.join(' ').slice(0, 200);
+  return `test-run: \`${typed}\` is not a declared test command in ${root} (testRuns in its verify-scope.json).\n${NOTHING_RAN}`;
+}
+
+async function runTestPath({ words, deps }) {
+  const cwd = deps.cwd();
+  const env = deps.env;
+  const proc = deps.proc;
+  const fsImpl = deps.fs || fs;
+  const nowMs = deps.now();
+  const rootOut = tryGit(deps.git, ['rev-parse', '--show-toplevel']);
+  const root = rootOut === null ? null : canonicalRealpath(path.resolve(cwd, rootOut));
+  const commonOut = root === null ? null : tryGit(deps.git, ['rev-parse', '--git-common-dir']);
+  const commonDir = commonOut === null ? null : path.resolve(cwd, commonOut);
+  const command = words.join(' ');
+
+  const inputs = root === null
+    ? { testRuns: { status: 'no-declaration' }, testFiles: [], exists: () => null, costLines: null }
+    : gatherInputs({
+      root, git: deps.git, fs: fsImpl, commonDir, nowMs, readLines: deps.readLines,
+    });
+  const plan = root === null ? null : planDeclared({
+    words, root, cwd: canonicalRealpath(cwd), ...inputs, nowMs,
+  });
+
+  if (plan === null) {
+    deps.stdout(notDeclaredLines(root === null ? cwd : root, inputs.testRuns, words));
+    if (root !== null) {
+      deps.appendRunLine(commonDir, {
+        tool: 'test-run', event: 'answer', answer: 'not-declared', command,
+      }, { worktree: root, now: deps.now });
+    }
+    return 2;
+  }
+
+  // A parent already holds a slot: run the typed words as typed, no slot, no bound, no line.
+  if (env.CT_TEST_SUITE_SLOT_HELD === '1') {
+    const typed = words.map(quoteWord).join(' ');
+    const result = await runChild({
+      command: typed, cwd, env, spawn: deps.spawn, proc, onSpawnError: (err) => deps.stderr(`test-run: could not start the command — ${err.message}\n`),
+    });
+    return result.forwarded ? 128 + os.constants.signals[result.forwarded] : result.code;
+  }
+
+  if (plan.reason) deps.stderr(`${plan.reason}\n`);
+
+  const { slots, source } = deps.resolveSlots({ root });
+  const fileCount = plan.files.length;
+  const limit = deps.quickWaitMs;
+  const privateEnv = { ...env };
+  let held;
+  try {
+    held = deps.holdSlot({
+      lane: plan.lane,
+      slots,
+      source,
+      files: fileCount > 0 ? fileCount : null,
+      tool: 'test-run',
+      maxWaitMs: plan.lane === 'quick' ? limit : null,
+      env: privateEnv,
+      beforeRelease: () => {},
+      cores: deps.cores,
+      proc,
+      cwd,
+      log: (line) => deps.stderr(`${line}\n`),
+    });
+  } catch (err) {
+    deps.stderr(`test-run: ${err && err.message ? err.message : String(err)}\n`);
+    deps.stdout(NOTHING_RAN);
+    return 2;
+  }
+
+  let bound = workerCap(deps.cores, slots);
+  if (held && held.timedOut) {
+    deps.stderr(`test-run: quick lane full, started without a slot after ${Math.round(limit / 1000)} s.\n`);
+    deps.appendUnslotted({
+      dir: path.join(held.base, 'waits'),
+      lane: plan.lane,
+      limit,
+      files: fileCount > 0 ? fileCount : null,
+      pattern: false,
+      tool: 'test-run',
+      pid: proc.pid,
+      cwd,
+      queuedAtMs: nowMs,
+      waitedMs: held.waitedMs,
+      now: deps.now,
+      warn: (line) => deps.stderr(`${line}\n`),
+    });
+  } else if (held && privateEnv.CT_TEST_WORKERS !== undefined) {
+    const parsed = Number(privateEnv.CT_TEST_WORKERS);
+    if (Number.isInteger(parsed) && parsed >= 1) bound = parsed;
+  }
+
+  let code = 1;
+  const timesFile = path.join(os.tmpdir(), `ct-test-run-${proc.pid}-${deps.now()}.times`);
+  try {
+    const line = commandLine(plan.entry, plan.rest, bound);
+    const prepared = prepare(line, { timesFile });
+    const startMs = deps.now();
+    const result = await runChild({
+      command: prepared.command || line,
+      cwd,
+      env: childEnv(privateEnv, { entryName: 'test-run', bound, workerEnv: inputs.testRuns.workerEnv }),
+      spawn: deps.spawn,
+      proc,
+      onSpawnError: (err) => deps.stderr(`test-run: could not start the command — ${err.message}\n`),
+    });
+    const wallMs = deps.now() - startMs;
+    code = result.forwarded ? 128 + os.constants.signals[result.forwarded] : result.code;
+    const cost = collect(prepared, {
+      exitCode: result.signal ? null : result.code,
+      spawnError: result.spawnError,
+      readFile: (p) => fsImpl.readFileSync(p, 'utf8'),
+    });
+    const usable = cost && !cost.unavailable ? cost : null;
+    if (commonDir !== null) {
+      deps.appendRunLine(commonDir, {
+        tool: 'test-run',
+        event: 'run',
+        build: deps.build() ?? null,
+        command,
+        scope: plan.scope,
+        fileCount,
+        ...(plan.scope === 'quick' ? { files: plan.files } : {}),
+        lane: plan.lane,
+        workers: bound,
+        wallMs,
+        cpuUserMs: usable ? usable.cpuUserMs : null,
+        cpuSystemMs: usable ? usable.cpuSystemMs : null,
+        processStarts: null,
+        exitCode: code,
+        perFile: null,
+      }, { worktree: root, now: deps.now });
+    }
+  } finally {
+    try { fsImpl.rmSync(timesFile, { force: true }); } catch (_err) { /* best effort */ }
+    if (held) held.release();
+  }
+  return code;
+}
+
+module.exports = {
+  runTestPath, planDeclared, gatherInputs, commandLine, quoteWord, childEnv, NOTHING_RAN,
+};

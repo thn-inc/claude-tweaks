@@ -1,0 +1,385 @@
+'use strict';
+// The test path and its entry (#6629): plugin/bin/test-run.js against a fixture repository.
+// Every entry child gets slotEnv(dir, extra) (a private slot dir, HELD stripped, GIT_* neutral) and a
+// spawn timeout with SIGKILL, so a wait on a real machine-wide slot cannot hang the suite.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const cp = require('node:child_process');
+const { slotEnv } = require('../../helpers/suite-slot-env');
+const { cleanGitEnv } = require('../../helpers/git-fixtures');
+const { readLines } = require('../../../plugin/bin/lib/test-cost/log');
+const { workerCap } = require('../../../plugin/bin/lib/verify/slot');
+const { quoteWord, commandLine, childEnv, runTestPath } = require('../../../plugin/bin/lib/test-runs/path');
+const { realDeps } = require('../../../plugin/bin/test-run');
+
+const ROOT = path.resolve(__dirname, '..', '..', '..');
+const TEST_RUN = path.join(ROOT, 'plugin', 'bin', 'test-run.js');
+const LAUNCHER = path.join(ROOT, 'plugin', 'bin', 'ct-test-run');
+const POSIX = { skip: process.platform === 'win32' };
+const LETTERS = 'abcdefghij'.split('');
+const BOUND = workerCap(typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length, 1);
+
+const RUNNER = `'use strict';
+const fs = require('fs');
+const e = process.env;
+if (e.RUNNER_MARKER) fs.writeFileSync(e.RUNNER_MARKER, 'x');
+const env = {};
+for (const k of ['CT_TEST_SUITE_SLOT_HELD', 'CT_TEST_RUN_ENTRY', 'CT_TEST_WORKERS', 'FAKE_MAX_WORKERS']) env[k] = e[k] === undefined ? null : e[k];
+console.log(JSON.stringify({ argv: process.argv.slice(2), env }));
+if (e.RUNNER_SLEEP_MS) setTimeout(() => {}, Number(e.RUNNER_SLEEP_MS));
+process.exitCode = Number(e.FAKE_EXIT || 0);
+`;
+
+function git(root, args) {
+  return cp.execFileSync('git', args, { cwd: root, env: cleanGitEnv(), encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+function makeFixture() {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ct-test-run-')));
+  const root = path.join(dir, 'repo');
+  fs.mkdirSync(path.join(root, 'tests'), { recursive: true });
+  fs.mkdirSync(path.join(root, '.claude-tweaks'));
+  git(root, ['init', '-q']);
+  fs.writeFileSync(path.join(root, 'runner.js'), RUNNER);
+  fs.writeFileSync(path.join(root, 'tests', 'runner.js'), RUNNER);
+  for (const l of LETTERS) fs.writeFileSync(path.join(root, 'tests', `${l}.test.js`), '');
+  fs.writeFileSync(path.join(root, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({
+    checks: { tests: { api: 'node runner.js' } },
+    rules: [{ match: 'tests/**', suites: ['api'], static: true }],
+    testRuns: {
+      commands: [
+        { run: 'node runner.js' },
+        { run: 'node via-runner.js', via: 'node runner.js --workers {workers}' },
+      ],
+      files: ['tests/**/*.test.js'],
+      workerEnv: ['FAKE_MAX_WORKERS'],
+    },
+  }));
+  const slots = path.join(dir, 'slots');
+  return { dir, root, slots, commonDir: path.join(root, '.git'), marker: path.join(dir, 'marker') };
+}
+
+const envFor = (fx, extra = {}) => slotEnv(fx.slots, extra, cleanGitEnv());
+const costLines = (fx) => readLines(fx.commonDir, { from: '2000-01-01', to: '2999-12-31' });
+const runLines = (fx) => costLines(fx).filter((l) => l.event === 'run');
+const lastJson = (stdout) => JSON.parse(stdout.trimEnd().split('\n').pop());
+
+function enter(fx, words, { env = {}, cwd = fx.root, timeout = 20000 } = {}) {
+  return cp.spawnSync(process.execPath, [TEST_RUN, '--', ...words], {
+    cwd, env: envFor(fx, env), encoding: 'utf8', timeout, killSignal: 'SIGKILL', windowsHide: true,
+  });
+}
+
+// A live process whose pid a lock file can name.
+function holder() {
+  return cp.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+}
+
+function holdLane(fx, lane, pid) {
+  const dir = path.join(fx.slots, lane);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'slot-0.lock'), JSON.stringify({ pid, startedAt: new Date().toISOString(), cwd: fx.root }));
+}
+
+function sleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function waitFor(cond, ms = 10000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (cond()) return true;
+    sleep(50);
+  }
+  return cond();
+}
+
+// Async entry child with collected stderr, for the tests that signal it.
+function enterAsync(fx, words, env) {
+  const child = cp.spawn(process.execPath, [TEST_RUN, '--', ...words], {
+    cwd: fx.root, env: envFor(fx, env), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  const state = { stdout: '', stderr: '' };
+  child.stdout.on('data', (d) => { state.stdout += d; });
+  child.stderr.on('data', (d) => { state.stderr += d; });
+  state.closed = new Promise((resolve) => {
+    const timer = setTimeout(() => { child.kill('SIGKILL'); }, 20000);
+    child.on('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+  });
+  state.child = child;
+  return state;
+}
+
+// Waits (without blocking the event loop) until `cond()` holds.
+async function until(cond, ms = 10000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (cond()) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return cond();
+}
+
+function cleanup(fx, ...procs) {
+  for (const p of procs) { try { p.kill('SIGKILL'); } catch (_e) { /* gone */ } }
+  fs.rmSync(fx.dir, { recursive: true, force: true });
+}
+
+test('AC1.1: runs the command, passes exit code and output, appends one run line scope quick fileCount 1', () => {
+  const fx = makeFixture();
+  try {
+    const r = enter(fx, ['node', 'runner.js', 'tests/a.test.js'], { env: { FAKE_EXIT: '3' } });
+    assert.equal(r.status, 3, r.stderr);
+    const out = r.stdout.trimEnd().split('\n');
+    assert.equal(out.length, 1, 'nothing printed after the runner');
+    assert.deepEqual(JSON.parse(out[0]).argv, ['tests/a.test.js']);
+    const lines = runLines(fx);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].tool, 'test-run');
+    assert.equal(lines[0].scope, 'quick');
+    assert.equal(lines[0].fileCount, 1);
+    assert.deepEqual(lines[0].files, ['tests/a.test.js']);
+    assert.equal(lines[0].lane, 'quick');
+    assert.equal(lines[0].exitCode, 3);
+    assert.equal(lines[0].processStarts, null);
+    assert.equal(lines[0].perFile, null);
+  } finally { cleanup(fx); }
+});
+
+test('AC2.1: undeclared command starts no process, prints not-declared, exits 2, appends one answer line', () => {
+  const fx = makeFixture();
+  try {
+    const r = enter(fx, ['touch', fx.marker]);
+    assert.equal(r.status, 2);
+    assert.equal(
+      r.stdout,
+      `test-run: \`touch ${fx.marker}\` is not a declared test command in ${fx.root} (testRuns in its verify-scope.json).\ntest-run: nothing ran (exit 2).\n`,
+    );
+    assert.equal(fs.existsSync(fx.marker), false);
+    const lines = costLines(fx);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].event, 'answer');
+    assert.equal(lines[0].answer, 'not-declared');
+    assert.equal(lines[0].tool, 'test-run');
+  } finally { cleanup(fx); }
+});
+
+test('an invalid testRuns declaration answers with the invalid line first', () => {
+  const fx = makeFixture();
+  try {
+    fs.writeFileSync(path.join(fx.root, '.claude-tweaks', 'verify-scope.json'), JSON.stringify({ checks: { tests: { api: 'x' } }, rules: [{ match: 'a/**', suites: ['api'], static: true }], testRuns: { commands: 'nope' } }));
+    const r = enter(fx, ['node', 'runner.js']);
+    assert.equal(r.status, 2);
+    const lines = r.stdout.split('\n');
+    assert.ok(lines[0].startsWith(`test-run: testRuns in ${fx.root}'s verify-scope.json is invalid — `), lines[0]);
+    assert.equal(lines[1], 'test-run: nothing ran (exit 2).');
+  } finally { cleanup(fx); }
+});
+
+test('usage: no command exits 2 with the usage line on stderr and the nothing-ran line on stdout', () => {
+  const r = cp.spawnSync(process.execPath, [TEST_RUN, '--'], { encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL', windowsHide: true });
+  assert.equal(r.status, 2);
+  assert.equal(r.stderr, 'test-run: usage: ct-test-run -- <command...>\n');
+  assert.equal(r.stdout, 'test-run: nothing ran (exit 2).\n');
+});
+
+test('AC3.1: held slot runs as typed with no slot dir, no worker variables, no cost line', () => {
+  const fx = makeFixture();
+  try {
+    const r = enter(fx, ['node', 'runner.js', 'tests/a.test.js'], { env: { CT_TEST_SUITE_SLOT_HELD: '1' } });
+    assert.equal(r.status, 0, r.stderr);
+    const j = lastJson(r.stdout);
+    assert.equal(j.env.CT_TEST_SUITE_SLOT_HELD, '1');
+    assert.equal(j.env.CT_TEST_RUN_ENTRY, null);
+    assert.equal(j.env.FAKE_MAX_WORKERS, null);
+    assert.equal(j.env.CT_TEST_WORKERS, null);
+    assert.equal(fs.existsSync(fx.slots), false);
+    assert.deepEqual(costLines(fx), []);
+  } finally { cleanup(fx); }
+});
+
+test('AC4.1: a quick run behind a held quick lane starts unslotted after the injected limit and logs one unslotted line', POSIX, () => {
+  const fx = makeFixture();
+  const h = holder();
+  try {
+    holdLane(fx, 'quick', h.pid);
+    const r = enter(fx, ['node', 'runner.js', 'tests/a.test.js'], { env: { CT_TEST_RUN_QUICK_WAIT_MS: '200' } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /test-run: quick lane full, started without a slot after \d+ s\./);
+    const waits = fs.readdirSync(path.join(fx.slots, 'waits'))
+      .flatMap((n) => fs.readFileSync(path.join(fx.slots, 'waits', n), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)));
+    const unslotted = waits.filter((w) => w.event === 'unslotted');
+    assert.equal(unslotted.length, 1);
+    assert.equal(unslotted[0].lane, 'quick');
+    assert.equal(unslotted[0].tool, 'test-run');
+    assert.equal(unslotted[0].limit, 200);
+    // an unslotted quick run still sets HELD, entry and workers, and logs lane quick
+    const j = lastJson(r.stdout);
+    assert.equal(j.env.CT_TEST_SUITE_SLOT_HELD, '1');
+    assert.equal(j.env.CT_TEST_RUN_ENTRY, 'test-run');
+    assert.equal(j.env.CT_TEST_WORKERS, String(BOUND));
+    assert.equal(j.env.FAKE_MAX_WORKERS, String(BOUND));
+    const lines = runLines(fx);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].lane, 'quick');
+    assert.equal(lines[0].workers, BOUND);
+  } finally { cleanup(fx, h); }
+});
+
+test('AC4.2: a subset run behind a held subset lane is still waiting after the limit and printed exactly one wait line', POSIX, async () => {
+  const fx = makeFixture();
+  const h = holder();
+  try {
+    holdLane(fx, 'subset', h.pid);
+    const five = LETTERS.slice(0, 5).map((l) => `tests/${l}.test.js`);
+    const e = enterAsync(fx, ['node', 'runner.js', ...five], { CT_TEST_RUN_QUICK_WAIT_MS: '200', RUNNER_MARKER: fx.marker });
+    assert.ok(await until(() => /waiting for a test-suite slot/.test(e.stderr)), `no wait line: ${e.stderr}`);
+    await new Promise((r) => setTimeout(r, 1500));
+    e.child.kill('SIGKILL');
+    await e.closed;
+    assert.equal(e.stderr.split('\n').filter((l) => /waiting for a test-suite slot/.test(l)).length, 1);
+    assert.equal(fs.existsSync(fx.marker), false, 'the runner never started');
+    assert.deepEqual(runLines(fx), []);
+  } finally { cleanup(fx, h); }
+});
+
+test('a SIGTERM during a subset wait ends the entry promptly with no run line', POSIX, async () => {
+  const fx = makeFixture();
+  const h = holder();
+  try {
+    holdLane(fx, 'subset', h.pid);
+    const five = LETTERS.slice(0, 5).map((l) => `tests/${l}.test.js`);
+    const e = enterAsync(fx, ['node', 'runner.js', ...five], { RUNNER_MARKER: fx.marker });
+    assert.ok(await until(() => /waiting for a test-suite slot/.test(e.stderr)), `no wait line: ${e.stderr}`);
+    e.child.kill('SIGTERM');
+    const res = await e.closed;
+    assert.equal(res.signal, 'SIGTERM');
+    assert.equal(fs.existsSync(fx.marker), false);
+    assert.deepEqual(runLines(fx), []);
+  } finally { cleanup(fx, h); }
+});
+
+test('AC7.1: via is started with {workers} filled and typed args after it, workerEnv set to the same bound', () => {
+  const fx = makeFixture();
+  try {
+    const r = enter(fx, ['node', 'via-runner.js', 'tests/a.test.js']);
+    assert.equal(r.status, 0, r.stderr);
+    const j = lastJson(r.stdout);
+    assert.deepEqual(j.argv, ['--workers', String(BOUND), 'tests/a.test.js']);
+    assert.equal(j.env.FAKE_MAX_WORKERS, String(BOUND));
+    assert.equal(j.env.CT_TEST_WORKERS, String(BOUND));
+  } finally { cleanup(fx); }
+});
+
+test('AC8.1: the child sees CT_TEST_RUN_ENTRY=test-run', () => {
+  const fx = makeFixture();
+  try {
+    const r = enter(fx, ['node', 'runner.js', 'tests/a.test.js']);
+    const j = lastJson(r.stdout);
+    assert.equal(j.env.CT_TEST_RUN_ENTRY, 'test-run');
+    assert.equal(j.env.CT_TEST_SUITE_SLOT_HELD, '1');
+  } finally { cleanup(fx); }
+});
+
+test('a caller-set worker variable wins', () => {
+  const fx = makeFixture();
+  try {
+    const r = enter(fx, ['node', 'runner.js', 'tests/a.test.js'], { env: { FAKE_MAX_WORKERS: '7' } });
+    assert.equal(lastJson(r.stdout).env.FAKE_MAX_WORKERS, '7');
+  } finally { cleanup(fx); }
+});
+
+test('AC4.3: a SIGTERM to the entry forwards to the child, appends one run line with exit code 143, and leaves no slot-*.lock', POSIX, async () => {
+  const fx = makeFixture();
+  try {
+    const e = enterAsync(fx, ['node', 'runner.js', 'tests/a.test.js'], { RUNNER_MARKER: fx.marker, RUNNER_SLEEP_MS: '3000' });
+    assert.ok(await until(() => fs.existsSync(fx.marker)), 'the runner never started');
+    e.child.kill('SIGTERM');
+    const res = await e.closed;
+    assert.equal(res.code, 143, e.stderr);
+    const lines = runLines(fx);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].exitCode, 143);
+    const locks = fs.readdirSync(path.join(fx.slots, 'quick')).filter((n) => /^slot-.*\.lock$/.test(n));
+    assert.deepEqual(locks, []);
+  } finally { cleanup(fx); }
+});
+
+test('a throwing readLines fails open to quick', async () => {
+  const fx = makeFixture();
+  try {
+    const out = [];
+    const deps = {
+      ...realDeps,
+      cwd: () => fx.root,
+      env: envFor(fx),
+      git: (args) => git(fx.root, args),
+      readLines: () => { throw new Error('unreadable log'); },
+      spawn: (command, opts) => cp.spawn(command, { ...opts, stdio: 'ignore' }),
+      stdout: (t) => out.push(t),
+      stderr: (t) => out.push(t),
+    };
+    const code = await runTestPath({ words: ['node', 'runner.js', 'tests/a.test.js'], deps });
+    assert.equal(code, 0, out.join(''));
+    const lines = runLines(fx);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].scope, 'quick');
+    assert.equal(lines[0].lane, 'quick');
+  } finally { cleanup(fx); }
+});
+
+test('runs from a subdirectory', () => {
+  const fx = makeFixture();
+  try {
+    const r = enter(fx, ['node', 'runner.js', 'a.test.js'], { cwd: path.join(fx.root, 'tests') });
+    assert.equal(r.status, 0, r.stderr);
+    const lines = runLines(fx);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].scope, 'quick');
+    assert.deepEqual(lines[0].files, ['tests/a.test.js']);
+  } finally { cleanup(fx); }
+});
+
+test('quotes a path with a space', () => {
+  const fx = makeFixture();
+  try {
+    fs.writeFileSync(path.join(fx.root, 'tests', 'sp ace.test.js'), '');
+    const r = enter(fx, ['node', 'runner.js', 'tests/sp ace.test.js']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(lastJson(r.stdout).argv, ['tests/sp ace.test.js']);
+    assert.deepEqual(runLines(fx)[0].files, ['tests/sp ace.test.js']);
+  } finally { cleanup(fx); }
+});
+
+test('the reason line precedes the runner output', () => {
+  const fx = makeFixture();
+  try {
+    const r = enter(fx, ['node', 'runner.js', 'notatest']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stderr.startsWith('test-run: subset lane: notatest is not a test file of this repository (testRuns.files).\n'), r.stderr);
+    assert.equal(runLines(fx)[0].lane, 'subset');
+  } finally { cleanup(fx); }
+});
+
+test('quoteWord, commandLine and childEnv', () => {
+  assert.equal(quoteWord('tests/a.test.js'), 'tests/a.test.js');
+  assert.equal(quoteWord('a b'), "'a b'");
+  assert.equal(quoteWord("it's"), "'it'\\''s'");
+  assert.equal(commandLine({ run: 'node runner.js' }, ['a b', 'c'], 2), "node runner.js 'a b' c");
+  assert.equal(commandLine({ run: 'node x.js', via: 'node r.js -w {workers} --x {workers}' }, ['a'], 3), 'node r.js -w 3 --x 3 a');
+  const base = { CT_TEST_WORKERS: '9' };
+  const env = childEnv(base, { entryName: 'test-run', bound: 2, workerEnv: ['W'] });
+  assert.deepEqual(env, {
+    CT_TEST_WORKERS: '9', CT_TEST_SUITE_SLOT_HELD: '1', CT_TEST_RUN_ENTRY: 'test-run', W: '2',
+  });
+  assert.deepEqual(base, { CT_TEST_WORKERS: '9' }, 'the base is not mutated');
+});
+
+test('the launcher passes arguments through to test-run.js', POSIX, () => {
+  const r = cp.spawnSync('/bin/sh', [LAUNCHER], { encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL', windowsHide: true });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /test-run: usage: ct-test-run -- <command\.\.\.>/);
+});
