@@ -45,8 +45,10 @@
 // or silence is `interrupted` (reasons pause, engine-restart, silence); `reason` is null otherwise. Before the command,
 // `exit 0` runs under the same profile and the same rules: when that fails, `sandbox-exec` or the profile did (exit 71, a
 // profile it cannot parse), the command is not run and the result is `failed` with reason launch-error, a fault of the
-// setup. `output` is stdout and stderr in arrival order, at most `commandOutput` UTF-16 code units: all of it the
-// command's, or, when that was longer, `cut` is true, the first line says how much is kept and the rest is the end of it.
+// setup. `output` is at most `commandOutput` UTF-16 code units and leads with the failure blocks found in the whole
+// output (stdout and stderr in arrival order), then the totals lines, then as much of its end as fits (failing-output.js);
+// when none was found it is today's text: all of the output, or, when that was longer, the first line says how much is
+// kept and the rest is the end of it. `cut` is true when the whole output was longer than `commandOutput`.
 // What the engine has to say (the launch error, a signal that could not be sent, a pipe that did not close, a file or
 // directory that was not removed) is `detail`, null when there is nothing; it may carry text the child caused: untrusted.
 //
@@ -76,6 +78,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { isAncestorOrSelf, resolveTarget, lstatType, canonicalRealpath } = require('../path-guard');
 const { createTally } = require('./tally');
+const { createFailureCollector, composeFailingOutput } = require('./failing-output');
 const { engineDir: defaultEngineDir } = require('./lock');
 const { tokensDir: tokensFolder } = require('./paths');
 const { startRegistryProxy } = require('./registry-proxy');
@@ -783,11 +786,48 @@ function tailKeeper(limit) {
     },
     // A cut that left half of a surrogate pair at the start drops that half; the header counts what stays.
     result() {
-      if (total <= limit) return { cut: false, text: tail };
+      if (total <= limit) return { cut: false, text: tail, total };
       const header = (count) => `[cut: the last ${count} of ${total} characters]\n`;
       const rest = tail.slice(header(limit).length);
       const kept = /^[\uDC00-\uDFFF]/.test(rest) ? rest.slice(1) : rest;
-      return { cut: true, text: `${header(kept.length)}${kept}` };
+      return { cut: true, text: `${header(kept.length)}${kept}`, total };
+    },
+  };
+}
+
+// The failure collector as a help, not a fact: a throw from it or from the composer stops it, the output stays the keeper's
+// tail, and what happened is said (`fault`). A throw from a feed must not reach the supervisor, which would stop the child.
+function guardedCollector(limit) {
+  let live = true;
+  let collector = null;
+  const state = { fault: null };
+  const stop = (err) => {
+    live = false;
+    state.fault = describe(err);
+  };
+  try {
+    collector = createFailureCollector({ limit });
+  } catch (err) {
+    stop(err);
+  }
+  return {
+    state,
+    feed(chunk, stream) {
+      if (!live) return;
+      try {
+        collector.feed(chunk, stream);
+      } catch (err) {
+        stop(err);
+      }
+    },
+    compose(tail, total) {
+      if (!live) return null;
+      try {
+        return composeFailingOutput(collector.result(), { tail, total, limit });
+      } catch (err) {
+        stop(err);
+        return null;
+      }
     },
   };
 }
@@ -830,7 +870,7 @@ async function runSandboxed(args, own) {
       profile = profileFor(tmpDir, readPaths, opened);
     }
     // Runs one line under the profile, its process recorded while it is supervised.
-    const runLine = async (line, keeper) => {
+    const runLine = async (line, ...feeds) => {
       const made = [];
       const run = await supervise({
         file: SANDBOX_EXEC, args: ['-p', profile, '/bin/sh', '-c', line],
@@ -844,7 +884,8 @@ async function runSandboxed(args, own) {
             fs.closeSync(fd);
           }
         }),
-        onStdout: keeper.feed, onStderr: keeper.feed,
+        onStdout: (chunk) => feeds.forEach((f) => f.feed(chunk, 'stdout')),
+        onStderr: (chunk) => feeds.forEach((f) => f.feed(chunk, 'stderr')),
       }, own);
       // A process that was not seen to exit is the one the next engine has to find.
       for (const file of made) {
@@ -862,10 +903,11 @@ async function runSandboxed(args, own) {
     };
     const startUp = tailKeeper(STDERR_KEPT);
     const keeper = tailKeeper(commandOutput);
+    const collector = guardedCollector(commandOutput);
     let run = await runLine(NOTHING, startUp);
     if (run.cause === null && run.code === 0) {
       const { notes } = run;
-      run = await runLine(command, keeper);
+      run = await runLine(command, keeper, collector);
       // That run is over: what matters now is whether the command's own process was recorded.
       run.notes.unshift(...notes.filter((note) => note !== NO_START_TIME));
     } else if (run.cause === null) {
@@ -874,11 +916,15 @@ async function runSandboxed(args, own) {
       const detail = ['the sandbox could not be started', how, line && line.trim()].filter(Boolean).join(': ');
       run = { ...run, cause: launchError(detail), code: null, exitSignal: null };
     }
-    const { cut, text } = keeper.result();
+    const { cut, text, total } = keeper.result();
+    // The keeper's `[cut: …]` header is never reached: the composed tail is always shorter than the kept text. `?? text` is
+    // the no-block path (AC3), the tail byte for byte; it is also what a collector that threw leaves.
+    const output = collector.compose(text, total) ?? text;
+    if (collector.state.fault) run.notes.push(`the failing tests were not collected: ${collector.state.fault}`);
     const { cause } = run;
     result = {
       outcome: cause ? (cause.outcome === 'died' ? 'failed' : cause.outcome) : run.code === 0 ? 'passed' : 'failed',
-      reason: cause ? cause.reason : null, code: run.code ?? null, signal: run.exitSignal ?? null, output: text, cut,
+      reason: cause ? cause.reason : null, code: run.code ?? null, signal: run.exitSignal ?? null, output, cut,
       notes: [...(cause && cause.detail ? [cause.detail] : []), ...run.notes],
     };
   } catch (err) {
