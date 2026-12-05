@@ -12,11 +12,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { run } = require('../plugin/bin/pr-resume-line');
-const { composePrEarlyBody, composeResumeLine } = require('../plugin/bin/lib/flow/pr-body');
+const { composePrEarlyBody, composeResumeLine, formatResumeLine } = require('../plugin/bin/lib/flow/pr-body');
 
 const RUN = '2026-10-31T005940-record-4659';
 const DIR = `/repo/.claude-tweaks/pipelines/${RUN}`;
 const BODY = '/scratch/body.md';
+const REL = `.claude-tweaks/pipelines/${RUN}`;
 const RESUME = composeResumeLine({ runDir: DIR, target: '#4659', nextStep: 'review,polish,wrap-up' });
 
 function composed(extra = {}) {
@@ -44,7 +45,9 @@ const verdictOf = (deps) => JSON.parse(out(deps));
 const ARGS = ['--body-file', BODY, '--run-id', RUN];
 
 test('AC2.1: a Resume line containing ! yields resolve, never resume', () => {
-  const deps = fakeDeps({ [BODY]: composed({ runDir: '/repo/a!b/.claude-tweaks/pipelines/' + RUN }) });
+  // formatResumeLine writes the dir verbatim, so the body carries the hostile line as given.
+  const hostile = formatResumeLine({ runDir: '/repo/a!b/.claude-tweaks/pipelines/' + RUN, target: '#4659', nextStep: 'review' });
+  const deps = fakeDeps({ [BODY]: `### Resume\n\n${hostile}\n` });
   assert.equal(run(ARGS, deps), 0);
   assert.equal(out(deps), '{"resolve":"resume-line-shape","failure":null}\n');
   assert.equal('resume' in verdictOf(deps), false);
@@ -56,7 +59,7 @@ test('a composed body yields resume, runDir, target and steps', () => {
   const v = verdictOf(deps);
   assert.deepEqual(v, {
     resume: RESUME,
-    runDir: DIR, target: '#4659', steps: 'review,polish,wrap-up', failure: null,
+    runDir: REL, target: '#4659', steps: 'review,polish,wrap-up', failure: null,
   });
   assert.deepEqual(Object.keys(v), ['resume', 'runDir', 'target', 'steps', 'failure']);
 });
