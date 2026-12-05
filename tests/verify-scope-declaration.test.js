@@ -104,7 +104,9 @@ const SHARD_FACTS = {
   // A job's name is its key unless it sets `name:`, and the ci source matches the name.
   'a job keyed `test` with no name: override, run after a red shard but not after a cancel':
     /^ {2}test:\n {4}needs: shard\n {4}if: \$\{\{ !cancelled\(\) \}\}\n {4}runs-on: [^\n]+\n(?: {4}timeout-minutes: \d+\n)? {4}steps:\n/m,
-  'each shard runs npm test on its slice, keeping the exit code through tee': /^ {8}shell: bash\n {8}run: npm test --silent -- --shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\} \| tee "\$RUNNER_TEMP\/shard-\$\{\{ matrix\.shard \}\}\.tap"\n/m,
+  'each shard runs its slice inside the image, keeping the exit code through tee': /^ {8}shell: bash\n {8}run: node tools\/test-container\.js run -- --shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\} \| tee "\$RUNNER_TEMP\/shard-\$\{\{ matrix\.shard \}\}\.tap"\n/m,
+  'the shard jobs run on ubuntu-24.04-arm': /^ {4}name: shard \$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}\n {4}runs-on: ubuntu-24\.04-arm\n/m,
+  'the shards need build-image': /^ {4}needs: build-image\n/m,
   'shards do not cancel each other': /^ {6}fail-fast: false\n/m,
   'each shard uploads its log even when red': /^ {6}- uses: actions\/upload-artifact@v\d+\n {8}if: always\(\)\n {8}with:\n {10}name: shard-tap-\$\{\{ matrix\.shard \}\}\n/m,
   'test prints the merged log': /^ {8}run: node tools\/merge-shard-logs\.js --expect (\d+) "\$RUNNER_TEMP\/shards"\n/m,
@@ -139,10 +141,72 @@ test('the tests suite declares test.yml\'s test job as its CI source, and that j
   }
 });
 
+// #6645: the image is built once in `build-image` and shared through the Actions cache. The combined
+// `actions/cache@` cannot both look up (lookup-only saves nothing in its post-step) and save, so the
+// build job restores with lookup-only and saves with an explicit step after `docker save`.
+const jobSection = (text, key) => {
+  const m = new RegExp(`^ {2}${key}:\\n[\\s\\S]*?(?=^ {2}[\\w-]+:\\n|(?![\\s\\S]))`, 'm').exec(text);
+  assert.ok(m, `job ${key} not found`);
+  return m[0];
+};
+const stepsOf = (section) => section.split(/^ {6}- /m).slice(1);
+function assertCacheSteps(text) {
+  const build = jobSection(text, 'build-image');
+  const buildSteps = stepsOf(build);
+  const restore = buildSteps.find((s) => /uses: actions\/cache\/restore@v6\b/.test(s));
+  assert.ok(restore, 'build-image restores with actions/cache/restore@v6');
+  assert.match(restore, /^ {10}lookup-only: true$/m, 'the build job only looks the entry up');
+  assert.ok(restore.includes('key: test-image-${{ steps.hash.outputs.hash }}'), 'build restore key');
+  assert.match(restore, /^ {8}id: cache$/m);
+  const save = buildSteps.find((s) => /uses: actions\/cache\/save@v6\b/.test(s));
+  assert.ok(save, 'build-image saves with an explicit actions/cache/save@v6 step');
+  assert.ok(save.includes('key: test-image-${{ steps.hash.outputs.hash }}'), 'save uses the same key');
+  assert.ok(save.includes("if: steps.cache.outputs.cache-hit != 'true'"), 'save only on a restore miss');
+  const dockerSave = buildSteps.findIndex((s) => /\bdocker save\b/.test(s));
+  assert.ok(dockerSave >= 0, 'build-image runs docker save');
+  assert.ok(dockerSave < buildSteps.indexOf(save), 'the save step comes after docker save');
+  assert.doesNotMatch(build, /uses: actions\/cache@/, 'no combined actions/cache@ step in build-image');
+  const shardRestore = stepsOf(jobSection(text, 'shard')).find((s) => /uses: actions\/cache\/restore@v6\b/.test(s));
+  assert.ok(shardRestore, 'the shard restores with actions/cache/restore@v6');
+  assert.ok(shardRestore.includes('key: test-image-${{ needs.build-image.outputs.hash }}'), 'shard restore key');
+}
+
+test('the build-image job looks the image up, builds and saves it on a miss, and the shards restore it (#6645)', () => {
+  const workflow = readText(TEST_WORKFLOW);
+  assertCacheSteps(workflow);
+  const mutations = {
+    'lookup-only removed': (t) => t.replace(/^ {10}lookup-only: true\n/m, ''),
+    'save step removed': (t) => t.replace(/ {6}- name: Cache the image\n(?: {8,}[^\n]*\n)+/, ''),
+    'save made the combined action': (t) => t.replace('actions/cache/save@v6', 'actions/cache@v6'),
+    'save not guarded by the miss': (t) => t.replace(/ {8}if: steps\.cache\.outputs\.cache-hit != 'true'\n( {8}uses: actions\/cache\/save@v6\n)/, '$1'),
+    'save before docker save': (t) => t.replace(/\bdocker save\b/, 'echo save'),
+    'build key not the hash': (t) => t.replace('key: test-image-${{ steps.hash.outputs.hash }}', 'key: test-image'),
+    'shard restore removed': (t) => {
+      const i = t.indexOf('  shard:\n');
+      return t.slice(0, i) + t.slice(i).replace('actions/cache/restore@v6', 'actions/cache/other@v6');
+    },
+    'shard key not the build output': (t) => t.replace('key: test-image-${{ needs.build-image.outputs.hash }}', 'key: test-image'),
+  };
+  for (const [what, mutate] of Object.entries(mutations)) {
+    const doctored = mutate(workflow);
+    assert.notStrictEqual(doctored, workflow, `mutation changes nothing: ${what}`);
+    assert.throws(() => assertCacheSteps(doctored), undefined, what);
+  }
+});
+
+test('AC10.1: the changed workflow is still test.yml with a job keyed test and no name: override (#6645)', () => {
+  const workflow = readText(TEST_WORKFLOW);
+  assert.match(workflow, SHARD_FACTS['a job keyed `test` with no name: override, run after a red shard but not after a cancel']);
+  const r = readDeclaration(DECL);
+  assert.strictEqual(r.ok, true, JSON.stringify(r.errors));
+  assert.strictEqual(r.decl.ci.tests.workflow, 'test.yml');
+  assert.strictEqual(r.decl.ci.tests.job, 'test');
+});
+
 // #5319: a bare local `npm test` runs only the impact-selected files, so every caller that needs the whole
 // suite must say so (--shard, --record-durations or --full) or rely on CI being set. Scans the live workflows.
 const WORKFLOW_DIR = path.join(REPO_ROOT, '.github', 'workflows');
-const SUITE_RUN = /\bnpm test\b(?!:)|\bnode\s+\S*run-tests\.js/;
+const SUITE_RUN = /\bnpm test\b(?!:)|\bnode\s+\S*run-tests\.js|\bnode\s+\S*test-container\.js\s+run\b/;
 const TRACER_RUN = /\bnode\s+\S*test-impact\.js\s+trace\b/;
 const WHOLE_SUITE_FLAG = /--(shard|full|record-durations)\b/;
 function workflowSuiteLines() {

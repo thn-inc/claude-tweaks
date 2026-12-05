@@ -4,8 +4,10 @@
 # tracer) on every push and fails when it is red, so a second post-merge run here would only
 # repeat it.
 #
-# Each `shard` job runs one slice (`npm test -- --shard <i>/<n>`, partitioned by
-# tools/test-durations.json in tools/run-tests.js) and uploads its TAP output. The `test` job
+# Each `shard` job runs one slice (`node tools/test-container.js run -- --shard <i>/<n>`,
+# partitioned by tools/test-durations.json in tools/run-tests.js) inside the image built from
+# tools/test-container/, on an ARM runner, and uploads its TAP output. The `build-image` job
+# builds that image once per run and caches it by the content hash of that directory. The `test` job
 # then prints all slices as one suite log with one summary (tools/merge-shard-logs.js) and is red
 # when any shard was. It keeps the job name `test` because .claude-tweaks/verify-scope.json's
 # `ci` source takes the suite's verdict from that one job's log (plugin/skills/test/ci-source.md).
@@ -21,9 +23,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Builds the test image once for all shards; a cache hit builds nothing. The build compiles git
+  # from source, hence the room on a cold cache.
+  build-image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    outputs:
+      hash: ${{ steps.hash.outputs.hash }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: tools
+      - name: Hash the image definition
+        id: hash
+        run: echo "hash=$(node -e "console.log(require('./tools/test-container/image.js').contentHash('tools/test-container'))")" >> "$GITHUB_OUTPUT"
+      # lookup-only: learns whether the entry exists and downloads nothing. The combined
+      # actions/cache@ is not used: with lookup-only its post-step saves nothing.
+      - name: Look the image up in the cache
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/image.tar
+          key: test-image-${{ steps.hash.outputs.hash }}
+          lookup-only: true
+      - name: Build the image
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: docker build -t "$(node -e "console.log(require('./tools/test-container/image.js').ciTag(process.argv[1]))" "${{ steps.hash.outputs.hash }}")" tools/test-container
+      - name: Save the image to a file
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: docker save -o "$RUNNER_TEMP/image.tar" "$(node -e "console.log(require('./tools/test-container/image.js').ciTag(process.argv[1]))" "${{ steps.hash.outputs.hash }}")"
+      - name: Cache the image
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/image.tar
+          key: test-image-${{ steps.hash.outputs.hash }}
+
   shard:
     name: shard ${{ matrix.shard }}/${{ strategy.job-total }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
+    needs: build-image
     timeout-minutes: 15
     strategy:
       # Every shard runs to the end, so a red PR shows all of its failures, not one slice's.
@@ -47,19 +86,24 @@ jobs:
           # Full history: changelog-coverage and shipped-record tests walk
           # origin/main's history; a shallow clone makes those gates vacuous.
           fetch-depth: 0
-      - uses: actions/setup-node@v7
+      # The image holds zsh (the zsh cases, #4107 and #4768, no longer skip) and everything else the
+      # tests need; the runner's own Node (22, newer than the 18 the repo needs) runs
+      # tools/test-container.js. A cache miss loads nothing, and `run` then builds the image itself.
+      - name: Restore the test image
+        id: cache
+        uses: actions/cache/restore@v6
         with:
-          node-version: 20
-      # ubuntu-latest ships no zsh, and the zsh cases (the zsh-only word-split
-      # defect in wrap-up-closing-records-array-fill.test.js, #4107) skip
-      # when it is absent from PATH. The image's package index usually has zsh,
-      # so the slow `apt-get update` runs only when the first install fails.
-      - run: sudo apt-get install -y --no-install-recommends zsh || (sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh)
-      # No npm install step: the plugin ships zero npm deps, and node --test is built in.
-      # `shell: bash` runs with pipefail, so the suite's exit code survives the tee.
+          path: ${{ runner.temp }}/image.tar
+          key: test-image-${{ needs.build-image.outputs.hash }}
+      # Gives the image the tag `run` looks for, so it builds nothing.
+      - name: Load the test image
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: docker load -i "$RUNNER_TEMP/image.tar"
+      # `shell: bash` runs with pipefail, so the suite's exit code survives the tee. `run` writes only
+      # the runner's own output to standard output; its image lines go to standard error.
       - name: Run this shard of the suite
         shell: bash
-        run: npm test --silent -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} | tee "$RUNNER_TEMP/shard-${{ matrix.shard }}.tap"
+        run: node tools/test-container.js run -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} | tee "$RUNNER_TEMP/shard-${{ matrix.shard }}.tap"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
