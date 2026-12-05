@@ -53,6 +53,7 @@ const issuesMod = require('./issues');
 const { LABELS } = require('../issues/record-vocabulary');
 const build = require('./build');
 const { runTest } = require('./test-step');
+const baseTest = require('./base-test');
 const shapes = require('./shapes');
 const tries = require('./tries');
 const judgeTry = require('./judge-try');
@@ -70,7 +71,7 @@ const { codeSpan } = require('./files'); // a file name in a question: GitHub li
 const merge = require('./merge');
 const answers = require('./answers');
 
-const { collapse, faultText } = require('./files');
+const { collapse, faultText, engineVersion } = require('./files');
 const findings = require('./findings');
 const { readStep, replyText, runReview } = require('./review');
 const { redactOrWithhold } = require('../walkthrough/redact');
@@ -124,7 +125,7 @@ function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard,
     put(s, { engine: null });
     throw new SetupFault(`the trip back to build could not be prepared: ${messageOf(err)}`, where);
   }
-  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
+  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...(cp.baseRed ? { baseRed: null } : {}), ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
   s.say(`${stepColumn(where)}${reason} → back to build${resetTrips ? ', the trip count starts again' : ` (trip ${trips} of ${s.proc.roundTrips})`}`);
   return null;
 }
@@ -522,17 +523,64 @@ async function commitDone(s, cp, r, began) {
 
 // ---- Test ----
 
+// The item's branch, merged with the default branch and pushed, is the commit to test: the branch's base is that merge's second
+// parent, the one commit a fix on main reaches the item by (#6572). Recorded in one write; no event, the pass goes on testing.
+function takeUpdate(s, cp, commit) {
+  const base = workspace.secondParent({ ...at(s), commit });
+  workspace.setBaseRef({ ...at(s), base });
+  put(s, { commit, base, pushed: true, startTree: workspace.headTree(at(s)), baseRed: null, updating: null });
+  s.say(`test · affected      main moved: ${cp.branch} brought up to date at ${commit.slice(0, 7)}; tested again, no trip counted`);
+}
+
+// After a red base the item waited on setup. The next pass brings the branch up to date with the default branch first, so a fix
+// that landed there reaches the item before it is tested again (#6572). -> null: go on testing (read the checkpoint again);
+// { end }: the pass ends with `end` as its answer (a wait, a fault or a conflict's trip back).
+async function updateFromMain(s, cp) {
+  if (typeof cp.updating === 'string') {
+    // a kill after `beforePush` recorded the merge: the branch's head says whether its push went out
+    const head = pulls.branchHead(s.github, s.slug, cp.branch);
+    if (head === cp.updating) {
+      ensureCopy(s, { ...cp, commit: head, pushed: true });
+      takeUpdate(s, cp, head);
+      return null;
+    }
+    if (head !== cp.commit) return { end: waitSetup(s, `the branch ${cp.branch} moved on GitHub while the engine brought it up to date, and not by the engine`, AFFECTED, { replace: true }) };
+    put(s, { updating: null });
+    cp = { ...cp, updating: null };
+  }
+  // a base run a kill cut off leaves the copy detached at the base, and a kill after the merge an unpushed merge at HEAD
+  ensureCopy(s, cp);
+  const r = workspace.updateFromBase({ ...at(s), branch: cp.branch, baseRef: s.github.defaultBranch(s.slug), beforePush: (c) => put(s, { updating: c }) });
+  if (r.state === 'current') { put(s, { updating: null }); return null; }
+  if (r.state === 'conflict') {
+    put(s, { baseRed: null }); // conflictTrip's third-trip hold leaves baseRed set (hold clears nothing); tripBack alone clears it
+    return { end: merge.conflictTrip(s, checkpoint.readCheckpoint(s.itemDir), { files: r.files, where: AFFECTED, tripBack, materialOf }) };
+  }
+  // `replace`: these waits and the red base's share the item's setup scope; each names its own state, never the open one's (#6572)
+  if (r.pushed !== true) return { end: waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, AFFECTED, { suffix: PUSH_REFUSED_SUFFIX, replace: true }) };
+  takeUpdate(s, cp, r.commit);
+  return null;
+}
+
 async function testPhase(s, cp) {
   const admitted = checkpoint.readAdmit(s.itemDir);
   const held = await accountFor(s, cp, AFFECTED);
   if (held) return held;
+  if (cp.baseRed) {
+    // a pause or a restart asked while the item waited on a red base: no fetch, merge or push
+    if (await stopped(s.signal)) return interruptedEnd(s);
+    const up = await updateFromMain(s, cp);
+    if (up) return up.end;
+    cp = checkpoint.readCheckpoint(s.itemDir);
+  }
   ensureCopy(s, cp);
   const tree = workspace.headTree(at(s));
   if (await stopped(s.signal)) return interruptedEnd(s);
   const began = s.now();
   put(s, { ...running(s), worker: null });
+  const testCtx = { ...at(s), dir: s.dir, itemDir: s.itemDir, outDir: s.outDir, proc: s.proc, projectCard: admitted.projectCard };
   const r = await runTest({
-    ctx: { ...at(s), dir: s.dir, itemDir: s.itemDir, outDir: s.outDir, proc: s.proc, projectCard: admitted.projectCard },
+    ctx: testCtx,
     tree, signal: s.signal, runTestCommand: s.deps.runTestCommand,
     runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages,
   });
@@ -545,18 +593,51 @@ async function testPhase(s, cp) {
     if (r.treeMoved) return faulted(s, 'tree-moved', `${s.where}: ${r.detail || 'HEAD or the index moved while the test command ran; the committed tree is not what was tested'}, and the item stays at its checkpoint`);
     return waitSetup(s, r.detail || 'the test command could not be run', AFFECTED);
   }
-  if (stop || r.outcome === 'interrupted') {
-    const reason = stop ? stopReason(s.signal) : r.reason;
+  const interruptedMove = (reason) => {
     const silent = reason === 'silence';
     const silences = (cp.restarts.silences || 0) + (silent ? 1 : 0);
     mv(s, { engine: null, restarts: silent ? { ...cp.restarts, silences } : cp.restarts }, { kind: 'interrupted', ...base, reason });
     if (!silent) { s.say(`test · affected      stopped (${reason})`); return { end: 'interrupted', reason }; }
     return silences >= 2 ? silenceFault(s, checkpoint.readCheckpoint(s.itemDir), AFFECTED) : null;
-  }
+  };
+  if (stop || r.outcome === 'interrupted') return interruptedMove(stop ? stopReason(s.signal) : r.reason);
   if (r.outcome === 'failed') {
-    return tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output }), added: [] });
+    const trip = () => tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output }), added: [] });
+    // a checkpoint admitted before `base` was recorded has none to compare against: it takes the trip it took before #6572
+    if (typeof cp.base !== 'string') return trip();
+    // the item's tests failed: the same command on the base says whether the failure is the item's or the setup's (#6572)
+    const command = baseTest.baselineCommand(admitted.projectCard);
+    let c;
+    try {
+      c = await baseTest.compareWithBase(s, cp, { tree, command, version: engineVersion(), testCtx, runTestCommand: s.deps.runTestCommand, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages });
+    } catch (err) {
+      // `engine` is cleared before the throw reaches failure(), or the next process counts a restart that never was; the
+      // comparison's own error is the one that surfaces, never a failed clear
+      try { put(s, { engine: null }); } catch { /* the error below is the one that matters */ }
+      throw err;
+    }
+    if (c.verdict === 'green') return trip();
+    if (c.verdict === 'interrupted') return interruptedMove(c.reason);
+    if (c.verdict === 'setup') {
+      // the moves the item run's own setup fault makes: a stop is the stop, a moved tree is the tree-moved fault
+      if (await stopped(s.signal)) return interruptedMove(stopReason(s.signal));
+      put(s, { engine: null });
+      if (c.treeMoved) return faulted(s, 'tree-moved', `${s.where}: HEAD or the index moved while the test command ran on the base; the item stays at its checkpoint`);
+      return waitSetup(s, c.detail, AFFECTED);
+    }
+    // the Test ends here as a pass does: its restarts and silences start again, so retries days apart are never counted together
+    put(s, { engine: null, baseRed: { base: cp.base, command }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']) });
+    // the verdict leads, the paths follow it and the failing lines come last in the suffix, which the event never cuts: the printed
+    // line's 300 cut then takes failing-line tails, never the paths the person acts on; the command is in baseRed and on the card
+    const text = `the base ${cp.base.slice(0, 7)} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted`;
+    const failing = ` · failing: ${c.lines.join('; ') || 'no failing test line in its output'}`;
+    // the output file is this item's and written only by a run; a verdict read from the cache (shared by every item of the engine folder) has none here
+    const suffix = c.ran
+      ? ` · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again${failing}`
+      : ` · this verdict came from ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again${failing}`;
+    return waitSetup(s, text, AFFECTED, { suffix, replace: true });
   }
-  mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']) }, { kind: 'finished', ...base, outcome: 'passed', ms });
+  mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}) }, { kind: 'finished', ...base, outcome: 'passed', ms });
   s.say(`test · affected      passed · ${minutes(ms)}`);
   return null;
 }

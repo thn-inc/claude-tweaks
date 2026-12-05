@@ -370,6 +370,26 @@ function restoreTree({ exec = defaultRun, github, workDir, tree }) {
   return { clearedLock };
 }
 
+// Put the working copy at `commit`, detached, tracked files and index with it (a base run's checkout; the branch is untouched).
+function detachAt({ exec = defaultRun, github, workDir, commit }) {
+  checkHex('commit', commit);
+  assertNoNestedRepo({ exec, github, workDir });
+  clearIndexLock(workDir);
+  gitIn(workDir, exec, github).must(['checkout', '-f', '--detach', commit]);
+}
+
+// Point refs/engine/base at `base`.
+function setBaseRef({ exec = defaultRun, github, workDir, base }) {
+  checkHex('base', base);
+  gitIn(workDir, exec, github).must(['update-ref', BASE_REF, base]);
+}
+
+// -> the id of a merge commit's second parent
+function secondParent({ exec = defaultRun, github, workDir, commit }) {
+  checkHex('commit', commit);
+  return gitIn(workDir, exec, github).out(['rev-parse', '--verify', `${commit}^2`]);
+}
+
 // -> { pushed: true } | { pushed: false, code: 'push-failed', detail }
 function push({ exec = defaultRun, github, workDir, branch }) {
   checkBranch(branch);
@@ -714,4 +734,5 @@ function pushRevert({ exec = defaultRun, github, workDir, branch }) {
 module.exports = {
   WorkspaceError, ENGINE_IDENTITY, hardenedGit, BASE_REF, nextRun, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
   commitAndPush, push, updateFromBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy, keepBuildStreams,
+  detachAt, setBaseRef, secondParent,
 };

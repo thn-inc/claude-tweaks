@@ -4,6 +4,7 @@ merge-grants-from: 2026-12-15 # a grant to merge put on before this day is asked
 tests:
   # install: pnpm install --frozen-lockfile  # optional: run before affected, in a registry-only sandbox; this repository has no dependencies
   affected: npm test          # runs only the tests the change affects
+  # baseline: npm test -- --full   # optional: what the Test step runs on the base when the item's tests fail
   full: ci                    # the whole proof runs once, in CI
 ci:
   workflow: test.yml
