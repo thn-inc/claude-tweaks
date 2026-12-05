@@ -289,3 +289,10 @@ test('a rejected repo string throws before any call', () => {
     assert.throws(() => readHeadRunsRest({ getter: plainGetter(), run, sha: f.head, repo }), /not an owner\/name/);
   }
 });
+
+test('a pull answer with no state string throws, never reads as a state', () => {
+  const f = FIXTURES.finished;
+  for (const body of [{ head: { sha: f.head } }, { state: null, head: { sha: f.head } }, { state: 3 }]) {
+    assert.throws(() => readPullRest({ getter: plainGetter(), run: () => JSON.stringify(body), pr: f.pr }), /no state/);
+  }
+});

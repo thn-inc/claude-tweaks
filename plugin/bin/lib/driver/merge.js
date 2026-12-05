@@ -25,6 +25,7 @@ const {
 const { reduceDetail, canonicalWorktreePath, apiTarget } = require('./settle');
 const { confirmFromFile } = require('../dispatch/merge-verdict');
 const { classifyRollup, normalizeEntry, headCommittedAtArgs } = require('../pr-checks/classify');
+const { explicitRepoGhHost } = require('../repo-resolve');
 const { conditionalGetter } = require('../gh-cache/conditional-get');
 const { splitRepo, readPullRest, readRollupRest, readHeadRunsRest } = require('../gh-cache/pr-state');
 const { ensureLabelPayload } = require('../issues/labels');
@@ -561,9 +562,7 @@ function markReady(s) {
 // ---- The merge-verification gate: pr-first-merge.md Step 2.5, `merge-when-green` and `wait`
 // columns only (the `off` column is not ported; readLever runs `off` as `wait`). ----
 
-// `createdAt` bounds the PR-event settle window's start (#3468); a read without it is still usable: the
-// window stays pending (classify.js fails closed on an unparseable anchor), it is never a stop.
-// The gate's own read (gateReads) is REST through the conditional cache (#6658), in these fields' shape.
+// The `wait` row's re-read (the gate's own read, gateReads, is REST through the conditional cache, #6658).
 // `mergeable` rides on the re-read too (AC6: conflicting "on any read"), beyond the prose's three fields.
 const REREAD_FIELDS = 'state,mergeStateStatus,mergeable,headRefOid';
 // The ready-run.js states classify reads; `read-failed`, and any state not named here, is a read failure.
@@ -604,13 +603,19 @@ function parseJson(raw) {
 function ghRest(s) {
   if (s.ghRest) return s.ghRest;
   const { ctx, deps } = s;
-  const { host } = splitRepo(ctx.repo);
+  // A bare owner/name reaches the default host, but `gh api` carries no --repo, so ghOptions would give it the
+  // spawn cwd's origin host: name the host when that differs (null when GH_HOST is exported or the cwd already
+  // reaches github.com). The runner spawns in the process cwd, which deps.cwd() is.
+  const host = splitRepo(ctx.repo).host || explicitRepoGhHost({ host: null }, typeof deps.cwd === 'function' ? deps.cwd() : process.cwd(),
+    { env: deps.env, ...(deps.ghHostDeps || {}) });
   const run = host ? (args) => deps.gh([args[0], '--hostname', host, ...args.slice(1)]) : (args) => deps.gh(args);
   const getter = deps.ghCache || conditionalGetter({ cwd: ctx.mainCheckout, env: deps.env, repo: ctx.repo });
   s.ghRest = { getter, run, repo: ctx.repo };
   return s.ghRest;
 }
 
+// `createdAt` bounds the PR-event settle window's start (#3468); a read without it is still usable: the
+// window stays pending (classify.js fails closed on an unparseable anchor), it is never a stop.
 function gateReads(s, word) {
   const { ctx, deps } = s;
   const fail = (detail) => ({ stop: word, detail });

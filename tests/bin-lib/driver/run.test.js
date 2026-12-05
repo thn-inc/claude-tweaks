@@ -8153,6 +8153,7 @@ function mergeHarness(over = {}) {
       judgments: async () => ({ mergeCheck: { verdict: 'auto-merge' }, acceptance: { completed: true } }),
       // A plain getter: one `gh api <path>` per REST read, never the machine cache.
       ghCache: conditionalGetter({ repo: 'o/r', env: {}, dir: null }),
+      ghHostDeps: { remoteUrl: () => 'git@github.com:o/r.git' },
       ...(over.deps || {}),
     },
     script: [

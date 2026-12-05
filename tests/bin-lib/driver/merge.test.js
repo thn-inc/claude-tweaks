@@ -94,11 +94,10 @@ function modelReply(value) {
 // The gate's first read is REST (#6658): the pull, then its check runs and commit statuses, then the head's
 // workflow runs. The `wait` row's re-read stays a `gh pr view` of REREAD_FIELDS.
 const PULL_PATH = 'repos/o/r/pulls/9';
-const sha40 = (sha) => `${sha}`;
 const checkRunsPath = (sha) => `repos/o/r/commits/${sha}/check-runs?per_page=100`;
 const statusPath = (sha) => `repos/o/r/commits/${sha}/status?per_page=100`;
 const runsPath = (sha) => `repos/o/r/actions/runs?head_sha=${sha}&per_page=100`;
-const CHECK_RUNS_PATH = checkRunsPath(sha40('a'.repeat(40)));
+const CHECK_RUNS_PATH = checkRunsPath('a'.repeat(40));
 const STATUS_PATH = statusPath('a'.repeat(40));
 const RUNS_PATH = runsPath('a'.repeat(40));
 // The remote branch delete: the one `gh api` call that is not a gate read.
@@ -143,7 +142,7 @@ const worktreeListing = (f) => `worktree ${f.main}\nHEAD ${'1'.repeat(40)}\nbran
 const lower = (v) => (typeof v === 'string' ? v.toLowerCase() : v);
 function restPull(v) {
   return {
-    state: v.state === 'OPEN' ? 'open' : 'closed',
+    state: v.state === undefined ? undefined : v.state === 'OPEN' ? 'open' : 'closed',
     merged: v.state === 'MERGED',
     mergeable: v.mergeable === 'MERGEABLE' ? true : v.mergeable === 'CONFLICTING' ? false : null,
     mergeable_state: lower(v.mergeStateStatus),
@@ -420,6 +419,8 @@ function mergeHarness(over = {}) {
     // The gate's REST reads go through a getter; a plain one sends one `gh api <path>` per read and never
     // touches the machine cache. A test of the cache itself passes its own as deps.ghCache.
     ghCache: conditionalGetter({ repo: 'o/r', env: {}, dir: null }),
+    // The spawn cwd's origin, as the host lookup reads it: github.com, so a bare repo sends no --hostname.
+    ghHostDeps: { remoteUrl: () => 'git@github.com:o/r.git' },
     ...(over.deps || {}),
   };
   for (const k of Object.keys(deps)) if (deps[k] === undefined) delete deps[k];
@@ -1117,6 +1118,7 @@ test('AC5.1–AC5.6: red, draft-skip and read failures never merge', async () =>
     ['state read throws', { prState: new Error('HTTP 502') }],
     ['state read unparseable', { prState: 'not json' }],
     ['state read without a rollup list', { prState: { statusCheckRollup: null } }],
+    ['state read without a state', { prState: { state: undefined } }],
     ['state read without headRefOid', { prState: { headRefOid: null } }],
     ['run list throws', { runs: new Error('HTTP 502') }],
     ['run list not an array', { runs: '{"runs":[]}' }],
@@ -3881,4 +3883,30 @@ test('#6658: a repo string the readers refuse is a state-read stop, not a call',
   const r = await merge({ ...CTX, repo: 'o/r;x' }, h.deps);
   assert.equal(r.reason, 'state-read-failed');
   assert.ok(!h.calls.some((c) => c.kind === 'gh' && c.args[0] === 'api'));
+});
+
+// A bare ctx.repo reaches the default host; `gh api` carries no --repo, so ghOptions would hand it the spawn
+// cwd's origin host. merge.js names the host itself when that origin is not the default host.
+async function bareRepoApiArgs(env, remoteUrl) {
+  const h = watchHarness({ verification: WAIT, prState: seq(PENDING, { statusCheckRollup: [FAILING_CHECK] }), deps: { env, ghHostDeps: { remoteUrl } } });
+  await merge(CTX, h.deps);
+  return h.calls.filter((c) => restKind(c)).map((c) => c.args);
+}
+
+test('#6658: a bare ctx.repo whose spawn cwd origin is a GHE host and no GH_HOST sends --hostname github.com on every REST read', async () => {
+  const argv = await bareRepoApiArgs({ HARNESS: '1' }, () => 'https://acme.ghe.com/o/r.git');
+  assert.ok(argv.length >= 8);
+  assert.ok(argv.every((a) => a[0] === 'api' && a[1] === '--hostname' && a[2] === 'github.com'), JSON.stringify(argv[0]));
+});
+
+test('#6658: a bare ctx.repo under an exported GH_HOST sends no --hostname', async () => {
+  const argv = await bareRepoApiArgs({ HARNESS: '1', GH_HOST: 'acme.ghe.com' }, () => 'https://acme.ghe.com/o/r.git');
+  assert.ok(argv.length >= 8);
+  assert.ok(argv.every((a) => !a.includes('--hostname') && a[0] === 'api'), JSON.stringify(argv[0]));
+});
+
+test('#6658: a bare ctx.repo with the cwd on github.com and no GH_HOST sends the plain argv', async () => {
+  const argv = await bareRepoApiArgs({ HARNESS: '1' }, () => 'git@github.com:o/r.git');
+  assert.ok(argv.length >= 8);
+  assert.ok(argv.every((a) => a.length === 2 && a[0] === 'api' && /^repos\/o\/r\//.test(a[1])), JSON.stringify(argv[0]));
 });

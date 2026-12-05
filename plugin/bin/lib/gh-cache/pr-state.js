@@ -64,6 +64,7 @@ const upper = (v) => String(v || '').toUpperCase();
 function readPullRest({ getter, run, pr, repo }) {
   if (!Number.isInteger(pr) || pr <= 0) throw new Error(`PR number must be a positive integer, got: ${String(pr).slice(0, 80)}`);
   const p = readObject(getter, run, `${repoBase(repo)}/pulls/${pr}`);
+  if (typeof p.state !== 'string') throw new Error(`pulls/${pr}: no state`);
   return {
     state: p.merged === true ? 'MERGED' : upper(p.state),
     mergeStateStatus: upper(p.mergeable_state || 'unknown'),
