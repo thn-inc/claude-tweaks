@@ -269,6 +269,23 @@ test('an entry still oversize without command, files and perFile is not written'
   assert.deepEqual(r, { written: false, reason: 'oversize' });
 });
 
+test('an oversize line that fits once command is null keeps files and perFile', () => {
+  const extras = { scope: 'quick', files: ['tests/a.test.js', 'tests/b.test.js'], perFile: { a: 1 }, lane: 'quick' };
+  const full = lineBytes({ command: 'x'.repeat(300), ...extras }, '');
+  const { dir, logDir } = tmpCommon();
+  const r = appendRunLine(dir, entry({ command: 'x'.repeat(300), ...extras }), { now: NOW, worktree: 'w'.repeat(MAX_LINE_BYTES - full) });
+  assert.deepEqual(r, { written: true });
+  const text = fs.readFileSync(path.join(logDir, '2026-12-05.jsonl'), 'utf8');
+  const obj = JSON.parse(text);
+  assert.equal(obj.command, null);
+  assert.deepEqual(obj.files, extras.files);
+  assert.deepEqual(obj.perFile, extras.perFile);
+  assert.ok(Buffer.byteLength(text) < 4096);
+});
+
+// runEntryFor: the entry a verify check owes (#6627).
+const CHECK = { name: 'tests', command: 'npm test', exitCode: 0, durationMs: 1000, cost: { cpuUserMs: 700, cpuSystemMs: 30 } };
+
 test('runEntryFor spreads extra fields after the fixed ones; null extra changes nothing', () => {
   const base = runEntryFor(CHECK);
   assert.deepEqual(runEntryFor(CHECK, null), base);
@@ -277,9 +294,6 @@ test('runEntryFor spreads extra fields after the fixed ones; null extra changes 
   assert.deepEqual(Object.keys(e), [...Object.keys(base), 'scope', 'lane']);
   assert.equal(e.scope, 'full');
 });
-
-// runEntryFor: the entry a verify check owes (#6627).
-const CHECK = { name: 'tests', command: 'npm test', exitCode: 0, durationMs: 1000, cost: { cpuUserMs: 700, cpuSystemMs: 30 } };
 
 test('runEntryFor: a non-CI check\'s wallMs is its durationMs plus every attempt\'s, exactly', () => {
   const e = runEntryFor({

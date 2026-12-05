@@ -125,6 +125,22 @@ test('holdSlot tool names the wait line and the wait log', () => {
   assert.strictEqual(queued.tool, 'test-run');
 });
 
+test('holdSlot timedOut carries the queue time the queued line stamped (#6629)', () => {
+  const dir = tmp();
+  plantHolder(path.join(dir, 'subset'));
+  const c = clock();
+  // every read of the clock moves it, so the entry time and the queue time differ
+  let reads = 0;
+  const now = () => { reads += 1; return c.now() + reads * 7; };
+  const { opts } = holdOpts(dir, { maxWaitMs: 2000, now, sleep: c.sleep });
+  const h = holdSlot(opts);
+  assert.strictEqual(h.timedOut, true);
+  const waits = path.join(dir, 'waits');
+  const lines = fs.readdirSync(waits).flatMap((f) => fs.readFileSync(path.join(waits, f), 'utf8').trim().split('\n')).map((l) => JSON.parse(l));
+  const queued = lines.find((l) => l.event === 'queued');
+  assert.strictEqual(new Date(h.queuedAtMs).toISOString(), queued.queuedAt);
+});
+
 test('holdSlot defaults keep the verify.js label and tool', () => {
   const dir = tmp();
   const lock = plantHolder(path.join(dir, 'subset'));
@@ -145,14 +161,14 @@ test('appendUnslotted writes one v1 unslotted line', () => {
   const atMs = queuedAtMs + 20000;
   appendUnslotted({
     dir, lane: 'quick', limit: 1, files: 3, pattern: false, tool: 'test-run', pid: ME, cwd: '/me',
-    queuedAtMs, waitedMs: 20000, now: () => atMs, warn: () => {},
+    maxWaitMs: 20000, queuedAtMs, waitedMs: 20000, now: () => atMs, warn: () => {},
   });
   const file = path.join(dir, '2026-12-05.jsonl');
   const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
   assert.strictEqual(lines.length, 1);
   assert.deepStrictEqual(JSON.parse(lines[0]), {
     v: 1, event: 'unslotted', at: new Date(atMs).toISOString(), queuedAt: new Date(queuedAtMs).toISOString(),
-    waitedMs: 20000, lane: 'quick', limit: 1, files: 3, pattern: false, tool: 'test-run', pid: ME, cwd: '/me',
+    waitedMs: 20000, lane: 'quick', limit: 1, maxWaitMs: 20000, files: 3, pattern: false, tool: 'test-run', pid: ME, cwd: '/me',
   });
 });
 
@@ -160,9 +176,10 @@ test('a failed unslotted write never throws', () => {
   const base = tmp();
   const dir = path.join(base, 'waits');
   fs.writeFileSync(dir, 'not a directory');
-  const warned = [];
+  // The warning is not asserted: the warn-once flag is module-wide, so an earlier failed write in this
+  // process may already have spent it.
   assert.doesNotThrow(() => appendUnslotted({
     dir, lane: 'quick', limit: 1, files: 1, pattern: false, tool: 'test-run', pid: ME, cwd: '/me',
-    queuedAtMs: 0, waitedMs: 1, now: () => 1, warn: (l) => warned.push(l),
+    queuedAtMs: 0, waitedMs: 1, now: () => 1, warn: () => {},
   }));
 });

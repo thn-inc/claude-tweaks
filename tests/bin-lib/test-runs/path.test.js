@@ -10,7 +10,7 @@ const path = require('node:path');
 const cp = require('node:child_process');
 const { slotEnv } = require('../../helpers/suite-slot-env');
 const { cleanGitEnv } = require('../../helpers/git-fixtures');
-const { readLines } = require('../../../plugin/bin/lib/test-cost/log');
+const { readLines, appendRunLine } = require('../../../plugin/bin/lib/test-cost/log');
 const { workerCap } = require('../../../plugin/bin/lib/verify/slot');
 const { quoteWord, commandLine, childEnv, runTestPath } = require('../../../plugin/bin/lib/test-runs/path');
 const { realDeps } = require('../../../plugin/bin/test-run');
@@ -215,7 +215,13 @@ test('AC4.1: a quick run behind a held quick lane starts unslotted after the inj
     assert.equal(unslotted.length, 1);
     assert.equal(unslotted[0].lane, 'quick');
     assert.equal(unslotted[0].tool, 'test-run');
-    assert.equal(unslotted[0].limit, 200);
+    // `limit` is the slot count, as on the queued line; the wait limit is `maxWaitMs`
+    const queued = waits.filter((w) => w.event === 'queued');
+    assert.equal(queued.length, 1);
+    assert.equal(unslotted[0].queuedAt, queued[0].queuedAt, 'the unslotted line keys to its run by queuedAt');
+    assert.equal(unslotted[0].pid, queued[0].pid);
+    assert.equal(unslotted[0].limit, queued[0].limit);
+    assert.equal(unslotted[0].maxWaitMs, 200);
     // an unslotted quick run still sets HELD, entry and workers, and logs lane quick
     const j = lastJson(r.stdout);
     assert.equal(j.env.CT_TEST_SUITE_SLOT_HELD, '1');
@@ -386,6 +392,65 @@ test('a throwing readLines fails open to quick', async () => {
     assert.equal(lines.length, 1);
     assert.equal(lines[0].scope, 'quick');
     assert.equal(lines[0].lane, 'quick');
+  } finally { cleanup(fx); }
+});
+
+test('AC6: a file whose last three quick runs took 40, 45 and 50 s runs on the subset lane with the slow-file reason', () => {
+  const fx = makeFixture();
+  try {
+    const hourAgo = () => Date.now() - 3600000;
+    for (const wallMs of [40000, 45000, 50000]) {
+      appendRunLine(fx.commonDir, {
+        tool: 'test-run', event: 'run', command: 'node runner.js tests/a.test.js', scope: 'quick', fileCount: 1, files: ['tests/a.test.js'], lane: 'quick', wallMs, exitCode: 0,
+      }, { worktree: fx.root, now: hourAgo });
+    }
+    const r = enter(fx, ['node', 'runner.js', 'tests/a.test.js']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stderr.includes('test-run: subset lane: tests/a.test.js runs 45 s, too long for the quick lane.\n'), r.stderr);
+    const lines = runLines(fx);
+    assert.equal(lines.length, 4);
+    assert.equal(lines[3].scope, 'subset');
+    assert.equal(lines[3].lane, 'subset');
+  } finally { cleanup(fx); }
+});
+
+test('M5: a held slot reads neither the test file list nor the cost log', async () => {
+  const fx = makeFixture();
+  try {
+    const out = [];
+    const gitCalls = [];
+    let costReads = 0;
+    const deps = {
+      ...realDeps,
+      cwd: () => fx.root,
+      env: envFor(fx, { CT_TEST_SUITE_SLOT_HELD: '1' }),
+      git: (args) => { gitCalls.push(args); return git(fx.root, args); },
+      readLines: () => { costReads += 1; return []; },
+      spawn: (command, opts) => cp.spawn(command, { ...opts, stdio: 'ignore' }),
+      stdout: (t) => out.push(t),
+      stderr: (t) => out.push(t),
+    };
+    const code = await runTestPath({ words: ['node', 'runner.js', 'tests/a.test.js'], deps });
+    assert.equal(code, 0, out.join(''));
+    assert.equal(gitCalls.some((a) => a.includes('ls-files')), false, 'no git ls-files');
+    assert.equal(costReads, 0, 'no cost-log read');
+    assert.equal(fs.existsSync(fx.slots), false);
+  } finally { cleanup(fx); }
+});
+
+test('M6: a SIGQUIT to the entry is forwarded to the child group, which records exit code 131', POSIX, async () => {
+  const fx = makeFixture();
+  try {
+    const e = enterAsync(fx, ['node', 'runner.js', 'tests/a.test.js'], { RUNNER_MARKER: fx.marker, RUNNER_SLEEP_MS: '2500', RUNNER_DONE: fx.done });
+    assert.ok(await until(() => fs.existsSync(fx.marker)), 'the runner never started');
+    e.child.kill('SIGQUIT');
+    const res = await e.closed;
+    assert.equal(res.code, 131, e.stderr);
+    await new Promise((r) => setTimeout(r, 3500));
+    assert.equal(fs.existsSync(fx.done), false, 'the runner outlived the entry');
+    const lines = runLines(fx);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].exitCode, 131);
   } finally { cleanup(fx); }
 });
 

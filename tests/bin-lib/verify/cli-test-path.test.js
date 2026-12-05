@@ -9,9 +9,9 @@ const os = require('os');
 const fs = require('fs');
 const { workerCap } = require('../../../plugin/bin/lib/verify/slot');
 const { slotEnv } = require('../../helpers/suite-slot-env');
-const { tmpDir, runCli, tmpGitRepo, reportAt } = require('./cli-helpers');
+const { tmpDir, runCli, tmpGitRepo, reportAt, flakyRepo } = require('./cli-helpers');
 const { matchCommand, splitWords } = require('../../../plugin/bin/lib/test-runs/declared');
-const { planDeclared } = require('../../../plugin/bin/lib/test-runs/path');
+const { planDeclared, gatherInputs } = require('../../../plugin/bin/lib/test-runs/path');
 
 const POSIX = { skip: process.platform === 'win32' };
 const COST_DIR = 'claude-tweaks-test-costs';
@@ -175,7 +175,39 @@ test('a non-via declared check holding a newline is not mangled', POSIX, async (
   const g = await gate(r, typed);
   assert.strictEqual(g.res.code, 0, g.res.stdout + g.res.stderr);
   assert.deepStrictEqual(g.seen.argv, ['tests/b.test.js']);
-  assert.strictEqual(costLines(r).find((l) => l.check === 'tests').command, typed);
+  assert.strictEqual(g.seen.env.CT_TEST_RUN_ENTRY, 'verify');
+  const line = costLines(r).find((l) => l.check === 'tests');
+  assert.strictEqual(line.command, typed);
+  assert.strictEqual(typeof line.scope, 'string', JSON.stringify(line));
+});
+
+test('a routed check\'s flaky retry gets the routed env', POSIX, async () => {
+  const retry = 'node -e "require(\'fs\').writeFileSync(\'retry.env\', String(process.env.CT_TEST_RUN_ENTRY))" {file}';
+  const r = flakyRepo({
+    extraDecl: {
+      retry: { tests: retry },
+      testRuns: { commands: [{ run: 'node fail.js' }], files: ['tests/**/*.test.js'] },
+    },
+  });
+  const res = await runCli(r.args, {
+    cwd: r.repo, env: slotEnv(tmpDir(), {}), timeout: 60000, killSignal: 'SIGKILL',
+  });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.match(res.stdout, /flaky-retried: tests\/flaky\.test\.js/);
+  assert.strictEqual(fs.readFileSync(path.join(r.repo, 'retry.env'), 'utf8'), 'verify');
+});
+
+test('gatherInputs reads the cost log and the file list only when testRuns is declared', () => {
+  const calls = [];
+  const readLines = () => { calls.push('readLines'); return []; };
+  const git = (args) => { calls.push(`git ${args[2]}`); return ''; };
+  const none = gatherInputs({ root: fixture(null).repo, git, commonDir: null, nowMs: Date.now(), readLines });
+  assert.notStrictEqual(none.testRuns.status, 'declared');
+  assert.deepStrictEqual(calls, []);
+  assert.strictEqual(none.costLines, null);
+  const declared = gatherInputs({ root: fixture(DECLARED).repo, git, commonDir: null, nowMs: Date.now(), readLines });
+  assert.strictEqual(declared.testRuns.status, 'declared');
+  assert.deepStrictEqual(calls, ['git ls-files', 'readLines']);
 });
 
 test('a via check runs the via line with the bound and the typed words after it', POSIX, async () => {

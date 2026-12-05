@@ -48,14 +48,14 @@ The `testRuns` key of `.claude-tweaks/verify-scope.json` (#6626) — how a repos
 
 `ct-test-run -- <command>` (`bin/ct-test-run`; also `sh "{plugin}/bin/ct-test-run" -- <command>` when the mode bit is lost) runs a declared test command:
 
-1. Match the command to a `commands` entry; if none matches it prints the reason to stdout, ending `test-run: nothing ran (exit 2).`, and writes an `answer` line.
+1. Match the command to a `commands` entry; if none matches it prints the reason to stdout, ending `test-run: nothing ran (exit 2).`, and writes an `answer` line (`answer: not-declared`).
 2. Classify the arguments as scope `quick` (1 to 4 named test files), `subset`, `whole` or `unknown`; a recently slow file moves a run out of the quick lane, with the reason on stderr.
-3. Take a suite slot in that scope's lane. A quick run that waits 20 s starts without a slot (`test-run: quick lane full, started without a slot after 20 s.` on stderr, an `unslotted` event in the wait log).
+3. Take a suite slot in that scope's lane. A quick run that waits 20 s starts without a slot (`test-run: quick lane full, started without a slot after 20 s.` on stderr, an `unslotted` line in the wait log: `queuedAt` of the run's `queued` line, `limit` the slot count, `maxWaitMs` the wait limit, `waitedMs` the time waited).
 4. Bound the workers: `CT_TEST_WORKERS` and each `workerEnv` name are set to the bound unless already set; `via`'s `{workers}` takes it too.
-5. Run the command, then append one cost line and release. Nothing is printed after the runner starts.
+5. Run the command, then write one cost line to the cost log (it is not printed) and release. Nothing is printed after the runner starts.
 
-Exit codes: the command's own (128 + n after a signal); 2 when nothing ran (not declared, usage error, slot unavailable); 127 when the launcher found no node (nothing ran).
+Exit codes: the command's own (128 + n after a signal); 2 when nothing ran (not declared, usage error, slot unavailable); 127 when the launcher found no node or the command could not be started (nothing ran).
 
-A repository's own runner may read `CT_TEST_SUITE_SLOT_HELD` (`1` while a slot is held or the run is unslotted; a nested `ct-test-run` then runs as typed, with no slot or line) and `CT_TEST_RUN_ENTRY` (`test-run` for a typed run, `verify` for a gate check).
+A repository's own runner may read `CT_TEST_SUITE_SLOT_HELD` (`1` while a slot is held or the run is unslotted; a nested `ct-test-run` of a declared command then runs as typed, with no slot or line) and `CT_TEST_RUN_ENTRY` (`test-run` for a typed run, `verify` for a gate check). A value the caller already set for either variable, or for `CT_TEST_WORKERS` or a `workerEnv` name, wins.
 
-The `run` line carries `tool: test-run`, `build`, `command`, `scope`, `fileCount`, `files` (quick only), `lane`, `workers`, `wallMs`, `cpuUserMs`, `cpuSystemMs`, `processStarts: null`, `exitCode`, `perFile: null`; the `answer` line carries `answer: not-declared`. The gate routes a local check whose command matches a declaration through the same classifier and worker bound, inside the slot it holds, and its `tool: verify` line gains `scope`, `fileCount`, `lane` (the held lane), `workers` and `build`. A check whose command holds shell syntax (anything beyond plain words) runs as typed, unrouted.
+The `run` line carries `tool: test-run`, `build`, `command`, `scope`, `fileCount`, `files` (quick only), `lane`, `workers`, `wallMs`, `cpuUserMs`, `cpuSystemMs`, `processStarts: null`, `exitCode`, `perFile: null`. The gate routes a local check whose command matches a declaration through the same classifier and worker bound, inside the slot it holds, and its `tool: verify` line gains `scope`, `fileCount`, `lane` (the held lane), `workers` and `build`. A check without `via` is routed with its command verbatim (entry env and scope); only a `via` check whose command holds shell syntax (anything beyond plain words) runs as typed, unrouted, and says so on stderr.

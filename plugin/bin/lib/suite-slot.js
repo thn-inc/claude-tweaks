@@ -11,7 +11,8 @@
 // `ticket-<seq>.json`, `subset/`, `quick/`, `waits/`) or the ticket JSON shape
 // (`{ pid, startedAt, cwd, slots? }`): sibling worktrees on an older run-tests.js share the same
 // directory and read these files. The wait log in `waits/` (`<YYYY-MM-DD>.jsonl`, one JSON line per
-// queued/acquired/released event, plus `unslotted` when a bounded wait gave up and the run started without a slot) keeps its field names stable; new fields may be added.
+// queued/acquired/released event, plus `unslotted` when a bounded wait gave up and the run started
+// without a slot) keeps its field names stable; new fields may be added.
 // `heldMs` is `null` (never NaN) when the lock's start time was unreadable.
 //
 // The lock functions read no `process`/`os` state except through their parameters, so tests drive
@@ -297,11 +298,12 @@ function namesPid(filePath, pid) {
 // A lock or ticket naming our own `pid` is stale by definition — a prior run that crashed and whose
 // pid the OS then reused for this one — so it is reclaimed rather than waited on forever.
 // `maxWaitMs` (ms; null = wait without limit) bounds the wait: checked after each poll sleep, the call
-// returns null on expiry and leaves no ticket behind.
+// returns null on expiry and leaves no ticket behind. `onQueued(queuedMs)` is called once with the
+// time the `queued` line is stamped with, so a caller that gives up can key its own line to this run.
 // `label` prefixes the wait line with the calling tool's name (each caller passes its own); `hint`
 // replaces its trailing "set <slotsVar> to raise the limit" advice when that variable is not the
 // caller's knob.
-function acquireSlot({ dir, slots, pid, cwd, isAlive: isPidLive, now, sleep, log, pollMs = 2000, staleUnparseableMs = 600000, staleReclaimMs = 30000, slotsVar = 'CT_TEST_SUITE_SLOTS', label = 'suite-slot', hint = null, waitLog = null, maxWaitMs = null }) {
+function acquireSlot({ dir, slots, pid, cwd, isAlive: isPidLive, now, sleep, log, pollMs = 2000, staleUnparseableMs = 600000, staleReclaimMs = 30000, slotsVar = 'CT_TEST_SUITE_SLOTS', label = 'suite-slot', hint = null, waitLog = null, maxWaitMs = null, onQueued = null }) {
   const isAlive = (holderPid) => holderPid !== pid && isPidLive(holderPid);
   ensureOwnDir(dir, SLOT_DIR_VAR);
   const advice = hint ?? `set ${slotsVar} to raise the limit`;
@@ -310,6 +312,7 @@ function acquireSlot({ dir, slots, pid, cwd, isAlive: isPidLive, now, sleep, log
   // The wait log (#5761): `queued` goes out before the first slot try so an abandoned wait leaves it.
   const queuedMs = now();
   const queuedAt = new Date(queuedMs).toISOString();
+  if (onQueued) onQueued(queuedMs);
   if (waitLog) {
     const { lane, files = null, pattern = false, tool = null } = waitLog;
     appendWaitLine(waitLog, queuedMs, { v: 1, event: 'queued', at: queuedAt, queuedAt, lane, limit: slots, files, pattern, tool, pid, cwd });
@@ -468,12 +471,14 @@ function appendWaitLine(waitLog, atMs, entry) {
 }
 
 // Writes the `unslotted` wait-log line: a bounded wait (`maxWaitMs`) expired and the run starts without a
-// slot. Never throws (appendWaitLine warns once and carries on).
-function appendUnslotted({ dir, lane, limit, files = null, pattern = false, tool = null, pid, cwd, queuedAtMs, waitedMs, now = Date.now, warn }) {
+// slot. `queuedAtMs` is the time acquireSlot stamped its `queued` line with (holdSlot's timed-out result
+// carries it), so readers group the two lines as one run; `limit` is the slot count, as on `queued`, and
+// the wait limit is `maxWaitMs`. Never throws (appendWaitLine warns once and carries on).
+function appendUnslotted({ dir, lane, limit, maxWaitMs = null, files = null, pattern = false, tool = null, pid, cwd, queuedAtMs, waitedMs, now = Date.now, warn }) {
   const atMs = now();
   appendWaitLine({ dir, warn }, atMs, {
     v: 1, event: 'unslotted', at: new Date(atMs).toISOString(), queuedAt: new Date(queuedAtMs).toISOString(),
-    waitedMs, lane, limit, files, pattern, tool, pid, cwd,
+    waitedMs, lane, limit, maxWaitMs, files, pattern, tool, pid, cwd,
   });
 }
 

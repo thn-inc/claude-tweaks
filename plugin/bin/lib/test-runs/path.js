@@ -20,9 +20,14 @@
 // is reaped later by pid liveness, as suite-slot.js documents). Its own SIGINT/SIGTERM/SIGHUP
 // listeners are registered right after holdSlot returns (or times out), before the child starts,
 // so holdSlot's handler is never the last listener and never exits; they forward the signal to
-// the child and record 128 + n. A forwarded signal reaches the child's shell; whether the shell's
-// own children stop is up to the shell (known limit: a `sh -c` wrapper dies on TERM and may leave
-// its subshell running to completion).
+// the child and record 128 + n. On POSIX the child leads its own process group and the group gets
+// the signal, so the shell, its subshell and the runner stop together; on win32, or when the group
+// kill throws, the signal goes to the child alone. SIGINT, SIGTERM, SIGHUP and (POSIX only) SIGQUIT
+// are forwarded.
+//
+// Quoting: typed words are quoted for a POSIX shell (quoteWord). The child runs through the
+// platform shell (`shell: true`), so on win32 (cmd.exe) a typed argument that holds a space or
+// another shell character is not supported; plain words (`SAFE_WORD`) pass unchanged everywhere.
 //
 // holdSlot gets a private copy of the caller's env, never process.env.
 
@@ -38,6 +43,7 @@ const { workerCap } = require('../verify/slot');
 
 const DAY_MS = 86400000;
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+const POSIX_ONLY_SIGNALS = ['SIGQUIT'];
 const NOTHING_RAN = 'test-run: nothing ran (exit 2).\n';
 const SAFE_WORD = /^[A-Za-z0-9_/.=:,+@%^-]+$/;
 
@@ -55,9 +61,10 @@ function toPosix(p) {
 }
 
 // The declaration, the root-relative test file list, the path-guard `exists`, and the two-day cost-log window.
+// A caller that already read the declaration passes it as `testRuns`.
 // `git(args)` runs git and returns stdout (throws on failure). `testFiles` is [] unless a declaration is in force, and null when `git ls-files` failed.
-function gatherInputs({ root, git, fs: fsImpl = fs, commonDir, nowMs, readLines }) {
-  const testRuns = readTestRuns(root, { fs: fsImpl });
+function gatherInputs({ root, git, fs: fsImpl = fs, commonDir, nowMs, readLines, testRuns: preRead = null }) {
+  const testRuns = preRead || readTestRuns(root, { fs: fsImpl });
   let testFiles = [];
   if (testRuns.status === 'declared') {
     let out = null;
@@ -143,7 +150,7 @@ function tryGit(git, args) {
 }
 
 // Starts `command` with inherited stdio and returns { code, spawnError, forwarded }; listeners are
-// registered before the start and always removed. Forwards SIGINT/SIGTERM/SIGHUP to the child.
+// registered before the start and always removed. Forwards SIGINT/SIGTERM/SIGHUP (and SIGQUIT off win32) to the child.
 // On POSIX the child leads its own process group and a signal goes to the whole group, so the
 // `( ... )` subshell and the runner stop with the shell; elsewhere, or when the group kill throws
 // (ESRCH), the signal goes to the child alone.
@@ -154,7 +161,7 @@ function runChild({
   return new Promise((resolve) => {
     let forwarded = null;
     let child = null;
-    const listeners = SIGNALS.map((sig) => {
+    const listeners = (grouped ? [...SIGNALS, ...POSIX_ONLY_SIGNALS] : SIGNALS).map((sig) => {
       const fn = () => {
         forwarded = sig;
         if (!child) return;
@@ -219,10 +226,23 @@ async function runTestPath({ words, deps }) {
   const commonDir = commonOut === null ? null : path.resolve(cwd, commonOut);
   const command = words.join(' ');
 
+  // The declaration alone decides the held-slot bypass, so the file list and the cost log are read after it.
+  const declared = root === null ? { status: 'no-declaration' } : readTestRuns(root, { fs: fsImpl });
+  const matched = declared.status === 'declared' && matchCommand(declared.commands, words) !== null;
+
+  // A parent already holds a slot: run the typed words as typed, no slot, no bound, no line.
+  if (matched && env.CT_TEST_SUITE_SLOT_HELD === '1') {
+    const typed = words.map(quoteWord).join(' ');
+    const result = await runChild({
+      command: typed, cwd, env, spawn: deps.spawn, proc, onSpawnError: (err) => deps.stderr(`test-run: could not start the command — ${err.message}\n`),
+    });
+    return result.forwarded ? 128 + os.constants.signals[result.forwarded] : result.code;
+  }
+
   const inputs = root === null
-    ? { testRuns: { status: 'no-declaration' }, testFiles: [], exists: () => null, costLines: null }
+    ? { testRuns: declared, testFiles: [], exists: () => null, costLines: null }
     : gatherInputs({
-      root, git: deps.git, fs: fsImpl, commonDir, nowMs, readLines: deps.readLines,
+      root, git: deps.git, fs: fsImpl, commonDir, nowMs, readLines: deps.readLines, testRuns: declared,
     });
   const plan = root === null ? null : planDeclared({
     words, root, cwd: canonicalRealpath(cwd), ...inputs, nowMs,
@@ -236,15 +256,6 @@ async function runTestPath({ words, deps }) {
       }, { worktree: root, now: deps.now });
     }
     return 2;
-  }
-
-  // A parent already holds a slot: run the typed words as typed, no slot, no bound, no line.
-  if (env.CT_TEST_SUITE_SLOT_HELD === '1') {
-    const typed = words.map(quoteWord).join(' ');
-    const result = await runChild({
-      command: typed, cwd, env, spawn: deps.spawn, proc, onSpawnError: (err) => deps.stderr(`test-run: could not start the command — ${err.message}\n`),
-    });
-    return result.forwarded ? 128 + os.constants.signals[result.forwarded] : result.code;
   }
 
   if (plan.reason) deps.stderr(`${plan.reason}\n`);
@@ -280,13 +291,14 @@ async function runTestPath({ words, deps }) {
     deps.appendUnslotted({
       dir: path.join(held.base, 'waits'),
       lane: plan.lane,
-      limit,
+      limit: slots,
+      maxWaitMs: limit,
       files: fileCount > 0 ? fileCount : null,
       pattern: false,
       tool: 'test-run',
       pid: proc.pid,
       cwd,
-      queuedAtMs: nowMs,
+      queuedAtMs: held.queuedAtMs,
       waitedMs: held.waitedMs,
       now: deps.now,
       warn: (line) => deps.stderr(`${line}\n`),
