@@ -150,3 +150,128 @@ test('the runner maps a null status (killed child) to 1', () => {
 test('ciTag returns ct-tests-ci:{hash}', () => {
   assert.strictEqual(ciTag('abc123'), 'ct-tests-ci:abc123');
 });
+
+// ---- Dockerfile pins (text only; no Docker needed) ----
+
+const REPO_ROOT = path.join(__dirname, '..');
+const DOCKERFILE = fs.readFileSync(path.join(REPO_ROOT, 'tools', 'test-container', 'Dockerfile'), 'utf8');
+const DOC = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'test-container.md'), 'utf8');
+
+function docValue(docText, key) {
+  const m = docText.match(new RegExp(`^${key}: (\\S+)\\s*$`, 'm'));
+  if (!m) throw new Error(`docs/test-container.md has no ${key}: line`);
+  return m[1];
+}
+
+// Backslash-continued lines joined, so one RUN is one logical line.
+function logicalLines(text) {
+  return text.replace(/\\\r?\n/g, ' ').split(/\r?\n/);
+}
+
+// Throws on the first violated pin rule. docText is docs/test-container.md.
+function assertPinned(text, docText) {
+  const fail = (msg) => { throw new Error(`Dockerfile pin violated: ${msg}`); };
+  const lines = logicalLines(text);
+
+  const from = lines.find((l) => /^\s*FROM\s/i.test(l));
+  if (!from || !/@sha256:[0-9a-f]{64}(\s|$)/.test(from)) fail('the first FROM line is not pinned by @sha256: digest');
+
+  const snapshotIdx = text.search(/snapshot\.debian\.org\/archive\/debian\/\d{8}T\d{6}Z/);
+  if (snapshotIdx < 0) fail('no dated snapshot.debian.org archive URL');
+  const secIdx = text.search(/snapshot\.debian\.org\/archive\/debian-security\/\d{8}T\d{6}Z/);
+  if (secIdx < 0) fail('no dated snapshot.debian.org debian-security URL');
+  const installIdx = text.search(/\bapt(-get)? (-\S+ )*install\b/);
+  if (installIdx >= 0 && installIdx < Math.max(snapshotIdx, secIdx)) fail('an apt install occurs before the snapshot sources line');
+
+  const gitVersion = docValue(docText, 'git-version');
+  const gitSha = docValue(docText, 'git-sha256');
+  if (!text.includes(`ARG GIT_VERSION=${gitVersion}\n`)) fail(`ARG GIT_VERSION is not ${gitVersion}`);
+  if (!text.includes(`ARG GIT_SHA256=${gitSha}\n`)) fail('ARG GIT_SHA256 differs from the doc');
+  if (!lines.some((l) => /git\.tar\.xz/.test(l) && /sha256sum -c/.test(l) && /GIT_SHA256/.test(l))) fail('no sha256sum -c line for the git source archive');
+  if (!text.includes('https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz')) fail('git is not fetched from mirrors.edge.kernel.org');
+
+  const ghVersion = docValue(docText, 'gh-version');
+  const ghArm = docValue(docText, 'gh-sha256-arm64');
+  const ghAmd = docValue(docText, 'gh-sha256-amd64');
+  if (!text.includes(`ARG GH_VERSION=${ghVersion}\n`)) fail(`ARG GH_VERSION is not ${ghVersion}`);
+  if (!text.includes(`ARG GH_SHA256_ARM64=${ghArm}\n`)) fail('ARG GH_SHA256_ARM64 differs from the doc');
+  if (!text.includes(`ARG GH_SHA256_AMD64=${ghAmd}\n`)) fail('ARG GH_SHA256_AMD64 differs from the doc');
+  if (!/dpkg --print-architecture/.test(text)) fail('gh is not chosen by dpkg --print-architecture');
+  if (!text.includes('gh_${GH_VERSION}_linux_${arch}.tar.gz')) fail('gh archive is not named for the image architecture');
+  if (!lines.some((l) => /gh\.tar\.gz/.test(l) && /sha256sum -c/.test(l))) fail('no sha256sum -c line for the gh release archive');
+
+  const dubious = /^ownership-(mac|runner): dubious\s*$/m.test(docText);
+  const hasSafe = /git config --system --add safe\.directory '\*'/.test(text);
+  if (dubious && !hasSafe) fail("the doc records a dubious ownership result but safe.directory '*' is not set");
+  if (!dubious && hasSafe) fail("safe.directory '*' is set although the doc records no dubious ownership");
+}
+
+function mutated(replacer) {
+  const out = replacer(DOCKERFILE);
+  assert.notStrictEqual(out, DOCKERFILE, 'the mutation changed nothing');
+  return out;
+}
+
+test('AC8.1: the Dockerfile passes assertPinned', () => {
+  assertPinned(DOCKERFILE, DOC);
+});
+
+test('AC8.2: a FROM line without a digest fails', () => {
+  assert.throws(() => assertPinned(mutated((t) => t.replace(/(FROM \S+?)@sha256:[0-9a-f]{64}/, '$1')), DOC), /FROM/);
+});
+
+test('AC8.3: an apt install before the snapshot line fails', () => {
+  const m = mutated((t) => t.replace(/^(FROM .*\n)/m, '$1RUN apt-get install -y curl\n'));
+  assert.throws(() => assertPinned(m, DOC), /before the snapshot/);
+});
+
+test('a snapshot URL without a date fails', () => {
+  const m = mutated((t) => t.replace(/archive\/debian\/\d{8}T\d{6}Z/g, 'archive/debian/latest'));
+  assert.throws(() => assertPinned(m, DOC), /snapshot/);
+});
+
+test('AC8.4: a git version differing from the doc fails', () => {
+  assert.throws(() => assertPinned(mutated((t) => t.replace(/ARG GIT_VERSION=\S+/, 'ARG GIT_VERSION=2.0.0')), DOC), /GIT_VERSION/);
+});
+
+test('a checksum differing from the doc fails', () => {
+  assert.throws(() => assertPinned(mutated((t) => t.replace(/ARG GIT_SHA256=[0-9a-f]{64}/, `ARG GIT_SHA256=${'0'.repeat(64)}`)), DOC), /GIT_SHA256/);
+});
+
+test('a git archive with no sha256sum -c line fails', () => {
+  const m = mutated((t) => t.split('\n').map((l) => (/git\.tar\.xz/.test(l) ? l.replace(/sha256sum -c -?/, 'cat') : l)).join('\n'));
+  assert.throws(() => assertPinned(m, DOC), /git source archive/);
+});
+
+test('a gh version differing from the doc fails', () => {
+  assert.throws(() => assertPinned(mutated((t) => t.replace(/ARG GH_VERSION=\S+/, 'ARG GH_VERSION=1.0.0')), DOC), /GH_VERSION/);
+});
+
+test('a gh arm64 checksum differing from the doc fails', () => {
+  assert.throws(() => assertPinned(mutated((t) => t.replace(/ARG GH_SHA256_ARM64=[0-9a-f]{64}/, `ARG GH_SHA256_ARM64=${'0'.repeat(64)}`)), DOC), /ARM64/);
+});
+
+test('a gh amd64 checksum differing from the doc fails', () => {
+  assert.throws(() => assertPinned(mutated((t) => t.replace(/ARG GH_SHA256_AMD64=[0-9a-f]{64}/, `ARG GH_SHA256_AMD64=${'0'.repeat(64)}`)), DOC), /AMD64/);
+});
+
+test('a gh download with no sha256sum -c line fails', () => {
+  const m = mutated((t) => t.split('\n').map((l) => (/gh\.tar\.gz/.test(l) ? l.replace(/sha256sum -c -?/, 'cat') : l)).join('\n'));
+  assert.throws(() => assertPinned(m, DOC), /gh release archive/);
+});
+
+test('a gh download not keyed on the image architecture fails', () => {
+  assert.throws(() => assertPinned(mutated((t) => t.replace(/dpkg --print-architecture/g, 'echo arm64')), DOC), /print-architecture/);
+});
+
+test('a missing safe.directory line fails when the doc records a dubious ownership result', () => {
+  assert.match(DOC, /^ownership-runner: dubious$/m);
+  const m = mutated((t) => t.replace(/git config --system --add safe\.directory '\*'/, 'true'));
+  assert.throws(() => assertPinned(m, DOC), /safe\.directory/);
+});
+
+test('a safe.directory line fails when the doc records no dubious ownership result', () => {
+  const cleanDoc = DOC.replace(/^(ownership-\w+): dubious$/gm, '$1: ok');
+  assert.notStrictEqual(cleanDoc, DOC);
+  assert.throws(() => assertPinned(DOCKERFILE, cleanDoc), /safe\.directory/);
+});

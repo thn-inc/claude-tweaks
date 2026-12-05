@@ -109,3 +109,35 @@ gh-sha256-amd64: a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a03
 ownership-mac: ok
 ownership-runner: dubious
 stdin-eof: client-kill ok, parent-kill ok
+
+## Live checks
+
+Date: 2026-12-05, Docker Desktop on the arm64 Mac. Pins looked up live: base index digest from `docker buildx imagetools inspect node:20-bookworm-slim` (top-level `Digest:` `sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0`); snapshot timestamp `20261201T000000Z`, checked with `curl -sIL https://snapshot.debian.org/archive/debian/20261201T000000Z/dists/bookworm/Release` (302, then 200).
+
+Build: `docker build -t ct-tests-probe tools/test-container`. Attempt 1 failed in the git build: git 2.56 compiles Rust by default (`cargo: not found`), so the build passes `NO_RUST=1` (also `NO_TCLTK=1 NO_EXPAT=1`). Attempt 2 passed; attempt 3 added `make strip` before `install` (the git layer fell from 150MB to 38MB) and passed, the git layer taking 106 s. Image size 555MB (`docker image ls ct-tests-probe`).
+
+AC9.1, `docker run --rm ct-tests-probe sh -c 'ps >/dev/null && git --version && gh --version && locale -a | grep -i en_US.utf8 && id -u && command -v jq gawk zsh'` (the container shell's `command -v` answers only for its first name, so jq, gawk, zsh and ps were checked one at a time as well):
+
+```
+git version 2.56.1
+gh version 2.106.0 (2026-11-25)
+https://github.com/cli/cli/releases/tag/v2.106.0
+en_US.utf8
+1001
+/usr/bin/jq
+/usr/bin/gawk
+/usr/bin/zsh
+/usr/bin/ps
+```
+
+`LANG=en_US.UTF-8`, `git config --system --get-all safe.directory` printed `*`, and node is `v20.20.2`.
+
+Linked worktree as uid 12345, main checkout `{main}` mounted read-only at its own path, working directory `{worktree}`: `docker run --rm --user 12345:12345 --mount type=bind,src={main},dst={main},readonly -w {worktree} ct-tests-probe git <args>`. All three exit 0:
+
+```
+git status      -> On branch worktree-flow-record-6645 ... (working tree listing, no ownership refusal)
+git log -1      -> 92047ec5a1 Stream docker build output and hash symlinks and the executable bit — review fixes, refs #6645
+git rev-parse --show-toplevel -> {worktree}
+```
+
+The runner's case (dubious ownership with `safe.directory '*'` set) is proved by this pull request's own CI run. Cleanup: `docker rmi ct-tests-probe` (untagged and deleted).
