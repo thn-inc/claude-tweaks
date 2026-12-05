@@ -118,6 +118,17 @@ function planDeclared({ words, root, cwd, testRuns, testFiles, exists, costLines
   };
 }
 
+// The classification fields of a run line, shared by the typed path and the gate so a new field lands in both.
+function classificationFields(plan, { lane, workers }) {
+  return {
+    scope: plan.scope,
+    fileCount: plan.files.length,
+    ...(plan.scope === 'quick' ? { files: plan.files } : {}),
+    lane,
+    workers,
+  };
+}
+
 // With `via`: its text with {workers} filled, then the typed arguments after the declared `run`. Without: every typed word.
 function commandLine(entry, rest, bound) {
   const tail = rest.map(quoteWord);
@@ -308,10 +319,13 @@ async function runTestPath({ words, deps }) {
   }
 
   let code = 1;
-  const timesFile = path.join(os.tmpdir(), `ct-test-run-${proc.pid}-${deps.now()}.times`);
+  let timesDir = null;
   try {
     const line = commandLine(plan.entry, plan.rest, bound);
-    const prepared = prepare(line, { timesFile });
+    // A private directory: a predictable name directly in a shared tmpdir could be a planted symlink the
+    // wrapper's `>` redirect would write through. Without one, the run starts unmeasured.
+    try { timesDir = fsImpl.mkdtempSync(path.join(os.tmpdir(), 'ct-test-run-')); } catch (_err) { timesDir = null; }
+    const prepared = timesDir ? prepare(line, { timesFile: path.join(timesDir, 'times') }) : { unavailable: 'no temp dir' };
     const startMs = deps.now();
     const result = await runChild({
       command: prepared.command || line,
@@ -335,11 +349,7 @@ async function runTestPath({ words, deps }) {
         event: 'run',
         build: deps.build() ?? null,
         command,
-        scope: plan.scope,
-        fileCount,
-        ...(plan.scope === 'quick' ? { files: plan.files } : {}),
-        lane: plan.lane,
-        workers: bound,
+        ...classificationFields(plan, { lane: plan.lane, workers: bound }),
         wallMs,
         cpuUserMs: usable ? usable.cpuUserMs : null,
         cpuSystemMs: usable ? usable.cpuSystemMs : null,
@@ -349,12 +359,12 @@ async function runTestPath({ words, deps }) {
       }, { worktree: root, now: deps.now });
     }
   } finally {
-    try { fsImpl.rmSync(timesFile, { force: true }); } catch (_err) { /* best effort */ }
+    if (timesDir) { try { fsImpl.rmSync(timesDir, { recursive: true, force: true }); } catch (_err) { /* best effort */ } }
     if (held) held.release();
   }
   return code;
 }
 
 module.exports = {
-  runTestPath, planDeclared, gatherInputs, commandLine, quoteWord, childEnv, NOTHING_RAN,
+  runTestPath, planDeclared, gatherInputs, classificationFields, commandLine, quoteWord, childEnv, NOTHING_RAN,
 };

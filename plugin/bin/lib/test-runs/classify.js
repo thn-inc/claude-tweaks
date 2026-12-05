@@ -16,7 +16,7 @@
 
 const path = require('path');
 
-const QUICK_MAX_FILES = 4;
+const { QUICK_MAX_FILES } = require('../suite-slot');
 const SLOW_MS = 30000;
 const WINDOW_MS = 172800000;
 const LAST_RUNS = 5;

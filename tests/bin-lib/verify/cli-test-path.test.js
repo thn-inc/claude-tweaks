@@ -166,7 +166,7 @@ test('a non-via declared check with a glob is routed with its command unchanged'
   assert.strictEqual(g.seen.env.CT_TEST_RUN_ENTRY, 'verify');
   const line = costLines(r).find((l) => l.check === 'tests');
   assert.strictEqual(line.command, typed);
-  assert.strictEqual(typeof line.scope, 'string', JSON.stringify(line));
+  assert.strictEqual(line.scope, 'unknown', JSON.stringify(line));
 });
 
 test('a non-via declared check holding a newline is not mangled', POSIX, async () => {
@@ -178,7 +178,7 @@ test('a non-via declared check holding a newline is not mangled', POSIX, async (
   assert.strictEqual(g.seen.env.CT_TEST_RUN_ENTRY, 'verify');
   const line = costLines(r).find((l) => l.check === 'tests');
   assert.strictEqual(line.command, typed);
-  assert.strictEqual(typeof line.scope, 'string', JSON.stringify(line));
+  assert.strictEqual(line.scope, 'quick', JSON.stringify(line));
 });
 
 test('a routed check\'s flaky retry gets the routed env', POSIX, async () => {

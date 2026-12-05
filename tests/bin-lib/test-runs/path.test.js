@@ -84,19 +84,6 @@ function holdLane(fx, lane, pid) {
   fs.writeFileSync(path.join(dir, 'slot-0.lock'), JSON.stringify({ pid, startedAt: new Date().toISOString(), cwd: fx.root }));
 }
 
-function sleep(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-function waitFor(cond, ms = 10000) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (cond()) return true;
-    sleep(50);
-  }
-  return cond();
-}
-
 // Async entry child with collected stderr, for the tests that signal it.
 function enterAsync(fx, words, env) {
   const child = cp.spawn(process.execPath, [TEST_RUN, '--', ...words], {

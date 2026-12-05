@@ -57,6 +57,7 @@ const realDeps = {
   env: process.env,
   git: (args) => execFileSync('git', args, {
     cwd: process.cwd(), env: process.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
+    maxBuffer: 256 * 1024 * 1024, // the gate's own bound; the 1 MB default overflows on a large repository's file list
   }),
   spawn,
   stdout: (text) => process.stdout.write(text),

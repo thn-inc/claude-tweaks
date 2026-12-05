@@ -59,7 +59,7 @@ const { appendEvent } = require('./lib/hooks/context');
 const { formatEntry, appendEntry, resolveTarget: resolveDecisionTarget } = require('./lib/log-decision/append');
 const { canonicalRealpath, lstatType, resolveWithin } = require('./lib/path-guard');
 const { appendRunLine, runEntryFor, readLines: readCostLines } = require('./lib/test-cost/log');
-const { gatherInputs, planDeclared, commandLine, childEnv } = require('./lib/test-runs/path');
+const { gatherInputs, planDeclared, classificationFields, commandLine, childEnv } = require('./lib/test-runs/path');
 const { splitWords } = require('./lib/test-runs/declared');
 const { resolvePluginVersion } = require('./lib/plugin-version');
 
@@ -189,14 +189,7 @@ function routeGateChecks(localCmds, { cwd, slots, lane }) {
       const full = childEnv(base, { entryName: 'verify', bound, workerEnv: inputs.testRuns.workerEnv });
       const added = {};
       for (const k of Object.keys(full)) if (full[k] !== base[k]) added[k] = full[k];
-      fields.set(c.name, {
-        scope: plan.scope,
-        fileCount: plan.files.length,
-        ...(plan.scope === 'quick' ? { files: plan.files } : {}),
-        lane,
-        workers: bound,
-        build,
-      });
+      fields.set(c.name, { ...classificationFields(plan, { lane, workers: bound }), build });
       const env = { ...(c.env || {}), ...added };
       envs.set(c.name, env);
       return { ...c, command: viaLine ? commandLine(plan.entry, plan.rest, bound) : c.command, env };
