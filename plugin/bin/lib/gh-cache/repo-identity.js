@@ -1,0 +1,128 @@
+// plugin/bin/lib/gh-cache/repo-identity.js — a repository's identity (#6658): one
+// `gh repo view [slug] --json IDENTITY_FIELDS` per repository per machine per TTL,
+// whatever field the caller needs, kept in store.js's `identity` kind.
+//
+// TTL: REPO_IDENTITY_TTL_MS, 24 h, measured from the stored fetch time (never
+// the file mtime), so a hit never extends its own entry's life.
+//
+// Stale visibility (Review Focus 5): a repository renamed or made private while
+// an entry is live reads as it was for up to the TTL. Callers that only compare
+// slugs keep working (GitHub redirects a renamed slug). A caller for whom a stale
+// value widens exposure passes a smaller `maxAgeMs`: walkthrough/exposure.js
+// passes one hour (REPO_VISIBILITY_MAX_AGE_MS), so a repository made private reads
+// as public to the exposure check for at most an hour. `maxAgeMs: 0` always calls.
+//
+// Complete answers only: an answer is stored only when it carries a non-empty
+// `nameWithOwner` and names the keyed repository (the same owner/name, ignoring
+// case, and the same host as its `url`). A cwd read asks gh's own base repository
+// (`gh repo set-default`, an `upstream` remote), which can differ from the origin
+// the key names, and a GH_HOST can send an owner/name slug to another host; either
+// answer is returned but never stored under the wrong key. A partial answer is
+// returned with nulls and not stored; a thrown `run` propagates unchanged and an
+// unparseable answer throws, both storing nothing, so the next read retries.
+//
+// No cache (store off, or repoKey null: no origin, GH_REPO set without `repo`):
+// exactly one `run` call per read, nothing stored. Cache I/O never throws: an
+// unreadable or corrupt entry is a miss and a failed write is ignored.
+//
+// The module spawns nothing: every call goes through the caller's `run(args)`
+// (gh-api-module-pattern's runner seam), invoked as `gh ${args.join(' ')}`.
+'use strict';
+const { cacheDir, readEntry, writeEntry, repoKey } = require('./store');
+const { normalizeHost } = require('../repo-resolve');
+
+const KIND = 'identity';
+const IDENTITY_FIELDS = 'nameWithOwner,owner,name,url,defaultBranchRef,isPrivate';
+const REPO_IDENTITY_TTL_MS = 24 * 60 * 60 * 1000;
+
+// A host-qualified slug is passed through unchanged: gh repo view accepts it.
+function identityArgs(repo) {
+  return ['repo', 'view', ...(repo ? [repo] : []), '--json', IDENTITY_FIELDS];
+}
+
+const str = (v) => (typeof v === 'string' ? v : null);
+
+function toIdentity(parsed) {
+  const nwo = str(parsed.nameWithOwner);
+  return {
+    nameWithOwner: nwo || null,
+    owner: (parsed.owner && typeof parsed.owner === 'object' && str(parsed.owner.login)) || null,
+    name: str(parsed.name),
+    url: str(parsed.url),
+    defaultBranch: (parsed.defaultBranchRef && typeof parsed.defaultBranchRef === 'object' && str(parsed.defaultBranchRef.name)) || null,
+    isPrivate: parsed.isPrivate === undefined || parsed.isPrivate === null ? null : parsed.isPrivate === true,
+  };
+}
+
+function parseAnswer(stdout) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(stdout));
+  } catch {
+    parsed = null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('gh repo view: unparseable answer');
+  return parsed;
+}
+
+function urlHost(url) {
+  try {
+    return normalizeHost(new URL(url).hostname);
+  } catch {
+    return null;
+  }
+}
+
+// True when `identity` is complete and names the repository `key` (host/owner/name) addresses.
+function namesKey(identity, key) {
+  if (!identity.nameWithOwner) return false;
+  const [host, ...rest] = key.split('/');
+  if (identity.nameWithOwner.toLowerCase() !== rest.join('/')) return false;
+  return identity.url === null || urlHost(identity.url) === host;
+}
+
+function prepare({ cwd, repo, env, dir }) {
+  const e = env || process.env;
+  const store = dir === undefined ? cacheDir({ env: e }) : dir;
+  const key = store ? repoKey({ cwd, repo, env: e }) : null;
+  return { store, key: key || null, args: identityArgs(repo) };
+}
+
+// The cached identity when its entry is complete and younger than maxAgeMs; null otherwise.
+function fresh(req, now, maxAgeMs) {
+  if (!req.key) return null;
+  let entry;
+  try {
+    entry = readEntry(req.store, KIND, req.key);
+  } catch {
+    return null;
+  }
+  const id = entry && entry.identity;
+  if (!id || typeof id !== 'object' || !Number.isFinite(entry.fetchedAt)) return null;
+  if (typeof id.nameWithOwner !== 'string' || !id.nameWithOwner) return null;
+  const age = now() - entry.fetchedAt;
+  if (!(age >= 0 && age < maxAgeMs)) return null;
+  return toIdentity({ ...id, owner: { login: id.owner }, defaultBranchRef: { name: id.defaultBranch } });
+}
+
+function settle(req, stdout, now) {
+  const identity = toIdentity(parseAnswer(stdout));
+  if (req.key && namesKey(identity, req.key)) {
+    try {
+      writeEntry(req.store, KIND, req.key, { fetchedAt: now(), identity });
+    } catch { /* best effort */ }
+  }
+  return identity;
+}
+
+function readRepoIdentity({ run, cwd, repo = null, env = process.env, dir, now = Date.now, maxAgeMs = REPO_IDENTITY_TTL_MS }) {
+  const req = prepare({ cwd, repo, env, dir });
+  return fresh(req, now, maxAgeMs) || settle(req, run(req.args), now);
+}
+
+async function readRepoIdentityAsync({ run, cwd, repo = null, env = process.env, dir, now = Date.now, maxAgeMs = REPO_IDENTITY_TTL_MS }) {
+  const req = prepare({ cwd, repo, env, dir });
+  return fresh(req, now, maxAgeMs) || settle(req, await run(req.args), now);
+}
+
+module.exports = { IDENTITY_FIELDS, REPO_IDENTITY_TTL_MS, identityArgs, readRepoIdentity, readRepoIdentityAsync };
