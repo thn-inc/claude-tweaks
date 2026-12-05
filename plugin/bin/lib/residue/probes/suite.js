@@ -38,10 +38,14 @@ function probeSuite({ scope, run } = {}) {
 // Under a declaration's `localRuns: "on-request"` the suite is the PR's CI job's
 // to run, and a bare `npm test` here may run a subset or nothing (#5319), so its
 // exit 0 would be no green suite. Pure: the caller reads the declaration, and an
-// unreadable one reads as no key (#5370).
+// unreadable one reads as no key (#5370). Only a `ci` key naming a declared suite counts: a
+// CI-sourced `types`/`lint` alone leaves the suite to this machine (#6656).
 function localRunsSkip(decl) {
-  if (!(decl && decl.localRuns === 'on-request' && decl.ci && Object.keys(decl.ci).length > 0)) return null;
-  const jobs = Object.entries(decl.ci).map(([suite, c]) => `${suite} (${c.workflow} / ${c.job})`).join(', ');
+  if (!(decl && decl.localRuns === 'on-request' && decl.ci)) return null;
+  const suites = new Set(Array.isArray(decl.suites) ? decl.suites : []);
+  const ciSuites = Object.entries(decl.ci).filter(([name]) => suites.has(name));
+  if (ciSuites.length === 0) return null;
+  const jobs = ciSuites.map(([suite, c]) => `${suite} (${c.workflow} / ${c.job})`).join(', ');
   return {
     ran: false,
     reason: `not run on this machine — the declaration's localRuns "on-request" takes ${jobs} from the PR's CI job; /claude-tweaks:test full runs it here`,

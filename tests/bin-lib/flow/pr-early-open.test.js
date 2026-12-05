@@ -124,7 +124,8 @@ test('no existing PR: logs the no-match line before the push, then pushes, compo
   const body = fs.readFileSync(bodyPath, 'utf8');
   assert.equal(body.split('\n')[0], `<!-- claude-tweaks-run: ${RUN_ID} -->`);
   assert.match(body, /^Fixes #4027$/m);
-  assert.ok(body.includes(`PIPELINE_RUN_DIR="${OPTS.runDir}" /claude-tweaks:flow "#4027" build`));
+  assert.ok(body.includes(`PIPELINE_RUN_DIR=".claude-tweaks/pipelines/${RUN_ID}" /claude-tweaks:flow "#4027" build`));
+  assert.equal(body.includes('PIPELINE_RUN_DIR="/repo'), false);
 
   assert.deepEqual(h.records, [{ number: 42, url: URL42 }]);
   assert.deepEqual(h.lines, [

@@ -12,8 +12,8 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { gitRepo, linkedWorktreeOf, cleanGitEnv } = require('./helpers/git-fixtures');
-const { runCli } = require('./helpers/run-cli');
+const { gitRepo, linkedWorktreeOf, cleanGitEnv, hookEnv } = require('./helpers/git-fixtures');
+const { runCli, spawnCli } = require('./helpers/run-cli');
 
 const HOOKS_JS = path.join(__dirname, '..', 'plugin', 'bin', 'hooks.js');
 
@@ -35,6 +35,20 @@ test('AC: inside a linked worktree with PIPELINE_RUN_DIR set to a worktree-local
   assert.notStrictEqual(out.code, 0);
   assert.strictEqual(out.stdout, '');
   assert.match(out.stderr, /shadow|linked worktree/i);
+});
+
+test('#6421: a relative PIPELINE_RUN_DIR run from a linked worktree holding a same-named shadow dir prints the main checkout run dir', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const name = '2026-01-01T000000-spec-6421';
+  const run_ = mkRunDir(main, name);
+  mkRunDir(wt, name); // shadow: a cwd-relative read would land here and fail as shadow-env
+  const out = spawnCli(HOOKS_JS, ['resolve-run-dir', '--spec-slug', 'spec-6421'], {
+    cwd: wt,
+    env: hookEnv({ PIPELINE_RUN_DIR: `.claude-tweaks/pipelines/${name}` }),
+  });
+  assert.strictEqual(out.code, 0, out.stderr);
+  assert.strictEqual(out.stdout.trim(), run_);
 });
 
 test('AC: PIPELINE_RUN_DIR unset, a matching main-checkout run present — prints that absolute path, exit 0', async () => {
