@@ -18,7 +18,7 @@
 - Governing project skill, `.claude/skills/headless-worker-launch/SKILL.md`, quoted verbatim: "**Prove from the disk and the command's own result.** `tools/engine-sandbox-proof.js` runs each attempt unsandboxed first (a control that fails proves nothing), counts only a denial the sandbox makes as blocked, and never reads the worker's words." and "Never loosen a setting or drop an attempt to get `blocked`". No other project skill names a file this plan changes.
 - Commit messages: `{Verb} {what} — {detail}`, imperative, no conventional-commit prefix, ending with the line `Claude-Session: https://claude.ai/code/session_017vXcAeo7ZimuQizTxcDgF9`. Stage files by explicit path. Never `git stash`, `git reset` or `git checkout .`.
 - Documents are written in plain, short sentences, in the voice of the lines around them. No em-dash asides added to prose.
-- Out of scope, reported and not fixed here: `const DEFAULT_AFFECTED = cardAffected()` reads the project card when the module loads, so an unreadable card stops every run, including one that passes `--affected`. That behaviour is unchanged.
+- Out of scope when this plan was written: the tool read the project card when the module loaded, so an unreadable card stopped every run, including one that passed `--affected`. The whole-branch review's fix wave (commit fbe6e9857c) fixed it: the card is read only when the real command runs without `--affected`.
 
 ## Review Focus
 
