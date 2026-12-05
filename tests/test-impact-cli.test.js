@@ -253,7 +253,7 @@ test('trace exits 1 when the run left no parseable trace file', async () => {
   await withTempDirAsync(async (dir) => {
     const git = fakeGit({ root: dir });
     const spawn = (cmd, args, opts) => fakeChild({
-      body: () => fs.writeFileSync(path.join(opts.env.CT_TRACE_DIR, '1-1-a.trace'), traceText([['f', 'lib/x.js']])),
+      body: () => fs.writeFileSync(path.join(opts.env.CT_TRACE_DIR, 'note.txt'), 'not a trace file'),
     });
     const out = path.join(dir, 'map.json');
     const { deps, errs } = makeDeps({ git, spawn, cwd: dir });
@@ -310,6 +310,43 @@ test('trace says "tests: unknown" when every lost marker header is unparseable',
     const { deps, errs } = makeDeps({ git, spawn, cwd: dir });
     assert.strictEqual(await run({ argv: ['trace', '--out', path.join(dir, 'map.json')], deps }), 1);
     assert.deepStrictEqual(errs, ['test-impact.js trace: 1 traced process(es) could not record a read (tests: unknown) — no map written']);
+  });
+});
+
+for (const [label, content] of [['a header-less', traceText([['f', 'lib/y.js']])], ['an empty', '']]) {
+  test(`trace refuses the map and leaves an existing map untouched when there is ${label} trace file`, async () => {
+    await withTempDirAsync(async (dir) => {
+      const git = fakeGit({ root: dir });
+      const spawn = (cmd, args, opts) => fakeChild({
+        body: () => {
+          fs.writeFileSync(path.join(opts.env.CT_TRACE_DIR, '1-1-a.trace'), traceText([['T', 'tests/a.test.js'], ['f', 'lib/x.js']]));
+          fs.writeFileSync(path.join(opts.env.CT_TRACE_DIR, '2-1-b.trace'), content);
+        },
+      });
+      const out = path.join(dir, 'map.json');
+      fs.writeFileSync(out, 'previous map\n');
+      const { deps, out: lines, errs } = makeDeps({ git, spawn, cwd: dir });
+      assert.strictEqual(await run({ argv: ['trace', '--out', out], deps }), 1);
+      assert.strictEqual(fs.readFileSync(out, 'utf8'), 'previous map\n');
+      assert.strictEqual(errs.length, 1);
+      assert.match(errs[0], /1 trace file\(s\) without a test header/);
+      assert.match(errs[0], /no map written$/);
+      assert.deepStrictEqual(lines, []);
+    });
+  });
+}
+
+test('trace with only unparseable record lines in headed files still writes the map and warns without a header clause', async () => {
+  await withTempDirAsync(async (dir) => {
+    const git = fakeGit({ root: dir });
+    const spawn = (cmd, args, opts) => fakeChild({
+      body: () => fs.writeFileSync(path.join(opts.env.CT_TRACE_DIR, '1-1-a.trace'), `${traceText([['T', 'tests/a.test.js']])}["f"\n`),
+    });
+    const out = path.join(dir, 'map.json');
+    const { deps, errs } = makeDeps({ git, spawn, cwd: dir });
+    assert.strictEqual(await run({ argv: ['trace', '--out', out], deps }), 0);
+    assert.ok(fs.existsSync(out));
+    assert.deepStrictEqual(errs, ['test-impact.js trace: 1 unparseable trace line(s) (their tests kept for every change)']);
   });
 });
 
