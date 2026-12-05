@@ -57,7 +57,7 @@
   },
   "skill:gh-api-module-pattern": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796313285132
+    "lastAuditedMs": 1796490422339
   },
   "skill:skill-prose-conformance-tests": {
     "lastAuditedSha": null,
@@ -113,7 +113,7 @@
   },
   "skill:parse-signal-discipline": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796487874784
+    "lastAuditedMs": 1796491402656
   },
   "skill:scratch-worktree": {
     "lastAuditedSha": null,
@@ -169,7 +169,7 @@
   },
   "skill:windows-checkout-test-parity": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796487865942
+    "lastAuditedMs": 1796490421146
   },
   "skill:node-test-output-evidence": {
     "lastAuditedSha": null,
@@ -197,7 +197,7 @@
   },
   "skill:single-source-constant-guard": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796320332559
+    "lastAuditedMs": 1796490426695
   },
   "skill:mcp-agent-fetch-node-compute": {
     "lastAuditedSha": null,
@@ -217,7 +217,7 @@
   },
   "skill:verify-scope-rule-kind": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796487876565
+    "lastAuditedMs": 1796491404690
   },
   "skill:review-console-section-addition": {
     "lastAuditedSha": null,
@@ -297,7 +297,7 @@
   },
   "skill:hook-event-in-process-tests": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1794904850967
+    "lastAuditedMs": 1796490425175
   },
   "skill:station-event-producer-addition": {
     "lastAuditedSha": null,
@@ -325,7 +325,7 @@
   },
   "skill:engine-output-path-scrubbing": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1796468573245
+    "lastAuditedMs": 1796490423550
   },
   "skill:engine-replay-harness": {
     "lastAuditedSha": null,
