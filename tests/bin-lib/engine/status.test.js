@@ -137,6 +137,63 @@ test('AC1.1: an open setup wait gives its setup line', async (t) => {
   assert.deepStrictEqual(floor, [`setup: ${wait.event.text}`]);
 });
 
+const LOGIN_WAIT_TEXT = 'a worker could not log in on account personal; the engine waits on that account';
+// a wait the loop counts holds an item folder with a checkpoint (loginWaitOf); `login` false is a setup wait of another kind
+function setupWait(w, { repo = SLUG, item = 7, login = 'personal', checkpointToo = true, text = LOGIN_WAIT_TEXT } = {}) {
+  if (checkpointToo) {
+    const dir = checkpoint.itemDir(w.dir, repo.split('/')[1], item);
+    fs.mkdirSync(dir, { recursive: true });
+    checkpoint.writeCheckpoint(dir, { ...JSON.parse(readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'checkpoint.json'))), item: `${repo}#${item}`, held: null }, now(w)());
+  }
+  require(path.join(LIB, 'engine', 'events')).startWait({
+    dir: w.dir, scope: `setup:${repo}#${item}`, now: now(w), account: 'engine-bot',
+    event: { kind: 'waiting', repo, item, reason: 'setup', text }, ...(login ? { record: { login } } : {}),
+  });
+}
+const NOT_ADMITTING = 'not admitting new items: a worker could not log in on account personal (acme/widgets#7)';
+
+test('an open login wait says the loop admits no new item, naming the account and the item (#6668)', (t) => {
+  const w = world(t);
+  paths_add(w);
+  setupWait(w);
+  const { floor } = quietFloor(w);
+  assert.deepStrictEqual(floor, [`setup: ${LOGIN_WAIT_TEXT}`, NOT_ADMITTING]);
+});
+
+test('a setup wait with no login record says nothing of admission', (t) => {
+  const w = world(t);
+  paths_add(w);
+  setupWait(w, { login: null, text: 'some other setup fault' });
+  assert.deepStrictEqual(quietFloor(w).floor, ['setup: some other setup fault']);
+});
+
+test('a login wait the loop would ignore is not said (off repositories.json, no token); a switched-off card does not hide it', (t) => {
+  // not on repositories.json: the loop leaves it out of the pass
+  const off = world(t);
+  setupWait(off);
+  assert.deepStrictEqual(quietFloor(off).floor, [`setup: ${LOGIN_WAIT_TEXT}`], 'not on repositories.json');
+  // card engine: off drops only new candidates; a held item there is still handed a turn, so the loop still counts the wait
+  const card = world(t);
+  card.files.get(CARD).text = card.files.get(CARD).text.replace('engine: on', 'engine: off');
+  paths_add(card);
+  setupWait(card);
+  assert.deepStrictEqual(quietFloor(card).floor, [`setup: ${LOGIN_WAIT_TEXT}`, 'switched off in acme/widgets: nothing new is taken', NOT_ADMITTING], 'switched off: the loop counts the wait, so it is said');
+  // no token for the repository (the hub path): nothing is read there
+  const bare = world(t);
+  paths_add(bare);
+  setupWait(bare);
+  quiet(bare);
+  const r = parts(ask(bare, { identity: { github: [], setup: [], noToken: new Set([SLUG]), code: 0 } }));
+  assert.deepStrictEqual(r.floor, [`setup: ${LOGIN_WAIT_TEXT}`], 'no token');
+});
+
+test('a login wait whose item folder holds no checkpoint is not said (the loop counts none)', (t) => {
+  const w = world(t);
+  paths_add(w);
+  setupWait(w, { checkpointToo: false });
+  assert.deepStrictEqual(quietFloor(w).floor, [`setup: ${LOGIN_WAIT_TEXT}`]);
+});
+
 test('switched off: a card with engine: off gives its line', (t) => {
   const w = world(t);
   w.files.get(CARD).text = w.files.get(CARD).text.replace('engine: on', 'engine: off');
@@ -803,7 +860,7 @@ test('status.js and loop-setup.js load in a fresh process, in either order, with
   const statusKinds = { statusLines: 'function', identityLines: 'function', USAGE_STATUS: 'string' };
   const setupKinds = {
     ADMIN_SCOPE_PREFIX: 'string', UNREADABLE_SCOPE_PREFIX: 'string', CREDENTIAL_SCOPE_PREFIX: 'string', TOKEN_READ_SCOPE: 'string', TOKEN_READ_WAIT_TEXT: 'string', UNREADABLE_WAIT_MS: 'number', SETUP_REMEDIES: 'object',
-    adminWaitText: 'function', unreadableWaitText: 'function',
+    adminWaitText: 'function', unreadableWaitText: 'function', loginWaitOf: 'function',
   };
   assert.deepStrictEqual(load(statusFile, setupFile), [statusKinds, setupKinds, setupKinds]);
   assert.deepStrictEqual(load(setupFile, statusFile), [setupKinds, statusKinds, setupKinds]);

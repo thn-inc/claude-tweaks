@@ -29,7 +29,7 @@ test('--exclude-from= with an empty value needs a value, like the space form', (
 test('--exclude-from=<v> is accepted like --shard=<v>', () => {
   assert.deepStrictEqual(
     extractRunFlags(['--exclude-from=l.txt', 'tests']),
-    { rest: ['tests'], shard: null, recordDurations: null, full: false, excludeFrom: ['l.txt'] },
+    { rest: ['tests'], shard: null, recordDurations: null, full: false, excludeFrom: ['l.txt'], macos: false },
   );
 });
 
@@ -60,7 +60,7 @@ test('darwin excluding run: the same long argument list is not refused', () => {
 
 test('AC3.1 mode-unchanged: --exclude-from is a run flag and leaves the run mode alone', () => {
   const flags = extractRunFlags(['--exclude-from', 'l.txt']);
-  assert.deepStrictEqual(flags, { rest: [], shard: null, recordDurations: null, full: false, excludeFrom: ['l.txt'] });
+  assert.deepStrictEqual(flags, { rest: [], shard: null, recordDurations: null, full: false, excludeFrom: ['l.txt'], macos: false });
   assert.strictEqual(resolveRunMode({ ...flags, env: {} }), 'select');
   assert.throws(() => extractRunFlags(['--exclude-from']), /--exclude-from needs a value/);
 });

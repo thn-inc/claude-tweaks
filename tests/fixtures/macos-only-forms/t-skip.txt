@@ -1,0 +1,11 @@
+const test = require('node:test');
+const assert = require('node:assert');
+
+test('needs the Seatbelt sandbox', (t) => {
+  assert.ok(true);
+  if (process.platform !== 'darwin') {
+    t.skip('macOS only');
+    return;
+  }
+  assert.ok(true);
+});

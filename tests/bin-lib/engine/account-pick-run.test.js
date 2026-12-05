@@ -155,6 +155,60 @@ test('a restart in Build: the interrupted event names the dead worker\'s account
   assert.strictEqual(w.launches[1].opts.env.CLAUDE_CONFIG_DIR, cfg(w, 'a2'));
 });
 
+const SECONDARY = { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: '/some/secondary' };
+
+test('AC2, AC4: a primary pick launches with no CLAUDE_CONFIG_DIR even when the engine runs under another account, and names the account', async (t) => {
+  const w = world(t);
+  const picker = fakePicker([{ account: 'primary-account', configDir: null }, { account: 'primary-account', configDir: null }]);
+  w.queue.push(edit());
+  const r = await go(w, { deps: { picker, env: SECONDARY } });
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(Object.hasOwn(w.launches[0].opts.env, 'CLAUDE_CONFIG_DIR'), false);
+  assert.strictEqual(Object.hasOwn(w.reviewLaunches[0].opts.env, 'CLAUDE_CONFIG_DIR'), false);
+  assert.strictEqual(w.launches[0].opts.env.PATH, process.env.PATH);
+  assert.strictEqual(w.launches[0].opts.account, 'primary-account');
+  const started = stepEvents(w, 'build', 'implement').filter((e) => e.kind === 'started');
+  assert.ok(started.length > 0);
+  for (const e of started) { assert.strictEqual(e.account, 'primary-account'); assert.ok(!Object.hasOwn(e, 'configDir')); }
+  const log = readText(path.join(w.dir, 'events.jsonl'));
+  assert.ok(!log.includes('configDir') && !log.includes('/some/secondary'));
+});
+
+test('AC4: a primary pick\'s worker record names the account and holds no configDir', async (t) => {
+  const w = world(t);
+  await new Promise((resolve) => {
+    w.queue.push({ ...edit('partial'), hang: true, onHang: () => resolve(), card: null });
+    go(w, { deps: { picker: fakePicker([{ account: 'primary-account', configDir: null }]), env: SECONDARY } }); // never settles
+  });
+  assert.strictEqual(w.cp().worker.account, 'primary-account');
+  assert.ok(!Object.hasOwn(w.cp().worker, 'configDir'));
+  assert.ok(!JSON.stringify(w.cp()).includes('/some/secondary'));
+});
+
+test('AC2: with no env in the deps (as engine.js runs it), a primary pick copies the process env minus CLAUDE_CONFIG_DIR', async (t) => {
+  const had = Object.hasOwn(process.env, 'CLAUDE_CONFIG_DIR');
+  const before = process.env.CLAUDE_CONFIG_DIR;
+  t.after(() => { if (had) process.env.CLAUDE_CONFIG_DIR = before; else delete process.env.CLAUDE_CONFIG_DIR; });
+  process.env.CLAUDE_CONFIG_DIR = '/some/secondary';
+  const w = world(t);
+  w.queue.push(edit());
+  const r = await go(w, { deps: { picker: fakePicker([{ account: 'primary-account', configDir: null }, { account: 'primary-account', configDir: null }]) } });
+  assert.strictEqual(r.end, 'reviewed');
+  for (const l of [w.launches[0], w.reviewLaunches[0]]) {
+    assert.strictEqual(Object.hasOwn(l.opts.env, 'CLAUDE_CONFIG_DIR'), false);
+    assert.strictEqual(l.opts.env.PATH, process.env.PATH);
+  }
+});
+
+test('AC2: a folder pick still launches with exactly that CLAUDE_CONFIG_DIR over the engine\'s own', async (t) => {
+  const w = world(t);
+  w.queue.push(edit());
+  const r = await go(w, { deps: { picker: fakePicker([account(w, 'a1'), account(w, 'a1')]), env: SECONDARY } });
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.launches[0].opts.env.CLAUDE_CONFIG_DIR, cfg(w, 'a1'));
+  assert.strictEqual(w.reviewLaunches[0].opts.env.CLAUDE_CONFIG_DIR, cfg(w, 'a1'));
+});
+
 const POSIX = { skip: process.platform === 'win32' && 'the sandbox path rules are POSIX: a Windows path is refused before any launch' };
 test('a picked folder inside the working copy is refused by the launch check: a setup wait, and no worker runs', POSIX, async (t) => {
   const w = world(t);

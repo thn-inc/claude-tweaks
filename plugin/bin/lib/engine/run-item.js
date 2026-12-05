@@ -67,6 +67,7 @@ const {
 const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate } = require('./step-start');
 const { modelWords, highestAsk } = require('./holds');
 const pulls = require('./pulls');
+const { launchEnvFor } = require('./account-pick');
 const { codeSpan } = require('./files'); // a file name in a question: GitHub links nothing in a code span
 const merge = require('./merge');
 const answers = require('./answers');
@@ -271,7 +272,9 @@ function gapFound(end) {
 // The token is picked first (#6457): one that has run out, or none, throws NoCredentialError before anything starts, and
 // `failure` makes it the credential wait; a worker needs no GitHub, so without this it would start on a dead token.
 // `pick` (pickGate's, #6556): the worker runs on that account's CLAUDE_CONFIG_DIR, and its record, its started event and
-// its tally name the account; the folder goes to the launch alone. Without it the engine's own account, as before.
+// its tally name the account; the folder goes to the launch alone (a null `configDir`, the primary account, runs the
+// worker with CLAUDE_CONFIG_DIR unset, even when the engine itself has it set). The launch env is built before the
+// started move, so a launchEnvFor throw starts nothing. Without it the engine's own account, as before.
 function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = null }) {
   s.github.token();
   const admitted = checkpoint.readAdmit(s.itemDir); // read before the started move, as a failed read must start nothing
@@ -280,9 +283,9 @@ function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = nul
   const { model, effort } = splitModel(cp.models[where.step]);
   const due = startedAt + step.due * 1000;
   const picked = pick ? { account: pick.account } : {};
+  const launchEnv = pick ? launchEnvFor(s.deps.env || process.env, pick) : s.deps.env; // before the started move: a throw here must start nothing
   mv(s, { worker: { name, step: keyOf(where), try: tryNo, tally: `workers/${name}.tally.jsonl`, ...picked }, ...running(s), ...extra }, { kind: 'started', ...where, try: tryNo, due: new Date(due).toISOString(), ...picked });
   s.say(`${stepColumn(where)}worker started ${hhmm(startedAt)} (${model}${effort ? `, ${effort}` : ''}) · due by ${hhmm(due)}`);
-  const launchEnv = pick ? { ...(s.deps.env || process.env), CLAUDE_CONFIG_DIR: pick.configDir } : s.deps.env;
   const ctx = {
     proc: s.proc, itemDir: s.itemDir, workDir: s.workDir, settingsDir: s.settingsDir, number: s.number, title: admitted.issue.title,
     account: pick ? pick.account : s.account, model, effort, exec: s.exec, github: s.github, outDir: s.outDir, readPaths: s.deps.readPaths || [], launchWorker: s.deps.launchWorker,
@@ -403,6 +406,12 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
   if (end.fault !== undefined) {
     // the worker is over and its tokens are counted by this event; the step is repeated by the next run, no try used
     mv(s, over, closer);
+    if (end.authError !== undefined) {
+      // the account cannot log in (#6668): a wait on the account, the record keeping which one so the loop can try it again
+      const acct = account || s.account;
+      const waited = await waitSetup(s, `the worker could not log in on account ${acct}: ${end.authError}`, where, { ...(account ? { account } : {}), record: { login: acct }, replace: true });
+      return waited.end === 'waiting' ? { ...waited, login: acct } : waited;
+    }
     return waitSetup(s, end.fault, where, account ? { account } : {});
   }
   if (end.interrupted) {

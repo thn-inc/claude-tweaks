@@ -308,6 +308,61 @@ test('every CHECKS remedy except the #5152 pointer is a ## heading in _shared/ci
   assert.deepEqual(remedyHeadingsMissing(DOC.replace('\n## Concurrency\n', '\n## Concurrency control\n')), ['Concurrency']);
 });
 
+// --- #6452: Step 6.6 and Update Mode offer the CI-source proposal ---------------
+
+const STEP_066 = 'plugin/skills/init/bootstrap/step-06-6-verify-scope.md';
+const UPDATE_MODE = 'plugin/skills/init/update-mode.md';
+const STEP_22 = 'plugin/skills/init/bootstrap/step-22-ci-workflow-review.md';
+const INIT_SKILL = 'plugin/skills/init/SKILL.md';
+const NEW_CHECKS = Object.keys(CHECKS).slice(5);
+
+const FOUR_LINES = [
+  'verify-scope: suite(s) {list} run in PR CI job(s) {workflow} / {job} and declare no ci source — each full run of them happens on this machine',
+  'verify-scope: ci is declared for {list} without "localRuns": "on-request" — a verify CI cannot answer runs them here with no stop and no log entry, and a standalone /claude-tweaks:test always runs the whole suite here',
+  'verify-scope: CI can skip the job behind {list} — "ciSkipped": "not-needed" takes such a skip on a ready PR as CI\'s verdict',
+  'verify-scope: {n} suite(s) declare no ci source and no PR workflow job runs their command verbatim ({up to five names}) — if a job covers them, declare the source by hand (test/ci-source.md § Declaration)',
+];
+
+function assertIncludesAll(text, needles) {
+  for (const n of needles) assert.ok(text.includes(n), `missing: ${n}`);
+}
+
+const SKIP_LINE = 'SKIP {time} — Step 6.6: ciSkipped not written';
+
+function assertStep066(text) {
+  assertIncludesAll(text, [
+    'CI sources', '--write --apply ci', '--apply localRuns', '--apply ciSkipped', 'does nothing while the PR is a draft',
+    '"localRuns": "on-request"', SKIP_LINE, 're-runs with `--local`',
+  ]);
+}
+
+// Each offer's whole command, so a row whose command lost its key (`--apply {key}`) or its CLI, or
+// that gives a key only as an `--apply {key}` fragment, fails.
+const APPLY_CMD = 'node "${CLAUDE_PLUGIN_ROOT}/bin/init-verify-scope.js" --root . --apply ';
+const DRIFT_COMMANDS = ['ci', 'localRuns', 'ciSkipped'].map((key) => `\`${APPLY_CMD}${key}\``);
+
+function assertDriftRow(text) {
+  assertIncludesAll(text, [...FOUR_LINES, 'do not count toward Phase 1u.6\'s Total drift count', 'ciWithoutLocalRuns', ...DRIFT_COMMANDS]);
+}
+
+test('AC17.1: step-06-6 names the CI sources block, the three separate decisions and the auto branch that never writes ciSkipped', () => { assertStep066(read(STEP_066)); });
+test('AC17.1: each step-06-6 fact can go red', () => {
+  for (const cut of ['CI sources', '--write --apply ci', '--apply localRuns', '--apply ciSkipped', 'does nothing while the PR is a draft', SKIP_LINE]) {
+    assert.throws(() => assertStep066(read(STEP_066).split(cut).join('')), undefined, cut);
+  }
+});
+test('AC17.2: update-mode.md carries the four Verify-Scope report lines verbatim and keeps them out of the drift total', () => { assertDriftRow(read(UPDATE_MODE)); });
+test('AC17.2: each Verify-Scope report line can go red', () => {
+  for (const line of FOUR_LINES) assert.throws(() => assertDriftRow(read(UPDATE_MODE).split(line).join('')), undefined, line);
+});
+test('AC17.2: a Verify-Scope offer with no fully formed --apply command goes red', () => {
+  for (const cmd of DRIFT_COMMANDS) assert.throws(() => assertDriftRow(read(UPDATE_MODE).split(cmd).join('')), undefined, cmd);
+  assert.throws(() => assertDriftRow(read(UPDATE_MODE).split(`${APPLY_CMD}ci`).join(`${APPLY_CMD}{key}`)));
+});
+test('AC17.3: step-22, init/SKILL.md Step 22 and the CI Workflow Review row name the three new checks', () => {
+  for (const file of [STEP_22, INIT_SKILL, UPDATE_MODE]) for (const check of NEW_CHECKS) assert.ok(read(file).includes(`\`${check}\``), `${file}: ${check}`);
+});
+
 const INDEX_ROW = /^\| 22 \| `step-22-ci-workflow-review\.md` \|/m;
 
 test('bootstrap-steps.md lists step 22', () => {
@@ -349,7 +404,7 @@ const STRUCTURE_FACTS = [
   [INIT_LIB_LINE, /CHECKS maps each to its _shared\/ci-skips-drafts\.md section/, 'module: CHECKS to remedy sections'],
   [INIT_LIB_LINE, /; consumed by plugin\/bin\/ci-workflow-review\.js/, 'module: its consumer'],
   [READER_LINE, /→ Three line-based GitHub Actions workflow readers \(no YAML library\); the first fails toward off, the other two toward unparsed\./, 'reader: three readers'],
-  [READER_LINE, /readWorkflowShape\(text\) → \{name, prTrigger, types, typesDeclared, draftReference, prFilters, prFiltersByTrigger, pushTrigger, pushBranches, pushBranchesIgnore, pushTags, jobs\[\{id, if, stepIfCount, concurrency\}\], concurrency, unparsed\[reason\]\}/, 'reader: the shape fields'],
+  [READER_LINE, /readWorkflowShape\(text\) → \{name, prTrigger, types, typesDeclared, draftReference, prFilters, prFiltersByTrigger, pushTrigger, pushBranches, pushBranchesIgnore, pushTags, jobs\[\{id, if, stepIfCount, concurrency, draftReference\}\], concurrency, unparsed\[reason\]\}/, 'reader: the shape fields'],
   [READER_LINE, /Tests in tests\/merge-verification\.test\.js and tests\/merge-verification-workflow-shape\.test\.js/, 'reader: its test suites'],
   // With CLI_LINE as the line's prefix, this completes the command `node plugin/bin/ci-workflow-review.js --root <dir> [--drift] [--json]`.
   [CLI_LINE, /--root <dir> \[--drift\] \[--json\] {3}# Init's CI-workflow review \(#5162\)/, 'cli: the command'],
@@ -366,4 +421,18 @@ test('docs/plugin-structure.md lists the CLI, the module and the reader', () => 
   assert.deepEqual(missingStructureFacts(STRUCTURE), []);
   assertEachPatternGoesRed(STRUCTURE, STRUCTURE_FACTS.map(([, pattern, fact]) => [pattern, fact]), missingStructureFacts);
   assert.doesNotMatch(STRUCTURE, /Two line-based GitHub Actions workflow readers/);
+});
+
+// #6452: the CI-source proposal's modules, flags and fields are named in the maintainer docs.
+const PROPOSAL_STRUCTURE_NAMES = ['ci-source-jobs.js', 'ci-source-proposal.js', 'normalizeJobAnchors', '--apply', 'ciWithoutLocalRuns'];
+test('docs/plugin-structure.md names the CI-source proposal modules, the normaliser, --apply and ciWithoutLocalRuns', () => {
+  for (const name of PROPOSAL_STRUCTURE_NAMES) {
+    assert.ok(STRUCTURE.includes(name), `docs/plugin-structure.md must name ${name} (#6452)`);
+    assert.ok(STRUCTURE.split(name).join('') !== STRUCTURE, `removing ${name} must change the text`);
+  }
+});
+
+test('docs/skill-graph.md\'s init section names ci-source-jobs.js', () => {
+  const section = sectionOf(GRAPH, '## init');
+  assert.ok(section.includes('ci-source-jobs.js'), 'the init section must name ci-source-jobs.js (#6452)');
 });

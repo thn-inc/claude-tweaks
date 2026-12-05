@@ -34,14 +34,15 @@ files:
 ### 3. Read the verdict — terminal
 - **Action:** Run the read call again after the run finishes.
 - **Expect:** One of these states:
-  - `success`: the suite passed on Node 22.
-  - `failure`: the suite step itself was red.
-  - `error`: the sha could not be tested. Checkout failed (for example, a sha on no fetched ref), setup failed, the run was cancelled or timed out, or the macOS runner was lost.
+  - `success`: both the whole suite and the `macos` suite (`npm run test:macos`, #6643) passed on Node 22.
+  - `failure`: one of the two suite steps ran and was red. The macos step runs after the whole-suite step even when that step failed, so both logs exist; the description reads `a macOS suite failed (full or macos)`.
+  - `error`: the sha could not be tested. Checkout failed (for example, a sha on no fetched ref), setup failed, the run was cancelled or timed out, or the macOS runner was lost. After a setup failure the macos step does not run either.
 
   The verdict is written by a separate ubuntu `verdict` job. The macOS `suite` job that runs the code under test holds only `contents: read`, so it cannot write its own verdict.
 - **Should feel:** Like a gate you can trust: `failure` and `error` are distinct, and neither looks like `success`.
 - **Red flags:**
   - A failed checkout reported as `failure`.
+  - A red `macos` suite with the status `success`.
   - A green run reported on `GITHUB_SHA` (the head of `main`) instead of the dispatched sha.
 
 ### 4. If the status stays `pending` — bounded wait
@@ -54,10 +55,11 @@ files:
 
 ### 5. Change the workflow — pull request
 - **Action:** Open a PR that edits `.github/workflows/macos-release-check.yml`.
-- **Expect:** The workflow's own `pull_request` trigger runs the full suite on the PR head under Node 20 and Node 22, and posts no status. Run 44263389698 shows both jobs green, with `pending` and `verdict` skipped.
+- **Expect:** The workflow's own `pull_request` trigger runs the full suite and then the `macos` suite on the PR head under Node 20 and Node 22, and posts no status. Run 44263389698 shows both jobs green, with `pending` and `verdict` skipped.
 - **Should feel:** A change to the gate is proven before it merges, and costs nothing on the free standard runner of this public repo.
 - **Red flags:** A `push` trigger, a `pull_request` trigger on any other path, or a larger (billed) runner label.
 
 ## Origin
 - Created during the build of #5881 (release-as-promotion, parent #5838). The release gate will dispatch this check on the sha it ships, replacing the local macOS whole-suite run (#5370).
+- Updated during the build of #6643: the check runs the `macos` suite beside the whole suite, and the status follows both.
 - The macOS-only test failures it surfaced were fixed or recorded in PR #5889. Bash sourced `~/.bashrc` over socket stdin; the fix is `--norc --noprofile`, pinned by a fixture-HOME assertion in `tests/bin-lib/hooks/guard-rewrite.test.js`. Intermittent Node 20 runner symptoms are tracked in #5900.

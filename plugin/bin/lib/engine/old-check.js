@@ -33,7 +33,7 @@ const { modelsFor } = require('./admit');
 const { allowanceWait } = require('./allowance');
 const { readStep, replyText } = require('./review');
 const { launchWorker } = require('./worker');
-const { askPicker } = require('./account-pick');
+const { askPicker, launchEnvFor } = require('./account-pick');
 const { pathScrubber } = require('./item-state');
 const { fenceFor } = require('../markdown-blocks');
 const { redactOrWithhold } = require('../walkthrough/redact');
@@ -216,7 +216,7 @@ async function runIfDue({
       step, worker: proc.worker, input: oldCheckInput({ rules, prs }), model, account: picked ? picked.account : who.name,
       name: `old-check-${files.msOf(now)}`, workingCopy, outDir, settingsDir: settingsDir || path.join(dir, 'settings'),
       readPaths: [], testCommand: null, signal, ...(effort ? { effort } : {}),
-      ...(picked ? { env: { ...env, CLAUDE_CONFIG_DIR: picked.configDir } } : {}),
+      ...(picked ? { env: launchEnvFor(env, picked) } : {}),
     };
     const ran = await launch(opts, workerDeps);
     if (ran.outcome !== 'ended') {

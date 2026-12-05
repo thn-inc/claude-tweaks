@@ -160,14 +160,14 @@ test('buildTestArgs passes the explicit file list on darwin, Node 22', () => {
 test('buildTestArgs passes forward-slash root globs on win32, Node 22 (#3316 — the file list overflows the command line)', () => {
   assert.deepStrictEqual(
     buildTestArgs(FILES, ROOTS, { platform: 'win32', nodeMajor: 22, concurrency: 4 }),
-    ['--test', '--test-concurrency=4', 'tests/**/*.test.js', 'tools/upstream-drift/tests/**/*.test.js'],
+    ['--test', '--test-concurrency=4', 'tests/**/!(*.macos).test.js', 'tools/upstream-drift/tests/**/!(*.macos).test.js'],
   );
 });
 
 test('buildTestArgs globs on win32 for any Node >= 22, not only Node 22', () => {
   assert.deepStrictEqual(
     buildTestArgs(FILES, ROOTS, { platform: 'win32', nodeMajor: 24, concurrency: 4 }),
-    ['--test', '--test-concurrency=4', 'tests/**/*.test.js', 'tools/upstream-drift/tests/**/*.test.js'],
+    ['--test', '--test-concurrency=4', 'tests/**/!(*.macos).test.js', 'tools/upstream-drift/tests/**/!(*.macos).test.js'],
   );
 });
 

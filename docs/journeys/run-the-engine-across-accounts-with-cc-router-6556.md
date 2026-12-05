@@ -42,13 +42,16 @@ files:
 - **Action:** let the engine take an item. Before Build and before Review it runs `cc-router engine account --model {the step's model}`.
 - **Should feel:** invisible when it works. The step starts the moment the pick answers.
 - **Should understand:**
-  - The worker runs with `CLAUDE_CONFIG_DIR` set to the folder cc-router printed. The account name is recorded on the `started` event, the step's closing event, its waits, its tally and the checkpoint's worker record. The folder itself is never recorded in an event.
+  - The worker runs with `CLAUDE_CONFIG_DIR` set to the folder cc-router printed. When cc-router answers with no folder (`configDir` null: the primary account, whose folder is the default `~/.claude`), the worker runs with `CLAUDE_CONFIG_DIR` unset, even when the engine itself runs with it set, so it reads the primary's live login. The account name is recorded on the `started` event, the step's closing event, its waits, its tally and the checkpoint's worker record. The folder itself is never recorded in an event.
   - Engine-level events (a pause, a machine wait) keep the engine's own account.
   - Each step picks again, including a step resumed after a crash or restart. Two steps of one item can therefore run under different accounts.
+  - A worker that cannot log in on the picked account (signed out) uses no try: the step waits as `waiting (setup): the worker could not log in on account {account}: ...`, naming the picked account, and the loop admits no new item while that wait stands. The step picks again when it is tried again, and the wait ends once a worker logs in, on whichever account was picked (see `run-the-engine-loop-6393.md`, step 2).
 - **Red flags:**
   - A config folder path in an event.
+  - A login wait that names the engine's own account instead of the picked one, or a try used because a picked account could not log in.
   - A resumed step reusing the folder of the step before it.
   - The engine's own account on the `started` event of a picked step.
+  - A primary-account step failing with `Failed to authenticate: OAuth session expired` while an interactive `cc` on that account works: its worker was given `CLAUDE_CONFIG_DIR` (the engine's own, or the string `null`) instead of none.
 
 ### 3. See the engine wait when no account has room
 - **URL:** the line and event `waiting (tokens): no account has room: {cc-router's reason}`
@@ -66,7 +69,7 @@ files:
 - **URL:** the line `waiting (setup): the account for this step could not be picked: cc-router engine account {what failed}`
 - **Action:** break the pick: cc-router exits 1, prints a line that is not JSON, prints a relative folder, hangs past 30 seconds, or is removed from `PATH` while the engine runs (`cc-router is no longer on the engine's PATH`).
 - **Should feel:** diagnosable. The line says what failed, with cc-router's first stderr line when there is one. No local path shows in the event.
-- **Should understand:** a failed pick is a setup wait. The engine never falls back to another account on its own, and no worker starts.
+- **Should understand:** a failed pick is a setup wait. The engine never falls back to another account on its own, and no worker starts. A null or missing folder is not a failure: it is the primary account (step 2).
 - **Red flags:**
   - A worker started after a failed pick.
   - An event carrying an unscrubbed path from cc-router's stderr.
@@ -100,3 +103,5 @@ files:
 ## Origin
 - Created during the build of #6556 (run `2026-12-03T205320-spec-6556`), which starts each engine worker step under the account `cc-router engine account` picks, built against the command's stated output in thn-inc/terminal-config#544 with a fake `cc-router`.
 - Updated during the build of #6561 (run `2026-12-04T170457-spec-6561`): the engine records its account-pick choice in its lock file, and `engine status` and `engine check #N` follow it. Status falls back to its own `PATH`, with a header note, when no running engine has recorded one.
+- Updated at wrap-up of #6668 (run `2026-12-05T131143-spec-6668`): step 2 says a picked account that cannot log in makes the step a setup wait naming that account, with no try used, ended once a later pick logs in.
+- Updated during the build of #6672 (run `2026-12-05T163327-spec-6672`): cc-router's `configDir: null` answer (thn-inc/terminal-config#563) is the primary account, and that step's worker (Build, Review, the old merge check) runs with `CLAUDE_CONFIG_DIR` unset.

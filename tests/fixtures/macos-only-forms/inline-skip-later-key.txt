@@ -1,0 +1,6 @@
+const test = require('node:test');
+const assert = require('node:assert');
+
+test('needs the Seatbelt sandbox', { timeout: 5000, skip: process.platform !== 'darwin' }, () => {
+  assert.ok(true);
+});

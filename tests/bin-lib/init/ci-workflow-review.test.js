@@ -27,7 +27,7 @@ const SPEC_CONDS = [
 ];
 
 test('CHECKS: the five checks in order, frozen, each naming its remedy', () => {
-  assert.deepEqual(Object.entries(M.CHECKS), [
+  assert.deepEqual(Object.entries(M.CHECKS).slice(0, 5), [
     ['draft-skip-no-ready-for-review', 'Workflow shape'],
     ['draft-skip-with-ci-source', 'Coexistence with the `ci` verification source'],
     ['paths-filter-no-always-reporting-job', 'Path filters'],
@@ -212,7 +212,7 @@ test('any other reader unparsed reason suppresses that workflow\'s findings: pus
     ['job b if: not read', `${draftWf()}  b:\n    if:\n    runs-on: ubuntu-latest\n`],
     // Only the concurrency: region's own tab and anchor reasons are check 4's; the other
     // regions' still suppress every check.
-    ['anchor or alias in jobs:', draftWf().replace('    runs-on: ubuntu-latest\n', '    runs-on: *r\n')],
+    ['anchor or alias in jobs:', draftWf({ cond: '*c' })],
     ['tab indentation in name:', draftWf().replace('name: CI\n', 'name: CI\n\tmore\n')],
   ];
   for (const [reason, text] of cases) {
@@ -630,12 +630,141 @@ test('AC7.1: a malformed on: yields an unparsed entry naming the file, never an 
 
 test('readCiSources: null with no verify-scope.json, [] when declared without ci, the sources when declared', () => {
   const root = scratchDir('cwr-mod-');
-  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: null });
+  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: null, ciSkipped: null });
   const declPath = path.join(root, '.claude-tweaks', 'verify-scope.json');
   fs.mkdirSync(path.dirname(declPath));
   const base = { checks: { tests: 'npm test' }, rules: [{ match: '**', suites: ['tests'], static: false }] };
   fs.writeFileSync(declPath, JSON.stringify(base));
-  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: [] });
+  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: [], ciSkipped: null });
   fs.writeFileSync(declPath, JSON.stringify({ ...base, ci: { tests: { workflow: 'ci.yml', job: 'test' } } }));
-  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: [{ suite: 'tests', workflow: 'ci.yml', job: 'test' }] });
+  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: [{ suite: 'tests', workflow: 'ci.yml', job: 'test' }], ciSkipped: null });
+  fs.writeFileSync(declPath, JSON.stringify({ ...base, ci: { tests: { workflow: 'ci.yml', job: 'test' } }, ciSkipped: 'not-needed' }));
+  assert.deepEqual(M.readCiSources(root), { ok: true, ciSources: [{ suite: 'tests', workflow: 'ci.yml', job: 'test' }], ciSkipped: 'not-needed' });
+});
+
+// ci sources against the jobs a PR run shows (#6452)
+const { reviewWorkflows, CHECKS } = M;
+const { DISPATCH_SHAPE } = require('../../helpers/dispatch-ci-shape.js');
+const SRC = [{ suite: 'core', workflow: 'ci.yml', job: 'Test (packages/core)' }];
+const checksOfAll = (r) => r.findings.map((f) => f.check);
+
+test('AC7.1, AC7.2, AC7.3: the dispatch shape is not unparsed and gives the two job-output findings, none of the five', () => {
+  const r = reviewWorkflows({ workflows: [wf('ci.yml', DISPATCH_SHAPE)], ciSources: SRC, ciSkipped: null });
+  assert.deepEqual(r.unparsed, []);
+  assert.deepEqual(checksOfAll(r), ['ci-source-job-skipped-on-job-output', 'draft-skip-behind-job-output']);
+  assert.equal(r.findings[0].detail, 'ci source core (job Test (packages/core)) runs only when job(s) changes allow it; without ciSkipped a skipped job runs the suite on this machine');
+  assert.equal(r.findings[1].detail, "ci source core (job Test (packages/core)) runs only when job(s) changes allow it; job changes reads the PR's draft flag, and on a draft PR a skip is never a verdict");
+  for (const f of r.findings) assert.equal(f.remedy, 'Coexistence with the `ci` verification source');
+});
+
+test('AC7.4: with ciSkipped declared only draft-skip-behind-job-output remains', () => {
+  const r = reviewWorkflows({ workflows: [wf('ci.yml', DISPATCH_SHAPE)], ciSources: SRC, ciSkipped: 'not-needed' });
+  assert.deepEqual(checksOfAll(r), ['draft-skip-behind-job-output']);
+});
+
+const NO_DRAFT_READ = DISPATCH_SHAPE.replace('          DRAFT: ${{ github.event.pull_request.draft }}', '          BASE: ${{ github.base_ref }}');
+
+test('AC8.1: with the draft read removed and ciSkipped declared there are no findings', () => {
+  const r = reviewWorkflows({ workflows: [wf('ci.yml', NO_DRAFT_READ)], ciSources: SRC, ciSkipped: 'not-needed' });
+  assert.deepEqual([r.findings, r.unparsed], [[], []]);
+});
+
+test('AC8.2: with the draft read removed and no ciSkipped only ci-source-job-skipped-on-job-output fires', () => {
+  const r = reviewWorkflows({ workflows: [wf('ci.yml', NO_DRAFT_READ)], ciSources: SRC, ciSkipped: null });
+  assert.deepEqual(checksOfAll(r), ['ci-source-job-skipped-on-job-output']);
+});
+
+const PLAIN = "on: pull_request\nconcurrency:\n  group: x\n  cancel-in-progress: true\njobs:\n  build:\n    runs-on: x\n    steps:\n      - run: a\n  gated:\n    if: github.event_name != 'push'\n    runs-on: x\n    steps:\n      - run: a\n";
+
+test('AC9.1: a source naming a job no listed job shows lists the workflow job names', () => {
+  const r = reviewWorkflows({ workflows: [wf('ci.yml', PLAIN)], ciSources: [{ suite: 'tests', workflow: 'ci.yml', job: 'test' }], ciSkipped: null });
+  assert.deepEqual(checksOfAll(r), ['ci-source-job-not-in-workflow']);
+  assert.equal(r.findings[0].detail, 'ci source tests names job test; no job of this workflow shows that name (jobs: build, gated)');
+});
+
+test('AC9.2: the same source against a workflow with a remote uses: job gives no finding', () => {
+  const text = `${PLAIN}  remote:\n    uses: org/repo/.github/workflows/x.yml@v1\n`;
+  const r = reviewWorkflows({ workflows: [wf('ci.yml', text)], ciSources: [{ suite: 'tests', workflow: 'ci.yml', job: 'test' }], ciSkipped: null });
+  assert.deepEqual(r.findings, []);
+});
+
+test("AC9.3: a source whose job has if: github.event_name != 'push' gives no finding", () => {
+  const r = reviewWorkflows({ workflows: [wf('ci.yml', PLAIN)], ciSources: [{ suite: 'tests', workflow: 'ci.yml', job: 'gated' }], ciSkipped: null });
+  assert.deepEqual(r.findings, []);
+});
+
+const PUSH_ALL = (on) => `on:\n${on}jobs:\n  a:\n    runs-on: x\n    steps:\n      - *shared\n      - run: a\n        if: github.ref == 'refs/heads/main'\n`;
+
+test('AC10.1: a push-on-every-branch workflow with an alias step is unparsed for check 5 alone and still gets the other checks', () => {
+  const r = reviewWorkflows({ workflows: [wf('ci.yml', PUSH_ALL('  push:\n  pull_request:\n'))], ciSources: null, ciSkipped: null });
+  assert.deepEqual(r.unparsed, [{ workflow: '.github/workflows/ci.yml', reason: 'step alias in jobs: step-level if: not counted' }]);
+  assert.deepEqual(checksOfAll(r), ['no-cancel-in-progress-concurrency']);
+});
+
+test('AC10.2: the same alias step under a push trigger that names branches adds no unparsed entry', () => {
+  const r = reviewWorkflows({ workflows: [wf('ci.yml', PUSH_ALL('  push:\n    branches: [main]\n  pull_request:\n'))], ciSources: null, ciSkipped: null });
+  assert.deepEqual(r.unparsed, []);
+  assert.deepEqual(checksOfAll(r), ['no-cancel-in-progress-concurrency']);
+});
+
+test('several sources on one workflow share one finding per check, joined with "; "', () => {
+  const two = [...SRC, { suite: 'web', workflow: 'CI', job: 'Test (apps/web)' }];
+  const r = reviewWorkflows({ workflows: [wf('ci.yml', DISPATCH_SHAPE)], ciSources: two, ciSkipped: 'not-needed' });
+  assert.equal(r.findings.length, 1);
+  assert.equal(r.findings[0].detail.split('; ci source ').length, 2);
+});
+
+test("a fatal alias keeps today's whole-workflow unparsed reason and gets no check", () => {
+  const fatal = reviewWorkflows({ workflows: [wf('ci.yml', 'on: pull_request\njobs:\n  a:\n    if: *c\n    runs-on: x\n')], ciSources: SRC, ciSkipped: null });
+  assert.deepEqual(fatal.unparsed.map((u) => u.reason), ['anchor or alias in jobs:']);
+  assert.deepEqual(fatal.findings, []);
+});
+
+test('a source naming a job of a local reusable workflow whose file is unparsed gives no not-in-workflow finding', () => {
+  const caller = wf('pr.yml', 'on: pull_request\nconcurrency:\n  group: x\n  cancel-in-progress: true\njobs:\n  validate:\n    name: Validate\n    uses: ./.github/workflows/_callee.yml\n');
+  const callee = wf('_callee.yml', 'on: workflow_call\njobs:\n  a:\n    if: *c\n    runs-on: x\n');
+  const r = reviewWorkflows({ workflows: [callee, caller], ciSources: [{ suite: 'tests', workflow: 'pr.yml', job: 'Validate / Unit Tests' }], ciSkipped: null });
+  assert.deepEqual(r.findings, []);
+});
+
+test('a workflow the shape reader reads but the job list does not gives no source finding and names why', () => {
+  // a step with both run: and uses: is unreadable to readWorkflowFacts only
+  const text = 'on: pull_request\nconcurrency:\n  group: x\n  cancel-in-progress: true\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: a\n        uses: x/y@v1\n';
+  const named = reviewWorkflows({ workflows: [wf('ci.yml', text)], ciSources: [{ suite: 'tests', workflow: 'ci.yml', job: 'test' }], ciSkipped: null });
+  assert.deepEqual(named.findings, []);
+  assert.deepEqual(named.unparsed, [{ workflow: '.github/workflows/ci.yml', reason: 'jobs not listed: job a steps not read' }]);
+  const unnamed = reviewWorkflows({ workflows: [wf('ci.yml', text)], ciSources: [], ciSkipped: null });
+  assert.deepEqual([unnamed.findings, unnamed.unparsed], [[], []]);
+});
+
+test('a draft skip in a job the gating job needs is followed through needs: — the finding once, naming the suite, the gating job and the job that reads the flag', () => {
+  const text = "on: pull_request\nconcurrency:\n  group: x\n  cancel-in-progress: true\njobs:\n  pre:\n    if: github.event.pull_request.draft == false\n    runs-on: x\n    steps:\n      - run: ./p.sh\n  changes:\n    needs: pre\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  test:\n    name: Test\n    needs: changes\n    if: needs.changes.outputs.s == 'true'\n    runs-on: x\n    steps:\n      - run: npm test\n";
+  const r = reviewWorkflows({ workflows: [wf('ci.yml', text)], ciSources: [{ suite: 'unit', workflow: 'ci.yml', job: 'Test' }], ciSkipped: 'not-needed' });
+  assert.deepEqual(r.findings.filter((f) => f.check === 'draft-skip-behind-job-output').map((f) => f.detail), [
+    "ci source unit (job Test) runs only when job(s) changes allow it; job pre reads the PR's draft flag, and on a draft PR a skip is never a verdict",
+  ]);
+});
+
+test('a cycle in needs: terminates, and a draft read inside the cycle is still found', () => {
+  const cyc = (preKeys) => `on: pull_request\nconcurrency:\n  group: x\n  cancel-in-progress: true\njobs:\n  pre:\n    needs: changes\n${preKeys}    runs-on: x\n    steps:\n      - run: ./p.sh\n  changes:\n    needs: pre\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  test:\n    name: Test\n    needs: changes\n    if: needs.changes.outputs.s == 'true'\n    runs-on: x\n    steps:\n      - run: npm test\n`;
+  const src = [{ suite: 'unit', workflow: 'ci.yml', job: 'Test' }];
+  assert.deepEqual(checksOfAll(reviewWorkflows({ workflows: [wf('ci.yml', cyc(''))], ciSources: src, ciSkipped: 'not-needed' })), []);
+  const behind = reviewWorkflows({ workflows: [wf('ci.yml', cyc('    env:\n      D: ${{ github.event.pull_request.draft }}\n'))], ciSources: src, ciSkipped: 'not-needed' });
+  assert.deepEqual(checksOfAll(behind), ['draft-skip-behind-job-output']);
+});
+
+test('CHECKS lists the eight checks in report order', () => {
+  const R = 'Coexistence with the `ci` verification source';
+  assert.deepEqual(Object.entries(CHECKS).slice(5), [
+    ['ci-source-job-not-in-workflow', R], ['ci-source-job-skipped-on-job-output', R], ['draft-skip-behind-job-output', R],
+  ]);
+});
+
+test('a source resolving to two jobs with one template is named once; gatedBy ids are deduped', () => {
+  const two = DISPATCH_SHAPE.replace('  test-shard:\n    name: Shard', '  test-gate:\n    name: Test (${{ matrix.package }})')
+    .replace("    services: *test-services\n    steps:\n      - *step-checkout\n      - *step-carry\n", '    strategy:\n      matrix:\n        package: [packages/core]\n    steps:\n      - run: a\n');
+  const r = reviewWorkflows({ workflows: [wf('ci.yml', two)], ciSources: SRC, ciSkipped: null });
+  assert.deepEqual(checksOfAll(r), ['ci-source-job-skipped-on-job-output', 'draft-skip-behind-job-output']);
+  assert.equal(r.findings[0].detail, 'ci source core (job Test (packages/core)) runs only when job(s) changes allow it; without ciSkipped a skipped job runs the suite on this machine');
+  assert.equal(r.findings[1].detail, "ci source core (job Test (packages/core)) runs only when job(s) changes allow it; job changes reads the PR's draft flag, and on a draft PR a skip is never a verdict");
 });

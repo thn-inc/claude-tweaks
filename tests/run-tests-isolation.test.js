@@ -1233,7 +1233,7 @@ test('#4134 AC2.1: a win32 --files-from subset too long for the command line run
     const line = result.stderr.split('\n').find((l) => l.startsWith('SPAWN-ARGS: '));
     assert.ok(line, result.stderr);
     const spawned = JSON.parse(line.slice('SPAWN-ARGS: '.length));
-    assert.deepStrictEqual(spawned.slice(-2), ['tests/**/*.test.js', 'tools/upstream-drift/tests/**/*.test.js']);
+    assert.deepStrictEqual(spawned.slice(-2), ['tests/**/!(*.macos).test.js', 'tools/upstream-drift/tests/**/!(*.macos).test.js']);
     for (const name of names) assert.ok(!spawned.includes(name), `${name} should not be passed`);
     // The stub exits before the runner releases its slot, so the lock marks the lane it waited in:
     // the full-suite lane is the slot dir itself, the subset lane its `subset/` child.
@@ -1506,7 +1506,7 @@ test('AC5.1: buildTestArgs places node flags after --test-concurrency and before
   );
   assert.deepStrictEqual(
     buildTestArgs(['a.test.js'], ['tests'], { platform: 'win32', nodeMajor: 22, concurrency: 3, nodeFlags: ['--test-only'] }),
-    ['--test', '--test-concurrency=3', '--test-only', 'tests/**/*.test.js'],
+    ['--test', '--test-concurrency=3', '--test-only', 'tests/**/!(*.macos).test.js'],
   );
 });
 

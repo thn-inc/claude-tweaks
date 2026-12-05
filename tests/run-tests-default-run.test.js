@@ -47,7 +47,7 @@ function fakeDeps(over = {}) {
 const select = (over) => selectChangedTests({ repoRoot: ROOT, deps: fakeDeps(over) });
 
 test('AC2.1: --full is a run flag and selects the whole suite', () => {
-  assert.deepStrictEqual(extractRunFlags(['--full']), { rest: [], shard: null, recordDurations: null, full: true, excludeFrom: null });
+  assert.deepStrictEqual(extractRunFlags(['--full']), { rest: [], shard: null, recordDurations: null, full: true, excludeFrom: null, macos: false });
   assert.strictEqual(resolveRunMode({ rest: [], shard: null, recordDurations: null, full: true, env: {} }), 'whole');
 });
 
@@ -207,6 +207,87 @@ test('AC4.2: other selected suites are named, never silently dropped', () => {
   assert.ok(plan.line.endsWith(suffix), plan.line);
   // A whole-suite result names no other suite.
   assert.deepStrictEqual(select({ loadImpactContext: () => ({ map: null, problem: 'map-missing', headTests: [], driftTests: [] }) }).otherSuites, []);
+});
+
+const ALSO_MACOS = ' — also selected: macos (not run here; `node plugin/bin/verify.js --scope .claude-tweaks/verify-scope.json --integration-branch main` runs them)';
+
+test('planDefaultRun drops macOS-only files from what it runs and names macos in the not-run suites whenever the selection held one', () => {
+  const base = 'a'.repeat(40);
+  const plan = (files, otherSuites = [], total = 5) => planDefaultRun({ files, reason: null, base, total, otherSuites });
+  const mixed = plan(['tests/a.test.js', 'tests/b.macos.test.js']);
+  assert.strictEqual(mixed.action, 'subset');
+  assert.deepStrictEqual(mixed.files, ['tests/a.test.js']);
+  assert.match(mixed.line, /impact-selected 1 of 5 test files/);
+  assert.ok(mixed.line.endsWith(ALSO_MACOS), mixed.line);
+  for (const files of [['tests/b.macos.test.js'], ['tests/b.macos.test.js', 'tests/c.macos.test.js']]) {
+    const alone = plan(files);
+    assert.strictEqual(alone.action, 'none');
+    assert.deepStrictEqual(alone.files, []);
+    assert.ok(alone.line.startsWith('run-tests.js: no test file selected for changes since aaaaaaaaa — nothing to run; '), alone.line);
+    assert.ok(alone.line.endsWith(ALSO_MACOS), alone.line);
+  }
+  const ordinary = plan(['tests/a.test.js']);
+  assert.strictEqual(ordinary.action, 'subset');
+  assert.doesNotMatch(ordinary.line, /macos/);
+  assert.deepStrictEqual(plan(null).action, 'whole');
+  const both = plan(['tests/b.macos.test.js'], ['journeys']);
+  assert.match(both.line, /also selected: journeys, macos \(not run here/);
+  assert.strictEqual(both.line.split('macos').length - 1, 1, both.line);
+});
+
+test('the real countTests counts only non-macOS-only test files, so the bare-run total excludes them', () => {
+  const fs = require('node:fs');
+  const { scratchDir, removeScratchDir } = require(path.join(ROOT, 'tests', 'helpers', 'tmp-dir.js'));
+  const root = scratchDir('ct-default-run-count-', { realpath: true });
+  try {
+    fs.mkdirSync(path.join(root, 'tests'), { recursive: true });
+    for (const name of ['a.test.js', 'b.test.js', 'c.macos.test.js']) fs.writeFileSync(path.join(root, 'tests', name), '');
+    assert.strictEqual(realSelectionDeps(root).countTests(), 2);
+  } finally {
+    removeScratchDir(root);
+  }
+});
+
+test('applyDefaultSelection with a selection holding one macOS-only file alone logs that nothing-to-run line, calls exit(0) and never returns a subset containing it', () => {
+  const log = [];
+  let exitCode = null;
+  const exit = (code) => {
+    exitCode = code;
+    throw new Error('exited');
+  };
+  let subset = 'unset';
+  try {
+    subset = applyDefaultSelection({ select: () => ({ files: ['tests/b.macos.test.js'], reason: null, base: BASE, total: 3, otherSuites: [] }), log: (l) => log.push(l), exit });
+  } catch (err) {
+    if (err.message !== 'exited') throw err;
+  }
+  assert.strictEqual(exitCode, 0);
+  assert.strictEqual(subset, 'unset');
+  assert.strictEqual(log.length, 1);
+  assert.match(log[0], /no test file selected for changes since aaaaaaaaa — nothing to run/);
+  assert.doesNotMatch(log[0], /the macos suite runs only on macOS|left out/);
+});
+
+test('applyDefaultSelection with an ordinary file plus a macOS-only file returns only the ordinary file', () => {
+  const log = [];
+  const subset = applyDefaultSelection({
+    select: () => ({ files: ['tests/a.test.js', 'tests/b.macos.test.js'], reason: null, base: BASE, total: 3, otherSuites: [] }),
+    log: (l) => log.push(l),
+    exit: () => assert.fail('must not exit'),
+  });
+  assert.deepStrictEqual(subset, ['tests/a.test.js']);
+  assert.strictEqual(log.length, 1);
+});
+
+test('selectChangedTests drops macos from otherSuites unconditionally', () => {
+  const withSuites = (suites, files) => select({
+    selectScope: () => ({ impact: { files, superseded: false, fallback: null }, suites }),
+  });
+  const a = withSuites(['tests', 'journeys', 'macos'], ['tests/one.test.js']);
+  assert.deepStrictEqual(a.otherSuites, ['journeys']);
+  const b = withSuites(['tests', 'macos'], ['tests/one.test.js', 'tests/two.macos.test.js']);
+  assert.deepStrictEqual(b.otherSuites, []);
+  assert.deepStrictEqual(b.files, ['tests/one.test.js', 'tests/two.macos.test.js']);
 });
 
 test('AC1.3 / AC4.2 / AC3.6: planDefaultRun returns the action and the exact line', () => {
