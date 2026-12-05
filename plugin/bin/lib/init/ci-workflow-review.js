@@ -15,7 +15,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { readWorkflowShape, DRAFT_REF } = require('../merge-verification');
+const { readWorkflowShape } = require('../merge-verification');
+const { classifyDraftCondition, CONCURRENCY_ONLY } = require('./ci-source-jobs');
 const { classifyExistingWorkflow } = require('../issue-branch-tracking');
 const { lstatType, resolveLeaf, canonicalRealpath } = require('../path-guard');
 const { isPathContained } = require('../shared-primitives');
@@ -38,58 +39,6 @@ const CHECKS = Object.freeze({
 // The plugin's own generated issue-tracking workflow (init Step 16): skipped
 // while it is the current or an earlier generated version, reviewed once edited.
 const GENERATED_TRACKING_WORKFLOW = 'track-issue-fixes.yml';
-
-const D = String.raw`github\.event\.pull_request(?:\.draft|\[[ \t]*'draft'[ \t]*\]|\[[ \t]*"draft"[ \t]*\])`;
-const SKIP = new RegExp(String.raw`^(?:![ \t]*${D}|${D}[ \t]*==[ \t]*false|${D}[ \t]*!=[ \t]*true)$`);
-const DRAFT_ONLY = new RegExp(String.raw`^(?:${D}[ \t]*==[ \t]*true|${D}[ \t]*!=[ \t]*false)$`);
-
-// `s` split on `&&` at paren depth 0 outside quotes, in one pass; null when a
-// quote never closes or the parens do not balance.
-function splitTopLevelAnd(s) {
-  const clauses = [];
-  let depth = 0;
-  let quote = null;
-  let start = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (quote !== null) { if (c === quote) quote = null; continue; }
-    if (c === "'" || c === '"') quote = c;
-    else if (c === '(') depth++;
-    else if (c === ')') { if (--depth < 0) return null; }
-    else if (c === '&' && s[i + 1] === '&' && depth === 0) {
-      clauses.push(s.slice(start, i).trim());
-      start = i + 2;
-      i++;
-    }
-  }
-  if (quote !== null || depth !== 0) return null;
-  clauses.push(s.slice(start).trim());
-  return clauses;
-}
-
-// A job `if:` as 'skip' (the job never runs on a draft), 'draft-only' (it runs
-// only on drafts), 'none' (no draft reference) or 'unparsed' (a draft reference
-// in a shape not recognised whole: `||`, a function around it, a reversed
-// comparison, mixed polarity). Never guesses a polarity.
-function classifyDraftCondition(expr) {
-  let s = String(expr).trim();
-  if (s.startsWith('${{') && s.endsWith('}}')) s = s.slice(3, -2).trim();
-  if (!DRAFT_REF.test(s)) return 'none';
-  if (s.includes('${{') || s.includes('||')) return 'unparsed';
-  const clauses = splitTopLevelAnd(s);
-  if (clauses === null) return 'unparsed';
-  let skip = 0;
-  let draftOnly = 0;
-  for (const clause of clauses) {
-    if (!DRAFT_REF.test(clause)) continue;
-    if (SKIP.test(clause)) skip++;
-    else if (DRAFT_ONLY.test(clause)) draftOnly++;
-    else return 'unparsed';
-  }
-  if (skip > 0 && draftOnly === 0) return 'skip';
-  if (draftOnly > 0 && skip === 0) return 'draft-only';
-  return 'unparsed';
-}
 
 const basenameOf = (workflow) => workflow.slice(workflow.lastIndexOf('/') + 1);
 
@@ -194,10 +143,6 @@ function isGeneratedTrackingWorkflow(entry) {
 // check. Where check 4 does not apply they are dropped, since nothing reads the
 // value.
 const CANCEL_EXPRESSION = 'cancel-in-progress expression not evaluated';
-const CONCURRENCY_ONLY = new Set([
-  'concurrency not read', 'cancel-in-progress value not read',
-  'tab indentation in concurrency:', 'anchor or alias in concurrency:',
-]);
 
 // `workflows`: `{workflow, text}` or `{workflow, unreadable: reason}` entries,
 // `workflow` the repo-display ID. `ciSources`: the declared `ci` sources, or
