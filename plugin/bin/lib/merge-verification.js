@@ -707,8 +707,8 @@ function leadingAnchorToken(v) {
 // has no rewrite (the caller treats it as fatal).
 //   `- *x` → `- {}`; `- &x` → `-`; `- &x rest` → `- rest` (then judged as rest);
 //   `<<: …` → `merged: {}`; `key: &x` → `key:`; `key: &x v` → `key: v`;
-//   `key: *x` and `key: [ … ]` / `key: { … }` → `key: {}`.
-function rewriteAnchorLine(line) {
+//   `key: *x` and `key: [ … ]` / `key: { … }` → `key: {}` (or `key: ${placeholder}`).
+function rewriteAnchorLine(line, placeholder = '{}') {
   const pad = ' '.repeat(leadSpaces(line));
   let c = stripCommentQuoteAware(line.slice(pad.length));
   let dash = '';
@@ -729,7 +729,7 @@ function rewriteAnchorLine(line) {
   const vt = leadingAnchorToken(v);
   let nv;
   if (vt && vt.kind === '&') nv = vt.rest;
-  else if (vt || v[0] === '[' || v[0] === '{') nv = '{}';
+  else if (vt || v[0] === '[' || v[0] === '{') nv = placeholder;
   else return null;
   return `${pad}${dash}${head}${nv === '' ? '' : ` ${nv}`}`;
 }
@@ -744,16 +744,20 @@ function rewriteAnchorLine(line) {
 // walkSteps find them. Fatal (text null): a flagged job-id line or job-id
 // column, a `<<:` at a job's key column, a flagged line of a JOB_READ_KEYS key
 // or any flagged line deeper under one, a flagged line the walk cannot place,
-// a line with no rewrite, or a rewritten region regionReasons still flags.
+// a line with no rewrite, a rewrite that drops the line's read of the draft
+// flag (DRAFT_REF, as readJobs' draftReference reads it), or a rewritten region
+// regionReasons still flags.
 // Partial (the job's id in partialStepJobs, file order, deduped): an alias step
 // item (rewritten `- name: aliased step`), a `<<:` at a step's key column, or a
 // flagged STEP_READ_KEYS line. Every other flagged line is harmless and
-// rewritten by rewriteAnchorLine. One forward pass; never throws.
+// rewritten by rewriteAnchorLine; a step's `name:` whose value would become
+// `{}` becomes the placeholder `aliased` instead, so a step's display name read
+// through the normaliser may be that placeholder. One forward pass; never throws.
 function normalizeJobAnchors(text) {
   const FATAL = { fatal: true, text: null, partialStepJobs: [] };
   if (typeof text !== 'string') return FATAL;
   try {
-    const bom = text.charCodeAt(0) === 0xfeff ? '﻿' : '';
+    const bom = text.charCodeAt(0) === 0xfeff ? '\ufeff' : '';
     const raw = text.slice(bom.length).split('\n');
     // The lines split(/\r?\n/) gives; raw keeps each line's own `\r` for the join.
     const lines = raw.map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
@@ -784,7 +788,8 @@ function normalizeJobAnchors(text) {
       if (/^<<[ \t]*:/.test(c)) return 'partial';
       const kv = splitKey(c);
       if (kv === null) return lose();
-      return STEP_READ_KEYS.has(kv.key) && hasAnchorOrAlias(c) ? 'partial' : 'harmless';
+      if (STEP_READ_KEYS.has(kv.key) && hasAnchorOrAlias(c)) return 'partial';
+      return kv.key === 'name' ? 'step-name' : 'harmless';
     };
     // A line inside a step list (walkSteps' walk), or null when it ends the list.
     const stepLine = (line, ind, dash) => {
@@ -812,7 +817,8 @@ function normalizeJobAnchors(text) {
       return stepKey(stripCommentQuoteAware(line.slice(ind)));
     };
     // A line's verdict, read only when the line is flagged: 'fatal', 'partial',
-    // 'alias-step' or 'harmless'. Unflagged lines only move the position.
+    // 'alias-step', 'step-name' (harmless, placeholder name) or 'harmless'.
+    // Unflagged lines only move the position.
     const judge = (line, ind, dash) => {
       if (lost) return 'fatal';
       if (jobIndent === null) jobIndent = ind;
@@ -848,6 +854,8 @@ function normalizeJobAnchors(text) {
       return 'harmless';
     };
 
+    // Whether a line reads the draft flag, judged as readJobs' draftReference judges it.
+    const readsDraft = (l) => !l.trim().startsWith('#') && DRAFT_REF.test(stripCommentQuoteAware(l));
     const out = lines.slice();
     const rewritten = new Set();
     const partial = new Set(); // insertion order is file order
@@ -864,9 +872,11 @@ function normalizeJobAnchors(text) {
       const verdict = judge(line, ind, DASH.test(line));
       if (hasAnchorOrAlias(line)) {
         if (verdict === 'fatal') return FATAL;
-        const next = verdict === 'alias-step' ? `${' '.repeat(ind)}- name: aliased step` : rewriteAnchorLine(line);
+        const next = verdict === 'alias-step' ? `${' '.repeat(ind)}- name: aliased step`
+          : rewriteAnchorLine(line, verdict === 'step-name' ? 'aliased' : '{}');
         if (next === null) return FATAL;
-        if (verdict !== 'harmless') partial.add(jobId);
+        if (readsDraft(line) && !readsDraft(next)) return FATAL;
+        if (verdict === 'partial' || verdict === 'alias-step') partial.add(jobId);
         out[i] = next;
         rewritten.add(i);
       }

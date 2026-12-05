@@ -767,6 +767,27 @@ test('harmless anchors leave partialStepJobs empty: a step opened by an anchor, 
   assert.deepEqual(readWorkflowFacts(n.text).jobs[0].steps.map((s) => s.value), ['npm test', 'x/y@v1']);
 });
 
+test('a rewrite that would drop a draft-flag read is fatal; the same read without an alias, or an alias without it, is not', () => {
+  const draft = (w) => job(['  a:', '    runs-on: x', '    services: *s', '    steps:', '      - uses: x/y@v1', `        with: ${w}`]);
+  assert.deepEqual(normalizeJobAnchors(draft('[ *x, ${{ github.event.pull_request.draft }} ]')), { fatal: true, text: null, partialStepJobs: [] });
+  const kept = normalizeJobAnchors(draft('[ 1, ${{ github.event.pull_request.draft }} ]'));
+  assert.equal(kept.fatal, false);
+  assert.equal(readWorkflowShape(kept.text).jobs[0].draftReference, true);
+  const noDraft = normalizeJobAnchors(draft('[ *x, 1 ]'));
+  assert.equal(noDraft.fatal, false);
+  assert.deepEqual(noDraft.partialStepJobs, []);
+  assert.ok(noDraft.text.includes('        with: {}\n'));
+});
+
+test('a step name: alias reads as the placeholder name, the step stays listed and the job is not partial', () => {
+  const n = normalizeJobAnchors(job(['  a:', '    runs-on: x', '    steps:', '      - name: *n', '        run: npm test']));
+  assert.equal(n.fatal, false);
+  assert.deepEqual(n.partialStepJobs, []);
+  const facts = readWorkflowFacts(n.text);
+  assert.deepEqual(facts.unparsed, []);
+  assert.deepEqual(facts.jobs[0].steps.map((s) => [s.kind, s.value]), [['command', 'npm test']]);
+});
+
 test('a text with no anchor in jobs:, a tab in jobs:, block-scalar script text and CRLF line ends', () => {
   const plain = job(['  a:', '    runs-on: x', '    steps:', '      - run: |', '          echo *.js &', '          wait']);
   assert.deepEqual(normalizeJobAnchors(plain), { fatal: false, text: plain, partialStepJobs: [] });

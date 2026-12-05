@@ -14,8 +14,9 @@
 //     faster machine; 20,000 makes the quadratic walk about 16 times slower again.
 //   - normalizeJobAnchors over 20,000 jobs, each with a `services:` alias and one alias step (the
 //     normaliser's walk keeps one forward position too, and its partial-job list never rescans);
-//   - normalizeJobAnchors over a 200,000-character `run:` value of `&a ` runs inside a quoted string
-//     (the anchor test is anchored at a value start, so it never restarts inside the run).
+//   - normalizeJobAnchors over a 200,000-character `run:` value of `&a ` runs inside a quoted string,
+//     with a `services:` alias elsewhere so the walk reads the long line (the anchor test is
+//     anchored at a value start, so it never restarts inside the run).
 // Lives outside tests/ for the same reason the other perf/ files do: a wall-clock assertion
 // flakes under sibling-suite load.
 'use strict';
@@ -77,8 +78,9 @@ test('20,000 jobs with a services: alias are normalised in one forward pass', ()
 });
 
 test('a 200,000-character alias-free line in jobs: stays linear', () => {
-  const text = `on: push\njobs:\n  a:\n    steps:\n      - run: "${'&a '.repeat(66666)}"\n`;
+  // The services: alias makes the normaliser walk the region, the long line included.
+  const text = `on: push\njobs:\n  a:\n    services: *s\n    steps:\n      - run: "${'&a '.repeat(66666)}"\n`;
   const { shape: n, ms } = timed(text, normalizeJobAnchors);
-  assert.deepEqual(n, { fatal: false, text, partialStepJobs: [] });
+  assert.deepEqual(n, { fatal: false, text: text.replace('services: *s', 'services: {}'), partialStepJobs: [] });
   assert.ok(ms < 2000, `took ${ms.toFixed(0)}ms`);
 });
