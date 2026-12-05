@@ -20,7 +20,7 @@ const EXISTS = existsOf({
   'a.test.js': 'file',
 });
 const run = (words, over = {}) => classify({
-  words, entry: over.entry || {}, testFiles: over.testFiles || TESTS, exists: over.exists || EXISTS, cwdRel: over.cwdRel || '',
+  words, entry: over.entry || {}, testFiles: over.testFiles || TESTS, exists: over.exists || EXISTS, cwdRel: over.cwdRel || '', root: over.root,
 });
 
 test('AC5.1: one named file is quick', () => {
@@ -89,6 +89,35 @@ test('-t with a value alone is unknown with the option-value reason', () => {
     reason: 'test-run: subset lane: -t adds tax names no test file. Name the test file as well for the quick lane.',
   });
 });
+test('an absolute path inside root maps to its root-relative file', () => {
+  const r = run(['/repo/tests/a.test.js'], { root: '/repo' });
+  assert.deepEqual(r, { scope: 'quick', files: ['tests/a.test.js'], reason: null });
+});
+test('a win32 absolute path inside root maps to its root-relative file', () => {
+  const r = run(['C:\\repo\\tests\\a.test.js'], { root: 'C:\\repo' });
+  assert.deepEqual(r.files, ['tests/a.test.js']);
+  assert.equal(r.scope, 'quick');
+});
+test('an absolute path outside root is an unmatched word named as typed', () => {
+  assert.deepEqual(run(['/other/tests/a.test.js'], { root: '/repo' }), {
+    scope: 'unknown', files: [],
+    reason: 'test-run: subset lane: /other/tests/a.test.js is not a test file of this repository (testRuns.files).',
+  });
+});
+test('a bare -- ends the options: the next word is classified normally', () => {
+  const r = run(['--', 'a.test']);
+  assert.deepEqual(r.files, ['tests/a.test.js']);
+  assert.equal(r.scope, 'quick');
+});
+test('a backslash path is normalized', () => {
+  assert.deepEqual(run(['tests\\a.test.js']).files, ['tests/a.test.js']);
+});
+test('naming every file of a repo of four or fewer is quick, not whole', () => {
+  const small = ['tests/a.test.js', 'tests/b.test.js', 'tests/c.test.js'];
+  const r = run(['tests'], { testFiles: small });
+  assert.equal(r.scope, 'quick');
+  assert.deepEqual(r.files, small);
+});
 test('laneOf maps scopes to lanes', () => {
   assert.equal(laneOf('quick'), 'quick');
   assert.equal(laneOf('subset'), 'subset');
@@ -102,10 +131,12 @@ const HOUR = 3600000;
 function logOf(runs) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'classify-slow-'));
   for (const r of runs) {
-    appendRunLine(dir, {
+    const entry = {
       tool: 'test-run', event: 'run', wallMs: r.wallMs, scope: 'quick', fileCount: r.fileCount ?? 1,
       files: r.files || ['tests/a.test.js'],
-    }, { worktree: 'w', now: () => NOW - r.agoMs });
+    };
+    if (r.noFiles) delete entry.files;
+    appendRunLine(dir, entry, { worktree: 'w', now: () => NOW - r.agoMs });
   }
   const lines = readLines(dir, { from: dayOf(new Date(NOW - 2 * 86400000).toISOString()), to: dayOf(new Date(NOW).toISOString()) });
   fs.rmSync(dir, { recursive: true, force: true });
@@ -129,8 +160,18 @@ test('lines older than two days are ignored', () => {
   assert.equal(demoteSlow({ result: quickA, lines, nowMs: NOW }).scope, 'quick');
 });
 test('only the last five runs count', () => {
-  const lines = logOf(secs([90, 90, 90, 1, 1, 1, 1, 1]));
+  // Last five (oldest first: 90,90,90,90,90,1,1,1 -> 90,90,1,1,1) have median 1 s; all eight would give 90 s.
+  const lines = logOf(secs([90, 90, 90, 90, 90, 1, 1, 1]));
   assert.equal(slowFileMs('tests/a.test.js', lines, NOW), 1000);
+  assert.equal(demoteSlow({ result: quickA, lines, nowMs: NOW }).scope, 'quick');
+});
+test('a line with a null wallMs is ignored', () => {
+  const lines = logOf([{ wallMs: null, agoMs: 3 * HOUR }, { wallMs: null, agoMs: 2 * HOUR }, { wallMs: 90000, agoMs: HOUR }]);
+  assert.equal(slowFileMs('tests/a.test.js', lines, NOW), 90000);
+});
+test('a fileCount 1 line without files is ignored, not a throw', () => {
+  const lines = logOf([{ wallMs: 90000, agoMs: HOUR, noFiles: true }]);
+  assert.equal(slowFileMs('tests/a.test.js', lines, NOW), null);
 });
 test('a fileCount 2 line is ignored', () => {
   const lines = logOf([{ wallMs: 99000, agoMs: HOUR, fileCount: 2, files: ['tests/a.test.js', 'tests/b.test.js'] }]);

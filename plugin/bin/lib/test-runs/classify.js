@@ -2,11 +2,14 @@
 
 // Pure classifier for a declared test command's arguments (#6629). No fs: `exists` is injected.
 //
-// classify({ words, entry, testFiles, exists, cwdRel }) -> { scope, files, reason }
+// classify({ words, entry, testFiles, exists, cwdRel, root }) -> { scope, files, reason }
 //   scope  'quick' | 'subset' | 'whole' | 'unknown'
 //   words  the arguments after the declared `run`; entry the declared command ({ picksFiles, from })
 //   testFiles  root-relative POSIX paths; exists(rootRelPath) -> 'file' | 'dir' | null
 //   cwdRel  the call's folder relative to the root ('' at the root)
+//   root  the absolute repo root. An absolute word under it maps to its root-relative form and is then
+//         an ordinary path word; an absolute word outside it (or any, without a root) is unmatched.
+//   A bare `--` ends the options: the words after it are never option values.
 // laneOf(scope) maps a scope to the lane that runs it.
 // slowFileMs / demoteSlow apply the slow-file rule over cost-log lines (readLines output).
 
@@ -17,21 +20,36 @@ const SLOW_MS = 30000;
 const WINDOW_MS = 172800000;
 const LAST_RUNS = 5;
 
-function resolveWord(word, base) {
-  const joined = path.posix.normalize(path.posix.join(base || '', String(word).replace(/\\/g, '/')));
+const ABSOLUTE_WIN32 = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+
+function isAbsoluteWord(word) {
+  return word.startsWith('/') || ABSOLUTE_WIN32.test(word);
+}
+
+// The root-relative POSIX form of a word, or null when an absolute word lies outside root.
+function resolveWord(word, base, root) {
+  if (isAbsoluteWord(word)) {
+    if (typeof root !== 'string' || root === '') return null;
+    const flavor = ABSOLUTE_WIN32.test(word) ? path.win32 : path.posix;
+    const rel = flavor.relative(root, word);
+    if (rel === '..' || rel.startsWith('..' + flavor.sep) || flavor.isAbsolute(rel)) return null;
+    return rel.replace(/\\/g, '/');
+  }
+  const joined = path.posix.normalize(path.posix.join(base || '', word.replace(/\\/g, '/')));
   return joined === '.' ? '' : joined;
 }
 
 // The declared test files a bare word names through an existing path, or [].
-function namedByPath(word, base, testFiles, exists) {
-  const rel = resolveWord(word, base);
+function namedByPath(word, base, root, testFiles, exists) {
+  const rel = resolveWord(word, base, root);
+  if (rel === null) return [];
   const kind = exists(rel);
   if (kind === 'file') return testFiles.filter((f) => f === rel);
   if (kind === 'dir') return testFiles.filter((f) => rel === '' || f.startsWith(rel + '/'));
   return [];
 }
 
-function classify({ words, entry, testFiles, exists, cwdRel }) {
+function classify({ words, entry, testFiles, exists, cwdRel, root }) {
   const ws = Array.isArray(words) ? words : [];
   const tests = Array.isArray(testFiles) ? testFiles : [];
   const e = entry || {};
@@ -41,17 +59,22 @@ function classify({ words, entry, testFiles, exists, cwdRel }) {
   let unmatchedOption = null;
   let namedSomething = false;
   let prevOption = null;
+  let optionsEnded = false;
 
   for (const w of ws) {
     const word = String(w);
-    if (word.startsWith('-')) {
+    if (!optionsEnded && word === '--') {
+      optionsEnded = true;
+      prevOption = null;
+      continue;
+    }
+    if (!optionsEnded && word.startsWith('-')) {
       prevOption = word.includes('=') ? null : word;
       continue;
     }
     namedSomething = true;
-    const byPath = namedByPath(word, base, tests, exists);
-    let hits = byPath;
-    if (hits.length === 0 && prevOption === null) hits = tests.filter((f) => f.includes(word));
+    let hits = namedByPath(word, base, root, tests, exists);
+    if (hits.length === 0 && prevOption === null && !isAbsoluteWord(word)) hits = tests.filter((f) => f.includes(word));
     if (hits.length > 0) {
       for (const f of hits) named.add(f);
     } else if (prevOption !== null) {
