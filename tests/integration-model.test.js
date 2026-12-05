@@ -1,6 +1,6 @@
 // tests/integration-model.test.js
 'use strict';
-const { test } = require('node:test');
+const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
@@ -13,6 +13,18 @@ const {
 const { readText } = require('./helpers/read-skill');
 const { STUB_SKIP } = require('./helpers/path-stub');
 const { fakeGh } = require('./helpers/fake-gh');
+
+// The gh probe reads the identity cache (#6658): keep every case here, the real-gh one included,
+// off the machine cache so a direct run never writes ~/.claude-tweaks/gh-cache.
+let priorGhCacheDir;
+before(() => {
+  priorGhCacheDir = process.env.CT_GH_CACHE_DIR;
+  process.env.CT_GH_CACHE_DIR = 'off';
+});
+after(() => {
+  if (priorGhCacheDir === undefined) delete process.env.CT_GH_CACHE_DIR;
+  else process.env.CT_GH_CACHE_DIR = priorGhCacheDir;
+});
 const { toPosix } = require('../plugin/bin/lib/shared-primitives');
 const { runCliSync } = require('./helpers/run-cli');
 const { gitRepo, ghAbsentPath, GH_REMOTE, withTimeoutEnv, writePolicy } = require('./helpers/integration-model');

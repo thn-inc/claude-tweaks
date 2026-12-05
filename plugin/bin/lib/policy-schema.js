@@ -1069,6 +1069,12 @@ function probeHomeDir(env, homeDir) {
 // remote at all (checked first, so a local-files project with no remote never
 // shells out to gh).
 //
+// The gh probe is the repository-identity read (gh-cache/repo-identity.js, #6658):
+// it needs a parseable answer, and a cached identity younger than 24 h answers 'ok'
+// with no gh spawn. Accepted trade-off: for up to 24 h after gh logs out or is
+// removed, a hit still resolves 'pr-first' and the later `gh pr create` fails loudly.
+// Only a gh answer is ever stored, never a timeout or exit.
+//
 // Bounds: the `git remote get-url origin` probe has its own fixed bound,
 // GIT_REMOTE_PROBE_TIMEOUT_MS, and never draws on the gh budget. The `gh repo
 // view` probe runs under resolveForgeProbeTimeoutMs's ladder (explicit
@@ -1077,7 +1083,7 @@ function probeHomeDir(env, homeDir) {
 // once with the same timeout; a first attempt that exits non-zero or finds no
 // `gh` binary is definitive — one invocation, no retry. 'local-merge' therefore
 // means two different things: DETECTED (no remote, gh absent, gh exiting
-// non-zero first time — the forge really isn't there) or DEGRADED (a timeout,
+// non-zero first time or answering unparseable JSON — the forge really isn't there) or DEGRADED (a timeout,
 // then a failed retry — the forge was never reached, so the answer is a guess).
 // A degraded fallback is reported through the optional `opts.onDegrade(d)`
 // callback with `d = { reason, timeoutMs, attempts: FORGE_PROBE_ATTEMPTS }` — reason 'timeout'
