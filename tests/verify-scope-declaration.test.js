@@ -51,7 +51,7 @@ test('this repo declares its own verify scope and it passes readDeclaration (#19
   assert.ok(fs.existsSync(DECL), 'missing .claude-tweaks/verify-scope.json');
   const r = readDeclaration(DECL);
   assert.strictEqual(r.ok, true, JSON.stringify(r.errors));
-  assert.deepStrictEqual(r.decl.suites, ['tests', 'journeys']);
+  assert.deepStrictEqual(r.decl.suites, ['tests', 'journeys', 'macos']);
   assert.strictEqual(r.decl.checks.tests.tests, 'node tools/run-tests.js --full');
   for (const rule of r.decl.rules) {
     if (rule.match === 'docs/journeys/**') {
@@ -302,6 +302,22 @@ test('the spec AC1 pair — a skill template plus root CLAUDE.md — is impact-s
   assert.strictEqual(docs.impact.fallback, 'untraced-path: docs/skill-graph.md');
 });
 
+test('AC8.1: the macos suite is declared with its own command, a retry template with {file}, subsetLaneSuites membership and no ci entry (#6643)', () => {
+  const r = readDeclaration(DECL);
+  assert.strictEqual(r.ok, true, JSON.stringify(r.errors));
+  const { decl } = r;
+  assert.strictEqual(decl.checks.tests.macos, 'node tools/run-tests.js --macos');
+  assert.ok(decl.retry.macos && decl.retry.macos.includes('{file}'), 'macos suite needs a retry template with {file}');
+  assert.ok(decl.subsetLaneSuites.includes('macos'), 'macos runs on the subset lane');
+  assert.strictEqual(decl.ci.macos, undefined, 'macos has no ci entry');
+  assert.ok(decl.ci.tests, 'the tests suite keeps its ci entry');
+});
+
+test('package.json test:macos is node tools/run-tests.js --macos (#6643)', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  assert.strictEqual(pkg.scripts['test:macos'], 'node tools/run-tests.js --macos');
+});
+
 test('a journey-only delta runs only the journeys suite; a mixed delta stays full (#3337)', () => {
   const { decl } = readDeclaration(DECL);
   const sel = (files) => selectScope({ decl, files, stamp: STAMP });
@@ -311,7 +327,11 @@ test('a journey-only delta runs only the journeys suite; a mixed delta stays ful
   assert.deepStrictEqual(journeyOnly.unmatched, []);
   assert.strictEqual(journeyOnly.static, false);
   assert.strictEqual(sel(['docs/journeys/a.md', 'docs/plans/x-ledger.md']).mode, 'scoped');
-  assert.strictEqual(sel(['docs/journeys/a.md', 'plugin/bin/verify.js']).mode, 'full');
+  // An impact rule selects only the impact suite, so a plugin file beside a journey no longer reaches every suite now that macos is one: the delta runs tests (impact-selected) and journeys.
+  const pluginAndJourney = sel(['docs/journeys/a.md', 'plugin/bin/verify.js']);
+  assert.strictEqual(pluginAndJourney.mode, 'scoped');
+  assert.deepStrictEqual(pluginAndJourney.suites, ['journeys', 'tests']);
+  assert.strictEqual(sel(['docs/journeys/a.md', 'tools/run-tests.js']).mode, 'full');
   const files = decl.checks.tests.journeys.split(/\s+/).filter((t) => t.startsWith('tests/'));
   assert.ok(files.length > 0, 'journeys suite names no test files');
   for (const f of files) assert.ok(fs.existsSync(path.join(REPO_ROOT, f)), `journeys suite names a missing file: ${f}`);
