@@ -36,19 +36,19 @@ files:
 - **URL:** the `Confirm` question
 - **Action:** The question reads "Create github.com/{owner}/{name} (private) and set it as origin, pushing branch 'main'?" The developer confirms. Had they picked Cancel, `master` would still be `master`.
 - **Should feel:** Honest. The confirmation shows the branch that will actually be pushed.
-- **Should understand:** Cancel undoes every choice, including the rename. A detached HEAD reads "pushing the current commit", because there is no branch name to show.
+- **Should understand:** On the first pass, Cancel undoes every choice, including the rename. After a failed create the rename has already run, so a Cancel then leaves the branch renamed. A detached HEAD reads "pushing the current commit", because there is no branch name to show.
 - **Red flags:**
   - The question still says `master` after Rename was chosen.
   - A literal `{branch}` placeholder.
-  - The branch is already renamed when the user cancels.
+  - The branch is already renamed when the user cancels on the first pass.
 
 ### 4. Rename, then create — sub-step 7
 - **URL:** `git branch -m master main`, then `gh repo create "{owner}/{name}" --private --source=. --remote=origin --push`
 - **Action:** The rename runs first, then the create call pushes `main`. On a repo with no commits yet, the step points `HEAD` at `refs/heads/main` with `git symbolic-ref`, because `git branch -m` is unreliable on an unborn branch.
-- **Should feel:** Atomic. Either the repo exists on `main` or nothing happened.
+- **Should feel:** Ordered. The rename runs only right before a create, so a repo never starts on `master` after Rename was chosen.
 - **Should understand:**
   - A failed rename reports git's error and ends Step 9 with no repo created.
-  - If the org rejects the create (a permission error), Step 9 goes back to choosing an owner. Branch alignment then re-runs for the new owner against the branch's current name.
+  - If the org rejects the create (a permission error), Step 9 goes back to choosing an owner, or to choosing a name on a name collision. The rename is kept: the branch is already `main` on the second pass, and branch alignment re-runs for a new owner against that current name.
 - **Red flags:**
   - The repo is created and the rename fails afterwards, leaving the remote's default on `master`.
   - After a return to owner choice, the branch question is skipped for a new owner whose default differs.
