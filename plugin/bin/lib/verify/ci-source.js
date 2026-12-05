@@ -96,11 +96,26 @@ class CiFallback extends Error {
   constructor(reason) { super(reason); this.reason = reason; }
 }
 
-const GH_MAX_ATTEMPTS = 3;
-const GH_RETRY_BACKOFF_MS = [1000, 2000];
+const GH_MAX_ATTEMPTS = 5;
+const GH_RETRY_BACKOFF_MS = [1000, 2000, 5000, 15000];
+// A rate-limited read waits for the limit's reset when `gh api rate_limit`
+// reports one within this cap and the wait budget, else backs off (#6656).
+const RATE_LIMIT_MAX_WAIT_MS = 600000;
+const RATE_LIMIT_BACKOFF_MS = [30000, 60000];
+const RATE_LIMIT_MAX_RETRIES = 3;
+// A run that has not appeared by `waitSeconds` gets one more window (#6656).
+const NO_RUN_GRACE_MAX_SECONDS = 300;
+const NO_RUN_GRACE_MIN_POLL_SECONDS = 30;
 
 function isTimeout(err) {
   return !!err && (err.code === 'ETIMEDOUT' || err.signal != null);
+}
+
+// Reads one error's stderr/message string; the alternation has no repeated
+// group, so the scan is linear in that string.
+function isRateLimited(err) {
+  if (!err) return false;
+  return /API rate limit exceeded|secondary rate limit|HTTP 429\b/i.test(String(err.stderr || err.message || ''));
 }
 
 function ghErrorReason(err) {
@@ -194,7 +209,30 @@ async function fetchCiVerdict({
     ci.waitedMs = now() - startedMs;
     return { used: false, ci };
   };
+  // How long a rate-limited read may sleep before its next attempt, or null to
+  // stop: the reported reset when it lands within the cap, else the next
+  // backoff entry that fits it. The reset is read straight through `runner`
+  // (the endpoint does not count against the limit); any failure reading it
+  // is an unreadable reset.
+  const rateLimitWait = (backoff) => {
+    const cap = Math.min(RATE_LIMIT_MAX_WAIT_MS, startedMs + source.waitSeconds * 1000 - now());
+    let reset = NaN;
+    try {
+      const out = String(runner(['api', 'rate_limit', '--jq', '.resources.core.reset'], { cwd, timeout: GH_TIMEOUT_MS })).trim();
+      if (/^\d+$/.test(out)) reset = Number(out);
+    } catch { /* unreadable reset */ }
+    if (Number.isSafeInteger(reset)) {
+      const wait = reset * 1000 - now() + 1000;
+      if (wait > 0 && wait <= cap) return wait;
+    }
+    if (backoff.next < RATE_LIMIT_BACKOFF_MS.length && RATE_LIMIT_BACKOFF_MS[backoff.next] <= cap) {
+      return RATE_LIMIT_BACKOFF_MS[backoff.next++];
+    }
+    return null;
+  };
   const gh = async (args, timeout = GH_TIMEOUT_MS) => {
+    let rateLimitRetries = 0;
+    const backoff = { next: 0 };
     for (let attempt = 1; ; attempt++) {
       try {
         return runner(args, { cwd, timeout });
@@ -203,6 +241,14 @@ async function fetchCiVerdict({
         if (isTimeout(err) && attempt < GH_MAX_ATTEMPTS) {
           await sleep(GH_RETRY_BACKOFF_MS[attempt - 1]);
           continue;
+        }
+        if (isRateLimited(err) && rateLimitRetries < RATE_LIMIT_MAX_RETRIES) {
+          const wait = rateLimitWait(backoff);
+          if (wait !== null) {
+            rateLimitRetries++;
+            await sleep(wait);
+            continue;
+          }
         }
         if (err && typeof err === 'object') err.ciAttempts = attempt;
         throw err;
@@ -242,7 +288,9 @@ async function fetchCiVerdict({
       if (err instanceof CiFallback && err.reason === 'gh-unavailable') throw err;
     }
 
-    const deadline = startedMs + source.waitSeconds * 1000;
+    let deadline = startedMs + source.waitSeconds * 1000;
+    let pollMs = source.pollSeconds * 1000;
+    let inGrace = false;
     const workflowSeg = encodeURIComponent(source.workflow);
     let job = null;
     let run = null;
@@ -272,8 +320,17 @@ async function fetchCiVerdict({
           if (job.conclusion !== 'skipped' || run.status === 'completed' || !verdictPossible(run)) break;
         } else if (!job && run.status === 'completed') return fallback('ci-job-not-found');
       }
-      if (now() >= deadline) return fallback(run ? 'ci-run-incomplete-within-wait' : 'no-ci-run-within-wait');
-      await sleep(Math.min(source.pollSeconds * 1000, Math.max(0, deadline - now())));
+      if (now() >= deadline) {
+        if (run) return fallback('ci-run-incomplete-within-wait');
+        // No run for HEAD yet: one grace window, polled no faster than every
+        // 30 s. A run found in it is bounded by the grace end (#6656).
+        const graceMs = Math.min(source.waitSeconds, NO_RUN_GRACE_MAX_SECONDS) * 1000;
+        if (inGrace || graceMs <= 0) return fallback('no-ci-run-within-wait');
+        inGrace = true;
+        deadline += graceMs;
+        pollMs = Math.max(source.pollSeconds, NO_RUN_GRACE_MIN_POLL_SECONDS) * 1000;
+      }
+      await sleep(Math.min(pollMs, Math.max(0, deadline - now())));
     }
 
     ci.jobId = job.id;
@@ -380,5 +437,5 @@ function reuseCiVerdict(verdict, suite, logDir) {
 
 module.exports = {
   fetchCiVerdict, reuseCiVerdict, matchesJobTemplate, normalizeCiLog, defaultRunner, LOG_TIMEOUT_MS, LOG_ESCAPE_FLAG, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED,
-  GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS,
+  GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS, RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_BACKOFF_MS, NO_RUN_GRACE_MAX_SECONDS, isRateLimited,
 };

@@ -15,7 +15,7 @@ A declared suite's full run can come from the CI job that already runs it on eve
 | key | A declared check: a test suite, or `types`/`lint` when declared. A tool-scoped `checks.tests` (`{base}`) cannot take one; `types`/`lint` beside it can. |
 | `workflow` | The workflow file name under `.github/workflows/` (required). |
 | `job` | The job's name as GitHub shows it (the job key when the job has no `name:`) (required). |
-| `waitSeconds` | Positive integer, default 900: how long to wait for that job to finish on HEAD. |
+| `waitSeconds` | Positive integer, default 900: how long to wait for that job to finish on HEAD; a run that has not appeared by then gets one grace window of `min(waitSeconds, 300)` s more, so the worst case is about twice `waitSeconds`. |
 | `pollSeconds` | Positive integer, default 20: the interval between reads while waiting. |
 
 With no `ci` block nothing changes: no `gh` call, and `report.json`, the pass stamp, `--stamp-status` and stdout are what they were. A plugin build older than the key ignores it.
@@ -75,7 +75,7 @@ Without `localRuns`, every other reason except `head-not-pushed` runs the suite 
 | `head-not-pushed` | GitHub does not know HEAD's commit. Exits 3 with or without `localRuns`, and never runs the suite here. |
 | `no-open-pr-at-head` | No open PR has HEAD as its head. |
 | `pr-conflicted` | The PR has conflicts (`mergeable_state: dirty`), so it gets no `pull_request` runs. |
-| `no-ci-run-within-wait` | No run of `workflow` for HEAD appeared within `waitSeconds`. Typical causes: the workflow did not trigger, or Actions is down. |
+| `no-ci-run-within-wait` | No run of `workflow` for HEAD appeared within `waitSeconds`, nor within one grace window after it (`min(waitSeconds, 300)` s). Typical causes: the workflow did not trigger, or Actions is down. |
 | `ci-run-incomplete-within-wait` | The run did not finish within `waitSeconds`. |
 | `ci-job-not-found` | The completed run has no job named `job`, and no skipped job whose template name the declared name fits. |
 | `ci-job-skipped-on-draft` | The declared job was skipped and the PR is a draft. |
@@ -84,7 +84,7 @@ Without `localRuns`, every other reason except `head-not-pushed` runs the suite 
 | `ci-run-cancelled` | The job was cancelled, for example by a newer push. |
 | `ci-job-{conclusion}` | The job ended `timed_out`, or anything else that is neither success nor failure. A skipped job has its own rows above. |
 | `ci-log-unavailable` | A red job's log could not be downloaded, so nothing names its failures (without `localRuns`). |
-| `gh-unavailable` / `gh-error: …` | `gh` is not installed, or a read failed. A timed-out read is retried up to 3 attempts first (1 s, then 2 s backoff); the reason then reads `gh-error after {k} attempts: …`. |
+| `gh-unavailable` / `gh-error: …` | `gh` is not installed, or a read failed. A timed-out read is retried up to 5 attempts (1, 2, 5, 15 s backoff); a rate-limited read waits until the limit's reset when `gh api rate_limit` reports one within 10 minutes and the wait budget, else backs off 30 s then 60 s; the reason then reads `gh-error after {k} attempts: …`. |
 | `local-requested` | `--local` was passed, so CI was not consulted. |
 | `not-consulted` | An earlier suite already left the run with no verdict (under `localRuns`, or on `head-not-pushed`), so CI was not asked about this one. |
 
@@ -94,7 +94,7 @@ stdout prints one line per CI-declared check before the table: `CI: {suite} — 
 
 ## CI that skips draft PRs
 
-The runner reads draft-PR CI, so a project picks one shape (`_shared/ci-skips-drafts.md`): CI that runs on draft PRs plus a `ci` declaration, where full-suite verdicts come from that CI and every phase push costs Actions minutes, or CI that skips drafts and no `ci` declaration, where verification runs locally and CI runs once at ready, which the merge gate waits for. Declaring both is a misconfiguration: with a job-level draft skip every verify falls back on `ci-job-skipped-on-draft` after one poll, and with a workflow-level gate every verify stalls for `waitSeconds` before `no-ci-run-within-wait`.
+The runner reads draft-PR CI, so a project picks one shape (`_shared/ci-skips-drafts.md`): CI that runs on draft PRs plus a `ci` declaration, where full-suite verdicts come from that CI and every phase push costs Actions minutes, or CI that skips drafts and no `ci` declaration, where verification runs locally and CI runs once at ready, which the merge gate waits for. Declaring both is a misconfiguration: with a job-level draft skip every verify falls back on `ci-job-skipped-on-draft` after one poll, and with a workflow-level gate every verify stalls for `waitSeconds` plus its grace window before `no-ci-run-within-wait`.
 
 ## What the CI pass does not cover
 
