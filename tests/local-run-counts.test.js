@@ -94,8 +94,9 @@ test('#6656: events before --since and non-verify events are ignored; runs and p
   assert.strictEqual(r.perRun.localStatic, 1.5);
 });
 
-test('#6656: collectEvents reads runs, archive runs and spec-* children, skips malformed lines and deeper scratch', () => {
+test('#6656: collectEvents reads runs, archive runs and spec-* children, skips malformed lines and deeper scratch', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lrc-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const p = path.join(root, '.claude-tweaks', 'pipelines');
   const w = (rel, text) => { fs.mkdirSync(path.dirname(path.join(p, rel)), { recursive: true }); fs.writeFileSync(path.join(p, rel), text); };
   const line = JSON.stringify(ev({ suitesRun: ['types'] }));

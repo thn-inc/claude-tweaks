@@ -174,7 +174,7 @@ Run types/lint/tests only — skip QA story validation entirely, even when stori
 2. **Do not** run QA, regardless of whether stories exist or `STORIES_DIR` is set.
 3. The Design CLI gate (Step 1.5) still runs — `skip-qa` skips QA stories, not the deterministic CLI check.
 
-**Composability:** `skip-qa` can be combined with targeted scope arguments (e.g., `/claude-tweaks:test types skip-qa` runs only type checking; `skip-qa` is redundant in that case but harmless).
+**Composability:** `skip-qa` can be combined with targeted scope arguments (e.g., `/claude-tweaks:test types skip-qa` runs only type checking).
 
 When invoked with `skip-qa` and verification passes, set `TEST_PASSED=true` and report (see Step 1.5 below for the `Design CLI:` line, which the Design CLI Gate still runs and reports on even in `skip-qa` mode):
 
