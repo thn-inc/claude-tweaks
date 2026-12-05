@@ -92,6 +92,21 @@ When the exemption applies, stdout prints `CI: tree dirty only in inert paths ({
 
 stdout prints one line per CI-declared check before the table: `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url})`, or `CI: {suite} — ran locally ({reason})`, or, for a skip taken as a verdict under `ciSkipped`, `CI: {suite} — not needed per {workflow} / {job} run {id} on HEAD (skipped, {url})`. A run with no URL prints `(skipped)` alone. The report table's Summary for that suite reads `not needed: CI skipped the job`, and `report.json`'s `ci` entry carries `notNeeded: true`. Under `localRuns`, a red job with no downloadable log prints `CI: {suite} — taken from {workflow} / {job} run {id} on HEAD ({conclusion}, {url}; its log could not be downloaded — pass --local to reproduce the failure here)`.
 
+## Why a run is local
+
+A skill paragraph that sends a local run (`--local`, or `/claude-tweaks:test full`) instead of taking CI's verdict states why in words and ends with `<!-- local-run: {reason} -->`, one reason from this table (`tests/local-run-reasons-conformance.test.js` holds every such paragraph to it): <!-- local-run: defines -->
+
+| Reason | When |
+|---|---|
+| `unpushed` | The tree holds commits or edits CI never saw (pre-push runs). |
+| `by-name` | A person asked for the whole suite here (`/claude-tweaks:test full`, the release run). |
+| `ci-no-answer` | CI could not answer after a push and one re-run (a reason in the table above). |
+| `no-ci-source` | The check has no `ci` source. |
+| `targeted` | A deliberately partial check set that never stamps. |
+| `platform` | A platform-specific risk CI's ubuntu/Node 20 job does not cover. |
+| `defines` | The paragraph defines the flag itself; it sends no run. |
+<!-- local-run: defines -->
+
 ## CI that skips draft PRs
 
 The runner reads draft-PR CI, so a project picks one shape (`_shared/ci-skips-drafts.md`): CI that runs on draft PRs plus a `ci` declaration, where full-suite verdicts come from that CI and every phase push costs Actions minutes, or CI that skips drafts and no `ci` declaration, where verification runs locally and CI runs once at ready, which the merge gate waits for. Declaring both is a misconfiguration: with a job-level draft skip every verify falls back on `ci-job-skipped-on-draft` after one poll, and with a workflow-level gate every verify stalls for `waitSeconds` plus its grace window before `no-ci-run-within-wait`.

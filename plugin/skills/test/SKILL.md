@@ -49,7 +49,7 @@ Lifecycle: `/claude-tweaks:stories` → **`/claude-tweaks:test`** → `/claude-t
 | `qa headless` | QA — run the browser invisibly (default is headed/visible) |
 | `qa timeout={ms}` | QA — override the per-agent timeout in milliseconds (default `300000`, i.e. 5 minutes); e.g. `qa timeout=600000` for a slow staging environment, or `qa timeout=60000` for fast-fail local iteration |
 | `all` | Standard suite (types + lint + tests, as with no argument) AND QA story validation |
-| `full` | The whole suite here: every suite's full command on this machine (`verify.js --local`, no `--scope`), never skipped by Skip-if-recent. Under the declaration's `localRuns` it is the only way to ask for the whole suite on this machine |
+| `full` | The whole suite here: every suite's full command on this machine (`verify.js --local`, no `--scope`), never skipped by Skip-if-recent. Under the declaration's `localRuns` it is the only way to ask for the whole suite on this machine <!-- local-run: by-name --> |
 | `skip-qa` | Run types/lint/tests only. Skip QA story validation **even when stories exist**. (Step 1.5 Design CLI gate still runs — see that step for details.) |
 
 Multiple arguments can be combined: `/claude-tweaks:test types lint` runs both type checking and linting.
@@ -224,7 +224,7 @@ Pick the row matching the mode just completed:
 | Mode + outcome | Next |
 |---|---|
 | Standard / All / Full / QA passed (or PASS_WITH_CAVEATS) | Genuine choice — see below |
-| Verification failed (types/lint/tests) | Fix the failures, then re-run `/claude-tweaks:test` (`/claude-tweaks:test full` after a `full` run) |
+| Verification failed (types/lint/tests) | Fix the failures, then re-run `/claude-tweaks:test` (`/claude-tweaks:test full` after a `full` run) <!-- local-run: by-name --> |
 | QA failed | Investigate failures (Fix Mode option 1), then `/claude-tweaks:test qa retry={RUN_DIR}` |
 
 **On any pass outcome** (the first row), the "plain code review" and "code + visual review" rows are not two separate situations — they're two alternative commands for the same outcome. Render as plain markdown (docs/skill-authoring.md's Skill handoffs convention), bolding whichever matches the current run's actual signal and suffixing it `(recommended)` — UI files changed AND browser available → the full-review line; otherwise → the plain-review line:

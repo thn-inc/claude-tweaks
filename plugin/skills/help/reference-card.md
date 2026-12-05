@@ -124,6 +124,7 @@ or standalone:
 /claude-tweaks:test all                               → standard suite + QA stories
 /claude-tweaks:test full                              → the whole suite on this machine, asked for by name
 ```
+<!-- local-run: by-name -->
 
 ### Order from scratch (a parent with parts)
 ```

@@ -121,10 +121,10 @@ A restore posts that saved `{prior-body-path}` file as the comment body, unchang
    **With a ci source** — a `ci` block in `.claude-tweaks/verify-scope.json` naming the suite — the head is pushed first: on `DIRTY`, or a resume holding commits the PR lacks, run step 5's marker-then-push now;
    on `BEHIND` `gh pr update-branch` already put the update on GitHub, so nothing is pushed: run it on the server-updated head pinned at step 2.
    Then `node "${CLAUDE_PLUGIN_ROOT}/bin/verify.js" --scope .claude-tweaks/verify-scope.json --integration-branch {base}` — no whole suite runs on this machine;
-   a suite CI cannot answer follows `test/verification.md`'s Push first paragraph: exit 3 re-runs it once with `--local`, reporting that CI cannot answer for that suite.
+   a suite CI cannot answer follows `test/verification.md`'s Push first paragraph: exit 3 re-runs it once with `--local`, reporting that CI cannot answer for that suite. <!-- local-run: ci-no-answer -->
    The update is unverified until CI's verdict on the pushed head is read.
    **With no ci source** (no declaration, no `ci` block, or no source for the suite), `BEHIND` included, run `node "${CLAUDE_PLUGIN_ROOT}/bin/verify.js" --local` with the project's full command set per `/claude-tweaks:test`'s `verification.md`
-   before any push (no ci source answers for the unpushed head, and under `localRuns` an unscoped run needs `--local`).
+   before any push (no ci source answers for the unpushed head, and under `localRuns` an unscoped run needs `--local`). <!-- local-run: no-ci-source -->
    Then `node "${CLAUDE_PLUGIN_ROOT}/bin/verify.js" --stamp-status`,
    then a standalone `cd {main-checkout}` whatever the result, before any later step.
    Continue only when `verifiedHead` is true and the stamp's `sha` equals `git -C {wt} rev-parse HEAD` (on the ci path, the pushed head), and, on the no-ci-source path only, `scope` is `full` — that sha is `{verified-sha}`.
