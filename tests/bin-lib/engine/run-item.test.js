@@ -1740,7 +1740,40 @@ test('the red-base wait with this repo\'s real baseline command keeps the setup-
   assert.ok(!wait.text.includes('a fourth') && wait.text.includes('base-test.out'), wait.text);
   assert.strictEqual(w.cp().baseRed.command, realCommand);
   const printed = w.lines.find((l) => l.includes('waiting (setup)'));
-  assert.ok(printed.includes("so the failure is the setup's, not the item's") && printed.includes(lines[0]), printed);
+  // the printed line's 300 cut takes the failing lines, which come last; the event above holds them all
+  assert.ok(printed.includes("so the failure is the setup's, not the item's"), printed);
+});
+
+test('a red-base wait with three 160-character failing lines still prints the output file and cache paths (the 300 cut takes failing-line tails)', async (t) => {
+  const w = world(t);
+  const lines = ['a', 'b', 'c'].map((k) => `not ok ${k} - ${k.repeat(150)}`.slice(0, 160));
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut(`${lines.join('\n')}\n`));
+  await go(w);
+  const printed = w.lines.find((l) => l.includes('waiting (setup)'));
+  assert.ok(printed.length <= 300, printed.length);
+  // the paths come before the failing lines, so the cut never takes a path to keep a failing line (the sandbox's long temporary
+  // directory can cut inside the second path, so the whole cache path is checked only when the line was not cut)
+  assert.ok(printed.includes("the base's output: "), printed);
+  const failingAt = printed.indexOf('failing:');
+  assert.ok(failingAt === -1 || failingAt > printed.indexOf('its verdict is kept in'), printed);
+  if (!printed.endsWith('...')) assert.ok(printed.includes(path.join(w.dir, 'base-tests.json')), printed);
+  const wait = waitingEvents(w).find((e) => e.station === 'test' && e.step === 'affected');
+  for (const l of lines) assert.ok(wait.text.includes(l), wait.text);
+});
+
+test('a stop asked at the Test step with no red base starts no test command and ends through interruptedEnd', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'));
+  const ctl = new AbortController();
+  const r = await go(w, { signal: ctl.signal, deps: { beforeStep: (s, cp) => { if (checkpoint.phaseOf(cp) === 'test') ctl.abort('engine-restart'); return null; } } });
+  assert.deepStrictEqual([r.end, r.reason], ['interrupted', 'engine-restart']);
+  assert.strictEqual(w.testRuns.length, 0);
+  assert.strictEqual(w.baseRuns.length, 0);
+  // interruptedEnd writes no event and puts no engine on the checkpoint; the move after a started run would do both
+  assert.ok(!kinds(w).includes('interrupted'), seq(w).join('\n'));
+  assert.strictEqual(w.cp().engine, null, JSON.stringify(w.cp().engine));
 });
 
 test('AC2: a green base trips back as today', async (t) => {
@@ -1940,11 +1973,12 @@ test('a wait whose suffix names two long engine folder paths keeps the sentence 
     const lines = [];
     const s = makeState({ ctx: { ...wide.ctx(), dir }, deps: { print: (l) => lines.push(l) }, signal: undefined });
     const text = "the base abc1234 fails on this machine too, so the failure is the setup's, not the item's; no trip was counted";
-    const suffix = ` · failing: not ok 1 - first; ✖ second · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(dir)}; remove that entry to test the base again`;
+    const suffix = ` · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(dir)}; remove that entry to test the base again · failing: not ok 1 - first; ✖ second`;
     const r = waitFor(s, 'setup', text, { where: { station: 'test', step: 'affected' }, suffix });
     assert.ok(r.text.includes('abc1234') && r.text.includes('not ok 1 - first'), `${folder}: ${r.text}`);
     assert.ok(!r.text.includes(dir) && r.text.includes(path.join('<engine folder>', 'base-tests.json')), `${folder}: ${r.text}`);
-    assert.ok(lines[0].includes('abc1234') && lines[0].includes('not ok 1 - first'), `${folder}: ${lines[0]}`);
+    // the printed line keeps the sentence; its 300 cut takes the failing lines, which come after the paths
+    assert.ok(lines[0].includes('abc1234'), `${folder}: ${lines[0]}`);
     assert.ok(lines[0].length <= 300, `${folder}: ${lines[0].length}`);
   }
 });

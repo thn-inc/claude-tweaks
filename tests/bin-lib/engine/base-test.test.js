@@ -29,6 +29,8 @@ test('failingLines picks not ok and ✖ lines, trimmed, at most max', () => {
   // the spec reporter's summary header is not a failing test (a trailing space or indent does not hide it)
   assert.deepStrictEqual(bt.failingLines('✖ failing tests:\n\n  ✖ a test (2ms)\n'), ['✖ a test (2ms)']);
   assert.deepStrictEqual(bt.failingLines('  ✖ failing tests: \n'), []);
+  // only that header is skipped: a failing line that merely ends in a colon is kept
+  assert.deepStrictEqual(bt.failingLines('not ok 4 - parses key:\n✖ parses key:\n'), ['not ok 4 - parses key:', '✖ parses key:']);
 });
 
 test('record and lookup round trip by the whole key; any part changed misses', () => {

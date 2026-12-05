@@ -615,13 +615,14 @@ async function testPhase(s, cp) {
       return waitSetup(s, c.detail, AFFECTED);
     }
     put(s, { engine: null, baseRed: { base: cp.base, command } });
-    // the verdict leads and the failing lines follow it in the suffix, which the event never cuts; the command is in baseRed and on the card
+    // the verdict leads, the paths follow it and the failing lines come last in the suffix, which the event never cuts: the printed
+    // line's 300 cut then takes failing-line tails, never the paths the person acts on; the command is in baseRed and on the card
     const text = `the base ${cp.base.slice(0, 7)} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted`;
     const failing = ` · failing: ${c.lines.join('; ') || 'no failing test line in its output'}`;
     // the output file is this item's and written only by a run; a verdict read from the cache (shared by every item of the engine folder) has none here
     const suffix = c.ran
-      ? `${failing} · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again`
-      : `${failing} · this verdict came from ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again`;
+      ? ` · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again${failing}`
+      : ` · this verdict came from ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again${failing}`;
     return waitSetup(s, text, AFFECTED, { suffix });
   }
   mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}) }, { kind: 'finished', ...base, outcome: 'passed', ms });

@@ -130,7 +130,7 @@ function endWaits(s, ...names) {
 // The room the text keeps beside a suffix of the audience's own spelling (the printed line keeps real paths, so its suffix can be
 // longer than the 300): 300 less the suffix, never under TEXT_FLOOR. A negative room made collapse cut from the wrong end, and a
 // longer path must never leave less of the text; 200 is collapse's own default and holds the sentence and a first failing line
-// (the printed line's final 300 cut in s.say then trims the tail of the suffix, the least useful part).
+// (the printed line's final 300 cut in s.say then trims the tail of the suffix: a caller puts what must survive, a path, first).
 const TEXT_FLOOR = 200;
 const roomFor = (suffix) => Math.max(300 - suffix.length, TEXT_FLOOR);
 

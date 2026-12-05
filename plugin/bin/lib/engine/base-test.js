@@ -12,6 +12,7 @@ const MAX_PER_REPO = 20;
 const CACHE = 'base-tests.json';
 const OUT = 'base-test.out';
 const FAILING = /^(not ok |✖ )/;
+const SUMMARY_HEADER = /^✖\s+failing tests:$/;
 
 // The command run on the base: the card's tests.baseline, else its tests.affected.
 const baselineCommand = (card) => {
@@ -25,7 +26,7 @@ function failingLines(output, max = 3) {
   for (const raw of String(output).split('\n')) {
     const line = raw.trim();
     // the spec reporter's summary header `✖ failing tests:` is not a failing test
-    if (FAILING.test(line) && !line.endsWith(':')) out.push(files.collapse(line, 160));
+    if (FAILING.test(line) && !SUMMARY_HEADER.test(line)) out.push(files.collapse(line, 160));
     if (out.length >= max) break;
   }
   return out;
