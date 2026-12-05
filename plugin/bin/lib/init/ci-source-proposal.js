@@ -19,7 +19,7 @@
 // Pure: no fs, no spawn, no run history.
 'use strict';
 
-const { resolveSource, draftGatingJobs, classifyDraftCondition } = require('./ci-source-jobs');
+const { resolveSource, draftGatingJobs, classifyDraftCondition, onlyTestsJobOutputs } =require('./ci-source-jobs');
 
 // The reason and warning strings, one source for the CLI output and the prose test.
 const REASONS = {
@@ -84,25 +84,25 @@ function unreadableOf(rows, extraUnreadable) {
   return out;
 }
 
-// The reason one single matching job cannot be proposed, or null.
 // One own `if:` as 'skip' | 'draft-only' | 'unparsed' (it reads the draft flag),
-// 'needs-output' (tests another job's outputs) or 'other'.
-const NEEDS_OUTPUT = /\bneeds\.[A-Za-z_][A-Za-z0-9_-]*\.outputs\./;
+// 'needs-output' (built only from tests of other jobs' outputs, onlyTestsJobOutputs)
+// or 'other' (anything else can skip the job for its own reason).
 function ifKind(text) {
   const draft = classifyDraftCondition(text);
   if (draft !== 'none') return draft;
-  return NEEDS_OUTPUT.test(text) ? 'needs-output' : 'other';
+  return onlyTestsJobOutputs(text) ? 'needs-output' : 'other';
 }
 
-// A job a skipped run is expected of: it has an `if:` and every one tests a job output.
+// A job a skipped run is expected of: it has an `if:` and every one tests only job outputs.
 const onlyNeedsOutput = (job) => job.ifs.length > 0 && job.ifs.every((t) => ifKind(t) === 'needs-output');
 
+// The reason one single matching job cannot be proposed, or null.
 function singleJobReason({ row, job }) {
   if (job.templated) return REASONS.templated(job.template);
   if (row.prFilters.includes('paths') || row.prFilters.includes('paths-ignore')) return REASONS.paths;
   if (!row.types.includes('synchronize')) return REASONS.noSynchronize;
   const kinds = job.ifs.map(ifKind);
-  if (job.gate === 'draft' || kinds.includes('skip')) return REASONS.draft;
+  if (job.gate === 'draft') return REASONS.draft;
   if (kinds.includes('draft-only') || kinds.includes('unparsed')) return REASONS.ownDraft;
   if (job.gate === 'needs-output' && job.draftBehind) return REASONS.draftBehind(draftGatingJobs(job).join(', '));
   return null;

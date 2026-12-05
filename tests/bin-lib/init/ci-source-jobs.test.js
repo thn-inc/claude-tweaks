@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { listCiJobs, resolveSource, draftGatingJobs } = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'init', 'ci-source-jobs.js'));
+const { listCiJobs, resolveSource, draftGatingJobs, onlyTestsJobOutputs } = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'init', 'ci-source-jobs.js'));
 
 const REPO_ROOT = path.join(__dirname, '..', '..', '..');
 
@@ -176,4 +176,51 @@ test('draftBehind is resolved in the file the if: sits in, and a copy of a liste
 test('needs-output matches only the dotted, case-sensitive form', () => {
   const [row] = listCiJobs(set({ 'y.yml': `on: pull_request\njobs:\n  c:\n${STEP}  t:\n    if: needs['c'].outputs.x == 'true'\n${STEP}  u:\n    if: Needs.c.outputs.x == 'true'\n${STEP}` }));
   assert.deepEqual(row.listed.map((j) => [j.name, j.gate]), [['c', 'always'], ['t', 'other'], ['u', 'other']]);
+});
+
+const O = "needs.c.outputs.s == 'true'";
+const PURE = [
+  // the four real texts of the workflow record #6452 targets
+  "${{ needs.changes.outputs.suite == 'true' || needs.changes.outputs.carried != '' }}",
+  "${{ needs.changes.outputs.suite == 'true' }}",
+  "${{ !cancelled() && (needs.changes.outputs.suite == 'true' || needs.changes.outputs.carried != '') }}",
+  "needs.detect-changes.outputs.app_changed == 'true'",
+  // the rest of the grammar
+  'needs.c.outputs.s', '!needs.c.outputs.s', 'needs.c.outputs.n != 3', 'needs.c.outputs.n == 1.5', 'needs.c.outputs.b == false',
+  "'true' == needs.c.outputs.s", 'true != needs.c.outputs.s', `((${O}))`, `${O} && success()`, `(${O} || needs.c.outputs.t == '') && !cancelled()`,
+  `always() && ${O}`, `(always() && ${O}) || needs.c.outputs.t`,
+];
+const MIXED = [
+  // the fix-round-1 re-review's probes
+  `${O} && github.event_name == 'push'`, `${O} && github.actor != 'bot'`, `${O} || always()`,
+  `${O} && contains(toJSON(github.event.pull_request), '"draft":false')`,
+  // another call, another form, another case
+  `${O} && !cancelled() || always() && ${O}`, `always() || ${O}`, `${O} && (always() || needs.c.outputs.t)`, `${O} || !cancelled()`, `${O} || success() && ${O}`,
+  `${O} && failure()`, `${O} && cancelled()`, `${O} && !success()`, `${O} && contains(needs.c.outputs.s, 'x')`,
+  "needs['c'].outputs.s == 'true'", "Needs.c.outputs.s == 'true'", "needs.c.Outputs.s == 'true'", "needs.c.outputs.s == 'x' && TRUE",
+  `${O} && inputs.x`, `${O} && env.X == 'y'`, `${O} && matrix.os == 'a'`, `${O} && vars.V`, `${O} && hashFiles('a')`,
+  'needs.c.outputs.s.t', 'needs.c.outputs.', 'needs.c.outputs', 'needs..outputs.s', 'needs.1c.outputs.s',
+  // no job-output test at all
+  'always()', '!cancelled()', 'success()', 'always() && success()', 'true', "'x' == 'x'",
+  // operators and shapes the grammar does not list
+  `${O} & success()`, `${O} | success()`, `${O} && `, `&& ${O}`, `${O} ${O}`, `!(${O})`, `!${O}`, `!!needs.c.outputs.s`,
+  'needs.c.outputs.s == needs.d.outputs.t', "needs.c.outputs.s == 'a' == 'b'", 'needs.c.outputs.s > 1', 'needs.c.outputs.s = 1', "needs.c.outputs.s == format('{0}', 'x')",
+  "'a' == 'b'", '1 == 1',
+  // unbalanced, unclosed, doubled quote, stray wrapper
+  `${O} && (github.ref == 'x'`, "needs.c.outputs.s == 'a' && (github.ref == 'x'", `${O})`, '()', "needs.c.outputs.s == 'x", "needs.c.outputs.s == 'it''s && x'",
+  `\${{ ${O} }} && \${{ ${O} }}`, `\${{ \${{ ${O} }} }}`, `\${{ ${O}`, `${O} }}`, '${{ }}', '', '   ',
+];
+
+test('onlyTestsJobOutputs: true only for an expression built from job-output tests, && || ( ) and the three status calls', () => {
+  assert.deepEqual(PURE.filter((t) => !onlyTestsJobOutputs(t)), []);
+  assert.deepEqual(MIXED.filter((t) => onlyTestsJobOutputs(t)), []);
+  assert.equal(onlyTestsJobOutputs(undefined), false);
+  assert.equal(onlyTestsJobOutputs(null), false);
+});
+
+test('onlyTestsJobOutputs: a very long or deeply nested text gives a verdict without a stack overflow or a stall', () => {
+  const long = Array(20000).fill(O).join(' && ');
+  assert.equal(onlyTestsJobOutputs(long), true);
+  assert.equal(onlyTestsJobOutputs(`${'('.repeat(100000)}${O}${')'.repeat(100000)}`), false);
+  assert.equal(onlyTestsJobOutputs(`${O} && ${'x'.repeat(200000)}`), false);
 });

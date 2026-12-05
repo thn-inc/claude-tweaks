@@ -192,6 +192,33 @@ test('ciSkipped: a source resolving to two jobs where one has an other if: is no
   assert.deepEqual(P({ tests: 'x', ci, rows: rowsOf({ 'ci.yml': text }) }).ciSkipped, []);
 });
 
+for (const mixed of [
+  `${OUT} && github.event_name == 'push'`,
+  `${OUT} && github.actor != 'bot'`,
+  `${OUT} || always()`,
+  `${OUT} && contains(toJSON(github.event.pull_request), '"draft":false')`,
+]) {
+  test(`an own if: that pairs a job output with another condition (${mixed.slice(OUT.length + 1)}) is proposed with its warning and never offers ciSkipped`, () => {
+    const r = P({ tests: 'vitest run', rows: rowsOf({ 'ci.yml': JOB_IF(mixed) }), rootScripts: { check: 'vitest run' } });
+    assert.deepEqual(r.notProposed, []);
+    assert.deepEqual(r.proposed.map((p) => [p.job, p.warnings]), [['t', [`job-level if: ${mixed} can skip the job; a skipped job leaves no verdict`]]]);
+    assert.deepEqual(r.ciSkipped, []);
+  });
+}
+
+test('ciSkipped: the real !cancelled() && (a || b) if: over a gating job with no draft read is proposed with no warning and offered', () => {
+  const cond = "${{ !cancelled() && (needs.c.outputs.s == 'true' || needs.c.outputs.carried != '') }}";
+  const r = P({ tests: 'vitest run', rows: rowsOf({ 'ci.yml': JOB_IF(cond) }), rootScripts: { check: 'vitest run' } });
+  assert.deepEqual(r.proposed.map((p) => [p.job, p.warnings]), [['t', []]]);
+  assert.deepEqual(r.ciSkipped, ['tests']);
+});
+
+test('ciSkipped: a source resolving to two jobs, one with a job-output if: and one pairing it with another condition, is not listed', () => {
+  const text = "on: pull_request\njobs:\n  c:\n    runs-on: x\n    steps:\n      - run: ./d.sh\n  a:\n    name: Same\n    needs: c\n    if: needs.c.outputs.s == 'true'\n    runs-on: x\n    steps:\n      - run: a\n  b:\n    name: Same\n    needs: c\n    if: needs.c.outputs.s == 'true' && github.actor != 'x'\n    runs-on: x\n    steps:\n      - run: a\n";
+  const ci = { tests: { workflow: 'ci.yml', job: 'Same' } };
+  assert.deepEqual(P({ tests: 'x', ci, rows: rowsOf({ 'ci.yml': text }) }).ciSkipped, []);
+});
+
 test('extraUnreadable comes first and counts for rule 2; several unreadable files are joined with a comma; an unread PR row still counts in prWorkflows', () => {
   const unread = listCiJobs([{ workflow: '.github/workflows/ci.yml', text: 'on: pull_request\njobs:\n  a:\n\truns-on: x\n' }]);
   const r = P({ tests: 'npm run x', rows: unread, extraUnreadable: [{ workflow: '.github/workflows', reason: 'directory not listed' }] });

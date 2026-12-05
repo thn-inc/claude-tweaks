@@ -8,7 +8,10 @@
 // the draft flag. Pure: no fs, no spawn, and no YAML reading of its own — the
 // text goes through normalizeJobAnchors, readWorkflowShape and readWorkflowFacts
 // (merge-verification.js, ci-audit/workflow-facts.js), the one place each is
-// parsed. classifyDraftCondition, CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf,
+// parsed. classifyDraftCondition, onlyTestsJobOutputs (the one rule for an `if:`
+// that tests only other jobs' outputs, stricter than a job's `needs-output` gate,
+// which any read of `needs.{id}.outputs.` sets), CONCURRENCY_ONLY,
+// PR_TRIGGER_UNREAD, basenameOf,
 // namesWorkflow (the one rule for a source naming a workflow) and uniq live here
 // so ci-workflow-review.js can import them, with listCiJobs, resolveSource and
 // draftGatingJobs, without a require cycle.
@@ -82,7 +85,11 @@ const CONCURRENCY_ONLY = new Set([
 // The reader reasons that leave a workflow's PR trigger unknown.
 const PR_TRIGGER_UNREAD = new Set(['pull_request trigger not read', 'on: block not read', 'tab indentation in on:', 'anchor or alias in on:']);
 
-const NEEDS_OUTPUT = /\bneeds\.([A-Za-z_][A-Za-z0-9_-]*)\.outputs\./;
+const ID = String.raw`[A-Za-z_][A-Za-z0-9_-]*`;
+const NEEDS_OUTPUT = new RegExp(String.raw`\bneeds\.(${ID})\.outputs\.`);
+const OUTPUT_TEST = new RegExp(String.raw`^needs\.${ID}\.outputs\.${ID}$`);
+const NUMBER = /^-?[0-9]+(?:\.[0-9]+)?$/;
+const MAX_NESTING = 100;
 const WORKFLOWS_DIR = '.github/workflows/';
 const GATES = ['draft', 'needs-output', 'other', 'always'];
 
@@ -108,6 +115,108 @@ function readEntry(entry) {
   };
   if (reasons.length > 0) return { ...read, reason: reasons.join('; ') };
   return { ...read, state: 'read' };
+}
+
+const WORD = /[A-Za-z0-9_.-]+/y;
+
+// `text` as tokens — `(` `)` `!` `!=` `==` `&&` `||`, a single-quoted string kept
+// with its quotes, or a run of [A-Za-z0-9_.-] — or null for any other character
+// (a lone `&` `|` `=`, `[`, `$`, a double quote) or an unclosed quote. One pass.
+function exprTokens(text) {
+  const out = [];
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    const two = text.slice(i, i + 2);
+    if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { i++; continue; }
+    if (two === '&&' || two === '||' || two === '==' || two === '!=') { out.push(two); i += 2; continue; }
+    if (c === '(' || c === ')' || c === '!') { out.push(c); i++; continue; }
+    if (c === "'") {
+      const end = text.indexOf("'", i + 1);
+      if (end === -1) return null;
+      out.push(text.slice(i, end + 1));
+      i = end + 1;
+      continue;
+    }
+    WORD.lastIndex = i;
+    const m = WORD.exec(text);
+    if (m === null) return null;
+    out.push(m[0]);
+    i += m[0].length;
+  }
+  return out;
+}
+
+// Whether a job `if:` is built only from tests of other jobs' outputs: an
+// optional `${{ }}` wrapper, `&&` `||` and parentheses, and atoms that are
+// `needs.{id}.outputs.{name}` (alone, `!`-negated, or `==`/`!=` against a
+// 'string', true, false or a number, either order) or one of `!cancelled()`,
+// `success()`, `always()` — the status calls that cannot skip a job in a
+// successful run, never a direct operand of `||` in a group. Anything else, an unbalanced paren or quote, or no output test
+// at all is false: a job whose `if:` this cannot fully account for may skip for
+// another reason. One tokenizer pass and a recursive descent: linear.
+function onlyTestsJobOutputs(ifText) {
+  if (typeof ifText !== 'string') return false;
+  let s = ifText.trim();
+  if (s.length >= 5 && s.startsWith('${{') && s.endsWith('}}')) s = s.slice(3, -2);
+  const toks = exprTokens(s);
+  if (toks === null) return false;
+  let pos = 0;
+  let outputs = 0;
+  const isOutput = (t) => t !== undefined && OUTPUT_TEST.test(t);
+  const isLiteral = (t) => t !== undefined && (t[0] === "'" || t === 'true' || t === 'false' || NUMBER.test(t));
+  const isCompare = (t) => t === '==' || t === '!=';
+  // A status call is 'status', any other accepted atom true, a rejected one false.
+  const call = (name) => {
+    if (toks[pos] !== name || toks[pos + 1] !== '(' || toks[pos + 2] !== ')') return false;
+    pos += 3;
+    return 'status';
+  };
+  const atom = (depth) => {
+    const t = toks[pos];
+    if (t === '(') {
+      if (depth >= MAX_NESTING) return false;
+      pos++;
+      if (!expr(depth + 1) || toks[pos] !== ')') return false;
+      pos++;
+      return true;
+    }
+    if (t === '!') {
+      pos++;
+      if (!isOutput(toks[pos])) return call('cancelled');
+      outputs++;
+      pos++;
+      return true;
+    }
+    if (t === 'success' || t === 'always') return call(t);
+    const [output, other] = isOutput(t) ? [true, isLiteral] : [false, isOutput];
+    if (!output && !isLiteral(t)) return false;
+    pos++;
+    if (output) outputs++;
+    if (!isCompare(toks[pos])) return output;
+    pos++;
+    if (!other(toks[pos])) return false;
+    if (!output) outputs++;
+    pos++;
+    return true;
+  };
+  // A group that has an `||` at its own level holds no status call at that level:
+  // `A || always()` never skips, and `A && (always() || B)` is not read.
+  const expr = (depth) => {
+    const first = atom(depth);
+    if (!first) return false;
+    let status = first === 'status';
+    let or = false;
+    while (toks[pos] === '&&' || toks[pos] === '||') {
+      if (toks[pos] === '||') or = true;
+      pos++;
+      const next = atom(depth);
+      if (!next) return false;
+      if (next === 'status') status = true;
+    }
+    return !(or && status);
+  };
+  return expr(0) && pos === toks.length && outputs > 0;
 }
 
 const classifyIf = (text) => {
@@ -246,5 +355,6 @@ function resolveSource(source, rows) {
 }
 
 module.exports = {
-  listCiJobs, resolveSource, draftGatingJobs, classifyDraftCondition, CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf, namesWorkflow, uniq,
+  listCiJobs, resolveSource, draftGatingJobs, classifyDraftCondition, onlyTestsJobOutputs,
+  CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf, namesWorkflow, uniq,
 };
