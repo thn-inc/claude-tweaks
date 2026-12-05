@@ -8,8 +8,10 @@
 // the draft flag. Pure: no fs, no spawn, and no YAML reading of its own — the
 // text goes through normalizeJobAnchors, readWorkflowShape and readWorkflowFacts
 // (merge-verification.js, ci-audit/workflow-facts.js), the one place each is
-// parsed. classifyDraftCondition and CONCURRENCY_ONLY live here so
-// ci-workflow-review.js can import them without a require cycle.
+// parsed. classifyDraftCondition, CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf,
+// namesWorkflow (the one rule for a source naming a workflow) and uniq live here
+// so ci-workflow-review.js can import them, with listCiJobs, resolveSource and
+// draftGatingJobs, without a require cycle.
 'use strict';
 
 const { normalizeJobAnchors, readWorkflowShape, DRAFT_REF } = require('../merge-verification');
@@ -86,6 +88,10 @@ const GATES = ['draft', 'needs-output', 'other', 'always'];
 
 const basenameOf = (workflow) => workflow.slice(workflow.lastIndexOf('/') + 1);
 const uniq = (list) => [...new Set(list)];
+
+// A declared source's `workflow` names a workflow by file name, repo path or `name:`.
+const namesWorkflow = (declared, workflowPath, name) => declared === basenameOf(workflowPath)
+  || declared === workflowPath || (name !== null && declared === name);
 
 // One entry read once: the shape and facts of the normalised text, or why not.
 function readEntry(entry) {
@@ -233,10 +239,12 @@ function draftGatingJobs(job) {
 // The rows `source.workflow` names (file name, repo path or workflow name) and
 // their listed jobs `source.job` names, by exact name or by template.
 function resolveSource(source, rows) {
-  const workflows = rows.filter((r) => r.basename === source.workflow || r.workflow === source.workflow || (r.name !== null && r.name === source.workflow));
+  const workflows = rows.filter((r) => namesWorkflow(source.workflow, r.workflow, r.name));
   const jobs = workflows.flatMap((r) => r.listed)
     .filter((j) => j.name === source.job || (j.templated && matchesJobTemplate(j.template, source.job)));
   return { workflows, jobs };
 }
 
-module.exports = { listCiJobs, resolveSource, draftGatingJobs, classifyDraftCondition, CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf };
+module.exports = {
+  listCiJobs, resolveSource, draftGatingJobs, classifyDraftCondition, CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf, namesWorkflow, uniq,
+};

@@ -766,7 +766,10 @@ test('a workflow the shape reader reads but the job list does not gives no sourc
 });
 
 test('CHECKS lists the eight checks in report order', () => {
-  assert.deepEqual(Object.keys(CHECKS).slice(5), ['ci-source-job-not-in-workflow', 'ci-source-job-skipped-on-job-output', 'draft-skip-behind-job-output']);
+  const R = 'Coexistence with the `ci` verification source';
+  assert.deepEqual(Object.entries(CHECKS).slice(5), [
+    ['ci-source-job-not-in-workflow', R], ['ci-source-job-skipped-on-job-output', R], ['draft-skip-behind-job-output', R],
+  ]);
 });
 
 test('a source resolving to two jobs with one template is named once; gatedBy ids are deduped', () => {
@@ -775,4 +778,5 @@ test('a source resolving to two jobs with one template is named once; gatedBy id
   const r = reviewWorkflows({ workflows: [wf('ci.yml', two)], ciSources: SRC, ciSkipped: null });
   assert.deepEqual(checksOfAll(r), ['ci-source-job-skipped-on-job-output', 'draft-skip-behind-job-output']);
   assert.equal(r.findings[0].detail, 'ci source core (job Test (packages/core)) runs only when job(s) changes allow it; without ciSkipped a skipped job runs the suite on this machine');
+  assert.equal(r.findings[1].detail, "ci source core (job Test (packages/core)) runs only when job(s) changes allow it; job changes reads the PR's draft flag, and on a draft PR a skip is never a verdict");
 });

@@ -973,9 +973,9 @@ const DISPATCH_CI = [
   '    steps:', '      - *step-checkout', '      - run: pnpm test', '',
 ].join('\n');
 const coreDecl = (extra) => JSON.stringify({
-  checks: { tests: 'npm test' },
-  rules: [{ match: '**', suites: ['tests'], static: false }],
-  ci: { tests: { workflow: 'ci.yml', job: 'Test (packages/core)' } },
+  checks: { tests: { core: 'npm test' } },
+  rules: [{ match: '**', suites: ['core'], static: false }],
+  ci: { core: { workflow: 'ci.yml', job: 'Test (packages/core)' } },
   ...extra,
 });
 
@@ -995,5 +995,7 @@ test('--drift on the dispatch shape: one draft-skip-behind-job-output line with 
   assert.equal(without.status, 0, without.stderr);
   const l2 = linesOf(without.stdout);
   assert.equal(l2.length, 3, without.stdout);
+  assert.ok(l2[0].startsWith('ci-workflow-review: .github/workflows/ci.yml — ci-source-job-skipped-on-job-output: '), l2[0]);
+  assert.ok(l2[1].startsWith('ci-workflow-review: .github/workflows/ci.yml — draft-skip-behind-job-output: '), l2[1]);
   assert.equal(l2[2], 'findings: 2');
 });

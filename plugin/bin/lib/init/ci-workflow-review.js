@@ -1,12 +1,21 @@
 // plugin/bin/lib/init/ci-workflow-review.js — /claude-tweaks:init's report-only
-// review of a project's GitHub Actions PR workflows (#5162). The five checks are
-// a pure function over readWorkflowShape results (bin/lib/merge-verification.js,
-// the one place workflow text is parsed); this module never parses YAML and
-// never writes. It only classifies a job `if:` expression string
+// review of a project's GitHub Actions PR workflows (#5162, #6452). Eight checks:
+// the five shape checks are a pure function over readWorkflowShape results
+// (bin/lib/merge-verification.js, the one place workflow text is parsed), read
+// from normalizeJobAnchors' text so a harmless anchor in jobs: no longer leaves
+// a workflow unparsed (a fatal normalisation reads the original text, which
+// gives the reader's own `anchor or alias in jobs:`); the three ci-source checks
+// run over listCiJobs / resolveSource (./ci-source-jobs.js). This module never
+// parses YAML and never writes. It only classifies a job `if:` expression string
 // (classifyDraftCondition). A workflow the reader could not follow, or whose
-// draft condition is not understood, is reported as `unparsed` and never judged;
-// a `cancel-in-progress` expression, or a workflow-level concurrency the reader
-// could not read, is unparsed for check 4 alone, and only where check 4 applies.
+// draft condition is not understood, is reported as `unparsed` and never judged.
+// Check-specific reasons suppress only their own checks: a `cancel-in-progress`
+// expression, or a workflow-level concurrency the reader could not read, is
+// unparsed for check 4 alone, and only where check 4 applies; a step alias
+// (STEP_ALIAS_REASON) for check 5 alone, and only where check 5 applies; and
+// `jobs not listed: ...` (the job list could not read what the shape reader did)
+// for the three ci-source checks alone, and only where a declared source names
+// the workflow.
 // Remedies are section names in `_shared/ci-skips-drafts.md`, never restated text.
 // readWorkflowSet / readCiSources discover the two inputs by convention under
 // the checkout root; every leaf is realpath-resolved and must stay inside it,
@@ -17,8 +26,8 @@ const fs = require('fs');
 const path = require('path');
 const { readWorkflowShape, normalizeJobAnchors } = require('../merge-verification');
 const {
-  listCiJobs, resolveSource, draftGatingJobs, classifyDraftCondition, CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf,
-} = require('./ci-source-jobs');
+  listCiJobs, resolveSource, draftGatingJobs, classifyDraftCondition, CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf, namesWorkflow, uniq,
+} =require('./ci-source-jobs');
 const { classifyExistingWorkflow } = require('../issue-branch-tracking');
 const { lstatType, resolveLeaf, canonicalRealpath } = require('../path-guard');
 const { isPathContained } = require('../shared-primitives');
@@ -55,9 +64,7 @@ function checkNoReadyForReview({ shape, draftSkipIds }) {
 // drafts. The detail names each source's declared job beside the skipping ids.
 function checkCiSource({ entry, shape, draftSkipIds, ciSources }) {
   if (ciSources === null || draftSkipIds.length === 0) return null;
-  const names = new Set([basenameOf(entry.workflow), entry.workflow]);
-  if (shape.name !== null) names.add(shape.name);
-  const suites = [...new Set(ciSources.filter((s) => names.has(s.workflow))
+  const suites = [...new Set(ciSources.filter((s) => namesWorkflow(s.workflow, entry.workflow, shape.name))
     .map((s) => (typeof s.job === 'string' ? `${s.suite} (job ${s.job})` : s.suite)))];
   if (suites.length === 0) return null;
   return `ci source ${suites.join(', ')} names this workflow; job(s) ${draftSkipIds.join(', ')} skip drafts`;
@@ -152,12 +159,6 @@ const CANCEL_EXPRESSION = 'cancel-in-progress expression not evaluated';
 // step-level `if:` lines, so the count is not trusted.
 const STEP_ALIAS_REASON = 'step alias in jobs: step-level if: not counted';
 
-const uniq = (list) => [...new Set(list)];
-
-// A declared `ci` source names this entry's workflow by file name, repo path or `name:`.
-const namesWorkflow = (source, entry, shape) => source.workflow === basenameOf(entry.workflow)
-  || source.workflow === entry.workflow || (shape.name !== null && source.workflow === shape.name);
-
 // The three checks about declared `ci` sources, over one listed row. One
 // finding per check; its detail joins the per-source texts with `; `, each
 // source named once however many listed jobs it resolves to.
@@ -189,9 +190,13 @@ function ciSourceFindings({ sources, listRow, ciSkipped }) {
 
 // `workflows`: `{workflow, text}` or `{workflow, unreadable: reason}` entries,
 // `workflow` the repo-display ID. `ciSources`: the declared `ci` sources, or
-// null when no verify-scope.json was read (check 2 skipped).
-// Every shape is read first: check 3 looks across the whole reviewed set.
-// A row's `reasons` suppress every check; `concurrencyReasons` only check 4.
+// null when no verify-scope.json was read (check 2 skipped). `ciSkipped`: the
+// declaration's `'not-needed'` or null.
+// Every shape is read first (through normalizeJobAnchors): check 3 looks across
+// the whole reviewed set. A row's `reasons` suppress every check;
+// `concurrencyReasons` only check 4; `stepAliasReasons` only check 5; a
+// `jobs not listed:` reason (named from listCiJobs' row) only the three
+// ci-source checks, which run after the five over listCiJobs, computed once.
 function reviewWorkflows({ workflows, ciSources, ciSkipped = null }) {
   const findings = [];
   const unparsed = [];
@@ -217,7 +222,7 @@ function reviewWorkflows({ workflows, ciSources, ciSkipped = null }) {
     rows.push({ entry, shape, reasons, concurrencyReasons, stepAliasReasons });
   }
   // A source that declares no job names a workflow only; the three job checks skip it.
-  const sourcesFor = (row) => (ciSources || []).filter((s) => typeof s.job === 'string' && namesWorkflow(s, row.entry, row.shape));
+  const sourcesFor = (row) => (ciSources || []).filter((s) => typeof s.job === 'string' && namesWorkflow(s.workflow, row.entry.workflow, row.shape.name));
   const hasSources = rows.some((r) => r.shape !== null && r.reasons.length === 0 && r.shape.prTrigger && sourcesFor(r).length > 0);
   const listRows = hasSources ? listCiJobs(workflows) : [];
   for (const row of rows) {
