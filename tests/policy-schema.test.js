@@ -1423,7 +1423,7 @@ test('auditPolicy from a linked worktree audits the main checkout\'s policy.yml'
   const { STUB_SKIP, installStub } = require('./helpers/path-stub');
   const { gitRepo, GH_REMOTE } = require('./helpers/integration-model');
   const { writeEntry } = require('../plugin/bin/lib/gh-cache/store');
-  const { identityArgs } = require('../plugin/bin/lib/gh-cache/repo-identity');
+  const { identityArgs, remotesFingerprint } = require('../plugin/bin/lib/gh-cache/repo-identity');
   const { detectIntegrationModel } = require('../plugin/bin/lib/policy-schema');
   const FULL = '{"nameWithOwner":"o/n","owner":{"login":"o"},"name":"n","url":"https://github.com/o/n","defaultBranchRef":{"name":"main"},"isPrivate":false}';
 
@@ -1447,7 +1447,7 @@ test('auditPolicy from a linked worktree audits the main checkout\'s policy.yml'
     const cache = cacheDir(t);
     const calls = countingGh(t, 'exit 1');
     writeEntry(cache, 'identity', 'github.com/o/n', {
-      fetchedAt: Date.now(), form: 'cwd',
+      fetchedAt: Date.now(), form: 'cwd', remotes: remotesFingerprint(repo, process.env),
       identity: { nameWithOwner: 'o/n', owner: 'o', name: 'n', url: 'https://github.com/o/n', defaultBranch: 'main', isPrivate: false },
     });
     const env = { ...process.env, CT_GH_CACHE_DIR: cache };

@@ -222,6 +222,36 @@ test('a cwd read whose answer is the origin stores a cwd-form entry that cwd and
   assert.equal(calls.length, 1);
 });
 
+test('I1: a second clone of the same origin with an upstream remote never hits the first clone\'s cwd entry', () => {
+  const env = gitEnv();
+  const dir = scratchDir('ct-ghc-id-');
+  const a = gitCwd('https://github.com/me/fork.git');
+  const b = gitCwd('https://github.com/me/fork.git');
+  execFileSync('git', ['-C', b, 'remote', 'add', 'upstream', 'https://github.com/up/proj.git'], { stdio: 'ignore' });
+  const inA = fakeRun(() => answer('me/fork'));
+  readRepoIdentity({ run: inA.run, cwd: a, env, dir });
+  readRepoIdentity({ run: inA.run, cwd: a, env, dir });
+  assert.equal(inA.calls.length, 1, 'the unchanged clone still hits its own entry');
+  const inB = fakeRun(() => answer('up/proj'));
+  assert.equal(readRepoIdentity({ run: inB.run, cwd: b, env, dir }).nameWithOwner, 'up/proj');
+  assert.equal(inB.calls.length, 1, 'clone B asks gh live');
+});
+
+test('I1: gh-resolved set later on the same clone invalidates its cwd entry', () => {
+  const env = gitEnv();
+  const dir = scratchDir('ct-ghc-id-');
+  const cwd = gitCwd('https://github.com/me/fork.git');
+  execFileSync('git', ['-C', cwd, 'remote', 'add', 'upstream', 'https://github.com/up/proj.git'], { stdio: 'ignore' });
+  const before = fakeRun(() => answer('me/fork'));
+  readRepoIdentity({ run: before.run, cwd, env, dir });
+  readRepoIdentity({ run: before.run, cwd, env, dir });
+  assert.equal(before.calls.length, 1);
+  execFileSync('git', ['-C', cwd, 'config', 'remote.upstream.gh-resolved', 'base'], { stdio: 'ignore' });
+  const after = fakeRun(() => answer('up/proj'));
+  assert.equal(readRepoIdentity({ run: after.run, cwd, env, dir }).nameWithOwner, 'up/proj');
+  assert.equal(after.calls.length, 1, 'the set-default answer is read live');
+});
+
 test('an entry with no form (an older shape) is a miss for a cwd read and a hit for an explicit read', () => {
   const cwd = gitCwd();
   const env = gitEnv();

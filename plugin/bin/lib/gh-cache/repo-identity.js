@@ -23,20 +23,31 @@
 //
 // The cache never changes a cwd read's answer: each entry records the form that
 // stored it, and a cwd read hits only a `form: 'cwd'` entry (one that proved gh's
-// base repository is the origin); an explicit read hits either form. When the base
-// repository is not the origin, a cwd read is always live. A partial answer is
-// returned with nulls and not stored; a thrown `run` propagates unchanged and an
-// unparseable answer throws, both storing nothing, so the next read retries.
+// base repository is the origin) whose `remotes` fingerprint is the reading clone's;
+// an explicit read hits either form and ignores the fingerprint. The fingerprint
+// hashes what gh picks the base repository from: every remote's name and URL and
+// any `gh-resolved` mark (`gh repo set-default`), read with one
+// `git config --get-regexp '^remote\.'` and sorted. So another clone of the same
+// origin with an `upstream` remote, or this clone after `gh repo set-default`,
+// misses and asks gh. A git failure is no fingerprint: the cwd read is live and
+// stores nothing. When the base repository is not the origin, a cwd read is always
+// live. A partial answer is returned with nulls and not stored; a thrown `run`
+// propagates unchanged and an unparseable answer throws, both storing nothing, so
+// the next read retries.
 //
 // No cache (store off, or repoKey null: no origin, GH_REPO set without `repo`):
 // exactly one `run` call per read, nothing stored. Cache I/O never throws: an
 // unreadable or corrupt entry is a miss and a failed write is ignored.
 //
-// The module spawns nothing: every call goes through the caller's `run(args)`
-// (gh-api-module-pattern's runner seam), invoked as `gh ${args.join(' ')}`.
+// Every gh call goes through the caller's `run(args)` (gh-api-module-pattern's
+// runner seam), invoked as `gh ${args.join(' ')}`. The module's own spawns are git
+// reads for a cwd read's key and fingerprint, made only when the store is on.
 'use strict';
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 const { cacheDir, readEntry, writeEntry, repoKey } = require('./store');
 const { normalizeHost } = require('../repo-resolve');
+const sharedPrimitives = require('../shared-primitives');
 
 const KIND = 'identity';
 const IDENTITY_FIELDS = 'nameWithOwner,owner,name,url,defaultBranchRef,isPrivate';
@@ -89,6 +100,25 @@ function namesKey(identity, key, form) {
   return identity.url === null || urlHost(identity.url) === host;
 }
 
+// The clone's base-repository inputs (see the header): each remote's `url` and `gh-resolved`
+// lines from one `git config --get-regexp '^remote\.'`, sorted, as a sha256 hex digest. `env`
+// is the environment the git child runs in. -> the digest, or null when git fails.
+function remotesFingerprint(cwd, env) {
+  let out;
+  try {
+    out = execFileSync('git', ['config', '--get-regexp', '^remote\\.'], {
+      cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: sharedPrimitives.GIT_TIMEOUT_MS, windowsHide: true,
+    });
+  } catch {
+    return null;
+  }
+  const lines = String(out).split(/\r?\n/).filter((l) => {
+    const key = l.split(' ', 1)[0];
+    return key.endsWith('.url') || key.endsWith('.gh-resolved');
+  });
+  return crypto.createHash('sha256').update(lines.sort().join('\n')).digest('hex');
+}
+
 // `homeDir` (optional function): the home a caller running against an injected environment reads
 // the cache directory and gh's hosts.yml under; a throwing one turns the cache off.
 function prepare({ cwd, repo, env, dir, homeDir }) {
@@ -102,7 +132,9 @@ function prepare({ cwd, repo, env, dir, homeDir }) {
     }
   }
   const key = store ? repoKey({ cwd, repo, env: e, homeDir }) : null;
-  return { store, key: key || null, form: repo ? 'explicit' : 'cwd', args: identityArgs(repo) };
+  const form = repo ? 'explicit' : 'cwd';
+  const remotes = key && form === 'cwd' ? remotesFingerprint(cwd, e) : null;
+  return { store, key: key || null, form, remotes, args: identityArgs(repo) };
 }
 
 // The cached identity when its entry is complete and younger than maxAgeMs; null otherwise.
@@ -116,7 +148,7 @@ function fresh(req, now, maxAgeMs) {
   }
   const id = entry && entry.identity;
   if (!id || typeof id !== 'object' || !Number.isFinite(entry.fetchedAt)) return null;
-  if (req.form === 'cwd' && entry.form !== 'cwd') return null;
+  if (req.form === 'cwd' && (entry.form !== 'cwd' || !req.remotes || entry.remotes !== req.remotes)) return null;
   if (typeof id.nameWithOwner !== 'string' || !id.nameWithOwner) return null;
   const age = now() - entry.fetchedAt;
   if (!(age >= 0 && age < maxAgeMs)) return null;
@@ -125,9 +157,9 @@ function fresh(req, now, maxAgeMs) {
 
 function settle(req, stdout, now) {
   const identity = toIdentity(parseAnswer(stdout));
-  if (req.key && namesKey(identity, req.key, req.form)) {
+  if (req.key && namesKey(identity, req.key, req.form) && (req.form !== 'cwd' || req.remotes)) {
     try {
-      writeEntry(req.store, KIND, req.key, { fetchedAt: now(), form: req.form, identity });
+      writeEntry(req.store, KIND, req.key, { fetchedAt: now(), form: req.form, ...(req.form === 'cwd' ? { remotes: req.remotes } : {}), identity });
     } catch { /* best effort */ }
   }
   return identity;
@@ -143,4 +175,4 @@ async function readRepoIdentityAsync({ run, cwd, repo = null, env = process.env,
   return fresh(req, now, maxAgeMs) || settle(req, await run(req.args), now);
 }
 
-module.exports = { IDENTITY_FIELDS, REPO_IDENTITY_TTL_MS, identityArgs, readRepoIdentity, readRepoIdentityAsync };
+module.exports = { IDENTITY_FIELDS, REPO_IDENTITY_TTL_MS, identityArgs, remotesFingerprint, readRepoIdentity, readRepoIdentityAsync };
