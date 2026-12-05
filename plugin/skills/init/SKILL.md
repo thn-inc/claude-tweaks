@@ -136,7 +136,7 @@ Seeds a read-only `Read`/`Grep` allowlist for the project's `node_modules` (plus
 
 ### Step 9: Establish GitHub Remote (Optional)
 
-Interactive-only — never runs in `auto`/non-interactive mode. When no git remote is configured at all (any existing remote, GitHub or not, skips this step), offers to get the `gh` CLI installed and authenticated, then offers to create a GitHub repository and link it as `origin`. Establishes the remote that Steps 10/14/16/17/20 below each independently check for — declining falls through to existing behavior. Read `bootstrap/step-09-establish-github-remote.md` for the full procedure.
+Interactive-only — never runs in `auto`/non-interactive mode. When no git remote is configured at all (any existing remote, GitHub or not, skips this step), offers to get the `gh` CLI installed and authenticated, then offers to create a GitHub repository and link it as `origin`; before creating it, offers to rename the local branch to the owner's default branch when they differ. Establishes the remote that Steps 10/14/16/17/20 below each independently check for — declining falls through to existing behavior. Read `bootstrap/step-09-establish-github-remote.md` for the full procedure.
 
 ### Step 10: GitHub Issue Form Template (Optional)
 
