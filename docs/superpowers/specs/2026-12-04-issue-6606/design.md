@@ -218,6 +218,13 @@ Waves: 4 waves of 2, 1, 1, 2 parts
 Status: done
 Approved: 2026-12-05 — digest sha256:128758850e6e92f9b6cdc74df51ed243c756d69d5dbe08a575a2aec978b8ddb7
 
+## Filing
+Status: done
+Parent: thn-inc/claude-tweaks#6642
+Blockers check: 7 rows checked, 3 flagged — kept
+Part check: not run — readers used
+Plan at specify: on
+
 ## Decisions
 
 - 2026-12-04 — Frame confirmed as drafted, including the proposed Why now, Measure, non-goals, anti-goals and the goal that the container's image passes the whole suite first — by: maintainer
@@ -275,3 +282,15 @@ Approved: 2026-12-05 — digest sha256:128758850e6e92f9b6cdc74df51ed243c756d69d5
 - 2026-12-05 — filing, file overlaps with other open records: the six parts are kept as approved, with no added blockers — by: maintainer
 - 2026-12-05 — filing: the risk accepted as "Linux on x86 has no CI run" is narrower than recorded; `test-impact-map.yml` still runs the whole suite on x86 Ubuntu on every push to main, so x86 loses only the run before a merge — by: model
 - 2026-12-05 — The storyboard gains a closing section on what a measurement of other projects' checks would need; no reader or maintainer note asked for its content — by: model
+- 2026-12-05 — filing: the part check did not run, because the folder's 22 readers were used before filing; the blockers check ran (7 rows checked, 3 flagged) and the blockers were kept as approved — by: maintainer
+- 2026-12-05 — filing: the risk flag `auth` on "Local runs routed into the container" was removed; the classifier matched the words "a permission refusal" on Docker's socket — by: maintainer
+- 2026-12-05 — filing: the filing's red-team pass left 21 open questions on the six parts and cleared `ready`; each was answered in its part's body from the storyboard and these decisions, no part's name, size or blocker changed, and `ready` was restored — by: model
+- 2026-12-05 — filing, red-team: the entry process's last standard-error line, `ct-test-entry: {"cpu_s":n,"exit":n}`, is how a caller knows a container run ended by itself and where its CPU comes from, since `docker exec` carries no other channel; a run with neither that line nor a reporter `ℹ fail` line ended without a verdict — by: model
+- 2026-12-05 — filing, red-team: the routing decision is a total order of eleven rules, first match wins, written in the routing part — by: model
+- 2026-12-05 — filing, red-team: `report` prints a `sample` line, the same 40 files run on macOS and in the container, as the like-for-like comparison; the ratio is the median of 3 sample runs — by: model
+- 2026-12-05 — filing, red-team: the image's git is built from the upstream source at the version a current ARM runner has, read at the image part's first task; `run` refuses a checkout outside the main checkout and sweeps images a killed `run` left — by: model
+- 2026-12-05 — filing, red-team: `on` run while routing is on changes nothing; the switch-on day is `routing.since` in `state.json`; every write of `state.json` happens under `setup.lock` as a rename; with no `origin/main` ref `on` and `setup` change nothing — by: model
+- 2026-12-05 — filing, red-team: a macOS-only test is one of five listed forms, used by both the sweep and the refusing test; off macOS the `macos` check passes with nothing run — by: model
+- 2026-12-05 — filing, red-team: the checkout-writing part may add the smallest seam to code a test drives when the test alone cannot redirect a write — by: model
+- 2026-12-05 — filed: parent thn-inc/claude-tweaks#6642 with the parts #6643, #6644, #6645, #6646, #6647 and #6648, linked with the five approved blockers — by: model
+- 2026-12-05 — #6606, the record the order was designed from, is closed as superseded by #6642 and its parts; the design folder goes to main through a pull request — by: maintainer

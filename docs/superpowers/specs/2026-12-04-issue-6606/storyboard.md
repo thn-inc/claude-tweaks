@@ -283,6 +283,7 @@ The frame's measure is one command, so nobody reads the log by hand:
 $ node tools/test-container.js report
 ratio      1.68 host CPU seconds per VM CPU second (measured now: 40 sample files, 3 runs)
 docker     8 CPUs and 25 GB for the VM, as when routing was switched on
+sample     40 files: 20.7 core-seconds on macOS, 8.9 in the container at host cost
 before on  340 runs on macOS, 0.52 core-seconds per test file
 since on   498 runs in the container, 0.11 core-seconds per test file (0.065 in the VM × 1.68)
 share      83% of the logged test CPU since on ran in the container (41,200 of 49,600 host core-seconds)
@@ -293,6 +294,8 @@ saved to ~/.claude-tweaks/test-container/reports.jsonl
 ```
 
 `report` measures the host-to-VM ratio itself, by #6606's method on a fixed sample, and saves each result. It takes a sample only while no other run is inside the container, since another run's CPU would be counted into the ratio, and tries again when one came in. When the container was never quiet it says so and uses the last ratio it saved. It reads the Docker VM's CPUs and memory and says when they differ from what `on` recorded, since a changed VM changes the ratio. `on` runs the first report; `status` says when the second is due.
+
+The `sample` line is the like-for-like comparison: the same 40 files, run on macOS and in the container. `before on` and `since on` compare different mixes of test files, and the ratio from 40 files is applied to every container run as an estimate.
 
 The `share` and `per day` lines are the frame's second figure: how much of the machine's test CPU moved, which the cost per file alone does not show. The `engine` line counts the engine's sandboxed test steps and their wall time from the `finished` events in `~/.claude-tweaks/engine/events.jsonl`; those runs stay on macOS and are not in the run log.
 
@@ -330,7 +333,7 @@ The three test files that write into the checkout today (`tests/run-tests-exclud
 2. `tools/test-container/` and `test-container.js run` arrive, and CI's `test` job moves into the image on ARM runners, in one pull request. Its own CI run is the proof that the whole suite passes there. Going back is reverting that pull request.
 3. The routing in `tools/run-tests.js`, with `on`, `off`, `status`, `report` and the doc, arrives. In the same pull request the scope file's whole-suite command gains `--host`, decision 0032 is amended, and `CLAUDE.md`'s sentence about rerunning a file names the runner. The scope file's retry command is left to #5753. Nothing is routed on any machine; the runner starts logging runs, all on macOS.
 4. Once the log holds a week of macOS runs, and the macOS release check also runs after merges to main, the maintainer runs `on` from a terminal on their Mac. `on` proves the suite in the container on that Mac first (scene 8). That day starts the two-week measure. The check itself exists since #5881; running it after merges is a record of its own, captured when this order is filed.
-5. Two weeks later the maintainer runs `report` and records the outcome on #6606: keep routing and announce it for other Macs, change it, or switch it off and remove it. Removing it includes reverting step 2's move of CI into the image.
+5. Two weeks later the maintainer runs `report` and records the outcome on the order's parent record, #6642 (the measurements are on #6606, which the order was designed from): keep routing and announce it for other Macs, change it, or switch it off and remove it. Removing it includes reverting step 2's move of CI into the image.
 
 A branch opened before step 1 or step 2 merged can hold a test that the new rules refuse and still show a green check from before. Such a branch merges main and passes CI again before it merges. One that does not shows as a red `test` job on main and is fixed there.
 
