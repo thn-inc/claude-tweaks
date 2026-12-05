@@ -137,15 +137,61 @@ test('AC1.1: an open setup wait gives its setup line', async (t) => {
   assert.deepStrictEqual(floor, [`setup: ${wait.event.text}`]);
 });
 
-test('an open login wait says the loop admits no new item (#6668)', (t) => {
-  const w = world(t);
-  const text = 'a worker could not log in on account personal; the engine waits on that account';
+const LOGIN_WAIT_TEXT = 'a worker could not log in on account personal; the engine waits on that account';
+// a wait the loop counts holds an item folder with a checkpoint (loginWaitOf); `login` false is a setup wait of another kind
+function setupWait(w, { repo = SLUG, item = 7, login = 'personal', checkpointToo = true, text = LOGIN_WAIT_TEXT } = {}) {
+  if (checkpointToo) {
+    const dir = checkpoint.itemDir(w.dir, repo.split('/')[1], item);
+    fs.mkdirSync(dir, { recursive: true });
+    checkpoint.writeCheckpoint(dir, { ...JSON.parse(readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'checkpoint.json'))), item: `${repo}#${item}`, held: null }, now(w)());
+  }
   require(path.join(LIB, 'engine', 'events')).startWait({
-    dir: w.dir, scope: `setup:${SLUG}#7`, now: now(w), account: 'engine-bot',
-    event: { kind: 'waiting', repo: SLUG, item: 7, reason: 'setup', text }, record: { login: 'personal' },
+    dir: w.dir, scope: `setup:${repo}#${item}`, now: now(w), account: 'engine-bot',
+    event: { kind: 'waiting', repo, item, reason: 'setup', text }, ...(login ? { record: { login } } : {}),
   });
+}
+const NOT_ADMITTING = 'not admitting new items: a worker could not log in on account personal (acme/widgets#7)';
+
+test('an open login wait says the loop admits no new item, naming the account and the item (#6668)', (t) => {
+  const w = world(t);
+  paths_add(w);
+  setupWait(w);
   const { floor } = quietFloor(w);
-  assert.deepStrictEqual(floor, [`setup: ${text}`, 'not admitting new items: a worker could not log in on account personal']);
+  assert.deepStrictEqual(floor, [`setup: ${LOGIN_WAIT_TEXT}`, NOT_ADMITTING]);
+});
+
+test('a setup wait with no login record says nothing of admission', (t) => {
+  const w = world(t);
+  paths_add(w);
+  setupWait(w, { login: null, text: 'some other setup fault' });
+  assert.deepStrictEqual(quietFloor(w).floor, ['setup: some other setup fault']);
+});
+
+test('a login wait the loop would ignore is not said: a repository off repositories.json, switched off, or with no token', (t) => {
+  // not on repositories.json: the loop leaves it out of the pass
+  const off = world(t);
+  setupWait(off);
+  assert.deepStrictEqual(quietFloor(off).floor, [`setup: ${LOGIN_WAIT_TEXT}`], 'not on repositories.json');
+  // card engine: off: the loop takes nothing there, so it asks nothing of the wait either
+  const card = world(t);
+  card.files.get(CARD).text = card.files.get(CARD).text.replace('engine: on', 'engine: off');
+  paths_add(card);
+  setupWait(card);
+  assert.deepStrictEqual(quietFloor(card).floor, [`setup: ${LOGIN_WAIT_TEXT}`, 'switched off in acme/widgets: nothing new is taken'], 'switched off');
+  // no token for the repository (the hub path): nothing is read there
+  const bare = world(t);
+  paths_add(bare);
+  setupWait(bare);
+  quiet(bare);
+  const r = parts(ask(bare, { identity: { github: [], setup: [], noToken: new Set([SLUG]), code: 0 } }));
+  assert.deepStrictEqual(r.floor, [`setup: ${LOGIN_WAIT_TEXT}`], 'no token');
+});
+
+test('a login wait whose item folder holds no checkpoint is not said (the loop counts none)', (t) => {
+  const w = world(t);
+  paths_add(w);
+  setupWait(w, { checkpointToo: false });
+  assert.deepStrictEqual(quietFloor(w).floor, [`setup: ${LOGIN_WAIT_TEXT}`]);
 });
 
 test('switched off: a card with engine: off gives its line', (t) => {
