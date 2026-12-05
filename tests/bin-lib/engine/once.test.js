@@ -337,7 +337,7 @@ test('AC8.1: the engine\'s own process starts no process for the test command: r
 test('a card with tests.install runs the engine\'s injected install and package folders before the test command', async (t) => {
   const w = world(t);
   w.queue.push(edit());
-  w.files.set('.claude-tweaks/project-card.yml', { text: fs.readFileSync(path.join(LIB, '..', '..', 'engine', 'examples', 'project-card.yml'), 'utf8').replace('  # install: pnpm install --frozen-lockfile', '  install: pnpm install --frozen-lockfile'), sha7: '3fa9c02' });
+  w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(LIB, '..', '..', 'engine', 'examples', 'project-card.yml')).replace('  # install: pnpm install --frozen-lockfile', '  install: pnpm install --frozen-lockfile'), sha7: '3fa9c02' });
   const installs = [];
   const opened = [];
   const runInstallCommand = async (o) => {
