@@ -176,6 +176,8 @@ A time (`chosenAt`, `expiresAt`, `writtenAt`, `since`, `at`) is a string in ISO 
 
 What `launchWorker`, `runTestCommand` and `runInstallCommand` in `plugin/bin/lib/engine/worker.js` return and write. These words are the launcher's own; no validator in `shapes.js` checks them. `runInstallCommand` returns what `runTestCommand` does, plus `hosts`: what the install's proxy was asked for, one `{target, how, admitted}` entry per request. The install command's outcome uses the test command's table below; the Test step turns a failed or unstartable install into one setup wait, never a test failure, and an interrupted one stays interrupted. An install that moves HEAD or the index is a `tree-moved` fault, as a test command that moves them is, and the item stays at its checkpoint.
 
+A `died` worker (reason `exit`) also carries `authFailed` when its stream held an `authentication_failed` line, it took no turn and no signal ended it: the error line, at most 200 characters, text the worker printed. The Build and Review steps turn it into a setup wait on the worker's account, whose `waiting.json` entry holds `login`, and never count it as a try (#6668).
+
 | Outcome of a worker | Reasons |
 |---|---|
 | `ended` | null: a success result and exit 0; it says nothing about the work |
