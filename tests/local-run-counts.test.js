@@ -94,6 +94,19 @@ test('#6656: events before --since and non-verify events are ignored; runs and p
   assert.strictEqual(r.perRun.localStatic, 1.5);
 });
 
+test('#6656: the per-run median is the middle run, or the mean of the two middle runs on an even count', () => {
+  const a = ev({ suitesRun: ['types', 'lint'], _run: 'a' });
+  const b = ev({ suitesRun: ['types'], _run: 'b' });
+  const c = ev({ suitesRun: ['core'], ci: [{ suite: 'core', used: true }], _run: 'c' });
+  const d = ev({ suitesRun: ['types', 'lint', 'core'], _run: 'd' });
+  // Static per run: a 2, b 1, c 0, d 4 (two events). Whole suite: d 2, the rest 0.
+  const even = countLocalRuns([a, b, c, d, d], {});
+  assert.deepStrictEqual(even.perRunMedian, { localWholeSuite: 0, localStatic: 1.5 });
+  const odd = countLocalRuns([a, b, c], {});
+  assert.deepStrictEqual(odd.perRunMedian, { localWholeSuite: 0, localStatic: 1 });
+  assert.deepStrictEqual(countLocalRuns([], {}).perRunMedian, { localWholeSuite: 0, localStatic: 0 });
+});
+
 test('#6656: collectEvents reads runs, archive runs and spec-* children, skips malformed lines and deeper scratch', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lrc-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
