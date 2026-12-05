@@ -17,10 +17,10 @@
 - **#6627 is merged.** The reader is `readLines(commonDir, { from: 'YYYY-MM-DD', to: 'YYYY-MM-DD' })` in `plugin/bin/lib/test-cost/log.js` (throws `TypeError` on a malformed day; skips unparseable and `v !== 1` lines; `[]` for a null commonDir or missing dir). The real writer is `appendRunLine(commonDir, entry, { worktree, now })`. `commonDir` is `<git-common-dir>`; the log lives at `<commonDir>/claude-tweaks-test-costs/<UTC day>.jsonl`.
 - **No tests-check marker on `verify` lines.** A verify line is `{ tool: 'verify', event: 'run', check: <check name>, ... }`. A line is a `checks.tests` check when its `check` is in the declaration's `suites` (`readDeclaration(resolveScopePath(DECLARATION_PATH, root, root)).decl.suites` from `plugin/bin/lib/verify/declaration.js`; `['tests']` for a string-form `checks.tests`). When the declaration is unreadable, `suites` defaults to `['tests']`.
 - **No double count to dedupe.** `verify.js`'s `routeGateChecks` runs a declared test command inside the gate's own slot and writes one `verify` line, never a `test-run` line; the stored plan's dedupe step is dropped.
-- **Notice file name: `<UTC day>.notice`, not `notice-<UTC day>.json`.** #6627's retention (`log.js` `DAY_RE`, `plugin/skills/test/test-cost.md` "Retention") deletes `<YYYY-MM-DD>.jsonl` and `<YYYY-MM-DD>.notice` after 30 days; the spec's name would never be pruned. The content is the spec's JSON object. (premise reversed — logged.)
+- **Notice file name stays the spec's `notice-<UTC day>.json`; retention is widened to prune it.** #6627's retention (`log.js` `DAY_RE`, `plugin/skills/test/test-cost.md` "Retention") deletes only `<YYYY-MM-DD>.jsonl` and `<YYYY-MM-DD>.notice` after 30 days, so Task 3 widens `DAY_RE` (additively) to also match `notice-<YYYY-MM-DD>.json` and its crash-left temp files `notice-<YYYY-MM-DD>.json.tmp-*`, and updates the "Retention" sentence (settled at plan review).
 - **`ignore` is `testRuns.ignore`, not top-level.** `readTestRuns(root, { fs })` (`plugin/bin/lib/test-runs/declared.js`) returns `{ status: 'declared'|'declined'|'absent'|'no-declaration'|'invalid', ignore? }`.
 - **No `unrouted` line is written yet** (the hook-routing part is unbuilt). Tests write them with the real `appendRunLine` using the design's fields: `{ tool: 'hook', event: 'unrouted', reason, spelling }`.
-- **Spawn-free common dir.** `mainCheckoutRoot(p)` (`plugin/bin/lib/hooks/worktree-detect.js`) walks `.git` with fs only. `commonDir = path.join(mainCheckoutRoot(p), '.git')` when that is a directory, else `null`. Session start must not spawn git (process ceiling test), and a closed run's worktree may be reaped, so every caller resolves from the main checkout: totals from the run dir, phase-timing from the run dir, session start from `ctx.cwd`. The declaration read (suites, testRuns) is the main checkout root's.
+- **Spawn-free common dir.** `mainCheckoutRoot(p)` (`plugin/bin/lib/hooks/worktree-detect.js`) walks `.git` with fs only. `commonDir = path.join(mainCheckoutRoot(p), '.git')` when that is a directory, else `null`. Session start must not spawn git (process ceiling test), and a closed run's worktree may be reaped, so every caller resolves the common dir from the main checkout: totals from the run dir, phase-timing from the run dir, session start from `ctx.cwd`. The notice's `testRuns` declaration is the main checkout root's (the notice is per repository). The totals' suites come from the run's worktree declaration (`priorWorktree(runState)`), falling back to the main checkout root's when that worktree is gone or its declaration unreadable (settled at plan review).
 - `runWindow(runDir, events, runState)` returns `{ start, end }` in epoch ms (`-Infinity`/`Infinity` for an unbounded side), or `null`.
 
 ## Global Constraints
@@ -28,7 +28,7 @@
 - Five keys, exactly, in this order: `testRuns`, `testCoreSeconds`, `testProcessStarts`, `unroutedTestCalls`, `testBuilds`. No log, no repository, null window, or any failure: `0`, `0`, `null`, `0`, `[]`.
 - Counted lines: `event: 'run'` with `tool` `test-run` or `whole-suite`, and `tool: 'verify'`, `event: 'run'` with `check` in the declaration's suites; `worktree` equal to the run's (`canonicalRealpath` both sides, `path.resolve` fallback); `Date.parse(at)` in `[start, end]` inclusive.
 - `derivePhases`' totals keep exactly `minutes, verifyRuns, verifyMinutes, verifyModes`.
-- Notice file `<commonDir>/claude-tweaks-test-costs/<UTC day>.notice`, created exclusively, content `{ "v": 1, "at": "<ISO>", "notRouted": { "count": N, "spellings": [...] } }`.
+- Notice file `<commonDir>/claude-tweaks-test-costs/notice-<UTC day>.json`, created exclusively, content `{ "v": 1, "at": "<ISO>", "notRouted": { "count": N, "spellings": [...] } }`.
 - Never break a session or a close: session start uses `try { } catch { /* best-effort */ }`; nothing in the close path throws.
 - New `plugin/bin` code uses `lstatType`/`canonicalRealpath` from `plugin/bin/lib/path-guard`, no bare `fs.existsSync`/`fs.realpathSync`; test expected paths use `path.join`.
 - Governing project skills: `hook-event-in-process-tests` for Task 5 ("Call the event through `runHookCli`"; keep `tests/hooks-event-env-conformance.test.js` and `tests/hooks-event-process-ceiling.test.js` green by fixing, never widening); `bin-source-scan-conformance` path-guard scan.
@@ -38,12 +38,13 @@
 
 - **Print budget.** Independent surfaces. Session start prints only in the session that creates the day's file. The closing lines print on every close whenever the file says `notRouted.count > 0`, creator or not. A close that creates the file first leaves that day's session start silent (accepted).
 - **No log versus zero.** AC5 stands; no sixth key. A readout treats a `timing.json` with no `testRuns` key as no data.
-- **Day file creation.** Write the answer to `<day>.notice.tmp-<pid>-<random>` in the same directory, `fs.linkSync` it to `<day>.notice`, unlink the temp either way. `EEXIST` = lost the race → read. Frozen for the day. An unparseable file or `v !== 1` → answer `null`, print nothing, never rewrite.
+- **Day file creation.** Write the answer to `notice-<day>.json.tmp-<pid>-<random>` in the same directory, `fs.linkSync` it to `notice-<day>.json`, unlink the temp either way (a crash-left temp is pruned by retention after 30 days). `EEXIST` = lost the race → read. Frozen for the day. An unparseable file or `v !== 1` → answer `null`, print nothing, never rewrite.
 - **Spellings.** `spelling` field of `event: 'unrouted'` lines with `at` in the last 14 days (`from` = UTC day of now − 14 days, `to` = today; then `Date.parse(at) >= now − 14·86400000`), all worktrees of the repository. Declaration applied first: `status: 'declined'` → count 0, no spellings; `declared` → drop lines whose spelling's leading words (`splitWords`) start with any `ignore` entry's words; any other status → the log alone decides. Rank by count descending, ties by first seen; each cut to 80 characters; at most three. `count` = number of remaining lines.
 - **Wording (not a parsed interface; pinned by exact-string tests).**
   - Session start: `` claude-tweaks: test commands were typed that this repository's declaration does not cover (last 14 days: {count} call(s); e.g. {spellings joined by "; "}). Relay this once in your first reply; do not act on it. ``
   - Closing line, printed immediately before the `Budget (...)` line (and printed even when no budget line follows): `` Not routed: {count} test call(s) in the last 14 days did not go through the test path (e.g. {spellings joined by "; "}). This line is for the maintainer: add the spellings to `testRuns` or `ignore` in `.claude-tweaks/verify-scope.json`; do not edit the declaration in this run. ``
 - **Window.** Inclusive at both ends; a `null` window → zero values.
+- **Declarations (settled at plan review).** The notice reads the main checkout root's `testRuns` (per repository); the totals read the run's worktree `checks.tests` suites, falling back to the main checkout's.
 - **Overlap.** Attribution is worktree plus time; two runs overlapping in one checkout each count the other's lines. Stated in `totals.js`'s header; cannot happen under `worktree-always`.
 - **Consumed cost-log fields:** `v`, `at`, `tool`, `event`, `worktree`, `check`, `cpuUserMs`, `cpuSystemMs`, `processStarts`, `build`, `spelling`.
 
@@ -66,6 +67,8 @@
 
 ### Task 1: The totals module
 
+**Review risk:** high
+
 **Files:**
 - Create: `plugin/bin/lib/test-cost/totals.js`
 - Test: `tests/bin-lib/test-cost/totals.test.js`
@@ -76,9 +79,9 @@
   - `TOTAL_KEYS` = `['testRuns', 'testCoreSeconds', 'testProcessStarts', 'unroutedTestCalls', 'testBuilds']`
   - `zeroTotals(): Totals`
   - `commonDirFor(p: string): string | null` — `path.join(mainCheckoutRoot(p), '.git')` when that is a directory (`lstatType`), else `null`.
-  - `testSuitesFor(root: string | null): string[]` — the declaration's `suites`, `['tests']` when unreadable or `root` null.
+  - `testSuitesFor(roots: (string | null)[]): string[]` — the `suites` of the first root whose declaration reads `ok` (`addTestTotals` passes `[priorWorktree(runState), mainCheckoutRoot(runDir)]`), `['tests']` when none reads.
   - `deriveTestTotals({ lines: object[], worktree: string, window: { start, end } | null, suites: string[] }): Totals` — pure.
-  - `addTestTotals(timing, { runDir, runState, events, readLines? }): void` — sets the five keys on `timing.totals` (appended after existing keys); never throws; any failure leaves `zeroTotals()`. Reads lines for days `dayOf(start)`..`dayOf(end)` (clamped: `-Infinity` start → 30 days before end; `Infinity` end → today). `Totals` = `{ testRuns: number, testCoreSeconds: number, testProcessStarts: number|null, unroutedTestCalls: number, testBuilds: string[] }`.
+  - `addTestTotals(timing, { runDir, runState, events, readLines? }): void` — sets the five keys on `timing.totals` (appended after existing keys); never throws; any failure leaves `zeroTotals()`. Clamps the epoch-ms window first (`-Infinity` start → 30 days before end; `Infinity` end → now), then reads lines for days `dayOf(new Date(start).toISOString())`..`dayOf(new Date(end).toISOString())` — `log.js`'s `dayOf` takes an ISO string, never epoch ms, and `readLines` throws on a malformed day. `Totals` = `{ testRuns: number, testCoreSeconds: number, testProcessStarts: number|null, unroutedTestCalls: number, testBuilds: string[] }`.
 
 - [ ] **Step 1: Write failing tests** (lines written with the real `appendRunLine` into a temp dir's `<tmp>/.git` common dir with an injected `now`, except the malformed-line case appended raw):
   - `AC1.1: three test-run, one whole-suite and one tests-check verify line give testRuns 5 and testCoreSeconds equal to the sum of cpuUserMs+cpuSystemMs over the five, in seconds` (rounded to one decimal at the end)
@@ -86,6 +89,8 @@
   - `AC3.1: testProcessStarts sums the numeric lines and is null when every counted line carries null`
   - `AC4.1: unroutedTestCalls counts the window's unrouted lines for the worktree; testBuilds lists each distinct build once`
   - `a verify line for types or lint is not counted; a map-form checks.tests suite name is`
+  - `suites come from the run's worktree declaration, and from the main checkout's when the worktree is gone`
+  - `a window spanning two UTC days reads both day files` (red if epoch ms reach dayOf unconverted: totals fall to zeros)
   - `a malformed line is skipped and the rest counted`
   - `AC5.1: no cost log, a run dir outside a repository, a null window and a throwing reader each give 0, 0, null, 0, [] and do not throw`
   - `addTestTotals resolves the window from runDir: events bounding a window that holds two counted lines give testRuns 2` (red if `runDir` is dropped)
@@ -134,7 +139,8 @@ Proof(public-contract): tests "AC1.1", "AC5.1" and "AC6.1" in tests/bin-lib/timi
 
 **Files:**
 - Create: `plugin/bin/lib/test-cost/notice.js`
-- Test: `tests/bin-lib/test-cost/notice.test.js`
+- Modify: `plugin/bin/lib/test-cost/log.js` (`DAY_RE` only: also match `notice-<YYYY-MM-DD>.json` and `notice-<YYYY-MM-DD>.json.tmp-*`, keeping the existing two forms), `plugin/skills/test/test-cost.md` ("Retention" sentence names the notice file)
+- Test: `tests/bin-lib/test-cost/notice.test.js`, `tests/bin-lib/test-cost/log.test.js` (one retention case)
 
 **Interfaces:**
 - Consumes: `readLines`, `dayOf`, `LOG_DIR` from `./log`; Task 1's `commonDirFor`; `readTestRuns`, `splitWords` from `../test-runs/declared`; `lstatType` from `../path-guard`; `mainCheckoutRoot` from `../hooks/worktree-detect`.
@@ -154,7 +160,8 @@ Proof(public-contract): tests "AC1.1", "AC5.1" and "AC6.1" in tests/bin-lib/timi
   - `AC9.4: spellings matching an ignore entry are dropped before counting and ranking`
   - `AC9.5: an unreadable declaration changes nothing: the log alone decides`
   - `sessionStartLine and closingLine equal the literal strings` (count 4, spellings `["npx vitest run", "pytest -x"]`; `null` for count 0 and for a null answer)
-  - `the notice file is <UTC day>.notice beside the cost log, so log.js retention prunes it`
+  - `the notice file is notice-<UTC day>.json beside the cost log`
+  - in `log.test.js`: `retention deletes notice-<day>.json and notice-<day>.json.tmp-* files older than 30 days and keeps day 30` (red without the `DAY_RE` widening)
 - [ ] **Step 2: Run** `node --test tests/bin-lib/test-cost/notice.test.js`. Expected: FAIL.
 - [ ] **Step 3: Implement.** UTC day from `now.toISOString().slice(0, 10)`; `mkdirSync(dir, { recursive: true })` before the temp write.
 - [ ] **Step 4: Run** the file. Expected: PASS.
@@ -200,7 +207,7 @@ Proof(public-contract): tests "AC1.1", "AC5.1" and "AC6.1" in tests/bin-lib/timi
 - Modify: `docs/hooks.md`, `docs/plugin-structure.md`, `plugin/skills/test/test-cost.md`
 
 - [ ] **Step 1: Real-input probe.** In a scratch git repo, write lines with the real `appendRunLine` (two `test-run` runs, one `unrouted`), close a scratch run dir through `writeTimingAtClose`, run `phase-timing.js --run <dir> --check-budgets`, then read `timing.json`: the five keys survive the rewrite and match an independent count of the log. Record in the PR.
-- [ ] **Step 2: Docs sweep.** `git grep -n -i -e 'byte-identical' -e 'kept byte' -- docs plugin`; update hits describing the kept path; add a `plugin/bin/lib/test-cost/` entry for `totals.js`/`notice.js` in `docs/plugin-structure.md`; add to `test-cost.md` one paragraph naming the five totals and the `<UTC day>.notice` content.
+- [ ] **Step 2: Docs sweep.** `git grep -n -i -e 'byte-identical' -e 'kept byte' -- docs plugin`; update hits describing the kept path; add a `plugin/bin/lib/test-cost/` entry for `totals.js`/`notice.js` in `docs/plugin-structure.md`; add to `test-cost.md` one paragraph naming the five totals and the `notice-<UTC day>.json` content.
 - [ ] **Step 3: Commit** `Document the test-cost totals and the day's notice (refs #6631)`.
 
 ## Spec coverage
