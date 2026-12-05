@@ -704,18 +704,21 @@ function leadingAnchorToken(v) {
 
 // Whether one line (comment-stripped, quoted spans blanked; never called on
 // block-scalar content) carries an anchor token and an alias token anywhere: a
-// `&` or `*` followed by a name character, at the start of the content or after
-// whitespace, `[`, `{` or `,`. Looser than hasAnchorOrAlias on purpose (a bare
-// `&r` line, a tag before the anchor, an explicit key's `: &r` value line, an
-// alias after a key inside a flow map): over-detection only adds fatals. One
-// linear scan.
+// `&` or `*` at the start of the content or after whitespace, `[`, `{`, `,` or
+// `:`, followed by a name character (anything but whitespace and `& * [ ] { } ,`,
+// so `&-e` and `*.e` are tokens and `&&` is not). It follows libyaml's reading
+// of where a node can start and of the anchor alphabet; it is not a YAML
+// parser. Looser than hasAnchorOrAlias on purpose (a bare `&r` line, a tag
+// before the anchor, an explicit key's `: &r` value line, an alias after a
+// key's colon inside a flow map): over-detection only adds fatals. One linear
+// scan.
 function looseAnchorTokens(line) {
   const s = blankQuotedSpans(stripCommentQuoteAware(line));
   let anchor = false;
   let alias = false;
   for (let i = 0; i + 1 < s.length; i++) {
     const ch = s[i];
-    if ((ch === '&' || ch === '*') && /[A-Za-z0-9_]/.test(s[i + 1]) && (i === 0 || ' \t[{,'.includes(s[i - 1]))) {
+    if ((ch === '&' || ch === '*') && !/[\s&*[\]{},]/.test(s[i + 1]) && (i === 0 || ' \t[{,:'.includes(s[i - 1]))) {
       if (ch === '&') anchor = true;
       else alias = true;
     }
@@ -729,26 +732,47 @@ const hasLooseToken = (line) => {
   return t.anchor || t.alias;
 };
 
-// normalizeJobAnchors' non-jobs unit (#6452), the part of the file outside the
-// jobs: region (lines [start, end)): whether it holds both an anchor token and a
-// non-comment line matching DRAFT_REF (block-scalar content included, as
-// readJobs' draftReference counts it). One linear scan.
-function outsideJobsReadsAnchored(lines, start, end) {
-  let anchor = false;
-  let draft = false;
+// The `{id}` of each `needs.{id}.outputs` in a line: the id runs as far as job-id
+// characters go, so `needs.test-shard.outputs` names test-shard, never test.
+function needsOutputsIds(line, into) {
+  for (let at = line.indexOf('needs.'); at >= 0; at = line.indexOf('needs.', at + 1)) {
+    let k = at + 6;
+    while (k < line.length && /[A-Za-z0-9_-]/.test(line[k])) k++;
+    if (k > at + 6 && line.startsWith('.outputs', k)) into.add(line.slice(at + 6, k));
+  }
+}
+
+// Whether a job whose outputs some jobs: line reads as `needs.{id}.outputs`
+// holds a literal `*` (lines [start, end) are the jobs: region): the `*` on a
+// line that is neither block-scalar content nor a whole-line comment, with no
+// quote or comment handling and no token shape; the `needs.` text on any
+// non-comment line of the region, block-scalar content included. A job is its
+// id line up to the next line at the job-id column. One linear pass.
+function gatingJobHoldsStar(lines, start, end) {
+  const starJobs = new Set();
+  const consulted = new Set();
+  let jobIndent = null;
+  let jobId = null;
   let scalarCol = null;
-  for (let i = 0; i < lines.length; i++) {
-    if (i > start && i < end) { i = end - 1; scalarCol = null; continue; }
+  for (let i = start + 1; i < end; i++) {
     const l = lines[i];
     if (l.trim() === '') continue;
     const inScalar = scalarCol !== null && leadSpaces(l) > scalarCol;
     if (!inScalar) scalarCol = null;
     if (l.trim().startsWith('#')) continue;
-    if (!inScalar && l.includes('&') && looseAnchorTokens(l).anchor) anchor = true;
-    if (DRAFT_REF.test(l) && DRAFT_REF.test(stripCommentQuoteAware(l))) draft = true;
-    if (anchor && draft) return true;
-    if (!inScalar) scalarCol = blockScalarColumn(l);
+    if (!inScalar) {
+      const ind = leadSpaces(l);
+      if (jobIndent === null) jobIndent = ind;
+      if (ind <= jobIndent) {
+        const m = JOB_ID.exec(l.slice(ind));
+        jobId = m ? m[1] || m[2] || m[3] : null;
+      }
+      if (l.includes('*') && jobId !== null) starJobs.add(jobId);
+      scalarCol = blockScalarColumn(l);
+    }
+    if (l.includes('needs.')) needsOutputsIds(l, consulted);
   }
+  for (const id of consulted) if (starJobs.has(id)) return true;
   return false;
 }
 
@@ -797,29 +821,30 @@ function rewriteAnchorLine(line, placeholder = '{}') {
 // a line with no rewrite, a rewrite that drops the line's read of the draft
 // flag (DRAFT_REF, as readJobs' draftReference reads it), a jobs: line with a
 // token looseAnchorTokens finds but hasAnchorOrAlias does not flag (a form with
-// no rewrite), an alias that could import a draft-flag read, or a rewritten
+// no rewrite), a gating job that may import a draft-flag read, or a rewritten
 // region regionReasons still flags.
-// An alias could import a draft-flag read when jobs: holds an alias token, the
-// file reads the draft flag, and some unit holds both an anchor token and a
-// draft-flag read (block-scalar content included, as readJobs counts it). A
-// unit is the step item the walk places an anchor's line in (the item's own
-// lines); for any other anchor in a job, the whole job (its id line up to the
-// next job id line); outside jobs:, the whole non-jobs part. Sound with no
-// anchor resolved: an anchored node lies wholly inside its unit (an anchor on a
-// job-id line or at the job-id column is fatal, and after a line the walk cannot
-// place an open item's anchor joins its job), so whatever an alias imports,
-// through nested aliases too, is content of some anchor-holding unit. The cost:
-// a job-level-key anchor (`services: &s`) in a job that reads the draft flag
-// anywhere, in a file whose jobs: holds an alias, is fatal even when no alias
-// imports the read; that workflow stays unparsed, as before #6452.
+// The draft-flag guarantee: for a job whose outputs a jobs: line reads as
+// `needs.{id}.outputs` (a gating job), the normalised text never reports
+// draftReference false when the real YAML reads the draft flag in that job.
+// So it is fatal when the file reads the draft flag (DRAFT_REF on a non-comment
+// line, block-scalar content included) and a gating job holds a literal `*`
+// outside block-scalar content and whole-line comments (gatingJobHoldsStar).
+// Sound with no anchor found or bounded: an alias is the only way a job reads
+// something not written in its own lines, and an alias needs a `*` outside
+// block-scalar content; a job with none reads exactly its own lines, which is
+// what the readers scan. The cost: a gating job with any such `*` (an alias, or
+// a glob in a `with:` value or a trailing comment), in a file that reads the
+// draft flag anywhere, leaves the workflow unparsed, as before #6452. For any
+// other job that holds an alias, draftReference is a lower bound: the alias may
+// import a read the readers cannot see.
 // Partial (the job's id in partialStepJobs, file order, deduped): an alias step
 // item (rewritten `- name: aliased step`), a `<<:` at a step's key column, or a
 // flagged STEP_READ_KEYS line. Every other flagged line is harmless and
 // rewritten by rewriteAnchorLine; a step's `name:` whose value would become
 // `{}` becomes the placeholder `aliased` instead, so a step's display name read
 // through the normaliser may be that placeholder. One forward pass over jobs:,
-// plus one scan of the non-jobs part only when jobs: holds an alias, the file
-// reads the draft flag and no jobs: unit decided; never throws.
+// plus one for the gating-job check when the file reads the draft flag; never
+// throws.
 function normalizeJobAnchors(text) {
   const FATAL = { fatal: true, text: null, partialStepJobs: [] };
   if (typeof text !== 'string') return FATAL;
@@ -843,8 +868,8 @@ function normalizeJobAnchors(text) {
     if (hasAnchorOrAlias(lines[start]) || hasLooseToken(lines[start])) return FATAL;
     // Whether a line reads the draft flag, judged as readJobs' draftReference judges it.
     const readsDraft = (l) => !l.trim().startsWith('#') && DRAFT_REF.test(stripCommentQuoteAware(l));
-    // With no draft-flag read anywhere in the file, no alias can import one: Rule C reads nothing.
-    const fileReadsDraft = lines.some((l) => DRAFT_REF.test(l) && readsDraft(l));
+    // With no draft-flag read anywhere in the file, no alias can import one: skip the gating-job check.
+    if (lines.some((l) => DRAFT_REF.test(l) && readsDraft(l)) && gatingJobHoldsStar(lines, start, end)) return FATAL;
 
     let jobIndent = null;
     let jobId = null;
@@ -925,30 +950,6 @@ function normalizeJobAnchors(text) {
       return 'harmless';
     };
 
-    // Rule C's units in jobs: (see the function comment): the step item the walk
-    // places a line in, else the whole job. A job's draft flag covers every line of
-    // the job, its step items included.
-    const unit = { jobAnchor: false, jobDraft: false, inItem: false, itemAnchor: false, itemDraft: false };
-    let aliasInJobs = false;
-    let anchoredRead = false; // some unit holds both an anchor token and a draft-flag read
-    const closeItem = () => {
-      if (unit.itemAnchor && unit.itemDraft) anchoredRead = true;
-      unit.inItem = false;
-      unit.itemAnchor = false;
-      unit.itemDraft = false;
-    };
-    const closeJob = () => {
-      closeItem();
-      if (unit.jobAnchor && unit.jobDraft) anchoredRead = true;
-      unit.jobAnchor = false;
-      unit.jobDraft = false;
-    };
-    const markDraft = (l) => {
-      if (!fileReadsDraft || !readsDraft(l)) return;
-      unit.jobDraft = true;
-      if (unit.inItem) unit.itemDraft = true;
-    };
-
     const out = lines.slice();
     const rewritten = new Set();
     const partial = new Set(); // insertion order is file order
@@ -957,31 +958,12 @@ function normalizeJobAnchors(text) {
       const line = lines[i];
       if (line.trim() === '') continue;
       if (scalarCol !== null) {
-        if (leadSpaces(line) > scalarCol) { markDraft(line); continue; }
+        if (leadSpaces(line) > scalarCol) continue;
         scalarCol = null;
       }
       if (isSkippable(line)) continue;
       const ind = leadSpaces(line);
-      const dash = DASH.test(line);
-      const verdict = judge(line, ind, dash);
-      if (ind <= jobIndent) closeJob();
-      if (lost) {
-        // Item bounds are unknown from here on: an open item's anchor joins its job.
-        unit.jobAnchor = unit.jobAnchor || unit.itemAnchor;
-        closeItem();
-      } else if (steps === null || steps.stepIndent === null || ind < steps.stepIndent) {
-        closeItem();
-      } else if (ind === steps.stepIndent && dash) {
-        closeItem();
-        unit.inItem = true;
-      }
-      const tokens = line.includes('&') || line.includes('*') ? looseAnchorTokens(line) : { anchor: false, alias: false };
-      if (tokens.alias) aliasInJobs = true;
-      if (tokens.anchor) {
-        if (unit.inItem) unit.itemAnchor = true;
-        else unit.jobAnchor = true;
-      }
-      markDraft(line);
+      const verdict = judge(line, ind, DASH.test(line));
       if (hasAnchorOrAlias(line)) {
         if (verdict === 'fatal') return FATAL;
         const next = verdict === 'alias-step' ? `${' '.repeat(ind)}- name: aliased step`
@@ -992,13 +974,11 @@ function normalizeJobAnchors(text) {
         if (verdict === 'partial' || verdict === 'alias-step') partial.add(jobId);
         out[i] = next;
         rewritten.add(i);
-      } else if (tokens.anchor || tokens.alias) {
+      } else if (hasLooseToken(line)) {
         return FATAL; // a token form hasAnchorOrAlias misses: no rewrite, and the walk cannot judge it
       }
       scalarCol = blockScalarColumn(out[i]);
     }
-    closeJob();
-    if (aliasInJobs && fileReadsDraft && (anchoredRead || outsideJobsReadsAnchored(lines, start, end))) return FATAL;
     if (regionReasons(out, start, end, 'jobs:').includes('anchor or alias in jobs:')) return FATAL;
     const joined = raw.map((r, i) => (rewritten.has(i) ? out[i] + (r.endsWith('\r') ? '\r' : '') : r)).join('\n');
     return { fatal: false, text: bom + joined, partialStepJobs: [...partial] };

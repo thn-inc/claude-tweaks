@@ -788,37 +788,106 @@ test('a step name: alias reads as the placeholder name, the step stays listed an
   assert.deepEqual(facts.jobs[0].steps.map((s) => [s.kind, s.value]), [['command', 'npm test']]);
 });
 
-// Rule C: an alias in jobs: may import a draft-flag read when some unit (the step item an anchor
-// sits in, else its whole job, else the non-jobs part) holds both an anchor and a draft read.
+// The draft-flag guarantee: in a file that reads the draft flag, a job another job reads as
+// needs.{id}.outputs (a gating job) that holds a literal `*` is fatal.
 const DRAFT_EXPR = '${{ github.event.pull_request.draft }}';
 const FATAL_RESULT = { fatal: true, text: null, partialStepJobs: [] };
-const SPAN_CASES = {
-  'a job env: alias whose anchor reads the draft flag': (d) => job([
-    '  a:', '    runs-on: x', '    env: &e', `      D: ${d}`, '    steps:', '      - run: a',
-    '  b:', '    runs-on: x', '    env: *e', '    steps:', '      - run: b']),
-  'an alias step whose anchored step reads the draft flag in run:': (d) => job([
+const consult = (id) => ['  t:', '    needs: [g]', `    if: \${{ needs.${id}.outputs.go == 'true' }}`, '    runs-on: x', '    steps:', '      - run: t'];
+const GATING = {
+  'an alias step in a gating job whose anchored step reads the draft flag': (d, id) => job([
     '  a:', '    runs-on: x', '    steps:', '      - &s', `        run: echo ${d}`,
-    '  b:', '    runs-on: x', '    steps:', '      - *s']),
-  'an alias step whose anchored step reads the draft flag in env:': (d) => job([
-    '  a:', '    runs-on: x', '    steps:', '      - &s', '        run: a', '        env:', `          D: ${d}`,
-    '  b:', '    runs-on: x', '    steps:', '      - *s']),
-  'an anchor on a later line of a step item whose own lines read the draft flag': (d) => job([
-    '  a:', '    runs-on: x', '    steps:', '      - name: x', '        uses: y/z@v1', '        with: &w', `          D: ${d}`,
-    '  b:', '    runs-on: x', '    steps:', '      - uses: y/z@v1', '        with: *w']),
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    steps:', '      - *s', ...consult(id)]),
+  'a job-level alias in a gating job whose anchor reads the draft flag': (d, id) => job([
+    '  a:', '    runs-on: x', '    env: &e', `      D: ${d}`, '    steps:', '      - run: a',
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    env: *e', '    steps:', '      - run: g', ...consult(id)]),
 };
-for (const [label, make] of Object.entries(SPAN_CASES)) {
-  test(`AC4.1: the normaliser is fatal for ${label}; without the draft read it is not`, () => {
-    bothEndings(make(DRAFT_EXPR), (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
-    bothEndings(make('plain'), (t) => {
-      const n = normalizeJobAnchors(t);
-      assert.equal(n.fatal, false);
-      assert.deepEqual(readWorkflowShape(n.text).unparsed, []);
-      assert.deepEqual(readWorkflowFacts(n.text).unparsed, []);
-    });
+for (const [label, make] of Object.entries(GATING)) {
+  test(`AC4.1: the normaliser is fatal for ${label}; not without the draft read, or with the anchoring job consulted`, () => {
+    bothEndings(make(DRAFT_EXPR, 'g'), (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
+    for (const text of [make('plain', 'g'), make(DRAFT_EXPR, 'a')]) {
+      bothEndings(text, (t) => {
+        const n = normalizeJobAnchors(t);
+        assert.equal(n.fatal, false);
+        assert.deepEqual(readWorkflowShape(n.text).unparsed, []);
+        assert.deepEqual(readWorkflowFacts(n.text).unparsed, []);
+      });
+    }
   });
 }
 
-// The open finding's shapes: anchors the strict detector does not see (Rule B) or that sit outside jobs:.
+// The round-4 re-review's shapes, each importing into a gating job: the literal `*` decides.
+const REVIEW_SHAPES = {
+  'an anchor after a JSON-style key in a flow map': job([
+    '  a:', '    runs-on: x', `    env: {"D":&d '${DRAFT_EXPR}'}`, '    steps:', '      - run: a',
+    '  g:', '    runs-on: *d', '    outputs:', '      go: x', '    steps:', '      - run: g', ...consult('g')]),
+  'an anchor and alias whose name starts with -': job([
+    '  a:', '    runs-on: x', '    env: &-e', `      D: ${DRAFT_EXPR}`, '    steps:', '      - run: a',
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    env: *-e', '    steps:', '      - run: g',
+    '  x:', '    runs-on: x', '    services: &s', '      db:', '        image: x', '    steps:', '      - run: x',
+    '  y:', '    runs-on: x', '    services: *s', '    steps:', '      - run: y', ...consult('g')]),
+  'a multi-line flow collection in a step item, continued at the job-key column': job([
+    '  a:', '    runs-on: x', '    steps:', '      - run: a', '        env: &e {', `    D: '${DRAFT_EXPR}' }`,
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    steps:', '      - run: g', '        env: *e', ...consult('g')]),
+  'a document-root anchor': ['--- &root', 'on: pull_request', 'jobs:',
+    '  a:', '    runs-on: x', '    steps:', `      - run: echo ${DRAFT_EXPR}`,
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    env: *root', '    steps:', '      - run: g', ...consult('g'), ''].join('\n'),
+  "the cost: a quoted glob in a gating job's with: value": job([
+    '  a:', '    runs-on: x', '    steps:', `      - run: echo ${DRAFT_EXPR}`,
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    steps:', '      - uses: actions/upload-artifact@v4', '        with:', "          path: '*.md'",
+    '  x:', '    runs-on: x', '    services: *s', '    steps:', '      - run: x', ...consult('g')]),
+};
+for (const [label, text] of Object.entries(REVIEW_SHAPES)) {
+  test(`AC4.1: the normaliser is fatal for ${label}, consulted as needs.g.outputs`, () => {
+    bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
+  });
+}
+
+test('an alias-holding job no line consults as needs.{id}.outputs, in a file that reads the draft flag: not fatal', () => {
+  const text = job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - &s', '        run: a',
+    '  b:', '    runs-on: x', '    steps:', `      - run: echo ${DRAFT_EXPR}`,
+    '  c:', '    runs-on: x', '    env: *e', '    steps:', '      - *s']);
+  bothEndings(text, (t) => {
+    const n = normalizeJobAnchors(t);
+    assert.equal(n.fatal, false);
+    assert.equal(readWorkflowShape(n.text).jobs[1].draftReference, true);
+  });
+  // The dispatch shape: test and test-shard hold aliases, only changes is read as needs.changes.outputs.
+  bothEndings(DISPATCH_SHAPE, (t) => {
+    const n = normalizeJobAnchors(t);
+    assert.equal(n.fatal, false);
+    assert.deepEqual(readWorkflowShape(n.text).jobs[0].draftReference, true);
+  });
+});
+
+test('needs.{id}.result is no outputs read, and an id that prefixes another is not consulted: not fatal', () => {
+  const result = job(['  a:', '    runs-on: x', '    steps:', `      - run: echo ${DRAFT_EXPR}`,
+    '  g:', '    runs-on: x', '    services: *s', '    steps:', '      - run: g',
+    '  t:', '    needs: [g]', "    if: ${{ needs.g.result == 'success' }}", '    runs-on: x', '    steps:', '      - run: t']);
+  const prefix = job(['  a:', '    runs-on: x', '    steps:', `      - run: echo ${DRAFT_EXPR}`,
+    '  test:', '    runs-on: x', '    services: *s', '    steps:', '      - run: test',
+    '  test-shard:', '    runs-on: x', '    outputs:', '      go: x', '    steps:', '      - run: shard',
+    '  t:', '    needs: [test-shard]', "    if: ${{ needs.test-shard.outputs.go == 'true' }}", '    runs-on: x', '    steps:', '      - run: t']);
+  for (const text of [result, prefix]) bothEndings(text, (t) => assert.equal(normalizeJobAnchors(t).fatal, false));
+});
+
+test("a `*` only inside a gating job's run: | block is a shell glob: not fatal", () => {
+  const text = job(['  a:', '    runs-on: x', '    steps:', `      - run: echo ${DRAFT_EXPR}`,
+    '  g:', '    runs-on: x', '    outputs:', '      go: x', '    steps:', '      - run: |', '          ls *.md',
+    '  x:', '    runs-on: x', '    services: *s', '    steps:', '      - run: x', ...consult('g')]);
+  bothEndings(text, (t) => assert.equal(normalizeJobAnchors(t).fatal, false));
+});
+
+test('an alias naming an anchor defined nowhere, with a draft read in a job holding no anchor: not fatal', () => {
+  const lines = (env) => job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - run: a', '  b:', '    runs-on: x', `    ${env}`,
+    '    steps:', `      - run: echo ${DRAFT_EXPR}`]);
+  const expected = lines('env: {}').replace('    env: &e\n', '    env:\n');
+  bothEndings(lines('env: *missing'), (t) => assert.deepEqual(normalizeJobAnchors(t), {
+    fatal: false, text: t.includes('\r\n') ? expected.replace(/\n/g, '\r\n') : expected, partialStepJobs: [],
+  }));
+});
+
+// Rule B: a jobs: line with a token the strict detector does not flag has no rewrite. These
+// shapes hold an anchor the strict detector does not see; each is fatal whatever it imports.
 const LOOSE_SHAPES = {
   'a bare anchor line over a same-column sequence': ['    runs-on:', '      &r', `      - ${DRAFT_EXPR}`],
   'a bare anchor line over a same-column mapping': ['    env:', '      &e', `      D: ${DRAFT_EXPR}`],
@@ -834,88 +903,21 @@ for (const [label, anchorLines] of Object.entries(LOOSE_SHAPES)) {
   });
 }
 
-test('AC4.1: the normaliser is fatal for a top-level explicit key whose value anchors a draft read', () => {
-  const text = ['on: pull_request', 'x-r:', '  ? k', `  : &r ${DRAFT_EXPR}`, 'jobs:', '  b:', '    runs-on: *r', '    steps:', '      - run: b', ''].join('\n');
-  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
-});
-
-test('AC4.1: the normaliser is fatal for a draft read reached through an alias inside an anchored node', () => {
-  // Both anchors sit outside jobs:, so the only alias in jobs: is *outer: the non-jobs unit decides.
-  const text = ['on: pull_request', 'x-inner: &inner', `  D: ${DRAFT_EXPR}`, 'x-outer: &outer', '  svc:', '    env: *inner',
-    'jobs:', '  b:', '    runs-on: x', '    services: *outer', '    steps:', '      - run: b', ''].join('\n');
-  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
-  const nested = ['on: pull_request', 'x-outer: &outer', '  inner: &inner', `    D: ${DRAFT_EXPR}`,
-    'jobs:', '  b:', '    runs-on: x', '    services: *outer', '    steps:', '      - run: b', ''].join('\n');
-  bothEndings(nested, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
-});
-
-test('AC4.1: the normaliser is fatal for an alias of a top-level anchor that reads the draft flag', () => {
-  const text = ['on: pull_request', 'env: &e', `  D: ${DRAFT_EXPR}`, 'jobs:', '  a:', '    runs-on: x', '    env: *e', '    steps:', '      - run: a', ''].join('\n');
-  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
-});
-
-test('AC4.1: the normaliser is fatal for the documented cost: a job-level-key anchor in a job that reads the draft flag', () => {
-  // `services: &s` holds no draft read, but its unit is the whole job, whose if: reads the flag.
-  const text = job(['  a:', '    if: github.event.pull_request.draft == false', '    runs-on: x', '    services: &s', '      db:', '        image: x',
-    '    steps:', '      - run: a', '  b:', '    runs-on: x', '    services: *s', '    steps:', '      - run: b']);
-  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
-});
-
-test('AC4.1: the normaliser is fatal for a step anchor whose item the walk loses before a draft read', () => {
-  // The alias comes first, so no flagged line follows the unplaced `odd: 1`: only the open item's
-  // anchor joining its job decides.
-  const text = job(['  a0:', '    runs-on: x', '    steps:', '      - *s',
-    '  a:', '    runs-on: x', '    steps:', '      - &s', '        run: a', '       odd: 1', `        env: ${DRAFT_EXPR}`]);
-  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
-});
-
-test('a step anchor in a job whose if: reads the draft flag: the alias imports only the step, not fatal', () => {
-  const text = job(['  a:', '    if: github.event.pull_request.draft == false', '    runs-on: x', '    steps:', '      - &s', '        run: a',
-    '  b:', '    runs-on: x', '    steps:', '      - *s']);
-  bothEndings(text, (t) => {
-    const n = normalizeJobAnchors(t);
-    assert.equal(n.fatal, false);
-    assert.deepEqual(n.partialStepJobs, ['b']);
-    assert.deepEqual(readWorkflowShape(n.text).jobs.map((j) => [j.id, j.draftReference]), [['a', true], ['b', false]]);
-  });
-});
-
-test('an anchor on a later line of a step item, with the draft read in a different item of the same job: not fatal', () => {
-  const text = job(['  a:', '    runs-on: x', '    steps:', '      - name: x', '        uses: y/z@v1', '        with: &w', '          D: 1',
-    `      - run: echo ${DRAFT_EXPR}`, '  b:', '    runs-on: x', '    steps:', '      - uses: y/z@v1', '        with: *w']);
-  bothEndings(text, (t) => {
-    const n = normalizeJobAnchors(t);
-    assert.equal(n.fatal, false);
-    assert.deepEqual(n.partialStepJobs, []);
-    assert.deepEqual(readWorkflowShape(n.text).jobs.map((j) => [j.id, j.draftReference]), [['a', true], ['b', false]]);
-  });
-});
-
-test('a draft read in a job holding no anchor, anchors in another job, aliases in a third: not fatal', () => {
-  const text = job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - &s', '        run: a',
-    '  b:', '    runs-on: x', '    steps:', `      - run: echo ${DRAFT_EXPR}`,
-    '  c:', '    runs-on: x', '    env: *e', '    steps:', '      - *s']);
-  bothEndings(text, (t) => {
-    const n = normalizeJobAnchors(t);
-    assert.equal(n.fatal, false);
-    assert.deepEqual(n.partialStepJobs, ['c']);
-    assert.deepEqual(readWorkflowShape(n.text).jobs.map((j) => [j.id, j.draftReference]), [['a', false], ['b', true], ['c', false]]);
-  });
-});
-
-test('an alias naming an anchor defined nowhere, with a draft read in a job holding no anchor: not fatal', () => {
-  const lines = (env) => job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - run: a', '  b:', '    runs-on: x', `    ${env}`,
-    '    steps:', `      - run: echo ${DRAFT_EXPR}`]);
-  const expected = lines('env: {}').replace('    env: &e\n', '    env:\n');
-  bothEndings(lines('env: *missing'), (t) => assert.deepEqual(normalizeJobAnchors(t), {
-    fatal: false, text: t.includes('\r\n') ? expected.replace(/\n/g, '\r\n') : expected, partialStepJobs: [],
-  }));
-});
-
 test('Rule B: a jobs: token form the strict detector does not flag is fatal, with no draft read in the file', () => {
-  const flowMap = job(['  a:', '    runs-on: x', '    services: *s', '    env: { D: 1, E: *x }', '    steps:', '      - run: a']);
+  const withAlias = (line) => job(['  a:', '    runs-on: x', '    services: *s', line, '    steps:', '      - run: a']);
   const bare = job(['  a:', '    runs-on:', '      &r', '      - x', '    steps:', '      - run: a', '  b:', '    runs-on: *r']);
-  for (const text of [flowMap, bare]) bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT));
+  for (const text of [withAlias('    env: { D: 1, E: *x }'), withAlias('    env: {"E":*d}'), withAlias('    env: *-e'), bare]) {
+    bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT, JSON.stringify(t)));
+  }
+});
+
+test('Rule B: `&&` in an if: or an expression is no token', () => {
+  const text = job(['  a:', '    if: a && b', '    runs-on: x', '    services: *s', '    steps:', '      - run: echo ${{ x && y }}']);
+  bothEndings(text, (t) => {
+    const n = normalizeJobAnchors(t);
+    assert.equal(n.fatal, false);
+    assert.deepEqual(readWorkflowShape(n.text).unparsed, []);
+  });
 });
 
 test('a jobs: region whose only token is a loose one comes back unchanged, as the readers read it', () => {
@@ -924,27 +926,7 @@ test('a jobs: region whose only token is a loose one comes back unchanged, as th
   for (const text of [flowMap, bare]) bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }));
 });
 
-// A block sequence that is an anchored key's value may sit at the key's own column; its items are
-// in the anchored node.
-const SAME_COLUMN = {
-  'an anchored key whose same-column sequence reads the draft flag, in jobs:': (item) => job([
-    '  a:', '    runs-on: &r', `    - ${item}`, '    steps:', '      - run: a',
-    '  b:', '    runs-on: *r', '    steps:', '      - run: b']),
-  'a top-level anchored key whose same-column sequence reads the draft flag': (item) => ['on: pull_request', 'x-r: &r', `- ${item}`,
-    'jobs:', '  b:', '    runs-on: *r', '    steps:', '      - run: b', ''].join('\n'),
-};
-for (const [label, make] of Object.entries(SAME_COLUMN)) {
-  test(`AC4.1: the normaliser is fatal for ${label}; without the draft read it is not`, () => {
-    bothEndings(make("${{ github.event.pull_request.draft && 'x' || 'y' }}"), (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: true, text: null, partialStepJobs: [] }));
-    bothEndings(make('ubuntu-latest'), (t) => {
-      const n = normalizeJobAnchors(t);
-      assert.equal(n.fatal, false);
-      assert.deepEqual(n.partialStepJobs, []);
-    });
-  });
-}
-
-test('a file with aliases and no draft-flag read: Rule C reads nothing, no verdict change', () => {
+test('a file with aliases and no draft-flag read: the gating-job check reads nothing, no verdict change', () => {
   // The expected value is what cbf93fc68c (span pass always on) gives for the same text.
   const text = job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - &s', '        run: a',
     '  b:', '    runs-on: x', '    env: *e', '    steps:', '      - *s']);
