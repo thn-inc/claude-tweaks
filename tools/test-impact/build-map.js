@@ -10,7 +10,8 @@
 // Fails closed: a line of a headed file that does not parse as a record is counted in `skipped` and
 // gives its test `c: ['']` (the whole-repo prefix, selecting it for every change), since the lost
 // line could have named any path. A file whose first line is no header cannot be attributed and is
-// skipped whole (counted in `headerless`). Files not ending in `.trace` are ignored, except `.lost` files:
+// skipped whole (counted in `headerless`; an empty file counts too). Its reads are missing from the map, so
+// `tools/test-impact.js trace` refuses to write a map when `headerless > 0`. Files not ending in `.trace` are ignored, except `.lost` files:
 // tracer.js leaves one beside a trace file whose write failed. Each counts in `lost`, and its `["T", test]`
 // line names a test in `lostTests`; a marker whose line does not parse still counts in `lost`.
 
