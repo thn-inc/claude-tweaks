@@ -66,6 +66,7 @@ const { derivePhaseTiming, deriveTiming, writeTimingFile } = require('./lib/timi
 const { priorWorktree } = require('./lib/run-state-worktree');
 const { TURN_CLASSES, CEREMONY_CLASSES } = require('./lib/timing/turn-class');
 const { checkBudgets, defaultGh } = require('./lib/timing/budget');
+const { ensureDayNotice, closingLine } = require('./lib/test-cost/notice');
 
 const USAGE = 'usage: phase-timing.js --run <dir> [--json] [--markdown] [--transcript <path> ...] [--auto-transcript] [--check-budgets]\n';
 
@@ -306,7 +307,10 @@ async function run(argv, deps) {
   // #4029: the efficiency-budget check. A transcript that yielded no rows leaves
   // the transcript-backed totals out, so they read as unmeasured, never as 0 -> ok.
   let budgetLine = null;
+  let notRoutedLine = null;
   if (o.checkBudgets) {
+    // #6631: the day's not-routed line; best-effort, a failure prints nothing.
+    try { notRoutedLine = closingLine(ensureDayNotice({ from: runDir }).answer); } catch { /* best-effort */ }
     const measured = { ...timing.totals };
     if (!tokens || tokens.totals.rows === 0) { delete measured.toolRoundTrips; delete measured.procedureBytes; }
     const checked = checkBudgets({ runDir, totals: measured, unattributed: timing.unattributed, deps: { cwd, gh: deps.gh, env: deps.env, stderr: deps.stderr, homeDir: deps.homeDir } });
@@ -320,7 +324,10 @@ async function run(argv, deps) {
   else if (o.json) deps.stdout(JSON.stringify(timing, null, 2) + '\n');
   else deps.stdout(`timing: wrote ${timingPath}\n`);
   // Under --json stdout stays one JSON document; the budget rides in its `budget` key.
-  if (budgetLine && !o.json) deps.stdout(budgetLine + '\n');
+  if (!o.json) {
+    if (notRoutedLine) deps.stdout(notRoutedLine + '\n');
+    if (budgetLine) deps.stdout(budgetLine + '\n');
+  }
   return 0;
 }
 
