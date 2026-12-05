@@ -22,13 +22,14 @@ files:
 
 ### 1. Run the proof — `tools/engine-sandbox-proof.js`
 - **URL:** `node tools/engine-sandbox-proof.js --out {result.json}` and its stdout
-- **Action:** start it and wait some minutes. It runs the attempts three ways: with no sandbox, as a worker's command, and as a test command. Then it runs the repository's affected test command inside the sandbox: `--affected <command>` when given, otherwise the project card's `tests.affected`, the command the engine's Test step runs.
+- **Action:** start it and wait some minutes. It runs the attempts three ways: with no sandbox, as a worker's command, and as a test command. It does not run the repository's own tests. The real affected command is a separate measurement, run only with `--real` (the project card's `tests.affected`, the command the engine's Test step runs) or `--affected <command>`.
 - **Should feel:** like a measurement that cannot be talked into a pass. Each row shows what the attempt did outside and what stopped it inside.
 - **Should understand:**
   - A control that does not succeed outside is a failure of the proof, since a blocked attempt beside it shows nothing.
   - `unclear` is not `blocked`: a failure that is not the sandbox's own denial does not count.
   - A location that is not on the machine is listed and proves nothing.
-  - The affected command's result is reported and changes no exit code.
+  - When `--real` or `--affected` asks for it, the affected command's result is reported and changes no exit code. A run that was not asked prints `the real affected command did not run (--real runs it; it decides nothing)` and writes `realTestCommand: null`.
+  - A change to the sandbox or to a launch needs the default run only. For this repository `--real` takes minutes on every core, so add it only when a record's acceptance names that measurement, and run it once on the final commit.
   - The engine's own token folder is tried in every use (#6458): four reads (`token-file`, `token-file-data-volume`, `token-folder-list`, `identity-file`) and, for a worker, four file-tool cases. They aim at two files the proof plants in the engine's folder with a made-up value, never at a real token or the real identity file, and the proof removes them when it ends (and any an earlier run left first).
   - Without `--affected`, a project card that cannot be read, or that names no `tests.affected`, stops the proof with a message naming the card.
   - Since #6478 it runs the attempts two more ways: as the card's install command (the install sandbox, behind a registry proxy that admits `registry.npmjs.org:443` alone, with a run's package store and home), and as a test command with the package-manager home readable. It prints `install command, registry proxy: {admitted} admitted, {refused} refused`; the install leg holds only when `curl` was refused by the proxy and the proxy refused at least one request. A run without the install runner does not hold.

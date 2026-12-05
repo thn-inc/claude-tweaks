@@ -179,12 +179,16 @@ node tools/engine-sandbox-proof.js
 
 Then follow `docs/journeys/prove-the-engine-sandbox-again-6383.md`. Start the engine again when the proof passes. The loop tries the read only at its start, so it does not notice a fix until it is restarted.
 
+With no flag, the proof runs the legs its verdict is judged on and nothing else. It does not run the repository's own tests. That default run is what a change to the sandbox or to a launch needs.
+
 The proof has an install leg, which runs the same `runInstallCommand` the Test step runs, in the same install sandbox and behind the same proxy. These flags aim it at a repository:
 
 - `--repo {clone source}`: clone this repository instead of the checkout. It needs `--affected`.
 - `--ref {commit}`: the commit to clone; default the source's HEAD.
 - `--install {command}`: the install command to run before `--affected`, as a card's `tests.install` would.
 - `--real-only`: skip the attempt legs and run only the real launches.
+- `--real`: after the judged legs, also run the project card's `tests.affected` in a clone, through `runTestCommand`. Its result is reported and changes no exit code. For this repository that command is nearly the whole suite and takes minutes on every core, so add it only when a record's acceptance names that measurement.
+- `--affected {command}`: the same, with this command in place of the card's.
 
 A machine with neither a hub identity nor a keychain item has no token to read. The loop makes no try there and runs as usual.
 
