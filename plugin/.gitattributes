@@ -1,1 +1,2 @@
 bin/hooks.sh text eol=lf
+bin/ct-test-run text eol=lf
