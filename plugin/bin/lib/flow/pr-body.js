@@ -124,7 +124,6 @@ function resumeVerdict(body, runId, { root } = {}) {
   const parsed = parseResumeLine(line, runId);
   if (!parsed) return { resolve: 'resume-line-shape' };
   // Only the form the composer writes is anchored; any other dir stays as the body says it.
-  // Only the form the composer writes is anchored; any other dir stays as the body says it.
   if (!parsed.runDir.startsWith('.claude-tweaks/pipelines/') || typeof root !== 'string' || root === '') return { resume: line, ...parsed };
   const runDir = path.join(root, parsed.runDir);
   const rebuilt = formatResumeLine({ runDir: runDir.replace(/\\/g, '/'), target: parsed.target, nextStep: parsed.steps });
