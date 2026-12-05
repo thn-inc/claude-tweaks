@@ -531,7 +531,7 @@ function world(t, opts = {}) {
     if (!b.survives) w.processes = w.processes.filter((p) => p.pid !== pid); // `survives`: the launcher could not see it exit
     const block = tally.close({ outcome, reason });
     w.launchDone = true;
-    return { outcome, reason, detail: b.detail || null, block, tallyFile, outputFile };
+    return { outcome, reason, detail: b.detail || null, block, tallyFile, outputFile, ...(b.authFailed ? { authFailed: b.authFailed } : {}) };
   };
   w.testRunner = async (o) => {
     // A working copy whose HEAD is not a branch ref is detached at the base: a base run, with its own queue and record.
