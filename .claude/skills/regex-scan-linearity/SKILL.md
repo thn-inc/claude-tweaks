@@ -74,6 +74,10 @@ A scan that re-reads the input once per match is the same cost without a regex: 
 
 - **A per-event lookup that walks everything kept so far.** Opening a failure block found the largest kept block with no file by walking every kept block, so a log of many small failures cost failures × kept blocks (100k `not ok` lines at limit 50000, about 2.8 s). Fix: keep the aggregate up to date where blocks are added, replaced or removed (`noteAdded`, `noteRemoved`), and recompute it only on the next use after a removal that could lower it (`unnamedMax`). Its perf cases assert that kept blocks plus `more` add up to the input's failures, beside each clock.
 
+#6607's `matchesJobTemplate` in `plugin/bin/lib/verify/ci-source.js` matches a CI job template such as `Test (${{ matrix.package }})` against a declared name with no RegExp. It finds each literal part in order, and a part can be as long as the name:
+
+- **`String.prototype.indexOf` with a long needle is not linear.** V8's search slows when the needle's mismatch sits in its middle: `'a'.repeat(400000).indexOf('a'.repeat(k) + 'b' + 'a'.repeat(k))` took about 0.7 s at k=1000, 2.7 s at k=4000 and 5.9 s at k=16000. The obvious probe, `'b' + 'a'.repeat(k)`, took under 10 ms, so a perf case built only from it stays green with `indexOf` put back. Fix: a hand-written Knuth-Morris-Pratt search with explicit bounds (`kmpFind`), 13 ms on the k=16000 shape. Probe a needle search with the mismatch in the middle of the needle, and revert to `indexOf` to watch the case go red.
+
 ### A cap after the call does not bound the call
 
 A length cap applied to a regex's output (a slice, a truncate, a max-chars) does not bound the regex. #5222's `normalizeEventText` cut reviewer text to `EVENT_TEXT_MAX_CHARS` only after calling `normalizeTitle`, whose `/(?:\s*\.)+\s*$/` is shape 1: 80,000 dots took about 25 s. The commit step ran the same helper on the implementer's unbounded title. The bug got through build and two rounds of review, and only the high-tier reproduction lens caught it.
@@ -142,5 +146,6 @@ Run the perf suite: `npm run test:perf`.
 - `perf/project-card-linearity.test.js` (#6382's `parseProjectCard` trailing-blank trim, the `[ \t]+$` edge shape)
 - `perf/review-replay-branch-linearity.test.js`, `perf/review-replay-rewrite-linearity.test.js` (`tools/review-replay/`)
 - `perf/failing-output-linearity.test.js` (#6582's engine failing-output collector)
+- `perf/ci-job-template-linearity.test.js` (#6607's `matchesJobTemplate`, a literal-part search in order)
 - `plugin/bin/lib/console/finding-path.js`, `plugin/bin/lib/log-decision/aggregate-reproduction.js`
 - Domain detail stays in `code-health-focus-vertical` (item 6, generators) and `shell-scanner-bash-differential` (the write gate's caps)
