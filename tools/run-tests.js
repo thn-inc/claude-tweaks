@@ -205,6 +205,33 @@ function excludingArgsTooLong(execPath, args, { platform, excludeFrom }) {
   return `--exclude-from ${excludeFrom}: ${reason}; node --test cannot exclude files from root globs, and the engine runs test commands only on darwin (plugin/bin/lib/engine/sandbox.js PROBED_PLATFORMS), so Windows is never its platform — an excluding run on Windows needs a smaller set (file operands or --files-from)`;
 }
 
+// The macOS-only suite (#6643): test files named `*.macos.test.js` run only through `--macos` (or when named
+// alone on the command line); every other run leaves them out.
+const MACOS_SUFFIX = '.macos.test.js';
+const NOTHING_TO_RUN_LINE = 'run-tests.js: the macos suite runs only on macOS — nothing to run';
+
+const isMacosOnly = (file) => String(file).split('\\').join('/').endsWith(MACOS_SUFFIX);
+
+const leftOutLine = (n) => `run-tests.js: left out ${n} macOS-only file${n === 1 ? '' : 's'} — \`npm run test:macos\` runs the macos suite`;
+
+// What a run does about the macOS-only files in its file set. `named` is true only when the file operands
+// were named on the command line. Pure: `platform` is a parameter.
+function planMacosRule({ files, platform, named }) {
+  const macos = files.filter(isMacosOnly);
+  if (macos.length === 0) return { action: 'unchanged', files, left: 0 };
+  if (named && macos.length === files.length) {
+    return platform === 'darwin' ? { action: 'run', files, left: 0 } : { action: 'nothing', files: [], left: 0 };
+  }
+  return { action: 'leave-out', files: files.filter((f) => !isMacosOnly(f)), left: macos.length };
+}
+
+// The whole `--macos` decision: `files` is the macOS-only file listing. Pure.
+function planMacosRun({ platform, files }) {
+  if (platform !== 'darwin') return { action: 'nothing', files: [] };
+  if (files.length === 0) return { action: 'refuse', files: [] };
+  return { action: 'run', files };
+}
+
 // The roots `buildTestArgs` gets: null (an explicit file list on every platform) for a shard or an
 // excluding run, whose root globs would select the whole set and re-include the excluded files.
 function testArgRoots({ roots, shard, excluding }) {
@@ -356,7 +383,7 @@ function buildTestArgs(files, roots, { platform, nodeMajor, concurrency, nodeFla
         `globs need Node >= 22 on Windows (running Node ${nodeMajor}).`,
     );
   }
-  return [...head, ...roots.map((root) => `${root.split(/[\\/]/).join('/')}/**/*.test.js`)];
+  return [...head, ...roots.map((root) => `${root.split(/[\\/]/).join('/')}/**/!(*.macos).test.js`)];
 }
 
 // The Windows `CreateProcess` command-line limit, in characters (#3316).
@@ -575,10 +602,13 @@ function extractRunFlags(argv) {
   let recordDurations = null;
   let excludeFrom = null;
   let full = false;
+  let macos = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--full') {
       full = true;
+    } else if (arg === '--macos') {
+      macos = true;
     } else if (arg.startsWith('--shard=')) {
       shard = arg.slice('--shard='.length);
     } else if (arg.startsWith('--exclude-from=')) {
@@ -596,7 +626,7 @@ function extractRunFlags(argv) {
       rest.push(arg);
     }
   }
-  return { rest, shard, recordDurations, full, excludeFrom };
+  return { rest, shard, recordDurations, full, excludeFrom, macos };
 }
 
 // What a run does about impact selection (#5319), from the arguments and the environment alone:
@@ -604,7 +634,14 @@ function extractRunFlags(argv) {
 // roots, CI set — any non-empty value, as resolveConcurrency reads it — or a held suite slot,
 // CT_TEST_SUITE_SLOT_HELD=1) or 'select' (consult the impact map). `--full` and `--files-from` together
 // are contradictory and throw. Pure: `env` is a parameter, never read from `process`.
-function resolveRunMode({ rest, shard, recordDurations, full, env }) {
+function resolveRunMode({ rest, shard, recordDurations, full, macos = false, env }) {
+  if (macos) {
+    if (full) throw new Error('--macos cannot be combined with --full');
+    if (shard) throw new Error('--macos cannot be combined with --shard');
+    if (recordDurations !== null) throw new Error('--macos cannot be combined with --record-durations');
+    if (rest.length > 0) throw new Error('--macos takes no other operands');
+    return 'macos';
+  }
   if (rest.includes('--files-from')) {
     if (full) throw new Error('--full cannot be combined with --files-from');
     return 'listed';
@@ -824,6 +861,7 @@ module.exports = {
   gitFixtureConfigEnv, appendGitConfigEnv, writeGitTemplateDir, isTemplateSampleHook, GIT_TEMPLATE_CONFIG, runnerChildEnv,
   listTestFiles, buildTestArgs, resolveConcurrency, resolveSlots, subsetFallbackReason, WIN32_COMMAND_LINE_MAX,
   isPidAlive, ensureOwnDir, acquireSlot, releaseSlot, createRunRoot, sweepStaleRoots, readFileList, slotLane,
+  MACOS_SUFFIX, NOTHING_TO_RUN_LINE, isMacosOnly, leftOutLine, planMacosRule, planMacosRun,
   readExcludeList, applyExclusion, excludeRunFiles, testArgRoots, excludingArgsTooLong,
   leftoverEntries, summarizeLeftovers, leftoverWarning, RUN_ROOT_OWN_ENTRIES,
   parseShard, readDurations, assignShards, extractRunFlags, durationsPartialPath, finishRecording,
