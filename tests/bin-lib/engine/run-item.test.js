@@ -18,11 +18,7 @@ const { readTally } = require(path.join(LIB, 'engine', 'tally'));
 const { isStale } = require(path.join(LIB, 'issues', 'claims'));
 const { world, runWith, cardText, goodIssue, SLUG, HOST, MACHINE, MACHINE_ID, SKILL_DOC, HUB_TOKEN } = require('./engine-world');
 
-const go = (w, extra) => runWith(w, runItem, extra);
-const edit = (text = 'x', card = cardText('done')) => ({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'src', 'a.js'), `// ${text}\n`), card });
-const sig = (e) => `${e.kind}:${e.station || ''}.${e.step || ''}${e.try !== undefined ? `#${e.try}` : ''}${e.reason ? `:${e.reason}` : ''}${e.outcome ? `=${e.outcome}` : ''}`;
-const seq = (w) => w.events().map(sig);
-const kinds = (w) => w.events().map((e) => e.kind);
+const { go, edit, sig, seq, kinds, secondEngine, SETUP_SCOPE } = require('./run-item-harness');
 
 // A hold is one question: the held event carries it with the row's rule, it is posted once on the issue with its marker,
 // and the checkpoint names it, its held.text one line.
@@ -71,7 +67,6 @@ function killMidBuild(w, behavior = {}) {
     go(w); // never settles
   });
 }
-const secondEngine = (w, pid = 5252) => { w.pid = pid; };
 
 // ---- AC1.1, AC2.1 ----
 
@@ -1487,7 +1482,6 @@ const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
 const events = require(path.join(LIB, 'engine', 'events'));
 const paths = require(path.join(LIB, 'engine', 'paths'));
 const SECOND_TOKEN = 'example-hub-token-not-real-0002';
-const SETUP_SCOPE = `setup:${SLUG}#7`;
 const tokenNow = (w) => JSON.parse(readText(paths.tokenFile(w.dir, HOST, SLUG)));
 
 // A client whose issue read fails with the hub's credential fault while `state.failing`, and reads the issue otherwise;

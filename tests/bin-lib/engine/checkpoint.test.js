@@ -148,6 +148,17 @@ test('updating, asking, a question\'s where and an ending\'s eventDue and supers
   }
 });
 
+test('baseRed round trips as {base, command} or null; a wrong one is refused with the key named', () => {
+  const { i } = item();
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { baseRed: { base: 'a', command: 'b' } }), NOW);
+  assert.deepStrictEqual(cp.readCheckpoint(i).baseRed, { base: 'a', command: 'b' });
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { baseRed: null }), NOW);
+  assert.strictEqual(cp.readCheckpoint(i).baseRed, null);
+  for (const bad of [5, { base: 'a' }, { command: 'b' }, { base: 1, command: 'b' }, 'a']) {
+    assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { baseRed: bad }), NOW), /baseRed must be/, JSON.stringify(bad));
+  }
+});
+
 test('engine takes a null boot id (unreadable) and refuses a missing or non-string one', () => {
   const { i } = item();
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { engine: { pid: 5, bootId: null } }), NOW);

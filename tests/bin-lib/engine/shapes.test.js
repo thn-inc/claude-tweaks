@@ -689,6 +689,15 @@ test('a project card value keeps inner blanks and drops trailing ones', () => {
   assert.strictEqual(parseProjectCard('k: a   # note\n').k, 'a');
 });
 
+test('project card: tests.baseline is optional and must be a string', () => {
+  const card = (baseline) => { const c = copy(PROJECT_CARD); c.tests.baseline = baseline; return c; };
+  assert.strictEqual(validateProjectCard(copy(PROJECT_CARD)).ok, true);
+  assert.strictEqual(validateProjectCard(card('npm test -- --full')).ok, true);
+  const bad = validateProjectCard(card(5));
+  assert.strictEqual(bad.ok, false);
+  assert.deepStrictEqual(bad.errors, ['tests.baseline must be a string']);
+});
+
 test('a project card with engine true or a bad date fails', () => {
   const card = (patch) => ({ ...copy(PROJECT_CARD), ...patch });
   for (const engine of ['yes', 'true', 'On', true, 1]) assert.strictEqual(validateProjectCard(card({ engine })).ok, false, String(engine));
