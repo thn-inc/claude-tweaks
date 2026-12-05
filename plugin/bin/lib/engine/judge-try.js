@@ -10,8 +10,8 @@ const tries = require('./tries');
 function launchEnd(r) {
   if (r.setupFault) return { fault: r.detail };
   if (r.refused) return { fault: `a material kind is over its limit (${r.refused.join(', ')})` };
-  // a worker that cannot log in (#6668): a fault of the account, not a try; `login` is the launcher's error line
-  if (r.outcome === 'died' && r.authFailed) return { fault: `the worker could not log in: ${r.authFailed}`, login: r.authFailed };
+  // a worker that cannot log in (#6668): a fault of the account, not a try; `authError` is the launcher's error line
+  if (r.outcome === 'died' && r.authFailed) return { fault: `the worker could not log in: ${r.authFailed}`, authError: r.authFailed };
   if (r.outcome === 'died' && r.reason === 'launch-error') return { fault: r.detail || 'the worker could not be started' };
   if (r.outcome === 'interrupted' && r.reason !== 'silence') return { interrupted: r.reason };
   return null;

@@ -693,7 +693,7 @@ test('parity: an auth death is a launch fault to the engine and the harness alik
     const { r } = await score({ launcher: endsLauncher({ build: () => ({ outcome: 'died', reason: 'exit', authFailed: AUTH }), card: () => null, review: () => ({}) }) });
     line = r;
   } finally { harness.restore(); }
-  const fault = `launch ${JSON.stringify({ fault: `the worker could not log in: ${AUTH}`, login: AUTH })}`;
+  const fault = `launch ${JSON.stringify({ fault: `the worker could not log in: ${AUTH}`, authError: AUTH })}`;
   assert.deepStrictEqual(engine.seen, [fault]);
   assert.deepStrictEqual(harness.seen, engine.seen, 'the harness judged the auth death as the engine did');
   assert.ok(String(line.notRun).includes('could not log in'), line.notRun);
