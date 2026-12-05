@@ -423,6 +423,20 @@ test('setup: a tests.baseline outside the allowed characters waits', () => {
   assert.strictEqual(run(cardWith(CARD.replace('full: ci', 'baseline: npm test -- --full\n  full: ci'))).ok, true);
 });
 
+test('setup: a tests.install outside the allowed characters waits, naming tests.install; a valid one, or none, is admitted', () => {
+  const cardWith = (install) => { const w = world(); w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('affected: npm test', `affected: npm test\n  install: ${install}`), sha7: '3fa9c02' }); return w; };
+  for (const [what, install] of [['empty', '""'], ['&&', '"pnpm install && ls"'], ['quote', '"pnpm \'x\'"'], ['two spaces', '"pnpm  install"']]) {
+    const w = cardWith(install);
+    const r = run(w);
+    assert.deepStrictEqual([r.ok, r.waiting], [false, 'setup'], what);
+    assert.ok(r.text.includes('tests.install may hold only letters, digits and ._/:=-, in words one space apart'), `${what}: ${r.text}`);
+    assert.deepStrictEqual(eventLines(w), [], what);
+    assert.deepStrictEqual(w.apiCalls.filter((a) => /--method|labels|comments/.test(a.join(' '))), [], what);
+  }
+  assert.strictEqual(run(cardWith('pnpm install --frozen-lockfile')).ok, true);
+  assert.strictEqual(run(world()).ok, true);
+});
+
 test('the card id is the 7-character blob id of the card read now, unchanged when only an unrelated file changes', () => {
   const w = world();
   w.files.set('.claude-tweaks/project-card.yml', { text: CARD, sha7: 'abcdef0' });

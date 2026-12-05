@@ -49,6 +49,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `workers/{name}.tally.jsonl` | In the item's folder; one worker's running token tally, appended after every message | the engine | the engine, which reads a partial one after a restart |
 | `workers/{name}.out.jsonl` | In the item's folder; every line one worker printed, without the `stream_event` lines | the engine; the text is the worker's | the engine |
 | `workers/test-{tag}/` | In the item's folder, while a test command runs; its private temporary directory | the test command | the test command |
+| `workers/test-packages-{hex}/{store,home}` | In the item's folder, while a Test step with a card `tests.install` runs; both created at mode 0700, one pair per Test step, never shared; the package store and the package manager's home. The Test step removes the whole folder after the test command, on every path; one a kill left is removed with the other `workers/test-*/` folders when the item resumes. The install may write inside both but may not remove, rename or create either folder or the folder above them; the test command is handed the home by the real path it had before the install and refuses one that is no longer that folder (a link put in its place) | the install command, inside the install sandbox | the install command; the test command, which reads the home and never writes either |
 | `workers/gone-{tag}/` | In the item's folder, for a moment; that directory, renamed to be removed | the engine | nothing |
 | `workers/test-{tag}.pid.json` | In the item's folder, from a test command's start until its process is seen to have exited; that process as `{"pid","started"}`, `started` as in a tally | the engine | the engine, after a restart |
 
@@ -163,6 +164,8 @@ The project card's `tests.affected` may hold only letters, digits and `._/:=-`, 
 
 The project card's `tests.baseline` is optional and follows the same rule. It is the command the Test step runs on the item's base when `tests.affected` fails on the item (else `tests.affected` runs there); when `tests.affected` selects tests by the change, set it to a command that runs the suite whole.
 
+The project card's `tests.install` is optional, a string, and takes the same character rule (a refused value is the setup wait "tests.install may hold only letters, digits and ._/:=-, in words one space apart"). When it is set, the Test step runs it before `tests.affected`, on the committed tree, in the install sandbox, with a package store and package manager home made for that step alone, so every dependency-backed Test step installs cold. How a repository sets it up is in `docs/engine-setup.md`, under "A repository's dependencies".
+
 The project card's merge-grants-from is a YYYY-MM-DD date. Its conventions list is optional; each entry is a convention.
 
 Weight models: `sonnet`, `opus`. Validator rule: at least one of sonnet, opus is required; each one present is checked for the four model-weight fields, and every other key passes unvalidated.
@@ -171,7 +174,7 @@ A time (`chosenAt`, `expiresAt`, `writtenAt`, `since`, `at`) is a string in ISO 
 
 ## The launcher's words and files
 
-What `launchWorker` and `runTestCommand` in `plugin/bin/lib/engine/worker.js` return and write. These words are the launcher's own; no validator in `shapes.js` checks them.
+What `launchWorker`, `runTestCommand` and `runInstallCommand` in `plugin/bin/lib/engine/worker.js` return and write. These words are the launcher's own; no validator in `shapes.js` checks them. `runInstallCommand` returns what `runTestCommand` does, plus `hosts`: what the install's proxy was asked for, one `{target, how, admitted}` entry per request. The install command's outcome uses the test command's table below; the Test step turns a failed or unstartable install into one setup wait, never a test failure, and an interrupted one stays interrupted. An install that moves HEAD or the index is a `tree-moved` fault, as a test command that moves them is, and the item stays at its checkpoint.
 
 | Outcome of a worker | Reasons |
 |---|---|
@@ -195,7 +198,7 @@ A tally is one JSON object per line, in this order:
 
 The worker block made from a tally adds `rewritten` and `byModel`, the tokens of each kind under each model. Its `model` is the asked alias; the keys of `byModel` are full model ids, or the alias for a message that named none.
 
-A hard kill of the engine can leave `test-{tag}/`, `gone-{tag}/` and `test-{tag}.pid.json` in `workers/`, and `worker-*.settings.json` in the engine's settings directory, with no owner. A `test-{tag}.pid.json` also stays, with the engine running on, when the process was not seen to exit after a SIGKILL. The part that resumes an item first kills what a tally's process line or a pid file names (`killRecorded`) and then removes them.
+A hard kill of the engine can leave `test-{tag}/`, `test-packages-{hex}/`, `gone-{tag}/` and `test-{tag}.pid.json` in `workers/`, and `worker-*.settings.json` in the engine's settings directory, with no owner. A `test-{tag}.pid.json` also stays, with the engine running on, when the process was not seen to exit after a SIGKILL. The part that resumes an item first kills what a tally's process line or a pid file names (`killRecorded`) and then removes them.
 
 ## Versions and change
 

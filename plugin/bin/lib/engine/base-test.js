@@ -67,7 +67,7 @@ function record(dir, key, { outcome, lines }, nowMs) {
 // -> { verdict: 'red'|'green'|'setup'|'interrupted', lines, cached, detail, reason, ran } (a setup verdict adds `treeMoved`). A verdict already recorded for the
 // whole key starts nothing. A setup fault or an interrupted run is never recorded. Whatever happens, the working copy ends on
 // the item's branch, commit and `tree` again (ensureCopy, restoreTree), a throw included.
-async function compareWithBase(s, cp, { tree, command, version, testCtx, runTestCommand }) {
+async function compareWithBase(s, cp, { tree, command, version, testCtx, runTestCommand, runInstallCommand, openPackages }) {
   // a known limit: the key leaves out the item folder and the copy's ignored files, so every item of the repository on this base
   // shares the verdict; the wait's text names base-tests.json so the maintainer can remove an entry
   const key = { repo: s.slug, base: cp.base, command, version };
@@ -80,7 +80,7 @@ async function compareWithBase(s, cp, { tree, command, version, testCtx, runTest
   let r;
   try {
     workspace.detachAt({ ...at(s), commit: cp.base });
-    r = await runTest({ ctx: testCtx, tree: workspace.headTree(at(s)), command, signal: s.signal, runTestCommand });
+    r = await runTest({ ctx: testCtx, tree: workspace.headTree(at(s)), command, signal: s.signal, runTestCommand, runInstallCommand, openPackages });
   } catch (err) {
     // the error that stopped the base run is the one that matters: a failed restore is said, never allowed to replace it
     try { putBack(); } catch (again) { s.say(`the working copy could not be put back after the base run failed: ${s.sayScrub(files.faultText(again))}`); }

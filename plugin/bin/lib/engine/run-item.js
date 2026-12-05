@@ -582,6 +582,7 @@ async function testPhase(s, cp) {
   const r = await runTest({
     ctx: testCtx,
     tree, signal: s.signal, runTestCommand: s.deps.runTestCommand,
+    runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages,
   });
   const base = { ...AFFECTED, try: 1 };
   const ms = Math.max(0, s.now() - began);
@@ -589,7 +590,7 @@ async function testPhase(s, cp) {
   const stop = r.setupFault && await stopped(s.signal);
   if (r.setupFault && !stop) {
     put(s, { engine: null });
-    if (r.treeMoved) return faulted(s, 'tree-moved', `${s.where}: HEAD or the index moved while the test command ran; the committed tree is not what was tested, and the item stays at its checkpoint`);
+    if (r.treeMoved) return faulted(s, 'tree-moved', `${s.where}: ${r.detail || 'HEAD or the index moved while the test command ran; the committed tree is not what was tested'}, and the item stays at its checkpoint`);
     return waitSetup(s, r.detail || 'the test command could not be run', AFFECTED);
   }
   const interruptedMove = (reason) => {
@@ -608,7 +609,7 @@ async function testPhase(s, cp) {
     const command = baseTest.baselineCommand(admitted.projectCard);
     let c;
     try {
-      c = await baseTest.compareWithBase(s, cp, { tree, command, version: engineVersion(), testCtx, runTestCommand: s.deps.runTestCommand });
+      c = await baseTest.compareWithBase(s, cp, { tree, command, version: engineVersion(), testCtx, runTestCommand: s.deps.runTestCommand, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages });
     } catch (err) {
       // `engine` is cleared before the throw reaches failure(), or the next process counts a restart that never was; the
       // comparison's own error is the one that surfaces, never a failed clear
@@ -903,7 +904,7 @@ function credentialHold(s) {
 }
 
 // ctx: { github, slug, number, dir, account, runId, now, mode, process, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main) }
-// deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, workerDeps, claimIssue, between, beforeStep, onTaken, ... }
+// deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, runInstallCommand, openPackages, workerDeps, claimIssue, between, beforeStep, onTaken, ... }
 //    `beforeStep(s, cp)` is asked before every step of the loop: a result it returns ends the run with that result (end 'paused').
 // -> { end: 'merged' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused' | 'stopped' | 'accepted', reason, text, taken, stop?, before? };
 //    `stop` is true when the fault is the setup's and ends the engine's run, not only the item's; `before` when the item was
