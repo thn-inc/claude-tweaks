@@ -1130,7 +1130,8 @@ test('AC16.2: a rules read GitHub refuses is could not be read with the status, 
   assert.strictEqual(cred.of(ID.permission).state, 'ok', 'the next line is still read');
 });
 
-const PLAN = { status: 403, error: 'gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)' };
+// The live answer's shape (2026-12-05): the exec's `exited with 1` prefix, gh's line, then the JSON body.
+const PLAN = { status: 403, error: 'exited with 1 gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)\n{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","documentation_url":"https://docs.github.com/rest/repos/rules#get-rules-for-a-branch","status":"403"}' };
 const PLAN_WORDS = 'the plan allows no rulesets on this repository';
 const PROTECTED_WORDS_TEST = 'the branch is protected and its rules need administration to read';
 const planFail = () => ({ [`repos/${TRY_SLUG}/rules/branches/main`]: PLAN, [`repos/${TRY_SLUG}/rules/branches/claims-registry`]: PLAN });

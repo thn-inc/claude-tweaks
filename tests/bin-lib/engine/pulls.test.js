@@ -655,8 +655,21 @@ test('every pulls call passes its call name', () => {
 });
 
 // planAllowsNoRules (#6619): the plan's 403 on a private repository means there are no rules to refuse the engine.
-const PLAN_ERR = () => new GithubError('rules of main in acme/widgets', 'gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)', { status: 403 });
+// The live answer's shape (2026-12-05): the exec's `exited with 1` prefix, gh's line, then the JSON body.
+const PLAN_TEXT = 'exited with 1 gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)\n{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","documentation_url":"https://docs.github.com/rest/repos/rules#get-rules-for-a-branch","status":"403"}';
+// The error a rules read throws for a refusal: built by pulls.js itself, so the flag is the one `refused` sets.
+const rulesError = (status, error) => {
+  try { pulls.branchRules({ api: () => ({ stdout: null, failure: null, status, error }) }, SLUG, 'main'); } catch (e) { return e; }
+  throw new Error('branchRules did not throw');
+};
+const PLAN_ERR = () => rulesError(403, PLAN_TEXT);
 const recording = (answer) => { const seen = []; return { seen, api(args, call) { seen.push({ args, call }); return answer; } }; };
+
+test('a refused read carries planRefusal only for the plan text on a 403', () => {
+  assert.strictEqual(rulesError(403, PLAN_TEXT).planRefusal, true);
+  assert.strictEqual(rulesError(404, PLAN_TEXT).planRefusal, undefined);
+  assert.strictEqual(rulesError(403, 'gh: Forbidden (HTTP 403)').planRefusal, undefined);
+});
 
 test('planAllowsNoRules is true for the plan 403 on a private repository, with one read of the repository', () => {
   const gh = recording(good('true\n'));
@@ -666,10 +679,9 @@ test('planAllowsNoRules is true for the plan 403 on a private repository, with o
 });
 
 test('planAllowsNoRules is false with no call unless the error is the plan 403', () => {
-  const other = (status, message) => new GithubError('x', message, { status });
   for (const err of [
-    other(404, 'gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 404)'),
-    other(403, 'gh: Forbidden (HTTP 403)'),
+    rulesError(404, PLAN_TEXT),
+    rulesError(403, 'gh: Forbidden (HTTP 403)'),
     new Error('Upgrade to GitHub Pro or make this repository public to enable this feature'),
     null,
   ]) {

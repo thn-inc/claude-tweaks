@@ -38,7 +38,15 @@ const num = (n) => {
 
 const failed = (r) => r.failure !== null || r.status !== null;
 const why = (r) => oneLine(r.error || r.failure || `HTTP ${r.status}`);
-const refused = (what, r) => new GithubError(what, why(r), { status: r.status, failure: r.failure });
+// GitHub's refusal of a rules read on a private repository whose owner's plan has no rulesets (#6619). The plan's name varies
+// by owner type. It is read here from gh's full text (`r.error`), not from the error's message: the message is collapsed to 80
+// characters (files.oneLine) after gh's own `exited with 1 ` prefix, which cuts the sentence short.
+const PLAN_REFUSAL = /Upgrade to GitHub \S+ or make this repository public to enable this feature/;
+const refused = (what, r) => {
+  const err = new GithubError(what, why(r), { status: r.status, failure: r.failure });
+  if (r.status === 403 && PLAN_REFUSAL.test(String(r.error))) err.planRefusal = true;
+  return err;
+};
 
 function must(github, what, args, call) {
   const r = github.api(args, call);
@@ -415,15 +423,11 @@ function branchRules(github, slug, branch) {
     }));
 }
 
-// GitHub's refusal of the rules reads on a private repository whose owner's plan has no rulesets (#6619). The plan's name varies
-// by owner type, and an error's text is cut to 80 characters (files.oneLine), so the match stops before the message's last words.
-const PLAN_REFUSAL = /Upgrade to GitHub \S+ or make this repository public to enable/;
-
 // Whether `err`, thrown by a rules read, is that plan refusal on a private repository: a repository whose plan has no rulesets
-// holds none, so nothing there refuses the engine. False with no call unless `err` is a 403 GithubError carrying the plan's message;
+// holds none, so nothing there refuses the engine. False with no call unless `err` is a 403 GithubError that `refused` flagged as the plan's message;
 // then one read of the repository's visibility, since the same message on a public repository is a fault. A failed read throws.
 function planAllowsNoRules(github, slug, err) {
-  if (!(err instanceof Error && err.name === 'GithubError' && err.status === 403 && PLAN_REFUSAL.test(err.message))) return false;
+  if (!(err instanceof Error && err.name === 'GithubError' && err.status === 403 && err.planRefusal === true)) return false;
   checkSlug(slug);
   const what = `the visibility of ${slug}`;
   const out = String(must(github, what, [`repos/${slug}`, '-q', '.private'], 'read the repository')).trim();
