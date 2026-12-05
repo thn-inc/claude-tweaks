@@ -704,13 +704,16 @@ function leadingAnchorToken(v) {
 
 // The anchors (`&`) and aliases (`*`) one line defines or uses at a node start
 // (after `- `, after a key's colon, or after `[`, `{`, `,` or `:` inside a flow
-// collection), in line order, as {kind, name, col}: `col` is the column the
-// anchored node's own lines sit deeper than (the item's dash, else the key).
+// collection), in line order, as {tokens: [{kind, name, col, seq}], openFlow}:
+// `col` is the column the anchored node's own lines sit deeper than (the item's
+// dash, else the key); `seq` marks a key's anchor with nothing after it on the
+// line (its value may be a block sequence at the key's own column); `openFlow`
+// is whether a flow collection the line opens is still open at the line's end.
 // Quoted spans and comments are never read. One linear scan.
 function anchorTokens(line) {
   const ind = leadSpaces(line);
   const s = blankQuotedSpans(stripCommentQuoteAware(line.slice(ind)));
-  const out = [];
+  const tokens = [];
   let p = 0;
   let col = ind;
   let keyRead = false;
@@ -718,23 +721,28 @@ function anchorTokens(line) {
   const token = () => {
     let k = p + 1;
     while (k < s.length && !' \t,[]{}'.includes(s[k])) k++;
-    out.push({ kind: s[p], name: s.slice(p + 1, k), col });
+    tokens.push({ kind: s[p], name: s.slice(p + 1, k), col, seq: false, keyed: keyRead });
     p = k;
   };
   for (;;) {
     while (p < s.length && (s[p] === ' ' || s[p] === '\t')) p++;
-    if (p >= s.length) return out;
+    if (p >= s.length) {
+      const t = tokens[tokens.length - 1];
+      if (t && t.kind === '&' && t.keyed) t.seq = true; // a value-less anchored key: last token, nothing after it
+      return { tokens, openFlow: false };
+    }
     if (!keyRead && s[p] === '-' && (p + 1 === s.length || s[p + 1] === ' ' || s[p + 1] === '\t')) { col = ind + p; p++; continue; }
     if ((s[p] === '&' || s[p] === '*') && nameChar(s[p + 1])) { token(); continue; }
     if (s[p] === '[' || s[p] === '{') break;
-    if (keyRead) return out;
+    if (keyRead) return { tokens, openFlow: false };
     const kv = splitKey(s.slice(p));
-    if (kv === null) return out;
+    if (kv === null) return { tokens, openFlow: false };
     col = ind + p;
     keyRead = true;
     p = s.length - kv.rest.length;
   }
   let last = ''; // the last non-blank character before p
+  let depth = 0;
   for (; p < s.length; p++) {
     const ch = s[p];
     if (ch === ' ' || ch === '\t') continue;
@@ -744,9 +752,11 @@ function anchorTokens(line) {
       last = 'x';
       continue;
     }
+    if (ch === '[' || ch === '{') depth++;
+    else if ((ch === ']' || ch === '}') && depth > 0) depth--;
     last = ch;
   }
-  return out;
+  return { tokens, openFlow: depth > 0 };
 }
 
 // Whether an alias in the jobs: region (lines [start, end)) reaches an anchor
@@ -754,7 +764,13 @@ function anchorTokens(line) {
 // defined more than once, or whose span, or any span it aliases or
 // nests (transitively), holds a non-comment line matching DRAFT_REF (as
 // readJobs' draftReference reads it) or a tab in its indentation (unbounded).
-// A span is the anchor's line plus the following lines deeper than its column.
+// A span is the anchor's line plus the following lines deeper than its column,
+// which covers these YAML block shapes: a nested block mapping or sequence, a
+// block scalar, and a flow collection closed on the anchor's line; an anchored
+// key with nothing after the anchor also takes the `- ` items that follow at the
+// key's own column (a same-column sequence), up to the first line at that column
+// that is no `- ` item, or a shallower line. Anything else fails closed: a flow
+// collection left open on the anchor's line, or a tab, makes the span bad.
 // An alias naming an anchor defined nowhere imports nothing and is judged as
 // before. One forward pass with a stack of open spans, then one reverse walk.
 function aliasReachesDraft(lines, start, end) {
@@ -774,16 +790,23 @@ function aliasReachesDraft(lines, start, end) {
       // A tab in the indentation leaves the open spans' ends unknown: the innermost
       // (and through `parents`, every enclosing one) is bad, before any pop.
       if (stack.length > 0 && /^[ \t]*/.exec(l)[0].includes('\t')) spans[stack[stack.length - 1].idx].bad = true;
-      while (stack.length > 0 && stack[stack.length - 1].col >= ind) stack.pop();
+      const dash = DASH.test(l);
+      while (stack.length > 0) {
+        const open = stack[stack.length - 1];
+        if (open.col < ind) break;
+        if (open.col === ind && open.seq && dash) break; // an item of the anchored key's same-column sequence
+        stack.pop();
+      }
       // A line with no `&` or `*` holds no token: skip the quote-aware scan.
-      const tokens = l.includes('&') || l.includes('*') ? anchorTokens(l) : [];
+      const { tokens, openFlow } = l.includes('&') || l.includes('*') ? anchorTokens(l) : { tokens: [], openFlow: false };
       for (const t of tokens) {
         const top = stack.length > 0 ? stack[stack.length - 1].idx : -1;
         if (t.kind === '&') {
           const idx = spans.length;
-          spans.push({ bad: false, parents: top >= 0 ? [top] : [], users: [] });
+          // A flow collection left open on the anchor's line: its span cannot be bounded.
+          spans.push({ bad: openFlow, parents: top >= 0 ? [top] : [], users: [] });
           byName.set(t.name, byName.has(t.name) ? -1 : idx);
-          stack.push({ idx, col: t.col });
+          stack.push({ idx, col: t.col, seq: t.seq });
         } else {
           aliasUses.push([t.name, top, i >= start && i < end]);
         }
@@ -885,7 +908,9 @@ function normalizeJobAnchors(text) {
     const reasons = regionReasons(lines, start, end, 'jobs:');
     if (reasons.includes('tab indentation in jobs:') || !reasons.includes('anchor or alias in jobs:')) return unchanged;
     if (hasAnchorOrAlias(lines[start])) return FATAL;
-    if (aliasReachesDraft(lines, start, end)) return FATAL;
+    // With no draft-flag read anywhere in the file, no alias can import one: skip the span pass.
+    const fileReadsDraft = lines.some((l) => DRAFT_REF.test(l) && !l.trim().startsWith('#') && DRAFT_REF.test(stripCommentQuoteAware(l)));
+    if (fileReadsDraft && aliasReachesDraft(lines, start, end)) return FATAL;
 
     let jobIndent = null;
     let jobId = null;
@@ -986,6 +1011,7 @@ function normalizeJobAnchors(text) {
         if (verdict === 'fatal') return FATAL;
         const next = verdict === 'alias-step' ? `${' '.repeat(ind)}- name: aliased step`
           : rewriteAnchorLine(line, verdict === 'step-name' ? 'aliased' : '{}');
+        // The catch-all would give the same verdict (the next read of a null throws), so no test can go red on this branch alone.
         if (next === null) return FATAL;
         if (readsDraft(line) && !readsDraft(next)) return FATAL;
         if (verdict === 'partial' || verdict === 'alias-step') partial.add(jobId);

@@ -835,11 +835,55 @@ test('an alias naming an anchor defined nowhere imports nothing: the verdict is 
   }));
 });
 
+// A block sequence that is an anchored key's value may sit at the key's own column; its items are
+// in the anchor's span.
+const SAME_COLUMN = {
+  'an anchored key whose same-column sequence reads the draft flag, in jobs:': (item) => job([
+    '  a:', '    runs-on: &r', `    - ${item}`, '    steps:', '      - run: a',
+    '  b:', '    runs-on: *r', '    steps:', '      - run: b']),
+  'a top-level anchored key whose same-column sequence reads the draft flag': (item) => ['on: pull_request', 'x-r: &r', `- ${item}`,
+    'jobs:', '  b:', '    runs-on: *r', '    steps:', '      - run: b', ''].join('\n'),
+};
+for (const [label, make] of Object.entries(SAME_COLUMN)) {
+  test(`AC4.1: the normaliser is fatal for ${label}; without the draft read it is not`, () => {
+    bothEndings(make("${{ github.event.pull_request.draft && 'x' || 'y' }}"), (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: true, text: null, partialStepJobs: [] }));
+    bothEndings(make('ubuntu-latest'), (t) => {
+      const n = normalizeJobAnchors(t);
+      assert.equal(n.fatal, false);
+      assert.deepEqual(n.partialStepJobs, []);
+    });
+  });
+}
+
+test('a file with aliases and no draft-flag read skips the span pass with no verdict change', () => {
+  // The expected value is what cbf93fc68c (span pass always on) gives for the same text.
+  const text = job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - &s', '        run: a',
+    '  b:', '    runs-on: x', '    env: *e', '    steps:', '      - *s']);
+  const expected = job(['  a:', '    runs-on: x', '    env:', '      A: 1', '    steps:', '      -', '        run: a',
+    '  b:', '    runs-on: x', '    env: {}', '    steps:', '      - name: aliased step']);
+  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), {
+    fatal: false, text: t.includes('\r\n') ? expected.replace(/\n/g, '\r\n') : expected, partialStepJobs: ['b'],
+  }));
+});
+
+test('a rewrite with no result is fatal: an alias item followed by more text under an unread key', () => {
+  const text = job(['  a:', '    runs-on: x', '    env:', '      - *x foo', '    steps:', '      - run: a']);
+  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: true, text: null, partialStepJobs: [] }));
+});
+
+test('AC4.1: the normaliser is fatal for an alias of an anchored flow collection left open on its line', () => {
+  const text = job(['  a:', '    runs-on: x', '    env: &e [', '      1, 2 ]', '    steps:', '      - run: a',
+    '  b:', '    runs-on: x', '    env: *e', '    steps:', `      - run: echo ${DRAFT_EXPR}`]);
+  bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: true, text: null, partialStepJobs: [] }));
+});
+
 test('AC4.1: the normaliser is fatal for an alias of an anchor name defined twice, or of a span with a tab', () => {
+  // Each fixture's draft read sits in no anchor's span: it keeps the span pass on, and only the
+  // duplicate-name or the tab rule decides.
   const twice = job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - run: a',
-    '  b:', '    runs-on: x', '    env: &e', '      B: 1', '    steps:', '      - run: b', '  c:', '    runs-on: x', '    env: *e', '    steps:', '      - run: c']);
+    '  b:', '    runs-on: x', '    env: &e', '      B: 1', '    steps:', '      - run: b', '  c:', '    runs-on: x', '    env: *e', '    steps:', `      - run: echo ${DRAFT_EXPR}`]);
   bothEndings(twice, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: true, text: null, partialStepJobs: [] }));
-  const tab = ['on: pull_request', 'env: &e', '\t A: 1', 'jobs:', '  a:', '    runs-on: x', '    env: *e', '    steps:', '      - run: a', ''].join('\n');
+  const tab = ['on: pull_request', 'env: &e', '\t A: 1', 'jobs:', '  a:', '    runs-on: x', '    env: *e', '    steps:', `      - run: echo ${DRAFT_EXPR}`, ''].join('\n');
   bothEndings(tab, (t) => assert.deepEqual(normalizeJobAnchors(t), { fatal: true, text: null, partialStepJobs: [] }));
 });
 

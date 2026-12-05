@@ -12,10 +12,15 @@
 //   - 20,000 jobs (the jobs walk keeps one persistent position; it never restarts at `jobs:`).
 //     At 5,000 a per-job restart took only 2.0–3.5 s, too close to the budget to stay red on a
 //     faster machine; 20,000 makes the quadratic walk about 16 times slower again.
-//   - normalizeJobAnchors over 20,000 jobs, each with a `services:` alias and one alias step (the
-//     normaliser's walk keeps one forward position too, and its partial-job list never rescans);
-//   - normalizeJobAnchors over 20,000 anchors, each span aliasing the anchor before it (the anchor
-//     spans are collected once and judged in one reverse walk, never a rescan per alias);
+//   - normalizeJobAnchors over 40,000 jobs, each with a `services:` alias and one alias step (the
+//     normaliser's walk keeps one forward position too, and its partial-job list never rescans),
+//     on a 10,000 ms budget;
+//   - normalizeJobAnchors over 10,000 anchors, each span aliasing the anchor before it, with one
+//     draft read outside every span so the span pass runs (the spans are collected once and
+//     judged in one reverse walk, never a rescan per alias), on a 3,000 ms budget.
+//     The normaliser sizes and budgets were measured back to back against the reverted per-job
+//     and per-alias rescans: the linear run sits at least 4x under the budget, the rescan at
+//     least 2x over it (#6452 task 2 report, Fix round 3);
 //   - normalizeJobAnchors over a 200,000-character `run:` value of `&a ` runs inside a quoted string,
 //     with a `services:` alias elsewhere so the walk reads the long line (the anchor test is
 //     anchored at a value start, so it never restarts inside the run).
@@ -71,20 +76,22 @@ test('20,000 jobs are read in one forward pass', () => {
   assert.ok(ms < 2000, `took ${ms.toFixed(0)}ms`);
 });
 
-test('20,000 jobs with a services: alias are normalised in one forward pass', () => {
-  const jobs = Array.from({ length: 20000 }, (_, i) => `  j${i}:\n    runs-on: x\n    services: *s\n    steps:\n      - *c\n`).join('');
+test('40,000 jobs with a services: alias are normalised in one forward pass', () => {
+  const jobs = Array.from({ length: 40000 }, (_, i) => `  j${i}:\n    runs-on: x\n    services: *s\n    steps:\n      - *c\n`).join('');
   const { shape: n, ms } = timed(`on: push\njobs:\n${jobs}`, normalizeJobAnchors);
   assert.equal(n.fatal, false);
-  assert.equal(n.partialStepJobs.length, 20000);
-  assert.ok(ms < 2000, `took ${ms.toFixed(0)}ms`);
+  assert.equal(n.partialStepJobs.length, 40000);
+  assert.ok(ms < 10000, `took ${ms.toFixed(0)}ms`);
 });
 
-test('20,000 anchors each aliasing the one before are judged in one pass', () => {
-  const jobs = Array.from({ length: 20000 }, (_, i) => `  j${i}:\n    runs-on: x\n    env: &e${i}\n      B: ${i === 0 ? 1 : `*e${i - 1}`}\n    steps:\n      - run: a\n`).join('');
-  const { shape: n, ms } = timed(`on: pull_request\njobs:\n${jobs}`, normalizeJobAnchors);
+test('10,000 anchors each aliasing the one before are judged in one pass', () => {
+  // The last job's draft read (in no anchor's span) keeps the span pass on; every alias is judged.
+  const jobs = Array.from({ length: 10000 }, (_, i) => `  j${i}:\n    env: &e${i}\n      B: ${i === 0 ? 1 : `*e${i - 1}`}\n`).join('');
+  const draft = '  z:\n    steps:\n      - run: echo ${{ github.event.pull_request.draft }}\n';
+  const { shape: n, ms } = timed(`on: pull_request\njobs:\n${jobs}${draft}`, normalizeJobAnchors);
   assert.equal(n.fatal, false);
   assert.deepEqual(n.partialStepJobs, []);
-  assert.ok(ms < 2000, `took ${ms.toFixed(0)}ms`);
+  assert.ok(ms < 3000, `took ${ms.toFixed(0)}ms`);
 });
 
 test('a 200,000-character alias-free line in jobs: stays linear', () => {
