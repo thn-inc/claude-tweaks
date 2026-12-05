@@ -70,6 +70,7 @@ function parseTimes(text) {
 }
 
 function collect(prepared, { exitCode, timedOut, spawnError, readFile } = {}) {
+  if (prepared.unavailable) return prepared;
   if (timedOut) return { unavailable: 'killed' };
   if (spawnError) return { unavailable: 'spawn failed' };
   let parsed = null;

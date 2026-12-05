@@ -674,3 +674,171 @@ test('stopTrees on win32 runs taskkill at once — no signal to forward, no grac
   });
   assert.deepStrictEqual(calls, [['taskkill', ['/pid', '4242', '/T', '/F']]]);
 });
+
+// ---- #6627 measurement seam -------------------------------------------------
+
+const POSIX_ONLY = process.platform === 'win32' ? { skip: 'POSIX shell only' } : {};
+const SHELL = () => '/bin/sh';
+// A script that answers every command (the measured one is a wrapped string).
+const anyCommand = (plan) => new Proxy({}, { get: () => plan });
+
+test('AC3.1: with no POSIX shell the check still runs unwrapped, passes or fails as before, cost is unavailable (#6627)', async () => {
+  for (const exit of [0, 1]) {
+    const { spawnImpl, spawned } = makeFakeSpawn({ 'npm test': { exit } });
+    const result = await runOne({
+      name: 'tests', command: 'npm test', logDir: tmpLogDir(), spawnImpl, now: Date.now, measure: { findShell: () => null },
+    });
+    assert.strictEqual(spawned[0], 'npm test');
+    assert.strictEqual(result.exitCode, exit);
+    assert.strictEqual(result.command, 'npm test');
+    assert.deepStrictEqual(result.cost, { unavailable: 'no POSIX shell' });
+  }
+});
+
+test('measure null: the original command is spawned and the result has no cost key (#6627)', async () => {
+  const { spawnImpl, spawned } = makeFakeSpawn({});
+  const result = await runOne({
+    name: 'tests', command: 'npm test', logDir: tmpLogDir(), spawnImpl, now: Date.now, measure: null,
+  });
+  assert.strictEqual(spawned[0], 'npm test');
+  assert.ok(!('cost' in result));
+});
+
+test('measure on win32 leaves the command unwrapped even when a shell is found (#6627)', async () => {
+  const { spawnImpl, spawned } = makeFakeSpawn({});
+  const result = await runOne({
+    name: 'tests', command: 'npm test', logDir: tmpLogDir(), spawnImpl, now: Date.now, measure: { platform: 'win32', findShell: SHELL },
+  });
+  assert.strictEqual(spawned[0], 'npm test');
+  assert.deepStrictEqual(result.cost, { unavailable: 'no POSIX shell' });
+});
+
+test('a measured run spawns the wrapped command, logs the original, reads the sidecar under logDir, then removes it (#6627)', async () => {
+  const { spawnImpl, spawned } = makeFakeSpawn(anyCommand({ exit: 0 }));
+  const logDir = tmpLogDir();
+  const reads = [];
+  const timesFile = path.join(logDir, 'tests.times');
+  const result = await runOne({
+    name: 'tests', command: 'npm test', logDir, spawnImpl, now: Date.now,
+    measure: {
+      platform: 'linux', findShell: SHELL,
+      readFile: (p) => { reads.push(p); return '0m0.100s 0m0.050s\n0m1.500s 0m0.250s\n'; },
+    },
+  });
+  assert.ok(spawned[0].includes(`times > '${timesFile}'`));
+  assert.ok(spawned[0].startsWith('( npm test\n)'));
+  assert.deepStrictEqual(reads, [timesFile]);
+  assert.strictEqual(result.command, 'npm test');
+  assert.deepStrictEqual(result.cost, { cpuUserMs: 1500, cpuSystemMs: 250 });
+  assert.ok(!fs.existsSync(timesFile));
+});
+
+test('AC9.1: a check ended by its timeout has cost killed and the same verdict as without measurement (#6627)', async () => {
+  const run = async (measure) => {
+    const { spawnImpl } = makeFakeSpawn(anyCommand({ manual: true }));
+    return runOne({
+      name: 'tests', command: 'hang', logDir: tmpLogDir(), spawnImpl, now: Date.now, timeout: 5, measure,
+    });
+  };
+  const bare = await run(null);
+  const measured = await run({ platform: 'linux', findShell: SHELL });
+  assert.strictEqual(measured.timedOut, true);
+  assert.strictEqual(measured.exitCode, null);
+  assert.strictEqual(measured.timedOut, bare.timedOut);
+  assert.strictEqual(measured.exitCode, bare.exitCode);
+  assert.deepStrictEqual(measured.cost, { unavailable: 'killed' });
+});
+
+test('a spawn error on a measured run records cost spawn failed (#6627)', async () => {
+  const { spawnImpl } = makeFakeSpawn(anyCommand({ throw: 'boom' }));
+  const result = await runOne({
+    name: 'tests', command: 'x', logDir: tmpLogDir(), spawnImpl, now: Date.now, measure: { platform: 'linux', findShell: SHELL },
+  });
+  assert.ok(result.spawnError);
+  assert.deepStrictEqual(result.cost, { unavailable: 'spawn failed' });
+});
+
+test('runChecks forwards measure to every check it runs (#6627)', async () => {
+  const { spawnImpl, spawned } = makeFakeSpawn(anyCommand({ exit: 0 }));
+  const results = await runChecks({
+    cmds: [{ name: 'lint', command: 'a' }, { name: 'tests', command: 'b' }],
+    logDir: tmpLogDir(), spawnImpl, measure: { findShell: () => null },
+  });
+  assert.deepStrictEqual(spawned, ['a', 'b']);
+  assert.deepStrictEqual(results.map((r) => r.cost), [{ unavailable: 'no POSIX shell' }, { unavailable: 'no POSIX shell' }]);
+});
+
+// Real-process tests: a real /bin/sh (dash on the ubuntu CI image), so the
+// commands stay POSIX-only syntax. Each carries a timeout so a regression
+// cannot hang the suite.
+const realSpawn = require('child_process').spawn;
+function runReal(name, command, measure, extra = {}) {
+  return runOne({
+    name, command, logDir: tmpLogDir(), spawnImpl: realSpawn, now: Date.now, timeout: 20000, measure, ...extra,
+  });
+}
+
+test('AC1.1: a busy child process reports cost.cpuUserMs > 0 and at most wall time times os.cpus().length (#6627)', POSIX_ONLY, async () => {
+  const result = await runReal('busy', 'node -e "const e=Date.now()+300;while(Date.now()<e);"', {});
+  assert.strictEqual(result.exitCode, 0);
+  assert.ok(result.cost.cpuUserMs > 0, JSON.stringify(result.cost));
+  assert.ok(result.cost.cpuUserMs + result.cost.cpuSystemMs <= result.durationMs * os.cpus().length);
+});
+
+test('AC1.2: exit code and log output are the same with and without measurement (#6627)', POSIX_ONLY, async () => {
+  const cmd = 'echo out; echo err 1>&2; exit 3';
+  const bare = await runReal('bare', cmd, null);
+  const measured = await runReal('measured', cmd, {});
+  assert.strictEqual(bare.exitCode, 3);
+  assert.strictEqual(measured.exitCode, 3);
+  assert.strictEqual(fs.readFileSync(measured.logPath, 'utf8'), fs.readFileSync(bare.logPath, 'utf8'));
+  assert.strictEqual(typeof measured.cost.cpuUserMs, 'number');
+});
+
+test('a command ending in a # comment runs correctly measured (#6627)', POSIX_ONLY, async () => {
+  const result = await runReal('comment', 'echo hi # trailing comment', {});
+  assert.strictEqual(result.exitCode, 0);
+  assert.strictEqual(fs.readFileSync(result.logPath, 'utf8'), 'hi\n');
+  assert.strictEqual(typeof result.cost.cpuUserMs, 'number');
+});
+
+test('a heredoc command runs correctly measured (#6627)', POSIX_ONLY, async () => {
+  const result = await runReal('heredoc', 'cat <<EOF\nline one\nEOF', {});
+  assert.strictEqual(result.exitCode, 0);
+  assert.strictEqual(fs.readFileSync(result.logPath, 'utf8'), 'line one\n');
+});
+
+test('a command that fails to parse fails measured and unmeasured with the same non-zero code (#6627)', POSIX_ONLY, async () => {
+  const bare = await runReal('badbare', 'if', null);
+  const measured = await runReal('badmeasured', 'if', {});
+  assert.notStrictEqual(bare.exitCode, 0);
+  assert.strictEqual(measured.exitCode, bare.exitCode);
+});
+
+test('a check killed by a signal outside the timeout keeps exitCode null: the same exitCode with and without measurement (#6627)', POSIX_ONLY, async () => {
+  const cmd = 'node -e "process.kill(process.pid,\'SIGKILL\')"';
+  const bare = await runReal('sigbare', cmd, null);
+  const measured = await runReal('sigmeasured', cmd, {});
+  assert.strictEqual(bare.exitCode, null);
+  assert.strictEqual(measured.exitCode, null);
+  assert.notStrictEqual(measured.timedOut, true);
+  assert.strictEqual(typeof measured.cost.cpuUserMs, 'number');
+});
+
+test('a numeric exit outside the re-raise allowlist keeps its code measured and never stops the shell (#6627)', POSIX_ONLY, async () => {
+  for (const code of [150, 200]) {
+    const bare = await runReal(`n${code}b`, `exit ${code}`, null);
+    const measured = await runReal(`n${code}m`, `exit ${code}`, {});
+    assert.strictEqual(bare.exitCode, code);
+    assert.strictEqual(measured.exitCode, code);
+    assert.notStrictEqual(measured.timedOut, true);
+  }
+});
+
+test('a timeout still ends the whole process group of a measured check (#6627)', POSIX_ONLY, async () => {
+  const result = await runReal('grp', 'sleep 30', {}, { timeout: 300 });
+  assert.strictEqual(result.timedOut, true);
+  assert.strictEqual(result.exitCode, null);
+  assert.deepStrictEqual(result.cost, { unavailable: 'killed' });
+  assert.ok(result.durationMs < 10000);
+});

@@ -53,7 +53,6 @@ test('prepare: exact wrapper string, closing paren on its own line, twelve-statu
   );
   assert.equal(p.timesFile, '/tmp/t.times');
   assert.deepEqual([...RERAISE_STATUSES], [129, 130, 131, 132, 133, 134, 136, 137, 139, 141, 142, 143]);
-  assert.ok(!/145|146|147|148|149|150|-gt 128/.test(p.command));
 });
 
 test('prepare: a single quote in timesFile is escaped', () => {
@@ -110,4 +109,9 @@ test('sumCosts: sums, first unavailable wins, empty and null -> null', () => {
   assert.deepEqual(sumCosts([null, a, undefined]), a);
   assert.equal(sumCosts([]), null);
   assert.equal(sumCosts([null]), null);
+});
+
+test('collect: a prepared object that is unavailable is returned unchanged (#6627)', () => {
+  const p = { unavailable: 'no POSIX shell' };
+  assert.strictEqual(collect(p, { exitCode: 0, readFile: () => GOOD }), p);
 });
