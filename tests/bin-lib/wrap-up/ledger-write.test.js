@@ -12,15 +12,11 @@ const {
 } = require('../../../plugin/bin/lib/wrap-up/ledger-write');
 const { splitLedgerRow, ledgerRowCells } = require('../../../plugin/bin/lib/wrap-up/ledger-cells');
 const { readText } = require('../../helpers/read-skill');
+const { isolateGhCacheForFile } = require('../../helpers/gh-cache');
+const { STUB_SKIP, writeStubDir } = require('../../helpers/path-stub');
+const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
 
-// The identity read goes through the machine cache keyed by the cwd's origin: switch it off so a
-// direct `node --test <file>` never reads or writes ~/.claude-tweaks/gh-cache (as tools/run-tests.js does).
-let priorGhCacheDir;
-test.before(() => { priorGhCacheDir = process.env.CT_GH_CACHE_DIR; process.env.CT_GH_CACHE_DIR = 'off'; });
-test.after(() => {
-  if (priorGhCacheDir === undefined) delete process.env.CT_GH_CACHE_DIR;
-  else process.env.CT_GH_CACHE_DIR = priorGhCacheDir;
-});
+isolateGhCacheForFile();
 
 const SAMPLE = [
   '# Open Items — Sample',
@@ -412,13 +408,17 @@ test('resolveLedgerPath: ownership git gets env (#5379)', () => {
 
 // #5379: the default resolveBase (resolveWorktreeBase) takes the injected `env` too. Only B has a `main`
 // branch (A is on `trunk`), so the merge base resolves, and the ledger is owned, only under B's `GIT_DIR`.
-test('resolveLedgerPath: default resolveBase gets env (#5379)', () => {
+test('resolveLedgerPath: default resolveBase gets env (#5379)', { skip: STUB_SKIP }, () => {
   const fs = require('node:fs');
   const os = require('node:os');
   const { cleanGitEnv, committedRepo } = require('../../helpers/git-fixtures');
   const a = committedRepo({ prefix: 'ledger-base-a-', branch: 'trunk' });
   const b = committedRepo({ prefix: 'ledger-base-b-', branch: 'main' });
   const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-base-run-'));
+  // A gh that logs its argv and fails first on the injected PATH: A has no origin/HEAD, so the base
+  // lookup falls to `gh repo view`, and that reaches the stub instead of a real gh.
+  const log = path.join(runDir, 'gh-argv.log');
+  const stub = writeStubDir('gh', `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 1\n`);
   try {
     for (const repo of [a, b]) {
       fs.mkdirSync(path.join(repo.dir, 'docs', 'plans'), { recursive: true });
@@ -427,13 +427,16 @@ test('resolveLedgerPath: default resolveBase gets env (#5379)', () => {
     b.git('checkout', '-q', '-b', 'feature');
     b.git('add', '.');
     b.git('commit', '-q', '-m', 'b adds the ledger');
-    const env = { ...cleanGitEnv(), GIT_DIR: path.join(b.dir, '.git') };
+    const env = { ...cleanGitEnv(), GIT_DIR: path.join(b.dir, '.git'), PATH: stub.envPath };
     assert.deepStrictEqual(
       resolveLedgerPath({ runDir, worktree: a.dir, env }),
       { ok: true, path: path.join(a.dir, 'docs', 'plans', 'x-ledger.md') },
     );
-    assert.strictEqual(resolveLedgerPath({ runDir, worktree: a.dir }).reason, 'unattributable', 'no env: A has no main, so no base');
+    assert.strictEqual(resolveLedgerPath({ runDir, worktree: a.dir, env: { ...cleanGitEnv(), PATH: stub.envPath } }).reason, 'unattributable', 'no GIT_DIR: A has no main, so no base');
+    // The case under test reaches the fallback: the stub saw the identity argv.
+    assert.ok(fs.readFileSync(log, 'utf8').split('\n').includes(identityArgs(null).join(' ')), 'the default-branch fallback reached the gh stub');
   } finally {
+    stub.remove();
     for (const d of [a.dir, b.dir, runDir]) fs.rmSync(d, { recursive: true, force: true });
   }
 });

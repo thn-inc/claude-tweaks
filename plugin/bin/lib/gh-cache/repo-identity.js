@@ -9,8 +9,9 @@
 // an entry is live reads as it was for up to the TTL. Callers that only compare
 // slugs keep working (GitHub redirects a renamed slug). A caller for whom a stale
 // value widens exposure passes a smaller `maxAgeMs`: walkthrough/exposure.js
-// passes one hour (REPO_VISIBILITY_MAX_AGE_MS), so a repository made private reads
-// as public to the exposure check for at most an hour. `maxAgeMs: 0` always calls.
+// passes one hour (REPO_VISIBILITY_MAX_AGE_MS), so a repository made public keeps
+// reading as private to the exposure check (the direction that links a store) for at
+// most an hour. A stale `public` only withholds. `maxAgeMs: 0` always calls.
 //
 // Complete answers only: an answer is stored only when it carries a non-empty
 // `nameWithOwner` and its `url` names the key's host (a GH_HOST can send an

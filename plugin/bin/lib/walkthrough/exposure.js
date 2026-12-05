@@ -10,9 +10,11 @@ const { EXPOSURE } = require('../wrap-up/packet-contract');
 const { checkLink, isCredentialRefusal, isImageUrl } = require('../wrap-up/packet-links');
 const { readRepoIdentity } = require('../gh-cache/repo-identity');
 
-// A cached identity may be older than a repository's last visibility change, and a stale
-// `public` is the answer that widens what a store may hold, so this read takes the one
-// hour the user chose at plan review (#6658) instead of the identity's 24 h TTL.
+// A cached identity may be older than the repository's last visibility change. A stale
+// `private` (the repository was made public meanwhile) is the answer that widens exposure:
+// decideExposure links a store only when visibility reads `private`. So this read takes the
+// one hour the user chose at plan review (#6658) instead of the identity's 24 h TTL, which
+// bounds that widening to an hour. A stale `public` only withholds.
 const REPO_VISIBILITY_MAX_AGE_MS = 60 * 60 * 1000;
 
 // Only an explicit `isPrivate: true` is private. An unreadable, malformed or unexpected

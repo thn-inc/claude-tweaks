@@ -13,6 +13,8 @@ const path = require('path');
 const { hookEnv, writeIdentity } = require('./helpers/git-fixtures');
 const { runCli, spawnCli } = require('./helpers/run-cli');
 const { chmodDenialSkip } = require('./helpers/root');
+const { STUB_SKIP, writeStubDir } = require('./helpers/path-stub');
+const { identityArgs } = require('../plugin/bin/lib/gh-cache/repo-identity');
 
 const HOOKS = path.join(__dirname, '..', 'plugin', 'bin', 'hooks.js');
 
@@ -339,8 +341,12 @@ test('AC3.1: a failed append keeps stdout and exit 0 and adds one stderr line', 
 // In-process (#5375): these call hooks.js's run(argv, deps) through runCli. The env is the complete
 // environment the verb sees: the ambient one minus the four repo-pointing git variables, with any
 // ambient run dir neutralized (#1130), and gh pointed at an unreachable host.
+// A `gh` that logs its argv and fails stands first on the PATH the verb sees: the default-branch fallback
+// (pack.js's `gh repo view`) reaches it, never a real gh, so nothing for the gh census to count.
+const GH_STUB_LOG = path.join(scratchDir('ct-delledger-gh-'), 'argv.log');
+const GH_STUB = writeStubDir('gh', `#!/bin/sh\nprintf '%s\\n' "$*" >> '${GH_STUB_LOG}'\nexit 1\n`);
 function inProcessEnv(env = {}) {
-  return hookEnv({ GH_HOST: 'localhost', GH_TOKEN: 'x', CT_GH_CACHE_DIR: 'off', ...env });
+  return hookEnv({ GH_HOST: 'localhost', GH_TOKEN: 'x', CT_GH_CACHE_DIR: 'off', PATH: GH_STUB.envPath, ...env });
 }
 
 function runInProcess(args, { cwd, env } = {}) {
@@ -416,6 +422,10 @@ test('AC10.1: delete-ledger deletes an owned docs/plans ledger only when the own
   assert.equal(unowned.code, 0);
   assert.match(unowned.stdout, /cannot attribute docs\/plans ledgers/);
   assert.ok(fs.existsSync(f.ledger));
+  if (!STUB_SKIP) {
+    // No origin/HEAD in this fixture, so the base lookup reached the gh stub with the identity argv.
+    assert.ok(fs.readFileSync(GH_STUB_LOG, 'utf8').split('\n').includes(identityArgs(null).join(' ')), 'the default-branch fallback reached the gh stub');
+  }
   const ok = await runInProcess(args, { cwd: f.root, env: { GIT_DIR: f.gitDir } });
   assert.deepStrictEqual(ok, { code: 0, stdout: `claude-tweaks: deleted ledger ${f.ledger}\n`, stderr: '' });
   assert.ok(!fs.existsSync(f.ledger));

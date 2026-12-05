@@ -16,7 +16,10 @@ const {
 const { hasOriginLine } = require('../../../plugin/bin/lib/issues/provenance');
 const { captureGhTimeout } = require('../../helpers/gh-timeout-probe');
 const { chmodDenialSkip } = require('../../helpers/root');
-const { isolateGhCache } = require('../../helpers/gh-cache');
+const { isolateGhCacheForFile } = require('../../helpers/gh-cache');
+
+// resolveRepo keys the identity cache on process.cwd() (this checkout's origin), whichever test reaches it.
+isolateGhCacheForFile();
 const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
 
 // Fake runners are lazy functions inspecting `args` only when called, and throw
@@ -186,8 +189,7 @@ test('enrichRecords makes no call when no record needs an association', () => {
   assert.deepEqual(out, { records, failedBatches: 0, skipped: null });
 });
 
-test('enrichRecords resolves owner/repo from repo view when neither is passed', (t) => {
-  isolateGhCache(t);
+test('enrichRecords resolves owner/repo from repo view when neither is passed', () => {
   const calls = [];
   const out = enrichRecords([originRecord(9)], { runner: fakeRunner({ 9: 'OWNER' }, calls) });
   assert.deepEqual(calls[0], identityArgs(null));
@@ -195,8 +197,7 @@ test('enrichRecords resolves owner/repo from repo view when neither is passed', 
   assert.equal(out.records[0].authorAssociation, 'OWNER');
 });
 
-test('enrichRecords returns the records unchanged as repo-unresolved when repo view throws', (t) => {
-  isolateGhCache(t);
+test('enrichRecords returns the records unchanged as repo-unresolved when repo view throws', () => {
   const records = [originRecord(9)];
   const before = JSON.parse(JSON.stringify(records));
   const calls = [];

@@ -4,15 +4,12 @@ const assert = require('node:assert/strict');
 const path = require('path');
 const { gatherReleasePreflight, PROBE_NAMES, isBotAuthor, isReleasePr } = require('../../../plugin/bin/lib/release-preflight/pack.js');
 const { identityArgs } = require('../../../plugin/bin/lib/gh-cache/repo-identity');
+const { isolateGhCacheForFile } = require('../../helpers/gh-cache');
 
-// The identity read goes through the machine cache keyed by the cwd's origin: switch it off so a
-// direct `node --test <file>` never reads or writes ~/.claude-tweaks/gh-cache (as tools/run-tests.js does).
-let priorGhCacheDir;
-test.before(() => { priorGhCacheDir = process.env.CT_GH_CACHE_DIR; process.env.CT_GH_CACHE_DIR = 'off'; });
-test.after(() => {
-  if (priorGhCacheDir === undefined) delete process.env.CT_GH_CACHE_DIR;
-  else process.env.CT_GH_CACHE_DIR = priorGhCacheDir;
-});
+// Switches the machine gh cache off for the file. Tests that inject `deps.env` bypass this
+// process.env switch; they are safe only because `cwd: '/repo'` gives the identity read a null
+// repoKey, so nothing is read or stored.
+isolateGhCacheForFile();
 
 const ROOT = '/repo';
 const SHA = 'a'.repeat(40);

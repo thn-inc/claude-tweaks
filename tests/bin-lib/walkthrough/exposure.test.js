@@ -107,7 +107,7 @@ test('readRepoVisibility: a missing runner is public', () => {
   assert.equal(readRepoVisibility(undefined, OFF), 'public');
 });
 
-test('Review Focus 5: visibility is served from cache under REPO_VISIBILITY_MAX_AGE_MS and re-read at it', () => {
+test('Review Focus 5: a repository made private is re-read at REPO_VISIBILITY_MAX_AGE_MS (public to private)', () => {
   assert.equal(REPO_VISIBILITY_MAX_AGE_MS, 60 * 60 * 1000);
   const opts = { env: {}, dir: scratchDir('ct-exposure-'), repo: 'o/r' };
   const answers = [identity({ isPrivate: false }), identity({ isPrivate: true })];
@@ -120,5 +120,20 @@ test('Review Focus 5: visibility is served from cache under REPO_VISIBILITY_MAX_
   assert.equal(calls.length, 1);
   // At the limit the entry is too old: the repository, made private meanwhile, is re-read.
   assert.equal(readRepoVisibility(gh, { ...opts, now: () => T0 + REPO_VISIBILITY_MAX_AGE_MS }), 'private');
+  assert.equal(calls.length, 2);
+});
+
+test('Review Focus 5: a repository made public stops reading as private at REPO_VISIBILITY_MAX_AGE_MS (private to public, the widening direction)', () => {
+  const opts = { env: {}, dir: scratchDir('ct-exposure-'), repo: 'o/r' };
+  const answers = [identity({ isPrivate: true }), identity({ isPrivate: false })];
+  const calls = [];
+  const gh = (args) => { calls.push(args); return answers[calls.length - 1]; };
+  const T0 = 1_700_000_000_000;
+  assert.equal(readRepoVisibility(gh, { ...opts, now: () => T0 }), 'private');
+  // 59 minutes on the stale `private` still serves: the one-hour bound on the widening has not passed.
+  assert.equal(readRepoVisibility(gh, { ...opts, now: () => T0 + 59 * 60 * 1000 }), 'private');
+  assert.equal(calls.length, 1);
+  // At the limit the entry is re-read and the repository, now public, no longer reads private.
+  assert.equal(readRepoVisibility(gh, { ...opts, now: () => T0 + REPO_VISIBILITY_MAX_AGE_MS }), 'public');
   assert.equal(calls.length, 2);
 });
