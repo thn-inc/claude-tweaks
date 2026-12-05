@@ -1235,7 +1235,7 @@ test('a not-needed verdict after an earlier counted pass exits 0 and prints no c
   assert.strictEqual(res2.code, 0, res2.stdout + res2.stderr);
   assert.ok(!fs.existsSync(marker));
   assert.doesNotMatch(res2.stdout, /counts unparsed/);
-  assert.match(res2.stdout, /\| tests \| pass \| [^|]* \| not needed: CI skipped the job \|/);
+  assert.match(res2.stdout, /\| tests \| pass \| [^|]* \| — \| not needed: CI skipped the job \|/);
   assert.strictEqual(Object.hasOwn(reportOf(r).checks.tests, 'countsUnparsed'), false);
 });
 
