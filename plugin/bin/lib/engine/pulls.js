@@ -6,6 +6,8 @@
 //    JSON; a write returns { ok: true, ... } | { ok: false, detail } and never throws for GitHub's refusal, except a
 //    refusal of the credential (GitHub's 401 or the integration 403): `github.api` throws NoCredentialError for it, read
 //    or write, and it passes through.
+//  - A read's GithubError also carries `planRefusal: true` when it is the plan's 403 on a private repository (`refused`
+//    below, #6619); planAllowsNoRules is its one reader.
 //  - A paginated read passes `-q '.[]'` (or the array's name) so every item is one JSON value on its own line: the
 //    listBranches pattern in claim.js.
 //  - A slug is checked with claim.js's rule and every path segment taken from a name is encoded.

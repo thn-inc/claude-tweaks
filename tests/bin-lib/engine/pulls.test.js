@@ -669,6 +669,8 @@ test('a refused read carries planRefusal only for the plan text on a 403', () =>
   assert.strictEqual(rulesError(403, PLAN_TEXT).planRefusal, true);
   assert.strictEqual(rulesError(404, PLAN_TEXT).planRefusal, undefined);
   assert.strictEqual(rulesError(403, 'gh: Forbidden (HTTP 403)').planRefusal, undefined);
+  // a 403 that shares only the start of the plan sentence is not the plan's refusal
+  assert.strictEqual(rulesError(403, 'gh: Upgrade to GitHub Pro to enable this feature. (HTTP 403)').planRefusal, undefined);
 });
 
 test('planAllowsNoRules is true for the plan 403 on a private repository, with one read of the repository', () => {

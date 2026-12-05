@@ -156,6 +156,7 @@ function newCtx(deps, github, slug, dir) {
       }
       if (answeredPlan !== null) {
         let allowed = false;
+        // a failed visibility read is the step's failure, reported under its own call name rather than the rules read's 403
         try { allowed = pulls.planAllowsNoRules(c.github, c.slug, err); } catch (readErr) { err = readErr; call = 'read the repository'; }
         if (allowed) {
           g.nPlan++;
@@ -384,7 +385,8 @@ const GROUPS = [
       await c.step('read a branch', () => pulls.branchProtected(github, slug, base));
       const rules = await c.step('read the rules of a branch', () => pulls.branchRules(github, slug, base), { answeredPlan: PLAN_NOTE });
       const set = (rules || []).find((r) => r.rulesetId !== null);
-      // with no ruleset on the branch the call is still made, on a stand-in id; its 404 is an answer that proves nothing
+      // with no ruleset on the branch the call is still made, on a stand-in id; its 404 is an answer that proves nothing,
+      // and on a private repository whose plan has no rulesets the same read gets the plan's 403, counted apart as well
       await c.step('read a ruleset', () => pulls.rulesetBypass(github, slug, set ? set.rulesetId : 1), set ? {} : { answered404: 'no ruleset on the default branch', answeredPlan: PLAN_NOTE });
     },
   },
