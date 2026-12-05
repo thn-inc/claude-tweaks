@@ -117,6 +117,7 @@ function isRateLimited(err) {
   if (!err) return false;
   return /API rate limit exceeded|secondary rate limit|HTTP 429\b/i.test(String(err.stderr || err.message || ''));
 }
+const SECONDARY_RATE_LIMIT_RE = /secondary rate limit/i;
 
 function ghErrorReason(err) {
   return err && err.ciAttempts > 1
@@ -209,18 +210,24 @@ async function fetchCiVerdict({
     ci.waitedMs = now() - startedMs;
     return { used: false, ci };
   };
+  // The wait budget's end: `waitSeconds` from the start, moved to the grace
+  // end when the polling loop opens a grace window.
+  let deadline = startedMs + source.waitSeconds * 1000;
   // How long a rate-limited read may sleep before its next attempt, or null to
   // stop: the reported reset when it lands within the cap, else the next
   // backoff entry that fits it. The reset is read straight through `runner`
   // (the endpoint does not count against the limit); any failure reading it
-  // is an unreadable reset.
-  const rateLimitWait = (backoff) => {
-    const cap = Math.min(RATE_LIMIT_MAX_WAIT_MS, startedMs + source.waitSeconds * 1000 - now());
+  // is an unreadable reset. A secondary limit has no reset there (the core
+  // reset is the primary window's), so it backs off directly.
+  const rateLimitWait = (backoff, err) => {
+    const cap = Math.min(RATE_LIMIT_MAX_WAIT_MS, deadline - now());
     let reset = NaN;
-    try {
-      const out = String(runner(['api', 'rate_limit', '--jq', '.resources.core.reset'], { cwd, timeout: GH_TIMEOUT_MS })).trim();
-      if (/^\d+$/.test(out)) reset = Number(out);
-    } catch { /* unreadable reset */ }
+    if (!SECONDARY_RATE_LIMIT_RE.test(String(err.stderr || err.message || ''))) {
+      try {
+        const out = String(runner(['api', 'rate_limit', '--jq', '.resources.core.reset'], { cwd, timeout: GH_TIMEOUT_MS })).trim();
+        if (/^\d+$/.test(out)) reset = Number(out);
+      } catch { /* unreadable reset */ }
+    }
     if (Number.isSafeInteger(reset)) {
       const wait = reset * 1000 - now() + 1000;
       if (wait > 0 && wait <= cap) return wait;
@@ -243,7 +250,7 @@ async function fetchCiVerdict({
           continue;
         }
         if (isRateLimited(err) && rateLimitRetries < RATE_LIMIT_MAX_RETRIES) {
-          const wait = rateLimitWait(backoff);
+          const wait = rateLimitWait(backoff, err);
           if (wait !== null) {
             rateLimitRetries++;
             await sleep(wait);
@@ -288,8 +295,6 @@ async function fetchCiVerdict({
       if (err instanceof CiFallback && err.reason === 'gh-unavailable') throw err;
     }
 
-    let deadline = startedMs + source.waitSeconds * 1000;
-    let pollMs = source.pollSeconds * 1000;
     let inGrace = false;
     const workflowSeg = encodeURIComponent(source.workflow);
     let job = null;
@@ -323,14 +328,15 @@ async function fetchCiVerdict({
       if (now() >= deadline) {
         if (run) return fallback('ci-run-incomplete-within-wait');
         // No run for HEAD yet: one grace window, polled no faster than every
-        // 30 s. A run found in it is bounded by the grace end (#6656).
+        // 30 s while no run exists. A run found in it is polled at
+        // pollSeconds again and bounded by the grace end (#6656).
         const graceMs = Math.min(source.waitSeconds, NO_RUN_GRACE_MAX_SECONDS) * 1000;
         if (inGrace || graceMs <= 0) return fallback('no-ci-run-within-wait');
         inGrace = true;
         deadline += graceMs;
-        pollMs = Math.max(source.pollSeconds, NO_RUN_GRACE_MIN_POLL_SECONDS) * 1000;
       }
-      await sleep(Math.min(pollMs, Math.max(0, deadline - now())));
+      const pollSeconds = inGrace && !run ? Math.max(source.pollSeconds, NO_RUN_GRACE_MIN_POLL_SECONDS) : source.pollSeconds;
+      await sleep(Math.min(pollSeconds * 1000, Math.max(0, deadline - now())));
     }
 
     ci.jobId = job.id;

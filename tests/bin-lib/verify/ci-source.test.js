@@ -290,6 +290,67 @@ test('at most 3 rate-limit retries per gh call, even when every reset is near (#
   assert.match(v.ci.fallback, /^gh-error after 4 attempts: /);
 });
 
+test('the rate-limit wait budget shrinks as the wait elapses (#6656)', async () => {
+  const clk = clock();
+  const waits = [];
+  const sleep = async (ms) => { waits.push(ms); await clk.sleep(ms); };
+  const { runner } = rateLimitedPulls(() => { throw new Error('rate_limit read failed'); });
+  const { v } = await call({}, { runner, clk: { now: clk.now, sleep } });
+  assert.deepStrictEqual(waits, [30000], 'the 60 s backoff no longer fits the ~30 s left');
+  assert.match(v.ci.fallback, /^gh-error after 2 attempts: gh: API rate limit exceeded/);
+});
+
+test('a secondary rate limit backs off without reading the primary reset (#6656)', async () => {
+  const SECONDARY = 'You have exceeded a secondary rate limit (HTTP 403)';
+  const clk = recSleep();
+  let resetReads = 0;
+  const good = fakeGh([PULLS, PR, RUNS, jobs('success'), logRoute('ok\n')]);
+  let n = 0;
+  const runner = (args, o) => {
+    if (args[1] === 'rate_limit') { resetReads++; return String(Math.floor((clk.now() + 5000) / 1000)); }
+    if (/\/pulls$/.test(args[1]) && n++ === 0) throw Object.assign(new Error('x'), { stderr: SECONDARY });
+    return good.runner(args, o);
+  };
+  const { v } = await call({}, { runner, clk });
+  assert.strictEqual(v.used, true);
+  assert.strictEqual(resetReads, 0);
+  assert.deepStrictEqual(clk.waits, [30000]);
+});
+
+test('a rate-limited poll in the grace window waits, bounded by the grace end, then succeeds (#6656)', async () => {
+  const clk = clock();
+  const start = clk.now();
+  const waits = [];
+  const sleep = async (ms) => { waits.push(ms); await clk.sleep(ms); };
+  const good = fakeGh([PULLS, PR, RUNS, jobs('success'), logRoute('ok\n')]);
+  const runner = (args, o) => {
+    if (args[1] === 'rate_limit') throw new Error('rate_limit read failed');
+    if (/\/runs\?head_sha/.test(args[1])) {
+      if (clk.now() < start + 90000) return JSON.stringify({ workflow_runs: [] });
+      if (clk.now() === start + 90000) throw rateLimitErr();
+    }
+    return good.runner(args, o);
+  };
+  const { v } = await call({}, { runner, clk: { now: clk.now, sleep } });
+  assert.strictEqual(v.used, true);
+  assert.strictEqual(waits[waits.length - 1], 30000, 'one 30 s backoff fits the 30 s left in the grace window');
+});
+
+test('a run found in the grace window is polled at pollSeconds again (#6656)', async () => {
+  const clk = clock();
+  const start = clk.now();
+  let jobReads = 0;
+  const good = fakeGh([PULLS, PR, RUNS, [/\/actions\/runs\/41\/jobs/, () => { jobReads++; return jobs(null, 'in_progress')[1]; }]]);
+  const runner = (args, o) => {
+    if (/\/runs\?head_sha/.test(args[1]) && clk.now() < start + 90000) return JSON.stringify({ workflow_runs: [] });
+    return good.runner(args, o);
+  };
+  const { v } = await call({}, { runner, clk, source: { ...SOURCE, pollSeconds: 10 } });
+  assert.strictEqual(v.ci.fallback, 'ci-run-incomplete-within-wait');
+  assert.strictEqual(jobReads, 4, 'job reads at 90, 100, 110, 120 s');
+  assert.strictEqual(v.ci.waitedMs, 120000);
+});
+
 test('isRateLimited reads the error text: primary, secondary and 429 limits only (#6656)', () => {
   assert.strictEqual(isRateLimited(rateLimitErr()), true);
   assert.strictEqual(isRateLimited(Object.assign(new Error('x'), { stderr: 'gh: HTTP 429 Too Many Requests' })), true);

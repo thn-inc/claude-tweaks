@@ -84,7 +84,7 @@ Without `localRuns`, every other reason except `head-not-pushed` runs the suite 
 | `ci-run-cancelled` | The job was cancelled, for example by a newer push. |
 | `ci-job-{conclusion}` | The job ended `timed_out`, or anything else that is neither success nor failure. A skipped job has its own rows above. |
 | `ci-log-unavailable` | A red job's log could not be downloaded, so nothing names its failures (without `localRuns`). |
-| `gh-unavailable` / `gh-error: …` | `gh` is not installed, or a read failed. A timed-out read is retried up to 5 attempts (1, 2, 5, 15 s backoff); a rate-limited read waits until the limit's reset when `gh api rate_limit` reports one within 10 minutes and the wait budget, else backs off 30 s then 60 s; the reason then reads `gh-error after {k} attempts: …`. |
+| `gh-unavailable` / `gh-error: …` | `gh` is not installed, or a read failed. A timed-out read is retried up to 5 attempts (1, 2, 5, 15 s backoff); a rate-limited read waits until the limit's reset when `gh api rate_limit` reports one within 10 minutes and the wait budget, else (and always for a secondary rate limit) backs off 30 s then 60 s; the reason then reads `gh-error after {k} attempts: …`. |
 | `local-requested` | `--local` was passed, so CI was not consulted. |
 | `not-consulted` | An earlier suite already left the run with no verdict (under `localRuns`, or on `head-not-pushed`), so CI was not asked about this one. |
 
