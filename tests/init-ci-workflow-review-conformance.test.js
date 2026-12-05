@@ -308,6 +308,50 @@ test('every CHECKS remedy except the #5152 pointer is a ## heading in _shared/ci
   assert.deepEqual(remedyHeadingsMissing(DOC.replace('\n## Concurrency\n', '\n## Concurrency control\n')), ['Concurrency']);
 });
 
+// --- #6452: Step 6.6 and Update Mode offer the CI-source proposal ---------------
+
+const STEP_066 = 'plugin/skills/init/bootstrap/step-06-6-verify-scope.md';
+const UPDATE_MODE = 'plugin/skills/init/update-mode.md';
+const STEP_22 = 'plugin/skills/init/bootstrap/step-22-ci-workflow-review.md';
+const INIT_SKILL = 'plugin/skills/init/SKILL.md';
+const NEW_CHECKS = Object.keys(CHECKS).slice(5);
+
+const FOUR_LINES = [
+  'verify-scope: suite(s) {list} run in PR CI job(s) {workflow} / {job} and declare no ci source — each full run of them happens on this machine',
+  'verify-scope: ci is declared for {list} without "localRuns": "on-request" — a verify CI cannot answer runs them here with no stop and no log entry, and a standalone /claude-tweaks:test always runs the whole suite here',
+  'verify-scope: CI can skip the job behind {list} — "ciSkipped": "not-needed" takes such a skip on a ready PR as CI\'s verdict',
+  'verify-scope: {n} suite(s) declare no ci source and no PR workflow job runs their command verbatim ({up to five names}) — if a job covers them, declare the source by hand (test/ci-source.md § Declaration)',
+];
+
+function assertIncludesAll(text, needles) {
+  for (const n of needles) assert.ok(text.includes(n), `missing: ${n}`);
+}
+
+function assertStep066(text) {
+  assertIncludesAll(text, [
+    'CI sources', '--write --apply ci', '--apply localRuns', '--apply ciSkipped', 'does nothing while the PR is a draft',
+    '"localRuns": "on-request"', 'SKIP', 're-runs with `--local`',
+  ]);
+}
+
+function assertDriftRow(text) {
+  assertIncludesAll(text, [...FOUR_LINES, 'do not count toward Phase 1u.6\'s Total drift count', 'ciWithoutLocalRuns', '--apply']);
+}
+
+test('AC17.1: step-06-6 names the CI sources block, the three separate decisions and the auto branch that never writes ciSkipped', () => { assertStep066(read(STEP_066)); });
+test('AC17.1: each step-06-6 fact can go red', () => {
+  for (const cut of ['CI sources', '--write --apply ci', '--apply localRuns', '--apply ciSkipped', 'does nothing while the PR is a draft']) {
+    assert.throws(() => assertStep066(read(STEP_066).split(cut).join('')), undefined, cut);
+  }
+});
+test('AC17.2: update-mode.md carries the four Verify-Scope report lines verbatim and keeps them out of the drift total', () => { assertDriftRow(read(UPDATE_MODE)); });
+test('AC17.2: each Verify-Scope report line can go red', () => {
+  for (const line of FOUR_LINES) assert.throws(() => assertDriftRow(read(UPDATE_MODE).split(line).join('')), undefined, line);
+});
+test('AC17.3: step-22, init/SKILL.md Step 22 and the CI Workflow Review row name the three new checks', () => {
+  for (const file of [STEP_22, INIT_SKILL, UPDATE_MODE]) for (const check of NEW_CHECKS) assert.ok(read(file).includes(`\`${check}\``), `${file}: ${check}`);
+});
+
 const INDEX_ROW = /^\| 22 \| `step-22-ci-workflow-review\.md` \|/m;
 
 test('bootstrap-steps.md lists step 22', () => {

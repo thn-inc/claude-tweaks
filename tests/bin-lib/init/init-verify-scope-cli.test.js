@@ -513,3 +513,17 @@ test('--write --apply with nothing proposed prints nothing to add', () => {
   assert.equal(r.code, 0);
   assert.match(r.stdout, /\nwritten: .*\nnothing to add\n$/);
 });
+
+test('the --apply commands step-06-6 and update-mode.md print are accepted by the CLI', () => {
+  const { parseArgs } = require(CLI);
+  const skills = path.join(__dirname, '..', '..', '..', 'plugin', 'skills', 'init');
+  let seen = 0;
+  for (const file of ['bootstrap/step-06-6-verify-scope.md', 'update-mode.md']) {
+    const text = fs.readFileSync(path.join(skills, file), 'utf8');
+    for (const m of text.matchAll(/--apply ([a-zA-Z,]+)/g)) {
+      seen++;
+      assert.doesNotThrow(() => parseArgs(['--root', '.', '--apply', m[1]]), `${file}: --apply ${m[1]}`);
+    }
+  }
+  assert.ok(seen >= 3, 'the prose prints at least three --apply commands');
+});

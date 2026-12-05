@@ -188,7 +188,7 @@ Detects existing release automation (`fresh` / `already-bootstrapped` / `conflic
 
 ### Step 22: CI Workflow Review (Optional)
 
-A report-only review of the project's existing PR-triggered workflows — draft skips without `ready_for_review` or beside a declared `ci` source, `paths:` filters with no always-reporting workflow, missing `cancel-in-progress: true` concurrency, push triggers gated only at step level, and unparseable files — through `bin/ci-workflow-review.js`; never writes. Skips itself when this run will reach Update Mode's Phase 1u.5, whose CI Workflow Review row reports instead. Read `bootstrap/step-22-ci-workflow-review.md` for the full procedure.
+A report-only review of the project's existing PR-triggered workflows — draft skips without `ready_for_review` or beside a declared `ci` source, a declared `ci` job the workflow does not show (`ci-source-job-not-in-workflow`), one a job output can skip (`ci-source-job-skipped-on-job-output`), or one gated on a job that reads the draft flag (`draft-skip-behind-job-output`), `paths:` filters with no always-reporting workflow, missing `cancel-in-progress: true` concurrency, push triggers gated only at step level, and unparseable files — through `bin/ci-workflow-review.js`; never writes. Skips itself when this run will reach Update Mode's Phase 1u.5, whose CI Workflow Review row reports instead. Read `bootstrap/step-22-ci-workflow-review.md` for the full procedure.
 
 ---
 

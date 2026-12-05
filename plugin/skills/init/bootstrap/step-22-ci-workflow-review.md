@@ -12,11 +12,11 @@ Every branch is computable here from `$ARGUMENTS` and Phase 1's existence check 
 
 **Read the result.**
 
-- **Exit 0** — show the printed table and its summary line verbatim. `findings: 0` alone is clean. A summary ending `not clean: {K} workflow(s) unparsed` is never reported as clean: an unparsed workflow got none of the checks, except one unparsed only for a concurrency reason (`cancel-in-progress expression not evaluated`, or a workflow-level `concurrency:` block it could not read), which got every check but concurrency. A `skipped … — Step 16 classifies it` line names the plugin's own generated workflow (below).
+- **Exit 0** — show the printed table and its summary line verbatim. `findings: 0` alone is clean. A summary ending `not clean: {K} workflow(s) unparsed` is never reported as clean: an unparsed workflow got none of the checks, except one unparsed only for a concurrency reason (`cancel-in-progress expression not evaluated`, or a workflow-level `concurrency:` block it could not read), which got every check but concurrency; a workflow unparsed only for `step alias in jobs: step-level if: not counted` (a step list the reader could not fully count) got every check but the step-gated push check. A `skipped … — Step 16 classifies it` line names the plugin's own generated workflow (below).
 - **Exit 1** — the review could not run: show `ci-workflow-review: could not review — {stderr}`. The causes are an invalid `verify-scope.json`, a `.github/workflows` that is not a directory, or either of them or its `.claude-tweaks`/`.github` parent being unreadable (a parent that is a regular file included), a dangling symlink, or resolved outside the checkout. Only an absent workflows directory or declaration is silent. A single workflow file that is unreadable, a dangling symlink, or resolves outside the checkout is not an exit 1: it is an `unparsed` row under exit 0.
 - **Exit 2** — a usage bug in the command line: report it, never as clean.
 
-**The checks**, in report order. Each remedy is a section of `_shared/ci-skips-drafts.md` or the plugin repository's `thn-inc/claude-tweaks#5152` pointer; read it there, never restate it.
+**The checks**, in report order; the last three read each declared `ci` source naming the workflow. Each remedy is a section of `_shared/ci-skips-drafts.md` or the plugin repository's `thn-inc/claude-tweaks#5152` pointer; read it there, never restate it.
 
 | Check | Remedy |
 |---|---|
