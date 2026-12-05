@@ -64,13 +64,14 @@ No `Scope keywords:` line: a first audit with `testRuns, readDeclaration, testRu
   - `testRuns.commands: required — a non-empty array of {run, via?, picksFiles?, from?, suite?}` (missing, non-array or empty)
   - `testRuns.commands[i]: must be an object`
   - `testRuns.commands[i]: unknown key(s) "x" (allowed: run, via, picksFiles, from, suite)`
-  - `testRuns.commands[i].run: must be a non-empty string`
+  - `testRuns.commands[i].run: must be a non-empty string` (judged after trimming: a whitespace-only `run` is this error; the same trim rule applies to `via` and each `ignore` entry)
   - `testRuns.commands[i].run: duplicates commands[j].run`
   - `testRuns.commands[i].via: must be a non-empty string when present`
   - `testRuns.commands[i].picksFiles: must be a boolean when present`
   - `testRuns.commands[i].from: must be a relative folder with no .. segment`
   - `testRuns.commands[i].suite: unknown suite "x" (declared: a, b)` (same `none` fallback as `retry`)
-  - `testRuns.files: required — an array of test-file globs relative to the checkout root`
+  - `testRuns.files: required — a non-empty array of test-file globs relative to the checkout root` (missing, non-array, or `[]`)
+  - `testRuns.files: entries must be non-empty strings` (a non-string or `''` entry)
   - `testRuns.files: entries must be relative globs with no .. segment, got "x"`
   - `testRuns.workerEnv: must be an array of environment variable names` / `testRuns.workerEnv: "x" is not an environment variable name`
   - `testRuns.ignore: must be an array of non-empty leading-word strings`
@@ -88,7 +89,7 @@ No `Scope keywords:` line: a first audit with `testRuns, readDeclaration, testRu
     - `AC3.5: a from holding .. is an error` — `{ commands: [{ run: 'x', from: '../up' }], files: ['a'] }`.
     - `AC3.6: an unknown key inside testRuns is an error` — `{ commands: [{ run: 'x' }], files: ['a'], extra: 1 }`.
     - `AC3.7: an unknown key inside a command is an error` — `{ commands: [{ run: 'x', bogus: 1 }], files: ['a'] }`.
-  - `Review focus: duplicate run words, Windows paths, bare-string commands and bad workerEnv are rejected` — `"npm  test"` + `"npm test"` → `testRuns.commands[1].run: duplicates commands[0].run`; `from: 'C:\\x'`, `from: '..\\x'`, `from: '/abs'`, `files: ['/abs/**']`, `files: ['../x/**']` → their errors; `commands: ['npm test']` → `testRuns.commands[0]: must be an object`; `workerEnv: ['1BAD']` → its error; `picksFiles: 'yes'`, `via: ''`, `ignore: ['']` → their errors.
+  - `Review focus: duplicate run words, Windows paths, bare-string commands and bad workerEnv are rejected` — `"npm  test"` + `"npm test"` → `testRuns.commands[1].run: duplicates commands[0].run`; `from: 'C:\\x'`, `from: '..\\x'`, `from: '/abs'`, `files: ['/abs/**']`, `files: ['../x/**']` → their errors; `commands: ['npm test']` → `testRuns.commands[0]: must be an object`; `workerEnv: ['1BAD']` → its error; `picksFiles: 'yes'`, `via: ''`, `via: '  '`, `ignore: ['']`, `ignore: ['  ']`, `run: '   '` → their errors; `files: []`, `files: [5]`, `files: ['']` → the files errors.
   - `the parsed decl key set is pinned (#6626)` — `Object.keys(r.decl).sort()` deep-equals the sorted list `checks, suites, toolScoped, retry, rules, flaky, preExisting, generated, impact, ci, localRuns, ciSkipped, subsetLaneSuites, concurrency, testRuns`.
 
 - [ ] **Step 2: Run to verify they fail**
@@ -117,6 +118,7 @@ Proof(public-contract): the committed verify-scope.json contract gains one top-l
 ### Task 2: The reader and the matcher
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/test-runs/declared.js`
@@ -127,12 +129,12 @@ Proof(public-contract): the committed verify-scope.json contract gains one top-l
 - Produces:
   - `readTestRuns(root: string, { fs }?: { fs?: object }) → { status: 'no-declaration' } | { status: 'absent' } | { status: 'declined' } | { status: 'invalid', errors: string[] } | { status: 'declared', commands, files, workerEnv, ignore }` — reads `resolveScopePath(DECLARATION_PATH, root, root)`, passes `fs` through as `readDeclaration`'s `fsImpl`; never throws.
   - `splitWords(text: string) → string[]` — trim, split on `/\s+/`, drop empties.
-  - `matchCommand(commands: Array<{ run: string }>, words: string[]) → command | null` — the entry whose `splitWords(run)` is a whole-word leading prefix of `words` with the most words; `null` for none, an empty/non-array `words`, or a non-array `commands`.
+  - `matchCommand(commands: Array<{ run: string }>, words: string[]) → command | null` — the entry whose `splitWords(run)` is a whole-word leading prefix of `words` with the most words; `null` for none, an empty/non-array `words`, or a non-array `commands`. An entry whose `splitWords(run)` is empty (or whose `run` is not a string) is skipped, never a match for everything.
 
 - [ ] **Step 1: Write the failing tests** in `tests/bin-lib/test-runs/declared.test.js` (inject a `fakeFs` keyed by `path.join(root, '.claude-tweaks', 'verify-scope.json')`, like declaration.test.js's):
   - `AC4.1: the longest run wins when two entries match` — commands `[{ run: 'npm test' }, { run: 'npm test -- --full' }]`, words `['npm','test','--','--full']` → the second entry; words `['npm','test','x.test.js']` → the first.
   - `AC4.1: matches whole words only` — `['npm','testx']` → `null`.
-  - `AC4.1: an undeclared command matches nothing` — `['go','test']` → `null`; `[]` → `null`.
+  - `AC4.1: an undeclared command matches nothing` — `['go','test']` → `null`; `[]` → `null`; `matchCommand([{ run: '  ' }], ['go','test'])` → `null`.
   - `AC5.1: no verify declaration` — empty fakeFs → `{ status: 'no-declaration' }`.
   - `AC5.1: invalid carries the parser's errors` — a declaration whose `testRuns` is `5` → `status: 'invalid'` and `errors` includes `testRuns: must be false or an object of {commands, files, workerEnv?, ignore?}`; bad JSON → `invalid` with `could not parse JSON` in `errors[0]`.
   - `AC5.2: it never throws` — an fs whose `readFileSync` throws `EACCES` → `invalid`; an fs whose `readFileSync` throws a non-Error (`throw 'boom'`) → `invalid`; `readTestRuns(undefined)` → `invalid` with `test-runs: root must be a non-empty path`.
@@ -182,6 +184,8 @@ The spec's Prerequisites: "Whichever of the two parts is built second makes the 
 
 Run: `node --test tests/bin-lib/verify/report.test.js tests/bin-lib/verify/cost-cli.test.js`
 Expected: FAIL after Step 1 — `testRunsFor(null, …)` reports `declared: true`; the invalid-testRuns run exits 0.
+
+Departure from the spec's wording, stated: the spec says the report reads `testRuns` "through this part's reader". `verify.js` has already parsed the declaration with `readDeclaration` for `--scope`, so it reuses that `decl.testRuns` (one parse of the file, as the spec's Technical Approach asks) instead of calling `readTestRuns` for a second read; the shared parts are the validator (Task 1) and `matchCommand` (Task 2).
 
 - [ ] **Step 3: Implement.** In `testRunsFor`, compute coverage as `matchCommand(validCommands, commandTokens(command)) !== null`, where `validCommands` keeps today's object/string filter; `commandTokens` stays in report.js. In `verify.js`, replace `testRuns: declaredTestRuns(declFile)` with `testRunsFor(decl ? decl.testRuns : null, decl ? decl.checks.tests : null)` and delete `declaredTestRuns` (and `declFile`, if unused afterwards).
 
@@ -248,7 +252,7 @@ git commit -m "Pin previous-release readers over a declaration with testRuns —
 - Consumes: Planning decisions above; design.md's "The declaration" bullets.
 
 - [ ] **Step 1: Write the failing test** `tests/test-runs-docs-conformance.test.js`, modeled on `tests/test-cost-docs-conformance.test.js` (use `./helpers/read-skill`'s `readText`):
-  - `test-runs.md states every key, false, and the permission rule` — regex facts for: `` `testRuns: false` ``, `` `commands` ``, `` `run` ``, `` `via` `` with `{workers}`, `` `picksFiles` ``, `` `from` ``, `` `suite` ``, `` `files` ``, `` `workerEnv` ``, `` `ignore` ``, `` `Bash(ct-test-run:*)` ``, "longest", and the reader path `plugin/bin/lib/test-runs/declared.js`.
+  - `test-runs.md states every key, false, and the permission rule` — regex facts for: `` `testRuns: false` ``, `` `commands` ``, `` `run` ``, `` `via` `` with `{workers}`, `` `picksFiles` ``, `` `from` ``, `` `suite` ``, `` `files` ``, `` `workerEnv` ``, `` `ignore` ``, `` `Bash(ct-test-run:*)` ``, "longest", the reader path `plugin/bin/lib/test-runs/declared.js`, an explicit `suite` winning over the implicit run-equals-check-command rule, `suite` combining with `picksFiles`, and `via` without `{workers}` being valid with `workerEnv` independent of it.
   - `test-cost.md points at test-runs.md` — `/test-runs\.md/`.
   - `docs/plugin-structure.md lists test-runs.md and the test-runs module` — the `| test |` row matches `/test-runs\.md/`; a line starts with `plugin/bin/lib/test-runs/` and names `declared.js`.
 
@@ -257,7 +261,7 @@ git commit -m "Pin previous-release readers over a declaration with testRuns —
 Run: `node --test tests/test-runs-docs-conformance.test.js`
 Expected: FAIL — `ENOENT ... test-runs.md`.
 
-- [ ] **Step 3: Write `test-runs.md`** — each key's meaning as design.md's "The declaration" states it (copy its wording for `commands`/`run`/`suite`/`via`/`picksFiles`/`from`/`files`/`workerEnv`/`ignore`/`testRuns: false`), the word-splitting rule, the path rule, duplicate-`run` rule, the reader's five outcomes, and the permission rule `Bash(ct-test-run:*)` in the repository's `.claude/settings.json`. State that nothing reads the key for behavior yet beyond the report's coverage block. Then the two `plugin-structure.md` edits.
+- [ ] **Step 3: Write `test-runs.md`** — each key's meaning as design.md's "The declaration" states it (copy its wording for `commands`/`run`/`suite`/`via`/`picksFiles`/`from`/`files`/`workerEnv`/`ignore`/`testRuns: false`), the word-splitting rule, the path rule, duplicate-`run` rule, the reader's five outcomes, the three settled combination rules (an explicit `suite` wins over the implicit "run equals a suite's check command" rule; `suite` and `picksFiles` may combine; `via` without `{workers}` is valid and `workerEnv` is independent of it), and the permission rule `Bash(ct-test-run:*)` in the repository's `.claude/settings.json`. State that nothing reads the key for behavior yet beyond the report's coverage block. Then the two `plugin-structure.md` edits.
 
 - [ ] **Step 4: Run to verify it passes**
 
