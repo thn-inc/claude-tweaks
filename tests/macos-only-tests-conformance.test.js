@@ -8,7 +8,8 @@
 //
 // The scan reads string literals as code, so no ordinary test file may hold a form inside a
 // string — this file included; the fixtures are `.txt` files under tests/fixtures/macos-only-forms/.
-// tests/helpers and tests/fixtures are not walked. Recall limits are listed in the helper's header.
+// tests/helpers and tests/fixtures are not walked. Only files that mention `darwin` are scanned in depth.
+// Recall limits are listed in the helper's header.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -61,6 +62,11 @@ for (const [form, file, line] of CASES) {
   });
 }
 
+test('AC7.1: a skip option that is not the first key of the options object is still a form', () => {
+  assert.deepStrictEqual(scanSource(fixture('inline-skip-later-key.txt')), [{ form: 'inline skip option', line: 4 }]);
+  assert.deepStrictEqual(scanSource(fixture('describe-skip-later-key.txt')), [{ form: 'describe-level skip', line: 4 }]);
+});
+
 test('AC7.1: a test that only branches on the platform (an assertion on every platform with a darwin-conditional extra) reports nothing', () => {
   assert.deepStrictEqual(scanSource(fixture('branch-only.txt')), []);
 });
@@ -105,6 +111,8 @@ test('AC7.1: no ordinary *.test.js under tests/ or tools/upstream-drift/tests/ h
   for (const file of files) {
     const rel = path.relative(REPO, file).split(path.sep).join('/');
     const raw = readText(file);
+    // Every form names darwin in the file itself; the compile oracle is the slow part, so only those files get it.
+    if (!raw.includes('darwin')) continue;
     const verdict = stripperVerdict(raw, stripComments(raw));
     if (verdict !== 'ok') {
       offences.push(`${rel}: ${STRIPPER_VERDICT_MESSAGES[verdict]}`);

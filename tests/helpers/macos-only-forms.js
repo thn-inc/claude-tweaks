@@ -9,7 +9,8 @@
 //
 // Recall limits: the platform read through another name (`const p = process.platform`), a condition
 // split across lines, an early return that is not the first statement of the body, and a skip
-// option built by a call. Keep this file out of the scan's own reach: no form may sit in a string
+// option built by a call. The real-tree scan also reads only files that mention `darwin`, so a form
+// whose file never mentions darwin (a constant imported from another file) is not scanned. Keep this file out of the scan's own reach: no form may sit in a string
 // in an ordinary test file, so a fixture is a `.txt` under tests/fixtures/macos-only-forms/.
 const { stripComments } = require('../../plugin/bin/lib/strip-comments');
 
@@ -31,8 +32,8 @@ function lines(text, re, group = 0) {
   return out;
 }
 
-const INLINE_SKIP = new RegExp(`\\b(?:test|it)\\s*\\(\\s*${TITLE}\\s*,\\s*\\{\\s*skip\\s*:\\s*${NOT_DARWIN}`, 'g');
-const DESCRIBE_SKIP = new RegExp(`\\bdescribe\\s*\\(\\s*${TITLE}\\s*,\\s*\\{\\s*skip\\s*:\\s*${NOT_DARWIN}`, 'g');
+const INLINE_SKIP = new RegExp(`\\b(?:test|it)\\s*\\(\\s*${TITLE}\\s*,\\s*\\{[^}]*?\\bskip\\s*:\\s*${NOT_DARWIN}`, 'g');
+const DESCRIBE_SKIP = new RegExp(`\\bdescribe\\s*\\(\\s*${TITLE}\\s*,\\s*\\{[^}]*?\\bskip\\s*:\\s*${NOT_DARWIN}`, 'g');
 const CONSTANT_DECL = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*\\{[^}]*\\bskip\\s*:\\s*${NOT_DARWIN}`, 'g');
 const T_SKIP = new RegExp(`\\bif\\s*\\(\\s*${NOT_DARWIN}[^)]*\\)\\s*\\{?\\s*[A-Za-z_$][\\w$]*\\.skip\\s*\\(`, 'g');
 const TOP = '(?:=>\\s*\\{|\\bfunction\\s*[\\w$]*\\s*\\([^)]*\\)\\s*\\{)';
