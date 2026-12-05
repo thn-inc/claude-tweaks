@@ -184,10 +184,10 @@ function allowanceGate(s, where = IMPLEMENT) {
 }
 
 // The account a worker step runs on (#6556), asked where the allowance gate is: with no picker (no cc-router) it is that
-// gate and the engine's own account. A picked account is `{ account, configDir }` for the launch only; `configDir` is
-// never written anywhere. `none` (no account has room) is the item's tokens wait at the step; any other failure is a
-// setup wait naming it, its text unscrubbed (waitFor scrubs); a picker that throws or answers none of the three is one
-// too, never an escape to the run's failure path. `model` is the one the step launches with.
+// gate and the engine's own account. A picked account is `{ account, configDir }` for the launch only (`configDir` is
+// null for the primary account); it is never written anywhere. `none` (no account has room) is the item's tokens wait at
+// the step; any other failure is a setup wait naming it, its text unscrubbed (waitFor scrubs); a picker that throws or
+// answers none of the three is one too, never an escape to the run's failure path. `model` is the one the step launches with.
 // -> { gate: a result | null, pick: { account, configDir } | null }
 async function pickGate(s, where, model) {
   const { picker } = s.deps;

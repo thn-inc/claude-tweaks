@@ -1,7 +1,8 @@
 'use strict';
 // The engine's account pick (#6556): before each headless worker step the engine asks
 // `cc-router engine account --model <model>` which account the step runs under. Contract with terminal-config#544:
-//  - exit 0, one stdout line: {"account":"<name>","configDir":"<absolute path>"}
+//  - exit 0, one stdout line: {"account":"<name>","configDir":"<absolute path>"}, or configDir null (or absent) for the
+//    primary account, whose worker runs with CLAUDE_CONFIG_DIR unset (terminal-config#563)
 //  - exit 3, one stdout line: {"none":"<reason>"} (no account has room; a wait, not a fault)
 //  - any other exit: a fault, the reason on stderr.
 // cc-router is run through the injected `exec` (engine-exec/exec.js) with the engine's env minus the ambient token
@@ -37,6 +38,7 @@ function parsePick({ code, stdout, stderr, error }) {
   // The fault texts name what was wrong and never quote the line: it can hold a configDir, which must not reach an event.
   if (code === 0) {
     if (obj && nonEmpty(obj.account)) {
+      if (!Object.hasOwn(obj, 'configDir') || obj.configDir === null) return { account: obj.account, configDir: null };
       if (typeof obj.configDir === 'string' && path.isAbsolute(obj.configDir)) return { account: obj.account, configDir: obj.configDir };
       return fault(`${WHO} printed no absolute configDir`);
     }
@@ -80,15 +82,33 @@ function accountsOf(picker) {
 }
 
 // The one guard every caller of a picker asks through: it awaits `picker.pick(model)` and always answers one of
-// { account, configDir } | { none } | { fault }. A throw is a fault carrying its message; so is an answer that is not an
-// object or holds none of the three.
+// { account, configDir } (configDir null for the primary account) | { none } | { fault }. A throw is a fault carrying
+// its message; so is an answer that is not an object or holds none of the three. An account answer's missing configDir
+// becomes null; one that is neither null nor an absolute path is the fault `the picker gave no usable configDir`.
 async function askPicker(picker, model) {
   let got;
   try { got = await picker.pick(model); } catch (err) { return { fault: err && err.message ? err.message : String(err) }; }
   if (!got || typeof got !== 'object' || (got.account === undefined && got.none === undefined && got.fault === undefined)) {
     return { fault: 'the picker gave no answer' };
   }
+  if (got.account !== undefined) {
+    if (got.configDir === undefined || got.configDir === null) return { ...got, configDir: null };
+    if (typeof got.configDir !== 'string' || !path.isAbsolute(got.configDir)) return { fault: 'the picker gave no usable configDir' };
+  }
   return got;
 }
 
-module.exports = { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, accountsOf, askPicker };
+// The env a worker launches with for a pick: a copy of `env` with CLAUDE_CONFIG_DIR set to the pick's folder, or removed
+// for the primary account (configDir null). Removed, never set to the default ~/.claude: on macOS Claude Code keys its
+// keychain login on the literal CLAUDE_CONFIG_DIR string, so a set value reads a different (on the primary, blank) entry
+// than the unset default, and the worker fails to log in (#6672, terminal-config#563). Never touches its input. Any other
+// configDir is a TypeError that does not quote the value, which could be a path.
+function launchEnvFor(env, pick) {
+  const out = { ...(env || {}) };
+  if (typeof pick.configDir === 'string') out.CLAUDE_CONFIG_DIR = pick.configDir;
+  else if (pick.configDir === null) delete out.CLAUDE_CONFIG_DIR;
+  else throw new TypeError('launchEnvFor: pick.configDir must be a string or null');
+  return out;
+}
+
+module.exports = { PICK_TIMEOUT_MS, ccRouterPath, parsePick, pickAccount, makePicker, accountsOf, askPicker, launchEnvFor };

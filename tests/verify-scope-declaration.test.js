@@ -428,13 +428,13 @@ function existsAtTag(tag, rel, cwd) {
   }
 }
 
-// Materialize {tag}'s declaration.js and every relative require it reaches, transitively, at their
+// Materialize {tag}'s `entry` module (declaration.js for the reader) and every relative require it reaches, transitively, at their
 // repo-relative paths under `dir`, then load the materialized copy. A release that adds a require is followed.
 // An extensionless target resolves as Node does: {target}.js when the tag has it, else {target}/index.js
 // (#6332: v6.180.0's reader requires the `../path-guard` directory).
-function loadReleaseReader(tag, dir, cwd = REPO_ROOT) {
+function loadReleaseModule(tag, dir, entry, cwd = REPO_ROOT) {
   const seen = new Set();
-  const queue = [READER_PATH];
+  const queue = [entry];
   while (queue.length > 0) {
     const rel = queue.shift();
     if (seen.has(rel)) continue;
@@ -451,7 +451,11 @@ function loadReleaseReader(tag, dir, cwd = REPO_ROOT) {
       else queue.push(existsAtTag(tag, `${target}.js`, cwd) ? `${target}.js` : `${target}/index.js`);
     }
   }
-  return require(path.join(dir, ...READER_PATH.split('/'))).readDeclaration;
+  return require(path.join(dir, ...entry.split('/')));
+}
+
+function loadReleaseReader(tag, dir, cwd = REPO_ROOT) {
+  return loadReleaseModule(tag, dir, READER_PATH, cwd).readDeclaration;
 }
 
 // Drop the materialized modules from require.cache (they live under `dir`; cache keys are real paths, and a
@@ -541,4 +545,48 @@ test('#6332: the release reader loader follows a directory require to its index.
     removeReaderDir(out);
     fs.rmSync(repo, { recursive: true, force: true });
   }
+});
+
+// #6626: the installed build reads this repo's committed declaration with older code, so the top-level `testRuns`
+// key must leave the latest release's reader and scope selection untouched.
+const TEST_RUNS = {
+  commands: [{ run: 'npm test', picksFiles: true }, { run: 'npm test -- --full', suite: 'tests' }],
+  files: ['tests/**/*.test.js'],
+  workerEnv: [],
+  ignore: ['zsh tests/'],
+};
+
+test('AC6.1: the latest release\'s declaration reader parses the committed declaration plus a testRuns object or false (#6626)', (t) => {
+  withLatestReleaseReader(t, (reader, tag, dir) => {
+    const raw = JSON.parse(fs.readFileSync(DECL, 'utf8'));
+    for (const [label, value] of [['object', TEST_RUNS], ['false', false]]) {
+      const fixture = path.join(dir, `fixture-testruns-${label}.json`);
+      fs.writeFileSync(fixture, JSON.stringify({ ...raw, testRuns: value }));
+      assertReleaseReaderAccepts(reader, tag, fixture);
+    }
+  });
+});
+
+test('AC6.1: the latest release\'s scope selection picks the same suites with and without testRuns (#6626)', (t) => {
+  withLatestReleaseReader(t, (reader, tag, dir) => {
+    const { selectScope: releaseSelectScope } = loadReleaseModule(tag, dir, 'plugin/bin/lib/verify/scope.js');
+    const raw = JSON.parse(fs.readFileSync(DECL, 'utf8'));
+    const withPath = path.join(dir, 'fixture-with.json');
+    const withoutPath = path.join(dir, 'fixture-without.json');
+    fs.writeFileSync(withPath, JSON.stringify({ ...raw, testRuns: TEST_RUNS }));
+    fs.writeFileSync(withoutPath, JSON.stringify(raw));
+    const withKey = reader(withPath);
+    const withoutKey = reader(withoutPath);
+    assert.strictEqual(withKey.ok, true);
+    assert.strictEqual(withoutKey.ok, true);
+    for (const file of ['plugin/bin/verify.js', 'docs/plans/x-ledger.md', 'package.json', 'plugin/skills/test/SKILL.md']) {
+      const a = releaseSelectScope({ decl: withKey.decl, files: [file], stamp: STAMP });
+      const b = releaseSelectScope({ decl: withoutKey.decl, files: [file], stamp: STAMP });
+      assert.strictEqual(a.mode, b.mode, `${file}: mode differs`);
+      assert.deepStrictEqual(a.suites, b.suites, `${file}: suites differ`);
+    }
+    const sel = releaseSelectScope({ decl: withKey.decl, files: ['plugin/bin/verify.js'], stamp: STAMP });
+    assert.notStrictEqual(sel.mode, 'none', 'plugin/bin/verify.js selected no suites at all');
+    assert.ok(sel.suites.length > 0, 'plugin/bin/verify.js selected an empty suite list');
+  });
 });

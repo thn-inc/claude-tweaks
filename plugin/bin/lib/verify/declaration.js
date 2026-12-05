@@ -25,6 +25,8 @@ const GIT_COMMON_DIR_TOKEN = '{git-common-dir}';
 const IMPACT_KEYS = ['suite', 'command', 'tests', 'maxAgeCommits', 'map', 'fetch'];
 const CI_KEYS = ['workflow', 'job', 'waitSeconds', 'pollSeconds'];
 const CONCURRENCY_KEYS = ['suiteSlots', 'reruns', 'timeoutPatterns'];
+const TEST_RUNS_KEYS = ['commands', 'files', 'workerEnv', 'ignore'];
+const TEST_RUNS_COMMAND_KEYS = ['run', 'via', 'picksFiles', 'from', 'suite'];
 // #4347: a CI run of this repo's suite takes ~3.5 min plus queueing; 15 min
 // matches the job's own timeout-minutes, so a run that is still going past it
 // would have been killed anyway.
@@ -39,9 +41,29 @@ function isPlainObject(v) { return typeof v === 'object' && v !== null && !Array
 function isSafeMapPath(p) {
   if (typeof p !== 'string' || p === '') return false;
   const rest = p.startsWith(`${GIT_COMMON_DIR_TOKEN}/`) ? p.slice(GIT_COMMON_DIR_TOKEN.length + 1) : p;
-  if (rest === '' || rest.includes(GIT_COMMON_DIR_TOKEN)) return false;
-  if (rest.startsWith('/') || rest.startsWith('\\') || /^[A-Za-z]:/.test(rest)) return false;
-  return !rest.split(/[\\/]/).includes('..');
+  return !rest.includes(GIT_COMMON_DIR_TOKEN) && isRelativeNoDotDot(rest);
+}
+
+// The relative-path core shared by impact.map and testRuns: a non-empty path
+// (either separator, no drive letter) with no `..` segment.
+function isRelativeNoDotDot(p) {
+  if (typeof p !== 'string' || p === '') return false;
+  if (p.startsWith('/') || p.startsWith('\\') || /^[A-Za-z]:/.test(p)) return false;
+  return !p.split(/[\\/]/).includes('..');
+}
+
+// testRuns.commands[].from and testRuns.files (#6626): that core, plus no
+// blank value and no surrounding whitespace. Kept out of the core so
+// impact.map acceptance does not change.
+function isTrimmedRelativePath(p) {
+  return isRelativeNoDotDot(p) && p === p.trim();
+}
+
+// The whitespace split every consumer of a testRuns `run` compares by: the
+// validator's duplicate check and the reader's matcher.
+function splitWords(text) {
+  if (typeof text !== 'string') return [];
+  return text.trim().split(/\s+/).filter(Boolean);
 }
 
 // `selfPath` (optional): the repo-relative path of the file actually read,
@@ -53,7 +75,7 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
     text = fsImpl.readFileSync(filePath, 'utf8');
   } catch (err) {
     if (err && err.code === 'ENOENT') return { ok: true, decl: null, missing: true };
-    return { ok: false, errors: [`verify-scope.json: could not read ${filePath}: ${err.message}`] };
+    return { ok: false, errors: [`verify-scope.json: could not read ${filePath}: ${err && err.message ? err.message : String(err)}`] };
   }
   let raw;
   try {
@@ -152,21 +174,25 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
     }
   }
 
-  // ci (#4347): a suite whose full run is taken from the PR's CI job on HEAD
-  // instead of a local run — {suite: {workflow, job, waitSeconds?, pollSeconds?}}.
+  // ci (#4347, #6656): a declared check (a suite, or types/lint) whose run is
+  // taken from the PR's CI job on HEAD instead of a local run —
+  // {check: {workflow, job, waitSeconds?, pollSeconds?}}.
   // A reader that predates the key ignores it (no unknown-top-level-key check
   // above), so the committed declaration stays readable by older builds.
   let ci = null;
   if (raw.ci !== undefined) {
     if (!isPlainObject(raw.ci)) {
-      errors.push('ci: must be an object of suite name to {workflow, job, waitSeconds?, pollSeconds?}');
+      errors.push('ci: must be an object of check name to {workflow, job, waitSeconds?, pollSeconds?}');
     } else {
       const before = errors.length;
       const parsedCi = {};
       for (const [name, src] of Object.entries(raw.ci)) {
         const where = `ci.${name}`;
-        if (!declared.has(name)) errors.push(`${where}: unknown suite (declared: ${suites.join(', ') || 'none'})`);
-        else if (toolScoped) errors.push(`${where}: cannot take a CI source for a tool-scoped checks.tests command ({base}) — CI runs the whole suite, that tool selects its own tests`);
+        const staticDeclared = ['types', 'lint'].filter((k) => isPlainObject(checks) && typeof checks[k] === 'string');
+        if (!declared.has(name) && !staticDeclared.includes(name)) {
+          const known = [...suites, ...staticDeclared];
+          errors.push(`${where}: unknown check (declared: ${known.join(', ') || 'none'})`);
+        } else if (toolScoped && declared.has(name)) errors.push(`${where}: cannot take a CI source for a tool-scoped checks.tests command ({base}) — CI runs the whole suite, that tool selects its own tests`);
         if (!isPlainObject(src)) { errors.push(`${where}: must be an object of {${CI_KEYS.join(', ')}}`); continue; }
         const unknown = Object.keys(src).filter((k) => !CI_KEYS.includes(k));
         if (unknown.length) errors.push(`${where}: unknown key(s) ${unknown.map((k) => JSON.stringify(k)).join(', ')} (allowed: ${CI_KEYS.join(', ')})`);
@@ -267,6 +293,88 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
       if (patterns !== undefined) {
         if (!Array.isArray(patterns) || !patterns.every((p) => typeof p === 'string' && p !== '')) errors.push('concurrency.timeoutPatterns: must be an array of non-empty strings');
         else concurrency.timeoutPatterns = patterns.slice();
+      }
+    }
+  }
+
+  // testRuns (#6626): which commands run the project's test files and which
+  // files those are — `false` declines the declaration, absent is null. Top-level
+  // so a reader that predates the key ignores it (no unknown-top-level-key check
+  // above, same note as ci). The block stays strict: a later key inside
+  // `testRuns` breaks the release that first ships this validator, exactly as
+  // for ci/concurrency; extend it with a new top-level key, or keep the new key
+  // out of the committed declaration until no installed build older than the
+  // extension reads it (the removal condition for that window). `run` is
+  // compared as whitespace-split words (the duplicate check here, the matcher in the reader).
+  let testRuns = null;
+  if (raw.testRuns === false) {
+    testRuns = false;
+  } else if (raw.testRuns !== undefined) {
+    const before = errors.length;
+    const blk = raw.testRuns;
+    const blank = (v) => typeof v !== 'string' || v.trim() === '';
+    const commands = [];
+    if (!isPlainObject(blk)) {
+      errors.push('testRuns: must be false or an object of {commands, files, workerEnv?, ignore?}');
+    } else {
+      const unknown = Object.keys(blk).filter((k) => !TEST_RUNS_KEYS.includes(k));
+      if (unknown.length) errors.push(`testRuns: unknown key(s) ${unknown.map((k) => JSON.stringify(k)).join(', ')} (allowed: ${TEST_RUNS_KEYS.join(', ')})`);
+      if (!Array.isArray(blk.commands) || blk.commands.length === 0) {
+        errors.push('testRuns.commands: required — a non-empty array of {run, via?, picksFiles?, from?, suite?}');
+      } else {
+        const seenRuns = new Map();
+        blk.commands.forEach((cmd, i) => {
+          const where = `testRuns.commands[${i}]`;
+          if (!isPlainObject(cmd)) { errors.push(`${where}: must be an object`); return; }
+          const unknownCmd = Object.keys(cmd).filter((k) => !TEST_RUNS_COMMAND_KEYS.includes(k));
+          if (unknownCmd.length) errors.push(`${where}: unknown key(s) ${unknownCmd.map((k) => JSON.stringify(k)).join(', ')} (allowed: ${TEST_RUNS_COMMAND_KEYS.join(', ')})`);
+          if (blank(cmd.run)) {
+            errors.push(`${where}.run: must be a non-empty string`);
+          } else {
+            const normalizedRun = splitWords(cmd.run).join(' ');
+            if (seenRuns.has(normalizedRun)) errors.push(`${where}.run: duplicates commands[${seenRuns.get(normalizedRun)}].run`);
+            else seenRuns.set(normalizedRun, i);
+          }
+          if (cmd.via !== undefined && blank(cmd.via)) errors.push(`${where}.via: must be a non-empty string when present`);
+          if (cmd.picksFiles !== undefined && typeof cmd.picksFiles !== 'boolean') errors.push(`${where}.picksFiles: must be a boolean when present`);
+          if (cmd.from !== undefined && !isTrimmedRelativePath(cmd.from)) errors.push(`${where}.from: must be a relative folder with no .. segment`);
+          if (cmd.suite !== undefined && !declared.has(cmd.suite)) errors.push(`${where}.suite: unknown suite ${JSON.stringify(cmd.suite)} (declared: ${suites.join(', ') || 'none'})`);
+          commands.push({
+            run: cmd.run,
+            via: cmd.via === undefined ? null : cmd.via,
+            picksFiles: cmd.picksFiles === undefined ? false : cmd.picksFiles,
+            from: cmd.from === undefined ? null : cmd.from,
+            suite: cmd.suite === undefined ? null : cmd.suite,
+          });
+        });
+      }
+      if (!Array.isArray(blk.files) || blk.files.length === 0) {
+        errors.push('testRuns.files: required — a non-empty array of test-file globs relative to the checkout root');
+      } else {
+        if (blk.files.some(blank)) errors.push('testRuns.files: entries must be non-empty strings');
+        for (const g of blk.files) {
+          if (!blank(g) && !isTrimmedRelativePath(g)) errors.push(`testRuns.files: entries must be relative globs with no .. segment, got ${JSON.stringify(g)}`);
+        }
+      }
+      if (blk.workerEnv !== undefined) {
+        if (!Array.isArray(blk.workerEnv)) {
+          errors.push('testRuns.workerEnv: must be an array of environment variable names');
+        } else {
+          for (const name of blk.workerEnv) {
+            if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) errors.push(`testRuns.workerEnv: ${JSON.stringify(name)} is not an environment variable name`);
+          }
+        }
+      }
+      if (blk.ignore !== undefined && (!Array.isArray(blk.ignore) || blk.ignore.some(blank))) {
+        errors.push('testRuns.ignore: must be an array of non-empty leading-word strings');
+      }
+      if (errors.length === before) {
+        testRuns = {
+          commands,
+          files: blk.files.slice(),
+          workerEnv: blk.workerEnv === undefined ? [] : blk.workerEnv.slice(),
+          ignore: blk.ignore === undefined ? [] : blk.ignore.slice(),
+        };
       }
     }
   }
@@ -380,7 +488,7 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
     ok: true,
     decl: {
       checks: { types: typeof checks.types === 'string' ? checks.types : null, lint: typeof checks.lint === 'string' ? checks.lint : null, tests },
-      suites, toolScoped, retry, rules, flaky, preExisting, generated, impact, ci, localRuns, ciSkipped, subsetLaneSuites, concurrency,
+      suites, toolScoped, retry, rules, flaky, preExisting, generated, impact, ci, localRuns, ciSkipped, subsetLaneSuites, concurrency, testRuns,
     },
   };
 }
@@ -417,4 +525,5 @@ function scopeSelfPath(resolvedPath, toplevel) {
 module.exports = {
   readDeclaration, generatedExemption, resolveScopePath, scopeSelfPath, DECLARATION_PATH, DEFAULT_MAX_RETRIES, MAX_RETRIES_CEILING, DEFAULT_MAX_AGE_COMMITS, GIT_COMMON_DIR_TOKEN,
   DEFAULT_CI_WAIT_SECONDS, DEFAULT_CI_POLL_SECONDS, CONCURRENCY_KEYS,
+  TEST_RUNS_KEYS, TEST_RUNS_COMMAND_KEYS, splitWords,
 };

@@ -281,7 +281,7 @@ claude-tweaks-run: {run-id}
 
 ### Resume
 
-`PIPELINE_RUN_DIR="{run-dir}" /claude-tweaks:flow "{target}" {next-step}`
+`PIPELINE_RUN_DIR=".claude-tweaks/pipelines/{run-id}" /claude-tweaks:flow "{target}" {next-step}`
 
 <!-- fixes-start -->
 [claude-tweaks-fixes-start]
@@ -289,6 +289,8 @@ Fixes #{n}
 [claude-tweaks-fixes-end]
 <!-- fixes-end -->
 ```
+
+The Resume line's run dir is written repository-relative so a public PR never carries the machine's path (#6421); `bin/pr-resume-line.js`, `bin/stale-claim-pr.js --resume` and `/claude-tweaks:flow`'s run-dir adoption (`_shared/pipeline-run-dir.md`'s Anchoring section) resolve it against the main checkout.
 
 The `### Spec summary` paragraph is not frozen here: when the build logs a `premise reversed:`
 entry, `_shared/pr-checklist-refresh.md`'s Phase-checklist update rewrites it from the
@@ -313,7 +315,8 @@ invocation context — it already carries this run's *actual* record composition
 composed once, whether single- or multi-spec. Treat the parsed `{run-id}` as untrusted (a PR
 body is editable by anyone with write access to it) and validate it against the canonical
 run-id shape before using it to build any path — the same rigor `_shared/issue-claims.md`
-already applies to the sibling `link` field.
+already applies to the sibling `link` field. A hand reader resolves the line's relative run dir
+against the main checkout, never the cwd worktree (IL-127).
 
 **Dual-marker scheme (#929).** Every marker below is written in two forms, always both,
 regardless of transport — the write path never sanitizes either form (Root cause above), so
