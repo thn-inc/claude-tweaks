@@ -83,7 +83,8 @@ function accountsOf(picker) {
 
 // The one guard every caller of a picker asks through: it awaits `picker.pick(model)` and always answers one of
 // { account, configDir } (configDir null for the primary account) | { none } | { fault }. A throw is a fault carrying
-// its message; so is an answer that is not an object or holds none of the three.
+// its message; so is an answer that is not an object or holds none of the three. An account answer's missing configDir
+// becomes null; one that is neither null nor an absolute path is the fault `the picker gave no usable configDir`.
 async function askPicker(picker, model) {
   let got;
   try { got = await picker.pick(model); } catch (err) { return { fault: err && err.message ? err.message : String(err) }; }
@@ -92,7 +93,7 @@ async function askPicker(picker, model) {
   }
   if (got.account !== undefined) {
     if (got.configDir === undefined || got.configDir === null) return { ...got, configDir: null };
-    if (typeof got.configDir !== 'string') return { fault: 'the picker gave no usable configDir' };
+    if (typeof got.configDir !== 'string' || !path.isAbsolute(got.configDir)) return { fault: 'the picker gave no usable configDir' };
   }
   return got;
 }

@@ -273,7 +273,8 @@ function gapFound(end) {
 // `failure` makes it the credential wait; a worker needs no GitHub, so without this it would start on a dead token.
 // `pick` (pickGate's, #6556): the worker runs on that account's CLAUDE_CONFIG_DIR, and its record, its started event and
 // its tally name the account; the folder goes to the launch alone (a null `configDir`, the primary account, runs the
-// worker with CLAUDE_CONFIG_DIR unset, even when the engine itself has it set). Without it the engine's own account, as before.
+// worker with CLAUDE_CONFIG_DIR unset, even when the engine itself has it set). Without it the engine's own account, as
+// before.
 function startWorker(s, cp, where, { prefix, tryNo, step, extra = {}, pick = null }) {
   s.github.token();
   const admitted = checkpoint.readAdmit(s.itemDir); // read before the started move, as a failed read must start nothing

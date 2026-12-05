@@ -168,8 +168,8 @@ test('askPicker: a sync or async answer passes through, and the model is handed 
 test('askPicker: an answer with an account normalizes its configDir; a configDir that is neither a string nor null is a fault', async () => {
   assert.deepEqual(await askPicker({ pick: () => ({ account: 'a1' }) }, 'm'), { account: 'a1', configDir: null });
   assert.deepEqual(await askPicker({ pick: () => ({ account: 'a1', configDir: null }) }, 'm'), { account: 'a1', configDir: null });
-  assert.deepEqual(await askPicker({ pick: () => ({ account: 'a1', configDir: '/x' }) }, 'm'), { account: 'a1', configDir: '/x' });
-  for (const configDir of [42, {}, true]) assert.deepEqual(await askPicker({ pick: () => ({ account: 'a1', configDir }) }, 'm'), { fault: 'the picker gave no usable configDir' });
+  assert.deepEqual(await askPicker({ pick: () => ({ account: 'a1', configDir: ABS }) }, 'm'), { account: 'a1', configDir: ABS });
+  for (const configDir of [42, {}, true, '', 'rel/dir']) assert.deepEqual(await askPicker({ pick: () => ({ account: 'a1', configDir }) }, 'm'), { fault: 'the picker gave no usable configDir' });
 });
 
 test('askPicker: a throw is a fault with its message; a non-answer is "the picker gave no answer"', async () => {
