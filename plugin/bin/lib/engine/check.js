@@ -270,6 +270,7 @@ const REMEDY = ' Add the Dispatch app to the rule\'s bypass list, or leave engin
 const NOT_PROVEN_HERE = 'not proven here: run one named item through to its merge (engine once #N) before the card says engine: on.';
 const ADMIN_WORDS = 'its own: admin (a fixed token of a login with admin rights: the loop does not run under it)';
 const PROTECTED_WORDS = 'the branch is protected and its rules need administration to read';
+const PLAN_WORDS = 'the plan allows no rulesets on this repository';
 // The rule types that never refuse the engine on either branch.
 const HARMLESS = new Set(['deletion', 'non_fast_forward', 'required_linear_history', 'required_signatures']);
 // A rule this check cannot judge: the words of its `not proven` line.
@@ -306,7 +307,8 @@ function refusalOf({ type, parameters }, branch, onMain, exists) {
 // One "may" line, first match wins: a refusing rule the engine cannot bypass (`always`, and on main `pull_requests_only`,
 // since the engine changes main only by merging a pull request), a rule this check does not judge, a protected
 // branch (its older-style protection cannot be read without administration), else ok. A ruleset read that fails is the
-// line's fault only when no other refusing rule fails it.
+// line's fault only when no other refusing rule fails it. A rules read the plan refuses on a private repository (#6619) reads
+// as no rules, and the ok line says so.
 function mayLine(github, slug, branch, onMain) {
   let exists;
   const existsNow = () => {
@@ -320,7 +322,12 @@ function mayLine(github, slug, branch, onMain) {
   };
   let unknown = null;
   const refusing = [];
-  for (const r of pulls.branchRules(github, slug, branch)) {
+  let rules;
+  try { rules = pulls.branchRules(github, slug, branch); } catch (err) {
+    if (!pulls.planAllowsNoRules(github, slug, err)) throw err;
+    rules = null;
+  }
+  for (const r of rules || []) {
     const verdict = refusalOf(r, branch, onMain, existsNow);
     if (verdict === null) continue;
     if (typeof verdict === 'object') {
@@ -351,7 +358,7 @@ function mayLine(github, slug, branch, onMain) {
   if (fault !== null) throw fault;
   if (unknown !== null) return { state: 'not-proven', text: unknown };
   if (pulls.branchProtected(github, slug, branch)) return { state: 'not-proven', text: PROTECTED_WORDS };
-  return { state: 'ok', text: 'no rule refuses the engine' };
+  return { state: 'ok', text: rules === null ? PLAN_WORDS : 'no rule refuses the engine' };
 }
 
 // -> [{ name, state: 'ok'|'failed'|'not-proven'|'unread', text }], in the order printed. `source` is the identity in use

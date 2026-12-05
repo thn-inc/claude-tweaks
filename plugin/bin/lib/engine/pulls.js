@@ -415,6 +415,22 @@ function branchRules(github, slug, branch) {
     }));
 }
 
+// GitHub's refusal of the rules reads on a private repository whose owner's plan has no rulesets (#6619). The plan's name varies
+// by owner type, and an error's text is cut to 80 characters (files.oneLine), so the match stops before the message's last words.
+const PLAN_REFUSAL = /Upgrade to GitHub \S+ or make this repository public to enable/;
+
+// Whether `err`, thrown by a rules read, is that plan refusal on a private repository: a repository whose plan has no rulesets
+// holds none, so nothing there refuses the engine. False with no call unless `err` is a 403 GithubError carrying the plan's message;
+// then one read of the repository's visibility, since the same message on a public repository is a fault. A failed read throws.
+function planAllowsNoRules(github, slug, err) {
+  if (!(err instanceof Error && err.name === 'GithubError' && err.status === 403 && PLAN_REFUSAL.test(err.message))) return false;
+  checkSlug(slug);
+  const what = `the visibility of ${slug}`;
+  const out = String(must(github, what, [`repos/${slug}`, '-q', '.private'], 'read the repository')).trim();
+  if (out !== 'true' && out !== 'false') throw new GithubError(what, 'GitHub reported no visibility');
+  return out === 'true';
+}
+
 // Whether GitHub reads `branch` as protected (older-style protection or a ruleset); a branch that does not exist is not.
 function branchProtected(github, slug, branch) {
   checkSlug(slug);
@@ -451,7 +467,7 @@ function engineMatcher(github, slug) {
 }
 
 module.exports = {
-  isEngine, engineMatcher, visibleRepositories, branchRules, branchProtected, rulesetBypass,
+  isEngine, engineMatcher, visibleRepositories, branchRules, planAllowsNoRules, branchProtected, rulesetBypass,
   must, json, viewerLogin, findOpenPull, openPull, pull, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
   branchHead, deleteBranch, issueEvents, lastClosed, closingPull, pullDiff, proposeFileChange, comments, postComment, removeLabel, reopenIssue, addLabel, permissionOf,
 };

@@ -900,7 +900,8 @@ const rule = (type, rulesetId = 7, parameters = {}) => ({ type, parameters, rule
 // A GitHub scripted per path. `rules`: branch -> rule rows; `existing`: the branches on the remote (a branch read of another
 // is a 404); `protectedBranches`: those of them that read protected; `bypass`: ruleset id -> current_user_can_bypass;
 // `fail`: a path (no query) -> an HTTP status it is refused with, or an Error it throws. Every api call is recorded.
-function idGithub({ visible = [TRY_SLUG], permission = 'write', rules = {}, existing = ['main', 'claims-registry'], protectedBranches = [], bypass = {}, fail = {}, login = 'engine-app[bot]' } = {}) {
+// `isPrivate`: what `repos/{slug}` answers to a `-q .private` read. A `fail` value may be `{ status, error }` to carry its own error text.
+function idGithub({ visible = [TRY_SLUG], permission = 'write', rules = {}, existing = ['main', 'claims-registry'], protectedBranches = [], bypass = {}, fail = {}, login = 'engine-app[bot]', isPrivate = true } = {}) {
   const calls = [];
   const refuse = (status) => ({ stdout: null, failure: null, status, error: `gh: refused (HTTP ${status})` });
   const okJson = (v) => ({ stdout: JSON.stringify(v), failure: null, status: null });
@@ -911,8 +912,13 @@ function idGithub({ visible = [TRY_SLUG], permission = 'write', rules = {}, exis
     api: (args, call) => {
       calls.push(args);
       const p = String(args[0]).split('?')[0];
-      if (fail[p] !== undefined) { if (fail[p] instanceof Error) throw fail[p]; return refuse(fail[p]); }
+      if (fail[p] !== undefined) {
+        if (fail[p] instanceof Error) throw fail[p];
+        if (typeof fail[p] === 'object') return { stdout: null, failure: null, status: fail[p].status, error: fail[p].error };
+        return refuse(fail[p]);
+      }
       if (p === 'installation/repositories') return okLines(visible.map((full_name) => ({ full_name })));
+      if (/^repos\/[^/]+\/[^/]+$/.test(p) && args.includes('.private')) return { stdout: `${isPrivate}\n`, failure: null, status: null };
       if (/^repos\/[^/]+\/[^/]+\/collaborators\/[^/]+\/permission$/.test(p)) {
         return permission === null ? okJson({ permission: null }) : okJson({ permission: permission === 'maintain' ? 'write' : permission, role_name: permission });
       }
@@ -1122,6 +1128,44 @@ test('AC16.2: a rules read GitHub refuses is could not be read with the status, 
   const cred = await blockOf(t, { fail: { 'installation/repositories': new claim.NoCredentialError(null, { text: 'GitHub refused the token for acme/widgets at 10:00 (401).' }) } });
   assert.strictEqual(cred.of(ID.reaches).state, 'unread');
   assert.strictEqual(cred.of(ID.permission).state, 'ok', 'the next line is still read');
+});
+
+const PLAN = { status: 403, error: 'gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)' };
+const PLAN_WORDS = 'the plan allows no rulesets on this repository';
+const PROTECTED_WORDS_TEST = 'the branch is protected and its rules need administration to read';
+const planFail = () => ({ [`repos/${TRY_SLUG}/rules/branches/main`]: PLAN, [`repos/${TRY_SLUG}/rules/branches/claims-registry`]: PLAN });
+
+test('#6619 AC1.1: the plan 403 on a private repository makes both may lines ok with the plan wording, and the block code 0', async (t) => {
+  const b = await blockOf(t, { fail: planFail() });
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'ok', text: PLAN_WORDS });
+  assert.deepStrictEqual(b.of(ID.claims), { name: ID.claims, state: 'ok', text: PLAN_WORDS });
+  const { lines, code } = check.blockLines(HUB_HEAD, b.entries);
+  assert.ok(lines.includes(okRow(ID.main, PLAN_WORDS)), lines.join('\n'));
+  assert.strictEqual(code, 0);
+});
+
+test('#6619 AC2.1: a 403 with any other message stays could not be read: GitHub answered HTTP 403, code 1', async (t) => {
+  const b = await blockOf(t, { fail: { [`repos/${TRY_SLUG}/rules/branches/main`]: 403 } });
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'unread', text: 'GitHub answered HTTP 403' });
+  const { lines, code } = check.blockLines(HUB_HEAD, b.entries);
+  assert.ok(lines.includes(`  ${ID.main.padEnd(38)}could not be read: GitHub answered HTTP 403`), lines.join('\n'));
+  assert.strictEqual(code, 1);
+});
+
+test('#6619 AC3.1: the plan 403 on a public repository is still a fault', async (t) => {
+  const b = await blockOf(t, { isPrivate: false, fail: planFail() });
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'unread', text: 'GitHub answered HTTP 403' });
+  assert.strictEqual(check.blockLines(HUB_HEAD, b.entries).code, 1);
+});
+
+test('#6619 the plan 403 with a visibility read that fails is could not be read with that read\'s status', async (t) => {
+  const b = await blockOf(t, { fail: { ...planFail(), [`repos/${TRY_SLUG}`]: 502 } });
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'unread', text: 'GitHub answered HTTP 502' });
+});
+
+test('#6619 the plan 403 on a branch that reads protected is not proven', async (t) => {
+  const b = await blockOf(t, { fail: planFail(), protectedBranches: ['main'] });
+  assert.deepStrictEqual(b.of(ID.main), { name: ID.main, state: 'not-proven', text: PROTECTED_WORDS_TEST });
 });
 
 test('a 404 branch read for claims-registry judges the rules alone', async (t) => {

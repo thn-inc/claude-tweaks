@@ -85,7 +85,7 @@ const PULLS_CALLS = {
   jobLog: 'read the output of a failing job', branchHead: 'read a branch head', deleteBranch: 'delete a branch', issueEvents: 'read the history of an issue',
   closingPull: 'find the pull request of a commit', pullDiff: 'read the diff of a pull request', proposeFileChange: 'write a file on a branch',
   comments: 'read the comments of an issue', postComment: 'comment on an issue', removeLabel: 'remove a label', reopenIssue: 'reopen an issue',
-  addLabel: 'add a label', permissionOf: 'read a commenter\'s permission',
+  addLabel: 'add a label', permissionOf: 'read a commenter\'s permission', planAllowsNoRules: 'read the repository',
 };
 // must and json only shape what a caller's call returned, lastClosed reads rows, isEngine and engineMatcher ask the client, and viewerLogin answers from the token file on the hub path.
 const PULLS_EXEMPT = ['must', 'json', 'lastClosed', 'isEngine', 'engineMatcher', 'viewerLogin'];
