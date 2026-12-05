@@ -127,10 +127,11 @@ function commandTokens(command) {
 }
 
 // #6627: report.json's `testRuns: { declared, uncoveredChecks }` from the
-// declaration's raw `testRuns` value (absent -> null, false -> false, anything
-// else -> true) and `checks.tests` (a command string = the check `tests`, or a
-// name -> command map). uncoveredChecks names each check whose command no
-// declared `run` starts, token-wise; [] unless declared is true.
+// validated `decl.testRuns` (null/undefined = absent -> declared null, false =
+// declined -> declared false, an object -> declared true) and `checks.tests`
+// (a command string = the check `tests`, or a name -> command map).
+// uncoveredChecks names each check whose command `matchCommand` (#6626)
+// finds no declared `run` for; [] unless declared is true.
 function testRunsFor(rawTestRuns, checksTests) {
   if (rawTestRuns === undefined || rawTestRuns === null) return { declared: null, uncoveredChecks: [] };
   if (rawTestRuns === false) return { declared: false, uncoveredChecks: [] };

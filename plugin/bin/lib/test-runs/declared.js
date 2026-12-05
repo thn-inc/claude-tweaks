@@ -12,12 +12,7 @@
 // leading prefix of an already-split invocation. Env-prefix and `cd x &&` stripping
 // stays the caller's job.
 
-const { readDeclaration, resolveScopePath, DECLARATION_PATH } = require('../verify/declaration');
-
-function splitWords(text) {
-  if (typeof text !== 'string') return [];
-  return text.trim().split(/\s+/).filter(Boolean);
-}
+const { readDeclaration, resolveScopePath, splitWords, DECLARATION_PATH } = require('../verify/declaration');
 
 function matchCommand(commands, words) {
   if (!Array.isArray(commands) || !Array.isArray(words) || words.length === 0) return null;

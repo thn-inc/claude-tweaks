@@ -41,17 +41,29 @@ function isPlainObject(v) { return typeof v === 'object' && v !== null && !Array
 function isSafeMapPath(p) {
   if (typeof p !== 'string' || p === '') return false;
   const rest = p.startsWith(`${GIT_COMMON_DIR_TOKEN}/`) ? p.slice(GIT_COMMON_DIR_TOKEN.length + 1) : p;
-  if (rest === '' || rest.includes(GIT_COMMON_DIR_TOKEN)) return false;
-  if (rest.startsWith('/') || rest.startsWith('\\') || /^[A-Za-z]:/.test(rest)) return false;
-  return !rest.split(/[\\/]/).includes('..');
+  return !rest.includes(GIT_COMMON_DIR_TOKEN) && isRelativeNoDotDot(rest);
 }
 
-// testRuns.commands[].from and testRuns.files (#6626): a non-empty relative
-// path (either separator, no drive letter) with no `..` segment.
+// The relative-path core shared by impact.map and testRuns: a non-empty path
+// (either separator, no drive letter) with no `..` segment.
 function isRelativeNoDotDot(p) {
   if (typeof p !== 'string' || p === '') return false;
   if (p.startsWith('/') || p.startsWith('\\') || /^[A-Za-z]:/.test(p)) return false;
   return !p.split(/[\\/]/).includes('..');
+}
+
+// testRuns.commands[].from and testRuns.files (#6626): that core, plus no
+// blank value and no surrounding whitespace. Kept out of the core so
+// impact.map acceptance does not change.
+function isTrimmedRelativePath(p) {
+  return isRelativeNoDotDot(p) && p.trim() !== '' && p === p.trim();
+}
+
+// The whitespace split every consumer of a testRuns `run` compares by: the
+// validator's duplicate check and the reader's matcher.
+function splitWords(text) {
+  if (typeof text !== 'string') return [];
+  return text.trim().split(/\s+/).filter(Boolean);
 }
 
 // `selfPath` (optional): the repo-relative path of the file actually read,
@@ -63,7 +75,7 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
     text = fsImpl.readFileSync(filePath, 'utf8');
   } catch (err) {
     if (err && err.code === 'ENOENT') return { ok: true, decl: null, missing: true };
-    return { ok: false, errors: [`verify-scope.json: could not read ${filePath}: ${err.message}`] };
+    return { ok: false, errors: [`verify-scope.json: could not read ${filePath}: ${err && err.message ? err.message : String(err)}`] };
   }
   let raw;
   try {
@@ -288,8 +300,8 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
   // `testRuns` breaks the release that first ships this validator, exactly as
   // for ci/concurrency; extend it with a new top-level key, or keep the new key
   // out of the committed declaration until no installed build older than the
-  // extension reads it (the removal condition for that window). `run` and
-  // `ignore` entries are compared as whitespace-split words by the reader.
+  // extension reads it (the removal condition for that window). `run` is
+  // compared as whitespace-split words (the duplicate check here, the matcher in the reader).
   let testRuns = null;
   if (raw.testRuns === false) {
     testRuns = false;
@@ -315,13 +327,13 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
           if (blank(cmd.run)) {
             errors.push(`${where}.run: must be a non-empty string`);
           } else {
-            const words = cmd.run.trim().split(/\s+/).join(' ');
+            const words = splitWords(cmd.run).join(' ');
             if (seenRuns.has(words)) errors.push(`${where}.run: duplicates commands[${seenRuns.get(words)}].run`);
             else seenRuns.set(words, i);
           }
           if (cmd.via !== undefined && blank(cmd.via)) errors.push(`${where}.via: must be a non-empty string when present`);
           if (cmd.picksFiles !== undefined && typeof cmd.picksFiles !== 'boolean') errors.push(`${where}.picksFiles: must be a boolean when present`);
-          if (cmd.from !== undefined && !isRelativeNoDotDot(cmd.from)) errors.push(`${where}.from: must be a relative folder with no .. segment`);
+          if (cmd.from !== undefined && !isTrimmedRelativePath(cmd.from)) errors.push(`${where}.from: must be a relative folder with no .. segment`);
           if (cmd.suite !== undefined && !declared.has(cmd.suite)) errors.push(`${where}.suite: unknown suite ${JSON.stringify(cmd.suite)} (declared: ${suites.join(', ') || 'none'})`);
           commands.push({
             run: cmd.run,
@@ -337,7 +349,7 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
       } else {
         if (blk.files.some(blank)) errors.push('testRuns.files: entries must be non-empty strings');
         for (const g of blk.files) {
-          if (!blank(g) && !isRelativeNoDotDot(g)) errors.push(`testRuns.files: entries must be relative globs with no .. segment, got ${JSON.stringify(g)}`);
+          if (!blank(g) && !isTrimmedRelativePath(g)) errors.push(`testRuns.files: entries must be relative globs with no .. segment, got ${JSON.stringify(g)}`);
         }
       }
       if (blk.workerEnv !== undefined) {
@@ -509,5 +521,5 @@ function scopeSelfPath(resolvedPath, toplevel) {
 module.exports = {
   readDeclaration, generatedExemption, resolveScopePath, scopeSelfPath, DECLARATION_PATH, DEFAULT_MAX_RETRIES, MAX_RETRIES_CEILING, DEFAULT_MAX_AGE_COMMITS, GIT_COMMON_DIR_TOKEN,
   DEFAULT_CI_WAIT_SECONDS, DEFAULT_CI_POLL_SECONDS, CONCURRENCY_KEYS,
-  TEST_RUNS_KEYS, TEST_RUNS_COMMAND_KEYS,
+  TEST_RUNS_KEYS, TEST_RUNS_COMMAND_KEYS, splitWords,
 };

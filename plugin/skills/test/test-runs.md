@@ -20,9 +20,9 @@ The `testRuns` key of `.claude-tweaks/verify-scope.json` (#6626) — how a repos
 
 ## Rules the validator enforces
 
-- Words: `run` and each `ignore` entry are trimmed, then split on runs of whitespace. There is no shell quoting and no env-prefix stripping inside the declaration; stripping `NAME=value` words and `cd x &&` from a call stays the caller's job.
+- Words: consumers compare a `run` as its trimmed text split on runs of whitespace (the validator's duplicate check and the reader's matcher both do); the validator only requires each `ignore` entry to be a non-blank string. There is no shell quoting and no env-prefix stripping inside the declaration; stripping `NAME=value` words and `cd x &&` from a call stays the caller's job.
 - Duplicates: two commands whose `run` splits to the same words are an error, so the longest match is always unique.
-- Paths: `from` and every `files` glob are non-empty relative paths — not absolute, no drive letter, no `..` segment. Whether `from` exists is not checked at parse.
+- Paths: `from` and every `files` glob are non-blank relative paths with no surrounding whitespace — not absolute, no drive letter, no `..` segment. Whether `from` exists is not checked at parse.
 - `workerEnv` entries are environment variable names; `suite` must name a suite declared under `checks.tests`.
 - Strict keys: an unknown key in `testRuns` or in a command is an error, and an invalid `testRuns` makes a `--scope` run of `verify.js` exit 2.
 
@@ -39,7 +39,7 @@ The `testRuns` key of `.claude-tweaks/verify-scope.json` (#6626) — how a repos
 - `{ status: 'no-declaration' }` — the declaration file is missing.
 - `{ status: 'absent' }` — the file has no `testRuns` key.
 - `{ status: 'declined' }` — `testRuns: false`.
-- `{ status: 'invalid', errors }` — any other read error, bad JSON, or validation errors.
+- `{ status: 'invalid', errors }` — any other read error, bad JSON, validation errors, or a missing, non-string or blank `root` (`test-runs: root must be a non-empty path`).
 - `{ status: 'declared', commands, files, workerEnv, ignore }`.
 
 `matchCommand(commands, words)` returns the entry whose `run` words are the longest whole-word leading match of an already-split call, or `null`; `splitWords(text)` is the split.

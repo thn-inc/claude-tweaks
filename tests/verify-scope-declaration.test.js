@@ -551,5 +551,8 @@ test('AC6.1: the latest release\'s scope selection picks the same suites with an
       assert.strictEqual(a.mode, b.mode, `${file}: mode differs`);
       assert.deepStrictEqual(a.suites, b.suites, `${file}: suites differ`);
     }
+    const sel = releaseSelectScope({ decl: withKey.decl, files: ['plugin/bin/verify.js'], stamp: STAMP });
+    assert.notStrictEqual(sel.mode, 'none', 'plugin/bin/verify.js selected no suites at all');
+    assert.ok(sel.suites.length > 0, 'plugin/bin/verify.js selected an empty suite list');
   });
 });

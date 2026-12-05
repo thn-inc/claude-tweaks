@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const os = require('node:os');
 const path = require('node:path');
 
 const { readTestRuns, splitWords, matchCommand } = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'test-runs', 'declared.js'));
@@ -71,12 +72,13 @@ test('AC5.2: it never throws', () => {
   const r = readTestRuns(ROOT, { fs: boom });
   assert.strictEqual(r.status, 'invalid');
   assert.ok(Array.isArray(r.errors) && r.errors.length === 1);
+  assert.ok(r.errors[0].includes('boom'), r.errors[0]);
   const noRoot = readTestRuns(undefined);
   assert.strictEqual(noRoot.status, 'invalid');
   assert.deepStrictEqual(noRoot.errors, ['test-runs: root must be a non-empty path']);
   assert.strictEqual(readTestRuns('').status, 'invalid');
-  assert.deepStrictEqual(readTestRuns(ROOT, null), readTestRuns(ROOT, undefined));
-  assert.strictEqual(readTestRuns(ROOT, null).status === 'declared', false);
+  const nowhere = path.join(os.tmpdir(), 'ct-test-runs-none-' + process.pid + '-' + Date.now());
+  assert.deepStrictEqual(readTestRuns(nowhere, null), { status: 'no-declaration' });
 });
 
 test('the absent, declined and declared outcomes', () => {

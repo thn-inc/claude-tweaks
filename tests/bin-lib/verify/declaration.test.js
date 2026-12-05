@@ -658,6 +658,20 @@ test('Review focus: duplicate run words, Windows paths, bare-string commands and
   has({ commands: [{ run: 'x' }] }, filesRequired);
   has({ commands: [{ run: 'x' }], files: [5] }, 'testRuns.files: entries must be non-empty strings');
   has({ commands: [{ run: 'x' }], files: [''] }, 'testRuns.files: entries must be non-empty strings');
+  has({ commands: [{ run: 'x' }], files: ['  '] }, 'testRuns.files: entries must be non-empty strings');
+  has({ commands: [{ run: 'x', suite: 5 }], files: ['a'] }, 'testRuns.commands[0].suite: unknown suite 5 (declared: api, web)');
+});
+
+test('whitespace-only or whitespace-padded from and files entries are rejected', () => {
+  const from = 'testRuns.commands[0].from: must be a relative folder with no .. segment';
+  for (const f of ['   ', ' a', 'a ']) {
+    assert.ok(trErrors({ commands: [{ run: 'x', from: f }], files: ['a'] }).includes(from), JSON.stringify(f));
+  }
+  const files = (g) => `testRuns.files: entries must be relative globs with no .. segment, got ${JSON.stringify(g)}`;
+  for (const g of [' a/**', 'a/** ']) {
+    assert.ok(trErrors({ commands: [{ run: 'x' }], files: [g] }).includes(files(g)), JSON.stringify(g));
+  }
+  assert.strictEqual(trRead({ commands: [{ run: 'x', from: 'apps/api' }], files: ['a/**'] }).ok, true);
 });
 
 test('a duplicate run is judged only against valid earlier runs, and a clean testRuns adds no errors', () => {
