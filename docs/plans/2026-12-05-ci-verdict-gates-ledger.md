@@ -9,3 +9,4 @@
 | 5 | build | SDD ruling (procedural) carried as audit, not staged: Apply projection-text residuals in the wrap-up PR body | observation | — |
 | 6 | build | SDD ruling — Accept local-run scanner granularity and the defines tag as documented limits: ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | open | — |
 | 7 | build | SDD ruling — Keep the {suite} placeholder in the pinned exit-3 AUTO log template: ratify or reverse at the Review Console (staged/sdd-ruling-2.md) | open | — |
+| 8 | build/skill | skill-prose-conformance-tests extension: a corpus paragraph scanner that requires an inline HTML-comment reason marker (tests/local-run-reasons-conformance.test.js, `<!-- local-run: {reason} -->`) must budget the markers against tests/skill-word-ratchet.test.js — the ratchet counts comment words, so 37 markers failed it at pre-review verify until offsetting trims landed (073c3c0) | observation | — |
