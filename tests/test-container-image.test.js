@@ -211,6 +211,16 @@ function assertPinned(text, docText) {
 
   if (!text.includes('arm64) gh_sha="${GH_SHA256_ARM64}"')) fail('the gh arm64 case arm does not use GH_SHA256_ARM64');
   if (!text.includes('amd64) gh_sha="${GH_SHA256_AMD64}"')) fail('the gh amd64 case arm does not use GH_SHA256_AMD64');
+  const jqVersion = docValue(docText, 'jq-version');
+  const jqArm = docValue(docText, 'jq-sha256-arm64');
+  const jqAmd = docValue(docText, 'jq-sha256-amd64');
+  if (!text.includes(`ARG JQ_VERSION=${jqVersion}\n`)) fail(`ARG JQ_VERSION is not ${jqVersion}`);
+  if (!text.includes(`ARG JQ_SHA256_ARM64=${jqArm}\n`)) fail('ARG JQ_SHA256_ARM64 differs from the doc');
+  if (!text.includes(`ARG JQ_SHA256_AMD64=${jqAmd}\n`)) fail('ARG JQ_SHA256_AMD64 differs from the doc');
+  if (!text.includes('jq-${JQ_VERSION}/jq-linux-${arch}')) fail('jq binary is not named for the image architecture');
+  if (!lines.some((l) => /\$\{jq_sha\}\s+\/tmp\/jq"\s*\|\s*sha256sum -c/.test(l))) fail('no sha256sum -c line for the jq binary');
+  if (!text.includes('arm64) jq_sha="${JQ_SHA256_ARM64}"')) fail('the jq arm64 case arm does not use JQ_SHA256_ARM64');
+  if (!text.includes('amd64) jq_sha="${JQ_SHA256_AMD64}"')) fail('the jq amd64 case arm does not use JQ_SHA256_AMD64');
   const users = [...text.matchAll(/^USER\s+(\S+)/gm)];
   if (!users.length || /^(root|0)(:|$)/.test(users[users.length - 1][1])) fail('the image does not end as a non-root USER');
 
@@ -310,6 +320,39 @@ test('a gh amd64 checksum differing from the doc fails', () => {
 test('a gh download with no sha256sum -c line fails', () => {
   const m = mutated((t) => t.split('\n').map((l) => (/gh\.tar\.gz/.test(l) ? l.replace(/sha256sum -c -?/, 'cat') : l)).join('\n'));
   assert.throws(() => assertPinned(m, DOC), /gh release archive/);
+});
+
+test('a jq version differing from the doc fails', () => {
+  assert.throws(() => assertPinned(mutated((t) => t.replace(/ARG JQ_VERSION=\S+/, 'ARG JQ_VERSION=1.0.0')), DOC), /JQ_VERSION/);
+});
+
+test('a jq arm64 checksum differing from the doc fails', () => {
+  assert.throws(() => assertPinned(mutated((t) => t.replace(/ARG JQ_SHA256_ARM64=[0-9a-f]{64}/, `ARG JQ_SHA256_ARM64=${'0'.repeat(64)}`)), DOC), /JQ_SHA256_ARM64/);
+});
+
+test('a jq amd64 checksum differing from the doc fails', () => {
+  assert.throws(() => assertPinned(mutated((t) => t.replace(/ARG JQ_SHA256_AMD64=[0-9a-f]{64}/, `ARG JQ_SHA256_AMD64=${'0'.repeat(64)}`)), DOC), /JQ_SHA256_AMD64/);
+});
+
+test('a jq download with no sha256sum -c line fails', () => {
+  const m = mutated((t) => t.split('\n').map((l) => (/\/tmp\/jq"/.test(l) && /sha256sum -c/.test(l) ? l.replace(/sha256sum -c -?/, 'cat') : l)).join('\n'));
+  assert.throws(() => assertPinned(m, DOC), /jq binary/);
+});
+
+test('a sha256sum -c against another file does not satisfy the jq check', () => {
+  const m = mutated((t) => t.replace('"${jq_sha}  /tmp/jq" | sha256sum -c -', '"${jq_sha}  /tmp/jq" | cat && sha256sum -c /etc/hostname'));
+  assert.throws(() => assertPinned(m, DOC), /jq binary/);
+});
+
+test('swapping the jq checksums between the architecture case arms fails', () => {
+  const m = mutated((t) => t.replace('arm64) jq_sha="${JQ_SHA256_ARM64}"', 'arm64) jq_sha="${JQ_SHA256_AMD64}"'));
+  assert.throws(() => assertPinned(m, DOC), /jq arm64 case arm/);
+  const n = mutated((t) => t.replace('amd64) jq_sha="${JQ_SHA256_AMD64}"', 'amd64) jq_sha="${JQ_SHA256_ARM64}"'));
+  assert.throws(() => assertPinned(n, DOC), /jq amd64 case arm/);
+});
+
+test('a jq download not keyed on the image architecture fails', () => {
+  assert.throws(() => assertPinned(mutated((t) => t.replace('jq-linux-${arch}', 'jq-linux-arm64')), DOC), /jq binary is not named/);
 });
 
 test('a gh download not keyed on the image architecture fails', () => {

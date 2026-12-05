@@ -68,8 +68,8 @@ Defined in `tools/test-container/Dockerfile`; `tests/test-container-image.test.j
 | Locale `en_US.UTF-8`, `LANG` set | A cause of the failures in the earlier `hub-worker:latest` image (#6606). |
 | git `2.56.1`, built from the upstream source archive (`mirrors.edge.kernel.org`) and checked against its sha256, installed under `/usr` (`/usr/bin/git`) | The version a current `ubuntu-24.04-arm` runner has (check (a) below). Debian's packaged git 2.39.5 is one cause of the failures in `hub-worker:latest` (#6606). The build tools are purged in the same layer. The build passes `NO_RUST=1`, `NO_TCLTK=1` and `NO_EXPAT=1` (git 2.56 builds Rust code by default and the image has no cargo), and `make strip` before `install` (the git layer fell from 150 MB to 38 MB). The prefix is `/usr`, not `/usr/local`: a test that gives its child an environment with no `PATH` (`tests/bin-lib/engine/claim.test.js`, through the engine's `workspace.js`) finds a program only in libc's default path (`/bin:/usr/bin`), where Ubuntu has git; at `/usr/local/bin` those tests failed with `ENOENT`, and so did the tests that ask git which worktrees are live. |
 | GitHub CLI `gh` `2.106.0`, from its release archive for the image's own architecture (`dpkg --print-architecture`), checked against a per-architecture sha256 | Every workflow that runs the tests gives them `GH_TOKEN`, and the tests call the real `gh` (`plugin/bin/lib/reconcile/preflight.js` reads a missing `gh` as `gh-absent`, a different path from the one CI takes). The version is the one the ARM runner has. |
-| GitHub CLI `gh` installed at `/usr/bin/gh` | Same reason as git's prefix: the Ubuntu runners have `gh` in `/usr/bin`, where a child with no `PATH` finds it. |
-| jq `1.7.1`, the upstream release binary for the image's own architecture, checked against a per-architecture sha256, at `/usr/bin/jq` (not the Debian package) | Debian bookworm's jq is 1.6, which lacks `--raw-output0`; `tests/issue-branch-tracking.test.js` runs the generated workflow step that uses it (three tests failed on 1.6). `ubuntu-24.04` has 1.7.1. |
+| GitHub CLI `gh` installed at `/usr/bin/gh` | Same reason as git's prefix: a child started with no `PATH` finds only `/bin:/usr/bin`. |
+| jq `1.7.1`, the upstream release binary for the image's own architecture, checked against a per-architecture sha256, at `/usr/bin/jq` (not the Debian package) | Debian bookworm's jq is 1.6, which lacks `--raw-output0`; `tests/issue-branch-tracking.test.js` runs the generated workflow step that uses it (three tests failed on 1.6); `--raw-output0` arrived in jq 1.7. 1.7.1 is the version Ubuntu 24.04 packages; it was not measured on the runner. The version and both checksums are pinned in the fixed-format block below. |
 | `git config --system --add safe.directory '*'` | A Linux runner reports the read-only mounted checkout as owned by another user (`ownership-runner: dubious` below), so git refuses it. On the Mac git did not refuse the same mount (`ownership-mac: ok`), which fits Docker Desktop mapping file ownership to the container's user; that mapping itself was not measured (see check (b)). The checkout's path differs per machine, so no fixed path can be named. |
 | Default `GIT_AUTHOR_*` and `GIT_COMMITTER_*` (`ci`, `ci@invalid.example`) | Several suites build git fixtures that commit, and a container has no git identity. These are defaults for local runs; the by-name values `run` passes override them. |
 | User `tester` (not root) | As root, the permission-denial tests skip (about 80 in #6606). |
@@ -130,7 +130,7 @@ Unchanged by this work: `test-impact-map.yml` still runs the whole suite on x86 
 
 - **Process groups.** The entry's stop kills the runner's process group. A process a test starts in its own process group survives that kill, and in a long-lived container it would outlive the run. In `run`'s throwaway container this does not matter: the container ends with its init process. Such processes are also not counted in `cpu_s`.
 - **No x86 Linux run before a merge.** Once the shards are on ARM, Linux on x86 has no run before a merge; `test-impact-map.yml` still runs the suite there on every push to main, so a difference shows after the merge, not before.
-- **The amd64 `gh` path is unrun.** The Dockerfile pins `gh`'s amd64 archive by checksum (the value in `gh-sha256-amd64`), but no build here took that path: every image build so far ran on arm64 (the Mac and the ARM runner). The arm64 path ran, and its checksum matched.
+- **The amd64 `gh` and `jq` paths are unrun.** The Dockerfile pins `gh`'s amd64 archive and `jq`'s amd64 binary by checksum (the values in `gh-sha256-amd64` and `jq-sha256-amd64`), but no build here took that path: every image build so far ran on arm64 (the Mac and the ARM runner). The arm64 path ran, and its checksum matched.
 - **Stray files change the hash** (above), so a `.DS_Store` in `tools/test-container/` means an unneeded image build.
 - **Image size.** About 555 MB; it was not trimmed further.
 - **The runner's Node differs from the image's.** The runner has Node 22 (`runner-node` below) and only runs `tools/test-container.js`; the tests run on the image's Node 20.
@@ -323,6 +323,9 @@ git-sha256: f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
 gh-version: 2.106.0
 gh-sha256-arm64: 5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67
 gh-sha256-amd64: a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
+jq-version: 1.7.1
+jq-sha256-arm64: 4dd2d8a0661df0b22f1bb9a1f9830f06b6f3b8f7d91211a1ef5d7c4f06a8b4a5
+jq-sha256-amd64: 5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
 ownership-mac: ok
 ownership-runner: dubious
 stdin-eof: client-kill ok, parent-kill ok
