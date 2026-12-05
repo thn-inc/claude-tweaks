@@ -1921,6 +1921,7 @@ test('runnerChildEnv returns the runner\'s child env', () => {
     CT_TEST_SUITE_SLOT_HELD: '1',
     CT_HOOKS_REPO_INFO_STORE: path.join(runRoot, 'repo-info-cache.json'),
     CT_FACTORY_POLICY_FILE: path.join(runRoot, 'factory-policy.absent.yml'),
+    CT_GH_CACHE_DIR: 'off',
   };
   assert.deepStrictEqual(runnerChildEnv(env, { runRoot, templateDir: '/tpl' }), { ...common, GIT_TEMPLATE_DIR: '/tpl' });
   // No template: the inherited GIT_TEMPLATE_DIR passes through untouched, as the runner always did.

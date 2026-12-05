@@ -1,0 +1,99 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { scratchDir } = require('../../helpers/tmp-dir');
+const {
+  GH_CACHE_DIR_ENV, MAX_ENTRIES, cacheDir, readEntry, writeEntry, repoKey,
+} = require('../../../plugin/bin/lib/gh-cache/store');
+
+const home = () => path.join(path.sep, 'home', 'u');
+
+test('cacheDir: an absolute override is the dir', () => {
+  const abs = path.resolve(path.sep, 'tmp', 'ghc');
+  assert.equal(cacheDir({ env: { [GH_CACHE_DIR_ENV]: abs }, homeDir: home }), abs);
+});
+
+test('cacheDir: a relative override (off) switches the cache off', () => {
+  assert.equal(cacheDir({ env: { CT_GH_CACHE_DIR: 'off' }, homeDir: home }), null);
+  assert.equal(cacheDir({ env: { CT_GH_CACHE_DIR: 'rel/dir' }, homeDir: home }), null);
+});
+
+test('cacheDir: empty and unset read as the per-user default', () => {
+  const want = path.join(home(), '.claude-tweaks', 'gh-cache');
+  assert.equal(cacheDir({ env: { CT_GH_CACHE_DIR: '' }, homeDir: home }), want);
+  assert.equal(cacheDir({ env: {}, homeDir: home }), want);
+});
+
+test('writeEntry then readEntry round-trips; a missing entry reads null', () => {
+  const dir = scratchDir('ct-ghc-store-');
+  assert.equal(readEntry(dir, 'conditional', 'k'), null);
+  assert.equal(writeEntry(dir, 'conditional', 'k', { etag: 'e', body: 'b', storedAt: 1 }), true);
+  assert.deepEqual(readEntry(dir, 'conditional', 'k'), { etag: 'e', body: 'b', storedAt: 1 });
+  assert.equal(readEntry(dir, 'conditional', 'other'), null);
+});
+
+test('writeEntry into an unwritable dir returns false without throwing (Review Focus 4)', () => {
+  const root = scratchDir('ct-ghc-store-');
+  const file = path.join(root, 'a-file');
+  fs.writeFileSync(file, 'x');
+  // A dir path under a regular file can never be created.
+  assert.equal(writeEntry(path.join(file, 'cache'), 'conditional', 'k', { etag: 'e' }), false);
+});
+
+test('writeEntry prunes the kind directory to the newest maxEntries, oldest mtime first', () => {
+  const dir = scratchDir('ct-ghc-store-');
+  for (let i = 0; i < 5; i++) {
+    assert.equal(writeEntry(dir, 'conditional', `k${i}`, { i }, { maxEntries: 3 }), true);
+    const files = fs.readdirSync(path.join(dir, 'conditional'));
+    // Distinct mtimes, ascending with i, so the eviction order is deterministic.
+    for (const f of files) {
+      const p = path.join(dir, 'conditional', f);
+      const v = JSON.parse(fs.readFileSync(p, 'utf8'));
+      const t = new Date(Date.UTC(2026, 0, 1, 0, 0, v.i));
+      fs.utimesSync(p, t, t);
+    }
+  }
+  assert.equal(fs.readdirSync(path.join(dir, 'conditional')).length, 3);
+  assert.equal(readEntry(dir, 'conditional', 'k0'), null);
+  assert.equal(readEntry(dir, 'conditional', 'k1'), null);
+  assert.deepEqual(readEntry(dir, 'conditional', 'k4'), { i: 4 });
+  assert.deepEqual(readEntry(dir, 'conditional', 'k2'), { i: 2 });
+});
+
+test('MAX_ENTRIES carries the production caps', () => {
+  assert.deepEqual(MAX_ENTRIES, { conditional: 1000, identity: 200 });
+});
+
+test('repoKey: an explicit repo keys on host/owner/name, lower-cased, github.com by default', () => {
+  assert.equal(repoKey({ repo: 'o/r', env: {} }), 'github.com/o/r');
+  assert.equal(repoKey({ repo: 'GHE.example.com/O/R', env: {} }), 'ghe.example.com/o/r');
+  assert.equal(repoKey({ repo: 'nope', env: {} }), null);
+});
+
+test('repoKey: an explicit repo under GH_REPO still keys on repo', () => {
+  assert.equal(repoKey({ repo: 'o/r', env: { GH_REPO: 'other/repo' } }), 'github.com/o/r');
+});
+
+function gitRepo(origin) {
+  const dir = scratchDir('ct-ghc-repo-');
+  execFileSync('git', ['init', '-q', dir], { stdio: 'ignore' });
+  if (origin) execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', origin], { stdio: 'ignore' });
+  return dir;
+}
+
+test('repoKey: a cwd keys on its origin', () => {
+  const cwd = gitRepo('https://github.com/Own/Name.git');
+  assert.equal(repoKey({ cwd, env: process.env }), 'github.com/own/name');
+});
+
+test('repoKey: a cwd with no origin is null', () => {
+  assert.equal(repoKey({ cwd: gitRepo(null), env: process.env }), null);
+});
+
+test('repoKey: a cwd with an origin under GH_REPO is null (gh addresses GH_REPO there)', () => {
+  const cwd = gitRepo('https://github.com/own/name.git');
+  assert.equal(repoKey({ cwd, env: { ...process.env, GH_REPO: 'other/repo' } }), null);
+});
