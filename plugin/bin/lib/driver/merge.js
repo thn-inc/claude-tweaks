@@ -24,7 +24,9 @@ const {
 } = require('./events');
 const { reduceDetail, canonicalWorktreePath, apiTarget } = require('./settle');
 const { confirmFromFile } = require('../dispatch/merge-verdict');
-const { classifyRollup, normalizeEntry, HEAD_RUN_FIELDS, headCommittedAtArgs } = require('../pr-checks/classify');
+const { classifyRollup, normalizeEntry, headCommittedAtArgs } = require('../pr-checks/classify');
+const { conditionalGetter } = require('../gh-cache/conditional-get');
+const { splitRepo, readPullRest, readRollupRest, readHeadRunsRest } = require('../gh-cache/pr-state');
 const { ensureLabelPayload } = require('../issues/labels');
 const { LABELS } = require('../issues/record-vocabulary');
 const { widenings } = require('../express/eligibility');
@@ -561,7 +563,7 @@ function markReady(s) {
 
 // `createdAt` bounds the PR-event settle window's start (#3468); a read without it is still usable: the
 // window stays pending (classify.js fails closed on an unparseable anchor), it is never a stop.
-const GATE_FIELDS = 'state,mergeStateStatus,mergeable,headRefOid,statusCheckRollup,createdAt';
+// The gate's own read (gateReads) is REST through the conditional cache (#6658), in these fields' shape.
 // `mergeable` rides on the re-read too (AC6: conflicting "on any read"), beyond the prose's three fields.
 const REREAD_FIELDS = 'state,mergeStateStatus,mergeable,headRefOid';
 // The ready-run.js states classify reads; `read-failed`, and any state not named here, is a read failure.
@@ -595,22 +597,47 @@ function parseJson(raw) {
 // is a stop with `word` (the caller's: the gate's state-read-failed, the watch's own), never a guess.
 // It never writes `s.lastRead`: the caller does, once its own guards pass, so a caller comparing
 // a new read against the previous one still sees the previous one.
+//
+// The state, the rollup and the head runs are REST reads through one conditional getter per run (#6658),
+// so a poll whose answers did not change costs a free 304. The run's cwd is not the record's repository,
+// so the readers get `ctx.repo` and the runner adds `--hostname` for a host-qualified one.
+function ghRest(s) {
+  if (s.ghRest) return s.ghRest;
+  const { ctx, deps } = s;
+  const { host } = splitRepo(ctx.repo);
+  const run = host ? (args) => deps.gh([args[0], '--hostname', host, ...args.slice(1)]) : (args) => deps.gh(args);
+  const getter = deps.ghCache || conditionalGetter({ cwd: ctx.mainCheckout, env: deps.env, repo: ctx.repo });
+  s.ghRest = { getter, run, repo: ctx.repo };
+  return s.ghRest;
+}
+
 function gateReads(s, word) {
   const { ctx, deps } = s;
   const fail = (detail) => ({ stop: word, detail });
   let read;
   try {
-    read = parseJson(deps.gh(['pr', 'view', String(ctx.pr), '--repo', ctx.repo, '--json', GATE_FIELDS]));
+    const pull = readPullRest({ ...ghRest(s), pr: ctx.pr });
+    read = {
+      state: pull.state, mergeStateStatus: pull.mergeStateStatus, mergeable: pull.mergeable,
+      headRefOid: pull.headRefOid, statusCheckRollup: null, createdAt: pull.createdAt,
+    };
   } catch (err) {
     return fail(`state read failed: ${errorText(err)}`);
   }
-  if (!hasStrings(read, ['state', 'mergeStateStatus', 'mergeable', 'headRefOid']) || !Array.isArray(read.statusCheckRollup)) {
-    return fail('state read returned an unusable shape');
-  }
+  if (!hasStrings(read, ['state', 'mergeStateStatus', 'mergeable', 'headRefOid'])) return fail('state read returned an unusable shape');
+  // The rollup is read only once the pull has not already decided the gate, so a PR that is shut, moved
+  // or conflicting costs the one read; `statusCheckRollup` is null on that early return, which no
+  // caller reads (each stops or re-enters on state, head or conflict first).
   if (read.state !== 'OPEN' || read.headRefOid !== ctx.head || isConflicting(read)) return { read, runs: null, ready: null };
+  try {
+    read.statusCheckRollup = readRollupRest({ ...ghRest(s), sha: read.headRefOid });
+  } catch (err) {
+    return fail(`state read failed: ${errorText(err)}`);
+  }
+  if (!Array.isArray(read.statusCheckRollup)) return fail('state read returned an unusable shape');
   let runs;
   try {
-    runs = parseJson(deps.gh(['run', 'list', '--repo', ctx.repo, '--commit', read.headRefOid, '--limit', '100', '--json', HEAD_RUN_FIELDS]));
+    runs = readHeadRunsRest({ ...ghRest(s), sha: read.headRefOid });
   } catch (err) {
     return fail(`head-runs read failed: ${errorText(err)}`);
   }

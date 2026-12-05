@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { scratchDir } = require('../../helpers/tmp-dir');
 const { isolateGhCache } = require('../../helpers/gh-cache');
 const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
-const { readPullRest, readRollupRest, readHeadRunsRest } = require('../../../plugin/bin/lib/gh-cache/pr-state');
+const { splitRepo, readPullRest, readRollupRest, readHeadRunsRest } = require('../../../plugin/bin/lib/gh-cache/pr-state');
 const { HEAD_RUN_FIELDS, classifyRollup } = require('../../../plugin/bin/lib/pr-checks/classify');
 
 // No reader here may reach the machine cache, whoever launches the file.
@@ -249,5 +249,43 @@ test('with the cache on, a second read sends If-None-Match on every REST read an
     assert.deepEqual(second, first);
     assert.equal(calls.length, 8);
     for (const a of calls.slice(4)) assert.deepEqual(a.slice(2, 4), ['-H', `If-None-Match: W/"${a[4]}"`]);
+  }
+});
+
+// ---- an explicit repo (#6658): the driver's cwd is not the record's repository ----
+
+test('splitRepo parses owner/name and HOST/owner/name and rejects anything else', () => {
+  assert.deepEqual(splitRepo('o/r'), { host: null, owner: 'o', name: 'r' });
+  assert.deepEqual(splitRepo('ghe.example.com:8443/o/r.x'), { host: 'ghe.example.com:8443', owner: 'o', name: 'r.x' });
+  for (const bad of ['', 'o', 'a/b/c/d', 'o/r r', 'o/r;x', 'h@st/o/r', 'h:x/o/r', '/o/r', 'o//r', null, 7, undefined]) {
+    assert.throws(() => splitRepo(bad), /not an owner\/name/, String(bad));
+  }
+});
+
+for (const [label, repo] of [['owner/name', 'o/r'], ['HOST/owner/name', 'ghe.example.com/o/r']]) {
+  test(`an explicit ${label} names the repository literally in every path, and never the host`, () => {
+    const f = FIXTURES.finished;
+    const paths = [];
+    const run = (args) => { paths.push(args[1]); return '{"workflow_runs":[],"check_runs":[],"statuses":[],"total_count":0}'; };
+    const getter = plainGetter();
+    try { readPullRest({ getter, run, pr: f.pr, repo }); } catch { /* the stub body is not a pull; the path is what is asserted */ }
+    readRollupRest({ getter, run, sha: f.head, repo });
+    readHeadRunsRest({ getter, run, sha: f.head, repo });
+    assert.deepEqual(paths, [
+      `repos/o/r/pulls/${f.pr}`,
+      `repos/o/r/commits/${f.head}/check-runs?per_page=100`,
+      `repos/o/r/commits/${f.head}/status?per_page=100`,
+      `repos/o/r/actions/runs?head_sha=${f.head}&per_page=100`,
+    ]);
+  });
+}
+
+test('a rejected repo string throws before any call', () => {
+  const f = FIXTURES.finished;
+  const run = () => { throw new Error('must not be called'); };
+  for (const repo of ['o/r;x', 'a/b/c/d', 'o']) {
+    assert.throws(() => readPullRest({ getter: plainGetter(), run, pr: f.pr, repo }), /not an owner\/name/);
+    assert.throws(() => readRollupRest({ getter: plainGetter(), run, sha: f.head, repo }), /not an owner\/name/);
+    assert.throws(() => readHeadRunsRest({ getter: plainGetter(), run, sha: f.head, repo }), /not an owner\/name/);
   }
 });

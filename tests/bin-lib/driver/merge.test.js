@@ -5,6 +5,7 @@
 // loudly. Later tasks append their happy-path replies to defaultMergeScript and add over.* knobs.
 const test = require('node:test');
 const assert = require('node:assert');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -26,7 +27,8 @@ const { realDeps } = require(path.join(LIB, 'driver', 'run'));
 const { MODEL_POLICY_KEYS, roleModel } = require(path.join(LIB, 'driver', 'launch.js'));
 const { DRIVER_ROLE_PROFILES } = require(path.join(LIB, 'driver', 'roles.js'));
 const { PROFILES } = require(path.join(LIB, 'model-profiles', 'profiles.js'));
-const { HEAD_RUN_FIELDS } = require(path.join(LIB, 'pr-checks', 'classify'));
+const { conditionalGetter } = require(path.join(LIB, 'gh-cache', 'conditional-get'));
+const { isolateGhCache } = require('../../helpers/gh-cache');
 const { resolvePolicyKeys } = require(path.join(LIB, 'policy-schema.js'));
 
 const MAIN_NOW = new Date(2026, 10, 13, 9, 0, 0);
@@ -37,6 +39,11 @@ function verdictLine(verdict) {
   const [step, ...rest] = marker.split(': ');
   return formatEntry({ status: 'AUTO', now: MAIN_NOW, step, text: rest.join(': '), reversibility: 'high' });
 }
+
+// No merge read here may reach the machine cache, whoever launches the file.
+let restoreGhCache = null;
+test.before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
+test.after(() => { if (restoreGhCache) restoreGhCache(); });
 
 const roots = [];
 test.after(() => { for (const r of roots) fs.rmSync(r, { recursive: true, force: true }); });
@@ -84,8 +91,28 @@ function modelReply(value) {
   return { code: 0, result: { 'integration-model': { value, source: 'run-config' } }, invalidRaw: new Map(), degrades: new Map() };
 }
 
-// The gate's two pr view field sets: the first read and the `wait` row's re-read.
-const GATE_FIELDS = 'state,mergeStateStatus,mergeable,headRefOid,statusCheckRollup,createdAt';
+// The gate's first read is REST (#6658): the pull, then its check runs and commit statuses, then the head's
+// workflow runs. The `wait` row's re-read stays a `gh pr view` of REREAD_FIELDS.
+const PULL_PATH = 'repos/o/r/pulls/9';
+const sha40 = (sha) => `${sha}`;
+const checkRunsPath = (sha) => `repos/o/r/commits/${sha}/check-runs?per_page=100`;
+const statusPath = (sha) => `repos/o/r/commits/${sha}/status?per_page=100`;
+const runsPath = (sha) => `repos/o/r/actions/runs?head_sha=${sha}&per_page=100`;
+const CHECK_RUNS_PATH = checkRunsPath(sha40('a'.repeat(40)));
+const STATUS_PATH = statusPath('a'.repeat(40));
+const RUNS_PATH = runsPath('a'.repeat(40));
+// The remote branch delete: the one `gh api` call that is not a gate read.
+const isApiDelete = (c) => isGh('api')(c) && c.args[1] === '-X' && c.args[2] === 'DELETE';
+const apiPathOf = (c) => (c.kind === 'gh' && c.args[0] === 'api' ? c.args.find((a) => /^repos\//.test(a)) : undefined);
+// Which gate read a `gh api` call is, whatever head sha it names.
+const restKind = (c) => {
+  const p = apiPathOf(c);
+  if (/^repos\/[^/]+\/[^/]+\/pulls\/9$/.test(p || '')) return 'pull';
+  if (/^repos\/[^/]+\/[^/]+\/commits\/[0-9a-f]{40}\/check-runs\?per_page=100$/.test(p || '')) return 'checks';
+  if (/^repos\/[^/]+\/[^/]+\/commits\/[0-9a-f]{40}\/status\?per_page=100$/.test(p || '')) return 'status';
+  if (/^repos\/[^/]+\/[^/]+\/actions\/runs\?head_sha=[0-9a-f]{40}&per_page=100$/.test(p || '')) return 'runs';
+  return null;
+};
 const REREAD_FIELDS = 'state,mergeStateStatus,mergeable,headRefOid';
 const GREEN_CHECK = { __typename: 'CheckRun', name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'u' };
 // #3468: an ordinary green PR carries a pull_request run, so the settle window never applies to it.
@@ -111,6 +138,33 @@ const isGit = (...words) => (c) => c.kind === 'git' && words.every((w, i) => c.a
 // `git worktree list --porcelain` as the post-merge teardown reads it: the main checkout plus the record's worktree.
 const worktreeListing = (f) => `worktree ${f.main}\nHEAD ${'1'.repeat(40)}\nbranch refs/heads/main\n\n`
   + `worktree ${f.worktree}\nHEAD ${'2'.repeat(40)}\nbranch refs/heads/drive-7\nlocked\n`;
+// The gate's REST answers (#6658), rendered from the same knobs the GraphQL-shaped replies used: a pull
+// from the prState object, its rollup as check-runs and commit statuses, the runs knob as workflow runs.
+const lower = (v) => (typeof v === 'string' ? v.toLowerCase() : v);
+function restPull(v) {
+  return {
+    state: v.state === 'OPEN' ? 'open' : 'closed',
+    merged: v.state === 'MERGED',
+    mergeable: v.mergeable === 'MERGEABLE' ? true : v.mergeable === 'CONFLICTING' ? false : null,
+    mergeable_state: lower(v.mergeStateStatus),
+    head: { sha: v.headRefOid },
+    base: { ref: 'main' },
+    created_at: v.createdAt,
+    draft: false,
+  };
+}
+const restCheckRuns = (rollup) => (rollup || []).filter((e) => e.__typename === 'CheckRun').map((e) => ({
+  name: e.name, status: lower(e.status), conclusion: lower(e.conclusion) || null, details_url: e.detailsUrl,
+  started_at: e.startedAt || null, completed_at: e.completedAt || null,
+}));
+const restStatuses = (rollup) => (rollup || []).filter((e) => !e.__typename && e.context).map((e) => ({
+  context: e.context, state: lower(e.state), target_url: e.targetUrl,
+}));
+const restRuns = (runs) => ({ workflow_runs: runs.map((r, i) => ({
+  id: r.databaseId === undefined ? i + 1 : r.databaseId, name: r.name, status: r.status, conclusion: r.conclusion || null,
+  html_url: r.url, run_started_at: r.startedAt, event: r.event, created_at: r.createdAt,
+})) });
+
 // A knob may be a function (evaluated per call, so a test can script a sequence with seq()).
 const knob = (v) => (typeof v === 'function' ? v() : v);
 // An object is merged over the default reply; a string is the raw stdout; an Error throws.
@@ -122,6 +176,7 @@ function jsonReply(v, dflt) {
 
 // Replies for every call the entry makes on the happy path. Later tasks append theirs here.
 function defaultMergeScript(over, files, logs, applied) {
+  const restState = { cur: null };
   return [
     [isGh('issue', 'view'), () => {
       // Read per call, so seq() can script the entry read and the pre-merge read apart.
@@ -178,16 +233,33 @@ function defaultMergeScript(over, files, logs, applied) {
       return '';
     }],
     [(c) => c.kind === 'lstatType', (c) => realLstat(c.args[0])],
-    [(c) => isGh('pr', 'view')(c) && c.args.includes(GATE_FIELDS), () => jsonReply(knob(over.prState), {
-      state: 'OPEN', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', headRefOid: CTX.head, statusCheckRollup: [GREEN_CHECK],
-    })],
+    // One gate read is several REST calls: the pull evaluates the prState knob once and the rollup reads
+    // that same answer, so a seq() knob advances once per gate read as it did for the one pr view call.
+    [(c) => restKind(c) === 'pull', () => {
+      const v = knob(over.prState);
+      if (v instanceof Error) throw v;
+      if (typeof v === 'string') { restState.cur = null; return v; }
+      restState.cur = {
+        state: 'OPEN', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', headRefOid: CTX.head, statusCheckRollup: [GREEN_CHECK], ...(v || {}),
+      };
+      return JSON.stringify(restPull(restState.cur));
+    }],
+    [(c) => restKind(c) === 'checks', () => {
+      const rollup = restState.cur && restState.cur.statusCheckRollup;
+      // A null rollup is a check-runs answer the reader cannot use, as a gate read the old shape check refused.
+      return JSON.stringify(rollup === null ? { total_count: 0, check_runs: null } : { total_count: restCheckRuns(rollup).length, check_runs: restCheckRuns(rollup) });
+    }],
+    [(c) => restKind(c) === 'status', () => {
+      const rollup = (restState.cur && restState.cur.statusCheckRollup) || [];
+      return JSON.stringify({ total_count: restStatuses(rollup).length, statuses: restStatuses(rollup) });
+    }],
     [(c) => isGh('pr', 'view')(c) && c.args.includes(REREAD_FIELDS), () => jsonReply(knob(over.reread), {
       state: 'OPEN', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', headRefOid: CTX.head,
     })],
-    [isGh('run', 'list'), () => {
+    [(c) => restKind(c) === 'runs', () => {
       const runs = knob(over.runs);
       if (runs instanceof Error) throw runs;
-      return typeof runs === 'string' ? runs : JSON.stringify(runs === undefined ? [GREEN_RUN] : runs);
+      return typeof runs === 'string' ? runs : JSON.stringify(restRuns(runs === undefined ? [GREEN_RUN] : runs));
     }],
     [isNode('ready-run.js'), () => {
       const rr = knob(over.readyRun);
@@ -345,6 +417,9 @@ function mergeHarness(over = {}) {
     now: () => { clock.t += 1; return clock.t; },
     sleep: async (ms) => { clock.t += ms; },
     env: { HARNESS: '1' },
+    // The gate's REST reads go through a getter; a plain one sends one `gh api <path>` per read and never
+    // touches the machine cache. A test of the cache itself passes its own as deps.ghCache.
+    ghCache: conditionalGetter({ repo: 'o/r', env: {}, dir: null }),
     ...(over.deps || {}),
   };
   for (const k of Object.keys(deps)) if (deps[k] === undefined) delete deps[k];
@@ -604,7 +679,7 @@ test('AC8.1: a throwing merge-verification resolver runs as wait: state reads be
   assert.equal(merges.length, 1);
   assert.ok(!merges[0].args.includes('--auto'), 'the wait row merges immediately, never arms');
   const first = h.calls.indexOf(merges[0]);
-  const reads = h.calls.filter((c) => isGh('pr', 'view')(c) && (c.args.includes(GATE_FIELDS) || c.args.includes(REREAD_FIELDS)));
+  const reads = h.calls.filter((c) => restKind(c) === 'pull' || (isGh('pr', 'view')(c) && c.args.includes(REREAD_FIELDS)));
   assert.equal(reads.length, 2, 'the gate read and the wait row re-read');
   assert.ok(reads.every((c) => h.calls.indexOf(c) < first), 'both state reads precede the merge call');
 });
@@ -735,9 +810,9 @@ test('AC4.1: the tail runs closing links, compose, the isDraft read, gh pr ready
   const r = await merge(CTX, h.deps);
   assert.equal(r.outcome, 'merged');
   const seq = beforePostMerge(h.calls.slice(h.calls.findIndex((c) => c.kind === 'judgments') + 1)).map((c) => (
-    c.kind === 'node' ? base(c.args[0]) : c.kind === 'gh' ? `gh ${c.args.slice(0, 2).join(' ')}` : c.kind));
+    c.kind === 'node' ? base(c.args[0]) : restKind(c) ? `gh api ${restKind(c)}` : c.kind === 'gh' ? `gh ${c.args.slice(0, 2).join(' ')}` : c.kind));
   assert.deepEqual(seq, ['closing-links.js', 'compose-subject.js', 'readFile', 'gh pr view', 'gh pr ready', 'log-decision.js',
-    'gh pr view', 'gh run list', 'ready-run.js', 'accept-park.js', 'accept-park.js', 'gh issue view', 'ghCreate', 'gh pr view']);
+    'gh api pull', 'gh api checks', 'gh api status', 'gh api runs', 'ready-run.js', 'accept-park.js', 'accept-park.js', 'gh issue view', 'ghCreate', 'gh pr view']);
   const cl = nodeCalls(h, 'closing-links.js')[0];
   assert.deepEqual(cl.args.slice(1), ['--run', CTX.runDir, '--mode', 'pre-merge']);
   assert.equal(cl.cwd, CTX.mainCheckout);
@@ -935,7 +1010,7 @@ test('mark ready: compose precedes ready, and a failed log write never stops the
 
 // ---- Task 3: the merge-verification gate, Red path, Conflict path ----
 
-const isGateRead = (c) => isGh('pr', 'view')(c) && c.args.includes(GATE_FIELDS);
+const isGateRead = (c) => restKind(c) === 'pull';
 const isReread = (c) => isGh('pr', 'view')(c) && c.args.includes(REREAD_FIELDS);
 const isUndo = (c) => isReadyCall(c) && c.args.includes('--undo');
 const isParkCall = (c) => ['label', 'issue'].includes(c.args[0]) && ['list', 'create', 'edit', 'comment'].includes(c.args[1]);
@@ -952,7 +1027,7 @@ const modeOf = (h) => {
   if (!m.length) return null;
   return m[m.length - 1].args.includes('--auto') ? 'auto' : 'immediate';
 };
-const shortOf = (c) => (c.kind === 'node' ? base(c.args[0]) : c.kind === 'gh' ? `gh ${c.args.slice(0, 2).join(' ')}` : c.kind);
+const shortOf = (c) => (c.kind === 'node' ? base(c.args[0]) : restKind(c) ? `gh api ${restKind(c)}` : c.kind === 'gh' ? `gh ${c.args.slice(0, 2).join(' ')}` : c.kind);
 // Calls after the first match, up to the post-merge sequence (which the Task 6 tests below read in full via afterAll).
 const beforePostMerge = (calls) => {
   const pm = calls.findIndex(isNode('post-merge-run.js'));
@@ -971,16 +1046,15 @@ test('AC4.2: the gate reads state, the head runs and ready-run, each as specifie
   await merge(CTX, h.deps);
   assert.equal(modeOf(h), 'auto');
   const g = h.calls.findIndex(isGateRead);
-  assert.deepEqual(h.calls[g].args, ['pr', 'view', '9', '--repo', 'o/r', '--json', GATE_FIELDS]);
-  assert.deepEqual(h.calls[g + 1].args,
-    ['run', 'list', '--repo', 'o/r', '--commit', CTX.head, '--limit', '100', '--json', HEAD_RUN_FIELDS]);
-  const rr = h.calls[g + 2];
+  assert.deepEqual(h.calls.slice(g, g + 4).map((c) => c.args),
+    [['api', PULL_PATH], ['api', CHECK_RUNS_PATH], ['api', STATUS_PATH], ['api', RUNS_PATH]]);
+  const rr = h.calls[g + 4];
   assert.equal(base(rr.args[0]), 'ready-run.js');
   assert.deepEqual(rr.args.slice(1), ['--pr', '9', '--sha', CTX.head]);
   assert.equal(rr.cwd, CTX.mainCheckout);
   assert.equal(rr.timeout, 120000);
   assert.deepEqual(rr.env, { HARNESS: '1' });
-  assert.deepEqual(beforePostMerge(h.calls.slice(g + 3)).map(shortOf), ['accept-park.js', 'accept-park.js', 'gh issue view', 'ghCreate', 'gh pr view'],
+  assert.deepEqual(beforePostMerge(h.calls.slice(g + 5)).map(shortOf), ['accept-park.js', 'accept-park.js', 'gh issue view', 'ghCreate', 'gh pr view'],
     'then the local acceptance park check (Step 2.9), the pre-merge label read, the merge call and the confirmation read');
   assert.deepEqual(h.events.filter((e) => e.step === 'merge-gate').map((e) => e.status), ['ok']);
   assert.match(h.events.find((e) => e.step === 'merge-gate').detail, /green/);
@@ -1044,7 +1118,6 @@ test('AC5.1–AC5.6: red, draft-skip and read failures never merge', async () =>
     ['state read unparseable', { prState: 'not json' }],
     ['state read without a rollup list', { prState: { statusCheckRollup: null } }],
     ['state read without headRefOid', { prState: { headRefOid: null } }],
-    ['state read without mergeable', { prState: { mergeable: 7 } }],
     ['run list throws', { runs: new Error('HTTP 502') }],
     ['run list not an array', { runs: '{"runs":[]}' }],
     ['run list unparseable', { runs: 'nope' }],
@@ -1192,8 +1265,8 @@ test('AC9.2: a head change between the first read and the re-read re-enters once
   assert.equal(nodeCalls(h, 'compose-subject.js').length, 2, 'initial before ready, and the re-entry');
   // The re-entry recomposes only after its own first read's guards pass, before the handoff.
   assert.deepEqual(after(h, (c) => isReadyCall(c)).map(shortOf), [
-    'log-decision.js', 'gh pr view', 'gh run list', 'ready-run.js', 'gh pr view',
-    'gh pr view', 'gh run list', 'ready-run.js', 'compose-subject.js', 'readFile', 'gh pr view',
+    'log-decision.js', 'gh api pull', 'gh api checks', 'gh api status', 'gh api runs', 'ready-run.js', 'gh pr view',
+    'gh api pull', 'gh api checks', 'gh api status', 'gh api runs', 'ready-run.js', 'compose-subject.js', 'readFile', 'gh pr view',
     'accept-park.js', 'accept-park.js', 'gh issue view', 'ghCreate', 'gh pr view',
   ]);
   assert.equal(h.calls.filter(isGateRead).length, 2);
@@ -1640,7 +1713,7 @@ function sequenceFromSupplier(calls) {
     if (isMergeCall(c)) return `${c.kind} pr merge ${a[2]} ${a.filter((x) => x === '--auto' || x === '--squash').join(' ')}`;
     if (a[0] === 'pr' && a[1] === 'view') return `gh pr view ${json}`;
     if (a[0] === 'issue' && a[1] === 'view') return `gh issue view ${a[2]} ${json}`;
-    if (a[0] === 'run' && a[1] === 'list') return 'gh run list --commit';
+    if (restKind(c)) return `gh api ${restKind(c)}`;
     if (a[0] === 'pr' && a[1] === 'ready') return `gh pr ready ${a[2]}`;
     if (c.kind === 'git') return `git ${a.slice(2).join(' ')}`;
     if (a[0] === 'pr' && a[1] === 'comment') return 'gh pr comment --body-file';
@@ -1678,7 +1751,7 @@ test('AC11.1: the auto-not-allowed signatures degrade to the wait row — a stat
   assert.deepEqual(mergeCalls(w).map((c) => c.args.includes('--auto')), [true, false], '--auto is tried once');
   const lastGate = w.calls.filter(isGateRead).pop();
   assert.deepEqual(after(w, (c) => c === lastGate).map(shortOf),
-    ['gh run list', 'ready-run.js', 'gh pr view', 'gh issue view', 'ghCreate', 'gh pr view'], 'the immediate merge follows the green poll');
+    ['gh api checks', 'gh api status', 'gh api runs', 'ready-run.js', 'gh pr view', 'gh issue view', 'ghCreate', 'gh pr view'], 'the immediate merge follows the green poll');
   // A degrade at a late poll resumes the same watch at its original deadline (the head did not
   // change): checks-pending-timeout after WATCH_POLLS polls in all, never a fresh 15 minutes.
   const late = watchHarness({
@@ -2112,7 +2185,7 @@ test('AC4.1, AC4.2: the happy path calls happen in this order', async () => {
   assert.equal(r.outcome, 'merged');
   assert.deepEqual(sequenceFromSupplier(h.calls), [
     'judgments', 'closing-links.js --run', 'compose-subject.js 7', 'readFile title.txt', 'gh pr view isDraft', 'gh pr ready 9',
-    'gh pr view state,mergeStateStatus,mergeable,headRefOid,statusCheckRollup,createdAt', 'gh run list --commit', 'ready-run.js --pr 9',
+    'gh api pull', 'gh api checks', 'gh api status', 'gh api runs', 'ready-run.js --pr 9',
     'accept-park.js parked', 'accept-park.js decide', 'gh issue view 7 labels', 'ghCreate pr merge 9 --auto --squash',
     'gh pr view state,mergedAt,autoMergeRequest,statusCheckRollup,mergeCommit',
     'post-merge-run.js --run', 'git fetch --end-of-options origin main', `git describe --tags --contains --first-parent --match v* --end-of-options ${MERGE_SHA}`,
@@ -2238,7 +2311,7 @@ test('AC12.3: the remote delete never targets the integration branch', async () 
     const h = mergeHarness();
     const r = await merge({ ...CTX, branch }, h.deps);
     assert.equal(r.outcome, 'merged');
-    assert.ok(!h.calls.some((c) => isGh('api')(c)), `no DELETE for branch ${JSON.stringify(branch)}`);
+    assert.ok(!h.calls.some((c) => isApiDelete(c)), `no DELETE for branch ${JSON.stringify(branch)}`);
     assert.ok(r.postMerge.failures.includes('delete-branch: refused (integration branch)'), JSON.stringify(r.postMerge.failures));
     assert.ok(!h.calls.some(isGit('branch')), 'the local integration branch is never deleted either');
   }
@@ -2250,7 +2323,7 @@ test('AC12: the remote delete takes a bare owner/name path; a host-qualified rep
   const r = await merge({ ...CTX, repo: gheRepo }, h.deps);
   assert.equal(r.outcome, 'merged');
   assert.deepEqual(r.postMerge.failures, []);
-  const del = h.calls.filter((c) => isGh('api')(c));
+  const del = h.calls.filter((c) => isApiDelete(c));
   assert.deepEqual(del.map((c) => c.args), [['api', '-X', 'DELETE', 'repos/acme/w/git/refs/heads/drive-7', '--hostname', 'ghe.example.com']]);
   // Every --repo still carries the qualified slug.
   const repoArgs = h.calls.filter((c) => c.args.includes('--repo')).map((c) => c.args[c.args.indexOf('--repo') + 1]);
@@ -2258,14 +2331,14 @@ test('AC12: the remote delete takes a bare owner/name path; a host-qualified rep
   // github.com (a bare slug): the path as before, no --hostname.
   const gh = mergeHarness();
   await merge(CTX, gh.deps);
-  assert.deepEqual(gh.calls.filter((c) => isGh('api')(c)).map((c) => c.args), [['api', '-X', 'DELETE', 'repos/o/r/git/refs/heads/drive-7']]);
+  assert.deepEqual(gh.calls.filter((c) => isApiDelete(c)).map((c) => c.args), [['api', '-X', 'DELETE', 'repos/o/r/git/refs/heads/drive-7']]);
 });
 
 test('AC12: the remote delete encodes the branch per path segment, keeping its slashes', async () => {
   const h = mergeHarness();
   const r = await merge({ ...CTX, branch: 'feat/a#b' }, h.deps);
   assert.equal(r.outcome, 'merged');
-  assert.deepEqual(h.calls.filter((c) => isGh('api')(c)).map((c) => c.args), [['api', '-X', 'DELETE', 'repos/o/r/git/refs/heads/feat/a%23b']]);
+  assert.deepEqual(h.calls.filter((c) => isApiDelete(c)).map((c) => c.args), [['api', '-X', 'DELETE', 'repos/o/r/git/refs/heads/feat/a%23b']]);
 });
 
 test('a merge commit oid that is not a full hex object id is no merge commit, and is never passed to git describe', async () => {
@@ -2500,7 +2573,7 @@ test('teardown: a worktree that refuses removal stays, is named, and the branch 
   const rm = h.calls.find(isGit('worktree', 'remove'));
   assert.deepEqual(rm.args, ['-C', CTX.mainCheckout, 'worktree', 'remove', CTX.worktree], 'no force flag');
   assert.ok(!h.calls.some(isGit('rev-parse')) && !h.calls.some(isGit('branch')));
-  assert.ok(!h.calls.some((c) => isGh('api')(c)));
+  assert.ok(!h.calls.some((c) => isApiDelete(c)));
   const ev = h.events.find((e) => e.step === 'merge-teardown');
   assert.equal(ev.status, 'fail');
   assert.ok(ev.detail.includes(CTX.worktree), ev.detail);
@@ -2522,14 +2595,14 @@ test('teardown: unlock tolerates "not locked", an absent worktree is already gon
   const gr = await merge(CTX, gone.deps);
   assert.deepEqual(gr.postMerge, POST_MERGE_STUB);
   assert.ok(!gone.calls.some(isGit('worktree', 'unlock')) && !gone.calls.some(isGit('worktree', 'remove')));
-  assert.ok(gone.calls.some(isGit('branch')) && gone.calls.some((c) => isGh('api')(c)));
+  assert.ok(gone.calls.some(isGit('branch')) && gone.calls.some((c) => isApiDelete(c)));
   assert.match(gone.events.find((e) => e.step === 'merge-teardown').detail, /worktree already gone/);
   // The branch is already gone (rev-parse --quiet exits 1): no branch -D, no failure, the remote delete still runs.
   const noBranch = mergeHarness({ revParse: Object.assign(new Error('Command failed'), { stderr: '', status: 1 }) });
   const br = await merge(CTX, noBranch.deps);
   assert.deepEqual(br.postMerge, POST_MERGE_STUB);
   assert.ok(!noBranch.calls.some(isGit('branch')));
-  assert.ok(noBranch.calls.some((c) => isGh('api')(c)));
+  assert.ok(noBranch.calls.some((c) => isApiDelete(c)));
   // A branch -D that itself exits 1 is a failure, never "already gone".
   const bd = mergeHarness({ branchDelete: Object.assign(new Error('Command failed'), { stderr: 'error: not found\n', status: 1 }) });
   assert.deepEqual((await merge(CTX, bd.deps)).postMerge.failures, ['teardown-branch']);
@@ -2541,7 +2614,7 @@ test('AC8.5: armed tears nothing down and makes no post-merge call', async () =>
     const r = await merge(CTX, h.deps);
     assert.deepEqual(pick(r), { outcome: 'armed', reason: null, mergeCommit: null, postMerge: null });
     assert.deepEqual(afterAll(h, isConfirmRead).filter((c) => !isNode('log-decision.js')(c)), []);
-    assert.ok(!h.calls.some((c) => c.kind === 'git' || isNode('post-merge-run.js')(c) || isNode('hooks.js')(c) || isGh('api')(c)));
+    assert.ok(!h.calls.some((c) => c.kind === 'git' || isNode('post-merge-run.js')(c) || isNode('hooks.js')(c) || isApiDelete(c)));
     assert.deepEqual(failureEvents(h), []);
   }
 });
@@ -2606,7 +2679,7 @@ test('an empty ctx.worktree is a teardown-worktree failure and skips the branch 
   const r = await merge({ ...CTX, worktree: '' }, h.deps);
   assert.equal(r.outcome, 'merged');
   assert.deepEqual(r.postMerge.failures, ['teardown-worktree', 'delete-branch: worktree kept']);
-  assert.ok(!h.calls.some(isGit('worktree', 'remove')) && !h.calls.some(isGit('branch')) && !h.calls.some((c) => isGh('api')(c)));
+  assert.ok(!h.calls.some(isGit('worktree', 'remove')) && !h.calls.some(isGit('branch')) && !h.calls.some((c) => isApiDelete(c)));
   assert.match(h.events.find((e) => e.step === 'merge-teardown').detail, /no worktree path/);
 });
 
@@ -3660,7 +3733,7 @@ const SETTLE_T0 = Date.parse('2026-11-26T12:00:00Z');
 const settleIso = (offsetMs) => new Date(SETTLE_T0 + offsetMs).toISOString();
 const pushOnlyRun = (offsetMs) => ({ ...GREEN_RUN, event: 'push', createdAt: settleIso(offsetMs) });
 const OLD_PR = { createdAt: settleIso(-10 * 60 * 1000) };
-const isCommitDateRead = (c) => isGh('api')(c) && String(c.args[1]).includes('/commits/');
+const isCommitDateRead = (c) => isGh('api')(c) && String(c.args[1]).includes('/commits/') && c.args.includes('--jq');
 // A watch harness whose clock is a real epoch, so ISO dates from the fixtures compare with it.
 function settleHarness(over) {
   const h = watchHarness(over);
@@ -3705,10 +3778,9 @@ test('an empty head-run list reads the committer date; a failed read keeps the g
   assert.ok(!ran.calls.some(isCommitDateRead));
 });
 
-test('the gate\'s PR view requests createdAt; a view without it and push-only runs watches, never merges', async () => {
+test('a pull read without created_at and push-only runs watches, never merges', async () => {
   const h = settleHarness({ runs: [pushOnlyRun(-70_000)] });
   const r = await merge(CTX, h.deps);
-  assert.ok(h.calls.find(isGateRead).args.join(',').split(',').includes('createdAt'));
   assert.equal(r.reason, 'checks-pending-timeout');
   noMerge(h);
 });
@@ -3725,4 +3797,88 @@ test('AC1.1: a settle-only pending read with mergeStateStatus BLOCKED watches, n
   await merge(CTX, past.deps);
   assert.equal(modeOf(past), 'auto');
   assert.equal(past.sleeps.length, 0);
+});
+
+// ---- #6658: the watch's gate reads are REST through the conditional cache ----
+
+// Puts GitHub's conditional-request behavior in front of a harness's gh: the REST read answers as the
+// harness scripts it, a 200 carries a weak ETag of its body, and a request whose If-None-Match names that
+// ETag gets the 304 `gh api -i` produces (exit 1, the status line on the error's stdout). Records each
+// gate read's path, the ETag it sent and the status it got.
+function conditionalServer(h) {
+  const reads = [];
+  const underlying = h.deps.gh;
+  h.deps.gh = (args) => {
+    if (args[0] !== 'api' || !args.includes('-i')) return underlying(args);
+    const apiPath = args.find((a) => /^repos\//.test(a));
+    const at = args.indexOf('-H');
+    const sent = at === -1 ? null : args[at + 1].replace(/^If-None-Match: /, '');
+    const plain = args.filter((a, i) => a !== '-i' && a !== '-H' && !(at !== -1 && i === at + 1));
+    const body = String(underlying(plain));
+    const tag = crypto.createHash('sha1').update(body).digest('hex').slice(0, 12);
+    if (sent === `W/"${tag}"`) {
+      reads.push({ apiPath, sent, status: 304, args });
+      throw Object.assign(new Error('gh: HTTP 304'), { status: 1, stdout: `HTTP/2.0 304 Not Modified\r\nEtag: "${tag}"\r\n\r\n` });
+    }
+    reads.push({ apiPath, sent, status: 200, args });
+    return `HTTP/2.0 200 OK\r\nEtag: W/"${tag}"\r\n\r\n${body}`;
+  };
+  return reads;
+}
+
+function cacheTmp() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-ghcache-'));
+  roots.push(dir);
+  return dir;
+}
+
+test('#6658: a watch whose PR and checks do not change sends If-None-Match on every REST read of polls two and three and decides as before', async () => {
+  const dir = cacheTmp();
+  const h = watchHarness({
+    verification: WAIT,
+    prState: seq(PENDING, PENDING, PENDING, { statusCheckRollup: [FAILING_CHECK] }),
+    deps: { ghCache: conditionalGetter({ repo: 'o/r', env: {}, dir }) },
+  });
+  const reads = conditionalServer(h);
+  const r = await merge(CTX, h.deps);
+  assert.deepEqual(pick(r), { outcome: 'pending-review', reason: 'check-failed:unit', mergeCommit: null, postMerge: null });
+  const byRead = [0, 1, 2, 3].map((i) => reads.slice(i * 4, i * 4 + 4));
+  assert.ok(byRead.every((g) => g.length === 4), 'four REST reads per gate read: the pull, check runs, statuses, head runs');
+  assert.ok(byRead[0].every((x) => x.sent === null && x.status === 200), 'the first read sends no ETag');
+  for (const g of [byRead[1], byRead[2]]) {
+    assert.ok(g.every((x) => typeof x.sent === 'string' && x.sent.startsWith('W/"') && x.status === 304), 'an unchanged poll is 304 on every read');
+  }
+  // The poll that changed re-reads the check runs in full and still serves the unchanged pull from the cache.
+  assert.equal(byRead[3][0].status, 304, 'the pull did not change');
+  assert.equal(byRead[3][1].status, 200, 'the changed check runs come back in full');
+});
+
+test('#6658: a host-qualified ctx.repo sends --hostname on every REST read, names owner/name in the path and keys the cache on that host', async () => {
+  const dir = cacheTmp();
+  const repo = 'ghe.example.com/acme/w';
+  const h = watchHarness({
+    verification: WAIT,
+    prState: seq(PENDING, PENDING, { statusCheckRollup: [FAILING_CHECK] }),
+    deps: { ghCache: undefined, env: { HARNESS: '1', CT_GH_CACHE_DIR: dir } },
+  });
+  const reads = conditionalServer(h);
+  const r = await merge({ ...CTX, repo }, h.deps);
+  assert.equal(r.reason, 'check-failed:unit');
+  assert.ok(reads.length >= 8);
+  for (const x of reads) {
+    assert.deepEqual(x.args.slice(0, 3), ['api', '--hostname', 'ghe.example.com'], x.apiPath);
+    assert.match(x.apiPath, /^repos\/acme\/w\//);
+  }
+  assert.ok(reads.some((x) => x.status === 304), 'the second poll is conditional');
+  const { readEntry } = require(path.join(LIB, 'gh-cache', 'store'));
+  const entry = readEntry(dir, 'conditional', 'ghe.example.com/acme/w::repos/acme/w/pulls/9');
+  assert.ok(entry && /^W\//.test(entry.etag), 'the entry is keyed on the host-qualified repository');
+  assert.equal(readEntry(dir, 'conditional', 'github.com/acme/w::repos/acme/w/pulls/9'), null, 'not on github.com');
+});
+
+test('#6658: a repo string the readers refuse is a state-read stop, not a call', async () => {
+  const h = mergeHarness();
+  const r = await merge({ ...CTX, repo: 'o/r;x' }, h.deps);
+  assert.equal(r.reason, 'state-read-failed');
+  assert.ok(!h.calls.some((c) => c.kind === 'gh' && c.args[0] === 'api'));
 });

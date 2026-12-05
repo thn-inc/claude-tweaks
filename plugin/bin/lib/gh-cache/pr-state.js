@@ -18,10 +18,36 @@
 //
 // Each reader takes the caller's getter (conditional-get.js's `{ get(apiPath, run) }`) and its gh runner
 // `run`; it spawns nothing itself. A failed call or an unparseable answer throws.
+//
+// A caller whose cwd is not the PR's repository passes `repo` ('owner/name' or 'HOST/owner/name', what
+// `--repo` takes): the paths then name that repository literally and never carry the host. The host is
+// the caller's to give gh (its `run` adds `--hostname`); `splitRepo` is the one parse of the string.
+// Without `repo` the paths keep gh's {owner}/{repo} placeholders, which gh expands from the cwd.
 'use strict';
 
 const SHA = /^[0-9a-f]{40}$/;
 const GO_ZERO_TIME = '0001-01-01T00:00:00Z';
+
+const REPO_PART = /^[A-Za-z0-9_.-]+$/;
+const REPO_HOST = /^[A-Za-z0-9.-]+(:[0-9]+)?$/;
+
+// 'owner/name' or 'HOST/owner/name' as { host, owner, name } (host null when absent); throws on anything
+// else, so a hostile or malformed string never reaches an API path or a gh argv.
+function splitRepo(repo) {
+  const parts = typeof repo === 'string' ? repo.split('/') : [];
+  const host = parts.length === 3 ? parts[0] : null;
+  const [owner, name] = parts.slice(-2);
+  const ok = (parts.length === 2 || parts.length === 3) && REPO_PART.test(owner || '') && REPO_PART.test(name || '')
+    && (host === null || REPO_HOST.test(host));
+  if (!ok) throw new Error(`not an owner/name or HOST/owner/name repository: ${String(repo).slice(0, 80)}`);
+  return { host, owner, name };
+}
+
+const repoBase = (repo) => {
+  if (repo === undefined || repo === null) return 'repos/{owner}/{repo}';
+  const { owner, name } = splitRepo(repo);
+  return `repos/${owner}/${name}`;
+};
 
 function requireSha(sha) {
   if (typeof sha !== 'string' || !SHA.test(sha)) throw new Error(`not a 40-hex commit sha: ${String(sha).slice(0, 80)}`);
@@ -35,9 +61,9 @@ function readObject(getter, run, apiPath) {
 
 const upper = (v) => String(v || '').toUpperCase();
 
-function readPullRest({ getter, run, pr }) {
+function readPullRest({ getter, run, pr, repo }) {
   if (!Number.isInteger(pr) || pr <= 0) throw new Error(`PR number must be a positive integer, got: ${String(pr).slice(0, 80)}`);
-  const p = readObject(getter, run, `repos/{owner}/{repo}/pulls/${pr}`);
+  const p = readObject(getter, run, `${repoBase(repo)}/pulls/${pr}`);
   return {
     state: p.merged === true ? 'MERGED' : upper(p.state),
     mergeStateStatus: upper(p.mergeable_state || 'unknown'),
@@ -103,20 +129,21 @@ function readAllPages(getter, run, path, key) {
 // The check runs and commit statuses for `sha` as statusCheckRollup entries, every page of each, or
 // null when either list cannot be read whole (readAllPages): a partial rollup could miss a failing
 // check, so the caller treats null as a failed read.
-function readRollupRest({ getter, run, sha }) {
+function readRollupRest({ getter, run, sha, repo }) {
   requireSha(sha);
-  const checkRuns = readAllPages(getter, run, `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=${PER_PAGE}`, 'check_runs');
+  const base = repoBase(repo);
+  const checkRuns = readAllPages(getter, run, `${base}/commits/${sha}/check-runs?per_page=${PER_PAGE}`, 'check_runs');
   if (checkRuns === null) return null;
-  const statuses = readAllPages(getter, run, `repos/{owner}/{repo}/commits/${sha}/status?per_page=${PER_PAGE}`, 'statuses');
+  const statuses = readAllPages(getter, run, `${base}/commits/${sha}/status?per_page=${PER_PAGE}`, 'statuses');
   if (statuses === null) return null;
   return [...checkRuns.map(checkRunEntry), ...statuses.map(statusContextEntry)];
 }
 
 // The workflow runs for `sha` as `gh run list --commit {sha} --limit 100 --json HEAD_RUN_FIELDS` rows
 // (classify.js's HEAD_RUN_FIELDS): one page of 100, as gh's --limit 100 lists.
-function readHeadRunsRest({ getter, run, sha }) {
+function readHeadRunsRest({ getter, run, sha, repo }) {
   requireSha(sha);
-  const page = readObject(getter, run, `repos/{owner}/{repo}/actions/runs?head_sha=${sha}&per_page=100`);
+  const page = readObject(getter, run, `${repoBase(repo)}/actions/runs?head_sha=${sha}&per_page=100`);
   if (!Array.isArray(page.workflow_runs)) throw new Error('actions/runs: workflow_runs is not an array');
   return page.workflow_runs.map((w) => {
     const r = w && typeof w === 'object' ? w : {};
@@ -134,4 +161,4 @@ function readHeadRunsRest({ getter, run, sha }) {
   });
 }
 
-module.exports = { readPullRest, readRollupRest, readHeadRunsRest };
+module.exports = { splitRepo, readPullRest, readRollupRest, readHeadRunsRest };

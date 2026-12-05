@@ -6,6 +6,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync, execFileSync } = require('node:child_process');
 const { readText } = require('../../helpers/read-skill');
+const { isolateGhCache } = require('../../helpers/gh-cache');
+const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 const { chmodDenialSkip } = require('../../helpers/root');
 const { VERDICT_STEPS, verdictMarker } = require('../../../plugin/bin/lib/dispatch/merge-verdict');
 const { formatEntry } = require('../../../plugin/bin/lib/log-decision/append');
@@ -326,6 +328,10 @@ test('sink: an appendFile that always throws never aborts, stdout keeps every li
 
 const EVIDENCE_TAP = (name) => readText(path.join(__dirname, 'fixtures', 'review-evidence', `${name}.tap`));
 const FIXTURE_ROOTS = [];
+// No driver read here may reach the machine cache, whoever launches the file.
+let restoreGhCache = null;
+test.before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
+test.after(() => { if (restoreGhCache) restoreGhCache(); });
 test.after(() => { for (const root of FIXTURE_ROOTS) fs.rmSync(root, { recursive: true, force: true }); });
 function tmpDir(prefix) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -8087,7 +8093,24 @@ const MERGE_RUN_ID = '2026-11-12T100000-drive-7';
 const MERGE_RUN = path.join(MAIN, '.claude-tweaks', 'pipelines', MERGE_RUN_ID);
 const MERGE_ARCHIVE = path.join(MAIN, '.claude-tweaks', 'pipelines', 'archive', MERGE_RUN_ID);
 const MERGE_SHA = 'f'.repeat(40);
-const GATE_FIELDS = 'state,mergeStateStatus,mergeable,headRefOid,statusCheckRollup,createdAt';
+// The merge gate's first read is REST (#6658): the pull, its check runs and statuses, the head's workflow runs.
+const isGateRest = (c) => c.kind === 'gh' && c.args[0] === 'api' && /^repos\/[^/]+\/[^/]+\/pulls\/9$/.test(String(c.args[1]));
+const restPath = (re) => (c) => c.kind === 'gh' && c.args[0] === 'api' && re.test(String(c.args[1]));
+const lowerOrNull = (v) => (v ? String(v).toLowerCase() : null);
+const restGateEntries = ({ state = {}, rollup = [GREEN_CHECK] } = {}) => [
+  [isGateRest, () => JSON.stringify({
+    state: 'open', merged: false, mergeable: true, mergeable_state: (state.mergeStateStatus || 'CLEAN').toLowerCase(),
+    head: { sha: HEAD_SHA }, base: { ref: 'main' }, draft: false,
+  })],
+  [restPath(/\/commits\/[0-9a-f]{40}\/check-runs\?per_page=100$/), () => JSON.stringify({
+    total_count: rollup.length,
+    check_runs: rollup.map((e) => ({ name: e.name, status: lowerOrNull(e.status), conclusion: lowerOrNull(e.conclusion), details_url: e.detailsUrl })),
+  })],
+  [restPath(/\/commits\/[0-9a-f]{40}\/status\?per_page=100$/), JSON.stringify({ total_count: 0, statuses: [] })],
+  [restPath(/\/actions\/runs\?head_sha=[0-9a-f]{40}&per_page=100$/), JSON.stringify({ workflow_runs: [{
+    id: 1, name: GREEN_RUN.name, status: GREEN_RUN.status, conclusion: GREEN_RUN.conclusion, html_url: GREEN_RUN.url, event: GREEN_RUN.event,
+  }] })],
+];
 const REREAD_FIELDS = 'state,mergeStateStatus,mergeable,headRefOid';
 const CONFIRM_FIELDS = 'state,mergedAt,autoMergeRequest,statusCheckRollup,mergeCommit';
 const GREEN_CHECK = { __typename: 'CheckRun', name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'u' };
@@ -8126,7 +8149,12 @@ function mergeHarness(over = {}) {
   return harness({
     allowMerge: true,
     policy: over.policy,
-    deps: { judgments: async () => ({ mergeCheck: { verdict: 'auto-merge' }, acceptance: { completed: true } }), ...(over.deps || {}) },
+    deps: {
+      judgments: async () => ({ mergeCheck: { verdict: 'auto-merge' }, acceptance: { completed: true } }),
+      // A plain getter: one `gh api <path>` per REST read, never the machine cache.
+      ghCache: conditionalGetter({ repo: 'o/r', env: {}, dir: null }),
+      ...(over.deps || {}),
+    },
     script: [
       ...(over.script || []),
       [on('resolveRunDir'), { ok: true, created: true, reason: null, message: '', path: MERGE_RUN }],
@@ -8140,11 +8168,8 @@ function mergeHarness(over = {}) {
       [(c) => c.kind === 'readFile' && path.basename(c.args[0]) === 'title.txt', 'feat: composed title'],
       [(c) => c.kind === 'gh' && c.args[0] === 'pr' && c.args[1] === 'view' && c.args.includes('isDraft'), JSON.stringify({ isDraft: true })],
       [on('gh', 'pr', 'ready'), ''],
-      [isPrView(GATE_FIELDS), () => JSON.stringify({
-        state: 'OPEN', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', headRefOid: HEAD_SHA, statusCheckRollup: [over.rollup || GREEN_CHECK],
-      })],
+      ...restGateEntries({ rollup: [over.rollup || GREEN_CHECK] }),
       [isPrView(REREAD_FIELDS), JSON.stringify({ state: 'OPEN', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', headRefOid: HEAD_SHA })],
-      [on('gh', 'run', 'list'), JSON.stringify([GREEN_RUN])],
       [isNode('ready-run.js'), { code: 0, stdout: `${JSON.stringify({ state: 'met', failing: [], draftSkipWithoutReadyTrigger: [] })}\n`, stderr: '' }],
       // The local acceptance park (#4615, pr-first-merge.md Step 2.9): not parked, no park.
       [isNode('accept-park.js', 'parked'), { code: 5, stdout: 'not-parked\n', stderr: '' }],
@@ -8209,8 +8234,8 @@ test('merge step, run level: a signal during the merge watch reports the wait so
   h.deps.sleep = async (ms) => {
     await tick(ms);
     // The first sleep inside the merge step (the CI wait sleeps too): only the merge gate reads a PR's
-    // state with GATE_FIELDS, so a sleep after that read is the merge watch's own.
-    const inMerge = h.calls.some((c) => c.kind === 'gh' && c.args[0] === 'pr' && c.args[1] === 'view' && c.args.includes(GATE_FIELDS));
+    // state over REST, so a sleep after that read is the merge watch's own.
+    const inMerge = h.calls.some((c) => isGateRest(c));
     if (inMerge && !fired) { fired = true; h.signals[0]('SIGTERM'); }
   };
   await run(['7'], h.deps);
@@ -8253,7 +8278,7 @@ test('merge step, run level: the merge line for each outcome reads the outcome w
     script: [
       [(c) => c.kind === 'policyCore' && c.args.includes('merge-verification'),
         { code: 0, result: { 'merge-verification': { value: 'merge-when-green', source: 'run-config' } }, invalidRaw: new Map(), degrades: new Map() }],
-      [isPrViewOf(GATE_FIELDS), JSON.stringify({ state: 'OPEN', mergeStateStatus: 'BLOCKED', mergeable: 'MERGEABLE', headRefOid: HEAD_SHA, statusCheckRollup: [PENDING_CHECK] })],
+      ...restGateEntries({ state: { mergeStateStatus: 'BLOCKED' }, rollup: [PENDING_CHECK] }),
       [isPrViewOf(CONFIRM_FIELDS), JSON.stringify({ state: 'OPEN', mergedAt: null, autoMergeRequest: { enabledAt: '2026-11-13T09:30:00Z', mergeMethod: 'SQUASH' }, statusCheckRollup: [PENDING_CHECK], mergeCommit: null })],
     ],
   });
@@ -8273,8 +8298,8 @@ test('merge step, run level: an unclassified stop names the failing sub-step on 
   const tick = h.deps.sleep;
   h.deps.sleep = async (ms) => {
     await tick(ms);
-    // The CI wait sleeps too: only a sleep after the merge gate's GATE_FIELDS read is the watch's.
-    const inMerge = h.calls.some((c) => c.kind === 'gh' && c.args[0] === 'pr' && c.args[1] === 'view' && c.args.includes(GATE_FIELDS));
+    // The CI wait sleeps too: only a sleep after the merge gate's REST read is the watch's.
+    const inMerge = h.calls.some((c) => isGateRest(c));
     if (inMerge) throw new Error('watch sleep failed');
   };
   const { final } = await driveRecord(7, newShared(), h.deps, STEPS);
@@ -9308,7 +9333,7 @@ test('#5902 an armed merge-confirm (real merge.js detail) is no merge-station ex
     script: [
       [(c) => c.kind === 'policyCore' && c.args.includes('merge-verification'),
         { code: 0, result: { 'merge-verification': { value: 'merge-when-green', source: 'run-config' } }, invalidRaw: new Map(), degrades: new Map() }],
-      [isPrViewOf(GATE_FIELDS), JSON.stringify({ state: 'OPEN', mergeStateStatus: 'BLOCKED', mergeable: 'MERGEABLE', headRefOid: HEAD_SHA, statusCheckRollup: [PENDING_CHECK] })],
+      ...restGateEntries({ state: { mergeStateStatus: 'BLOCKED' }, rollup: [PENDING_CHECK] }),
       [isPrViewOf(CONFIRM_FIELDS), JSON.stringify({ state: 'OPEN', mergedAt: null, autoMergeRequest: { enabledAt: '2026-11-13T09:30:00Z', mergeMethod: 'SQUASH' }, statusCheckRollup: [PENDING_CHECK], mergeCommit: null })],
     ],
   });
