@@ -22,7 +22,7 @@ plugin/skills/design-wrapper/SKILL.md 5371
 plugin/skills/dispatch/SKILL.md 7233
 plugin/skills/docs-health/SKILL.md 4782
 plugin/skills/feedback/SKILL.md 4676
-plugin/skills/flow/SKILL.md 6996
+plugin/skills/flow/SKILL.md 6992
 plugin/skills/harness-health/SKILL.md 6626
 plugin/skills/help/SKILL.md 1477
 plugin/skills/init/SKILL.md 5702
