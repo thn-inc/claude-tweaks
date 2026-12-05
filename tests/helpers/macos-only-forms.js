@@ -3,7 +3,8 @@
 // tests/macos-only-tests-conformance.test.js. A test is macOS-only when the platform not being
 // `darwin` skips it: a `skip` option (inline, or through a constant such as `DARWIN`), a
 // `t.skip(...)` call or an early `return` at the top of the body under that condition, or a
-// `describe`-level `skip`. A test that branches on the platform and still asserts on every platform
+// `describe`/`suite`-level `skip`. A skip value is the platform not being darwin or a ternary on darwin
+// whose darwin arm is falsy; the options object may hold one level of nested braces before `skip`. A test that branches on the platform and still asserts on every platform
 // is not one. Each matcher reads comment-stripped text (comments blanked, literals kept, so line
 // numbers match the file) and returns the 1-based lines where its form starts.
 //
@@ -32,9 +33,13 @@ function lines(text, re, group = 0) {
   return out;
 }
 
-const INLINE_SKIP = new RegExp(`\\b(?:test|it)\\s*\\(\\s*${TITLE}\\s*,\\s*\\{[^}]*?\\bskip\\s*:\\s*${NOT_DARWIN}`, 'g');
-const DESCRIBE_SKIP = new RegExp(`\\bdescribe\\s*\\(\\s*${TITLE}\\s*,\\s*\\{[^}]*?\\bskip\\s*:\\s*${NOT_DARWIN}`, 'g');
-const CONSTANT_DECL = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*\\{[^}]*\\bskip\\s*:\\s*${NOT_DARWIN}`, 'g');
+// A skip option's value: the platform not being darwin, or a ternary on darwin whose darwin arm is falsy.
+const SKIP_COND = `(?:${NOT_DARWIN}|${PLATFORM}\\s*===?\\s*${Q}\\s*\\?\\s*(?:false|0|null|undefined)\\s*:)`;
+// An options object up to its `skip`: any text, one level of nested braces allowed (`{ env: { a: 1 }, skip: ... }`).
+const OPTS = '\\{(?:[^{}]|\\{[^{}]*\\})*?';
+const INLINE_SKIP = new RegExp(`\\b(?:test|it)\\s*\\(\\s*${TITLE}\\s*,\\s*${OPTS}\\bskip\\s*:\\s*${SKIP_COND}`, 'g');
+const DESCRIBE_SKIP = new RegExp(`\\b(?:describe|suite)\\s*\\(\\s*${TITLE}\\s*,\\s*${OPTS}\\bskip\\s*:\\s*${SKIP_COND}`, 'g');
+const CONSTANT_DECL = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*${OPTS}\\bskip\\s*:\\s*${SKIP_COND}`, 'g');
 const T_SKIP = new RegExp(`\\bif\\s*\\(\\s*${NOT_DARWIN}[^)]*\\)\\s*\\{?\\s*[A-Za-z_$][\\w$]*\\.skip\\s*\\(`, 'g');
 const TOP = '(?:=>\\s*\\{|\\bfunction\\s*[\\w$]*\\s*\\([^)]*\\)\\s*\\{)';
 const EARLY_RETURN = new RegExp(`${TOP}\\s*(if\\s*\\(\\s*${NOT_DARWIN}[^)]*\\)\\s*\\{?\\s*return\\b)`, 'g');
@@ -42,7 +47,7 @@ const EARLY_RETURN = new RegExp(`${TOP}\\s*(if\\s*\\(\\s*${NOT_DARWIN}[^)]*\\)\\
 function constantSkip(text) {
   const out = [];
   for (const m of text.matchAll(CONSTANT_DECL)) {
-    const used = new RegExp(`\\b(?:test|it|describe)\\s*\\(\\s*${TITLE}\\s*,\\s*${m[1].replace(/\$/g, '\\$')}\\s*[,)]`);
+    const used = new RegExp(`\\b(?:test|it|describe|suite)\\s*\\(\\s*${TITLE}\\s*,\\s*${m[1].replace(/\$/g, '\\$')}\\s*[,)]`);
     if (used.test(text)) out.push(lineOf(text, m.index));
   }
   return out;

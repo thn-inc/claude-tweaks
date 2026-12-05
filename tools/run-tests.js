@@ -57,7 +57,7 @@
 // cannot be combined with it: the durations file would lack the excluded suites, so the combination exits 1.
 //
 // A test file named `*.macos.test.js` (#6643) is macOS-only and a suite of its own: `--macos` runs exactly those
-// files (off macOS it prints one line and exits 0, starting no test process; `--macos` takes no other operand,
+// files (off macOS it prints one line and exits 0, starting no test process; `--macos` takes node test flags but no file, root or `--files-from` operand,
 // `--full`, `--shard`, `--record-durations` or `--exclude-from`). Every other run leaves them out and prints one
 // stderr line with the count: `--full`, root arguments, `--files-from`, a bare run's impact selection (which names
 // `macos` among the suites it did not run) and mixed file operands. The one exception is file operands that are
@@ -99,7 +99,8 @@
 // (CT_TEST_SUITE_SLOTS, default 1) for whole-suite, root, `--full`, `--shard`, `--record-durations` and
 // win32-fallback runs; subset (`<slot dir>/subset`, CT_TEST_SUBSET_SLOTS, default 1) for a subset of 5 or more
 // files; quick (`<slot dir>/quick`, CT_TEST_QUICK_SLOTS, default 2) for a subset (file operands,
-// `--files-from`, impact selection) of at most QUICK_MAX_FILES files, a name pattern not changing the class.
+// `--files-from`, impact selection, `--macos`'s listing) of at most QUICK_MAX_FILES files, a name pattern not
+// changing the class.
 // A run that takes a slot appends `queued` and `acquired` lines to `<slot dir>/waits/` and a `released` line when
 // it lets go; a nested run (CT_TEST_SUITE_SLOT_HELD=1) takes no slot and writes none.
 
@@ -114,6 +115,7 @@ const {
 
 // The slot lane a run takes (#5761): whole-suite, root, --full, --shard, --record-durations and win32-fallback
 // runs (roots !== null) take `full`; a subset of at most QUICK_MAX_FILES files takes `quick`, a larger one `subset`.
+// `--macos` passes roots = null with its file listing, so it takes quick or subset by that listing's size.
 function runLane({ roots, fileCount }) {
   if (roots !== null) return 'full';
   return isQuickFileCount(fileCount) ? 'quick' : 'subset';
@@ -673,7 +675,18 @@ function resolveRunMode({ rest, shard, recordDurations, full, macos = false, exc
     if (full) throw new Error('--macos cannot be combined with --full');
     if (shard) throw new Error('--macos cannot be combined with --shard');
     if (recordDurations !== null) throw new Error('--macos cannot be combined with --record-durations');
-    if (rest.length > 0 || excludeFrom !== null) throw new Error('--macos takes no other operands');
+    // Node test flags (and the value of a value flag) ride along as in every other mode (#5547); a file, a root
+    // or `--files-from` is an operand `--macos` has no use for.
+    const valueFlags = new Set(NODE_TEST_VALUE_FLAGS);
+    const operand = (() => {
+      for (let i = 0; i < rest.length; i++) {
+        const arg = rest[i];
+        if (!arg.startsWith('--test-') && !arg.startsWith('--experimental-test-')) return arg;
+        if (!arg.includes('=') && valueFlags.has(arg)) i += 1;
+      }
+      return null;
+    })();
+    if (operand !== null || excludeFrom !== null) throw new Error('--macos takes no other operands (node test flags are accepted)');
     return 'macos';
   }
   if (rest.includes('--files-from')) {

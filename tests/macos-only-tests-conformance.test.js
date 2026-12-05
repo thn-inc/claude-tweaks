@@ -67,6 +67,13 @@ test('AC7.1: a skip option that is not the first key of the options object is st
   assert.deepStrictEqual(scanSource(fixture('describe-skip-later-key.txt')), [{ form: 'describe-level skip', line: 4 }]);
 });
 
+test('AC7.1: a skip after a nested object, a ternary skip and a suite-level skip are still forms', () => {
+  assert.deepStrictEqual(scanSource(fixture('inline-skip-nested-object.txt')), [{ form: 'inline skip option', line: 4 }]);
+  assert.deepStrictEqual(scanSource(fixture('inline-skip-ternary.txt')), [{ form: 'inline skip option', line: 4 }]);
+  assert.deepStrictEqual(scanSource(fixture('constant-skip-nested-object.txt')), [{ form: 'skip through a constant', line: 4 }]);
+  assert.deepStrictEqual(scanSource(fixture('suite-skip.txt')), [{ form: 'describe-level skip', line: 4 }]);
+});
+
 test('AC7.1: a test that only branches on the platform (an assertion on every platform with a darwin-conditional extra) reports nothing', () => {
   assert.deepStrictEqual(scanSource(fixture('branch-only.txt')), []);
 });

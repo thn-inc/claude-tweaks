@@ -40,6 +40,13 @@ test('--macos with --full, --shard or --record-durations throws its own usage er
   assert.throws(() => resolveRunMode({ ...base, rest: ['tests/a.test.js'] }), /--macos takes no other operands/);
 });
 
+test('--macos accepts node test flags, with or without a value, and refuses a file operand after them (#5547)', () => {
+  const base = { shard: null, recordDurations: null, full: false, macos: true, env: {} };
+  assert.strictEqual(resolveRunMode({ ...base, rest: ['--test-name-pattern=x'] }), 'macos');
+  assert.strictEqual(resolveRunMode({ ...base, rest: ['--test-name-pattern', 'x', '--test-only'] }), 'macos');
+  assert.throws(() => resolveRunMode({ ...base, rest: ['--test-name-pattern', 'x', 'tests/a.test.js'] }), /--macos takes no other operands/);
+});
+
 test('--macos with several conflicting flags refuses in the order --full, --shard, --record-durations', () => {
   const base = { rest: [], shard: null, recordDurations: null, full: false, macos: true, env: {} };
   const flags = extractRunFlags(['--macos', '--full', '--shard', '1/2', '--record-durations', 'o.json']);

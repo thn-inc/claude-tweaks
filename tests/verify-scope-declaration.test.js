@@ -60,6 +60,7 @@ test('this repo declares its own verify scope and it passes readDeclaration (#19
     }
     if (rule.match === 'tests/**/*.macos.test.js') {
       assert.deepStrictEqual(rule.suites, ['macos'], 'a macOS-only test file maps to the macos suite only (#6643)');
+      assert.strictEqual(rule.static, true, 'a macOS-only test file keeps the static checks (#6643)');
       continue;
     }
     if (rule.impact === true) continue;
@@ -323,7 +324,7 @@ test('package.json test:macos is node tools/run-tests.js --macos (#6643)', () =>
   assert.strictEqual(pkg.scripts['test:macos'], 'node tools/run-tests.js --macos');
 });
 
-test('a journey-only delta runs only the journeys suite; a mixed delta stays full (#3337)', () => {
+test('a journey-only delta runs only the journeys suite; a journey beside a plugin file is scoped to tests and journeys, and beside tools/run-tests.js stays full (#3337)', () => {
   const { decl } = readDeclaration(DECL);
   const sel = (files) => selectScope({ decl, files, stamp: STAMP });
   const journeyOnly = sel(['docs/journeys/recover-from-a-dispatch-config-deny-3225.md']);

@@ -105,7 +105,7 @@ jobs:
             -f description="macOS full and macos suites running"
 
   suite:
-    name: full suite (macos-latest, node ${{ matrix.node }})
+    name: full and macos suites (macos-latest, node ${{ matrix.node }})
     needs: pending
     # pending is skipped on pull_request; on dispatch the suite runs only after a
     # valid sha was marked pending. !cancelled(), not always(), so a cancelled
