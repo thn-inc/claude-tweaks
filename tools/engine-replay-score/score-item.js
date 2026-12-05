@@ -331,7 +331,7 @@ async function score({ item, root, scratch, proc, card, models, deps, signal }) 
   }, (msg) => `the local commit failed: ${msg}`);
   const tested = await step('Test', () => testStep.runTest({
     ctx: { github, workDir, itemDir, outDir: itemDir, proc, projectCard }, tree: tree.tree, signal, runTestCommand: deps.runTestCommand,
-    runInstallCommand: deps.runInstallCommand,
+    runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages,
   }));
   if (tested.setupFault) stop(`the test command could not run on its commit: ${tested.detail || 'no detail given'}`);
   if (tested.outcome === 'interrupted') stop(`the test command was stopped (${tested.reason})`);
@@ -367,6 +367,7 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, deps 
     launchWorker: deps.launchWorker || worker.launchWorker,
     runTestCommand: deps.runTestCommand || worker.runTestCommand,
     runInstallCommand: deps.runInstallCommand || worker.runInstallCommand,
+    openPackages: deps.openPackages || worker.openPackages,
     now: deps.now || (() => new Date()),
   };
   try {
