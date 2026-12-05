@@ -677,3 +677,24 @@ for (const c of PARITY) {
     assert.deepStrictEqual(harness.seen, engine.seen, 'the harness judged each try as the engine did');
   });
 }
+
+test('parity: an auth death is a launch fault to the engine and the harness alike', async (t) => {
+  const AUTH = 'Failed to authenticate: x';
+  const engine = recordJudging();
+  try {
+    const w = engineWorld.world(t);
+    w.queue.push({ outcome: 'died', reason: 'exit', card: null, authFailed: AUTH });
+    const r = await engineWorld.runWith(w, runItem);
+    assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
+  } finally { engine.restore(); }
+  const harness = recordJudging();
+  let line;
+  try {
+    const { r } = await score({ launcher: endsLauncher({ build: () => ({ outcome: 'died', reason: 'exit', authFailed: AUTH }), card: () => null, review: () => ({}) }) });
+    line = r;
+  } finally { harness.restore(); }
+  const fault = `launch ${JSON.stringify({ fault: `the worker could not log in: ${AUTH}`, authError: AUTH })}`;
+  assert.deepStrictEqual(engine.seen, [fault]);
+  assert.deepStrictEqual(harness.seen, engine.seen, 'the harness judged the auth death as the engine did');
+  assert.ok(String(line.notRun).includes('could not log in'), line.notRun);
+});

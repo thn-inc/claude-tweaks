@@ -406,6 +406,12 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
   if (end.fault !== undefined) {
     // the worker is over and its tokens are counted by this event; the step is repeated by the next run, no try used
     mv(s, over, closer);
+    if (end.authError !== undefined) {
+      // the account cannot log in (#6668): a wait on the account, the record keeping which one so the loop can try it again
+      const acct = account || s.account;
+      const waited = await waitSetup(s, `the worker could not log in on account ${acct}: ${end.authError}`, where, { ...(account ? { account } : {}), record: { login: acct }, replace: true });
+      return waited.end === 'waiting' ? { ...waited, login: acct } : waited;
+    }
     return waitSetup(s, end.fault, where, account ? { account } : {});
   }
   if (end.interrupted) {

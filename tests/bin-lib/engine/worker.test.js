@@ -1236,6 +1236,78 @@ test('a died worker says how: its exit, its result and the first line it printed
   assert.equal((await r.done).detail, 'exit 1: result error_during_execution: not logged in');
 });
 
+const AUTH_TEXT = 'Failed to authenticate: OAuth session expired and could not be refreshed';
+const AUTH_LINE = {
+  type: 'assistant', parent_tool_use_id: null, error: 'authentication_failed', is_api_error_message: true,
+  message: {
+    id: 'auth-1', model: '<synthetic>', role: 'assistant', stop_reason: 'stop_sequence', type: 'message',
+    usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+    content: [{ type: 'text', text: AUTH_TEXT }],
+  },
+};
+const AUTH_RESULT = { type: 'result', subtype: 'success', is_error: true, terminal_reason: 'api_error', num_turns: 1, result: AUTH_TEXT, stop_reason: 'stop_sequence' };
+
+test('an auth-failed stream is a died worker with authFailed naming the error line', POSIX, async () => {
+  const r = await launched();
+  await r.say(AUTH_LINE, AUTH_RESULT);
+  r.exit(1);
+  const done = await r.done;
+  assert.equal(done.outcome, 'died');
+  assert.equal(done.reason, 'exit');
+  assert.equal(done.authFailed, AUTH_TEXT);
+});
+
+test('a non-auth API error before any turn is a died worker with no authFailed', POSIX, async () => {
+  const r = await launched();
+  await r.say({ type: 'result', subtype: 'success', is_error: true, terminal_reason: 'api_error', num_turns: 1, result: 'Overloaded' });
+  r.exit(1);
+  const done = await r.done;
+  assert.equal(done.outcome, 'died');
+  assert.equal('authFailed' in done, false);
+});
+
+test('an auth error after a turn ran keeps no authFailed', POSIX, async () => {
+  const r = await launched();
+  await r.say(...turn('m1'), { ...AUTH_LINE, message: { ...AUTH_LINE.message, id: 'auth-2' } }, AUTH_RESULT);
+  r.exit(1);
+  const done = await r.done;
+  assert.equal(done.outcome, 'died');
+  assert.equal('authFailed' in done, false);
+});
+
+test('an auth error after a main turn that never got its delta keeps no authFailed', POSIX, async () => {
+  const r = await launched();
+  await r.say(assistant('m1', usage(10, 5, 100, 0)), AUTH_LINE, AUTH_RESULT);
+  r.exit(1);
+  assert.equal('authFailed' in await r.done, false);
+});
+
+test('an auth error line with no text says authentication_failed, and a long one is cut to 200 characters', POSIX, async () => {
+  const bare = await launched();
+  await bare.say({ ...AUTH_LINE, message: { ...AUTH_LINE.message, content: [{ type: 'text', text: '  ' }] } }, AUTH_RESULT);
+  bare.exit(1);
+  assert.equal((await bare.done).authFailed, 'authentication_failed');
+  const none = await launched();
+  await none.say({ ...AUTH_LINE, message: { ...AUTH_LINE.message, content: [] } }, AUTH_RESULT);
+  none.exit(1);
+  assert.equal((await none.done).authFailed, 'authentication_failed');
+  const long = await launched();
+  await long.say({ ...AUTH_LINE, message: { ...AUTH_LINE.message, content: [{ type: 'text', text: 'x'.repeat(500) }] } }, AUTH_RESULT);
+  long.exit(1);
+  const cut = (await long.done).authFailed;
+  assert.strictEqual(cut.length, 200, `cut to exactly 200: ${cut.length}`);
+  assert.ok(cut.startsWith('xxx') && cut.endsWith('...'), cut.slice(-10));
+});
+
+test('an auth-failed stream ended by a signal keeps no authFailed', POSIX, async () => {
+  const r = await launched();
+  await r.say(AUTH_LINE, AUTH_RESULT);
+  r.exit(null, 'SIGTERM');
+  const done = await r.done;
+  assert.equal(done.outcome, 'died');
+  assert.equal('authFailed' in done, false);
+});
+
 test("a worker's commands may not write the git directories: the working copy's, a linked worktree's, and their common one", POSIX, async () => {
   const denied = async (plant) => {
     const r = rig({ options: (rr) => { plant(rr, path.join(rr.workingCopy, '.git')); return {}; } });

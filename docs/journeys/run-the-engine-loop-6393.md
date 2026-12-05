@@ -46,12 +46,14 @@ files:
   - With the hub chosen (`choose-the-engines-github-identity-6457.md`), a repository with no usable token is left out of the pass and the others are worked; its wait is written once, after 90 seconds when the agent's report gives no reason, at once when it does.
   - On either identity, a repository whose token GitHub refused when the loop read its backlog (a 401, or the 403 "Resource not accessible by integration") gets one `waiting (setup): ...` line naming the refusal and is left out: with the hub chosen until the token file holds another token, on the keychain until the engine is started again.
   - A card switched off prints `switched off in {owner/name}: nothing new is taken` once; the items the engine holds there still have their answers carried out.
+  - A worker that cannot log in (its account is signed out) uses no try: the item waits on that account with `waiting (setup): the worker could not log in on account {account}: ...`, and the loop prints `not admitting new items: a worker could not log in on account {account}; that item is tried again, at most every 30 minutes` once and admits nothing new, in any repository, while that wait stands. The item is tried again on the next cycle, then a minute later, two, and so on up to every 30 minutes, without its waiting line printed again. Once the account is signed in again (`claude`, then `/login`), the next try resumes the item at the try it was on, with no `/answer`, and the loop admits again. A named hand-over (`engine once #N`) is still taken during the wait.
   - When the measured period ends, the loop asks the old merge check once between turns (see `answer-the-end-of-the-engine-period-6395.md`). Its wait for the allowance prints `the old merge check waits for the allowance: it runs when there is room` once per wait. With `cc-router` on the engine's `PATH`, it waits for an account instead, printing `the old merge check waits for an account: {text}` once per change of text (see `run-the-engine-across-accounts-with-cc-router-6556.md`). Neither wait counts as an attempt. A failed attempt prints its reason with `attempt {k} of 3`, and after the third this engine process does not ask it again.
 - **Red flags:**
   - A build-only item taken before a merge-granted one, or a newer grant before an older one.
   - Two items of one repository worked at once.
   - The same `waiting`, `held` or `refused` line printed every 30 seconds.
   - An item the engine already holds being admitted again (a missing `bot:in-progress` label must not make the loop spin).
+  - An item held at Build, or a try used, because a worker could not log in; or a new item admitted while that login wait stands.
 
 ### 3. See the loop refuse a fixed token of a login with admin rights
 - **URL:** the line `waiting (setup): the loop takes nothing in {owner/name}: the keychain's fixed token belongs to a login with admin rights there, so the engine's acts could not be told from the maintainer's`, and `engine status`
@@ -108,3 +110,4 @@ files:
 - Updated during the build of #6457 (run `2026-12-02T142023-spec-6457`): step 2 says the loop leaves a repository with no hub token, or whose token GitHub refused on the backlog read, out of its passes. `files:` adds `plugin/bin/lib/engine/identity.js`.
 - Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`): step 1 says the loop tries a test command's read of the engine's token once at its start, and takes nothing while that read is not denied.
 - Updated during the build of #6556 (run `2026-12-03T205320-spec-6556`): step 2 says the old merge check waits for an account, not the allowance, when `cc-router` is on the engine's `PATH`.
+- Updated during the build of #6668 (run `2026-12-05T131143-spec-6668`): step 2 says a worker that cannot log in makes its item wait on the account with no try used, the loop admits nothing new meanwhile, and the item is tried again on the next cycle, then backing off to at most every 30 minutes.

@@ -4,6 +4,7 @@ files:
   - plugin/bin/lib/engine/pause.js
   - plugin/bin/lib/engine/self-pause.js
   - plugin/bin/lib/engine/status.js
+  - plugin/bin/lib/engine/loop-setup.js
   - plugin/bin/lib/engine/check.js
   - plugin/bin/lib/engine/end.js
   - plugin/bin/lib/engine/liveness.js
@@ -25,7 +26,7 @@ files:
 
 ### 1. Read what the engine holds
 - **URL:** `engine status`
-- **Action:** type it. A header line (`engine {version} · running since {HH:MM}[, silent since {HH:MM}] | not running · account {name} · room above your reserve: ...`) is followed by the GitHub identity (`github: {login} · token from the hub · {owner/name} good for {N} min`, one line per repository when several are on the list, `no token: {why}` for one with none, or `github: {login} · fixed token from the keychain`), then by the quiet floor: every reason nothing new starts, one per line (`paused by you since ...`, `setup: ...`, `switched off in {owner/name}: nothing new is taken`, `not admitting in {owner/name}: {k} questions wait for you`, `no engine is running on this machine[, silent since {HH:MM}] · 1 answer waits on #N ...`), or `setup: complete` when there is none. Four sections follow: `working`, `waiting for tokens`, `waiting for you · answer in a comment on the issue, as its first line`, and `claimed by the engine, with no checkpoint on this machine`.
+- **Action:** type it. A header line (`engine {version} · running since {HH:MM}[, silent since {HH:MM}] | not running · account {name} · room above your reserve: ...`) is followed by the GitHub identity (`github: {login} · token from the hub · {owner/name} good for {N} min`, one line per repository when several are on the list, `no token: {why}` for one with none, or `github: {login} · fixed token from the keychain`), then by the quiet floor: every reason nothing new starts, one per line (`paused by you since ...`, `setup: ...`, `switched off in {owner/name}: nothing new is taken`, `not admitting new items: a worker could not log in on account {account} ({owner/name}#N)`, `not admitting in {owner/name}: {k} questions wait for you`, `no engine is running on this machine[, silent since {HH:MM}] · 1 answer waits on #N ...`), or `setup: complete` when there is none. Four sections follow: `working`, `waiting for tokens`, `waiting for you · answer in a comment on the issue, as its first line`, and `claimed by the engine, with no checkpoint on this machine`.
 - **Should feel:** like reading a ward board. Each item sits under exactly one heading, and the floor says why nothing starts before the maintainer has to ask.
 - **Should understand:**
   - A repository with no token also gets its `setup: ...` line, and no GitHub read is made for it. With neither the hub chosen nor a keychain item, `status` prints the first screen (`engine: no GitHub identity on this machine ...`) and exits 1.
@@ -93,3 +94,4 @@ files:
 - Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`), which added `engine check`'s identity block: step 4 says it comes before the rows and how its lines change the exit code.
 - Updated during the build of #6556 (run `2026-12-03T205320-spec-6556`): step 1 says the header names the last step's account when `cc-router` is on the `PATH`.
 - Updated during the build of #6561 (run `2026-12-04T170457-spec-6561`): step 1's account segment and step 4's allowance judgment follow the running engine's recorded account-pick choice, with the header's fallback note when none is recorded.
+- Updated during the build of #6668 (run `2026-12-05T131143-spec-6668`): step 1's quiet floor lists `not admitting new items: a worker could not log in on account {account} ({owner/name}#N)` while a worker's login wait stops the loop admitting. `files:` adds `plugin/bin/lib/engine/loop-setup.js`, whose `loginWaitOf` decides whether that line shows.
