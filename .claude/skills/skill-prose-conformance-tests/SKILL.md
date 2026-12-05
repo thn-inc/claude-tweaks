@@ -219,6 +219,7 @@ Extending a byte/line-pinned table cell — adding a second marker form alongsid
 
 ```bash
 node --test tests/curation-judge-stagepath.test.js   # one suite, in isolation
+node --test tests/skill-word-ratchet.test.js         # beside the new suite, whenever the change edits a plugin/skills/*/SKILL.md
 npm test -- --full                                   # full suite — required before merging any prose-pinning change
 ```
 
