@@ -157,20 +157,22 @@ function prepare(runDir) {
 // A kept close (the file already has token totals): fills the five test-cost keys when totals.testRuns is
 // absent, into the existing file's own parsed content, under the timing lock. Present keys are never
 // recomputed. fresh: the close's own derivePhaseTiming(dir) result when it has one (shared with the manifest
-// fill), else derived here. The lock wait is bounded by deadlineAt like the step yield's. Never throws; a
+// fill; null or not ok is a SKIP, never re-derived here). The lock wait is bounded by deadlineAt like the step yield's. Never throws; a
 // spec-N child gets none. -> null (filled, nothing to fill, or a spec-N child) or the SKIP text of a fill
 // that did not happen, which the caller folds into the close's one SKIP line.
 function fillKeptTestTotals(dir, { deadlineAt = Date.now() + module.exports.PHASE_LOCK_WAIT_MS, fresh = null } = {}) {
   const skipFor = (why) => `condition: kept test-cost totals not written (${why}) → fallback: timing.json kept without the five keys`;
   try {
     if (isSpecChildDir(dir)) return null;
-    const needRunState = lstatType(path.join(dir, 'run-state.json')).type !== 'missing';
+    // fresh is the close's derive: null when it threw, not ok when the run could not be read. Either way
+    // nothing is derived again under the lock.
+    if (!fresh) return skipFor('timing could not be derived');
+    if (!fresh.ok) return skipFor(`timing could not be derived: ${fresh.error}`);
+    const needRunState = fresh.runState !== null;
     const r = underTimingLock(dir, { deadlineAt, capMs: module.exports.PHASE_LOCK_WAIT_MS, needRunState, onMiss: (waitMs) => ({ skip: skipFor(`timing.json lock not acquired within ${waitMs} ms`) }) }, (vacated) => {
       const existing = readExisting(dir);
       if (!isObj(existing) || !isObj(existing.totals) || Object.hasOwn(existing.totals, 'testRuns')) return { skip: null };
-      const base = fresh || derivePhaseTiming(dir);
-      if (!base.ok) return { skip: skipFor(`timing could not be derived: ${base.error}`) };
-      addTestTotals(existing, { ...base, runDir: dir });
+      addTestTotals(existing, { ...fresh, runDir: dir });
       if (vacated()) return vanished();
       return writeUnlessGone(dir, () => writeTimingFile(dir, existing), (err) => ({ skip: skipFor(`timing.json write failed: ${errText(err)}`) })) || { skip: null };
     });

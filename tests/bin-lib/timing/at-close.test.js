@@ -225,13 +225,60 @@ test('a spec-N child gets no totals', async () => {
     const r = await writeTimingAtClose(child, { tokens: false });
     assert.equal(r.status, 'not-top-level');
     assert.equal(fs.existsSync(path.join(child, 'timing.json')), false);
-    fs.writeFileSync(path.join(child, 'timing.json'), '{"totals":{"tokens":{"input":1}}}');
     // The close returns before the kept fill, so call the fill itself: its own spec-N guard is what holds.
     const childFile = path.join(child, 'timing.json');
     const childBefore = '{"totals":{"tokens":{"input":1}}}';
     fs.writeFileSync(childFile, childBefore);
     assert.equal(atClose.fillKeptTestTotals(child), null);
     assert.equal(fs.readFileSync(childFile, 'utf8'), childBefore);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// fillKeptTestTotals called directly: a run dir with a token-bearing timing.json and a real derive.
+function keptFillFixture(root) {
+  const { runDir } = repoRun(root, path.join(root, 'wt-a'));
+  const file = path.join(runDir, 'timing.json');
+  const before = '{"phases":[],"totals":{"tokens":{"input":5,"output":0,"cacheRead":0,"cacheCreate":0}}}\n';
+  fs.writeFileSync(file, before);
+  const { derivePhaseTiming } = require('../../../plugin/bin/lib/timing/run-timing');
+  return { runDir, file, before, fresh: derivePhaseTiming(runDir) };
+}
+
+test('kept fill: run-state.json moved to the archive twin while the totals are computed → nothing written, the SKIP names the archive', () => {
+  const root = tmpRoot();
+  try {
+    const { runDir, file, before, fresh } = keptFillFixture(root);
+    const twin = path.join(root, 'archive', 'run');
+    fs.mkdirSync(twin, { recursive: true });
+    const realEvents = fresh.events;
+    // The spread of { ...fresh, runDir } reads this getter: an archive's per-entry move lands mid-compute.
+    const base = { ...fresh };
+    Object.defineProperty(base, 'events', { enumerable: true, get() { fs.renameSync(path.join(runDir, 'run-state.json'), path.join(twin, 'run-state.json')); return realEvents; } });
+    const skip = atClose.fillKeptTestTotals(runDir, { fresh: base });
+    assert.match(skip, /condition: kept test-cost totals not written \(run dir was archived during the close\) → fallback: timing\.json kept without the five keys/);
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+    assert.equal(fs.existsSync(path.join(runDir, '.timing.lock')), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('kept fill: a vanished run dir, a throw while computing, and a derive that failed each return one SKIP', () => {
+  const root = tmpRoot();
+  try {
+    const { runDir, file, before, fresh } = keptFillFixture(root);
+    const throwing = { ...fresh };
+    Object.defineProperty(throwing, 'events', { enumerable: true, get() { throw new Error('boom'); } });
+    assert.match(atClose.fillKeptTestTotals(runDir, { fresh: throwing }), /not written \(boom\)/);
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+    assert.match(atClose.fillKeptTestTotals(runDir, { fresh: null }), /not written \(timing could not be derived\)/);
+    assert.match(atClose.fillKeptTestTotals(runDir, { fresh: { ok: false, error: 'bad events' } }), /not written \(timing could not be derived: bad events\)/);
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+    const gone = path.join(root, 'gone');
+    assert.match(atClose.fillKeptTestTotals(gone, { fresh }), /not written \(run dir was archived during the close\)/);
+    assert.equal(fs.existsSync(gone), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
