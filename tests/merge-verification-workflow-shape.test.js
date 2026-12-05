@@ -1060,6 +1060,37 @@ for (const [label, text] of Object.entries(FLOW_GATE_FATAL)) {
   });
 }
 
+// Follow-up ruling: a line no deeper than the opener whose first character closes a bracket is flow
+// content (GitHub accepts `os: [` … `]` with the `]` at the key's indentation); any other is fatal.
+const DEDENT_CLOSE = {
+  'a flow sequence': ['    strategy:', '      matrix:', '        os: [', '          ubuntu-latest,', '          windows-latest', '        ]'],
+  'a flow map': ['    strategy:', '      matrix:', '        cfg: {', '          os: ubuntu-latest,', '          node: 20', '        }'],
+};
+for (const [label, lines] of Object.entries(DEDENT_CLOSE)) {
+  test(`flow gate: an anchor-free gating job with ${label} closed at the key's own indentation comes back unchanged`, () => {
+    const text = job(g(lines));
+    bothEndings(text, (t) => {
+      assert.deepEqual(normalizeJobAnchors(t), { fatal: false, text: t, partialStepJobs: [] }, JSON.stringify(t));
+      assert.deepEqual(readWorkflowShape(t).unparsed, []);
+      assert.deepEqual(readWorkflowFacts(t).unparsed, []);
+    });
+  });
+}
+const DEDENT_FATAL = {
+  'an alias after a comma inside a collection closed at the key\'s indentation':
+    TOP_D(['    strategy:', '      matrix:', '        os: [', '          ubuntu-latest, *d', '        ]']),
+  'a bare `-` / `*d` pair after a collection closed at the key\'s indentation':
+    TOP_D(['    strategy:', '      matrix:', '        os: [', '          ubuntu-latest', '        ]', '        draft:', '          -', '            *d']),
+  'a dedented line that does not start with a closing bracket while the collection is open':
+    job(['  a:', '    runs-on: x', '    strategy:', '      matrix:', '        os: [', '          a,', '        b]', '    steps:', '      - run: a']),
+};
+for (const [label, text] of Object.entries(DEDENT_FATAL)) {
+  test(`flow gate: ${label} is fatal`, () => {
+    assert.ok(!readWorkflowShape(text).unparsed.includes('anchor or alias in jobs:'));
+    bothEndings(text, (t) => assert.deepEqual(normalizeJobAnchors(t), FATAL_RESULT, JSON.stringify(t)));
+  });
+}
+
 test('flow gate: an anchor-free plain scalar continued by lines that begin `[note` and `{x` comes back unchanged and reads as on main', () => {
   const text = job(['  a:', '    runs-on: x', '    env:', '      NOTE: see the list', '        [note the bracket', '        {x', '    strategy:',
     '      matrix:', '        os: [a, b]', '    steps:', '      - name: Build', '        run: echo the', '          [step note', '        shell: bash']);

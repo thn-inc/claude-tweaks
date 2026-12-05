@@ -842,9 +842,11 @@ function blockNodeStart(s, p, flow, col0, commented) {
 //     deeper than the column a non-empty plain scalar's line gave (that scalar's
 //     continuation: text, never read; a whole-line comment ends it);
 //  2. a collection still open at a line no deeper than the line that opened it,
-//     or at the region's end, is something this gate cannot read: true (valid
-//     YAML cannot continue a flow collection there), so the state never carries
-//     from one job into the next;
+//     or at the region's end, is something this gate cannot read: true, so the
+//     state never carries from one job into the next — except a line whose
+//     first character is `]` or `}`, which is flow content like any other (the
+//     spec wants it deeper; GitHub's parser takes `os: [` … `]` with the `]` at
+//     the key's indentation), and the line after it is judged by this rule again;
 //  3. inside an open collection each line is flow content (flowNodeStartToken);
 //     once it closes, the rest of that line is a node start again.
 // Block-scalar content (blockScalarColumn, set on every line read outside an
@@ -862,7 +864,8 @@ function jobsHoldNodeStartToken(lines, start, end) {
     let r;
     if (flow.depth > 0) {
       if (l.trim().startsWith('#')) continue;
-      if (ind <= openIndent) return true;
+      const first = l.trim()[0];
+      if (ind <= openIndent && first !== ']' && first !== '}') return true;
       s = blankQuotedSpans(stripCommentQuoteAware(l));
       const closed = flowNodeStartToken(s, 0, flow);
       if (closed === true) return true;
