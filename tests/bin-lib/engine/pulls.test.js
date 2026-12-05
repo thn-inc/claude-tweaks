@@ -654,6 +654,50 @@ test('every pulls call passes its call name', () => {
   ]);
 });
 
+// planAllowsNoRules (#6619): the plan's 403 on a private repository means there are no rules to refuse the engine.
+// The live answer's shape (2026-12-05): the exec's `exited with 1` prefix, gh's line, then the JSON body.
+const PLAN_TEXT = 'exited with 1 gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)\n{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","documentation_url":"https://docs.github.com/rest/repos/rules#get-rules-for-a-branch","status":"403"}';
+// The error a rules read throws for a refusal: built by pulls.js itself, so the flag is the one `refused` sets.
+const rulesError = (status, error) => {
+  try { pulls.branchRules({ api: () => ({ stdout: null, failure: null, status, error }) }, SLUG, 'main'); } catch (e) { return e; }
+  throw new Error('branchRules did not throw');
+};
+const PLAN_ERR = () => rulesError(403, PLAN_TEXT);
+const recording = (answer) => { const seen = []; return { seen, api(args, call) { seen.push({ args, call }); return answer; } }; };
+
+test('a refused read carries planRefusal only for the plan text on a 403', () => {
+  assert.strictEqual(rulesError(403, PLAN_TEXT).planRefusal, true);
+  assert.strictEqual(rulesError(404, PLAN_TEXT).planRefusal, undefined);
+  assert.strictEqual(rulesError(403, 'gh: Forbidden (HTTP 403)').planRefusal, undefined);
+  // a 403 that shares only the start of the plan sentence is not the plan's refusal
+  assert.strictEqual(rulesError(403, 'gh: Upgrade to GitHub Pro to enable this feature. (HTTP 403)').planRefusal, undefined);
+});
+
+test('planAllowsNoRules is true for the plan 403 on a private repository, with one read of the repository', () => {
+  const gh = recording(good('true\n'));
+  assert.strictEqual(pulls.planAllowsNoRules(gh, SLUG, PLAN_ERR()), true);
+  assert.deepStrictEqual(gh.seen, [{ args: ['repos/acme/widgets', '-q', '.private'], call: 'read the repository' }]);
+  assert.strictEqual(pulls.planAllowsNoRules(recording(good('false\n')), SLUG, PLAN_ERR()), false);
+});
+
+test('planAllowsNoRules is false with no call unless the error is the plan 403', () => {
+  for (const err of [
+    rulesError(404, PLAN_TEXT),
+    rulesError(403, 'gh: Forbidden (HTTP 403)'),
+    new Error('Upgrade to GitHub Pro or make this repository public to enable this feature'),
+    null,
+  ]) {
+    const gh = recording(good('true\n'));
+    assert.strictEqual(pulls.planAllowsNoRules(gh, SLUG, err), false);
+    assert.deepStrictEqual(gh.seen, []);
+  }
+});
+
+test('planAllowsNoRules throws a GithubError when the visibility read fails or answers nothing', () => {
+  assert.throws(() => pulls.planAllowsNoRules(recording(http(502)), SLUG, PLAN_ERR()), (e) => e instanceof GithubError && e.status === 502);
+  assert.throws(() => pulls.planAllowsNoRules(recording(good('null\n')), SLUG, PLAN_ERR()), (e) => e instanceof GithubError && /GitHub reported no visibility/.test(e.message));
+});
+
 test('isEngine asks the client', () => {
   assert.strictEqual(pulls.isEngine({ isEngine: (a, s) => a === 'x' && s === 'acme/widgets' }, 'acme/widgets', 'x'), true);
   assert.strictEqual(pulls.isEngine({ isEngine: () => false }, 'acme/widgets', 'x'), false);

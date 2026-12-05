@@ -24,7 +24,7 @@ files:
 - **Action:** prepare the repository, enrol it on the hub, then type `engine check` in its checkout so it lands on the engine's list. The repository needs:
   - an empty `.engine-scratch` file at the root of the default branch;
   - the workflow `.github/workflows/engine-scratch.yml`, whose job `scratch` fails when the pushed commit holds `engine-scratch-fail`;
-  - one branch ruleset on the default branch.
+  - one branch ruleset on the default branch, unless the owner's plan allows none on a private repository (see step 2).
 - **Should feel:** like setting up a sandbox the proof may write into, and nothing else.
 - **Should understand:** the marker, and a card that is absent or says `engine: off`, are what let the proof write. Without them it refuses to start.
 - **Red flags:** a real repository, or one whose card says `engine: on`, chosen as the scratch repository.
@@ -47,12 +47,14 @@ files:
   - The first line is `github: {login} · token from the hub · good for {N} min`. The token itself never appears.
   - A refused call is named with its status and with what GitHub says it needs: `FAILED: 403. GitHub says the call needs {permission}, which is not one of the six.`
   - A call GitHub answered with a 404 (no ruleset, or the bot not being a collaborator) is shown as `answered 404`, not counted as ok.
+  - On a private repository whose owner's plan has no rulesets, the rules read and the ruleset read get GitHub's 403 naming the upgrade. The rules line shows `1/3 ok, 2 answered 403 (the plan allows no rulesets on this repository)`, those reads are not counted ok, and the proof can still be green.
   - The own-acts line checks a comment, a close and a label the proof made. Each is read back through every interface the engine reads, and `isEngine` must say "the engine" for each spelling GitHub gave.
   - A check of a spelling that throws (a token file that ran out mid-run) prints that line as `FAILED:` and counts as a failed call, never as a spelling taken for the engine.
   - A path under the home folder is printed with `~` in its place.
 - **Red flags:**
   - A token, a local path or an account name in the output.
   - A `git push` that went out under the maintainer's own credentials (an SSH `insteadOf`) instead of the token. The proof runs its git calls with the engine workspace's hardening, so this should never happen.
+  - `answered 403` on a public repository, or on a 403 with any other message: those are `FAILED:` lines.
 
 ### 3. Read the verdict — the last line and the exit code
 - **URL:** the console's last line and the exit code
@@ -78,3 +80,4 @@ files:
 
 ## Origin
 - Created during the build of #6459 (run `2026-12-03T081827-spec-6459`). That build added `CALL_PERMISSIONS`, the named client calls, `isEngine`, the 403 defect line and the identity proof. Its fake-world runs ended `identity proof: green`; the first live run with a hub-minted token is the maintainer's step after merge.
+- Updated during the build of #6619 (run `2026-12-05T053448-spec-6619`): the plan's 403 on a private repository's rules reads is counted apart as `answered 403`, like a 404 that proves nothing.

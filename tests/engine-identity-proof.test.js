@@ -85,7 +85,7 @@ const PULLS_CALLS = {
   jobLog: 'read the output of a failing job', branchHead: 'read a branch head', deleteBranch: 'delete a branch', issueEvents: 'read the history of an issue',
   closingPull: 'find the pull request of a commit', pullDiff: 'read the diff of a pull request', proposeFileChange: 'write a file on a branch',
   comments: 'read the comments of an issue', postComment: 'comment on an issue', removeLabel: 'remove a label', reopenIssue: 'reopen an issue',
-  addLabel: 'add a label', permissionOf: 'read a commenter\'s permission',
+  addLabel: 'add a label', permissionOf: 'read a commenter\'s permission', planAllowsNoRules: 'read the repository',
 };
 // must and json only shape what a caller's call returned, lastClosed reads rows, isEngine and engineMatcher ask the client, and viewerLogin answers from the token file on the hub path.
 const PULLS_EXEMPT = ['must', 'json', 'lastClosed', 'isEngine', 'engineMatcher', 'viewerLogin'];
@@ -456,6 +456,26 @@ test('a ruleset read uses a ruleset of the branch\'s rules; a 404 answer proves 
   const r3 = await proofRun(gone);
   assert.equal(r3.code, 1);
   assert.ok(lineOf(r3, 'FAILED: read a ruleset'), r3.out.join('\n'));
+});
+
+test('#6619 on a private repository whose plan has no rulesets the rules reads are answered 403, counted apart, and the proof is green; on a public one they fail', async (t) => {
+  const w = setup(t); w.planRules = true; w.private = true;
+  const r = await proofRun(w);
+  assert.equal(r.code, 0, r.out.join('\n'));
+  assert.ok(r.out.some((l) => l === '  ' + 'read the rules on the default branch'.padEnd(44) + '1/3 ok, 2 answered 403 (the plan allows no rulesets on this repository)'), r.out.join('\n'));
+  assert.equal(r.out[r.out.length - 1], 'identity proof: green');
+  const pub = setup(t); pub.planRules = true; pub.private = false;
+  const r2 = await proofRun(pub);
+  assert.equal(r2.code, 1);
+  assert.ok(lineOf(r2, 'FAILED: read the rules of a branch'), r2.out.join('\n'));
+});
+
+test('#6619 a visibility read that fails inside the plan-403 check is the step\'s failure, not a green answer', async (t) => {
+  const w = setup(t); w.planRules = true; w.private = true; w.privateFails = true;
+  const r = await proofRun(w);
+  assert.equal(r.code, 1, r.out.join('\n'));
+  const line = lineOf(r, 'FAILED: read the repository');
+  assert.ok(line && line.includes('HTTP 502'), r.out.join('\n'));
 });
 
 test('the bot\'s own permission read answered 404 is shown as answered 404 and not counted ok', async (t) => {
