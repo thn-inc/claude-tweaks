@@ -133,13 +133,16 @@ function gitRepo(origin) {
   return dir;
 }
 
+// The shell's GH_REPO or GH_HOST would decide these keys instead of the origin, so both are blanked.
+const CLEAN_ENV = { ...process.env, GH_REPO: '', GH_HOST: '' };
+
 test('repoKey: a cwd keys on its origin', () => {
   const cwd = gitRepo('https://github.com/Own/Name.git');
-  assert.equal(repoKey({ cwd, env: process.env }), 'github.com/own/name');
+  assert.equal(repoKey({ cwd, env: CLEAN_ENV }), 'github.com/own/name');
 });
 
 test('repoKey: a cwd with no origin is null', () => {
-  assert.equal(repoKey({ cwd: gitRepo(null), env: process.env }), null);
+  assert.equal(repoKey({ cwd: gitRepo(null), env: CLEAN_ENV }), null);
 });
 
 test('repoKey: a cwd with an origin under GH_REPO is null (gh addresses GH_REPO there)', () => {

@@ -138,7 +138,12 @@ function restUrl(key, expandedPath) {
 }
 
 function conditionalGetter({ cwd, env, repo, dir, source = null, now = Date.now } = {}) {
-  const store = dir === undefined ? cacheDir({ env: env || process.env }) : dir;
+  // cacheDir reads the home directory, which can throw (no HOME and no passwd entry): that is a cache-off read, as in
+  // repo-identity.js's prepare, never a failed poll.
+  let store = dir;
+  if (dir === undefined) {
+    try { store = cacheDir({ env: env || process.env }); } catch { store = null; }
+  }
   const key = store ? repoKey({ cwd, repo, env: env || process.env }) : null;
   const enabled = Boolean(store && key);
 

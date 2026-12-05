@@ -280,7 +280,16 @@ test('sync get: a source returning a promise (resolving or rejecting) reads as a
 test('enabled is false when the repository key resolves to null (a cwd with no origin)', () => {
   const cwd = scratchDir('ct-ghc-noorigin-');
   execFileSync('git', ['init', '-q', cwd], { stdio: 'ignore' });
-  const g = conditionalGetter({ cwd, env: process.env, dir: scratchDir('ct-ghc-cg-') });
+  // GH_REPO and GH_HOST blanked, so the null key comes from the missing origin, not from the shell's environment.
+  const g = conditionalGetter({ cwd, env: { ...process.env, GH_REPO: '', GH_HOST: '' }, dir: scratchDir('ct-ghc-cg-') });
+  assert.equal(g.enabled, false);
+  const { run } = fakeRun([(a) => { if (a.join(' ') !== `api ${PATH}`) throw new Error('unexpected ' + a.join(' ')); return 'raw'; }]);
+  assert.equal(g.get(PATH, run), 'raw');
+});
+
+test('a home directory that cannot be read turns the cache off instead of failing the poll', (t) => {
+  t.mock.method(require('node:os'), 'homedir', () => { throw new Error('no passwd entry'); });
+  const g = conditionalGetter({ repo: 'o/r', env: { ...process.env, CT_GH_CACHE_DIR: '' } });
   assert.equal(g.enabled, false);
   const { run } = fakeRun([(a) => { if (a.join(' ') !== `api ${PATH}`) throw new Error('unexpected ' + a.join(' ')); return 'raw'; }]);
   assert.equal(g.get(PATH, run), 'raw');

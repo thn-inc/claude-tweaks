@@ -257,7 +257,7 @@ test('with the cache on, a second read sends If-None-Match on every REST read an
 test('splitRepo parses owner/name and HOST/owner/name and rejects anything else', () => {
   assert.deepEqual(splitRepo('o/r'), { host: null, owner: 'o', name: 'r' });
   assert.deepEqual(splitRepo('ghe.example.com:8443/o/r.x'), { host: 'ghe.example.com:8443', owner: 'o', name: 'r.x' });
-  for (const bad of ['', 'o', 'a/b/c/d', 'o/r r', 'o/r;x', 'h@st/o/r', 'h:x/o/r', '/o/r', 'o//r', null, 7, undefined]) {
+  for (const bad of ['', 'o', 'a/b/c/d', 'o/r r', 'o/r;x', 'h@st/o/r', 'h:x/o/r', '/o/r', 'o//r', '../x', 'o/..', './r', 'h/./r', null, 7, undefined]) {
     assert.throws(() => splitRepo(bad), /not an owner\/name/, String(bad));
   }
 });

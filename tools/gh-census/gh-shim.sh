@@ -19,8 +19,13 @@ CENSUS_DIR="${GH_CENSUS_DIR:-$HOME/.cache/claude-tweaks/gh-census}"
   now_epoch=$(date -u +%s)
   if [ -n "$until_epoch" ] && [ "$now_epoch" -lt "$until_epoch" ]; then
     parent_cmd=$(ps -o command= -p "$PPID")
-    printf '%.300s\0' GHC1 "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" "$PPID" "${CLAUDE_CODE_SESSION_ID:-}" "$PWD" \
-      "$parent_cmd" "$#" "$@" >> "$CENSUS_DIR/calls.nul"
+    # The log can carry private-repo text from gh's arguments, so it is created owner-only. The umask is set in a
+    # subshell so the real gh below keeps the caller's umask.
+    (
+      umask 077
+      printf '%.300s\0' GHC1 "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" "$PPID" "${CLAUDE_CODE_SESSION_ID:-}" "$PWD" \
+        "$parent_cmd" "$#" "$@" >> "$CENSUS_DIR/calls.nul"
+    )
   fi
 } 2>/dev/null
 

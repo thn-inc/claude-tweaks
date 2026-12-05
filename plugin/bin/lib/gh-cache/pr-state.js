@@ -37,7 +37,9 @@ function splitRepo(repo) {
   const parts = typeof repo === 'string' ? repo.split('/') : [];
   const host = parts.length === 3 ? parts[0] : null;
   const [owner, name] = parts.slice(-2);
-  const ok = (parts.length === 2 || parts.length === 3) && REPO_PART.test(owner || '') && REPO_PART.test(name || '')
+  // `.` and `..` match REPO_PART but are never GitHub names, and in an API path they would address another endpoint.
+  const part = (s) => REPO_PART.test(s || '') && s !== '.' && s !== '..';
+  const ok = (parts.length === 2 || parts.length === 3) && part(owner) && part(name)
     && (host === null || REPO_HOST.test(host));
   if (!ok) throw new Error(`not an owner/name or HOST/owner/name repository: ${String(repo).slice(0, 80)}`);
   return { host, owner, name };
