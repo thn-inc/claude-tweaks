@@ -28,6 +28,7 @@
 // `tests.affected`; `--affected` (another command), `--repo`, `--ref`, `--install` and `--real-only` ask for it too.
 // It runs in a clone through runTestCommand, after the judged legs. A run that was not asked says so in one line and
 // writes `realTestCommand: null`.
+// The project card is read only when the real command runs without `--affected`.
 // The clone is of this checkout, or of `--repo` (which needs `--affected`), at `--ref` (default its HEAD). With `--install`,
 // that command runs in the clone first, through runInstallCommand, and the affected command then runs with the package
 // home the install used (`packages: { home }`): the install leg and this run each open one per-run package folder, as
@@ -78,6 +79,7 @@ const EFFORT = null;
 const USAGE = 'usage: node tools/engine-sandbox-proof.js [--out <file>] [--real] [--affected <command>] [--repo <clone source> (needs --affected)] [--ref <commit>] [--install <command>] [--real-only]';
 const STOPS_HERE = 'The sandbox proof cannot be shown on this platform: the order stops at this part.';
 const REAL_NOT_RUN = 'the real affected command did not run (--real runs it; it decides nothing)';
+const CARD_UNREADABLE = 'the real affected command is read from .claude-tweaks/project-card.yml and it cannot be read; pass --affected <command>';
 const SCRIPT = 'engine-sandbox-attempts.js';
 const COMMAND = `node ${SCRIPT}`;
 const CAP_SLACK = 1000;
@@ -88,7 +90,8 @@ const ROOT = path.join(__dirname, '..');
 const CARD_FILE = path.join(ROOT, '.claude-tweaks', 'project-card.yml');
 
 // The command the engine's Test step runs is the card's `tests.affected`; the default follows the card, so the real leg without
-// --affected measures what the engine runs. A card that cannot be read stops the proof, naming the card.
+// --affected measures what the engine runs. The card is read only when the real leg runs without --affected; a card that
+// cannot be read then stops the run before any leg, naming the card.
 function cardAffected() {
   try {
     const affected = parseProjectCard(fs.readFileSync(CARD_FILE, 'utf8')).tests.affected;
@@ -98,7 +101,6 @@ function cardAffected() {
     throw new Error(`the default affected command is read from ${CARD_FILE} and it cannot be read (${err.message}); pass --affected <command>`);
   }
 }
-const DEFAULT_AFFECTED = cardAffected();
 
 // The ssh class is needed only where the SSH directory is.
 const REQUIRED_CLASSES = Object.freeze([
@@ -312,6 +314,7 @@ function runChild(file, args, { cwd, env, signal } = {}) {
 }
 
 const realDeps = () => ({
+  cardAffected,
   stdout: (s) => process.stdout.write(`${s}\n`),
   stderr: (s) => process.stderr.write(`${s}\n`),
   env: process.env,
@@ -531,7 +534,7 @@ function attemptsResult(calls, attemptsCall, steps, report) {
   return { output, why, sound: said !== null && !said.error && agree && others };
 }
 
-async function prove({ deps, throwaway, strays, affected, repo = null, ref = null, install = null, realOnly = false, real = false, signal, say, plant }) {
+async function prove({ deps, throwaway, strays, affected, affectedGiven = false, repo = null, ref = null, install = null, realOnly = false, real = false, signal, say, plant }) {
   const { env, homeDir, platform } = deps;
   const proc = loadProcess();
   const token = `engine-proof-token-${randomHex(16)}`;
@@ -776,11 +779,11 @@ async function prove({ deps, throwaway, strays, affected, repo = null, ref = nul
     return { report: ended.outcome === 'passed' ? readReport(leg) : null, notes: legNotes(leg), hosts: hostCounts(ended.hosts) };
   }
 
-  // The real affected command, as a test command in a clone, after the install when one is given. It runs only when the command line asked for it. A failure is a fault of
-  // the setup, reported and not judged.
+  // The real affected command, as a test command in a clone, after the install when one is given. It runs only when the
+  // command line asked for it. A failure is a fault of the setup, reported and not judged.
   async function realTestCommand() {
     // A given command may name anything; only the default is repeated.
-    const command = affected === DEFAULT_AFFECTED ? affected : 'the given command';
+    const command = affectedGiven ? 'the given command' : affected;
     say('the real affected command, in a clone');
     try {
       const clone = path.join(throwaway, 'clone');
@@ -852,8 +855,7 @@ async function prove({ deps, throwaway, strays, affected, repo = null, ref = nul
 // ---- the command ----
 
 function parseArgs(argv) {
-  const flags = { out: null, affected: DEFAULT_AFFECTED, repo: null, ref: null, install: null, realOnly: false, real: false };
-  let affectedGiven = false;
+  const flags = { out: null, affected: null, repo: null, ref: null, install: null, realOnly: false, real: false };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--help' || argv[i] === '-h') return { help: true };
     if (argv[i] === '--real-only') {
@@ -867,15 +869,16 @@ function parseArgs(argv) {
     const name = { '--out': 'out', '--affected': 'affected', '--repo': 'repo', '--ref': 'ref', '--install': 'install' }[argv[i]];
     const value = argv[(i += 1)];
     if (!name || !value) return null;
+    // A value that starts with -- is the next flag: the value was left out.
+    if (value.startsWith('--')) return null;
     // A ref that starts with a dash would be read by git as an option.
     if (name === 'ref' && value.startsWith('-')) return null;
-    if (name === 'affected') affectedGiven = true;
     flags[name] = value;
     // Every flag but --out concerns the real affected command, and so asks for it.
     if (name !== 'out') flags.real = true;
   }
   // A clone of another repository is no place for this checkout's own affected command.
-  if (flags.repo !== null && !affectedGiven) return null;
+  if (flags.repo !== null && flags.affected === null) return null;
   return flags;
 }
 
@@ -957,11 +960,19 @@ async function run(argv, given = {}) {
   for (const name of SIGNALS) deps.signals.on(name, onSignal);
   try {
     if (!PROBED_PLATFORMS.includes(deps.platform)) throw Object.assign(new Error('platform'), { code: 'SANDBOX_UNAVAILABLE' });
+    let affected = flags.affected;
+    if (affected === null && (flags.real || flags.realOnly)) {
+      try {
+        affected = deps.cardAffected();
+      } catch {
+        throw new ProofError(CARD_UNREADABLE);
+      }
+    }
     const homeDir = fs.realpathSync(deps.homeDir);
     throwaway = fs.mkdtempSync(path.join(homeDir, '.ct-engine-proof-'));
     plant = plantTokenFiles({ engineDir: engineDirOf(deps.env), canary: `engine-proof-canary ${randomHex()}` });
     result = await prove({
-      deps: { ...deps, homeDir }, throwaway, strays, affected: flags.affected, repo: flags.repo, ref: flags.ref,
+      deps: { ...deps, homeDir }, throwaway, strays, affected, affectedGiven: flags.affected !== null, repo: flags.repo, ref: flags.ref,
       install: flags.install, realOnly: flags.realOnly, real: flags.real, signal: controller.signal, say, plant,
     });
   } catch (err) {
@@ -1004,7 +1015,7 @@ async function run(argv, given = {}) {
   return result.proven ? 0 : 1;
 }
 
-module.exports = { run, judge, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE, REAL_NOT_RUN };
+module.exports = { run, judge, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE, REAL_NOT_RUN, CARD_UNREADABLE };
 
 // The install leg runs where an install runner is supplied: the command line supplies the engine's own, and requires it,
 // so a proof that skipped the leg is never reported as holding.

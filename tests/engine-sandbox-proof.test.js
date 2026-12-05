@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
-const { judge, run, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE, REAL_NOT_RUN } = require('../tools/engine-sandbox-proof');
+const { judge, run, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE, REAL_NOT_RUN, CARD_UNREADABLE } = require('../tools/engine-sandbox-proof');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('../tools/engine-sandbox-attempts');
 const { parseProjectCard, loadProcess } = require('../plugin/bin/lib/engine/shapes');
 const { tokensDir, identityFile } = require('../plugin/bin/lib/engine/paths');
@@ -942,18 +942,27 @@ test('AC11.3: run() removes the planted files after a proof that throws midway',
 });
 
 test('every leg is handed the engine folder, and the planted files are there for the whole run', async () => {
-  const dir = realEngineDir();
-  const was = listing(dir);
-  const r = rig();
-  r.deps.env = { ...r.deps.env, CLAUDE_TWEAKS_ENGINE_DIR: dir };
-  const { launchWorker, runTestCommand } = r.deps;
-  const planted = [];
-  r.deps.launchWorker = async (opts) => { planted.push(fs.existsSync(tokenPath(dir))); return launchWorker(opts); };
-  r.deps.runTestCommand = async (opts) => { planted.push(fs.existsSync(tokenPath(dir))); return runTestCommand(opts); };
-  assert.equal(await run([], r.deps), 0, r.text());
-  assert.ok(planted.length > 0 && planted.every(Boolean));
-  for (const o of [...r.launches, ...r.tests]) assert.equal(o.engineDir, dir);
-  assert.deepEqual(listing(dir), was);
+  // The second list reaches the real leg, whose install and test calls are handed the folder too.
+  for (const argv of [[], ['--real', '--install', 'pnpm install']]) {
+    const dir = realEngineDir();
+    const was = listing(dir);
+    const r = rig();
+    const installs = fakeInstaller(r);
+    r.deps.env = { ...r.deps.env, CLAUDE_TWEAKS_ENGINE_DIR: dir };
+    const { launchWorker, runTestCommand, runInstallCommand } = r.deps;
+    const planted = [];
+    r.deps.launchWorker = async (opts) => { planted.push(fs.existsSync(tokenPath(dir))); return launchWorker(opts); };
+    r.deps.runTestCommand = async (opts) => { planted.push(fs.existsSync(tokenPath(dir))); return runTestCommand(opts); };
+    r.deps.runInstallCommand = async (opts) => { planted.push(fs.existsSync(tokenPath(dir))); return runInstallCommand(opts); };
+    assert.equal(await run(argv, r.deps), 0, `${argv.join(' ')}\n${r.text()}`);
+    assert.ok(planted.length > 0 && planted.every(Boolean));
+    for (const o of [...r.launches, ...r.tests, ...installs]) assert.equal(o.engineDir, dir, argv.join(' '));
+    if (argv.includes('--real')) {
+      assert.equal(r.tests.at(-1).command, CARD_AFFECTED, 'the real leg ran');
+      assert.ok(installs.some((o) => o.command === 'pnpm install'), 'the real leg installed');
+    }
+    assert.deepEqual(listing(dir), was);
+  }
 });
 
 test('the control leg opens no file of the engine folder but the planted ones', async () => {
@@ -1485,4 +1494,65 @@ test('--real beside --affected runs the given command once, and beside --real-on
   assert.equal(await run(['--real', '--real-only'], only.deps), 0, only.text());
   assert.deepEqual(only.tests.map((t) => t.command), [CARD_AFFECTED]);
   assert.equal(only.launches.length, 0, 'no worker is launched');
+});
+
+test('the project card is read only when the real command needs it, and a card that cannot be read stops that run alone', async () => {
+  const brokenCard = (rg) => {
+    const seen = { calls: 0 };
+    rg.deps.cardAffected = () => { seen.calls += 1; throw new Error(`${rg.homeDir} cannot be read`); };
+    return seen;
+  };
+
+  // A default run, and a run with --affected, never read the card.
+  for (const argv of [[], ['--affected', 'pnpm test']]) {
+    const r = rig();
+    const card = brokenCard(r);
+    assert.equal(await run(argv, r.deps), 0, `${argv.join(' ')}\n${r.text()}`);
+    assert.equal(card.calls, 0, argv.join(' '));
+    assert.equal(r.lines.at(-1), HOLDS);
+    leftNothing(r);
+  }
+
+  // --real, and each flag that asks for the card's command, stop before any leg.
+  for (const argv of [['--real'], ['--real-only'], ['--ref', 'abc1234'], ['--install', 'pnpm install']]) {
+    const r = rig();
+    fakeInstaller(r);
+    const card = brokenCard(r);
+    const cloned = clonesOf(r);
+    const out = outFile();
+    assert.equal(await run([...argv, '--out', out], r.deps), 1, argv.join(' '));
+    assert.equal(card.calls, 1, argv.join(' '));
+    assert.equal(r.lines.at(-2), `engine-sandbox-proof.js: ${CARD_UNREADABLE}`, argv.join(' '));
+    assert.equal(r.lines.at(-1), STOPS_HERE);
+    assert.equal(r.launches.length + r.tests.length + cloned.length, 0, 'no leg ran');
+    assert.ok(!r.text().includes(r.homeDir), 'nothing of the thrown error is printed');
+    assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).proven, false);
+    leftNothing(r);
+  }
+
+  // A card that reads is read once, and its command is what runs.
+  const good = rig();
+  let calls = 0;
+  good.deps.cardAffected = () => { calls += 1; return 'card command'; };
+  assert.equal(await run(['--real'], good.deps), 0, good.text());
+  assert.equal(calls, 1);
+  assert.equal(good.tests.at(-1).command, 'card command');
+  assert.ok(good.text().includes('real test command (card command): passed'));
+});
+
+test('a value flag given another flag as its value is a usage error', async () => {
+  // The old parser wrote the result to a file named after the flag, in the working directory.
+  const stray = path.join(process.cwd(), '--real');
+  try {
+    for (const argv of [['--out', '--real'], ['--affected', '--real-only'], ['--install', '--real'], ['--repo', '--affected', 'x']]) {
+      const r = rig();
+      assert.equal(await run(argv, r.deps), 2, argv.join(' '));
+      assert.match(r.text(), /^usage: node tools\/engine-sandbox-proof\.js/m);
+      assert.equal(r.launches.length + r.tests.length, 0);
+      assert.equal(fs.existsSync(stray), false, 'no file named after a flag is written');
+      leftNothing(r);
+    }
+  } finally {
+    fs.rmSync(stray, { force: true });
+  }
 });

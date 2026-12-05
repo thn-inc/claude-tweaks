@@ -181,7 +181,7 @@ Then follow `docs/journeys/prove-the-engine-sandbox-again-6383.md`. Start the en
 
 With no flag, the proof runs the legs its verdict is judged on and nothing else. It does not run the repository's own tests. That default run is what a change to the sandbox or to a launch needs.
 
-The proof has an install leg, which runs the same `runInstallCommand` the Test step runs, in the same install sandbox and behind the same proxy. These flags aim it at a repository:
+The proof has an install leg, which runs the same `runInstallCommand` the Test step runs, in the same install sandbox and behind the same proxy. These flags concern the repository's real affected command, which runs only when one of them is given:
 
 - `--repo {clone source}`: clone this repository instead of the checkout. It needs `--affected`.
 - `--ref {commit}`: the commit to clone; default the source's HEAD.
@@ -215,7 +215,7 @@ Two residuals follow from that sandbox, and the proof does not remove them. Firs
 
 The store and home are per Test step because a shared pair can be altered by a build script in a way pnpm does not detect. Measured on 2026-12-04 with pnpm 12.21.0: changing a file under the store's `v11/files/` was detected (pnpm refetched it); changing the same package's copy under `v11/dir-clone-cache/` was not (a fresh clone's `node_modules` got the altered file); and changing the pinned pnpm's own files under the package manager home was not (pnpm does not verify its own copy, and every later install and test command runs it).
 
-Only pnpm was measured, on 2026-12-04 on darwin arm64, with pnpm 9.15.0 switching to the pinned 12.21.0 and Node 26. npm and yarn get the same sandbox and proxy, and are unmeasured. Run the install leg of the sandbox proof above against a repository before relying on one.
+Only pnpm was measured, on 2026-12-04 on darwin arm64, with pnpm 9.15.0 switching to the pinned 12.21.0 and Node 26. npm and yarn get the same sandbox and proxy, and are unmeasured. Before relying on one, run that repository's install and affected command through the sandbox proof: `node tools/engine-sandbox-proof.js --real-only --repo {clone} --ref {commit} --install "{tests.install}" --affected "{tests.affected}"` (`docs/journeys/give-the-engines-test-step-a-repositorys-dependencies-6478.md`).
 
 ## The account each worker runs under
 
