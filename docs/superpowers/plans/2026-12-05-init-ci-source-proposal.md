@@ -57,7 +57,7 @@ Byte headroom (Read-limit rail `RAIL_BYTES` = 52,500 B, measured on the merge ba
 - Modify (deepEqual pins on job or step objects, found by the grep in Step 1): `tests/bin-lib/ci-audit/*.test.js`, `tests/ci-health-skill-agnostic.test.js`, `tests/bin-lib/init/ci-workflow-review.test.js`
 
 **Interfaces:**
-- Produces, `readWorkflowFacts(text)`: each job gains `uses: string|null` (the job-level `uses:` value as one plain or quoted line, else `null`) and `defaults: boolean` (the job has a job-level `defaults:` key). Each listed step gains `conditional: boolean` (the step has an `if:` key) and `workdir: boolean` (the step has a `working-directory:` key). The result gains `defaultsDeclared: boolean` (a top-level `defaults:` key at column 0), `false` on every early-return shape.
+- Produces, `readWorkflowFacts(text)`: each job gains `uses: string|null` (the job-level `uses:` value as one plain or quoted line; `null` when the job has no `uses:` key; the empty string when the key is present but its value is empty or not one readable line) and `defaults: boolean` (the job has a job-level `defaults:` key). Each listed step gains `conditional: boolean` (the step has an `if:` key) and `workdir: boolean` (the step has a `working-directory:` key). The result gains `defaultsDeclared: boolean` (a top-level `defaults:` key at column 0), `false` on every early-return shape.
 - Produces, `readWorkflowShape(text)`: each job gains `draftReference: boolean` — some line of that job (its id line up to the line before the next job id line) that is not a `#` comment line matches `DRAFT_REF` after `stripCommentQuoteAware`, the same rule `readPullRequestWorkflow` uses for the whole file.
 
 - [ ] **Step 1: List the pins the widened shapes touch**
@@ -75,6 +75,9 @@ test('AC1.1: a job with uses: gives that value and steps: []', () => {
   assert.equal(r.jobs[0].uses, './.github/workflows/x.yml');
   assert.deepEqual(r.jobs[0].steps, []);
   assert.equal(r.jobs[1].uses, null);
+  const odd = readWorkflowFacts('on: pull_request\njobs:\n  odd:\n    uses:\n  plain:\n    runs-on: x\n    steps:\n      - run: a\n');
+  assert.deepEqual(odd.unparsed, []);
+  assert.deepEqual(odd.jobs.map((j) => j.uses), ['', null]);
 });
 
 test('AC1.2: a step with if: and working-directory: is conditional and has a workdir', () => {
@@ -117,7 +120,7 @@ Expected: FAIL — the four new tests fail on `undefined` fields; every other te
 
 - [ ] **Step 4: Implement the fields**
 
-`workflow-facts.js`: in `readJobs`, a job-level `uses` key is read with `readScalar` (empty or unreadable value: `fail('job {id} uses not read')`), a job-level `defaults` key sets `defaults: true`; the job literal starts `uses: null, defaults: false`. In `readSteps`, `cur` tracks `conditional` and `workdir`, set by an `if` / `working-directory` key at the step's key column, and `finish()` copies them into the listed step. `readWorkflowFacts` sets `defaultsDeclared` from one pass over the top-level lines (the same top-level test `jobsRegion` uses, key `defaults`), also when `jobs` ends up `[]`. Update the header comment's field list.
+`workflow-facts.js`: in `readJobs`, a job-level `uses` key is read with `readScalar`; an empty or unreadable value gives `uses: ''` and never a `fail`, because today such a job is read with no reason and every existing field must keep its value for every existing input, a job-level `defaults` key sets `defaults: true`; the job literal starts `uses: null, defaults: false`. In `readSteps`, `cur` tracks `conditional` and `workdir`, set by an `if` / `working-directory` key at the step's key column, and `finish()` copies them into the listed step. `readWorkflowFacts` sets `defaultsDeclared` from one pass over the top-level lines (the same top-level test `jobsRegion` uses, key `defaults`), also when `jobs` ends up `[]`. Update the header comment's field list.
 
 `merge-verification.js`: `readJobs` records each job's first line index; after the walk, each job's `draftReference` is computed over `[its id line, next job's id line or region end)`. The job literal starts `draftReference: false`. Update the reader's header comment.
 
@@ -324,6 +327,7 @@ Run the committed normaliser and both readers over `/Users/thomasholknielsen/Cod
 ### Task 3: The jobs a pull request run shows
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/init/ci-source-jobs.js`
@@ -337,7 +341,7 @@ Run the committed normaliser and both readers over `/Users/thomasholknielsen/Cod
     - `state`: `'read'` (text read, normaliser not fatal, `readWorkflowShape` has no reason other than the four concurrency-only ones, `readWorkflowFacts` has no reason outside the concurrency ones) or `'unread'` with `reason` (the entry's `unreadable`, or the readers' reasons joined with `; `; a fatal normaliser gives `anchor or alias in jobs:`). An unread row has `prTrigger: null` unless the shape's PR trigger was read, `listed: []`.
     - `name`: the workflow `name:` or `null`. `basename`: the file name. `types`, `prFilters`: the shape's.
     - `partialStepJobs`: the normaliser's, for this file.
-    - `unopened`: `[{file, reason}]` — a job with a non-local `uses` (`reason: 'remote reusable workflow not opened'`, `file` the `uses` value), a local callee file that is missing from the set (`'reusable workflow file not found'`) or is itself `unread` (its reason), or a callee job that has `uses` (`'nested reusable workflow not opened'`). Empty when every job was opened.
+    - `unopened`: `[{file, reason}]` — a job with a non-local `uses` (`reason: 'remote reusable workflow not opened'`, `file` the `uses` value), a local callee file that is missing from the set (`'reusable workflow file not found'`) or is itself `unread` (its reason), a callee job that has `uses` (`'nested reusable workflow not opened'`), or a job whose `uses` is the empty string (`file: ''`, `'reusable workflow not read'`). Empty when every job was opened.
     - `listed`: `[]` unless `state === 'read'` and `prTrigger === true`; else one listed job per job with no `uses`, and one per callee job for a job whose `uses` is `./.github/workflows/{file}` with that file in the set and `read`.
   - listed job: `{ name, templated, template, gate, gatedBy, draftBehind, ifs, jobId, calleeFile, calleeJobId, steps, stepsKnown, defaults }`
     - `name`: the job's `name:` else its key; for a callee job `{caller name} / {callee name}`.
@@ -473,7 +477,7 @@ Message: `Add ci-source-jobs — the jobs a pull request run shows, their gates,
 Rules:
 - Each text entry is normalised first. Not fatal: the shape is read from the normalised text and the row keeps `partialStepJobs`. Fatal: the shape is read from the original text, so the workflow is `unparsed` with `anchor or alias in jobs:` as today.
 - Check 5 applicability is one predicate (`push` trigger on every branch, no tag-only filter, no job-level `if:` — the first four lines of today's `checkPushStepGated`). A row with a non-empty `partialStepJobs` where the predicate holds gets `STEP_ALIAS_REASON` as a check-5-only reason: it is named in that row's `unparsed` entry (joined after the others, as `concurrencyReasons` are), check 5 is not run, every other check runs. Where the predicate does not hold the reason is dropped.
-- The three new checks run per row with no whole-row reason and a PR trigger, after the five, over `listCiJobs(workflows)` computed once. For each declared source naming the row's workflow (file name, repo path or `name:`), in declaration order, with `{job}` the declared job:
+- The three new checks run per row with no whole-row reason and a PR trigger, after the five, over `listCiJobs(workflows)` computed once, and only when that workflow's `listCiJobs` row has `state === 'read'`. A row the shape reader read but the job list did not (a `readWorkflowFacts` reason) gets a reason for these three checks alone, `jobs not listed: {row reason}`, named in its `unparsed` entry beside the others, and only when a declared source names that workflow; the five checks still run, and with no source naming it the reason is dropped. For each declared source naming the row's workflow (file name, repo path or `name:`), in declaration order, with `{job}` the declared job:
   - `ci-source-job-not-in-workflow`: `resolveSource` gives no job and the row's `unopened` is empty. Per-source text: `ci source {suite} names job {job}; no job of this workflow shows that name (jobs: {names})`, `{names}` the row's listed job names joined with `, `.
   - `ci-source-job-skipped-on-job-output`: a resolved job has gate `needs-output` and `ciSkipped` is not declared. Per-source text: `ci source {suite} (job {job}) runs only when job(s) {gatedBy} allow it; without ciSkipped a skipped job runs the suite on this machine`.
   - `draft-skip-behind-job-output`: a resolved job has gate `needs-output` and `draftBehind`, with or without `ciSkipped`. Per-source text: `ci source {suite} (job {job}) runs only when job(s) {gatedBy} allow it; job {id} reads the PR's draft flag, and on a draft PR a skip is never a verdict`, `{id}` being `draftGatingJobs(job)` joined with `, `, `{gatedBy}` joined with `, `.
@@ -566,6 +570,16 @@ test('a source naming a job of a local reusable workflow whose file is unparsed 
   assert.deepEqual(r.findings, []);
 });
 
+test('a workflow the shape reader reads but the job list does not gives no source finding and names why', () => {
+  // a step with both run: and uses: is unreadable to readWorkflowFacts only
+  const text = 'on: pull_request\nconcurrency:\n  group: x\n  cancel-in-progress: true\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: a\n        uses: x/y@v1\n';
+  const named = reviewWorkflows({ workflows: [wf('ci.yml', text)], ciSources: [{ suite: 'tests', workflow: 'ci.yml', job: 'test' }], ciSkipped: null });
+  assert.deepEqual(named.findings, []);
+  assert.deepEqual(named.unparsed, [{ workflow: '.github/workflows/ci.yml', reason: 'jobs not listed: job a steps not read' }]);
+  const unnamed = reviewWorkflows({ workflows: [wf('ci.yml', text)], ciSources: [], ciSkipped: null });
+  assert.deepEqual([unnamed.findings, unnamed.unparsed], [[], []]);
+});
+
 test('CHECKS lists the eight checks in report order', () => {
   assert.deepEqual(Object.keys(CHECKS).slice(5), ['ci-source-job-not-in-workflow', 'ci-source-job-skipped-on-job-output', 'draft-skip-behind-job-output']);
 });
@@ -600,6 +614,7 @@ Message: `Review ci sources against the jobs a PR run shows — three checks, an
 ### Task 5: The CI-source proposal
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/init/ci-source-proposal.js`
@@ -607,13 +622,14 @@ Message: `Review ci sources against the jobs a PR run shows — three checks, an
 
 **Interfaces:**
 - Consumes: `listCiJobs` rows, `resolveSource`, `draftGatingJobs` (Task 3).
-- Produces: `proposeCiSources({ tests, toolScoped, ci, localRuns, ciSkipped, rows, rootScripts }) -> { proposed, notProposed, localRuns, ciSkipped, unreadable }`
+- Produces: `proposeCiSources({ tests, toolScoped, ci, localRuns, ciSkipped, rows, rootScripts }) -> { proposed, notProposed, localRuns, ciSkipped, unreadable, prWorkflows }`
   - Inputs: `tests` is the declaration's `checks.tests` (a command string, a `{suite: command}` map, or `null`); `toolScoped` a boolean; `ci` the declared `{suite: {workflow, job}}` map or `null`; `localRuns` / `ciSkipped` the declared values or `null`; `rows` from `listCiJobs`; `rootScripts` the root `package.json` scripts object (may be `{}`).
   - `proposed`: `[{ suite, workflow, job, warnings }]` in suite order; `workflow` is the row's `basename`, `job` the listed job's `name`.
   - `notProposed`: `[{ suite, reason, candidates }]` in suite order; `candidates` are listed job names.
   - `localRuns`: `true` when the result would have a `ci` block (a declared source or a proposed one) and `localRuns` is not declared.
   - `ciSkipped`: `[]` when `ciSkipped` is declared; else the proposed suites whose job has gate `needs-output`, then the already-sourced suites for which `resolveSource` gives a job with gate `needs-output` (with or without `draftBehind`), in suite order.
   - `unreadable`: `[{ workflow, reason }]` — every `unread` row whose PR trigger is not known to be absent (`prTrigger !== false`), every `unopened` entry of a PR row (`workflow` its `file`), and every PR row with a non-empty `partialStepJobs` (`reason: 'step alias in jobs: steps not fully read'`).
+  - `prWorkflows`: the number of rows with `prTrigger === true`, read or not. Update Mode prints its fourth report line only when this is above zero.
 
 Rules:
 - Suites: each key of a `tests` map, or the single suite `tests` for a command string; none when `toolScoped` or `tests` is `null`. A suite with a declared `ci` source is never proposed and never listed.
@@ -707,7 +723,7 @@ test('AC14.1: a suite that already has a ci source is never proposed or listed',
 
 test('AC14.2: a tool-scoped checks.tests gives an empty proposal', () => {
   const r = P({ tests: 'vitest related {base}', toolScoped: true, rows: rowsOf({ 'ci.yml': ALWAYS }) });
-  assert.deepEqual(r, { proposed: [], notProposed: [], localRuns: false, ciSkipped: [], unreadable: [] });
+  assert.deepEqual(r, { proposed: [], notProposed: [], localRuns: false, ciSkipped: [], unreadable: [], prWorkflows: 1 });
 });
 
 test('AC14.3: an unparsed PR workflow gives not judged for an unmatched suite and is listed in unreadable', () => {
@@ -721,6 +737,7 @@ test('no workflow at all, a push-only workflow, and a fully read PR workflow wit
   for (const rows of [[], rowsOf({ 'p.yml': 'on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: npm run x\n' }), rowsOf({ 'ci.yml': ALWAYS })]) {
     assert.deepEqual(P({ tests: 'npm run x', rows }).notProposed, [{ suite: 'tests', reason: 'no PR workflow job runs this command', candidates: [] }]);
   }
+  assert.deepEqual([[], rowsOf({ 'p.yml': 'on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: a\n' }), rowsOf({ 'ci.yml': ALWAYS })].map((rows) => P({ tests: 'npm run x', rows }).prWorkflows), [0, 0, 1]);
 });
 
 test('matching: surrounding whitespace matches, an extra argument does not, a later line of a block does not', () => {
@@ -776,7 +793,7 @@ Message: `Add ci-source-proposal — propose a ci source only for one always-rep
 - Produces:
   - `composeStarter({ workspace, rootScripts, bookkeeping, apply })` — optional `apply: { ci, localRuns, ciSkipped }`: `ci` a `{suite: {workflow, job}}` map (omitted or empty: no `ci` key), `localRuns: true` adds `"localRuns": "on-request"`, `ciSkipped: true` adds `"ciSkipped": "not-needed"`. Key order of the result: `checks`, `rules`, `ci`, `localRuns`, `ciSkipped`. Without `apply` the result is today's, deep-equal.
   - CLI usage: `usage: init-verify-scope.js --root <dir> [--write | --drift] [--apply <ci,localRuns,ciSkipped>] [--json]`.
-  - The `ci` object: `{ proposed, notProposed, localRuns, ciSkipped, unreadable }` as `proposeCiSources` returns it, with `unreadable` also carrying `{ workflow: '.github/workflows', reason }` when `readWorkflowSet` is not `ok`.
+  - The `ci` object: `{ proposed, notProposed, localRuns, ciSkipped, unreadable, prWorkflows }` as `proposeCiSources` returns it, with `unreadable` also carrying `{ workflow: '.github/workflows', reason }` when `readWorkflowSet` is not `ok`.
 
 Behaviour:
 - Workflows are read once per invocation with `readWorkflowSet(root)`; root scripts are `detectWorkspace`'s `rootScripts`. A `readWorkflowSet` error gives rows `[]` plus the `.github/workflows` unreadable entry, so no suite reads as "no job". Every `unreadable` entry prints `warning: skipped {workflow} — {reason}` on stderr, after the existing `skipped` warnings.
@@ -904,7 +921,7 @@ test('proposal mode prints the CI sources block, and nothing extra when there is
   assert.match(r.stdout, /\nCI sources:\n  tests: ci\.yml \/ t\n  localRuns: "localRuns": "on-request" is not declared — apply with --apply localRuns\n  ciSkipped: CI can skip the job behind tests — apply with --apply ciSkipped\n$/);
   const bare = project({ scripts: {}, workflows: {} });
   assert.doesNotMatch(run(['--root', bare]).stdout, /CI sources/);
-  assert.deepEqual(JSON.parse(run(['--root', bare, '--json']).stdout).ci, { proposed: [], notProposed: [], localRuns: false, ciSkipped: [], unreadable: [] });
+  assert.deepEqual(JSON.parse(run(['--root', bare, '--json']).stdout).ci, { proposed: [], notProposed: [], localRuns: false, ciSkipped: [], unreadable: [], prWorkflows: 0 });
 });
 
 test('an unparsed workflow is warned about on stderr and never reads as no job', () => {
@@ -1010,8 +1027,8 @@ Read-only, never `--write` or `--apply`: run `node plugin/bin/init-verify-scope.
 
 Text to write (the spec's Deliverables 7 and 8 are the source; the four Update Mode report lines are copied from Deliverable 8 byte for byte):
 
-- `step-06-6-verify-scope.md`: section 1 says the command also prints a `CI sources` block (what a proposed line, a not-proposed line, the `localRuns` line and the `ciSkipped` line mean, and that an unreadable workflow is a `warning: skipped` line, never "no job"). Section 2: the table gains the `CI sources` block. Interactive: the write question's recommended option runs `--write --apply ci` when the block proposes a source (plain `--write` otherwise); then, when the block carries the `localRuns` line, one separate `AskUserQuestion` (recommended yes) whose text says what the key changes — the spec's Current State paragraph "What `localRuns` changes", including that a pipeline still re-runs with `--local` when CI skipped the job and logs it — applied with `--apply localRuns`; then, when the block carries the `ciSkipped` line, another with no recommended option, whose text says the key declares that a skip means the suite was not needed, must not be set when the `if:` can skip for another reason, and does nothing while the PR is a draft — applied with `--apply ciSkipped`. `auto`: `--write --apply ci,localRuns` when a source is proposed (plain `--write` otherwise), one `AUTO` line naming the sources, never `ciSkipped`, and when the block carries the `ciSkipped` line one `SKIP` line naming the command `node "${CLAUDE_PLUGIN_ROOT}/bin/init-verify-scope.js" --root . --apply ciSkipped`. Section 3 gains: never writes `ciSkipped` without a yes; never edits an existing declaration (Update Mode's job).
-- `update-mode.md` Verify-Scope Drift: the Detection cell names the two new JSON fields; the Surfacing cell gains the four report lines, each only when it applies, one more line per not-proposed suite with candidates and per warning, and the `warning: skipped {file} — {reason}` lines for `ci.unreadable`. A paragraph after the table: interactive, one question per applicable key in the order `ci`, `localRuns`, `ciSkipped`, each applied on yes with `--apply`; in a mode that asks nothing the lines carry the paste-ready `--apply` command and nothing is written; a declined offer is asked again on the next run and recorded nowhere; these lines do not count toward Phase 1u.6's Total drift count and are listed where the CI Workflow Review row's lines are listed (the Quick Audit block on the early exit, the report-only block on the full pass).
+- `step-06-6-verify-scope.md`: section 1 says the command also prints a `CI sources` block (what a proposed line, a not-proposed line, the `localRuns` line and the `ciSkipped` line mean, and that an unreadable workflow is a `warning: skipped` line, never "no job"). Section 2: the table gains the `CI sources` block. Interactive: the write question's recommended option runs `--write --apply ci` when the block proposes a source (plain `--write` otherwise); then, only when the write the user chose included `ci` (a plain `--write`, a skipped write, or a block with no proposed source asks neither follow-up question, since `--apply localRuns` and `--apply ciSkipped` are refused without a `ci` block), and when the block carries the `localRuns` line, one separate `AskUserQuestion` (recommended yes) whose text says what the key changes — the spec's Current State paragraph "What `localRuns` changes", including that a pipeline still re-runs with `--local` when CI skipped the job and logs it — applied with `--apply localRuns`; then, when the block carries the `ciSkipped` line, another with no recommended option, whose text says the key declares that a skip means the suite was not needed, must not be set when the `if:` can skip for another reason, and does nothing while the PR is a draft — applied with `--apply ciSkipped`. `auto`: `--write --apply ci,localRuns` when a source is proposed (plain `--write` otherwise), one `AUTO` line naming the sources, never `ciSkipped`, and when the block carries the `ciSkipped` line one `SKIP` line naming the command `node "${CLAUDE_PLUGIN_ROOT}/bin/init-verify-scope.js" --root . --apply ciSkipped`. Section 3 gains: never writes `ciSkipped` without a yes; never edits an existing declaration (Update Mode's job).
+- `update-mode.md` Verify-Scope Drift: the Detection cell names the two new JSON fields; the Surfacing cell gains the four report lines, each only when it applies (the fourth only when `ci.prWorkflows` is above zero), one more line per not-proposed suite with candidates and per warning, and the `warning: skipped {file} — {reason}` lines for `ci.unreadable`. A paragraph after the table: interactive, one question per applicable key in the order `ci`, `localRuns`, `ciSkipped`, each applied on yes with `--apply`; in a mode that asks nothing the lines carry the paste-ready `--apply` command and nothing is written; a declined offer is asked again on the next run and recorded nowhere; these lines do not count toward Phase 1u.6's Total drift count and are listed where the CI Workflow Review row's lines are listed (the Quick Audit block on the early exit, the report-only block on the full pass).
 - `update-mode.md` CI Workflow Review row's Signal cell, `step-22-ci-workflow-review.md`'s check table and its "Read the result" bullet (a workflow unparsed only for `step alias in jobs: step-level if: not counted` got every check but the step-gated push check), and `init/SKILL.md` Step 22's sentence: name the three new checks.
 
 - [ ] **Step 1: Find every pin on the prose being changed**
