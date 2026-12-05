@@ -1744,23 +1744,55 @@ test('the red-base wait with this repo\'s real baseline command keeps the setup-
   assert.ok(printed.includes("so the failure is the setup's, not the item's"), printed);
 });
 
-test('a red-base wait with three 160-character failing lines still prints the output file and cache paths (the 300 cut takes failing-line tails)', async (t) => {
+const threeLines = ['a', 'b', 'c'].map((k) => `not ok ${k} - ${k.repeat(150)}`.slice(0, 160));
+// The printed line is the unscrubbed-folder text cut to 300 (s.say; the sandbox's temporary directory is long, so where the cut lands
+// in the paths varies). The expected line is built in the order the product owes: the sentence, the paths, then the failing lines, so
+// a failing-lines-first order cannot equal it whatever the folder length. When the head (the sentence and the paths) fits whole in
+// the 300, each path is also checked to be present and to come before the first failing line.
+function assertPathsBeforeFailing(w, sentence, pathsPart, shownPaths) {
+  const failing = ` · failing: ${threeLines.join('; ')}`;
+  const scrub = pathScrubber(w.dir, { engineFolder: false });
+  const printed = w.lines.filter((l) => l.includes('waiting (setup)')).pop();
+  assert.strictEqual(printed, cut(scrub(`#7 waiting (setup): ${sentence}${pathsPart}${failing}`), 300), printed);
+  if (scrub(`#7 waiting (setup): ${sentence}${pathsPart}`).length + ' · failing:'.length <= 300) {
+    const failingAt = printed.indexOf('failing:');
+    assert.ok(failingAt !== -1, printed);
+    for (const p of shownPaths) assert.ok(printed.indexOf(p) !== -1 && printed.indexOf(p) < failingAt, `${p} in ${printed}`);
+  }
+}
+const redBaseSentence = (w) => `the base ${w.cp().baseRed.base.slice(0, 7)} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted`;
+
+test('a red-base wait with three 160-character failing lines prints the output file and cache paths before them (the 300 cut takes failing-line tails)', async (t) => {
   const w = world(t);
-  const lines = ['a', 'b', 'c'].map((k) => `not ok ${k} - ${k.repeat(150)}`.slice(0, 160));
   w.queue.push(edit('v1'));
   w.testQueue.push(failedOut('not ok 1 - x\n'));
-  w.baseQueue.push(failedOut(`${lines.join('\n')}\n`));
+  w.baseQueue.push(failedOut(`${threeLines.join('\n')}\n`));
+  const r = await go(w);
+  const out = path.join(w.itemDir, 'base-test.out');
+  const cache = path.join(w.dir, 'base-tests.json');
+  assertPathsBeforeFailing(w, redBaseSentence(w), ` · the base's output: ${out} · its verdict is kept in ${cache}; remove that entry to test the base again`, [out, cache]);
+  const outShown = path.join('<engine folder>', 'items', 'widgets-7', 'base-test.out');
+  const cacheShown = path.join('<engine folder>', 'base-tests.json');
+  assert.ok(r.text.includes(outShown) && r.text.includes(cacheShown), r.text);
+  assert.ok(r.text.indexOf(outShown) < r.text.indexOf('failing:') && r.text.indexOf(cacheShown) < r.text.indexOf('failing:'), r.text);
+  for (const l of threeLines) assert.ok(r.text.includes(l), r.text);
+});
+
+test('a red-base wait read from the cache prints the cache path before the failing lines and names no output file', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut(`${threeLines.join('\n')}\n`));
   await go(w);
-  const printed = w.lines.find((l) => l.includes('waiting (setup)'));
-  assert.ok(printed.length <= 300, printed.length);
-  // the paths come before the failing lines, so the cut never takes a path to keep a failing line (the sandbox's long temporary
-  // directory can cut inside the second path, so the whole cache path is checked only when the line was not cut)
-  assert.ok(printed.includes("the base's output: "), printed);
-  const failingAt = printed.indexOf('failing:');
-  assert.ok(failingAt === -1 || failingAt > printed.indexOf('its verdict is kept in'), printed);
-  if (!printed.endsWith('...')) assert.ok(printed.includes(path.join(w.dir, 'base-tests.json')), printed);
-  const wait = waitingEvents(w).find((e) => e.station === 'test' && e.step === 'affected');
-  for (const l of lines) assert.ok(wait.text.includes(l), wait.text);
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  const again = await go(w); // the same repo, base, command and version: the verdict comes from the cache
+  assert.strictEqual(w.baseRuns.length, 1, 'the second wait came from the cache');
+  const cache = path.join(w.dir, 'base-tests.json');
+  assertPathsBeforeFailing(w, redBaseSentence(w), ` · this verdict came from ${cache}; remove that entry to test the base again`, [cache]);
+  const cacheShown = path.join('<engine folder>', 'base-tests.json');
+  assert.ok(again.text.includes(cacheShown) && !again.text.includes('base-test.out'), again.text);
+  assert.ok(again.text.indexOf(cacheShown) < again.text.indexOf('failing:'), again.text);
+  for (const l of threeLines) assert.ok(again.text.includes(l), again.text);
 });
 
 test('a stop asked at the Test step with no red base starts no test command and ends through interruptedEnd', async (t) => {
