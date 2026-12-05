@@ -538,6 +538,141 @@ test('AC5.4: subsetLaneSuites naming impact.suite is rejected (#5368)', () => {
   assert.ok(r.errors.includes('subsetLaneSuites: "api" is impact.suite — its full command is the whole-suite run the full lane exists for'), r.errors.join('\n'));
 });
 
+// #6626: the top-level testRuns key — which test commands the declaration says
+// run the project's test files, and which files those are.
+const TR_BASE = { commands: [{ run: 'x' }], files: ['a'] };
+function trRead(testRuns) {
+  return readDeclaration('/d.json', fakeFs({ '/d.json': JSON.stringify({ ...EXAMPLE, ...(testRuns === undefined ? {} : { testRuns }) }) }));
+}
+function trErrors(testRuns) {
+  const r = trRead(testRuns);
+  assert.strictEqual(r.ok, false, `expected testRuns ${JSON.stringify(testRuns)} to be rejected`);
+  return r.errors;
+}
+
+test('AC1.1: a valid testRuns object parses ok with the four lists', () => {
+  const r = trRead({
+    commands: [
+      { run: 'pnpm test', picksFiles: true },
+      { run: 'pnpm test -- --full', suite: 'api' },
+      { run: 'go test', from: 'tui', via: 'go test -p {workers}' },
+    ],
+    files: ['apps/**/*.test.ts'],
+  });
+  assert.strictEqual(r.ok, true, (r.errors || []).join('\n'));
+  assert.deepStrictEqual(r.decl.testRuns, {
+    commands: [
+      { run: 'pnpm test', via: null, picksFiles: true, from: null, suite: null },
+      { run: 'pnpm test -- --full', via: null, picksFiles: false, from: null, suite: 'api' },
+      { run: 'go test', via: 'go test -p {workers}', picksFiles: false, from: 'tui', suite: null },
+    ],
+    files: ['apps/**/*.test.ts'],
+    workerEnv: [],
+    ignore: [],
+  });
+});
+
+test('AC1.1: workerEnv and ignore default to [] and keep declared values', () => {
+  const r = trRead({ ...TR_BASE, workerEnv: ['VITEST_MAX_WORKERS'], ignore: ['zsh tests/'] });
+  assert.strictEqual(r.ok, true, (r.errors || []).join('\n'));
+  assert.deepStrictEqual(r.decl.testRuns.workerEnv, ['VITEST_MAX_WORKERS']);
+  assert.deepStrictEqual(r.decl.testRuns.ignore, ['zsh tests/']);
+  const d = trRead(TR_BASE);
+  assert.deepStrictEqual([d.decl.testRuns.workerEnv, d.decl.testRuns.ignore], [[], []]);
+});
+
+test('AC2.1: testRuns false parses to decl.testRuns === false', () => {
+  const r = trRead(false);
+  assert.strictEqual(r.ok, true, (r.errors || []).join('\n'));
+  assert.strictEqual(r.decl.testRuns, false);
+});
+
+test('AC2.2: no testRuns key parses to decl.testRuns === null', () => {
+  const r = trRead(undefined);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.decl.testRuns, null);
+});
+
+test('AC3.1: testRuns that is neither false nor an object is an error', () => {
+  const msg = 'testRuns: must be false or an object of {commands, files, workerEnv?, ignore?}';
+  for (const v of [5, true, [], null, 'x']) assert.ok(trErrors(v).includes(msg), JSON.stringify(v));
+  const all = trErrors({ commands: [{ run: 'x', suite: 'nope', from: '../up', bogus: 1 }], files: ['a'], extra: 1 });
+  for (const e of [
+    'testRuns: unknown key(s) "extra" (allowed: commands, files, workerEnv, ignore)',
+    'testRuns.commands[0]: unknown key(s) "bogus" (allowed: run, via, picksFiles, from, suite)',
+    'testRuns.commands[0].suite: unknown suite "nope" (declared: api, web)',
+    'testRuns.commands[0].from: must be a relative folder with no .. segment',
+  ]) assert.ok(all.includes(e), `${e}\n${all.join('\n')}`);
+});
+
+test('AC3.2: missing or empty commands is an error', () => {
+  const msg = 'testRuns.commands: required — a non-empty array of {run, via?, picksFiles?, from?, suite?}';
+  assert.ok(trErrors({ files: ['a'] }).includes(msg));
+  assert.ok(trErrors({ commands: [], files: ['a'] }).includes(msg));
+  assert.ok(trErrors({ commands: 'x', files: ['a'] }).includes(msg));
+});
+
+test('AC3.3: a command with no run is an error', () => {
+  assert.ok(trErrors({ commands: [{ via: 'x' }], files: ['a'] }).includes('testRuns.commands[0].run: must be a non-empty string'));
+});
+
+test('AC3.4: a suite that names no declared suite is an error', () => {
+  assert.ok(trErrors({ commands: [{ run: 'x', suite: 'nope' }], files: ['a'] }).includes('testRuns.commands[0].suite: unknown suite "nope" (declared: api, web)'));
+});
+
+test('AC3.4: a suite with no declared suites reads (declared: none)', () => {
+  const r = readDeclaration('/d.json', fakeFs({ '/d.json': JSON.stringify({ checks: {}, rules: [], testRuns: { commands: [{ run: 'x', suite: 's' }], files: ['a'] } }) }));
+  assert.ok(r.errors.includes('testRuns.commands[0].suite: unknown suite "s" (declared: none)'), (r.errors || []).join('\n'));
+});
+
+test('AC3.5: a from holding .. is an error', () => {
+  assert.ok(trErrors({ commands: [{ run: 'x', from: '../up' }], files: ['a'] }).includes('testRuns.commands[0].from: must be a relative folder with no .. segment'));
+});
+
+test('AC3.6: an unknown key inside testRuns is an error', () => {
+  assert.ok(trErrors({ ...TR_BASE, extra: 1 }).includes('testRuns: unknown key(s) "extra" (allowed: commands, files, workerEnv, ignore)'));
+});
+
+test('AC3.7: an unknown key inside a command is an error', () => {
+  assert.ok(trErrors({ commands: [{ run: 'x', bogus: 1 }], files: ['a'] }).includes('testRuns.commands[0]: unknown key(s) "bogus" (allowed: run, via, picksFiles, from, suite)'));
+});
+
+test('Review focus: duplicate run words, Windows paths, bare-string commands and bad workerEnv are rejected', () => {
+  const has = (testRuns, msg) => { const e = trErrors(testRuns); assert.ok(e.includes(msg), `${msg}\n${e.join('\n')}`); };
+  has({ commands: [{ run: 'npm  test' }, { run: 'npm test' }], files: ['a'] }, 'testRuns.commands[1].run: duplicates commands[0].run');
+  const from = 'testRuns.commands[0].from: must be a relative folder with no .. segment';
+  for (const f of ['C:\\x', '..\\x', '/abs', '\\abs', '']) has({ commands: [{ run: 'x', from: f }], files: ['a'] }, from);
+  has({ commands: [{ run: 'x', from: 5 }], files: ['a'] }, from);
+  has({ commands: [{ run: 'x' }], files: ['/abs/**'] }, 'testRuns.files: entries must be relative globs with no .. segment, got "/abs/**"');
+  has({ commands: [{ run: 'x' }], files: ['../x/**'] }, 'testRuns.files: entries must be relative globs with no .. segment, got "../x/**"');
+  has({ commands: ['npm test'], files: ['a'] }, 'testRuns.commands[0]: must be an object');
+  has({ ...TR_BASE, workerEnv: ['1BAD'] }, 'testRuns.workerEnv: "1BAD" is not an environment variable name');
+  has({ ...TR_BASE, workerEnv: 'X' }, 'testRuns.workerEnv: must be an array of environment variable names');
+  has({ commands: [{ run: 'x', picksFiles: 'yes' }], files: ['a'] }, 'testRuns.commands[0].picksFiles: must be a boolean when present');
+  for (const v of ['', '  ']) has({ commands: [{ run: 'x', via: v }], files: ['a'] }, 'testRuns.commands[0].via: must be a non-empty string when present');
+  for (const v of ['', '  ']) has({ ...TR_BASE, ignore: [v] }, 'testRuns.ignore: must be an array of non-empty leading-word strings');
+  has({ ...TR_BASE, ignore: 'zsh' }, 'testRuns.ignore: must be an array of non-empty leading-word strings');
+  has({ commands: [{ run: '   ' }], files: ['a'] }, 'testRuns.commands[0].run: must be a non-empty string');
+  const filesRequired = 'testRuns.files: required — a non-empty array of test-file globs relative to the checkout root';
+  has({ commands: [{ run: 'x' }], files: [] }, filesRequired);
+  has({ commands: [{ run: 'x' }] }, filesRequired);
+  has({ commands: [{ run: 'x' }], files: [5] }, 'testRuns.files: entries must be non-empty strings');
+  has({ commands: [{ run: 'x' }], files: [''] }, 'testRuns.files: entries must be non-empty strings');
+});
+
+test('a duplicate run is judged only against valid earlier runs, and a clean testRuns adds no errors', () => {
+  const e = trErrors({ commands: [{ run: ' ' }, { run: ' ' }], files: ['a'] });
+  assert.ok(!e.some((m) => m.includes('duplicates')), e.join('\n'));
+  assert.strictEqual(trRead({ commands: [{ run: 'a b' }, { run: 'a c' }], files: ['x/**'] }).ok, true);
+});
+
+test('the parsed decl key set is pinned (#6626)', () => {
+  const r = trRead(undefined);
+  assert.deepStrictEqual(Object.keys(r.decl).sort(), [
+    'checks', 'suites', 'toolScoped', 'retry', 'rules', 'flaky', 'preExisting', 'generated', 'impact', 'ci', 'localRuns', 'ciSkipped', 'subsetLaneSuites', 'concurrency', 'testRuns',
+  ].sort());
+});
+
 // #5643: the scope-path helpers verify.js and qa-stamp.js share.
 const SCOPE_HELPERS = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'verify', 'declaration.js');
 
