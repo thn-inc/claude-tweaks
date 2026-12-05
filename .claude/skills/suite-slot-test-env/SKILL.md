@@ -57,6 +57,7 @@ Since #6643 the runner leaves `*.macos.test.js` files out of every run but `--ma
 ## Reference
 
 - Code: `plugin/bin/lib/suite-slot.js` (the lock), `plugin/bin/lib/verify/slot.js` (`holdSlot`), `tools/run-tests.js` (sets HELD=1 for its child)
+- The typed-run entry (`plugin/bin/test-run.js`, the `ct-test-run` command, #6629) takes a slot the same way, so its tests (`tests/bin-lib/test-runs/path.test.js`, `tests/bin-lib/verify/cli-test-path.test.js`) build every child env with `slotEnv(dir, extra)` and bound a wait with the spawn's `timeout` and `SIGKILL`, exactly as above
 - Helper: `tests/helpers/suite-slot-env.js`
 - Contract: `plugin/skills/test/suite-slots.md`
 - Related skills: `lock-race-test-seam` (proving the read-modify-write lock in `plugin/bin/lib/file-lock.js`, a different lock)
