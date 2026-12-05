@@ -137,6 +137,17 @@ test('AC1.1: an open setup wait gives its setup line', async (t) => {
   assert.deepStrictEqual(floor, [`setup: ${wait.event.text}`]);
 });
 
+test('an open login wait says the loop admits no new item (#6668)', (t) => {
+  const w = world(t);
+  const text = 'a worker could not log in on account personal; the engine waits on that account';
+  require(path.join(LIB, 'engine', 'events')).startWait({
+    dir: w.dir, scope: `setup:${SLUG}#7`, now: now(w), account: 'engine-bot',
+    event: { kind: 'waiting', repo: SLUG, item: 7, reason: 'setup', text }, record: { login: 'personal' },
+  });
+  const { floor } = quietFloor(w);
+  assert.deepStrictEqual(floor, [`setup: ${text}`, 'not admitting new items: a worker could not log in on account personal']);
+});
+
 test('switched off: a card with engine: off gives its line', (t) => {
   const w = world(t);
   w.files.get(CARD).text = w.files.get(CARD).text.replace('engine: on', 'engine: off');

@@ -20,6 +20,7 @@ const { normalise, conventionLimit } = require('./conventions');
 const { CARD_PATH } = require('./admit');
 const { atMerge } = require('./merge');
 const { SETUP_REMEDIES } = require('./loop-setup');
+const { loginWaitOf } = require('./loop');
 const { pendingAccepts, ageText } = require('./accept');
 
 const { itemOf, phaseOf } = checkpoint;
@@ -227,6 +228,8 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
     if (!floor.some((l) => cut(l) === line)) floor.push(line);
   }
   floor.push(...cards.setup, ...cards.off);
+  const noLogin = loginWaitOf(dir); // #6668: the loop admits no new item while a worker cannot log in
+  if (noLogin) floor.push(`not admitting new items: a worker could not log in on account ${collapse(noLogin.account, 60)}`);
   if (paused) floor.push(...pause.pauseLines(paused, { answers: answers.length, home: env.HOME }));
   if (!picked && (!allowance.ok || !room.ok)) floor.push(waitingText(allowance, account));
   for (const repo of repos) {
