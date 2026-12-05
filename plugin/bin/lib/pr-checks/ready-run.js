@@ -31,6 +31,7 @@ const { parseLsTreeZ } = require('../git-z');
 const { repoTargetOf } = require('../hooks/git-exec');
 const { ghOptions, ghAvailable } = require('../repo-resolve');
 const sharedPrimitives = require('../shared-primitives');
+const { conditionalGetter } = require('../gh-cache/conditional-get');
 
 const STATES = Object.freeze(['not-applicable', 'met', 'awaiting', 'red', 'draft-skip-without-ready-trigger', 'read-failed']);
 
@@ -97,10 +98,10 @@ function isPathNotFound(e) {
 // (same seam, a GET path, no -f/-F). The Git Database read (`git/commits`) needs
 // the same Contents permission but computes no diff, so a huge commit cannot
 // time it out into a false read-failed. Any other answer throws: fail closed.
-function confirmCommit(deps, target, sha) {
+function confirmCommit(get, target, sha) {
   let body;
   try {
-    body = JSON.parse(deps.gh(['api', `repos/${target.owner}/${target.repo}/git/commits/${sha}`]));
+    body = JSON.parse(get(`repos/${target.owner}/${target.repo}/git/commits/${sha}`));
   } catch (e) {
     throw new Error(`.github/workflows Not Found and commit ${sha} unconfirmed (${errText(e)})`);
   }
@@ -108,21 +109,21 @@ function confirmCommit(deps, target, sha) {
 }
 
 // Throws on any failure but a missing-directory 404 at a commit that reads back.
-function readContentsWorkflows(deps, target, sha) {
+function readContentsWorkflows(get, target, sha) {
   const at = (p) => `repos/${target.owner}/${target.repo}/contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${sha}`;
   let listing;
   try {
-    listing = JSON.parse(deps.gh(['api', at('.github/workflows')]));
+    listing = JSON.parse(get(at('.github/workflows')));
   } catch (e) {
     if (!isPathNotFound(e)) throw e;
-    confirmCommit(deps, target, sha);
+    confirmCommit(get, target, sha);
     return []; // the head carries no .github/workflows: no workflows to wait on
   }
   if (!Array.isArray(listing)) throw new Error('contents listing is not a list');
   const workflows = [];
   for (const entry of listing) {
     if (!entry || entry.type !== 'file' || !isWorkflowPath(entry.path)) continue;
-    const file = JSON.parse(deps.gh(['api', at(entry.path)]));
+    const file = JSON.parse(get(at(entry.path)));
     if (!file || file.encoding !== 'base64' || typeof file.content !== 'string') throw new Error(`${entry.path}: no base64 content`);
     workflows.push({ file: entry.path, ...readPullRequestWorkflow(Buffer.from(file.content, 'base64').toString('utf8')) });
   }
@@ -175,6 +176,11 @@ function readReadyRun(deps, { pr, sha } = {}) {
   const segmentOk = (s) => typeof s === 'string' && s !== '' && s !== '.' && s !== '..' && !s.includes('/');
   if (!target || !segmentOk(target.owner) || !segmentOk(target.repo)) return { reason: 'repo unresolvable from origin' };
 
+  // The REST reads below poll through the conditional cache, keyed on the explicit target (not the cwd's
+  // origin); the GraphQL timeline read above them is never cached. One getter per call, injectable.
+  const cache = deps.ghCache || conditionalGetter({ repo: `${target.owner}/${target.repo}` });
+  const get = (apiPath) => cache.get(apiPath, deps.gh);
+
   const event = readReadyEvent(deps, target, pr);
   if (event === null) return { readySince: null, workflows: [], headRuns: [] };
   if (typeof event === 'object') {
@@ -195,7 +201,7 @@ function readReadyRun(deps, { pr, sha } = {}) {
   } catch (localErr) {
     // Typically `ls-tree` exit 128: the head is not in the local object store. Ask GitHub at the ref.
     try {
-      workflows = readContentsWorkflows(deps, target, sha);
+      workflows = readContentsWorkflows(get, target, sha);
     } catch (apiErr) {
       // both sources failed: fail closed with both causes and the fetch that fixes the local one
       return { reason: `workflows unreadable at ${sha}: local objects (${errText(localErr)}); contents API (${errText(apiErr)}) — run: git fetch origin pull/${pr}/head` };
@@ -213,7 +219,7 @@ function readReadyRun(deps, { pr, sha } = {}) {
     let body;
     try {
       const pageArg = page === 1 ? '' : `&page=${page}`;
-      body = JSON.parse(deps.gh(['api', `repos/${target.owner}/${target.repo}/actions/runs?head_sha=${sha}&per_page=${RUNS_PER_PAGE}${pageArg}`]));
+      body = JSON.parse(get(`repos/${target.owner}/${target.repo}/actions/runs?head_sha=${sha}&per_page=${RUNS_PER_PAGE}${pageArg}`));
     } catch (e) {
       return { reason: `runs read failed: ${errText(e)}` }; // no runs, no verdict: fail closed
     }

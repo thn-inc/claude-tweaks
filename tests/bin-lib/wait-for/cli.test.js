@@ -1,17 +1,26 @@
 'use strict';
 
-const { test } = require('node:test');
+const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { runCli } = require('../../helpers/run-cli');
+const { isolateGhCache } = require('../../helpers/gh-cache');
+const { scratchDir } = require('../../helpers/tmp-dir');
+const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
 const { appendStop, appendWait, stopsPath, waitsPath } = require('../../../plugin/bin/lib/wait-for/marker');
 
 const CLI = path.resolve(__dirname, '../../../plugin/bin/wait-for.js');
 const MARKER_JS = path.resolve(__dirname, '../../../plugin/bin/lib/wait-for/marker.js');
 const { USAGE, TARGETS } = require('../../../plugin/bin/lib/wait-for/index');
+
+// The default getter must never read the machine cache, whoever launches the file.
+let restoreGhCache = null;
+before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
+after(() => { if (restoreGhCache) restoreGhCache(); });
+
 
 const T = Date.parse('2026-11-16T00:00:00Z');
 const SID = 'sess-1';
@@ -614,14 +623,53 @@ function runRealRunner(query, callOpts, answer) {
 
 test('realDeps.runner\'s gh call passes ghOptions, windowsHide and the gh timeout', () => {
   const { GH_TIMEOUT_MS } = require('../../../plugin/bin/lib/shared-primitives');
-  const r = runRealRunner({ run: 5 }, { cwd: os.tmpdir(), env: {}, timeoutMs: 600000 }, '{"conclusion":"","status":"queued"}');
-  assert.deepEqual(r.out, { conclusion: '', status: 'queued' });
+  const r = runRealRunner({ run: 5 }, { cwd: os.tmpdir(), env: {}, timeoutMs: 600000 }, '{"conclusion":null,"status":"queued","id":5}');
+  assert.deepEqual(r.out, { conclusion: null, status: 'queued' });
   assert.equal(r.file, 'gh');
-  assert.deepEqual(r.args, ['run', 'view', '5', '--json', 'status,conclusion']);
+  assert.deepEqual(r.args, ['api', 'repos/{owner}/{repo}/actions/runs/5']);
   assert.equal(r.opts.windowsHide, true);
   assert.equal(r.opts.timeout, GH_TIMEOUT_MS);
   const short = runRealRunner({ run: 5 }, { cwd: os.tmpdir(), env: {}, timeoutMs: 1500 }, '{"conclusion":"","status":"queued"}');
   assert.equal(short.opts.timeout, 1500, 'the gh timeout is capped by the poll timeout');
+});
+
+// Calls realDeps.runner with a cache-enabled getter and a scripted gh: each answer is a string (a 2xx -i
+// response) or an Error (a 304 arrives as a thrown error carrying stdout).
+function pollRun(getter, answers, seen) {
+  const cp = require('child_process');
+  const real = cp.execFileSync;
+  const key = require.resolve('../../../plugin/bin/wait-for.js');
+  const saved = require.cache[key];
+  try {
+    cp.execFileSync = (file, args) => {
+      seen.push(args);
+      const next = answers.shift();
+      if (next instanceof Error) throw next;
+      return next;
+    };
+    delete require.cache[key];
+    return require(key).realDeps.runner({ run: 7 }, { cwd: os.tmpdir(), env: {}, timeoutMs: 5000, ghCache: getter });
+  } finally {
+    cp.execFileSync = real;
+    if (saved) require.cache[key] = saved; else delete require.cache[key];
+  }
+}
+
+test('#6658: a --run poll sends If-None-Match, a 304 keeps the earlier status, a later 200 ends the wait', () => {
+  const getter = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-waitfor-ghc-') });
+  const ok = (etag, body) => `HTTP/2.0 200 OK\r\nEtag: ${etag}\r\n\r\n${JSON.stringify(body)}`;
+  const seen = [];
+  const answers = [
+    ok('W/"a"', { status: 'in_progress', conclusion: null, id: 7 }),
+    Object.assign(new Error('exit 1'), { stdout: 'HTTP/2.0 304 Not Modified\r\nEtag: "a"\r\n\r\n', stderr: 'gh: HTTP 304\n' }),
+    ok('W/"b"', { status: 'completed', conclusion: 'success', id: 7 }),
+  ];
+  assert.deepEqual(pollRun(getter, answers, seen), { status: 'in_progress', conclusion: null });
+  assert.deepEqual(seen[0], ['api', '-i', 'repos/{owner}/{repo}/actions/runs/7']);
+  assert.deepEqual(pollRun(getter, answers, seen), { status: 'in_progress', conclusion: null });
+  assert.deepEqual(seen[1], ['api', '-i', '-H', 'If-None-Match: W/"a"', 'repos/{owner}/{repo}/actions/runs/7']);
+  assert.deepEqual(pollRun(getter, answers, seen), { status: 'completed', conclusion: 'success' });
+  assert.deepEqual(seen[2].slice(2, 4), ['-H', 'If-None-Match: W/"a"']);
 });
 
 test('realDeps.runner spawns pr-checks.js as a child with the poll timeout, cwd and env', () => {

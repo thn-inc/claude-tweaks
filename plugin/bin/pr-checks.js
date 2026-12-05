@@ -68,6 +68,7 @@ const { ghAvailable, ghOptions } = require('./lib/repo-resolve');
 const { hasPullRequestCi, readyRequirement } = require('./lib/merge-verification');
 const { readReadyRun, readyWaitSet, defaultDeps: readyRunDeps } = require('./lib/pr-checks/ready-run');
 const { GH_TIMEOUT_MS, GIT_TIMEOUT_MS } = require('./lib/shared-primitives');
+const { conditionalGetter } = require('./lib/gh-cache/conditional-get');
 
 const USAGE = 'usage: pr-checks.js --run <run-dir> [--section "/<skill>"] | --pr <n> [--help]\n'
   + '  --pr <n> classifies a PR by number with no run dir: local HEAD is not compared (the PR\'s own head stands in), localHead is null, never stale, never no-pr\n'
@@ -136,11 +137,14 @@ function readBase(deps, repoRoot, prBase) {
   try {
     // A ref name may legally carry `#` or `%`; encode each path segment so the tip read cannot resolve another branch.
     const refPath = branch.split('/').map(encodeURIComponent).join('/');
-    const out = String(deps.gh(['api', `repos/{owner}/{repo}/commits/${refPath}`, '--jq', '.sha'])).trim();
+    const raw = String(deps.ghCache.get(`repos/{owner}/{repo}/commits/${refPath}`, deps.gh));
+    let tip = null;
+    try { tip = JSON.parse(raw); } catch { /* not JSON: reported below as an unreadable sha */ }
+    const out = tip && typeof tip.sha === 'string' ? tip.sha.trim() : raw.trim();
     if (!/^[0-9a-f]{40}$/.test(out)) return { branch, sha: null, reason: `base sha unreadable: ${out.slice(0, 200)}` };
     sha = out;
-    const checkRunsPage = JSON.parse(deps.gh(['api', `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`]));
-    const statusPage = JSON.parse(deps.gh(['api', `repos/{owner}/{repo}/commits/${sha}/status?per_page=100`]));
+    const checkRunsPage = JSON.parse(deps.ghCache.get(`repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`, deps.gh));
+    const statusPage = JSON.parse(deps.ghCache.get(`repos/{owner}/{repo}/commits/${sha}/status?per_page=100`, deps.gh));
     const checkRuns = checkRunsPage.check_runs;
     const statuses = statusPage.statuses;
     // One page only: a truncated list would drop failing names and under-report what is inherited, so say so instead.
@@ -282,6 +286,12 @@ function run(argv, overrides = {}) {
   // Tests pass only the seams they fake; readRunState stays the real
   // run-state.json reader unless a test overrides it.
   const deps = { ...realDeps, ...overrides };
+  // One conditional getter per invocation: every REST poll read below shares it (and its repository key).
+  // Built on first read (its key spawns git), so --help and a bad invocation never pay for it.
+  if (!deps.ghCache) {
+    let getter = null;
+    deps.ghCache = { get: (apiPath, runCall) => (getter || (getter = conditionalGetter({ cwd: deps.cwd() }))).get(apiPath, runCall) };
+  }
   const o = parseArgs(argv);
   if (o.error) { deps.stderr(`pr-checks.js: ${o.error}\n${USAGE}`); return 2; }
   if (o.help) { deps.stdout(USAGE); return 0; }

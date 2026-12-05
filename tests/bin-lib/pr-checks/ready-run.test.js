@@ -4,6 +4,7 @@
 // branch on argv shape and throw `unexpected …` on anything else; argv is
 // recorded inside the runner and asserted after the call returns.
 const test = require('node:test');
+const { before, after } = test;
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -13,6 +14,14 @@ const {
   STATES, READY_EVENT_QUERY, defaultDeps, readReadyRun, readyRunState, resolveReadyRun,
 } = require('../../../plugin/bin/lib/pr-checks/ready-run');
 const { run, parseArgs, USAGE } = require('../../../plugin/bin/ready-run');
+const { isolateGhCache } = require('../../helpers/gh-cache');
+const { scratchDir } = require('../../helpers/tmp-dir');
+const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+
+// The default getter must never read the machine cache, whoever launches the file.
+let restoreGhCache = null;
+before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
+after(() => { if (restoreGhCache) restoreGhCache(); });
 
 const SHA = 'a'.repeat(40);
 const PR = 7;
@@ -173,6 +182,26 @@ test('readReadyRun: the last ready event wins, and a body on a failed exit is st
   const failedEmpty = resolveReadyRun(emptyOnError.deps, ARGS);
   assert.equal(failedEmpty.state, 'read-failed');
   assert.equal(failedEmpty.reason, 'ready-event read failed: gh: something failed');
+});
+
+test('#6658: with the cache on, a repeated runs read sends If-None-Match and a 304 serves the cached rows', () => {
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-readyrun-ghc-') });
+  const seen = [];
+  const body = JSON.stringify({ total_count: 0, workflow_runs: [] });
+  const gh = (args) => {
+    if (args[1] === 'graphql') return timelineBody([{ createdAt: READY }]);
+    seen.push(args);
+    if (args.includes('-H')) throw Object.assign(new Error('exit 1'), { stdout: 'HTTP/2.0 304 Not Modified\r\nEtag: "r1"\r\n\r\n', stderr: 'gh: HTTP 304\n' });
+    return `HTTP/2.0 200 OK\r\nEtag: W/"r1"\r\n\r\n${body}`;
+  };
+  for (let i = 0; i < 2; i++) {
+    const h = harness({ files: { '.github/workflows/test.yml': DRAFT_SKIP_DEFAULT } });
+    const read = readReadyRun({ ...h.deps, gh, ghCache }, ARGS);
+    assert.deepEqual(read.headRuns, []);
+  }
+  const url = `repos/o/r/actions/runs?head_sha=${SHA}&per_page=100`;
+  assert.deepEqual(seen[0], ['api', '-i', url]);
+  assert.deepEqual(seen[1], ['api', '-i', '-H', 'If-None-Match: W/"r1"', url]);
 });
 
 test('readReadyRun: the runs read is a GET path with head_sha and per_page=100 and no -f/-F', () => {

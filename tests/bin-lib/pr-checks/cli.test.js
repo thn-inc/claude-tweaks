@@ -1,11 +1,21 @@
 'use strict';
 const test = require('node:test');
+const { before, after } = test;
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { run, parseArgs } = require('../../../plugin/bin/pr-checks');
 const { HEAD_RUN_FIELDS } = require('../../../plugin/bin/lib/pr-checks/classify');
+const { isolateGhCache } = require('../../helpers/gh-cache');
+const { scratchDir } = require('../../helpers/tmp-dir');
+const { conditionalGetter } = require('../../../plugin/bin/lib/gh-cache/conditional-get');
+
+// The default getter must never read the machine cache, whoever launches the file.
+let restoreGhCache = null;
+before(() => { isolateGhCache({ after: (f) => { restoreGhCache = f; } }); });
+after(() => { if (restoreGhCache) restoreGhCache(); });
+
 
 const HEAD = 'c'.repeat(40);
 // #3468: the settle window reads the clock and the PR's createdAt. Ordinary fixtures model a PR created
@@ -395,7 +405,7 @@ function redWithBase(prFailing, baseFailing, over = {}) {
     calls.push(args);
     if (args[0] === 'pr') return JSON.stringify({ headRefOid: HEAD, statusCheckRollup: prFailing.map((n) => ({ __typename: 'CheckRun', name: n, status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://ci.example/${n}` })) });
     if (args[0] === 'run' && args[3] === HEAD) return '[]';
-    if (args[0] === 'api' && args[1] === 'repos/{owner}/{repo}/commits/main') return `${BASE_SHA}\n`;
+    if (args[0] === 'api' && args[1] === 'repos/{owner}/{repo}/commits/main') return JSON.stringify({ sha: BASE_SHA });
     if (args[0] === 'api' && args[1] === `repos/{owner}/{repo}/commits/${BASE_SHA}/check-runs?per_page=100`) return JSON.stringify({ total_count: baseFailing.length, check_runs: baseFailing.map((n) => ({ name: n, status: 'completed', conclusion: 'failure' })) });
     if (args[0] === 'api' && args[1] === `repos/{owner}/{repo}/commits/${BASE_SHA}/status?per_page=100`) return JSON.stringify({ state: 'failure', total_count: 0, statuses: [] });
     if (args[0] === 'run' && args[3] === BASE_SHA) return '[]';
@@ -448,6 +458,50 @@ test('an unresolvable integration branch is plain red and makes no gh api call',
   }
 });
 
+test('#6658: the base tip read is a plain commits/{ref} GET (no --jq) whose .sha is taken in JS', () => {
+  const { main, runDir } = fixture({ pr: { number: 7 } });
+  const f = redWithBase(['test'], ['test']);
+  const h = makeDeps(main, f.over);
+  assert.equal(run(['--run', runDir], h.deps), 0);
+  assert.equal(h.json().state, 'inherited-red');
+  assert.deepEqual(f.calls.find((a) => a[1] === 'repos/{owner}/{repo}/commits/main'), ['api', 'repos/{owner}/{repo}/commits/main']);
+});
+
+test('#6658: with the cache on, the base reads share one getter and the second run sends If-None-Match', () => {
+  const ghCache = conditionalGetter({ repo: 'o/r', env: {}, dir: scratchDir('ct-prchecks-ghc-') });
+  const seen = [];
+  const ok = (etag, body) => `HTTP/2.0 200 OK\r\nEtag: ${etag}\r\n\r\n${JSON.stringify(body)}`;
+  const bodies = {
+    main: { sha: BASE_SHA },
+    [`${BASE_SHA}/check-runs?per_page=100`]: { total_count: 1, check_runs: [{ name: 'test', status: 'completed', conclusion: 'failure' }] },
+    [`${BASE_SHA}/status?per_page=100`]: { state: 'failure', total_count: 0, statuses: [] },
+  };
+  const base = (extra) => {
+    const f = redWithBase(['test'], ['test']);
+    const plain = f.over.gh;
+    return { f, gh: (args) => {
+      if (args[0] === 'api' && args[1] === '-i') {
+        seen.push(args);
+        const tail = args[args.length - 1].replace('repos/{owner}/{repo}/commits/', '');
+        const inm = args.indexOf('-H') !== -1;
+        if (inm) throw Object.assign(new Error('exit 1'), { stdout: 'HTTP/2.0 304 Not Modified\r\nEtag: "x"\r\n\r\n', stderr: 'gh: HTTP 304\n' });
+        return ok(`W/"${tail}"`, bodies[tail]);
+      }
+      return plain(args);
+    }, ...extra };
+  };
+  for (const pass of [1, 2]) {
+    const { main, runDir } = fixture({ pr: { number: 7 } });
+    const b = base();
+    const h = makeDeps(main, { ...b.f.over, gh: b.gh, ghCache });
+    assert.equal(run(['--run', runDir], h.deps), 0);
+    assert.equal(h.json().state, 'inherited-red', `pass ${pass}`);
+  }
+  assert.equal(seen.length, 6);
+  assert.equal(seen.slice(0, 3).some((a) => a.includes('-H')), false);
+  assert.equal(seen.slice(3).every((a) => a.includes('-H')), true);
+});
+
 test('a non-sha base response is plain red and skips the check-runs read', () => {
   const { main, runDir } = fixture({ pr: { number: 7 } });
   const f = redWithBase(['test'], ['test']);
@@ -482,7 +536,7 @@ test('the PR\'s own baseRefName is the comparison base, not the resolver branch'
     integrationBranch: () => 'main',
     gh: (args) => {
       if (args[0] === 'pr') return JSON.stringify({ headRefOid: HEAD, baseRefName: 'dev', statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://ci.example/test' }] });
-      if (args[0] === 'api' && args[1] === 'repos/{owner}/{repo}/commits/dev') { f.calls.push(args); return `${BASE_SHA}\n`; }
+      if (args[0] === 'api' && args[1] === 'repos/{owner}/{repo}/commits/dev') { f.calls.push(args); return JSON.stringify({ sha: BASE_SHA }); }
       return f.over.gh(args);
     },
   });
@@ -566,7 +620,7 @@ test('a base ref name with URL-significant characters is encoded per segment in 
     ...f.over,
     gh: (args) => {
       if (args[0] === 'pr') return JSON.stringify({ headRefOid: HEAD, baseRefName: 'release/v1#x', statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://ci.example/test' }] });
-      if (args[0] === 'api' && args[1] === 'repos/{owner}/{repo}/commits/release/v1%23x') { f.calls.push(args); return `${BASE_SHA}\n`; }
+      if (args[0] === 'api' && args[1] === 'repos/{owner}/{repo}/commits/release/v1%23x') { f.calls.push(args); return JSON.stringify({ sha: BASE_SHA }); }
       return f.over.gh(args);
     },
   });
