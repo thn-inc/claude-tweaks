@@ -34,8 +34,9 @@ function matchCommand(commands, words) {
   return best;
 }
 
-function readTestRuns(root, { fs } = {}) {
+function readTestRuns(root, opts) {
   try {
+    const fs = opts == null ? undefined : opts.fs;
     if (typeof root !== 'string' || root.trim() === '') {
       return { status: 'invalid', errors: ['test-runs: root must be a non-empty path'] };
     }

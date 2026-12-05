@@ -75,6 +75,8 @@ test('AC5.2: it never throws', () => {
   assert.strictEqual(noRoot.status, 'invalid');
   assert.deepStrictEqual(noRoot.errors, ['test-runs: root must be a non-empty path']);
   assert.strictEqual(readTestRuns('').status, 'invalid');
+  assert.deepStrictEqual(readTestRuns(ROOT, null), readTestRuns(ROOT, undefined));
+  assert.strictEqual(readTestRuns(ROOT, null).status === 'declared', false);
 });
 
 test('the absent, declined and declared outcomes', () => {
