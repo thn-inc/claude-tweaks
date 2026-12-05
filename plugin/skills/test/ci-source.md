@@ -18,6 +18,8 @@ A declared suite's full run can come from the CI job that already runs it on eve
 | `waitSeconds` | Positive integer, default 900: how long to wait for that job to finish on HEAD. |
 | `pollSeconds` | Positive integer, default 20: the interval between reads while waiting. |
 
+`/claude-tweaks:init` proposes this block from the PR workflow job that already runs the suite's command, and offers `localRuns` and `ciSkipped` with it (`init/bootstrap/step-06-6-verify-scope.md`; Update Mode's Verify-Scope Drift for an existing declaration).
+
 With no `ci` block nothing changes: no `gh` call, and `report.json`, the pass stamp, `--stamp-status` and stdout are what they were. A plugin build older than the key ignores it.
 
 ## When CI answers

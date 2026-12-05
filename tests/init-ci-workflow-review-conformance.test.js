@@ -393,7 +393,7 @@ const STRUCTURE_FACTS = [
   [INIT_LIB_LINE, /CHECKS maps each to its _shared\/ci-skips-drafts\.md section/, 'module: CHECKS to remedy sections'],
   [INIT_LIB_LINE, /; consumed by plugin\/bin\/ci-workflow-review\.js/, 'module: its consumer'],
   [READER_LINE, /→ Three line-based GitHub Actions workflow readers \(no YAML library\); the first fails toward off, the other two toward unparsed\./, 'reader: three readers'],
-  [READER_LINE, /readWorkflowShape\(text\) → \{name, prTrigger, types, typesDeclared, draftReference, prFilters, prFiltersByTrigger, pushTrigger, pushBranches, pushBranchesIgnore, pushTags, jobs\[\{id, if, stepIfCount, concurrency\}\], concurrency, unparsed\[reason\]\}/, 'reader: the shape fields'],
+  [READER_LINE, /readWorkflowShape\(text\) → \{name, prTrigger, types, typesDeclared, draftReference, prFilters, prFiltersByTrigger, pushTrigger, pushBranches, pushBranchesIgnore, pushTags, jobs\[\{id, if, stepIfCount, concurrency, draftReference\}\], concurrency, unparsed\[reason\]\}/, 'reader: the shape fields'],
   [READER_LINE, /Tests in tests\/merge-verification\.test\.js and tests\/merge-verification-workflow-shape\.test\.js/, 'reader: its test suites'],
   // With CLI_LINE as the line's prefix, this completes the command `node plugin/bin/ci-workflow-review.js --root <dir> [--drift] [--json]`.
   [CLI_LINE, /--root <dir> \[--drift\] \[--json\] {3}# Init's CI-workflow review \(#5162\)/, 'cli: the command'],
@@ -410,4 +410,20 @@ test('docs/plugin-structure.md lists the CLI, the module and the reader', () => 
   assert.deepEqual(missingStructureFacts(STRUCTURE), []);
   assertEachPatternGoesRed(STRUCTURE, STRUCTURE_FACTS.map(([, pattern, fact]) => [pattern, fact]), missingStructureFacts);
   assert.doesNotMatch(STRUCTURE, /Two line-based GitHub Actions workflow readers/);
+});
+
+// #6452: the CI-source proposal's modules, flags and fields are named in the maintainer docs.
+const PROPOSAL_STRUCTURE_NAMES = ['ci-source-jobs.js', 'ci-source-proposal.js', 'normalizeJobAnchors', '--apply', 'ciWithoutLocalRuns'];
+test('docs/plugin-structure.md names the CI-source proposal modules, the normaliser, --apply and ciWithoutLocalRuns', () => {
+  for (const name of PROPOSAL_STRUCTURE_NAMES) {
+    assert.ok(STRUCTURE.includes(name), `docs/plugin-structure.md must name ${name} (#6452)`);
+    assert.ok(!STRUCTURE.split(name).join('').includes(name), 'control');
+    assert.ok(STRUCTURE.split(name).join('') !== STRUCTURE, `removing ${name} must change the text`);
+  }
+});
+
+test('docs/skill-graph.md\'s init section names ci-source-jobs.js', () => {
+  const section = sectionOf(GRAPH, '## init');
+  assert.ok(section.includes('ci-source-jobs.js'), 'the init section must name ci-source-jobs.js (#6452)');
+  assert.ok(!section.split('ci-source-jobs.js').join('').includes('ci-source-jobs.js'));
 });

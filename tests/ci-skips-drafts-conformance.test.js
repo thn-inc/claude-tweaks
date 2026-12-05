@@ -245,3 +245,30 @@ test('docs/skill-graph.md carries the ci-skips-drafts edge under dispatch and un
     assert.ok(!hasRow(without), `removing the row under "${heading}" must turn the check red`);
   }
 });
+
+// #6452: a `ci` declaration can also meet a job that runs only on another job's output.
+const COEXISTENCE_HEADING = '## Coexistence with the `ci` verification source';
+const COEXISTENCE_FACTS = [
+  '`ci-source-job-skipped-on-job-output`',
+  '`draft-skip-behind-job-output`',
+  '`ci-source-job-not-in-workflow`',
+  'runs the suite on this machine',
+  '`"ciSkipped": "not-needed"`',
+];
+const coexistenceSection = () => sectionOf(readText(CONVENTION), COEXISTENCE_HEADING);
+function assertCoexistence(section) {
+  for (const fact of COEXISTENCE_FACTS) assert.ok(section.includes(fact), `§ Coexistence must state ${fact} (#6452)`);
+  assert.doesNotMatch(section, /harmless/);
+}
+
+test('AC17.4: § Coexistence describes both job-output shapes and no longer calls the draft fallback harmless', () => { assertCoexistence(coexistenceSection()); });
+test('AC17.4: each § Coexistence fact can go red', () => {
+  for (const fact of COEXISTENCE_FACTS) assert.throws(() => assertCoexistence(coexistenceSection().split(fact).join('')), undefined, fact);
+  assert.throws(() => assertCoexistence(`${coexistenceSection()} it degrades harmlessly`));
+});
+
+test('ci-source.md § Declaration points at init\'s proposal', () => {
+  const section = sectionOf(readText(CI_SOURCE), '## Declaration');
+  assert.match(section, /step-06-6-verify-scope\.md/);
+  assert.doesNotMatch(section.split('step-06-6-verify-scope.md').join(''), /step-06-6-verify-scope\.md/);
+});

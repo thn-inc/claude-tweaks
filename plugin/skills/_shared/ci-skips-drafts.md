@@ -48,7 +48,12 @@ A project picks one of two shapes (`test/ci-source.md`):
 - **CI on drafts plus a `ci` declaration:** full-suite verdicts come from draft-PR CI, there are no local full-suite runs, and every phase push costs Actions minutes.
 - **CI skips drafts and no `ci` declaration:** verification runs locally during the pipeline, and CI runs once at ready, which the gate waits for.
 
-Declaring both is a misconfiguration. With a job-level skip it degrades harmlessly: every verify falls back on `ci-job-skipped-on-draft` after one poll, and `ciSkipped` (`test/ci-source.md`) never reads a draft-time skip as a verdict. With a workflow-level gate it costs a `waitSeconds` stall per verify. Init's CI-workflow review (`init/bootstrap/step-22-ci-workflow-review.md`, #5162) reports it as `draft-skip-with-ci-source`. Under `localRuns: "on-request"` (`test/ci-source.md`) neither shape degrades quietly: each of those verifies exits 3, and a pipeline site then re-runs once with `--local`, logging one `AUTO` line (`test/verification.md`'s Push first paragraph).
+Declaring both is a misconfiguration. With a job-level skip every verify on a draft PR falls back on `ci-job-skipped-on-draft` after one poll and runs the suite on this machine, and `ciSkipped` (`test/ci-source.md`) never reads a draft-time skip as a verdict. With a workflow-level gate it costs a `waitSeconds` stall per verify. Init's CI-workflow review (`init/bootstrap/step-22-ci-workflow-review.md`, #5162) reports it as `draft-skip-with-ci-source`, and a declared job the workflow does not contain as `ci-source-job-not-in-workflow`. Under `localRuns: "on-request"` (`test/ci-source.md`) neither shape degrades quietly: each of those verifies exits 3, and a pipeline site then re-runs once with `--local`, logging one `AUTO` line (`test/verification.md`'s Push first paragraph).
+
+Two further shapes a `ci` declaration can meet, both reported by the same review (#6452):
+
+- **The declared job runs only when another job's output allows it** (a change-detection job): a skip leaves no verdict and the suite runs on this machine, unless the project declares `"ciSkipped": "not-needed"` (`test/ci-source.md`'s A job CI skipped). That key must not be set when the job's `if:` can skip for another reason, and it never reads a draft-time skip as a verdict. Reported as `ci-source-job-skipped-on-job-output`.
+- **That gating job reads the PR's draft flag:** on a draft PR a skip is never a verdict, with or without `ciSkipped`, so under `pr-first`, where a run's PR stays a draft until merge, every verify during the pipeline runs the suite on this machine. Reported as `draft-skip-behind-job-output`; the remedy is to let the suite run on drafts.
 
 ## Concurrency
 
