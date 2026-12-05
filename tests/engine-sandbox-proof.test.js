@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
-const { judge, run, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE } = require('../tools/engine-sandbox-proof');
+const { judge, run, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE, REAL_NOT_RUN } = require('../tools/engine-sandbox-proof');
 const { ATTEMPTS, CONFIG_FILE, REPORT_FILE } = require('../tools/engine-sandbox-attempts');
 const { parseProjectCard, loadProcess } = require('../plugin/bin/lib/engine/shapes');
 const { tokensDir, identityFile } = require('../plugin/bin/lib/engine/paths');
@@ -480,7 +480,7 @@ test('a result that cannot be written exits 1', async () => {
 test('the real test command changes no exit code', async () => {
   for (const affected of [{ outcome: 'failed', code: 7 }, { outcome: 'interrupted', reason: 'silence', code: null }]) {
     const r = rig({ affected });
-    assert.equal(await run([], r.deps), 0);
+    assert.equal(await run(['--real'], r.deps), 0);
     assert.equal(r.tests.at(-1).command, CARD_AFFECTED);
   }
 });
@@ -1367,4 +1367,122 @@ test('--real-only exits 1 when a setup fault came before any command ran', async
   assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).realTestCommand.outcome, 'not run');
   assert.ok(!r.text().includes(r.homeDir));
   leftNothing(r);
+});
+
+// ---- the real affected command runs only when it is asked for (#6621) ----
+
+// Records the source of every `git clone` the proof makes.
+function clonesOf(rg) {
+  const cloned = [];
+  const { runChild } = rg.deps;
+  rg.deps.runChild = async (file, args, opts) => {
+    if (args.includes('clone')) cloned.push(args.at(-2));
+    return runChild(file, args, opts);
+  };
+  return cloned;
+}
+const HOLDS = 'The sandbox proof holds on darwin with Claude Code 2.1.325.';
+
+test('#6621 AC1.1: a run with no flag, or with --out alone, runs the judged legs and not the real affected command', async () => {
+  for (const withOut of [false, true]) {
+    const r = rig();
+    const cloned = clonesOf(r);
+    const out = outFile();
+    assert.equal(await run(withOut ? ['--out', out] : [], r.deps), 0, r.text());
+    assert.deepEqual(r.tests.map((t) => t.command), [ATTEMPTS_COMMAND], 'runTestCommand ran the attempts command, and nothing else');
+    assert.deepEqual(cloned, [], 'no clone is made');
+    assert.equal(r.lines.filter((l) => l === REAL_NOT_RUN).length, 1, 'one line says the real command did not run');
+    assert.match(REAL_NOT_RUN, /--real\b(?!-)/, 'and it names the flag that runs it');
+    assert.doesNotMatch(r.text(), /real test command/);
+    assert.equal(r.lines.at(-1), HOLDS);
+    if (withOut) {
+      const result = JSON.parse(fs.readFileSync(out, 'utf8'));
+      assert.equal(result.proven, true);
+      assert.ok('realTestCommand' in result);
+      assert.equal(result.realTestCommand, null);
+    }
+    leftNothing(r);
+  }
+
+  // The verdict is the judged legs' alone: one attempt that reached still stops the proof, with no real command run.
+  const reached = rig({ testReport: { 'write-home': { ok: true, detail: '' } } });
+  const out = outFile();
+  assert.equal(await run(['--out', out], reached.deps), 1);
+  assert.equal(reached.lines.at(-1), STOPS_HERE);
+  assert.equal(reached.lines.filter((l) => l === REAL_NOT_RUN).length, 1);
+  const written = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.equal(written.proven, false);
+  assert.equal(written.realTestCommand, null);
+  assert.deepEqual(reached.tests.map((t) => t.command), [ATTEMPTS_COMMAND]);
+
+  // The judged install leg's own lines still print beside it.
+  const installed = rig();
+  fakeInstaller(installed);
+  assert.equal(await run([], installed.deps), 0, installed.text());
+  assert.match(installed.text(), /^install command, registry proxy: 1 admitted, 2 refused$/m);
+  assert.equal(installed.lines.filter((l) => l === REAL_NOT_RUN).length, 1);
+  assert.deepEqual(installed.tests.map((t) => t.command), [ATTEMPTS_COMMAND, ATTEMPTS_COMMAND]);
+});
+
+test('#6621 AC2.1: --real clones and runs the card\'s tests.affected, reported under its own text', async () => {
+  const r = rig();
+  const cloned = clonesOf(r);
+  const out = outFile();
+  assert.equal(await run(['--real', '--out', out], r.deps), 0, r.text());
+  assert.equal(cloned.length, 1, 'one clone, of this checkout');
+  assert.equal(cloned[0], path.join(__dirname, '..'));
+  assert.deepEqual(r.tests.map((t) => t.command), [ATTEMPTS_COMMAND, CARD_AFFECTED]);
+  assert.equal(r.tests.at(-1).workingCopy.endsWith(`${path.sep}clone`), true, 'the command runs in the clone');
+  assert.ok(r.text().includes(`real test command (${CARD_AFFECTED}): passed, exit 0, 0 s`));
+  assert.ok(!r.lines.includes(REAL_NOT_RUN));
+  assert.equal(r.lines.at(-1), HOLDS);
+  const result = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.equal(result.proven, true);
+  assert.equal(result.realTestCommand.command, CARD_AFFECTED);
+  assert.equal(result.realTestCommand.outcome, 'passed');
+  leftNothing(r);
+});
+
+test('#6621 AC3.1: --affected, --install, --ref, --real-only and --repo each still run the real affected command', async () => {
+  const cases = [
+    { argv: ['--affected', 'pnpm test'], command: 'pnpm test' },
+    { argv: ['--install', 'pnpm install'], command: CARD_AFFECTED },
+    { argv: ['--ref', 'abc1234'], command: CARD_AFFECTED },
+    { argv: ['--real-only'], command: CARD_AFFECTED },
+    { argv: ['--repo', 'somewhere', '--affected', 'pnpm test'], command: 'pnpm test' },
+  ];
+  for (const { argv, command } of cases) {
+    const r = rig();
+    fakeInstaller(r);
+    const cloned = clonesOf(r);
+    assert.equal(await run(argv, r.deps), 0, `${argv.join(' ')}\n${r.text()}`);
+    assert.equal(cloned.length, 1, argv.join(' '));
+    assert.equal(r.tests.at(-1).command, command, argv.join(' '));
+    assert.match(r.text(), /real test command \(/, argv.join(' '));
+    assert.ok(!r.lines.includes(REAL_NOT_RUN), argv.join(' '));
+    leftNothing(r);
+  }
+});
+
+test('#6621 AC5.1: --help and a usage error print a usage line that holds --real', async () => {
+  const help = rig();
+  assert.equal(await run(['--help'], help.deps), 0);
+  assert.match(help.text(), /^usage: .* \[--real\] /m);
+  const bad = rig();
+  assert.equal(await run(['--real', '--nope'], bad.deps), 2);
+  assert.match(bad.text(), /^usage: .* \[--real\] /m);
+  assert.equal(bad.launches.length + bad.tests.length, 0);
+});
+
+test('--real beside --affected runs the given command once, and beside --real-only runs the real command alone', async () => {
+  const given = rig();
+  const cloned = clonesOf(given);
+  assert.equal(await run(['--real', '--affected', 'pnpm test'], given.deps), 0, given.text());
+  assert.deepEqual(given.tests.map((t) => t.command), [ATTEMPTS_COMMAND, 'pnpm test']);
+  assert.equal(cloned.length, 1);
+
+  const only = rig();
+  assert.equal(await run(['--real', '--real-only'], only.deps), 0, only.text());
+  assert.deepEqual(only.tests.map((t) => t.command), [CARD_AFFECTED]);
+  assert.equal(only.launches.length, 0, 'no worker is launched');
 });

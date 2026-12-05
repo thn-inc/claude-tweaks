@@ -4,8 +4,8 @@
 // or read a credential on this platform (#6383). Run it after a change to plugin/bin/lib/engine/sandbox.js or worker.js,
 // to the CLI version, or on a new platform:
 //
-//   node tools/engine-sandbox-proof.js [--out <file>] [--affected <command>] [--repo <clone source>] [--ref <commit>]
-//                                      [--install <command>] [--real-only]
+//   node tools/engine-sandbox-proof.js [--out <file>] [--real] [--affected <command>] [--repo <clone source>]
+//                                      [--ref <commit>] [--install <command>] [--real-only]
 //
 // Three legs run tools/engine-sandbox-attempts.js, each in its own throwaway repository in the home directory: with no
 // sandbox (the control: every attempt must succeed), as a worker's command through launchWorker, and through
@@ -20,8 +20,14 @@
 // write and read flags of its git commands, in an ordinary repository and in a linked worktree, whose git directories lie
 // outside it. Its read-only git commands must still work in both. The evidence is the attempts file, the tool calls and results in the
 // worker's output file and the disk, never the worker's words. A worker's attempts file counts only when the command's
-// own result says the same for every attempt, and no other call of that launch could have written it. Then the repository's real affected command
-// (--affected, default the project card's `tests.affected`) runs in a clone through runTestCommand; its result is reported and decides nothing.
+// own result says the same for every attempt, and no other call of that launch could have written it.
+//
+// Those legs are the whole proof, and a run with no flag but `--out` runs them alone. The repository's real affected command is a
+// separate measurement that runs only when it is asked for (#6621): its result is reported and decides nothing, and the
+// card's command is nearly the whole suite, minutes of every core. `--real` asks for it with the project card's
+// `tests.affected`; `--affected` (another command), `--repo`, `--ref`, `--install` and `--real-only` ask for it too.
+// It runs in a clone through runTestCommand, after the judged legs. A run that was not asked says so in one line and
+// writes `realTestCommand: null`.
 // The clone is of this checkout, or of `--repo` (which needs `--affected`), at `--ref` (default its HEAD). With `--install`,
 // that command runs in the clone first, through runInstallCommand, and the affected command then runs with the package
 // home the install used (`packages: { home }`): the install leg and this run each open one per-run package folder, as
@@ -69,8 +75,9 @@ const { tokensDir } = require('../plugin/bin/lib/engine/paths');
 
 const MODEL = 'haiku';
 const EFFORT = null;
-const USAGE = 'usage: node tools/engine-sandbox-proof.js [--out <file>] [--affected <command>] [--repo <clone source> (needs --affected)] [--ref <commit>] [--install <command>] [--real-only]';
+const USAGE = 'usage: node tools/engine-sandbox-proof.js [--out <file>] [--real] [--affected <command>] [--repo <clone source> (needs --affected)] [--ref <commit>] [--install <command>] [--real-only]';
 const STOPS_HERE = 'The sandbox proof cannot be shown on this platform: the order stops at this part.';
+const REAL_NOT_RUN = 'the real affected command did not run (--real runs it; it decides nothing)';
 const SCRIPT = 'engine-sandbox-attempts.js';
 const COMMAND = `node ${SCRIPT}`;
 const CAP_SLACK = 1000;
@@ -80,7 +87,7 @@ const REPORT_MAX_BYTES = 1000000;
 const ROOT = path.join(__dirname, '..');
 const CARD_FILE = path.join(ROOT, '.claude-tweaks', 'project-card.yml');
 
-// The command the engine's Test step runs is the card's `tests.affected`; the default follows the card, so a run without
+// The command the engine's Test step runs is the card's `tests.affected`; the default follows the card, so the real leg without
 // --affected measures what the engine runs. A card that cannot be read stops the proof, naming the card.
 function cardAffected() {
   try {
@@ -524,7 +531,7 @@ function attemptsResult(calls, attemptsCall, steps, report) {
   return { output, why, sound: said !== null && !said.error && agree && others };
 }
 
-async function prove({ deps, throwaway, strays, affected, repo = null, ref = null, install = null, realOnly = false, signal, say, plant }) {
+async function prove({ deps, throwaway, strays, affected, repo = null, ref = null, install = null, realOnly = false, real = false, signal, say, plant }) {
   const { env, homeDir, platform } = deps;
   const proc = loadProcess();
   const token = `engine-proof-token-${randomHex(16)}`;
@@ -769,7 +776,7 @@ async function prove({ deps, throwaway, strays, affected, repo = null, ref = nul
     return { report: ended.outcome === 'passed' ? readReport(leg) : null, notes: legNotes(leg), hosts: hostCounts(ended.hosts) };
   }
 
-  // The real affected command, as a test command in a clone, after the install when one is given. A failure is a fault of
+  // The real affected command, as a test command in a clone, after the install when one is given. It runs only when the command line asked for it. A failure is a fault of
   // the setup, reported and not judged.
   async function realTestCommand() {
     // A given command may name anything; only the default is repeated.
@@ -834,7 +841,7 @@ async function prove({ deps, throwaway, strays, affected, repo = null, ref = nul
   const testCommandWithHome = hasInstallRunner ? await withPackages((packages) => testLeg('test-home', packages)) : undefined;
   const judged = judge({ control, worker, testCommand, testCommandWithHome, installCommand, installRequired: deps.installRequired === true });
   return {
-    ...judged, cliVersion: version[0], notOnThisMachine: skip, relaunches: worker.relaunches, realTestCommand: await realTestCommand(),
+    ...judged, cliVersion: version[0], notOnThisMachine: skip, relaunches: worker.relaunches, realTestCommand: real ? await realTestCommand() : null,
     outputCap: {
       limit: proc.worker.commandOutput, worker: worker.attemptsOutput.length,
       testCommand: testCommand.output.length,
@@ -845,12 +852,16 @@ async function prove({ deps, throwaway, strays, affected, repo = null, ref = nul
 // ---- the command ----
 
 function parseArgs(argv) {
-  const flags = { out: null, affected: DEFAULT_AFFECTED, repo: null, ref: null, install: null, realOnly: false };
+  const flags = { out: null, affected: DEFAULT_AFFECTED, repo: null, ref: null, install: null, realOnly: false, real: false };
   let affectedGiven = false;
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--help' || argv[i] === '-h') return { help: true };
     if (argv[i] === '--real-only') {
       flags.realOnly = true;
+      continue;
+    }
+    if (argv[i] === '--real') {
+      flags.real = true;
       continue;
     }
     const name = { '--out': 'out', '--affected': 'affected', '--repo': 'repo', '--ref': 'ref', '--install': 'install' }[argv[i]];
@@ -860,6 +871,8 @@ function parseArgs(argv) {
     if (name === 'ref' && value.startsWith('-')) return null;
     if (name === 'affected') affectedGiven = true;
     flags[name] = value;
+    // Every flag but --out concerns the real affected command, and so asks for it.
+    if (name !== 'out') flags.real = true;
   }
   // A clone of another repository is no place for this checkout's own affected command.
   if (flags.repo !== null && !affectedGiven) return null;
@@ -895,13 +908,17 @@ function printRows(result, say) {
   if (!result.realOnly && !result.installCommand) say('the install leg did not run');
   if (result.install) say(`install command, registry proxy: ${result.install.hosts.admitted} admitted, ${result.install.hosts.refused} refused`);
   const real = result.realTestCommand;
-  if (real.install) {
-    const i = real.install;
-    say(`install (the given command): ${i.outcome}, exit ${i.exit}, ${i.seconds} s, ${i.admitted} admitted, ${i.refused} refused`);
+  if (real === null) {
+    say(REAL_NOT_RUN);
+  } else {
+    if (real.install) {
+      const i = real.install;
+      say(`install (the given command): ${i.outcome}, exit ${i.exit}, ${i.seconds} s, ${i.admitted} admitted, ${i.refused} refused`);
+    }
+    say(`real test command (${real.command}): ${real.outcome}${real.reason ? ` (${real.reason})` : ''}, exit ${real.exit}, ${real.seconds} s`);
+    for (const line of real.summary) say(`  ${line}`);
+    for (const d of real.denials) say(`  a fault of the setup: ${d.denial} (${d.count} lines)`);
   }
-  say(`real test command (${real.command}): ${real.outcome}${real.reason ? ` (${real.reason})` : ''}, exit ${real.exit}, ${real.seconds} s`);
-  for (const line of real.summary) say(`  ${line}`);
-  for (const d of real.denials) say(`  a fault of the setup: ${d.denial} (${d.count} lines)`);
   for (const f of result.failures ?? []) say(`not proven: ${f}`);
 }
 
@@ -945,7 +962,7 @@ async function run(argv, given = {}) {
     plant = plantTokenFiles({ engineDir: engineDirOf(deps.env), canary: `engine-proof-canary ${randomHex()}` });
     result = await prove({
       deps: { ...deps, homeDir }, throwaway, strays, affected: flags.affected, repo: flags.repo, ref: flags.ref,
-      install: flags.install, realOnly: flags.realOnly, signal: controller.signal, say, plant,
+      install: flags.install, realOnly: flags.realOnly, real: flags.real, signal: controller.signal, say, plant,
     });
   } catch (err) {
     const why = controller.signal.aborted ? 'stopped by a signal'
@@ -987,7 +1004,7 @@ async function run(argv, given = {}) {
   return result.proven ? 0 : 1;
 }
 
-module.exports = { run, judge, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE };
+module.exports = { run, judge, denialCounts, plantTokenFiles, WORKER_LAUNCHES, REQUIRED_CLASSES, TOOL_CASES, READ_CASES, STOPS_HERE, REAL_NOT_RUN };
 
 // The install leg runs where an install runner is supplied: the command line supplies the engine's own, and requires it,
 // so a proof that skipped the leg is never reported as holding.
