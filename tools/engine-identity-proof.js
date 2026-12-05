@@ -175,6 +175,14 @@ function newCtx(deps, github, slug, dir) {
 }
 
 const stepLine = (title, rest) => `  ${title.length >= PAD ? `${title}  ` : title.padEnd(PAD)}${rest}`;
+// The counts of a group that did not fail: `ok/made ok`, then the answers that proved nothing, then their notes.
+function groupCounts(g) {
+  let text = `${g.ok}/${g.made} ok`;
+  if (g.n404) text += `, ${g.n404} answered 404`;
+  if (g.nPlan) text += `, ${g.nPlan} answered 403`;
+  if ((g.n404 || g.nPlan) && g.notes.length) text += ` (${g.notes.join('; ')})`;
+  return text;
+}
 
 // A git call of the clone with no remote, and one that reaches it (its pick of the token, and the client told how it went).
 function localGit(c, workDir, args) {
@@ -627,7 +635,7 @@ async function run(argv, given = {}) {
         else if (!(err instanceof Stop)) c.group.failure = c.fail(group.title, err);
       }
       const g = c.group;
-      say(stepLine(group.title, g.failure ? `FAILED: ${g.failure.call}: ${g.failure.text}` : skipped ? `skipped: it needs ${skipped}` : `${g.ok}/${g.made} ok${g.n404 ? `, ${g.n404} answered 404` : ''}${g.nPlan ? `, ${g.nPlan} answered 403` : ''}${(g.n404 || g.nPlan) && g.notes.length ? ` (${g.notes.join('; ')})` : ''}`));
+      say(stepLine(group.title, g.failure ? `FAILED: ${g.failure.call}: ${g.failure.text}` : skipped ? `skipped: it needs ${skipped}` : groupCounts(g)));
     }
     if (!c.interrupted) await ownActs(c);
     if (!c.interrupted && c.failures.length === 0) {
