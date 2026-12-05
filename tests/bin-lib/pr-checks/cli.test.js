@@ -152,7 +152,8 @@ test('parseArgs: --pr takes a positive integer; --pr with --run is an error', ()
 // execFileSync's 1 MiB default maxBuffer, and an overflow throws ENOBUFS (read-failed on every poll).
 // The real gh runner's own options literal carries the shared large bound, as ready-run.js's does.
 test('the real gh runner passes maxBuffer: LARGE_MAX_BUFFER_BYTES in its own options literal', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'pr-checks.js'), 'utf8');
+  const { readText } = require('../../helpers/read-skill');
+  const src = readText(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'pr-checks.js'));
   const runner = src.split('\n').find((l) => /^\s*gh: \(args\) => execFileSync\('gh', /.test(l));
   assert.ok(runner, 'realDeps.gh found');
   assert.match(runner, /maxBuffer: LARGE_MAX_BUFFER_BYTES[,\s]/);
