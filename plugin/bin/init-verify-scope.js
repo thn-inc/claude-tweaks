@@ -247,7 +247,7 @@ function additionLine(a) {
     : `added ${a.id}: ${JSON.stringify(a.value)}`;
 }
 
-// --apply on an existing, valid file (with or without --write): add the named proposals to it.
+// --apply on an existing, valid file (never with --write, which run() refuses first): add the named proposals to it.
 function applyToExisting(ctx, d) {
   const {
     targetPath, target, named, ci, workspace, json,
