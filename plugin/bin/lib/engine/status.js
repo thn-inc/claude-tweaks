@@ -65,7 +65,6 @@ const lastOf = (list, kind, it) => list.filter((e) => e.kind === kind && e.repo 
 function cardLines(github, repos, proc) {
   const setup = [];
   const off = [];
-  const offRepos = new Set();
   let failed = false;
   const limit = conventionLimit(proc);
   for (const repo of repos) {
@@ -75,7 +74,7 @@ function cardLines(github, repos, proc) {
       if (found === null) continue; // a missing card is the setup wait's to say
       let card;
       try { card = parseProjectCard(found.text); } catch { continue; } // an unreadable card likewise
-      if (card.engine === 'off') { off.push(`switched off in ${repo}: nothing new is taken`); offRepos.add(repo); }
+      if (card.engine === 'off') off.push(`switched off in ${repo}: nothing new is taken`);
       const reads = [...new Set((Array.isArray(card.conventions) ? card.conventions : []).map((c) => c && c.read).filter((r) => typeof r === 'string'))];
       for (const read of reads) {
         what = `the convention document ${collapse(read, 120)}`;
@@ -89,7 +88,7 @@ function cardLines(github, repos, proc) {
       setup.push(`setup: ${what} of ${collapse(repo, 100)} could not be read (${collapse(err.message, 200)})`);
     }
   }
-  return { setup, off, offRepos, failed };
+  return { setup, off, failed };
 }
 
 // The items the engine claimed on this machine and holds no checkpoint for -> { rows, failed, detail }
@@ -230,8 +229,8 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   }
   floor.push(...cards.setup, ...cards.off);
   // #6668: the loop admits no new item while a worker cannot log in. Said only for a wait the loop would count: a repository on
-  // repositories.json, with a token, not switched off (the loop's own gate also reads GitHub, which a status never does)
-  const noLogin = loginWaitOf(dir, (repo) => readable.includes(repo) && !cards.offRepos.has(repo));
+  // repositories.json, with a token; a card off hides nothing, as a held item there is still handed a turn (the loop's own gate also reads GitHub, which a status never does)
+  const noLogin = loginWaitOf(dir, (repo) => readable.includes(repo));
   if (noLogin) floor.push(`not admitting new items: a worker could not log in on account ${collapse(noLogin.account, 60)} (${collapse(noLogin.repo, 100)}#${noLogin.scope.slice(noLogin.scope.lastIndexOf('#') + 1)})`);
   if (paused) floor.push(...pause.pauseLines(paused, { answers: answers.length, home: env.HOME }));
   if (!picked && (!allowance.ok || !room.ok)) floor.push(waitingText(allowance, account));

@@ -267,7 +267,7 @@ function makePicker({ items, cooldown, waited, strikes = new Map(), loginRetries
       const login = result.login !== undefined;
       if (login || result.end === 'held' || (result.end === 'waiting' && (picked.has(key) || item.named))) waited.add(key);
       else waited.delete(key);
-      if (!login) loginRetries.delete(key);
+      if (!login) { loginRetries.delete(key); cooldown.delete(key); } // any other end, named or not: no count and no login cooldown left (a refusal or fault re-cools below)
       const retried = (retryCredential && result.cause === 'credential') || login;
       if (picked.has(key)) {
         if (!retried && (result.end === 'refused' || result.end === 'faulted')) cool(key);

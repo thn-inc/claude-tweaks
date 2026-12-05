@@ -167,17 +167,17 @@ test('a setup wait with no login record says nothing of admission', (t) => {
   assert.deepStrictEqual(quietFloor(w).floor, ['setup: some other setup fault']);
 });
 
-test('a login wait the loop would ignore is not said: a repository off repositories.json, switched off, or with no token', (t) => {
+test('a login wait the loop would ignore is not said (off repositories.json, no token); a switched-off card does not hide it', (t) => {
   // not on repositories.json: the loop leaves it out of the pass
   const off = world(t);
   setupWait(off);
   assert.deepStrictEqual(quietFloor(off).floor, [`setup: ${LOGIN_WAIT_TEXT}`], 'not on repositories.json');
-  // card engine: off: the loop takes nothing there, so it asks nothing of the wait either
+  // card engine: off drops only new candidates; a held item there is still handed a turn, so the loop still counts the wait
   const card = world(t);
   card.files.get(CARD).text = card.files.get(CARD).text.replace('engine: on', 'engine: off');
   paths_add(card);
   setupWait(card);
-  assert.deepStrictEqual(quietFloor(card).floor, [`setup: ${LOGIN_WAIT_TEXT}`, 'switched off in acme/widgets: nothing new is taken'], 'switched off');
+  assert.deepStrictEqual(quietFloor(card).floor, [`setup: ${LOGIN_WAIT_TEXT}`, 'switched off in acme/widgets: nothing new is taken', NOT_ADMITTING], 'switched off: the loop counts the wait, so it is said');
   // no token for the repository (the hub path): nothing is read there
   const bare = world(t);
   paths_add(bare);

@@ -2565,7 +2565,7 @@ test('a later start with no identity (the try returns null) ends the token-read 
   assert.ok(!(loop.TOKEN_READ_SCOPE in eventsModule.readWaiting(w.dir)));
 });
 
-// ---- a worker that cannot log in (#6668): the loop admits nothing while its setup wait stands, and tries that item every cycle ----
+// ---- a worker that cannot log in (#6668): the loop admits nothing while its setup wait stands, and tries that item again on the next cycle, then backs off to at most every 30 minutes ----
 
 const LOGIN_TEXT = 'a worker could not log in on account personal; the engine waits on that account';
 // the item folder the wait names holds a checkpoint, as a turn that launched a worker left it (loginWaitOf counts no other)
@@ -2684,6 +2684,16 @@ test('a result that is no login wait clears the login count and its cooldown', (
   q.p.ended(UNPICKED, { end: 'waiting', reason: 'setup', taken: true });
   assert.strictEqual(q.p.cooling('acme/b#3'), true);
   assert.strictEqual(q.strikes.get('acme/b#3'), 1);
+});
+
+test('a named item ending any other way than a login wait clears the cooldown an earlier unpicked login result left', () => {
+  const c = clock('2026-12-01T10:00:00.000Z');
+  const { p, cooldown, loginRetries } = loginPicker(c);
+  p.ended(UNPICKED, LOGIN_RESULT);
+  assert.strictEqual(p.cooling('acme/b#3'), true);
+  p.ended({ ...UNPICKED, named: true }, { end: 'merged', taken: true });
+  assert.strictEqual(p.cooling('acme/b#3'), false);
+  assert.deepStrictEqual([cooldown.has('acme/b#3'), loginRetries.has('acme/b#3')], [false, false]);
 });
 
 test('a login result keeps its key quiet, picked or not, and never cools a named item', () => {
