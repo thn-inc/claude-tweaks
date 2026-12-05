@@ -7,7 +7,13 @@
 // `cpu_s` is this run's own process tree, read from /proc/self/stat (cutime + cstime, the CPU of the
 // children this process waited for), never the container-wide cgroup file: several runs enter one
 // container at once and that file counts them all. Orphans the init process (`--init`) reaped are not
-// counted. `null` means /proc/self/stat was unreadable (a visible gap, not a made-up 0).
+// counted; neither are processes that started their own process group, which the group kill cannot reach
+// (fine under `docker run --rm`, a leak in a long-lived routed container). `null` means /proc/self/stat
+// was unreadable (a visible gap, not a made-up 0).
+// A runner killed by a signal entry did not send still "ended by itself": the line carries exit 128 + signal.
+// When stdin closes in the same event-loop turn the runner exits, entry reports 137 (a stop), not the
+// runner's code; read a 137 without the trailing line as a cut-off, never as a crash.
+// A cleanup failure prints `ct-test-entry: could not remove <path>: <code>` (no braces) before the line.
 // Maintainer tooling: nothing under tools/ ships; the checkout is mounted into the container.
 
 const fs = require('fs');
@@ -32,14 +38,24 @@ function readChildTicks() {
   }
 }
 
+// Removes a directory tree; a failure becomes a one-line warning (no braces, so it never reads as the
+// contract line) and never decides the exit code or suppresses the trailing line.
+function removeDir(dir, stderr) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch (err) {
+    stderr.write(`ct-test-entry: could not remove ${dir}: ${err.code || err.message}\n`);
+  }
+}
+
 // Removes `{tmpRoot}/ct-run-{pid}-*` directories whose pid is no longer alive.
-function sweep(tmpRoot) {
+function sweep(tmpRoot, stderr = process.stderr) {
   let names;
   try { names = fs.readdirSync(tmpRoot); } catch (_) { return; }
   for (const name of names) {
     const m = RUN_DIR.exec(name);
     if (!m || isPidAlive(Number(m[1]))) continue;
-    fs.rmSync(path.join(tmpRoot, name), { recursive: true, force: true });
+    removeDir(path.join(tmpRoot, name), stderr);
   }
 }
 
@@ -52,9 +68,9 @@ function main(argv, deps = {}) {
   const childTicks = deps.childTicks || readChildTicks;
   const tmpRoot = deps.tmpRoot || env.CT_TEST_ENTRY_TMP_ROOT || '/tmp';
 
-  sweep(tmpRoot);
+  sweep(tmpRoot, stderr);
   const tmpDir = fs.mkdtempSync(path.join(tmpRoot, `ct-run-${process.pid}-`));
-  const cleanup = () => fs.rmSync(tmpDir, { recursive: true, force: true });
+  const cleanup = () => removeDir(tmpDir, stderr);
 
   return new Promise((resolve) => {
     const before = childTicks();
@@ -99,9 +115,14 @@ function main(argv, deps = {}) {
     });
 
     child.on('exit', (code, signal) => {
-      const after = childTicks();
       detach();
+      if (stopped === null) {
+        // The group outlives its exited leader while any member remains: stop leftovers so nothing writes
+        // after the trailing line and nothing outlives the run. ESRCH means none remain.
+        try { process.kill(-child.pid, 'SIGKILL'); } catch (_) { /* none remain */ }
+      }
       cleanup();
+      const after = childTicks();
       if (stopped !== null) {
         resolve(stopped);
         return;

@@ -52,6 +52,28 @@ fs.renameSync(process.env.FX_PIDS + '.part', process.env.FX_PIDS);
 setInterval(() => {}, 1000);
 `;
 
+// Spawns a grandchild, reports its pid to FX_PIDS, then exits 0 while the grandchild lives on.
+const LEAVING_RUNNER = `
+const { spawn } = require('child_process');
+const fs = require('fs');
+const gc = spawn('sleep', ['600'], { stdio: 'ignore', windowsHide: true });
+fs.writeFileSync(process.env.FX_PIDS, JSON.stringify({ grand: gc.pid }));
+gc.unref();
+`;
+
+const SELF_KILLED_RUNNER = "process.kill(process.pid, 'SIGKILL');";
+
+// Leaves a directory in its own TMPDIR that the test user cannot remove (a file inside a 0o500 directory).
+const LOCKING_RUNNER = `
+const fs = require('fs');
+const path = require('path');
+const d = path.join(process.env.TMPDIR, 'locked');
+fs.mkdirSync(d);
+fs.writeFileSync(path.join(d, 'f'), 'x');
+fs.chmodSync(d, 0o500);
+process.exit(4);
+`;
+
 const CPU_RUNNER = `
 if (process.env.FX_MODE === 'busy') { const end = Date.now() + 1000; while (Date.now() < end); }
 else setTimeout(() => {}, 1000);
@@ -180,6 +202,7 @@ test('a stdin close prints no trailing line', { skip: NO_GROUPS }, async () => {
     run.child.stdin.end();
     const r = await run.done;
     assert.doesNotMatch(r.stderr, /ct-test-entry:/);
+    assert.strictEqual(r.code, 137);
   } finally {
     killQuietly(run.pids.runner);
     killQuietly(run.pids.grand);
@@ -187,20 +210,94 @@ test('a stdin close prints no trailing line', { skip: NO_GROUPS }, async () => {
   }
 });
 
-test('SIGTERM to entry stops the whole group and removes the temp directory without a trailing line', { skip: NO_GROUPS }, async () => {
-  const fx = makeFixture(HANGING_RUNNER);
-  const run = await startHanging(fx);
+for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
+  test(`${signal} to entry stops the whole group and removes the temp directory without a trailing line, exiting ${code}`, { skip: NO_GROUPS }, async () => {
+    const fx = makeFixture(HANGING_RUNNER);
+    const run = await startHanging(fx);
+    try {
+      run.child.kill(signal);
+      const r = await run.done;
+      assert.doesNotMatch(r.stderr, /ct-test-entry:/);
+      assert.strictEqual(r.code, code);
+      const gone = await waitFor(() => pidGone(run.pids.runner) && pidGone(run.pids.grand), 5000);
+      assert.ok(gone, `the group outlived ${signal} to entry`);
+      assert.deepStrictEqual(ctRunDirs(fx.tmp), []);
+    } finally {
+      killQuietly(run.pids.runner);
+      killQuietly(run.pids.grand);
+      killQuietly(run.child.pid);
+    }
+  });
+}
+
+test("a runner that exits by itself leaves no grandchild alive, and the trailing line is still last", { skip: NO_GROUPS }, async () => {
+  const fx = makeFixture(LEAVING_RUNNER);
+  const pidsFile = path.join(fx.cwd, 'pids.json');
+  let grand = null;
   try {
-    run.child.kill('SIGTERM');
-    const r = await run.done;
-    assert.doesNotMatch(r.stderr, /ct-test-entry:/);
-    const gone = await waitFor(() => pidGone(run.pids.runner) && pidGone(run.pids.grand), 5000);
-    assert.ok(gone, 'the group outlived SIGTERM to entry');
-    assert.deepStrictEqual(ctRunDirs(fx.tmp), []);
+    const r = await runEntry(fx, [], { FX_PIDS: pidsFile });
+    grand = JSON.parse(fs.readFileSync(pidsFile, 'utf8')).grand;
+    const lines = r.stderr.split('\n').filter(Boolean);
+    assert.ok(TRAILING.test(lines[lines.length - 1]), r.stderr);
+    assert.strictEqual(r.code, 0);
+    assert.ok(await waitFor(() => pidGone(grand), 5000), 'the runner\'s grandchild outlived the run');
   } finally {
-    killQuietly(run.pids.runner);
-    killQuietly(run.pids.grand);
-    killQuietly(run.child.pid);
+    if (grand) killQuietly(grand);
+  }
+});
+
+test('a runner killed by a signal entry did not send still gets a trailing line with exit 128 + signal', { skip: NO_GROUPS }, async () => {
+  const fx = makeFixture(SELF_KILLED_RUNNER);
+  const r = await runEntry(fx, []);
+  const lines = r.stderr.split('\n').filter(Boolean);
+  const m = TRAILING.exec(lines[lines.length - 1]);
+  assert.ok(m, r.stderr);
+  assert.strictEqual(m[3], '137');
+  assert.strictEqual(r.code, 137);
+});
+
+const NO_LOCK = (process.platform === 'win32' && 'a read-only directory does not block removal the same way on Windows')
+  || (typeof process.getuid === 'function' && process.getuid() === 0 && 'running as uid 0, where the removal succeeds');
+
+function unlock(dir) {
+  try { fs.chmodSync(dir, 0o700); } catch (_) { /* already gone */ }
+}
+
+test('a failed removal of the swept directory warns, and the run still starts, exits with the runner\'s code and prints the trailing line last', { skip: NO_LOCK }, async () => {
+  const fx = makeFixture(REPORTING_RUNNER);
+  const dead = spawnSync(process.execPath, ['-e', ''], { windowsHide: true });
+  const stuck = path.join(fx.tmp, `ct-run-${dead.pid}-x`);
+  const locked = path.join(stuck, 'locked');
+  fs.mkdirSync(locked, { recursive: true });
+  fs.writeFileSync(path.join(locked, 'f'), 'x');
+  fs.chmodSync(locked, 0o500);
+  try {
+    const r = await runEntry(fx, [], { FX_EXIT: '5' });
+    const lines = r.stderr.split('\n').filter(Boolean);
+    assert.ok(lines.some((l) => l.startsWith(`ct-test-entry: could not remove ${stuck}: `)), r.stderr);
+    assert.ok(TRAILING.test(lines[lines.length - 1]), r.stderr);
+    assert.strictEqual(r.code, 5);
+    assert.strictEqual(JSON.parse(r.stdout).existed, true);
+  } finally {
+    unlock(locked);
+  }
+});
+
+test('a failed removal of the run\'s own temp directory warns before the trailing line, and the exit code is the runner\'s', { skip: NO_LOCK }, async () => {
+  const fx = makeFixture(LOCKING_RUNNER);
+  let left = null;
+  try {
+    const r = await runEntry(fx, []);
+    left = ctRunDirs(fx.tmp)[0];
+    assert.ok(left, 'the locked directory should have survived');
+    const lines = r.stderr.split('\n').filter(Boolean);
+    const warn = lines.findIndex((l) => l.startsWith('ct-test-entry: could not remove '));
+    assert.ok(warn >= 0 && !lines[warn].includes('{'), r.stderr);
+    assert.ok(warn < lines.length - 1);
+    assert.ok(TRAILING.test(lines[lines.length - 1]), r.stderr);
+    assert.strictEqual(r.code, 4);
+  } finally {
+    if (left) unlock(path.join(fx.tmp, left, 'locked'));
   }
 });
 
