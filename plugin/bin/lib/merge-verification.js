@@ -1436,8 +1436,10 @@ function walkSteps(lines, i, end, keyIndent) {
 }
 
 // The jobs under `jobs:` (region lines (jobsIdx, end)), in one forward pass with
-// a persistent index: never a rescan from `jobs:` per job.
-function readJobs(lines, jobsIdx, end, unparsed) {
+// a persistent index: never a rescan from `jobs:` per job. `withRunsOn` adds each
+// job's `runsOn`: its `runs-on:` value when a plain scalar written on the key's
+// own line with no deeper line under it, as written (comment dropped), else null.
+function readJobs(lines, jobsIdx, end, unparsed, withRunsOn = false) {
   const NOT_READ = 'jobs: not read';
   // Any shape this walk cannot follow drops every job read so far.
   const notRead = () => { unparsed.push(NOT_READ); return []; };
@@ -1455,6 +1457,7 @@ function readJobs(lines, jobsIdx, end, unparsed) {
     const m = ind === jobIndent ? JOB_ID.exec(line.slice(ind)) : null;
     if (!m || stripCommentQuoteAware(m[4]) !== '') return notRead();
     const job = { id: m[1] || m[2] || m[3], if: null, stepIfCount: 0, concurrency: false, draftReference: false };
+    if (withRunsOn) job.runsOn = null;
     jobs.push(job);
     starts.push(i);
     i++;
@@ -1497,6 +1500,12 @@ function readJobs(lines, jobsIdx, end, unparsed) {
         else job.if = r.text;
       } else if (kv.key === 'concurrency') {
         job.concurrency = true;
+      } else if (kv.key === 'runs-on' && withRunsOn) {
+        let k = i;
+        while (k < end && isSkippable(lines[k])) k++;
+        const continued = k < end && leadSpaces(lines[k]) > keyIndent;
+        const plain = value !== '' && !NOT_PLAIN_START.includes(value[0]) && !('-?:'.includes(value[0]) && (value.length === 1 || isBlank(value[1])));
+        job.runsOn = plain && !continued ? value : null;
       } else if (kv.key === 'steps') {
         if (value === '') {
           const r = walkSteps(lines, i, end, keyIndent);
@@ -1562,8 +1571,11 @@ function readConcurrency(lines, idx, end, unparsed) {
 // `opts.prTriggers` (#6452, opt-in so no existing caller sees a new field): also
 // return `prTriggers`, the PR trigger names the on: block lists, in the order
 // pull_request, pull_request_target — null when the on: block was not read.
+// `opts.runsOn` (#6452, opt-in the same way): each job also carries `runsOn`
+// (readJobs).
 function readWorkflowShape(text, opts = {}) {
   const withTriggers = opts !== null && typeof opts === 'object' && opts.prTriggers === true;
+  const withRunsOn = opts !== null && typeof opts === 'object' && opts.runsOn === true;
   const out = withTriggers ? { ...emptyWorkflowShape(), prTriggers: null } : emptyWorkflowShape();
   if (typeof text !== 'string' || !text) return { ...out, unparsed: ['no on: block'] };
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
@@ -1656,7 +1668,7 @@ function readWorkflowShape(text, opts = {}) {
   if (!jobsR) {
     unparsed.push('no jobs: key');
   } else if (regionClear(jobsR, 'jobs:')) {
-    out.jobs = readJobs(lines, jobsR.start, jobsR.end, unparsed);
+    out.jobs = readJobs(lines, jobsR.start, jobsR.end, unparsed, withRunsOn);
   }
 
   if (concR && regionClear(concR, 'concurrency:')) {

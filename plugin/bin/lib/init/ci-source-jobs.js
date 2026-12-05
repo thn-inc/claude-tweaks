@@ -6,7 +6,7 @@
 // whether a gating job — or a job it needs, transitively — reads the draft flag,
 // per `if:` whether its gating ids are in the job's `needs:` and which of them
 // can skip for a reason of their own (`ifGates`), `continueOnError`, the
-// step-holding job's `runsOn` (readWorkflowFacts), and per row
+// step-holding job's `runsOn` (readWorkflowShape's opt-in), and per row
 // the PR trigger names (`prTriggers`). resolveSource finds the listed jobs
 // a declared `ci` source names; draftGatingJobs names the jobs behind a job's
 // gate that read the draft flag. Pure: no fs, no spawn, and no YAML reading of
@@ -110,7 +110,7 @@ function readEntry(entry) {
   if (typeof entry.text !== 'string') return { ...base, reason: String(entry.unreadable) };
   const norm = normalizeJobAnchors(entry.text);
   if (norm.fatal) return { ...base, reason: 'anchor or alias in jobs:' };
-  const shape = readWorkflowShape(norm.text, { prTriggers: true });
+  const shape = readWorkflowShape(norm.text, { prTriggers: true, runsOn: true });
   const facts = readWorkflowFacts(norm.text);
   const reasons = uniq([...shape.unparsed, ...facts.unparsed].filter((r) => !CONCURRENCY_ONLY.has(r)));
   const triggerRead = !shape.unparsed.some((r) => PR_TRIGGER_UNREAD.has(r));
@@ -329,7 +329,7 @@ function listedJob(parts, names) {
     stepsKnown: !holder.parsed.partialStepJobs.includes(holder.fjob.id),
     defaults: holder.fjob.defaults === true || holder.parsed.facts.defaultsDeclared === true,
     continueOnError: parts.some(({ fjob }) => fjob.continueOnError === true),
-    runsOn: holder.fjob.runsOn,
+    runsOn: (shapeJob(holder.parsed, holder.fjob.id) || { runsOn: null }).runsOn,
   };
   DRAFT_GATING.set(job, uniq(draftGated));
   return job;

@@ -681,6 +681,27 @@ test('readWorkflowShape({prTriggers: true}) lists the PR triggers, null when on:
   assert.ok(!('prTriggers' in mv.readWorkflowShape('on: pull_request\njobs:\n  a:\n    runs-on: x\n')));
 });
 
+test('readWorkflowShape({runsOn: true}) gives each job its runs-on: plain scalar as written, else null; with no option the field is absent', () => {
+  const text = [
+    'on: pull_request', 'jobs:',
+    '  a:', '    runs-on: ubuntu-latest # hosted',
+    '  b:', '    runs-on: ${{ matrix.os }}',
+    '  c:', "    runs-on: 'ubuntu-latest'",
+    '  d:', '    runs-on: [self-hosted, linux]',
+    '  e:', '    runs-on:', '      - self-hosted',
+    '  f:', '    runs-on:', '      group: big',
+    '  g:', '    runs-on: ubuntu-latest', '      more',
+    '  h:', '    steps:', '      - run: a', '        runs-on: ubuntu-latest',
+    '  i:', '    runs-on: |', '      ubuntu-latest', '',
+  ].join('\n');
+  bothEndings(text, (t) => {
+    const shape = mv.readWorkflowShape(t, { runsOn: true });
+    assert.deepEqual(shape.unparsed, []);
+    assert.deepEqual(shape.jobs.map((j) => j.runsOn), ['ubuntu-latest', '${{ matrix.os }}', null, null, null, null, null, null, null]);
+    assert.ok(mv.readWorkflowShape(t).jobs.every((j) => !('runsOn' in j)));
+  });
+});
+
 // normalizeJobAnchors (#6452): the jobs: region with harmless anchors rewritten, fatal when an
 // anchor or alias could change what either reader reads.
 const DISPATCH_SHAPE = [

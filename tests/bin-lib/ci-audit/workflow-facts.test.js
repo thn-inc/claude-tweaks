@@ -44,7 +44,7 @@ const WORKFLOW = lines(
 
 const EXPECTED_JOBS = [
   {
-    id: 'build', name: 'build', needs: [], timeoutDeclared: false, matrix: false, uses: null, defaults: false, continueOnError: false, runsOn: 'x',
+    id: 'build', name: 'build', needs: [], timeoutDeclared: false, matrix: false, uses: null, defaults: false, continueOnError: false,
     steps: [
       { name: 'Checkout', kind: 'action', named: true, value: 'some/checkout@v4', lastLine: 'some/checkout@v4', conditional: false, workdir: false, continueOnError: false, shell: null },
       { name: 'Install', kind: 'command', named: true, value: 'npm ci', lastLine: 'npm ci', conditional: false, workdir: false, continueOnError: false, shell: null },
@@ -52,7 +52,7 @@ const EXPECTED_JOBS = [
     ],
   },
   {
-    id: 'test', name: 'Unit tests', needs: ['build'], timeoutDeclared: true, matrix: true, uses: null, defaults: false, continueOnError: false, runsOn: null,
+    id: 'test', name: 'Unit tests', needs: ['build'], timeoutDeclared: true, matrix: true, uses: null, defaults: false, continueOnError: false,
     steps: [
       { name: 'some/setup@v1', kind: 'action', named: false, value: 'some/setup@v1', lastLine: 'some/setup@v1', conditional: false, workdir: false, continueOnError: false, shell: null },
       { name: 'Run tests', kind: 'command', named: true, value: 'npm test', lastLine: 'npm test', conditional: false, workdir: false, continueOnError: false, shell: null },
@@ -327,22 +327,6 @@ test('continue-on-error on a step or a job, and a step shell:, are read as prese
   assert.deepEqual(r.unparsed, []);
   assert.deepEqual(r.jobs.map((j) => j.continueOnError), [true, false]);
   assert.deepEqual(r.jobs[0].steps.map((s) => [s.continueOnError, s.shell]), [[true, null], [false, 'bash {0}'], [false, 'sh'], [false, null]]);
-});
-
-test('runsOn is a plain scalar on the key\'s own line as written; a quoted, flow, block, map or continued value is null', () => {
-  const r = readWorkflowFacts([
-    'on: pull_request', 'jobs:',
-    '  a:', '    runs-on: ubuntu-latest # hosted',
-    '  b:', '    runs-on: ${{ matrix.os }}',
-    "  c:", "    runs-on: 'ubuntu-latest'",
-    '  d:', '    runs-on: [self-hosted, linux]',
-    '  e:', '    runs-on:', '      - self-hosted',
-    '  f:', '    runs-on:', '      group: big',
-    '  g:', '    runs-on: ubuntu-latest', '      more',
-    '  h:', '    steps:', '      - run: a', '        runs-on: ubuntu-latest', '',
-  ].join('\n'));
-  assert.deepEqual(r.unparsed, []);
-  assert.deepEqual(r.jobs.map((j) => j.runsOn), ['ubuntu-latest', '${{ matrix.os }}', null, null, null, null, null, null]);
 });
 
 test('a step lastLine is its value\'s last line: a one-line value, a literal block\'s last line that is not blank or #-led, else null', () => {
