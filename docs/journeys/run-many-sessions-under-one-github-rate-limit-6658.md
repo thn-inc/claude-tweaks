@@ -59,6 +59,7 @@ files:
   - The cache directories are created owner-only (0700, entries 0600), because entries can hold private-repository API bodies.
   - Each kind is pruned to a fixed number of entries, the least recently used first.
   - A relative `CT_GH_CACHE_DIR` value switches the cache off rather than writing into the working directory.
+  - With `CT_GH_CACHE_DIR` unset and no home directory to read (no `HOME` and no passwd entry), the cache is off too: every read goes straight to `gh`, and no poll fails because of it.
   - `tools/run-tests.js` sets `CT_GH_CACHE_DIR=off`, and suites that drive a cached read isolate themselves, so a test run never reads or writes the machine cache.
 - **Red flags:**
   - Entries readable by other local accounts.
