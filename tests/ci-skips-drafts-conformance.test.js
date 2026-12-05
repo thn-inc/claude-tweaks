@@ -55,7 +55,7 @@ const SECTIONS = [
     [/\*\*CI on drafts plus a `ci` declaration:\*\*/, 'coexistence: shape one'],
     [/\*\*CI skips drafts and no `ci` declaration:\*\*/, 'coexistence: shape two'],
     [/Declaring both is a misconfiguration/, 'coexistence: both is a misconfiguration'],
-    [/ci-job-skipped/, 'coexistence: a job-level skip falls back on ci-job-skipped'],
+    [/ci-job-skipped-on-draft/, 'coexistence: a job-level draft skip falls back on ci-job-skipped-on-draft'],
     [/waitSeconds/, 'coexistence: a workflow-level gate stalls for waitSeconds'],
     [/#5162/, 'coexistence: conflict detection is #5162\'s'],
     [/step-22-ci-workflow-review\.md/, 'coexistence: names the init step that detects the conflict'],
@@ -158,7 +158,7 @@ const CI_SOURCE_FACTS = [
   [/CI that runs on draft PRs plus a `ci` declaration/, 'ci-source: shape one'],
   [/CI that skips drafts and no `ci` declaration/, 'ci-source: shape two'],
   [/Declaring both is a misconfiguration/, 'ci-source: both is a misconfiguration'],
-  [/`ci-job-skipped`/, 'ci-source: a job-level skip falls back on ci-job-skipped'],
+  [/`ci-job-skipped-on-draft`/, 'ci-source: a job-level draft skip falls back on ci-job-skipped-on-draft'],
   [/`waitSeconds`/, 'ci-source: a workflow-level gate stalls for waitSeconds'],
   [/`_shared\/ci-skips-drafts\.md`/, 'ci-source: links the convention'],
 ];
@@ -171,6 +171,50 @@ test('ci-source.md states the coexistence ruling', () => {
 
 test('ci-source.md: each coexistence fact can go red', () => {
   assertEachPatternGoesRed(ciSourceSection(), CI_SOURCE_FACTS, ciSourceMissing);
+});
+
+// #6607: a job CI skipped is its own reason, and a project can take that skip as CI's verdict.
+test('AC12.1: ci-source.md documents the ciSkipped key, both new reasons and the not-needed line', () => {
+  const text = readText(CI_SOURCE);
+  for (const pattern of [
+    /"ciSkipped": "not-needed"/,
+    /\| `ci-job-skipped-on-draft` \|/,
+    /\| `ci-job-skipped-before-ready` \|/,
+    /not needed per \{workflow\} \/ \{job\} run \{id\} on HEAD \(skipped, \{url\}\)/,
+  ]) {
+    assert.match(text, pattern, `ci-source.md must state ${pattern} (#6607)`);
+  }
+});
+
+test('AC12.2: ci-skips-drafts.md names ci-job-skipped-on-draft as the reason a job-level draft skip gives', () => {
+  const section = sectionOf(readText(CONVENTION), '## Coexistence with the `ci` verification source');
+  assert.match(section, /falls back on `ci-job-skipped-on-draft` after one poll/);
+});
+
+test('AC12.3: no document says a job-level draft skip falls back on plain ci-job-skipped', () => {
+  const PLAIN = /falls back (?:on|with) `ci-job-skipped`/;
+  const assertNoPlainReason = (name, text) => assert.doesNotMatch(text, PLAIN, `${name} says a draft skip falls back on plain ci-job-skipped (#6607)`);
+  // Every .md and .js file under plugin/, docs/ and tests/, except run bookkeeping: plans and
+  // ledgers quote the retired wording on purpose and are deleted at close-out.
+  const SKIP_DIRS = new Set([path.join(ROOT, 'docs', 'plans'), path.join(ROOT, 'docs', 'superpowers'), path.join(ROOT, 'node_modules')]);
+  const documents = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(full)) walk(full);
+      } else if (/\.(?:md|js)$/.test(entry.name)) {
+        documents.push(full);
+      }
+    }
+  };
+  for (const top of ['plugin', 'docs', 'tests']) walk(path.join(ROOT, top));
+  for (const file of [CI_SOURCE, CONVENTION]) assert.ok(documents.includes(file), `the sweep must read ${path.basename(file)}`);
+  for (const file of documents) assertNoPlainReason(path.relative(ROOT, file), fs.readFileSync(file, 'utf8'));
+
+  // Control: the same assertion must throw on the old wording (built in two pieces so the repo-wide
+  // absence grep for that wording does not find this line).
+  assert.throws(() => assertNoPlainReason('control', 'falls back on `ci-job-skipped' + '` after one poll'));
 });
 
 // #5154 was closed and superseded by #5162, which owns detecting a draft skip beside a declared

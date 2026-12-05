@@ -69,6 +69,9 @@ const STAMP_SUITE_MODE = 'stamp-suite';
 
 function enrich(result) {
   if (result.skipped) return result;
+  // #6607: a not-needed CI verdict deliberately ran nothing — no counts to
+  // parse, so no countsFamily and no "counts unparsed" caveat.
+  if (result.notNeeded) return { ...result, summary: 'not needed: CI skipped the job', failingRegion: null, counts: null };
   let text = '';
   try {
     text = fs.readFileSync(result.logPath, 'utf8');
@@ -214,7 +217,9 @@ function slotReport(hold) {
 
 // The verify event's `ci` (#5369): one entry per CI-declared suite this run considered.
 function ciEventEntries(ciAttempts) {
-  return ciAttempts.map((a) => ({ suite: a.suite, used: a.used, fallback: a.fallback, dirtyExempt: a.dirtyExempt ?? null }));
+  return ciAttempts.map((a) => ({
+    suite: a.suite, used: a.used, fallback: a.fallback, dirtyExempt: a.dirtyExempt ?? null, ...(a.notNeeded ? { notNeeded: true } : {}),
+  }));
 }
 
 // The verify event's `impact` subset — absent unless the selection consulted an impact map.
@@ -1010,7 +1015,9 @@ async function main() {
   // answer's flaky retry is deferred until every suite answered, so "no
   // verdict yet" is decided before any retry. A tree dirty only in inert paths
   // (inertDirtyPaths, #5234) counts as clean for CI sourcing; the stamp still
-  // records the real dirty state.
+  // records the real dirty state. #6607: under ciSkipped "not-needed" a skipped
+  // declared job on a non-draft PR is CI's verdict — no suite runs here, and
+  // the entry carries notNeeded.
   const onRequest = Boolean(decl && decl.localRuns === 'on-request');
   const ciAttempts = [];
   const ciResults = [];
@@ -1045,7 +1052,7 @@ async function main() {
         process.stdout.write(`CI: tree dirty only in inert paths (${ciDirtyExempt.join(', ')}) — taking CI verdicts on HEAD\n`);
       }
       const verdict = await fetchCiVerdict({
-        suite, source, headSha: startSha, logDir, localRoot: logCwd, cwd: parsed.cwd || process.cwd(), localRuns: decl.localRuns,
+        suite, source, headSha: startSha, logDir, localRoot: logCwd, cwd: parsed.cwd || process.cwd(), localRuns: decl.localRuns, ciSkipped: decl.ciSkipped,
       });
       verdict.ci.dirtyExempt = ciDirtyExempt;
       ciAttempts.push(verdict.ci);
@@ -1675,6 +1682,10 @@ async function main() {
   for (const a of ciAttempts) {
     if (a.logUnavailable) {
       lines.push(`CI: ${a.suite} — taken from ${a.workflow} / ${a.job} run ${a.runId} on HEAD (${a.conclusion}, ${a.runUrl || `run ${a.runId}`}; its log could not be downloaded — pass --local to reproduce the failure here)`);
+      continue;
+    }
+    if (a.notNeeded) {
+      lines.push(`CI: ${a.suite} — not needed per ${a.workflow} / ${a.job} run ${a.runId} on HEAD (${a.conclusion}${a.runUrl ? `, ${a.runUrl}` : ''})`);
       continue;
     }
     lines.push(a.used

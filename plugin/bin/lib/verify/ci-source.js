@@ -11,16 +11,21 @@
 // existing extract/flaky/baseline paths read it as if it ran here — or
 // `used: false` with a named `fallback` reason, and verify.js runs the suite
 // locally as before. Every unknown falls back; nothing here ever reports a
-// pass it did not read from a completed, successful CI job at exactly HEAD.
-// The one exception to "every unknown falls back": under the declaration's
+// pass it did not read from a completed, successful CI job at exactly HEAD,
+// except the declared not-needed verdict below.
+// An exception to "every unknown falls back": under the declaration's
 // `localRuns: "on-request"`, a red job whose log cannot be fetched is CI's
 // verdict (`used: true`, exit 1, `ci.logUnavailable`), not a fallback (#5369).
+// The second: under the declaration's top-level `ciSkipped: "not-needed"`, a
+// job CI skipped in a successful run on a non-draft PR, in a pull request run
+// created at or after its last ready-for-review event, is CI's verdict
+// (`used: true`, exit 0, `ci.notNeeded`) (#6607).
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { GH_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('../shared-primitives');
+const { GH_TIMEOUT_MS, GH_BATCH_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('../shared-primitives');
 const { ghOptions } = require('../repo-resolve');
 
 // A job log is one download of up to a few MB — wider than the 5s single-call
@@ -104,8 +109,79 @@ function ghErrorReason(err) {
     : `gh-error: ${errText(err)}`;
 }
 
+// A matrix job CI skipped is listed under its unexpanded template name, e.g.
+// `Test (${{ matrix.package }})`. True when `declared` is a name that template
+// could have expanded to: the literal parts around each `${{ … }}` expression
+// match in order and each expression stands for at least one character. No
+// RegExp is built from either name, and the middle-part search is KMP, so the
+// whole match is worst-case linear in the two names' lengths (#6607).
+function templateParts(templateName) {
+  const parts = [];
+  let from = 0;
+  for (;;) {
+    const open = templateName.indexOf('${{', from);
+    const close = open === -1 ? -1 : templateName.indexOf('}}', open + 3);
+    if (close === -1) { parts.push(templateName.slice(from)); return parts; }
+    parts.push(templateName.slice(from, open));
+    from = close + 2;
+  }
+}
+
+// First index m in [from, to - pat.length] where `pat` occurs in `text`, else -1.
+// `to` is exclusive: the whole match must end before index `to`.
+function kmpFind(text, from, to, pat) {
+  if (pat.length === 0) return from <= to ? from : -1;
+  const fail = new Array(pat.length).fill(0);
+  for (let i = 1, k = 0; i < pat.length; i++) {
+    while (k > 0 && pat[i] !== pat[k]) k = fail[k - 1];
+    if (pat[i] === pat[k]) k++;
+    fail[i] = k;
+  }
+  for (let i = from, k = 0; i < to; i++) {
+    while (k > 0 && text[i] !== pat[k]) k = fail[k - 1];
+    if (text[i] === pat[k]) k++;
+    if (k === pat.length) return i - k + 1;
+  }
+  return -1;
+}
+
+function matchesJobTemplate(templateName, declared) {
+  if (typeof templateName !== 'string' || typeof declared !== 'string') return false;
+  const parts = templateParts(templateName);
+  if (parts.length < 2 || parts.every((p) => p === '')) return false;
+  const first = parts[0];
+  const last = parts[parts.length - 1];
+  if (!declared.startsWith(first) || !declared.endsWith(last)) return false;
+  // `next` is the earliest index the next literal part may start at: every
+  // expression before it consumes at least one character. `end` (exclusive,
+  // for kmpFind) stops one character short of where `last` starts, so the
+  // expression before `last` keeps at least one character too; the closing
+  // check makes the same reservation when no middle part moved `next`.
+  let next = first.length + 1;
+  const end = declared.length - last.length - 1;
+  for (let i = 1; i < parts.length - 1; i++) {
+    const m = kmpFind(declared, next, end, parts[i]);
+    if (m === -1) return false;
+    next = m + parts[i].length + 1;
+  }
+  return declared.length - last.length >= next;
+}
+
+// The ready-event bound of a not-needed verdict (#6607 Deliverable 4).
+// `timeline` is the timeline read's --jq output, one ready_for_review
+// created_at per line. No such event means the PR was never a draft, so any
+// run counts. Otherwise the run must be created at or after the latest event;
+// an unparseable stamp on either side is never a verdict.
+function createdAfterLastReady(timeline, runCreatedAt) {
+  const stamps = String(timeline).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => Date.parse(l));
+  if (stamps.length === 0) return true;
+  if (stamps.some(Number.isNaN)) return false;
+  const created = Date.parse(runCreatedAt);
+  return !Number.isNaN(created) && created >= Math.max(...stamps);
+}
+
 async function fetchCiVerdict({
-  suite, source, headSha, logDir, localRoot, cwd = null, localRuns = null,
+  suite, source, headSha, logDir, localRoot, cwd = null, localRuns = null, ciSkipped = null,
   runner = defaultRunner, sleep = defaultSleep, now = Date.now,
 }) {
   const startedMs = now();
@@ -170,6 +246,10 @@ async function fetchCiVerdict({
     const workflowSeg = encodeURIComponent(source.workflow);
     let job = null;
     let run = null;
+    // A draft proves nothing: only an explicit `draft: false` allows a verdict.
+    // The skip is a fact about the PR only in a run a pull request triggered.
+    const verdictPossible = (r) => ciSkipped === 'not-needed' && pr.draft === false
+      && (r.event === 'pull_request' || r.event === 'pull_request_target');
     for (;;) {
       const runs = await ghJson(['api', `repos/{owner}/{repo}/actions/workflows/${workflowSeg}/runs?head_sha=${headSha}&per_page=20`]);
       const list = runs && Array.isArray(runs.workflow_runs)
@@ -180,9 +260,17 @@ async function fetchCiVerdict({
         ci.runId = run.id;
         ci.runUrl = run.html_url || null;
         const jobs = await ghJson(['api', `repos/{owner}/{repo}/actions/runs/${Number(run.id)}/jobs?per_page=100`]);
-        job = jobs && Array.isArray(jobs.jobs) ? jobs.jobs.find((j) => j && j.name === source.job) || null : null;
-        if (job && job.status === 'completed') break;
-        if (!job && run.status === 'completed') return fallback('ci-job-not-found');
+        const listed = jobs && Array.isArray(jobs.jobs) ? jobs.jobs : [];
+        job = listed.find((j) => j && j.name === source.job) || null;
+        // CI lists a skipped matrix job under its unexpanded template name.
+        if (!job && run.status === 'completed') {
+          job = listed.find((j) => j && j.status === 'completed' && j.conclusion === 'skipped' && matchesJobTemplate(j.name, source.job)) || null;
+        }
+        if (job && job.status === 'completed') {
+          // A skip in a run still in progress is final only when no verdict can
+          // follow; otherwise wait for the run to conclude.
+          if (job.conclusion !== 'skipped' || run.status === 'completed' || !verdictPossible(run)) break;
+        } else if (!job && run.status === 'completed') return fallback('ci-job-not-found');
       }
       if (now() >= deadline) return fallback(run ? 'ci-run-incomplete-within-wait' : 'no-ci-run-within-wait');
       await sleep(Math.min(source.pollSeconds * 1000, Math.max(0, deadline - now())));
@@ -190,10 +278,42 @@ async function fetchCiVerdict({
 
     ci.jobId = job.id;
     ci.conclusion = job.conclusion;
+    const logPath = path.join(logDir, `${suite}.log`);
+    if (job.conclusion === 'skipped') {
+      if (pr.draft === true) return fallback('ci-job-skipped-on-draft');
+      // `run.status !== 'completed'` is unreachable today (the polling loop only
+      // leaves a verdict-capable skip once the run completed); kept fail-closed so
+      // a later loop change cannot turn an unfinished run's skip into a verdict.
+      if (!verdictPossible(run) || run.status !== 'completed' || run.conclusion !== 'success') return fallback('ci-job-skipped');
+      // The skip counts only if the run was created after the PR last became
+      // ready: a draft-time run skips jobs for the draft, not for being unneeded.
+      let timeline;
+      try {
+        timeline = await gh(['api', `repos/{owner}/{repo}/issues/${Number(pr.number)}/timeline?per_page=100`, '--paginate', '--jq', '.[] | select(.event == "ready_for_review") | .created_at'], GH_BATCH_TIMEOUT_MS);
+      } catch {
+        return fallback('ci-job-skipped-before-ready');
+      }
+      if (!createdAfterLastReady(timeline, run.created_at)) return fallback('ci-job-skipped-before-ready');
+      fs.writeFileSync(logPath, `CI run ${run.html_url || run.id} skipped job "${job.name}" as not needed.\n`);
+      ci.used = true;
+      ci.notNeeded = true;
+      ci.waitedMs = now() - startedMs;
+      return {
+        used: true,
+        ci,
+        result: {
+          name: suite,
+          command: `ci: ${source.workflow} / ${source.job} — run ${run.id} (skipped: not needed)`,
+          exitCode: 0,
+          durationMs: 0,
+          logPath,
+          notNeeded: true,
+        },
+      };
+    }
     if (job.conclusion === 'cancelled') return fallback('ci-run-cancelled');
     if (job.conclusion !== 'success' && job.conclusion !== 'failure') return fallback(`ci-job-${job.conclusion}`);
 
-    const logPath = path.join(logDir, `${suite}.log`);
     let logText = null;
     let logErr = null;
     const logArgs = ['api', `repos/{owner}/{repo}/actions/jobs/${Number(job.id)}/logs`];
@@ -248,6 +368,6 @@ async function fetchCiVerdict({
 }
 
 module.exports = {
-  fetchCiVerdict, normalizeCiLog, defaultRunner, LOG_TIMEOUT_MS, LOG_ESCAPE_FLAG, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED,
+  fetchCiVerdict, matchesJobTemplate, normalizeCiLog, defaultRunner, LOG_TIMEOUT_MS, LOG_ESCAPE_FLAG, LOCAL_REQUESTED, NOT_CONSULTED, HEAD_NOT_PUSHED,
   GH_MAX_ATTEMPTS, GH_RETRY_BACKOFF_MS,
 };
