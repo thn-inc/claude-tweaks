@@ -78,11 +78,14 @@ function gatherInputs({ root, git, fs: fsImpl = fs, commonDir, nowMs, readLines 
     if (t === 'file') return 'file';
     return t === 'directory' ? 'dir' : null;
   };
+  // The cost-log window is read only when a declaration is in force: nothing else consults it.
   let costLines = null;
-  try {
-    costLines = readLines(commonDir, { from: dayOf(nowMs - 2 * DAY_MS), to: dayOf(nowMs) });
-  } catch (_err) {
-    costLines = null;
+  if (testRuns.status === 'declared') {
+    try {
+      costLines = readLines(commonDir, { from: dayOf(nowMs - 2 * DAY_MS), to: dayOf(nowMs) });
+    } catch (_err) {
+      costLines = null;
+    }
   }
   return { testRuns, testFiles, exists, costLines };
 }

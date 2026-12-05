@@ -150,32 +150,39 @@ function logCheckCosts(results, cwd, gateFields = null) {
 // #6629: a local check whose command matches a declared testRuns command runs through the test
 // path's planning — the same command line, worker bound and entry env, and its cost line carries the
 // classifier's verdict — inside the slot the gate already holds (the path never takes a second one).
-// Only a command made wholly of quote-safe words is routed: the path re-quotes every word it
-// passes on, which would break shell syntax in a typed command. Returns the checks to run and, by
-// check name, the extra cost-line fields; any failure leaves every check untouched.
-const GATE_SAFE_COMMAND = /^[A-Za-z0-9_/.=:,+@%^\s-]+$/;
+// A check without `via` runs its typed command verbatim, with the entry env and the classifier's
+// scope. A `via` entry rebuilds the line (the via text, then the typed words re-quoted), which
+// would break shell syntax, so a via check holding any (a newline or CR included) runs as typed
+// and says so. Returns the checks to run and, by check name, the extra cost-line fields and the
+// routed env; any failure leaves every check untouched.
+const GATE_VIA_SAFE_COMMAND = /^[A-Za-z0-9_/.=:,+@%^ \t-]+$/;
 function routeGateChecks(localCmds, { cwd, slots, lane }) {
   const fields = new Map();
+  const envs = new Map();
   try {
     const loc = reads.locations(cwd);
-    if (!loc.toplevel || !loc.commonDir) return { cmds: localCmds, fields };
+    if (!loc.toplevel || !loc.commonDir) return { cmds: localCmds, fields, envs };
     const root = canonicalRealpath(loc.toplevel);
     const nowMs = Date.now();
     const git = (args) => execFileSync('git', args, {
       cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024,
     });
     const inputs = gatherInputs({ root, git, commonDir: loc.commonDir, nowMs, readLines: readCostLines });
-    if (inputs.testRuns.status !== 'declared') return { cmds: localCmds, fields };
+    if (inputs.testRuns.status !== 'declared') return { cmds: localCmds, fields, envs };
     const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
     const bound = workerCap(cores, slots);
     const build = resolvePluginVersion(process.env) ?? null;
     const realCwd = canonicalRealpath(cwd);
     const cmds = localCmds.map((c) => {
-      if (!GATE_SAFE_COMMAND.test(c.command)) return c;
       const plan = planDeclared({
         words: splitWords(c.command), root, cwd: realCwd, ...inputs, nowMs,
       });
       if (!plan) return c;
+      const viaLine = typeof plan.entry.via === 'string' && plan.entry.via !== '';
+      if (viaLine && !GATE_VIA_SAFE_COMMAND.test(c.command)) {
+        process.stderr.write(`verify.js: check "${c.name}" starts with a declared test command but holds shell syntax, so it ran as typed (testRuns via was not applied).\n`);
+        return c;
+      }
       // Caller and --cmd-env values win: the path's env fills only the names the check's own
       // environment lacks. The hold already set HELD and CT_TEST_WORKERS on process.env.
       const base = { ...process.env, ...(c.env || {}) };
@@ -190,11 +197,13 @@ function routeGateChecks(localCmds, { cwd, slots, lane }) {
         workers: bound,
         build,
       });
-      return { ...c, command: commandLine(plan.entry, plan.rest, bound), env: { ...(c.env || {}), ...added } };
+      const env = { ...(c.env || {}), ...added };
+      envs.set(c.name, env);
+      return { ...c, command: viaLine ? commandLine(plan.entry, plan.rest, bound) : c.command, env };
     });
-    return { cmds, fields };
+    return { cmds, fields, envs };
   } catch {
-    return { cmds: localCmds, fields: new Map() };
+    return { cmds: localCmds, fields: new Map(), envs: new Map() };
   }
 }
 
@@ -659,7 +668,9 @@ async function main() {
   // #3511: resolves through the effective check set (`cmds`, which --scope
   // rebuilds with declared-only suites carrying their --cmd-env), falling
   // back to the parsed --cmd entries.
+  const routedEnvs = new Map();
   const envOf = (name) => {
+    if (routedEnvs.has(name)) return routedEnvs.get(name);
     const declared = cmds.find((c) => c.name === name) || parsed.cmds.find((c) => c.name === name);
     return declared && declared.env ? declared.env : null;
   };
@@ -1229,6 +1240,7 @@ async function main() {
       ? { cmds: localCmds, fields: null }
       : routeGateChecks(localCmds, { cwd: parsed.cwd || process.cwd(), slots, lane: checksHold ? checksHold.lane : null });
     gateFields = routed.fields && routed.fields.size ? routed.fields : null;
+    if (routed.envs) for (const [name, env] of routed.envs) routedEnvs.set(name, env);
     try {
       ranChecks = await runChecks({
         // #3511: any --baseline run needs every suite's evidence — a fail-fast

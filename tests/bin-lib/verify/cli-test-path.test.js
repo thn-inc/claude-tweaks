@@ -5,7 +5,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
+const os = require('os');
 const fs = require('fs');
+const { workerCap } = require('../../../plugin/bin/lib/verify/slot');
 const { slotEnv } = require('../../helpers/suite-slot-env');
 const { tmpDir, runCli, tmpGitRepo, reportAt } = require('./cli-helpers');
 const { matchCommand, splitWords } = require('../../../plugin/bin/lib/test-runs/declared');
@@ -137,4 +139,71 @@ test('npm test:perf is not a prefix match of a declared npm test', () => {
   assert.strictEqual(planDeclared({
     words, root: '/r', cwd: '/r', testRuns, testFiles: [], exists: () => null, costLines: null, nowMs: Date.now(),
   }), null);
+});
+
+// ---- fix round 1: a non-via check runs verbatim, a via check is rebuilt, a via check with shell syntax says so ----
+
+const VIA = {
+  commands: [{ run: 'node runner.js' }, { run: 'node via-runner.js', via: 'node runner.js --w={workers}' }],
+  files: ['tests/**/*.test.js'],
+  workerEnv: ['FAKE_MAX_WORKERS'],
+};
+const bound = () => workerCap(typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length, 1);
+const viaFixture = () => {
+  const r = fixture(VIA);
+  fs.writeFileSync(path.join(r.repo, 'via-runner.js'), RUNNER);
+  return r;
+};
+
+test('a non-via declared check with a glob is routed with its command unchanged', POSIX, async () => {
+  const r = fixture(DECLARED);
+  const typed = "node runner.js 'tests/*.test.js' tests/*.test.js";
+  const g = await gate(r, typed);
+  assert.strictEqual(g.res.code, 0, g.res.stdout + g.res.stderr);
+  // the quoted glob stayed a literal word, the bare one was expanded by the shell, exactly as typed
+  assert.strictEqual(g.seen.argv[0], 'tests/*.test.js');
+  assert.strictEqual(g.seen.argv.length, 1 + 7);
+  assert.strictEqual(g.seen.env.CT_TEST_RUN_ENTRY, 'verify');
+  const line = costLines(r).find((l) => l.check === 'tests');
+  assert.strictEqual(line.command, typed);
+  assert.strictEqual(typeof line.scope, 'string', JSON.stringify(line));
+});
+
+test('a non-via declared check holding a newline is not mangled', POSIX, async () => {
+  const r = fixture(DECLARED);
+  const typed = 'node runner.js tests/a.test.js\nnode runner.js tests/b.test.js';
+  const g = await gate(r, typed);
+  assert.strictEqual(g.res.code, 0, g.res.stdout + g.res.stderr);
+  assert.deepStrictEqual(g.seen.argv, ['tests/b.test.js']);
+  assert.strictEqual(costLines(r).find((l) => l.check === 'tests').command, typed);
+});
+
+test('a via check runs the via line with the bound and the typed words after it', POSIX, async () => {
+  const r = viaFixture();
+  const g = await gate(r, 'node via-runner.js tests/a.test.js');
+  assert.strictEqual(g.res.code, 0, g.res.stdout + g.res.stderr);
+  assert.deepStrictEqual(g.seen.argv, [`--w=${bound()}`, 'tests/a.test.js']);
+  assert.strictEqual(g.seen.env.CT_TEST_RUN_ENTRY, 'verify');
+  const line = costLines(r).find((l) => l.check === 'tests');
+  assert.strictEqual(line.command, `node runner.js --w=${bound()} tests/a.test.js`);
+  assert.strictEqual(line.scope, 'quick');
+});
+
+test('a via check holding shell syntax runs as typed and prints one line', POSIX, async () => {
+  const r = viaFixture();
+  const g = await gate(r, 'node via-runner.js tests/a.test.js && true');
+  assert.strictEqual(g.res.code, 0, g.res.stdout + g.res.stderr);
+  const said = g.res.stderr.split('\n').filter((l) => l.includes('testRuns via was not applied'));
+  assert.deepStrictEqual(said, ['verify.js: check "tests" starts with a declared test command but holds shell syntax, so it ran as typed (testRuns via was not applied).']);
+  assert.deepStrictEqual(g.seen.argv, ['tests/a.test.js']);
+  assert.strictEqual(g.seen.env.CT_TEST_RUN_ENTRY, null);
+  assert.ok(!('scope' in costLines(r).find((l) => l.check === 'tests')));
+});
+
+test('a via check holding a newline is shell syntax', POSIX, async () => {
+  const r = viaFixture();
+  const g = await gate(r, 'node via-runner.js tests/a.test.js\ntrue');
+  assert.strictEqual(g.res.code, 0, g.res.stdout + g.res.stderr);
+  assert.ok(g.res.stderr.includes('testRuns via was not applied'), g.res.stderr);
+  assert.strictEqual(g.seen.env.CT_TEST_RUN_ENTRY, null);
 });
