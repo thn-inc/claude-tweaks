@@ -100,13 +100,13 @@ test('a line that would be exactly 4096 bytes with its command drops the command
   assert.ok(Buffer.byteLength(text) < 4096);
 });
 
-test('an entry omitting check, wallMs, cpuUserMs and cpuSystemMs writes those keys as null', () => {
+test('an entry omitting check, command, wallMs, cpuUserMs, cpuSystemMs, processStarts and exitCode writes all seven keys as null', () => {
   const { dir, logDir } = tmpCommon();
   const e = entry();
-  delete e.check; delete e.wallMs; delete e.cpuUserMs; delete e.cpuSystemMs; delete e.command;
+  for (const k of ['check', 'command', 'wallMs', 'cpuUserMs', 'cpuSystemMs', 'processStarts', 'exitCode']) delete e[k];
   appendRunLine(dir, e, { now: NOW, worktree: '/w' });
   const obj = JSON.parse(fs.readFileSync(path.join(logDir, '2026-12-05.jsonl'), 'utf8'));
-  for (const k of ['check', 'command', 'wallMs', 'cpuUserMs', 'cpuSystemMs', 'processStarts']) {
+  for (const k of ['check', 'command', 'wallMs', 'cpuUserMs', 'cpuSystemMs', 'processStarts', 'exitCode']) {
     assert.ok(Object.prototype.hasOwnProperty.call(obj, k), k);
     assert.equal(obj[k], null, k);
   }
@@ -188,6 +188,7 @@ test('readLines returns lines in file then line order, skipping torn and v:2, pa
   appendRunLine(dir, entry({ check: 'b' }), { now: () => Date.parse('2026-12-04T11:00:00Z'), worktree: '/w' });
   appendRunLine(dir, entry({ check: 'c' }), { now: () => Date.parse('2026-12-05T10:00:00Z'), worktree: '/w' });
   appendRunLine(dir, entry({ check: 'out' }), { now: () => Date.parse('2026-12-07T10:00:00Z'), worktree: '/w' });
+  appendRunLine(dir, entry({ check: 'before' }), { now: () => Date.parse('2026-12-03T10:00:00Z'), worktree: '/w' });
   const f = path.join(logDir, '2026-12-04.jsonl');
   fs.appendFileSync(f, '{"v":1,"at":"torn');
   fs.appendFileSync(f, '\n{"v":2,"event":"run","check":"v2"}\n');
@@ -195,6 +196,16 @@ test('readLines returns lines in file then line order, skipping torn and v:2, pa
   const out = readLines(dir, { from: '2026-12-04', to: '2026-12-05' });
   assert.deepEqual(out.map((l) => l.check || l.event), ['a', 'b', 'future', 'c']);
   assert.equal(out[2].extra, 7);
+});
+
+test('readLines orders by file date even when readdirSync returns the names reversed', () => {
+  const { dir } = tmpCommon();
+  appendRunLine(dir, entry({ check: 'a' }), { now: () => Date.parse('2026-12-03T10:00:00Z'), worktree: '/w' });
+  appendRunLine(dir, entry({ check: 'b' }), { now: () => Date.parse('2026-12-04T10:00:00Z'), worktree: '/w' });
+  appendRunLine(dir, entry({ check: 'c' }), { now: () => Date.parse('2026-12-05T10:00:00Z'), worktree: '/w' });
+  const fsImpl = { ...fs, readdirSync: (d) => fs.readdirSync(d).sort().reverse() };
+  const out = readLines(dir, { from: '2026-12-03', to: '2026-12-05', fsImpl });
+  assert.deepEqual(out.map((l) => l.check), ['a', 'b', 'c']);
 });
 
 test('readLines on a missing dir or null commonDir returns []', () => {
