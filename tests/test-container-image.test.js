@@ -180,14 +180,17 @@ function assertPinned(text, docText) {
   if (snapshotIdx < 0) fail('no dated snapshot.debian.org archive URL');
   const secIdx = text.search(/snapshot\.debian\.org\/archive\/debian-security\/\d{8}T\d{6}Z/);
   if (secIdx < 0) fail('no dated snapshot.debian.org debian-security URL');
-  const installIdx = text.search(/\bapt(-get)? (-\S+ )*install\b/);
-  if (installIdx >= 0 && installIdx < Math.max(snapshotIdx, secIdx)) fail('an apt install occurs before the snapshot sources line');
+  const sourcesLine = lines.findIndex((l) => /snapshot\.debian\.org\/archive\/debian\/\d{8}T\d{6}Z/.test(l) && /snapshot\.debian\.org\/archive\/debian-security\/\d{8}T\d{6}Z/.test(l));
+  if (sourcesLine < 0) fail('no single RUN writes both dated snapshot sources');
+  const installLines = lines.map((l, i) => (!/^\s*#/.test(l) && /\bapt(-get)?\s(?:[^&|;]*\s)?install\b/.test(l) ? i : -1)).filter((i) => i >= 0);
+  if (installLines.length < 2) fail('found fewer than 2 apt install lines; the install check cannot be trusted');
+  if (installLines.some((i) => i <= sourcesLine)) fail('an apt install occurs before the snapshot sources line');
 
   const gitVersion = docValue(docText, 'git-version');
   const gitSha = docValue(docText, 'git-sha256');
   if (!text.includes(`ARG GIT_VERSION=${gitVersion}\n`)) fail(`ARG GIT_VERSION is not ${gitVersion}`);
   if (!text.includes(`ARG GIT_SHA256=${gitSha}\n`)) fail('ARG GIT_SHA256 differs from the doc');
-  if (!lines.some((l) => /git\.tar\.xz/.test(l) && /sha256sum -c/.test(l) && /GIT_SHA256/.test(l))) fail('no sha256sum -c line for the git source archive');
+  if (!lines.some((l) => /\$\{GIT_SHA256\}\s+\/tmp\/git\.tar\.xz"\s*\|\s*sha256sum -c/.test(l))) fail('no sha256sum -c line for the git source archive');
   if (!text.includes('https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz')) fail('git is not fetched from mirrors.edge.kernel.org');
 
   const ghVersion = docValue(docText, 'gh-version');
@@ -198,7 +201,12 @@ function assertPinned(text, docText) {
   if (!text.includes(`ARG GH_SHA256_AMD64=${ghAmd}\n`)) fail('ARG GH_SHA256_AMD64 differs from the doc');
   if (!/dpkg --print-architecture/.test(text)) fail('gh is not chosen by dpkg --print-architecture');
   if (!text.includes('gh_${GH_VERSION}_linux_${arch}.tar.gz')) fail('gh archive is not named for the image architecture');
-  if (!lines.some((l) => /gh\.tar\.gz/.test(l) && /sha256sum -c/.test(l))) fail('no sha256sum -c line for the gh release archive');
+  if (!lines.some((l) => /\$\{gh_sha\}\s+\/tmp\/gh\.tar\.gz"\s*\|\s*sha256sum -c/.test(l))) fail('no sha256sum -c line for the gh release archive');
+
+  if (!text.includes('arm64) gh_sha="${GH_SHA256_ARM64}"')) fail('the gh arm64 case arm does not use GH_SHA256_ARM64');
+  if (!text.includes('amd64) gh_sha="${GH_SHA256_AMD64}"')) fail('the gh amd64 case arm does not use GH_SHA256_AMD64');
+  const users = [...text.matchAll(/^USER\s+(\S+)/gm)];
+  if (!users.length || /^(root|0)(:|$)/.test(users[users.length - 1][1])) fail('the image does not end as a non-root USER');
 
   const dubious = /^ownership-(mac|runner): dubious\s*$/m.test(docText);
   const hasSafe = /git config --system --add safe\.directory '\*'/.test(text);
@@ -228,6 +236,44 @@ test('AC8.3: an apt install before the snapshot line fails', () => {
 test('a snapshot URL without a date fails', () => {
   const m = mutated((t) => t.replace(/archive\/debian\/\d{8}T\d{6}Z/g, 'archive/debian/latest'));
   assert.throws(() => assertPinned(m, DOC), /snapshot/);
+});
+
+const SOURCES_RUN = /RUN rm -f \/etc\/apt\/sources\.list[\s\S]*?snapshot\.list\n/;
+const FIRST_INSTALL_RUN = /RUN apt-get -o Acquire::Check-Valid-Until=false update[\s\S]*?locale-gen[\s\S]*?\n\n/;
+
+test('the real Dockerfile has at least two apt install lines, all after the sources RUN', () => {
+  assert.match(DOCKERFILE, SOURCES_RUN);
+  assert.match(DOCKERFILE, FIRST_INSTALL_RUN);
+  assertPinned(DOCKERFILE, DOC);
+});
+
+test('moving the first real apt-get install RUN ahead of the snapshot-sources RUN fails', () => {
+  const m = mutated((t) => {
+    const install = t.match(FIRST_INSTALL_RUN)[0];
+    return t.replace(install, '').replace(SOURCES_RUN, (s) => install + s);
+  });
+  assert.throws(() => assertPinned(m, DOC), /before the snapshot/);
+});
+
+test('a new apt-get -o ... install RUN before the sources RUN fails', () => {
+  const m = mutated((t) => t.replace(SOURCES_RUN, (s) => `RUN apt-get -o Acquire::Check-Valid-Until=false install -y something\n${s}`));
+  assert.throws(() => assertPinned(m, DOC), /before the snapshot/);
+});
+
+test('a sha256sum -c against another file does not satisfy the git or gh check', () => {
+  const g = mutated((t) => t.replace('"${GIT_SHA256}  /tmp/git.tar.xz" | sha256sum -c -', '"${GIT_SHA256}  /tmp/git.tar.xz" | cat && sha256sum -c /etc/hostname'));
+  assert.throws(() => assertPinned(g, DOC), /git source archive/);
+  const h = mutated((t) => t.replace('"${gh_sha}  /tmp/gh.tar.gz" | sha256sum -c -', '"${gh_sha}  /tmp/gh.tar.gz" | cat && sha256sum -c /etc/hostname'));
+  assert.throws(() => assertPinned(h, DOC), /gh release archive/);
+});
+
+test('swapping the gh checksums between the architecture case arms fails', () => {
+  const m = mutated((t) => t.replace('arm64) gh_sha="${GH_SHA256_ARM64}"', 'arm64) gh_sha="${GH_SHA256_AMD64}"'));
+  assert.throws(() => assertPinned(m, DOC), /arm64 case arm/);
+});
+
+test('an image whose last USER is root fails', () => {
+  assert.throws(() => assertPinned(mutated((t) => t.replace('USER tester', 'USER root')), DOC), /non-root USER/);
 });
 
 test('AC8.4: a git version differing from the doc fails', () => {
