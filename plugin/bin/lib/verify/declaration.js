@@ -56,7 +56,7 @@ function isRelativeNoDotDot(p) {
 // blank value and no surrounding whitespace. Kept out of the core so
 // impact.map acceptance does not change.
 function isTrimmedRelativePath(p) {
-  return isRelativeNoDotDot(p) && p.trim() !== '' && p === p.trim();
+  return isRelativeNoDotDot(p) && p === p.trim();
 }
 
 // The whitespace split every consumer of a testRuns `run` compares by: the
@@ -327,9 +327,9 @@ function readDeclaration(filePath, fsImpl = fs, { selfPath = null } = {}) {
           if (blank(cmd.run)) {
             errors.push(`${where}.run: must be a non-empty string`);
           } else {
-            const words = splitWords(cmd.run).join(' ');
-            if (seenRuns.has(words)) errors.push(`${where}.run: duplicates commands[${seenRuns.get(words)}].run`);
-            else seenRuns.set(words, i);
+            const normalizedRun = splitWords(cmd.run).join(' ');
+            if (seenRuns.has(normalizedRun)) errors.push(`${where}.run: duplicates commands[${seenRuns.get(normalizedRun)}].run`);
+            else seenRuns.set(normalizedRun, i);
           }
           if (cmd.via !== undefined && blank(cmd.via)) errors.push(`${where}.via: must be a non-empty string when present`);
           if (cmd.picksFiles !== undefined && typeof cmd.picksFiles !== 'boolean') errors.push(`${where}.picksFiles: must be a boolean when present`);
