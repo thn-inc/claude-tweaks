@@ -64,6 +64,8 @@ files:
 - **Should understand:**
   - An install that exits non-zero or cannot start is a setup wait with one line: `the install command failed ({exit n | signal s | launch error}): {its last output line}`. It is never reported as a test failure.
   - A stopped install is interrupted.
+  - The quoted output line is redacted before it reaches the waiting event, and withheld whole when a credential is still left in it after redaction.
+  - When the working copy cannot be put back at the committed tree after a stopped install, the stop's detail says so. The stop is still a stop, not a setup wait.
   - An install that moves HEAD or the index is a `tree-moved` fault, and the item stays at its checkpoint.
 - **Red flags:**
   - An install failure that sends the item back to Build.
