@@ -41,6 +41,10 @@ Since #5319 a bare `tools/run-tests.js` (no arguments) selects test files by imp
 
 `tools/run-tests.js` resolves its roots and the `node --test` cwd against a fixed repository root, so a fixture of test files placed outside the checkout used to be unreachable, and tests wrote it into the checkout instead, where an interrupted run leaves it behind. Since #6644 the child env takes `CT_RUN_TESTS_REPO_ROOT`, which replaces that root. Make the fixture root with `scratchDir(prefix, { realpath: true })`, put the fixture directories under it, pass `CT_RUN_TESTS_REPO_ROOT: fixtureRoot` in `slotEnv`'s `extra`, and spawn with `cwd: fixtureRoot` so relative operands resolve there too (`run` in `tests/run-tests-exclude.test.js`). The variable is a test seam only; nothing outside a test sets it.
 
+## A `tools/run-tests.js` child's macOS decision reads `CT_RUN_TESTS_PLATFORM`
+
+Since #6643 the runner leaves `*.macos.test.js` files out of every run but `--macos`, and decides what `--macos` (or a named macOS-only file) does by `CT_RUN_TESTS_PLATFORM`, else `process.platform` (`MACOS_PLATFORM` in `tools/run-tests.js`). A test proves the off-darwin path on any host by passing `CT_RUN_TESTS_PLATFORM: 'linux'` in `extra`. `slotEnv` does not strip it, so a value exported in the caller's shell flips every darwin-arm case: delete it from the env unless the test sets it, as `run` in `tests/run-tests-macos.test.js` does. A fixture tree for these tests is a `CT_RUN_TESTS_REPO_ROOT` tree (above) whose `tests/` holds both kinds of file, and a `marker` file a fixture writes when it runs proves a left-out file never started.
+
 ## Anti-patterns
 
 | Pattern | Why it fails |
