@@ -1001,7 +1001,8 @@ function realPackagePath(value, what) {
 }
 
 // A test command; `packages: { home }` makes the Test step's package manager home readable and names it in PNPM_HOME.
-// `packages: true` (the old shared engine folder) is refused; `false` and `undefined` mean none.
+// Any other non-object value, `true` included, is refused rather than read as "use some default folder": the test command
+// reads only the home it is handed. `false` and `undefined` mean none.
 async function runTestCommand(opts, deps) {
   const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env, packages } = opts;
   let packageDir;
