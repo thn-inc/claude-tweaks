@@ -45,7 +45,7 @@ documented in `_shared/pipeline-run-dir.md`'s "Resolving it" section).
 RUN_ROOT=$(node "${CLAUDE_PLUGIN_ROOT}/bin/hooks.js" resolve-run-dir --root-only) || exit 1  # no root: stop and report, never guess
 RUN_ROOT=$(cd "$RUN_ROOT" && pwd -P)
 RUN_DIR="${PIPELINE_RUN_DIR:-}"
-case "$RUN_DIR" in .claude-tweaks/*) RUN_DIR="$RUN_ROOT/$RUN_DIR" ;; esac  # a Resume line's relative form (#6421): anchor at the main checkout, not the cwd
+case "$RUN_DIR" in .claude-tweaks/pipelines/*) RUN_DIR="$RUN_ROOT/$RUN_DIR" ;; esac  # a Resume line's relative form (#6421): anchor at the main checkout, not the cwd
 if [ -n "$RUN_DIR" ]; then
   # Adoption-time anchoring check (step 1): an inherited value must resolve under $RUN_ROOT,
   # not inside whatever worktree happens to be cwd — same failure shape as an unanchored

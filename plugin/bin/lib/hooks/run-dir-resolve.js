@@ -27,6 +27,7 @@ const fs = require('fs');
 const path = require('path');
 const wtDetect = require('./worktree-detect');
 const { escapeRegExp } = require('../shared-primitives');
+const { isUnderPipelines } = require('../run-dir-guard');
 
 function safeReal(p) {
   try { return fs.realpathSync(p); } catch { return null; }
@@ -240,10 +241,18 @@ function resolve(opts = {}) {
   if (envVal) {
     // #6421: a pr-first PR body's Resume line carries the run dir repository-relative
     // (`.claude-tweaks/pipelines/<run-id>`); anchor it at the main checkout, never the cwd.
-    // Only that exact leading segment — any other relative value behaves as before.
-    const anchoredRel = !path.posix.isAbsolute(envVal) && !path.win32.isAbsolute(envVal)
-      && envVal.split(/[\\/]/)[0] === '.claude-tweaks';
-    const real = safeReal(anchoredRel ? path.join(mainRoot, envVal) : envVal);
+    // Only the `.claude-tweaks/pipelines/…` form whose joined real path stays under the main
+    // checkout's pipelines dir (no `..` escape, no bare `.claude-tweaks`) — any other value
+    // behaves as before.
+    let real = null;
+    if (!path.posix.isAbsolute(envVal) && !path.win32.isAbsolute(envVal)) {
+      const [first, second] = envVal.split(/[\\/]/);
+      if (first === '.claude-tweaks' && second === 'pipelines') {
+        const joined = safeReal(path.join(mainRoot, envVal));
+        if (joined && isUnderPipelines(joined, mainRoot)) real = joined;
+      }
+    }
+    if (!real) real = safeReal(envVal);
     if (real) {
       if (wtDetect.isAnchoredUnderRoot(real, mainRoot)) {
         // #208: a resurrected copy of an already-archived run-id — the env var was resolved

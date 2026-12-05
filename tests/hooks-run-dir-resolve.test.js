@@ -96,14 +96,12 @@ test('#6421: a relative .claude-tweaks/pipelines PIPELINE_RUN_DIR adopts the mai
   assert.strictEqual(out.created, false);
 });
 
-test('#6421: a relative PIPELINE_RUN_DIR still names the main checkout run when the worktree holds a same-named shadow directory', () => {
+test('#6421: a .claude-tweaks/.. escape out of pipelines/ is not the anchored form — never adopted from the main checkout', () => {
   const main = gitRepo();
   const wt = linkedWorktreeOf(main);
-  const run = mkRunDir(main, '2026-01-01T000000-spec-6422');
-  mkRunDir(main, '2026-02-01T000000-spec-6422'); // newer match: a Step 2 fall-through would pick this
-  mkRunDir(wt, '2026-01-01T000000-spec-6422'); // shadow copy in the worktree
-  const rel = '.claude-tweaks/pipelines/2026-01-01T000000-spec-6422';
-  const out = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: rel }, specSlug: 'spec-6422' });
+  const run = mkRunDir(main, '2026-01-01T000000-spec-6423');
+  fs.mkdirSync(path.join(main, 'zz6423-escape'));
+  const out = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: '.claude-tweaks/../zz6423-escape' }, specSlug: 'spec-6423' });
   assert.strictEqual(out.ok, true, out.message);
   assert.strictEqual(out.path, run);
 });
