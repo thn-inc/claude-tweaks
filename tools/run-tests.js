@@ -18,7 +18,7 @@
 //
 // Test files named on the command line are the drop-in form of a direct `node --test <flags> <files>`
 // (#5547): `node tools/run-tests.js [<node test flags>] <file.test.js>...` runs exactly those files as a
-// subset (the same lane, slot and environment as `--files-from`), so a run never loses the safeguards
+// subset (the same slot lanes and environment as `--files-from`), so a run never loses the safeguards
 // below. A file operand is resolved against the caller's cwd, absolute or relative, compared by canonical
 // path (a symlinked spelling of the checkout works), and must be an
 // existing `*.test.js` file inside this checkout with no glob character in its name; it does not combine
@@ -85,10 +85,14 @@
 // locks live, default under the real tmpdir), CT_TEST_SUITE_SLOT_HELD (=1 set for the child so a
 // nested run skips the slot). Waiters are served in arrival order through `ticket-<seq>.json` files
 // beside the slot locks (#4333); a checkout of this file from before that change ignores tickets and
-// can jump the queue until its worktree catches up. A `--files-from` subset takes its slot from a
-// separate lane (`<slot dir>/subset`, CT_TEST_SUBSET_SLOTS, default 1): a seconds-long impact
-// subset must not queue behind a sibling's full suite, and two subsets still never run at once
-// (#4024).
+// can jump the queue until its worktree catches up. A subset takes its slot from a lane of its own, so a
+// seconds-long run never queues behind a sibling's full suite (#4024, #5761). Three lanes: full
+// (CT_TEST_SUITE_SLOTS, default 1) for whole-suite, root, `--full`, `--shard`, `--record-durations` and
+// win32-fallback runs; subset (`<slot dir>/subset`, CT_TEST_SUBSET_SLOTS, default 1) for a subset of 5 or more
+// files; quick (`<slot dir>/quick`, CT_TEST_QUICK_SLOTS, default 2) for a subset (file operands,
+// `--files-from`, impact selection) of at most QUICK_MAX_FILES files, a name pattern not changing the class.
+// A run that takes a slot appends `queued` and `acquired` lines to `<slot dir>/waits/` and a `released` line when
+// it lets go; a nested run (CT_TEST_SUITE_SLOT_HELD=1) takes no slot and writes none.
 
 const fs = require('fs');
 const os = require('os');
@@ -96,7 +100,20 @@ const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const {
   isPidAlive, ensureOwnDir, acquireSlot, releaseSlot, slotLane, resolveSlots, defaultSlotBase, SLOT_DIR_VAR,
+  isQuickFileCount,
 } = require('../plugin/bin/lib/suite-slot');
+
+// The slot lane a run takes (#5761): whole-suite, root, --full, --shard, --record-durations and win32-fallback
+// runs (roots !== null) take `full`; a subset of at most QUICK_MAX_FILES files takes `quick`, a larger one `subset`.
+function runLane({ roots, fileCount }) {
+  if (roots !== null) return 'full';
+  return isQuickFileCount(fileCount) ? 'quick' : 'subset';
+}
+
+// True when a Node test flag selects tests by name. It is recorded in the wait log but never changes the lane.
+function hasNamePattern(nodeFlags) {
+  return nodeFlags.some((flag) => flag.startsWith('--test-name-pattern'));
+}
 
 // This runner's name on the shared slot lock's log lines; the shipped module's default is neutral,
 // so every call below passes it.
@@ -824,6 +841,7 @@ module.exports = {
   gitFixtureConfigEnv, appendGitConfigEnv, writeGitTemplateDir, isTemplateSampleHook, GIT_TEMPLATE_CONFIG, runnerChildEnv,
   listTestFiles, buildTestArgs, resolveConcurrency, resolveSlots, subsetFallbackReason, WIN32_COMMAND_LINE_MAX,
   isPidAlive, ensureOwnDir, acquireSlot, releaseSlot, createRunRoot, sweepStaleRoots, readFileList, slotLane,
+  runLane, hasNamePattern,
   readExcludeList, applyExclusion, excludeRunFiles, testArgRoots, excludingArgsTooLong,
   leftoverEntries, summarizeLeftovers, leftoverWarning, RUN_ROOT_OWN_ENTRIES,
   parseShard, readDurations, assignShards, extractRunFlags, durationsPartialPath, finishRecording,
@@ -1049,16 +1067,21 @@ if (require.main === module) {
   // A nested run (a test that itself runs this script) inherits CT_TEST_SUITE_SLOT_HELD=1 from
   // the suite that already holds the slot, and must not wait on it.
   let lockPath = null;
+  let waitLog = null;
   if (process.env.CT_TEST_SUITE_SLOT_HELD !== '1') {
     // The subset leaf sits under the fixed-name slot base, so the base is ownership-checked too.
     const slotBase = defaultSlotBase(process.env, os.tmpdir());
     ensureOwnDir(slotBase, SLOT_DIR_VAR);
-    const lane = slotLane(slotBase, roots === null);
+    // `roots` and `files` are read here, after the win32 fallback above, so a fallen-back run is `full`.
+    const laneName = runLane({ roots, fileCount: files.length });
+    const lane = slotLane(slotBase, laneName);
+    waitLog = { dir: path.join(slotBase, 'waits'), lane: laneName, files: files.length, pattern: hasNamePattern(parsed.nodeFlags), tool: LABEL };
     lockPath = acquireSlot({
       dir: lane.dir,
       slotsVar: lane.slotsVar,
       label: LABEL,
-      slots: resolveSlots(process.env, console.error, lane.slotsVar, LABEL),
+      waitLog,
+      slots: resolveSlots(process.env, console.error, lane.slotsVar, LABEL, lane.defaultSlots),
       pid: process.pid,
       cwd: REPO_ROOT,
       isAlive: isPidAlive,
@@ -1096,7 +1119,7 @@ if (require.main === module) {
       runRoot = null;
     }
     if (lockPath) {
-      releaseSlot(lockPath, process.pid);
+      releaseSlot(lockPath, process.pid, { waitLog });
       lockPath = null;
     }
   };
