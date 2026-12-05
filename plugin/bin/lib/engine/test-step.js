@@ -40,6 +40,7 @@
 //    answers `interrupted` (reason pause, else engine-restart) before anything runs, as runBuild does.
 const workspace = require('./workspace');
 const { collapse } = require('./files');
+const { redactOrWithhold } = require('../walkthrough/redact');
 
 const DETAIL_MAX = 400;
 const OUTCOMES = Object.freeze(['passed', 'failed', 'interrupted']);
@@ -85,10 +86,15 @@ async function installFirst({ ctx, at, tree, before, install, signal, runInstall
     if (result.reason === 'launch-error') how = result.detail || 'launch-error';
     else if (result.signal) how = `signal ${result.signal}`;
     const lines = (typeof result.output === 'string' ? result.output : '').split('\n').map((l) => l.trim()).filter(Boolean);
+    // The quoted line is the install's own output, which a dependency's lifecycle script writes, and the detail leaves the
+    // machine in the waiting event: a secret-shaped value in it is redacted, or the line withheld whole, as the test
+    // output is (run-item.js, eventReadings). Only that line: the engine's own words around it keep their paths, which
+    // waitFor scrubs for the event and keeps for the terminal line.
+    const quoted = lines.length ? redactOrWithhold(lines[lines.length - 1]).text : '';
     // The runner's own notes (a temporary directory or process record left, a proxy that would not close) ride along, as the
     // test command's do; a launch error's detail is already the reason.
     const notes = result.reason !== 'launch-error' && typeof result.detail === 'string' && result.detail ? `; ${result.detail}` : '';
-    return fault(`the install command failed (${how})${lines.length ? `: ${lines[lines.length - 1]}` : ''}${notes}${putBack(at, tree)}`);
+    return fault(`the install command failed (${how})${quoted ? `: ${quoted}` : ''}${notes}${putBack(at, tree)}`);
   }
   try {
     if (workspace.headAt(at) !== before || workspace.indexTree(at) !== tree) {

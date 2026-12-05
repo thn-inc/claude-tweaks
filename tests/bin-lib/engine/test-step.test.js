@@ -439,6 +439,17 @@ test('a failed install is a setup fault with one line, and the test command does
   assert.strictEqual(status(w), '');
 });
 
+test('a failed install whose last line holds a secret-shaped value does not carry it into the detail', async () => {
+  const w = world();
+  const secret = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789AB';
+  const installer = fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: 1, output: `progress\npostinstall: token=${secret}\n` } });
+  const r = await goInstall(w, fakeRunner(w), installer);
+  assert.strictEqual(r.setupFault, true);
+  assert.match(r.detail, /^the install command failed \(exit 1\): /);
+  assert.ok(!r.detail.includes(secret), r.detail);
+  assert.ok(!r.detail.includes('ghp_'), r.detail);
+});
+
 test('an install killed by a signal names the signal', async () => {
   const w = world();
   const installer = fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: null, signal: 'SIGKILL', output: 'x\n' } });
