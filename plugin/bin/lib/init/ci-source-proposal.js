@@ -25,7 +25,7 @@
 // Pure: no fs, no spawn, no run history.
 'use strict';
 
-const { resolveSource, draftGatingJobs, classifyDraftCondition, onlyTestsJobOutputs } =require('./ci-source-jobs');
+const { resolveSource, draftGatingJobs, classifyDraftCondition, onlyTestsJobOutputs } = require('./ci-source-jobs');
 
 // The reason and warning strings, one source for the CLI output and the prose test.
 const REASONS = {

@@ -196,6 +196,8 @@ const MIXED = [
   `${O} && contains(toJSON(github.event.pull_request), '"draft":false')`,
   // another call, another form, another case
   `${O} && !cancelled() || always() && ${O}`, `always() || ${O}`, `${O} && (always() || needs.c.outputs.t)`, `${O} || !cancelled()`, `${O} || success() && ${O}`,
+  // a status call in parentheses is still a direct operand of `||` (final fix wave)
+  `(always()) || ${O}`, `${O} || (!cancelled())`, `((success())) || ${O}`, `${O} || (always() && success())`,
   `${O} && failure()`, `${O} && cancelled()`, `${O} && !success()`, `${O} && contains(needs.c.outputs.s, 'x')`,
   "needs['c'].outputs.s == 'true'", "Needs.c.outputs.s == 'true'", "needs.c.Outputs.s == 'true'", "needs.c.outputs.s == 'x' && TRUE",
   `${O} && inputs.x`, `${O} && env.X == 'y'`, `${O} && matrix.os == 'a'`, `${O} && vars.V`, `${O} && hashFiles('a')`,

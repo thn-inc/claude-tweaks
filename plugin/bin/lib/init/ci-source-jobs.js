@@ -7,17 +7,17 @@
 // per `if:` whether its gating ids are in the job's `needs:` and which of them
 // can skip for a reason of their own (`ifGates`), `continueOnError`, and per row
 // the PR trigger names (`prTriggers`). resolveSource finds the listed jobs
-// a declared `ci` source names; draftGatingJobs names the gating jobs that read
-// the draft flag. Pure: no fs, no spawn, and no YAML reading of its own — the
-// text goes through normalizeJobAnchors, readWorkflowShape and readWorkflowFacts
-// (merge-verification.js, ci-audit/workflow-facts.js), the one place each is
-// parsed. classifyDraftCondition, onlyTestsJobOutputs (the one rule for an `if:`
-// that tests only other jobs' outputs, stricter than a job's `needs-output` gate,
-// which any read of `needs.{id}.outputs.` sets), CONCURRENCY_ONLY,
-// PR_TRIGGER_UNREAD, basenameOf,
-// namesWorkflow (the one rule for a source naming a workflow) and uniq live here
-// so ci-workflow-review.js can import them, with listCiJobs, resolveSource and
-// draftGatingJobs, without a require cycle.
+// a declared `ci` source names; draftGatingJobs names the jobs behind a job's
+// gate that read the draft flag. Pure: no fs, no spawn, and no YAML reading of
+// its own — the text goes through normalizeJobAnchors, readWorkflowShape and
+// readWorkflowFacts (merge-verification.js, ci-audit/workflow-facts.js), the one
+// place each is parsed. classifyDraftCondition, onlyTestsJobOutputs (the one
+// rule for an `if:` that tests only other jobs' outputs, stricter than a job's
+// `needs-output` gate, which any read of `needs.{id}.outputs.` sets),
+// CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf, namesWorkflow (the one rule
+// for a source naming a workflow) and uniq live here so ci-workflow-review.js
+// can import them, with listCiJobs, resolveSource and draftGatingJobs, without a
+// require cycle.
 'use strict';
 
 const { normalizeJobAnchors, readWorkflowShape, DRAFT_REF } = require('../merge-verification');
@@ -155,9 +155,11 @@ function exprTokens(text) {
 // `needs.{id}.outputs.{name}` (alone, `!`-negated, or `==`/`!=` against a
 // 'string', true, false or a number, either order) or one of `!cancelled()`,
 // `success()`, `always()` — the status calls that cannot skip a job in a
-// successful run, never a direct operand of `||` in a group. Anything else, an unbalanced paren or quote, or no output test
-// at all is false: a job whose `if:` this cannot fully account for may skip for
-// another reason. One tokenizer pass and a recursive descent: linear.
+// successful run, never a direct operand of `||` in a group (a parenthesised
+// group of status calls only counts as one). Anything else, an unbalanced paren
+// or quote, or no output test at all is false: a job whose `if:` this cannot
+// fully account for may skip for another reason. One tokenizer pass and a
+// recursive descent: linear.
 function onlyTestsJobOutputs(ifText) {
   if (typeof ifText !== 'string') return false;
   let s = ifText.trim();
@@ -180,9 +182,11 @@ function onlyTestsJobOutputs(ifText) {
     if (t === '(') {
       if (depth >= MAX_NESTING) return false;
       pos++;
-      if (!expr(depth + 1) || toks[pos] !== ')') return false;
+      const inner = expr(depth + 1);
+      if (!inner || toks[pos] !== ')') return false;
       pos++;
-      return true;
+      // A group of status calls only is itself a status call to the `||` rule.
+      return inner === 'status' ? 'status' : true;
     }
     if (t === '!') {
       pos++;
@@ -204,11 +208,13 @@ function onlyTestsJobOutputs(ifText) {
     return true;
   };
   // A group that has an `||` at its own level holds no status call at that level:
-  // `A || always()` never skips, and `A && (always() || B)` is not read.
+  // `A || always()` never skips, and `A && (always() || B)` is not read. A group
+  // made only of status calls is 'status' (so `(always()) || A` is refused too).
   const expr = (depth) => {
     const first = atom(depth);
     if (!first) return false;
     let status = first === 'status';
+    let onlyStatus = status;
     let or = false;
     while (toks[pos] === '&&' || toks[pos] === '||') {
       if (toks[pos] === '||') or = true;
@@ -216,8 +222,10 @@ function onlyTestsJobOutputs(ifText) {
       const next = atom(depth);
       if (!next) return false;
       if (next === 'status') status = true;
+      else onlyStatus = false;
     }
-    return !(or && status);
+    if (or && status) return false;
+    return onlyStatus ? 'status' : true;
   };
   return expr(0) && pos === toks.length && outputs > 0;
 }

@@ -27,7 +27,7 @@ const path = require('path');
 const { readWorkflowShape, normalizeJobAnchors } = require('../merge-verification');
 const {
   listCiJobs, resolveSource, draftGatingJobs, classifyDraftCondition, CONCURRENCY_ONLY, PR_TRIGGER_UNREAD, basenameOf, namesWorkflow, uniq,
-} =require('./ci-source-jobs');
+} = require('./ci-source-jobs');
 const { classifyExistingWorkflow } = require('../issue-branch-tracking');
 const { lstatType, resolveLeaf, canonicalRealpath } = require('../path-guard');
 const { isPathContained } = require('../shared-primitives');
