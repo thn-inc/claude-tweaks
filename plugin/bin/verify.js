@@ -128,17 +128,6 @@ function cpuCell(check) {
   return ((c.cpuUserMs + c.cpuSystemMs) / 1000).toFixed(1);
 }
 
-// #6627: report.json's testRuns, from the declaration's raw `testRuns` and `checks.tests`.
-// An absent or unreadable file reads as undefined (declared: null); never throws.
-function declaredTestRuns(declFile) {
-  let raw;
-  if (declFile) {
-    try { raw = JSON.parse(fs.readFileSync(declFile, 'utf8')); } catch { raw = undefined; }
-  }
-  const obj = raw !== null && typeof raw === 'object' ? raw : {};
-  return testRunsFor(obj.testRuns, obj.checks && obj.checks.tests);
-}
-
 // #6627: one cost-log line per check that ran here — every non-CI check, plus a
 // CI-answered check whose local retry attempts ran (its line carries the attempts'
 // sum). Never changes the verdict, exit code or output: any failure is swallowed.
@@ -599,8 +588,6 @@ async function main() {
   let files = [];
   let cmds = parsed.cmds;
   let decl = null;
-  // #6627: the declaration file `decl` was read from, for the raw `testRuns` key.
-  let declFile = null;
   let priorStamp = null;
   let narrowing = null;
   // #5773: the raw working-tree status changedFiles read in this invocation, kept only when nothing can write the tree before its next reader.
@@ -659,7 +646,6 @@ async function main() {
       return;
     }
     decl = read.decl;
-    declFile = resolvedScopePath;
     if (!(decl && decl.ci)) flushStaleWarnings();
 
     // AC5 (review L13): the --cmd-name-vs-declaration check only needs decl,
@@ -1485,7 +1471,7 @@ async function main() {
   const report = composeReport({
     checks: results, startedAt, durationMs: Date.now() - startMs, git, testCountRegression,
     scope: sel ? { mode: sel.mode, suites: scopeSuites, static: sel.static, base: resolvedBase, unmatched: sel.unmatched, changedFiles: files, matched: sel.matched, mergeNarrowing: narrowing ? { ref: narrowing.ref, excluded: narrowing.excluded.length, excludedFiles: narrowing.excluded } : null, ...(impactReport ? { impact: impactReport } : {}) } : null,
-    flakyEscalation, baselineAdjudicated, preExistingAdjudicated, testRuns: declaredTestRuns(declFile),
+    flakyEscalation, baselineAdjudicated, preExistingAdjudicated, testRuns: testRunsFor(decl ? decl.testRuns : null, decl ? decl.checks.tests : null),
   });
   // The exit code and the pass stamp follow the adjudicated verdict; the
   // report's own `pass` stays the raw "every check exited 0". The verdict is
