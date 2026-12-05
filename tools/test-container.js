@@ -151,6 +151,26 @@ async function run(argv, deps = {}) {
     return 2;
   }
 
+  // Images an earlier run left (it was killed before its own cleanup): tagged with a pid no longer alive.
+  // This is the first Docker call, so it is also where a missing Docker shows, before a slot is taken: a
+  // machine without Docker must not wait in the slot queue just to learn that. Nothing is held yet, so a
+  // stop signal here keeps its default action.
+  const listing = d.docker(['images', '--format', '{{.Repository}}:{{.Tag}}', RUN_REPO]);
+  if (listing.errorCode === 'ENOENT') {
+    say(`${LABEL}: docker is not installed or not on PATH — nothing run`);
+    return 1;
+  }
+  if (listing.status !== 0) {
+    say(`${LABEL}: could not list earlier images (${oneLine(listing.stderr)}) — stale ones stay`);
+  } else {
+    for (const line of listing.stdout.split(/\r?\n/)) {
+      const m = STALE_TAG.exec(line.trim());
+      if (!m || d.isAlive(Number(m[1]))) continue;
+      const rm = d.docker(['rmi', line.trim()]);
+      if (rm.status !== 0) say(`${LABEL}: could not remove stale image ${line.trim()} (${oneLine(rm.stderr)})`);
+    }
+  }
+
   let lockPath = null;
   let waitLog = null;
   let tag = null;
@@ -192,23 +212,6 @@ async function run(argv, deps = {}) {
     }]);
     for (const [sig, fn] of handlers) d.proc.on(sig, fn);
 
-    // Images an earlier run left (it was killed before its own cleanup): tagged with a pid no longer alive.
-    const listing = d.docker(['images', '--format', '{{.Repository}}:{{.Tag}}', RUN_REPO]);
-    if (listing.errorCode === 'ENOENT') {
-      say(`${LABEL}: docker is not installed or not on PATH — nothing run`);
-      return 1;
-    }
-    if (listing.status !== 0) {
-      say(`${LABEL}: could not list earlier images (${oneLine(listing.stderr)}) — stale ones stay`);
-    } else {
-      for (const line of listing.stdout.split(/\r?\n/)) {
-        const m = STALE_TAG.exec(line.trim());
-        if (!m || d.isAlive(Number(m[1]))) continue;
-        const rm = d.docker(['rmi', line.trim()]);
-        if (rm.status !== 0) say(`${LABEL}: could not remove stale image ${line.trim()} (${oneLine(rm.stderr)})`);
-      }
-    }
-
     const imageDir = path.join(root, 'tools', 'test-container');
     hash = contentHash(imageDir);
     if (d.docker(['image', 'inspect', ciTag(hash)]).status === 0) {
@@ -221,7 +224,11 @@ async function run(argv, deps = {}) {
         build(imageDir, tag, { docker: d.docker });
       } catch (err) {
         say(`${LABEL}: ${err.message.trimEnd()}`);
-        // A build cut off by a stop signal may still have tagged the image: the finally tries to remove it.
+        // The build call is synchronous, so a signal that arrived during it has not run its handler yet:
+        // yield one loop turn before reading the flag. A build cut off by the signal may still have tagged
+        // the image, so the finally tries to remove it; a removal of an image that does not exist only
+        // prints the failed-removal line.
+        await new Promise((resolve) => setImmediate(resolve));
         if (stop.signal) {
           built = true;
           return SIGNAL_EXIT[stop.signal];

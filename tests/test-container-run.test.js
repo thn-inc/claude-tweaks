@@ -666,7 +666,7 @@ test('dockerRunArgs builds the argv without joining operands into a string', () 
   assert.strictEqual(args[args.length - 1], 'a b.js');
 });
 
-test('SIGTERM forwards to the Docker client, then the image is removed and run exits 143', async () => {
+test('SIGTERM forwards to the Docker client, then the image is removed and run exits 143', { timeout: 10000 }, async () => {
   const proc = new EventEmitter();
   const r = await runWith(['run', 'tests/a.test.js'], {
     over: { proc },
@@ -680,16 +680,20 @@ test('SIGTERM forwards to the Docker client, then the image is removed and run e
   assert.strictEqual(proc.listenerCount('SIGINT'), 0);
 });
 
-test('SIGINT exits 130', async () => {
+test('SIGINT exits 130', { timeout: 10000 }, async () => {
   const proc = new EventEmitter();
   const r = await runWith(['run', 'tests/a.test.js'], { over: { proc }, spawn: { hold: true, before: () => setImmediate(() => proc.emit('SIGINT')) } });
   assert.strictEqual(r.code, 130);
   assert.deepStrictEqual(r.spawnRun.spawns[0].child.kills, ['SIGINT']);
 });
 
+// The build call is synchronous, so in a real process a signal's handler runs only on a later loop turn. The
+// tests schedule the emit the same way (`setImmediate` inside `onBuild`): an emit that ran the handler inside
+// the build would set the flag before run() ever looked, and so could not tell code that yields a turn from
+// code that does not.
 test('a SIGTERM during the build starts no container, removes the image, releases the slot and exits 143', async () => {
   const proc = new EventEmitter();
-  const r = await runWith(['run', 'tests/a.test.js'], { over: { proc, platform: 'darwin' }, docker: { onBuild: () => proc.emit('SIGTERM') } });
+  const r = await runWith(['run', 'tests/a.test.js'], { over: { proc, platform: 'darwin' }, docker: { onBuild: () => setImmediate(() => proc.emit('SIGTERM')) } });
   assert.strictEqual(r.code, 143);
   assert.deepStrictEqual(r.spawnRun.spawns, []);
   assert.deepStrictEqual(dockerCalls(r, 'rmi').map((c) => c.args), [['rmi', tagFor(r.co)]]);
@@ -701,10 +705,36 @@ test('a SIGTERM during the build starts no container, removes the image, release
 
 test('a SIGINT during the build exits 130 without starting a container', async () => {
   const proc = new EventEmitter();
-  const r = await runWith(['run', 'tests/a.test.js'], { over: { proc }, docker: { onBuild: () => proc.emit('SIGINT') } });
+  const r = await runWith(['run', 'tests/a.test.js'], { over: { proc }, docker: { onBuild: () => setImmediate(() => proc.emit('SIGINT')) } });
   assert.strictEqual(r.code, 130);
   assert.deepStrictEqual(r.spawnRun.spawns, []);
   assert.deepStrictEqual(dockerCalls(r, 'rmi').map((c) => c.args), [['rmi', tagFor(r.co)]]);
+});
+
+test('a SIGINT during a build that then fails exits 130, starts no container, releases the slot and leaves no signal listener', async () => {
+  const proc = new EventEmitter();
+  const r = await runWith(['run', 'tests/a.test.js'], {
+    over: { proc, platform: 'darwin' },
+    docker: { buildStatus: 1, onBuild: () => setImmediate(() => proc.emit('SIGINT')) },
+  });
+  assert.strictEqual(r.code, 130);
+  assert.deepStrictEqual(r.spawnRun.spawns, []);
+  assert.strictEqual(r.events[r.events.length - 1], 'release');
+  // The cut-off build may have tagged the image, so its removal is attempted (and reported) once.
+  assert.deepStrictEqual(dockerCalls(r, 'rmi').map((c) => c.args), [['rmi', tagFor(r.co)]]);
+  assert.strictEqual(proc.listenerCount('SIGTERM'), 0);
+  assert.strictEqual(proc.listenerCount('SIGINT'), 0);
+});
+
+test('a failed removal of the image a cut-off build never made is reported, not thrown, and the exit is still the signal\'s', async () => {
+  const proc = new EventEmitter();
+  const events = [];
+  const inner = fakeDocker(events, { buildStatus: 1, onBuild: () => setImmediate(() => proc.emit('SIGTERM')) });
+  const docker = (args, opts) => (args[0] === 'rmi' ? { status: 1, stdout: '', stderr: 'Error: No such image' } : inner(args, opts));
+  const r = await runWith(['run', 'tests/a.test.js'], { over: { proc, docker } });
+  assert.strictEqual(r.code, 143);
+  assert.deepStrictEqual(r.spawnRun.spawns, []);
+  assert.ok(r.lines.includes(`image      ${r.co.hash} could not be removed: Error: No such image`), r.lines.join('\n'));
 });
 
 test('the signal handlers are removed on every return path', async () => {
@@ -728,7 +758,19 @@ test('with Docker not installed run says so once, builds nothing and exits 1', a
   assert.deepStrictEqual(r.lines, ['test-container.js: docker is not installed or not on PATH — nothing run']);
   assert.deepStrictEqual(dockerCalls(r, 'build'), []);
   assert.deepStrictEqual(r.spawnRun.spawns, []);
-  assert.strictEqual(r.events[r.events.length - 1], 'release');
+  // Found before the slot is taken: a machine without Docker never waits in the slot queue.
+  assert.ok(!r.events.includes('acquire') && !r.events.includes('release'), r.events.join(' | '));
+  assert.deepStrictEqual(r.slot.acquired, []);
+});
+
+test('a failing image listing (no spawn error) says so, still builds, starts the container and exits with its code', async () => {
+  const r = await runWith(['run', 'tests/a.test.js'], { spawn: { code: 3 }, docker: { imagesResult: { status: 1, stdout: '', stderr: 'boom' } } });
+  assert.strictEqual(r.code, 3);
+  assert.ok(r.lines.includes('test-container.js: could not list earlier images (boom) — stale ones stay'), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => /not installed/.test(l)), r.lines.join('\n'));
+  assert.strictEqual(dockerCalls(r, 'build').length, 1);
+  assert.strictEqual(r.spawnRun.spawns.length, 1);
+  assert.deepStrictEqual(dockerCalls(r, 'rmi').map((c) => c.args), [['rmi', tagFor(r.co)]]);
 });
 
 // The real-process pair: the real CLI over a fake `docker` executable.
