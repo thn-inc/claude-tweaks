@@ -269,7 +269,7 @@ Full sweep of open PRs, `by:code-health`-labelled issues, `by:harness-health`-la
 
    **Record-linked granted rows.** For a `claude-tweaks-run` PR (not housekeeping/learned-skills) check `_shared/acceptance-labeling-landed.md` (live-state tier even on `no run dir`) first; not landed or `unreadable` → emit `[pr-unarmed] PR #{n}: {title} — acceptance labeling not landed ({reason}) — recommend /claude-tweaks:dispatch close-out #{record}` (no run dir: the arm action's alternative), routed to Yours by `tidy/step-6-auto.md`, not Arm ready PR. Never put an unvalidated marker value into `{reason}`.
 
-   Granted and ungranted rows share the `[pr-unarmed]` prefix; the content tells them apart. Every row carries the repo's `allow_auto_merge` state (`ALLOW_AUTO_MERGE`) whenever it's `false`. **The list-time snapshot above is never trusted for the actual write**: grant labels, the `bot:blocked`/`bot:parked` exclusion (why: `github-pr-scan-rationale.md`), `housekeeping-auto-merge`, and gate status (CI/draft/threads) are all re-read immediately before `gh pr merge --auto` runs.
+   Both outcomes share the `[pr-unarmed]` prefix; the content tells them apart. Every row carries the repo's `allow_auto_merge` state (`ALLOW_AUTO_MERGE`) whenever it's `false`. **The list-time snapshot above is never trusted for the actual write**: grant labels, the `bot:blocked`/`bot:parked` exclusion (why: `github-pr-scan-rationale.md`), `housekeeping-auto-merge`, and gate status (CI/draft/threads) are all re-read immediately before `gh pr merge --auto` runs.
 <!-- /when -->
 
 10. **Unsettled run** — a claimed or `bot:in-progress`-labeled issue whose pipeline shows no evidence of progress since it was claimed, past a threshold. Detected purely GitHub-side, in three fetches:
