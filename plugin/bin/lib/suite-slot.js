@@ -11,7 +11,7 @@
 // `ticket-<seq>.json`, `subset/`, `quick/`, `waits/`) or the ticket JSON shape
 // (`{ pid, startedAt, cwd, slots? }`): sibling worktrees on an older run-tests.js share the same
 // directory and read these files. The wait log in `waits/` (`<YYYY-MM-DD>.jsonl`, one JSON line per
-// queued/acquired/released event) keeps its field names stable; new fields may be added.
+// queued/acquired/released event, plus `unslotted` when a bounded wait gave up and the run started without a slot) keeps its field names stable; new fields may be added.
 // `heldMs` is `null` (never NaN) when the lock's start time was unreadable.
 //
 // The lock functions read no `process`/`os` state except through their parameters, so tests drive
@@ -296,10 +296,12 @@ function namesPid(filePath, pid) {
 // `isAlive`, `now`, `sleep` and `log` are parameters so tests never touch real processes or time.
 // A lock or ticket naming our own `pid` is stale by definition — a prior run that crashed and whose
 // pid the OS then reused for this one — so it is reclaimed rather than waited on forever.
+// `maxWaitMs` (ms; null = wait without limit) bounds the wait: checked after each poll sleep, the call
+// returns null on expiry and leaves no ticket behind.
 // `label` prefixes the wait line with the calling tool's name (each caller passes its own); `hint`
 // replaces its trailing "set <slotsVar> to raise the limit" advice when that variable is not the
 // caller's knob.
-function acquireSlot({ dir, slots, pid, cwd, isAlive: isPidLive, now, sleep, log, pollMs = 2000, staleUnparseableMs = 600000, staleReclaimMs = 30000, slotsVar = 'CT_TEST_SUITE_SLOTS', label = 'suite-slot', hint = null, waitLog = null }) {
+function acquireSlot({ dir, slots, pid, cwd, isAlive: isPidLive, now, sleep, log, pollMs = 2000, staleUnparseableMs = 600000, staleReclaimMs = 30000, slotsVar = 'CT_TEST_SUITE_SLOTS', label = 'suite-slot', hint = null, waitLog = null, maxWaitMs = null }) {
   const isAlive = (holderPid) => holderPid !== pid && isPidLive(holderPid);
   ensureOwnDir(dir, SLOT_DIR_VAR);
   const advice = hint ?? `set ${slotsVar} to raise the limit`;
@@ -355,6 +357,8 @@ function acquireSlot({ dir, slots, pid, cwd, isAlive: isPidLive, now, sleep, log
         );
       }
       sleep(pollMs);
+      // A bounded wait gives up here; the finally below removes our ticket. No `acquired` line is written.
+      if (maxWaitMs !== null && now() - queuedMs >= maxWaitMs) return null;
     }
   } finally {
     releaseSlot(ticket.path, pid); // removes the ticket only while it still names our pid
@@ -463,6 +467,16 @@ function appendWaitLine(waitLog, atMs, entry) {
   }
 }
 
+// Writes the `unslotted` wait-log line: a bounded wait (`maxWaitMs`) expired and the run starts without a
+// slot. Never throws (appendWaitLine warns once and carries on).
+function appendUnslotted({ dir, lane, limit, files = null, pattern = false, tool = null, pid, cwd, queuedAtMs, waitedMs, now = Date.now, warn }) {
+  const atMs = now();
+  appendWaitLine({ dir, warn }, atMs, {
+    v: 1, event: 'unslotted', at: new Date(atMs).toISOString(), queuedAt: new Date(queuedAtMs).toISOString(),
+    waitedMs, lane, limit, files, pattern, tool, pid, cwd,
+  });
+}
+
 // The `<i>` of a `slot-<i>.lock` basename (the path acquireSlot returns), null for any other name.
 function slotIndexOf(lockPath) {
   const match = /^slot-(\d+)\.lock$/.exec(path.basename(lockPath));
@@ -477,6 +491,6 @@ function defaultSlotBase(env, tmpdir) {
 }
 
 module.exports = {
-  isPidAlive, ensureOwnDir, acquireSlot, releaseSlot, slotLane, resolveSlots, slotIndexOf, defaultSlotBase, SLOT_DIR_VAR,
+  isPidAlive, ensureOwnDir, acquireSlot, appendUnslotted, releaseSlot, slotLane, resolveSlots, slotIndexOf, defaultSlotBase, SLOT_DIR_VAR,
   QUICK_MAX_FILES, isQuickFileCount, LANE_NAMES, WAIT_LOG_RETENTION_DAYS, WAIT_LOG_DAY_FILE: DAY_FILE,
 };

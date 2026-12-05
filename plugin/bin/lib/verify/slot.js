@@ -62,7 +62,9 @@ function workerCap(cores, slots) {
 // until release(). The same `slots` count applies in every lane (verify.js ignores the CT_TEST_*
 // count knobs). The hold writes its queued/acquired/released lines to the wait log in
 // `<slot base>/waits`, with `files` (the run's file count, or null when unknown) and tool
-// `verify.js`; a log failure is reported once through `log` and never fails the hold.
+// `tool` (default `verify.js`, also the wait-line label prefix); a log failure is reported once through `log` and never fails the hold.
+// `maxWaitMs` (null = unbounded) gives up the wait: it returns `{ timedOut: true, lane, waitedMs, base, release() {} }`,
+// holding nothing and leaving `env` alone; the caller starts unslotted and logs it with appendUnslotted.
 // Returns null, touching nothing (no lock, no log line), when there is nothing to queue for (`lane` null) or a
 // parent already holds a slot for this process tree (CT_TEST_SUITE_SLOT_HELD=1), so a nested
 // verify.js or run-tests.js never waits on its own parent. While held, every child inherits
@@ -79,25 +81,27 @@ function holdSlot({
   lane, slots, source, files = null, beforeRelease = () => {}, env = process.env, tmpdir = os.tmpdir(),
   cores, osImpl = os, pid = process.pid, cwd = process.cwd(), isAlive = isPidAlive, now = Date.now,
   sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
-  log = (l) => process.stderr.write(`${l}\n`), proc = process,
+  log = (l) => process.stderr.write(`${l}\n`), proc = process, maxWaitMs = null, tool = 'verify.js',
 }) {
   if (env.CT_TEST_SUITE_SLOT_HELD === '1' || lane === null) return null;
   const base = defaultSlotBase(env, tmpdir);
   const startedMs = now();
   const waitLog = {
-    dir: path.join(base, 'waits'), lane, files, pattern: false, tool: 'verify.js', warn: log,
+    dir: path.join(base, 'waits'), lane, files, pattern: false, tool, warn: log,
   };
   let lockPath;
   try {
     ensureOwnDir(base, SLOT_DIR_VAR);
     lockPath = acquireSlot({
       dir: slotLane(base, lane).dir, slots, pid, cwd, isAlive, now, sleep, log,
-      label: `verify.js [${lane} lane]`, hint: slotHint(source), waitLog,
+      label: `${tool} [${lane} lane]`, hint: slotHint(source), waitLog, maxWaitMs,
     });
   } catch (err) {
     throw new SlotUnavailableError(String((err && err.message) || err));
   }
   const waitedMs = now() - startedMs;
+  // A bounded wait expired: no slot is held, so the env stays untouched and no handler is registered.
+  if (lockPath === null) return { timedOut: true, lane, waitedMs, base, release() {} };
   const cpuCount = cores ?? (typeof osImpl.availableParallelism === 'function' ? osImpl.availableParallelism() : osImpl.cpus().length);
   const prior = { CT_TEST_SUITE_SLOT_HELD: env.CT_TEST_SUITE_SLOT_HELD, CT_TEST_WORKERS: env.CT_TEST_WORKERS };
   env.CT_TEST_SUITE_SLOT_HELD = '1';
