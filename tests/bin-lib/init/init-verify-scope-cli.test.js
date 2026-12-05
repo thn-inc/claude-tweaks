@@ -13,6 +13,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const os = require('os');
 const path = require('path');
 const { runCliSync, spawnCli } = require('../../helpers/run-cli');
+const { readText } = require('../../helpers/read-skill');
 
 const CLI = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'init-verify-scope.js');
 const { readDeclaration } = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'verify', 'declaration.js'));
@@ -306,7 +307,7 @@ test('AC16.1, AC16.2: --drift --json names the sourced suites in ciWithoutLocalR
 });
 
 test('AC16.3: workflow files are read only through readWorkflowSet', () => {
-  const src = fs.readFileSync(CLI, 'utf8');
+  const src = readText(CLI);
   assert.match(src, /readWorkflowSet\(/);
   assert.doesNotMatch(src, /readdirSync|\.ya\?ml|\.yml|\.yaml/);
 });
@@ -519,7 +520,7 @@ test('the --apply commands step-06-6 and update-mode.md print are accepted by th
   const skills = path.join(__dirname, '..', '..', '..', 'plugin', 'skills', 'init');
   let seen = 0;
   for (const file of ['bootstrap/step-06-6-verify-scope.md', 'update-mode.md']) {
-    const text = fs.readFileSync(path.join(skills, file), 'utf8');
+    const text = readText(path.join(skills, file));
     for (const m of text.matchAll(/--apply ([a-zA-Z,]+)/g)) {
       seen++;
       assert.doesNotThrow(() => parseArgs(['--root', '.', '--apply', m[1]]), `${file}: --apply ${m[1]}`);
