@@ -49,7 +49,7 @@ Lifecycle: `/claude-tweaks:stories` → **`/claude-tweaks:test`** → `/claude-t
 | `qa headless` | QA — run the browser invisibly (default is headed/visible) |
 | `qa timeout={ms}` | QA — override the per-agent timeout in milliseconds (default `300000`, i.e. 5 minutes); e.g. `qa timeout=600000` for a slow staging environment, or `qa timeout=60000` for fast-fail local iteration |
 | `all` | Standard suite (types + lint + tests, as with no argument) AND QA story validation |
-| `full` | The whole suite here: every suite's full command on this machine (`verify.js --local`, no `--scope`), never skipped by Skip-if-recent. Under the declaration's `localRuns` it is the only way to ask for the whole suite on this machine |
+| `full` | The whole suite here: every suite's full command on this machine (`verify.js --local`, no `--scope`), never skipped by Skip-if-recent. Under the declaration's `localRuns` it is the only way to ask for the whole suite on this machine <!-- local-run: by-name --> |
 | `skip-qa` | Run types/lint/tests only. Skip QA story validation **even when stories exist**. (Step 1.5 Design CLI gate still runs — see that step for details.) |
 
 Multiple arguments can be combined: `/claude-tweaks:test types lint` runs both type checking and linting.
@@ -116,15 +116,15 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/check-pr-bookkeeping.js" --run "$PIPELINE_RUN_DI
 
 ### Standard suite (no arguments)
 
-Run the shared verification procedure from `verification.md` in this skill's directory. This resolves commands from CLAUDE.md and runs type checking, linting, and tests. Under the declaration's `localRuns: "on-request"`, that procedure runs the scoped invocation, standalone too (`verification.md`'s Standalone rule), and never `full`'s unscoped run. A `--local` fallback whose impact selection cannot narrow still runs what selection chose, which can be the whole suite: the one named exception (`impact-selection.md`'s Whole suite on request).
+Run the shared verification procedure from `verification.md` in this skill's directory. Under the declaration's `localRuns: "on-request"`, that procedure runs the scoped invocation, standalone too (`verification.md`'s Standalone rule), and never `full`'s unscoped run. A `--local` fallback whose impact selection cannot narrow still runs what selection chose, which can be the whole suite: the one named exception (`impact-selection.md`'s Whole suite on request). <!-- local-run: ci-no-answer -->
 
 ### Whole suite here (`full`)
 
-Run `verification.md` Step 2's run command with `--local` added and no `--scope`, as the full check set: it is not a targeted scope and never passes `--no-stamp`, so it stamps. Skip-if-recent does not apply, and neither does a `VERIFICATION_PASSED=true` signal: a stamp CI wrote, or one from an impact subset, never stands in for a run here. It passes no baseline flags, with or without `$PIPELINE_RUN_DIR`: a whole suite asked for by name reports every failure, and a baseline at the same code (`origin/{integration-branch}` at the release tip) would adjudicate nothing. QA stories do not run. It never enters Step 3's fix mode: a red `full` run reports its failures and stops, and the caller decides.
+Run `verification.md` Step 2's run command with `--local` added and no `--scope`, as the full check set: it is not a targeted scope and never passes `--no-stamp`, so it stamps. Skip-if-recent does not apply, and neither does a `VERIFICATION_PASSED=true` signal: a stamp CI wrote, or one from an impact subset, never stands in for a run here. It passes no baseline flags, with or without `$PIPELINE_RUN_DIR`: a whole suite asked for by name reports every failure, and a baseline at the same code (`origin/{integration-branch}` at the release tip) would adjudicate nothing. QA stories do not run. It never enters Step 3's fix mode: a red `full` run reports its failures and stops, and the caller decides. <!-- local-run: by-name -->
 
 ### Targeted scope (with arguments)
 
-When `$ARGUMENTS` specifies a targeted scope, resolve commands from CLAUDE.md (see `verification.md` Step 1), then run only the requested checks, passing `--no-stamp` (a partial set must never stamp — `verification.md` Step 2) and, under a declaration that sets `localRuns`, `--local` too (`verification.md`'s "A targeted run never stamps"):
+When `$ARGUMENTS` specifies a targeted scope, resolve commands from CLAUDE.md (see `verification.md` Step 1), then run only the requested checks, passing `--no-stamp` (a partial set must never stamp — `verification.md` Step 2) and, under a declaration that sets `localRuns`, `--local` too (`verification.md`'s "A targeted run never stamps"): <!-- local-run: targeted -->
 
 - **By check type** (`types`, `lint`, `unit`, etc.) — run only the specified checks
 - **By path** — scope test commands to the given file or directory
@@ -174,7 +174,7 @@ Run types/lint/tests only — skip QA story validation entirely, even when stori
 2. **Do not** run QA, regardless of whether stories exist or `STORIES_DIR` is set.
 3. The Design CLI gate (Step 1.5) still runs — `skip-qa` skips QA stories, not the deterministic CLI check.
 
-**Composability:** `skip-qa` can be combined with targeted scope arguments (e.g., `/claude-tweaks:test types skip-qa` runs only type checking; `skip-qa` is redundant in that case but harmless).
+**Composability:** `skip-qa` can be combined with targeted scope arguments (e.g., `/claude-tweaks:test types skip-qa` runs only type checking).
 
 When invoked with `skip-qa` and verification passes, set `TEST_PASSED=true` and report (see Step 1.5 below for the `Design CLI:` line, which the Design CLI Gate still runs and reports on even in `skip-qa` mode):
 
@@ -224,7 +224,7 @@ Pick the row matching the mode just completed:
 | Mode + outcome | Next |
 |---|---|
 | Standard / All / Full / QA passed (or PASS_WITH_CAVEATS) | Genuine choice — see below |
-| Verification failed (types/lint/tests) | Fix the failures, then re-run `/claude-tweaks:test` (`/claude-tweaks:test full` after a `full` run) |
+| Verification failed (types/lint/tests) | Fix the failures, then re-run `/claude-tweaks:test` (`/claude-tweaks:test full` after a `full` run) <!-- local-run: by-name --> |
 | QA failed | Investigate failures (Fix Mode option 1), then `/claude-tweaks:test qa retry={RUN_DIR}` |
 
 **On any pass outcome** (the first row), the "plain code review" and "code + visual review" rows are not two separate situations — they're two alternative commands for the same outcome. Render as plain markdown (docs/skill-authoring.md's Skill handoffs convention), bolding whichever matches the current run's actual signal and suffixing it `(recommended)` — UI files changed AND browser available → the full-review line; otherwise → the plain-review line:

@@ -70,7 +70,7 @@ A restore posts that saved `{prior-body-path}` file as the comment body, unchang
 1. **Offer.** Skipped on a resume (step 2) unless step 2 sends it here. `AskUserQuestion`, `header`: `"Update PR"`, `multiSelect`: `false`.
    `DIRTY`: options `"Update from {base} (Recommended)"` / `"Stop"`. `BEHIND`: options `"Update from {base} (Recommended)"` / `"Skip update"`.
    On a resume step 2 sends here, `BEHIND` offers the same two options as `DIRTY`, and its `"Stop"` stops the candidate (`stopped: mergeStateStatus BEHIND — update declined`): the head is unverified and step 6 stops on `BEHIND`, so a skip could never reach the merge question.
-   The question states what an update does: merges `origin/{base}` in, runs the full suite, pushes, and re-reads CI before the merge question —
+   The question states what an update does: merges `origin/{base}` in, pushes it and takes the suite's verdict from CI (with no ci source, runs the full suite here before the push), and re-reads CI before the merge question —
    and that the new head may dismiss existing approvals on a repo that dismisses stale reviews, so the merge may end `armed`, not `merged`.
    Each option's `description` states its consequence in one clause: the update option merges the base into the PR branch, re-verifies, and pushes;
    `"Stop"` and `"Skip update"` leave the PR untouched, `"Stop"` ending this candidate and `"Skip update"` continuing to the merge question.
@@ -118,13 +118,20 @@ A restore posts that saved `{prior-body-path}` file as the comment body, unchang
    or at step 4 when step 2 found a pending marker, since the head it marks is still unverified.
 4. **Verify.** `verify.js` checks only the checkout it runs from (`test/verification.md`'s cwd note), so a standalone `cd {wt}` (never chained) comes first.
    When the project has a lockfile, run its install command there (the mapping is `_shared/worktree-adopt-freshness.md` step 4) — after the merge, which may change it.
-   Then `node "${CLAUDE_PLUGIN_ROOT}/bin/verify.js" --local` with the project's full command set per `/claude-tweaks:test`'s `verification.md` (a whole-suite run asked for by name — the accepted update "runs the full suite" — and under `localRuns` an unscoped run needs `--local`), then `node "${CLAUDE_PLUGIN_ROOT}/bin/verify.js" --stamp-status`,
+   **With a ci source** — a `ci` block in `.claude-tweaks/verify-scope.json` naming the suite — the head is pushed first: on `DIRTY`, or a resume holding commits the PR lacks, run step 5's marker-then-push now;
+   on `BEHIND` `gh pr update-branch` already put the update on GitHub, so nothing is pushed: run it on the server-updated head pinned at step 2.
+   Then `node "${CLAUDE_PLUGIN_ROOT}/bin/verify.js" --scope .claude-tweaks/verify-scope.json --integration-branch {base}` — no whole suite runs on this machine;
+   a suite CI cannot answer follows `test/verification.md`'s Push first paragraph: exit 3 re-runs it once with `--local`, reporting that CI cannot answer for that suite. <!-- local-run: ci-no-answer -->
+   The update is unverified until CI's verdict on the pushed head is read.
+   **With no ci source** (no declaration, no `ci` block, or no source for the suite), `BEHIND` included, run `node "${CLAUDE_PLUGIN_ROOT}/bin/verify.js" --local` with the project's full command set per `/claude-tweaks:test`'s `verification.md`
+   before any push (no ci source answers for the unpushed head, and under `localRuns` an unscoped run needs `--local`). <!-- local-run: no-ci-source -->
+   Then `node "${CLAUDE_PLUGIN_ROOT}/bin/verify.js" --stamp-status`,
    then a standalone `cd {main-checkout}` whatever the result, before any later step.
-   Continue only when `verifiedHead` is true, `scope` is `full`, and the stamp's `sha` equals `git -C {wt} rev-parse HEAD` — that sha is `{verified-sha}`.
-   Otherwise stop (`stopped: update failed — verification`), push nothing, keep `{wt}`, and report it with the paste-ready re-run
-   `/claude-tweaks:dispatch close-out #{record}` (`{record}` = a `Fixes` record of the PR), which resumes here (step 2). On `BEHIND` the update is
-   already on GitHub, so that resume — never a later merge on CI alone — is what clears it.
-5. **Push.** Only when `{wt}` holds commits the PR lacks (`git -C {wt} merge-base --is-ancestor HEAD origin/{head}` exits non-zero — a `DIRTY` resolution or a resumed fix).
+   Continue only when `verifiedHead` is true and the stamp's `sha` equals `git -C {wt} rev-parse HEAD` (on the ci path, the pushed head), and, on the no-ci-source path only, `scope` is `full` — that sha is `{verified-sha}`.
+   Otherwise stop (`stopped: update failed — verification`), push nothing more, keep `{wt}`, and report it with the paste-ready re-run
+   `/claude-tweaks:dispatch close-out #{record}` (`{record}` = a `Fixes` record of the PR), which resumes here (step 2). On `BEHIND`, and on the ci path, the update is
+   already on GitHub with its pending marker left, so that resume — never a later merge on CI alone — is what clears it.
+5. **Push.** On the ci path this already ran at step 4 — a no-op here (already pushed at step 4). Otherwise only when `{wt}` holds commits the PR lacks (`git -C {wt} merge-base --is-ancestor HEAD origin/{head}` exits non-zero — a `DIRTY` resolution or a resumed fix).
    First write the pending marker with `write`, passing this update's `update-method`, `conflicted-files` (the paths recorded at step 3 or recovered at step 2, written to `--conflicted-files-file "{paths-path}"` with the Write tool, one per line; `none` or `unknown` through `--conflicted-files`), the pre-update head and resolution commit (in full) — `write` appends it to a pending one, per the Update marker above;
    a resume that went straight to step 4 and found one pending keeps it as it is, since a fix commit is not the update. Then
    `git -C {wt} push origin HEAD:{head}` — plain. A rejection is reported and stops the candidate

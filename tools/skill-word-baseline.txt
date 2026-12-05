@@ -37,7 +37,7 @@ plugin/skills/research/SKILL.md 1466
 plugin/skills/review/SKILL.md 1885
 plugin/skills/routine/SKILL.md 2781
 plugin/skills/routine-kickoff/SKILL.md 1309
-plugin/skills/simplify/SKILL.md 1395
+plugin/skills/simplify/SKILL.md 1393
 plugin/skills/specify/SKILL.md 6054
 plugin/skills/stories/SKILL.md 5260
 plugin/skills/sweep/SKILL.md 1985

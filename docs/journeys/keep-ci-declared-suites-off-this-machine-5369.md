@@ -42,7 +42,7 @@ files:
 - **URL:** `verify.js … --local`
 - **Action:** Pass `--local` to reproduce a CI failure, or for a platform-specific change CI does not cover.
 - **Should feel:** A deliberate choice, recorded as one.
-- **Should understand:** `--local` never consults CI and runs each selected suite here (the impact subset, or the full command when selection falls back); stdout says `ran locally (local-requested)`. Without `--local`, an unscoped run or a `--stamp-suite` chunk that names a CI-declared suite exits 2 and names the flag to pass; `types`, `lint` and suites with no `ci` source run as before.
+- **Should understand:** `--local` never consults CI and runs each selected suite here (the impact subset, or the full command when selection falls back); stdout says `ran locally (local-requested)`. Without `--local`, an unscoped run or a `--stamp-suite` chunk that names a CI-declared suite exits 2 and names the flag to pass; checks with no `ci` source run as before.
 - **Red flags:** `--local` making a `gh` call; an unscoped `--cmd lint=…` run refused.
 
 ## Origin
