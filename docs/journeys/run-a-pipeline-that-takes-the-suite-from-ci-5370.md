@@ -27,7 +27,7 @@ files:
 - **Red flags:** an unscoped `verify.js` call at a pipeline site; a scoped call on an unpushed HEAD; the whole suite starting locally while the PR's CI job runs the same commit.
 
 ### 2. CI cannot answer
-- **URL:** `verify.js` stderr (`no verdict yet for suite "tests" — CI could not answer ({reason})`), exit 3; `decisions.md`
+- **URL:** `verify.js` stderr (`no verdict yet for check "tests" — CI could not answer ({reason})`), exit 3; `decisions.md`
 - **Action:** On `head-not-pushed` the run pushes and re-runs once; on `no-open-pr-at-head` it opens or records the PR and re-runs once; on a second exit 3, or any other reason, it re-runs with `--local`.
 - **Should feel:** Invisible — the pipeline keeps going and the console later shows why the suite ran here.
 - **Should understand:** Exit 3 is never a test failure and adds no stop in `auto` mode. The `--local` re-run runs the impact subset, or the whole suite when selection cannot narrow — the one named exception (`test/impact-selection.md`'s Whole suite on request). It logs `AUTO {time} — Verification: no CI verdict for suite "tests" ({reason}); re-ran with --local on this machine.` Inside a dispatched subagent a call that ends on its 600 s timeout while still waiting on CI runs once more; a timeout is never exit 3 and never triggers `--local`.

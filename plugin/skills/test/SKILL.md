@@ -116,15 +116,15 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/check-pr-bookkeeping.js" --run "$PIPELINE_RUN_DI
 
 ### Standard suite (no arguments)
 
-Run the shared verification procedure from `verification.md` in this skill's directory. This resolves commands from CLAUDE.md and runs type checking, linting, and tests. Under the declaration's `localRuns: "on-request"`, that procedure runs the scoped invocation, standalone too (`verification.md`'s Standalone rule), and never `full`'s unscoped run. A `--local` fallback whose impact selection cannot narrow still runs what selection chose, which can be the whole suite: the one named exception (`impact-selection.md`'s Whole suite on request).
+Run the shared verification procedure from `verification.md` in this skill's directory. Under the declaration's `localRuns: "on-request"`, that procedure runs the scoped invocation, standalone too (`verification.md`'s Standalone rule), and never `full`'s unscoped run. A `--local` fallback whose impact selection cannot narrow still runs what selection chose, which can be the whole suite: the one named exception (`impact-selection.md`'s Whole suite on request). <!-- local-run: ci-no-answer -->
 
 ### Whole suite here (`full`)
 
-Run `verification.md` Step 2's run command with `--local` added and no `--scope`, as the full check set: it is not a targeted scope and never passes `--no-stamp`, so it stamps. Skip-if-recent does not apply, and neither does a `VERIFICATION_PASSED=true` signal: a stamp CI wrote, or one from an impact subset, never stands in for a run here. It passes no baseline flags, with or without `$PIPELINE_RUN_DIR`: a whole suite asked for by name reports every failure, and a baseline at the same code (`origin/{integration-branch}` at the release tip) would adjudicate nothing. QA stories do not run. It never enters Step 3's fix mode: a red `full` run reports its failures and stops, and the caller decides.
+Run `verification.md` Step 2's run command with `--local` added and no `--scope`, as the full check set: it is not a targeted scope and never passes `--no-stamp`, so it stamps. Skip-if-recent does not apply, and neither does a `VERIFICATION_PASSED=true` signal: a stamp CI wrote, or one from an impact subset, never stands in for a run here. It passes no baseline flags, with or without `$PIPELINE_RUN_DIR`: a whole suite asked for by name reports every failure, and a baseline at the same code (`origin/{integration-branch}` at the release tip) would adjudicate nothing. QA stories do not run. It never enters Step 3's fix mode: a red `full` run reports its failures and stops, and the caller decides. <!-- local-run: by-name -->
 
 ### Targeted scope (with arguments)
 
-When `$ARGUMENTS` specifies a targeted scope, resolve commands from CLAUDE.md (see `verification.md` Step 1), then run only the requested checks, passing `--no-stamp` (a partial set must never stamp — `verification.md` Step 2) and, under a declaration that sets `localRuns`, `--local` too (`verification.md`'s "A targeted run never stamps"):
+When `$ARGUMENTS` specifies a targeted scope, resolve commands from CLAUDE.md (see `verification.md` Step 1), then run only the requested checks, passing `--no-stamp` (a partial set must never stamp — `verification.md` Step 2) and, under a declaration that sets `localRuns`, `--local` too (`verification.md`'s "A targeted run never stamps"): <!-- local-run: targeted -->
 
 - **By check type** (`types`, `lint`, `unit`, etc.) — run only the specified checks
 - **By path** — scope test commands to the given file or directory

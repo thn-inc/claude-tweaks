@@ -1,6 +1,6 @@
 'use strict';
 // #6656 AC3: every skill paragraph that sends a rule-driven local run — `/claude-tweaks:test full`,
-// or `--local` beside `verify.js` / `/claude-tweaks:test` — states why CI's verdict cannot stand in,
+// or a whole-token `--local` other than the local-files backend's — states why CI's verdict cannot stand in,
 // with a `<!-- local-run: {reason} -->` marker whose reason is in test/ci-source.md's
 // `## Why a run is local` table. Read live: a convention over every future addition to plugin/skills.
 const { test } = require('node:test');
@@ -47,9 +47,15 @@ function paragraphsOf(text) {
   return paras;
 }
 
+// The local-files work backend's `--local` (recheck-followups.js and its siblings, beside
+// `--records-json`) selects where records live, not where checks run.
+const BACKEND_FLAG = /--records-json|work-backend: local-files/;
+
 function isFlagged(paragraph) {
   if (paragraph.includes('/claude-tweaks:test full')) return true;
-  return LOCAL_FLAG.test(paragraph) && (paragraph.includes('verify.js') || paragraph.includes('/claude-tweaks:test'));
+  if (!LOCAL_FLAG.test(paragraph)) return false;
+  if (paragraph.includes('verify.js') || paragraph.includes('/claude-tweaks:test')) return true;
+  return !BACKEND_FLAG.test(paragraph);
 }
 
 // The offence for one flagged paragraph, or null when it carries a marker and every marker's reason is
@@ -91,9 +97,9 @@ test('AC3.1: every rule-driven --local or /test full paragraph carries a local-r
   assert.deepEqual(offenders, [], `paragraphs sending a local run without a known reason:\n${offenders.map((o) => `  ${o.file} (${o.offence}): ${o.paragraph}`).join('\n')}`);
 });
 
-test('floor: the live scan matches at least 15 paragraphs', () => {
+test('floor: the live scan matches at least 30 paragraphs', () => {
   const { flagged } = scan(EXPECTED_REASONS);
-  assert.ok(flagged >= 15, `only ${flagged} flagged paragraphs — the matcher has gone blind`);
+  assert.ok(flagged >= 30, `only ${flagged} flagged paragraphs — the matcher has gone blind`);
 });
 
 test('AC3.2: the scanner flags a new unexplained one', () => {
@@ -110,6 +116,8 @@ test('AC3.2: the scanner flags a new unexplained one', () => {
   assert.equal(offenceOf(marked, EXPECTED_REASONS), null);
   assert.equal(offenceOf(`${marked} <!-- local-run: whim -->`, EXPECTED_REASONS), 'unknown reason "whim"', 'a known marker does not cover an unknown second one');
   assert.equal(isFlagged(backendFlag), false);
+  assert.equal(isFlagged('Under `work-backend: local-files` pass `--local` in its place.'), false, 'the local-files backend flag sends no run');
+  assert.equal(isFlagged('On a second exit 3, re-run with `--local` and log one entry.'), true, 'a rule-driven re-run that names no verify.js is still flagged');
   assert.equal(isFlagged(otherFlag), false);
   assert.equal(isFlagged('Run `/claude-tweaks:test full` before the release.'), true);
   const paras = paragraphsOf(fenced);

@@ -231,21 +231,21 @@ function impactEventFields(sel) {
 }
 
 // The stderr text of a run that ended with no verdict (exit 3): CI could not
-// answer a suite and --local was not passed — either the declaration keeps the
-// suite off this machine (localRuns "on-request", #5369), or HEAD is not on the
+// answer a check and --local was not passed — either the declaration keeps the
+// check off this machine (localRuns "on-request", #5369), or HEAD is not on the
 // remote, which stops the run under any declaration (#5800).
 function noVerdictLines(attempt, sha) {
   if (attempt.fallback === HEAD_NOT_PUSHED) {
     return [
-      `verify.js: no verdict yet for suite "${attempt.suite}" — CI could not answer (head-not-pushed): HEAD ${String(sha).slice(0, 9)} is not on the remote; no check ran and no pass stamp was written.`,
+      `verify.js: no verdict yet for check "${attempt.suite}" — CI could not answer (head-not-pushed): HEAD ${String(sha).slice(0, 9)} is not on the remote; no check ran and no pass stamp was written.`,
       '  Push the branch (commit first if the tree is dirty), then re-run this command,',
-      '  or re-run it with --local to run the suite on this machine.',
+      '  or re-run it with --local to run the check on this machine.',
     ];
   }
   return [
-    `verify.js: no verdict yet for suite "${attempt.suite}" — CI could not answer (${attempt.fallback}), and the declaration's localRuns "on-request" keeps it off this machine; no check ran and no pass stamp was written.`,
+    `verify.js: no verdict yet for check "${attempt.suite}" — CI could not answer (${attempt.fallback}), and the declaration's localRuns "on-request" keeps it off this machine; no check ran and no pass stamp was written.`,
     '  Either push the branch (commit first if the tree is dirty) so HEAD is the head of an open PR, then re-run this command,',
-    '  or re-run it with --local to run the suite on this machine.',
+    '  or re-run it with --local to run the check on this machine.',
   ];
 }
 
@@ -509,7 +509,7 @@ async function main() {
     if (defaultDecl && defaultDecl.localRuns === 'on-request') {
       const ciCmd = parsed.cmds.find((c) => Object.hasOwn(defaultDecl.ci, c.name));
       if (ciCmd) {
-        process.stderr.write(`verify.js: ${DECLARATION_PATH} sets localRuns "on-request", so the CI-declared suite "${ciCmd.name}" runs on this machine only when asked: pass --scope ${DECLARATION_PATH} to take it from CI, or --local to run it here.\n${USAGE}\n`);
+        process.stderr.write(`verify.js: ${DECLARATION_PATH} sets localRuns "on-request", so the CI-declared check "${ciCmd.name}" runs on this machine only when asked: pass --scope ${DECLARATION_PATH} to take it from CI, or --local to run it here.\n${USAGE}\n`);
         process.exitCode = 2;
         return;
       }
@@ -677,7 +677,7 @@ async function main() {
     if (parsed.stampSuite && decl && decl.localRuns === 'on-request' && parsed.local !== true) {
       const ciCmd = parsed.cmds.find((c) => Object.hasOwn(decl.ci, c.name));
       if (ciCmd) {
-        scopeUsageExit(`verify.js: ${parsed.scope} sets localRuns "on-request", so the --stamp-suite chunk of the CI-declared suite "${ciCmd.name}" is a run on this machine: pass --local to run it here.`);
+        scopeUsageExit(`verify.js: ${parsed.scope} sets localRuns "on-request", so the --stamp-suite chunk of the CI-declared check "${ciCmd.name}" is a run on this machine: pass --local to run it here.`);
         return;
       }
     }
@@ -1103,7 +1103,7 @@ async function main() {
   // any check starts. Held to this point so an exit-3 run never prints one.
   if (!onRequest) {
     for (const a of ciAttempts.filter(isCiNoAnswer)) {
-      process.stderr.write(`verify.js: CI could not answer suite "${a.suite}" (${a.fallback}) — running it on this machine\n`);
+      process.stderr.write(`verify.js: CI could not answer check "${a.suite}" (${a.fallback}) — running it on this machine\n`);
     }
   }
   flushStaleWarnings();
