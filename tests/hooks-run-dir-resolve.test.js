@@ -83,6 +83,31 @@ test('env var anchored under the main checkout is accepted, even when invoked fr
   assert.strictEqual(out.path, run);
 });
 
+test('#6421: a relative .claude-tweaks/pipelines PIPELINE_RUN_DIR adopts the main checkout run dir from a linked worktree', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const run = mkRunDir(main, '2026-01-01T000000-spec-6421');
+  // A newer same-slug run proves the result is Step 1's adoption, not Step 2's newest match.
+  mkRunDir(main, '2026-02-01T000000-spec-6421');
+  const rel = '.claude-tweaks/pipelines/2026-01-01T000000-spec-6421';
+  const out = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: rel }, specSlug: 'spec-6421' });
+  assert.strictEqual(out.ok, true);
+  assert.strictEqual(out.path, run);
+  assert.strictEqual(out.created, false);
+});
+
+test('#6421: a relative PIPELINE_RUN_DIR still names the main checkout run when the worktree holds a same-named shadow directory', () => {
+  const main = gitRepo();
+  const wt = linkedWorktreeOf(main);
+  const run = mkRunDir(main, '2026-01-01T000000-spec-6422');
+  mkRunDir(main, '2026-02-01T000000-spec-6422'); // newer match: a Step 2 fall-through would pick this
+  mkRunDir(wt, '2026-01-01T000000-spec-6422'); // shadow copy in the worktree
+  const rel = '.claude-tweaks/pipelines/2026-01-01T000000-spec-6422';
+  const out = resolve({ cwd: wt, env: { PIPELINE_RUN_DIR: rel }, specSlug: 'spec-6422' });
+  assert.strictEqual(out.ok, true, out.message);
+  assert.strictEqual(out.path, run);
+});
+
 test('env var pointing at a directory that does not exist on disk falls through silently to step 2', () => {
   const main = gitRepo();
   const run = mkRunDir(main, '2026-01-01T000000-spec-11');

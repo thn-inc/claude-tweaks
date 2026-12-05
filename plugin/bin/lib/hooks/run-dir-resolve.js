@@ -238,7 +238,12 @@ function resolve(opts = {}) {
   // Step 1: PIPELINE_RUN_DIR env var, with the adoption-time anchoring check.
   const envVal = typeof env.PIPELINE_RUN_DIR === 'string' && env.PIPELINE_RUN_DIR ? env.PIPELINE_RUN_DIR : null;
   if (envVal) {
-    const real = safeReal(envVal);
+    // #6421: a pr-first PR body's Resume line carries the run dir repository-relative
+    // (`.claude-tweaks/pipelines/<run-id>`); anchor it at the main checkout, never the cwd.
+    // Only that exact leading segment — any other relative value behaves as before.
+    const anchoredRel = !path.posix.isAbsolute(envVal) && !path.win32.isAbsolute(envVal)
+      && envVal.split(/[\\/]/)[0] === '.claude-tweaks';
+    const real = safeReal(anchoredRel ? path.join(mainRoot, envVal) : envVal);
     if (real) {
       if (wtDetect.isAnchoredUnderRoot(real, mainRoot)) {
         // #208: a resurrected copy of an already-archived run-id — the env var was resolved
