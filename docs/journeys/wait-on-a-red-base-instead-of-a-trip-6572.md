@@ -3,6 +3,7 @@ files:
   - .claude-tweaks/project-card.yml
   - plugin/bin/lib/engine/base-test.js
   - plugin/bin/lib/engine/run-item.js
+  - plugin/bin/lib/engine/step-start.js
   - plugin/bin/lib/engine/item-state.js
   - docs/engine-files.md
 ---
@@ -57,13 +58,15 @@ files:
   - While the checkpoint holds `baseRed`, Test first merges the default branch into the item branch and pushes the merge. The line reads `test · affected      main moved: {branch} brought up to date at {sha7}; tested again, no trip counted`, and Test runs on the merge in the same pass.
   - When main has not moved, Test runs again on the same commit; a second red base waits again, answered from the cache.
   - A merge that conflicts takes the conflict trip back to Build, as every conflict does.
-  - A branch moved on GitHub by someone else during the update waits with `the branch {branch} moved on GitHub while the engine brought it up to date, and not by the engine`.
+  - The update moves the item's base to the merge's second parent, the main the branch now holds, so a later failure is compared with that main. A `merge` answer at Merge that brings the branch up to date does the same: both go through one update step.
+  - Before any merge, the engine reads the branch's head on GitHub. A branch moved there by someone else waits with `the branch {branch} moved on GitHub while the engine brought it up to date, and not by the engine`, and nothing is merged or pushed. That holds whether or not an update was under way. A branch deleted on GitHub ends the item faulted, because GitHub could not be read, and it is not pushed again.
   - A push of the update that GitHub refuses waits with the push's own reason and ` See docs/engine-setup.md, "A push GitHub refuses".`
   - The item has one setup wait at `test · affected` at a time. When a pass ends in a different one (a red base on a new base sha, the cached verdict's line after a run's, a refused push, the moved-on-GitHub wait), the open wait is ended and the new one takes its place, so `engine status` and the hub show the latest reason. The same wait again writes nothing new.
   - A red-base wait ends the Test as a pass does: the step's restart and silence counts start again, so passes days apart are never counted together toward the engine pausing itself.
 - **Red flags:**
   - Two merge commits on the item branch after one update (a kill between the push and its record should take the pushed merge on, not merge again).
   - A working copy left detached at the base after a restart.
+  - A branch someone else pushed to, or deleted, on GitHub, overwritten or recreated by the engine's update.
   - `engine status` or the hub still showing an earlier base sha or the red-base text after a later pass ended in a different wait.
   - The engine pausing itself for two restarts or two silences in `test · affected` that a red-base wait separated.
 
@@ -78,3 +81,4 @@ files:
 ## Origin
 - Created during the build of #6572 (run `2026-12-04T164418-spec-6572`). #4271 was held four times by Test failures that were the environment's (#6453, #6564, #6570); the engine charged each one to the item.
 - Related: `keep-loopback-suites-out-of-the-engines-test-step-6453.md` (the card's `tests.affected`, which `tests.baseline` mirrors), `run-one-named-item-with-engine-once-6384.md` (the `test · affected` line) and `pause-resume-and-read-the-engine-6388.md` (`engine status`).
+- Updated during the build of #6614 (run `2026-12-05T022645-record-6614`): step 4 says the update moves the base, that a `merge` answer shares the same update, and that a hand push or deletion on GitHub is never overwritten.
