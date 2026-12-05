@@ -55,19 +55,23 @@ function toPosix(p) {
 }
 
 // The declaration, the root-relative test file list, the path-guard `exists`, and the two-day cost-log window.
-// `git(args)` runs git and returns stdout (throws on failure). `testFiles` is [] unless a declaration is in force.
+// `git(args)` runs git and returns stdout (throws on failure). `testFiles` is [] unless a declaration is in force, and null when `git ls-files` failed.
 function gatherInputs({ root, git, fs: fsImpl = fs, commonDir, nowMs, readLines }) {
   const testRuns = readTestRuns(root, { fs: fsImpl });
   let testFiles = [];
   if (testRuns.status === 'declared') {
-    let out = '';
+    let out = null;
     try {
       out = String(git(['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z']));
     } catch (_err) {
-      out = '';
+      out = null;
     }
-    const globs = (testRuns.files || []).map((g) => globToRegExp(g));
-    testFiles = [...new Set(out.split('\0').filter(Boolean).map(toPosix))].filter((f) => globs.some((re) => re.test(f)));
+    if (out === null) {
+      testFiles = null;
+    } else {
+      const globs = (testRuns.files || []).map((g) => globToRegExp(g));
+      testFiles = [...new Set(out.split('\0').filter(Boolean).map(toPosix))].filter((f) => globs.some((re) => re.test(f)));
+    }
   }
   const exists = (rel) => {
     const t = lstatType(path.join(root, rel)).type;
@@ -89,6 +93,12 @@ function planDeclared({ words, root, cwd, testRuns, testFiles, exists, costLines
   const entry = matchCommand(testRuns.commands, words);
   if (!entry) return null;
   const rest = words.slice(splitWords(entry.run).length);
+  if (testFiles === null) {
+    return {
+      entry, rest, scope: 'unknown', files: [], lane: laneOf('unknown'),
+      reason: 'test-run: subset lane: the test files could not be listed (git ls-files failed).',
+    };
+  }
   let cwdRel = toPosix(path.relative(root, cwd));
   if (cwdRel === '..' || cwdRel.startsWith('../') || path.isAbsolute(cwdRel)) cwdRel = '';
   let result = classify({ words: rest, entry, testFiles, exists, cwdRel, root });
@@ -131,14 +141,26 @@ function tryGit(git, args) {
 
 // Starts `command` with inherited stdio and returns { code, spawnError, forwarded }; listeners are
 // registered before the start and always removed. Forwards SIGINT/SIGTERM/SIGHUP to the child.
-function runChild({ command, cwd, env, spawn, proc, onSpawnError }) {
+// On POSIX the child leads its own process group and a signal goes to the whole group, so the
+// `( ... )` subshell and the runner stop with the shell; elsewhere, or when the group kill throws
+// (ESRCH), the signal goes to the child alone.
+function runChild({
+  command, cwd, env, spawn, proc, onSpawnError, platform = process.platform, killGroup = process.kill,
+}) {
+  const grouped = platform !== 'win32';
   return new Promise((resolve) => {
     let forwarded = null;
     let child = null;
     const listeners = SIGNALS.map((sig) => {
       const fn = () => {
         forwarded = sig;
-        try { if (child) child.kill(sig); } catch (_err) { /* the child is already gone */ }
+        if (!child) return;
+        try {
+          if (grouped && child.pid) killGroup(-child.pid, sig);
+          else child.kill(sig);
+        } catch (_err) {
+          try { child.kill(sig); } catch (_e) { /* the child is already gone */ }
+        }
       };
       proc.on(sig, fn);
       return [sig, fn];
@@ -148,7 +170,9 @@ function runChild({ command, cwd, env, spawn, proc, onSpawnError }) {
       resolve({ ...value, forwarded });
     };
     try {
-      child = spawn(command, { shell: true, stdio: 'inherit', cwd, env, windowsHide: true });
+      child = spawn(command, {
+        shell: true, stdio: 'inherit', cwd, env, windowsHide: true, detached: grouped,
+      });
     } catch (err) {
       onSpawnError(err);
       finish({ code: 127, spawnError: true });
@@ -243,12 +267,11 @@ async function runTestPath({ words, deps }) {
       log: (line) => deps.stderr(`${line}\n`),
     });
   } catch (err) {
-    deps.stderr(`test-run: ${err && err.message ? err.message : String(err)}\n`);
-    deps.stdout(NOTHING_RAN);
+    deps.stdout(`test-run: ${err && err.message ? err.message : String(err)}\n${NOTHING_RAN}`);
     return 2;
   }
 
-  let bound = workerCap(deps.cores, slots);
+  const bound = workerCap(deps.cores, slots);
   if (held && held.timedOut) {
     deps.stderr(`test-run: quick lane full, started without a slot after ${Math.round(limit / 1000)} s.\n`);
     deps.appendUnslotted({
@@ -265,9 +288,6 @@ async function runTestPath({ words, deps }) {
       now: deps.now,
       warn: (line) => deps.stderr(`${line}\n`),
     });
-  } else if (held && privateEnv.CT_TEST_WORKERS !== undefined) {
-    const parsed = Number(privateEnv.CT_TEST_WORKERS);
-    if (Number.isInteger(parsed) && parsed >= 1) bound = parsed;
   }
 
   let code = 1;

@@ -29,7 +29,7 @@ if (e.RUNNER_MARKER) fs.writeFileSync(e.RUNNER_MARKER, 'x');
 const env = {};
 for (const k of ['CT_TEST_SUITE_SLOT_HELD', 'CT_TEST_RUN_ENTRY', 'CT_TEST_WORKERS', 'FAKE_MAX_WORKERS']) env[k] = e[k] === undefined ? null : e[k];
 console.log(JSON.stringify({ argv: process.argv.slice(2), env }));
-if (e.RUNNER_SLEEP_MS) setTimeout(() => {}, Number(e.RUNNER_SLEEP_MS));
+if (e.RUNNER_SLEEP_MS) setTimeout(() => { if (e.RUNNER_DONE) fs.writeFileSync(e.RUNNER_DONE, 'x'); }, Number(e.RUNNER_SLEEP_MS));
 process.exitCode = Number(e.FAKE_EXIT || 0);
 `;
 
@@ -59,7 +59,7 @@ function makeFixture() {
     },
   }));
   const slots = path.join(dir, 'slots');
-  return { dir, root, slots, commonDir: path.join(root, '.git'), marker: path.join(dir, 'marker') };
+  return { dir, root, slots, commonDir: path.join(root, '.git'), marker: path.join(dir, 'marker'), done: path.join(dir, 'done') };
 }
 
 const envFor = (fx, extra = {}) => slotEnv(fx.slots, extra, cleanGitEnv());
@@ -237,7 +237,8 @@ test('AC4.2: a subset run behind a held subset lane is still waiting after the l
     const five = LETTERS.slice(0, 5).map((l) => `tests/${l}.test.js`);
     const e = enterAsync(fx, ['node', 'runner.js', ...five], { CT_TEST_RUN_QUICK_WAIT_MS: '200', RUNNER_MARKER: fx.marker });
     assert.ok(await until(() => /waiting for a test-suite slot/.test(e.stderr)), `no wait line: ${e.stderr}`);
-    await new Promise((r) => setTimeout(r, 1500));
+    // acquireSlot checks maxWaitMs only after each 2000 ms poll sleep: wait past one poll plus the 200 ms limit.
+    await new Promise((r) => setTimeout(r, 3000));
     e.child.kill('SIGKILL');
     await e.closed;
     assert.equal(e.stderr.split('\n').filter((l) => /waiting for a test-suite slot/.test(l)).length, 1);
@@ -287,19 +288,76 @@ test('AC8.1: the child sees CT_TEST_RUN_ENTRY=test-run', () => {
 test('a caller-set worker variable wins', () => {
   const fx = makeFixture();
   try {
-    const r = enter(fx, ['node', 'runner.js', 'tests/a.test.js'], { env: { FAKE_MAX_WORKERS: '7' } });
-    assert.equal(lastJson(r.stdout).env.FAKE_MAX_WORKERS, '7');
+    const r = enter(fx, ['node', 'runner.js', 'tests/a.test.js'], { env: { FAKE_MAX_WORKERS: String(BOUND + 1) } });
+    assert.equal(lastJson(r.stdout).env.FAKE_MAX_WORKERS, String(BOUND + 1));
+  } finally { cleanup(fx); }
+});
+
+test('a caller-set CT_TEST_WORKERS wins in the child while {workers} and workerEnv carry the bound', () => {
+  const fx = makeFixture();
+  try {
+    const r = enter(fx, ['node', 'via-runner.js', 'tests/a.test.js'], { env: { CT_TEST_WORKERS: String(BOUND + 1) } });
+    assert.equal(r.status, 0, r.stderr);
+    const j = lastJson(r.stdout);
+    assert.equal(j.env.CT_TEST_WORKERS, String(BOUND + 1));
+    assert.deepEqual(j.argv, ['--workers', String(BOUND), 'tests/a.test.js']);
+    assert.equal(j.env.FAKE_MAX_WORKERS, String(BOUND));
+    assert.equal(runLines(fx)[0].workers, BOUND);
+  } finally { cleanup(fx); }
+});
+
+test('an unusable slot dir answers on stdout, exits 2 and starts nothing', () => {
+  const fx = makeFixture();
+  try {
+    fs.writeFileSync(fx.slots, 'not a directory');
+    const r = enter(fx, ['node', 'runner.js', 'tests/a.test.js'], { env: { RUNNER_MARKER: fx.marker } });
+    assert.equal(r.status, 2);
+    const lines = r.stdout.split('\n');
+    assert.ok(lines[0].startsWith('test-run: suite slot unavailable — '), r.stdout);
+    assert.equal(lines[1], 'test-run: nothing ran (exit 2).');
+    assert.equal(fs.existsSync(fx.marker), false);
+    assert.deepEqual(runLines(fx), []);
+  } finally { cleanup(fx); }
+});
+
+test('a failing git ls-files classifies as unknown on the subset lane with the could-not-list reason, not a per-word one', async () => {
+  const fx = makeFixture();
+  try {
+    const out = [];
+    const deps = {
+      ...realDeps,
+      cwd: () => fx.root,
+      env: envFor(fx),
+      git: (args) => {
+        if (args.includes('ls-files')) throw new Error('git ls-files failed');
+        return git(fx.root, args);
+      },
+      spawn: (command, opts) => cp.spawn(command, { ...opts, stdio: 'ignore' }),
+      stdout: (t) => out.push(t),
+      stderr: (t) => out.push(t),
+    };
+    const code = await runTestPath({ words: ['node', 'runner.js', 'tests/a.test.js'], deps });
+    assert.equal(code, 0, out.join(''));
+    const text = out.join('');
+    assert.ok(text.includes('test-run: subset lane: the test files could not be listed (git ls-files failed).\n'), text);
+    assert.ok(!text.includes('is not a test file'), text);
+    const lines = runLines(fx);
+    assert.equal(lines[0].scope, 'unknown');
+    assert.equal(lines[0].lane, 'subset');
   } finally { cleanup(fx); }
 });
 
 test('AC4.3: a SIGTERM to the entry forwards to the child, appends one run line with exit code 143, and leaves no slot-*.lock', POSIX, async () => {
   const fx = makeFixture();
   try {
-    const e = enterAsync(fx, ['node', 'runner.js', 'tests/a.test.js'], { RUNNER_MARKER: fx.marker, RUNNER_SLEEP_MS: '3000' });
+    const e = enterAsync(fx, ['node', 'runner.js', 'tests/a.test.js'], { RUNNER_MARKER: fx.marker, RUNNER_SLEEP_MS: '2500', RUNNER_DONE: fx.done });
     assert.ok(await until(() => fs.existsSync(fx.marker)), 'the runner never started');
     e.child.kill('SIGTERM');
     const res = await e.closed;
     assert.equal(res.code, 143, e.stderr);
+    // the whole process group was signalled: the runner is gone, so its done marker never appears
+    await new Promise((r) => setTimeout(r, 3500));
+    assert.equal(fs.existsSync(fx.done), false, 'the runner outlived the entry');
     const lines = runLines(fx);
     assert.equal(lines.length, 1);
     assert.equal(lines[0].exitCode, 143);
