@@ -475,8 +475,8 @@ const TWO_SUITES = (otherMarker) => ({
   checks: { tests: { tests: 'npm test', other: markerCommand(otherMarker) } },
   ci: { tests: ciOf('test'), other: ciOf('other') },
 });
-const NO_VERDICT_FIRST = (suite, why) => `verify.js: no verdict yet for suite "${suite}" — CI could not answer (${why}), and the declaration's localRuns "on-request" keeps it off this machine; no check ran and no pass stamp was written.`;
-const HNP_FIRST = (suite, sha) => `verify.js: no verdict yet for suite "${suite}" — CI could not answer (head-not-pushed): HEAD ${sha.slice(0, 9)} is not on the remote; no check ran and no pass stamp was written.`;
+const NO_VERDICT_FIRST = (suite, why) => `verify.js: no verdict yet for check "${suite}" — CI could not answer (${why}), and the declaration's localRuns "on-request" keeps it off this machine; no check ran and no pass stamp was written.`;
+const HNP_FIRST = (suite, sha) => `verify.js: no verdict yet for check "${suite}" — CI could not answer (head-not-pushed): HEAD ${sha.slice(0, 9)} is not on the remote; no check ran and no pass stamp was written.`;
 const headOf = (r) => r.git('rev-parse', 'HEAD').trim();
 const PUSH_LINE = '  Push the branch (commit first if the tree is dirty), then re-run this command,';
 const callLines = (calls) => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : []);
@@ -494,7 +494,7 @@ test('AC1.1: under the key an unpushed HEAD exits 3 before any check, prints hea
   const [first, second, third] = res.stderr.split('\n');
   assert.strictEqual(first, HNP_FIRST('tests', headOf(r)));
   assert.strictEqual(second, PUSH_LINE);
-  assert.strictEqual(third, '  or re-run it with --local to run the suite on this machine.');
+  assert.strictEqual(third, '  or re-run it with --local to run the check on this machine.');
   assert.ok(!fs.existsSync(path.join(r.gitDir, 'claude-tweaks-verify-pass.json')));
   assert.ok(!fs.existsSync(path.join(r.gitDir, 'claude-tweaks-verify', 'report.json')), 'exit 3 writes no report and removes the stale one');
 });
@@ -611,6 +611,68 @@ test('under the key a red CI suite\'s flaky retry runs after every suite answere
   assert.ok(!fs.existsSync(otherMarker), 'CI answered the second suite');
 });
 
+test('AC2.2, AC2.3: one CI job answers types and lint — report records used: true for each, neither runs here, the job is read once (#6656)', { skip: SKIP }, async () => {
+  const typesMarker = path.join(tmpDir(), 'types-ran');
+  const lintMarker = path.join(tmpDir(), 'lint-ran');
+  const r = repoWith({
+    declExtra: {
+      checks: { tests: 'npm test', types: markerCommand(typesMarker), lint: markerCommand(lintMarker) },
+      ci: { tests: ciOf('test'), types: ciOf('static'), lint: ciOf('static') },
+    },
+  });
+  const { env, calls } = fakeGhEnv('green', ciLogOf(r, ['tests/ok.test.js']), { FAKE_GH_JOBS: 'test,static', FAKE_GH_GREEN: 'test,static', FAKE_GH_LOG: 'plain' });
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(path.join(tmpDir(), 'tests-m'))], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  for (const name of ['types', 'lint']) {
+    assert.strictEqual(reportOf(r).ci.find((c) => c.suite === name).used, true, name);
+    assert.match(res.stdout, new RegExp(`CI: ${name} — taken from test\\.yml / static`));
+  }
+  assert.ok(!fs.existsSync(typesMarker) && !fs.existsSync(lintMarker), 'neither check ran here');
+  assert.strictEqual(callLines(calls).filter((l) => /actions\/jobs\/98\/logs/.test(l)).length, 1, 'the static job is read once');
+});
+
+const sharedStaticDecl = (typesMarker, lintMarker, extra = {}) => ({
+  checks: { tests: 'npm test', types: markerCommand(typesMarker), lint: markerCommand(lintMarker) },
+  ci: { types: ciOf('static'), lint: ciOf('static') },
+  ...extra,
+});
+
+test('a red CI job shared by types and lint fails both from the one read — neither runs or retries here (#6656)', { skip: SKIP }, async () => {
+  const typesMarker = path.join(tmpDir(), 'types-ran');
+  const lintMarker = path.join(tmpDir(), 'lint-ran');
+  const r = repoWith({ ci: false, declExtra: sharedStaticDecl(typesMarker, lintMarker) });
+  const { env, calls } = fakeGhEnv('red', ciLogOf(r, ['tests/env.test.js']), { FAKE_GH_JOBS: 'static', FAKE_GH_GREEN: '', FAKE_GH_LOG: 'plain' });
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(path.join(tmpDir(), 'tests-m'))], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 1, res.stdout + res.stderr);
+  for (const name of ['types', 'lint']) assert.strictEqual(reportOf(r).ci.find((c) => c.suite === name).used, true, name);
+  assert.ok(!fs.existsSync(typesMarker) && !fs.existsSync(lintMarker), 'neither check ran here');
+  assert.strictEqual(callLines(calls).filter((l) => /actions\/jobs\/98\/logs/.test(l)).length, 1, 'the static job is read once');
+});
+
+test('an unanswered CI job shared by types and lint: both fall back alike and run here; under on-request exit 3 and the second is not-consulted (#6656)', { skip: SKIP }, async () => {
+  const typesMarker = path.join(tmpDir(), 'types-ran');
+  const lintMarker = path.join(tmpDir(), 'lint-ran');
+  const r = repoWith({ ci: false, declExtra: sharedStaticDecl(typesMarker, lintMarker) });
+  const { env } = fakeGhEnv('nopr', '');
+  const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(path.join(tmpDir(), 'tests-m'))], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  const [types, lint] = ['types', 'lint'].map((n) => reportOf(r).ci.find((c) => c.suite === n));
+  assert.strictEqual(types.used, false);
+  assert.ok(types.fallback && types.fallback === lint.fallback, `same reason: ${types.fallback} / ${lint.fallback}`);
+  assert.ok(fs.existsSync(typesMarker) && fs.existsSync(lintMarker), 'both ran here');
+
+  const typesM2 = path.join(tmpDir(), 'types-ran2');
+  const lintM2 = path.join(tmpDir(), 'lint-ran2');
+  const r2 = repoWith({ ci: false, declExtra: sharedStaticDecl(typesM2, lintM2, KEY) });
+  const runDir = ciRunDir(r2);
+  const res2 = await runCli(['--run', runDir, ...SCOPE(r2), '--cmd', localMarkerCmd(path.join(tmpDir(), 'tests-m2'))], { cwd: r2.repo, env: fakeGhEnv('nopr', '').env });
+  assert.strictEqual(res2.code, 3, res2.stdout + res2.stderr);
+  assert.match(res2.stderr.split('\n')[0], new RegExp(`no verdict yet for check "types" — CI could not answer \\(${types.fallback}\\)`));
+  const [ev] = eventsOf(runDir).filter((e) => e.type === 'verify');
+  assert.deepStrictEqual(ev.ci.map((c) => [c.suite, c.fallback]), [['types', types.fallback], ['lint', 'not-consulted']]);
+  assert.ok(!fs.existsSync(typesM2) && !fs.existsSync(lintM2), 'neither ran here');
+});
+
 test('under the key a stale baseline worktree warning is printed after the no-verdict lines, never before (#5369)', { skip: SKIP }, async () => {
   const r = repoWith({ declExtra: KEY });
   const { env } = fakeGhEnv('unpushed', '');
@@ -669,7 +731,7 @@ test('AC1.1, AC1.2: without the key an unpushed HEAD exits 3, runs no check, lea
   const lines = res.stderr.split('\n');
   assert.strictEqual(lines[0], HNP_FIRST('tests', headOf(r)));
   assert.strictEqual(lines[1], PUSH_LINE);
-  assert.strictEqual(lines[2], '  or re-run it with --local to run the suite on this machine.');
+  assert.strictEqual(lines[2], '  or re-run it with --local to run the check on this machine.');
   assert.ok(!fs.existsSync(path.join(r.gitDir, 'claude-tweaks-verify-pass.json')));
   assert.ok(!fs.existsSync(path.join(r.gitDir, 'claude-tweaks-verify', 'report.json')), 'exit 3 removes the stale report');
   assert.strictEqual(fs.existsSync(slotDir), false, 'no slot was tried for');
@@ -690,7 +752,7 @@ test('AC3.1-AC3.2: without the key a no-open-pr-at-head fallback still runs here
   const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
   assert.ok(fs.existsSync(marker), 'the suite must run locally');
-  assert.strictEqual(res.stderr.split('\n')[0], 'verify.js: CI could not answer suite "tests" (no-open-pr-at-head) — running it on this machine');
+  assert.strictEqual(res.stderr.split('\n')[0], 'verify.js: CI could not answer check "tests" (no-open-pr-at-head) — running it on this machine');
   assert.match(res.stdout, /^CI: tests — ran locally \(no-open-pr-at-head\)$/m);
 });
 
@@ -732,7 +794,7 @@ test('without the key a dirty tree still runs here and announces dirty-tree (#58
   const res = await runCli([...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
   assert.ok(fs.existsSync(marker));
-  assert.ok(res.stderr.includes('verify.js: CI could not answer suite "tests" (dirty-tree) — running it on this machine'), res.stderr);
+  assert.ok(res.stderr.includes('verify.js: CI could not answer check "tests" (dirty-tree) — running it on this machine'), res.stderr);
 });
 
 test('without the key a suite that fell back before an unpushed second suite prints no notice and keeps the no-verdict line first (#5800)', { skip: SKIP }, async () => {
@@ -756,7 +818,7 @@ test('without the key a local fallback prints its notice before a stale baseline
   const res = await runCli([...SCOPE(r), '--baseline', 'HEAD', '--baseline-cmd', 'tests=node -e 0 {file}', '--cmd', localMarkerCmd(path.join(tmpDir(), 'm'))], { cwd: r.repo, env });
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
   const lines = res.stderr.split('\n');
-  assert.strictEqual(lines[0], 'verify.js: CI could not answer suite "tests" (no-open-pr-at-head) — running it on this machine');
+  assert.strictEqual(lines[0], 'verify.js: CI could not answer check "tests" (no-open-pr-at-head) — running it on this machine');
   assert.match(lines[1], /^verify\.js: a stale baseline scratch worktree is registered at /);
 });
 
@@ -864,7 +926,7 @@ test('AC3.1: under the key an unscoped --cmd tests run exits 2 naming --scope an
   const marker = path.join(tmpDir(), 'm');
   const res = await runCli(['--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
   assert.strictEqual(res.code, 2, res.stdout + res.stderr);
-  assert.strictEqual(res.stderr.split('\n')[0], `verify.js: ${DECL_PATH} sets localRuns "on-request", so the CI-declared suite "tests" runs on this machine only when asked: pass --scope ${DECL_PATH} to take it from CI, or --local to run it here.`);
+  assert.strictEqual(res.stderr.split('\n')[0], `verify.js: ${DECL_PATH} sets localRuns "on-request", so the CI-declared check "tests" runs on this machine only when asked: pass --scope ${DECL_PATH} to take it from CI, or --local to run it here.`);
   assert.ok(!fs.existsSync(marker));
 });
 
@@ -905,7 +967,7 @@ test('Decision 2: under the key a --stamp-suite chunk of a CI-declared suite exi
   assert.strictEqual(res.code, 2, res.stdout + res.stderr);
   assert.ok(!fs.existsSync(marker));
   assert.ok(!fs.existsSync(calls), 'gh must not be called');
-  assert.strictEqual(res.stderr.split('\n')[0], `verify.js: ${DECL_PATH} sets localRuns "on-request", so the --stamp-suite chunk of the CI-declared suite "tests" is a run on this machine: pass --local to run it here.`);
+  assert.strictEqual(res.stderr.split('\n')[0], `verify.js: ${DECL_PATH} sets localRuns "on-request", so the --stamp-suite chunk of the CI-declared check "tests" is a run on this machine: pass --local to run it here.`);
 });
 
 test('Decision 2: under the key a --stamp-suite chunk with --local runs here, and a chunk naming only non-CI checks needs no --local (#5369)', async () => {
@@ -1135,7 +1197,7 @@ test('under the key a draft PR still runs the suite here and names ci-job-skippe
   assert.strictEqual(res.code, 0, res.stdout + res.stderr);
   assert.ok(fs.existsSync(marker), 'the suite runs here');
   assert.match(res.stdout, /^CI: tests — ran locally \(ci-job-skipped-on-draft\)$/m);
-  assert.ok(res.stderr.includes('CI could not answer suite "tests" (ci-job-skipped-on-draft) — running it on this machine'), res.stderr);
+  assert.ok(res.stderr.includes('CI could not answer check "tests" (ci-job-skipped-on-draft) — running it on this machine'), res.stderr);
 });
 
 test('without the key a skipped job runs the suite here as ci-job-skipped and asks for no ready event (#6607)', { skip: SKIP }, async () => {
@@ -1175,4 +1237,36 @@ test('a not-needed verdict after an earlier counted pass exits 0 and prints no c
   assert.doesNotMatch(res2.stdout, /counts unparsed/);
   assert.match(res2.stdout, /\| tests \| pass \| [^|]* \| — \| not needed: CI skipped the job \|/);
   assert.strictEqual(Object.hasOwn(reportOf(r).checks.tests, 'countsUnparsed'), false);
+});
+
+// #6656: merge mode's and close-out's Conflict paths push the resolution, then run the scoped
+// invocation — this pins that verify.js takes CI's verdict for a pushed two-parent merge head.
+test('AC1.1: a pushed conflict-resolution merge head that is the PR head takes the CI verdict and starts no local suite (#6656)', { skip: SKIP }, async () => {
+  const r = repoWith();
+  r.git('checkout', '-q', r.branch);
+  fs.writeFileSync(path.join(r.repo, 'notes.txt'), 'base\n');
+  r.git('add', 'notes.txt');
+  r.git('commit', '-q', '-m', 'base side');
+  r.git('checkout', '-q', 'feature');
+  fs.writeFileSync(path.join(r.repo, 'notes.txt'), 'feature\n');
+  r.git('add', 'notes.txt');
+  r.git('commit', '-q', '-m', 'feature side');
+  assert.throws(() => r.git('merge', '--no-edit', r.branch), 'the merge must conflict');
+  fs.writeFileSync(path.join(r.repo, 'notes.txt'), 'base\nfeature\n');
+  r.git('add', 'notes.txt');
+  r.git('commit', '-q', '--no-edit');
+  assert.strictEqual(r.git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ').length, 3, 'HEAD must be the two-parent resolution merge');
+  const { env } = fakeGhEnv('green', ciLogOf(r, ['tests/ok.test.js']));
+  const runDir = ciRunDir(r);
+  const marker = path.join(tmpDir(), 'suite-ran');
+  const res = await runCli(['--run', runDir, ...SCOPE(r), '--cmd', localMarkerCmd(marker)], { cwd: r.repo, env });
+  assert.strictEqual(res.code, 0, res.stdout + res.stderr);
+  assert.strictEqual(reportOf(r).ci[0].used, true);
+  assert.ok(!fs.existsSync(marker), 'no local suite may start when CI answered for the pushed resolution');
+  const [ev] = eventsOf(runDir).filter((e) => e.type === 'verify');
+  assert.strictEqual(ev.local, false);
+  // close-out-update.md step 4's gate: verifiedHead at the pushed merge head.
+  const status = JSON.parse((await runCli(['--stamp-status'], { cwd: r.repo, env })).stdout);
+  assert.strictEqual(status.verifiedHead, true);
+  assert.strictEqual(status.sha, headOf(r));
 });
