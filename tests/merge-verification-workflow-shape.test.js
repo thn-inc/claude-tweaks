@@ -7,6 +7,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const mv = require('../plugin/bin/lib/merge-verification');
+const { readWorkflowShape, normalizeJobAnchors } = mv;
+const { readWorkflowFacts } = require('../plugin/bin/lib/ci-audit/workflow-facts');
 
 function bothEndings(text, fn) { fn(text); fn(text.replace(/\n/g, '\r\n')); }
 const MIN = 'on: push\njobs:\n  a:\n    runs-on: x\n';
@@ -662,4 +664,122 @@ test('AC1.4: draftReference is true for the job whose step env reads the draft f
   ].join('\n'));
   assert.deepEqual(r.unparsed, []);
   assert.deepEqual(r.jobs.map((j) => [j.id, j.draftReference]), [['changes', true], ['test', false], ['lint', false]]);
+});
+
+// normalizeJobAnchors (#6452): the jobs: region with harmless anchors rewritten, fatal when an
+// anchor or alias could change what either reader reads.
+const DISPATCH_SHAPE = [
+  'name: CI',
+  'on:', '  pull_request:', '  push:', '    branches: [main]',
+  'concurrency:', '  group: ci-${{ github.ref }}', '  cancel-in-progress: true',
+  'jobs:',
+  '  changes:', '    name: Detect changes', '    runs-on: ubuntu-latest',
+  '    outputs:', '      suite: ${{ steps.d.outputs.suite }}',
+  '    steps:',
+  '      - &step-checkout', '        uses: actions/checkout@v4',
+  '      - id: d', '        run: ./detect.sh',
+  '        env:', '          DRAFT: ${{ github.event.pull_request.draft }}',
+  '  test:', '    name: Test (${{ matrix.package }})', '    needs: changes',
+  "    if: ${{ needs.changes.outputs.suite == 'true' }}",
+  '    runs-on: ubuntu-latest',
+  '    strategy:', '      matrix:', '        package: [packages/core, apps/web]',
+  '    services: &test-services', '      postgres:', '        image: postgres:16',
+  '    steps:',
+  '      - *step-checkout',
+  '      - &step-carry', '        name: Carry', '        run: ./carry.sh',
+  '      - run: pnpm --filter ${{ matrix.package }} test',
+  '  test-shard:', '    name: Shard', '    needs: [changes]',
+  "    if: ${{ needs.changes.outputs.suite == 'true' }}",
+  '    runs-on: ubuntu-latest',
+  '    services: *test-services',
+  '    steps:',
+  '      - *step-checkout',
+  '      - *step-carry',
+  '',
+].join('\n');
+
+test('AC3.1: the dispatch shape is not fatal and returns the alias-step jobs', () => {
+  const n = normalizeJobAnchors(DISPATCH_SHAPE);
+  assert.equal(n.fatal, false);
+  assert.deepEqual(n.partialStepJobs, ['test', 'test-shard']);
+  assert.equal(n.text.split('\n').length, DISPATCH_SHAPE.split('\n').length);
+});
+
+test('AC3.2: both readers read the normalised text: ids, names, needs, if: as written, anchored steps listed', () => {
+  const { text } = normalizeJobAnchors(DISPATCH_SHAPE);
+  const shape = readWorkflowShape(text);
+  const facts = readWorkflowFacts(text);
+  assert.deepEqual(shape.unparsed, []);
+  assert.deepEqual(facts.unparsed, []);
+  assert.deepEqual(shape.jobs.map((j) => [j.id, j.if]), [
+    ['changes', null],
+    ['test', "${{ needs.changes.outputs.suite == 'true' }}"],
+    ['test-shard', "${{ needs.changes.outputs.suite == 'true' }}"],
+  ]);
+  assert.deepEqual(facts.jobs.map((j) => [j.id, j.name, j.needs]), [
+    ['changes', 'Detect changes', []],
+    ['test', 'Test (${{ matrix.package }})', ['changes']],
+    ['test-shard', 'Shard', ['changes']],
+  ]);
+  assert.deepEqual(facts.jobs[0].steps.map((s) => s.value), ['actions/checkout@v4', './detect.sh']);
+  assert.deepEqual(facts.jobs[1].steps.map((s) => s.value), ['./carry.sh', 'pnpm --filter ${{ matrix.package }} test']);
+  assert.deepEqual(facts.jobs[2].steps, []);
+});
+
+test('AC2.1: called as today, both readers still report anchor or alias in jobs:', () => {
+  assert.ok(readWorkflowShape(DISPATCH_SHAPE).unparsed.includes('anchor or alias in jobs:'));
+  assert.ok(readWorkflowFacts(DISPATCH_SHAPE).unparsed.includes('anchor or alias in jobs:'));
+});
+
+const job = (lines) => ['on: pull_request', 'jobs:', ...lines, ''].join('\n');
+const FATAL = {
+  'a: *j': job(['  base: &j', '    runs-on: x', '    steps:', '      - run: a', '  a: *j']),
+  '<<: at the job-id column': job(['  <<: *base', '  a:', '    runs-on: x', '    steps:', '      - run: a']),
+  "<<: at a job's key column": job(['  a:', '    <<: *base', '    runs-on: x', '    steps:', '      - run: a']),
+  'if: *c': job(['  a:', '    if: *c', '    runs-on: x', '    steps:', '      - run: a']),
+  'name: &n x': job(['  a:', '    name: &n x', '    runs-on: x', '    steps:', '      - run: a']),
+  'needs: *n': job(['  a:', '    needs: *n', '    runs-on: x', '    steps:', '      - run: a']),
+  'an alias inside a needs: block list': job(['  a:', '    needs:', '      - *n', '    runs-on: x', '    steps:', '      - run: a']),
+  'an alias inside strategy:': job(['  a:', '    strategy:', '      matrix: *m', '    runs-on: x', '    steps:', '      - run: a']),
+  'steps: *s': job(['  a:', '    runs-on: x', '    steps: *s']),
+  'an alias after a line the walk cannot place': job(['  a:', '    runs-on: x', '   odd: 1', '    env: *e']),
+  'a rewritten line still flagged (the post-check)': job(['  a:', '    runs-on: x', '    env: &e *f']),
+};
+for (const [label, text] of Object.entries(FATAL)) {
+  test(`AC4.1: the normaliser is fatal for ${label}`, () => {
+    assert.deepEqual(normalizeJobAnchors(text), { fatal: true, text: null, partialStepJobs: [] });
+  });
+}
+
+test('step-level anchors and merge keys mark the job partial and leave it readable', () => {
+  for (const line of ['        <<: *common', '        if: *cond', '        run: &r npm test', '        uses: *u', '        working-directory: *w']) {
+    const n = normalizeJobAnchors(job(['  a:', '    runs-on: x', '    steps:', '      - name: s', line]));
+    assert.equal(n.fatal, false, line);
+    assert.deepEqual(n.partialStepJobs, ['a'], line);
+    assert.deepEqual(readWorkflowShape(n.text).unparsed, [], line);
+  }
+});
+
+test('harmless anchors leave partialStepJobs empty: a step opened by an anchor, a with: alias, an unread job key', () => {
+  const n = normalizeJobAnchors(job(['  a:', '    runs-on: x', '    env: &e', '      A: 1', '    steps:', '      - &s run: npm test', '        with: *w', '      - uses: x/y@v1', '        with:', '          <<: *w']));
+  assert.equal(n.fatal, false);
+  assert.deepEqual(n.partialStepJobs, []);
+  assert.deepEqual(readWorkflowFacts(n.text).jobs[0].steps.map((s) => s.value), ['npm test', 'x/y@v1']);
+});
+
+test('a text with no anchor in jobs:, a tab in jobs:, block-scalar script text and CRLF line ends', () => {
+  const plain = job(['  a:', '    runs-on: x', '    steps:', '      - run: |', '          echo *.js &', '          wait']);
+  assert.deepEqual(normalizeJobAnchors(plain), { fatal: false, text: plain, partialStepJobs: [] });
+  const tab = job(['  a:', '\t  runs-on: x', '    services: *s']);
+  assert.deepEqual(normalizeJobAnchors(tab), { fatal: false, text: tab, partialStepJobs: [] });
+  const crlf = normalizeJobAnchors(DISPATCH_SHAPE.replace(/\n/g, '\r\n'));
+  assert.equal(crlf.fatal, false);
+  assert.deepEqual(crlf.partialStepJobs, ['test', 'test-shard']);
+  assert.deepEqual(normalizeJobAnchors(42), { fatal: true, text: null, partialStepJobs: [] });
+});
+
+test('an anchor in on: keeps its reason after normalising', () => {
+  const n = normalizeJobAnchors('on:\n  pull_request: &pr\n    types: [opened]\njobs:\n  a:\n    runs-on: x\n    services: *s\n    steps:\n      - run: a\n');
+  assert.equal(n.fatal, false);
+  assert.deepEqual(readWorkflowShape(n.text).unparsed.filter((r) => r.includes('anchor')), ['anchor or alias in on:']);
 });

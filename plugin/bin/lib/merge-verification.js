@@ -448,6 +448,12 @@ function readyRequirement(workflows) {
 // YAML library. It never guesses: a shape it cannot follow adds a reason string
 // to `unparsed`, and the review reports that workflow as unparsed rather than
 // judging it. The readers above are called, never changed.
+//
+// normalizeJobAnchors (#6452) gives init's modules a text the two readers can
+// read when the jobs: region holds YAML anchors or aliases that cannot change
+// what they read: it rewrites those lines, marks the jobs whose step list is
+// not fully known (`partialStepJobs`), and is fatal for any anchor that could.
+// readWorkflowShape itself still reports `anchor or alias in jobs:`.
 
 const PR_FILTER_KEYS = Object.freeze(['branches', 'branches-ignore', 'paths', 'paths-ignore']);
 
@@ -678,6 +684,200 @@ function regionReasons(lines, start, end, region) {
   if (tab) out.push(`tab indentation in ${region}`);
   if (alias) out.push(`anchor or alias in ${region}`);
   return out;
+}
+
+// Job-level keys either reader reads: an anchor or alias on such a key's line,
+// or on any line deeper under it, could change what is read.
+const JOB_READ_KEYS = new Set(['if', 'name', 'needs', 'uses', 'strategy', 'steps', 'concurrency', 'defaults', 'timeout-minutes']);
+// Step keys either reader reads: an anchor or alias on one leaves the job's step list not fully known.
+const STEP_READ_KEYS = new Set(['if', 'run', 'uses', 'working-directory']);
+
+// The `&name` / `*name` token at the start of `v` (anchored at the value start,
+// as hasAnchorOrAlias tests it; the name runs to the next blank) as {kind, rest},
+// or null.
+function leadingAnchorToken(v) {
+  if (!/^[&*][A-Za-z0-9_]/.test(v)) return null;
+  let k = 1;
+  while (k < v.length && v[k] !== ' ' && v[k] !== '\t') k++;
+  return { kind: v[0], rest: v.slice(k).trimStart() };
+}
+
+// A flagged jobs: line rewritten so it carries no anchor or alias: indentation
+// and any leading `- ` kept, the trailing comment dropped. Null when the line
+// has no rewrite (the caller treats it as fatal).
+//   `- *x` → `- {}`; `- &x` → `-`; `- &x rest` → `- rest` (then judged as rest);
+//   `<<: …` → `merged: {}`; `key: &x` → `key:`; `key: &x v` → `key: v`;
+//   `key: *x` and `key: [ … ]` / `key: { … }` → `key: {}`.
+function rewriteAnchorLine(line) {
+  const pad = ' '.repeat(leadSpaces(line));
+  let c = stripCommentQuoteAware(line.slice(pad.length));
+  let dash = '';
+  if (DASH.test(c)) { dash = '- '; c = c.slice(1).trimStart(); }
+  const tok = leadingAnchorToken(c);
+  if (tok && tok.kind === '*') return dash && tok.rest === '' ? `${pad}- {}` : null;
+  if (tok) {
+    if (!dash) return null;
+    if (tok.rest === '') return `${pad}-`;
+    c = tok.rest;
+    if (!hasAnchorOrAlias(`${dash}${c}`)) return `${pad}${dash}${c}`;
+  }
+  if (/^<<[ \t]*:/.test(c)) return `${pad}${dash}merged: {}`;
+  const kv = splitKey(c);
+  if (kv === null) return dash && (c[0] === '[' || c[0] === '{') ? `${pad}- {}` : null;
+  const head = c.slice(0, c.length - kv.rest.length);
+  const v = kv.rest.trimStart();
+  const vt = leadingAnchorToken(v);
+  let nv;
+  if (vt && vt.kind === '&') nv = vt.rest;
+  else if (vt || v[0] === '[' || v[0] === '{') nv = '{}';
+  else return null;
+  return `${pad}${dash}${head}${nv === '' ? '' : ` ${nv}`}`;
+}
+
+// The workflow text with its jobs: region's harmless anchors and aliases
+// rewritten, so the two readers can read it (#6452): {fatal, text,
+// partialStepJobs}. Only init's modules call this; the readers called on the
+// raw text still report `anchor or alias in jobs:`. Lines outside jobs: are
+// untouched. A text whose jobs: region holds no anchor or alias, has no jobs:
+// key, or has a tab in its indentation comes back unchanged (the readers report
+// their own reasons). Positions are found by indentation as readJobs and
+// walkSteps find them. Fatal (text null): a flagged job-id line or job-id
+// column, a `<<:` at a job's key column, a flagged line of a JOB_READ_KEYS key
+// or any flagged line deeper under one, a flagged line the walk cannot place,
+// a line with no rewrite, or a rewritten region regionReasons still flags.
+// Partial (the job's id in partialStepJobs, file order, deduped): an alias step
+// item (rewritten `- name: aliased step`), a `<<:` at a step's key column, or a
+// flagged STEP_READ_KEYS line. Every other flagged line is harmless and
+// rewritten by rewriteAnchorLine. One forward pass; never throws.
+function normalizeJobAnchors(text) {
+  const FATAL = { fatal: true, text: null, partialStepJobs: [] };
+  if (typeof text !== 'string') return FATAL;
+  try {
+    const bom = text.charCodeAt(0) === 0xfeff ? '﻿' : '';
+    const raw = text.slice(bom.length).split('\n');
+    // The lines split(/\r?\n/) gives; raw keeps each line's own `\r` for the join.
+    const lines = raw.map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
+    let start = -1;
+    let end = lines.length;
+    for (let i = 0; i < lines.length; i++) {
+      const c = lines[i][0];
+      if (c === undefined || c === ' ' || c === '\t' || c === '#' || lines[i].trim() === '') continue;
+      if (start >= 0) { end = i; break; }
+      if (/^(?:jobs|'jobs'|"jobs")[ \t]*:/.test(lines[i])) start = i;
+    }
+    const unchanged = { fatal: false, text, partialStepJobs: [] };
+    if (start < 0) return unchanged;
+    const reasons = regionReasons(lines, start, end, 'jobs:');
+    if (reasons.includes('tab indentation in jobs:') || !reasons.includes('anchor or alias in jobs:')) return unchanged;
+    if (hasAnchorOrAlias(lines[start])) return FATAL;
+
+    let jobIndent = null;
+    let jobId = null;
+    let keyIndent = null;
+    let key = null; // the job-level key the next deeper line sits under
+    let steps = null; // {stepIndent, keyCol} inside a block `steps:` list
+    let lost = false; // a line the walk could not place: every later flagged line is fatal
+    const lose = () => { lost = true; return 'fatal'; };
+
+    // A step key line's verdict (its content comment-stripped, at the step's key column).
+    const stepKey = (c) => {
+      if (/^<<[ \t]*:/.test(c)) return 'partial';
+      const kv = splitKey(c);
+      if (kv === null) return lose();
+      return STEP_READ_KEYS.has(kv.key) && hasAnchorOrAlias(c) ? 'partial' : 'harmless';
+    };
+    // A line inside a step list (walkSteps' walk), or null when it ends the list.
+    const stepLine = (line, ind, dash) => {
+      if (steps.stepIndent === null) {
+        if (ind < keyIndent || (ind === keyIndent && !dash)) return null;
+        if (!dash) return lose();
+        steps.stepIndent = ind;
+      }
+      if (ind < steps.stepIndent || (ind === steps.stepIndent && !dash)) return ind <= keyIndent ? null : lose();
+      if (ind === steps.stepIndent) {
+        let sp = ind + 1;
+        while (sp < line.length && (line[sp] === ' ' || line[sp] === '\t')) sp++;
+        const content = stripCommentQuoteAware(line.slice(sp));
+        steps.keyCol = null;
+        if (content === '') return 'harmless';
+        const tok = leadingAnchorToken(content);
+        if (tok && tok.kind === '*') return tok.rest === '' ? 'alias-step' : lose();
+        if (tok && tok.rest === '') return 'harmless';
+        steps.keyCol = tok ? ind + 2 : sp; // the key's column in the line as rewritten
+        return stepKey(tok ? tok.rest : content);
+      }
+      if (steps.keyCol === null) steps.keyCol = ind;
+      if (ind < steps.keyCol) return lose();
+      if (ind > steps.keyCol || dash) return 'harmless';
+      return stepKey(stripCommentQuoteAware(line.slice(ind)));
+    };
+    // A line's verdict, read only when the line is flagged: 'fatal', 'partial',
+    // 'alias-step' or 'harmless'. Unflagged lines only move the position.
+    const judge = (line, ind, dash) => {
+      if (lost) return 'fatal';
+      if (jobIndent === null) jobIndent = ind;
+      if (steps !== null) {
+        const v = stepLine(line, ind, dash);
+        if (v !== null) return v;
+        steps = null;
+      }
+      if (ind < jobIndent) return lose();
+      if (ind === jobIndent) {
+        key = null;
+        keyIndent = null;
+        const m = JOB_ID.exec(line.slice(ind));
+        jobId = m ? m[1] || m[2] || m[3] : null;
+        if (!m || stripCommentQuoteAware(m[4]) !== '') return lose();
+        return 'fatal';
+      }
+      if (jobId === null) return lose();
+      if (keyIndent === null) keyIndent = ind;
+      if (ind < keyIndent) return lose();
+      if (ind > keyIndent || dash) {
+        if (key === null) return lose();
+        if (JOB_READ_KEYS.has(key)) return 'fatal';
+        return 'harmless';
+      }
+      const c = stripCommentQuoteAware(line.slice(ind));
+      const kv = splitKey(c);
+      if (kv === null) return lose();
+      key = kv.key;
+      if (key === '<<') return 'fatal';
+      if (key === 'steps' && kv.rest.trim() === '') steps = { stepIndent: null, keyCol: null };
+      if (JOB_READ_KEYS.has(key)) return 'fatal';
+      return 'harmless';
+    };
+
+    const out = lines.slice();
+    const rewritten = new Set();
+    const partial = new Set(); // insertion order is file order
+    let scalarCol = null;
+    for (let i = start + 1; i < end; i++) {
+      const line = lines[i];
+      if (line.trim() === '') continue;
+      if (scalarCol !== null) {
+        if (leadSpaces(line) > scalarCol) continue;
+        scalarCol = null;
+      }
+      if (isSkippable(line)) continue;
+      const ind = leadSpaces(line);
+      const verdict = judge(line, ind, DASH.test(line));
+      if (hasAnchorOrAlias(line)) {
+        if (verdict === 'fatal') return FATAL;
+        const next = verdict === 'alias-step' ? `${' '.repeat(ind)}- name: aliased step` : rewriteAnchorLine(line);
+        if (next === null) return FATAL;
+        if (verdict !== 'harmless') partial.add(jobId);
+        out[i] = next;
+        rewritten.add(i);
+      }
+      scalarCol = blockScalarColumn(out[i]);
+    }
+    if (regionReasons(out, start, end, 'jobs:').includes('anchor or alias in jobs:')) return FATAL;
+    const joined = raw.map((r, i) => (rewritten.has(i) ? out[i] + (r.endsWith('\r') ? '\r' : '') : r)).join('\n');
+    return { fatal: false, text: bom + joined, partialStepJobs: [...partial] };
+  } catch {
+    return FATAL;
+  }
 }
 
 // A scalar's text from its inline value plus every deeper line before `end`, as
@@ -1287,5 +1487,5 @@ module.exports = {
   workflowHasPullRequestTrigger, readWorkflowFiles, hasPullRequestCi,
   DEFAULT_PR_TYPES, readPullRequestWorkflow, readyRequirement,
   deriveMergeVerification, PR_TRIGGERS,
-  readWorkflowShape, DRAFT_REF, PR_FILTER_KEYS,
+  readWorkflowShape, DRAFT_REF, PR_FILTER_KEYS, normalizeJobAnchors,
 };

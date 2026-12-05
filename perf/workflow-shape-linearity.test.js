@@ -12,17 +12,21 @@
 //   - 20,000 jobs (the jobs walk keeps one persistent position; it never restarts at `jobs:`).
 //     At 5,000 a per-job restart took only 2.0–3.5 s, too close to the budget to stay red on a
 //     faster machine; 20,000 makes the quadratic walk about 16 times slower again.
+//   - normalizeJobAnchors over 20,000 jobs, each with a `services:` alias and one alias step (the
+//     normaliser's walk keeps one forward position too, and its partial-job list never rescans);
+//   - normalizeJobAnchors over a 200,000-character `run:` value of `&a ` runs inside a quoted string
+//     (the anchor test is anchored at a value start, so it never restarts inside the run).
 // Lives outside tests/ for the same reason the other perf/ files do: a wall-clock assertion
 // flakes under sibling-suite load.
 'use strict';
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { readWorkflowShape } = require('../plugin/bin/lib/merge-verification');
+const { readWorkflowShape, normalizeJobAnchors } = require('../plugin/bin/lib/merge-verification');
 
-function timed(text) {
+function timed(text, read = readWorkflowShape) {
   const start = performance.now();
-  const shape = readWorkflowShape(text);
+  const shape = read(text);
   return { shape, ms: performance.now() - start };
 }
 
@@ -61,5 +65,20 @@ test('20,000 jobs are read in one forward pass', () => {
   assert.equal(shape.jobs.length, 20000);
   assert.equal(shape.jobs[19999].id, 'j19999');
   assert.deepEqual(shape.unparsed, []);
+  assert.ok(ms < 2000, `took ${ms.toFixed(0)}ms`);
+});
+
+test('20,000 jobs with a services: alias are normalised in one forward pass', () => {
+  const jobs = Array.from({ length: 20000 }, (_, i) => `  j${i}:\n    runs-on: x\n    services: *s\n    steps:\n      - *c\n`).join('');
+  const { shape: n, ms } = timed(`on: push\njobs:\n${jobs}`, normalizeJobAnchors);
+  assert.equal(n.fatal, false);
+  assert.equal(n.partialStepJobs.length, 20000);
+  assert.ok(ms < 2000, `took ${ms.toFixed(0)}ms`);
+});
+
+test('a 200,000-character alias-free line in jobs: stays linear', () => {
+  const text = `on: push\njobs:\n  a:\n    steps:\n      - run: "${'&a '.repeat(66666)}"\n`;
+  const { shape: n, ms } = timed(text, normalizeJobAnchors);
+  assert.deepEqual(n, { fatal: false, text, partialStepJobs: [] });
   assert.ok(ms < 2000, `took ${ms.toFixed(0)}ms`);
 });
