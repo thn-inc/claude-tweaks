@@ -321,3 +321,33 @@ test('a safe.directory line fails when the doc records no dubious ownership resu
   assert.notStrictEqual(cleanDoc, DOC);
   assert.throws(() => assertPinned(DOCKERFILE, cleanDoc), /safe\.directory/);
 });
+
+// --- the real stream wrapper, against a fake docker executable on PATH ---
+
+const { installFakeDocker, STUB_SKIP } = require('./helpers/fake-docker');
+
+function streamBuild(env) {
+  const restore = installFakeDocker();
+  try {
+    return makeDocker()(['build', '-t', 'x', 'dir'], { streamToStderr: true, env: { ...process.env, ...env } });
+  } finally {
+    restore();
+  }
+}
+
+test("the real stream wrapper returns docker's status, an empty stdout and the end of its stderr", { skip: STUB_SKIP }, () => {
+  const r = streamBuild({ FAKE_BUILD_EXIT: '3' });
+  assert.strictEqual(r.status, 3);
+  assert.strictEqual(r.stdout, '');
+  assert.ok(r.stderr.endsWith('last-line-marker\n'), r.stderr);
+  assert.ok(!r.stderr.includes('fake-build-stdout'), 'docker stdout leaked into the captured tail');
+});
+
+test('the real stream wrapper keeps its stderr tail by bytes, not by characters', { skip: STUB_SKIP }, () => {
+  const r = streamBuild({ FAKE_BUILD_STDERR_E: '3000' });
+  assert.strictEqual(r.status, 0);
+  // 3000 two-byte characters are 6000 bytes; the tail is the last 4096 bytes (plus at most one replacement
+  // character where the cut falls inside a character), never the last 4096 characters.
+  assert.ok(Buffer.byteLength(r.stderr) <= 4096 + 3, `tail is ${Buffer.byteLength(r.stderr)} bytes`);
+  assert.ok(r.stderr.endsWith('é\n'));
+});

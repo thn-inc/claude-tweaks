@@ -53,9 +53,9 @@ const STDERR_TAIL_BYTES = 4096;
 const STREAM_WRAPPER = `
 const { spawn } = require('child_process');
 const c = spawn(process.argv[1], process.argv.slice(2), { stdio: ['ignore', 2, 'pipe'], windowsHide: true });
-let tail = '';
-c.stderr.on('data', (d) => { process.stderr.write(d); tail = (tail + d).slice(-${STDERR_TAIL_BYTES}); });
-c.on('error', (e) => { process.stdout.write(tail + String(e.message)); process.exit(1); });
+let tail = Buffer.alloc(0);
+c.stderr.on('data', (d) => { process.stderr.write(d); tail = Buffer.concat([tail, d]).subarray(-${STDERR_TAIL_BYTES}); });
+c.on('error', (e) => { process.stdout.write(Buffer.concat([tail, Buffer.from(String(e.message))])); process.exit(1); });
 c.on('close', (s) => { process.stdout.write(tail); process.exit(s === null ? 1 : s); });
 `;
 
